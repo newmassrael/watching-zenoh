@@ -27,7 +27,7 @@ use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
 use super::get::{ask, remote_get};
@@ -237,7 +237,7 @@ fn a_quiet_read_of_two_faces_turns_them_once_a_deadline_not_once_a_batch() {
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
                 sink: {
-                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                         count.fetch_add(1, Ordering::SeqCst);
                     })
                 },
@@ -291,7 +291,7 @@ fn a_quiet_read_turns_its_face_once_a_deadline_not_once_a_batch() {
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
                 sink: {
-                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                         count.fetch_add(1, Ordering::SeqCst);
                     })
                 },
@@ -330,6 +330,7 @@ fn a_quiet_read_turns_its_face_once_a_deadline_not_once_a_batch() {
 /// chain is open in the face's Router before each put, and the takes are one a put at least.
 /// Turned red by a staged chain that arms the face's life (`CoopEngine::arm_life`) rather than
 /// its pump's due, or keeps the face from being stepped with no look (`CoopEngine::step_owed`).
+#[cfg(feature = "reassembly-router")]
 #[test]
 fn a_chain_staged_in_a_quiet_faces_router_costs_the_face_no_look_a_batch() {
     use wz_session_core::extfragment::FragmentMarkers;
@@ -351,7 +352,7 @@ fn a_chain_staged_in_a_quiet_faces_router_costs_the_face_no_look_a_batch() {
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
                 sink: {
-                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                         count.fetch_add(1, Ordering::SeqCst);
                     })
                 },
@@ -418,6 +419,7 @@ fn a_chain_staged_in_a_quiet_faces_router_costs_the_face_no_look_a_batch() {
 /// chain's deadline being part of that due. CONTROL: the chain is open once staged. Turned red by
 /// a step that neither ends the chains past their deadline nor counts their deadline in the
 /// pump's due (`CoopEngine::walk_pump`), whose chain would then stand for the face's life.
+#[cfg(feature = "reassembly-router")]
 #[test]
 fn a_chain_staged_in_a_quiet_faces_router_ends_at_its_deadline() {
     use wz_session_core::extfragment::FragmentMarkers;
@@ -438,7 +440,7 @@ fn a_chain_staged_in_a_quiet_faces_router_ends_at_its_deadline() {
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
                 sink: {
-                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                         count.fetch_add(1, Ordering::SeqCst);
                     })
                 },
@@ -508,7 +510,7 @@ fn a_quiet_faces_batches_are_waited_for_on_the_kept_set() {
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
                 sink: {
-                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                         count.fetch_add(1, Ordering::SeqCst);
                     })
                 },
@@ -563,7 +565,7 @@ fn a_kept_pass_steps_its_face_with_no_walk_of_the_rows() {
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
                 sink: {
-                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                         count.fetch_add(1, Ordering::SeqCst);
                     })
                 },
@@ -626,7 +628,7 @@ fn a_pass_on_the_kept_set_reads_no_due_of_the_faces() {
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
                 sink: {
-                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                         count.fetch_add(1, Ordering::SeqCst);
                     })
                 },
@@ -690,7 +692,7 @@ fn a_connection_arriving_during_a_quiet_read_is_taken_at_once() {
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
                 sink: {
-                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                         count.fetch_add(1, Ordering::SeqCst);
                     })
                 },
@@ -878,7 +880,7 @@ fn a_client_putting_back_to_back_keeps_its_link_and_every_put_is_heard() {
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
                 sink: {
-                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                         count.fetch_add(1, Ordering::SeqCst);
                     })
                 },
@@ -975,7 +977,7 @@ fn a_run_of_answered_gets_turns_its_face_once_a_deadline_not_once_a_get() {
     )
     .expect("the engine has queryables in this build");
     until("the client's face", || listener.faces_up() == 1);
-    let (issued, first) = ask(&listener, "demo/qg/x", &remote_get(), None, None);
+    let (issued, first) = ask(&listener, "demo/qg/x", &remote_get(), None);
     assert_eq!(issued, Ok(1), "CONTROL: one leg, the client's");
     until("the first get to end", || first.lock().unwrap().ended);
     until("the listener's face found quiet", || {
@@ -983,7 +985,7 @@ fn a_run_of_answered_gets_turns_its_face_once_a_deadline_not_once_a_get() {
     });
     let turns = listener.takes.face_turns.load(Ordering::SeqCst);
     for n in 0..GETS {
-        let (issued, leg) = ask(&listener, "demo/qg/x", &remote_get(), None, None);
+        let (issued, leg) = ask(&listener, "demo/qg/x", &remote_get(), None);
         assert_eq!(issued, Ok(1), "get {n}: one leg");
         until("the get to end", || leg.lock().unwrap().ended);
         assert_eq!(
@@ -1032,7 +1034,7 @@ fn a_move_made_as_a_read_gathers_its_wait_leaves_the_gets_answered() {
     }));
     until("the dialler's face", || listener.faces_up() == 1);
     let answered = |n: usize| {
-        let (issued, leg) = ask(&peer, "demo/mv/x", &remote_get(), None, None);
+        let (issued, leg) = ask(&peer, "demo/mv/x", &remote_get(), None);
         assert!(issued.is_ok(), "get {n} is asked: {issued:?}");
         until_reporting("the get to end", &[("dialler", &peer)], || {
             leg.lock().unwrap().ended
@@ -1229,12 +1231,12 @@ fn a_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
         wz_capi_port::EntityOrder::Subscriber {
             allowed_origin: Locality::Any,
             sink: {
-                SubscriberSink::shared(move |sample: &dyn SampleView| {
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     let Some(engine) = session.upgrade() else {
                         return;
                     };
                     if engine
-                        .publish_on_wire_all(PONG, &WireKey::literal(), sample.payload(), &remote())
+                        .publish_on_wire_all(PONG, &WireKey::literal(), sample.payload, &remote())
                         .is_err()
                     {
                         refused.fetch_add(1, Ordering::SeqCst);
@@ -1255,7 +1257,7 @@ fn a_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
         wz_capi_port::EntityOrder::Subscriber {
             allowed_origin: Locality::Any,
             sink: {
-                SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     if let Some(engine) = session.upgrade() {
                         after.store(engine.takes.core.load(Ordering::SeqCst), Ordering::SeqCst);
                     }
@@ -1403,7 +1405,7 @@ fn a_read_that_leads_while_a_face_is_lent_wakes_when_it_is_given_back() {
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
                 sink: {
-                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                         into.store(true, Ordering::SeqCst);
                         let stalled = Instant::now() + STALL;
                         while !held.load(Ordering::SeqCst) && Instant::now() < stalled {
@@ -1537,8 +1539,8 @@ fn two_program_threads_read_a_two_link_session_one_reader_at_a_time() {
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
                 sink: {
-                    SubscriberSink::shared(move |sample: &dyn SampleView| {
-                        if let [from, high, low] = *sample.payload() {
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        if let [from, high, low] = *sample.payload {
                             into.lock()
                                 .unwrap()
                                 .push((from, u16::from_be_bytes([high, low])));
@@ -1663,7 +1665,7 @@ fn two_faces_are_processed_in_parallel() {
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
                 sink: {
-                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                         let now = calls.fetch_add(1, Ordering::SeqCst) + 1;
                         highest.fetch_max(now, Ordering::SeqCst);
                         let stalled = Instant::now() + Duration::from_secs(10);
@@ -1733,7 +1735,7 @@ fn subscribe(session: &Engine, key: &str) {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_sample: &dyn SampleView| {}),
+                sink: SubscriberSink::shared(|_sample: &SampleRef<'_>| {}),
             },
         )
         .expect("the listener declares the subscriber");
@@ -1952,8 +1954,7 @@ fn a_gets_leg_to_a_face_that_went_before_its_write_is_taken_back_by_place() {
     let (issued, leg) = std::thread::scope(|scope| {
         let mut asking = None;
         let held = holding_place_beside(scope, &listener, 1, || {
-            asking =
-                Some(scope.spawn(|| ask(&*listener, "demo/back/x", &remote_get(), None, None)));
+            asking = Some(scope.spawn(|| ask(&*listener, "demo/back/x", &remote_get(), None)));
             until("the free face's peer to be asked", || {
                 asked.iter().any(|asked| asked.load(Ordering::SeqCst) > 0)
             });
@@ -2027,7 +2028,7 @@ fn a_gets_leg_refused_at_its_write_is_taken_back_by_the_report_with_the_face_kep
     // A deadline past the wait's bound: a leg left owed would keep the get standing past it.
     let mut opts = remote_get();
     opts.timeout_ms = 60_000;
-    let (issued, leg) = ask(&*listener, "demo/kept/x", &opts, None, None);
+    let (issued, leg) = ask(&*listener, "demo/kept/x", &opts, None);
     listener.takes.refuse_own_at.store(0, Ordering::SeqCst);
     assert_eq!(issued, Ok(1), "the other face's leg alone is issued");
     until("the get to end at the other face's Final", || {
@@ -2092,7 +2093,7 @@ fn a_step_after_the_read_task_stops_takes_the_seat() {
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
                 sink: {
-                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                         count.fetch_add(1, Ordering::SeqCst);
                     })
                 },
@@ -2163,7 +2164,7 @@ fn the_programs_steps_keep_the_wait_set_across_reads() {
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
                 sink: {
-                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                         count.fetch_add(1, Ordering::SeqCst);
                     })
                 },
@@ -2235,7 +2236,7 @@ fn a_reach_of_a_faces_slot_beside_the_read_task_is_not_held_by_its_wait() {
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
                 sink: {
-                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                         count.fetch_add(1, Ordering::SeqCst);
                     })
                 },

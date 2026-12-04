@@ -366,6 +366,25 @@ impl LimitDomain {
         }
     }
 
+    /// `self` with no integer under `least`, the floor a derived limit holds (`[limit.derived]` of
+    /// `deploy/wz-config.toml`), read from the build's values of the limits it is derived from: a
+    /// statement under it is refused as [`Outside::Below`]. A build whose own value is under it
+    /// does not compile.
+    pub const fn at_least(self, least: usize) -> Self {
+        assert!(
+            self.unbounded || least <= self.most,
+            "a limit's build value is under the least it holds"
+        );
+        Self {
+            least: if least > self.least {
+                least
+            } else {
+                self.least
+            },
+            ..self
+        }
+    }
+
     /// `self` where the build keeps every value it allows, or only `value`, the build's own, where
     /// `defaults_only`. `value` must be inside `self`; a domain that leaves it out does not compile.
     pub const fn keeping(self, value: LimitValue, defaults_only: bool) -> Self {
@@ -513,7 +532,7 @@ pub enum Outside {
         capacity: usize,
     },
     /// An integer under the least the limit allows: `1` for a bound, the low end of a parameter's
-    /// range.
+    /// range, the floor of a derived limit ([`LimitDomain::at_least`]).
     Below {
         /// The least value allowed.
         least: usize,
@@ -613,6 +632,21 @@ pub const fn limit_defaults_only(stated: Option<&str>) -> bool {
         None => cfg!(target_os = "none"),
         Some(text) => same(text, "defaults"),
     }
+}
+
+/// The widest of `units` and `plus` more: the floor of a derived limit (`[limit.derived]` of
+/// `deploy/wz-config.toml`) from the build's values of the limits it is derived from, which the
+/// generated domain holds the limit to ([`LimitDomain::at_least`]).
+pub const fn widest_plus(units: &[usize], plus: usize) -> usize {
+    let mut widest = 0;
+    let mut rest = units;
+    while let Some((&unit, tail)) = rest.split_first() {
+        if unit > widest {
+            widest = unit;
+        }
+        rest = tail;
+    }
+    widest.saturating_add(plus)
 }
 
 /// Whether `stated` is no word or one of the two `WZ_LIMIT_DOMAINS` takes.
@@ -1799,6 +1833,36 @@ mod tests {
             LimitDomain::parameter(1, 64, Some(100)).integers(),
             Some((1, 64))
         );
+    }
+
+    /// A derived limit's floor: under it is refused as below and the floor itself is the control;
+    /// a floor under the domain's own least leaves the domain as it was, and a domain kept to the
+    /// build's value keeps that value alone. Turned red by a floor that keeps the lower least, or
+    /// by a widest that is not the widest of its sources.
+    #[test]
+    fn a_derived_floor_refuses_under_it_and_holds_it() {
+        let least = widest_plus(&[2048, 8192, 4096], 2);
+        assert_eq!(least, 8194);
+        let floored = LimitDomain::bound(None).at_least(least);
+        assert_eq!(floored.check(LimitValue::Integer(8194)), Ok(()));
+        assert_eq!(
+            floored.check(LimitValue::Integer(8193)),
+            Err(Outside::Below { least: 8194 })
+        );
+        assert!(floored.allows_unbounded());
+        assert_eq!(
+            LimitDomain::parameter(4, 64, None).at_least(2).integers(),
+            Some((4, 64))
+        );
+        let kept = LimitDomain::of_bound(None, Quota::at_most(9000), true).at_least(least);
+        assert!(kept.is_singleton());
+        assert_eq!(kept.check(LimitValue::Integer(9000)), Ok(()));
+        assert!(matches!(
+            kept.check(LimitValue::Integer(least)),
+            Err(Outside::Pinned { .. })
+        ));
+        assert_eq!(widest_plus(&[], 2), 2);
+        assert_eq!(widest_plus(&[usize::MAX], 2), usize::MAX);
     }
 
     #[test]

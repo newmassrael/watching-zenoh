@@ -561,10 +561,13 @@ object-pool|files::ext_handles_across_threads::"
     # `wz-session-core` and `wz-app-frame`, each a leg below.
     "wz-capi-pico|hook|replay-cache|"
     # The transfer receiver driven from C (`zext_transfer_receiver_*`): the module's unit tests,
-    # the transfer closure's and the view's of it, once with the program's time base, where the
-    # silence test runs, and once without, where any time base is refused by name.
-    "wz-capi-pico|hook|transfer-receiver,time-base|transfer"
+    # once with the program's time base, where the silence test runs, and once without, where any
+    # time base is refused by name; and the doors' library's view of the transfer closure
+    # (`additional_view_tests`, which the implied `e2e-receiver` builds), each by its module.
+    "wz-capi-pico|hook|transfer-receiver,time-base|transfer_receiver::"
+    "wz-capi-pico|hook|transfer-receiver,time-base|additional_view_tests::"
     "wz-capi-pico|hook|transfer-receiver|transfer_receiver::"
+    "wz-capi-pico|hook|transfer-receiver|additional_view_tests::"
     # The transfer sender driven from C (`zext_transfer_sender_*`): the module's unit tests and the
     # view's of the publisher it puts on.
     "wz-capi-pico|hook|transfer-sender|transfer_sender"
@@ -1010,7 +1013,13 @@ files::decl_watch_doors::"
     # (`tests::direct_receive::an_operation_holds_no_face_place_where_the_faces_share_the_sessions_lock`)
     # and a put is one leg that reaches every face
     # (`tests::one_thread::listen::a_put_of_a_listener_of_one_thread_reaches_every_face_it_took`).
+    # It rejoins each link's fragmented messages in the link's own buffers, without
+    # `reassembly-router`, as the zenoh-pico preset does (`tests::face_rejoin::`).
     "wz-capi-coop|hook|-default,std,key-matching-listener,connectivity,listen,liveliness,liveliness-get,local-queryable,local-subscriber,query,queryable,scout,ticker,transport-stats|"
+    # The same form with each face's reassembly Router (`reassembly-router`), which the row above
+    # leaves out: its quota, its deadline and a reliable start left unread while the pool is empty
+    # (`tests::face_routers::`).
+    "wz-capi-coop|hook|-default,std,key-matching-listener,connectivity,listen,liveliness,liveliness-get,local-queryable,local-subscriber,query,queryable,reassembly-router,scout,ticker,transport-stats|tests::face_routers::"
     # A scout window's two capabilities zenoh-pico's scout does not have (`scout::tests::`): the
     # group socket asking where no other member can (`scout-group-socket`), and each datagram the
     # window does not take counted under its own verdict (`scout-rx-verdicts`). The two rows
@@ -1130,8 +1139,8 @@ engine-rows,app-transport,group,transport-stats|tests::group_congested::"
     "wz-capi-coop|hook|-default,std,key-matching-listener,threads,tx-probe,tx-expiry-run,\
 tx-fragment-credit,tx-held-wait,tx-stream-owed,dial-in-flight,dial-address-reader,\
 handshake-regions,ext-body-rules,scouting-ext-read-past,outbound-key-canon,multicast-locator-keys,\
-query-replies-with-final,multicast-send-hold,accept-cookie,face-send-places,engine-rows,listen,query,\
-queryable|tests::listen_host::"
+query-replies-with-final,multicast-send-hold,accept-cookie,face-send-places,reassembly-router,engine-rows,\
+listen,query,queryable|tests::listen_host::"
     # And with the lent-only receive the C library's final build selects (the session core's
     # `rx-lent-only`): a member's datagram is read where it lies and its records lent, its
     # declarations scoped by the member and its departure's retractions lent, and no table is handed
@@ -3139,14 +3148,13 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # into the counters the holder attached, as the socket takes or hands in each datagram. The
     # stage's replies join it (`group_drive::stage::tests`): a reply handed or written as its parts
     # is `codec-response`'s, with its final beside it as a group's reply always has, and a token's
-    # `liveliness-token`'s; and `resource-snapshot` is the meter the receives are spaced on. The
-    # heap set made the census list those tests, which no row built before.
+    # `liveliness-token`'s. The heap set made the census list those tests, which no row built
+    # before.
     "wz-session-mcu|hook|\
         codec-push,\
         codec-response,\
         codec-response-final,\
         liveliness-token,\
-        resource-snapshot,\
         transport-multicast,\
         transport-stats\
         |group_drive::"
@@ -3304,6 +3312,13 @@ declared_keyexprs::"
     # dev-dependency on itself, so this row is the one that names it; `session-unicast` is the
     # bundle's. The filter is the module path.
     "wz-session-core|hook|session-unicast,action-trace|session_actions::bundle_tests::action_trace::"
+    # `lease-expiry-close`, the Close a session sends its peer when the peer's lease expires: the
+    # bundle drives an established session to the expiry through its timers and reads what its link
+    # was handed, a Close carrying EXPIRED with the switch and nothing without it, so the module runs
+    # in both builds. `codec-close` is the Close's codec, `session-unicast` the bundle's. The filter
+    # is the module path.
+    "wz-session-core|hook|session-unicast,codec-close,lease-expiry-close|session_actions::bundle_tests::lease_expiry::"
+    "wz-session-core|hook|session-unicast,codec-close|session_actions::bundle_tests::lease_expiry::"
     # `peer-row-pools`, the rows of the lent tables kept in pools the faces of a session share: its
     # own tests are in `peer_tables` and `id_map`, and it changes the backing of every lent table the
     # other tests build, so the filter is EMPTY. `declare-subscriber` is what the pooled interest and
@@ -3975,6 +3990,55 @@ leg_all_features_check() {
     fi
 }
 
+# The feature names of a row that its package does not declare refuse the gate. Cargo refuses such
+# a build before it compiles anything, so a leg whose feature was renamed or removed under it fails
+# for the row, not for the code, and only when it runs; this says so for every row, a deferred one
+# too. A name is declared when the package's `[features]` table names it or an optional dependency
+# gives it; `<dep>/<feature>` is another package's feature and is not looked up here.
+leg_feature_check() {
+    local pkg="$1" feats="$2" manifest="" m f
+    local -a parts=()
+    local -A declared=()
+    # A package's directory is not always its name (`crates/wz-zenoh` is `zenoh`).
+    for m in "$repo/crates/$pkg/Cargo.toml" "$repo"/crates/*/Cargo.toml; do
+        [[ -f "$m" ]] || continue
+        if [[ "$(awk '/^\[/ { p = ($0 == "[package]"); next }
+                p && /^name *=/ { gsub(/^name *= *"|"$/, ""); print; exit }' "$m")" == "$pkg" ]]; then
+            manifest="$m"
+            break
+        fi
+    done
+    if [[ -z "$manifest" ]]; then
+        echo "nondefault-tests: FAIL -- leg '$pkg' names no package of crates/*/Cargo.toml." >&2
+        exit 1
+    fi
+    while IFS= read -r f; do
+        [[ -n "$f" ]] && declared["$f"]=1
+    done < <(awk '
+        /^\[/ {
+            infeat = ($0 == "[features]")
+            dep = ""
+            if (match($0, /dependencies\.[A-Za-z0-9_-]+\]$/)) {
+                dep = substr($0, RSTART + 13, RLENGTH - 14)
+            }
+            next
+        }
+        infeat && /^[A-Za-z0-9_-]+ *=/ { sub(/ *=.*/, ""); print; next }
+        /^[A-Za-z0-9_-]+ *= *\{.*optional *= *true/ { sub(/ *=.*/, ""); print; next }
+        dep != "" && /^optional *= *true/ { print dep }
+    ' "$manifest")
+    IFS=',' read -r -a parts <<<"$feats"
+    for f in "${parts[@]}"; do
+        [[ -z "$f" || "$f" == "-default" || "$f" == @env:* || "$f" == */* ]] && continue
+        if [[ -z "${declared[$f]+x}" ]]; then
+            echo "nondefault-tests: FAIL -- leg '$pkg' builds with feature '$f', which" >&2
+            echo "  ${manifest#"$repo"/} does not declare: cargo refuses the leg before it" >&2
+            echo "  compiles anything. Drop or rename the feature in the row." >&2
+            exit 1
+        fi
+    done
+}
+
 # The `--skip` arguments of a leg, in the array `LEG_SKIP_ARGS`.
 leg_skip_args() {
     local pkg="$1" handoff="$2" row sp spath h
@@ -4023,6 +4087,7 @@ emit_leg_records() {
             exit 1
         fi
         leg_filter_check "$pkg" "$filter"
+        leg_feature_check "$pkg" "$feats"
         if [[ $all -eq 0 && "$scope" != "hook" ]]; then
             deferred+=("$pkg ${filter:-<whole crate>}")
             continue

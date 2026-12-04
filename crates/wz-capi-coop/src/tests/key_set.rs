@@ -8,6 +8,7 @@
 
 use wz_capi_port::{Refusal, SessionEngine};
 use wz_session_core::key_catalogue::{EntityId, EntityKind, EntityRow, KeyCatalogue, KeyId};
+use wz_session_core::key_gate::Refusal as KeyRefusal;
 use wz_session_core::policy::{KeySet, SessionPolicy};
 
 use super::sim::{Sim, SimEngine};
@@ -118,4 +119,26 @@ fn a_closed_session_with_no_catalogue_admits_nothing_and_an_open_one_everything(
     let open = opened(&sim, KeySet::Open, Some(CATALOGUE));
     assert_eq!(asked(&open, "lab/ks/out", EntityKind::Subscriber), Ok(()));
     assert_eq!(asked(&open, "lab/ks/pub", EntityKind::Querier), Ok(()));
+}
+
+/// A refusal crosses the port as one byte in a build with the closed key set as in one without it
+/// (`docs/c-abi-architecture.md`, P10): the gate's reasons for a local declaration are causes of
+/// that byte beside the statement a call makes, and a reason of a peer, of a key of the set, reads
+/// as the role. Turned red by a cause that carries the gate's reason as a field, which a second
+/// cause with a field beside `NotHonoured` holds in a byte of its own.
+#[test]
+fn a_refusal_is_one_byte_with_the_closed_key_set() {
+    assert_eq!(core::mem::size_of::<Refusal>(), 1);
+    assert_eq!(
+        Refusal::from(KeyRefusal::OutsideSet),
+        Refusal::KeyOutsideSet
+    );
+    assert_eq!(
+        Refusal::from(KeyRefusal::RoleNotDeclared(EntityKind::Querier)),
+        Refusal::KeyRoleUndeclared
+    );
+    assert_eq!(
+        Refusal::from(KeyRefusal::PeerUnknown),
+        Refusal::KeyRoleUndeclared
+    );
 }

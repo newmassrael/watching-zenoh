@@ -21,7 +21,7 @@
 use core::mem::MaybeUninit;
 use core::ptr::NonNull;
 
-use wz_session_core::link::{BoxedLinkDriver, LostCause, RxFrame};
+use wz_session_core::link::{BoxedLinkDriver, LostCause};
 
 use crate::ip_stack::{heap_link, LinkCell};
 pub use crate::link_body::NoLink;
@@ -142,8 +142,8 @@ pub trait PlacesStream<N: CountKind>: SessionLinks<N> {
 }
 
 /// A stack of the tests whose links are read behind their tables places a wrapping stack's stream
-/// link ([`PlacesStream`]) so too, in a cell of its own type, held by its sink, as an owned open
-/// set does: `places_behind_tables!(Stack, Place)` for a stack of `OneTask`'s sessions whose
+/// link ([`PlacesStream`]) so too, in a cell of the body every link is ([`LinkBody`]), held by
+/// its sink, as an owned open set does: `places_behind_tables!(Stack, Place)` for a stack of `OneTask`'s sessions whose
 /// links hold their sockets in `Place`. Only the wrapping stacks' tests name it.
 #[cfg(all(test, any(feature = "serial", feature = "ws", feature = "unixpipe")))]
 macro_rules! places_behind_tables {
@@ -151,7 +151,7 @@ macro_rules! places_behind_tables {
         impl $crate::ip_link::PlacesStream<$crate::link_cells::OneTask> for $stack {
             type Place = $place;
             type Placed = $crate::link_cells::CellRc<
-                $crate::stream_link::StreamFlow<
+                $crate::link_body::LinkBody<
                     $place,
                     <$crate::link_cells::OneTask as $crate::link_cells::CountKind>::Flag,
                 >,
@@ -173,7 +173,9 @@ macro_rules! places_behind_tables {
                 >,
             ) -> Result<Self::Placed, $crate::session_drive::LinkOpenError> {
                 $crate::ip_link::placed_behind_tables::<_, $crate::link_cells::OneTask>(
-                    cells, fits, make,
+                    cells,
+                    fits,
+                    |place| $crate::link_body::LinkBody::stream_in(place, make),
                 )
             }
 
@@ -369,20 +371,12 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
         self.0.uses_wake_budget()
     }
 
-    fn try_recv(&self) -> Option<RxFrame> {
-        self.0.try_recv()
-    }
-
     fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
         self.0.recv_with(f)
     }
 
     fn lost(&self) -> Option<LostCause> {
         self.0.lost()
-    }
-
-    fn take_rx_dropped(&self) -> usize {
-        self.0.take_rx_dropped()
     }
 
     fn holds_input(&self) -> bool {

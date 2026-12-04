@@ -562,6 +562,23 @@ fn reading_of(windows: &[Seen], part: Part) -> (u64, u64, u64) {
 #[cfg(feature = "liveliness-get")]
 const ALIVE: &CStr = c"noheap/alive";
 
+/// Whether the listening session answers the dialler's liveliness get. A session answers a peer's
+/// Interest on a unicast face only with the `interest-answer` capability and its policy on, which
+/// the bench states where the build has the door for it (`bench_config`) and the build's
+/// policy (`SessionPolicy::from_build`) states otherwise. Without it the session answers none, as zenoh-pico's unicast
+/// session answers none, and the get ends at its timeout with no token.
+#[cfg(feature = "liveliness-get")]
+fn listener_answers() -> bool {
+    cfg!(feature = "interest-answer")
+        && (cfg!(feature = "config-policy")
+            || wz_session_core::policy::SessionPolicy::from_build().interest_answer())
+}
+
+/// The timeout of a liveliness get no session answers: the round waits for its end, which only
+/// the timeout brings.
+#[cfg(feature = "liveliness-get")]
+const UNANSWERED_GET_TIMEOUT_MS: u64 = 20;
+
 /// A two-byte counter last, a 16-bit CRC over the header and the payload, an identifier split in
 /// two and XORed with a constant, and a cell whose sender part is derived from the address. Synthetic.
 #[cfg(all(feature = "e2e-sender", feature = "e2e-receiver"))]
@@ -1527,9 +1544,30 @@ unsafe fn bench_limits(config: &mut wz_capi_pico::z_owned_config_t) {
     );
 }
 
+/// What the bench's sessions are opened with: their counts (`bench_limits`) and, where the build
+/// can state it, the policy under which the listener answers a liveliness get
+/// (`listener_answers`).
+unsafe fn bench_config(config: &mut wz_capi_pico::z_owned_config_t) {
+    bench_limits(config);
+    #[cfg(all(
+        feature = "liveliness-get",
+        feature = "interest-answer",
+        feature = "config-policy"
+    ))]
+    assert_eq!(
+        wz_capi_pico::config_policy::zext_config_set_policy(
+            wz_capi_pico::z_config_loan_mut(config),
+            c"interest-answer".as_ptr(),
+            c"on".as_ptr()
+        ),
+        Z_OK,
+        "the bench states that its sessions answer a peer's Interest"
+    );
+}
+
 impl Bench {
     unsafe fn open() -> Self {
-        let pair = Pair::open_shaped(true, bench_limits);
+        let pair = Pair::open_shaped(true, bench_config);
         let batch_len =
             wz_session_core::caps::PICO_UNICAST_BATCH_BYTES.saturating_sub(BATCH_HEADROOM);
         assert!(batch_len > 0, "the build's batch leaves room for a payload");
@@ -2230,7 +2268,12 @@ impl Bench {
         let mut closure = reply_closure(counts);
         let mut options: z_liveliness_get_options_t = std::mem::zeroed();
         assert_eq!(z_liveliness_get_options_default(&mut options), Z_OK);
-        options.timeout_ms = pipe_pair::GET_TIMEOUT_MS;
+        let answers = listener_answers();
+        options.timeout_ms = if answers {
+            pipe_pair::GET_TIMEOUT_MS
+        } else {
+            UNANSWERED_GET_TIMEOUT_MS
+        };
         assert_eq!(
             z_liveliness_get(
                 z_session_loan(self.pair.dialler()),
@@ -2246,10 +2289,18 @@ impl Bench {
                 > over),
             "a liveliness get did not end within {WAIT_BOUND:?}"
         );
-        assert!(
-            counts.replies.load(Ordering::SeqCst) > replies,
-            "a liveliness get finds the listening session's token"
-        );
+        let found = counts.replies.load(Ordering::SeqCst) > replies;
+        if answers {
+            assert!(
+                found,
+                "a liveliness get finds the listening session's token"
+            );
+        } else {
+            assert!(
+                !found,
+                "a session that answers no peer's Interest gives a liveliness get no token"
+            );
+        }
     }
 
     /// Undo what `open` set up, then close the pair: whether every closure was dropped and both
@@ -2995,4 +3046,75 @@ fn a_site_that_allocates_once_a_window_reads_as_its_family_does() {
             ),
         ]
     );
+}
+
+/// The least receive bound a link holds, which the sessions of the pipe's bound test state for
+/// their links: the wider batch and its two-byte length, one whole frame of either kind and no
+/// more, so a frame queued unread leaves no room for the next.
+#[cfg(feature = "config-limits")]
+fn least_link_bound() -> usize {
+    wz_session_core::caps::PICO_UNICAST_BATCH_BYTES
+        .max(wz_session_core::caps::PICO_MULTICAST_BATCH_BYTES)
+        + 2
+}
+
+#[cfg(feature = "config-limits")]
+unsafe fn least_link_bound_stated(config: &mut wz_capi_pico::z_owned_config_t) {
+    let limits = std::ffi::CString::new(format!("APP_LINK_QUEUE_BYTES={}", least_link_bound()))
+        .expect("the statement has no NUL");
+    assert_eq!(
+        wz_capi_pico::zp_config_insert(
+            wz_capi_pico::z_config_loan_mut(config),
+            wz_capi_pico::config_limits::ZEXT_CONFIG_LIMITS_KEY,
+            limits.as_ptr()
+        ),
+        Z_OK,
+        "the sessions state their links' receive bound"
+    );
+}
+
+/// Over links held to the least bound, a put longer than a batch crosses: its fragments go as
+/// whole frames, each filling the receiving link's queue, so the next is refused as full until
+/// the session has read the queue down and the pipe hands it in again (zext/transport.h, THE
+/// RECEIVE BOUND). The short put is the control: its frame goes in at once.
+#[cfg(feature = "config-limits")]
+#[test]
+fn frames_of_a_whole_batch_cross_links_held_to_the_least_bound() {
+    unsafe {
+        let pair = Pair::open_shaped(true, least_link_bound_stated);
+        let counts = &pair.counts;
+        let heard = counts.heard.load(Ordering::SeqCst);
+        let mut short = payload();
+        assert_eq!(
+            put(pair.dialler(), &mut short),
+            Z_OK,
+            "a short put is taken"
+        );
+        assert!(
+            wait_for(WAIT_BOUND, || counts.heard.load(Ordering::SeqCst) > heard),
+            "a put of one short frame crosses"
+        );
+        let bound = least_link_bound();
+        let length = (bound + bound / 2)
+            .min(wz_session_core::caps::PICO_FRAG_MAX_BYTES.saturating_sub(BATCH_HEADROOM));
+        assert!(
+            length > bound,
+            "the build reassembles a put longer than one frame"
+        );
+        let long = vec![0x5A_u8; length];
+        let mut bytes: z_owned_bytes_t = std::mem::zeroed();
+        assert_eq!(
+            z_bytes_copy_from_buf(&mut bytes, long.as_ptr(), long.len()),
+            Z_OK
+        );
+        let heard = counts.heard.load(Ordering::SeqCst);
+        assert_eq!(put(pair.dialler(), &mut bytes), Z_OK, "a long put is taken");
+        assert!(
+            wait_for(WAIT_BOUND, || counts.heard.load(Ordering::SeqCst) > heard),
+            "a put of frames that each fill the receiving link's queue crosses"
+        );
+        let (balanced, dropped) = pair.close();
+        assert!(balanced, "every closure the library was handed is dropped");
+        assert!(dropped, "both transports are let go");
+    }
 }

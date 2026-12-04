@@ -58,6 +58,11 @@ const UNRESOLVED_DECLARED: &[((&str, &str), &str)] = &[
     (("scripts/lib/lane_build_restore_gate.py", "b"), "the same fixture, the second invented feature of `demo`"),
     (("scripts/lib/lane_build_restore_gate.py", "nope"), "the same fixture's commented-out build, which the selftest asserts is not read as one"),
     (("scripts/lib/lane_build_restore_gate.py", "q"), "the same fixture, a build of `demo` stating another feature"),
+    (("tools/wz-verify/wz-verify/src/gates/lane_build_restore_gate.rs", "a"), "the Rust port of that gate keeps the same FIXTURE lane script in its selftest, invented packages `demo` and `lib`"),
+    (("tools/wz-verify/wz-verify/src/gates/lane_build_restore_gate.rs", "b"), "the same fixture of the Rust port, the second invented feature"),
+    (("tools/wz-verify/wz-verify/src/gates/lane_build_restore_gate.rs", "nope"), "the same fixture's commented-out build in the Rust port, which its selftest asserts is not read as one"),
+    (("tools/wz-verify/wz-verify/src/gates/lane_build_restore_gate.rs", "q"), "the same fixture of the Rust port, a build of `demo` stating another feature"),
+    (("tools/wz-verify/wz-plan/src/calls.rs", "x"), "a FIXTURE line in the Rust lane planner's test of its cargo-call reader, naming an invented package (`a`) and feature, its own test input rather than a command anyone runs"),
     (("scripts/lib/unguarded_test_filter_lint.py", "a"), "a FIXTURE lane script in that lint's `--selftest`, naming an invented package (`p`) and feature; it asserts how a bare filtered run is told from a guarded one, so a real package would couple the fixture to the workspace for nothing"),
     (("scripts/lib/sce_codegen_spawn_lint.py", "cli"), "a FIXTURE shell file in that lint's `--selftest`: the build of SCE's own `sce-codegen` it must not mistake for a spawn, the command `scripts/build-sce.sh` runs inside the vendored SCE workspace (the row of that script above), which this workspace's metadata cannot adjudicate"),
     (("scripts/run-ci.sh", "scouting-static"), concat!("a layer BANNER (`Layer C1k — car", "go test ... --features scouting-static`), which names the lane rather than issuing it")),
@@ -142,7 +147,12 @@ fn scan(
     let mut findings = Vec::new();
     let mut unresolved = Vec::new();
     for rel in files {
-        if rel.starts_with("docs/.atomic/") || rel == "docs/hosted-red-acks.md" {
+        // The verifier's sources (the gates' ports) read the tree: their
+        // fixtures spell commands no lane runs, as the script's do.
+        if rel.starts_with("docs/.atomic/")
+            || rel == "docs/hosted-red-acks.md"
+            || rel.starts_with("tools/wz-verify/")
+        {
             continue;
         }
         let Some(text) = read(rel) else {
@@ -422,6 +432,7 @@ mod tests {
         let files = vec![
             "docs/.atomic/x.json".to_string(),
             "docs/hosted-red-acks.md".to_string(),
+            "tools/wz-verify/wz-verify/src/gates/x.rs".to_string(),
         ];
         let (n, findings, _) = scan(&files, |_| Some(line.clone()), &feats, &Dirs::new());
         assert_eq!((n, findings.len()), (0, 0));

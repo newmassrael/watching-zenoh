@@ -28,7 +28,7 @@
 
 use core::cell::Cell;
 
-use wz_session_core::reply_sink::{ReplyKind, ReplySink, ReplyView};
+use wz_session_core::reply_sink::{ReplyKind, ReplyRef, ReplySink};
 use wz_session_core::sample_kind::SampleKind;
 
 use crate::latest::LatestSlots;
@@ -178,9 +178,9 @@ impl ReplyLatest {
 }
 
 impl ReplySink for ReplyLatest {
-    fn on_reply(&mut self, reply: &dyn ReplyView) {
+    fn on_reply(&mut self, reply: &ReplyRef<'_>) {
         self.target
-            .reply(self.query, reply.keyexpr(), reply.payload(), reply.kind());
+            .reply(self.query, reply.keyexpr, reply.payload, reply.kind);
     }
 
     fn on_final(&mut self, _rid: wz_session_core::wire_id::RequestId) {
@@ -361,7 +361,7 @@ mod tests {
     use crate::latest::LatestCells;
     use alloc::boxed::Box;
     use alloc::vec::Vec;
-    use wz_session_core::reply_sink::BorrowedReply;
+    use wz_session_core::reply_sink::ReplyRef;
 
     /// A key that ends with what the node learns when it runs is the declared prefix and that end;
     /// a key known whole is the declared key; the keys are set once, and one too long is refused.
@@ -404,16 +404,8 @@ mod tests {
         (state, cells)
     }
 
-    fn reply<'a>(kind: ReplyKind, key: &'a str, payload: &'a [u8]) -> BorrowedReply<'a> {
-        BorrowedReply {
-            rid: 1,
-            keyexpr: key,
-            kind,
-            payload,
-            err_encoding: None,
-            attachment: None,
-            put_encoding: None,
-        }
+    fn reply<'a>(kind: ReplyKind, key: &'a str, payload: &'a [u8]) -> ReplyRef<'a> {
+        ReplyRef::new(1, key, kind, payload)
     }
 
     fn read(cells: &dyn LatestSlots, index: usize) -> Option<(Vec<u8>, usize, SampleKind, u32)> {

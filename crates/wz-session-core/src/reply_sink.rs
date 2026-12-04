@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! Reply-delivery seam (`ReplyView` accessor contract + `ReplySink`
+//! Reply-delivery seam (the [`ReplyRef`] record + `ReplySink`
 //! trait + the `alloc`-only `BoxedReplySink` closure adapter) for the
 //! application-layer reply registry (the z_get requester side).
 //!
@@ -24,14 +24,11 @@
 //!   wz ships only the trait + the AP adapter; the no-heap sink is the
 //!   consumer's (generated or hand-written) type.
 //!
-//! **Delivery currency = [`ReplyView`], an accessor *contract*, not a
-//! data type** — the same shape as [`crate::sink::SampleView`]. The owned
-//! `crate::reply::InboundReply` (AP retention form) `impl`s `ReplyView`,
-//! so the registry trait depends on one read contract (DIP + ISP) rather
-//! than re-projecting into a third reply struct. `on_reply` takes
-//! `&dyn ReplyView` — a borrowed fat pointer, no heap and no copy — so
-//! the dispatch site passes its native reply directly. The reply seam
-//! carries no output contract (unlike the queryable [`crate::query_sink`]
+//! **A record in.** A get's sink reads each reply as a [`ReplyRef`], one `Copy` record of
+//! borrowed fields as zenoh-pico hands `_z_reply_data_t`, lent for the call (`&ReplyRef<'_>`), so
+//! delivery stays heap-free and copy-free. Every producer of a reply (the wire dispatch, a reply
+//! read where its frame lies, a session's own queryable, a held or an owned reply) builds the
+//! record. The reply seam carries no output contract (unlike the queryable [`crate::query_sink`]
 //! seam's `ReplyOut`): `on_reply` only consumes, it emits nothing.
 //!
 //! `on_final` carries the bare `rid` (a `RequestId`, `Copy`) — a scalar tag, no
@@ -53,227 +50,127 @@ pub enum ReplyKind {
     /// Delete-keyexpr reply (`MsgDel` inner body) — no payload bytes.
     Del,
     /// Error reply (`Response.Err` arm) — payload is the error blob, and
-    /// [`ReplyView::err_encoding`] may carry the encoding hint.
+    /// [`ReplyRef::encoding`] may carry the encoding hint.
     Err,
 }
 
-/// Read-only accessor contract for an inbound reply handed to a
-/// [`ReplySink`] via [`ReplySink::on_reply`]. This is the delivery
-/// currency (passed as `&dyn ReplyView`); a contract rather than a new
-/// data representation (see the [module docs](self)), so the owned
-/// `crate::reply::InboundReply` and the loose [`BorrowedReply`] each
-/// `impl` it instead of being re-projected into a third struct. Object-
-/// safe; the impls return borrows tied to the source, so delivery stays
-/// heap-free and copy-free.
+/// A reply to a get, as one value: zenoh-pico's `_z_reply_data_t`
+/// (`vendor/zenoh-pico/include/zenoh-pico/net/reply.h` @ `typedef struct _z_reply_data_t {`), the
+/// sample or the error with the id of the node that answered.
 ///
-/// `rid` / `keyexpr` / `kind` / `payload` are unconditional plain types.
-/// `payload` is empty for a [`ReplyKind::Del`]. `err_encoding` is
-/// meaningful only for [`ReplyKind::Err`] (it mirrors the wire
-/// `Encoding { packed_id, schema }` minus the redundant `schema_len`) and
-/// returns `None` for Put / Del.
-pub trait ReplyView {
-    /// Echo of the inbound `Response.request_id` — the rid the z_get
-    /// caller used when registering.
-    fn rid(&self) -> crate::wire_id::RequestId;
-    /// Resolved keyexpr literal the reply is bound to.
-    fn keyexpr(&self) -> &str;
-    /// The key of the session's key arena whose whole text [`Self::keyexpr`] is, when the view
-    /// read it out of a row that keeps it there: as [`SampleView::keyexpr_held`]. Defaults to
-    /// `None`.
-    ///
-    /// [`SampleView::keyexpr_held`]: crate::sink::SampleView::keyexpr_held
-    fn keyexpr_held(&self) -> Option<&crate::key_arena::KeyRef> {
-        None
-    }
-    /// Put / Del / Err discriminant.
-    fn kind(&self) -> ReplyKind;
-    /// Payload bytes. Empty for a Del reply; the error blob for an Err.
-    fn payload(&self) -> &[u8];
-    /// Encoding hint carried by an Err reply (`packed_id` + optional
-    /// `schema`), or `None` for Put / Del.
-    fn err_encoding(&self) -> Option<(u32, Option<&[u8]>)>;
-    /// A8b — opaque attachment carried by a Put reply on its inner
-    /// `MsgPut` body extension (push-body ext id 0x03 — the receive twin
-    /// of the A8a emit seam), or `None` for Del / Err or a Put with no
-    /// attachment. What a storage aligner reads its serialized
-    /// `AlignmentReply` off an inbound reply. Default `None` so impls
-    /// predating the attachment seam stay valid.
-    fn attachment(&self) -> Option<&[u8]> {
-        None
-    }
-    /// A8b — value encoding carried by a Put reply (`packed_id` + optional
-    /// `schema`), or `None` for Del / Err or a Put with no encoding. The
-    /// Put-arm twin of [`Self::err_encoding`]; what a querier reconstructs
-    /// a stored value's encoding from (the aligner's
-    /// `RetrievedValue.encoding`). Default `None`.
-    fn put_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
-        None
-    }
-    /// R311y78 — the source identity `(zid, eid, sn)` a Put reply carried on
-    /// its inner-body source_info ext (id 0x01), or `None` for Del / Err or a
-    /// Put with no source_info. The receive twin of the producer emit seam
-    /// (R311y74-y76): what an `ext-pubsub-advanced-subscriber` re-keys /
-    /// reorders a recovered (retransmitted) sample by — a recovery GET reply
-    /// carries the original sample's identity so it lands in the right
-    /// per-source stream. Default `None` so impls predating the seam stay
-    /// valid. [`crate::sample::SourceInfo`] is a plain fixed-size record, so this is
-    /// there with no allocator too, mirroring [`crate::query_sink::QueryRef::source_info`].
-    #[cfg(feature = "storage-profile")]
-    fn source_info(&self) -> Option<&crate::sample::SourceInfo> {
-        None
-    }
-    /// `Self::timestamp` as borrowed parts: the time and the identity bytes, read where
-    /// the view holds them, so a sink with no allocator orders versions by the stamp too.
-    /// Default `None`, as the owned form's.
-    #[cfg(feature = "storage-profile")]
-    fn timestamp_parts(&self) -> Option<crate::reply_stage::TimestampParts<'_>> {
-        None
-    }
-    /// R311y321 — the inline body timestamp (`MsgPut` / `MsgDel` T-flag
-    /// `_Z_FLAG_Z_*_T`) a Put or Del reply carried, or `None` for Err, for a
-    /// reply that carried none, or when `pubsub-timestamp` is off (the decode
-    /// is gated on both the wire and loopback legs).
-    ///
-    /// What a `Latest` / `Monotonic` consolidating querier orders versions by.
-    /// Without it consolidation is not undefined but SILENTLY LOSSY: an absent
-    /// stamp reads as 0 and pico's `0 <= 0` comparison drops the sample.
-    ///
-    /// Default `None` so impls predating the seam stay valid. `alloc`-gated —
-    /// [`crate::sample::TimestampHint`] lives in the `alloc`-gated `sample`
-    /// module — exactly like [`Self::source_info`].
-    #[cfg(feature = "alloc")]
-    fn timestamp(&self) -> Option<&crate::sample::TimestampHint> {
-        None
-    }
-    /// The Put reply's payload as the shareable value the view holds it in, when
-    /// it holds one: the view of a received reply answers with the range of the
-    /// frame it arrived in, so a querier that keeps the reply
-    /// ([`InboundReply::from_view`](crate::reply::InboundReply::from_view)) takes a
-    /// second reference to that storage instead of copying the bytes out. The
-    /// reply-plane twin of [`SampleView::payload_shared`](crate::sink::SampleView::payload_shared).
-    /// Default `None`: a view over loose borrowed bytes has nothing to share.
-    #[cfg(feature = "alloc")]
-    fn payload_shared(&self) -> Option<&crate::link::RxBytes> {
-        None
-    }
-    /// The reply's attachment as the shareable value the view holds it in, the
-    /// twin of [`payload_shared`](Self::payload_shared) for the side-band: a
-    /// received reply answers with the range of the frame the attachment arrived
-    /// in. Default `None`, and a view that answers `None` here while
-    /// [`attachment`](Self::attachment) answers `Some` is retained by copying.
-    #[cfg(feature = "alloc")]
-    fn attachment_shared(&self) -> Option<&crate::link::RxBytes> {
-        None
-    }
-    /// The node and the entity that answered: the zid with its own length, and the entity id,
-    /// as the Response's responder extension names them, or `None` for a Response that names
-    /// none. What upstream hands an application as `Reply::replier_id`. Default `None`, so a
-    /// view that predates the accessor stays valid.
-    fn responder(&self) -> Option<(&[u8], u32)> {
-        None
-    }
-    /// The quality of service the reply was sent at, or `None` for a Response that carries
-    /// none, which upstream reads as the default one. What the sample of a reply has for its
-    /// priority, congestion control and express. Default `None`.
-    #[cfg(feature = "storage-profile")]
-    fn qos(&self) -> Option<crate::sample::QosLevel> {
-        None
-    }
-    /// The timestamp stack the Response carried (extension `0x7`), when it was instrumented: the
-    /// stack of the query it answers and what the nodes it crossed recorded on it. Default
-    /// `None`.
-    #[cfg(feature = "pubsub-ts-stack")]
-    fn ts_stack(&self) -> Option<&crate::ts_stack::TsStack> {
-        None
-    }
-    /// Whether the Response came in over a link, and so was routed to this node, as against a
-    /// reply of this session's own queryable. Default `false`.
-    #[cfg(feature = "pubsub-ts-stack")]
-    fn routed(&self) -> bool {
-        false
-    }
-    /// The node at the far end of the link the Response came over, as the link's handshake
-    /// named it, when the view carries it: none for a reply of this session's own queryable and
-    /// one whose engine states no link. Not the node that answered ([`Self::responder`]): a
-    /// routed reply's link peer is the node that forwarded it. Default `None`.
-    #[cfg(feature = "link-peer")]
-    fn link_peer(&self) -> Option<crate::session_zid::SessionZid> {
-        None
-    }
-}
-
-/// A [`ReplyView`] over loose borrowed fields — the canonical impl for a
-/// reply not backed by an owned `crate::reply::InboundReply` (a local /
-/// loopback synthesised reply, and the seam's own tests). One `ReplyView`
-/// impl among several; not the delivery currency itself (that is
-/// `&dyn ReplyView`).
-pub struct BorrowedReply<'a> {
-    /// Echo of the inbound request id.
+/// Every field borrows from the producer for the call; a sink that keeps the reply past the call
+/// copies it (`crate::reply::InboundReply::from_record`), or takes a reference to the storage
+/// `payload_shared` and `attachment_shared` name.
+#[derive(Clone, Copy)]
+pub struct ReplyRef<'a> {
+    /// Echo of the inbound `Response.request_id`: the rid the get's caller registered.
     pub rid: crate::wire_id::RequestId,
-    /// Resolved keyexpr literal.
+    /// The key the reply is bound to, resolved. Empty for the reply a deadline synthesises
+    /// ([`timeout_reply`]), which no key names.
     pub keyexpr: &'a str,
-    /// Put / Del / Err discriminant.
+    /// The key of the session's key arena `keyexpr` is the whole text of, when the producer read
+    /// it out of a row that keeps it there.
+    pub held: Option<&'a crate::key_arena::KeyRef>,
+    /// Put, Del or Err.
     pub kind: ReplyKind,
-    /// Payload bytes. Empty for a Del reply.
+    /// The payload: the value of a Put, the error's bytes of an Err, empty for a Del.
     pub payload: &'a [u8],
-    /// Encoding hint for an Err reply, if any.
-    pub err_encoding: Option<(u32, Option<&'a [u8]>)>,
-    /// A8b — attachment carried by a Put reply (the inner-MsgPut push-body ext
-    /// id 0x03), or `None`. Carried so `InboundReply::from_view` preserves the
-    /// attachment for a `BorrowedReply` source too, not only for the wire
-    /// `InboundReply` (the A8c session-review gap).
-    ///
-    /// R311y321 — SCOPE CORRECTION. This used to claim the attachment field made
-    /// a synthesised `BorrowedReply` "a FULL `ReplyView`", i.e. `from_view`
-    /// lossless. It never was: `BorrowedReply` has no `source_info` field
-    /// either, so it rides `ReplyView`'s `None` default and `from_view` has
-    /// silently dropped source_info from this source since R311y78. y321 widened
-    /// the same hole with `timestamp`. The honest statement is per-field, and
-    /// the two missing ones are named here rather than left for the next round
-    /// to trip over: **`from_view` is lossless for `rid` / `keyexpr` / `kind` /
-    /// `payload` / `err_encoding` / `attachment` / `put_encoding`, and LOSSY for
-    /// `source_info` and `timestamp`.**
-    ///
-    /// Both absentees are `alloc`-gated types (`sample::SourceInfo`,
-    /// `sample::TimestampHint`) while this struct is ungated, so adding them
-    /// means `#[cfg]`-gated fields and a cfg at every construction site — which
-    /// is why neither was added. Nothing consolidates a `BorrowedReply` today
-    /// (its two production sites are `declare::liveliness_get`, which carries no
-    /// side-bands and owns its own pending table, and the aligner's test
-    /// module), so this is latent. It stops being latent the moment a
-    /// `BorrowedReply` reaches a `ConsolidatingSink`: consolidation ORDERS BY
-    /// timestamp, and every such reply would read as unstamped.
+    /// The encoding of `payload` as its packed id and its schema's bytes: the value's for a Put,
+    /// the error's for an Err, none for a Del, whose body carries none on the wire.
+    pub encoding: Option<(u32, Option<&'a [u8]>)>,
+    /// The attachment a Put or a Del carried (an Err has no slot for one).
     pub attachment: Option<&'a [u8]>,
-    /// A8b — value encoding carried by a Put reply (`packed_id` + schema), or
-    /// `None`. The Put-arm twin of [`Self::err_encoding`].
-    pub put_encoding: Option<(u32, Option<&'a [u8]>)>,
+    /// The source a Put or a Del carried, `(zid, eid, sn)`: what an advanced subscriber re-keys a
+    /// recovered sample by.
+    #[cfg(feature = "storage-profile")]
+    pub source_info: Option<&'a crate::sample::SourceInfo>,
+    /// The value's timestamp (the body's T flag), as its parts: what a `Latest` or `Monotonic`
+    /// get orders versions by. None for an Err and for a reply that carried none, which a
+    /// consolidating get reads as older than any stamped one.
+    #[cfg(feature = "storage-profile")]
+    pub timestamp: Option<crate::reply_stage::TimestampParts<'a>>,
+    /// The quality of service the reply was sent at, or `None` for a Response that carries none,
+    /// which upstream reads as the default one.
+    #[cfg(feature = "storage-profile")]
+    pub qos: Option<crate::sample::QosLevel>,
+    /// The node and the entity that answered, as the Response's responder extension names them:
+    /// the zid's bytes and the entity id, what upstream hands an application as
+    /// `Reply::replier_id`.
+    pub responder: Option<(&'a [u8], u32)>,
+    /// The storage a Put's `payload` lies in, when a keeper may take a second reference to it
+    /// instead of a copy: the range of the frame a received reply arrived in.
+    #[cfg(feature = "alloc")]
+    pub payload_shared: Option<&'a crate::link::RxBytes>,
+    /// The storage `attachment` lies in, as `payload_shared`.
+    #[cfg(feature = "alloc")]
+    pub attachment_shared: Option<&'a crate::link::RxBytes>,
+    /// The timestamp stack the Response carried (extension `0x7`), when it was instrumented.
+    #[cfg(feature = "pubsub-ts-stack")]
+    pub ts_stack: Option<&'a crate::ts_stack::TsStack>,
+    /// Whether the Response came in over a link, and so was routed to this node, as against a
+    /// reply of this session's own queryable.
+    #[cfg(feature = "pubsub-ts-stack")]
+    pub routed: bool,
+    /// The node at the far end of the link the reply came over, as the link's handshake named it,
+    /// when the engine that read the reply states it. Not the responder: a routed reply's link
+    /// peer is the node that forwarded it.
+    #[cfg(feature = "link-peer")]
+    pub link_peer: Option<crate::session_zid::SessionZid>,
 }
 
-impl ReplyView for BorrowedReply<'_> {
-    fn rid(&self) -> crate::wire_id::RequestId {
-        self.rid
+impl<'a> ReplyRef<'a> {
+    /// A reply of `kind` to the request `rid` under `keyexpr` with `payload`, carrying nothing
+    /// else: no encoding, side-band, stamp or responder.
+    pub const fn new(
+        rid: crate::wire_id::RequestId,
+        keyexpr: &'a str,
+        kind: ReplyKind,
+        payload: &'a [u8],
+    ) -> Self {
+        Self {
+            rid,
+            keyexpr,
+            held: None,
+            kind,
+            payload,
+            encoding: None,
+            attachment: None,
+            #[cfg(feature = "storage-profile")]
+            source_info: None,
+            #[cfg(feature = "storage-profile")]
+            timestamp: None,
+            #[cfg(feature = "storage-profile")]
+            qos: None,
+            responder: None,
+            #[cfg(feature = "alloc")]
+            payload_shared: None,
+            #[cfg(feature = "alloc")]
+            attachment_shared: None,
+            #[cfg(feature = "pubsub-ts-stack")]
+            ts_stack: None,
+            #[cfg(feature = "pubsub-ts-stack")]
+            routed: false,
+            #[cfg(feature = "link-peer")]
+            link_peer: None,
+        }
     }
-    fn keyexpr(&self) -> &str {
-        self.keyexpr
+
+    /// The reply with no timestamp and every other field its own: what a querier that did not opt
+    /// in to timestamps is handed (`timestamp_visibility`).
+    #[cfg(feature = "storage-profile")]
+    pub const fn without_timestamp(self) -> Self {
+        Self {
+            timestamp: None,
+            ..self
+        }
     }
-    fn kind(&self) -> ReplyKind {
-        self.kind
-    }
-    fn payload(&self) -> &[u8] {
-        self.payload
-    }
-    fn err_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
-        self.err_encoding
-            .as_ref()
-            .map(|(id, schema)| (*id, schema.as_deref()))
-    }
-    fn attachment(&self) -> Option<&[u8]> {
-        self.attachment
-    }
-    fn put_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
-        self.put_encoding
-            .as_ref()
-            .map(|(id, schema)| (*id, schema.as_deref()))
+
+    /// The owned timestamp a keeper of the reply holds: the record's parts as a hint, or none for
+    /// a reply that carried none.
+    #[cfg(feature = "alloc")]
+    pub fn timestamp_hint(&self) -> Option<crate::sample::TimestampHint> {
+        self.timestamp
+            .and_then(|stamp| crate::sample::TimestampHint::new(stamp.time, stamp.zid))
     }
 }
 
@@ -327,14 +224,14 @@ impl ReplyArrival {
 
     /// Hand `deliver` the reply as it is once its arrival is recorded: a reply that carries a
     /// timestamp stack, with the stack completed, and any other as it is.
-    pub fn arrive(&self, reply: &dyn ReplyView, deliver: &mut dyn FnMut(&dyn ReplyView)) {
-        match reply.ts_stack() {
+    pub fn arrive(&self, reply: &ReplyRef<'_>, deliver: &mut dyn FnMut(&ReplyRef<'_>)) {
+        match reply.ts_stack {
             Some(stack) => {
                 let mut stack = stack.clone();
-                self.record(&mut stack, reply.routed());
-                deliver(&ArrivedReply {
-                    inner: reply,
-                    ts_stack: stack,
+                self.record(&mut stack, reply.routed);
+                deliver(&ReplyRef {
+                    ts_stack: Some(&stack),
+                    ..*reply
                 });
             }
             None => deliver(reply),
@@ -346,73 +243,6 @@ impl ReplyArrival {
 impl core::fmt::Debug for ReplyArrival {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str("ReplyArrival")
-    }
-}
-
-/// A reply as it is once the node has recorded its arrival: the view it arrived as, with the
-/// timestamp stack completed. Everything else is the view's own.
-#[cfg(feature = "pubsub-ts-stack")]
-struct ArrivedReply<'a> {
-    inner: &'a dyn ReplyView,
-    ts_stack: crate::ts_stack::TsStack,
-}
-
-#[cfg(feature = "pubsub-ts-stack")]
-impl ReplyView for ArrivedReply<'_> {
-    fn rid(&self) -> crate::wire_id::RequestId {
-        self.inner.rid()
-    }
-    fn keyexpr(&self) -> &str {
-        self.inner.keyexpr()
-    }
-    fn kind(&self) -> ReplyKind {
-        self.inner.kind()
-    }
-    fn payload(&self) -> &[u8] {
-        self.inner.payload()
-    }
-    fn err_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
-        self.inner.err_encoding()
-    }
-    fn attachment(&self) -> Option<&[u8]> {
-        self.inner.attachment()
-    }
-    fn put_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
-        self.inner.put_encoding()
-    }
-    #[cfg(feature = "storage-profile")]
-    fn source_info(&self) -> Option<&crate::sample::SourceInfo> {
-        self.inner.source_info()
-    }
-    #[cfg(feature = "storage-profile")]
-    fn timestamp_parts(&self) -> Option<crate::reply_stage::TimestampParts<'_>> {
-        self.inner.timestamp_parts()
-    }
-    fn timestamp(&self) -> Option<&crate::sample::TimestampHint> {
-        self.inner.timestamp()
-    }
-    fn payload_shared(&self) -> Option<&crate::link::RxBytes> {
-        self.inner.payload_shared()
-    }
-    fn attachment_shared(&self) -> Option<&crate::link::RxBytes> {
-        self.inner.attachment_shared()
-    }
-    fn responder(&self) -> Option<(&[u8], u32)> {
-        self.inner.responder()
-    }
-    #[cfg(feature = "storage-profile")]
-    fn qos(&self) -> Option<crate::sample::QosLevel> {
-        self.inner.qos()
-    }
-    fn ts_stack(&self) -> Option<&crate::ts_stack::TsStack> {
-        Some(&self.ts_stack)
-    }
-    fn routed(&self) -> bool {
-        self.inner.routed()
-    }
-    #[cfg(feature = "link-peer")]
-    fn link_peer(&self) -> Option<crate::session_zid::SessionZid> {
-        self.inner.link_peer()
     }
 }
 
@@ -428,9 +258,8 @@ impl ReplyView for ArrivedReply<'_> {
 /// matching `ResponseFinal` arrives, after which the registry auto-
 /// removes the pending entry.
 pub trait ReplySink {
-    /// Deliver one inbound reply. The [`ReplyView`] is borrowed for the
-    /// duration of the call only.
-    fn on_reply(&mut self, reply: &dyn ReplyView);
+    /// Deliver one inbound reply. The record is lent for the duration of the call only.
+    fn on_reply(&mut self, reply: &ReplyRef<'_>);
     /// Signal the terminal `ResponseFinal` for `rid`. Fires once; the
     /// pending entry is removed by the registry afterwards.
     fn on_final(&mut self, rid: crate::wire_id::RequestId);
@@ -468,7 +297,7 @@ pub trait ReplySink {
     /// held replies so when it flushes them. The default lends it to [`Self::on_reply`].
     #[cfg(feature = "alloc")]
     fn on_reply_owned(&mut self, reply: crate::reply::InboundReply) {
-        self.on_reply(&reply);
+        self.on_reply(&reply.record());
     }
 }
 
@@ -478,7 +307,7 @@ pub trait ReplySink {
 ///
 /// - `payload` = `Timeout`, the same ASCII bytes zenoh passes as the
 ///   `ReplyError` payload.
-/// - `err_encoding` = `Some((2, None))`. zenoh's `Encoding::ZENOH_STRING` is
+/// - `encoding` = `Some((2, None))`. zenoh's `Encoding::ZENOH_STRING` is
 ///   `{ id: 1, schema: None }` (api/encoding.rs) and pico agrees (`id 1`); wz's
 ///   wire form packs that as `id << 1 | schema_bit`, so no-schema `zenoh/string`
 ///   is `packed_id == 2`. The low bit is the schema flag per
@@ -489,17 +318,12 @@ pub trait ReplySink {
 ///   query's keyexpr. The empty literal is the honest encoding of "absent", not
 ///   a placeholder to be filled in later.
 ///
-/// Ungated and no-alloc-safe (a `BorrowedReply` over `'static` literals), so the
+/// Ungated and no-alloc-safe (a record over `'static` literals), so the
 /// MCU profile gets the same timeout signal as AP.
-pub fn timeout_reply(rid: crate::wire_id::RequestId) -> BorrowedReply<'static> {
-    BorrowedReply {
-        rid,
-        keyexpr: "",
-        kind: ReplyKind::Err,
-        payload: b"Timeout",
-        err_encoding: Some((2, None)),
-        attachment: None,
-        put_encoding: None,
+pub const fn timeout_reply(rid: crate::wire_id::RequestId) -> ReplyRef<'static> {
+    ReplyRef {
+        encoding: Some((2, None)),
+        ..ReplyRef::new(rid, "", ReplyKind::Err, b"Timeout")
     }
 }
 
@@ -522,7 +346,7 @@ pub enum DeadlineTold {
 impl DeadlineTold {
     /// The reply a get told this way is handed for the deadline of its request `rid`, before its
     /// end: [`timeout_reply`], or none for a get that ends silently.
-    pub fn reply(self, rid: crate::wire_id::RequestId) -> Option<BorrowedReply<'static>> {
+    pub fn reply(self, rid: crate::wire_id::RequestId) -> Option<ReplyRef<'static>> {
         match self {
             Self::Reply => Some(timeout_reply(rid)),
             Self::Silent => None,
@@ -530,12 +354,9 @@ impl DeadlineTold {
     }
 }
 
-/// Heap reply-closure type backing [`BoxedReplySink`]. Factored to a
-/// `type` per `clippy::type_complexity` — the nested `&dyn ReplyView`
-/// trait object pushes the inline `Box<dyn FnMut(...)>` over the
-/// complexity threshold.
+/// Heap reply-closure type backing [`BoxedReplySink`].
 #[cfg(feature = "alloc")]
-type BoxedReplyFn = Box<dyn FnMut(&dyn ReplyView) + Send + 'static>;
+type BoxedReplyFn = Box<dyn FnMut(&ReplyRef<'_>) + Send + 'static>;
 
 /// Heap final-closure type backing [`BoxedReplySink`].
 #[cfg(feature = "alloc")]
@@ -560,7 +381,7 @@ impl BoxedReplySink {
     /// stored sink. Mirrors the registry's `register(rid, on_reply,
     /// on_final)` pairing. Its get's deadline is told by reply, as upstream zenoh tells it.
     pub fn new(
-        on_reply: impl FnMut(&dyn ReplyView) + Send + 'static,
+        on_reply: impl FnMut(&ReplyRef<'_>) + Send + 'static,
         on_final: impl FnMut(crate::wire_id::RequestId) + Send + 'static,
     ) -> Self {
         Self {
@@ -580,7 +401,7 @@ impl BoxedReplySink {
 
 #[cfg(feature = "alloc")]
 impl ReplySink for BoxedReplySink {
-    fn on_reply(&mut self, reply: &dyn ReplyView) {
+    fn on_reply(&mut self, reply: &ReplyRef<'_>) {
         (self.reply_fn)(reply)
     }
     fn on_final(&mut self, rid: crate::wire_id::RequestId) {
@@ -602,7 +423,7 @@ impl ReplySink for BoxedReplySink {
 pub enum NoReplies {}
 
 impl ReplySink for NoReplies {
-    fn on_reply(&mut self, _reply: &dyn ReplyView) {
+    fn on_reply(&mut self, _reply: &ReplyRef<'_>) {
         match *self {}
     }
     fn on_final(&mut self, _rid: crate::wire_id::RequestId) {
@@ -624,7 +445,7 @@ impl ReplySink for NoReplies {
 /// `with_consolidation(Latest)` was a no-op. That was a live break on the
 /// zenoh-pico C API's DEFAULT path, not a corner case: `z_get_options_default`
 /// sets `Z_CONSOLIDATION_MODE_AUTO` (`vendor/zenoh-pico/src/api/api.c:1725` ->
-/// `:462` -> `:446`), and `wz-capi-pico`'s `get_options` resolves AUTO to LATEST
+/// `:462` -> `:446`), and `wz-capi-pico`'s `GetMoved::request` resolves AUTO to LATEST
 /// exactly as pico does and calls `with_consolidation(Latest)`. Every default
 /// `z_get()` through wz therefore delivered every reply where pico delivers one
 /// per keyexpr.
@@ -740,7 +561,7 @@ impl<S: ReplySink, H: ReplyHold> ConsolidatingSink<S, H> {
 
 #[cfg(feature = "alloc")]
 impl<S: ReplySink, H: ReplyHold> ReplySink for ConsolidatingSink<S, H> {
-    fn on_reply(&mut self, reply: &dyn ReplyView) {
+    fn on_reply(&mut self, reply: &ReplyRef<'_>) {
         // A reply that carries a timestamp stack is completed as it ARRIVES, before consolidation
         // can hold it back: the node that receives a reply records its routing and its receive at
         // that moment (upstream's `send_response` does), and not at the call of the callback that
@@ -789,7 +610,7 @@ impl<S: ReplySink, H: ReplyHold> ConsolidatingSink<S, H> {
     /// drops it as stale, by the one rule every consolidating get applies
     /// ([`crate::reply_hold::consolidate`]; [`ReplySink::on_reply`] hands it here, completed on
     /// arrival if it carries a timestamp stack).
-    fn consolidate(&mut self, reply: &dyn ReplyView) {
+    fn consolidate(&mut self, reply: &ReplyRef<'_>) {
         let inner = &mut self.inner;
         let _ = crate::reply_hold::consolidate(self.mode, &mut self.cache, reply, &mut |reply| {
             inner.on_reply(reply)
@@ -805,30 +626,30 @@ pub struct HeapHold(hashbrown::HashMap<alloc::string::String, crate::reply::Inbo
 
 #[cfg(feature = "alloc")]
 impl ReplyHold for HeapHold {
-    fn displaces(&self, reply: &dyn ReplyView) -> bool {
-        match self.0.get(reply.keyexpr()) {
+    fn displaces(&self, reply: &ReplyRef<'_>) -> bool {
+        match self.0.get(reply.keyexpr) {
             None => true,
             Some(held) => {
-                crate::reply_hold::stamp_at_least(reply.timestamp_parts(), held.timestamp_parts())
+                crate::reply_hold::stamp_at_least(reply.timestamp, held.record().timestamp)
             }
         }
     }
 
     fn hold(
         &mut self,
-        reply: &dyn ReplyView,
+        reply: &ReplyRef<'_>,
         _whole: bool,
     ) -> Result<(), crate::reply_hold::HoldRefused> {
         self.0.insert(
-            alloc::string::String::from(reply.keyexpr()),
-            crate::reply::InboundReply::from_view(reply),
+            alloc::string::String::from(reply.keyexpr),
+            crate::reply::InboundReply::from_record(reply),
         );
         Ok(())
     }
 
-    fn drain(&mut self, each: &mut dyn FnMut(&dyn ReplyView)) {
+    fn drain(&mut self, each: &mut dyn FnMut(&ReplyRef<'_>)) {
         for (_, reply) in self.0.drain() {
-            each(&reply);
+            each(&reply.record());
         }
     }
 }
@@ -843,10 +664,10 @@ mod tests {
     #[test]
     fn a_deadline_is_told_by_the_timeout_reply_or_by_nothing() {
         let told = DeadlineTold::Reply.reply(5).expect("a get told by reply");
-        assert_eq!(told.rid(), 5);
-        assert_eq!(told.kind(), ReplyKind::Err);
-        assert_eq!(told.payload(), b"Timeout");
-        assert_eq!(told.err_encoding(), timeout_reply(5).err_encoding());
+        assert_eq!(told.rid, 5);
+        assert_eq!(told.kind, ReplyKind::Err);
+        assert_eq!(told.payload, b"Timeout");
+        assert_eq!(told.encoding, Some((2, None)));
         assert!(DeadlineTold::Silent.reply(5).is_none());
         assert_eq!(DeadlineTold::default(), DeadlineTold::Reply);
     }
@@ -862,7 +683,7 @@ mod tests {
     }
 
     // A no-heap concrete reply sink: the shape an MCU consumer `enum`
-    // variant takes. Reads the inbound reply through `ReplyView` and
+    // variant takes. Reads the inbound reply's record and
     // counts terminal finals with no `Box`, so it compiles + runs on
     // both the `alloc` and no-`alloc` profiles.
     #[derive(Default)]
@@ -876,11 +697,11 @@ mod tests {
     }
 
     impl ReplySink for CountingReplySink {
-        fn on_reply(&mut self, reply: &dyn ReplyView) {
+        fn on_reply(&mut self, reply: &ReplyRef<'_>) {
             self.replies += 1;
-            self.last_rid = reply.rid();
-            self.last_kind = reply.kind();
-            self.last_len = reply.payload().len();
+            self.last_rid = reply.rid;
+            self.last_kind = reply.kind;
+            self.last_len = reply.payload.len();
         }
         fn on_final(&mut self, rid: crate::wire_id::RequestId) {
             self.finals += 1;
@@ -912,24 +733,8 @@ mod tests {
     #[test]
     fn concrete_reply_sink_reads_through_view_and_counts_final() {
         let mut sink = CountingReplySink::default();
-        sink.on_reply(&BorrowedReply {
-            rid: 7,
-            keyexpr: "robot/state",
-            kind: ReplyKind::Put,
-            payload: b"21.5",
-            err_encoding: None,
-            attachment: None,
-            put_encoding: None,
-        });
-        sink.on_reply(&BorrowedReply {
-            rid: 7,
-            keyexpr: "robot/state",
-            kind: ReplyKind::Del,
-            payload: b"",
-            err_encoding: None,
-            attachment: None,
-            put_encoding: None,
-        });
+        sink.on_reply(&ReplyRef::new(7, "robot/state", ReplyKind::Put, b"21.5"));
+        sink.on_reply(&ReplyRef::new(7, "robot/state", ReplyKind::Del, b""));
         sink.on_final(7);
 
         assert_eq!(sink.replies, 2);
@@ -942,18 +747,13 @@ mod tests {
 
     #[test]
     fn err_reply_view_surfaces_encoding_through_contract() {
-        let view = BorrowedReply {
-            rid: 3,
-            keyexpr: "svc/q",
-            kind: ReplyKind::Err,
-            payload: b"boom",
-            err_encoding: Some((4, Some(&b"text/plain"[..]))),
-            attachment: None,
-            put_encoding: None,
+        let view = ReplyRef {
+            encoding: Some((4, Some(&b"text/plain"[..]))),
+            ..ReplyRef::new(3, "svc/q", ReplyKind::Err, b"boom")
         };
-        assert_eq!(view.kind(), ReplyKind::Err);
-        assert_eq!(view.payload(), b"boom");
-        assert_eq!(view.err_encoding(), Some((4, Some(&b"text/plain"[..]))));
+        assert_eq!(view.kind, ReplyKind::Err);
+        assert_eq!(view.payload, b"boom");
+        assert_eq!(view.encoding, Some((4, Some(&b"text/plain"[..]))));
     }
 
     #[cfg(feature = "alloc")]
@@ -969,32 +769,16 @@ mod tests {
         let finals_cb = Arc::clone(&finals);
 
         let mut sink = BoxedReplySink::new(
-            move |reply: &dyn ReplyView| {
-                seen_cb.lock().unwrap().push(reply.keyexpr().to_string());
+            move |reply: &ReplyRef<'_>| {
+                seen_cb.lock().unwrap().push(reply.keyexpr.to_string());
             },
             move |rid: crate::wire_id::RequestId| {
                 finals_cb.lock().unwrap().push(rid);
             },
         );
 
-        sink.on_reply(&BorrowedReply {
-            rid: 1,
-            keyexpr: "a/b",
-            kind: ReplyKind::Put,
-            payload: b"x",
-            err_encoding: None,
-            attachment: None,
-            put_encoding: None,
-        });
-        sink.on_reply(&BorrowedReply {
-            rid: 1,
-            keyexpr: "c/d",
-            kind: ReplyKind::Put,
-            payload: b"y",
-            err_encoding: None,
-            attachment: None,
-            put_encoding: None,
-        });
+        sink.on_reply(&ReplyRef::new(1, "a/b", ReplyKind::Put, b"x"));
+        sink.on_reply(&ReplyRef::new(1, "c/d", ReplyKind::Put, b"y"));
         sink.on_final(1);
 
         let got = seen.lock().unwrap();
@@ -1021,8 +805,8 @@ mod tests {
             let replies = Arc::clone(seen);
             let ended = Arc::clone(seen);
             BoxedReplySink::new(
-                move |reply: &dyn ReplyView| {
-                    let payload = String::from_utf8_lossy(reply.payload()).into_owned();
+                move |reply: &ReplyRef<'_>| {
+                    let payload = String::from_utf8_lossy(reply.payload).into_owned();
                     replies.lock().unwrap().push(payload);
                 },
                 move |_rid: crate::wire_id::RequestId| {
@@ -1047,15 +831,7 @@ mod tests {
                 crate::query_mode::ConsolidationMode::Latest,
                 recording(&held).with_deadline_told(DeadlineTold::Silent),
             );
-            sink.on_reply(&BorrowedReply {
-                rid: 3,
-                keyexpr: "a/b",
-                kind: ReplyKind::Put,
-                payload: b"held",
-                err_encoding: None,
-                attachment: None,
-                put_encoding: None,
-            });
+            sink.on_reply(&ReplyRef::new(3, "a/b", ReplyKind::Put, b"held"));
             sink.on_timeout(3);
         }
         assert_eq!(*held.lock().unwrap(), ["held", "end"]);
@@ -1064,11 +840,8 @@ mod tests {
 
 /// R311y321 — the `ConsolidatingSink` contract, mode by mode.
 ///
-/// These build `InboundReply` values rather than `BorrowedReply` ones because
-/// consolidation orders by TIMESTAMP and `BorrowedReply` has no timestamp field
-/// (it rides the trait default `None`, as it already does for `source_info`), so
-/// it cannot express the input this seam keys on. `InboundReply` is the owned
-/// retention form the wire path produces, which is what a real pending sees.
+/// These build `InboundReply` values, the owned retention form the wire path
+/// produces, and hand their records: what a real pending sees.
 #[cfg(test)]
 #[cfg(feature = "alloc")]
 mod consolidating_sink_tests {
@@ -1087,9 +860,9 @@ mod consolidating_sink_tests {
     }
 
     impl ReplySink for &mut Recorder {
-        fn on_reply(&mut self, reply: &dyn ReplyView) {
+        fn on_reply(&mut self, reply: &ReplyRef<'_>) {
             self.delivered
-                .push((reply.keyexpr().to_string(), reply.payload().to_vec()));
+                .push((reply.keyexpr.to_string(), reply.payload.to_vec()));
         }
         fn on_final(&mut self, rid: crate::wire_id::RequestId) {
             self.finals.push(rid);
@@ -1133,8 +906,8 @@ mod consolidating_sink_tests {
             let mut rec = Recorder::default();
             {
                 let mut sink = ConsolidatingSink::new(mode, &mut rec);
-                sink.on_reply(&put("a/b", b"data", Some(ts(10))));
-                sink.on_reply(&err("a/b", b"boom"));
+                sink.on_reply(&put("a/b", b"data", Some(ts(10))).record());
+                sink.on_reply(&err("a/b", b"boom").record());
                 sink.on_final(1);
             }
             let payloads: Vec<Vec<u8>> = rec.delivered.iter().map(|(_, p)| p.clone()).collect();
@@ -1151,8 +924,8 @@ mod consolidating_sink_tests {
             let mut rec = Recorder::default();
             {
                 let mut sink = ConsolidatingSink::new(mode, &mut rec);
-                sink.on_reply(&put("a/b", b"data", None));
-                sink.on_reply(&err("a/b", b"boom"));
+                sink.on_reply(&put("a/b", b"data", None).record());
+                sink.on_reply(&err("a/b", b"boom").record());
                 sink.on_final(1);
             }
             let payloads: Vec<Vec<u8>> = rec.delivered.iter().map(|(_, p)| p.clone()).collect();
@@ -1175,9 +948,9 @@ mod consolidating_sink_tests {
         let mut rec = Recorder::default();
         {
             let mut sink = ConsolidatingSink::new(ConsolidationMode::Latest, &mut rec);
-            sink.on_reply(&err("a/b", b"e1"));
-            sink.on_reply(&err("a/b", b"e2"));
-            sink.on_reply(&put("a/b", b"data", Some(ts(10))));
+            sink.on_reply(&err("a/b", b"e1").record());
+            sink.on_reply(&err("a/b", b"e2").record());
+            sink.on_reply(&put("a/b", b"data", Some(ts(10))).record());
             sink.on_final(1);
         }
         let payloads: Vec<Vec<u8>> = rec.delivered.iter().map(|(_, p)| p.clone()).collect();
@@ -1217,8 +990,8 @@ mod consolidating_sink_tests {
         let mut rec = Recorder::default();
         {
             let mut sink = ConsolidatingSink::new(ConsolidationMode::None, &mut rec);
-            sink.on_reply(&put("a/b", b"v1", Some(ts(10))));
-            sink.on_reply(&put("a/b", b"v2", Some(ts(20))));
+            sink.on_reply(&put("a/b", b"v1", Some(ts(10))).record());
+            sink.on_reply(&put("a/b", b"v2", Some(ts(20))).record());
             sink.on_final(1);
         }
         assert_eq!(
@@ -1240,8 +1013,8 @@ mod consolidating_sink_tests {
         let mut rec = Recorder::default();
         {
             let mut sink = ConsolidatingSink::new(ConsolidationMode::Latest, &mut rec);
-            sink.on_reply(&put("a/b", b"old", Some(ts(10))));
-            sink.on_reply(&put("a/b", b"new", Some(ts(20))));
+            sink.on_reply(&put("a/b", b"old", Some(ts(10))).record());
+            sink.on_reply(&put("a/b", b"new", Some(ts(20))).record());
             assert!(
                 sink.inner.delivered.is_empty(),
                 "Latest delivers NOTHING before the final — it cannot know which is last"
@@ -1263,8 +1036,8 @@ mod consolidating_sink_tests {
         let mut rec = Recorder::default();
         {
             let mut sink = ConsolidatingSink::new(ConsolidationMode::Latest, &mut rec);
-            sink.on_reply(&put("a/1", b"x", Some(ts(10))));
-            sink.on_reply(&put("a/2", b"y", Some(ts(10))));
+            sink.on_reply(&put("a/1", b"x", Some(ts(10))).record());
+            sink.on_reply(&put("a/2", b"y", Some(ts(10))).record());
             sink.on_final(1);
         }
         let mut got: Vec<String> = rec.delivered.iter().map(|(k, _)| k.clone()).collect();
@@ -1278,8 +1051,8 @@ mod consolidating_sink_tests {
         let mut rec = Recorder::default();
         {
             let mut sink = ConsolidatingSink::new(ConsolidationMode::Latest, &mut rec);
-            sink.on_reply(&put("a/b", b"new", Some(ts(20))));
-            sink.on_reply(&put("a/b", b"old", Some(ts(10))));
+            sink.on_reply(&put("a/b", b"new", Some(ts(20))).record());
+            sink.on_reply(&put("a/b", b"old", Some(ts(10))).record());
             sink.on_final(1);
         }
         assert_eq!(
@@ -1298,14 +1071,14 @@ mod consolidating_sink_tests {
         let mut rec = Recorder::default();
         {
             let mut sink = ConsolidatingSink::new(ConsolidationMode::Monotonic, &mut rec);
-            sink.on_reply(&put("a/b", b"v1", Some(ts(10))));
+            sink.on_reply(&put("a/b", b"v1", Some(ts(10))).record());
             assert_eq!(
                 sink.inner.delivered.len(),
                 1,
                 "Monotonic forwards immediately — it does not wait for the final"
             );
-            sink.on_reply(&put("a/b", b"stale", Some(ts(5))));
-            sink.on_reply(&put("a/b", b"v2", Some(ts(20))));
+            sink.on_reply(&put("a/b", b"stale", Some(ts(5))).record());
+            sink.on_reply(&put("a/b", b"v2", Some(ts(20))).record());
             sink.on_final(1);
         }
         assert_eq!(
@@ -1330,8 +1103,8 @@ mod consolidating_sink_tests {
         let mut rec = Recorder::default();
         {
             let mut sink = ConsolidatingSink::new(ConsolidationMode::Latest, &mut rec);
-            sink.on_reply(&put("a/b", b"old", Some(ts(10))));
-            sink.on_reply(&put("a/b", b"new", Some(ts(20))));
+            sink.on_reply(&put("a/b", b"old", Some(ts(10))).record());
+            sink.on_reply(&put("a/b", b"new", Some(ts(20))).record());
             assert!(
                 sink.inner.delivered.is_empty(),
                 "Latest holds until the end"
@@ -1388,8 +1161,8 @@ mod consolidating_sink_tests {
     }
 
     impl ReplySink for &mut Keeper {
-        fn on_reply(&mut self, reply: &dyn ReplyView) {
-            self.events.push(("lent", reply.payload().to_vec()));
+        fn on_reply(&mut self, reply: &ReplyRef<'_>) {
+            self.events.push(("lent", reply.payload.to_vec()));
         }
         fn on_final(&mut self, _rid: crate::wire_id::RequestId) {
             self.events.push(("final", Vec::new()));
@@ -1398,7 +1171,7 @@ mod consolidating_sink_tests {
             self.events.push(("timeout", Vec::new()));
         }
         fn on_reply_owned(&mut self, reply: InboundReply) {
-            self.events.push(("owned", reply.payload().to_vec()));
+            self.events.push(("owned", reply.record().payload.to_vec()));
         }
     }
 
@@ -1410,8 +1183,8 @@ mod consolidating_sink_tests {
         let mut kept = Keeper::default();
         {
             let mut sink = ConsolidatingSink::new(ConsolidationMode::Latest, &mut kept);
-            sink.on_reply(&put("a/b", b"held", Some(ts(10))));
-            sink.on_reply(&err("a/b", b"boom"));
+            sink.on_reply(&put("a/b", b"held", Some(ts(10))).record());
+            sink.on_reply(&err("a/b", b"boom").record());
             sink.on_final(1);
         }
         assert_eq!(
@@ -1425,7 +1198,7 @@ mod consolidating_sink_tests {
         let mut timed = Keeper::default();
         {
             let mut sink = ConsolidatingSink::new(ConsolidationMode::Latest, &mut timed);
-            sink.on_reply(&put("a/b", b"held", Some(ts(10))));
+            sink.on_reply(&put("a/b", b"held", Some(ts(10))).record());
             sink.on_timeout(1);
         }
         assert_eq!(
@@ -1436,7 +1209,7 @@ mod consolidating_sink_tests {
         let mut passed = Keeper::default();
         {
             let mut sink = ConsolidatingSink::new(ConsolidationMode::None, &mut passed);
-            sink.on_reply(&put("a/b", b"now", None));
+            sink.on_reply(&put("a/b", b"now", None).record());
             sink.on_final(1);
         }
         assert_eq!(
@@ -1481,12 +1254,12 @@ mod consolidating_sink_tests {
     #[test]
     fn timeout_reply_matches_zenoh_replyerror_shape() {
         let r = timeout_reply(42);
-        assert_eq!(r.rid(), 42);
-        assert_eq!(r.kind(), ReplyKind::Err);
-        assert_eq!(r.payload(), b"Timeout");
-        assert_eq!(r.err_encoding(), Some((2, None)), "zenoh/string, no schema");
-        assert_eq!(r.keyexpr(), "", "zenoh's ReplyError carries no keyexpr");
-        assert_eq!(r.timestamp(), None);
+        assert_eq!(r.rid, 42);
+        assert_eq!(r.kind, ReplyKind::Err);
+        assert_eq!(r.payload, b"Timeout");
+        assert_eq!(r.encoding, Some((2, None)), "zenoh/string, no schema");
+        assert_eq!(r.keyexpr, "", "zenoh's ReplyError carries no keyexpr");
+        assert_eq!(r.timestamp, None);
     }
 
     /// The tie rule, which is where "no timestamps at all" lands: zenoh's `>=`
@@ -1497,8 +1270,8 @@ mod consolidating_sink_tests {
         let mut rec = Recorder::default();
         {
             let mut sink = ConsolidatingSink::new(ConsolidationMode::Latest, &mut rec);
-            sink.on_reply(&put("a/b", b"first", None));
-            sink.on_reply(&put("a/b", b"second", None));
+            sink.on_reply(&put("a/b", b"first", None).record());
+            sink.on_reply(&put("a/b", b"second", None).record());
             sink.on_final(1);
         }
         assert_eq!(
@@ -1508,48 +1281,21 @@ mod consolidating_sink_tests {
         );
     }
 
-    /// A view that states its stamp as parts alone, as a reply read where it lies does, is
+    /// A record that states its stamp as parts alone, as a reply read where it lies does, is
     /// consolidated by that stamp and kept with it.
     #[test]
-    fn a_view_that_states_its_stamp_as_parts_is_ordered_and_kept_by_it() {
-        struct PartsOnly {
-            payload: &'static [u8],
-            time: u64,
-        }
-        impl ReplyView for PartsOnly {
-            fn rid(&self) -> crate::wire_id::RequestId {
-                1
-            }
-            fn keyexpr(&self) -> &str {
-                "a/b"
-            }
-            fn kind(&self) -> ReplyKind {
-                ReplyKind::Put
-            }
-            fn payload(&self) -> &[u8] {
-                self.payload
-            }
-            fn err_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
-                None
-            }
-            fn timestamp_parts(&self) -> Option<crate::reply_stage::TimestampParts<'_>> {
-                Some(crate::reply_stage::TimestampParts {
-                    time: self.time,
-                    zid: &[7],
-                })
+    fn a_record_that_states_its_stamp_as_parts_is_ordered_and_kept_by_it() {
+        fn parts(payload: &'static [u8], time: u64) -> ReplyRef<'static> {
+            ReplyRef {
+                timestamp: Some(crate::reply_stage::TimestampParts { time, zid: &[7] }),
+                ..ReplyRef::new(1, "a/b", ReplyKind::Put, payload)
             }
         }
         let mut rec = Recorder::default();
         {
             let mut sink = ConsolidatingSink::new(ConsolidationMode::Latest, &mut rec);
-            sink.on_reply(&PartsOnly {
-                payload: b"new",
-                time: 20,
-            });
-            sink.on_reply(&PartsOnly {
-                payload: b"old",
-                time: 10,
-            });
+            sink.on_reply(&parts(b"new", 20));
+            sink.on_reply(&parts(b"old", 10));
             sink.on_final(1);
         }
         assert_eq!(
@@ -1557,14 +1303,11 @@ mod consolidating_sink_tests {
             alloc::vec![("a/b".to_string(), b"new".to_vec())],
             "the ts=10 arrival is stale by its parts"
         );
-        let kept = InboundReply::from_view(&PartsOnly {
-            payload: b"x",
-            time: 5,
-        });
+        let kept = InboundReply::from_record(&parts(b"x", 5));
         assert_eq!(
-            kept.timestamp_parts(),
+            kept.record().timestamp,
             Some(crate::reply_stage::TimestampParts { time: 5, zid: &[7] }),
-            "a retained reply keeps the stamp its view stated"
+            "a retained reply keeps the stamp its record stated"
         );
     }
 
@@ -1588,8 +1331,8 @@ mod consolidating_sink_tests {
             let mut rec = Recorder::default();
             {
                 let mut sink = ConsolidatingSink::new(ConsolidationMode::Latest, &mut rec);
-                sink.on_reply(&put("a/b", first.0, first.1));
-                sink.on_reply(&put("a/b", second.0, second.1));
+                sink.on_reply(&put("a/b", first.0, first.1).record());
+                sink.on_reply(&put("a/b", second.0, second.1).record());
                 sink.on_final(1);
             }
             assert_eq!(
@@ -1624,10 +1367,10 @@ mod consolidating_sink_tests {
         }
 
         impl ReplySink for StackRecorder<'_> {
-            fn on_reply(&mut self, reply: &dyn ReplyView) {
+            fn on_reply(&mut self, reply: &ReplyRef<'_>) {
                 self.delivered.replies.push((
-                    reply.payload().to_vec(),
-                    reply.ts_stack().cloned(),
+                    reply.payload.to_vec(),
+                    reply.ts_stack.cloned(),
                     self.arrivals.load(Ordering::SeqCst),
                 ));
             }
@@ -1683,8 +1426,8 @@ mod consolidating_sink_tests {
                     },
                 )
                 .with_arrival(Some(node(&arrivals)));
-                sink.on_reply(&stamped(put("a", b"one", Some(ts(1))), true));
-                sink.on_reply(&stamped(put("b", b"two", Some(ts(2))), true));
+                sink.on_reply(&stamped(put("a", b"one", Some(ts(1))), true).record());
+                sink.on_reply(&stamped(put("b", b"two", Some(ts(2))), true).record());
                 // Nothing is delivered yet, and both arrivals are already recorded.
                 assert_eq!(arrivals.load(Ordering::SeqCst), 2);
                 sink.on_final(1);
@@ -1730,7 +1473,7 @@ mod consolidating_sink_tests {
                     },
                 )
                 .with_arrival(Some(node(&arrivals)));
-                sink.on_reply(&stamped(put("a", b"local", None), false));
+                sink.on_reply(&stamped(put("a", b"local", None), false).record());
             }
             let stack = delivered.replies[0].1.as_ref().unwrap();
             assert_eq!(flags(stack), alloc::vec![point::SEND, point::RECEIVE]);
@@ -1749,8 +1492,8 @@ mod consolidating_sink_tests {
                     },
                 )
                 .with_arrival(Some(node(&arrivals)));
-                sink.on_reply(&stamped(put("a", b"new", Some(ts(9))), true));
-                sink.on_reply(&stamped(put("a", b"old", Some(ts(1))), true));
+                sink.on_reply(&stamped(put("a", b"new", Some(ts(9))), true).record());
+                sink.on_reply(&stamped(put("a", b"old", Some(ts(1))), true).record());
             }
             assert_eq!(delivered.replies.len(), 1, "the stale reply is dropped");
             assert_eq!(
@@ -1773,7 +1516,7 @@ mod consolidating_sink_tests {
                     },
                 )
                 .with_arrival(Some(node(&arrivals)));
-                sink.on_reply(&stamped(err("a", b"boom"), true));
+                sink.on_reply(&stamped(err("a", b"boom"), true).record());
             }
             let stack = delivered.replies[0].1.as_ref().unwrap();
             assert_eq!(
@@ -1795,7 +1538,7 @@ mod consolidating_sink_tests {
                     },
                 )
                 .with_arrival(Some(node(&arrivals)));
-                sink.on_reply(&put("a", b"plain", Some(ts(1))));
+                sink.on_reply(&put("a", b"plain", Some(ts(1))).record());
                 sink.on_final(1);
             }
             assert_eq!(arrivals.load(Ordering::SeqCst), 0);
@@ -1814,11 +1557,57 @@ mod consolidating_sink_tests {
                         arrivals: Arc::clone(&arrivals),
                     },
                 );
-                sink.on_reply(&stamped(put("a", b"one", Some(ts(1))), true));
+                sink.on_reply(&stamped(put("a", b"one", Some(ts(1))), true).record());
                 sink.on_final(1);
             }
             let stack = delivered.replies[0].1.as_ref().unwrap();
             assert_eq!(flags(stack), alloc::vec![point::SEND]);
         }
+    }
+}
+
+#[cfg(all(test, feature = "link-peer"))]
+mod link_peer_tests {
+    use super::*;
+    use crate::session_zid::SessionZid;
+
+    fn node(last: u8) -> SessionZid {
+        SessionZid::new(&[0xc7, last]).expect("a zid")
+    }
+
+    /// A reply's record carries the link's peer its engine states and is the record it was
+    /// otherwise; a record its producer built names none. Turned red by `ReplyRef::new` naming a
+    /// peer, or by a field the struct update does not carry over.
+    #[test]
+    fn a_reply_record_carries_the_link_peer_its_engine_states() {
+        let base = ReplyRef {
+            encoding: Some((3, None)),
+            attachment: Some(b"att"),
+            ..ReplyRef::new(7, "a/b", ReplyKind::Put, b"answer")
+        };
+        assert_eq!(base.link_peer, None, "the tables name no link's peer");
+        let linked = ReplyRef {
+            link_peer: Some(node(3)),
+            ..base
+        };
+        assert_eq!(linked.link_peer, Some(node(3)));
+        assert_eq!(
+            (linked.rid, linked.keyexpr, linked.kind, linked.payload),
+            (7, "a/b", ReplyKind::Put, &b"answer"[..])
+        );
+        assert_eq!(linked.attachment, Some(&b"att"[..]));
+        assert_eq!(linked.encoding, Some((3, None)));
+    }
+
+    /// A reply that hides its timestamp keeps its link's peer, as it keeps every part that is not
+    /// the timestamp.
+    #[cfg(feature = "storage-profile")]
+    #[test]
+    fn a_reply_with_its_timestamp_hidden_keeps_its_link_peer() {
+        let linked = ReplyRef {
+            link_peer: Some(node(4)),
+            ..ReplyRef::new(7, "a/b", ReplyKind::Put, b"answer")
+        };
+        assert_eq!(linked.without_timestamp().link_peer, Some(node(4)));
     }
 }

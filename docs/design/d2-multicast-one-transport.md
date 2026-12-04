@@ -329,16 +329,20 @@ measured by main at its tip against section 7. Estimates are of the twin's loade
 bodies of section 1 (all of them, not the job's share alone); Ir estimates are
 `multicast-parity.md`'s where a step is its MP.
 
-### 8.1 What the lane holds (2026-12-03)
+### 8.1 What the lane holds (2026-12-04)
 
-None of the lane's commits is on main (Change-Id against `origin/main` `ab0226c5d6`). On the lane,
-merged with `ab0226c5d6`:
+D2-1 and D2-2 are on main, and D2-7's posix half's first commit. D2-3, D2-4a and D2-4b are on the lane,
+D2-4a in the commit that writes its row:
 
 | step | commits | state |
 |---|---|---|
 | D2-1 | `1cd31bf2a1` the refusals, `0c8e97d5f1` the capability, `babdbae166` its generated outputs | done; the generated statement vectors are written again on the merge with main (`wz_config.py --write`) |
 | D2-2, first half | `fdf6fad0e6` | `GroupTable` is `GroupCarrier`; without the switch it holds one row and its walks read that row alone, the walks of a row for each group are `engine/group_faces.rs` behind the switch, `GROUP_FACES` is one, and a group session counts no face, link slot, wait or buffer for `max_faces` (`arena::faces_beside`) |
-| D2-2, second half | | not begun: the carrier as one value fixed at open (2.1), the two-phase join (2.7) |
+| D2-2, second half | `2140746971` the group's send state built in its row, `0d70e4eb7e` the join before the face | done; the carrier is the table of groups specialised to one row at `GROUP_PLACE`, `joins_groups` fixed at open (2.1), the join prepared before it is made (2.7) |
+| D2-3 | `67576ffa37` | the carrier's read (2.3): a group session's read turns the row at `GROUP_PLACE` alone (`CoopEngine::group_read`), waiting in the group's receive where its half waits there and otherwise on the group's input; no pass over the rows, no walk of them and no row's kind read. Without the switch the links' wait has no group arm (`awaited_alone`), a pass's walk turns no group's row, and a row's turn reads no group arm; the group's row is turned by one body (`group_row_turn`) in both switch states |
+| D2-4a | `60e2554979` | one holder of the group's transmit state: the row keeps `GroupTxCore` in place and every send, JOIN, reply and batch window reaches it there (`InRow`, the engine's handle on what the row keeps); the session shell's second handle on it (`GroupTxStage`), its pump's object over it (`GroupTxAnswers`, `PumpTx::Shared`), the cells it shared with its holder (`JoinCells`, `GroupShared`, the seed's `with_shared` and `with_tx_stage`) and the shell's `resource-snapshot` meter are gone; the join's JOIN ask and meter are the face's own cells (`FaceCells`) |
+| D2-4b | `2800f6cd6f` the hold out of the preset, this row's commit the one send call | a group's put is sent by one call for each hold of the group row's place, which leaves the row due itself where the send left a frame held (`group_leg_held`), and the carrier's one caller takes the leg in; a build without `multicast-send-hold`, as the zenoh-pico preset is (`configs/zenoh-pico_defconfig`), asks nothing of a hold: the driver's trait has no held answers, its deque is not built, and the transmit state answers none held as a constant, so a full socket is waited on inside the send as zenoh-pico's group send blocks on its socket |
+| D2-7, posix half | `e86691f349` the link's two sockets laid from one plan, this row's commit the fixed-memory node's | a group link's interface, sender address and egress are read of the host once (`LinkPlan`) and both sockets stand on that interface, as zenoh-pico's POSIX link stands on the one it names (`udp_multicast_posix.c` @ `__get_ip_from_iface`); `Plan::fill_unspecified` is gone from `wz-runtime-posix`. The plan holds no heap (its `#join=` groups are the locator's row, read where it lies), so the fixed-memory node lays its group by it too (`lay_link`, `GroupSockets::laid`) and its routing-first join with a second walk of the host's interfaces is gone (`join_by_routing_or_first_interface`, `net::multicast_interface`, `PosixGroupTransport`); Winsock's `GroupSockets::join` is the Windows lane's |
 
 Main read the lane's tip of 12-02 (`fdf6fad0e6`) against its base `0e84586930`: twin -2,907 B
 (session -1,334, multicast -784, tasks -589, collections -404, codec +131, the rest within +-80);

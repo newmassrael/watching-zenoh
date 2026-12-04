@@ -507,7 +507,7 @@ impl<R: SessionRuntime, T: TimeSource> Publisher<R, T> {
             obs.with_parts(|app, face| {
                 app.admits_matching_listener().then(|| {
                     app.remote_subscribers.declare_matching_listener_seeded(
-                        &*face.remote_subscribers,
+                        face.remote_subscribers.shared(),
                         criterion,
                         local,
                         sink,

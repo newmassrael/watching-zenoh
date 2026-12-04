@@ -35,7 +35,7 @@
 //!   - Trust-class gating, io_uring path, pool-slot zero-copy
 //!     borrows (all deferred per docs/runtime-crate-tokio.md).
 
-use sce_forge_runtime::codec::{Bounded, Heap, SceCursor};
+use sce_forge_runtime::codec::{Heap, SceCursor};
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
@@ -95,14 +95,14 @@ async fn echo_demo_msg_put_round_trip() {
         // Construct + encode a known MsgPut.
         let original = MsgPut {
             header: MID_Z_PUT,
-            timestamp: None,
-            encoding: None,
+            timestamp: Default::default(),
+            encoding: Default::default(),
             extensions_has_0x12: MsgPutExtensionsHas0x12::NotHas0x12 {
                 extensions: None,
-                payload: Bounded::new(PAYLOAD).unwrap(),
+                payload: wz_codecs::Bytes::try_from(PAYLOAD).unwrap(),
             },
-            payload_len: Some(5),
-            slice_count: None,
+            payload_len: Some(5).into(),
+            slice_count: Default::default(),
         };
         let bytes = original.encode_to_vec();
         driver
@@ -128,7 +128,11 @@ async fn echo_demo_msg_put_round_trip() {
     else {
         panic!("the inline layout, not a sliced one");
     };
-    assert_eq!(payload.as_bytes().into_inner(), PAYLOAD, "payload bytes");
+    assert_eq!(
+        payload.as_bytes().into_inner().as_slice(),
+        PAYLOAD,
+        "payload bytes"
+    );
     assert!(
         received.timestamp.is_none() && received.encoding.is_none() && extensions.is_none(),
         "no flags decoded"

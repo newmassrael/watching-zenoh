@@ -101,7 +101,7 @@ use wz_runtime_tokio::observer::ApplicationLayerObserver;
 use wz_runtime_tokio::qos::Priority;
 use wz_runtime_tokio::query_sink::{QueryRef, ReplyOut};
 use wz_runtime_tokio::reply::ReplyHandle;
-use wz_runtime_tokio::reply_sink::ReplyView;
+use wz_runtime_tokio::reply_sink::ReplyRef;
 use wz_runtime_tokio::runtime_impl::{TokioRuntime, TokioTime};
 use wz_runtime_tokio::session::OfferWatch;
 #[cfg(any(
@@ -129,7 +129,7 @@ use wz_runtime_tokio::session_glue::{
     new_session_actions, BoxedLinkDriver, IterationEvent, LinkSendOutcome, OutboundKeyGate,
     SessionLinkActions, SessionZid,
 };
-use wz_runtime_tokio::sink::SampleView;
+use wz_runtime_tokio::sink::SampleRef;
 use wz_runtime_tokio::sync::PlainMutex as WzMutex;
 use wz_runtime_tokio::Reliability;
 use wz_session_core::admission_retry::{AdmissionRetry, Offered, RetryPasses};
@@ -192,7 +192,21 @@ pub type LivelinessSink =
 
 /// One leg of a get, as this registry's sessions call it: dropped at the leg's end. A leg over a
 /// port's get ([`wz_capi_port::ReplyCallback`], one a get) is made by [`SharedSession::face_leg`].
-pub type ReplyCallback = Box<dyn FnMut(&dyn ReplyView) + Send + 'static>;
+pub type ReplyCallback = Box<dyn FnMut(&ReplyRef<'_>) + Send + 'static>;
+
+/// What every leg of a get calls ([`SharedSession::face_leg`]): the get's one callback, held by
+/// itself or with the get's place among the session's pending gets
+/// (`crate::pending_gets::PlacedGet`).
+pub trait LegCallback: Send + Sync + 'static {
+    /// Hand `reply` to the get's callback.
+    fn hand(&self, reply: &ReplyRef<'_>);
+}
+
+impl LegCallback for wz_capi_port::ReplyCallback {
+    fn hand(&self, reply: &ReplyRef<'_>) {
+        self.call(reply);
+    }
+}
 
 /// The port's callback `sink` as a per-face factory, as [`face_sink`] makes a subscriber's, and
 /// what tells when it is let go of. Each call is a delivery of the session of `deliveries`. Each
@@ -233,7 +247,7 @@ pub(crate) fn face_liveliness_sink(
 /// C closure of this ABI is: a face's session calls it from the dispatch that matched it, with no
 /// deferred cell between its row and the call.
 pub type SubscriberSink =
-    Arc<dyn Fn() -> Box<dyn Fn(&dyn SampleView) + Send + Sync + 'static> + Send + Sync>;
+    Arc<dyn Fn() -> Box<dyn Fn(&SampleRef<'_>) + Send + Sync + 'static> + Send + Sync>;
 
 /// The port's callback `sink` as a per-face factory: each face's callback calls the one sink
 /// through a shared borrow, as a delivery of the session of `deliveries`, and the sink is let go
@@ -247,7 +261,7 @@ pub(crate) fn face_sink(
     let sink = Arc::new(sink);
     let factory: SubscriberSink = Arc::new(move || {
         let sink = Arc::clone(&sink);
-        Box::new(move |sample: &dyn SampleView| {
+        Box::new(move |sample: &SampleRef<'_>| {
             deliveries.within(|| sink.call(sample));
         })
     });
@@ -1262,7 +1276,7 @@ impl QueryLeg<'_> {
         &self,
         keyexpr: &str,
         opts: QueryOptions,
-        on_reply: impl FnMut(&dyn ReplyView) + Send + 'static,
+        on_reply: impl FnMut(&ReplyRef<'_>) + Send + 'static,
     ) -> Result<ReplyHandle, QueryAliasError> {
         let opts = opts.with_allowed_destination(self.locality());
         match self {
@@ -1283,7 +1297,7 @@ impl QueryLeg<'_> {
         keyexpr: &str,
         wire: &WireKey,
         opts: QueryOptions,
-        on_reply: impl FnMut(&dyn ReplyView) + Send + 'static,
+        on_reply: impl FnMut(&ReplyRef<'_>) + Send + 'static,
     ) -> Result<ReplyHandle, QueryAliasError> {
         // A face's link names the key as its own key-wire form says.
         let linked = match self {
@@ -1313,7 +1327,7 @@ impl QueryLeg<'_> {
         keyexpr: &str,
         opts: QueryOptions,
         value: &wz_session_core::extshm::ShmSendHandle,
-        on_reply: impl FnMut(&dyn ReplyView) + Send + 'static,
+        on_reply: impl FnMut(&ReplyRef<'_>) + Send + 'static,
     ) -> Result<ReplyHandle, QueryAliasError> {
         let opts = opts.with_allowed_destination(self.locality());
         match self {
@@ -1420,7 +1434,7 @@ impl Drop for ReceivingFrom {
 /// face's dispatch offers is the session's own, from `local`. A run that does not log
 /// `wz::routing` at debug pays a level check a sample.
 fn reception_watch(node: [u8; 16]) -> OfferWatch {
-    Arc::new(move |sample: &dyn SampleView| {
+    Arc::new(move |sample: &SampleRef<'_>| {
         if !wz_runtime_tokio::route_tracing() {
             return;
         }
@@ -1428,8 +1442,8 @@ fn reception_watch(node: [u8; 16]) -> OfferWatch {
             wz_runtime_tokio::route_trace(format_args!(
                 "peer {} receives from {from}: key={} ts={}",
                 zid_text(&node),
-                sample.keyexpr(),
-                wz_runtime_tokio::TimestampText(sample.timestamp()),
+                sample.keyexpr,
+                wz_runtime_tokio::TimestampText(sample.timestamp_hint().as_ref()),
             ));
         });
     })
@@ -1695,85 +1709,6 @@ enum Admission {
     /// The new link is the one to keep: the face `0` is closed and removed, and the new one
     /// takes its place.
     Replace(u64),
-}
-
-/// What a connectivity listener has been told is up, so that each transport or link is reported
-/// up once and down once, whichever way the listener learns of it.
-///
-/// A listener learns of a transport twice when its history is asked for: the engine tells it of
-/// the faces from the moment the watch is made, and the history lists the faces that are open
-/// when it looks. A face that comes up between the two is in both. Counted as two, it makes an
-/// observer that waits for `n` transports stop at `n - 1` (upstream's regions test, scenario 7,
-/// waits for three peers of a router and was let through with two, which started its
-/// publications before the third peer was linked). Upstream makes the watch and the listing one
-/// step; the engines here take them as two, so the listener keeps the state that makes the order
-/// between them not matter: a face already told up is not told up again. A down is always told:
-/// it comes from the watch alone, so it cannot be told twice, and a listener declared without
-/// history was never told of the faces that were up before it, which still go down for it.
-pub struct FaceLedger<K>(StdMutex<Vec<K>>);
-
-impl<K: PartialEq + Clone> FaceLedger<K> {
-    /// A ledger that has been told of nothing.
-    pub fn new() -> Self {
-        Self(StdMutex::new(Vec::new()))
-    }
-
-    /// Whether `key` is newly up, and so is to be told.
-    pub fn up(&self, key: &K) -> bool {
-        let mut told = self
-            .0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if told.contains(key) {
-            return false;
-        }
-        told.push(key.clone());
-        true
-    }
-
-    /// Forget `key`, which is down: it is told up again if it comes back. Always `true`, a down
-    /// being told whether or not the listener was told of the face coming up.
-    pub fn down(&self, key: &K) -> bool {
-        let mut told = self
-            .0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(at) = told.iter().position(|held| held == key) {
-            told.swap_remove(at);
-        }
-        true
-    }
-}
-
-impl<K: PartialEq + Clone> Default for FaceLedger<K> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-#[cfg(test)]
-mod face_ledger_tests {
-    use super::FaceLedger;
-
-    /// A face that is in the history and is also told live is reported once. This test fails
-    /// (the observer counts the face twice) when a listener reports without the ledger.
-    #[test]
-    fn a_face_told_by_the_history_and_by_the_watch_is_reported_once() {
-        let told = FaceLedger::new();
-        assert!(told.up(&7), "the history lists the face: reported");
-        assert!(!told.up(&7), "the watch tells of the same face: not again");
-        assert!(told.down(&7), "it goes down: reported");
-        assert!(told.up(&7), "it comes up again: reported again");
-    }
-
-    /// A listener without history is told of no face that was up before it, and still of its
-    /// going down; the face that comes back is told up as a new one.
-    #[test]
-    fn a_down_for_a_face_never_told_up_is_reported() {
-        let told = FaceLedger::<u8>::new();
-        assert!(told.down(&1));
-        assert!(told.up(&1));
-    }
 }
 
 /// What the first half of `SharedSession::face_up` leaves for the second: the faces the gossip
@@ -2280,7 +2215,7 @@ mod no_liveliness_tables {
                 SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
             )
             .expect("test host entropy");
-            let no_op: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+            let no_op: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
             let id = shared
                 .port_subscriber("wz/no-live/sub".to_owned(), Locality::Any, no_op)
                 .expect("an id is free");
@@ -2416,7 +2351,9 @@ struct DeclWatchEntry {
     /// watch's listener on each face as its sink is.
     key: Option<Arc<str>>,
     /// Shared by the watch's listener on each face, so it is let go of with the last of them.
-    sink: Arc<DeclWatchSink>,
+    sink: Arc<Released<DeclWatchSink>>,
+    /// What tells when the sink has been let go of, which the watch's undeclaration waits for.
+    release: SinkRelease,
 }
 
 /// Whether this build hears the peers' declarations of `plane`: the runtime's registry of that
@@ -2462,7 +2399,7 @@ fn install_decl_watch(
     session: &TokioSession,
     plane: DeclPlane,
     key: Option<&Arc<str>>,
-    sink: &Arc<DeclWatchSink>,
+    sink: &Arc<Released<DeclWatchSink>>,
 ) -> Option<DeclListener> {
     let sink = Arc::clone(sink);
     let key = key.map(Arc::clone);
@@ -3180,6 +3117,16 @@ pub struct SharedSession {
     /// faces' holders hold it weakly, so a keep the program never releases goes with the session.
     #[cfg(feature = "queryable")]
     pub(crate) kept_queries: Arc<wz_capi_port::HeldSlab<crate::engine_port::FaceKept>>,
+    /// The gets the session asked for itself that still hold their callback, which its close ends and joins
+    /// ([`SharedSession::end_live_gets`]).
+    pub(crate) live_gets: Arc<crate::live_gets::LiveGets>,
+    /// The queries the session holds pending, at most as many as its ABI states
+    /// (`OpenStance::pending_gets`).
+    #[cfg(feature = "query")]
+    pub(crate) pending_queries: Arc<crate::pending_gets::PendingGets>,
+    /// The liveliness snapshots the session holds pending, likewise.
+    #[cfg(feature = "liveliness-get")]
+    pub(crate) pending_liveliness_gets: Arc<crate::pending_gets::PendingGets>,
     /// The periodic jobs a C ABI started on the session ([`wz_capi_port::Tickers::start_ticker`]), each a
     /// task of the `net` runtime that ends when its entry leaves the table. Dropped with the
     /// session, so a job outlives neither it nor its `stop_ticker`. Only the advanced plane
@@ -3337,6 +3284,9 @@ pub struct SessionResources {
     /// every face session is handed for its link (`shared-key-ids`).
     #[cfg(feature = "shared-key-ids")]
     pub key_ids: KeyIdPlan,
+    /// The most gets of each kind the node holds pending at once, as the calling ABI states them
+    /// (`OpenStance::pending_gets`): a get past it is refused before it is asked.
+    pub pending_gets: crate::pending_gets::PendingGetBounds,
 }
 
 /// The key ids a node holds and the key-wire form of each of its faces (`shared-key-ids`): the
@@ -3460,6 +3410,7 @@ impl SessionResources {
             session_limits: SessionLimits::defaults(),
             #[cfg(feature = "shared-key-ids")]
             key_ids: KeyIdPlan::none(session_policy.key_wire_form()),
+            pending_gets: crate::pending_gets::PendingGetBounds::UNBOUNDED,
         }
     }
 }
@@ -3612,6 +3563,11 @@ impl SharedSession {
             session_limits,
             #[cfg(feature = "shared-key-ids")]
             key_ids,
+            #[cfg(any(feature = "query", feature = "liveliness-get"))]
+            pending_gets,
+            // A build that asks no get holds none pending.
+            #[cfg(not(any(feature = "query", feature = "liveliness-get")))]
+                pending_gets: _,
         } = resources;
         // Built over the node's own wire zid, before `zid` is moved into the plane's params.
         // A zid the graph cannot hold (empty or all zero) leaves the node not gossiping rather
@@ -3768,6 +3724,13 @@ impl SharedSession {
             face_record: Arc::new(wz_capi_port::face_record::FaceRecord::new()),
             #[cfg(feature = "queryable")]
             kept_queries: Arc::new(wz_capi_port::HeldSlab::new()),
+            live_gets: Arc::default(),
+            #[cfg(feature = "query")]
+            pending_queries: crate::pending_gets::PendingGets::new(pending_gets.queries),
+            #[cfg(feature = "liveliness-get")]
+            pending_liveliness_gets: crate::pending_gets::PendingGets::new(
+                pending_gets.liveliness_gets,
+            ),
             #[cfg(feature = "advanced")]
             tickers: StdMutex::new(BTreeMap::new()),
             #[cfg(feature = "advanced")]
@@ -4013,7 +3976,7 @@ impl SharedSession {
             let got = session.liveliness_get(
                 wz_session_core::wz_root::LINK_BARRIER_KEY,
                 opts,
-                |_view: &dyn ReplyView| {},
+                |_view: &ReplyRef<'_>| {},
                 move |_id| {
                     let _ = answered.send(());
                 },
@@ -4055,15 +4018,28 @@ impl SharedSession {
     /// A leg this registry calls over the port's one `callback` of a get, each call a delivery of
     /// this session: the leg holds a count of the callback, which the registry counts its legs
     /// by, as each face asks its own query; the get's callback goes with the last count.
-    pub fn face_leg(&self, callback: &Arc<wz_capi_port::ReplyCallback>) -> ReplyCallback {
+    pub fn face_leg<C: LegCallback>(&self, callback: &Arc<C>) -> ReplyCallback {
         let deliveries = self.deliveries;
         let callback = Arc::clone(callback);
-        Box::new(move |reply: &dyn ReplyView| deliveries.within(|| callback.call(reply)))
+        Box::new(move |reply: &ReplyRef<'_>| deliveries.within(|| callback.hand(reply)))
     }
 
     /// The mark of this session's deliveries, which each callback it mints enters.
     pub(crate) fn deliveries(&self) -> Deliveries {
         self.deliveries
+    }
+
+    /// End every get the session asked for itself that still stands, a get a query the program
+    /// keeps holds open among them, so its end is handed out now and once, then return once no
+    /// call or end of one runs on another thread past the close, as the cooperative engine's close
+    /// ends its gets and joins their calls; the join at once inside a callback of this session,
+    /// where the call waited for could be the caller's own.
+    pub(crate) fn end_live_gets(&self) {
+        #[cfg(any(feature = "query", feature = "liveliness-get"))]
+        self.live_gets.end_all();
+        if !wz_capi_port::EngineDeliveries::delivers_here(&self.deliveries) {
+            self.live_gets.join();
+        }
     }
 
     /// Wake the local plane's drain. Call after staging anything on it.
@@ -6553,7 +6529,7 @@ impl SharedSession {
     pub fn answer_liveliness_get_locally(
         &self,
         keyexpr: &str,
-        mut reply: impl FnMut(&dyn ReplyView),
+        mut reply: impl FnMut(&ReplyRef<'_>),
     ) -> usize {
         if !self.liveliness_to_self {
             return 0;
@@ -6566,15 +6542,12 @@ impl SharedSession {
             .map(|token| token.keyexpr.clone())
             .collect();
         for key in &found {
-            reply(&wz_session_core::reply_sink::BorrowedReply {
-                rid: 0,
-                keyexpr: key,
-                kind: wz_runtime_tokio::reply_sink::ReplyKind::Put,
-                payload: &[],
-                err_encoding: None,
-                attachment: None,
-                put_encoding: None,
-            });
+            reply(&wz_session_core::reply_sink::ReplyRef::new(
+                0,
+                key,
+                wz_runtime_tokio::reply_sink::ReplyKind::Put,
+                &[],
+            ));
         }
         found.len()
     }
@@ -6627,7 +6600,7 @@ impl SharedSession {
             let got = session.liveliness_get(
                 keyexpr.to_owned(),
                 opts,
-                move |view: &dyn wz_session_core::reply_sink::ReplyView| reply(view),
+                move |view: &wz_session_core::reply_sink::ReplyRef<'_>| reply(view),
                 |_id| {},
             );
             // The interest id this face registered under, recorded so a later cancel can
@@ -8349,6 +8322,7 @@ impl SharedSession {
         }
         guard.last_decl_watch_id = guard.last_decl_watch_id.wrapping_add(1);
         let id = guard.last_decl_watch_id;
+        let (sink, release) = Released::new(sink, self.deliveries());
         let sink = Arc::new(sink);
         for face in guard.faces.values_mut() {
             if let Some(listener) = install_decl_watch(&face.session, plane, key.as_ref(), &sink) {
@@ -8364,13 +8338,17 @@ impl SharedSession {
             plane,
             key,
             sink,
+            release,
         });
         Ok(id)
     }
 
     /// Stop the C declaration watch `id`: no face that comes up is given it, and each face's
     /// listener is undeclared, so no event staged and not yet handed over reaches the sink. The
-    /// sink is let go of outside the lock. `false` when no watch was declared under `id`.
+    /// sink is let go of outside the lock, and this returns once its last call ended and its drop
+    /// ran, unless this thread delivers for the session now ([`SinkRelease::wait`]), as
+    /// zenoh-pico's undeclaration waits for its closure's dropper. `false` when no watch was
+    /// declared under `id`.
     #[cfg(any(
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
@@ -8392,7 +8370,10 @@ impl SharedSession {
             listener.undeclare();
         }
         let found = entry.is_some();
-        drop(entry);
+        if let Some(DeclWatchEntry { sink, release, .. }) = entry {
+            drop(sink);
+            release.wait();
+        }
         found
     }
 
@@ -9260,7 +9241,7 @@ impl SharedSession {
             retraction,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin,
-                sink: wz_capi_port::SubscriberSink::shared(move |sample: &dyn SampleView| {
+                sink: wz_capi_port::SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     callback(sample)
                 }),
             },
@@ -9591,7 +9572,7 @@ mod matching_aggregate_tests {
                 None,
                 wz_capi_port::EntityOrder::Subscriber {
                     allowed_origin: wz_session_core::locality::Locality::Any,
-                    sink: wz_capi_port::SubscriberSink::shared(|_sample: &dyn SampleView| {}),
+                    sink: wz_capi_port::SubscriberSink::shared(|_sample: &SampleRef<'_>| {}),
                 },
             )
         };
@@ -9771,14 +9752,14 @@ mod matching_aggregate_tests {
                 None,
                 wz_capi_port::EntityOrder::Subscriber {
                     allowed_origin: Locality::Any,
-                    sink: wz_capi_port::SubscriberSink::shared(|_sample: &dyn SampleView| {}),
+                    sink: wz_capi_port::SubscriberSink::shared(|_sample: &SampleRef<'_>| {}),
                 },
             )
         };
         let next = shared.lock().node_ids.next();
         assert_eq!(declare(&shared), Err(Refusal::KeyHoldsFull));
         // The registry's door, the declaration named by the retraction alone.
-        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
         assert_eq!(
             shared.port_subscriber_on_links(
                 "wz/full/x".to_owned(),
@@ -9868,7 +9849,7 @@ mod matching_aggregate_tests {
                 },
                 None,
                 wz_capi_port::ReplyCallback::shared(
-                    move |_view: &dyn wz_session_core::reply_sink::ReplyView| {
+                    move |_view: &wz_session_core::reply_sink::ReplyRef<'_>| {
                         let _ = &gone;
                     },
                 ),
@@ -9895,7 +9876,7 @@ mod matching_aggregate_tests {
         )
         .expect("test host entropy");
         shared.lock().node_ids.hand_out_from(Some(u32::MAX));
-        let no_op: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+        let no_op: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
 
         let last = shared
             .port_subscriber("wz/ids/last".to_owned(), Locality::Any, no_op.clone())
@@ -10003,7 +9984,7 @@ mod matching_aggregate_tests {
             sink,
             true,
         );
-        let no_op: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+        let no_op: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
 
         // A remote-only subscriber is no session-local match.
         let remote_sub = shared
@@ -10063,7 +10044,7 @@ mod matching_aggregate_tests {
             sink,
             true,
         );
-        let no_op: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+        let no_op: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
         let local_sub = shared
             .port_subscriber("wz/local/a".to_owned(), Locality::Any, no_op)
             .expect("a session with ids left declares");
@@ -10149,10 +10130,10 @@ mod matching_aggregate_tests {
         let sink_log = seen.clone();
         let sink: SubscriberSink = Arc::new(move || {
             let log = sink_log.clone();
-            Box::new(move |sample: &dyn SampleView| {
+            Box::new(move |sample: &SampleRef<'_>| {
                 log.lock()
                     .expect("test mutex")
-                    .push(sample.payload().to_vec());
+                    .push(sample.payload.to_vec());
             })
         });
         shared.port_subscriber("wz/no/face".to_owned(), Locality::Any, sink);
@@ -10229,7 +10210,7 @@ mod matching_aggregate_tests {
         let sink_hits = hits.clone();
         let sink: SubscriberSink = Arc::new(move || {
             let hits = sink_hits.clone();
-            Box::new(move |_sample: &dyn SampleView| {
+            Box::new(move |_sample: &SampleRef<'_>| {
                 *hits.lock().expect("test mutex") += 1;
             })
         });
@@ -10270,10 +10251,10 @@ mod matching_aggregate_tests {
         let sink_log = seen.clone();
         let sink: SubscriberSink = Arc::new(move || {
             let log = sink_log.clone();
-            Box::new(move |sample: &dyn SampleView| {
+            Box::new(move |sample: &SampleRef<'_>| {
                 log.lock()
                     .expect("test mutex")
-                    .push(sample.payload().to_vec());
+                    .push(sample.payload.to_vec());
             })
         });
         shared.port_subscriber("wz/alias/target".to_owned(), Locality::Any, sink);
@@ -10351,10 +10332,10 @@ mod matching_aggregate_tests {
         let sink_log = seen.clone();
         let sink: SubscriberSink = Arc::new(move || {
             let log = sink_log.clone();
-            Box::new(move |sample: &dyn SampleView| {
+            Box::new(move |sample: &SampleRef<'_>| {
                 log.lock()
                     .expect("test mutex")
-                    .push(sample.payload().to_vec());
+                    .push(sample.payload.to_vec());
             })
         });
         shared.port_subscriber("wz/plain/target".to_owned(), Locality::Any, sink);
@@ -10611,7 +10592,7 @@ mod matching_aggregate_tests {
 
         // A put this node's own subscriber wants steps aside, sending nothing: its filter counts
         // the session's own entities, so the subscriber is a match.
-        let sink: SubscriberSink = Arc::new(|| Box::new(move |_sample: &dyn SampleView| {}));
+        let sink: SubscriberSink = Arc::new(|| Box::new(move |_sample: &SampleRef<'_>| {}));
         shared.port_subscriber("wz/plain/filtered".to_owned(), Locality::Any, sink);
         let local_filter = shared
             .declare_write_filter(
@@ -10654,7 +10635,7 @@ mod matching_aggregate_tests {
         let sink_hits = hits.clone();
         let sink: SubscriberSink = Arc::new(move || {
             let hits = sink_hits.clone();
-            Box::new(move |_sample: &dyn SampleView| {
+            Box::new(move |_sample: &SampleRef<'_>| {
                 *hits.lock().expect("test mutex") += 1;
             })
         });
@@ -10698,7 +10679,7 @@ mod matching_aggregate_tests {
         let sink_hits = hits.clone();
         let sink: SubscriberSink = Arc::new(move || {
             let hits = sink_hits.clone();
-            Box::new(move |_sample: &dyn SampleView| {
+            Box::new(move |_sample: &SampleRef<'_>| {
                 *hits.lock().expect("test mutex") += 1;
             })
         });
@@ -10764,7 +10745,7 @@ mod matching_aggregate_tests {
             SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
         )
         .expect("test host entropy");
-        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
         let old = shared
             .acquire_keyexpr("wz/held/old".to_owned())
             .expect("the first id is not exhausted")
@@ -10847,11 +10828,11 @@ mod matching_aggregate_tests {
         let sink_kinds = kinds.clone();
         let sink: SubscriberSink = Arc::new(move || {
             let kinds = sink_kinds.clone();
-            Box::new(move |sample: &dyn SampleView| {
+            Box::new(move |sample: &SampleRef<'_>| {
                 kinds
                     .lock()
                     .expect("test mutex")
-                    .push(sample.kind() == wz_runtime_tokio::sample::SampleKind::Del);
+                    .push(sample.kind == wz_runtime_tokio::sample::SampleKind::Del);
             })
         });
         shared.port_subscriber("wz/del/local".to_owned(), Locality::Any, sink);
@@ -10897,7 +10878,7 @@ mod matching_aggregate_tests {
 
     /// A subscriber sink that keeps nothing.
     fn quiet_subscriber() -> SubscriberSink {
-        Arc::new(|| Box::new(|_sample: &dyn SampleView| {}))
+        Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}))
     }
 
     /// A listener of the session's own subscribers on `keyexpr`, telling `observed` each verdict.
@@ -11271,7 +11252,7 @@ mod matching_aggregate_tests {
                 .expect("declares");
             let mut found = Vec::new();
             let answered = shared.answer_liveliness_get_locally("wz/live/*", |view| {
-                found.push(view.keyexpr().to_owned());
+                found.push(view.keyexpr.to_owned());
             });
             assert_eq!(answered, found.len());
             shared.port_retract(token);
@@ -11559,7 +11540,7 @@ mod face_up_order_tests {
         )
         .expect("test host entropy");
         // Declared BEFORE the face exists, so the face is owed it when it comes up.
-        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
         shared.port_subscriber("wz/order/test".to_owned(), Locality::Any, sink);
 
         let before = pair.resp_driver.snapshot().sends.len();
@@ -11654,7 +11635,7 @@ mod face_up_order_tests {
             },
         )
         .expect("test host entropy");
-        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
         shared.port_subscriber("wz/order/test".to_owned(), Locality::Any, sink);
 
         // The first link has nobody to tell, so it is up at once.
@@ -12963,7 +12944,7 @@ mod face_up_order_tests {
             SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
         )
         .expect("test host entropy");
-        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
 
         assert!(shared.face_up(1, &near.resp_actions, false), "slot 1");
         assert!(
@@ -13265,7 +13246,7 @@ mod face_up_order_tests {
             let counted = own.clone();
             let mut mint = move || -> ReplyCallback {
                 let counted = counted.clone();
-                Box::new(move |_view: &dyn ReplyView| {
+                Box::new(move |_view: &ReplyRef<'_>| {
                     counted.fetch_add(1, Ordering::SeqCst);
                 })
             };
@@ -13327,7 +13308,7 @@ mod face_up_order_tests {
         let engine = shared.engine_ref();
 
         let asked = |links: LinkRestriction| {
-            let callback = wz_capi_port::ReplyCallback::shared(|_view: &dyn ReplyView| {});
+            let callback = wz_capi_port::ReplyCallback::shared(|_view: &ReplyRef<'_>| {});
             SessionEngine::get_on_link_set(
                 engine,
                 wz_capi_port::GetAsk {
@@ -13354,7 +13335,7 @@ mod face_up_order_tests {
             "no set: every link is asked"
         );
 
-        let sink = wz_capi_port::SubscriberSink::shared(|_sample: &dyn SampleView| {});
+        let sink = wz_capi_port::SubscriberSink::shared(|_sample: &SampleRef<'_>| {});
         let limited = SessionEngine::declare_entity_on_link_set(
             engine,
             "wz/link/sub",
@@ -13484,7 +13465,7 @@ mod aggregation_tests {
     }
 
     fn no_op() -> SubscriberSink {
-        Arc::new(|| Box::new(|_sample: &dyn SampleView| {}))
+        Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}))
     }
 
     /// Two subscribers under one aggregate are ONE declaration of the aggregate on each face,
@@ -13605,7 +13586,7 @@ mod batch_window_tests {
         )
         .expect("test host entropy");
         // Declared before any face exists, so each face is owed its declaration as it comes up.
-        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
         shared
             .port_subscriber("wz/window/owed".to_owned(), Locality::Any, sink)
             .expect("a session with ids left declares");
@@ -13680,7 +13661,7 @@ mod sink_release_tests {
     /// A port callback that does nothing and sets `flag` when it is let go of.
     fn sink_dropping(flag: &Arc<AtomicBool>) -> wz_capi_port::SubscriberSink {
         let dropped = Dropped(Arc::clone(flag));
-        wz_capi_port::SubscriberSink::shared(move |_sample: &dyn SampleView| {
+        wz_capi_port::SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
             let _ = &dropped;
         })
     }
@@ -13719,7 +13700,7 @@ mod sink_release_tests {
             let slot = Arc::clone(&slot);
             let returned = Arc::clone(&returned);
             face_sink(
-                wz_capi_port::SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                wz_capi_port::SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     let _ = &dropped;
                     let taken = slot.lock().unwrap_or_else(|held| held.into_inner()).take();
                     if let Some(release) = taken {
@@ -13940,7 +13921,7 @@ mod sink_release_tests {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: wz_capi_port::SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                sink: wz_capi_port::SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     let _ = &held;
                     entered.store(true, Ordering::SeqCst);
                     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -14084,7 +14065,7 @@ mod sink_release_tests {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: wz_capi_port::SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                sink: wz_capi_port::SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     if let Some(engine) = weak.upgrade() {
                         SessionEngine::undeclare_entity(&*engine, id);
                         let at_return = (
@@ -14295,7 +14276,7 @@ mod send_deferral_tests {
             let runtime = tokio::runtime::Handle::current();
             std::thread::spawn(move || {
                 let _runtime = runtime.enter();
-                let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+                let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
                 shared.port_subscriber("wz/full/sub".to_owned(), Locality::Any, sink)
             })
         };
@@ -14443,7 +14424,7 @@ mod send_deferral_tests {
             let runtime = tokio::runtime::Handle::current();
             std::thread::spawn(move || {
                 let _runtime = runtime.enter();
-                let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+                let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
                 shared.port_subscriber("wz/group/sub".to_owned(), Locality::Any, sink)
             })
         };
@@ -14815,7 +14796,7 @@ mod token_id_tests {
             SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
         )
         .expect("test host entropy");
-        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
         shared
             .port_subscriber("wz/token/first".to_owned(), Locality::Any, sink)
             .expect("the id space has room");
@@ -14984,7 +14965,7 @@ mod plane_half_tests {
                 .read_app(|app_half| app_half.subscribers.len())
         };
         let before = rows();
-        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
         let id = shared
             .port_subscriber("wz/plane/row".to_owned(), Locality::Any, sink)
             .expect("the id space has room");
@@ -15021,7 +15002,7 @@ mod plane_half_tests {
                 .read_app(|app_half| app_half.subscribers.len())
         };
         let before = rows(shared.local_session());
-        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
         shared
             .port_subscriber(
                 "wz/flip/replayed".to_owned(),
@@ -15693,7 +15674,7 @@ mod dispatch_wake_tests {
                 QueryOptions::default()
                     .with_timeout_ms(1)
                     .with_allowed_destination(Locality::Remote),
-                |_reply: &dyn ReplyView| {},
+                |_reply: &ReplyRef<'_>| {},
                 move |_rid| {
                     counted.fetch_add(1, Ordering::SeqCst);
                 },
@@ -15746,7 +15727,7 @@ mod dispatch_wake_tests {
                 QueryOptions::default()
                     .with_timeout_ms(1)
                     .with_allowed_destination(Locality::Remote),
-                |_reply: &dyn ReplyView| {},
+                |_reply: &ReplyRef<'_>| {},
                 move |_rid| {
                     counted.fetch_add(1, Ordering::SeqCst);
                 },
@@ -15796,7 +15777,7 @@ mod dispatch_wake_tests {
     /// A reply callback that holds the end of its leg.
     fn leg_reply(ends: &Arc<AtomicUsize>) -> ReplyCallback {
         let end = LegEnd(Arc::clone(ends));
-        Box::new(move |_reply: &dyn ReplyView| {
+        Box::new(move |_reply: &ReplyRef<'_>| {
             let _ = &end;
         })
     }
@@ -15994,7 +15975,7 @@ mod dispatch_wake_tests {
                     .query(
                         "wz/wake/steady",
                         QueryOptions::default().with_timeout_ms(STEADY_DEADLINE_MS),
-                        move |view: &dyn ReplyView| reply(view),
+                        move |view: &ReplyRef<'_>| reply(view),
                     )
                     .map(|handle| handle.rid());
                 assert!(issued.is_ok(), "the leg is issued on the face");
@@ -16153,8 +16134,8 @@ mod face_reception_tests {
         let counted = Arc::clone(&heard);
         let sink: SubscriberSink = Arc::new(move || {
             let counted = Arc::clone(&counted);
-            Box::new(move |sample: &dyn SampleView| {
-                if sample.keyexpr() == KEY {
+            Box::new(move |sample: &SampleRef<'_>| {
+                if sample.keyexpr == KEY {
                     counted.fetch_add(1, Ordering::SeqCst);
                 }
             })
@@ -16425,7 +16406,7 @@ mod face_reception_tests {
             with_two_keys(policy),
         )
         .expect("test host entropy");
-        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
         for key in [KEY, PROBE] {
             shared
                 .port_subscriber(key.to_owned(), Locality::Any, Arc::clone(&sink))
@@ -16480,7 +16461,7 @@ mod face_reception_tests {
         let shared =
             SharedSession::new_with_resources(TokioTime::new(), [0x11; 16].into(), resources)
                 .expect("test host entropy");
-        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
         let declare = |key: &str| {
             shared.port_subscriber_on_links(
                 key.to_owned(),
@@ -16567,7 +16548,7 @@ mod link_set_read_tests {
             SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
         )
         .expect("test host entropy");
-        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
         let two = LinkRestriction::only([2]).expect("one slot");
         let subscriber = |links| {
             shared

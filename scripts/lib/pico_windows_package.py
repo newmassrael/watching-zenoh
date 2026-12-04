@@ -4895,9 +4895,14 @@ def selftest() -> int:
         twin = library_features(resolve_profile(twin_decl, LIKE_PROFILE)["features"], twin_table)
         # Each layout arm is its base profile and its one layout switch: the features differ by
         # that switch and what it implies alone, the policies not at all, and the limits only where
-        # a value switch of zenoh-pico's is anchored, whose numbers its reference is built at.
+        # a value switch of zenoh-pico's is anchored, whose numbers its reference is built at, or
+        # where a limit is derived from those alone (`[limit.derived]`), whose number the resolver
+        # computes from them and no profile states.
         symbols = {lim["id"]: lim["kconfig"] for lim in twin_decl["limits"]}
-        value_symbols = {symbols[lid] for _, lid in wz_config.limit_rows(twin_decl)}
+        value_ids = {lid for _, lid in wz_config.limit_rows(twin_decl)}
+        value_ids |= {lim["id"] for lim in twin_decl["limits"]
+                      if "derived" in lim and set(lim["derived"]["max_of"]) <= value_ids}
+        value_symbols = {symbols[lid] for lid in value_ids}
         arm_values = {}
         for arm, (base_profile, switch) in LAYOUT_ARMS.items():
             arm_plan, base_plan = resolve_profile(twin_decl, arm), resolve_profile(twin_decl, base_profile)

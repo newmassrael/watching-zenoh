@@ -88,7 +88,7 @@ fn layer3_scout_no_zid() {
     let wz_bytes = Scout {
         version,
         cbyte,
-        zid: None,
+        zid: Default::default(),
     }
     .encode_to_vec();
 
@@ -108,7 +108,7 @@ fn layer3_scout_with_zid() {
     let wz_bytes = Scout {
         version,
         cbyte,
-        zid: Some(wz_codecs::Bounded::new(zid_bytes.as_slice()).unwrap()),
+        zid: Some(wz_codecs::Bytes::try_from(zid_bytes.as_slice()).unwrap()).into(),
     }
     .encode_to_vec();
 
@@ -128,7 +128,7 @@ fn layer3_scout_max_zid_16_bytes() {
     let wz_bytes = Scout {
         version,
         cbyte,
-        zid: Some(wz_codecs::Bounded::new(zid_bytes.as_slice()).unwrap()),
+        zid: Some(wz_codecs::Bytes::try_from(zid_bytes.as_slice()).unwrap()).into(),
     }
     .encode_to_vec();
 

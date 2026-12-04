@@ -168,7 +168,7 @@ fn relay_answer_for_client(
         }
         _ => {
             let mut relayed = declare.clone();
-            relayed.interest_id = Some(client_interest_id);
+            relayed.interest_id = Some(client_interest_id).into();
             return Some(relayed);
         }
     };
@@ -585,7 +585,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         declare: &DeclareOwned,
     ) -> bool {
         let (DeclareOwnedVariant::CodecZenohDeclToken(_), Some(up_id)) =
-            (&declare.body, declare.interest_id)
+            (&declare.body, declare.interest_id.as_option().copied())
         else {
             return false;
         };
@@ -601,7 +601,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
     /// consumed, so the caller does not ALSO run it through the ordinary ingest: a solicited reply
     /// is addressed to one client, not a topology change to re-flood.
     fn relay_brokered_declare(&self, upstream: FaceId, declare: &DeclareOwned) -> bool {
-        let Some(up_id) = declare.interest_id else {
+        let Some(up_id) = declare.interest_id.as_option().copied() else {
             return false;
         };
         let Some(interest) = self.broker.pending.guard().lookup(upstream, up_id).cloned() else {
@@ -670,7 +670,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         if self.is_client_face(upstream) {
             return false;
         }
-        let Some(up_id) = declare.interest_id else {
+        let Some(up_id) = declare.interest_id.as_option().copied() else {
             return false;
         };
         if matches!(declare.body, DeclareOwnedVariant::CodecZenohDeclFinal(_)) {

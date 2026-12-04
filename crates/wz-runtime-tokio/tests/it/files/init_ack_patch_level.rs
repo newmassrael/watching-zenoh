@@ -125,6 +125,7 @@ async fn acceptor_answers(init_syn_wire: Vec<u8>) -> (Option<u8>, u8) {
     // negotiated, so the slot would report nothing; the cookie is where that
     // level now lives until the OpenSyn rebuilds it.
     let cookie = cookie
+        .into_option()
         .expect("the acceptor mints a carrying cookie")
         .to_vec();
     let carried = decode_accept_cookie(

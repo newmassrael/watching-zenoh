@@ -252,6 +252,7 @@ fn a_lent_listener_alone_makes_no_map_and_is_heard_first() {
 /// so a field `State::write_in` left unwritten (the span samples are held back in, above all) is
 /// read as it was left. Turned red by a field written at another value than the builder's.
 #[cfg(feature = "engine-host")]
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_state_written_in_its_place_is_the_one_the_builder_makes() {
     let delivered = Arc::new(Mutex::new(Vec::<u8>::new()));
@@ -341,6 +342,10 @@ fn recovery_flush_reports_miss_for_unfilled_hole() {
 
 /// The periodic requests `state` hands, in the order it hands them.
 #[cfg(feature = "advanced-recovery")]
+#[cfg(any(
+    feature = "periodic-jobs-at-declare",
+    not(feature = "periodic-jobs-per-source")
+))]
 fn periodic(state: &mut State) -> Vec<RecoveryRequest> {
     let mut requests = Vec::new();
     state.periodic_requests(Job::Periodic, |request| {
@@ -354,6 +359,10 @@ fn periodic(state: &mut State) -> Vec<RecoveryRequest> {
 /// every retransmission source `_sn=last+1..` once, marking each with a GET
 /// in flight so a second tick is a no-op until the GET finalises.
 #[cfg(feature = "advanced-recovery")]
+#[cfg(any(
+    feature = "periodic-jobs-at-declare",
+    not(feature = "periodic-jobs-per-source")
+))]
 #[test]
 fn periodic_requests_reask_each_source_once() {
     let mut state = silent(true);
@@ -396,6 +405,10 @@ fn periodic_requests_reask_each_source_once() {
 /// zenoh-pico takes back the mark of a periodic get that failed. Turned red by a refused request
 /// whose mark stays: the source is then never asked again.
 #[cfg(feature = "advanced-recovery")]
+#[cfg(any(
+    feature = "periodic-jobs-at-declare",
+    not(feature = "periodic-jobs-per-source")
+))]
 #[test]
 fn a_periodic_get_that_does_not_go_out_is_asked_again_the_next_period() {
     let mut state = silent(true);
@@ -425,6 +438,10 @@ fn a_periodic_get_that_does_not_go_out_is_asked_again_the_next_period() {
 /// Turned red by a list shorter than the table: the request past it would be dropped, its source
 /// left unasked for a period.
 #[cfg(feature = "advanced-recovery")]
+#[cfg(any(
+    feature = "periodic-jobs-at-declare",
+    not(feature = "periodic-jobs-per-source")
+))]
 #[test]
 fn a_periods_list_holds_every_source_of_a_full_table() {
     let mut state = silent(true);
@@ -451,6 +468,10 @@ fn a_periods_list_holds_every_source_of_a_full_table() {
 /// its table, and the re-ask walks the rows in order, so a run is reproducible and needs no
 /// entropy.
 #[cfg(feature = "advanced-recovery")]
+#[cfg(any(
+    feature = "periodic-jobs-at-declare",
+    not(feature = "periodic-jobs-per-source")
+))]
 #[test]
 fn periodic_requests_come_in_the_order_the_sources_were_met() {
     let mut state = silent(true);
@@ -568,6 +589,10 @@ fn the_retention_sweep_reclaims_only_quiet_sources_that_no_token_calls_live() {
 /// Turned red by a finish that reaches the row by its slot alone (`Sources::tagged_mut` without
 /// the generation): the old get would close the new source's get.
 #[cfg(feature = "advanced-retention")]
+#[cfg(any(
+    feature = "periodic-jobs-at-declare",
+    not(feature = "periodic-jobs-per-source")
+))]
 #[test]
 fn a_get_whose_source_was_swept_closes_no_other_source() {
     let mut state = silent(true);
@@ -622,6 +647,7 @@ fn a_get_whose_source_was_swept_closes_no_other_source() {
 /// KNOWN source under the same in-flight pull must still recover, and a new
 /// source with NO pull in flight must still recover.
 #[cfg(feature = "advanced-history")]
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_beacon_from_a_new_source_is_skipped_only_while_a_global_pull_is_running() {
     let new_state = |global: usize| {
@@ -683,6 +709,7 @@ fn beacon_machine(contract: crate::advanced_contract::AdvancedContract, global: 
 /// makes the source's row, so the source's next beacon, the history get still out, is a met
 /// source's and asks.
 #[cfg(feature = "advanced-history")]
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_beacon_under_the_history_keeps_the_row_of_a_source_not_met_under_zenoh() {
     let mut state = beacon_machine(crate::advanced_contract::AdvancedContract::Zenoh, 1);
@@ -701,6 +728,7 @@ fn a_beacon_under_the_history_keeps_the_row_of_a_source_not_met_under_zenoh() {
 /// so every beacon until the history get ends is skipped alike; after its end the source is met
 /// by its beacon and asked.
 #[cfg(feature = "advanced-history")]
+#[cfg(any(feature = "contract-zenoh-pico", not(feature = "contract-zenoh")))]
 #[test]
 fn a_beacon_under_the_history_makes_no_row_under_zenoh_pico() {
     let mut state = beacon_machine(crate::advanced_contract::AdvancedContract::ZenohPico, 1);
@@ -721,6 +749,7 @@ fn a_beacon_under_the_history_makes_no_row_under_zenoh_pico() {
 /// Under zenoh a source nothing of which was delivered asks once per get: a beacon with its get
 /// out asks nothing. Something delivered, the rule is the same in both contracts.
 #[cfg(feature = "advanced-recovery")]
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_beacon_of_a_source_with_nothing_delivered_waits_for_its_get_under_zenoh() {
     let mut state = beacon_machine(crate::advanced_contract::AdvancedContract::Zenoh, 0);
@@ -736,6 +765,7 @@ fn a_beacon_of_a_source_with_nothing_delivered_waits_for_its_get_under_zenoh() {
 /// out or not, each ask one more get counted; once something of it is delivered, a beacon with
 /// a get out asks nothing, as under zenoh.
 #[cfg(feature = "advanced-recovery")]
+#[cfg(any(feature = "contract-zenoh-pico", not(feature = "contract-zenoh")))]
 #[test]
 fn a_beacon_of_a_source_with_nothing_delivered_asks_with_its_get_out_under_zenoh_pico() {
     let mut state = beacon_machine(crate::advanced_contract::AdvancedContract::ZenohPico, 0);
@@ -763,6 +793,7 @@ fn a_beacon_of_a_source_with_nothing_delivered_asks_with_its_get_out_under_zenoh
 /// does not take leaves the source with no job. Turned red by a job signal that reaches the
 /// callback by a path of its own, or none outside a walk.
 #[cfg(feature = "advanced-history")]
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_machine_without_an_engine_hands_its_job_starts_and_stops_to_its_callback() {
     let jobs = Arc::new(Mutex::new(Vec::<JobOut>::new()));
@@ -1125,7 +1156,7 @@ fn recovery_completing_mid_history_defers_flush() {
             &mut row.held,
             owner(slot),
             Order::Sn,
-            &sequenced(1, 0xA1)
+            &sequenced(1, 0xA1).record()
         )),
         "the ring holds sn 1"
     );
@@ -1211,7 +1242,7 @@ fn every_token_of_a_timestamped_publisher_asks_its_history() {
 fn lent_recording(record: Arc<Mutex<Vec<(bool, u8)>>>) -> Box<dyn FnMut(Delivery<'_>) + Send> {
     Box::new(move |delivery: Delivery<'_>| {
         let lent = matches!(delivery, Delivery::Lent(_));
-        let byte = delivery.view().payload()[0];
+        let byte = delivery.view().payload[0];
         record.lock().unwrap().push((lent, byte));
     })
 }
@@ -1224,9 +1255,13 @@ fn a_live_sample_delivered_as_it_arrives_is_lent_not_copied() {
     let record = Arc::new(Mutex::new(Vec::new()));
     let mut state = State::new(lent_recording(Arc::clone(&record)), MissHandlers::default());
     let plain = Sample::new_put("demo/data", vec![0xA0]);
-    assert!(state.handle_live(&plain, NOW).is_none());
-    assert!(state.handle_live(&sequenced(0, 0xA1), NOW).is_none());
-    assert!(state.handle_live(&sequenced(1, 0xA2), NOW).is_none());
+    assert!(state.handle_live(&plain.record(), NOW).is_none());
+    assert!(state
+        .handle_live(&sequenced(0, 0xA1).record(), NOW)
+        .is_none());
+    assert!(state
+        .handle_live(&sequenced(1, 0xA2).record(), NOW)
+        .is_none());
     assert_eq!(
         *record.lock().unwrap(),
         vec![(true, 0xA0), (true, 0xA1), (true, 0xA2)]
@@ -1242,7 +1277,9 @@ fn a_sample_the_machine_held_is_handed_on_lent_from_its_ring() {
     let record = Arc::new(Mutex::new(Vec::new()));
     let mut state = State::new(lent_recording(Arc::clone(&record)), MissHandlers::default())
         .with_history(1, usize::MAX);
-    assert!(state.handle_live(&sequenced(0, 0xB0), NOW).is_none());
+    assert!(state
+        .handle_live(&sequenced(0, 0xB0).record(), NOW)
+        .is_none());
     assert!(
         record.lock().unwrap().is_empty(),
         "held while the history get is in flight"
@@ -1257,7 +1294,9 @@ fn a_sample_the_machine_held_is_handed_on_lent_from_its_ring() {
 fn a_recovered_sample_handed_on_at_once_is_lent() {
     let record = Arc::new(Mutex::new(Vec::new()));
     let mut state = State::new(lent_recording(Arc::clone(&record)), MissHandlers::default());
-    assert!(state.handle_recovered(&sequenced(0, 0xC0), NOW).is_none());
+    assert!(state
+        .handle_recovered(&sequenced(0, 0xC0).record(), NOW)
+        .is_none());
     assert_eq!(*record.lock().unwrap(), vec![(true, 0xC0)]);
 }
 
@@ -1295,15 +1334,15 @@ fn a_new_source_takes_the_row_of_the_idle_one_met_longest_ago() {
     );
     for eid in 0..rows {
         assert!(state
-            .handle_recovered(&from_publisher(eid, 0, vec![0]), NOW)
+            .handle_recovered(&from_publisher(eid, 0, vec![0]).record(), NOW)
             .is_none());
     }
     // Source 0 is met again, so source 1 is the one met longest ago.
     assert!(state
-        .handle_recovered(&from_publisher(0, 1, vec![0]), NOW)
+        .handle_recovered(&from_publisher(0, 1, vec![0]).record(), NOW)
         .is_none());
     assert!(state
-        .handle_recovered(&from_publisher(rows, 0, vec![0]), NOW)
+        .handle_recovered(&from_publisher(rows, 0, vec![0]).record(), NOW)
         .is_none());
     assert!(has(&state, &src(&[0x02], rows)));
     assert!(
@@ -1323,7 +1362,7 @@ fn a_new_source_takes_the_row_of_the_idle_one_met_longest_ago() {
     }
     delivered.lock().unwrap().clear();
     assert!(state
-        .handle_recovered(&from_publisher(rows + 1, 0, vec![0]), NOW)
+        .handle_recovered(&from_publisher(rows + 1, 0, vec![0]).record(), NOW)
         .is_none());
     assert_eq!(*delivered.lock().unwrap(), vec![rows + 1]);
     assert!(
@@ -1358,10 +1397,10 @@ fn a_gap_sample_the_ring_has_no_room_for_goes_on_after_what_is_held() {
     let last = u32::try_from(caps::ADVANCED_SUBSCRIBER_PENDING_BYTES / 400 + 2)
         .expect("a ring of a u32 of records");
     assert!(state
-        .handle_recovered(&from_publisher(7, 0, vec![0; 400]), NOW)
+        .handle_recovered(&from_publisher(7, 0, vec![0; 400]).record(), NOW)
         .is_none());
     assert!(state
-        .handle_recovered(&from_publisher(7, 2, vec![0; 400]), NOW)
+        .handle_recovered(&from_publisher(7, 2, vec![0; 400]).record(), NOW)
         .is_none());
     assert_eq!(
         *delivered.lock().unwrap(),
@@ -1370,7 +1409,7 @@ fn a_gap_sample_the_ring_has_no_room_for_goes_on_after_what_is_held() {
     );
     for sn in 3..=last {
         assert!(state
-            .handle_recovered(&from_publisher(7, sn, vec![0; 400]), NOW)
+            .handle_recovered(&from_publisher(7, sn, vec![0; 400]).record(), NOW)
             .is_none());
     }
     let run: Vec<u32> = core::iter::once(0).chain(2..=last).collect();
@@ -1389,7 +1428,7 @@ fn a_gap_sample_the_ring_has_no_room_for_goes_on_after_what_is_held() {
 /// # Control
 ///
 /// A source table that allocates its first row (a hashed map) or a buffer that copies a held
-/// sample out (`Sample::from_view`) reds the count.
+/// sample out (`Sample::from_record`) reds the count.
 #[cfg(feature = "advanced-recovery")]
 #[test]
 fn a_new_source_and_the_samples_it_holds_back_take_no_memory() {
@@ -1403,7 +1442,7 @@ fn a_new_source_and_the_samples_it_holds_back_take_no_memory() {
 
     let before = crate::test_alloc::allocations();
     for sample in &samples {
-        assert!(state.handle_recovered(sample, NOW).is_none());
+        assert!(state.handle_recovered(&sample.record(), NOW).is_none());
     }
     let during = crate::test_alloc::allocations() - before;
 
@@ -1431,8 +1470,8 @@ fn a_timestamped_sample_held_for_the_history_takes_no_memory() {
     let early = timestamped(100, 0xC1);
 
     let before = crate::test_alloc::allocations();
-    assert!(state.handle_live(&late, NOW).is_none());
-    assert!(state.handle_recovered(&early, NOW).is_none());
+    assert!(state.handle_live(&late.record(), NOW).is_none());
+    assert!(state.handle_recovered(&early.record(), NOW).is_none());
     state.finish_history();
     let during = crate::test_alloc::allocations() - before;
 
@@ -1562,7 +1601,7 @@ fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
     let delivered = Arc::new(Mutex::new(Vec::new()));
     let d = Arc::clone(&delivered);
     let mut on_sample = OnSample::boxed(Box::new(move |s: Delivery<'_>| {
-        d.lock().unwrap().push(s.view().payload()[0]);
+        d.lock().unwrap().push(s.view().payload[0]);
     }));
     let mut miss_handlers = MissHandlers::default();
     #[cfg(feature = "advanced-history")]
@@ -1590,7 +1629,12 @@ fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
             sample.source_info = Some(SourceInfo::new(&[0x02], 7, sn));
             let chain = if in_drained { &mut drained } else { &mut other };
             assert!(
-                out.hold(chain, owner(0), Order::Sn, &Delivery::Lent(&sample)),
+                out.hold(
+                    chain,
+                    owner(0),
+                    Order::Sn,
+                    &Delivery::Lent(&sample.record())
+                ),
                 "the ring has room"
             );
         }
@@ -1644,7 +1688,7 @@ unsafe fn over_lent<'p>(
             0,
             usize::MAX,
             false,
-            crate::advanced_contract::AdvancedContract::Zenoh,
+            crate::advanced_contract::AdvancedContract::default(),
         )
     };
     state.on_sample = OnSample::boxed(owned_samples(Box::new(move |s: Sample| {

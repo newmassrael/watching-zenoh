@@ -325,7 +325,7 @@ impl LinkEnd for TaskEnd {
 /// its input and its room, read off the link when it is made. It reads as the session's half
 /// (`Deref`): what the session sends over the link is that half's. The link is kept behind the
 /// table of its facts alone: a face never steps it, so the entries only a step reaches (the
-/// copying receive among them) are not kept alive by the face. The link is read through a reference
+/// receive among them) are not kept alive by the face. The link is read through a reference
 /// that counts nothing, while its owner lives.
 pub struct Wire<S, E = TaskEnd, N: CountKind = OneTask> {
     session: S,
@@ -1695,7 +1695,10 @@ impl<P: Storage> EndpointTexts<P> {
     /// listens on them: its place, which a dial names it by ([`DialEndpoint::Listed`]) or a port
     /// by (`DialEndpoint::Port`, with `listen`).
     #[inline(never)]
-    pub fn write(&mut self, role: EndpointRole, text: &str) -> Result<usize, EndpointTextRefused> {
+    pub fn write(&mut self, role: EndpointRole, text: &str) -> Result<usize, EndpointTextRefused>
+    where
+        P: wz_session_core::bounded::SeqsGrow,
+    {
         let rows = match role {
             EndpointRole::Dial => &mut self.dial,
             EndpointRole::Listen => &mut self.listen,
@@ -1720,13 +1723,19 @@ impl<P: Storage> EndpointTexts<P> {
 
     /// [`Self::write`] of an endpoint to dial.
     #[inline]
-    pub fn write_dial(&mut self, text: &str) -> Result<usize, EndpointTextRefused> {
+    pub fn write_dial(&mut self, text: &str) -> Result<usize, EndpointTextRefused>
+    where
+        P: wz_session_core::bounded::SeqsGrow,
+    {
         self.write(EndpointRole::Dial, text)
     }
 
     /// [`Self::write`] of an endpoint to listen on.
     #[inline]
-    pub fn write_listen(&mut self, text: &str) -> Result<usize, EndpointTextRefused> {
+    pub fn write_listen(&mut self, text: &str) -> Result<usize, EndpointTextRefused>
+    where
+        P: wz_session_core::bounded::SeqsGrow,
+    {
         self.write(EndpointRole::Listen, text)
     }
 
@@ -4098,7 +4107,6 @@ mod tests {
     use alloc::vec;
     use core::cell::Cell;
     use core::sync::atomic::Ordering;
-    use wz_session_core::link::RxFrame;
 
     use crate::ip_stack::OwnedHeapLink;
     use crate::link_cells::{CellOwner, CellRc, CellRef};
@@ -4590,8 +4598,8 @@ mod tests {
     impl SessionDatagramLink for Quiet {
         fn service(&self) {}
 
-        fn try_recv(&self) -> Option<RxFrame> {
-            None
+        fn recv_with(&self, _f: &mut dyn FnMut(&[u8])) -> bool {
+            false
         }
 
         fn holds_input(&self) -> bool {
@@ -5271,8 +5279,8 @@ mod tests {
     impl SessionDatagramLink for Waited {
         fn service(&self) {}
 
-        fn try_recv(&self) -> Option<RxFrame> {
-            None
+        fn recv_with(&self, _f: &mut dyn FnMut(&[u8])) -> bool {
+            false
         }
 
         fn owes_write(&self) -> bool {
@@ -6358,8 +6366,8 @@ mod tests {
     impl SessionDatagramLink for Sending {
         fn service(&self) {}
 
-        fn try_recv(&self) -> Option<RxFrame> {
-            None
+        fn recv_with(&self, _f: &mut dyn FnMut(&[u8])) -> bool {
+            false
         }
 
         fn owes_write(&self) -> bool {

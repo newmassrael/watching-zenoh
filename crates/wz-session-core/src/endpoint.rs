@@ -13,7 +13,7 @@
 use core::net::SocketAddr;
 
 use crate::address_text::read_port;
-use crate::locator_grammar::{split_once_byte, split_tail};
+use crate::locator_grammar::{split_byte, split_once_byte, split_tail};
 use crate::text_out::{socket_addr_text, PieceOut, SOCKET_ADDR_TEXT_LEN};
 
 /// The scheme an endpoint's text opens with, as a tag: the name is compared once, by
@@ -193,6 +193,85 @@ pub fn read_endpoint(endpoint: &str) -> EndpointView<'_> {
     }
 }
 
+/// The most config keys a link of zenoh-pico declares: the raweth link's four
+/// ([`Scheme::pico_config_keys`]).
+pub const LINK_CONFIG_KEYS: usize = 4;
+
+/// An endpoint's config as zenoh-pico's link reads it with the keys the link declares
+/// ([`Scheme::pico_config_keys`]): views into the endpoint's own text. pico takes the config after
+/// the first `#` (`vendor/zenoh-pico/src/link/endpoint.c` @
+/// `char *p_start = (char *)memchr(_z_string_data(str), ENDPOINT_CONFIG_SEPARATOR, _z_string_len(str));`)
+/// and reads it up to the first key its link does not know, the last value of a key given twice
+/// standing, and refuses a pair that has no `=` (`vendor/zenoh-pico/src/protocol/config.c` @
+/// `z_result_t _z_str_intmap_from_strn(`). It declares no metadata key, so the metadata is read
+/// and kept by no link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LinkConfig<'a> {
+    /// `<protocol>/<address>`, the metadata left out.
+    pub locator: &'a str,
+    keys: &'static [&'static str],
+    /// The value kept of each of `keys`, in their order.
+    values: [Option<&'a str>; LINK_CONFIG_KEYS],
+    /// A pair with no `=` was met before the first unknown key: pico refuses the endpoint.
+    malformed: bool,
+}
+
+impl<'a> EndpointView<'a> {
+    /// The config as the link of `keys` reads it ([`LinkConfig`]).
+    pub fn link_config(&self, keys: &'static [&'static str]) -> LinkConfig<'a> {
+        // Read into the value handed back, so no value is built apart and then moved in.
+        let mut read = LinkConfig {
+            locator: self.locator,
+            keys,
+            values: [None; LINK_CONFIG_KEYS],
+            malformed: false,
+        };
+        // The pairs between the `;`, an empty one skipped.
+        for pair in split_byte(self.config, b';') {
+            if pair.is_empty() {
+                continue;
+            }
+            let Some((key, value)) = split_once_byte(pair, b'=') else {
+                read.malformed = true;
+                break;
+            };
+            // A key past the room the values have is read as one the link does not know.
+            let Some(slot) = keys
+                .iter()
+                .position(|known| *known == key)
+                .and_then(|slot| read.values.get_mut(slot))
+            else {
+                break;
+            };
+            *slot = Some(value);
+        }
+        read
+    }
+}
+
+impl LinkConfig<'_> {
+    /// Whether pico refuses the endpoint for a malformed config.
+    pub fn is_malformed(&self) -> bool {
+        self.malformed
+    }
+
+    /// The text pico keeps of the endpoint (`vendor/zenoh-pico/src/link/endpoint.c` @
+    /// `char *_z_endpoint_config_to_string(`): the locator, then, when a pair is kept,
+    /// `separator` and the pairs, `key=value`, in the link's order of the keys, joined by `;`.
+    pub fn text<'s>(&'s self, separator: &'s str) -> EndpointText<'s> {
+        EndpointText {
+            scheme: "",
+            address: AddressText::Text(self.locator),
+            metadata: "",
+            config: ConfigText::Pairs {
+                separator,
+                keys: self.keys,
+                values: &self.values,
+            },
+        }
+    }
+}
+
 /// The address an endpoint's text is written with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AddressText<'a> {
@@ -291,9 +370,62 @@ impl EndpointText<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{read_endpoint, AddressText, ConfigText, EndpointText, EndpointView, Scheme};
+    use super::{
+        read_endpoint, AddressText, ConfigText, EndpointText, EndpointView, Scheme,
+        LINK_CONFIG_KEYS,
+    };
     use crate::locator_grammar::split_locator_parts;
     use crate::text_out::{FixedText, Overflow, SliceText};
+
+    /// The text a link's reading of `written` keeps, behind `#`.
+    fn kept(written: &str) -> alloc::string::String {
+        let view = read_endpoint(written);
+        let mut out: FixedText<64> = FixedText::new();
+        view.link_config(view.scheme.pico_config_keys().unwrap_or_default())
+            .text("#")
+            .write(&mut out);
+        alloc::string::String::from(out.finish().expect("64 bytes hold the text"))
+    }
+
+    /// A link reads its keys up to the first it does not know, the last value of a key given twice
+    /// standing and an empty pair passed over, and writes what it kept in its own order of the
+    /// keys; a pair with no `=` before the first unknown key is malformed, one after it is not
+    /// read. Turned red by a read that goes on past an unknown key, keeps a key's first value,
+    /// writes the pairs in the order they came, or reads a pair past the first unknown key.
+    #[test]
+    fn a_link_reads_its_keys_up_to_the_first_it_does_not_know() {
+        for (written, expected) in [
+            ("udp/a:1#tout=5;iface=lo", "udp/a:1#iface=lo;tout=5"),
+            ("udp/a:1#tout=5;;tout=6", "udp/a:1#tout=6"),
+            ("udp/a:1#tout=5;rel=1;iface=lo", "udp/a:1#tout=5"),
+            ("udp/a:1?rel=1#join=x", "udp/a:1#join=x"),
+            ("tcp/a:1#iface=lo;tout=5", "tcp/a:1"),
+            ("tcp/a:1", "tcp/a:1"),
+            (
+                "reth/eth0#whitelist=a;ethtype=8",
+                "reth/eth0#ethtype=8;whitelist=a",
+            ),
+        ] {
+            assert_eq!(kept(written), expected, "{written}");
+        }
+        let keys = Scheme::Udp.pico_config_keys().unwrap();
+        assert!(read_endpoint("udp/a:1#tout=5;iface")
+            .link_config(keys)
+            .is_malformed());
+        assert!(!read_endpoint("udp/a:1#rel=1;iface")
+            .link_config(keys)
+            .is_malformed());
+        assert!(!read_endpoint("udp/a:1").link_config(keys).is_malformed());
+    }
+
+    /// Every link's keys have room among the values a reading keeps.
+    #[test]
+    fn every_links_keys_fit_the_values_kept() {
+        for scheme in Scheme::NAMED {
+            let keys = scheme.pico_config_keys().unwrap_or_default();
+            assert!(keys.len() <= LINK_CONFIG_KEYS, "{scheme:?}");
+        }
+    }
 
     /// Each scheme a link is named by is read to its tag and written back by its name, and a name
     /// no link has, or none, is told apart from every named one. Turned red by a name in the table

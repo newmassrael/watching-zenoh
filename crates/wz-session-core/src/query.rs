@@ -101,7 +101,7 @@ use alloc::vec::Vec;
 
 // R311gb (Track 2) — bounded backing + the capacity SSOT for the
 // no-alloc control plane (queryable table + per-row keyexpr pattern).
-use crate::bounded::{BoundedString, BoundedVec, KeyMaker, KeyUnkept, Profile, Storage};
+use crate::bounded::{BoundedString, BoundedVec, KeyMaker, KeyUnkept, Profile, SeqsGrow, Storage};
 use crate::caps;
 use crate::link_restriction::{FaceLink, RowLinks};
 use crate::pubsub::HeardFrom;
@@ -121,7 +121,7 @@ use crate::reply_acceptance::ReplyKeyExpr;
 // S9a — the replies a queryable stages and the Finals owed after them: a `Vec`
 // on the growable backing and tables that refuse and count on the fixed one.
 #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
-use crate::reply_stage::{PartsKind, ReplyParts, ReplyStage, RequestFinals, StagesReplies};
+use crate::reply_stage::{PartsKind, ReplyParts, RequestFinals, StagesReplies};
 // The owned dispatch, the heap profile's, takes each request as an arrival of its own.
 #[cfg(all(feature = "codec-request", feature = "alloc"))]
 use crate::reply_stage::Arrival;
@@ -236,7 +236,7 @@ fn extract_query_attachment(query: &QueryOwned) -> Option<&[u8]> {
     }
     #[cfg(feature = "query-attachment")]
     {
-        let exts = query.extensions.as_deref()?;
+        let exts = query.extensions.as_option().map(core::ops::Deref::deref)?;
         crate::attachment::decode_attachment_ext(exts, crate::attachment::ATTACHMENT_EXT_ID_QUERY)
     }
 }
@@ -257,8 +257,8 @@ pub fn query_parameters(query: &QueryOwned) -> Option<&[u8]> {
     {
         query
             .parameters
-            .as_ref()
-            .map(|parameters| parameters.as_bytes().into_inner())
+            .as_option()
+            .map(|parameters| parameters.as_bytes().into_inner().as_slice())
     }
     #[cfg(not(feature = "query-selector-parameters"))]
     {
@@ -399,7 +399,7 @@ fn extract_query_source_info(query: &QueryOwned) -> Option<crate::sample::Source
     }
     #[cfg(feature = "query-source-info")]
     {
-        let exts = query.extensions.as_deref()?;
+        let exts = query.extensions.as_option().map(core::ops::Deref::deref)?;
         crate::sample::extract_source_info(exts)
     }
 }
@@ -420,7 +420,7 @@ fn extract_query_value_parts(query: &QueryOwned) -> Option<crate::encoding::Valu
     }
     #[cfg(feature = "query-value")]
     {
-        let exts = query.extensions.as_deref()?;
+        let exts = query.extensions.as_option().map(core::ops::Deref::deref)?;
         crate::query_value_ext::decode_query_value_ext_parts(exts)
     }
 }
@@ -435,7 +435,7 @@ fn extract_query_value(query: &QueryOwned) -> Option<(crate::sample::EncodingHin
     }
     #[cfg(feature = "query-value")]
     {
-        let exts = query.extensions.as_deref()?;
+        let exts = query.extensions.as_option().map(core::ops::Deref::deref)?;
         crate::query_value_ext::decode_query_value_ext(exts)
     }
 }
@@ -456,7 +456,7 @@ fn extract_query_attachment_shared(query: &QueryOwned) -> Option<crate::link::Rx
         // The entry `decode_attachment_ext` reads: the one of the attachment's
         // identity, with a plain ZBuf body.
         let ext = crate::ext_view::last_by_eid(
-            query.extensions.as_deref()?,
+            query.extensions.as_option().map(core::ops::Deref::deref)?,
             crate::ext_header::body_eid::QUERY_ATTACHMENT,
         )?;
         if let QueryExtEntryOwnedVariant::Default(arm) = &ext.body {
@@ -491,7 +491,7 @@ fn extract_query_value_shared(
         use wz_codecs::query_value_zbuf::QueryValueZbufAfterShm;
         // The entry `decode_query_value_ext` reads: the one of the value's identity.
         let ext = crate::ext_view::last_by_eid(
-            query.extensions.as_deref()?,
+            query.extensions.as_option().map(core::ops::Deref::deref)?,
             crate::ext_header::body_eid::QUERY_VALUE,
         )?;
         if let QueryExtEntryOwnedVariant::CodecZenohQueryValueZbuf(z) = &ext.body {
@@ -1005,6 +1005,52 @@ impl<C, P: Storage> LocalQueryables for QueryableRegistry<C, P> {
             target,
             deliver,
         )
+    }
+}
+
+/// A table lent exclusively is asked as the table: what a set of tables that hands its own
+/// queryables out as a reference (`QueryTables::queries_mut`) lends.
+///
+/// [`QueryTables::queries_mut`]: crate::slot_observer::QueryTables::queries_mut
+impl<L: LocalQueryables> LocalQueryables for &mut L {
+    type Sink = L::Sink;
+    type RowId = L::RowId;
+
+    #[cfg(feature = "storage-profile")]
+    fn has_local_queryable(&self, query_keyexpr: &str, require_complete: bool) -> bool {
+        (**self).has_local_queryable(query_keyexpr, require_complete)
+    }
+
+    #[cfg(all(feature = "storage-profile", feature = "shared-application-half"))]
+    fn has_local_queryable_any_origin(&self, query_keyexpr: &str, require_complete: bool) -> bool {
+        (**self).has_local_queryable_any_origin(query_keyexpr, require_complete)
+    }
+
+    #[cfg(all(
+        feature = "alloc",
+        feature = "declare-queryable",
+        any(feature = "liveliness-token", feature = "declare-subscriber")
+    ))]
+    fn answer_queryable_interest<S: DeclareReplySink + ?Sized>(
+        &self,
+        interest_id: u64,
+        pattern: Option<&str>,
+        aggregate: bool,
+        to: FaceLink,
+        sink: &S,
+    ) -> usize {
+        (**self).answer_queryable_interest(interest_id, pattern, aggregate, to, sink)
+    }
+
+    fn fire_matching_queryables<D: FnMut(Self::RowId, crate::sink::RowAccess<'_, Self::Sink>)>(
+        &mut self,
+        keyexpr: &str,
+        keyexpr_facts: crate::keyexpr_match::KeyFacts,
+        heard: HeardFrom,
+        target: Option<QueryTarget>,
+        deliver: D,
+    ) -> usize {
+        (**self).fire_matching_queryables(keyexpr, keyexpr_facts, heard, target, deliver)
     }
 }
 
@@ -2347,7 +2393,7 @@ impl QueryPeer {
             return;
         }
         let owed = &mut self.owed_answer;
-        let (keyed, past_bound) = match &body.keyexpr {
+        let (keyed, past_bound) = match body.keyexpr.as_option() {
             Some(w) => {
                 let mut composed = crate::wireexpr_resolve::KeyexprRow::new_static();
                 match crate::wireexpr_resolve::resolve_wireexpr_viewed(
@@ -2601,7 +2647,10 @@ impl<C, P: Storage> QueryableRegistry<C, P> {
         allowed_origin: crate::locality::Locality,
         complete: bool,
         sink: C,
-    ) -> Result<QueryableId, RegisterError> {
+    ) -> Result<QueryableId, RegisterError>
+    where
+        P: SeqsGrow,
+    {
         self.register_sink_linked(
             keyexpr_pattern,
             allowed_origin,
@@ -2621,7 +2670,10 @@ impl<C, P: Storage> QueryableRegistry<C, P> {
         links: RowLinks,
         complete: bool,
         sink: C,
-    ) -> Result<QueryableId, RegisterError> {
+    ) -> Result<QueryableId, RegisterError>
+    where
+        P: SeqsGrow,
+    {
         // R221/R311gb — canonicalize into the bounded pattern buffer. A
         // grammar-invalid pattern falls back to the raw form (non-
         // breaking; the matcher still operates). An over-capacity
@@ -3006,14 +3058,14 @@ impl<C: ResponderSink, P: Storage> QueryableRegistry<C, P> {
     /// R311dx — gate carried by the enclosing
     /// `#[cfg(all(codec-request, alloc))] impl` (the `&QueryOwned` param).
     #[cfg(feature = "alloc")]
-    pub fn local_query<S: Storage>(
+    pub fn local_query(
         &mut self,
         rid: crate::wire_id::RequestId,
         keyexpr: &str,
         query: &QueryOwned,
         target: Option<QueryTarget>,
         qos: QosLevel,
-        replies: &mut ReplyStage<S>,
+        replies: &mut dyn StagesReplies,
     ) -> usize {
         // A loopback query is built in this process, so its value is never a list
         // of slices after a marker: there is nothing to un-swap.
@@ -3042,13 +3094,13 @@ impl<C: ResponderSink, P: Storage> QueryableRegistry<C, P> {
     /// own value ext would have carried, and `value.1` is the same bytes the body carries
     /// for a build that reads only the plain shape, so the two readings agree.
     #[cfg(feature = "alloc")]
-    pub fn local_query_with_value<S: Storage>(
+    pub fn local_query_with_value(
         &mut self,
         envelope: QueryEnvelope,
         keyexpr: &str,
         query: &QueryOwned,
         value: Option<(crate::sample::EncodingHint, crate::link::RxBytes)>,
-        replies: &mut ReplyStage<S>,
+        replies: &mut dyn StagesReplies,
     ) -> usize {
         ask_local_queryables(self, &mut (), envelope, keyexpr, query, value, replies)
     }
@@ -3058,14 +3110,14 @@ impl<C: ResponderSink, P: Storage> QueryableRegistry<C, P> {
     /// session's own is the one of its loopback leg (the interceptions of the node that asked,
     /// and the one of the node that answers).
     #[cfg(all(feature = "alloc", feature = "pubsub-ts-stack"))]
-    pub fn local_query_with_stack<S: Storage>(
+    pub fn local_query_with_stack(
         &mut self,
         envelope: QueryEnvelope,
         keyexpr: &str,
         query: &QueryOwned,
         value: Option<(crate::sample::EncodingHint, crate::link::RxBytes)>,
         ts_stack: Option<&crate::ts_stack::TsStack>,
-        replies: &mut ReplyStage<S>,
+        replies: &mut dyn StagesReplies,
     ) -> usize {
         let projection = project_owned_query(query, value, ts_stack);
         fire_query(
@@ -3092,14 +3144,14 @@ impl<C: ResponderSink, P: Storage> QueryableRegistry<C, P> {
     feature = "storage-profile",
     feature = "alloc"
 ))]
-pub fn ask_local_queryables<L: LocalQueryables, X, S: Storage>(
+pub fn ask_local_queryables<L: LocalQueryables, X>(
     queryables: &mut L,
     cx: &mut X,
     envelope: QueryEnvelope,
     keyexpr: &str,
     query: &QueryOwned,
     value: Option<(crate::sample::EncodingHint, crate::link::RxBytes)>,
-    replies: &mut ReplyStage<S>,
+    replies: &mut dyn StagesReplies,
 ) -> usize
 where
     L::Sink: QueryDelivered<X, L::RowId>,
@@ -3161,12 +3213,12 @@ impl QueryPeer {
     /// mirror of `SubscriberRegistry::dispatch_push`). Gate carried by
     /// the enclosing `#[cfg(all(codec-request, alloc))] impl`.
     #[cfg(feature = "alloc")]
-    pub fn dispatch_request<'a, L: LocalQueryables, S: Storage, PS: Storage, OS: Storage>(
+    pub fn dispatch_request<'a, L: LocalQueryables, PS: Storage, OS: Storage>(
         &mut self,
         queryables: &mut L,
         request: &RequestOwned,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
-        replies: &mut ReplyStage<S>,
+        replies: &mut dyn StagesReplies,
     ) -> DispatchOutcome
     where
         L::Sink: ResponderSink,
@@ -3176,13 +3228,13 @@ impl QueryPeer {
 
     /// [`Self::dispatch_request`], each matched row asked through `cx` ([`QueryDelivered`]).
     #[cfg(feature = "alloc")]
-    pub fn dispatch_request_with<'a, L: LocalQueryables, X, S: Storage, PS: Storage, OS: Storage>(
+    pub fn dispatch_request_with<'a, L: LocalQueryables, X, PS: Storage, OS: Storage>(
         &mut self,
         queryables: &mut L,
         cx: &mut X,
         request: &RequestOwned,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
-        replies: &mut ReplyStage<S>,
+        replies: &mut dyn StagesReplies,
     ) -> DispatchOutcome
     where
         L::Sink: QueryDelivered<X, L::RowId>,
@@ -3343,14 +3395,14 @@ impl QueryPeer {
     /// routed (the caller owes its final, as for one that matched nobody), so the asker's query
     /// ends with no reply and does not wait out its timeout. The one body both receive paths fire
     /// through is the one place the bound is read.
-    fn fire_projection<L: LocalQueryables, X, S: Storage>(
+    fn fire_projection<L: LocalQueryables, X>(
         &mut self,
         queryables: &mut L,
         cx: &mut X,
         envelope: QueryEnvelope,
         keyexpr: &str,
         projection: QueryProjection<'_>,
-        replies: &mut ReplyStage<S>,
+        replies: &mut dyn StagesReplies,
     ) -> usize
     where
         L::Sink: QueryDelivered<X, L::RowId>,
@@ -3416,19 +3468,12 @@ impl QueryPeer {
     /// [`Self::dispatch_request`]; they do not enqueue a Final
     /// either.
     #[cfg(feature = "alloc")]
-    pub fn dispatch_messages<
-        'a,
-        L: LocalQueryables,
-        S: Storage,
-        F: RequestFinals,
-        PS: Storage,
-        OS: Storage,
-    >(
+    pub fn dispatch_messages<'a, L: LocalQueryables, F: RequestFinals, PS: Storage, OS: Storage>(
         &mut self,
         queryables: &mut L,
         messages: &[NetworkMessage],
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
-        pending_replies: &mut ReplyStage<S>,
+        pending_replies: &mut dyn StagesReplies,
         pending_final_rids: &mut F,
     ) where
         L::Sink: ResponderSink,
@@ -3449,7 +3494,6 @@ impl QueryPeer {
         'a,
         L: LocalQueryables,
         X,
-        S: Storage,
         F: RequestFinals,
         PS: Storage,
         OS: Storage,
@@ -3459,7 +3503,7 @@ impl QueryPeer {
         cx: &mut X,
         messages: &[NetworkMessage],
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
-        pending_replies: &mut ReplyStage<S>,
+        pending_replies: &mut dyn StagesReplies,
         pending_final_rids: &mut F,
     ) where
         L::Sink: QueryDelivered<X, L::RowId>,
@@ -3543,21 +3587,13 @@ impl QueryPeer {
     // Out of line, for the stack: the observer's fan (`SlotObserverOf::dispatch_event_among`)
     // calls each plane in turn, and each plane's temporaries stay in a frame of its own.
     #[inline(never)]
-    pub fn dispatch_record<
-        'a,
-        L: LocalQueryables,
-        X,
-        S: Storage,
-        F: RequestFinals,
-        PS: Storage,
-        OS: Storage,
-    >(
+    pub fn dispatch_record<'a, L: LocalQueryables, X, F: RequestFinals, PS: Storage, OS: Storage>(
         &mut self,
         queryables: &mut L,
         cx: &mut X,
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
-        pending_replies: &mut ReplyStage<S>,
+        pending_replies: &mut dyn StagesReplies,
         pending_final_rids: &mut F,
     ) where
         L::Sink: QueryDelivered<X, L::RowId>,
@@ -3668,14 +3704,14 @@ struct Asker {
 /// the responder and the view a handler gets cannot differ between them. `cx` is what each
 /// matched row is asked through ([`QueryDelivered`]).
 #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
-fn fire_query<L: LocalQueryables, X, S: Storage>(
+fn fire_query<L: LocalQueryables, X>(
     queryables: &mut L,
     cx: &mut X,
     asker: Asker,
     envelope: QueryEnvelope,
     keyexpr: &str,
     projection: QueryProjection<'_>,
-    replies: &mut ReplyStage<S>,
+    replies: &mut dyn StagesReplies,
 ) -> usize
 where
     L::Sink: QueryDelivered<X, L::RowId>,
@@ -3876,7 +3912,7 @@ pub fn response_final_for(rid: crate::wire_id::RequestId) -> ResponseFinalOwned 
 mod tests {
     use super::*;
     use crate::query_sink::ReplyMeta;
-    use crate::reply_stage::TimestampParts;
+    use crate::reply_stage::{ReplyStage, TimestampParts};
 
     /// A routed Request's record is what the Request carries, under the key the reader names:
     /// its id and parameters, no value, no lent storage and no requester, since a routed view
@@ -4062,15 +4098,17 @@ mod tests {
         let keyexpr = Wireexpr {
             body: wz_codecs::lent::WireexprVariant::WireexprLocal(WireexprLocal {
                 id: mapping_id,
-                suffix_len,
-                suffix: suffix.map(|s| wz_codecs::Bounded::new(s).unwrap()),
+                suffix_len: suffix_len.into(),
+                suffix: suffix
+                    .map(|s| sce_forge_runtime::codec::Text::try_from(s).unwrap())
+                    .into(),
             }),
         };
         Request {
             header: 0x1c, // _Z_MID_N_REQUEST default
             rid,
             keyexpr,
-            extensions: None,
+            extensions: Default::default(),
             body: RequestVariant::CodecZenohQuery(Query::default()),
         }
         .try_into_owned_in::<crate::wire::WireStorage>()
@@ -4094,8 +4132,10 @@ mod tests {
         let keyexpr = Wireexpr {
             body: wz_codecs::lent::WireexprVariant::WireexprLocal(WireexprLocal {
                 id: 0,
-                suffix_len,
-                suffix: suffix.map(|s| wz_codecs::Bounded::new(s).unwrap()),
+                suffix_len: suffix_len.into(),
+                suffix: suffix
+                    .map(|s| sce_forge_runtime::codec::Text::try_from(s).unwrap())
+                    .into(),
             }),
         };
         // Build the attachment ext on the borrowed view (the `set_*`
@@ -4107,7 +4147,7 @@ mod tests {
         ext.set_enc(2);
         ext.body = ExtEntryVariant::CodecZenohExtZbuf(ExtZbuf {
             value_len: attachment.len() as u64,
-            value: wz_codecs::Bounded::new(attachment).unwrap(),
+            value: sce_forge_runtime::codec::Bytes::try_from(attachment).unwrap(),
         });
         let mut query = Query::default()
             .try_into_owned_in::<crate::wire::WireStorage>()
@@ -4121,12 +4161,13 @@ mod tests {
                 .expect("a test's entry is an entry of the Query's chain"),
             ))
             .expect("a chain of one entry follows its law"),
-        );
+        )
+        .into();
         let mut request = Request {
             header: 0x1c,
             rid,
             keyexpr,
-            extensions: None,
+            extensions: Default::default(),
             body: RequestVariant::CodecZenohQuery(Query::default()),
         }
         .try_into_owned_in::<crate::wire::WireStorage>()
@@ -4140,15 +4181,15 @@ mod tests {
         let keyexpr = Wireexpr {
             body: wz_codecs::lent::WireexprVariant::WireexprNonlocal(WireexprNonlocal {
                 id: 0,
-                suffix_len: Some(suffix.len() as u64),
-                suffix: Some(wz_codecs::Bounded::new(suffix).unwrap()),
+                suffix_len: Some(suffix.len() as u64).into(),
+                suffix: Some(sce_forge_runtime::codec::Text::try_from(suffix).unwrap()).into(),
             }),
         };
         Request {
             header: 0x1c,
             rid,
             keyexpr,
-            extensions: None,
+            extensions: Default::default(),
             body: RequestVariant::CodecZenohMsgPut(MsgPut::default()),
         }
         .try_into_owned_in::<crate::wire::WireStorage>()
@@ -4167,8 +4208,10 @@ mod tests {
             body: wz_codecs::lent::WireexprVariant::WireexprNonlocal(
                 wz_codecs::lent::WireexprNonlocal {
                     id: mapping_id,
-                    suffix_len,
-                    suffix: suffix.map(|s| wz_codecs::Bounded::new(s).unwrap()),
+                    suffix_len: suffix_len.into(),
+                    suffix: suffix
+                        .map(|s| sce_forge_runtime::codec::Text::try_from(s).unwrap())
+                        .into(),
                 },
             ),
         };
@@ -4176,7 +4219,7 @@ mod tests {
             header: 0x1c,
             rid,
             keyexpr,
-            extensions: None,
+            extensions: Default::default(),
             body: RequestVariant::CodecZenohQuery(Query::default()),
         }
         .try_into_owned_in::<crate::wire::WireStorage>()
@@ -4353,6 +4396,44 @@ mod tests {
         }
     }
 
+    /// The plane writes each reply into whatever writer its dispatch is lent, as the queryable
+    /// makes it: here a pass that hands it on at the call and keeps nothing, so the reply is seen
+    /// inside the callback's own run, before the dispatch returns. Turned red by a plane that
+    /// writes into a stage of its own.
+    #[test]
+    fn a_dispatch_writes_each_reply_into_the_writer_it_is_lent_as_it_is_made() {
+        use crate::reply_pass::ReplyPass;
+        use crate::reply_stage::{ReplyBounds, ReplyParts};
+        let mut reg = QueryableRegistry::new();
+        let handed = Arc::new(AtomicUsize::new(0));
+        let seen_in_callback = Arc::new(AtomicUsize::new(0));
+        let (in_cb, count) = (seen_in_callback.clone(), handed.clone());
+        reg.register("home/temp", move |_query, responder| {
+            let _ = responder.send(AnswerParts::put(b"1"));
+            in_cb.store(count.load(Ordering::SeqCst), Ordering::SeqCst);
+            let _ = responder.send(AnswerParts::put(b"2"));
+        })
+        .expect("no quota is stated on this table");
+
+        let req = request_query(7, 0, Some("home/temp"));
+        let mut pass = ReplyPass::new(ReplyBounds::BUILD, |parts: ReplyParts<'_>| {
+            assert_eq!(parts.rid, 7, "rid echoed from inbound Request");
+            handed.fetch_add(1, Ordering::SeqCst);
+        });
+        QueryPeer::default().dispatch_request(&mut reg, &req, &HashMap::new(), &mut pass);
+
+        assert_eq!(
+            seen_in_callback.load(Ordering::SeqCst),
+            1,
+            "the first reply was written before the callback made the second"
+        );
+        assert_eq!(
+            handed.load(Ordering::SeqCst),
+            2,
+            "and each was written once"
+        );
+    }
+
     #[test]
     fn dispatch_with_wildcard_pattern_matches_multiple_chunks() {
         let mut reg = QueryableRegistry::new();
@@ -4524,14 +4605,14 @@ mod tests {
         let keyexpr = Wireexpr {
             body: wz_codecs::lent::WireexprVariant::WireexprLocal(WireexprLocal {
                 id: 0,
-                suffix_len: Some(suffix.len() as u64),
-                suffix: Some(wz_codecs::Bounded::new(suffix).unwrap()),
+                suffix_len: Some(suffix.len() as u64).into(),
+                suffix: Some(sce_forge_runtime::codec::Text::try_from(suffix).unwrap()).into(),
             }),
         };
         let query = Query {
             header: 0x40,
-            parameters_len: Some(params.len() as u64),
-            parameters: Some(wz_codecs::Bounded::new(params).unwrap()),
+            parameters_len: Some(params.len() as u64).into(),
+            parameters: Some(sce_forge_runtime::codec::Bytes::try_from(params).unwrap()).into(),
             ..Query::default()
         }
         .try_into_owned_in::<crate::wire::WireStorage>()
@@ -4540,7 +4621,7 @@ mod tests {
             header: 0x1c,
             rid,
             keyexpr,
-            extensions: None,
+            extensions: Default::default(),
             body: RequestVariant::CodecZenohQuery(Query::default()),
         }
         .try_into_owned_in::<crate::wire::WireStorage>()
@@ -4662,7 +4743,7 @@ mod tests {
         ext.set_enc(2); // ENC_ZBUF
         ext.body = ExtEntryVariant::CodecZenohExtZbuf(ExtZbuf {
             value_len: payload.len() as u64,
-            value: wz_codecs::Bounded::new(&payload[..]).unwrap(),
+            value: sce_forge_runtime::codec::Bytes::try_from(&payload[..]).unwrap(),
         });
         let mut query = Query::default()
             .try_into_owned_in::<crate::wire::WireStorage>()
@@ -4676,19 +4757,20 @@ mod tests {
                 .expect("a test's entry is an entry of the Query's chain"),
             ))
             .expect("a chain of one entry follows its law"),
-        );
+        )
+        .into();
         let keyexpr = Wireexpr {
             body: wz_codecs::lent::WireexprVariant::WireexprLocal(WireexprLocal {
                 id: 0,
-                suffix_len: Some(suffix.len() as u64),
-                suffix: Some(wz_codecs::Bounded::new(suffix).unwrap()),
+                suffix_len: Some(suffix.len() as u64).into(),
+                suffix: Some(sce_forge_runtime::codec::Text::try_from(suffix).unwrap()).into(),
             }),
         };
         let mut request = Request {
             header: 0x1c,
             rid,
             keyexpr,
-            extensions: None,
+            extensions: Default::default(),
             body: RequestVariant::CodecZenohQuery(Query::default()),
         }
         .try_into_owned_in::<crate::wire::WireStorage>()
@@ -5464,7 +5546,13 @@ mod tests {
             .collect();
         assert_eq!(responses.len(), 3);
 
-        let exts = |response: &ResponseOwned| response.extensions.clone().unwrap_or_default();
+        let exts = |response: &ResponseOwned| {
+            response
+                .extensions
+                .clone()
+                .into_option()
+                .unwrap_or_default()
+        };
         assert_eq!(read_ts_stack(exts(&responses[0]).iter()), None);
         for response in &responses[1..] {
             let chain = exts(response);
@@ -6924,8 +7012,9 @@ mod tests {
 
         let mut replies = ReplyStage::new();
         let query = Query {
-            parameters_len: Some(b"_anyke".len() as u64),
-            parameters: Some(wz_codecs::Bounded::new(&b"_anyke"[..]).unwrap()),
+            parameters_len: Some(b"_anyke".len() as u64).into(),
+            parameters: Some(sce_forge_runtime::codec::Bytes::try_from(&b"_anyke"[..]).unwrap())
+                .into(),
             ..Query::default()
         }
         .try_into_owned_in::<crate::wire::WireStorage>()
@@ -6960,8 +7049,9 @@ mod tests {
         })
         .expect("no quota is stated on this table");
         let query = Query {
-            parameters_len: Some(b"_anyke=1".len() as u64),
-            parameters: Some(wz_codecs::Bounded::new(&b"_anyke=1"[..]).unwrap()),
+            parameters_len: Some(b"_anyke=1".len() as u64).into(),
+            parameters: Some(sce_forge_runtime::codec::Bytes::try_from(&b"_anyke=1"[..]).unwrap())
+                .into(),
             ..Query::default()
         }
         .try_into_owned_in::<crate::wire::WireStorage>()
@@ -7701,8 +7791,10 @@ mod tests {
         let keyexpr = Wireexpr {
             body: wz_codecs::lent::WireexprVariant::WireexprLocal(WireexprLocal {
                 id: 0,
-                suffix_len,
-                suffix: suffix.map(|s| wz_codecs::Bounded::new(s).unwrap()),
+                suffix_len: suffix_len.into(),
+                suffix: suffix
+                    .map(|s| sce_forge_runtime::codec::Text::try_from(s).unwrap())
+                    .into(),
             }),
         };
         // Per `crate::query_value_ext`: the ext body is pico `_z_value_encode`'s
@@ -7718,7 +7810,7 @@ mod tests {
         ext.set_enc(2); // ENC_ZBUF
         ext.body = ExtEntryVariant::CodecZenohExtZbuf(ExtZbuf {
             value_len: body.len() as u64,
-            value: wz_codecs::Bounded::new(&body[..]).unwrap(),
+            value: sce_forge_runtime::codec::Bytes::try_from(&body[..]).unwrap(),
         });
         let mut query = Query::default()
             .try_into_owned_in::<crate::wire::WireStorage>()
@@ -7732,12 +7824,13 @@ mod tests {
                 .expect("a test's entry is an entry of the Query's chain"),
             ))
             .expect("a chain of one entry follows its law"),
-        );
+        )
+        .into();
         let mut request = Request {
             header: 0x1c,
             rid,
             keyexpr,
-            extensions: None,
+            extensions: Default::default(),
             body: RequestVariant::CodecZenohQuery(Query::default()),
         }
         .try_into_owned_in::<crate::wire::WireStorage>()
@@ -7835,7 +7928,7 @@ mod tests {
         ext.set_enc(2); // ENC_ZBUF
         ext.body = ExtEntryVariant::CodecZenohExtZbuf(ExtZbuf {
             value_len: payload.len() as u64,
-            value: wz_codecs::Bounded::new(&payload[..]).unwrap(),
+            value: sce_forge_runtime::codec::Bytes::try_from(&payload[..]).unwrap(),
         });
         let replica = ext.try_into_owned().expect("fixture literals own");
         let ssot = crate::attachment::encode_attachment_ext(
@@ -7942,6 +8035,7 @@ mod tests {
 ))]
 mod request_decode_isolation_tests {
     use super::*;
+    use crate::reply_stage::ReplyStage;
     use core::sync::atomic::{AtomicUsize, Ordering};
     use hashbrown::HashMap;
     use std::sync::Arc;
@@ -9081,7 +9175,7 @@ mod storage_policy_tests {
     /// neither refuses. A fixed build states the capacity as every table's quota, so a
     /// table it builds on the heap policy is held to it too: the bound is the session's,
     /// and the storage is only how a table holds it.
-    fn fill_to_n_then_refuse_at_n_plus_one<P: Storage>() {
+    fn fill_to_n_then_refuse_at_n_plus_one<P: crate::bounded::SeqsGrow>() {
         let mut reg: QueryableRegistry<Noop, P> = QueryableRegistry::default();
         for _ in 0..caps::MAX_QUERYABLES {
             assert!(reg.register_sink("a/b", Locality::Any, false, Noop).is_ok());
@@ -9102,7 +9196,7 @@ mod storage_policy_tests {
 
     /// A refused registration leaves no gap in the ids, and an unregistered slot can
     /// be taken again.
-    fn unregister_frees_a_slot_and_ids_do_not_gap<P: Storage>() {
+    fn unregister_frees_a_slot_and_ids_do_not_gap<P: crate::bounded::SeqsGrow>() {
         let mut reg: QueryableRegistry<Noop, P> = QueryableRegistry::default();
         let mut first = None;
         for _ in 0..caps::MAX_QUERYABLES {
@@ -9122,7 +9216,7 @@ mod storage_policy_tests {
 
     /// A pattern past `MAX_KEYEXPR_BYTES` is refused, never truncated, on every policy: by the
     /// row where the capacity is hard, and by the quota the registry holds where it grows.
-    fn pattern_past_the_bound<P: Storage>() {
+    fn pattern_past_the_bound<P: crate::bounded::SeqsGrow>() {
         let long = "k".repeat(caps::MAX_KEYEXPR_BYTES + 1);
         let mut reg: QueryableRegistry<Noop, P> = QueryableRegistry::default();
         let outcome = reg.register_sink(&long, Locality::Any, false, Noop);
@@ -9153,7 +9247,7 @@ mod storage_policy_tests {
     /// Every matching queryable fires, in registration order, once; one that does
     /// not match, or whose locality does not admit the query's origin, does not. The
     /// matching is the table's one rule and does not depend on how it is stored.
-    fn dispatch_fires_matching_in_registration_order<P: Storage>() {
+    fn dispatch_fires_matching_in_registration_order<P: crate::bounded::SeqsGrow>() {
         let log = Log::new();
         let mut reg: QueryableRegistry<Tag<'_>, P> = QueryableRegistry::default();
         let table = [

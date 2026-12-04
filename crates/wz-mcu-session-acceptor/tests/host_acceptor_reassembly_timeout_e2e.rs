@@ -10,7 +10,7 @@
 //! `T_MID_FRAGMENT` chain (`more=1`) and never the continuation. The acceptor
 //! arms a `ReassemblyDispatcher` slot; this test then advances a controllable
 //! clock past the chain's `reassembly_timeout_ms` (500ms) deadline, so the
-//! per-iteration sweep in `wz_session_lwip::run_session` evicts the chain and
+//! per-iteration sweep of the cooperative drive loop (`OwnedPump`) evicts the chain and
 //! raises `IterationEvent::ReassemblyTimeout` — the timeout-eviction half of
 //! the reassembly path that `host_acceptor_reassembly_e2e` (a chain that
 //! COMPLETES before any deadline) structurally cannot exercise.

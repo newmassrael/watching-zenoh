@@ -17,7 +17,7 @@
 //!    callback fires from the read task, the `drop` from teardown — never
 //!    concurrently).
 
-use wz_platform::os::{Condvar, Mutex};
+use wz_platform::os::Mutex;
 
 // The guard and the thread-crossing pointer are compiled by every library of the ABI for itself.
 mod boundary;
@@ -266,11 +266,9 @@ impl<C> CClosure<C> {
         (this.context.0, this.call, this.drop.take())
     }
 
-    /// Count this closure in `owner` until its `drop(context)` has run, so the owner waits for it
-    /// ([`OpenClosures::wait_none`]) and its place stands until then. A closure counted already
-    /// is left as it is.
+    /// Count this closure in `owner` until its `drop(context)` has run, so the owner's place
+    /// stands until then. A closure counted already is left as it is.
     #[cfg(any(
-        feature = "query",
         feature = "connectivity",
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event",
@@ -319,20 +317,17 @@ fn release(
 }
 
 /// How many closures an owner answers for are still held: counted up as each is adopted under the
-/// owner ([`CClosure::count_in`]) and down as each runs its `drop(context)`, so the owner waits
-/// until none is open, as zenoh-pico's close waits for the callbacks in flight
-/// (`_z_sync_group_wait`), with no latch and no allocation for each closure. It lies inline in
-/// the owner's place, which stands until the owner has let go of it and no closure is held
-/// (`CountIn`), so a closure let go of after its owner stopped waiting (a close made from
-/// inside a callback) still has its count to tell.
+/// owner ([`CClosure::count_in`]) and down as each runs its `drop(context)`, so the owner's place
+/// goes back with the last of the owner and them, with no latch and no allocation for each
+/// closure. It lies inline in the owner's place. Nothing waits on it: the wait for the calls in
+/// flight and their drops, zenoh-pico's `_z_sync_group_wait`, is the engine's one join, made by
+/// the undeclaration or the close the owner asks of it.
 ///
-/// Its lock and condition variable are a kernel's in a Zephyr image, which are made where they
-/// stay and never moved (`Self::init_at`); only a build whose lock is the host's makes one by
-/// value.
+/// Its lock is a kernel's in a Zephyr image, which is made where it stays and never moved
+/// (`Self::init_at`); only a build whose lock is the host's makes one by value.
 #[cfg_attr(any(test, feature = "engine-tokio"), derive(Default))]
 pub(crate) struct OpenClosures {
     state: Mutex<Open>,
-    none_open: Condvar,
 }
 
 /// The closures an owner's count holds, the keeps of its place ([`KeptIn`]), and whether the
@@ -352,8 +347,7 @@ impl Open {
 }
 
 impl OpenClosures {
-    /// A count with no closure held, made in `at` with its lock and condition variable made where
-    /// they stay.
+    /// A count with no closure held, made in `at` with its lock made where it stays.
     ///
     /// # Safety
     /// `at` is valid for writes of a `Self` and aligned for it, and what it held is overwritten
@@ -379,14 +373,10 @@ impl OpenClosures {
                 core::ptr::NonNull::new_unchecked(core::ptr::addr_of_mut!((*at).state)),
                 |open| open.write(Open::default()),
             );
-            wz_platform::os::condvar_in(core::ptr::NonNull::new_unchecked(
-                core::ptr::addr_of_mut!((*at).none_open),
-            ));
         }
     }
 
-    /// One more held open here, or one more keep of the owner's place (`kept`), which no wait
-    /// waits for. The place must stand: its owner holds it, or, once the owner let go of it, a hold
+    /// One more held open here, or one more keep of the owner's place (`kept`). The place must stand: its owner holds it, or, once the owner let go of it, a hold
     /// or a keep counted before does (a background listener's place, which the session's table of
     /// listeners holds and its fan holds again for each call). One body, out of line, as every
     /// hold and keep reaches it, as every let-go reaches `CountIn::let_go`'s.
@@ -412,9 +402,6 @@ impl OpenClosures {
             state.kept = state.kept.saturating_sub(1);
         } else {
             state.held = state.held.saturating_sub(1);
-            // Every close is told, as a waiter may wait for fewer held rather than none
-            // ([`Self::wait_at_most`]).
-            self.none_open.notify_all();
         }
         state.unheld() && state.retired
     }
@@ -434,32 +421,13 @@ impl OpenClosures {
         state.retired = true;
         state.unheld()
     }
-
-    /// Block until no closure counted here is held, unless this thread is inside one of the
-    /// program's callbacks: that callback holds a closure, so waiting would wait for itself; the
-    /// closure is then released when the callback returns.
-    pub(crate) fn wait_none(&self) {
-        self.wait_at_most(0);
-    }
-
-    /// Block until at most `kept` are held here: the holds the caller has itself and lets go of
-    /// after, so it waits for every other one, closures among them, and not for its own. Returns
-    /// at once inside one of the program's callbacks, as [`Self::wait_none`] does.
-    pub(crate) fn wait_at_most(&self, kept: usize) {
-        if InCallback::here() {
-            return;
-        }
-        let mut state = self.state.lock();
-        while state.held > kept {
-            state = self.none_open.wait(state);
-        }
-    }
 }
 
 /// The program's callbacks, run with the calling thread marked as inside one for as long as each
-/// runs: a door of the core that waits for the program's callbacks (an undeclare, a close) returns
-/// without waiting where the wait would be for the callback that is waiting. Every thread is
-/// marked, however many run callbacks at once, so no callback is refused for want of room.
+/// runs: what a question that names no session asks of the thread (an interface run in a
+/// callback, a supervision hook replaced from inside one). A wait on a session's own calls asks
+/// that session instead (`wz_capi_port::EngineDeliveries`). Every thread is marked, however many run callbacks at once, so no
+/// callback is refused for want of room.
 pub(crate) struct InCallback;
 
 impl InCallback {
@@ -472,6 +440,7 @@ impl InCallback {
     }
 
     /// Whether the calling thread is inside one of the program's callbacks.
+    #[cfg(any(test, feature = "supervision"))]
     pub(crate) fn here() -> bool {
         callback_depth::here()
     }
@@ -487,10 +456,19 @@ pub extern "C" fn zext_callbacks_get_refused() -> usize {
     0
 }
 
+// The form of the mark this build links, under one name for `InCallback`. The three forms' modules
+// are named apart, so no two module declarations of the file share a name in any build.
+#[cfg(all(not(feature = "engine-tokio"), not(feature = "multi-thread")))]
+use one_thread_depth as callback_depth;
+#[cfg(feature = "engine-tokio")]
+use thread_local_depth as callback_depth;
+#[cfg(all(not(feature = "engine-tokio"), feature = "multi-thread"))]
+use thread_set_depth as callback_depth;
+
 /// How many of the program's callbacks each thread is running: a thread-local count in the tokio
 /// engine's build, which links `std`.
 #[cfg(feature = "engine-tokio")]
-mod callback_depth {
+mod thread_local_depth {
     use core::cell::Cell;
 
     std::thread_local! {
@@ -503,6 +481,7 @@ mod callback_depth {
         call();
     }
 
+    #[cfg(any(test, feature = "supervision"))]
     pub(super) fn here() -> bool {
         IN_CALLBACK.with(|depth| depth.get()) > 0
     }
@@ -523,7 +502,7 @@ mod callback_depth {
 /// one and by a link in its own frame beside it, since an MCU kernel gives a Rust image no
 /// thread-local storage and a session takes no heap after it opens.
 #[cfg(all(not(feature = "engine-tokio"), feature = "multi-thread"))]
-mod callback_depth {
+mod thread_set_depth {
     use wz_platform::os::ThreadSet;
 
     static IN_CALLBACK: ThreadSet = ThreadSet::new();
@@ -532,6 +511,7 @@ mod callback_depth {
         IN_CALLBACK.within(call);
     }
 
+    #[cfg(any(test, feature = "supervision"))]
     pub(super) fn here() -> bool {
         IN_CALLBACK.holds_current()
     }
@@ -542,7 +522,7 @@ mod callback_depth {
 /// threads asks, and no task of the library's runs a callback, so one count is every thread's.
 /// Read and written in two steps, with no read-modify-write a target without one would lack.
 #[cfg(all(not(feature = "engine-tokio"), not(feature = "multi-thread")))]
-mod callback_depth {
+mod one_thread_depth {
     use core::sync::atomic::{AtomicUsize, Ordering};
 
     static DEPTH: AtomicUsize = AtomicUsize::new(0);
@@ -556,6 +536,7 @@ mod callback_depth {
         call();
     }
 
+    #[cfg(any(test, feature = "supervision"))]
     pub(super) fn here() -> bool {
         DEPTH.load(Ordering::Relaxed) > 0
     }
@@ -714,7 +695,7 @@ mod closure_tests {
             !open.uncount_one(false),
             "CONTROL: the owner still holds its place"
         );
-        open.wait_none();
+        assert_eq!(open.state.lock().held, 0, "its release let it go");
         assert!(open.retire(), "an empty count's owner gives its place back");
         // SAFETY: the count was made in `place` and nothing borrows it past here.
         unsafe { place.assume_init_drop() };
@@ -737,7 +718,6 @@ mod closure_tests {
         drop(first);
         drop(second);
         assert_eq!(held(&owner), 0);
-        owner.open.wait_none();
         assert_eq!(dropped.load(Ordering::SeqCst), 3, "every drop ran");
         assert_eq!(
             owner.given_back.load(Ordering::SeqCst),
@@ -782,62 +762,6 @@ mod closure_tests {
             owner.given_back.load(Ordering::SeqCst),
             0,
             "the closure, let go of before its owner, gave nothing back"
-        );
-    }
-
-    /// A wait returns once the last closure counted is let go of on another thread.
-    #[test]
-    fn a_wait_returns_when_the_last_closure_goes() {
-        static DROPPED: AtomicUsize = AtomicUsize::new(0);
-        let owner = std::sync::Arc::new(Owner::default());
-        let mut held_closure = closure(&DROPPED);
-        held_closure.count_in(owner_of(&owner));
-        let kept = std::sync::Arc::clone(&owner);
-        let release = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-            drop(held_closure);
-            drop(kept);
-        });
-        owner.open.wait_none();
-        assert_eq!(
-            DROPPED.load(Ordering::SeqCst),
-            1,
-            "the wait outlasted the drop"
-        );
-        release.join().expect("the releasing thread ends");
-    }
-
-    /// A wait for all but the waiter's own hold returns once the other closure is let go of on
-    /// another thread, and leaves that hold counted. Turned red by a close that tells a waiter
-    /// only when none is held, which leaves this wait waiting on its own hold.
-    #[test]
-    fn a_wait_for_all_but_its_own_hold_returns_when_the_others_go() {
-        static DROPPED: AtomicUsize = AtomicUsize::new(0);
-        let owner = std::sync::Arc::new(Owner::default());
-        let own = owner_of(&owner).hold();
-        let mut other = closure(&DROPPED);
-        other.count_in(owner_of(&owner));
-        assert_eq!(held(&owner), 2);
-        let kept = std::sync::Arc::clone(&owner);
-        let release = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-            drop(other);
-            drop(kept);
-        });
-        owner.open.wait_at_most(1);
-        assert_eq!(
-            DROPPED.load(Ordering::SeqCst),
-            1,
-            "the wait outlasted the other closure's drop"
-        );
-        assert_eq!(held(&owner), 1, "the waiter's own hold is still counted");
-        release.join().expect("the releasing thread ends");
-        drop(own);
-        assert_eq!(held(&owner), 0);
-        assert_eq!(
-            owner.given_back.load(Ordering::SeqCst),
-            0,
-            "an owner still held keeps its place"
         );
     }
 

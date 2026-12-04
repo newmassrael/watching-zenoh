@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use wz_capi_port::{SessionEngine, SubscriberSink, WireKey};
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 
 use super::entity_tables::lowered;
 use super::{open, open_under, until, CatchAll, Command, Engine, Router};
@@ -32,10 +32,10 @@ fn a_push_read_in_place_reaches_the_subscriber() {
                 allowed_origin: Locality::Any,
                 sink: {
                     let into = into.clone();
-                    SubscriberSink::shared(move |sample: &dyn SampleView| {
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         into.lock()
                             .unwrap()
-                            .push((sample.keyexpr().to_owned(), sample.payload().to_vec()));
+                            .push((sample.keyexpr.to_owned(), sample.payload.to_vec()));
                     })
                 },
             },
@@ -68,17 +68,15 @@ fn a_key_named_by_an_alias_the_peer_undeclares_is_read_where_the_alias_kept_it()
     let got = Arc::new(Mutex::new(Vec::new()));
     let sink = {
         let (watched, got) = (watched.clone(), got.clone());
-        SubscriberSink::shared(move |sample: &dyn SampleView| {
+        SubscriberSink::shared(move |sample: &SampleRef<'_>| {
             // Called with no lock of the session held (decision D8), so the arena can be read.
             let used = watched
                 .get()
                 .and_then(EngineHandle::upgrade)
                 .map(|engine| engine.key_counts().used);
-            got.lock().unwrap().push((
-                sample.keyexpr().to_owned(),
-                sample.payload().to_vec(),
-                used,
-            ));
+            got.lock()
+                .unwrap()
+                .push((sample.keyexpr.to_owned(), sample.payload.to_vec(), used));
         })
     };
     let _ = watched.set(EngineHold::downgrade(&engine));
@@ -138,9 +136,9 @@ fn a_batch_of_more_samples_than_the_round_holds_reaches_the_subscriber_in_order(
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |sample: &dyn SampleView| {
+                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     let free = session.upgrade().map(|engine| engine.session_is_free());
-                    into.lock().unwrap().push((sample.payload().to_vec(), free));
+                    into.lock().unwrap().push((sample.payload.to_vec(), free));
                 }),
             },
         )
@@ -179,7 +177,7 @@ fn a_reply_read_in_place_answers_its_get() {
     let router = Router::start(CatchAll::None);
     let engine = open(&router);
     settle(&router, &engine, Command::Answer("demo/g/**", b"r"));
-    let (issued, leg) = ask(&engine, "demo/g/a", &remote_get(), None, None);
+    let (issued, leg) = ask(&engine, "demo/g/a", &remote_get(), None);
     assert_eq!(issued, Ok(1), "one leg: the link's peer");
     until(&engine, "the leg to end", || leg.lock().unwrap().ended);
     assert_eq!(

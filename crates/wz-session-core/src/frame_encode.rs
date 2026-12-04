@@ -260,7 +260,9 @@ fn qos_value(priority: Priority) -> wz_codecs::ext_zint::ExtZintParts {
 
 /// The `ext_qos` entry of a Frame's or a Fragment's chain, over its body.
 #[cfg(feature = "transport-qos")]
-fn qos_entry(value: &wz_codecs::ext_zint::ExtZintParts) -> wz_codecs::ext_entry::ExtEntryParts<'_> {
+fn qos_entry(
+    value: wz_codecs::ext_zint::ExtZintParts,
+) -> wz_codecs::ext_entry::ExtEntryParts<'static> {
     wz_codecs::ext_entry::ExtEntryParts {
         header: QOS_EXT_HEADER,
         body: wz_codecs::ext_entry::ExtEntryPartsBody::CodecZenohExtZint(value),
@@ -404,7 +406,7 @@ pub(crate) fn begin_frame(
         any(feature = "session-unicast", feature = "session-multicast")
     )
 ))]
-fn write_frame_head<K: sce_forge_runtime::codec::SceSink>(
+pub(crate) fn write_frame_head<K: sce_forge_runtime::codec::SceSink>(
     w: &mut K,
     sn: u64,
     parent_flags: u8,
@@ -413,24 +415,20 @@ fn write_frame_head<K: sce_forge_runtime::codec::SceSink>(
     // The QoS ext, when present, is the chain's one entry; the document sets
     // the header's Z flag from the chain and clears the entry's own.
     #[cfg(feature = "transport-qos")]
-    let qos = ext_qos.map(qos_value);
+    let chain = ext_qos.map(|priority| [qos_entry(qos_value(priority))]);
     #[cfg(feature = "transport-qos")]
-    let chain = qos.as_ref().map(|value| [qos_entry(value)]);
-    #[cfg(feature = "transport-qos")]
-    let extensions = chain
-        .as_ref()
-        .and_then(|entries| Bounded::new(entries.as_slice()));
+    let extensions = chain.as_ref().map(Bounded::from).into();
     #[cfg(not(feature = "transport-qos"))]
     let extensions = {
         let _ = ext_qos;
-        None
+        sce_forge_runtime::codec::Maybe::none()
     };
     let head = wz_codecs::transport_frame_header::TransportFrameHeaderParts {
         header: parent_flags | wire_const::T_MID_FRAME,
         sn,
         extensions,
     };
-    wz_codecs::transport_frame_header::TransportFrameHeaderWire::encode_source(&head, w)
+    wz_codecs::transport_frame_header::TransportFrameHeaderWire::encode_form(&head, w)
 }
 
 /// R311jq — derive the link-driver [`Reliability`] of an already-encoded
@@ -1760,14 +1758,15 @@ fn write_fragment_head_to<K: sce_forge_runtime::codec::SceSink>(
     }
     // The chain in id order; the document sets each entry's continuation bit
     // and the header's Z flag from it.
-    let marker = wz_codecs::ext_unit::ExtUnitParts {};
-    #[cfg(feature = "transport-qos")]
-    let qos = ext_qos.map(qos_value);
     let unit_entry = |entry_header: u8| ExtEntryParts {
         header: entry_header,
-        body: ExtEntryPartsBody::CodecZenohExtUnit(&marker),
+        body: ExtEntryPartsBody::CodecZenohExtUnit(wz_codecs::ext_unit::ExtUnitParts {}),
     };
-    let mut chain = [unit_entry(FRAGMENT_FIRST_EXT_HEADER); 3];
+    let mut chain = [
+        unit_entry(FRAGMENT_FIRST_EXT_HEADER),
+        unit_entry(FRAGMENT_FIRST_EXT_HEADER),
+        unit_entry(FRAGMENT_FIRST_EXT_HEADER),
+    ];
     // At most the three entries the chain has room for, so every one finds its slot and the
     // count stays below the array's length.
     let mut len = 0usize;
@@ -1778,8 +1777,8 @@ fn write_fragment_head_to<K: sce_forge_runtime::codec::SceSink>(
         }
     };
     #[cfg(feature = "transport-qos")]
-    if let Some(value) = &qos {
-        push(qos_entry(value));
+    if let Some(priority) = ext_qos {
+        push(qos_entry(qos_value(priority)));
     }
     #[cfg(not(feature = "transport-qos"))]
     let _ = ext_qos;
@@ -1792,9 +1791,12 @@ fn write_fragment_head_to<K: sce_forge_runtime::codec::SceSink>(
     let head = wz_codecs::transport_fragment_header::TransportFragmentHeaderParts {
         header,
         sn,
-        extensions: Bounded::new(chain.get(..len).unwrap_or_default()),
+        extensions: Bounded::new(sce_forge_runtime::codec::FrameSlice::new(
+            chain.get(..len).unwrap_or_default(),
+        ))
+        .into(),
     };
-    wz_codecs::transport_fragment_header::TransportFragmentHeaderWire::encode_source(&head, w)
+    wz_codecs::transport_fragment_header::TransportFragmentHeaderWire::encode_form(&head, w)
 }
 
 /// Encode one `T_MID_FRAME` wire frame from its explicit fields: the Frame
@@ -1957,10 +1959,10 @@ mod tests {
     fn empty_payload_push() -> crate::wire::PushOwned {
         let mut push = Push::default();
         if let wz_codecs::lent::PushVariant::CodecZenohMsgPut(put) = &mut push.body {
-            put.payload_len = Some(0);
+            put.payload_len = Some(0).into();
             put.extensions_has_0x12 = wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 {
                 extensions: None,
-                payload: wz_codecs::Bounded::new(&[] as &[u8]).unwrap(),
+                payload: sce_forge_runtime::codec::Bytes::try_from(&[] as &[u8]).unwrap(),
             };
         }
         push.try_into_owned_in::<crate::wire::WireStorage>()

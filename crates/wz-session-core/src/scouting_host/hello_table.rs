@@ -268,8 +268,13 @@ impl HelloRecord for HelloTable {
 /// no node has.
 fn advertised_locators(bytes: &[u8], chains: ScoutingExtRule, rules: ChainRules) -> Option<usize> {
     let hello = read_hello(bytes, chains, rules)?.body;
-    SessionZid::new(hello.zid.into_inner()).ok()?;
-    Some(hello.locators.as_ref().map_or(0, |list| list.inner().len()))
+    SessionZid::new(hello.zid.into_inner().as_slice()).ok()?;
+    Some(
+        hello
+            .locators
+            .as_option()
+            .map_or(0, |list| list.inner().len()),
+    )
 }
 
 /// One Hello a table recorded, lent where the table keeps it.
@@ -311,13 +316,13 @@ impl<'a> TableHello<'a> {
     pub fn read(self, views: &mut [&'a str]) -> Option<HelloSummary<'a>> {
         let hello = read_hello(self.bytes, self.chains, self.rules)?.body;
         // Lent, not checked again: `stage` took the Hello only when its zid names a node.
-        let zid: &'a [u8] = hello.zid.into_inner();
+        let zid: &'a [u8] = hello.zid.into_inner().as_slice();
         let locator_len = RuntimeLimits::BUILD.max_locator_len_held();
         let mut kept: usize = 0;
         let mut skipped: usize = 0;
-        if let Some(list) = hello.locators.as_ref() {
+        if let Some(list) = hello.locators.as_option() {
             for entry in list.inner().iter() {
-                let text: &'a str = entry.locator.into_inner();
+                let text: &'a str = entry.locator.into_inner().as_str();
                 match views.get_mut(kept) {
                     Some(view) if locator_len.admits(text.len()) => {
                         *view = text;

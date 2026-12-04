@@ -152,6 +152,15 @@ local-subscriber = [
     "wz-capi-core/local-subscriber",
     "wz-session-core/carries-local-subscriber",
 ]
+# `lease-expiry-close`: a session whose peer's lease expired sends it a Close(EXPIRED) before it
+# lets the link go, as zenoh-pico's lease task does. Not in the default build: zenoh's receive task
+# ends such a link with nothing on the wire, and so does this library's session without it. The
+# session core's feature of the same name, which this crate turns on itself, since the core crate
+# carries only the capability's name.
+lease-expiry-close = [
+    "wz-capi-core/lease-expiry-close",
+    "wz-session-core/lease-expiry-close",
+]
 local-queryable = [
     "wz-capi-core/local-queryable",
     "wz-session-core/carries-local-queryable",
@@ -196,6 +205,13 @@ advanced = [
     "dep:wz-ext-pubsub",
     "wz-ext-pubsub/engine-host",
     "wz-ext-pubsub/advanced-publisher",
+    # The contract this door hands, zenoh's.
+    "wz-ext-pubsub/contract-zenoh",
+    # The periodic jobs this door hands without `advanced-periodic-at-declare`, one for each
+    # source; that feature links the declaration's one job beside them.
+    "wz-ext-pubsub/periodic-jobs-per-source",
+    # The order of a sample's number and its time this door's publisher hands, the time first.
+    "wz-ext-pubsub/number-after-time",
     "wz-ext-pubsub/ext-pubsub-sample-miss-detection",
 ]
 # `advanced-periodic-at-declare`: an advanced subscriber given a period runs one periodic job from
@@ -205,7 +221,10 @@ advanced = [
 # asking whatever is out (`zenoh-ext/src/advanced_subscriber.rs` @
 # `fn spawn_periodic_queries(`), which a build without it runs, under zenoh's contract. The door
 # hands the choice to the one host as data (`wz-ext-pubsub`'s `PeriodicJobs`).
-advanced-periodic-at-declare = ["wz-capi-core/advanced-periodic-at-declare"]
+advanced-periodic-at-declare = [
+    "wz-capi-core/advanced-periodic-at-declare",
+    "wz-ext-pubsub?/periodic-jobs-at-declare",
+]
 # The group membership of zenoh-ext.
 group = ["wz-capi-core/group"]
 # A session told of a node by one it holds a link to dials it.

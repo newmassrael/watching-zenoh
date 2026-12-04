@@ -30,8 +30,8 @@ use wz_corpus::{py, Corpus};
 use crate::gate::{Context, Gate, Report};
 use crate::text::py_str;
 
-const ACTIONS_REL: &str = "crates/wz-session-core/src/session_actions.rs";
-const CAPS_REL: &str = "crates/wz-session-core/src/peer_init_caps.rs";
+pub const ACTIONS_REL: &str = "crates/wz-session-core/src/session_actions.rs";
+pub const CAPS_REL: &str = "crates/wz-session-core/src/peer_init_caps.rs";
 
 /// The struct whose fields are the negotiable body parameters, and the slot that holds a
 /// peer's decoded advertisement of them.
@@ -236,7 +236,7 @@ fn body_accessors(
 }
 
 /// Every `assert!` family argument list, by bracket matching.
-fn assert_arguments(text: &str) -> Vec<&str> {
+pub fn assert_arguments(text: &str) -> Vec<&str> {
     let bytes = text.as_bytes();
     let mut out = Vec::new();
     for m in ASSERT_OPEN_RE.finditer(text) {
@@ -301,7 +301,7 @@ fn statement_after(fn_text: &str, at: usize) -> &str {
 
 /// The files where an assertion reads this accessor, directly or one hop; `also` is a second
 /// token the same assertion must carry.
-fn witnesses(accessor: &str, sources: &[(String, &str)], also: Option<&str>) -> Vec<String> {
+pub fn witnesses(accessor: &str, sources: &[(String, &str)], also: Option<&str>) -> Vec<String> {
     let call = Re::new(
         &format!(r"\.\s*{}\s*\(", pyre::escape(accessor)),
         pyre::NONE,
@@ -347,9 +347,18 @@ fn witnesses(accessor: &str, sources: &[(String, &str)], also: Option<&str>) -> 
 /// The `.rs` files under `crates/`, by their path below it, less a `target` or `vendor`
 /// tree's, in the script's order.
 fn rust_sources(corpus: &Corpus) -> Result<Vec<(String, &str)>, String> {
+    rust_sources_in(corpus, "crates")
+}
+
+/// `rust_sources(root / dir)`: the `.rs` files under `dir`, by their path below it, less a
+/// `target` or `vendor` tree's, in the script's order.
+pub fn rust_sources_in<'c>(
+    corpus: &'c Corpus,
+    dir: &str,
+) -> Result<Vec<(String, &'c str)>, String> {
     let mut out = Vec::new();
-    for file in corpus.rust_sources("crates") {
-        let rel = &file.path()["crates/".len()..];
+    for file in corpus.rust_sources(dir) {
+        let rel = &file.path()[dir.len() + 1..];
         let shown = format!("/{}", file.path());
         if shown.contains("/target/") || shown.contains("/vendor/") {
             continue;
@@ -363,9 +372,9 @@ fn rust_sources(corpus: &Corpus) -> Result<Vec<(String, &str)>, String> {
 
 /// An axis: its label, its slot, and its accessors, each with the token the same assertion
 /// must also carry.
-type Axis = (String, String, Vec<(String, Option<String>)>);
+pub type Axis = (String, String, Vec<(String, Option<String>)>);
 
-fn text_of<'c>(corpus: &'c Corpus, path: &str) -> Result<&'c str, String> {
+pub fn text_of<'c>(corpus: &'c Corpus, path: &str) -> Result<&'c str, String> {
     match corpus.text(path) {
         Ok(Some(text)) => Ok(text),
         Ok(None) => Err(format!("{path} is not a file of the tree")),
@@ -381,9 +390,9 @@ fn run(corpus: &Corpus) -> Report {
     }
 }
 
-fn judge(corpus: &Corpus) -> Result<Report, String> {
-    let actions = text_of(corpus, ACTIONS_REL)?;
-    let caps = text_of(corpus, CAPS_REL)?;
+/// The axes the two files derive (`base.run`'s first half, which `genuine_axis_witness_gate`
+/// calls as `axes_of`), and the negotiation methods whose slot no rule resolves.
+pub fn axes_of(actions: &str, caps: &str) -> (Vec<Axis>, Vec<String>) {
     let bodies = bodies_by(&PUB_FN_RE, actions);
     let every_fn = bodies_by(&ANY_FN_RE, actions);
     let mut axes: Vec<Axis> = Vec::new();
@@ -407,6 +416,13 @@ fn judge(corpus: &Corpus) -> Result<Report, String> {
             .collect();
         axes.push((format!("body:{field}"), field.clone(), accessors));
     }
+    (axes, unresolved)
+}
+
+fn judge(corpus: &Corpus) -> Result<Report, String> {
+    let actions = text_of(corpus, ACTIONS_REL)?;
+    let caps = text_of(corpus, CAPS_REL)?;
+    let (mut axes, unresolved) = axes_of(actions, caps);
     let mut failures = Vec::new();
     for m in FACT_DOOR_RE.finditer(actions) {
         let (door, path) = (m.g(1), m.g(2));

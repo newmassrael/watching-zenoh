@@ -62,7 +62,7 @@
 use alloc::string::{String, ToString as _};
 
 use hashbrown::{HashMap, HashSet};
-use sce_forge_runtime::codec::{Bounded, CodecError};
+use sce_forge_runtime::codec::{CodecError, Maybe, Text};
 
 use crate::interest_build::{interest_body, interest_body_mut};
 use crate::keyexpr_prefix::{strip_nonwild_prefix, OwnedNonWildKeyExpr};
@@ -100,12 +100,18 @@ const INTEREST_BODY_M: u8 = 0x40;
 /// a `Push`'s is on [`WireStorage`](crate::wire::WireStorage).
 fn id_suffix<S: WireexprStorage>(we: &WireexprOwned<S>) -> (crate::wire_id::ExprId, Option<&str>) {
     match &we.body {
-        WireexprOwnedVariant::WireexprLocal(a) => {
-            (a.id, a.suffix.as_ref().map(|s| s.as_text().into_inner()))
-        }
-        WireexprOwnedVariant::WireexprNonlocal(a) => {
-            (a.id, a.suffix.as_ref().map(|s| s.as_text().into_inner()))
-        }
+        WireexprOwnedVariant::WireexprLocal(a) => (
+            a.id,
+            a.suffix
+                .as_option()
+                .map(|s| s.as_text().into_inner().as_str()),
+        ),
+        WireexprOwnedVariant::WireexprNonlocal(a) => (
+            a.id,
+            a.suffix
+                .as_option()
+                .map(|s| s.as_text().into_inner().as_str()),
+        ),
     }
 }
 
@@ -127,18 +133,18 @@ fn set_literal_suffix<S: for<'x> WireexprFrom<'x>>(
     we: &mut WireexprOwned<S>,
     suffix: String,
 ) -> Result<(), CodecError> {
-    let text = Bounded::new(suffix.as_str()).ok_or(CodecError::LengthOutOfRange)?;
+    let text = Text::try_from(suffix.as_str())?;
     let len = suffix.len() as u64;
     match &mut we.body {
         WireexprOwnedVariant::WireexprLocal(a) => {
-            a.suffix = Some(text.store::<S, WireexprLocalSuffixField>()?);
+            a.suffix = Maybe::some(text.store::<S, WireexprLocalSuffixField>()?);
             a.id = 0;
-            a.suffix_len = Some(len);
+            a.suffix_len = Maybe::some(len);
         }
         WireexprOwnedVariant::WireexprNonlocal(a) => {
-            a.suffix = Some(text.store::<S, WireexprNonlocalSuffixField>()?);
+            a.suffix = Maybe::some(text.store::<S, WireexprNonlocalSuffixField>()?);
             a.id = 0;
-            a.suffix_len = Some(len);
+            a.suffix_len = Maybe::some(len);
         }
     }
     Ok(())
@@ -238,7 +244,9 @@ pub fn apply_egress_interest(
     ns: &OwnedNonWildKeyExpr,
     i: &mut crate::transport_profile::owned::InterestOwned,
 ) -> Result<(), CodecError> {
-    if let Some(we) = interest_body_mut(&mut i.header_c_or_f).and_then(|b| b.keyexpr.as_mut()) {
+    if let Some(we) =
+        interest_body_mut(&mut i.header_c_or_f).and_then(|b| b.keyexpr.as_option_mut())
+    {
         if let Some(new) = literal_prefix(ns, we) {
             set_literal_suffix(we, new)?;
         }
@@ -311,8 +319,10 @@ pub fn apply_egress_declare(
         DV::CodecZenohUndeclQueryable(m) => {
             // Read then write: `read_ext_keyexpr` borrows out of the extension
             // it is about to be replaced in.
-            let literal = crate::declare_ext_keyexpr::read_ext_keyexpr(m.extensions.as_deref())
-                .map(String::from);
+            let literal = crate::declare_ext_keyexpr::read_ext_keyexpr(
+                crate::held_list::HeldList::entries(&m.extensions),
+            )
+            .map(String::from);
             if let Some(literal) = literal {
                 let prefixed = ns.prepend(&literal);
                 crate::held_list::edit_chain(&mut m.extensions, |chain| match chain {
@@ -660,7 +670,7 @@ impl NamespaceIngress {
         // variant would have reported anyway.
         let sender =
             interest_body(&i.header_c_or_f).is_none_or(|b| (b.header & INTEREST_BODY_M) != 0);
-        match interest_body_mut(&mut i.header_c_or_f).and_then(|b| b.keyexpr.as_mut()) {
+        match interest_body_mut(&mut i.header_c_or_f).and_then(|b| b.keyexpr.as_option_mut()) {
             Some(we) => {
                 if self.strip_mapped(we, None, sender) {
                     true
@@ -824,7 +834,7 @@ impl NamespaceIngress {
         let id = i.interest_id;
         let sender =
             interest_body(&i.header_c_or_f).is_none_or(|b| (b.header & INTEREST_BODY_M) != 0);
-        match interest_body_mut(&mut i.header_c_or_f).and_then(|b| b.keyexpr.as_mut()) {
+        match interest_body_mut(&mut i.header_c_or_f).and_then(|b| b.keyexpr.as_option_mut()) {
             Some(we) => {
                 if self.strip_view(we, None, sender) {
                     true
@@ -842,8 +852,12 @@ impl NamespaceIngress {
 #[cfg(feature = "codec-frame")]
 fn view_id_suffix<'f>(we: &WireexprView<'f>) -> (crate::wire_id::ExprId, Option<&'f str>) {
     match &we.body {
-        WireexprViewVariant::WireexprLocal(a) => (a.id, a.suffix.map(|s| s.into_inner())),
-        WireexprViewVariant::WireexprNonlocal(a) => (a.id, a.suffix.map(|s| s.into_inner())),
+        WireexprViewVariant::WireexprLocal(a) => {
+            (a.id, a.suffix.as_option().map(|s| s.inner().as_str()))
+        }
+        WireexprViewVariant::WireexprNonlocal(a) => {
+            (a.id, a.suffix.as_option().map(|s| s.inner().as_str()))
+        }
     }
 }
 
@@ -858,20 +872,20 @@ fn view_is_sender_mapped(we: &WireexprView<'_>) -> bool {
 /// suffix never is.
 #[cfg(feature = "codec-frame")]
 fn set_view_suffix<'f>(we: &mut WireexprView<'f>, suffix: &'f str) -> bool {
-    let Some(text) = Bounded::new(suffix) else {
+    let Ok(text) = Text::try_from(suffix) else {
         return false;
     };
-    let len = Some(suffix.len() as u64);
+    let len = suffix.len() as u64;
     match &mut we.body {
         WireexprViewVariant::WireexprLocal(a) => {
             a.id = 0;
-            a.suffix = Some(text);
-            a.suffix_len = len;
+            a.suffix = Maybe::some(text);
+            a.suffix_len = Maybe::some(len);
         }
         WireexprViewVariant::WireexprNonlocal(a) => {
             a.id = 0;
-            a.suffix = Some(text);
-            a.suffix_len = len;
+            a.suffix = Maybe::some(text);
+            a.suffix_len = Maybe::some(len);
         }
     }
     true
@@ -899,8 +913,10 @@ mod tests {
         WireexprOwned {
             body: WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
                 id,
-                suffix_len: suffix.map(|s| s.len() as u64),
-                suffix: suffix.map(|s| crate::codec_owned::owned_string(s).unwrap()),
+                suffix_len: suffix.map(|s| s.len() as u64).into(),
+                suffix: suffix
+                    .map(|s| crate::codec_owned::owned_string(s).unwrap())
+                    .into(),
             }),
         }
     }
@@ -910,8 +926,10 @@ mod tests {
         WireexprOwned {
             body: WireexprOwnedVariant::WireexprNonlocal(WireexprNonlocalOwned {
                 id,
-                suffix_len: suffix.map(|s| s.len() as u64),
-                suffix: suffix.map(|s| crate::codec_owned::owned_string(s).unwrap()),
+                suffix_len: suffix.map(|s| s.len() as u64).into(),
+                suffix: suffix
+                    .map(|s| crate::codec_owned::owned_string(s).unwrap())
+                    .into(),
             }),
         }
     }
@@ -980,14 +998,14 @@ mod tests {
         let decl_sub = |id, ke| {
             NetworkMessage::Declare(Box::new(DeclareOwned {
                 header: 0,
-                interest_id: None,
-                extensions: None,
+                interest_id: Default::default(),
+                extensions: Default::default(),
                 body: DV::CodecZenohDeclSubscriber(
                     wz_codecs::decl_subscriber::DeclSubscriberOwned {
                         header: 0,
                         id,
                         keyexpr: literal(ke),
-                        extensions: None,
+                        extensions: Default::default(),
                     },
                 ),
             }))
@@ -999,13 +1017,13 @@ mod tests {
         // undeclare leaked to a registry that never saw the declare).
         let mut undecl = NetworkMessage::Declare(Box::new(DeclareOwned {
             header: 0,
-            interest_id: None,
-            extensions: None,
+            interest_id: Default::default(),
+            extensions: Default::default(),
             body: DV::CodecZenohUndeclSubscriber(
                 wz_codecs::undecl_subscriber::UndeclSubscriberOwned {
                     header: 0,
                     id: 3,
-                    extensions: None,
+                    extensions: Default::default(),
                 },
             ),
         }));
@@ -1030,14 +1048,14 @@ mod tests {
         let decl_sub = |id, ke| {
             NetworkMessage::Declare(Box::new(DeclareOwned {
                 header: 0,
-                interest_id: None,
-                extensions: None,
+                interest_id: Default::default(),
+                extensions: Default::default(),
                 body: DV::CodecZenohDeclSubscriber(
                     wz_codecs::decl_subscriber::DeclSubscriberOwned {
                         header: 0,
                         id,
                         keyexpr: literal(ke),
-                        extensions: None,
+                        extensions: Default::default(),
                     },
                 ),
             }))
@@ -1053,13 +1071,13 @@ mod tests {
         // re-handshaked peer's re-declared id is not swallowed.
         let mut undecl = NetworkMessage::Declare(Box::new(DeclareOwned {
             header: 0,
-            interest_id: None,
-            extensions: None,
+            interest_id: Default::default(),
+            extensions: Default::default(),
             body: DV::CodecZenohUndeclSubscriber(
                 wz_codecs::undecl_subscriber::UndeclSubscriberOwned {
                     header: 0,
                     id: 3,
-                    extensions: None,
+                    extensions: Default::default(),
                 },
             ),
         }));
@@ -1156,8 +1174,8 @@ mod tests {
         let declare = |body| {
             NetworkMessage::Declare(Box::new(DeclareOwned {
                 header: 0,
-                interest_id: None,
-                extensions: None,
+                interest_id: Default::default(),
+                extensions: Default::default(),
                 body,
             }))
         };
@@ -1167,7 +1185,7 @@ mod tests {
                     header: 0,
                     id,
                     keyexpr: literal(ke),
-                    extensions: None,
+                    extensions: Default::default(),
                 },
             ))
         };
@@ -1176,7 +1194,7 @@ mod tests {
                 wz_codecs::undecl_subscriber::UndeclSubscriberOwned {
                     header: 0,
                     id,
-                    extensions: None,
+                    extensions: Default::default(),
                 },
             ))
         };
@@ -1241,17 +1259,17 @@ mod tests {
                 (header & INTEREST_F) != 0,
                 wz_codecs::interest_body::InterestBodyOwned {
                     header: 0,
-                    keyexpr: ke.map(literal),
+                    keyexpr: ke.map(literal).into(),
                 },
             ),
-            extensions: None,
+            extensions: Default::default(),
         })
     }
 
     fn interest_ke(msg: &NetworkMessage) -> Option<String> {
         match msg {
             NetworkMessage::Interest(i) => interest_body(&i.header_c_or_f)
-                .and_then(|b| b.keyexpr.as_ref())
+                .and_then(|b| b.keyexpr.as_option())
                 .map(|w| id_suffix(w).1.unwrap_or("").to_string()),
             _ => None,
         }
@@ -1291,8 +1309,8 @@ mod tests {
         let wrap = |body| {
             NetworkMessage::Declare(Box::new(DeclareOwned {
                 header: 0,
-                interest_id: None,
-                extensions: None,
+                interest_id: Default::default(),
+                extensions: Default::default(),
                 body,
             }))
         };
@@ -1312,7 +1330,7 @@ mod tests {
                 header: 0,
                 id: 9,
                 keyexpr: literal("foo"),
-                extensions: None,
+                extensions: Default::default(),
             },
         ));
         apply_egress(&n, &mut k).unwrap();
@@ -1323,7 +1341,7 @@ mod tests {
                 header: 0,
                 id: 1,
                 keyexpr: literal("bar"),
-                extensions: None,
+                extensions: Default::default(),
             },
         ));
         apply_egress(&n, &mut s).unwrap();
@@ -1334,7 +1352,7 @@ mod tests {
                 header: 0,
                 id: 2,
                 keyexpr: aliased_sender(7, Some("baz")),
-                extensions: None,
+                extensions: Default::default(),
             },
         ));
         apply_egress(&n, &mut a).unwrap();
@@ -1400,12 +1418,12 @@ mod tests {
         let undecl = |id| {
             NetworkMessage::Declare(Box::new(DeclareOwned {
                 header: 0,
-                interest_id: None,
-                extensions: None,
+                interest_id: Default::default(),
+                extensions: Default::default(),
                 body: DV::CodecZenohUndeclKexpr(wz_codecs::undecl_kexpr::UndeclKexprOwned {
                     header: 0,
                     id,
-                    extensions: None,
+                    extensions: Default::default(),
                 }),
             }))
         };
@@ -1425,8 +1443,8 @@ mod tests {
         let wrap = |body| {
             NetworkMessage::Declare(Box::new(DeclareOwned {
                 header: 0,
-                interest_id: None,
-                extensions: None,
+                interest_id: Default::default(),
+                extensions: Default::default(),
                 body,
             }))
         };
@@ -1436,7 +1454,7 @@ mod tests {
                 header: 0,
                 id: 1,
                 keyexpr: literal("other/q"),
-                extensions: None,
+                extensions: Default::default(),
             },
         ))));
         assert!(ing.blocked_queryables.contains(&1));
@@ -1444,7 +1462,7 @@ mod tests {
             wz_codecs::undecl_queryable::UndeclQueryableOwned {
                 header: 0,
                 id: 1,
-                extensions: None,
+                extensions: Default::default(),
             },
         ))));
         assert!(!ing.blocked_queryables.contains(&1));
@@ -1454,7 +1472,7 @@ mod tests {
                 header: 0,
                 id: 2,
                 keyexpr: literal("other/t"),
-                extensions: None,
+                extensions: Default::default(),
             },
         ))));
         assert!(ing.blocked_tokens.contains(&2));
@@ -1462,7 +1480,7 @@ mod tests {
             wz_codecs::undecl_token::UndeclTokenOwned {
                 header: 0,
                 id: 2,
-                extensions: None,
+                extensions: Default::default(),
             },
         ))));
         assert!(!ing.blocked_tokens.contains(&2));
@@ -1472,7 +1490,7 @@ mod tests {
                 header: 0,
                 id: 3,
                 keyexpr: literal("myns/q"),
-                extensions: None,
+                extensions: Default::default(),
             },
         ))));
         assert!(!ing.blocked_queryables.contains(&3));
@@ -1498,7 +1516,7 @@ mod tests {
             panic!("the builder produced the wrong variant");
         };
         assert_eq!(
-            read_ext_keyexpr(m.extensions.as_deref()),
+            read_ext_keyexpr(crate::held_list::HeldList::entries(&m.extensions)),
             Some("myns/demo/q"),
             "the retracted keyexpr must leave under the namespace, as upstream's does"
         );
@@ -1526,7 +1544,10 @@ mod tests {
         let DV::CodecZenohUndeclSubscriber(m) = &sub.body else {
             panic!("the builder produced the wrong variant");
         };
-        assert_eq!(read_ext_keyexpr(m.extensions.as_deref()), Some("demo/s"));
+        assert_eq!(
+            read_ext_keyexpr(crate::held_list::HeldList::entries(&m.extensions)),
+            Some("demo/s")
+        );
 
         let mut token = crate::declare_build::build_undeclare_token_with_keyexpr("demo/t")
             .expect("build the sourced token retraction");
@@ -1534,7 +1555,10 @@ mod tests {
         let DV::CodecZenohUndeclToken(m) = &token.body else {
             panic!("the builder produced the wrong variant");
         };
-        assert_eq!(read_ext_keyexpr(m.extensions.as_deref()), Some("demo/t"));
+        assert_eq!(
+            read_ext_keyexpr(crate::held_list::HeldList::entries(&m.extensions)),
+            Some("demo/t")
+        );
     }
 
     /// An interest whose keyexpr is an alias in OUR OWN table (`M = 0`,
@@ -1558,10 +1582,10 @@ mod tests {
                 header_c_or_f: Some(wz_codecs::interest::InterestHeaderCOrF::C {
                     body: wz_codecs::interest_body::InterestBodyOwned {
                         header: body_header,
-                        keyexpr: Some(we),
+                        keyexpr: Some(we).into(),
                     },
                 }),
-                extensions: None,
+                extensions: Default::default(),
             })
         }
 
@@ -1606,19 +1630,19 @@ mod tests {
         /// A key expression read where `suffix` lies, Sender-mapped (`sender`) or not.
         fn lent_key(id: u16, suffix: Option<&str>, sender: bool) -> WireexprView<'_> {
             let suffix_len = suffix.map(|s| s.len() as u64);
-            let suffix = suffix.map(|s| Bounded::new(s).expect("a suffix within the bound"));
+            let suffix = suffix.map(|s| Text::try_from(s).expect("a suffix within the bound"));
             WireexprView {
                 body: if sender {
                     WireexprViewVariant::WireexprLocal(WireexprLocalView {
                         id,
-                        suffix_len,
-                        suffix,
+                        suffix_len: suffix_len.into(),
+                        suffix: suffix.into(),
                     })
                 } else {
                     WireexprViewVariant::WireexprNonlocal(WireexprNonlocalView {
                         id,
-                        suffix_len,
-                        suffix,
+                        suffix_len: suffix_len.into(),
+                        suffix: suffix.into(),
                     })
                 },
             }

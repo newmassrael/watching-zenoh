@@ -115,7 +115,7 @@ machine and both hosts issue the same get.
 what is in flight at teardown (the in-flight set, `PendingGets`, is pure bookkeeping over request
 ids and moves too, with its cancel-before-recorded ordering); run the two timers as ticks; declare
 the four entities in the retraction order `DeclarationForms` already fixes. Replies are turned into
-samples by `recovered_sample_from_reply`, which reads a `ReplyView` and so moves as well.
+samples by `recovered_sample_from_reply`, which reads a `ReplyRef` and so moves as well.
 
 **The clock**: the machine reads `Instant::now()` in three places (the default of a source's
 retention, the touch of a source on a sample, beacon or reply, and where the sweep task hands the

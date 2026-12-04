@@ -8,7 +8,7 @@
 //! lwIP build with a frozen clock for full determinism. Proves the acceptor
 //! half of the unicast handshake reaches `Established` (real cookie
 //! round-trip) and dispatches a post-handshake application Frame, end-to-end
-//! over a live lwIP loopback, driven by `wz_session_lwip::run_session`.
+//! over a live lwIP loopback, driven by the cooperative drive loop (`OwnedPump`).
 //!
 //! lwIP under NO_SYS=1 is a process-global single-init resource, so the
 //! scenario inits the loopback netif once; this single `#[test]` exercises

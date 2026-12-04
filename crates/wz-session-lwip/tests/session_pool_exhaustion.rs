@@ -49,6 +49,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use wz_link_lwip::rx_sockets::{SESSION_RX_SLOTS, SESSION_RX_SLOT_SIZE};
 use wz_link_lwip::{ipv4_addr_loopback, LwipLink};
 use wz_runtime_coop::session_drive::{PumpSlots, SessionDriveConfig, SessionRole};
+use wz_runtime_coop::udp_lanes::LaneSocket;
 use wz_runtime_coop::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime, RuntimeCell};
 use wz_session_core::byte_cells::{ByteCells, ByteSource};
 use wz_session_core::close_reason::CloseReason;
@@ -110,6 +111,12 @@ type Opened = OpenedSession<Frozen, LwipBody<LinkRef>>;
 /// declares its tables as `static`s.
 fn spare_frames() -> &'static ByteCells<SESSION_RX_SLOT_SIZE, { N + 2 }> {
     Box::leak(Box::new(ByteCells::new()))
+}
+
+/// How many datagrams the listener's socket dropped because its queue was full, `0` before it
+/// listens.
+fn rx_drops<const LANES: usize>(listener: &SessionListener<LANES>) -> u32 {
+    listener.socket().map_or(0, LwipDatagram::rx_drop_count)
 }
 
 /// The stack of a node over `link`, whose links take their frame buffers from `frames`.
@@ -241,6 +248,7 @@ impl<
         let runtime = cell.start(Frozen).expect("the runtime starts once");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
         let listening = wz_link_lwip::test_bind::session_rx(link, port).expect("bind the listener");
+        let listening = LwipDatagram::over(link, listening, Ipv4Addr::UNSPECIFIED);
         assert!(listener.listen(listening).is_ok(), "listens once");
         // One for each dial the scenario makes: the node's `fill`, the one more, and
         // the redial after one of them closes.
@@ -284,7 +292,7 @@ impl<
         let accepted = &mut self.accepted;
         let next = &mut self.next_acceptor;
         let base = self.base;
-        let pass = self.listener.accept_pass(self.link, &mut |admission| {
+        let pass = self.listener.accept_pass(&mut |admission| {
             let k = usize::from(*next);
             *next += 1;
             host.admit(
@@ -306,7 +314,8 @@ impl<
         let k = usize::from(self.next_dialler);
         self.next_dialler += 1;
         let socket = self.sockets.pop().expect("a socket for every dialler");
-        let socket = LwipDatagram::over(self.link, socket, Ipv4Addr::LOCALHOST);
+        // A dial's socket is its own, not a lane of a listener's.
+        let socket = LaneSocket::Own(LwipDatagram::over(self.link, socket, Ipv4Addr::LOCALHOST));
         let node = SocketAddr::from(([127, 0, 0, 1], self.port));
         let stack = self.dialler.stack();
         let opened = self.dialler.open_over(
@@ -473,7 +482,7 @@ fn fill_then_refuse<
     assert_eq!(rig.pumps.refused(), pump, "{why:?}: the pump table's count");
     assert_eq!(task_refusals, task, "{why:?}: the runtime's task count");
     assert_eq!(
-        rig.listener.rx_drops(),
+        rx_drops(rig.listener),
         0,
         "the socket's queue never overflowed"
     );
@@ -862,7 +871,7 @@ fn a_flood_of_strays_fills_the_queue_and_is_dropped_and_counted_and_takes_no_cel
     );
     assert_eq!(rig.listener.counts().strays as usize, QUEUED);
     assert_eq!(
-        rig.listener.rx_drops() as usize,
+        rx_drops(rig.listener) as usize,
         SENT - QUEUED,
         "the socket dropped and counted what its queue could not hold"
     );

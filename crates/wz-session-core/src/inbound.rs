@@ -1138,14 +1138,14 @@ impl InboundFrame {
                 whatami: body.whatami(),
                 zid: crate::session_zid::SessionZid::new(body.zid.as_slice()).ok(),
                 s: body.s,
-                cookie: body.cookie.as_ref().map(|cookie| cookie.as_slice()),
+                cookie: body.cookie.as_option().map(|cookie| cookie.as_slice()),
             }),
             #[cfg(feature = "codec-open-body")]
             InboundFrame::Open { is_ack, body, .. } => ControlFacts::Open(OpenFacts {
                 is_ack: *is_ack,
                 lease: body.lease,
                 initial_sn: body.initial_sn,
-                cookie: body.cookie.as_ref().map(|cookie| cookie.as_slice()),
+                cookie: body.cookie.as_option().map(|cookie| cookie.as_slice()),
             }),
             #[cfg(feature = "codec-close")]
             InboundFrame::Close {
@@ -2211,7 +2211,7 @@ fn parse_init(
         collect_handshake_ext_chain(
             rules,
             wire_const::T_MID_INIT,
-            crate::ext_view::walked(view.extensions.as_ref()),
+            crate::ext_view::walked(view.extensions.as_option()),
             extensions,
         )?;
     }
@@ -2248,7 +2248,7 @@ fn parse_open(
         collect_handshake_ext_chain(
             rules,
             wire_const::T_MID_OPEN,
-            crate::ext_view::walked(view.extensions.as_ref()),
+            crate::ext_view::walked(view.extensions.as_option()),
             extensions,
         )?;
     }
@@ -2278,7 +2278,7 @@ fn parse_close(
         collect_handshake_ext_chain(
             rules,
             wire_const::T_MID_CLOSE,
-            crate::ext_view::walked(view.extensions.as_ref()),
+            crate::ext_view::walked(view.extensions.as_option()),
             extensions,
         )?;
     }
@@ -2473,13 +2473,18 @@ pub(crate) fn read_control(
                 // A cookie past the build's bound is refused as the slot profile's storing refuses
                 // it, and not read only to be left out of the Open that echoes it.
                 #[cfg(all(feature = "session-fixed-storage", not(feature = "session-slot")))]
-                refuse_unkept_cookie(view.body.cookie.as_ref().map(|cookie| *cookie.inner()))?;
+                refuse_unkept_cookie(
+                    view.body
+                        .cookie
+                        .as_option()
+                        .map(|cookie| cookie.inner().as_slice()),
+                )?;
                 #[cfg(feature = "handshake-regions")]
                 let (admission, answers) =
-                    hook.finish_init(crate::ext_view::walked(view.extensions.as_ref()))?;
+                    hook.finish_init(crate::ext_view::walked(view.extensions.as_option()))?;
                 #[cfg(not(feature = "handshake-regions"))]
                 let (admission, answers) = hook.finish()?;
-                let list = view.extensions.as_ref().map(|list| *list.inner());
+                let list = view.extensions.as_option().map(|list| *list.inner());
                 // A zid that is no zid is refused, after the chain as the decoder refuses it
                 // (`refuse_unnamed_zid`), and the one it is goes on in the facts.
                 let zid = crate::session_zid::SessionZid::new(view.body.zid.inner())
@@ -2491,7 +2496,11 @@ pub(crate) fn read_control(
                         whatami: view.body.whatami(),
                         zid: Some(zid),
                         s: view.body.s,
-                        cookie: view.body.cookie.as_ref().map(|cookie| *cookie.inner()),
+                        cookie: view
+                            .body
+                            .cookie
+                            .as_option()
+                            .map(|cookie| cookie.inner().as_slice()),
                     }),
                     ReadChain::read(list, answers),
                     admission,
@@ -2506,9 +2515,14 @@ pub(crate) fn read_control(
                 // A cookie past the build's bound is refused as the slot profile's storing refuses
                 // it, and not read only to be left out of the Open that echoes it.
                 #[cfg(all(feature = "session-fixed-storage", not(feature = "session-slot")))]
-                refuse_unkept_cookie(view.body.cookie.as_ref().map(|cookie| *cookie.inner()))?;
+                refuse_unkept_cookie(
+                    view.body
+                        .cookie
+                        .as_option()
+                        .map(|cookie| cookie.inner().as_slice()),
+                )?;
                 let (admission, answers) = hook.finish()?;
-                let list = view.extensions.as_ref().map(|list| *list.inner());
+                let list = view.extensions.as_option().map(|list| *list.inner());
                 (
                     ControlFacts::Open(OpenFacts {
                         is_ack: (view.header & wire_const::FLAG_T_OPEN_A) != 0,
@@ -2519,7 +2533,11 @@ pub(crate) fn read_control(
                             view.body.lease,
                         ),
                         initial_sn: view.body.initial_sn,
-                        cookie: view.body.cookie.as_ref().map(|cookie| *cookie.inner()),
+                        cookie: view
+                            .body
+                            .cookie
+                            .as_option()
+                            .map(|cookie| cookie.inner().as_slice()),
                     }),
                     ReadChain::read(list, answers),
                     admission,
@@ -2654,7 +2672,8 @@ fn refuse_join<'a>(
     hook: Option<&mut crate::ext_admit::TransportReadHook<'a>>,
 ) -> Result<(), InboundParseError> {
     let view = crate::join_decode::join_at(cursor, hook)?;
-    if let Err(refused) = crate::session_zid::SessionZid::new(view.body.zid.into_inner()) {
+    if let Err(refused) = crate::session_zid::SessionZid::new(view.body.zid.into_inner().as_slice())
+    {
         return Err(InboundParseError::InvalidZid(refused));
     }
     Ok(())
@@ -2759,7 +2778,7 @@ pub(crate) fn control_extent(bytes: &[u8]) -> Option<Result<usize, InboundParseE
             let view = TransportCloseView::decode(cursor)?;
             judge_stepped_chain(
                 wire_const::T_MID_CLOSE,
-                crate::ext_view::walked(view.extensions.as_ref()),
+                crate::ext_view::walked(view.extensions.as_option()),
             )
         }),
         #[cfg(feature = "codec-keep-alive")]
@@ -2767,7 +2786,7 @@ pub(crate) fn control_extent(bytes: &[u8]) -> Option<Result<usize, InboundParseE
             let view = TransportKeepAliveView::decode(cursor)?;
             judge_stepped_chain(
                 wire_const::T_MID_KEEP_ALIVE,
-                crate::ext_view::walked(view.extensions.as_ref()),
+                crate::ext_view::walked(view.extensions.as_option()),
             )
         }),
         // The owned decode of an OAM is the heap profile's (`parse_unit_into`): a build without
@@ -2840,7 +2859,7 @@ fn decode_keep_alive(
         collect_handshake_ext_chain(
             rules,
             wire_const::T_MID_KEEP_ALIVE,
-            crate::ext_view::walked(view.extensions.as_ref()),
+            crate::ext_view::walked(view.extensions.as_option()),
             extensions,
         )?;
     }
@@ -2865,7 +2884,7 @@ fn decode_join_message(bytes: &[u8]) -> Result<(InboundFrame, usize), InboundPar
     body.lease =
         crate::lease::lease_from_wire((view.header & wire_const::FLAG_T_JOIN_T) != 0, body.lease);
     let extensions =
-        crate::ext_chain::collect_ext_chain(crate::ext_view::walked(view.extensions.as_ref()))?;
+        crate::ext_chain::collect_ext_chain(crate::ext_view::walked(view.extensions.as_option()))?;
     Ok((
         InboundFrame::Join {
             has_ext: join_has_ext,
@@ -2921,7 +2940,7 @@ fn decode_oam(bytes: &[u8]) -> Result<(InboundFrame, usize), InboundParseError> 
         TransportOamViewVariant::Default { .. } => return Err(InboundParseError::ReservedEncoding),
     };
     let extensions =
-        crate::ext_chain::collect_ext_chain(crate::ext_view::walked(view.extensions.as_ref()))?;
+        crate::ext_chain::collect_ext_chain(crate::ext_view::walked(view.extensions.as_option()))?;
     Ok((
         InboundFrame::Oam {
             // The id's WIRE width is a full zint and its VALUE width is 16
@@ -3209,7 +3228,8 @@ mod join_tests {
             version: 0x09,
             // whatami = peer (0x01), zid_len-1 = 3.
             cbyte: (3 << 4) | 0x01,
-            zid: wz_codecs::Bounded::new(&[0xA0u8, 0xA1, 0xA2, 0xA3] as &[u8]).unwrap(),
+            zid: sce_forge_runtime::codec::Bytes::try_from(&[0xA0u8, 0xA1, 0xA2, 0xA3] as &[u8])
+                .unwrap(),
             s: Some(wz_codecs::join::JoinS {
                 sn_res: 0x00,
                 batch_size: 0x1000,
@@ -3424,7 +3444,9 @@ mod kind_name_tests {
             let join = wz_codecs::join::Join {
                 version: 0x09,
                 cbyte: (3 << 4) | 0x01,
-                zid: wz_codecs::Bounded::new(&[0xA0u8, 0xA1, 0xA2, 0xA3] as &[u8]).unwrap(),
+                zid:
+                    sce_forge_runtime::codec::Bytes::try_from(&[0xA0u8, 0xA1, 0xA2, 0xA3] as &[u8])
+                        .unwrap(),
                 s: Some(wz_codecs::join::JoinS {
                     sn_res: 0x00,
                     batch_size: 0x1000,
@@ -3959,7 +3981,9 @@ mod control_read_tests {
             let join = wz_codecs::join::Join {
                 version: 0x09,
                 cbyte: (3 << 4) | 0x01,
-                zid: wz_codecs::Bounded::new(&[0xA0u8, 0xA1, 0xA2, 0xA3] as &[u8]).unwrap(),
+                zid:
+                    sce_forge_runtime::codec::Bytes::try_from(&[0xA0u8, 0xA1, 0xA2, 0xA3] as &[u8])
+                        .unwrap(),
                 s: Some(wz_codecs::join::JoinS {
                     sn_res: 0x00,
                     batch_size: 0x1000,
@@ -3981,7 +4005,7 @@ mod control_read_tests {
             wires.push(shapes);
             // A zid of zeros, which names no node: refused by both readers, after the chain.
             let unnamed = wz_codecs::join::Join {
-                zid: wz_codecs::Bounded::new(&[0u8, 0, 0, 0] as &[u8]).unwrap(),
+                zid: sce_forge_runtime::codec::Bytes::try_from(&[0u8, 0, 0, 0] as &[u8]).unwrap(),
                 ..join
             };
             let mut wire = vec![T_MID_JOIN | FLAG_T_JOIN_S];
@@ -4672,7 +4696,7 @@ mod head_read_tests {
         let carrier = ExtCarrier::Transport(F);
         let mut refused = None;
         let mut priority = Priority::DEFAULT;
-        for entry in crate::ext_view::walked(view.extensions.as_ref()) {
+        for entry in crate::ext_view::walked(view.extensions.as_option()) {
             if refused.is_none()
                 && crate::ext_admit::judge_ext_chain(
                     crate::ext_admit::ChainRules::BUILD,
@@ -4737,7 +4761,7 @@ mod head_read_tests {
         let mut cursor = SceCursor::new(wire);
         let view =
             wz_codecs::transport_frame_header::TransportFrameHeaderView::decode(&mut cursor)?;
-        let entries = crate::ext_view::walked(view.extensions.as_ref());
+        let entries = crate::ext_view::walked(view.extensions.as_option());
         let chain = crate::ext_chain::collect_ext_chain(entries)?;
         Ok((
             (view.header & R) != 0,
@@ -4770,7 +4794,7 @@ mod head_read_tests {
             wz_codecs::transport_fragment_header::TransportFragmentHeaderView::decode(&mut cursor)?;
         let mut markers = crate::extfragment::FragmentMarkers::NONE;
         let mut priority = Priority::DEFAULT;
-        for entry in crate::ext_view::walked(view.extensions.as_ref()) {
+        for entry in crate::ext_view::walked(view.extensions.as_option()) {
             markers = markers.with_header(entry.header);
             if crate::ext_header::ext_eid(entry.header)
                 == crate::ext_header::network_eid::TRANSPORT_QOS
@@ -4866,7 +4890,7 @@ mod join_unit_tests {
         let join = wz_codecs::join::Join {
             version: 0x09,
             cbyte: (3 << 4) | 0x01,
-            zid: wz_codecs::Bounded::new(&[0xA0u8, 0xA1, 0xA2, 0xA3] as &[u8]).unwrap(),
+            zid: wz_codecs::Bytes::try_from(&[0xA0u8, 0xA1, 0xA2, 0xA3] as &[u8]).unwrap(),
             s: Some(wz_codecs::join::JoinS {
                 sn_res: 0x00,
                 batch_size: 0x1000,

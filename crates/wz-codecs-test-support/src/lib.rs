@@ -120,7 +120,7 @@ fn empty_inline_payload(put: &mut wz_codecs::lent::MsgPut<'_>) {
         &mut put.extensions_has_0x12
     {
         *payload = Default::default();
-        put.payload_len = Some(0);
+        put.payload_len = wz_codecs::Maybe::some(0);
     }
 }
 

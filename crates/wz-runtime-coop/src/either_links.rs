@@ -22,7 +22,7 @@
 use core::task::Waker;
 
 use wz_session_core::group_locator::GroupLocator;
-use wz_session_core::link::{BoxedLinkDriver, LostCause, RxFrame};
+use wz_session_core::link::{BoxedLinkDriver, LostCause};
 #[cfg(feature = "link-settings")]
 use wz_session_core::link_settings::LinkCarrier;
 
@@ -401,20 +401,12 @@ impl<P: SessionDatagramLink, Q: SessionDatagramLink> SessionDatagramLink for Eit
         on_side!(EitherPump, self, link => link.uses_wake_budget())
     }
 
-    fn try_recv(&self) -> Option<RxFrame> {
-        on_side!(EitherPump, self, link => link.try_recv())
-    }
-
     fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
         on_side!(EitherPump, self, link => link.recv_with(f))
     }
 
     fn lost(&self) -> Option<LostCause> {
         on_side!(EitherPump, self, link => link.lost())
-    }
-
-    fn take_rx_dropped(&self) -> usize {
-        on_side!(EitherPump, self, link => link.take_rx_dropped())
     }
 
     fn holds_input(&self) -> bool {
@@ -983,20 +975,18 @@ mod tests {
     const LEFT: u8 = 1;
     const RIGHT: u8 = 2;
 
-    /// A link that reads and sends through, has nothing to read, and holds input exactly when the
-    /// first stack opened it, so a test reads which stack's link it was handed through any handle
-    /// on it; what it dropped is its tag.
+    /// A link that sends through, lends its tag as the one datagram it reads, and holds input
+    /// exactly when the first stack opened it, so a test reads which stack's link it was handed
+    /// through any handle on it.
     struct Held(u8);
     impl SessionDatagramLink for Held {
         fn service(&self) {}
-        fn try_recv(&self) -> Option<RxFrame> {
-            None
+        fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
+            f(&[self.0]);
+            true
         }
         fn holds_input(&self) -> bool {
             self.0 == LEFT
-        }
-        fn take_rx_dropped(&self) -> usize {
-            usize::from(self.0)
         }
     }
     impl BoxedLinkDriver for Held {
@@ -1172,21 +1162,30 @@ mod tests {
         EitherLinks::Right(Second)
     }
 
-    /// What a link dropped is asked of the side that holds it, and of the link a shared handle
-    /// names. Turned red by a pump or a handle that answers it itself (the trait's provided form)
-    /// instead of passing the question on.
+    /// The receive is asked of the link of the side that holds it, and of the link a shared
+    /// handle names, and lends that link's datagram. Turned red by a pump or a handle that reads
+    /// the other side's link, or answers the receive itself instead of passing it on.
     #[test]
-    fn a_pump_answers_what_the_link_of_its_side_dropped() {
+    fn a_pump_lends_what_the_link_of_its_side_reads() {
         // SAFETY: each pump is read while its owner, kept to the test's end, lives.
         let (_left_owner, left_pump) = unsafe { made(LEFT).into_parts() };
         // SAFETY: as above.
         let (_right_owner, right_pump) = unsafe { made(RIGHT).into_parts() };
         let left: EitherPump<OwnedHeapLink, OwnedHeapLink> = EitherPump::Left(left_pump);
         let right: EitherPump<OwnedHeapLink, OwnedHeapLink> = EitherPump::Right(right_pump);
-        assert_eq!(left.take_rx_dropped(), usize::from(LEFT));
-        assert_eq!(right.take_rx_dropped(), usize::from(RIGHT));
+        fn lent(link: &dyn SessionDatagramLink) -> Option<u8> {
+            let mut tag = None;
+            assert!(link.recv_with(&mut |bytes| {
+                if let [only] = bytes {
+                    tag = Some(*only);
+                }
+            }));
+            tag
+        }
+        assert_eq!(lent(&left), Some(LEFT));
+        assert_eq!(lent(&right), Some(RIGHT));
         let shared = crate::session_drive::SharedPump::<crate::link_cells::OneTask>::share(left);
-        assert_eq!(shared.take_rx_dropped(), usize::from(LEFT));
+        assert_eq!(lent(&shared), Some(LEFT));
     }
 
     /// Either of two stacks whose links one owner holds hands the sink of a link it dials on as

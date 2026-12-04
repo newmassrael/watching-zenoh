@@ -1082,7 +1082,7 @@ impl ScoutingFold {
             // who it is, and `None` is that node declining to be named
             // rather than an empty identity.
             wz_session_core::scouting_message::ScoutingFrame::Scout { body, .. } => {
-                match &body.zid {
+                match body.zid.as_option() {
                     Some(z) => (z.to_vec(), None, Named::Scout),
                     None => return,
                 }
@@ -1123,7 +1123,7 @@ impl ScoutingFold {
         // the decoded body rather than from the flow's addresses: see
         // `ObservedNode::locators` for why the two are not the same claim.
         if let wz_session_core::scouting_message::ScoutingFrame::Hello { body, .. } = decoded {
-            if let Some(list) = body.locators.as_ref() {
+            if let Some(list) = body.locators.as_option() {
                 for loc in list.iter() {
                     let text = loc.locator.as_str();
                     if !text.is_empty() && !scouted.locators.iter().any(|l| l == text) {
@@ -2783,7 +2783,7 @@ pub(crate) mod tests {
         if let Some(z) = zid {
             scout.set_i(true);
             scout.set_zid_len_m1((z.len() - 1) as u8);
-            scout.zid = Some(wz_codecs::Bounded::new(z).unwrap());
+            scout.zid = Some(wz_codecs::Bytes::try_from(z).unwrap()).into();
         }
         let mut wire = alloc::vec![wz_session_core::wire_const::S_MID_SCOUT];
         wire.extend_from_slice(&scout.encode_to_vec());
@@ -2799,19 +2799,23 @@ pub(crate) mod tests {
             version: 0x09,
             cbyte: (((zid.len() as u8) - 1) << 4) | 0x01,
             zid: owned_bytes(zid).expect("zid"),
-            num_locators: (!locators.is_empty()).then_some(locators.len() as u64),
-            locators: (!locators.is_empty()).then(|| {
-                wz_session_core::held_list::held(
-                    locators
-                        .iter()
-                        .map(|l| wz_codecs::locator::LocatorOwned {
-                            locator_len: l.len() as u64,
-                            locator: owned_string(l).expect("locator"),
-                        })
-                        .collect::<Vec<_>>(),
-                )
-                .expect("within the bound")
-            }),
+            num_locators: (!locators.is_empty())
+                .then_some(locators.len() as u64)
+                .into(),
+            locators: (!locators.is_empty())
+                .then(|| {
+                    wz_session_core::held_list::held(
+                        locators
+                            .iter()
+                            .map(|l| wz_codecs::locator::LocatorOwned {
+                                locator_len: l.len() as u64,
+                                locator: owned_string(l).expect("locator"),
+                            })
+                            .collect::<Vec<_>>(),
+                    )
+                    .expect("within the bound")
+                })
+                .into(),
         };
         let l = u8::from(!locators.is_empty());
         let body = owned
@@ -3453,9 +3457,11 @@ pub(crate) mod tests {
         let cookie: &[u8] = &[0xAA, 0xBB];
         let mut body = wz_codecs::init_body::InitBody {
             version: 0x09,
-            zid: wz_codecs::Bounded::new(zid).unwrap(),
-            cookie_len: ack.then_some(cookie.len() as u64),
-            cookie: ack.then(|| wz_codecs::Bounded::new(cookie).unwrap()),
+            zid: wz_codecs::Bytes::try_from(zid).unwrap(),
+            cookie_len: ack.then_some(cookie.len() as u64).into(),
+            cookie: ack
+                .then(|| wz_codecs::Bytes::try_from(cookie).unwrap())
+                .into(),
             ..Default::default()
         };
         body.set_whatami(role);
@@ -3477,7 +3483,7 @@ pub(crate) mod tests {
     fn built_join(role: u8, zid: &[u8]) -> Vec<u8> {
         let mut join = wz_codecs::join::Join {
             version: 0x09,
-            zid: wz_codecs::Bounded::new(zid).unwrap(),
+            zid: wz_codecs::Bytes::try_from(zid).unwrap(),
             lease: 10,
             ..Default::default()
         };

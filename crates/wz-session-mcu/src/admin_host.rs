@@ -58,7 +58,7 @@ use wz_session_core::sample_kind::SampleKind;
 use wz_session_core::sink::BoxedSink;
 #[cfg(feature = "session-slot")]
 use wz_session_core::sink::FnSink;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 #[cfg(feature = "session-slot")]
 use wz_session_core::text_out::FixedText;
 #[cfg(any(feature = "adminspace-fixed", feature = "session-slot"))]
@@ -371,12 +371,12 @@ pub fn host_connect_writes(
         .register_subscriber(
             &pattern,
             Locality::Any,
-            BoxedSink::new(move |sample: &dyn SampleView| {
-                let body = match sample.kind() {
-                    SampleKind::Put => ConfigWriteBody::Put(sample.payload()),
+            BoxedSink::new(move |sample: &SampleRef<'_>| {
+                let body = match sample.kind {
+                    SampleKind::Put => ConfigWriteBody::Put(sample.payload),
                     SampleKind::Del => ConfigWriteBody::Del,
                 };
-                control.apply(&zid_hex, &whatami, sample.keyexpr(), body);
+                control.apply(&zid_hex, &whatami, sample.keyexpr, body);
             }),
         )
         .map(|_id| ())
@@ -443,14 +443,14 @@ pub struct ConnectWriteState {
 pub type ConnectWriteSink = FnSink<ConnectWriteState>;
 
 #[cfg(feature = "session-slot")]
-fn apply_connect_write(state: &mut ConnectWriteState, sample: &dyn SampleView) {
-    let body = match sample.kind() {
-        SampleKind::Put => ConfigWriteBody::Put(sample.payload()),
+fn apply_connect_write(state: &mut ConnectWriteState, sample: &SampleRef<'_>) {
+    let body = match sample.kind {
+        SampleKind::Put => ConfigWriteBody::Put(sample.payload),
         SampleKind::Del => ConfigWriteBody::Del,
     };
     state
         .control
-        .apply(state.zid.prefix(), state.whatami, sample.keyexpr(), body);
+        .apply(state.zid.prefix(), state.whatami, sample.keyexpr, body);
 }
 
 // The tests drive an `ApplicationLayerObserver`, the growable profile's; the slot
@@ -473,17 +473,17 @@ mod tests {
             keyexpr: Wireexpr {
                 body: WireexprVariant::WireexprNonlocal(WireexprNonlocal {
                     id: 0,
-                    suffix_len: Some(key.len() as u64),
-                    suffix: Some(wz_codecs::Bounded::new(key).unwrap()),
+                    suffix_len: Some(key.len() as u64).into(),
+                    suffix: Some(wz_codecs::Text::try_from(key).unwrap()).into(),
                 }),
             },
             ..Push::default()
         };
         if let PushVariant::CodecZenohMsgPut(ref mut msg) = push.body {
-            msg.payload_len = Some(payload.len() as u64);
+            msg.payload_len = Some(payload.len() as u64).into();
             msg.extensions_has_0x12 = wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 {
                 extensions: None,
-                payload: wz_codecs::Bounded::new(payload).unwrap(),
+                payload: wz_codecs::Bytes::try_from(payload).unwrap(),
             };
         }
         NetworkMessage::Push(Box::new(

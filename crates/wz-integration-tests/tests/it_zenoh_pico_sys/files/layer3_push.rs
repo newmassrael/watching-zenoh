@@ -83,10 +83,10 @@ fn layer3_push_default_byte_equivalent() {
     // driven with here is a Put with an EMPTY inline payload, so say that.
     let mut push = Push::default();
     if let wz_codecs::lent::PushVariant::CodecZenohMsgPut(put) = &mut push.body {
-        put.payload_len = Some(0);
+        put.payload_len = Some(0).into();
         put.extensions_has_0x12 = wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 {
             extensions: None,
-            payload: wz_codecs::Bounded::new(&[] as &[u8]).unwrap(),
+            payload: wz_codecs::Bytes::try_from(&[] as &[u8]).unwrap(),
         };
     }
     let wz = push.encode_to_vec();

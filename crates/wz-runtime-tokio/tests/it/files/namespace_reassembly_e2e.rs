@@ -112,12 +112,11 @@ async fn oversize_namespaced_put_fragments_and_reassembled_path_strips() {
         observer
             .subscribe(KEYEXPR, move |sample| {
                 assert_eq!(
-                    sample.keyexpr(),
-                    KEYEXPR,
+                    sample.keyexpr, KEYEXPR,
                     "reassembled delivery carries the RELATIVE (stripped) keyexpr"
                 );
                 assert_eq!(
-                    sample.payload(),
+                    sample.payload,
                     &expect[..],
                     "the reassembled payload matches the oversize Put byte-for-byte"
                 );

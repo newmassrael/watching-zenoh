@@ -51,7 +51,7 @@ fn a_full_join_reads_its_size_parameters_and_its_chain() {
     );
     let chain: Vec<u8> = view
         .extensions
-        .as_ref()
+        .as_option()
         .map(|list| list.inner().iter())
         .into_iter()
         .flatten()

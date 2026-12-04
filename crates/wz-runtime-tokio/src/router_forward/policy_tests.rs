@@ -177,7 +177,7 @@ fn a_nodes_own_session_reaches_its_own_entities_as_its_snapshot_says() {
         fwd.host_subscriber_from(
             "demo/own",
             Locality::Any,
-            Box::new(move |_: &dyn SampleView| *counted.lock().unwrap() += 1),
+            Box::new(move |_: &wz_session_core::sink::SampleRef<'_>| *counted.lock().unwrap() += 1),
         );
         fwd.publish_with("demo/own", b"x", &PublishOptions::put())
             .expect("a short publication is routed");
@@ -198,7 +198,7 @@ fn a_nodes_own_session_reaches_its_own_entities_as_its_snapshot_says() {
             "demo/q",
             true,
             Locality::Any,
-            Box::new(move |_: &dyn QueryView, _: &mut dyn ReplyOut| {
+            Box::new(move |_: &QueryRef<'_>, _: &mut dyn ReplyOut| {
                 *counted.lock().unwrap() += 1;
             }),
         );

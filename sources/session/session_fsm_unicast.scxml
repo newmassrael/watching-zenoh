@@ -234,9 +234,19 @@
     <transition event="session.close" target="Closing">
       <sce:action name="set_close_reason_generic" effect="duty"/>
     </transition>
-    <transition event="lease.expired" target="Closing">
+    <!-- The lease's expiry is told to the peer with a Close(EXPIRED) only where the preset does
+         so: zenoh-pico's lease task sends one
+         (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
+         `_z_unicast_transport_close(ztu, _Z_CLOSE_EXPIRED);`), and zenoh's receive task ends the
+         link at the expiry with nothing on the wire
+         (`io/zenoh-transport/src/unicast/universal/link.rs` @
+         `bail!("{link}: expired after {} milliseconds", lease_tracker.timeout().as_millis());`). The gated
+         transition comes first, so it is the one taken wherever `lease-expiry-close` is on
+         (SCE ADR 0057 section 1); elsewhere the expiry ends the session as a lost link does. -->
+    <transition event="lease.expired" target="Closing" sce:requires="lease-expiry-close">
       <sce:action name="set_close_reason_expired" effect="duty"/>
     </transition>
+    <transition event="lease.expired" target="Closed"/>
     <transition event="framing.error" target="Closing">
       <sce:action name="set_close_reason_invalid" effect="duty"/>
     </transition>

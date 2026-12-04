@@ -13,7 +13,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use wz_session_core::query_sink::AnswerParts;
 
-use wz_capi_port::cancellation::CancellableFan;
+use wz_capi_port::cancellation::{CancellationToken, TokenRef};
+use wz_capi_port::lodge::Strong;
 use wz_capi_port::{
     EntityRow, FilterPlane, MatchingSink, QueryRow, QueryableSink, Refusal, ReplyCallback,
     SessionDrive, SessionEngine, WireKey,
@@ -24,7 +25,7 @@ use wz_session_core::locality::Locality;
 use wz_session_core::query_mode::ConsolidationMode;
 use wz_session_core::query_options::QueryOptions;
 use wz_session_core::query_sink::{QueryRef, ReplyError};
-use wz_session_core::reply_sink::{ReplyKind, ReplyView};
+use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
 use wz_session_core::sample::SourceInfo;
 
 use super::get::{ask, ask_stepping, Leg};
@@ -114,13 +115,7 @@ fn a_get_for_the_session_alone_is_answered_by_its_own_queryables_inside_the_call
     answering(&engine, "demo/lq/**", Locality::SessionLocal, b"own");
     answering(&engine, "demo/lq/**", Locality::Remote, b"peer");
 
-    let (issued, leg) = ask(
-        &engine,
-        "demo/lq/a",
-        &get_for(Locality::SessionLocal),
-        None,
-        None,
-    );
+    let (issued, leg) = ask(&engine, "demo/lq/a", &get_for(Locality::SessionLocal), None);
     assert_eq!(issued, Ok(1));
     let leg = leg.lock().unwrap();
     assert!(
@@ -161,19 +156,13 @@ fn with_the_policy_off_a_get_asks_no_queryable_of_the_session() {
         into.fetch_add(1, Ordering::SeqCst);
     });
 
-    let (issued, leg) = ask(
-        &engine,
-        "demo/lq/a",
-        &get_for(Locality::SessionLocal),
-        None,
-        None,
-    );
+    let (issued, leg) = ask(&engine, "demo/lq/a", &get_for(Locality::SessionLocal), None);
     assert_eq!(issued, Ok(0), "a get for the session alone reaches nobody");
     {
         let leg = leg.lock().unwrap();
         assert!(leg.ended && leg.replies.is_empty(), "{:?}", leg.replies);
     }
-    let (_, leg) = ask(&engine, "demo/lq/b", &get_for(Locality::Any), None, None);
+    let (_, leg) = ask(&engine, "demo/lq/b", &get_for(Locality::Any), None);
     until(&engine, "the query to reach the router", || {
         router.seen(|s| s.queries) == 1
     });
@@ -280,9 +269,9 @@ fn an_own_answer_is_handed_inside_its_reply_and_a_held_one_at_the_end() {
                 ),
             },
             None,
-            ReplyCallback::shared(move |reply: &dyn ReplyView| {
+            ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
                 let _ = &gone;
-                if reply.kind() == ReplyKind::Put {
+                if reply.kind == ReplyKind::Put {
                     count.fetch_add(1, Ordering::SeqCst);
                 }
             }),
@@ -333,7 +322,7 @@ fn a_get_for_any_destination_waits_for_the_peer_and_the_session() {
     settle(&router, &engine, Command::Answer("demo/lq/**", b"peer"));
     answering(&engine, "demo/lq/**", Locality::Any, b"own");
 
-    let (issued, leg) = ask(&engine, "demo/lq/a", &get_unconsolidated(), None, None);
+    let (issued, leg) = ask(&engine, "demo/lq/a", &get_unconsolidated(), None);
     assert_eq!(
         issued,
         Ok(2),
@@ -377,7 +366,7 @@ fn a_latest_get_of_two_legs_hands_one_reply_of_a_key_over_both() {
     let latest = QueryOptions::get()
         .with_consolidation(ConsolidationMode::Latest)
         .with_allowed_destination(Locality::Any);
-    let (issued, leg) = ask(&engine, "demo/lq/a", &latest, None, None);
+    let (issued, leg) = ask(&engine, "demo/lq/a", &latest, None);
     assert_eq!(
         issued,
         Ok(2),
@@ -409,7 +398,7 @@ fn a_get_for_peers_alone_asks_no_queryable_of_the_session() {
         *into.lock().unwrap() += 1;
     });
 
-    let (_, leg) = ask(&engine, "demo/lq/a", &get_for(Locality::Remote), None, None);
+    let (_, leg) = ask(&engine, "demo/lq/a", &get_for(Locality::Remote), None);
     until(&engine, "the query to reach the router", || {
         router.seen(|s| s.queries) == 1
     });
@@ -420,7 +409,6 @@ fn a_get_for_peers_alone_asks_no_queryable_of_the_session() {
         &engine,
         "demo/other/a",
         &get_for(Locality::SessionLocal),
-        None,
         None,
     );
     assert_eq!(issued, Ok(1));
@@ -596,7 +584,6 @@ fn a_get_made_inside_a_queryables_own_callback_reaches_it_there_at_once() {
                         "demo/lq/inner",
                         &get_for(Locality::SessionLocal),
                         None,
-                        None,
                     );
                     let reached = log
                         .lock()
@@ -614,7 +601,6 @@ fn a_get_made_inside_a_queryables_own_callback_reaches_it_there_at_once() {
         &engine,
         "demo/lq/outer",
         &get_for(Locality::SessionLocal),
-        None,
         None,
     );
     assert_eq!(issued, Ok(1));
@@ -656,8 +642,9 @@ fn a_get_made_inside_a_queryables_own_callback_reaches_it_there_at_once() {
 
 /// A session with no row left to hold a Final refuses a get of its own whole: no queryable is
 /// asked, nothing is sent to the peer and its callback is dropped in the call, and the row given
-/// back holds the next.
-/// The CONTROL is the first get, whose query a queryable keeps in the one row.
+/// back holds the next. A get so refused is told it was refused, not cancelled.
+/// The CONTROL is the first get, whose query a queryable keeps in the one row. Turned red by the
+/// row of a get refused for want of a Final's row told its cancel (`CoopEngine::ask_legs`).
 #[test]
 fn a_get_of_its_own_with_no_row_for_its_final_is_refused_whole() {
     let limits = super::entity_tables::lowered(|l| l.select_max_pending_finals(Quota::at_most(1)));
@@ -679,13 +666,7 @@ fn a_get_of_its_own_with_no_row_for_its_final_is_refused_whole() {
             *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
         },
     );
-    let (issued, first) = ask(
-        &engine,
-        "demo/lq/a",
-        &get_for(Locality::SessionLocal),
-        None,
-        None,
-    );
+    let (issued, first) = ask(&engine, "demo/lq/a", &get_for(Locality::SessionLocal), None);
     assert_eq!(issued, Ok(1));
     assert!(
         kept.lock().unwrap().is_some() && !first.lock().unwrap().ended,
@@ -710,7 +691,7 @@ fn a_get_of_its_own_with_no_row_for_its_final_is_refused_whole() {
                 of: wz_capi_port::GetOf::Query(&get_unconsolidated()),
             },
             None,
-            ReplyCallback::shared(move |_view: &dyn ReplyView| {
+            ReplyCallback::shared(move |_view: &ReplyRef<'_>| {
                 let _ = &gone;
             }),
         )
@@ -727,6 +708,15 @@ fn a_get_of_its_own_with_no_row_for_its_final_is_refused_whole() {
         let _ = SessionDrive::read(&*engine, false);
     }
     assert_eq!(router.seen(|s| s.queries), 0, "nothing was sent");
+    let (again, told) =
+        super::get::ask_told(&engine, "demo/lq/d", &get_for(Locality::SessionLocal), None);
+    assert_eq!(again, Err(Refusal::TableFull), "still no row for its Final");
+    assert!(told.dropped(), "its callback was let go of in the call");
+    assert_eq!(
+        told.end(),
+        Some(wz_capi_port::GetOutcome::Refused),
+        "told it was refused, not cancelled"
+    );
 
     let held = kept.lock().unwrap().take().expect("the kept query");
     engine.release_query(held);
@@ -734,13 +724,7 @@ fn a_get_of_its_own_with_no_row_for_its_final_is_refused_whole() {
         first.lock().unwrap().ended,
         "the kept query let go: its Final"
     );
-    let (issued, _next) = ask(
-        &engine,
-        "demo/lq/c",
-        &get_for(Locality::SessionLocal),
-        None,
-        None,
-    );
+    let (issued, _next) = ask(&engine, "demo/lq/c", &get_for(Locality::SessionLocal), None);
     assert_eq!(issued, Ok(1), "the row given back holds the next");
     assert_eq!(asked.load(Ordering::SeqCst), 2);
 }
@@ -767,10 +751,10 @@ fn a_queryable_of_the_session_reads_what_its_own_get_carries() {
         .with_parameters(b"x=1".to_vec())
         .with_payload(b"v".to_vec())
         .with_attachment(b"a".to_vec());
-    let (issued, _) = ask(&engine, "demo/lq/a", &carrying, None, None);
+    let (issued, _) = ask(&engine, "demo/lq/a", &carrying, None);
     assert_eq!(issued, Ok(1));
     let empty = get_for(Locality::SessionLocal).with_payload(Vec::new());
-    let (issued, _) = ask(&engine, "demo/lq/b", &empty, None, None);
+    let (issued, _) = ask(&engine, "demo/lq/b", &empty, None);
     assert_eq!(issued, Ok(1));
     assert_eq!(
         *shown.lock().unwrap(),
@@ -824,7 +808,6 @@ fn a_queryable_that_undeclares_itself_inside_an_own_get_is_let_go_of_before_the_
         "demo/lq/self/a",
         &get_for(Locality::SessionLocal),
         None,
-        None,
     );
     assert_eq!(issued, Ok(1));
     assert_eq!(
@@ -841,7 +824,6 @@ fn a_queryable_that_undeclares_itself_inside_an_own_get_is_let_go_of_before_the_
         &engine,
         "demo/lq/self/b",
         &get_for(Locality::SessionLocal),
-        None,
         None,
     );
     assert!(
@@ -862,7 +844,7 @@ fn a_get_whose_body_the_codec_refuses_asks_no_own_queryable_and_ends() {
     answering(&engine, "demo/lq/**", Locality::Any, b"any");
 
     let refused = get_for(Locality::SessionLocal).with_source_info(SourceInfo::default());
-    let (issued, leg) = ask(&engine, "demo/lq/a", &refused, None, None);
+    let (issued, leg) = ask(&engine, "demo/lq/a", &refused, None);
     assert_eq!(issued, Ok(1));
     let leg = leg.lock().unwrap();
     assert!(leg.ended, "the Final came inside the get");
@@ -870,7 +852,7 @@ fn a_get_whose_body_the_codec_refuses_asks_no_own_queryable_and_ends() {
     drop(leg);
 
     let named = get_for(Locality::SessionLocal).with_source_info(SourceInfo::new(&[0x5a], 1, 2));
-    let (issued, leg) = ask(&engine, "demo/lq/a", &named, None, None);
+    let (issued, leg) = ask(&engine, "demo/lq/a", &named, None);
     assert_eq!(issued, Ok(1));
     assert_eq!(
         leg.lock().unwrap().replies.len(),
@@ -891,7 +873,7 @@ fn an_undeclare_inside_a_queryable_callback_of_the_session_returns_at_once() {
     use std::sync::mpsc::channel;
     use wz_capi_port::SubscriberSink;
     use wz_session_core::publish_options::PublishOptions;
-    use wz_session_core::sink::SampleView;
+    use wz_session_core::sink::SampleRef;
 
     /// Sets its flag when dropped: what the subscriber's callback holds.
     struct Dropped(Arc<AtomicBool>);
@@ -917,7 +899,7 @@ fn an_undeclare_inside_a_queryable_callback_of_the_session_returns_at_once() {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |_: &dyn SampleView| {
+                sink: SubscriberSink::shared(move |_: &SampleRef<'_>| {
                     let _held = &guard;
                     let _ = entered.lock().unwrap().send(());
                     let _ = released
@@ -956,7 +938,6 @@ fn an_undeclare_inside_a_queryable_callback_of_the_session_returns_at_once() {
         "demo/inside/qbl",
         &get_for(Locality::SessionLocal),
         None,
-        None,
     );
     assert_eq!(
         issued,
@@ -987,26 +968,29 @@ fn an_undeclare_inside_a_queryable_callback_of_the_session_returns_at_once() {
     );
 }
 
-/// A fan cancelled while its get is issued (here by the session's own queryable, as the get's
-/// query is handed to it inside the call) is ended by the issue itself: the engine is attached to
-/// the fan only once the issue is over, and finding it cancelled then, it ends the get, so the
-/// get's callback is let go of before the call returns and the router's Final is not waited for.
+/// A token cancelled while its get is issued (here by the session's own queryable, as the get's
+/// query is handed to it inside the call, with no wait, as a cancel from inside a call of the get
+/// must) is ended by the issue itself: the engine is attached to the get's fan only once the issue
+/// is over, and finding it cancelled then, it ends the get, so the get's callback is let go of
+/// before the call returns and the router's Final is not waited for.
 /// Turned red by an issue that does not end what a cancel it was not attached for tagged
 /// (`CoopEngine::attach_after_issue`), which leaves the get to its deadline.
 #[test]
-fn a_fan_cancelled_inside_its_issue_is_ended_by_the_issue() {
-    static FAN: CancellableFan = CancellableFan::new();
+fn a_token_cancelled_inside_its_issue_is_ended_by_the_issue() {
     let router = Router::start(CatchAll::None);
     let engine = open_delivering(&router);
     settle(&router, &engine, Command::Silence);
-    let _ = declare(&engine, "demo/lq/**", Locality::Any, |_, _, _| FAN.cancel());
+    let token: Strong<CancellationToken> = CancellationToken::new().expect("a token place is free");
+    let cancels = token.clone();
+    let _ = declare(&engine, "demo/lq/**", Locality::Any, move |_, _, _| {
+        cancels.cancel_without_waiting()
+    });
 
     let (issued, leg) = ask(
         &engine,
         "demo/lq/a",
         &get_unconsolidated(),
-        Some(&FAN),
-        None,
+        Some(TokenRef::shared(token.clone())),
     );
     assert_eq!(
         issued,
@@ -1014,8 +998,8 @@ fn a_fan_cancelled_inside_its_issue_is_ended_by_the_issue() {
         "a leg to the peer and one to the session's own"
     );
     assert!(
-        FAN.is_cancelled(),
-        "CONTROL: the queryable cancelled the fan"
+        token.is_cancelled(),
+        "CONTROL: the queryable cancelled the token"
     );
     assert!(
         leg.lock().unwrap().ended,

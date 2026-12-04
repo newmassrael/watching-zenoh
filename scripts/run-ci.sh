@@ -2727,6 +2727,12 @@ layer_c0_test_discipline() {
     # shared body's cost to its callers and the rules, over synthetic files, and the committed rules table read
     # whole. The runs are a quiet host's, under callgrind.
     _runci_leg op_stages.selftest -- python3 scripts/host-bench/op_stages.py --selftest
+    # The upstream transport traces (`bx --command upstream-traces`, docs/formal/transport/upstream-traces.md):
+    # the reader of wz-analyze's document and each scenario's judgement over synthetic documents, an empty
+    # capture and a partial read among them, the loopback capture's pcap bytes and one-copy rule, and the
+    # dissector's verdict with the one reason the capture's kernel status answers. The scenarios run on a
+    # build host, in the namespace sandbox.
+    _runci_leg upstream_traces.selftest -- python3 scripts/formal/upstream_traces.py --selftest
     # Where a router's heap peak lies (the AP matrix's heap cell): the massif reader and the attribution of
     # every byte of the peak to the code that asked, over synthetic output. The runs (heap_sites.py) are a
     # quiet host's.
@@ -3257,6 +3263,14 @@ layer_c0_test_discipline() {
     # The expected time of the units verify-once --plan prints, by bx's own model of its timings;
     # the selftest is bx's cases of that model, on fixture rows.
     _runci_leg unit_times.selftest -- python3 scripts/lib/unit_times.py --selftest
+    # The postsubmit tier of scripts/postsubmit.sh, which runs lanes and so is run by no lane: its
+    # plan, its tip record and its outcomes, judged on literals.
+    _runci_leg postsubmit.selftest -- python3 scripts/lib/postsubmit.py --selftest
+    # The quarantine list of flaky lanes (deploy/quarantine.json, RFC 0001, 8.3) against the lane
+    # declaration and the calendar: an entry with no expiry is refused, and one past its date turns
+    # this leg red on its own. A text read.
+    _runci_leg quarantine_gate.selftest -- python3 scripts/lib/quarantine_gate.py --selftest
+    _runci_leg quarantine_gate --after quarantine_gate.selftest -- python3 scripts/lib/quarantine_gate.py --check
     # R3190 (open-debt item 791) — pre-push gate 0b2: a commit that adds a
     # home-path line and a later commit that removes it leave the tip clean
     # (gate 0b reads the checkout) while the blob is published. The selftest
@@ -10106,7 +10120,8 @@ layer_c1am_cargo_test_adminspace() {
     # `--no-default-features` is the build with no allocator.
     _runci_guarded_test "C1AM admin_connect no-alloc 12" 12 \
         cargo test -p wz-admin --no-default-features --features adminspace-write --lib admin_connect --quiet || return 1
-    _runci_guarded_test "C1AM json5_lex no-alloc 2" 2 \
+    # 2 -> 4 (67083221c3): the container walk's refusals and a malformed sequence in a string.
+    _runci_guarded_test "C1AM json5_lex no-alloc 4" 4 \
         cargo test -p wz-session-core --no-default-features --lib json5_lex --quiet || return 1
     # The read-side resolver had NO guarded filter at all (only the write side did),
     # so `admin_read_permit_tests` was running in no lane — a population-0 hole on
@@ -13606,6 +13621,11 @@ layer_c1pl_pinned_library() {
 # over upstream's own crates and over the family, and `--check-examples` holds the verdicts to the
 # table. Each bridge runs the rows its table puts in the lane; `WZ_Z8_ALL_ROWS=1` runs every row,
 # which is how a build host measures a row before the lane takes it.
+#
+# The fleet's planner cuts the lane into the parts `z8_upstream_suite.py parts` lists, and a unit
+# runs one with `WZ_Z8_PART` (`scripts/lib/runci_plan.py`): a shard of the tests' rows dealt by
+# their seconds (`z8_row_weights.tsv`), or the examples. Unset, the lane runs every row, as the
+# hosted job does.
 layer_z8_upstream_suite() {
     # Opt-in on a machine: it needs the network (the tag is cloned) and about an hour. The hosted
     # lane names it (`--layer Z8`); a person asks with `WZ_RUN_LAYER_Z8=1`.
@@ -13614,20 +13634,37 @@ layer_z8_upstream_suite() {
         return 0
     fi
     local rows=()
+    local part="${WZ_Z8_PART:-}"
     if [[ "${WZ_Z8_ALL_ROWS:-0}" -eq 1 ]]; then
+        if [[ -n "$part" ]]; then
+            echo "  Z8 FAIL: WZ_Z8_PART (a part of the lane's rows) and WZ_Z8_ALL_ROWS (every row) are both set" >&2
+            return 1
+        fi
         rows=(--all)
     fi
     local names scenarios
     names="$(python3 scripts/lib/z8_expectation_gate.py --names ${rows[@]+"${rows[@]}"})" || return 1
     scenarios="$(python3 scripts/lib/z8_expectation_gate.py --names --examples ${rows[@]+"${rows[@]}"})" || return 1
+    if [[ -n "$part" ]]; then
+        # The names are words by construction, so they are left to split.
+        # shellcheck disable=SC2086
+        names="$(python3 scripts/lib/z8_upstream_suite.py part-rows --part "$part" $names)" || return 1
+        # shellcheck disable=SC2086
+        scenarios="$(python3 scripts/lib/z8_upstream_suite.py part-rows --part "$part" --examples $scenarios)" || return 1
+        echo "Layer Z8: part $part runs ${names:-no row of the table of tests} and ${scenarios:-no scenario}"
+    fi
     # A leg ledger (open-debt item 938). The two bridges stand apart: the tests' table is graded on
     # the report its measurement writes, the examples' table on the report its run writes, and a
     # red in one bridge leaves the other measured.
     _runci_legs_open Z8 || return 1
-    # The names are words by construction (file stems), so they are left to split.
-    # shellcheck disable=SC2086
-    _runci_leg measure -- python3 scripts/lib/z8_upstream_suite.py measure $names
-    _runci_leg expectation --after measure -- python3 scripts/lib/z8_expectation_gate.py --check "${Z8_OUT:-$WZ_ARTIFACTS/target/z8-suite}/report.tsv"
+    # With no name `measure` runs every file, so a part that holds no row of the tests' table
+    # leaves the bridge out rather than run it whole.
+    if [[ -n "$names" ]]; then
+        # The names are words by construction (file stems), so they are left to split.
+        # shellcheck disable=SC2086
+        _runci_leg measure -- python3 scripts/lib/z8_upstream_suite.py measure $names
+        _runci_leg expectation --after measure -- python3 scripts/lib/z8_expectation_gate.py --check "${Z8_OUT:-$WZ_ARTIFACTS/target/z8-suite}/report.tsv"
+    fi
     if [[ -n "$scenarios" ]]; then
         # Scenario names are words by the table's grammar, so they are left to split.
         # shellcheck disable=SC2086
@@ -13830,12 +13867,16 @@ layer_c1co_pico_client_dials_a_listener() {
 #                  (`configs/profiles/host-peer-ext-admin.conf`, resolved by `wz_config.py` on the
 #                  engine it chooses, the cooperative one), its unit tests and every integration
 #                  test target that build compiles: the doors, the layouts and the sessions over
-#                  the loopback of a 32-bit process.
+#                  the loopback of a 32-bit process. The merged target `it` is built with the
+#                  profile's limits and policies too, as the packager builds the library.
 #   3. pico-coop   the cooperative engine's build of the same planes (it carries no tokio
 #                  engine): its unit tests, over `wz-runtime-posix`'s host at 32 bits.
 #   4. coop-mutual-dial  two cooperative sessions dialling each other over real sockets, the
 #                  test Layer C1co runs at 64 bits, with its exact count.
 #   5. linked-crates  the unit tests of every crate of the workspace either engine links.
+#   6. coop-living  the cooperative engine's answer to a peer's liveliness interest over the
+#                  program's transport (`it`'s `app_transport_doors::living`), with the answering
+#                  capability and the config door that turns its policy on: exactly that test.
 #
 # The legs read the tree and not each other's builds, so the lane is a leg ledger: one red does
 # not hide the rest. Within a leg, `--no-fail-fast` does the same for test executables: a leg
@@ -13884,6 +13925,14 @@ layer_c1p32_pico_i686() {
         cargo test -p wz-capi-pico --target "$target" --no-default-features \
         --features "os-host,peer,multi-thread,link-udp,connectivity,object-pool,link-admission" \
         "${WZ_TEST_ARGS[@]}"
+    # The one build that holds the program's transport, the answering capability and the config
+    # door that turns its policy on, which the living test of `it` needs together; no leg above
+    # builds them in one form.
+    wz_test_args wz-capi-pico app_transport_doors \
+        living::a_peers_liveliness_interest_is_answered_with_the_listeners_token
+    _runci_leg coop-living -- _runci_guarded_test "C1p32 a peer's liveliness interest answered" 1 \
+        cargo test -p wz-capi-pico --target "$target" --no-default-features \
+        --features "$coop,interest-answer,config-policy,object-pool" "${WZ_TEST_ARGS[@]}"
     _runci_leg linked-crates -- _runci_guarded_test "C1p32 the crates the library links" + \
         cargo test --target "$target" --lib --no-fail-fast -p wz-abi-stamp -p wz-app-frame -p wz-app-schema -p wz-capi-core \
         -p wz-capi-coop -p wz-capi-port -p wz-codecs -p wz-ext-pubsub -p wz-host-net \
@@ -13896,21 +13945,30 @@ layer_c1p32_pico_i686() {
 # Leg 2 of Layer C1p32: the cargo arguments of the profile the Windows package is built from, as
 # the packager resolves them, and the tests of that build for `$1`.
 _c1p32_pico_profile_tests() {
-    local target="$1" resolved
-    local -a args=()
-    if ! resolved="$(python3 scripts/lib/wz_config.py --resolve-features pico \
+    local target="$1" resolved line
+    local -a args=() build_lines=() env_config=()
+    if ! resolved="$(python3 scripts/lib/wz_config.py --resolve-build pico \
         configs/profiles/host-peer-ext-admin.conf)"; then
         echo "  C1p32 FAIL: profile host-peer-ext-admin did not resolve" >&2
         return 1
     fi
-    read -r -a args <<<"$resolved"
+    # The one resolver's build (`wz_config.py --resolve-build`): the cargo arguments on its first
+    # line, the limits and policies after.
+    mapfile -t build_lines <<<"$resolved"
+    read -r -a args <<<"${build_lines[0]}"
+    # The limits and policies go to cargo in the command, as its `[env]`: a run bx sends to another
+    # host carries none of the caller's environment but its own `BX_*` variables.
+    for line in "${build_lines[@]:1}"; do
+        [[ -n "$line" ]] || continue
+        env_config+=(--config "env.${line%%=*}=\"${line#*=}\"")
+    done
     _runci_guarded_test "C1p32 pico host-peer-ext-admin (the profile's engine)" + \
         cargo test -p wz-capi-pico --target "$target" "${args[@]}" --tests --no-fail-fast || return 1
     # `--tests` leaves out the merged executable `it`, which requires the pools' door
     # (`crates/wz-capi-pico/Cargo.toml`): the profile's build runs it with the door.
     _runci_guarded_test "C1p32 pico host-peer-ext-admin it (the profile's engine)" + \
-        cargo test -p wz-capi-pico --target "$target" "${args[@]}" --features object-pool \
-        --test it --no-fail-fast
+        cargo test -p wz-capi-pico --target "$target" "${args[@]}" "${env_config[@]}" \
+        --features object-pool --test it --no-fail-fast
 }
 
 # ─── Layer C1nh — what the pico C ABI allocates after a session opens ──────
@@ -13971,6 +14029,16 @@ layer_c1nh_no_heap_after_open() {
     _runci_leg measure -- _runci_guarded_test "C1nh no heap after open" 1 \
         env "${limit_env[@]}" cargo test -p wz-capi-pico "${args[@]}" \
         "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1
+    # The release's batches are wider than zenoh-pico's own, so this is the build whose program
+    # links carry a frame wider than one batch of 2,048. A link's bound, which the resolver derives
+    # from the two batches, holds a whole batch of either kind, and a put of whole-batch frames
+    # crosses links a session states down to that least bound.
+    _runci_leg bounds_pipe --after measure -- _runci_guarded_test "C1nh frames at the least bound" 1 \
+        env "${limit_env[@]}" cargo test -p wz-capi-pico "${args[@]}" "${WZ_TEST_ARGS[@]}" \
+        frames_of_a_whole_batch_cross_links_held_to_the_least_bound -- --test-threads=1
+    _runci_leg bounds_link --after measure -- _runci_guarded_test "C1nh a whole batch a link" 1 \
+        env "${limit_env[@]}" cargo test -p wz-runtime-coop --features app-link --lib \
+        the_builds_bound_carries_a_whole_batch_of_either_kind
     # The library without `std` brings its own allocator and panic handler, so no Rust test links
     # it: a C program built against it in its single-threaded arm counts what each of its two
     # processes allocates from the open on, in a reading of its own, which the gate reads with the
@@ -14926,6 +14994,12 @@ layer_c1m_session_lwip() {
     # command PRINTED.
     _runci_guarded_test "C1m mcu querier" 10 \
         cargo test -p wz-session-mcu --features client-slot,query-get --lib slot_querier::tests --quiet || return 1
+    # Every leg below and in this lane that runs wz-session-lwip's lib without
+    # `session-slot` moved by -4, counted from the source and then PRINTED by each
+    # leg's lib on 196b26eac0 (filter `::`, none filtered out): the lwIP driver left
+    # with its nine tests (`driver.rs`, and under `rx-hold` its tenth), and the
+    # heap form of `datagram` brought five (its three socket tests, the heap
+    # link's and the acceptor's send before its peer; under `rx-hold` a sixth).
     # R3167 moved EVERY wz-session-lwip leg below by FIVE, and the legs that turn
     # on `codec-push` by SIX: the driver's lend tests (the datagram equals the
     # copying send's, the size written, an abandoned lend, the table of places,
@@ -14940,12 +15014,12 @@ layer_c1m_session_lwip() {
     # 11 -> 14, printed on 20ee0c0a1: three driver tests of the merged lanes (driver.rs).
     # 14 -> 16, printed on this branch: owned_links' two tests (d9cc524aa9), built wherever
     # `alloc` is and `session-slot` is not.
-    _runci_guarded_test "C1m default" 16 \
+    _runci_guarded_test "C1m default" 12 \
         cargo test -p wz-session-lwip --quiet || return 1
     # 11 -> 14, printed on 20ee0c0a1: the same three driver tests.
     # 14 -> 16, printed on this branch: owned_links' two tests (d9cc524aa9), built wherever
     # `alloc` is and `session-slot` is not.
-    _runci_guarded_test "C1m reassembly" 16 \
+    _runci_guarded_test "C1m reassembly" 12 \
         cargo test -p wz-session-lwip --features reassembly --quiet || return 1
     # R2827 — the UNICAST application layer: `app_layer::dispatch_to` wires the
     # session drive's events into the observer and drains replies through the
@@ -14963,7 +15037,7 @@ layer_c1m_session_lwip() {
     # 11 -> 14, printed on 20ee0c0a1: the same three driver tests.
     # 14 -> 16, printed on this branch: owned_links' two tests (d9cc524aa9), built wherever
     # `alloc` is and `session-slot` is not.
-    _runci_guarded_test "C1m unicast app layer" 16 \
+    _runci_guarded_test "C1m unicast app layer" 12 \
         cargo test -p wz-session-lwip \
         --features query-queryable,codec-response,codec-response-final,pubsub-put \
         --quiet || return 1
@@ -14982,7 +15056,7 @@ layer_c1m_session_lwip() {
     # 12 -> 15, printed on 20ee0c0a1: the same three driver tests.
     # 15 -> 17, printed on this branch: owned_links' two tests (d9cc524aa9), built wherever
     # `alloc` is and `session-slot` is not.
-    _runci_guarded_test "C1m adminspace-write" 17 \
+    _runci_guarded_test "C1m adminspace-write" 13 \
         cargo test -p wz-session-lwip --features adminspace-write --quiet || return 1
     # R2829 — the node ANSWERS upstream's admin GET (`admin_status`) through
     # the shared `answer_admin_query`. Alone: 2 + the lwIP GET test = 3. With
@@ -14995,7 +15069,7 @@ layer_c1m_session_lwip() {
     # 11 -> 14, printed on 20ee0c0a1: the same three driver tests.
     # 14 -> 16, printed on this branch: owned_links' two tests (d9cc524aa9), built wherever
     # `alloc` is and `session-slot` is not.
-    _runci_guarded_test "C1m adminspace-core" 16 \
+    _runci_guarded_test "C1m adminspace-core" 12 \
         cargo test -p wz-session-lwip --features adminspace-core --quiet || return 1
     # R2830 6 -> 9: the same three `connect_manager` tests.
     # R2831 9 -> 12: the same three R2831 tests.
@@ -15008,7 +15082,7 @@ layer_c1m_session_lwip() {
     # 12 -> 15, printed on 20ee0c0a1: the same three driver tests.
     # 15 -> 17, printed on this branch: owned_links' two tests (d9cc524aa9), built wherever
     # `alloc` is and `session-slot` is not.
-    _runci_guarded_test "C1m adminspace read+write" 17 \
+    _runci_guarded_test "C1m adminspace read+write" 13 \
         cargo test -p wz-session-lwip --features adminspace-core,adminspace-write --quiet || return 1
     # R2390 (transport-multicast) — each `transport-multicast` leg moved by TWO:
     # the MCU loop's link-loss arm brought a witness test and an ordering test,
@@ -15054,25 +15128,25 @@ layer_c1m_session_lwip() {
     # 24 -> 25 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
     # 25 -> 27, printed on this branch: owned_links' two tests (d9cc524aa9), built wherever
     # `alloc` is and `session-slot` is not.
-    _runci_guarded_test "C1m multicast" 27 \
+    _runci_guarded_test "C1m multicast" 23 \
         cargo test -p wz-session-lwip --features transport-multicast --quiet || return 1
     # 24 -> 27, printed on 20ee0c0a1: the same three driver tests.
     # 27 -> 28 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
     # 28 -> 31, printed on this branch: owned_links' two tests (d9cc524aa9) and session_drive's
     # Push over an owned link (60de6165d0), which `codec-push` gates.
-    _runci_guarded_test "C1m multicast+push" 31 \
+    _runci_guarded_test "C1m multicast+push" 27 \
         cargo test -p wz-session-lwip --features transport-multicast,codec-push --quiet || return 1
     # 23 -> 26, printed on 20ee0c0a1: the same three driver tests.
     # 26 -> 27 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
     # 27 -> 29, printed on this branch: owned_links' two tests (d9cc524aa9), built wherever
     # `alloc` is and `session-slot` is not.
-    _runci_guarded_test "C1m multicast+liveliness" 29 \
+    _runci_guarded_test "C1m multicast+liveliness" 25 \
         cargo test -p wz-session-lwip --features transport-multicast,liveliness-token --quiet || return 1
     # 23 -> 26, printed on 20ee0c0a1: the same three driver tests.
     # 26 -> 27 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
     # 27 -> 29, printed on this branch: owned_links' two tests (d9cc524aa9), built wherever
     # `alloc` is and `session-slot` is not.
-    _runci_guarded_test "C1m multicast+queryable" 29 \
+    _runci_guarded_test "C1m multicast+queryable" 25 \
         cargo test -p wz-session-lwip \
         --features transport-multicast,query-queryable,codec-response,codec-response-final \
         --quiet || return 1
@@ -15080,7 +15154,7 @@ layer_c1m_session_lwip() {
     # 31 -> 32 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
     # 32 -> 35, printed on this branch: owned_links' two tests (d9cc524aa9) and session_drive's
     # Push over an owned link (60de6165d0), which `codec-push` gates.
-    _runci_guarded_test "C1m multicast maximal" 35 \
+    _runci_guarded_test "C1m multicast maximal" 31 \
         cargo test -p wz-session-lwip \
         --features transport-multicast,codec-push,codec-response,codec-response-final,liveliness-token,query-queryable \
         --quiet || return 1
@@ -15088,13 +15162,13 @@ layer_c1m_session_lwip() {
     # 24 -> 25 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
     # 25 -> 27, printed on this branch: owned_links' two tests (d9cc524aa9), built wherever
     # `alloc` is and `session-slot` is not.
-    _runci_guarded_test "C1m multicast+reassembly" 27 \
+    _runci_guarded_test "C1m multicast+reassembly" 23 \
         cargo test -p wz-session-lwip --features transport-multicast,reassembly --quiet || return 1
     # 25 -> 28, printed on 20ee0c0a1: the same three driver tests.
     # 28 -> 29 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
     # 29 -> 32, printed on this branch: owned_links' two tests (d9cc524aa9) and session_drive's
     # Push over an owned link (60de6165d0), which `codec-push` gates.
-    _runci_guarded_test "C1m multicast+fragmentation" 32 \
+    _runci_guarded_test "C1m multicast+fragmentation" 28 \
         cargo test -p wz-session-lwip \
         --features transport-multicast,transport-fragmentation,codec-push --quiet || return 1
     # Open-debt item 900 — ONE program, TWO sessions: a client session to a
@@ -15110,7 +15184,7 @@ layer_c1m_session_lwip() {
     # 32 -> 33 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
     # 33 -> 36, printed on this branch: owned_links' two tests (d9cc524aa9) and session_drive's
     # Push over an owned link (60de6165d0), which `codec-push` gates.
-    _runci_guarded_test "C1m two sessions" 36 \
+    _runci_guarded_test "C1m two sessions" 32 \
         cargo test -p wz-session-lwip \
         --features transport-multicast,session-unicast-open,session-unicast-accept,codec-push \
         --quiet || return 1
@@ -15202,7 +15276,7 @@ layer_c1m_session_lwip() {
     # 12 -> 15, printed on 20ee0c0a1: the same three driver tests.
     # 15 -> 17, printed on this branch: owned_links' two tests (d9cc524aa9), built wherever
     # `alloc` is and `session-slot` is not.
-    _runci_guarded_test "C1m lib in place" 17 \
+    _runci_guarded_test "C1m lib in place" 13 \
         cargo test -p wz-session-lwip \
         --features session-unicast-open,session-unicast-accept,pubsub-put,rx-hold,reassembly-slots \
         --lib --quiet || return 1
@@ -15280,7 +15354,7 @@ layer_c1m_session_lwip() {
     # 12 -> 15, printed on 20ee0c0a1: the same three driver tests.
     # 15 -> 17, printed on this branch: owned_links' two tests (d9cc524aa9), built wherever
     # `alloc` is and `session-slot` is not.
-    _runci_guarded_test "C1m keep-alive tx pool" 17 \
+    _runci_guarded_test "C1m keep-alive tx pool" 13 \
         cargo test -p wz-session-lwip \
         --features transport-keepalive,session-unicast-open,session-unicast-accept \
         --quiet || return 1
@@ -21263,8 +21337,8 @@ _layer_g_target() {
         fail=1
     fi
     # G.11 (Stage 4b) wz-session-lwip + facade session-lwip cross-real.
-    # The tier-clean MCU session shell — run_session sync drive loop +
-    # LwipUdpDriver (BoxedLinkDriver over LwipUdpSocket) — over the real
+    # The tier-clean MCU session shell — lwIP's UDP socket as the cooperative
+    # engine's datagram socket, its links the engine's own — over the real
     # lwIP build. Like wz-link-lwip the crate is #![cfg(lwip_real_build)]
     # (empty without WZ_LWIP_PORT), so this mirrors G.6's cross-real
     # setup: builds the crate with `reassembly` on (exercises the
@@ -22055,7 +22129,7 @@ install qemu-system-arm" || fail=1
     # mps2 machines (M3/M4/M7): the acceptor half of the unicast handshake
     # (InitSyn -> InitAck -> OpenSyn with the real round-tripped cookie ->
     # OpenAck -> Established) + a post-handshake Frame dispatch, over a live
-    # lwIP loopback, driven by the Stage 4b run_session sync loop. SYS_EXIT=0
+    # lwIP loopback, driven by the cooperative drive loop. SYS_EXIT=0
     # => the on-target handshake reached Established AND dispatched the Frame
     # (the host mirror of this exact scenario is Layer C1n). The mps2 lanes
     # (M3/M4/M7, native-atomic, MB-scale SRAM, default full-rate pool) run

@@ -2328,7 +2328,19 @@ impl<'a> sce_forge_runtime::codec::ChainHook<'a, wz_codecs::query_ext_entry::Que
     ),
     any(
         feature = "codec-join",
-        all(feature = "storage-profile", feature = "alloc")
+        all(feature = "storage-profile", feature = "alloc"),
+        // `read_control`'s OAM arm in a build that reads no handshake message, which has no hook
+        // of its own to show the chain to.
+        all(
+            feature = "codec-frame",
+            feature = "session-unicast",
+            not(any(
+                feature = "codec-init-body",
+                feature = "codec-open-body",
+                feature = "codec-close",
+                feature = "codec-keep-alive"
+            ))
+        )
     )
 ))]
 pub(crate) fn transport_read_hook<'a>(rules: ChainRules, mid: u8) -> ChainAdmission<'a, 'a> {
@@ -2507,7 +2519,19 @@ const fn keeps_chain(carrier: ExtCarrier) -> bool {
     )),
     any(
         feature = "codec-join",
-        all(feature = "storage-profile", feature = "alloc")
+        all(feature = "storage-profile", feature = "alloc"),
+        // `read_control`'s OAM arm in a build that reads no handshake message, which has no hook
+        // of its own to show the chain to.
+        all(
+            feature = "codec-frame",
+            feature = "session-unicast",
+            not(any(
+                feature = "codec-init-body",
+                feature = "codec-open-body",
+                feature = "codec-close",
+                feature = "codec-keep-alive"
+            ))
+        )
     )
 ))]
 pub(crate) fn transport_read_hook(_rules: ChainRules, _mid: u8) {}
@@ -3106,7 +3130,7 @@ mod tests {
             assert_eq!(hook.verdict(), expected, "{wire:02x?}");
             let walked = view
                 .extensions
-                .as_ref()
+                .as_option()
                 .map(|chain| crate::ext_view::walked(Some(chain)));
             assert_eq!(
                 hook.verdict(),
@@ -3155,7 +3179,7 @@ mod tests {
             assert_eq!(hook.verdict(), expected, "{wire:02x?}");
             let walked = view
                 .extensions
-                .as_ref()
+                .as_option()
                 .map(|chain| crate::ext_view::walked(Some(chain)));
             assert_eq!(
                 hook.verdict(),
@@ -3203,10 +3227,10 @@ mod tests {
             assert_eq!(cursor.remaining(), 0, "{wire:02x?}: read whole");
             let (kind, chain) = match &view.body {
                 B::CodecZenohDeclSubscriber(d) => {
-                    (DeclarationKind::Subscriber, d.extensions.as_ref())
+                    (DeclarationKind::Subscriber, d.extensions.as_option())
                 }
                 B::CodecZenohUndeclSubscriber(u) => {
-                    (DeclarationKind::UndeclSubscriber, u.extensions.as_ref())
+                    (DeclarationKind::UndeclSubscriber, u.extensions.as_option())
                 }
                 other => panic!("{wire:02x?}: an unexpected declaration {other:?}"),
             };
@@ -3224,7 +3248,7 @@ mod tests {
                     ChainRules::BUILD,
                     ExtCarrier::Network(NetworkEnvelope::Declare),
                     view.extensions
-                        .as_ref()
+                        .as_option()
                         .map(|own| crate::ext_view::walked(Some(own))),
                 ),
                 || {

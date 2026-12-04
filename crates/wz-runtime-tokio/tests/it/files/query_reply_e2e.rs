@@ -73,7 +73,7 @@ use wz_runtime_tokio::session_open::{
 use wz_runtime_tokio_test_support::fixture_session_init_params;
 use wz_session_core::locator::parse_any_locator;
 use wz_session_core::query_sink::{QueryRef, ReplyOut};
-use wz_session_core::reply_sink::ReplyView;
+use wz_session_core::reply_sink::ReplyRef;
 use wz_session_core::session_timeouts::SessionTimeouts;
 
 const ITER_CAP: usize = 64;
@@ -204,8 +204,8 @@ async fn query_reaches_remote_queryable_and_reply_returns() {
                 if let Ok(handle) = session.query(
                     KEYEXPR,
                     QueryOptions::get(),
-                    move |view: &dyn ReplyView| {
-                        replies_cb.lock().unwrap().push(view.payload().to_vec());
+                    move |view: &ReplyRef<'_>| {
+                        replies_cb.lock().unwrap().push(view.payload.to_vec());
                     },
                     move |_rid| {
                         finals_cb.fetch_add(1, Ordering::SeqCst);
@@ -346,8 +346,7 @@ async fn a_query_value_and_attachment_reach_the_handler_as_ranges_of_the_frame()
                 let options = QueryOptions::get()
                     .with_payload(VALUE.to_vec())
                     .with_attachment(ATTACHMENT.to_vec());
-                if let Ok(handle) = session.query(KEYEXPR, options, |_: &dyn ReplyView| {}, |_| {})
-                {
+                if let Ok(handle) = session.query(KEYEXPR, options, |_: &ReplyRef<'_>| {}, |_| {}) {
                     handles.push(handle);
                 }
                 for _ in 0..4 {

@@ -5,8 +5,8 @@
 //!
 //! [`GroupSockets`] is the [`GroupTransport`] the shared group drive loop
 //! (`wz-session-mcu`'s `group_drive`) runs on, beside lwIP's and Zephyr's, over any host socket
-//! that can be a member of a group ([`MulticastSocket`]): the POSIX kernels' (`PosixGroupTransport`)
-//! and Winsock's (`windows::group::WindowsGroupTransport`). It has the shape zenoh gives a
+//! that can be a member of a group ([`MulticastSocket`]): the POSIX kernels' (laid from a link's
+//! one plan, [`GroupSockets::laid`]) and Winsock's (`windows::group::WindowsGroupTransport`). It has the shape zenoh gives a
 //! multicast link (`io/zenoh-links/zenoh-link-udp/src/multicast.rs` @
 //! `let ucast_sock = Socket::new(domain, Type::DGRAM, Some(Protocol::UDP))`): TWO sockets,
 //! a RECEIVER bound to the wildcard address on the group's port so that it can share the port with
@@ -25,7 +25,9 @@
 use core::net::{IpAddr, SocketAddr};
 
 use wz_runtime_coop::group_transport::{GroupInterface, GroupTransport};
-use wz_runtime_coop::udp_link::{unspecified_like, DatagramSocket, SERVICE_WAIT_MS};
+#[cfg(any(windows, test))]
+use wz_runtime_coop::udp_link::unspecified_like;
+use wz_runtime_coop::udp_link::{DatagramSocket, SERVICE_WAIT_MS};
 use wz_session_core::group_locator::sent_by_own;
 
 #[cfg(unix)]
@@ -80,8 +82,9 @@ pub trait MulticastSocket: DatagramSocket<Net = ()> {
     fn rest_input_wait(&self) {}
 
     /// Whether this host's other members of a group observe what the socket sends, in the option
-    /// of its family (`IP_MULTICAST_LOOP`, `IPV6_MULTICAST_LOOP`).
-    #[cfg(feature = "host-multicast")]
+    /// of its family (`IP_MULTICAST_LOOP`, `IPV6_MULTICAST_LOOP`). Every POSIX build has it, the
+    /// plan of a link applying the loopback policy in each.
+    #[cfg(any(feature = "host-multicast", unix))]
     fn set_multicast_loopback(&self, on: bool) -> Result<(), Self::Error>;
 
     /// Have the kernel drop every datagram whose source is `own` before it is queued on this
@@ -133,14 +136,11 @@ pub struct GroupSockets<S: MulticastSocket, const RX: usize> {
     rx_error: Option<S::Error>,
 }
 
-/// The POSIX kernels' group transport.
-#[cfg(unix)]
-pub type PosixGroupTransport<const RX: usize> = GroupSockets<PosixUdpSocket, RX>;
-
 /// The wildcard address of `group`'s family on `port`: what a group's receiver and sender bind,
 /// as upstream zenoh binds its group socket to the unspecified address of the group's family
 /// (`io/zenoh-links/zenoh-link-udp/src/multicast.rs` @
 /// `IpAddr::V6(_) => IpAddr::V6(Ipv6Addr::UNSPECIFIED),`).
+#[cfg(any(windows, test))]
 fn wildcard(group: &SocketAddr, port: u16) -> SocketAddr {
     SocketAddr::new(unspecified_like(group.ip()), port)
 }
@@ -152,6 +152,7 @@ fn wildcard(group: &SocketAddr, port: u16) -> SocketAddr {
 /// the hop limit `hops` when one is stated and the system's own otherwise (no option is set then).
 /// A routing that names no source for the group sends nothing either, and the sender then binds
 /// the wildcard.
+#[cfg(any(windows, test))]
 fn sender<S: MulticastSocket>(
     group: &SocketAddr,
     interface: GroupInterface,
@@ -181,6 +182,7 @@ impl<S: MulticastSocket, const RX: usize> GroupSockets<S, RX> {
     /// the AP's group socket does (`wz_host_net::multicast`). An IPv4 group is joined with IGMP,
     /// an IPv6 one with MLD, each on sockets of the group's family. An interface named in the other
     /// family is [`MulticastSocket::interface_family`], before a socket is opened.
+    #[cfg(any(windows, test))]
     pub fn join(
         group: SocketAddr,
         interface: GroupInterface,
@@ -236,27 +238,22 @@ impl<S: MulticastSocket, const RX: usize> GroupSockets<S, RX> {
     }
 }
 
-#[cfg(unix)]
-impl<const RX: usize> GroupSockets<PosixUdpSocket, RX> {
-    /// Join `group` through the interface routing picks for it, and when routing has none (a host
-    /// with one subnet route and no default route refuses the join with `ENODEV`), through the
-    /// first interface of the group's family that is up, can multicast and is not a loopback
-    /// ([`crate::net::multicast_interface`]), which is then also the one the node sends out of. A
-    /// host whose routing answers is joined exactly as [`Self::join`] does with
-    /// [`GroupInterface::Routing`]; only a refusal reaches the second try, and a host with no such
-    /// interface keeps the first refusal.
-    pub fn join_by_routing_or_first_interface(
-        group: SocketAddr,
-        hops: Option<u8>,
-    ) -> Result<Self, PosixNetError> {
-        match Self::join(group, GroupInterface::Routing, hops) {
-            Err(first @ PosixNetError::Membership(_)) => {
-                match crate::net::multicast_interface(&group) {
-                    Some(interface) => Self::join(group, interface, hops),
-                    None => Err(first),
-                }
-            }
-            other => other,
+/// A host's group transport laid from a link's one plan: the joined socket and the sender
+/// [`crate::multicast::lay_link`] made, aimed at the group they were laid for. Its interface is the
+/// plan's, as zenoh-pico's POSIX link joins and sends on the one interface it names
+/// (`vendor/zenoh-pico/src/link/transport/udp/udp_multicast_posix.c` @
+/// `static unsigned int __get_ip_from_iface(`), and zenoh's joins and sends on the first the host
+/// names where the locator names none.
+#[cfg(any(feature = "host-multicast", unix))]
+impl<S: MulticastSocket, const RX: usize> GroupSockets<S, RX> {
+    /// The transport of `link`'s two sockets, receiving into an array of `RX` bytes.
+    pub fn laid(link: crate::multicast::LinkSockets<S>) -> Self {
+        Self {
+            ingress: Some(link.read),
+            egress: Some(link.write),
+            group: link.group,
+            rx: [0; RX],
+            rx_error: None,
         }
     }
 }
@@ -301,7 +298,6 @@ impl MulticastSocket for PosixUdpSocket {
         PosixUdpSocket::make_receive_wait(self)
     }
 
-    #[cfg(feature = "host-multicast")]
     fn set_multicast_loopback(&self, on: bool) -> Result<(), PosixNetError> {
         PosixUdpSocket::set_multicast_loopback(self, on)
     }
@@ -349,6 +345,10 @@ impl crate::scouting::ReadableAmong for PosixUdpSocket {
 
     fn wait_readable_among(set: &mut [libc::pollfd], timeout_ms: core::ffi::c_int) {
         PosixUdpSocket::wait_readable_among(set, timeout_ms)
+    }
+
+    fn ignore_entry(entry: &mut libc::pollfd) {
+        PosixUdpSocket::ignore_entry(entry)
     }
 }
 
@@ -462,14 +462,14 @@ mod tests {
         // A unicast address is no group: the kernel refuses the membership, and the transport
         // does not come up half-made.
         let unicast = SocketAddr::from(([10, 0, 0, 1], 0));
-        match PosixGroupTransport::<64>::join(unicast, GroupInterface::Routing, None) {
+        match GroupSockets::<PosixUdpSocket, 64>::join(unicast, GroupInterface::Routing, None) {
             Err(PosixNetError::Membership(e)) => assert_eq!(e, libc::EINVAL),
             Err(other) => panic!("a different error: {other:?}"),
             Ok(_) => panic!("joined a unicast address"),
         }
         // The same for an IPv6 unicast address, which MLD refuses as IGMP does an IPv4 one.
         let unicast = SocketAddr::from((Ipv6Addr::LOCALHOST, 0));
-        match PosixGroupTransport::<64>::join(unicast, GroupInterface::Routing, None) {
+        match GroupSockets::<PosixUdpSocket, 64>::join(unicast, GroupInterface::Routing, None) {
             Err(PosixNetError::Membership(e)) => assert_eq!(e, libc::EINVAL),
             Err(other) => panic!("a different error: {other:?}"),
             Ok(_) => panic!("joined a unicast address"),
@@ -486,7 +486,7 @@ mod tests {
             (v4, GroupInterface::Index(1)),
         ] {
             assert!(matches!(
-                PosixGroupTransport::<64>::join(group, interface, None),
+                GroupSockets::<PosixUdpSocket, 64>::join(group, interface, None),
                 Err(PosixNetError::InterfaceFamily)
             ));
         }
@@ -494,8 +494,30 @@ mod tests {
 
     /// The shared helper at this module's size: a transport made as `join` makes it but for the
     /// membership.
-    fn unjoined(group: SocketAddr, hops: Option<u8>) -> PosixGroupTransport<64> {
-        PosixGroupTransport::<64>::unjoined(group, hops).expect("an unjoined transport")
+    fn unjoined(group: SocketAddr, hops: Option<u8>) -> GroupSockets<PosixUdpSocket, 64> {
+        GroupSockets::<PosixUdpSocket, 64>::unjoined(group, hops).expect("an unjoined transport")
+    }
+
+    /// A transport laid from a link's plan holds the two sockets the plan laid and the group they
+    /// were laid for: open, aimed at the group on the joined socket's port, sending from the link's
+    /// sender, and let go of as a whole. Turned red by a transport that opens sockets of its own,
+    /// or aims at another group or port.
+    #[test]
+    fn a_transport_laid_from_its_links_plan_holds_the_links_sockets() {
+        let link = crate::multicast::lay_link::<PosixUdpSocket>(
+            IpAddr::from(GROUP),
+            0,
+            &crate::multicast::SocketConfig::default(),
+        )
+        .expect("a link laid on the host's interface");
+        let (read, write, group) = (link.read.local(), link.write.local(), link.group);
+        let mut transport = GroupSockets::<PosixUdpSocket, 64>::laid(link);
+        assert!(transport.open());
+        assert_eq!(transport.group(), group);
+        assert_eq!(group, SocketAddr::new(IpAddr::from(GROUP), read.port()));
+        assert_eq!(transport.sender_port(), Some(write.port()));
+        transport.close();
+        assert!(!transport.open());
     }
 
     /// An IPv6 group's sockets are of its family, and its hop limit is the IPv6 option's.
@@ -584,7 +606,7 @@ mod tests {
         let egress = PosixUdpSocket::bind(loopback).expect("a sender");
         let member = PosixUdpSocket::bind(loopback).expect("a member's socket");
         let group = ingress.local();
-        let mut transport = PosixGroupTransport::<64> {
+        let mut transport = GroupSockets::<PosixUdpSocket, 64> {
             ingress: Some(ingress),
             egress: Some(egress),
             group,
@@ -629,9 +651,9 @@ mod tests {
         let probe = PosixUdpSocket::bind_shared(any_v4(0)).expect("a port");
         let port = probe.local().port();
         let group = SocketAddr::from((GROUP, port));
-        let mut a = PosixGroupTransport::<256>::join(group, GroupInterface::Routing, None)
+        let mut a = GroupSockets::<PosixUdpSocket, 256>::join(group, GroupInterface::Routing, None)
             .expect("member a");
-        let mut b = PosixGroupTransport::<256>::join(group, GroupInterface::Routing, None)
+        let mut b = GroupSockets::<PosixUdpSocket, 256>::join(group, GroupInterface::Routing, None)
             .expect("member b");
         let a_port = a.sender_port().expect("a sender");
         a.send_to_group(b"hello group");

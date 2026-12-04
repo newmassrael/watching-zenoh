@@ -82,7 +82,7 @@ fn a_hello_naming_a_zero_zid_is_not_a_scouted_hello() {
         hello.version = wire_const::PROTOCOL_VERSION;
         hello.set_whatami(0x01);
         hello.set_zid_len_m1((zid.len() - 1) as u8);
-        hello.zid = wz_codecs::Bounded::new(zid).unwrap();
+        hello.zid = sce_forge_runtime::codec::Bytes::try_from(zid).unwrap();
         let mut wire = vec![wire_const::S_MID_HELLO];
         wire.extend_from_slice(&hello.encode_to_vec());
         wire
@@ -99,7 +99,7 @@ fn hello_with_ext(ext: u8) -> Vec<u8> {
     hello.version = wire_const::PROTOCOL_VERSION;
     hello.set_whatami(0x01);
     hello.set_zid_len_m1(1);
-    hello.zid = wz_codecs::Bounded::new(&[0x0A_u8, 0x0B][..]).unwrap();
+    hello.zid = sce_forge_runtime::codec::Bytes::try_from(&[0x0A_u8, 0x0B][..]).unwrap();
     let mut wire = vec![wire_const::S_MID_HELLO | 0x80];
     wire.extend_from_slice(&hello.encode_to_vec());
     wire.push(ext);

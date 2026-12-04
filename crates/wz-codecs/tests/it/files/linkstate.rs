@@ -79,14 +79,14 @@ fn rich_linkstate_round_trips_byte_exact() {
     assert_eq!(ls.options, 0x07, "options = P|W|L");
     assert_eq!(ls.psid, 42);
     assert_eq!(ls.sn, 7);
-    assert_eq!(ls.zid_len, Some(3));
+    assert_eq!(ls.zid_len, Some(3).into());
     assert_eq!(
-        ls.zid.map(|zid| zid.into_inner()),
+        ls.zid.as_option().map(|zid| zid.inner().as_slice()),
         Some(&[0x01u8, 0x02, 0x03][..])
     );
-    assert_eq!(ls.whatami, Some(2));
-    assert_eq!(ls.num_locators, Some(1));
-    let locs = ls.locators.as_ref().expect("L set => locators present");
+    assert_eq!(ls.whatami, Some(2).into());
+    assert_eq!(ls.num_locators, Some(1).into());
+    let locs = ls.locators.as_option().expect("L set => locators present");
     assert_eq!(locs.len(), 1);
     assert_eq!(locs[0].locator, "tcp/127.0.0.1:7447");
     assert_eq!(ls.links_len, 2);
@@ -111,10 +111,14 @@ fn minimal_linkstate_round_trips_byte_exact() {
     assert_eq!(ls.options, 0x00);
     assert_eq!(ls.psid, 1);
     assert_eq!(ls.sn, 0);
-    assert_eq!(ls.zid_len, None, "P clear => no zid length");
-    assert_eq!(ls.zid, None);
-    assert_eq!(ls.whatami, None, "W clear => no whatami");
-    assert_eq!(ls.num_locators, None, "L clear => no locator count");
+    assert_eq!(ls.zid_len, Default::default(), "P clear => no zid length");
+    assert_eq!(ls.zid, Default::default());
+    assert_eq!(ls.whatami, Default::default(), "W clear => no whatami");
+    assert_eq!(
+        ls.num_locators,
+        Default::default(),
+        "L clear => no locator count"
+    );
     assert!(ls.locators.is_none(), "L clear => no locators");
     assert_eq!(ls.links_len, 0);
     assert!(
@@ -135,8 +139,8 @@ fn weighted_linkstate_round_trips_byte_exact() {
     assert_eq!(ls.options, 0x08, "options = WGT");
     assert_eq!(ls.psid, 3);
     assert_eq!(ls.sn, 0);
-    assert_eq!(ls.zid, None);
-    assert_eq!(ls.whatami, None);
+    assert_eq!(ls.zid, Default::default());
+    assert_eq!(ls.whatami, Default::default());
     assert!(ls.locators.is_none());
     assert_eq!(ls.links_len, 2);
     let links = links_of(&ls);

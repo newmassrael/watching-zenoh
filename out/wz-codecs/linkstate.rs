@@ -38,6 +38,7 @@ impl ::sce_forge_runtime::codec::HoldsBytes<LinkstateZidField> for ::sce_forge_r
     type Bytes = ::sce_forge_runtime::codec::SceBytes<16, ::sce_forge_runtime::portable::Inline>;
 }
 
+
 /// The field `locators` of `Linkstate`, which a storage profile
 /// answers for by this type.
 #[allow(dead_code)]
@@ -81,11 +82,67 @@ impl<D: ::core::fmt::Debug + Clone + PartialEq + ::sce_forge_runtime::codec::Hol
 
 /// What a decode of a frame of the lifetime `'f` asks of a storage profile
 /// beside LinkstateStorage: how it stores each field of that frame.
+/// Where the build reads the value by its table, the profile also states
+/// itself (LinkstateStated, docs/adr/0180, D2).
 #[allow(dead_code)]
-pub trait LinkstateFrom<'f>: LinkstateStorage + ::sce_forge_runtime::codec::StoresBytes<'f, LinkstateZidField> + super::locator::LocatorFrom<'f> {}
+pub trait LinkstateFrom<'f>: LinkstateStorage + ::sce_forge_runtime::codec::StoresBytes<'f, LinkstateZidField> + super::locator::LocatorFrom<'f> {
+    /// Read a `LinkstateIn` through `cursor` in the form the build
+    /// gives it: by its table, or by its printed body.
+    #[doc(hidden)]
+    fn read_by_form(cursor: &mut ::sce_forge_runtime::codec::SceReader<'f>) -> LinkstateIn<Self>
+    where
+        Self: Sized;
 
-impl<'f, S: LinkstateStorage + ::sce_forge_runtime::codec::StoresBytes<'f, LinkstateZidField> + super::locator::LocatorFrom<'f>> LinkstateFrom<'f> for S {}
+    /// [`Self::read_by_form`] into `out`, which the read writes over.
+    #[doc(hidden)]
+    fn read_into_by_form(cursor: &mut ::sce_forge_runtime::codec::SceReader<'f>, out: &mut LinkstateIn<Self>)
+    where
+        Self: Sized;
+}
 
+impl<'f, S: LinkstateStorage + ::sce_forge_runtime::codec::StoresBytes<'f, LinkstateZidField> + super::locator::LocatorFrom<'f>> LinkstateFrom<'f> for S {
+    #[inline]
+    fn read_by_form(cursor: &mut ::sce_forge_runtime::codec::SceReader<'f>) -> LinkstateIn<S> {
+        LinkstateIn::<S>::read(cursor)
+    }
+
+    #[inline]
+    fn read_into_by_form(cursor: &mut ::sce_forge_runtime::codec::SceReader<'f>, out: &mut LinkstateIn<S>) {
+        LinkstateIn::<S>::read_into(cursor, out);
+    }
+}
+
+/// What a table of `LinkstateIn`, or of a codec it holds, asks of a
+/// storage profile beside LinkstateStorage: that the profile and the
+/// container of each field state their layouts (docs/adr/0180, D2). The impls
+/// that read and write a value by its table ask it, and no public signature
+/// does; the profile holds every codec its build keeps printed without it.
+#[allow(dead_code)]
+pub trait LinkstateStated: LinkstateStorage + ::sce_forge_runtime::table::StatedProfile + ::sce_forge_runtime::table::StatesBytes<LinkstateZidField> + ::sce_forge_runtime::table::StatesList<LinkstateLocatorsField> + ::sce_forge_runtime::table::StatesList<LinkstateLinksField> + ::sce_forge_runtime::table::StatesList<LinkstateWeightsField> + super::locator::LocatorStated {}
+
+impl<S: LinkstateStorage + ::sce_forge_runtime::table::StatedProfile + ::sce_forge_runtime::table::StatesBytes<LinkstateZidField> + ::sce_forge_runtime::table::StatesList<LinkstateLocatorsField> + ::sce_forge_runtime::table::StatesList<LinkstateLinksField> + ::sce_forge_runtime::table::StatesList<LinkstateWeightsField> + super::locator::LocatorStated> LinkstateStated for S {}
+
+/// What an encode of `LinkstateIn` asks of a storage profile beside
+/// LinkstateStorage: that each codec it holds is written at the profile
+/// too, and where the build writes the value by its table, that the profile
+/// states itself (LinkstateStated, docs/adr/0180, D2).
+#[allow(dead_code)]
+pub trait LinkstateWrite: LinkstateStorage + super::locator::LocatorWrite {
+    /// Write `value` into `w` in the form the build gives it: by its table,
+    /// or by its printed body, with the flags a parent sets where the codec
+    /// has any (docs/adr/0180, D5).
+    #[doc(hidden)]
+    fn write_by_form<K: SceSink>(value: &LinkstateIn<Self>, w: &mut K, over: &LinkstateOverrides) -> Result<(), K::Error>
+    where
+        Self: Sized;
+}
+
+impl<S: LinkstateStorage + super::locator::LocatorWrite> LinkstateWrite for S {
+    #[inline]
+    fn write_by_form<K: SceSink>(value: &LinkstateIn<S>, w: &mut K, over: &LinkstateOverrides) -> Result<(), K::Error> {
+        LinkstateWire::write_printed_in(value, w, over)
+    }
+}
 /// The group `LinkstateOptionsH` as `LinkstateOwned` holds it, in the storage
 /// profile `S`.
 #[allow(dead_code)]
@@ -96,16 +153,17 @@ pub type LinkstateOptionsHOwned<S> = LinkstateOptionsH<::sce_forge_runtime::code
 // borrows bytes and text from the frame, and `LinkstateOwned<S>` names it
 // at a profile that holds them.
 #[allow(dead_code)]
+#[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct LinkstateIn<S: LinkstateStorage> {
     pub options: u8,
     pub psid: u64,
     pub sn: u64,
-    pub zid_len: Option<u64>,
-    pub zid: Option<::sce_forge_runtime::codec::Bounded<<S as ::sce_forge_runtime::codec::HoldsBytes<LinkstateZidField>>::Bytes, 16>>,
-    pub whatami: Option<u8>,
-    pub num_locators: Option<u64>,
-    pub locators: Option<::sce_forge_runtime::codec::Bounded<<S as ::sce_forge_runtime::codec::HoldsList<LinkstateLocatorsField>>::List<LocatorOwned<S>>, { usize::MAX }>>,
+    pub zid_len: ::sce_forge_runtime::codec::Maybe<u64>,
+    pub zid: ::sce_forge_runtime::codec::Maybe<::sce_forge_runtime::codec::Bounded<<S as ::sce_forge_runtime::codec::HoldsBytes<LinkstateZidField>>::Bytes, 16>>,
+    pub whatami: ::sce_forge_runtime::codec::Maybe<u8>,
+    pub num_locators: ::sce_forge_runtime::codec::Maybe<u64>,
+    pub locators: ::sce_forge_runtime::codec::Maybe<::sce_forge_runtime::codec::Bounded<<S as ::sce_forge_runtime::codec::HoldsList<LinkstateLocatorsField>>::List<LocatorOwned<S>>, { usize::MAX }>>,
     pub links_len: u64,
     pub options_h: LinkstateOptionsHOwned<S>,
 }
@@ -138,6 +196,9 @@ impl<S: LinkstateStorage> Default for LinkstateIn<S> {
     }
 }
 
+// `Linkstate` is not a table of its value's layout (docs/adr/0180, D1):
+// a gate decides a group of its fields, which no table states, so every build reads and writes it by its printed body.
+
 #[allow(dead_code)]
 impl<S: LinkstateStorage> LinkstateIn<S> {
     /// Construct an instance with every field at its own type's
@@ -165,7 +226,7 @@ impl<S: LinkstateStorage> LinkstateIn<S> {
     /// and the errors of [`Self::decode`], with each bounded list and embedded
     /// body built in the field where it will live.
     ///
-    /// `decode` returns its value, and a `heapless::Vec` moves by copying its
+    /// `decode` returns its value, and an inline list moves by copying its
     /// whole declared capacity, so every hop a decoded list takes on the way
     /// up (the struct literal, `Ok(..)`, a variant wrapper, the caller's own
     /// binding) copies the declared maximum however few entries the wire held.
@@ -222,7 +283,7 @@ impl<S: LinkstateStorage> LinkstateIn<S> {
         } else {
             None
         };
-        let zid = cursor.settle(zid.map(|_v| ::sce_forge_runtime::codec::Bounded::new(_v).ok_or(CodecError::LengthOutOfRange)).transpose());
+        let zid = cursor.settle(zid.map(|_v| ::sce_forge_runtime::codec::Bounded::new(::sce_forge_runtime::codec::FrameBytes::new(_v)).ok_or(CodecError::LengthOutOfRange)).transpose());
         let zid = cursor.hold(zid.map(|_v| _v.store::<S, LinkstateZidField>()).transpose());
         let whatami = if (options & 0x02u8) != 0 {
             let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
@@ -237,7 +298,7 @@ impl<S: LinkstateStorage> LinkstateIn<S> {
             None
         };
         if let Some(_n) = num_locators {
-            cursor.hold_with(|cursor| _out.locators.get_or_insert_with(Default::default).refill(|_vec| {
+            cursor.hold_with(|cursor| _out.locators.get_or_insert_with(::sce_forge_runtime::codec::Unfilled::unfilled).refill(|_vec| {
                 let mut _full = false;
                 for _ in 0.._n {
                     if cursor.failed() { break; }
@@ -250,7 +311,7 @@ impl<S: LinkstateStorage> LinkstateIn<S> {
                 Ok(())
             }));
         } else {
-            _out.locators = None;
+            _out.locators = Default::default();
         }
         let links_len = ::sce_forge_runtime::cold::read_vle_u64(cursor);
         _out.options_h = if (options & 0x08u8) != 0 { LinkstateOptionsH::H { links_weights: Default::default() } } else { LinkstateOptionsH::NotH { links: Default::default() } };
@@ -306,10 +367,10 @@ impl<S: LinkstateStorage> LinkstateIn<S> {
         _out.options = options;
         _out.psid = psid;
         _out.sn = sn;
-        _out.zid_len = zid_len;
-        _out.zid = zid;
-        _out.whatami = whatami;
-        _out.num_locators = num_locators;
+        _out.zid_len = zid_len.into();
+        _out.zid = zid.into();
+        _out.whatami = whatami.into();
+        _out.num_locators = num_locators.into();
         _out.links_len = links_len;
 
     }
@@ -394,8 +455,8 @@ impl<S: LinkstateStorage> LinkstateIn<S> {
     /// `CodecError::BufferOverflow` from a bounded sink when the destination
     /// has insufficient remaining capacity, and none from a sink that cannot
     /// refuse (`VecSink`, `CountSink`).
-    pub fn encode<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
-        LinkstateWire::encode_source(self, w)
+    pub fn encode<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> where S: LinkstateWrite {
+        LinkstateWire::encode_form(self, w)
     }
 
     /// Heap-backed convenience facade. It reserves nothing, since the
@@ -411,7 +472,7 @@ impl<S: LinkstateStorage> LinkstateIn<S> {
     /// `no_std` builds without `alloc` only see the sink-based
     /// primary `encode`.
     #[cfg(feature = "alloc")]
-    pub fn encode_to_vec(&self) -> Vec<u8> {
+    pub fn encode_to_vec(&self) -> Vec<u8> where S: LinkstateWrite {
         let mut _sce_v: Vec<u8> = Vec::new();
         let Ok(()) = self.encode(&mut VecSink::new(&mut _sce_v));
         _sce_v
@@ -461,11 +522,17 @@ impl LinkstateOverrides {
     }
 }
 
-// ── Source (ADR 0058) ────────────────────────────────────────────────
-/// What a value of `Linkstate` says: its presented fields. A length, a count
-/// or the flag a gated field is announced by is not among them; the
-/// encode computes those from what is ([`LinkstateWire::encode_source`]).
-pub trait LinkstateSource {
+// ── Form (docs/adr/0180, D5) ─────────────────────────────────────────
+/// The forms of `Linkstate` its printed body writes, each read through these
+/// accessors and written by the form the build gives the codec. A length,
+/// a count or the flag a gated field is announced by is not among them;
+/// the encode computes those from what is.
+/// Sealed: the codec's own unit alone implements it, for its value, its view
+/// and its parts, so no writer is generic over a consumer's type; a
+/// consumer's value reaches the encode through [`LinkstateSource`], by filling the
+/// parts ([`LinkstateParts::of`]).
+#[doc(hidden)]
+pub trait LinkstateForm: ::sce_forge_runtime::__private::Form {
     /// The `options` field.
     fn options(&self) -> u8;
     /// The `psid` field.
@@ -477,12 +544,24 @@ pub trait LinkstateSource {
     /// The `whatami` field.
     fn whatami(&self) -> Option<u8>;
     /// The `locators` field.
-    fn locators(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::locator::LocatorSource> + Clone, { usize::MAX }>>;
+    fn locators(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::locator::LocatorForm> + Clone, { usize::MAX }>>;
     /// The fields `options.H` decides, held together (docs/adr/0065 §6 R4).
-    fn options_h(&self) -> LinkstateOptionsH<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::linkstate_link::LinkstateLinkSource> + Clone, { usize::MAX }>, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::linkstate_weight::LinkstateWeightSource> + Clone, { usize::MAX }>>;
+    fn options_h(&self) -> LinkstateOptionsH<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::linkstate_link::LinkstateLinkForm> + Clone, { usize::MAX }>, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::linkstate_weight::LinkstateWeightForm> + Clone, { usize::MAX }>>;
+
+    /// [`Self::write_form`] with the flags a parent sets in place of the
+    /// ones the value holds.
+    fn write_form_in<K: SceSink>(&self, w: &mut K, over: &LinkstateOverrides) -> Result<(), K::Error>;
+
+    /// Write the value into `w` by the form the build gives the codec: its
+    /// printed body, or its table. A parent writes a value it holds
+    /// through this, whatever form the value is in.
+    #[inline]
+    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
+        self.write_form_in(w, &LinkstateOverrides::default())
+    }
 }
 
-impl<T: LinkstateSource + ?Sized> LinkstateSource for &T {
+impl<T: LinkstateForm + ?Sized> LinkstateForm for &T {
     fn options(&self) -> u8 {
         (**self).options()
     }
@@ -498,23 +577,54 @@ impl<T: LinkstateSource + ?Sized> LinkstateSource for &T {
     fn whatami(&self) -> Option<u8> {
         (**self).whatami()
     }
-    fn locators(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::locator::LocatorSource> + Clone, { usize::MAX }>> {
+    fn locators(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::locator::LocatorForm> + Clone, { usize::MAX }>> {
         (**self).locators()
     }
-    fn options_h(&self) -> LinkstateOptionsH<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::linkstate_link::LinkstateLinkSource> + Clone, { usize::MAX }>, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::linkstate_weight::LinkstateWeightSource> + Clone, { usize::MAX }>> {
+    fn options_h(&self) -> LinkstateOptionsH<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::linkstate_link::LinkstateLinkForm> + Clone, { usize::MAX }>, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::linkstate_weight::LinkstateWeightForm> + Clone, { usize::MAX }>> {
         (**self).options_h()
     }
+    #[inline]
+    fn write_form_in<K: SceSink>(&self, w: &mut K, over: &LinkstateOverrides) -> Result<(), K::Error> {
+        (**self).write_form_in(w, over)
+    }
+}
+
+// ── Source (ADR 0058) ────────────────────────────────────────────────
+/// What a value of `Linkstate` says: its presented fields, each in the type
+/// its parts hold it in.
+/// A consumer's type implements it, and its value reaches the encode through
+/// the parts it fills ([`LinkstateParts::of`]), the one way in. A length, a count or
+/// the flag a gated field is announced by is not among them; the encode
+/// computes those from what is.
+pub trait LinkstateSource {
+    /// The `options` field.
+    fn options(&self) -> u8;
+    /// The `psid` field.
+    fn psid(&self) -> u64;
+    /// The `sn` field.
+    fn sn(&self) -> u64;
+    /// The `zid` field.
+    fn zid(&self) -> Option<::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameRun<'_>, 16>>;
+    /// The `whatami` field.
+    fn whatami(&self) -> Option<u8>;
+    /// The `locators` field.
+    fn locators(&self) -> Option<::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameSlice<'_, super::locator::LocatorParts<'_>>, { usize::MAX }>>;
+    /// The fields `options.H` decides, held together (docs/adr/0065 §6 R4).
+    fn options_h(&self) -> LinkstateOptionsHParts<'_>;
 }
 
 /// The group `LinkstateOptionsH` as `LinkstateParts` holds it.
 #[allow(dead_code)]
-pub type LinkstateOptionsHParts<'a> = LinkstateOptionsH<::sce_forge_runtime::codec::Bounded<&'a [super::linkstate_link::LinkstateLinkParts], { usize::MAX }>, ::sce_forge_runtime::codec::Bounded<&'a [super::linkstate_weight::LinkstateWeightParts], { usize::MAX }>>;
+pub type LinkstateOptionsHParts<'a> = LinkstateOptionsH<::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameSlice<'a, super::linkstate_link::LinkstateLinkParts>, { usize::MAX }>, ::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameSlice<'a, super::linkstate_weight::LinkstateWeightParts>, { usize::MAX }>>;
 
-/// A value of `Linkstate` held in the types a caller already has: a source
-/// ([`LinkstateSource`]) whose lists are slices within their bounds and whose
-/// bodies are references.
+/// A value of `Linkstate` held in the types a caller already has, which the
+/// encode alone reads (docs/adr/0180, D5): each list a slice of its
+/// entries' parts within its bound, each body its own parts in place and
+/// each byte string a run of slices. A consumer's value is read into it
+/// by [`Self::of`], the one way it reaches the encode.
 #[allow(dead_code)]
-#[derive(Debug, Clone, Copy)]
+#[repr(C)]
+#[derive(Debug, Clone)]
 pub struct LinkstateParts<'a> {
     /// The `options` field.
     pub options: u8,
@@ -523,17 +633,19 @@ pub struct LinkstateParts<'a> {
     /// The `sn` field.
     pub sn: u64,
     /// The `zid` field.
-    pub zid: Option<::sce_forge_runtime::codec::Bytes<'a, 16>>,
+    pub zid: ::sce_forge_runtime::codec::Maybe<::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameRun<'a>, 16>>,
     /// The `whatami` field.
-    pub whatami: Option<u8>,
+    pub whatami: ::sce_forge_runtime::codec::Maybe<u8>,
     /// The `locators` field.
-    pub locators: Option<::sce_forge_runtime::codec::Bounded<&'a [super::locator::LocatorParts<'a>], { usize::MAX }>>,
+    pub locators: ::sce_forge_runtime::codec::Maybe<::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameSlice<'a, super::locator::LocatorParts<'a>>, { usize::MAX }>>,
     /// The fields `options.H` decides, held together (docs/adr/0065 §6 R4).
     pub options_h: LinkstateOptionsHParts<'a>,
 }
 
-impl<'a> LinkstateSource for LinkstateParts<'a> {
-    fn options_h(&self) -> LinkstateOptionsH<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::linkstate_link::LinkstateLinkSource> + Clone, { usize::MAX }>, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::linkstate_weight::LinkstateWeightSource> + Clone, { usize::MAX }>> {
+impl<'a> ::sce_forge_runtime::__private::Form for LinkstateParts<'a> {}
+
+impl<'a> LinkstateForm for LinkstateParts<'a> {
+    fn options_h(&self) -> LinkstateOptionsH<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::linkstate_link::LinkstateLinkForm> + Clone, { usize::MAX }>, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::linkstate_weight::LinkstateWeightForm> + Clone, { usize::MAX }>> {
         match &self.options_h {
             LinkstateOptionsH::H { links_weights } => LinkstateOptionsH::H { links_weights: ::sce_forge_runtime::codec::Aligned::new(links_weights.first().iter(), links_weights.second().iter()).expect("a walk keeps its list's count") },
             LinkstateOptionsH::NotH { links } => LinkstateOptionsH::NotH { links: links.iter() },
@@ -549,18 +661,49 @@ impl<'a> LinkstateSource for LinkstateParts<'a> {
         self.sn
     }
     fn zid(&self) -> Option<::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 16>> {
-        self.zid
+        self.zid.as_option().copied()
     }
     fn whatami(&self) -> Option<u8> {
-        self.whatami
+        self.whatami.as_option().copied()
     }
-    fn locators(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::locator::LocatorSource> + Clone, { usize::MAX }>> {
-        self.locators.as_ref().map(|_l| _l.iter())
+    fn locators(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::locator::LocatorForm> + Clone, { usize::MAX }>> {
+        self.locators.as_option().map(|_l| _l.iter())
+    }
+    #[inline]
+    fn write_form_in<K: SceSink>(&self, w: &mut K, over: &LinkstateOverrides) -> Result<(), K::Error> {
+        LinkstateWire::write_printed_in(self, w, over)
     }
 }
 
-impl<S: LinkstateStorage> LinkstateSource for LinkstateOwned<S> {
-    fn options_h(&self) -> LinkstateOptionsH<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::linkstate_link::LinkstateLinkSource> + Clone, { usize::MAX }>, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::linkstate_weight::LinkstateWeightSource> + Clone, { usize::MAX }>> {
+#[allow(dead_code)]
+impl<'a> LinkstateParts<'a> {
+    /// The parts of what `src` says, each accessor of [`LinkstateSource`] read
+    /// once: the one way a consumer's value reaches the encode
+    /// (docs/adr/0180, D5).
+    pub fn of<S: LinkstateSource + ?Sized>(src: &'a S) -> Self {
+        Self {
+            options: src.options(),
+            psid: src.psid(),
+            sn: src.sn(),
+            zid: src.zid().into(),
+            whatami: src.whatami().into(),
+            locators: src.locators().into(),
+            options_h: src.options_h(),
+        }
+    }
+
+    /// Encode the parts into the caller-owned sink: the bytes the codec's
+    /// `encode` writes for the value they hold, by the form the build gives
+    /// the codec.
+    pub fn encode<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
+        LinkstateWire::encode_form(self, w)
+    }
+}
+
+impl<S: LinkstateWrite> ::sce_forge_runtime::__private::Form for LinkstateOwned<S> {}
+
+impl<S: LinkstateWrite> LinkstateForm for LinkstateOwned<S> {
+    fn options_h(&self) -> LinkstateOptionsH<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::linkstate_link::LinkstateLinkForm> + Clone, { usize::MAX }>, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::linkstate_weight::LinkstateWeightForm> + Clone, { usize::MAX }>> {
         match &self.options_h {
             LinkstateOptionsH::H { links_weights } => LinkstateOptionsH::H { links_weights: ::sce_forge_runtime::codec::Aligned::new(links_weights.first().list_iter(), links_weights.second().list_iter()).expect("a walk keeps its list's count") },
             LinkstateOptionsH::NotH { links } => LinkstateOptionsH::NotH { links: links.list_iter() },
@@ -576,18 +719,24 @@ impl<S: LinkstateStorage> LinkstateSource for LinkstateOwned<S> {
         self.sn
     }
     fn zid(&self) -> Option<::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 16>> {
-        self.zid.as_ref().map(::sce_forge_runtime::codec::Bounded::as_bytes)
+        self.zid.as_option().map(::sce_forge_runtime::codec::Bounded::as_bytes)
     }
     fn whatami(&self) -> Option<u8> {
-        self.whatami
+        self.whatami.as_option().copied()
     }
-    fn locators(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::locator::LocatorSource> + Clone, { usize::MAX }>> {
-        self.locators.as_ref().map(|_l| _l.list_iter())
+    fn locators(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::locator::LocatorForm> + Clone, { usize::MAX }>> {
+        self.locators.as_option().map(|_l| _l.list_iter())
+    }
+    #[inline]
+    fn write_form_in<K: SceSink>(&self, w: &mut K, over: &LinkstateOverrides) -> Result<(), K::Error> {
+        LinkstateWire::write_printed_in(self, w, over)
     }
 }
 
-impl<'a> LinkstateSource for LinkstateView<'a> {
-    fn options_h(&self) -> LinkstateOptionsH<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::linkstate_link::LinkstateLinkSource> + Clone, { usize::MAX }>, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::linkstate_weight::LinkstateWeightSource> + Clone, { usize::MAX }>> {
+impl<'a> ::sce_forge_runtime::__private::Form for LinkstateView<'a> {}
+
+impl<'a> LinkstateForm for LinkstateView<'a> {
+    fn options_h(&self) -> LinkstateOptionsH<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::linkstate_link::LinkstateLinkForm> + Clone, { usize::MAX }>, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::linkstate_weight::LinkstateWeightForm> + Clone, { usize::MAX }>> {
         match &self.options_h {
             LinkstateOptionsH::H { links_weights } => LinkstateOptionsH::H { links_weights: ::sce_forge_runtime::codec::Aligned::new(links_weights.first().iter(), links_weights.second().iter()).expect("a walk keeps its list's count") },
             LinkstateOptionsH::NotH { links } => LinkstateOptionsH::NotH { links: links.iter() },
@@ -603,44 +752,49 @@ impl<'a> LinkstateSource for LinkstateView<'a> {
         self.sn
     }
     fn zid(&self) -> Option<::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 16>> {
-        self.zid
+        self.zid.as_option().copied()
     }
     fn whatami(&self) -> Option<u8> {
-        self.whatami
+        self.whatami.as_option().copied()
     }
-    fn locators(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::locator::LocatorSource> + Clone, { usize::MAX }>> {
-        self.locators.as_ref().map(|_l| _l.iter())
+    fn locators(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::locator::LocatorForm> + Clone, { usize::MAX }>> {
+        self.locators.as_option().map(|_l| _l.iter())
+    }
+    #[inline]
+    fn write_form_in<K: SceSink>(&self, w: &mut K, over: &LinkstateOverrides) -> Result<(), K::Error> {
+        LinkstateWire::write_printed_in(self, w, over)
     }
 }
 
-/// The codec `Linkstate` itself: what writes a value read through
-/// [`LinkstateSource`], holding no value and naming no storage profile. Every
-/// form of the value, a parent and a view write through it, so a profile
-/// that cannot hold some field is never asked for here (docs/adr/0077 §7).
+/// The codec `Linkstate` itself: what writes a form of its value (its value,
+/// its view or its parts, [`LinkstateParts`]), holding no value and naming no
+/// storage profile. A parent and every form write through it, so a
+/// profile that cannot hold some field is never asked for here
+/// (docs/adr/0077 §7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct LinkstateWire;
 
 #[allow(dead_code)]
 impl LinkstateWire {
-    /// Encode what `src` says into the caller-owned sink: the bytes
-    /// `Linkstate::encode` writes for the value it holds, read through
-    /// [`LinkstateSource`]. A length, a count or a gate flag is computed from what
-    /// `src` presents. Every value `src` can present has a frame, so the
+    /// Encode the value `src` holds into the caller-owned sink: the bytes
+    /// `Linkstate::encode` writes for it. A length, a count or a gate flag is
+    /// computed from what
+    /// `src` holds. Every value `src` can hold has a frame, so the
     /// only error is the sink's (docs/adr/0065).
-    pub fn encode_source<S: LinkstateSource + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
-        Self::write_source(src, w)
+    pub fn encode_form<S: LinkstateForm + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
+        Self::write_printed(src, w)
     }
 
-    /// [`Self::encode_source`] without the guard a parent has already made.
+    /// [`Self::encode_form`] without the guard a parent has already made.
     #[doc(hidden)]
-    pub fn write_source<S: LinkstateSource + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
-        Self::write_source_in(src, w, &LinkstateOverrides::default())
+    pub fn write_printed<S: LinkstateForm + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
+        Self::write_printed_in(src, w, &LinkstateOverrides::default())
     }
 
-    /// [`Self::write_source`] with the flags a parent sets in place of the
-    /// ones `src` presents.
+    /// [`Self::write_printed`] with the flags a parent sets in place of the
+    /// ones `src` holds.
     #[doc(hidden)]
-    pub fn write_source_in<S: LinkstateSource + ?Sized, K: SceSink>(src: &S, w: &mut K, over: &LinkstateOverrides) -> Result<(), K::Error> {
+    pub fn write_printed_in<S: LinkstateForm + ?Sized, K: SceSink>(src: &S, w: &mut K, over: &LinkstateOverrides) -> Result<(), K::Error> {
         let (_m_links, _m_weights) = match src.options_h() {
             LinkstateOptionsH::H { links_weights } => { let (links, weights) = links_weights.into_parts(); (Some(links), Some(weights)) }
             LinkstateOptionsH::NotH { links } => (Some(links), None),
@@ -684,48 +838,48 @@ impl LinkstateWire {
         }
         if let Some(_v) = src.locators() {
             for _e in _v {
-                super::locator::LocatorWire::write_source(&_e, w)?;
+                super::locator::LocatorForm::write_form(&_e, w)?;
             }
         }
         ::sce_forge_runtime::cold::put_vle(w, _d_links_len, 64)?;
         if let Some(_v) = _m_links.clone() {
             for _e in _v {
-                super::linkstate_link::LinkstateLinkWire::write_source(&_e, w)?;
+                super::linkstate_link::LinkstateLinkForm::write_form(&_e, w)?;
             }
         }
         if let Some(_v) = _m_weights.clone() {
             for _e in _v {
-                super::linkstate_weight::LinkstateWeightWire::write_source(&_e, w)?;
+                super::linkstate_weight::LinkstateWeightForm::write_form(&_e, w)?;
             }
         }
         Ok(())
     }
 
-    /// The bytes [`Self::write_source`] writes for `src`, counted with
+    /// The bytes [`Self::write_printed`] writes for `src`, counted with
     /// nothing written.
     #[doc(hidden)]
-    pub fn count_source<S: LinkstateSource + ?Sized>(src: &S) -> usize {
+    pub fn count_printed<S: LinkstateForm + ?Sized>(src: &S) -> usize {
         let mut _c = ::sce_forge_runtime::codec::CountSink::new();
-        let Ok(()) = Self::write_source(src, &mut _c);
+        let Ok(()) = Self::write_printed(src, &mut _c);
         _c.len()
     }
 }
 
-impl<S: LinkstateSource + ?Sized> ::sce_forge_runtime::codec::SourceWrite<S> for LinkstateWire {
+impl<S: LinkstateForm + ?Sized> ::sce_forge_runtime::codec::SourceWrite<S> for LinkstateWire {
     type Error<E> = E;
 
     fn write<K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> where CodecError: From<K::Error> {
-        Self::write_source(src, w)
+        <S as LinkstateForm>::write_form(src, w)
     }
 }
 
 #[allow(dead_code)]
 impl LinkstateWire {
-    /// The size of the frame [`Self::encode_source`] writes for `src`, found
+    /// The size of the frame [`Self::encode_form`] writes for `src`, found
     /// with nothing written: the encode refuses no value, so neither does
     /// this. The result writes the frame into a window of exactly that size
     /// and cannot fail.
-    pub fn measure<S: LinkstateSource + ?Sized>(src: &S) -> ::sce_forge_runtime::codec::Measured<'_, Self, S> {
+    pub fn measure<S: LinkstateForm + ?Sized>(src: &S) -> ::sce_forge_runtime::codec::Measured<'_, Self, S> {
         let Ok(measured) = ::sce_forge_runtime::codec::measure(src);
         measured
     }
@@ -733,9 +887,9 @@ impl LinkstateWire {
     /// Write `src` into `window` in one pass and return the bytes it is, for a
     /// window as large as the caller can spare. On an error the window holds a
     /// prefix to discard; see [`::sce_forge_runtime::codec::write_window`].
-    pub fn write_window<S: LinkstateSource + ?Sized>(src: &S, window: &mut [u8]) -> Result<usize, CodecError> {
+    pub fn write_window<S: LinkstateForm + ?Sized>(src: &S, window: &mut [u8]) -> Result<usize, CodecError> {
         let mut sink = ::sce_forge_runtime::codec::SliceSink::new(window);
-        Self::write_source(src, &mut sink)?;
+        <S as LinkstateForm>::write_form(src, &mut sink)?;
         Ok(sink.position())
     }
 }
@@ -745,11 +899,73 @@ impl LinkstateWire {
 /// What a read of `LinkstateView` asks of the hook it shows each chain entry to
 /// (docs/adr/0171): a `ChainHook` of the entry of every chain the read reaches, this
 /// codec's and those of every codec it reads. Every type that is all of them is one,
-/// `()` among them.
+/// `()` among them. The view's table shows each entry it reads to the `ChainHook` of
+/// the entry's type, which the trait answers (docs/adr/0180, D4).
 #[allow(dead_code)]
-pub trait LinkstateHook<'f>: super::locator::LocatorHook<'f> + super::linkstate_link::LinkstateLinkHook<'f> + super::linkstate_weight::LinkstateWeightHook<'f> {}
+pub trait LinkstateHook<'f>: super::locator::LocatorHook<'f> + super::linkstate_link::LinkstateLinkHook<'f> + super::linkstate_weight::LinkstateWeightHook<'f> {
+    /// Whether the `ChainHook` of the type of `entry`, an entry the view's table
+    /// reads, judges the entries of a chain by what it admits; `None` for an entry
+    /// of a type no chain the read reaches holds.
+    #[doc(hidden)]
+    fn table_admits(&self, entry: &'static ::sce_forge_runtime::table::TableKey) -> Option<bool> {
+        if let Some(admits) = <Self as super::locator::LocatorHook<'f>>::table_admits(self, entry) {
+            return Some(admits);
+        }
+        if let Some(admits) = <Self as super::linkstate_link::LinkstateLinkHook<'f>>::table_admits(self, entry) {
+            return Some(admits);
+        }
+        if let Some(admits) = <Self as super::linkstate_weight::LinkstateWeightHook<'f>>::table_admits(self, entry) {
+            return Some(admits);
+        }
+        None
+    }
+
+    /// Show `entry`, an entry of the chain `site` the view's table read, to the
+    /// `ChainHook` of its type; `None` for an entry of a type no chain the read
+    /// reaches holds.
+    #[doc(hidden)]
+    fn show_table_entry(
+        &mut self,
+        site: ::sce_forge_runtime::codec::ChainSite,
+        bytes: &'f [u8],
+        entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
+    ) -> Option<Result<(), ::sce_forge_runtime::codec::EntryRefused>> {
+        if let Some(shown) = <Self as super::locator::LocatorHook<'f>>::show_table_entry(self, site, bytes, entry) {
+            return Some(shown);
+        }
+        if let Some(shown) = <Self as super::linkstate_link::LinkstateLinkHook<'f>>::show_table_entry(self, site, bytes, entry) {
+            return Some(shown);
+        }
+        if let Some(shown) = <Self as super::linkstate_weight::LinkstateWeightHook<'f>>::show_table_entry(self, site, bytes, entry) {
+            return Some(shown);
+        }
+        None
+    }
+}
 
 impl<'f, H: ?Sized> LinkstateHook<'f> for H where H: super::locator::LocatorHook<'f> + super::linkstate_link::LinkstateLinkHook<'f> + super::linkstate_weight::LinkstateWeightHook<'f> {}
+
+/// A `LinkstateHook` as the hook the table of `LinkstateView` shows each chain entry to
+/// (docs/adr/0180, D4): each entry is shown to the `ChainHook` of its type, as the
+/// printed read shows it, and judged by what its chain admits where that hook reads
+/// as a participant.
+#[allow(dead_code)]
+pub struct LinkstateTableHook<'h, H: ?Sized>(pub &'h mut H);
+
+impl<'f, H: ?Sized + LinkstateHook<'f>> ::sce_forge_runtime::table::TableHook<'f> for LinkstateTableHook<'_, H> {
+    fn admits(&self, entry: &'static ::sce_forge_runtime::table::TableKey) -> bool {
+        <H as LinkstateHook<'f>>::table_admits(self.0, entry).unwrap_or(true)
+    }
+
+    fn entry(
+        &mut self,
+        site: ::sce_forge_runtime::codec::ChainSite,
+        bytes: &'f [u8],
+        entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
+    ) -> Result<(), ::sce_forge_runtime::codec::EntryRefused> {
+        <H as LinkstateHook<'f>>::show_table_entry(self.0, site, bytes, entry).unwrap_or(Ok(()))
+    }
+}
 
 /// How a list of `Linkstate` reads its entries when it carries nothing from one
 /// entry to the next: one walk for every such list of every codec.
@@ -815,16 +1031,17 @@ pub type LinkstateWeightsWalk = super::linkstate_weight::LinkstateWeightWalk;
 pub type LinkstateOptionsHView<'a> = LinkstateOptionsH<Bounded<ListView<'a, super::linkstate_link::LinkstateLinkWalk, 0>, { usize::MAX }>, Bounded<ListView<'a, super::linkstate_weight::LinkstateWeightWalk, 0>, { usize::MAX }>>;
 
 #[allow(dead_code)]
+#[repr(C)]
 #[derive(Default, Debug, Clone, PartialEq)]
 pub struct LinkstateView<'a> {
     pub options: u8,
     pub psid: u64,
     pub sn: u64,
-    pub zid_len: Option<u64>,
-    pub zid: Option<::sce_forge_runtime::codec::Bytes<'a, 16>>,
-    pub whatami: Option<u8>,
-    pub num_locators: Option<u64>,
-    pub locators: Option<Bounded<ListView<'a, super::locator::LocatorWalk, 0>, { usize::MAX }>>,
+    pub zid_len: ::sce_forge_runtime::codec::Maybe<u64>,
+    pub zid: ::sce_forge_runtime::codec::Maybe<::sce_forge_runtime::codec::Bytes<'a, 16>>,
+    pub whatami: ::sce_forge_runtime::codec::Maybe<u8>,
+    pub num_locators: ::sce_forge_runtime::codec::Maybe<u64>,
+    pub locators: ::sce_forge_runtime::codec::Maybe<Bounded<ListView<'a, super::locator::LocatorWalk, 0>, { usize::MAX }>>,
     pub links_len: u64,
     pub options_h: LinkstateOptionsHView<'a>,
 }
@@ -904,7 +1121,7 @@ impl<'a> LinkstateView<'a> {
         } else {
             None
         };
-        let zid = cursor.settle(zid.map(|_v| ::sce_forge_runtime::codec::Bounded::new(_v).ok_or(CodecError::LengthOutOfRange)).transpose());
+        let zid = cursor.settle(zid.map(|_v| ::sce_forge_runtime::codec::Bounded::new(::sce_forge_runtime::codec::FrameBytes::new(_v)).ok_or(CodecError::LengthOutOfRange)).transpose());
         let whatami = if (options & 0x02u8) != 0 {
             let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
             Some(raw[0])
@@ -920,11 +1137,17 @@ impl<'a> LinkstateView<'a> {
         #[allow(clippy::needless_late_init)]
         let locators: Option<Bounded<ListView<'a, super::locator::LocatorWalk, 0>, { usize::MAX }>>;
         if let Some(_n) = num_locators {
+            if _n > 4294967295 {
+                cursor.fail(CodecError::TooManyElements);
+            }
             let _rest = cursor.rest();
             let mut _count: u32 = 0;
             for _ in 0.._n {
                 if cursor.failed() {
                     break;
+                }
+                if _count == 4294967295 {
+                    cursor.fail(CodecError::TooManyElements);
                 }
                 LocatorView::read_with(cursor, _hook);
                 _count += u32::from(!cursor.failed());
@@ -937,11 +1160,17 @@ impl<'a> LinkstateView<'a> {
         #[allow(clippy::needless_late_init)]
         let links: Bounded<ListView<'a, super::linkstate_link::LinkstateLinkWalk, 0>, { usize::MAX }>;
         {
+            if links_len > 4294967295 {
+                cursor.fail(CodecError::TooManyElements);
+            }
             let _rest = cursor.rest();
             let mut _count: u32 = 0;
             for _ in 0..links_len {
                 if cursor.failed() {
                     break;
+                }
+                if _count == 4294967295 {
+                    cursor.fail(CodecError::TooManyElements);
                 }
                 LinkstateLinkView::read_with(cursor, _hook);
                 _count += u32::from(!cursor.failed());
@@ -952,11 +1181,17 @@ impl<'a> LinkstateView<'a> {
         let weights: Option<Bounded<ListView<'a, super::linkstate_weight::LinkstateWeightWalk, 0>, { usize::MAX }>>;
         if (options & 0x08u8) != 0 {
             let _n = links_len;
+            if _n > 4294967295 {
+                cursor.fail(CodecError::TooManyElements);
+            }
             let _rest = cursor.rest();
             let mut _count: u32 = 0;
             for _ in 0.._n {
                 if cursor.failed() {
                     break;
+                }
+                if _count == 4294967295 {
+                    cursor.fail(CodecError::TooManyElements);
                 }
                 LinkstateWeightView::read_with(cursor, _hook);
                 _count += u32::from(!cursor.failed());
@@ -972,11 +1207,11 @@ impl<'a> LinkstateView<'a> {
             options,
             psid,
             sn,
-            zid_len,
-            zid,
-            whatami,
-            num_locators,
-            locators,
+            zid_len: zid_len.into(),
+            zid: zid.into(),
+            whatami: whatami.into(),
+            num_locators: num_locators.into(),
+            locators: locators.into(),
             links_len,
             options_h: cursor.settle(if (options & 0x08u8) != 0 { weights.ok_or(CodecError::PresentIfMismatch).and_then(|_s| ::sce_forge_runtime::codec::Aligned::new(links, _s).ok_or(CodecError::InconsistentSource)).map(|_m0| LinkstateOptionsH::H { links_weights: _m0 }) } else { Ok(LinkstateOptionsH::NotH { links }) }),
         }
@@ -1009,12 +1244,12 @@ impl<'a> LinkstateView<'a> {
         _out.options = self.options;
         _out.psid = self.psid;
         _out.sn = self.sn;
-        _out.zid_len = self.zid_len;
-        _out.zid = self.zid;
-        _out.whatami = self.whatami;
-        _out.num_locators = self.num_locators;
-        match &self.locators {
-            Some(_l) => _out.locators.insert(Default::default()).refill(|_vec| {
+        _out.zid_len = self.zid_len.clone();
+        _out.zid = self.zid.clone();
+        _out.whatami = self.whatami.clone();
+        _out.num_locators = self.num_locators.clone();
+        match self.locators.as_option() {
+            Some(_l) => _out.locators.get_or_insert_with(::sce_forge_runtime::codec::Unfilled::unfilled).refill(|_vec| {
                     for _e in _l.iter() {
                         ::sce_forge_runtime::codec::SceList::try_push(_vec, Default::default())?;
                         if let Some(_slot) = ::sce_forge_runtime::codec::SceList::last_mut(_vec) {
@@ -1023,7 +1258,7 @@ impl<'a> LinkstateView<'a> {
                     }
                     Ok(())
                 })?,
-            None => _out.locators = None,
+            None => _out.locators = Default::default(),
         }
         _out.links_len = self.links_len;
         match &self.options_h {
@@ -1075,7 +1310,7 @@ impl<'a> LinkstateView<'a> {
     /// from, so a frame `decode` accepted in a form that is not canonical is
     /// not passed on as it came.
     pub fn encode<S: SceSink>(&self, w: &mut S) -> Result<(), S::Error> {
-        LinkstateWire::encode_source(self, w)
+        LinkstateWire::encode_form(self, w)
     }
 
     /// Heap-backed convenience facade over [`Self::encode`], which refuses no
@@ -1165,10 +1400,10 @@ impl<'a, D> LinkstateIn<::sce_forge_runtime::codec::Lent<'a, D>> where D: Linkst
             psid: self.psid,
             sn: self.sn,
             zid_len: self.zid_len,
-            zid: self.zid.map(|_v| _v.store::<S, LinkstateZidField>()).transpose()?,
+            zid: self.zid.into_option().map(|_v| _v.store::<S, LinkstateZidField>()).transpose()?.into(),
             whatami: self.whatami,
             num_locators: self.num_locators,
-            locators: self.locators.map(|_v| ::sce_forge_runtime::codec::try_collect_bounded(_v, |_e| _e.try_into_owned_in::<S>())).transpose()?,
+            locators: self.locators.into_option().map(|_v| ::sce_forge_runtime::codec::try_collect_bounded(_v, |_e| _e.try_into_owned_in::<S>())).transpose()?.into(),
             links_len: self.links_len,
             options_h: match self.options_h { LinkstateOptionsH::H { links_weights } => LinkstateOptionsH::H { links_weights: { let (links, weights) = links_weights.into_parts(); ::sce_forge_runtime::codec::Aligned::new(::sce_forge_runtime::codec::try_collect_bounded(links, Ok)?, ::sce_forge_runtime::codec::try_collect_bounded(weights, Ok)?).expect("a projection keeps a list's count") } }, LinkstateOptionsH::NotH { links } => LinkstateOptionsH::NotH { links: ::sce_forge_runtime::codec::try_collect_bounded(links, Ok)? }, },
         })
@@ -1210,13 +1445,13 @@ impl<S: LinkstateStorage> LinkstateOwned<S> {
         _out.options = self.options;
         _out.psid = self.psid;
         _out.sn = self.sn;
-        _out.zid_len = self.zid_len;
-        _out.zid = self.zid.as_ref().map(::sce_forge_runtime::codec::Bounded::as_bytes);
-        _out.whatami = self.whatami;
-        _out.num_locators = self.num_locators;
-        match &self.locators {
-            Some(_l) => _out.locators.insert(Default::default()).refill(|_d| ::sce_forge_runtime::codec::try_project_bounded_into(_d, _l.inner(), |_e| Ok(_e.as_borrowed())))?,
-            None => _out.locators = None,
+        _out.zid_len = self.zid_len.clone();
+        _out.zid = self.zid.as_option().map(::sce_forge_runtime::codec::Bounded::as_bytes).into();
+        _out.whatami = self.whatami.clone();
+        _out.num_locators = self.num_locators.clone();
+        match self.locators.as_option() {
+            Some(_l) => _out.locators.get_or_insert_with(::sce_forge_runtime::codec::Unfilled::unfilled).refill(|_d| ::sce_forge_runtime::codec::try_project_bounded_into(_d, _l.inner(), |_e| Ok(_e.as_borrowed())))?,
+            None => _out.locators = Default::default(),
         }
         _out.links_len = self.links_len;
         match &self.options_h {
@@ -1277,10 +1512,10 @@ impl<'a, D> LinkstateIn<::sce_forge_runtime::codec::Lent<'a, D>> where D: Linkst
             psid: self.psid,
             sn: self.sn,
             zid_len: self.zid_len,
-            zid: self.zid.map(|_v| ::sce_forge_runtime::codec::Bounded::from_built(<S as ::sce_forge_runtime::codec::OriginBytes<LinkstateZidField>>::bytes_from(origin, _v.into_inner()))).transpose()?,
+            zid: self.zid.into_option().map(|_v| ::sce_forge_runtime::codec::Bounded::from_built(<S as ::sce_forge_runtime::codec::OriginBytes<LinkstateZidField>>::bytes_from(origin, _v.into_inner().as_slice()))).transpose()?.into(),
             whatami: self.whatami,
             num_locators: self.num_locators,
-            locators: self.locators.map(|_v| ::sce_forge_runtime::codec::try_collect_bounded(_v, |_e| _e.try_into_owned_in_origin::<S>(origin))).transpose()?,
+            locators: self.locators.into_option().map(|_v| ::sce_forge_runtime::codec::try_collect_bounded(_v, |_e| _e.try_into_owned_in_origin::<S>(origin))).transpose()?.into(),
             links_len: self.links_len,
             options_h: match self.options_h { LinkstateOptionsH::H { links_weights } => LinkstateOptionsH::H { links_weights: { let (links, weights) = links_weights.into_parts(); ::sce_forge_runtime::codec::Aligned::new(::sce_forge_runtime::codec::try_collect_bounded(links, Ok)?, ::sce_forge_runtime::codec::try_collect_bounded(weights, Ok)?).expect("a projection keeps a list's count") } }, LinkstateOptionsH::NotH { links } => LinkstateOptionsH::NotH { links: ::sce_forge_runtime::codec::try_collect_bounded(links, Ok)? }, },
         })

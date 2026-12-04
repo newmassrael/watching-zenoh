@@ -35,7 +35,6 @@ use wz_runtime_tokio::session_glue::{
 };
 use wz_runtime_tokio::{LinkDriver, LinkEvent, LostCause, Reliability, RxFrame, TxFrame};
 use wz_runtime_tokio_test_support::{fixture_session_init_params, NoopOutboundDriver, QueueDriver};
-use wz_session_core::driver_loop::RecordKind;
 use wz_session_core::session_timeouts::SessionTimeouts;
 
 /// Never-returning `LinkDriver` — `poll_event` resolves to
@@ -360,8 +359,14 @@ async fn r83_observer_captures_framepayload_and_linklost_in_order() {
 //                    application-layer consumer can read each record of the
 //                    frame as the receive hands it: lent, as the receive of
 //                    a unicast session lends every record a frame carries
+//
+// A Declare is lent only by a build that reads it: without `codec-declare` the walk has no
+// reader for the record and steps over it, so the handshake-only build (Layer C1j) lends none.
+#[cfg(feature = "codec-declare")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn r83_observer_reads_framepayload_messages_through_reference() {
+    use wz_session_core::driver_loop::RecordKind;
+
     let (actions, mut engine) = fresh_setup();
     engine.process_event(E::OutboundStart);
 
@@ -443,8 +448,8 @@ async fn r99_subscriber_registry_routes_framepayload_push_to_callback() {
         keyexpr: Wireexpr {
             body: WireexprVariant::WireexprLocal(WireexprLocal {
                 id: 0,
-                suffix_len: Some(keyexpr_literal.len() as u64),
-                suffix: Some(wz_codecs::Bounded::new(keyexpr_literal).unwrap()),
+                suffix_len: Some(keyexpr_literal.len() as u64).into(),
+                suffix: Some(wz_codecs::Text::try_from(keyexpr_literal).unwrap()).into(),
             }),
         },
         ..Push::default()

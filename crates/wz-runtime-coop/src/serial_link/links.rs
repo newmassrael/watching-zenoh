@@ -39,7 +39,7 @@ use super::{SerialDevice, SerialFraming, SerialOpen};
 use crate::erased_socket::{ErasedSocket, HoldsSocket};
 use crate::ip_link::PlacesStream;
 use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
-use crate::link_storage::{BufferSource, RxOf, RxStore, TxOf};
+use crate::link_storage::{BufferSource, RxOf, TxOf};
 use crate::session_drive::{
     LinkListener, LinkOpenError, ListenerBeside, Locator, OpenedLink, PendingDial, SerialLocator,
     SessionLinks, WaitOn,

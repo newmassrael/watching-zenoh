@@ -42,7 +42,7 @@
 //! host's: a test whose subject is what those links do (the buffers and slots the session's arena
 //! lends them) runs the links' own code here, where the world's ends would stand in for it.
 
-use std::cell::{Cell, RefCell, UnsafeCell};
+use std::cell::{Cell, RefCell};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::c_int;
@@ -58,7 +58,7 @@ use wz_capi_port::{SessionDrive, SessionEngine, StepRefused, SubscriberSink, Wir
 use wz_runtime_coop::group_transport::NoGroups;
 use wz_runtime_coop::ip_stack::IpLinks;
 use wz_runtime_coop::link_cells::{CellRc, CountKind, OneTask};
-use wz_runtime_coop::link_storage::{copied_receive, RxDrops, TxLender, TxStore};
+use wz_runtime_coop::link_storage::TxRegion;
 use wz_runtime_coop::session_drive::{
     Dialled, LinkListener, LinkOpenError, LinkProto, LinkWait, LinkWaits, Locator, OpenedLink,
     PendingDial, SessionDatagramLink, SessionLinks, SessionRole, StackWake, WaitOn,
@@ -70,12 +70,12 @@ use wz_session_core::datagram_peer::PeerBinding;
 use wz_session_core::entropy::{EntropySource, EntropyUnavailable};
 use wz_session_core::link::{
     BoxedLinkDriver, LinkDropCause, LinkEnds, LinkRoom, LinkSendOutcome, LinkSubject, RoomAnswer,
-    RoomWait, RxFrame, TxSlot, TxSlotGrant, DEFAULT_LINK_MTU, SESSION_TX_SLOTS,
+    RoomWait, TxSlot, TxSlotGrant, DEFAULT_LINK_MTU, SESSION_TX_SLOTS,
 };
 use wz_session_core::locality::Locality;
 use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
 use super::redial_heap::uncounted;
@@ -600,11 +600,10 @@ impl Net {
                 None => PeerBinding::accepting(),
             },
             owner_waits,
-            tx: TxLender::new(SimTx::new()),
+            tx: TxRegion::heap(SESSION_TX_SLOTS, DEFAULT_LINK_MTU),
             rx: RefCell::new(Vec::new()),
             kept: Cell::new(false),
             keeping: Cell::new(false),
-            rx_drops: RxDrops::new(),
         };
         CellRc::<SimEnd, N>::try_on_heap(end).ok_or(LinkOpenError::Exhausted)
     }
@@ -732,38 +731,6 @@ impl Net {
     }
 }
 
-/// An end's outbound storage: the slots its session needs, each the largest frame a link carries.
-pub(super) struct SimTx(Vec<UnsafeCell<u8>>);
-
-impl SimTx {
-    fn new() -> Self {
-        Self(
-            (0..SESSION_TX_SLOTS * DEFAULT_LINK_MTU)
-                .map(|_| UnsafeCell::new(0))
-                .collect(),
-        )
-    }
-}
-
-impl TxStore for SimTx {
-    fn slots(&self) -> usize {
-        SESSION_TX_SLOTS
-    }
-
-    fn slot_len(&self) -> usize {
-        DEFAULT_LINK_MTU
-    }
-
-    fn slot_base(&self, slot: usize) -> *mut u8 {
-        // `UnsafeCell<u8>` is a `u8`, and a pointer to a cell may be written through.
-        self.0
-            .as_ptr()
-            .cast::<u8>()
-            .cast_mut()
-            .wrapping_add(slot.saturating_mul(DEFAULT_LINK_MTU))
-    }
-}
-
 /// One end of a link on the simulated network: its session's outbound sink and its drive loop's
 /// inbound pump in one object. It names no wait for its room and has room at once, as the UDP
 /// link it stands in for (`DatagramFlow`) does: a socket takes a datagram whole, so what fills is a
@@ -774,15 +741,13 @@ pub(super) struct SimEnd {
     id: usize,
     binding: PeerBinding<SocketAddr>,
     owner_waits: bool,
-    tx: TxLender<SimTx>,
+    tx: TxRegion,
     /// The datagram the last receive lent, which lies here until the next receive.
     rx: RefCell<Vec<u8>>,
     /// Whether the datagram lent is kept, for the next receive to lend again.
     kept: Cell<bool>,
     /// Whether the receive under way was asked to keep its datagram.
     keeping: Cell<bool>,
-    /// The datagrams the copying receive found no heap room to copy.
-    rx_drops: RxDrops,
 }
 
 impl SimEnd {
@@ -872,11 +837,6 @@ impl BoxedLinkDriver for SimEnd {
 impl SessionDatagramLink for SimEnd {
     fn service(&self) {}
 
-    // The datagram the lending receive hands over, copied out, as the host's link copies it.
-    fn try_recv(&self) -> Option<RxFrame> {
-        copied_receive(self, &self.rx_drops)
-    }
-
     fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
         // A receive from inside `f` finds the buffer lent and reads nothing.
         let Ok(mut rx) = self.rx.try_borrow_mut() else {
@@ -892,10 +852,6 @@ impl SessionDatagramLink for SimEnd {
         f(rx.as_slice());
         self.kept.set(self.keeping.replace(false));
         true
-    }
-
-    fn take_rx_dropped(&self) -> usize {
-        self.rx_drops.take()
     }
 
     // A kept datagram is input the end took from the network already: no wait finds it, and the
@@ -2321,7 +2277,7 @@ impl Sim {
     /// Have the world's links keep no datagram from now on (`SessionDatagramLink::keeps_input`):
     /// a read that stops part-way cannot read on from where it stopped, as on a link that receives
     /// into no buffer of its own.
-    #[cfg(feature = "listen")]
+    #[cfg(all(feature = "listen", feature = "reassembly-router"))]
     pub(super) fn links_keep_nothing(&self) {
         WORLD.with(|world| world.keeps_nothing.set(true));
     }
@@ -2857,8 +2813,8 @@ impl StandInInner {
 /// An end lends what it received from where it lies until its next receive, and lends a datagram
 /// it was told to keep again from the same place, holding it as input meanwhile, as the host's
 /// datagram link does: the round's form reads a record's parts only where its link lent them. A
-/// datagram from anyone but the end's peer is let go of. The CONTROL is the copying receive, which
-/// hands the next datagram's bytes. Turned red by an end that hands out a copy it lets go of (what
+/// datagram from anyone but the end's peer is let go of. The CONTROL is the receive after, which
+/// lends the next datagram's bytes. Turned red by an end that hands out a copy it lets go of (what
 /// it lends said not to stay, a kept datagram not lent again), and by a kept datagram not held as
 /// input, which a read's wait would pass over.
 #[test]
@@ -2911,10 +2867,12 @@ fn an_end_lends_what_it_received_where_it_lies_until_its_next_receive() {
     let mut next = Vec::new();
     assert!(end.recv_with(&mut |datagram: &[u8]| next = datagram.to_vec()));
     assert_eq!(next, b"second", "the stranger's datagram is let go of");
-    let copied = end
-        .try_recv()
-        .expect("CONTROL: the copying receive takes the next datagram");
-    assert_eq!(copied.bytes, b"third");
+    next.clear();
+    assert!(end.recv_with(&mut |datagram: &[u8]| next = datagram.to_vec()));
+    assert_eq!(
+        next, b"third",
+        "CONTROL: the next receive lends the next datagram"
+    );
     assert!(
         !end.recv_with(&mut |_: &[u8]| {}),
         "nothing is lent once no datagram waits"
@@ -3090,7 +3048,7 @@ fn counting_subscriber<L: CoopLinks + 'static>(
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |_: &dyn SampleView| {
+                sink: SubscriberSink::shared(move |_: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
                 }),
             },

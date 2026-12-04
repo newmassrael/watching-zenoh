@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The subscriber and declaration tables, written once and run on every storage
-//! policy: each body is generic over `P: Storage` and runs on `Static` and on `Heap`
+//! policy: each body is generic over `P: SeqsGrow` and runs on `Static` and on `Heap`
 //! in one build, so the two policies are compared by the same code and not by two
 //! copies of it. What a policy promises is read from `P::ENFORCES_CAPACITY`, never
 //! from a feature gate: the hard bound refuses the entry past `N` and counts it, the
@@ -15,14 +15,14 @@
 //! the cross-policy half, which is why it needs the allocator for `Heap`.
 #![cfg(all(feature = "storage-profile", feature = "alloc"))]
 
-use wz_session_core::bounded::{Heap, Static, Storage};
+use wz_session_core::bounded::{Heap, SeqsGrow, Static};
 use wz_session_core::caps;
 use wz_session_core::locality::Locality;
 use wz_session_core::registry_error::RegisterError;
 
 struct NoopSampleSink;
 impl wz_session_core::sink::SampleSink for NoopSampleSink {
-    fn deliver(&mut self, _sample: &dyn wz_session_core::sink::SampleView) {}
+    fn deliver(&mut self, _sample: &wz_session_core::sink::SampleRef<'_>) {}
 }
 
 #[cfg(any(feature = "declare-subscriber", feature = "declare-queryable"))]
@@ -41,7 +41,7 @@ impl wz_session_core::decl_sink::UndeclSink for NoopUndeclSink {
 
 /// The local subscriber table: the entry past `MAX_SUBSCRIPTIONS` is refused with the
 /// table as it was where the capacity is hard, and taken where it is not.
-fn subscriber_table_fills_to_n_and_refuses_at_n_plus_one<P: Storage>() {
+fn subscriber_table_fills_to_n_and_refuses_at_n_plus_one<P: SeqsGrow>() {
     use wz_session_core::pubsub::SubscriberRegistry;
     let mut reg: SubscriberRegistry<NoopSampleSink, P> = SubscriberRegistry::default();
     for i in 0..caps::MAX_SUBSCRIPTIONS {
@@ -69,7 +69,7 @@ fn subscriber_table_fills_to_n_and_refuses_at_n_plus_one<P: Storage>() {
 
 /// A pattern past `MAX_KEYEXPR_BYTES` is refused, never truncated, on every policy: by the
 /// row where the capacity is hard, and by the quota the table holds where it grows.
-fn subscriber_pattern_past_the_bound<P: Storage>() {
+fn subscriber_pattern_past_the_bound<P: SeqsGrow>() {
     use wz_session_core::pubsub::SubscriberRegistry;
     let mut reg: SubscriberRegistry<NoopSampleSink, P> = SubscriberRegistry::default();
     let long = "k".repeat(caps::MAX_KEYEXPR_BYTES + 1);
@@ -80,7 +80,7 @@ fn subscriber_pattern_past_the_bound<P: Storage>() {
 
 /// An unregistered slot is taken again, and a refused registration leaves no gap in
 /// the ids.
-fn subscriber_unregister_frees_a_slot<P: Storage>() {
+fn subscriber_unregister_frees_a_slot<P: SeqsGrow>() {
     use wz_session_core::pubsub::SubscriberRegistry;
     let mut reg: SubscriberRegistry<NoopSampleSink, P> = SubscriberRegistry::default();
     let mut first = None;
@@ -102,14 +102,14 @@ fn subscriber_unregister_frees_a_slot<P: Storage>() {
 
 struct NoopReplySink;
 impl wz_session_core::reply_sink::ReplySink for NoopReplySink {
-    fn on_reply(&mut self, _reply: &dyn wz_session_core::reply_sink::ReplyView) {}
+    fn on_reply(&mut self, _reply: &wz_session_core::reply_sink::ReplyRef<'_>) {}
     fn on_final(&mut self, _rid: wz_session_core::wire_id::RequestId) {}
 }
 
 /// The requester's pending-query table: the entry past `MAX_PENDING_QUERIES` is
 /// refused where the capacity is hard and taken where it is not, and an
 /// unregistered slot is taken again.
-fn pending_queries_fill_to_n_and_refuse_at_n_plus_one<P: Storage>() {
+fn pending_queries_fill_to_n_and_refuse_at_n_plus_one<P: SeqsGrow>() {
     use wz_session_core::reply::ReplyRegistry;
     use wz_session_core::reply_acceptance::ReplyAcceptance;
     let mut reg: ReplyRegistry<NoopReplySink, P> = ReplyRegistry::default();
@@ -152,7 +152,7 @@ fn pending_queries_fill_to_n_and_refuse_at_n_plus_one<P: Storage>() {
 /// The keyexpr a pending query is gated on is refused, never truncated, past
 /// `MAX_KEYEXPR_BYTES` on every policy: a truncated gate would withhold replies the
 /// caller is owed.
-fn pending_query_keyexpr_past_the_bound<P: Storage>() {
+fn pending_query_keyexpr_past_the_bound<P: SeqsGrow>() {
     use wz_session_core::reply::ReplyRegistry;
     use wz_session_core::reply_acceptance::ReplyAcceptance;
     let long = "k".repeat(caps::MAX_KEYEXPR_BYTES + 1);
@@ -165,7 +165,7 @@ fn pending_query_keyexpr_past_the_bound<P: Storage>() {
 /// The liveliness get table: a duplicate interest id is a no-op, and the table is
 /// full when the pending gets reach the capacity.
 #[cfg(feature = "liveliness-get")]
-fn liveliness_gets_fill_to_n_and_refuse_at_n_plus_one<P: Storage>() {
+fn liveliness_gets_fill_to_n_and_refuse_at_n_plus_one<P: SeqsGrow>() {
     use wz_session_core::declare::liveliness_get::LivelinessGetRegistry;
     let mut reg: LivelinessGetRegistry<NoopReplySink, P> = LivelinessGetRegistry::default();
     for id in 1..=caps::MAX_PENDING_LIVELINESS_GETS as u64 {
@@ -238,7 +238,7 @@ mod declarations {
         feature = "declare-queryable",
         feature = "liveliness-subscriber"
     ))]
-    fn held_to_n<P: Storage>() -> bool {
+    fn held_to_n<P: SeqsGrow>() -> bool {
         P::ENFORCES_CAPACITY
             || !wz_session_core::limits::MaxRemoteDeclsHeld::default()
                 .admits(caps::MAX_REMOTE_DECLS + 1)
@@ -256,38 +256,46 @@ mod declarations {
         /// The id past `MAX_REMOTE_DECLS` is refused and counted where the capacity is
         /// hard or the build's quota is the capacity, taken where neither refuses; the ids
         /// that fit are all there either way.
-        pub(crate) fn fills_to_n_and_refuses_at_n_plus_one<P: Storage<Keys = InlineKeys>>() {
+        pub(crate) fn fills_to_n_and_refuses_at_n_plus_one<P: SeqsGrow<Keys = InlineKeys>>() {
             let mut table: RemoteSubscriberTable<NoopDeclSink, NoopUndeclSink, P> =
                 RemoteSubscriberTable::default();
             let mut peer: RemoteSubscriberPeer<P> = RemoteSubscriberPeer::default();
             let aliases = PeerAliases::<P>::default();
             for m in &declares(caps::MAX_REMOTE_DECLS + 1, sub) {
                 table.dispatch_declare(
-                    &mut peer,
+                    wz_session_core::table_view::TableViewMut::inline(&mut peer),
                     &m.body,
                     MappingSpaces::<P, P>::for_aliases(&aliases, None),
                 );
             }
             if held_to_n::<P>() {
                 assert_eq!(
-                    (peer.declared_count(), peer.refusals()),
+                    (
+                        wz_session_core::table_view::TableView::inline(&peer).declared_count(),
+                        wz_session_core::table_view::TableView::inline(&peer).refusals()
+                    ),
                     (caps::MAX_REMOTE_DECLS, 1)
                 );
-                assert!(!peer.has_matching(&format!("peer/{}", caps::MAX_REMOTE_DECLS + 1)));
+                assert!(!wz_session_core::table_view::TableView::inline(&peer)
+                    .has_matching(&format!("peer/{}", caps::MAX_REMOTE_DECLS + 1)));
             } else {
                 assert_eq!(
-                    (peer.declared_count(), peer.refusals()),
+                    (
+                        wz_session_core::table_view::TableView::inline(&peer).declared_count(),
+                        wz_session_core::table_view::TableView::inline(&peer).refusals()
+                    ),
                     (caps::MAX_REMOTE_DECLS + 1, 0)
                 );
-                assert!(peer.has_matching(&format!("peer/{}", caps::MAX_REMOTE_DECLS + 1)));
+                assert!(wz_session_core::table_view::TableView::inline(&peer)
+                    .has_matching(&format!("peer/{}", caps::MAX_REMOTE_DECLS + 1)));
             }
-            assert!(peer.has_matching("peer/1"));
+            assert!(wz_session_core::table_view::TableView::inline(&peer).has_matching("peer/1"));
         }
 
         /// A flood of one session's peer table is that session's own: the other
         /// peer's table, built from the same type, holds its single declaration.
         pub(crate) fn one_peer_flooding_leaves_the_other_untouched<
-            P: Storage<Keys = InlineKeys>,
+            P: SeqsGrow<Keys = InlineKeys>,
         >() {
             let mut table: RemoteSubscriberTable<NoopDeclSink, NoopUndeclSink, P> =
                 RemoteSubscriberTable::default();
@@ -296,20 +304,28 @@ mod declarations {
             let aliases = PeerAliases::<P>::default();
             for m in &declares(caps::MAX_REMOTE_DECLS + 4, sub) {
                 table.dispatch_declare(
-                    &mut flooded,
+                    wz_session_core::table_view::TableViewMut::inline(&mut flooded),
                     &m.body,
                     MappingSpaces::<P, P>::for_aliases(&aliases, None),
                 );
             }
             let one = sub(3, "quiet/three");
             table.dispatch_declare(
-                &mut quiet,
+                wz_session_core::table_view::TableViewMut::inline(&mut quiet),
                 &one.body,
                 MappingSpaces::<P, P>::for_aliases(&aliases, None),
             );
-            assert_eq!((quiet.declared_count(), quiet.refusals()), (1, 0));
-            assert!(quiet.has_matching("quiet/three"));
-            assert!(!quiet.has_matching("peer/1"));
+            assert_eq!(
+                (
+                    wz_session_core::table_view::TableView::inline(&quiet).declared_count(),
+                    wz_session_core::table_view::TableView::inline(&quiet).refusals()
+                ),
+                (1, 0)
+            );
+            assert!(
+                wz_session_core::table_view::TableView::inline(&quiet).has_matching("quiet/three")
+            );
+            assert!(!wz_session_core::table_view::TableView::inline(&quiet).has_matching("peer/1"));
         }
     }
 
@@ -322,34 +338,40 @@ mod declarations {
             fx::declare_envelope_decl_queryable(fx::decl_queryable(id, 0, Some(ke)))
         }
 
-        pub(crate) fn fills_to_n_and_refuses_at_n_plus_one<P: Storage<Keys = InlineKeys>>() {
+        pub(crate) fn fills_to_n_and_refuses_at_n_plus_one<P: SeqsGrow<Keys = InlineKeys>>() {
             let mut table: RemoteQueryableTable<NoopDeclSink, NoopUndeclSink, P> =
                 RemoteQueryableTable::default();
             let mut peer: RemoteQueryablePeer<P> = RemoteQueryablePeer::default();
             let aliases = PeerAliases::<P>::default();
             for m in &declares(caps::MAX_REMOTE_DECLS + 1, qbl) {
                 table.dispatch_declare(
-                    &mut peer,
+                    wz_session_core::table_view::TableViewMut::inline(&mut peer),
                     &m.body,
                     MappingSpaces::<P, P>::for_aliases(&aliases, None),
                 );
             }
             if held_to_n::<P>() {
                 assert_eq!(
-                    (peer.declared_count(), peer.refusals()),
+                    (
+                        wz_session_core::table_view::TableView::inline(&peer).declared_count(),
+                        wz_session_core::table_view::TableView::inline(&peer).refusals()
+                    ),
                     (caps::MAX_REMOTE_DECLS, 1)
                 );
             } else {
                 assert_eq!(
-                    (peer.declared_count(), peer.refusals()),
+                    (
+                        wz_session_core::table_view::TableView::inline(&peer).declared_count(),
+                        wz_session_core::table_view::TableView::inline(&peer).refusals()
+                    ),
                     (caps::MAX_REMOTE_DECLS + 1, 0)
                 );
             }
-            assert!(peer.has_matching("peer/1"));
+            assert!(wz_session_core::table_view::TableView::inline(&peer).has_matching("peer/1"));
         }
 
         pub(crate) fn one_peer_flooding_leaves_the_other_untouched<
-            P: Storage<Keys = InlineKeys>,
+            P: SeqsGrow<Keys = InlineKeys>,
         >() {
             let mut table: RemoteQueryableTable<NoopDeclSink, NoopUndeclSink, P> =
                 RemoteQueryableTable::default();
@@ -358,18 +380,24 @@ mod declarations {
             let aliases = PeerAliases::<P>::default();
             for m in &declares(caps::MAX_REMOTE_DECLS + 4, qbl) {
                 table.dispatch_declare(
-                    &mut flooded,
+                    wz_session_core::table_view::TableViewMut::inline(&mut flooded),
                     &m.body,
                     MappingSpaces::<P, P>::for_aliases(&aliases, None),
                 );
             }
             let one = qbl(3, "quiet/three");
             table.dispatch_declare(
-                &mut quiet,
+                wz_session_core::table_view::TableViewMut::inline(&mut quiet),
                 &one.body,
                 MappingSpaces::<P, P>::for_aliases(&aliases, None),
             );
-            assert_eq!((quiet.declared_count(), quiet.refusals()), (1, 0));
+            assert_eq!(
+                (
+                    wz_session_core::table_view::TableView::inline(&quiet).declared_count(),
+                    wz_session_core::table_view::TableView::inline(&quiet).refusals()
+                ),
+                (1, 0)
+            );
         }
     }
 
@@ -390,30 +418,39 @@ mod declarations {
             fx::declare_envelope_decl_token(fx::decl_token(id, 0, Some(ke)))
         }
 
-        pub(crate) fn fills_to_n_and_refuses_at_n_plus_one<P: Storage<Keys = InlineKeys>>() {
+        pub(crate) fn fills_to_n_and_refuses_at_n_plus_one<P: SeqsGrow<Keys = InlineKeys>>() {
             let mut table: LivelinessSubscriberTable<NoopTokenSink, P> =
                 LivelinessSubscriberTable::default();
             let mut peer: PeerTokens<P> = PeerTokens::default();
             let aliases = PeerAliases::<P>::default();
             for m in &declares(caps::MAX_REMOTE_DECLS + 1, tok) {
                 table.dispatch_declare(
-                    &mut peer,
+                    wz_session_core::table_view::TableViewMut::inline(&mut peer),
                     &m.body,
                     MappingSpaces::<P, P>::for_aliases(&aliases, None),
                 );
             }
             if held_to_n::<P>() {
-                assert_eq!((peer.count(), peer.refusals()), (caps::MAX_REMOTE_DECLS, 1));
+                assert_eq!(
+                    (
+                        wz_session_core::table_view::TableView::inline(&peer).count(),
+                        wz_session_core::table_view::TableView::inline(&peer).refusals()
+                    ),
+                    (caps::MAX_REMOTE_DECLS, 1)
+                );
             } else {
                 assert_eq!(
-                    (peer.count(), peer.refusals()),
+                    (
+                        wz_session_core::table_view::TableView::inline(&peer).count(),
+                        wz_session_core::table_view::TableView::inline(&peer).refusals()
+                    ),
                     (caps::MAX_REMOTE_DECLS + 1, 0)
                 );
             }
         }
 
         pub(crate) fn one_peer_flooding_leaves_the_other_untouched<
-            P: Storage<Keys = InlineKeys>,
+            P: SeqsGrow<Keys = InlineKeys>,
         >() {
             let mut table: LivelinessSubscriberTable<NoopTokenSink, P> =
                 LivelinessSubscriberTable::default();
@@ -422,25 +459,31 @@ mod declarations {
             let aliases = PeerAliases::<P>::default();
             for m in &declares(caps::MAX_REMOTE_DECLS + 4, tok) {
                 table.dispatch_declare(
-                    &mut flooded,
+                    wz_session_core::table_view::TableViewMut::inline(&mut flooded),
                     &m.body,
                     MappingSpaces::<P, P>::for_aliases(&aliases, None),
                 );
             }
             let one = tok(3, "quiet/three");
             table.dispatch_declare(
-                &mut quiet,
+                wz_session_core::table_view::TableViewMut::inline(&mut quiet),
                 &one.body,
                 MappingSpaces::<P, P>::for_aliases(&aliases, None),
             );
-            assert_eq!((quiet.count(), quiet.refusals()), (1, 0));
+            assert_eq!(
+                (
+                    wz_session_core::table_view::TableView::inline(&quiet).count(),
+                    wz_session_core::table_view::TableView::inline(&quiet).refusals()
+                ),
+                (1, 0)
+            );
         }
     }
 
     /// The peer's alias table read through `MappingSpaces`: a keyexpr declared with an
     /// id resolves to its literal on both policies, and an id the table does not hold
     /// does not resolve, so the policy is not visible to the reader.
-    pub(crate) fn peer_aliases_resolve_the_same_on_both<P: Storage<Keys = InlineKeys>>() {
+    pub(crate) fn peer_aliases_resolve_the_same_on_both<P: SeqsGrow<Keys = InlineKeys>>() {
         let aliases = PeerAliases::<P>::default();
         let spaces = MappingSpaces::<P, P>::for_aliases(&aliases, None);
         assert!(spaces.peer().is_empty());

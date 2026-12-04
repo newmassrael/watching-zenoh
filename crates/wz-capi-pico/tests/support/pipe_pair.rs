@@ -51,7 +51,7 @@ use wz_capi_pico::{
     z_session_drop, z_session_loan, z_session_loan_mut, z_session_move, z_subscriber_move,
     z_undeclare_queryable, z_undeclare_subscriber, z_view_keyexpr_from_str, z_view_keyexpr_loan,
     z_view_keyexpr_t, zp_config_insert, ZResult, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY,
-    Z_CONFIG_MODE_KEY, Z_OK,
+    Z_CONFIG_MODE_KEY, Z_EINVAL, Z_OK,
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -237,6 +237,10 @@ pub(crate) struct Pipe {
     ends: [AtomicU64; 2],
     /// A side's link whose send waits for the other side's end to be read down, 0 for none.
     waiting: [AtomicU64; 2],
+    /// The most bytes a side's send hands the other side's end in one call, 0 while no call was
+    /// refused for its length: the receiving link's bound, which no call tells the program, read
+    /// from the refusals (zext/transport.h, THE RECEIVE BOUND).
+    parts: [AtomicUsize; 2],
     /// A dialled link to report connected, from the pipe's own thread, 0 for none.
     connecting: Mutex<u64>,
     connect_wake: Condvar,
@@ -383,21 +387,46 @@ unsafe extern "C" fn on_send(
     // Registered before the bytes are handed over, so a drain that follows a full refusal at
     // once finds the sender waiting.
     pipe.waiting[side.index()].store(link, Ordering::SeqCst);
-    let rc = pipe.through(side.other(), |transport| {
-        zext_transport_received(transport, peer, data, len, std::ptr::null())
-    });
-    if rc == ZEXT_ERR_LINK_FULL {
-        // Nothing was taken; the send waits for the other end to be read down.
-        return ZEXT_LINK_WOULD_BLOCK;
+    // The bytes go over as a stream's do: in calls no longer than the other end's link takes at
+    // once, and as far as its queue takes them now, the rest left to the session's next send.
+    let mut taken = 0usize;
+    loop {
+        let rest = len - taken;
+        let part = match pipe.parts[side.index()].load(Ordering::SeqCst) {
+            0 => rest,
+            most => rest.min(most),
+        };
+        let rc = pipe.through(side.other(), |transport| {
+            zext_transport_received(
+                transport,
+                peer,
+                data.wrapping_add(taken),
+                part,
+                std::ptr::null(),
+            )
+        });
+        if rc == Z_OK {
+            taken += part;
+            if taken == len {
+                break;
+            }
+        } else if rc == Z_EINVAL && part > 1 {
+            // Longer than the other end's link ever takes at once.
+            pipe.parts[side.index()].store(part / 2, Ordering::SeqCst);
+        } else if rc == ZEXT_ERR_LINK_FULL {
+            if taken == 0 {
+                // Nothing was taken; the send waits for the other end to be read down.
+                return ZEXT_LINK_WOULD_BLOCK;
+            }
+            break;
+        } else {
+            // The other end is closing or gone.
+            return ZEXT_LINK_CLOSED;
+        }
     }
     pipe.waiting[side.index()].store(0, Ordering::SeqCst);
-    if rc == Z_OK {
-        *written = len;
-        ZEXT_LINK_OK
-    } else {
-        // The other end is closing or gone.
-        ZEXT_LINK_CLOSED
-    }
+    *written = taken;
+    ZEXT_LINK_OK
 }
 
 unsafe extern "C" fn on_close(context: *mut c_void, link: zext_link_t) {

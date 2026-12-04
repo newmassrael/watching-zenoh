@@ -2557,6 +2557,9 @@ jobs:
         # is the build host's, with valgrind for the leak checker's leg; this runner has none, so
         # that leg is reported not measured here and WZ_S_REQUIRE is not set
         # (docs/pico-stability-lane.md).
+        # `!cancelled()` rather than the default `success()`: no layer of this job needs another
+        # to have passed, so a red of one must not leave the others unjudged.
+        if: ${{ !cancelled() }}
         env:
           WZ_STABILITY_SECONDS: "10"
         run: bash scripts/run-ci.sh --layer S
@@ -2566,6 +2569,8 @@ jobs:
         # pico C ABI counts each operation family's allocations after open, and
         # deploy/no_heap_ratchet.json holds them so that they only fall. A row not filled yet fails
         # as NOT-MEASURED. Here beside Layer S, whose memory legs build the same engine's tests.
+        # `!cancelled()` as Layer S above.
+        if: ${{ !cancelled() }}
         run: bash scripts/run-ci.sh --layer C1nh
 
   # Layer C1p32, in a job of its own: the pico C ABI library and every crate either of its engines

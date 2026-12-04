@@ -18,9 +18,10 @@
 # SSOT: every drive-loop PRIMITIVE — `dispatch_link_event`,
 # `dispatch_datagram_reassembling`, `check_lease_deadline`,
 # `new_session_engine`, `HandshakeDeadlineTracker` — already lives in
-# wz-session-core and is shared with the AP loop. `run_session` here is
-# loop STRUCTURE only (the synchronous, `tokio::select!`-free polling
-# shape); the `LwipUdpDriver` adapter is genuinely MCU-specific (the AP
+# wz-session-core and is shared with the AP loop. The loop
+# (`wz_runtime_coop::session_drive`) is STRUCTURE only (the synchronous,
+# `tokio::select!`-free polling shape); lwIP's datagram socket
+# (`LwipDatagram`) is genuinely MCU-specific (the AP
 # `TokioLinkDriverAdapter` is async, nothing to share).
 #
 # Like wz-link-lwip, the whole crate is `#![cfg(lwip_real_build)]`: it
@@ -40,7 +41,7 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 readme.workspace = true
-description = "Phase W MCU session shell — run_session sync drive loop + BoxedLinkDriver over LwipUdpSocket (tier-clean integration of wz-runtime-coop + wz-link-lwip + wz-session-core)."
+description = "Phase W MCU session shell — lwIP's UDP socket as the cooperative engine's datagram socket, its links the engine's own (tier-clean integration of wz-runtime-coop + wz-link-lwip + wz-session-core)."
 
 [lib]
 name = "wz_session_lwip"
@@ -133,7 +134,7 @@ reassembly-slots = ["wz-runtime-coop/reassembly-slots"]
 # wz-runtime-coop reassembly seam (the CoopReassembly dispatcher +
 # mcu_reassembly() over the SCE buffer-pool SSOT) AND the wz-session-core
 # reassembly capability (the shared dispatch_datagram_reassembling ingest).
-# Off by default; with it on, `run_session` reassembles inbound
+# Off by default; with it on, the drive loop reassembles inbound
 # T_MID_FRAGMENT chains before dispatch, exactly as the AP loop does.
 reassembly = [
     "wz-runtime-coop/reassembly",
@@ -156,9 +157,9 @@ transport-fragmentation = [
 ]
 
 # Slim session-rx buffer-pool profile (nrf51-class / Cortex-M0, 16 KB SRAM).
-# Forwards to the wz-link-lwip selector; SharedSessionSocket =
-# Rc<RefCell<SessionRxSocket>> + SessionDatagram = Datagram<SESSION_RX_SLOT_
-# SIZE> follow the slimmed alias automatically (no driver change). See the
+# Forwards to the wz-link-lwip selector; the session socket and its one
+# outbound slot (SESSION_RX_SLOT_SIZE) follow the slimmed alias
+# automatically (no link change). See the
 # link-tier feature + session_rx_pool_mcu_minimal.scxml for the derivation.
 buffer-pool-session-rx-slim = ["wz-link-lwip/buffer-pool-session-rx-slim"]
 
@@ -203,7 +204,7 @@ ws = ["tcp", "wz-runtime-coop/ws"]
 # R311kx — keepalive TX emitter on the MCU session loop. Forwards to the
 # wz-session-core transport-keepalive capability (the shared
 # check_keepalive_deadline / keepalive_wake_deadline pair + the
-# send_keep_alive wire primitive); with it on, `run_session` emits a
+# send_keep_alive wire primitive); with it on, the drive loop emits a
 # KeepAlive whenever the line has been idle for
 # adopted_lease / LEASE_EXPIRE_FACTOR, exactly as the AP loop does.
 # R2915 — and to wz-runtime-coop's, where the loop that reads it now lives.
@@ -356,14 +357,14 @@ wz-link-lwip = { path = "../wz-link-lwip" }
 # The session shell that is written once for every network stack: application
 # layer, admin node, connection manager and dialer. It was this crate's, and is
 # re-exported from here under its old paths; what stays here is lwIP's half of
-# it (`LwipUdpDriver`, `LwipLinks`, the multicast drive loop).
+# it (`LwipDatagram`, `LwipLinks`, the multicast drive loop).
 wz-session-mcu = { path = "../wz-session-mcu", default-features = false }
 # Runtime-agnostic session SSOT: the action bundle, the engine-free FSM,
 # the shared drive-loop primitives. no_std selects the heapless engine;
 # alloc the Vec/String/Arc-backed bundle.
 wz-session-core = { path = "../wz-session-core", default-features = false, features = ["session-unicast", "no_std"] }
-# The Runtime / TimeSource traits named directly by run_session
-# (with_mutex_mut for the lease-baseline read; now_monotonic_ms).
+# The Runtime trait and a MAC's lent frame (`RxLoan`), which the crate's
+# tests name; its `alloc` follows this crate's.
 wz-runtime-core = { path = "../wz-runtime-core", default-features = false }
 # lwip-sys direct dep SOLELY for DEP_LWIP_LWIP_REAL_BUILD -> lwip_real_build
 # cfg propagation in build.rs (mirrors wz-link-lwip); no FFI used here.
@@ -450,9 +451,12 @@ required-features = [
 name = "link_state_allocations"
 required-features = ["session-unicast-open", "session-unicast-accept", "pubsub-put"]
 
+# The slot profile's session counted, beside the heap its application layer is
+# made on: the growable observer behind a boxed sink the pair dispatches to.
 [[test]]
 name = "session_slot_allocations"
 required-features = [
+    "alloc",
     "session-unicast-open",
     "session-unicast-accept",
     "pubsub-put",
@@ -466,10 +470,13 @@ required-features = [
 # set, from the runtime's making to the last task's end. The same features, for
 # the same reason: a pair needs both handshake halves, the Put arm, the
 # keep-alive and Close encoders, and the lend-only send and in-place receive the
-# slot profile is made of.
+# slot profile is made of. Beside them the heap: the application layer the pair
+# dispatches to is the growable observer behind a boxed sink, which a build
+# without `alloc` does not have.
 [[test]]
 name = "session_pump_allocations"
 required-features = [
+    "alloc",
     "session-unicast-open",
     "session-unicast-accept",
     "pubsub-put",

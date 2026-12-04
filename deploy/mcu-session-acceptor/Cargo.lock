@@ -680,6 +680,7 @@ version = "0.1.0"
 dependencies = [
  "heapless",
  "loom",
+ "sce-json-text",
  "sce-portable-bytes",
 ]
 
@@ -1066,6 +1067,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-heap"
+version = "0.1.0"
+dependencies = [
+ "wz-runtime-core",
+]
+
+[[package]]
 name = "wz-host-sync"
 version = "0.1.0"
 dependencies = [
@@ -1138,6 +1146,7 @@ dependencies = [
  "critical-section",
  "portable-atomic",
  "portable-atomic-util",
+ "wz-heap",
  "wz-host-sync",
  "wz-runtime-core",
  "wz-session-core",
@@ -1185,6 +1194,7 @@ dependencies = [
  "sce-rust-runtime",
  "sha2",
  "wz-codecs",
+ "wz-heap",
  "wz-link-cause",
  "wz-runtime-core",
  "zeroize",

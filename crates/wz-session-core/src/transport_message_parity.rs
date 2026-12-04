@@ -142,7 +142,7 @@ macro_rules! view_chain_headers {
     ($view:expr) => {
         $view
             .extensions
-            .as_ref()
+            .as_option()
             .map(|list| list.inner().iter())
             .into_iter()
             .flatten()
@@ -236,8 +236,13 @@ fn assert_open_read_alike(wire: &[u8]) {
             );
             assert_eq!(body.initial_sn, view.body.initial_sn);
             assert_eq!(
-                body.cookie.as_ref().map(|c| c.as_bytes().into_inner()),
-                view.body.cookie.as_ref().map(|c| c.as_bytes().into_inner())
+                body.cookie
+                    .as_option()
+                    .map(|c| c.as_bytes().into_inner().as_slice()),
+                view.body
+                    .cookie
+                    .as_option()
+                    .map(|c| c.as_bytes().into_inner().as_slice())
             );
             assert_chain_read_alike(
                 wire_const::T_MID_OPEN,

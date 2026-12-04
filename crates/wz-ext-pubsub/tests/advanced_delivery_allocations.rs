@@ -86,7 +86,7 @@ fn recording_machine(heard: &Heard) -> State {
     let heard = Arc::clone(heard);
     State::new(
         Box::new(move |delivery: Delivery<'_>| {
-            let payload = delivery.view().payload();
+            let payload = delivery.view().payload;
             heard
                 .lock()
                 .expect("the record is not poisoned")
@@ -122,10 +122,10 @@ fn in_order_samples_of_a_known_sequenced_source_allocate_nothing() {
     let mut state = machine(false, &heard);
     let samples: Vec<Sample> = (0..9).map(sequenced).collect();
     // The first sample meets the source, which takes its row in the table.
-    assert!(state.handle_live(&samples[0], 1).is_none());
+    assert!(state.handle_live(&samples[0].record(), 1).is_none());
     let before = allocations();
     for sample in &samples[1..] {
-        assert!(state.handle_live(sample, 1).is_none());
+        assert!(state.handle_live(&sample.record(), 1).is_none());
     }
     let during = allocations() - before;
     assert_eq!(heard.load(Ordering::SeqCst), 9, "every sample is handed on");
@@ -140,10 +140,10 @@ fn newer_samples_of_a_known_timestamped_source_allocate_nothing() {
     let heard = Arc::new(AtomicUsize::new(0));
     let mut state = machine(false, &heard);
     let samples: Vec<Sample> = (1..=9).map(timestamped).collect();
-    assert!(state.handle_live(&samples[0], 1).is_none());
+    assert!(state.handle_live(&samples[0].record(), 1).is_none());
     let before = allocations();
     for sample in &samples[1..] {
-        assert!(state.handle_live(sample, 1).is_none());
+        assert!(state.handle_live(&sample.record(), 1).is_none());
     }
     let during = allocations() - before;
     assert_eq!(
@@ -171,9 +171,9 @@ fn a_sample_the_machine_buffers_is_copied_into_its_own_bytes() {
         sequenced_carrying(1, 0xA1),
         sequenced_carrying(2, 0xA2),
     );
-    assert!(state.handle_live(&first, 1).is_none());
+    assert!(state.handle_live(&first.record(), 1).is_none());
     let before = allocations();
-    let request = state.handle_live(&after_gap, 1);
+    let request = state.handle_live(&after_gap.record(), 1);
     let during = allocations() - before;
     assert!(request.is_some(), "the gap asks for recovery");
     assert_eq!(
@@ -186,7 +186,7 @@ fn a_sample_the_machine_buffers_is_copied_into_its_own_bytes() {
         "the held copy lies in bytes the machine took before the window"
     );
     assert!(
-        state.handle_live(&filler, 1).is_none(),
+        state.handle_live(&filler.record(), 1).is_none(),
         "the get in flight is not asked again"
     );
     let record = heard.lock().expect("the record is not poisoned");

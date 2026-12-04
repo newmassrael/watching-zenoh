@@ -40,7 +40,8 @@ use crate::reassembly_dispatch::ReassemblyDispatcher;
 use crate::session_actions::SessionLinkActions;
 
 /// What a unicast receive stages its fragments in: a reassembly Router (`ReassemblyDispatcher`,
-/// whatever arena its chains stage into), or `()` for a receive that rejoins no fragment.
+/// whatever arena its chains stage into), the face's own buffers in zenoh-pico's shape
+/// (`FaceRejoin`), or `()` for a receive that rejoins no fragment.
 pub trait RxReassembly {
     /// Whether a receive may take input now: a Router lent to the receive for the length of its
     /// session's step (`RouterLend`) answers whether it is lent, so a receive outside the step
@@ -110,6 +111,32 @@ where
         on_event: &mut F,
     ) -> DatagramPath {
         crate::drive::dispatch_datagram_reassembling_in(
+            datagram, actions, engine, reader, self, now_ms, on_event,
+        )
+    }
+}
+
+/// A receive whose fragments rejoin in its face's own buffers, one for each reliability: a
+/// message under way waits for its next fragment with no deadline, so there is no chain to sweep.
+#[cfg(feature = "reassembly")]
+impl<const SLOTS: usize, const CAP: usize, S> RxReassembly
+    for crate::face_rejoin::FaceRejoin<SLOTS, CAP, S>
+where
+    S: ChainStaging<SLOTS, CAP>,
+{
+    fn sweep_chains<F: EventSink + ?Sized>(&mut self, _now_ms: u64, _on_event: &mut F) {}
+
+    #[cfg(feature = "rx-in-place")]
+    fn dispatch_in_place<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>(
+        &mut self,
+        datagram: crate::drive::LentDatagram<'_>,
+        actions: &SessionLinkActions<R, T>,
+        engine: &mut SessionEngine<R, T>,
+        reader: &mut DatagramReader,
+        now_ms: u64,
+        on_event: &mut F,
+    ) -> DatagramPath {
+        crate::drive::dispatch_datagram_rejoining_in(
             datagram, actions, engine, reader, self, now_ms, on_event,
         )
     }

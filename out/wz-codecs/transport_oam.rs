@@ -30,6 +30,7 @@ use super::ext_zbuf::ExtZbufView;
 /// it holds and read back as the default arm, so no tag it holds is refused.
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(transparent)]
 pub struct TransportOamUnknownTag(u8);
 
 #[allow(dead_code)]
@@ -94,21 +95,78 @@ impl<D: ::core::fmt::Debug + Clone + PartialEq + ::sce_forge_runtime::codec::Hol
 
 /// What a decode of a frame of the lifetime `'f` asks of a storage profile
 /// beside TransportOamStorage: how it stores each field of that frame.
+/// Where the build reads the value by its table, the profile also states
+/// itself (TransportOamStated, docs/adr/0180, D2).
 #[allow(dead_code)]
-pub trait TransportOamFrom<'f>: TransportOamStorage + super::ext_entry::ExtEntryFrom<'f> + super::ext_zbuf::ExtZbufFrom<'f> {}
+pub trait TransportOamFrom<'f>: TransportOamStorage + super::ext_entry::ExtEntryFrom<'f> + super::ext_zbuf::ExtZbufFrom<'f> {
+    /// Read a `TransportOamIn` through `cursor` in the form the build
+    /// gives it: by its table, or by its printed body.
+    #[doc(hidden)]
+    fn read_by_form(cursor: &mut ::sce_forge_runtime::codec::SceReader<'f>) -> TransportOamIn<Self>
+    where
+        Self: Sized;
 
-impl<'f, S: TransportOamStorage + super::ext_entry::ExtEntryFrom<'f> + super::ext_zbuf::ExtZbufFrom<'f>> TransportOamFrom<'f> for S {}
+    /// [`Self::read_by_form`] into `out`, which the read writes over.
+    #[doc(hidden)]
+    fn read_into_by_form(cursor: &mut ::sce_forge_runtime::codec::SceReader<'f>, out: &mut TransportOamIn<Self>)
+    where
+        Self: Sized;
+}
 
+impl<'f, S: TransportOamStorage + super::ext_entry::ExtEntryFrom<'f> + super::ext_zbuf::ExtZbufFrom<'f>> TransportOamFrom<'f> for S {
+    #[inline]
+    fn read_by_form(cursor: &mut ::sce_forge_runtime::codec::SceReader<'f>) -> TransportOamIn<S> {
+        TransportOamIn::<S>::read(cursor)
+    }
+
+    #[inline]
+    fn read_into_by_form(cursor: &mut ::sce_forge_runtime::codec::SceReader<'f>, out: &mut TransportOamIn<S>) {
+        TransportOamIn::<S>::read_into(cursor, out);
+    }
+}
+
+/// What a table of `TransportOamIn`, or of a codec it holds, asks of a
+/// storage profile beside TransportOamStorage: that the profile and the
+/// container of each field state their layouts (docs/adr/0180, D2). The impls
+/// that read and write a value by its table ask it, and no public signature
+/// does; the profile holds every codec its build keeps printed without it.
+#[allow(dead_code)]
+pub trait TransportOamStated: TransportOamStorage + ::sce_forge_runtime::table::StatedProfile + ::sce_forge_runtime::table::StatesList<TransportOamExtensionsField> + super::ext_entry::ExtEntryStated + super::ext_zbuf::ExtZbufStated {}
+
+impl<S: TransportOamStorage + ::sce_forge_runtime::table::StatedProfile + ::sce_forge_runtime::table::StatesList<TransportOamExtensionsField> + super::ext_entry::ExtEntryStated + super::ext_zbuf::ExtZbufStated> TransportOamStated for S {}
+
+/// What an encode of `TransportOamIn` asks of a storage profile beside
+/// TransportOamStorage: that each codec it holds is written at the profile
+/// too, and where the build writes the value by its table, that the profile
+/// states itself (TransportOamStated, docs/adr/0180, D2).
+#[allow(dead_code)]
+pub trait TransportOamWrite: TransportOamStorage + super::ext_entry::ExtEntryWrite + super::ext_zbuf::ExtZbufWrite {
+    /// Write `value` into `w` in the form the build gives it: by its table,
+    /// or by its printed body, with the flags a parent sets where the codec
+    /// has any (docs/adr/0180, D5).
+    #[doc(hidden)]
+    fn write_by_form<K: SceSink>(value: &TransportOamIn<Self>, w: &mut K) -> Result<(), K::Error>
+    where
+        Self: Sized;
+}
+
+impl<S: TransportOamStorage + super::ext_entry::ExtEntryWrite + super::ext_zbuf::ExtZbufWrite> TransportOamWrite for S {
+    #[inline]
+    fn write_by_form<K: SceSink>(value: &TransportOamIn<S>, w: &mut K) -> Result<(), K::Error> {
+        TransportOamWire::write_printed(value, w)
+    }
+}
 // `TransportOamIn<S>` is the one value this codec has, at the storage
 // profile `S` (docs/adr/0077 §7). `TransportOam<'a>` is it on `Lent`, which
 // borrows bytes and text from the frame, and `TransportOamOwned<S>` names it
 // at a profile that holds them.
 #[allow(dead_code)]
+#[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct TransportOamIn<S: TransportOamStorage> {
     pub header: u8,
     pub id: u64,
-    pub extensions: Option<::sce_forge_runtime::codec::Bounded<<S as ::sce_forge_runtime::codec::HoldsList<TransportOamExtensionsField>>::List<ExtEntryOwned<S>>, { usize::MAX }, 1>>,
+    pub extensions: ::sce_forge_runtime::codec::Maybe<::sce_forge_runtime::codec::Bounded<<S as ::sce_forge_runtime::codec::HoldsList<TransportOamExtensionsField>>::List<ExtEntryOwned<S>>, { usize::MAX }, 1>>,
     pub body: TransportOamVariantIn<S>,
 }
 
@@ -148,14 +206,15 @@ impl<S: TransportOamStorage> Default for TransportOamIn<S> {
 #[allow(clippy::large_enum_variant)]
 #[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq)]
+#[repr(C, u8)]
 pub enum TransportOamVariantIn<S: TransportOamStorage> {
-    CodecZenohExtUnit(ExtUnit),
-    CodecZenohExtZint(ExtZint),
-    CodecZenohExtZbuf(ExtZbufOwned<S>),
+    CodecZenohExtUnit(ExtUnit) = 0,
+    CodecZenohExtZint(ExtZint) = 1,
+    CodecZenohExtZbuf(ExtZbufOwned<S>) = 2,
     Default {
         tag: TransportOamUnknownTag,
         body: ExtUnit,
-    },
+    } = 3,
 }
 
 
@@ -225,7 +284,7 @@ impl<S: TransportOamStorage> TransportOamIn<S> {
     /// and the errors of [`Self::decode`], with each bounded list and embedded
     /// body built in the field where it will live.
     ///
-    /// `decode` returns its value, and a `heapless::Vec` moves by copying its
+    /// `decode` returns its value, and an inline list moves by copying its
     /// whole declared capacity, so every hop a decoded list takes on the way
     /// up (the struct literal, `Ok(..)`, a variant wrapper, the caller's own
     /// binding) copies the declared maximum however few entries the wire held.
@@ -262,11 +321,11 @@ impl<S: TransportOamStorage> TransportOamIn<S> {
         };
         let id = ::sce_forge_runtime::cold::read_vle_u64(cursor);
         if (header & 0x80u8) != 0 {
-            cursor.hold_with(|cursor| _out.extensions.get_or_insert_with(Default::default).refill(|_vec| {
+            cursor.hold_with(|cursor| _out.extensions.get_or_insert_with(::sce_forge_runtime::codec::Unfilled::unfilled).refill(|_vec| {
                 ::sce_forge_runtime::codec::read_chain_into::<TransportOamExtensionsChain, _, 0>(cursor, _vec, [], &mut [])
             }));
         } else {
-            _out.extensions = None;
+            _out.extensions = Default::default();
         }
         // Dispatch on the tag field; each arm reads its body codec from the
         // reader where `_out.body` holds it, so no arm body is returned up
@@ -369,8 +428,8 @@ impl<S: TransportOamStorage> TransportOamIn<S> {
     /// `CodecError::BufferOverflow` from a bounded sink when the destination
     /// has insufficient remaining capacity, and none from a sink that cannot
     /// refuse (`VecSink`, `CountSink`).
-    pub fn encode<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
-        TransportOamWire::encode_source(self, w)
+    pub fn encode<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> where S: TransportOamWrite {
+        TransportOamWire::encode_form(self, w)
     }
 
     /// Heap-backed convenience facade. It reserves nothing, since the
@@ -386,7 +445,7 @@ impl<S: TransportOamStorage> TransportOamIn<S> {
     /// `no_std` builds without `alloc` only see the sink-based
     /// primary `encode`.
     #[cfg(feature = "alloc")]
-    pub fn encode_to_vec(&self) -> Vec<u8> {
+    pub fn encode_to_vec(&self) -> Vec<u8> where S: TransportOamWrite {
         let mut _sce_v: Vec<u8> = Vec::new();
         let Ok(()) = self.encode(&mut VecSink::new(&mut _sce_v));
         _sce_v
@@ -400,14 +459,14 @@ impl<S: TransportOamStorage> TransportOamIn<S> {
 // A default arm's tag is read by the codec that embeds this one and
 // derives its own carrier bits from the arm, which not every build uses.
 #[allow(dead_code)]
-pub enum TransportOamVariantSource<'s, A0: ?Sized, A1: ?Sized, A2: ?Sized, D: ?Sized> {
+pub enum TransportOamVariantForm<'s, A0: ?Sized, A1: ?Sized, A2: ?Sized, D: ?Sized> {
     CodecZenohExtUnit(&'s A0),
     CodecZenohExtZint(&'s A1),
     CodecZenohExtZbuf(&'s A2),
     Default { tag: TransportOamUnknownTag, body: &'s D },
 }
 
-impl<'s, A0: ?Sized, A1: ?Sized, A2: ?Sized, D: ?Sized> TransportOamVariantSource<'s, A0, A1, A2, D> {
+impl<'s, A0: ?Sized, A1: ?Sized, A2: ?Sized, D: ?Sized> TransportOamVariantForm<'s, A0, A1, A2, D> {
     /// The tag of the arm this is: the value the document gives a known
     /// arm, and the tag a default arm holds. It is the tag the encode
     /// writes, or the one a caller hands the decode for a variant whose
@@ -422,198 +481,299 @@ impl<'s, A0: ?Sized, A1: ?Sized, A2: ?Sized, D: ?Sized> TransportOamVariantSourc
     }
 }
 
-// ── Source (ADR 0058) ────────────────────────────────────────────────
-/// What a value of `TransportOam` says beside the arm of its variant: its
-/// presented fields. A length, a count or the flag a gated field is
-/// announced by is not among them; the encode computes those from what
-/// is. The entry of an arm (`TransportOamWire::encode_{arm}`) reads them here
-/// and the arm's body apart (docs/adr/0171).
-pub trait TransportOamEnvelopeSource {
+// ── Form (docs/adr/0180, D5) ─────────────────────────────────────────
+/// What a form of `TransportOam` says beside the arm of its variant: its presented
+/// fields, which the entry of an arm (`TransportOamWire::encode_{arm}`) reads
+/// apart from the arm's body (docs/adr/0171).
+/// Sealed: the codec's own unit alone implements it, for its value, its view
+/// and its parts, so no writer is generic over a consumer's type; a
+/// consumer's value reaches the encode through [`TransportOamSource`], by filling the
+/// parts ([`TransportOamParts::of`]).
+#[doc(hidden)]
+pub trait TransportOamEnvelopeForm: ::sce_forge_runtime::__private::Form {
     /// The `header` field.
     fn header(&self) -> u8;
     /// The `id` field.
     fn id(&self) -> u64;
     /// The `extensions` field.
-    fn extensions(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::ext_entry::ExtEntrySource> + Clone, { usize::MAX }, 1>>;
+    fn extensions(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::ext_entry::ExtEntryForm> + Clone, { usize::MAX }, 1>>;
 }
 
-/// What a value of `TransportOam` says: its presented fields
-/// ([`TransportOamEnvelopeSource`]) and the arm of its variant it holds. A length, a
-/// count or the flag a gated field is announced by is not among them;
-/// the encode computes those from what is
-/// ([`TransportOamWire::encode_source`]).
-pub trait TransportOamSource: TransportOamEnvelopeSource {
+/// The forms of `TransportOam` its printed body writes: their fields
+/// ([`TransportOamEnvelopeForm`]) and the arm of the variant each holds, written by the
+/// form the build gives the codec.
+/// Sealed: the codec's own unit alone implements it, for its value, its view
+/// and its parts, so no writer is generic over a consumer's type; a
+/// consumer's value reaches the encode through [`TransportOamSource`], by filling the
+/// parts ([`TransportOamParts::of`]).
+#[doc(hidden)]
+pub trait TransportOamForm: TransportOamEnvelopeForm {
     /// The arm of the variant this value holds.
-    fn body(&self) -> TransportOamVariantSource<'_, impl super::ext_unit::ExtUnitSource, impl super::ext_zint::ExtZintSource, impl super::ext_zbuf::ExtZbufSource, impl super::ext_unit::ExtUnitSource>;
+    fn body(&self) -> TransportOamVariantForm<'_, impl super::ext_unit::ExtUnitForm, impl super::ext_zint::ExtZintForm, impl super::ext_zbuf::ExtZbufForm, impl super::ext_unit::ExtUnitForm>;
+
+    /// Write the value into `w` by the form the build gives the codec: its
+    /// printed body, or its table. A parent writes a value it holds
+    /// through this, whatever form the value is in.
+    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error>;
 }
 
-impl<T: TransportOamEnvelopeSource + ?Sized> TransportOamEnvelopeSource for &T {
+impl<T: TransportOamEnvelopeForm + ?Sized> TransportOamEnvelopeForm for &T {
     fn header(&self) -> u8 {
         (**self).header()
     }
     fn id(&self) -> u64 {
         (**self).id()
     }
-    fn extensions(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::ext_entry::ExtEntrySource> + Clone, { usize::MAX }, 1>> {
+    fn extensions(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::ext_entry::ExtEntryForm> + Clone, { usize::MAX }, 1>> {
         (**self).extensions()
     }
 }
 
-impl<T: TransportOamSource + ?Sized> TransportOamSource for &T {
-    fn body(&self) -> TransportOamVariantSource<'_, impl super::ext_unit::ExtUnitSource, impl super::ext_zint::ExtZintSource, impl super::ext_zbuf::ExtZbufSource, impl super::ext_unit::ExtUnitSource> {
+impl<T: TransportOamForm + ?Sized> TransportOamForm for &T {
+    fn body(&self) -> TransportOamVariantForm<'_, impl super::ext_unit::ExtUnitForm, impl super::ext_zint::ExtZintForm, impl super::ext_zbuf::ExtZbufForm, impl super::ext_unit::ExtUnitForm> {
         (**self).body()
+    }
+    #[inline]
+    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
+        (**self).write_form(w)
     }
 }
 
-/// The arm of `TransportOam`'s variant that TransportOamParts holds.
-#[allow(dead_code)]
-#[derive(Debug, Clone, Copy)]
-pub enum TransportOamPartsBody<'a> {
-    CodecZenohExtUnit(&'a super::ext_unit::ExtUnitParts),
-    CodecZenohExtZint(&'a super::ext_zint::ExtZintParts),
-    CodecZenohExtZbuf(&'a super::ext_zbuf::ExtZbufParts<'a>),
-    /// The tag the grammar could not name, and the body it holds.
-    Default { tag: TransportOamUnknownTag, body: &'a super::ext_unit::ExtUnitParts },
+// ── Source (ADR 0058) ────────────────────────────────────────────────
+/// What a value of `TransportOam` says beside the arm of its variant: its presented
+/// fields, each in the type its parts hold it in.
+/// A consumer's type implements it, and its value reaches the encode through
+/// the parts it fills ([`TransportOamParts::of`]), the one way in. A length, a count or
+/// the flag a gated field is announced by is not among them; the encode
+/// computes those from what is.
+pub trait TransportOamEnvelopeSource {
+    /// The `header` field.
+    fn header(&self) -> u8;
+    /// The `id` field.
+    fn id(&self) -> u64;
+    /// The `extensions` field.
+    fn extensions(&self) -> Option<::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameSlice<'_, super::ext_entry::ExtEntryParts<'_>>, { usize::MAX }, 1>>;
 }
 
-/// A value of `TransportOam` held in the types a caller already has: a source
-/// ([`TransportOamSource`]) whose lists are slices within their bounds and whose
-/// bodies are references.
+/// What a value of `TransportOam` says: its presented fields ([`TransportOamEnvelopeSource`]) and
+/// the arm of its variant it holds, as its parts hold it.
+pub trait TransportOamSource: TransportOamEnvelopeSource {
+    /// The arm of the variant this value holds.
+    fn body(&self) -> TransportOamPartsBody<'_>;
+}
+
+/// The arm of `TransportOam`'s variant that [`TransportOamParts`] holds, its body in place.
+// The arms hold bodies of different sizes in place, as the value's enum
+// does, which a table reads by its layout.
+#[allow(dead_code, clippy::large_enum_variant)]
+#[repr(C, u8)]
+#[derive(Debug, Clone)]
+pub enum TransportOamPartsBody<'a> {
+    CodecZenohExtUnit(super::ext_unit::ExtUnitParts) = 0,
+    CodecZenohExtZint(super::ext_zint::ExtZintParts) = 1,
+    CodecZenohExtZbuf(super::ext_zbuf::ExtZbufParts<'a>) = 2,
+    /// The tag the grammar could not name, and the body it holds.
+    Default { tag: TransportOamUnknownTag, body: super::ext_unit::ExtUnitParts } = 3,
+}
+
+/// A value of `TransportOam` held in the types a caller already has, which the
+/// encode alone reads (docs/adr/0180, D5): each list a slice of its
+/// entries' parts within its bound, each body its own parts in place and
+/// each byte string a run of slices. A consumer's value is read into it
+/// by [`Self::of`], the one way it reaches the encode.
 #[allow(dead_code)]
-#[derive(Debug, Clone, Copy)]
+#[repr(C)]
+#[derive(Debug, Clone)]
 pub struct TransportOamParts<'a> {
     /// The `header` field.
     pub header: u8,
     /// The `id` field.
     pub id: u64,
     /// The `extensions` field.
-    pub extensions: Option<::sce_forge_runtime::codec::Bounded<&'a [super::ext_entry::ExtEntryParts<'a>], { usize::MAX }, 1>>,
+    pub extensions: ::sce_forge_runtime::codec::Maybe<::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameSlice<'a, super::ext_entry::ExtEntryParts<'a>>, { usize::MAX }, 1>>,
     /// The arm of the variant this value holds.
     pub body: TransportOamPartsBody<'a>,
 }
 
 /// The fields of [`TransportOamParts`] beside the arm of the variant, in the same
-/// types: a source of what a value of `TransportOam` says beside its arm
-/// ([`TransportOamEnvelopeSource`]), which the entry of an arm is handed with that
-/// arm's body (docs/adr/0171).
+/// types: what the entry of an arm is handed with that arm's body
+/// (docs/adr/0171).
 #[allow(dead_code)]
-#[derive(Debug, Clone, Copy)]
+#[repr(C)]
+#[derive(Debug, Clone)]
 pub struct TransportOamEnvelopeParts<'a> {
     /// The `header` field.
     pub header: u8,
     /// The `id` field.
     pub id: u64,
     /// The `extensions` field.
-    pub extensions: Option<::sce_forge_runtime::codec::Bounded<&'a [super::ext_entry::ExtEntryParts<'a>], { usize::MAX }, 1>>,
+    pub extensions: ::sce_forge_runtime::codec::Maybe<::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameSlice<'a, super::ext_entry::ExtEntryParts<'a>>, { usize::MAX }, 1>>,
 }
 
-impl<'a> TransportOamEnvelopeSource for TransportOamParts<'a> {
+impl<'a> ::sce_forge_runtime::__private::Form for TransportOamParts<'a> {}
+
+impl<'a> ::sce_forge_runtime::__private::Form for TransportOamEnvelopeParts<'a> {}
+
+impl<'a> TransportOamEnvelopeForm for TransportOamParts<'a> {
     fn header(&self) -> u8 {
         self.header
     }
     fn id(&self) -> u64 {
         self.id
     }
-    fn extensions(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::ext_entry::ExtEntrySource> + Clone, { usize::MAX }, 1>> {
-        self.extensions.as_ref().map(|_l| _l.iter())
+    fn extensions(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::ext_entry::ExtEntryForm> + Clone, { usize::MAX }, 1>> {
+        self.extensions.as_option().map(|_l| _l.iter())
     }
 }
 
-impl<'a> TransportOamSource for TransportOamParts<'a> {
-    fn body(&self) -> TransportOamVariantSource<'_, impl super::ext_unit::ExtUnitSource, impl super::ext_zint::ExtZintSource, impl super::ext_zbuf::ExtZbufSource, impl super::ext_unit::ExtUnitSource> {
+impl<'a> TransportOamForm for TransportOamParts<'a> {
+    fn body(&self) -> TransportOamVariantForm<'_, impl super::ext_unit::ExtUnitForm, impl super::ext_zint::ExtZintForm, impl super::ext_zbuf::ExtZbufForm, impl super::ext_unit::ExtUnitForm> {
         match &self.body {
-            TransportOamPartsBody::CodecZenohExtUnit(_b) => TransportOamVariantSource::CodecZenohExtUnit(*_b),
-            TransportOamPartsBody::CodecZenohExtZint(_b) => TransportOamVariantSource::CodecZenohExtZint(*_b),
-            TransportOamPartsBody::CodecZenohExtZbuf(_b) => TransportOamVariantSource::CodecZenohExtZbuf(*_b),
-            TransportOamPartsBody::Default { tag, body } => TransportOamVariantSource::Default { tag: *tag, body: *body },
+            TransportOamPartsBody::CodecZenohExtUnit(_b) => TransportOamVariantForm::CodecZenohExtUnit(_b),
+            TransportOamPartsBody::CodecZenohExtZint(_b) => TransportOamVariantForm::CodecZenohExtZint(_b),
+            TransportOamPartsBody::CodecZenohExtZbuf(_b) => TransportOamVariantForm::CodecZenohExtZbuf(_b),
+            TransportOamPartsBody::Default { tag, body } => TransportOamVariantForm::Default { tag: *tag, body },
+        }
+    }
+    #[inline]
+    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
+        TransportOamWire::write_printed(self, w)
+    }
+}
+
+impl<'a> TransportOamEnvelopeForm for TransportOamEnvelopeParts<'a> {
+    fn header(&self) -> u8 {
+        self.header
+    }
+    fn id(&self) -> u64 {
+        self.id
+    }
+    fn extensions(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::ext_entry::ExtEntryForm> + Clone, { usize::MAX }, 1>> {
+        self.extensions.as_option().map(|_l| _l.iter())
+    }
+}
+
+#[allow(dead_code)]
+impl<'a> TransportOamParts<'a> {
+    /// The parts of what `src` says, each accessor of [`TransportOamSource`] read
+    /// once: the one way a consumer's value reaches the encode
+    /// (docs/adr/0180, D5).
+    pub fn of<S: TransportOamSource + ?Sized>(src: &'a S) -> Self {
+        Self {
+            header: src.header(),
+            id: src.id(),
+            extensions: src.extensions().into(),
+            body: src.body(),
+        }
+    }
+
+    /// Encode the parts into the caller-owned sink: the bytes the codec's
+    /// `encode` writes for the value they hold, by the form the build gives
+    /// the codec.
+    pub fn encode<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
+        TransportOamWire::encode_form(self, w)
+    }
+}
+
+#[allow(dead_code)]
+impl<'a> TransportOamEnvelopeParts<'a> {
+    /// The parts of what `src` says, each accessor of [`TransportOamEnvelopeSource`] read
+    /// once: the one way a consumer's value reaches the encode
+    /// (docs/adr/0180, D5).
+    pub fn of<S: TransportOamEnvelopeSource + ?Sized>(src: &'a S) -> Self {
+        Self {
+            header: src.header(),
+            id: src.id(),
+            extensions: src.extensions().into(),
         }
     }
 }
 
-impl<'a> TransportOamEnvelopeSource for TransportOamEnvelopeParts<'a> {
+impl<S: TransportOamWrite> ::sce_forge_runtime::__private::Form for TransportOamOwned<S> {}
+
+impl<S: TransportOamWrite> TransportOamEnvelopeForm for TransportOamOwned<S> {
     fn header(&self) -> u8 {
         self.header
     }
     fn id(&self) -> u64 {
         self.id
     }
-    fn extensions(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::ext_entry::ExtEntrySource> + Clone, { usize::MAX }, 1>> {
-        self.extensions.as_ref().map(|_l| _l.iter())
+    fn extensions(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::ext_entry::ExtEntryForm> + Clone, { usize::MAX }, 1>> {
+        self.extensions.as_option().map(|_l| _l.list_iter())
     }
 }
 
-impl<S: TransportOamStorage> TransportOamEnvelopeSource for TransportOamOwned<S> {
-    fn header(&self) -> u8 {
-        self.header
-    }
-    fn id(&self) -> u64 {
-        self.id
-    }
-    fn extensions(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::ext_entry::ExtEntrySource> + Clone, { usize::MAX }, 1>> {
-        self.extensions.as_ref().map(|_l| _l.list_iter())
-    }
-}
-
-impl<S: TransportOamStorage> TransportOamSource for TransportOamOwned<S> {
-    fn body(&self) -> TransportOamVariantSource<'_, impl super::ext_unit::ExtUnitSource, impl super::ext_zint::ExtZintSource, impl super::ext_zbuf::ExtZbufSource, impl super::ext_unit::ExtUnitSource> {
+impl<S: TransportOamWrite> TransportOamForm for TransportOamOwned<S> {
+    fn body(&self) -> TransportOamVariantForm<'_, impl super::ext_unit::ExtUnitForm, impl super::ext_zint::ExtZintForm, impl super::ext_zbuf::ExtZbufForm, impl super::ext_unit::ExtUnitForm> {
         match &self.body {
-            TransportOamOwnedVariant::CodecZenohExtUnit(_b) => TransportOamVariantSource::CodecZenohExtUnit(_b),
-            TransportOamOwnedVariant::CodecZenohExtZint(_b) => TransportOamVariantSource::CodecZenohExtZint(_b),
-            TransportOamOwnedVariant::CodecZenohExtZbuf(_b) => TransportOamVariantSource::CodecZenohExtZbuf(_b),
-            TransportOamOwnedVariant::Default { tag, body } => TransportOamVariantSource::Default { tag: *tag, body },
+            TransportOamOwnedVariant::CodecZenohExtUnit(_b) => TransportOamVariantForm::CodecZenohExtUnit(_b),
+            TransportOamOwnedVariant::CodecZenohExtZint(_b) => TransportOamVariantForm::CodecZenohExtZint(_b),
+            TransportOamOwnedVariant::CodecZenohExtZbuf(_b) => TransportOamVariantForm::CodecZenohExtZbuf(_b),
+            TransportOamOwnedVariant::Default { tag, body } => TransportOamVariantForm::Default { tag: *tag, body },
         }
     }
+    #[inline]
+    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
+        TransportOamWire::write_printed(self, w)
+    }
 }
 
-impl<'a> TransportOamEnvelopeSource for TransportOamView<'a> {
+impl<'a> ::sce_forge_runtime::__private::Form for TransportOamView<'a> {}
+
+impl<'a> TransportOamEnvelopeForm for TransportOamView<'a> {
     fn header(&self) -> u8 {
         self.header
     }
     fn id(&self) -> u64 {
         self.id
     }
-    fn extensions(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::ext_entry::ExtEntrySource> + Clone, { usize::MAX }, 1>> {
-        self.extensions.as_ref().map(|_l| _l.iter())
+    fn extensions(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::ext_entry::ExtEntryForm> + Clone, { usize::MAX }, 1>> {
+        self.extensions.as_option().map(|_l| _l.iter())
     }
 }
 
-impl<'a> TransportOamSource for TransportOamView<'a> {
-    fn body(&self) -> TransportOamVariantSource<'_, impl super::ext_unit::ExtUnitSource, impl super::ext_zint::ExtZintSource, impl super::ext_zbuf::ExtZbufSource, impl super::ext_unit::ExtUnitSource> {
+impl<'a> TransportOamForm for TransportOamView<'a> {
+    fn body(&self) -> TransportOamVariantForm<'_, impl super::ext_unit::ExtUnitForm, impl super::ext_zint::ExtZintForm, impl super::ext_zbuf::ExtZbufForm, impl super::ext_unit::ExtUnitForm> {
         match &self.body {
-            TransportOamViewVariant::CodecZenohExtUnit(_b) => TransportOamVariantSource::CodecZenohExtUnit(_b),
-            TransportOamViewVariant::CodecZenohExtZint(_b) => TransportOamVariantSource::CodecZenohExtZint(_b),
-            TransportOamViewVariant::CodecZenohExtZbuf(_b) => TransportOamVariantSource::CodecZenohExtZbuf(_b),
-            TransportOamViewVariant::Default { tag, body } => TransportOamVariantSource::Default { tag: *tag, body },
+            TransportOamViewVariant::CodecZenohExtUnit(_b) => TransportOamVariantForm::CodecZenohExtUnit(_b),
+            TransportOamViewVariant::CodecZenohExtZint(_b) => TransportOamVariantForm::CodecZenohExtZint(_b),
+            TransportOamViewVariant::CodecZenohExtZbuf(_b) => TransportOamVariantForm::CodecZenohExtZbuf(_b),
+            TransportOamViewVariant::Default { tag, body } => TransportOamVariantForm::Default { tag: *tag, body },
         }
     }
+    #[inline]
+    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
+        TransportOamWire::write_printed(self, w)
+    }
 }
 
-/// The codec `TransportOam` itself: what writes a value read through
-/// [`TransportOamSource`], holding no value and naming no storage profile. Every
-/// form of the value, a parent and a view write through it, so a profile
-/// that cannot hold some field is never asked for here (docs/adr/0077 §7).
+/// The codec `TransportOam` itself: what writes a form of its value (its value,
+/// its view or its parts, [`TransportOamParts`]), holding no value and naming no
+/// storage profile. A parent and every form write through it, so a
+/// profile that cannot hold some field is never asked for here
+/// (docs/adr/0077 §7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct TransportOamWire;
 
 #[allow(dead_code)]
 impl TransportOamWire {
-    /// Encode what `src` says into the caller-owned sink: the bytes
-    /// `TransportOam::encode` writes for the value it holds, read through
-    /// [`TransportOamSource`]. A length, a count or a gate flag is computed from what
-    /// `src` presents. Every value `src` can present has a frame, so the
+    /// Encode the value `src` holds into the caller-owned sink: the bytes
+    /// `TransportOam::encode` writes for it. A length, a count or a gate flag is
+    /// computed from what
+    /// `src` holds. Every value `src` can hold has a frame, so the
     /// only error is the sink's (docs/adr/0065).
-    pub fn encode_source<S: TransportOamSource + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
-        Self::write_source(src, w)
+    pub fn encode_form<S: TransportOamForm + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
+        Self::write_printed(src, w)
     }
 
-    /// The tag of the arm `src` holds ([`TransportOamVariantSource::tag`]).
-    pub fn tag_of<S: TransportOamSource + ?Sized>(src: &S) -> u8 {
+    /// The tag of the arm `src` holds ([`TransportOamVariantForm::tag`]).
+    pub fn tag_of<S: TransportOamForm + ?Sized>(src: &S) -> u8 {
         src.body().tag()
     }
 
-    /// [`Self::encode_source`] without the guard a parent has already made.
+    /// [`Self::encode_form`] without the guard a parent has already made.
     #[doc(hidden)]
-    pub fn write_source<S: TransportOamSource + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
+    pub fn write_printed<S: TransportOamForm + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
         let _k_extensions: usize = src.extensions().map_or(0, |_l| _l.len());
         let _d_header_enc: u8 = src.body().tag();
         let _p_header_z_0: bool = src.extensions().is_some();
@@ -622,39 +782,39 @@ impl TransportOamWire {
         ::sce_forge_runtime::cold::put_vle(w, src.id(), 64)?;
         if let Some(_v) = src.extensions() {
             for (_i, _e) in _v.enumerate() {
-                super::ext_entry::ExtEntryWire::write_source_in(&_e, w, &super::ext_entry::ExtEntryOverrides::header_z(_i + 1 < _k_extensions))?;
+                super::ext_entry::ExtEntryForm::write_form_in(&_e, w, &super::ext_entry::ExtEntryOverrides::header_z(_i + 1 < _k_extensions))?;
             }
         }
         match src.body() {
-            TransportOamVariantSource::CodecZenohExtUnit(_b) => super::ext_unit::ExtUnitWire::write_source(_b, w)?,
-            TransportOamVariantSource::CodecZenohExtZint(_b) => super::ext_zint::ExtZintWire::write_source(_b, w)?,
-            TransportOamVariantSource::CodecZenohExtZbuf(_b) => super::ext_zbuf::ExtZbufWire::write_source(_b, w)?,
-            TransportOamVariantSource::Default { body: _b, .. } => super::ext_unit::ExtUnitWire::write_source(_b, w)?,
+            TransportOamVariantForm::CodecZenohExtUnit(_b) => super::ext_unit::ExtUnitForm::write_form(_b, w)?,
+            TransportOamVariantForm::CodecZenohExtZint(_b) => super::ext_zint::ExtZintForm::write_form(_b, w)?,
+            TransportOamVariantForm::CodecZenohExtZbuf(_b) => super::ext_zbuf::ExtZbufForm::write_form(_b, w)?,
+            TransportOamVariantForm::Default { body: _b, .. } => super::ext_unit::ExtUnitForm::write_form(_b, w)?,
         }
         Ok(())
     }
 
-    /// The bytes [`Self::write_source`] writes for `src`, counted with
+    /// The bytes [`Self::write_printed`] writes for `src`, counted with
     /// nothing written.
     #[doc(hidden)]
-    pub fn count_source<S: TransportOamSource + ?Sized>(src: &S) -> usize {
+    pub fn count_printed<S: TransportOamForm + ?Sized>(src: &S) -> usize {
         let mut _c = ::sce_forge_runtime::codec::CountSink::new();
-        let Ok(()) = Self::write_source(src, &mut _c);
+        let Ok(()) = Self::write_printed(src, &mut _c);
         _c.len()
     }
 
-    /// Encode what `src` says beside the arm and `body`, the body of
-    /// the arm `TransportOamVariantSource::CodecZenohExtUnit`, into the caller-owned sink: the bytes
-    /// [`Self::encode_source`] writes for a value that holds that arm,
+    /// Encode the fields `src` holds beside the arm and `body`, the body of
+    /// the arm `TransportOamPartsBody::CodecZenohExtUnit`, into the caller-owned sink: the bytes
+    /// [`Self::encode_form`] writes for a value that holds that arm,
     /// written by this arm's entry, which reaches no other arm's codec
     /// (docs/adr/0171).
-    pub fn encode_codec_zenoh_ext_unit<S: TransportOamEnvelopeSource + ?Sized, B: super::ext_unit::ExtUnitSource + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
+    pub fn encode_codec_zenoh_ext_unit<K: SceSink>(src: &TransportOamEnvelopeParts<'_>, body: &super::ext_unit::ExtUnitParts, w: &mut K) -> Result<(), K::Error> {
         Self::write_codec_zenoh_ext_unit(src, body, w)
     }
 
     /// [`Self::encode_codec_zenoh_ext_unit`] without the guard a parent has already made.
     #[doc(hidden)]
-    pub fn write_codec_zenoh_ext_unit<S: TransportOamEnvelopeSource + ?Sized, B: super::ext_unit::ExtUnitSource + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
+    pub fn write_codec_zenoh_ext_unit<K: SceSink>(src: &TransportOamEnvelopeParts<'_>, body: &super::ext_unit::ExtUnitParts, w: &mut K) -> Result<(), K::Error> {
         let _k_extensions: usize = src.extensions().map_or(0, |_l| _l.len());
         let _d_header_enc: u8 = 0;
         let _p_header_z_0: bool = src.extensions().is_some();
@@ -663,34 +823,34 @@ impl TransportOamWire {
         ::sce_forge_runtime::cold::put_vle(w, src.id(), 64)?;
         if let Some(_v) = src.extensions() {
             for (_i, _e) in _v.enumerate() {
-                super::ext_entry::ExtEntryWire::write_source_in(&_e, w, &super::ext_entry::ExtEntryOverrides::header_z(_i + 1 < _k_extensions))?;
+                super::ext_entry::ExtEntryForm::write_form_in(&_e, w, &super::ext_entry::ExtEntryOverrides::header_z(_i + 1 < _k_extensions))?;
             }
         }
-        super::ext_unit::ExtUnitWire::write_source(body, w)?;
+        super::ext_unit::ExtUnitForm::write_form(body, w)?;
         Ok(())
     }
 
     /// The bytes [`Self::write_codec_zenoh_ext_unit`] writes for `src` and `body`,
     /// counted with nothing written.
     #[doc(hidden)]
-    pub fn count_codec_zenoh_ext_unit<S: TransportOamEnvelopeSource + ?Sized, B: super::ext_unit::ExtUnitSource + ?Sized>(src: &S, body: &B) -> usize {
+    pub fn count_codec_zenoh_ext_unit(src: &TransportOamEnvelopeParts<'_>, body: &super::ext_unit::ExtUnitParts) -> usize {
         let mut _c = ::sce_forge_runtime::codec::CountSink::new();
         let Ok(()) = Self::write_codec_zenoh_ext_unit(src, body, &mut _c);
         _c.len()
     }
 
-    /// Encode what `src` says beside the arm and `body`, the body of
-    /// the arm `TransportOamVariantSource::CodecZenohExtZint`, into the caller-owned sink: the bytes
-    /// [`Self::encode_source`] writes for a value that holds that arm,
+    /// Encode the fields `src` holds beside the arm and `body`, the body of
+    /// the arm `TransportOamPartsBody::CodecZenohExtZint`, into the caller-owned sink: the bytes
+    /// [`Self::encode_form`] writes for a value that holds that arm,
     /// written by this arm's entry, which reaches no other arm's codec
     /// (docs/adr/0171).
-    pub fn encode_codec_zenoh_ext_zint<S: TransportOamEnvelopeSource + ?Sized, B: super::ext_zint::ExtZintSource + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
+    pub fn encode_codec_zenoh_ext_zint<K: SceSink>(src: &TransportOamEnvelopeParts<'_>, body: &super::ext_zint::ExtZintParts, w: &mut K) -> Result<(), K::Error> {
         Self::write_codec_zenoh_ext_zint(src, body, w)
     }
 
     /// [`Self::encode_codec_zenoh_ext_zint`] without the guard a parent has already made.
     #[doc(hidden)]
-    pub fn write_codec_zenoh_ext_zint<S: TransportOamEnvelopeSource + ?Sized, B: super::ext_zint::ExtZintSource + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
+    pub fn write_codec_zenoh_ext_zint<K: SceSink>(src: &TransportOamEnvelopeParts<'_>, body: &super::ext_zint::ExtZintParts, w: &mut K) -> Result<(), K::Error> {
         let _k_extensions: usize = src.extensions().map_or(0, |_l| _l.len());
         let _d_header_enc: u8 = 1;
         let _p_header_z_0: bool = src.extensions().is_some();
@@ -699,34 +859,34 @@ impl TransportOamWire {
         ::sce_forge_runtime::cold::put_vle(w, src.id(), 64)?;
         if let Some(_v) = src.extensions() {
             for (_i, _e) in _v.enumerate() {
-                super::ext_entry::ExtEntryWire::write_source_in(&_e, w, &super::ext_entry::ExtEntryOverrides::header_z(_i + 1 < _k_extensions))?;
+                super::ext_entry::ExtEntryForm::write_form_in(&_e, w, &super::ext_entry::ExtEntryOverrides::header_z(_i + 1 < _k_extensions))?;
             }
         }
-        super::ext_zint::ExtZintWire::write_source(body, w)?;
+        super::ext_zint::ExtZintForm::write_form(body, w)?;
         Ok(())
     }
 
     /// The bytes [`Self::write_codec_zenoh_ext_zint`] writes for `src` and `body`,
     /// counted with nothing written.
     #[doc(hidden)]
-    pub fn count_codec_zenoh_ext_zint<S: TransportOamEnvelopeSource + ?Sized, B: super::ext_zint::ExtZintSource + ?Sized>(src: &S, body: &B) -> usize {
+    pub fn count_codec_zenoh_ext_zint(src: &TransportOamEnvelopeParts<'_>, body: &super::ext_zint::ExtZintParts) -> usize {
         let mut _c = ::sce_forge_runtime::codec::CountSink::new();
         let Ok(()) = Self::write_codec_zenoh_ext_zint(src, body, &mut _c);
         _c.len()
     }
 
-    /// Encode what `src` says beside the arm and `body`, the body of
-    /// the arm `TransportOamVariantSource::CodecZenohExtZbuf`, into the caller-owned sink: the bytes
-    /// [`Self::encode_source`] writes for a value that holds that arm,
+    /// Encode the fields `src` holds beside the arm and `body`, the body of
+    /// the arm `TransportOamPartsBody::CodecZenohExtZbuf`, into the caller-owned sink: the bytes
+    /// [`Self::encode_form`] writes for a value that holds that arm,
     /// written by this arm's entry, which reaches no other arm's codec
     /// (docs/adr/0171).
-    pub fn encode_codec_zenoh_ext_zbuf<S: TransportOamEnvelopeSource + ?Sized, B: super::ext_zbuf::ExtZbufSource + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
+    pub fn encode_codec_zenoh_ext_zbuf<K: SceSink>(src: &TransportOamEnvelopeParts<'_>, body: &super::ext_zbuf::ExtZbufParts<'_>, w: &mut K) -> Result<(), K::Error> {
         Self::write_codec_zenoh_ext_zbuf(src, body, w)
     }
 
     /// [`Self::encode_codec_zenoh_ext_zbuf`] without the guard a parent has already made.
     #[doc(hidden)]
-    pub fn write_codec_zenoh_ext_zbuf<S: TransportOamEnvelopeSource + ?Sized, B: super::ext_zbuf::ExtZbufSource + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
+    pub fn write_codec_zenoh_ext_zbuf<K: SceSink>(src: &TransportOamEnvelopeParts<'_>, body: &super::ext_zbuf::ExtZbufParts<'_>, w: &mut K) -> Result<(), K::Error> {
         let _k_extensions: usize = src.extensions().map_or(0, |_l| _l.len());
         let _d_header_enc: u8 = 2;
         let _p_header_z_0: bool = src.extensions().is_some();
@@ -735,34 +895,34 @@ impl TransportOamWire {
         ::sce_forge_runtime::cold::put_vle(w, src.id(), 64)?;
         if let Some(_v) = src.extensions() {
             for (_i, _e) in _v.enumerate() {
-                super::ext_entry::ExtEntryWire::write_source_in(&_e, w, &super::ext_entry::ExtEntryOverrides::header_z(_i + 1 < _k_extensions))?;
+                super::ext_entry::ExtEntryForm::write_form_in(&_e, w, &super::ext_entry::ExtEntryOverrides::header_z(_i + 1 < _k_extensions))?;
             }
         }
-        super::ext_zbuf::ExtZbufWire::write_source(body, w)?;
+        super::ext_zbuf::ExtZbufForm::write_form(body, w)?;
         Ok(())
     }
 
     /// The bytes [`Self::write_codec_zenoh_ext_zbuf`] writes for `src` and `body`,
     /// counted with nothing written.
     #[doc(hidden)]
-    pub fn count_codec_zenoh_ext_zbuf<S: TransportOamEnvelopeSource + ?Sized, B: super::ext_zbuf::ExtZbufSource + ?Sized>(src: &S, body: &B) -> usize {
+    pub fn count_codec_zenoh_ext_zbuf(src: &TransportOamEnvelopeParts<'_>, body: &super::ext_zbuf::ExtZbufParts<'_>) -> usize {
         let mut _c = ::sce_forge_runtime::codec::CountSink::new();
         let Ok(()) = Self::write_codec_zenoh_ext_zbuf(src, body, &mut _c);
         _c.len()
     }
 
-    /// Encode what `src` says beside the arm and `body`, the body of
+    /// Encode the fields `src` holds beside the arm and `body`, the body of
     /// the default arm, whose tag is `tag`, into the caller-owned sink: the bytes
-    /// [`Self::encode_source`] writes for a value that holds that arm,
+    /// [`Self::encode_form`] writes for a value that holds that arm,
     /// written by this arm's entry, which reaches no other arm's codec
     /// (docs/adr/0171).
-    pub fn encode_default<S: TransportOamEnvelopeSource + ?Sized, B: super::ext_unit::ExtUnitSource + ?Sized, K: SceSink>(src: &S, tag: TransportOamUnknownTag, body: &B, w: &mut K) -> Result<(), K::Error> {
+    pub fn encode_default<K: SceSink>(src: &TransportOamEnvelopeParts<'_>, tag: TransportOamUnknownTag, body: &super::ext_unit::ExtUnitParts, w: &mut K) -> Result<(), K::Error> {
         Self::write_default(src, tag, body, w)
     }
 
     /// [`Self::encode_default`] without the guard a parent has already made.
     #[doc(hidden)]
-    pub fn write_default<S: TransportOamEnvelopeSource + ?Sized, B: super::ext_unit::ExtUnitSource + ?Sized, K: SceSink>(src: &S, tag: TransportOamUnknownTag, body: &B, w: &mut K) -> Result<(), K::Error> {
+    pub fn write_default<K: SceSink>(src: &TransportOamEnvelopeParts<'_>, tag: TransportOamUnknownTag, body: &super::ext_unit::ExtUnitParts, w: &mut K) -> Result<(), K::Error> {
         let _k_extensions: usize = src.extensions().map_or(0, |_l| _l.len());
         let _d_header_enc: u8 = tag.get();
         let _p_header_z_0: bool = src.extensions().is_some();
@@ -771,38 +931,38 @@ impl TransportOamWire {
         ::sce_forge_runtime::cold::put_vle(w, src.id(), 64)?;
         if let Some(_v) = src.extensions() {
             for (_i, _e) in _v.enumerate() {
-                super::ext_entry::ExtEntryWire::write_source_in(&_e, w, &super::ext_entry::ExtEntryOverrides::header_z(_i + 1 < _k_extensions))?;
+                super::ext_entry::ExtEntryForm::write_form_in(&_e, w, &super::ext_entry::ExtEntryOverrides::header_z(_i + 1 < _k_extensions))?;
             }
         }
-        super::ext_unit::ExtUnitWire::write_source(body, w)?;
+        super::ext_unit::ExtUnitForm::write_form(body, w)?;
         Ok(())
     }
 
     /// The bytes [`Self::write_default`] writes for `src` and `body`,
     /// counted with nothing written.
     #[doc(hidden)]
-    pub fn count_default<S: TransportOamEnvelopeSource + ?Sized, B: super::ext_unit::ExtUnitSource + ?Sized>(src: &S, tag: TransportOamUnknownTag, body: &B) -> usize {
+    pub fn count_default(src: &TransportOamEnvelopeParts<'_>, tag: TransportOamUnknownTag, body: &super::ext_unit::ExtUnitParts) -> usize {
         let mut _c = ::sce_forge_runtime::codec::CountSink::new();
         let Ok(()) = Self::write_default(src, tag, body, &mut _c);
         _c.len()
     }
 }
 
-impl<S: TransportOamSource + ?Sized> ::sce_forge_runtime::codec::SourceWrite<S> for TransportOamWire {
+impl<S: TransportOamForm + ?Sized> ::sce_forge_runtime::codec::SourceWrite<S> for TransportOamWire {
     type Error<E> = E;
 
     fn write<K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> where CodecError: From<K::Error> {
-        Self::write_source(src, w)
+        <S as TransportOamForm>::write_form(src, w)
     }
 }
 
 #[allow(dead_code)]
 impl TransportOamWire {
-    /// The size of the frame [`Self::encode_source`] writes for `src`, found
+    /// The size of the frame [`Self::encode_form`] writes for `src`, found
     /// with nothing written: the encode refuses no value, so neither does
     /// this. The result writes the frame into a window of exactly that size
     /// and cannot fail.
-    pub fn measure<S: TransportOamSource + ?Sized>(src: &S) -> ::sce_forge_runtime::codec::Measured<'_, Self, S> {
+    pub fn measure<S: TransportOamForm + ?Sized>(src: &S) -> ::sce_forge_runtime::codec::Measured<'_, Self, S> {
         let Ok(measured) = ::sce_forge_runtime::codec::measure(src);
         measured
     }
@@ -810,9 +970,9 @@ impl TransportOamWire {
     /// Write `src` into `window` in one pass and return the bytes it is, for a
     /// window as large as the caller can spare. On an error the window holds a
     /// prefix to discard; see [`::sce_forge_runtime::codec::write_window`].
-    pub fn write_window<S: TransportOamSource + ?Sized>(src: &S, window: &mut [u8]) -> Result<usize, CodecError> {
+    pub fn write_window<S: TransportOamForm + ?Sized>(src: &S, window: &mut [u8]) -> Result<usize, CodecError> {
         let mut sink = ::sce_forge_runtime::codec::SliceSink::new(window);
-        Self::write_source(src, &mut sink)?;
+        <S as TransportOamForm>::write_form(src, &mut sink)?;
         Ok(sink.position())
     }
 }
@@ -822,11 +982,79 @@ impl TransportOamWire {
 /// What a read of `TransportOamView` asks of the hook it shows each chain entry to
 /// (docs/adr/0171): a `ChainHook` of the entry of every chain the read reaches, this
 /// codec's and those of every codec it reads. Every type that is all of them is one,
-/// `()` among them.
+/// `()` among them. The view's table shows each entry it reads to the `ChainHook` of
+/// the entry's type, which the trait answers (docs/adr/0180, D4).
 #[allow(dead_code)]
-pub trait TransportOamHook<'f>: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entry::ExtEntryView<'f>> + super::ext_entry::ExtEntryHook<'f> + super::ext_unit::ExtUnitHook<'f> + super::ext_zint::ExtZintHook<'f> + super::ext_zbuf::ExtZbufHook<'f> {}
+pub trait TransportOamHook<'f>: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entry::ExtEntryView<'f>> + super::ext_entry::ExtEntryHook<'f> + super::ext_unit::ExtUnitHook<'f> + super::ext_zint::ExtZintHook<'f> + super::ext_zbuf::ExtZbufHook<'f> {
+    /// Whether the `ChainHook` of the type of `entry`, an entry the view's table
+    /// reads, judges the entries of a chain by what it admits; `None` for an entry
+    /// of a type no chain the read reaches holds.
+    #[doc(hidden)]
+    fn table_admits(&self, entry: &'static ::sce_forge_runtime::table::TableKey) -> Option<bool> {
+        if let Some(admits) = <Self as super::ext_entry::ExtEntryHook<'f>>::table_admits(self, entry) {
+            return Some(admits);
+        }
+        if let Some(admits) = <Self as super::ext_unit::ExtUnitHook<'f>>::table_admits(self, entry) {
+            return Some(admits);
+        }
+        if let Some(admits) = <Self as super::ext_zint::ExtZintHook<'f>>::table_admits(self, entry) {
+            return Some(admits);
+        }
+        if let Some(admits) = <Self as super::ext_zbuf::ExtZbufHook<'f>>::table_admits(self, entry) {
+            return Some(admits);
+        }
+        None
+    }
+
+    /// Show `entry`, an entry of the chain `site` the view's table read, to the
+    /// `ChainHook` of its type; `None` for an entry of a type no chain the read
+    /// reaches holds.
+    #[doc(hidden)]
+    fn show_table_entry(
+        &mut self,
+        site: ::sce_forge_runtime::codec::ChainSite,
+        bytes: &'f [u8],
+        entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
+    ) -> Option<Result<(), ::sce_forge_runtime::codec::EntryRefused>> {
+        if let Some(shown) = <Self as super::ext_entry::ExtEntryHook<'f>>::show_table_entry(self, site, bytes, entry) {
+            return Some(shown);
+        }
+        if let Some(shown) = <Self as super::ext_unit::ExtUnitHook<'f>>::show_table_entry(self, site, bytes, entry) {
+            return Some(shown);
+        }
+        if let Some(shown) = <Self as super::ext_zint::ExtZintHook<'f>>::show_table_entry(self, site, bytes, entry) {
+            return Some(shown);
+        }
+        if let Some(shown) = <Self as super::ext_zbuf::ExtZbufHook<'f>>::show_table_entry(self, site, bytes, entry) {
+            return Some(shown);
+        }
+        None
+    }
+}
 
 impl<'f, H: ?Sized> TransportOamHook<'f> for H where H: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entry::ExtEntryView<'f>> + super::ext_entry::ExtEntryHook<'f> + super::ext_unit::ExtUnitHook<'f> + super::ext_zint::ExtZintHook<'f> + super::ext_zbuf::ExtZbufHook<'f> {}
+
+/// A `TransportOamHook` as the hook the table of `TransportOamView` shows each chain entry to
+/// (docs/adr/0180, D4): each entry is shown to the `ChainHook` of its type, as the
+/// printed read shows it, and judged by what its chain admits where that hook reads
+/// as a participant.
+#[allow(dead_code)]
+pub struct TransportOamTableHook<'h, H: ?Sized>(pub &'h mut H);
+
+impl<'f, H: ?Sized + TransportOamHook<'f>> ::sce_forge_runtime::table::TableHook<'f> for TransportOamTableHook<'_, H> {
+    fn admits(&self, entry: &'static ::sce_forge_runtime::table::TableKey) -> bool {
+        <H as TransportOamHook<'f>>::table_admits(self.0, entry).unwrap_or(true)
+    }
+
+    fn entry(
+        &mut self,
+        site: ::sce_forge_runtime::codec::ChainSite,
+        bytes: &'f [u8],
+        entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
+    ) -> Result<(), ::sce_forge_runtime::codec::EntryRefused> {
+        <H as TransportOamHook<'f>>::show_table_entry(self.0, site, bytes, entry).unwrap_or(Ok(()))
+    }
+}
 
 /// How a list of `TransportOam` reads its entries when it carries nothing from one
 /// entry to the next: one walk for every such list of every codec.
@@ -874,14 +1102,15 @@ impl<'a> ::sce_forge_runtime::codec::EntryCarriers for TransportOamView<'a> {
 // are decoded once to check them, and a walk afterwards cannot fail.
 #[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq)]
+#[repr(C, u8)]
 pub enum TransportOamViewVariant<'a> {
-    CodecZenohExtUnit(ExtUnitView),
-    CodecZenohExtZint(ExtZintView),
-    CodecZenohExtZbuf(ExtZbufView<'a>),
+    CodecZenohExtUnit(ExtUnitView) = 0,
+    CodecZenohExtZint(ExtZintView) = 1,
+    CodecZenohExtZbuf(ExtZbufView<'a>) = 2,
     Default {
         tag: TransportOamUnknownTag,
         body: ExtUnitView,
-    },
+    } = 3,
 }
 
 impl<'a> Default for TransportOamViewVariant<'a> {
@@ -910,11 +1139,12 @@ static TRANSPORT_OAM_EXTENSIONS_SCAN: ::sce_forge_runtime::codec::ChainScanTable
     0,
 );
 #[allow(dead_code)]
+#[repr(C)]
 #[derive(Default, Debug, Clone, PartialEq)]
 pub struct TransportOamView<'a> {
     pub header: u8,
     pub id: u64,
-    pub extensions: Option<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>,
+    pub extensions: ::sce_forge_runtime::codec::Maybe<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>,
     pub body: TransportOamViewVariant<'a>,
 }
 
@@ -975,7 +1205,7 @@ impl<'a> TransportOamView<'a> {
         let extensions: Option<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>;
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
-            let _count = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, 0>(cursor, &TRANSPORT_OAM_EXTENSIONS_SCAN, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, &mut ());
+            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, _, 0>(cursor, &TRANSPORT_OAM_EXTENSIONS_SCAN, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, &mut ());
             extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
         } else {
             extensions = None;
@@ -997,7 +1227,7 @@ impl<'a> TransportOamView<'a> {
         Self {
             header,
             id,
-            extensions,
+            extensions: extensions.into(),
             body,
         }
 
@@ -1028,8 +1258,8 @@ impl<'a> TransportOamView<'a> {
     pub fn into_builder<D>(&self, _out: &mut TransportOamIn<::sce_forge_runtime::codec::Lent<'a, D>>) -> Result<(), CodecError> where D: TransportOamLentStorage {
         _out.header = self.header;
         _out.id = self.id;
-        match &self.extensions {
-            Some(_l) => _out.extensions.insert(Default::default()).refill(|_vec| {
+        match self.extensions.as_option() {
+            Some(_l) => _out.extensions.get_or_insert_with(::sce_forge_runtime::codec::Unfilled::unfilled).refill(|_vec| {
                     for _e in _l.iter() {
                         ::sce_forge_runtime::codec::SceList::try_push(_vec, Default::default())?;
                         if let Some(_slot) = ::sce_forge_runtime::codec::SceList::last_mut(_vec) {
@@ -1038,7 +1268,7 @@ impl<'a> TransportOamView<'a> {
                     }
                     Ok(())
                 })?,
-            None => _out.extensions = None,
+            None => _out.extensions = Default::default(),
         }
         match &self.body {
             TransportOamViewVariant::CodecZenohExtUnit(_b) => {
@@ -1080,7 +1310,7 @@ impl<'a> TransportOamView<'a> {
     /// from, so a frame `decode` accepted in a form that is not canonical is
     /// not passed on as it came.
     pub fn encode<S: SceSink>(&self, w: &mut S) -> Result<(), S::Error> {
-        TransportOamWire::encode_source(self, w)
+        TransportOamWire::encode_form(self, w)
     }
 
     /// Heap-backed convenience facade over [`Self::encode`], which refuses no
@@ -1228,7 +1458,7 @@ impl<'a, D> TransportOamIn<::sce_forge_runtime::codec::Lent<'a, D>> where D: Tra
         Ok(TransportOamOwned {
             header: self.header,
             id: self.id,
-            extensions: self.extensions.map(|_v| ::sce_forge_runtime::codec::try_collect_bounded(_v, |_e| _e.try_into_owned_in::<S>())).transpose()?,
+            extensions: self.extensions.into_option().map(|_v| ::sce_forge_runtime::codec::try_collect_bounded(_v, |_e| _e.try_into_owned_in::<S>())).transpose()?.into(),
             body: self.body.try_into_owned_in::<S>()?,
         })
     }
@@ -1268,9 +1498,9 @@ impl<S: TransportOamStorage> TransportOamOwned<S> {
     pub fn try_as_borrowed_into<'o>(&'o self, _out: &mut TransportOamIn<::sce_forge_runtime::codec::Lent<'o, S>>) -> Result<(), CodecError> {
         _out.header = self.header;
         _out.id = self.id;
-        match &self.extensions {
-            Some(_l) => _out.extensions.insert(Default::default()).refill(|_d| ::sce_forge_runtime::codec::try_project_bounded_into(_d, _l.inner(), |_e| Ok(_e.as_borrowed())))?,
-            None => _out.extensions = None,
+        match self.extensions.as_option() {
+            Some(_l) => _out.extensions.get_or_insert_with(::sce_forge_runtime::codec::Unfilled::unfilled).refill(|_d| ::sce_forge_runtime::codec::try_project_bounded_into(_d, _l.inner(), |_e| Ok(_e.as_borrowed())))?,
+            None => _out.extensions = Default::default(),
         }
         self.body.as_borrowed_into(&mut _out.body);
         Ok(())
@@ -1329,7 +1559,7 @@ impl<'a, D> TransportOamIn<::sce_forge_runtime::codec::Lent<'a, D>> where D: Tra
         Ok(TransportOamOwned {
             header: self.header,
             id: self.id,
-            extensions: self.extensions.map(|_v| ::sce_forge_runtime::codec::try_collect_bounded(_v, |_e| _e.try_into_owned_in_origin::<S>(origin))).transpose()?,
+            extensions: self.extensions.into_option().map(|_v| ::sce_forge_runtime::codec::try_collect_bounded(_v, |_e| _e.try_into_owned_in_origin::<S>(origin))).transpose()?.into(),
             body: self.body.try_into_owned_in_origin::<S>(origin)?,
         })
     }

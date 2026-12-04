@@ -128,8 +128,8 @@ mod tests {
         let sub = {
             let fired = fired.clone();
             session.declare_subscriber("demo/mc", SubscribeOptions::new(), move |sample| {
-                assert_eq!(sample.keyexpr(), "demo/mc");
-                assert_eq!(sample.payload(), b"loop-me");
+                assert_eq!(sample.keyexpr, "demo/mc");
+                assert_eq!(sample.payload, b"loop-me");
                 fired.fetch_add(1, Ordering::SeqCst);
             })
         };
@@ -196,8 +196,8 @@ mod tests {
         let sub = {
             let fired = fired.clone();
             session.declare_subscriber("demo/mc", SubscribeOptions::new(), move |sample| {
-                assert_eq!(sample.keyexpr(), "demo/mc");
-                assert_eq!(sample.payload(), b"wire-rx");
+                assert_eq!(sample.keyexpr, "demo/mc");
+                assert_eq!(sample.payload, b"wire-rx");
                 fired.fetch_add(1, Ordering::SeqCst);
             })
         };

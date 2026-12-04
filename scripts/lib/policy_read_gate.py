@@ -26,6 +26,9 @@ creator that is gone.
 Any of, outside a comment and a string literal:
 
   * `SessionPolicy::from_build()`, `SessionPolicy::defaults()`, `SessionPolicy::default()`;
+  * `SessionPolicy::of_original(..)` and `<Policy>::of_original(..)`: the snapshot or value an
+    ABI that stands in for an original opens at, which is the build's where the build states it
+    and the build default for every policy that original has no value of;
   * `<Policy>::default()` and `<Policy>::stated()` of a policy's value type;
   * `<SessionPolicy as Default>::default()` and the same of a value type;
   * a struct that derives `Default` and has a field of `SessionPolicy` or of a value type: its
@@ -148,8 +151,8 @@ def read_re(types: list[str]) -> re.Pattern[str]:
     alt = "|".join(re.escape(t) for t in types)
     default_of = r"<\s*(?:[\w:]*::)?(?:SessionPolicy|" + alt + r")\s+as\s+(?:[\w:]*::)?Default\s*>\s*::\s*default"
     return re.compile(
-        r"(?<![\w])SessionPolicy\s*::\s*(?:from_build|defaults|default)\s*\(\s*\)"
-        r"|(?<![\w])(?:" + alt + r")\s*::\s*(?:default|stated)\s*\(\s*\)"
+        r"(?<![\w])SessionPolicy\s*::\s*(?:(?:from_build|defaults|default)\s*\(\s*\)|of_original\s*\()"
+        r"|(?<![\w])(?:" + alt + r")\s*::\s*(?:(?:default|stated)\s*\(\s*\)|of_original\s*\()"
         r"|" + default_of + r"\s*\(\s*\)"
     )
 
@@ -424,6 +427,9 @@ def selftest() -> int:
                "pub fn arrayed() -> [u8; 2] {\n    let _ = SessionPolicy::defaults();\n    [0; 2]\n}\n"
                "pub fn generic<const N: usize>(s: &'static str) -> usize {\n"
                "    let _ = SessionPolicy::defaults();\n    N\n}\n"
+               "pub fn of_original() -> SessionPolicy {\n    SessionPolicy::of_original(\n"
+               "        Original::Zenoh,\n    )\n}\n"
+               "pub fn value_of_original() -> KeySet {\n    KeySet::of_original(Original::ZenohPico)\n}\n"
                "// SessionPolicy::from_build() in a comment is prose.\n"
                "pub fn quoted() -> &'static str {\n    \"SessionPolicy::from_build()\"\n}\n"
                "pub fn snapshot(p: &SessionPolicy) -> KeySet {\n    p.key_set()\n}\n"
@@ -452,6 +458,9 @@ def selftest() -> int:
             ("crates/a/src/lib.rs", "FOLD"),
             ("crates/a/src/lib.rs", "arrayed"),
             ("crates/a/src/lib.rs", "generic"),
+            # The snapshot or value of an original is the build's where the original has none.
+            ("crates/a/src/lib.rs", "of_original"),
+            ("crates/a/src/lib.rs", "value_of_original"),
             # A derived `Default` over a policy's type reads the build at the struct, a tuple
             # field included; a struct with no such field, or none derived, does not.
             ("crates/a/src/lib.rs", "Derived"),
@@ -473,6 +482,8 @@ def selftest() -> int:
             ("crates/a/src/lib.rs", "by_trait", "a creator"),
             ("crates/a/src/lib.rs", "by_type", "a creator"),
             ("crates/a/src/lib.rs", "generic", "a creator"),
+            ("crates/a/src/lib.rs", "of_original", "a creator"),
+            ("crates/a/src/lib.rs", "value_of_original", "a creator"),
             ("crates/a/src/lib.rs", "Derived", "a creator"),
             ("crates/a/src/lib.rs", "Wrapped", "a creator"),
             ("crates/a/src/lib.rs", "fill", "a creator"),

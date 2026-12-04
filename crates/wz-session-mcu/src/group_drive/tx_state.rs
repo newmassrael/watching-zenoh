@@ -1,37 +1,43 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! A multicast group's transmit state with what a group adds to it: the group's transmit state
-//! (`GroupTx`, the conduits, frame numbers and walk a unicast session sends with) over the group's
-//! driver, the quota its replies are admitted by, the drops it counts, and the JOIN that advertises
-//! its numbers. One body in every profile: the heap profile's stage shares it with the group's
-//! producers (`super::GroupTxStage`), and the group's pump holds it by value over a driver its
-//! holder lends the socket to (`super::GroupTransmit`).
+//! A multicast group's transmit state with what a group adds to it: the group's send place
+//! (`wz_session_core::group_send`, one batch buffer, each conduit's next number and the datagram
+//! the socket refused) over the group's driver, the quota its replies are admitted by, the drops it
+//! counts, and the JOIN that advertises its numbers. One body in every profile: a host that steps its group itself places it where it
+//! keeps the group's row and sends through it from its producers, and the group's pump holds it by
+//! value over a driver its holder lends the socket to (`super::GroupTransmit`).
 //!
 //! A reply (what the group's dispatch answers a member's interest, query or ask with, and what a
 //! pump's pull seam yields) is sent at once, with no wait, since it is answered inside the wait a
 //! sender of the group waits with. It is admitted while the group holds fewer replies than
-//! `MAX_MULTICAST_REPLIES`, the one a hold keeps out being the frame the driver holds; one past
+//! `MAX_MULTICAST_REPLIES`, the one a hold keeps out being the datagram the send place keeps; one past
 //! that, or one the socket had no room for, is dropped and counted apart from the session's own
 //! messages, which tells a deployment its declared limit is too small. No frame leaves ahead of
 //! the group's first JOIN: the first sent takes the JOIN out at once ahead of it.
 
-use core::mem::ManuallyDrop;
 use core::sync::atomic::Ordering;
 
+#[cfg(any(
+    feature = "codec-push",
+    feature = "codec-response",
+    feature = "codec-response-final",
+    feature = "liveliness-token"
+))]
+use wz_session_core::group_send::{conduit_of, GroupMessage};
+use wz_session_core::group_send::{GroupOffer, GroupSendCell, GroupSendPlace, GroupWire, Waited};
 use wz_session_core::limits::{MaxMulticastRepliesHeld, SessionLimits};
 use wz_session_core::link::SessionRuntime;
-use wz_session_core::multicast_join::{encode_join_into_slice, JOIN_MAX_BYTES};
+use wz_session_core::multicast_join::{encode_join_into_slice, JOIN_WRITTEN_MAX_BYTES};
 use wz_session_core::multicast_params::MulticastParams;
 #[cfg(feature = "transport-stats")]
 use wz_session_core::multicast_stats::MulticastStatsRecorder;
 use wz_session_core::qos::Priority;
 use wz_session_core::runtime_cell::{CountCell, FlagCell};
-use wz_session_core::session_init_params::{HeldDrop, TxQueueConf};
 use wz_session_core::sn::{mask_from_res, MulticastTxConduits};
 #[cfg(feature = "transport-stats")]
-use wz_session_core::stats::TransportStats;
-use wz_session_core::transport_tx::{GroupTx, GroupTxLimits};
+use wz_session_core::stats::{StatDrop, TransportStats};
+use wz_session_core::transport_tx::GroupTxLimits;
 #[cfg(any(
     feature = "codec-push",
     feature = "codec-response",
@@ -47,7 +53,7 @@ use wz_session_core::transport_tx::{OutboundMessage, TxCount};
 ))]
 use wz_session_core::tx_deadline::PushOutcome;
 
-use super::HeldFrame;
+use super::driver::GroupBatch;
 
 /// What a group's driver waits with when the group's socket has no room for a frame: the host
 /// runs its tasks, the socket is waited on, and the wait is spent on the host's clock.
@@ -66,65 +72,11 @@ pub trait GroupTxPace {
     fn ended(&self) -> bool;
 }
 
-/// What the group's pump reads of a transmit state, apart from the runtime and the driver it is
-/// made over: the pump is one body whatever the state's types.
-pub trait GroupTxAnswers {
-    /// Offer the frame the driver holds to the socket again, without waiting: whether it is still
-    /// refused.
-    fn offer_held(&self) -> bool;
-
-    /// Whether the driver holds a frame the socket refused.
-    fn holds(&self) -> bool;
-
-    /// How many frames a send the stack failed lost.
-    fn lost(&self) -> u32;
-
-    /// How many replies were dropped for want of a slot or of room on the socket.
-    fn dropped(&self) -> u32;
-
-    /// Write into `on` the next number of each conduit and channel, what the group's JOIN
-    /// advertises: the numbers the walk handed over, and on the lane of a frame the driver holds
-    /// that frame's own, so a member told them still takes it when it leaves.
-    fn advertised(&self, on: &mut MulticastTxConduits);
-
-    /// Hand `send` the group's JOIN as the state states it now: every conduit's open frame
-    /// handed to the driver first, so the JOIN advertises their numbers too, and the numbers
-    /// [`Self::advertised`] writes. `send` answers whether the JOIN left, and is not called where
-    /// the JOIN does not encode; the first that left lets the state's frames leave behind it.
-    /// Whether it left.
-    fn write_join(&self, send: &mut dyn FnMut(&[u8]) -> bool) -> bool;
-
-    /// Whether a reply would be admitted now.
-    fn has_reply_slot(&self) -> bool;
-
-    /// Send `message`, a reply lent for the call, at once: admitted by the quota, or dropped and
-    /// counted. An owned reply is handed as one
-    /// ([`with_send`](wz_session_core::owned_send::with_send)),
-    /// so this table of methods reaches no encoder of an owned message.
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "liveliness-token"
-    ))]
-    fn admit_reply(&self, message: &OutboundMessage<'_>);
-
-    /// Hand every conduit's open frame to the driver, keeping the batch window open.
-    #[cfg(feature = "transport-batching")]
-    fn batch_flush(&self);
-
-    /// The counters the group's sends are counted into, which its receives are counted into too.
-    #[cfg(feature = "transport-stats")]
-    fn stats(&self) -> &TransportStats;
-}
-
 /// A group's transmit state over the runtime `R` it is made in and the typed handle `D` on the
 /// driver it sends through.
 pub struct GroupTxCore<R: SessionRuntime, D> {
-    /// The transmit half, let go of by this state's drop before the driver, whatever the order
-    /// of the fields: the place it sends by may name a gate only the driver's hold keeps
-    /// ([`Self::placed`]).
-    pub(super) tx: ManuallyDrop<GroupTx<R>>,
+    /// The group's send place, one sender inside at a time.
+    place: GroupSendCell<R::Word, GroupBatch>,
     pub(super) driver: D,
     /// The group's own parameters, as its JOIN states them. A message's framing reads nothing of
     /// the batch, which the transport's datagram may cut (`Self::new`'s `framing`).
@@ -134,14 +86,9 @@ pub struct GroupTxCore<R: SessionRuntime, D> {
     quota: MaxMulticastRepliesHeld,
     /// What the state counts and tells of itself, read by holders that do not send through it.
     counts: GroupTxCounts<R>,
-}
-
-impl<R: SessionRuntime, D> Drop for GroupTxCore<R, D> {
-    fn drop(&mut self) {
-        // SAFETY: the transmit half is let go of here once, and nothing reads it after: the
-        // driver, which may keep the gate its place names (`Self::placed`), goes after it.
-        unsafe { ManuallyDrop::drop(&mut self.tx) }
-    }
+    /// The counters the group's sends are counted into, which its receives are counted into too.
+    #[cfg(feature = "transport-stats")]
+    stats: TransportStats,
 }
 
 /// What a group's transmit state counts and tells of itself in counts and a flag of its runtime's
@@ -155,7 +102,10 @@ pub struct GroupTxCounts<R: SessionRuntime> {
     dropped: R::Count,
     /// Whether a JOIN of the group left through this state, ahead of which no frame of it leaves.
     announced: R::Flag,
-    /// Whether the driver holds a frame the socket refused, as the state's last send left it.
+    /// How many datagrams a send the stack failed lost.
+    lost: R::Count,
+    /// Whether the send place keeps a datagram the socket refused, as the state's last send left it.
+    #[cfg(feature = "multicast-send-hold")]
     held: R::Flag,
 }
 
@@ -165,6 +115,8 @@ impl<R: SessionRuntime> Default for GroupTxCounts<R> {
             drops: core::array::from_fn(|_| R::Count::new(0)),
             dropped: R::Count::new(0),
             announced: R::Flag::new(false),
+            lost: R::Count::new(0),
+            #[cfg(feature = "multicast-send-hold")]
             held: R::Flag::new(false),
         }
     }
@@ -226,89 +178,88 @@ impl<R: SessionRuntime> GroupTxCounts<R> {
         self.announced.store(true, Ordering::Release);
     }
 
-    /// Whether the driver held a frame the socket refused as the state's last send left it: what a
-    /// holder that sends nothing reads to offer the frame again within a tick.
+    /// Whether the send place keeps a datagram the socket refused, as its last holder left it.
+    fn tell_held(&self, held: bool) {
+        #[cfg(feature = "multicast-send-hold")]
+        self.held.store(held, Ordering::Release);
+        #[cfg(not(feature = "multicast-send-hold"))]
+        let _ = held;
+    }
+
+    /// How many datagrams a send the stack failed lost.
+    pub fn lost(&self) -> u32 {
+        Self::count(&self.lost)
+    }
+
+    /// Whether the send place kept a datagram the socket refused as the state's last send left it:
+    /// what a holder that sends nothing reads to offer the datagram again within a tick. A build without
+    /// `multicast-send-hold` holds none.
     pub fn holds(&self) -> bool {
-        self.held.load(Ordering::Acquire)
+        #[cfg(feature = "multicast-send-hold")]
+        {
+            self.held.load(Ordering::Acquire)
+        }
+        #[cfg(not(feature = "multicast-send-hold"))]
+        {
+            false
+        }
     }
 }
 
-impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
-    /// The state of the group `params` describes, sending through `sink`, the driver `driver` is
-    /// a typed handle on: its conduits numbered from 0, its frames cut by the frame budget of
-    /// `framing` (the group's parameters cut to the transport's datagram, `params` itself where
-    /// the datagram carries the group's batch) and numbered on its ring, no chain refused for its
+impl<R: SessionRuntime, D: GroupWire> GroupTxCore<R, D> {
+    /// The state of the group `params` describes, sending through `driver`, its batch written
+    /// into `batch`: its conduits numbered from 0, its frames cut by the frame budget of `framing`
+    /// (the group's parameters cut to the transport's datagram, `params` itself where the
+    /// datagram carries the group's batch) and numbered on its ring, no chain refused for its
     /// length (a member's reassembly cap is its own), its replies held to the
-    /// `MAX_MULTICAST_REPLIES` of `limits`, and its JOIN stating `params`.
-    pub fn new(
-        sink: R::LinkSink,
+    /// `MAX_MULTICAST_REPLIES` of `limits`, and its JOIN stating `params`. A datagram the
+    /// socket refuses is kept for the next write where `holds` and the build keeps one
+    /// (`multicast-send-hold`), and waited on otherwise.
+    pub(super) fn new(
         driver: D,
+        batch: GroupBatch,
+        holds: bool,
         params: &MulticastParams,
         framing: &MulticastParams,
         limits: &SessionLimits,
     ) -> Self {
-        Self::of(
-            GroupTx::new(sink, 0, Self::tx_limits(framing)),
-            driver,
-            params,
-            limits,
-        )
-    }
-
-    /// [`Self::new`] over a link its holder placed already: `place`, the handle the state's
-    /// transmit half keeps on the link, and `driver`, the typed handle the state reads the driver
-    /// by, which keeps the link where its holder keeps it there (`TypedHold`): it goes after the
-    /// transmit half, which this state's drop lets go of first.
-    ///
-    /// # Safety
-    ///
-    /// `driver` keeps the gate `place` names where it lies until `driver` is dropped, as the
-    /// typed hold `wz_runtime_coop::owned_session::place_held` answers beside its place does: the
-    /// place counts nothing, and the state reads it until its transmit half goes.
-    pub unsafe fn placed(
-        place: R::LinkPlace,
-        driver: D,
-        params: &MulticastParams,
-        framing: &MulticastParams,
-        limits: &SessionLimits,
-    ) -> Self {
-        Self::of(
-            GroupTx::placed(place, 0, Self::tx_limits(framing)),
-            driver,
-            params,
-            limits,
-        )
-    }
-
-    /// The limits the group's transmit half is framed by: `framing`'s, a message behind a held
-    /// conduit dropped at once whatever the profile, as a sender of the group may share the host's
-    /// one thread with the holder, which is below it and cannot let go while it waits.
-    fn tx_limits(framing: &MulticastParams) -> GroupTxLimits {
-        GroupTxLimits {
-            tx_queue: TxQueueConf {
-                held_drop: HeldDrop::DropAtOnce,
-                ..framing.tx_queue
-            },
-            ..GroupTxLimits::of_group(framing)
-        }
-    }
-
-    /// The state over `tx`, its transmit half, and `driver`.
-    fn of(tx: GroupTx<R>, driver: D, params: &MulticastParams, limits: &SessionLimits) -> Self {
+        let holds = holds && cfg!(feature = "multicast-send-hold");
+        let place = GroupSendPlace::new(batch, GroupTxLimits::of_group(framing), holds);
         Self {
-            tx: ManuallyDrop::new(tx),
+            place: GroupSendCell::new(place),
             driver,
             params: params.clone(),
             quota: limits.max_multicast_replies_held(),
             counts: GroupTxCounts::default(),
+            #[cfg(feature = "transport-stats")]
+            stats: TransportStats::default(),
         }
     }
 
+    /// Run `f` on the send place and the socket as the place reaches it, where no other sender is
+    /// inside the place now: `None`, and `f` not run, where one is. The counts are told after
+    /// whether the place keeps a refused datagram.
+    pub(super) fn with_place<U>(
+        &self,
+        f: impl FnOnce(&mut GroupSendPlace<GroupBatch>, &TxWire<'_, R, D>) -> U,
+    ) -> Option<U> {
+        let wire = TxWire {
+            wire: &self.driver,
+            counts: &self.counts,
+            #[cfg(feature = "transport-stats")]
+            stats: &self.stats,
+        };
+        self.place.try_with(|place| {
+            let answer = f(place, &wire);
+            self.counts.tell_held(place.holds());
+            answer
+        })
+    }
+
     /// Start every conduit of the group at `initial_sn`, the origin stated for the group's link,
-    /// so its first JOIN states it (`GroupTx::start_at`). Called before the group's first beacon
-    /// and its first send.
+    /// so its first JOIN states it. Called before the group's first beacon and its first send.
     pub fn start_at(&self, initial_sn: u64) {
-        self.tx.start_at(initial_sn);
+        let _ = self.with_place(|place, _| place.start_at(initial_sn));
     }
 
     /// What the state counts and tells of itself, which a holder that sends nothing reads.
@@ -316,7 +267,7 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
         &self.counts
     }
 
-    /// The typed handle on the driver the state sends through.
+    /// The driver the state sends through.
     pub fn driver(&self) -> &D {
         &self.driver
     }
@@ -326,7 +277,7 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
     /// the group's session reads no input while this answers `true`.
     #[cfg(feature = "codec-push")]
     pub fn sending(&self) -> bool {
-        self.tx.sending()
+        self.place.busy()
     }
 
     /// How many messages of `priority` the session put on the group were dropped for want of
@@ -336,8 +287,8 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
     }
 
     /// Every message the group dropped before it took a frame number: the session's own of every
-    /// conduit and the replies. A frame the driver dropped once it had its number is the
-    /// transport's drop, counted once, where the walk's emit is told so (`transport-stats`).
+    /// conduit and the replies. A datagram the send place gave up once its frames had their
+    /// numbers is the transport's drop, counted once where it is given up (`transport-stats`).
     pub fn drops_total(&self) -> u32 {
         self.counts.drops_total()
     }
@@ -345,23 +296,13 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
     /// Open the batch window (zenoh-pico `zp_batch_start` on a multicast transport).
     #[cfg(feature = "transport-batching")]
     pub fn batch_start(&self) {
-        self.tx.batch_start();
+        let _ = self.with_place(|place, _| place.batch_start());
     }
 
-    /// Close the batch window and hand every conduit's open frame to the driver (zenoh-pico
-    /// `zp_batch_stop`).
+    /// Close the batch window and send what the batch holds (zenoh-pico `zp_batch_stop`).
     #[cfg(feature = "transport-batching")]
     pub fn batch_stop(&self) {
-        self.tx.batch_stop();
-        self.note_held();
-    }
-
-    /// Tell the counts whether the driver holds a frame the socket refused, after a send that may
-    /// have changed it.
-    pub(super) fn note_held(&self) {
-        self.counts
-            .held
-            .store(self.driver.holds(), Ordering::Release);
+        let _ = self.with_place(|place, wire| place.batch_stop(wire));
     }
 
     /// Whether a JOIN of the group left through this state: its holder's beacon, or one sent
@@ -387,25 +328,47 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
     }
 
     /// The group's JOIN offered to the socket now, with no wait and held nowhere: whether it left.
+    /// What a holder sends ahead of its answers to a member, as zenoh-pico pushes a JOIN before it
+    /// answers a member's interest (`vendor/zenoh-pico/src/session/interest.c` @
+    /// `// Push a join in case it's a new node`): a member that has not admitted the session yet
+    /// admits it from the JOIN, and so takes the answers behind it. One that did not leave is the
+    /// holder's to owe its next step.
     #[cfg(any(
         feature = "codec-push",
         feature = "codec-response",
         feature = "codec-response-final",
         feature = "liveliness-token"
     ))]
-    pub(super) fn join_at_once(&self) -> bool {
-        // A socket that still refuses a frame the driver holds has no room for the JOIN either.
-        if GroupTxAnswers::offer_held(self) {
-            return false;
-        }
-        self.write_join(&mut |join| {
-            let sent = self.driver.send_unframed(join);
-            #[cfg(feature = "transport-stats")]
-            if sent {
-                self.tx.stats().datagram_sent(join.len(), 1);
+    pub fn join_at_once(&self) -> bool {
+        let left = self.with_place(|place, wire| {
+            // What the batch holds leaves ahead of the JOIN, which states the numbers past it; a
+            // socket that still refuses what the place keeps has no room for the JOIN either.
+            place.flush(wire);
+            if place.holds() {
+                return false;
             }
-            sent
-        })
+            let mut beacon = [0u8; JOIN_WRITTEN_MAX_BYTES];
+            self.encode_join(place, &mut beacon)
+                .is_some_and(|join| place.send_unframed(wire, join))
+        });
+        let left = left.unwrap_or(false);
+        if left {
+            self.counts.tell_announced();
+        }
+        left
+    }
+
+    /// The group's JOIN, written into `beacon` from the numbers `place` states now: `None` where
+    /// it does not encode.
+    fn encode_join<'b>(
+        &self,
+        place: &GroupSendPlace<GroupBatch>,
+        beacon: &'b mut [u8; JOIN_WRITTEN_MAX_BYTES],
+    ) -> Option<&'b [u8]> {
+        let mut written = MulticastTxConduits::new(mask_from_res(self.params.seq_num_res));
+        place.advertise(&mut written);
+        let len = encode_join_into_slice(&self.params, &written, beacon).ok()?;
+        beacon.get(..len)
     }
 
     /// One network message of `count`'s class sent, counted on the band of the conduit `conduit`
@@ -418,7 +381,7 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
     ))]
     pub(super) fn count_sent(&self, conduit: Priority, count: &TxCount) {
         #[cfg(feature = "transport-stats")]
-        self.tx.stats().network_message_sent(conduit, count);
+        self.stats.network_message_sent(conduit, count);
         #[cfg(not(feature = "transport-stats"))]
         let _ = (conduit, count);
     }
@@ -434,12 +397,12 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
         self.counts.count_drop(conduit);
     }
 
-    /// Whether a reply is admitted now: the replies the group holds, the frame the driver holds
-    /// among them, and this one, within the quota.
+    /// Whether a reply is admitted now: the replies the group holds, the datagram the send place
+    /// keeps among them, and this one, within the quota.
     fn reply_slot(&self) -> bool {
         self.quota
             .get()
-            .admits(usize::from(self.driver.holds()).saturating_add(1))
+            .admits(usize::from(self.holds()).saturating_add(1))
     }
 
     /// Send `message`, a reply whose body `body` writes, at once: counted as `count` says once
@@ -461,67 +424,64 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
             self.counts.count_reply_drop();
             return;
         }
-        let conduit = self.tx.conduit_of(message.conduit.priority);
-        match self.tx.send_at_once(message, body) {
-            Ok(PushOutcome::Pushed) => self.count_sent(conduit, &count),
-            Ok(PushOutcome::Congested | PushOutcome::Held) => {
+        let conduit = conduit_of(self.params.is_qos, message.conduit.priority);
+        let sent = self
+            .with_place(|place, wire| place.push_at_once(wire, GroupMessage::of(&message), body));
+        match sent {
+            Some(Ok(PushOutcome::Pushed)) => self.count_sent(conduit, &count),
+            Some(Ok(PushOutcome::Congested | PushOutcome::Held)) | None => {
                 self.counts.count_reply_drop();
             }
-            Ok(PushOutcome::Refused(_)) | Err(_) => {}
+            Some(Ok(PushOutcome::Refused(_)) | Err(_)) => {}
         }
-        self.note_held();
     }
 }
 
-impl<R: SessionRuntime, D: HeldFrame> GroupTxAnswers for GroupTxCore<R, D> {
-    fn offer_held(&self) -> bool {
-        let refused = self.driver.offer_held();
-        self.note_held();
-        refused
+impl<R: SessionRuntime, D: GroupWire> GroupTxCore<R, D> {
+    /// Offer the datagram the send place keeps to the socket again, without waiting: whether it is
+    /// still refused. A build without `multicast-send-hold` keeps none, and so offers none.
+    pub fn offer_held(&self) -> bool {
+        self.with_place(|place, wire| place.offer_held(wire))
+            .unwrap_or_else(|| self.counts.holds())
     }
 
-    fn holds(&self) -> bool {
-        self.driver.holds()
+    /// Whether the send place keeps a datagram the socket refused. A build without
+    /// `multicast-send-hold` keeps none.
+    pub fn holds(&self) -> bool {
+        self.counts.holds()
     }
 
-    fn lost(&self) -> u32 {
-        self.driver.lost()
+    /// How many datagrams a send the stack failed lost.
+    pub fn lost(&self) -> u32 {
+        self.counts.lost()
     }
 
-    fn dropped(&self) -> u32 {
+    /// How many replies were dropped for want of a slot or of room.
+    pub fn dropped(&self) -> u32 {
         self.counts.dropped()
     }
 
-    fn advertised(&self, on: &mut MulticastTxConduits) {
-        for wire in 0..Priority::NUM {
-            let priority = Priority::from_wire(wire as u8);
-            for reliable in [true, false] {
-                on.set_next(priority, reliable, self.tx.next_sn(priority, reliable));
-            }
-        }
-        #[cfg(feature = "multicast-send-hold")]
-        self.driver.held_lanes(&mut |lane| {
-            on.set_next(
-                lane.priority,
-                lane.reliable,
-                wz_session_core::sn::from_wire(lane.sn),
-            );
-        });
+    /// Write into `on` the next number of each conduit and channel the group's JOIN states (each
+    /// priority's where the group carries priorities, the default conduit's otherwise,
+    /// `MulticastTxConduits::take_next`): the numbers the place handed out, and on the lane of the
+    /// frame its batch still holds that frame's own, so a member told them still takes it when it
+    /// leaves. Nothing is written while a sender is inside the place.
+    pub fn advertised(&self, on: &mut MulticastTxConduits) {
+        let _ = self.with_place(|place, _| place.advertise(on));
     }
 
-    fn write_join(&self, send: &mut dyn FnMut(&[u8]) -> bool) -> bool {
-        #[cfg(feature = "transport-batching")]
-        {
-            self.tx.batch_flush();
-            self.note_held();
-        }
-        let mut written = MulticastTxConduits::new(mask_from_res(self.params.seq_num_res));
-        self.advertised(&mut written);
-        let mut beacon = [0u8; JOIN_MAX_BYTES];
-        let Some(join) = encode_join_into_slice(&self.params, &written, &mut beacon)
-            .ok()
-            .and_then(|len| beacon.get(..len))
-        else {
+    /// Hand `send` the group's JOIN as the state states it now: what the batch holds sent first,
+    /// so the JOIN advertises the numbers past it, and the numbers [`Self::advertised`] writes.
+    /// `send` answers whether the JOIN left, and is not called where the JOIN does not encode or
+    /// a sender is inside the place; the first that left lets the state's frames leave behind it.
+    /// Whether it left.
+    pub fn write_join(&self, send: &mut dyn FnMut(&[u8]) -> bool) -> bool {
+        let mut beacon = [0u8; JOIN_WRITTEN_MAX_BYTES];
+        let len = self.with_place(|place, wire| {
+            place.flush(wire);
+            self.encode_join(place, &mut beacon).map(<[u8]>::len)
+        });
+        let Some(join) = len.flatten().and_then(|len| beacon.get(..len)) else {
             return false;
         };
         let left = send(join);
@@ -531,28 +491,71 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxAnswers for GroupTxCore<R, D> {
         left
     }
 
-    fn has_reply_slot(&self) -> bool {
+    /// Whether a reply would be admitted now.
+    pub fn has_reply_slot(&self) -> bool {
         self.reply_slot()
     }
 
+    /// Send `message`, a reply lent for the call, at once: admitted by the quota, or dropped and
+    /// counted.
     #[cfg(any(
         feature = "codec-push",
         feature = "codec-response",
         feature = "codec-response-final",
         feature = "liveliness-token"
     ))]
-    fn admit_reply(&self, message: &OutboundMessage<'_>) {
+    pub fn admit_reply(&self, message: &OutboundMessage<'_>) {
         self.admit_reply_body(message.outbound, message.body, message.count);
     }
 
+    /// Hand every conduit's open frame to the driver, keeping the batch window open (zenoh-pico
+    /// `zp_batch_flush`).
     #[cfg(feature = "transport-batching")]
-    fn batch_flush(&self) {
-        self.tx.batch_flush();
-        self.note_held();
+    pub fn batch_flush(&self) {
+        let _ = self.with_place(|place, wire| place.flush(wire));
     }
 
+    /// The counters the group's sends are counted into, which its receives are counted into too.
     #[cfg(feature = "transport-stats")]
-    fn stats(&self) -> &TransportStats {
-        self.tx.stats()
+    pub fn stats(&self) -> &TransportStats {
+        &self.stats
+    }
+}
+
+/// The group's socket as its send place reaches it, counted: a datagram the socket took, one it
+/// gave up, and one the stack failed, where the transmit state counts them.
+pub(super) struct TxWire<'a, R: SessionRuntime, W> {
+    wire: &'a W,
+    counts: &'a GroupTxCounts<R>,
+    #[cfg(feature = "transport-stats")]
+    stats: &'a TransportStats,
+}
+
+impl<R: SessionRuntime, W: GroupWire> GroupWire for TxWire<'_, R, W> {
+    fn offer(&self, datagram: &[u8]) -> GroupOffer {
+        let offered = self.wire.offer(datagram);
+        #[cfg(feature = "transport-stats")]
+        if offered == GroupOffer::Sent {
+            self.stats.datagram_sent(datagram.len(), 1);
+        }
+        if offered == GroupOffer::Failed {
+            self.counts.lost.add_one(Ordering::Relaxed);
+        }
+        offered
+    }
+
+    fn wait_room(&self, wait_us: u64) -> Waited {
+        self.wire.wait_room(wait_us)
+    }
+
+    fn ended(&self) -> bool {
+        self.wire.ended()
+    }
+
+    fn gave_up(&self, bytes: usize) {
+        #[cfg(feature = "transport-stats")]
+        self.stats.inc_tx_drop(StatDrop::Transport, 1, bytes);
+        #[cfg(not(feature = "transport-stats"))]
+        let _ = bytes;
     }
 }

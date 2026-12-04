@@ -37,7 +37,7 @@ use wz_session_core::session_tables::{KeyexprHandle, KeyexprRef};
 use wz_session_core::session_zid::SessionZid;
 use wz_session_core::wire_id::EntityId;
 
-use crate::cancellation::CancellableFan;
+use crate::cancellation::TokenRef;
 use crate::decl_watch::{DeclPlane, DeclWatchId, DeclWatchKey, DeclWatchSink};
 use crate::declare_request::{
     DeclareRefusal, DeclareRequest, DeclaredFiltered, EntityOrder, FilterOrder, FilteredRequest,
@@ -203,7 +203,13 @@ pub enum GetOf<'a, 'o> {
 /// declared on it (a publisher, a subscriber, a declared key expression each hold it), and the
 /// C program may call in from any thread. Releases run outside the engine's locks, so a C
 /// `drop(context)` reached from one may re-enter the session.
-pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
+///
+/// Whether the calling thread is inside a callback of the session is the engine's to answer
+/// ([`crate::EngineDeliveries`]), for every wait a door makes on the session's own calls: a
+/// callback of another session is no delivery of this one, so a wait made inside it waits.
+pub trait SessionEngine:
+    KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync + 'static
+{
     /// Whether the session has been closed. Every operation after that answers as a closed
     /// session does: nothing is sent and nothing is declared.
     fn is_closed(&self) -> bool;
@@ -604,6 +610,19 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
         false
     }
 
+    /// Return once every let-go this engine owes has run: what it deferred
+    /// ([`Self::defer_let_go`]), and a row it took out of its tables whose call or drop is still
+    /// to come on another thread (a get its deadline retired while its last call runs). What an
+    /// undeclaration made through the engine calls last, after its retractions, so it returns
+    /// after the program's drops they lead to, as zenoh-pico's undeclare returns after its
+    /// closure's dropper (`_z_sync_group_wait`). At once from inside a delivery of this engine
+    /// ([`crate::EngineDeliveries::delivers_here`]), where the delivery runs them as it returns,
+    /// as [`Self::undeclare_entity`] returns there. It may wait for the let-goes of other
+    /// entities as well, never longer than the calls on other threads they wait on. The provided
+    /// answer returns at once, for an engine that owes none: each let-go runs where its last
+    /// holder lets it go, and each holder is joined by the undeclaration that lets it go.
+    fn join_let_gos(&self) {}
+
     /// [`Self::undeclare_entity`], returning at once: a call of the entity's callback in flight
     /// on another thread runs to its end, and the callback is let go of as that call ends, as
     /// zenoh's undeclare returns unless it is asked to wait for the callbacks
@@ -972,11 +991,11 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     /// to: the engine drops it once, when the get is over, which is once its last leg ended and its
     /// issue returned, or within this call for a get that reached nobody or was refused; a get is
     /// over exactly when its callback is dropped. An engine that holds a callback per leg (a query
-    /// asked of each face apart) counts its legs itself, as what holds the one. `fan`, when the get
-    /// can be cancelled, has the engine attached as what ends the get it names
-    /// ([`CancellableFan::attach`]), and a fan cancelled while the legs are issued stops the
-    /// issuing. The engine reads `fan` only while it holds `callback`, so the caller may keep the
-    /// fan where the callback's drop lets it go.
+    /// asked of each face apart) counts its legs itself, as what holds the one. `token`, when the
+    /// get can be cancelled, is what cancels it: the engine registers the get's fan on it before
+    /// the get's first leg is asked, keeps the fan with the get's own record, and lets it go after
+    /// the callback, so the token's cancel returns once the callback is dropped. A token whose
+    /// cancel started already refuses the get ([`Refusal::Cancelled`]), nothing asked.
     ///
     /// The number of legs issued, `0` for a get that reached nobody (its destination admits
     /// nobody, or no link is up), which is over at once. A refused get issued no leg and sent
@@ -992,10 +1011,10 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     fn get(
         &self,
         ask: GetAsk<'_, '_>,
-        fan: Option<&CancellableFan>,
+        token: Option<TokenRef>,
         callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
-        let _ = (ask, fan, callback);
+        let _ = (ask, token, callback);
         Err(Refusal::NotBuilt)
     }
 
@@ -1008,11 +1027,11 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
         &self,
         filter: FilterId,
         ask: GetAsk<'_, '_>,
-        fan: Option<&CancellableFan>,
+        token: Option<TokenRef>,
         callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
         let _ = filter;
-        self.get(ask, fan, callback)
+        self.get(ask, token, callback)
     }
 
     /// Whether this engine tells each get's callback how its get ended
@@ -1084,12 +1103,12 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
         wire: &WireKey,
         opts: &QueryOptionsOf<'_>,
         value: wz_session_core::extshm::ShmSendHandle,
-        fan: Option<&CancellableFan>,
+        token: Option<TokenRef>,
         callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
         let opts = opts.clone().with_payload_lent(value.bytes());
         let of = GetOf::Query(&opts);
-        self.get(GetAsk { keyexpr, wire, of }, fan, callback)
+        self.get(GetAsk { keyexpr, wire, of }, token, callback)
     }
 
     // The operations below state a set of links (policy `entity-link-restriction`), which each
@@ -1238,11 +1257,11 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
         &self,
         ask: GetAsk<'_, '_>,
         links: LinkRestriction,
-        fan: Option<&CancellableFan>,
+        token: Option<TokenRef>,
         callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
         LinksNotHonoured::unless_unrestricted(links)?;
-        self.get(ask, fan, callback)
+        self.get(ask, token, callback)
     }
 }
 

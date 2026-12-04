@@ -495,6 +495,8 @@ unsafe fn advanced_publisher_options<'a>(
         links: wz_session_core::link_restriction::LinkRestriction::Any,
         // The options state no reading; the door gives the one its session's policy gives.
         time_grammar: false,
+        // The options state no gate; the door gives the one its session holds.
+        key_gate: wz_session_core::session_init_params::OutboundKeyGate::AsHeld,
     };
     // R2485 — NONE is what a publisher with neither switch gets, and pico spells
     // that rule in one place: `vendor/zenoh-pico/src/api/advanced_publisher.c` @
@@ -553,8 +555,8 @@ unsafe fn advanced_publisher_options<'a>(
 /// declares one: what can be refused without a declaration first; then the publisher, declared
 /// before the place is written, so a refused declaration leaves the place unwritten and the slot
 /// gives it back (refused: an `@adv` key no peer could take is the caller's key,
-/// `Z_EINVAL`; a ring of cached samples with no room for a record, the full room's code,
-/// `Z_ERR_SYSTEM_OUT_OF_MEMORY`; a declaration refused, `Z_ERR_GENERIC`); then the rest of the
+/// `Z_EINVAL` where the session's outbound key gate judges keys; a ring of cached samples with no
+/// room for a record, the full room's code, `Z_ERR_SYSTEM_OUT_OF_MEMORY`; a declaration refused, `Z_ERR_GENERIC`); then the rest of the
 /// block where it lies, as its cache's queryable and its heartbeat's job keep the place. Refused
 /// part way, what stood is retracted and the place let go of. Answers the state, bound where it
 /// lies.
@@ -699,6 +701,7 @@ pub(crate) unsafe fn declare_advanced_publisher(
         // The cache reads a query's `_time` as its session's policy says.
         let block_options = BlockOptions {
             time_grammar: handle.ext.time_grammar,
+            key_gate: handle.ext.key_gate(),
             ..advanced_publisher_options(options)
         };
         // The set its session's config gives the publisher's key, which every part of it takes.
@@ -1301,10 +1304,7 @@ unsafe fn hand_adv_sample(context: *mut c_void, sample: Delivery<'_>) {
     let kept = unsafe {
         &*crate::object_slot::kept_at::<AdvSubState, AdvSubKept>(context.cast::<AdvSubState>())
     };
-    crate::pubsub::hand_sample(
-        &kept.sample.closure,
-        &wz_session_core::sink::SampleRef::of(sample.view()),
-    );
+    crate::pubsub::hand_sample(&kept.sample.closure, &sample.view());
 }
 
 /// The host let go of the sample callback, after its last call: the C closure is taken out of the
@@ -1322,8 +1322,9 @@ unsafe fn let_go_adv_sample(context: *mut c_void) {
 }
 
 /// The scope the column's hand-outs call the program's miss callbacks in: inside one of the
-/// program's callbacks, as each of zenoh-pico's is, so an undeclare made from inside one does not
-/// wait for itself.
+/// program's callbacks, as each of zenoh-pico's is, for a question that names no session. Whether
+/// a retraction made inside one waits is its session's to say (`retract_for`): the engine runs
+/// the hand-out as one of its deliveries.
 fn in_callback_scope(tell: &mut dyn FnMut()) {
     crate::ffi::InCallback::run(tell);
 }
@@ -1660,9 +1661,9 @@ unsafe fn give_back_core(context: *mut c_void) {
 /// go of its sample callback after the last call; every miss listener it owns, background and
 /// handled, is retracted, as zenoh-pico clears its miss handlers at the undeclare; the release
 /// waits for the closures still running (pico's `_z_sync_group_wait`) unless it is made from
-/// inside a callback, where without `advanced-miss-self-retract` (the capability, or its policy
-/// on the session) it waits for the listener rows' lock as zenoh-pico's waits for its
-/// subscriber's; and the place goes back with the last of the handle, the listeners' handles and
+/// inside a callback of the subscriber's own session, where without `advanced-miss-self-retract`
+/// (the capability, or its policy on the session) it waits for the listener rows' lock as
+/// zenoh-pico's waits for its subscriber's; and the place goes back with the last of the handle, the listeners' handles and
 /// the closures. Answers what the undeclarations of its subscriptions found
 /// (`EngineSubscriber::undeclare`).
 ///
@@ -1672,13 +1673,11 @@ unsafe fn free_advanced_subscriber(state: *mut AdvSubState) -> wz_capi_port::Ret
     // The listeners first, while their subscription names them, with this release's wait: the
     // subscriber's own retraction of them after waits for none.
     if let (Some(rows), Some(owner)) = (listener_rows(state), owner_of(state)) {
-        #[cfg(feature = "advanced-miss-self-retract")]
-        rows.retract_owner(owner, !crate::ffi::InCallback::here());
-        #[cfg(not(feature = "advanced-miss-self-retract"))]
-        rows.retract_owner(owner);
+        rows.retract_owner_for(owner, EngineHold::as_ref(place_engine(state)));
     }
+    // The undeclaration joins the engine's let-goes last, so the closures it let go of were
+    // dropped when it returns.
     let found = (*state).subscriber.assume_init_read().undeclare();
-    crate::object_slot::closures_of::<AdvSubState, AdvSubKept>(state).wait_none();
     retire_state(state);
     found
 }
@@ -1951,16 +1950,13 @@ pub unsafe extern "C" fn ze_undeclare_sample_miss_listener(
             let state = handle.cast::<AdvSubState>();
             // A live listener's handle is a keep of its subscriber's place parted into its word
             // (`KeptIn::into_place`), taken back once, here, and let go of after its row is
-            // retracted: outside a callback the retraction returns when no call runs its closure
-            // and its `drop(context)` has run, so the engine of the rows stands until then. A row
-            // its subscriber's undeclare retracted first is named by nothing now, and nothing
-            // happens.
+            // retracted: outside a callback of its session the retraction returns when no call
+            // runs its closure and its `drop(context)` has run, so the engine of the rows stands
+            // until then. A row its subscriber's undeclare retracted first is named by nothing
+            // now, and nothing happens.
             let kept = crate::object_slot::adopt_keep::<AdvSubState, AdvSubKept>(state);
             if let Some(rows) = listener_rows(state) {
-                #[cfg(feature = "advanced-miss-self-retract")]
-                rows.retract(row_of(row), !crate::ffi::InCallback::here());
-                #[cfg(not(feature = "advanced-miss-self-retract"))]
-                rows.retract(row_of(row));
+                rows.retract_for(row_of(row), EngineHold::as_ref(place_engine(state)));
             }
             drop(kept);
             (*listener)._this = ze_owned_sample_miss_listener_t::null_value();
@@ -3688,6 +3684,69 @@ mod tests {
         drop(engine);
         // SAFETY: the session is live and owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
+    /// The `@adv` key a publisher's metadata ends is judged by its session's outbound key gate,
+    /// as the publisher's own key is: a key a zenoh-pico peer's canonizer aborts on is refused with
+    /// nothing declared where the gate judges keys (`outbound-key-canon`, under the session's
+    /// policy), and declared as zenoh-pico declares it where it judges none. Turned red by a
+    /// judgement of the `@adv` key that reads no gate (`advanced_block.rs`, `Block::begin`), or
+    /// by one that reads none of it.
+    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[test]
+    fn an_adv_key_a_peer_aborts_on_is_refused_only_by_the_gate() {
+        use crate::session::{
+            listening_on_loopback, z_session_drop, z_session_loan, z_session_move,
+        };
+
+        let mut session = listening_on_loopback();
+        // SAFETY: views are plain data, the texts live C strings, and the options are written by
+        // their default before they are read; every pointer handed over lives through the call.
+        unsafe {
+            let loaned = z_session_loan(&session);
+            let mut key: crate::abi::z_view_keyexpr_t = core::mem::zeroed();
+            let mut meta: crate::abi::z_view_keyexpr_t = core::mem::zeroed();
+            assert_eq!(
+                crate::keyexpr::z_view_keyexpr_from_str(&mut key, c"demo/adv/meta".as_ptr()),
+                Z_OK
+            );
+            // In canon form, so the view takes it; the canonizer of a zenoh-pico peer aborts on a
+            // key that ends with it.
+            assert_eq!(
+                crate::keyexpr::z_view_keyexpr_from_str(&mut meta, c"**/c/*".as_ptr()),
+                Z_OK
+            );
+            let mut options = core::mem::MaybeUninit::<ze_advanced_publisher_options_t>::uninit();
+            ze_advanced_publisher_options_default(options.as_mut_ptr());
+            let mut options = options.assume_init();
+            options.publisher_detection = true;
+            options.publisher_detection_metadata = crate::keyexpr::z_view_keyexpr_loan(&meta);
+            let judges = crate::session::session_handle(loaned)
+                .expect("a live session")
+                .ext
+                .key_gate()
+                .judges();
+            let mut publisher = ze_owned_advanced_publisher_t::null_value();
+            let code = ze_declare_advanced_publisher(
+                loaned,
+                &mut publisher,
+                crate::keyexpr::z_view_keyexpr_loan(&key),
+                &options,
+            );
+            if judges {
+                assert_eq!(code, Z_EINVAL);
+                assert!(
+                    publisher.handle.is_null(),
+                    "a refused publisher hands nothing back"
+                );
+            } else {
+                assert_eq!(code, Z_OK);
+                let code =
+                    ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher));
+                assert_eq!(code, Z_OK);
+            }
+            z_session_drop(z_session_move(&mut session));
+        }
     }
 
     /// A cached advanced publisher's cache is data of its place, which the cache's queryable keeps

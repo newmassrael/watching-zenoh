@@ -22,8 +22,8 @@ fn keyexpr(suffix: &'static str) -> wz_codecs::lent::Wireexpr<'static> {
     wz_codecs::lent::Wireexpr {
         body: wz_codecs::lent::WireexprVariant::WireexprLocal(wz_codecs::lent::WireexprLocal {
             id: 0,
-            suffix_len: Some(suffix.len() as u64),
-            suffix: Some(wz_codecs::Bounded::new(suffix).unwrap()),
+            suffix_len: Some(suffix.len() as u64).into(),
+            suffix: Some(wz_codecs::Text::try_from(suffix).unwrap()).into(),
         }),
     }
 }
@@ -43,10 +43,10 @@ fn reply(request_id: u32, suffix: &'static str, payload: &'static [u8]) -> Vec<u
         keyexpr: keyexpr(suffix),
         body: wz_codecs::lent::ResponseVariant::CodecZenohReply(wz_codecs::lent::Reply {
             body: wz_codecs::lent::ReplyVariant::CodecZenohMsgPut(wz_codecs::lent::MsgPut {
-                payload_len: Some(payload.len() as u64),
+                payload_len: Some(payload.len() as u64).into(),
                 extensions_has_0x12: wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 {
                     extensions: None,
-                    payload: wz_codecs::Bounded::new(payload).unwrap(),
+                    payload: wz_codecs::Bytes::try_from(payload).unwrap(),
                 },
                 ..Default::default()
             }),
@@ -75,10 +75,10 @@ fn push(suffix: &'static str, payload: &'static [u8]) -> Vec<u8> {
         header: wz_codecs::lent::Push::default().header | wz_codecs::wire_const::FLAG_N_N,
         keyexpr: keyexpr(suffix),
         body: wz_codecs::lent::PushVariant::CodecZenohMsgPut(wz_codecs::lent::MsgPut {
-            payload_len: Some(payload.len() as u64),
+            payload_len: Some(payload.len() as u64).into(),
             extensions_has_0x12: wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 {
                 extensions: None,
-                payload: wz_codecs::Bounded::new(payload).unwrap(),
+                payload: wz_codecs::Bytes::try_from(payload).unwrap(),
             },
             ..Default::default()
         }),
@@ -202,7 +202,7 @@ fn declare_kexpr(id: u64, base: &'static str) -> Vec<u8> {
                 | wz_session_core::wire_const::FLAG_D_N,
             id,
             keyexpr: keyexpr(base),
-            extensions: None,
+            extensions: Default::default(),
         }),
         ..Default::default()
     }
@@ -217,16 +217,16 @@ fn aliased_reply(request_id: u32, id: u16, payload: &'static [u8]) -> Vec<u8> {
         keyexpr: wz_codecs::lent::Wireexpr {
             body: wz_codecs::lent::WireexprVariant::WireexprLocal(wz_codecs::lent::WireexprLocal {
                 id,
-                suffix_len: None,
-                suffix: None,
+                suffix_len: Default::default(),
+                suffix: Default::default(),
             }),
         },
         body: wz_codecs::lent::ResponseVariant::CodecZenohReply(wz_codecs::lent::Reply {
             body: wz_codecs::lent::ReplyVariant::CodecZenohMsgPut(wz_codecs::lent::MsgPut {
-                payload_len: Some(payload.len() as u64),
+                payload_len: Some(payload.len() as u64).into(),
                 extensions_has_0x12: wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 {
                     extensions: None,
-                    payload: wz_codecs::Bounded::new(payload).unwrap(),
+                    payload: wz_codecs::Bytes::try_from(payload).unwrap(),
                 },
                 ..Default::default()
             }),

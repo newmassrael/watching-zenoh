@@ -58,9 +58,7 @@ pub use crate::entity_kind::{
     zext_entity_kind_t, ZEXT_ENTITY_LIVELINESS_TOKEN, ZEXT_ENTITY_QUERYABLE, ZEXT_ENTITY_SUBSCRIBER,
 };
 use crate::ffi::{catch, guarded, CClosure, InCallback};
-use crate::object_slot::{
-    closures_of, count_in_entity, kept_at, retire_entity, Answering, Kind, Slot,
-};
+use crate::object_slot::{count_in_entity, kept_at, retire_entity, Answering, Kind, Slot};
 use crate::refusal::{refusal_code, Door};
 use crate::result::{
     ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
@@ -492,7 +490,6 @@ pub unsafe extern "C" fn zext_undeclare_declaration_listener(
             crate::session::EngineHold::as_ref(&(*object).engine),
             (*object).id,
         );
-        closures_of::<WatchState, WatchKept>(object).wait_none();
         retire_entity::<WatchState, WatchKept>(object);
         Z_OK
     });

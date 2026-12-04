@@ -69,10 +69,13 @@ impl SerialFraming {
             // A buffer full with no end marker holds no frame: its bytes are passed over and the
             // reading finds the next frame past the next end marker, as the session core's reader
             // does (`wz_session_core::serial_link::next_frame_in`).
+            // The frame ends at a marker not yet read, which the next byte may be.
             return if held.len() >= capacity {
                 Front::Skip(held.len())
             } else {
-                Front::Partial
+                Front::Partial {
+                    need: held.len().saturating_add(1),
+                }
             };
         };
         let used = eop.saturating_add(1);

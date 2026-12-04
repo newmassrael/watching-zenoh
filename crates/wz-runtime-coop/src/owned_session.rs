@@ -551,7 +551,7 @@ mod tests {
     use super::*;
     use alloc::rc::Rc;
     use core::cell::Cell;
-    use wz_session_core::link::{LinkSendOutcome, LostCause, RxFrame};
+    use wz_session_core::link::{LinkSendOutcome, LostCause};
     use wz_session_core::reliability::Reliability;
 
     use crate::link_cells::{CellRc, OneTask};
@@ -587,14 +587,11 @@ mod tests {
         fn uses_wake_budget(&self) -> bool {
             false
         }
-        fn try_recv(&self) -> Option<RxFrame> {
-            None
+        fn recv_with(&self, _f: &mut dyn FnMut(&[u8])) -> bool {
+            false
         }
         fn lost(&self) -> Option<LostCause> {
             None
-        }
-        fn take_rx_dropped(&self) -> usize {
-            0
         }
     }
 
@@ -829,7 +826,7 @@ mod tests {
         // SAFETY: the pump is read while the sink, kept to the test's end, lives.
         let (sink, pump) = unsafe { opened.into_parts() };
         assert!(
-            pump.try_recv().is_none(),
+            !pump.recv_with(&mut |_| {}),
             "the pump reads the link behind its table"
         );
         assert!(matches!(
@@ -866,7 +863,7 @@ mod tests {
         // SAFETY: the pump is read while the sink, kept to the test's end, lives.
         let (sink, pump) = unsafe { opened.into_parts() };
         assert!(
-            pump.try_recv().is_none(),
+            !pump.recv_with(&mut |_| {}),
             "the pump reads the link behind its table"
         );
         assert!(matches!(
@@ -1057,7 +1054,7 @@ mod tests {
         let typed: TypedHold<Dropping, dyn BoxedLinkDriver, crate::sync::Shared> =
             TypedHold { typed, _hold: hold };
         assert!(
-            typed.try_recv().is_none(),
+            !typed.recv_with(&mut |_| {}),
             "the typed hold reads the link as its own type"
         );
         assert!(place.resolve().is_some(), "and the place reaches it");
@@ -1099,7 +1096,10 @@ mod tests {
             place_held::<Dropping, dyn BoxedLinkDriver, crate::sync::Shared>(held, &gates)
         }
         .expect("the heap has room");
-        assert!(typed.try_recv().is_none(), "the typed hold reads the link");
+        assert!(
+            !typed.recv_with(&mut |_| {}),
+            "the typed hold reads the link"
+        );
         assert!(place.resolve().is_some(), "and the place reaches it");
         drop(typed);
         assert_eq!(drops.get(), 1, "the hold let the link go, once");

@@ -66,6 +66,13 @@ to `read_in`, and the `Ok(x)` / `Some(x)` arm of a `match` or an `if let` on suc
 call or on such a local, are receivers of the parameter's struct
 (`let read = match read_in(ext) { Ok(read) => read, .. }; read.links`).
 
+A struct read through a FACTS TABLE is read where the table names its fields: a
+`static` whose type is a `*Facts` table (`static GET_SHAPE: ShapeFacts = ShapeFacts {
+.. }`) holds the offset of each field one body reads where it lies, written
+`field_at!(z_get_options_t, target: z_query_target_t)` or `offset_of!(T, f)`, and
+each field so named in the static's initializer is read. An `offset_of!` anywhere
+else, a layout pin's `const _: () = assert!(..)` among them, reads nothing.
+
 A struct read through a TRAIT is read where the trait's methods are called on it:
 
   * a method of a trait impl for the struct (`impl WriteOptions for put_options_t`)
@@ -642,6 +649,13 @@ def generic_reads(code):
     return closed
 
 
+# A `static` of a facts table, up to its `=`, and a field one names by its offset.
+FACTS_STATIC_RE = re.compile(r"\bstatic\s+\w+\s*:\s*(?:\w+\s*::\s*)*\w*Facts\s*=")
+FACTS_FIELD_RE = re.compile(
+    r"\b(?:field_at|offset_of)\s*!\s*\(\s*(?:\w+\s*::\s*)*(\w+_options_t)\s*,\s*(\w+)"
+)
+
+
 def analyse(sources):
     """(structs, functions, unread) over `{path: source text}`.
 
@@ -789,6 +803,15 @@ def analyse(sources):
                         for trait, method in pairs:
                             fields = by_trait.get((trait, typ), {}).get(method, ())
                             read.update(f"{typ}.{f}" for f in fields)
+    # A facts table reads a field where it lies, by its offset: each field a `*Facts` static's
+    # initializer names in `field_at!` or `offset_of!` is read. A layout pin's `offset_of!` in a
+    # const assertion is no static's, and reads nothing.
+    for m in FACTS_STATIC_RE.finditer(code):
+        end = statement_end(code, m.end())
+        for fm in FACTS_FIELD_RE.finditer(code[m.end():end]):
+            typ, fld = fm.group(1), fm.group(2)
+            if typ in structs and any(f == fld for f, _ in structs[typ]):
+                read.add(f"{typ}.{fld}")
     # A field of a viewed tail is read where the same field of the struct it is viewed as is; a
     # view of a view is joined by the next pass.
     grew = True
@@ -1169,6 +1192,25 @@ def selftest():
     _, _, unread = analyse({"t.rs": traits.replace("{ unsafe { outer(ext) } }", "{ (*ext).reserved_zero() as u8 }")})
     assert unread == {"w_options_t.struct_size", "w_options_t.q", "w_options_t.z"} | absent, (
         f"a trait impl's method called on the parameter reads what it reads off self: {unread}"
+    )
+
+    # A facts table's static reads the fields it names by offset, in either spelling; the same
+    # names in a table of another type, or a layout pin's `offset_of!` in a const, read nothing.
+    facts = """
+        pub struct a_options_t { pub x: i32, pub c: Pair, pub y: i32, pub z: i32 }
+        pub(crate) struct GetFacts { x: usize, c: usize, y: Option<usize> }
+        pub(crate) static A: GetFacts = GetFacts {
+            x: crate::option_fields::field_at!(a_options_t, x: i32),
+            c: field_at!(a_options_t, c.mode: i32),
+            y: Some(core::mem::offset_of!(a_options_t, y)),
+        };
+        const _: () = assert!(core::mem::offset_of!(a_options_t, z) == 12);
+    """
+    _, _, unread = analyse({"f.rs": facts})
+    assert unread == {"a_options_t.z"}, f"a facts static reads what it names, a pin nothing: {unread}"
+    _, _, unread = analyse({"f.rs": facts.replace("static A: GetFacts", "static A: Table")})
+    assert unread == {"a_options_t.x", "a_options_t.c", "a_options_t.y", "a_options_t.z"}, (
+        f"a static of no facts type reads nothing: {unread}"
     )
 
     # The judge, in both directions and on an unlisted field.

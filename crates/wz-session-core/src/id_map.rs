@@ -50,7 +50,7 @@
 use hashbrown::HashMap;
 
 #[cfg(feature = "alloc")]
-use crate::bounded::{BoundedVec, SeqBacking, Static};
+use crate::bounded::{BoundedVec, SeqBacking, SeqGrow, Static};
 use crate::bounded::{CapacityFull, KeyMaker, KeyUnkept, Profile, Storage};
 use crate::caps;
 #[cfg(feature = "alloc")]

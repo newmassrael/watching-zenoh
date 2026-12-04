@@ -601,22 +601,25 @@ fn seen_of(message: &NetworkMessage) -> Seen {
                 assert_eq!(id, 0, "the scenes use literal key expressions");
                 Seen::DeclareSubscriber {
                     keyexpr: suffix.unwrap_or_default().to_owned(),
-                    answer_to: declare.interest_id,
+                    answer_to: declare.interest_id.as_option().copied(),
                 }
             }
             DeclareOwnedVariant::CodecZenohDeclFinal(_) => Seen::DeclareFinal {
-                answer_to: declare.interest_id,
+                answer_to: declare.interest_id.as_option().copied(),
             },
             DeclareOwnedVariant::CodecZenohUndeclSubscriber(_) => Seen::UndeclareSubscriber,
             DeclareOwnedVariant::CodecZenohDeclQueryable(q) => Seen::DeclareQueryable {
                 keyexpr: literal(&q.keyexpr.body),
-                complete: read_queryable_info(q.extensions.as_deref()).complete,
-                answer_to: declare.interest_id,
+                complete: read_queryable_info(wz_session_core::held_list::HeldList::entries(
+                    &q.extensions,
+                ))
+                .complete,
+                answer_to: declare.interest_id.as_option().copied(),
             },
             #[cfg(feature = "routing-token-tables")]
             DeclareOwnedVariant::CodecZenohDeclToken(t) => Seen::DeclareToken {
                 keyexpr: literal(&t.keyexpr.body),
-                answer_to: declare.interest_id,
+                answer_to: declare.interest_id.as_option().copied(),
             },
             #[cfg(feature = "routing-token-tables")]
             DeclareOwnedVariant::CodecZenohUndeclToken(_) => Seen::UndeclareToken,
@@ -627,7 +630,7 @@ fn seen_of(message: &NetworkMessage) -> Seen {
                 Some(body) => Seen::Interest {
                     mode: interest.header & 0x60,
                     options: body.header,
-                    keyexpr: body.keyexpr.as_ref().map(|k| literal(&k.body)),
+                    keyexpr: body.keyexpr.as_option().map(|k| literal(&k.body)),
                 },
                 None => Seen::InterestFinal,
             }
@@ -691,12 +694,12 @@ fn seen_of(message: &NetworkMessage) -> Seen {
 fn link_state_by_zid(entries: &[LinkstateOwned]) -> Vec<(Vec<u8>, Vec<Vec<u8>>)> {
     let zid_of: BTreeMap<u64, Vec<u8>> = entries
         .iter()
-        .filter_map(|e| Some((e.psid, e.zid.as_ref()?.as_slice().to_vec())))
+        .filter_map(|e| Some((e.psid, e.zid.as_option()?.as_slice().to_vec())))
         .collect();
     let mut out: Vec<(Vec<u8>, Vec<Vec<u8>>)> = entries
         .iter()
         .filter_map(|e| {
-            let me = e.zid.as_ref()?.as_slice().to_vec();
+            let me = e.zid.as_option()?.as_slice().to_vec();
             let entry_links = match &e.options_h {
                 wz_codecs::linkstate::LinkstateOptionsH::H { links_weights } => {
                     links_weights.first().as_slice()
@@ -722,18 +725,18 @@ fn entry(psid: u64, sn: u64, node: u8, links: &[u64]) -> LinkstateOwned {
         options: OPT_P | OPT_W,
         psid,
         sn,
-        zid_len: Some(4),
-        zid: Some(wz_session_core::codec_owned::owned_bytes(zid(node).as_slice()).unwrap()),
-        whatami: Some(2),
-        num_locators: None,
-        locators: None,
+        zid_len: Some(4).into(),
+        zid: Some(wz_session_core::codec_owned::owned_bytes(zid(node).as_slice()).unwrap()).into(),
+        whatami: Some(2).into(),
+        num_locators: Default::default(),
+        locators: Default::default(),
         links_len: links.len() as u64,
         options_h: wz_codecs::linkstate::LinkstateOptionsH::NotH {
             links: Bounded::new(
-                links
-                    .iter()
-                    .map(|&psid| LinkstateLink { psid })
-                    .collect::<Vec<_>>(),
+                sce_forge_runtime::codec::GrowVec::try_from_iter(
+                    links.iter().map(|&psid| LinkstateLink { psid }),
+                )
+                .expect("a fixture's links fit the list"),
             )
             .expect("a fixture's links are within the bound"),
         },
@@ -743,7 +746,11 @@ fn entry(psid: u64, sn: u64, node: u8, links: &[u64]) -> LinkstateOwned {
 fn list(entries: Vec<LinkstateOwned>) -> LinkstateListOwned {
     LinkstateListOwned {
         num_link_states: entries.len() as u64,
-        link_states: Bounded::new(entries).expect("a fixture's entries are within the bound"),
+        link_states: Bounded::new(
+            sce_forge_runtime::codec::GrowVec::try_from_iter(entries)
+                .expect("a fixture's entries fit the list"),
+        )
+        .expect("a fixture's entries are within the bound"),
     }
 }
 
@@ -790,13 +797,8 @@ fn admin_rows(
 }
 
 /// A sample as a hosted subscriber was given it.
-fn heard(sample: &dyn wz_session_core::sink::SampleView) -> String {
-    format!(
-        "{:?} {} {:?}",
-        sample.kind(),
-        sample.keyexpr(),
-        sample.payload()
-    )
+fn heard(sample: &wz_session_core::sink::SampleRef<'_>) -> String {
+    format!("{:?} {} {:?}", sample.kind, sample.keyexpr, sample.payload)
 }
 
 /// What a node under test does as the owner of its own session: publish, host

@@ -21,7 +21,7 @@ use wz_capi_port::{
     WireKey,
 };
 use wz_session_core::locality::Locality;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 
 use super::sim::{each_seed, Sim, SimEngine, StandIn};
 use super::{CatchAll, Command};
@@ -129,7 +129,7 @@ fn a_subscriber_undeclared_after_a_step_ended_the_session_is_let_go_of_then() {
         "demo/ended/s",
         |guard| EntityOrder::Subscriber {
             allowed_origin: Locality::Any,
-            sink: SubscriberSink::shared(move |_sample: &dyn SampleView| {
+            sink: SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                 let _held = &guard;
             }),
         },
@@ -355,7 +355,7 @@ fn keeping(
 #[cfg(feature = "local-queryable")]
 #[test]
 fn a_get_cancelled_after_a_step_ended_the_session_is_let_go_of_then() {
-    use wz_capi_port::cancellation::{register_fan, CancellationToken};
+    use wz_capi_port::cancellation::CancellationToken;
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -363,17 +363,12 @@ fn a_get_cancelled_after_a_step_ended_the_session_is_let_go_of_then() {
         super::get::settle(&sim, &router, &engine, Command::Silence);
         let kept = keeping(&engine, "demo/ended/q/**");
         let token = CancellationToken::new().expect("a token place is free");
-        let fan = register_fan(&token)
-            .expect("the test's heap")
-            .expect("a fresh token registers");
         let (issued, leg) = super::get::ask(
             &engine,
             "demo/ended/q/a",
             &local_get(),
-            Some(&fan),
-            Some(fan.clone()),
+            super::get::under(&token),
         );
-        drop(fan);
         assert!(issued.is_ok(), "{issued:?}");
         let held = kept
             .lock()
@@ -407,7 +402,7 @@ struct Owner {
 #[cfg(feature = "local-queryable")]
 unsafe fn owner_reply(
     _owner: *mut core::ffi::c_void,
-    _reply: &dyn wz_session_core::reply_sink::ReplyView,
+    _reply: &wz_session_core::reply_sink::ReplyRef<'_>,
 ) {
 }
 
@@ -525,7 +520,7 @@ fn a_kept_query_released_after_a_step_ended_the_session_ends_the_get_it_held_ope
         let (router, engine) = opened_delivering(&sim);
         super::get::settle(&sim, &router, &engine, Command::Silence);
         let kept = keeping(&engine, "demo/ended/l/**");
-        let (issued, leg) = super::get::ask(&engine, "demo/ended/l/a", &local_get(), None, None);
+        let (issued, leg) = super::get::ask(&engine, "demo/ended/l/a", &local_get(), None);
         assert!(issued.is_ok(), "{issued:?}");
         let held = kept
             .lock()

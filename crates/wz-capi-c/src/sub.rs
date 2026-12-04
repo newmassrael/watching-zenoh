@@ -32,7 +32,7 @@
 use std::ffi::c_void;
 use std::sync::Arc;
 
-use wz_runtime_tokio::sink::SampleView;
+use wz_runtime_tokio::sink::SampleRef;
 
 use crate::abi::{
     z_closure_drop_callback_t, z_closure_sample_callback_t, z_loaned_keyexpr_t, z_loaned_session_t,
@@ -66,13 +66,13 @@ pub(crate) type CClosure = FfiClosure<z_closure_sample_callback_t>;
 /// zenoh-c's contract and why the C side must copy anything it keeps.
 pub(crate) fn make_subscriber_callback(
     closure: Arc<CClosure>,
-) -> impl Fn(&dyn SampleView) + Send + Sync + 'static {
+) -> impl Fn(&SampleRef<'_>) + Send + Sync + 'static {
     // The marshal the callback hands the C side is kept from one sample to the next and
     // rewritten in place: a stream's every message would otherwise build a whole marshal
     // (a keyexpr string, a boundary list, the views over them) and drop it again. One call at a
     // time rewrites it; a call that overlaps another builds one of its own.
     let kept = std::sync::Mutex::new(MarshalCache::new());
-    move |view: &dyn SampleView| {
+    move |view: &SampleRef<'_>| {
         let Some(call) = closure.callback() else {
             return;
         };
@@ -434,7 +434,7 @@ pub(crate) unsafe fn declare_subscriber_delivered(
                 };
                 let feed = lane.feed();
                 offload = Some(lane);
-                SubscriberSink::shared(move |view: &dyn SampleView| feed.admit(view))
+                SubscriberSink::shared(move |view: &SampleRef<'_>| feed.admit(view))
             }
         };
         // One declaration through the port, whichever engine holds the session: the registry
@@ -726,7 +726,7 @@ mod tests {
     }
 
     /// A face's callback as the faces of one subscriber share it.
-    type SharedCallback = Arc<dyn Fn(&dyn SampleView) + Send + Sync>;
+    type SharedCallback = Arc<dyn Fn(&SampleRef<'_>) + Send + Sync>;
 
     /// A face's callback called again while a call of it runs (here from inside the C callback,
     /// as a delivery a callback causes on its own thread is) hands the inner call a marshal of its
@@ -743,21 +743,21 @@ mod tests {
             None,
         ));
         let callback: SharedCallback = Arc::new(make_subscriber_callback(closure));
-        let sample = wz_session_core::sink::BorrowedSample {
-            keyexpr: "wz/overlap",
-            payload: b"x",
-            kind: wz_session_core::sample_kind::SampleKind::Put,
-            reliability: wz_session_core::reliability::Reliability::Reliable,
-        };
+        let sample = wz_session_core::sink::SampleRef::new(
+            "wz/overlap",
+            b"x",
+            wz_session_core::sample_kind::SampleKind::Put,
+            wz_session_core::reliability::Reliability::Reliable,
+        );
         let inner = Arc::clone(&callback);
         AGAIN.with(|again| {
             *again.borrow_mut() = Some(Box::new(move || {
-                let nested = wz_session_core::sink::BorrowedSample {
-                    keyexpr: "wz/overlap/inner",
-                    payload: b"y",
-                    kind: wz_session_core::sample_kind::SampleKind::Put,
-                    reliability: wz_session_core::reliability::Reliability::Reliable,
-                };
+                let nested = wz_session_core::sink::SampleRef::new(
+                    "wz/overlap/inner",
+                    b"y",
+                    wz_session_core::sample_kind::SampleKind::Put,
+                    wz_session_core::reliability::Reliability::Reliable,
+                );
                 inner(&nested);
             }))
         });

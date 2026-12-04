@@ -35,7 +35,7 @@ use core::mem::size_of;
 use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 
 use wz_runtime_coop::group_transport::{GroupInterface, GroupTransport};
-pub use wz_runtime_coop::link_storage::{RxRegion, TxRegion, TxStore};
+pub use wz_runtime_coop::link_storage::{RxRegion, TxRegion};
 use wz_runtime_coop::udp_link::Received;
 pub use wz_runtime_coop::udp_link::{DatagramSocket, SERVICE_WAIT_MS, UDP_RX_CAPACITY};
 use wz_session_core::group_locator::sent_by_own;

@@ -1172,3 +1172,36 @@ mod tests {
         assert!(err.sent.is_none());
     }
 }
+
+#[cfg(all(test, feature = "link-peer", feature = "storage-profile"))]
+mod link_peer_tests {
+    use super::*;
+    use crate::sample::QosLevel;
+    use crate::session_zid::SessionZid;
+
+    fn node(last: u8) -> SessionZid {
+        SessionZid::new(&[0xc7, last]).expect("a zid")
+    }
+
+    /// A query's record carries the link's peer its engine states and is the record it was
+    /// otherwise; a record the tables built names none, and the zid a link's key proved stays apart
+    /// from it. Turned red by `QueryRef::new` naming a peer or the field taking `requester`'s.
+    #[test]
+    fn a_query_record_carries_the_link_peer_its_engine_states() {
+        let base = QueryRef {
+            parameters: Some(b"x=1"),
+            requester: Some([9; 16]),
+            ..QueryRef::new(42, "a/b", QosLevel::DEFAULT)
+        };
+        assert_eq!(base.link_peer, None, "the tables name no link's peer");
+        let linked = QueryRef {
+            link_peer: Some(node(1)),
+            ..base
+        };
+        assert_eq!(linked.link_peer, Some(node(1)));
+        assert_eq!(linked.keyexpr, "a/b");
+        assert_eq!(linked.parameters, Some(&b"x=1"[..]));
+        assert_eq!(linked.rid, 42);
+        assert_eq!(linked.requester, Some([9; 16]));
+    }
+}

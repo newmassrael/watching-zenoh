@@ -16,9 +16,9 @@
 //! returns only once no call of it runs, as zenoh and zenoh-pico end a get's delivery when its
 //! asker undeclares it.
 
+use wz_capi_port::cancellation::CancellableFan;
 use wz_capi_port::{GetOutcome, ReplyCallback};
-use wz_session_core::reply_sink::ReplyView;
-use wz_session_core::timestamp_visibility::HiddenReplyTimestamp;
+use wz_session_core::reply_sink::ReplyRef;
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -27,9 +27,10 @@ use crate::form::Latch;
 
 /// What a get's callback is shown beside what it is handed, and the one end of the get its calls
 /// read: whether a reply keeps its timestamp (`entity-timestamp-opt-in`, read once as the get is
-/// asked), and whether it was cancelled. It names no fan: a cancelled fan names its get's row. The tables' row says whether the get stands or how its answer or its deadline ended
-/// it (`GetEnd`); a cancellation retires the row at once, so what a call made after it reads is
-/// kept here, where the call finds it.
+/// asked), whether it was cancelled, and the fan of a get its caller asked under a token, which
+/// names the get's row as it is attached. The tables' row says whether the get stands or how its
+/// answer or its deadline ended it (`GetEnd`); a cancellation retires the row at once, so what a
+/// call made after it reads is kept here, where the call finds it.
 pub(crate) struct GetShown {
     /// Whether a reply is handed with its timestamp.
     expose: bool,
@@ -41,6 +42,11 @@ pub(crate) struct GetShown {
     /// get's end.
     #[cfg(feature = "advanced")]
     _hold: Option<wz_capi_port::column::ColumnHold>,
+    /// The get's registration on the token its caller asked it under
+    /// (`wz_capi_port::SessionEngine::get`), registered once the row lies where it stays, before the
+    /// get's first leg is asked; let go of after the callback, so a cancel waiting on it returns
+    /// after the callback's drop. None for a get of no token.
+    fan: Option<CancellableFan>,
 }
 
 impl GetShown {
@@ -51,7 +57,22 @@ impl GetShown {
             cancelled: AtomicBool::new(false),
             #[cfg(feature = "advanced")]
             _hold: None,
+            fan: None,
         }
+    }
+
+    /// The get shown so, with a fan for its token when `cancellable`, which the get's issue
+    /// registers once the row lies where it stays (`CoopEngine::hold_leg`).
+    pub(crate) fn fanned(self, cancellable: bool) -> Self {
+        Self {
+            fan: cancellable.then(CancellableFan::new),
+            ..self
+        }
+    }
+
+    /// The get's fan, where its row lies.
+    pub(crate) fn fan(&self) -> Option<&CancellableFan> {
+        self.fan.as_ref()
     }
 
     /// The get shown so, holding the place of the column that owns it while its row stands.
@@ -60,6 +81,17 @@ impl GetShown {
         Self {
             _hold: hold,
             ..self
+        }
+    }
+}
+
+impl super::RowShown for GetShown {
+    /// The fan leaves its token's list as the row is retired, where it lies: the tables move the
+    /// retired row out of its slot to let it go, and a token reaches a listed fan where it lies.
+    /// The token still counts the fan until the row is let go of, after its callback.
+    fn retired(&self) {
+        if let Some(fan) = &self.fan {
+            fan.leave_token();
         }
     }
 }
@@ -84,6 +116,14 @@ impl ReplyRow {
     /// callback hands anything from here, whenever it was begun.
     pub(crate) fn cancel(&self) {
         self.shown.cancelled.store(true, Ordering::Release);
+    }
+
+    /// Refuse the get, with the session held, in the hold that decides the call answers an error:
+    /// no call of its callback hands anything from here, and its callback is told it was refused
+    /// whatever end its retirement notes after (`ReplyCallback::refuse`).
+    pub(crate) fn refuse(&self) {
+        self.cancel();
+        self.sink.refuse();
     }
 
     /// Tell the get's callback how the get ended, with the session held, as its row is retired.
@@ -124,7 +164,7 @@ impl GetCall {
     /// deadline still hands it: the deliveries begin the calls of what the get held and of its
     /// timeout before they retire its row, and the callback is dropped only once the last of them
     /// ended.
-    pub(crate) fn hand(&self, reply: &dyn ReplyView) {
+    pub(crate) fn hand(&self, reply: &ReplyRef<'_>) {
         // SAFETY: the row lies where the call began until its last call ended, and this one has
         // not; nothing writes a get's callback or what it is shown after it is begun but its
         // cancellation, which is atomic.
@@ -135,7 +175,7 @@ impl GetCall {
         if row.shown.expose {
             row.sink.call(reply);
         } else {
-            row.sink.call(&HiddenReplyTimestamp(reply));
+            row.sink.call(&reply.without_timestamp());
         }
     }
 
@@ -165,7 +205,7 @@ mod tests {
     fn counting(handed: &Arc<AtomicUsize>) -> ReplyRow {
         let seen = handed.clone();
         let callback =
-            ReplyCallback::shared(move |_reply: &dyn wz_session_core::reply_sink::ReplyView| {
+            ReplyCallback::shared(move |_reply: &wz_session_core::reply_sink::ReplyRef<'_>| {
                 seen.fetch_add(1, Ordering::Relaxed);
             });
         ReplyRow::for_get(callback, GetShown::new(true))

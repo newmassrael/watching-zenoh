@@ -484,7 +484,7 @@ const CONFIG_BODY: &str =
 fn answer(body: &'static str) -> BoxedQuerySink {
     BoxedQuerySink::new(move |query, out| {
         let _ = out.send(AnswerParts::keyed_encoded(
-            query.keyexpr(),
+            query.keyexpr,
             body.as_bytes(),
             Some((&EncodingHint::APPLICATION_JSON).into()),
         ));

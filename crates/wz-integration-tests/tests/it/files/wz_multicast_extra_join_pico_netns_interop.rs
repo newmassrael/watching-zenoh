@@ -122,7 +122,7 @@ async fn receive(cfg: McastSocketConfig<'_>, budget: Duration) -> (usize, usize)
         observer
             .subscribe(KEY, move |sample| {
                 assert!(
-                    String::from_utf8_lossy(sample.payload()).ends_with(VALUE),
+                    String::from_utf8_lossy(sample.payload).ends_with(VALUE),
                     "a decoded Push carries pico's value"
                 );
                 fired.fetch_add(1, Ordering::SeqCst);

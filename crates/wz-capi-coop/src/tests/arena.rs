@@ -24,13 +24,15 @@ use wz_session_core::limit_binding::{LimitValue, Quota, UnlentRows};
 use wz_session_core::limits::{SessionLimits, CAPACITY_LIMITS, SESSION_LIMITS};
 use wz_session_core::policy::SessionPolicy;
 
-use super::entity_tables::{lowered, open_under};
+use super::entity_tables::lowered;
+#[cfg(any(feature = "liveliness", feature = "reassembly-router"))]
+use super::entity_tables::open_under;
 use super::sim::{each_seed, SetClock, Sim, SimEngine, SimLinks, STAND_IN_AT};
 use super::{client_config, CatchAll, Command};
 #[cfg(not(wz_on_use))]
 use crate::arena::SessionArena;
 use crate::arena::{AllocatorMemory, ArenaLimit, ArenaMemory, ArenaPlan, ArenaRefused};
-use crate::{ClockSource, CoopConfig, CoopEngine, CoopLinks, EngineHold, OpenError};
+use crate::{ClockSource, CoopConfig, CoopLinks, EngineHold, OpenError};
 
 /// An address on the world's network nobody is bound at: an open that dialled it is told by the
 /// datagrams the network counts sent to it.
@@ -229,7 +231,7 @@ fn an_open_holding_the_handle_reserves_the_plan_with_its_place() {
 
 /// The arena an open of `config` over links of `L` on the clock `C` reserves, as the engine
 /// plans it (`CoopEngine::open_holds`): its links' cells and their gates', the rooms of `L`'s
-/// waits, the runtime's span, the engine's place and its planes, and the ABI's places `held` after
+/// waits, the runtime's span and its planes, and the ABI's places `held` after
 /// every other row. The plan is the engine's over any links and any clock, so the world's links on
 /// its clock (`sim_plan`) and the host's on the host's (`tests::arena_host`) are each this one
 /// reckoning; the links' cells are read off their type, as a region laid out when the build is
@@ -259,30 +261,15 @@ pub(super) fn plan_into<
     let tables = crate::engine::RuntimeTables;
     #[cfg(not(wz_on_use))]
     let runtime = tables.placed_bytes::<C>().ok_or(ArenaRefused::TooLarge)?;
-    crate::engine::lay_out_open(
-        plan,
-        &crate::engine::OpenHolds {
-            #[cfg(not(wz_on_use))]
-            cells:
-                <L as wz_runtime_coop::session_drive::SessionLinks<crate::LinkCount>>::LINK_CELL_BYTES,
-            #[cfg(not(wz_on_use))]
-            rooms: crate::engine::link_rooms_bytes::<L>(),
-            held,
-            #[cfg(not(wz_on_use))]
-            runtime,
-            engine: wz_runtime_coop::kept::Shared::<CoopEngine<L, C>>::layout().size(),
-            #[cfg(all(feature = "link-admission", not(wz_on_use)))]
-            admission: core::mem::size_of::<crate::engine::Admission<C>>(),
-            #[cfg(not(wz_on_use))]
-            direct_face: CoopEngine::<L, C>::DIRECT_FACE_BYTES,
-            #[cfg(all(feature = "group", not(wz_on_use)))]
-            group_row: CoopEngine::<L, C>::GROUP_ROW_BYTES,
-            #[cfg(all(feature = "group", not(wz_on_use)))]
-            group_reply: CoopEngine::<L, C>::GROUP_REPLY_BYTES,
-            #[cfg(wz_face_spans)]
-            face_row: CoopEngine::<L, C>::FACE_ROW_BYTES,
-        },
-    )
+    #[cfg(not(wz_on_use))]
+    let holds = crate::CoopEngine::<L, C>::open_holds(
+        <L as wz_runtime_coop::session_drive::SessionLinks<crate::LinkCount>>::LINK_CELL_BYTES,
+        held,
+        runtime,
+    );
+    #[cfg(wz_on_use)]
+    let holds = crate::CoopEngine::<L, C>::open_holds(held);
+    crate::engine::lay_out_open(plan, &holds)
 }
 
 /// The arena an open of `config` in the simulated world reserves, with no place of the ABI's.
@@ -291,8 +278,7 @@ fn sim_plan(config: &CoopConfig) -> Result<ArenaPlan, ArenaRefused> {
 }
 
 /// An open whose memory has none to give is refused with the bytes it asked for, before anything
-/// is dialled: its arena's (with its region's in the region's form), and on use its state's
-/// block. The CONTROL is the same open with memory, which dials the stand-in, and the network
+/// is dialled: the session's image's, with its arena after it in the region's form. The CONTROL is the same open with memory, which dials the stand-in, and the network
 /// counts what it sent there.
 #[test]
 fn an_open_whose_arena_the_memory_refuses_dials_nothing() {
@@ -301,18 +287,18 @@ fn an_open_whose_arena_the_memory_refuses_dials_nothing() {
         let _router = sim.stand_in(CatchAll::None);
         let plan = sim_plan(&sim.config()).expect("the build's limits lay an arena out");
         let bytes = plan.reserved_bytes().expect("within the address space");
-        // A session of the region's form asks for its region and its arena as one block, the arena
-        // after the region on a span's alignment; one whose tables take their memory on use
-        // reserves no arena, and the one block it asks the memory for is its state.
+        // A session of the region's form asks for its image and its arena as one block, the arena
+        // after the image on a span's alignment; one whose tables take their memory on use
+        // reserves no arena, and the one block it asks the memory for is its image.
         #[cfg(wz_on_use)]
         let bytes = {
             assert_eq!(bytes, 0, "CONTROL: an on-use plan reserves no arena");
-            SimEngine::STATE_BYTES
+            SimEngine::IMAGE_BYTES
         };
         #[cfg(not(wz_on_use))]
         let bytes = bytes
-            + wz_session_core::bounded::Arena::span(SimEngine::STATE_BYTES)
-                .expect("a region within the address space");
+            + wz_session_core::bounded::Arena::span(SimEngine::IMAGE_BYTES)
+                .expect("an image within the address space");
         let refused = open_dialling(&sim, SessionLimits::defaults(), &NoMemory).err();
         assert_eq!(
             refused,
@@ -889,7 +875,7 @@ fn an_open_lays_out_a_row_for_each_group_its_config_joins() {
     assert_eq!(rows.count, asked);
     assert_eq!(
         rows.entry_bytes,
-        CoopEngine::<SimLinks, SetClock>::GROUP_ROW_BYTES
+        crate::CoopEngine::<SimLinks, SetClock>::GROUP_ROW_BYTES
     );
     let none = sim_plan(&client_config()).expect("a plan");
     assert!(
@@ -1623,6 +1609,7 @@ fn the_arenas_reassembly_bytes_are_the_pool_times_a_buffer_whatever_the_faces() 
 /// buffer back the next chain begins, uncounted. The CONTROL is a session at the build's count,
 /// where the same second chain begins. Turned red by an open that lends the table at the build's
 /// count whatever the config states, or a refusal the staging does not count.
+#[cfg(feature = "reassembly-router")]
 #[test]
 fn a_session_rejoins_as_many_chains_at_once_as_its_config_states() {
     use wz_session_core::extfragment::FragmentMarkers;
@@ -1690,6 +1677,46 @@ fn a_session_rejoins_as_many_chains_at_once_as_its_config_states() {
             assert_eq!(refused(&built), 0);
         }
     });
+}
+
+/// The session's lock hands its state whole from one thread's hold to the next: while one thread
+/// holds it no other reaches the state, so what a hold reads at its start it reads again at its
+/// end, and no hold's write is lost. Each hold yields while it is kept, so the other thread's take
+/// waits on it and the hand-off from a hold let go of to a take that waited is made many times; the
+/// interpreter's run of the arena's tests reads each access to the state against the lock's
+/// ordering. The CONTROL is the count read before the threads, which the holds move by at least
+/// their number. Turned red by a guard that reaches the state with no hold of the lock beside it.
+// Two threads on one session at once, which a build of one thread does not have.
+#[cfg(feature = "threads")]
+#[test]
+fn the_session_lock_hands_its_state_whole_from_one_thread_to_the_next() {
+    const HOLDS: usize = 8;
+    let sim = Sim::new(1);
+    let _router = sim.stand_in(CatchAll::None);
+    let engine = sim.open(sim.config());
+    let start = engine.services();
+    std::thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| {
+                for _ in 0..HOLDS {
+                    let (before, after) = engine.count_a_hold(|| {
+                        for _ in 0..4 {
+                            std::thread::yield_now();
+                        }
+                    });
+                    assert_eq!(
+                        before, after,
+                        "no other hold reached the state during this one"
+                    );
+                }
+            });
+        }
+    });
+    assert!(
+        engine.services() >= start + 2 * HOLDS,
+        "every hold's write is kept: {} from {start}",
+        engine.services()
+    );
 }
 
 /// Each get the session holds pending, a query's or a liveliness snapshot's, is a row of the
@@ -2877,8 +2904,6 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
     #[cfg(not(wz_on_use))]
     plan.holding_runtime(64)
         .expect("the build's limits lay the runtime's span out");
-    plan.holding_engine(64)
-        .expect("the build's limits lay the engine's place out");
     #[cfg(all(feature = "link-admission", not(wz_on_use)))]
     plan.lay_admission(64);
     #[cfg(not(wz_on_use))]
@@ -3150,7 +3175,7 @@ fn an_open_refused_at_its_ports_book_gives_its_arena_back_once() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let recorded = Recorded::leaked();
-        let refused = CoopEngine::open_made_in(
+        let refused = crate::CoopEngine::open_made_in(
             BookRefused(sim.links()),
             sim.clock(),
             sim.entropy(),
@@ -3902,19 +3927,20 @@ fn a_sessions_planes_lie_in_its_own_arena() {
     });
 }
 
-/// A session's engine lies in the session's own arena, and is reached through its row while the
-/// session is open and by no handle once it is closed, though a holder still keeps it. Turned red
-/// by an engine written anywhere but the place its plan laid out, or by a close that leaves its row
-/// held. A session whose tables take their memory on use holds its engine apart from its arena
-/// (`tests::on_use`), and is held here to its row alone.
+/// A session's engine lies in the session's image, in both forms, and not in its arena, and is
+/// reached through its row while the session is open and by no handle once it is closed, though a
+/// holder still keeps it. Turned red by an engine written anywhere but its place in the image (an
+/// allocation of its own, or a place of the arena), or by a close that leaves its row held.
 #[test]
-fn a_sessions_engine_lies_in_its_own_arena_and_is_reached_until_it_closes() {
+fn a_sessions_engine_lies_in_its_image_and_is_reached_until_it_closes() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let _router = sim.stand_in(CatchAll::None);
         let engine = sim.open(sim.config());
+        let at = EngineHold::as_ptr(&engine).cast::<u8>();
+        assert!(engine.image_holds(at), "the engine lies in the image");
         #[cfg(not(wz_on_use))]
-        assert!(engine.arena_holds(EngineHold::as_ptr(&engine).cast()));
+        assert!(!engine.arena_holds(at), "and not in the arena");
         let handle = EngineHold::downgrade(&engine);
         assert!(handle
             .upgrade()

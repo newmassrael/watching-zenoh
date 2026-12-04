@@ -731,6 +731,22 @@ impl<const BYTES: usize> KeyArena<BYTES> {
         bytes: usize,
         longest: crate::limits::MaxKeyexprBytesHeld,
     ) -> KeySpace {
+        // SAFETY: the caller's contract, which is `space_at`'s for the arena referenced.
+        unsafe { Self::space_at(NonNull::from(self), bytes, longest) }
+    }
+
+    /// [`Self::space_of`] of the arena at `at`, made of the pointer and never of a reference to the
+    /// arena: the space and every key made from it reach the arena with the provenance `at` has,
+    /// a region's block's where the arena is a field of a region reached through its pointer alone.
+    ///
+    /// # Safety
+    /// `at` is valid for reads and writes of the arena and aligned for it; otherwise as
+    /// [`Self::space`]'s.
+    pub unsafe fn space_at(
+        at: NonNull<Self>,
+        bytes: usize,
+        longest: crate::limits::MaxKeyexprBytesHeld,
+    ) -> KeySpace {
         const {
             assert!(
                 BYTES <= MAX_KEY_ARENA_BYTES,
@@ -753,37 +769,16 @@ impl<const BYTES: usize> KeyArena<BYTES> {
         // for any write; the caller's contract keeps them in place and unused by anything else
         // while the space or a key of it lives, and the blocks given, at most `BYTES`, are within
         // what a key arena addresses.
-        unsafe { KeySpace::over(NonNull::from(self).cast::<u8>(), bytes.min(BYTES), longest) }
+        unsafe { KeySpace::over(at.cast::<u8>(), bytes.min(BYTES), longest) }
     }
 }
 
 // SAFETY: both fields are `MaybeUninit`, valid as any bytes; an arena not yet opened holds no key.
 unsafe impl<const BYTES: usize> ZeroEmpty for KeyArena<BYTES> {}
 
-/// Join each table of the region at `region` to its rows and to the region's key arena, as
-/// `lines` describes them: the one body that makes a zeroed region of the build's shape a session's
-/// tables, each holding no value, with no plan walked and nothing lent.
-///
-/// # Safety
-/// `lines` describes the region at `region` and its seq lines are as [`place_seqs`] requires;
-/// each of its key lines is the offset, in the region, of the [`LentKeys`] of a table that holds no
-/// key, aligned for it; `keys` is the space of an arena that outlives every table so joined.
-///
-/// [`place_seqs`]: crate::bounded::place_seqs
-pub unsafe fn place_region<const MAX: usize>(
-    region: NonNull<u8>,
-    keys: KeySpace,
-    lines: &RegionLines<MAX>,
-) {
-    // SAFETY: the caller's contract for the seq lines.
-    unsafe { crate::bounded::place_seqs(region, lines.seq_lines()) };
-    // SAFETY: the caller's contract for the key lines.
-    unsafe { join_keys(region, keys, lines.key_lines()) };
-}
-
 /// Lend each table `lines` describes, at `base`, its rows by `lend` as `counts` states, and join it
-/// to the key arena `keys`: [`place_region`]'s walk of the same description where a plan lends the
-/// rows from an arena ([`lend_seqs`]) rather than a region keeping them.
+/// to the key arena `keys`: the one walk of a description, its rows lent from an arena
+/// ([`lend_seqs`]).
 ///
 /// # Safety
 /// `lines` describes what lies at `base` and its seq lines are as [`lend_seqs`] requires; each of

@@ -5,6 +5,7 @@ use super::*;
 
 use std::sync::Mutex;
 
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 use wz_session_core::zid_hex::zid_to_zenoh_hex;
 
 /// One sample a host sent: its kind, its payload's length, its time word and its number.
@@ -32,6 +33,7 @@ impl Sent {
 }
 
 /// Options with no cache and no detection, numbered by sequence number.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 fn plain() -> AdvancedPublisherOptions {
     AdvancedPublisherOptions {
         cache: None,
@@ -41,6 +43,7 @@ fn plain() -> AdvancedPublisherOptions {
 }
 
 /// The block of a publisher on `key` with `options`, its plain publisher holding id 7.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 fn block_on(
     key: &str,
     options: AdvancedPublisherOptions,
@@ -52,6 +55,8 @@ fn block_on(
 }
 
 /// A cache in a ring of `span` bytes, as a session that reserved one at its open keeps it.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
+#[cfg(any(feature = "number-after-time", not(feature = "number-before-time")))]
 fn in_ring(config: CacheConfig, span: usize) -> Option<CacheStore> {
     CacheStore::in_ring(
         config,
@@ -62,6 +67,7 @@ fn in_ring(config: CacheConfig, span: usize) -> Option<CacheStore> {
 /// A plan that cannot stamp refuses timestamp sequencing and one that can accepts it: the
 /// precondition is the host's answer, which is what lets a host with its own clock answer for
 /// itself. Turned red by a plan that ignores `stamps`.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn timestamp_sequencing_follows_the_hosts_answer() {
     let options = AdvancedPublisherOptions {
@@ -79,6 +85,7 @@ fn timestamp_sequencing_follows_the_hosts_answer() {
 /// timestamp sequencing is numbered, so a host with no clock accepts it and its `@adv` key names
 /// its entity id. Turned red by a plan that keeps the sequencing it was given.
 #[cfg(feature = "ext-pubsub-sample-miss-detection")]
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn miss_detection_numbers_the_samples_whatever_the_sequencing_said() {
     let options = AdvancedPublisherOptions {
@@ -96,6 +103,7 @@ fn miss_detection_numbers_the_samples_whatever_the_sequencing_said() {
 
 /// The `@adv` key names the entity id under sequence numbers and the timestamped chunk otherwise.
 /// Turned red by a key that names the id whatever the sequencing.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn the_adv_key_names_the_id_only_for_a_numbered_publisher() {
     let zid = zid_to_zenoh_hex(&[0x01]);
@@ -127,6 +135,7 @@ fn the_adv_key_names_the_id_only_for_a_numbered_publisher() {
 /// A base whose `@adv` key the declare seam refuses is refused by the plan, before anything is
 /// declared, whatever the publisher declares: the beacon is a push, which no send seam checks.
 /// Turned red by a plan that checks the base alone, which is canonical.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_base_whose_adv_key_is_refused_is_refused_before_anything_is_declared() {
     assert!(matches!(
@@ -137,6 +146,7 @@ fn a_base_whose_adv_key_is_refused_is_refused_before_anything_is_declared() {
 
 /// The plain publisher is declared with the publisher's own wire knobs, so its matching reads the
 /// locality its samples go out with. Turned red by a publisher declared with a bare put's options.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn the_plain_publisher_is_declared_with_the_samples_knobs() {
     let plan = PublisherPlan::check(
@@ -158,6 +168,8 @@ fn the_plain_publisher_is_declared_with_the_samples_knobs() {
 /// A delete is the put's one body with the Del kind and no value: it goes out as a Del with no
 /// payload, takes the next number of the same counter, and its cache keeps it beside the puts.
 /// Turned red by a delete that leaves the kind of the put it is written with.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
+#[cfg(any(feature = "number-after-time", not(feature = "number-before-time")))]
 #[test]
 fn a_delete_is_sent_and_kept_as_a_del_through_the_puts_body() {
     let config = CacheConfig {
@@ -204,6 +216,8 @@ fn a_delete_is_sent_and_kept_as_a_del_through_the_puts_body() {
 }
 
 /// A node clock under the `trusted-only` policy (`true`) or `always` (`false`).
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
+#[cfg(any(feature = "number-after-time", not(feature = "number-before-time")))]
 fn node_clock(trusted_only: bool) -> NodeHlc {
     NodeHlc::for_node_over_source_by(
         &[0x01],
@@ -220,6 +234,8 @@ fn node_clock(trusted_only: bool) -> NodeHlc {
 /// sample cannot go out without a time: it is refused, nothing is sent, and no number is taken.
 /// Once the clock is reported synchronised the sample carries its time. Turned red by a refused
 /// sample that took a number, or one stamped from the wall clock instead.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
+#[cfg(any(feature = "number-after-time", not(feature = "number-before-time")))]
 #[test]
 fn a_trusted_only_node_refuses_a_sample_until_its_clock_is_trusted() {
     let hlc = node_clock(true);
@@ -255,6 +271,8 @@ fn a_trusted_only_node_refuses_a_sample_until_its_clock_is_trusted() {
 
 /// With the policy off (`always`, the default and upstream's) the node's clock stamps every
 /// sample whatever its standing. Turned red by a refusal under `always`.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
+#[cfg(any(feature = "number-after-time", not(feature = "number-before-time")))]
 #[test]
 fn with_the_policy_off_every_sample_carries_the_node_clocks_time() {
     let hlc = node_clock(false);
@@ -275,14 +293,74 @@ fn with_the_policy_off_every_sample_carries_the_node_clocks_time() {
 
 /// The one put body carries the time word its host's session orders, and a sample refused for
 /// want of a time sends nothing, as zenoh-pico refuses the put whose `z_timestamp_new` failed;
-/// taking the number after the time it takes none, before the time, as zenoh-pico does, it spends
-/// one. Turned red by `publish_sample` taking the number at the other place than `order` says, or
-/// the proposal sent in place of the ordered word.
+/// taking the number after the time it takes none. Turned red by `publish_sample` taking the
+/// number before the time, or the proposal sent in place of the ordered word.
+#[cfg(any(feature = "number-after-time", not(feature = "number-before-time")))]
 #[test]
-fn the_put_body_carries_the_hosts_time_and_a_refused_time_takes_a_number_as_ordered() {
-    for (order, after_refusal) in [(NumberOrder::AfterTime, 1), (NumberOrder::BeforeTime, 2)] {
-        refused_time_and_numbers(order, after_refusal);
+fn the_put_body_carries_the_hosts_time_and_a_refused_time_takes_no_number_after_it() {
+    refused_time_and_numbers(NumberOrder::AfterTime, 1);
+}
+
+/// Taking the number before the time, as zenoh-pico does, a sample refused its time spends one.
+/// Turned red by `publish_sample` taking the number after the time.
+#[cfg(any(feature = "number-before-time", not(feature = "number-after-time")))]
+#[test]
+fn a_refused_time_spends_a_number_taken_before_it() {
+    refused_time_and_numbers(NumberOrder::BeforeTime, 2);
+}
+
+/// The order each value is read as, in the form the test is built in. With both features on or
+/// neither, each value as the door handed it and the default after the time, as before the
+/// features; with one alone, that order, which is the default too. Turned red by a put body that
+/// reads another value than the one handed where both are linked, or by a build of one order
+/// whose default is the other.
+#[test]
+fn an_order_is_read_as_handed_unless_the_image_links_one_alone() {
+    use NumberOrder::{AfterTime, BeforeTime};
+    match (
+        cfg!(feature = "number-after-time"),
+        cfg!(feature = "number-before-time"),
+    ) {
+        (true, false) => {
+            assert_eq!(AfterTime.linked(), AfterTime);
+            assert_eq!(NumberOrder::default(), AfterTime);
+        }
+        (false, true) => {
+            assert_eq!(BeforeTime.linked(), BeforeTime);
+            assert_eq!(NumberOrder::default(), BeforeTime);
+        }
+        _ => {
+            assert_eq!(AfterTime.linked(), AfterTime);
+            assert_eq!(BeforeTime.linked(), BeforeTime);
+            assert_eq!(NumberOrder::default(), AfterTime);
+        }
     }
+}
+
+/// An image of the number before the time alone refuses, in a debug build, the order after it:
+/// no door of it hands that order. Turned red by `linked` reading it as handed.
+#[cfg(all(
+    feature = "number-before-time",
+    not(feature = "number-after-time"),
+    debug_assertions
+))]
+#[test]
+#[should_panic(expected = "no door of this image hands this order of a number and its time")]
+fn an_image_of_the_number_before_the_time_refuses_it_after() {
+    let _ = NumberOrder::AfterTime.linked();
+}
+
+/// An image of the number after the time alone refuses, in a debug build, the order before it.
+/// Turned red by `linked` reading it as handed.
+#[cfg(all(
+    feature = "number-after-time",
+    not(feature = "number-before-time"),
+    debug_assertions
+))]
+#[test]
+#[should_panic(expected = "no door of this image hands this order of a number and its time")]
+fn an_image_of_the_number_after_the_time_refuses_it_before() {
+    let _ = NumberOrder::BeforeTime.linked();
 }
 
 /// Three puts numbered in `order`, the second refused its time: the third's number is
@@ -328,6 +406,8 @@ fn refused_time_and_numbers(order: NumberOrder, after_refusal: u32) {
 
 /// A refusal of the host's send is the put's, and the sample is not kept: a cache never answers a
 /// recovery with a sample no peer was sent. Turned red by a sample kept before it is sent.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
+#[cfg(any(feature = "number-after-time", not(feature = "number-before-time")))]
 #[test]
 fn a_sample_the_host_could_not_send_is_not_kept() {
     let block = block_on(
@@ -349,6 +429,7 @@ fn a_sample_the_host_could_not_send_is_not_kept() {
 /// sent or numbered, and a put admitted and then refused by the send or the clock gives its room
 /// back, so the next put is admitted. Turned red by a put body that does not withdraw an admitted
 /// sample it did not keep (the third put is refused), or a cache that lets its oldest go.
+#[cfg(any(feature = "number-after-time", not(feature = "number-before-time")))]
 #[test]
 fn a_lent_cache_that_refuses_new_refuses_past_its_depth_and_a_failed_put_gives_its_room_back() {
     let mut words = vec![0u64; 1024 / 8];
@@ -471,7 +552,7 @@ fn a_puts_kept_record_carries_the_stamps_the_wire_carried() {
                 zid: &[0x01],
                 eid: 7,
                 counter: Some(&counter),
-                order: NumberOrder::AfterTime,
+                order: NumberOrder::default(),
             },
             Some(&keep),
             || Ok(42),
@@ -502,6 +583,8 @@ fn a_puts_kept_record_carries_the_stamps_the_wire_carried() {
 /// A cache in a ring refuses a sample whose record is longer than the whole ring before the sample
 /// takes a time or a number, and nothing is sent; a record of the ring's length is sent and kept,
 /// numbered as if the refusal had not been. Turned red by a room check after the send.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
+#[cfg(any(feature = "number-after-time", not(feature = "number-before-time")))]
 #[test]
 fn a_cache_in_a_ring_refuses_a_record_past_the_ring_before_anything_is_sent() {
     // Room for 256 bytes of records: a header of 88, the key's 9 and a payload of 159.
@@ -530,6 +613,8 @@ fn a_cache_in_a_ring_refuses_a_record_past_the_ring_before_anything_is_sent() {
 
 /// Put options lending an attachment and an encoding of `text/plain`, as a C program's put lends
 /// them.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
+#[cfg(any(feature = "number-after-time", not(feature = "number-before-time")))]
 fn lent_options(attachment: &[u8]) -> AdvancedPutOptions<'_> {
     AdvancedPutOptions::default()
         .with_attachment_lent(attachment)
@@ -542,6 +627,8 @@ fn lent_options(attachment: &[u8]) -> AdvancedPutOptions<'_> {
 /// A lent attachment and a lent schema count in a record as owned ones do: beside a payload of
 /// one byte they pass the ring, and alone they fill it. Turned red by a record that leaves the
 /// lent parts out of its length.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
+#[cfg(any(feature = "number-after-time", not(feature = "number-before-time")))]
 #[test]
 fn a_lent_attachment_and_schema_count_in_the_record() {
     // 256 bytes of records: a header of 88, the key's 9, the schema's 10 and an attachment of 149.
@@ -567,10 +654,12 @@ fn a_lent_attachment_and_schema_count_in_the_record() {
 
 /// What a test's beacon was sent: the key, the payload and the arm.
 #[cfg(feature = "ext-pubsub-sample-miss-detection")]
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[derive(Default)]
 struct Beacons(Mutex<Vec<(String, Vec<u8>, bool)>>);
 
 #[cfg(feature = "ext-pubsub-sample-miss-detection")]
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 impl Beacons {
     fn record(&self, keyexpr: &str, payload: &[u8], sporadic: bool) {
         self.0
@@ -578,6 +667,8 @@ impl Beacons {
             .unwrap()
             .push((keyexpr.to_owned(), payload.to_vec(), sporadic));
     }
+
+    #[cfg(any(feature = "number-after-time", not(feature = "number-before-time")))]
 
     fn all(&self) -> Vec<(String, Vec<u8>, bool)> {
         self.0.lock().unwrap().clone()
@@ -590,6 +681,8 @@ impl Beacons {
 /// outlives the publisher is told to stop. Turned red by a sporadic beacon repeated unmoved, or a
 /// tick that holds the beacon strongly.
 #[cfg(feature = "ext-pubsub-sample-miss-detection")]
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
+#[cfg(any(feature = "number-after-time", not(feature = "number-before-time")))]
 #[test]
 fn the_tick_is_the_beacons_decision_and_ends_with_its_holder() {
     let declare = |sporadic: bool| {
@@ -658,6 +751,7 @@ fn the_tick_is_the_beacons_decision_and_ends_with_its_holder() {
 /// A publisher asked for no heartbeat has no job; one asked for a period under a millisecond gets
 /// one of a millisecond, on which a job cannot spin. Turned red by a period taken as given.
 #[cfg(feature = "ext-pubsub-sample-miss-detection")]
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn no_heartbeat_is_no_job_and_a_period_is_at_least_a_millisecond() {
     let beacons = Arc::new(Beacons::default());
@@ -681,6 +775,8 @@ fn no_heartbeat_is_no_job_and_a_period_is_at_least_a_millisecond() {
 /// An on-demand beacon says the last number on the `@adv` key once a sample was numbered, and
 /// nothing before or from a publisher that numbers none. Turned red by a beacon of the next number.
 #[cfg(feature = "ext-pubsub-sample-miss-detection")]
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
+#[cfg(any(feature = "number-after-time", not(feature = "number-before-time")))]
 #[test]
 fn an_on_demand_beacon_says_the_last_number() {
     let hlc = NodeHlc::disabled();
@@ -802,6 +898,7 @@ fn a_heartbeat_payload_is_the_last_number_as_the_serializer_writes_it() {
 /// only when the counter moved past the last beacon. Turned red by the sporadic test read the
 /// other way, or a beacon before the first sample.
 #[cfg(feature = "ext-pubsub-sample-miss-detection")]
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_heartbeat_is_due_as_the_mode_and_the_counter_say() {
     use crate::advanced_contract::AdvancedContract::Zenoh;
@@ -820,6 +917,7 @@ fn a_heartbeat_is_due_as_the_mode_and_the_counter_say() {
 /// too, with the number before the counter's, wrapping; a sporadic one as zenoh's. Turned red by
 /// the zenoh-pico arm taking zenoh's payload (no beacon before the first sample).
 #[cfg(feature = "ext-pubsub-sample-miss-detection")]
+#[cfg(any(feature = "contract-zenoh-pico", not(feature = "contract-zenoh")))]
 #[test]
 fn a_zenoh_pico_periodic_beacon_runs_before_the_first_sample_with_the_wrapped_number() {
     use crate::advanced_contract::AdvancedContract::ZenohPico;

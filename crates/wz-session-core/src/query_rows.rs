@@ -8,7 +8,7 @@
 //! allocator is needed, so an engine without one keeps the same rows as one with a heap. Where
 //! a row's answer goes is the engine's (the query plane, `query_plane`, where it has one).
 
-use crate::bounded::{BoundedVec, Static, Storage};
+use crate::bounded::{BoundedVec, SeqsGrow, Static, Storage};
 use crate::caps;
 use crate::limits::MaxPendingFinalsHeld;
 use crate::reply_acceptance::ReplyKeyExpr;
@@ -118,7 +118,7 @@ impl<P: Storage> Kept<P> {
     }
 }
 
-impl<P: Storage> KeptAnswers for Kept<P> {
+impl<P: SeqsGrow> KeptAnswers for Kept<P> {
     fn answer(&self, generation: u32, rid: RequestId) -> Option<KeptAnswer> {
         self.rows
             .iter()
@@ -333,18 +333,23 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
             row.arriving = true;
             return true;
         }
+        // Where the policy's tables hold no values (the region policy's, whose tables keep no
+        // stage of a peer's) no row is taken, as where every row is.
         let taken = self.quota.admits(self.holds.len().saturating_add(1))
-            && self
-                .holds
-                .push(FinalHold {
-                    generation: generation_key(generation),
-                    rid,
-                    at: u16::try_from(at).unwrap_or(u16::MAX),
-                    holds: 0,
-                    arriving: true,
-                    due: None,
-                })
-                .is_ok();
+            && matches!(
+                P::when_grows(Hold {
+                    holds: &mut self.holds,
+                    row: FinalHold {
+                        generation: generation_key(generation),
+                        rid,
+                        at: u16::try_from(at).unwrap_or(u16::MAX),
+                        holds: 0,
+                        arriving: true,
+                        due: None,
+                    },
+                }),
+                Ok(true)
+            );
         if !taken {
             self.refused = self.refused.saturating_add(1);
         }
@@ -523,6 +528,24 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
     /// Whether no query holds a row.
     pub fn is_empty(&self) -> bool {
         self.holds.is_empty()
+    }
+}
+
+/// A Request's row put in its table ([`FinalHolds::arrive`]), run where the table's policy's
+/// tables hold values ([`Storage::when_grows`]): whether the table took it.
+struct Hold<'a, P: Storage> {
+    holds: &'a mut HeldFinals<P>,
+    row: FinalHold,
+}
+
+impl<P: Storage> crate::bounded::GrowsWith<P> for Hold<'_, P> {
+    type Out = bool;
+
+    fn run(self) -> bool
+    where
+        P: SeqsGrow,
+    {
+        self.holds.push(self.row).is_ok()
     }
 }
 

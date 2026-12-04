@@ -28,4 +28,10 @@ impl PosixUdpSocket {
         // failed or interrupted wait returns early, and the read that follows reports the error.
         unsafe { libc::poll(set.as_mut_ptr(), set.len() as libc::nfds_t, timeout_ms) };
     }
+
+    /// Leave `entry` out of every wait of its set: `poll` passes over an entry of a negative
+    /// descriptor and reports nothing for it.
+    pub(crate) fn ignore_entry(entry: &mut libc::pollfd) {
+        entry.fd = -1;
+    }
 }

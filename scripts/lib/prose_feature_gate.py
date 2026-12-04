@@ -165,6 +165,26 @@ UNRESOLVED_DECLARED: dict[tuple[str, str], str] = {
     ("scripts/lib/lane_build_restore_gate.py", "q"): (
         "the same fixture, a build of `demo` stating another feature"
     ),
+    # The Rust ports keep the same fixtures in their own tests, so their sites are declared the
+    # same way, by the ported file's path.
+    ("tools/wz-verify/wz-verify/src/gates/lane_build_restore_gate.rs", "a"): (
+        "the Rust port of that gate keeps the same FIXTURE lane script in its selftest, "
+        "invented packages `demo` and `lib`"
+    ),
+    ("tools/wz-verify/wz-verify/src/gates/lane_build_restore_gate.rs", "b"): (
+        "the same fixture of the Rust port, the second invented feature"
+    ),
+    ("tools/wz-verify/wz-verify/src/gates/lane_build_restore_gate.rs", "nope"): (
+        "the same fixture's commented-out build in the Rust port, which its selftest "
+        "asserts is not read as one"
+    ),
+    ("tools/wz-verify/wz-verify/src/gates/lane_build_restore_gate.rs", "q"): (
+        "the same fixture of the Rust port, a build of `demo` stating another feature"
+    ),
+    ("tools/wz-verify/wz-plan/src/calls.rs", "x"): (
+        "a FIXTURE line in the Rust lane planner's test of its cargo-call reader, naming an "
+        "invented package (`a`) and feature, its own test input rather than a command anyone runs"
+    ),
     ("scripts/lib/unguarded_test_filter_lint.py", "a"): (
         "a FIXTURE lane script in that lint's `--selftest`, naming an invented package (`p`) "
         "and feature; it asserts how a bare filtered run is told from a guarded one, so a "
@@ -253,9 +273,12 @@ def scan(
         path = root / rel
         # The frozen ledger and the record of acknowledged reds are not subjects; see
         # the module doc.
+        # The verifier's sources (the gates' ports) read the tree: their
+        # fixtures spell commands no lane runs, as this file's do.
         if (
             rel.startswith("docs/.atomic/")
             or rel == "docs/hosted-red-acks.md"
+            or rel.startswith("tools/wz-verify/")
             or not path.is_file()
         ):
             continue

@@ -17,7 +17,7 @@ use std::sync::Arc;
 use wz_capi_port::{PeerLists, SessionDrive, SessionEngine, StepRefused, SubscriberSink, WireKey};
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 
 use super::sim::{Sim, SimEngine};
 use super::{CatchAll, ROUTER_ZID};
@@ -37,7 +37,7 @@ fn counted(engine: &SimEngine) -> Arc<AtomicUsize> {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |_: &dyn SampleView| {
+                sink: SubscriberSink::shared(move |_: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
                 }),
             },

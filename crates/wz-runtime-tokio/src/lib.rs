@@ -679,11 +679,10 @@ pub use wz_session_core::ts_stack;
 #[cfg(feature = "attachment-bytes")]
 pub use wz_session_core::attachment;
 
-/// R311gb-2b — sample-delivery seam (`SampleView` accessor contract +
-/// `SampleSink` DIP trait + the `alloc` `BoxedSink` closure adapter).
-/// Re-exported so AP consumers name `crate::sink::SampleView` in the
-/// `declare_subscriber` closure (the registry now delivers
-/// `&dyn SampleView` rather than the owned `&Sample`).
+/// The sample-delivery seam: the `SampleRef` record, the `SampleSink` DIP trait and the
+/// `alloc` `BoxedSink` closure adapter. Re-exported so AP consumers name
+/// `crate::sink::SampleRef` in the `declare_subscriber` closure, which is handed a
+/// `&SampleRef<'_>`.
 pub use wz_session_core::sink;
 
 /// The query-dispatch seam: the `QueryRef` record a handler reads the query
@@ -725,11 +724,11 @@ pub fn lifecycle_reset_seed_from_os_entropy() -> Result<lifecycle_query::MapSeed
     Ok(lifecycle_query::MapSeed::new(bytes))
 }
 
-/// R311gb-3c — reply-delivery seam (`ReplyKind` + `ReplyView` accessor
-/// contract + `ReplySink` DIP trait + the `alloc` `BoxedReplySink`
+/// R311gb-3c — reply-delivery seam (`ReplyKind`, the `ReplyRef` record,
+/// the `ReplySink` DIP trait and the `alloc` `BoxedReplySink`
 /// closure adapter). Re-exported so AP consumers name
-/// `crate::reply_sink::ReplyView` in the z_get `on_reply` closure (the
-/// registry now hands the handler a `&dyn ReplyView` rather than the
+/// `crate::reply_sink::ReplyRef` in the z_get `on_reply` closure (the
+/// registry hands the handler a `&ReplyRef<'_>` rather than the
 /// owned `&InboundReply`).
 pub use wz_session_core::reply_sink;
 
@@ -1692,16 +1691,9 @@ pub use wz_session_core::link::{
 /// What a link ended by `error` lost its link for: the host's number the error carries, read by
 /// the one table both engines read a socket's failure through (`wz_link_cause`); for an error that
 /// carries none, the kind `std` names it by where that kind is one of the table's, and otherwise a
-/// failure with no number. Built where its callers are: a face pump's TCP or UDP link, and the
-/// tests of a link over the program's transport.
-#[cfg(any(
-    all(
-        feature = "transport-unicast",
-        feature = "transport-link-tcp",
-        any(unix, windows)
-    ),
-    all(test, feature = "transport-link-app")
-))]
+/// failure with no number. Built where its callers are: a TCP link's framed poll and a face pump's
+/// link, and a UDP link's driver and pipeline (a link over the program's transport is a TCP one).
+#[cfg(any(feature = "transport-link-tcp", feature = "transport-link-udp"))]
 pub(crate) fn lost_of_io(error: &std::io::Error) -> LostCause {
     // The end of a link over the program's transport, told as the cause its end was decided by.
     #[cfg(feature = "transport-link-app")]
@@ -3457,9 +3449,8 @@ impl LinkDriver for TcpDriver {
         // no owned copy (the envelope lives only until `encode_to_vec`).
         let envelope = StreamEnvelope {
             payload_len,
-            payload: wz_codecs::Bounded::new(frame.bytes).ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidInput, "frame > 65535 bytes")
-            })?,
+            payload: wz_codecs::Bytes::try_from(frame.bytes)
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "frame > 65535 bytes"))?,
         };
         let wire = envelope.encode_to_vec();
         stream.write_all(&wire).await?;
@@ -4313,7 +4304,7 @@ mod poll_framed_lowlatency_tests {
     async fn a_zero_length_batch_is_skipped_and_the_next_frame_still_arrives() {
         let real = StreamEnvelope {
             payload_len: 3,
-            payload: wz_codecs::Bounded::new(&[0x01u8, 0x02, 0x03] as &[u8])
+            payload: wz_codecs::Bytes::try_from(&[0x01u8, 0x02, 0x03] as &[u8])
                 .expect("a three-byte payload fits the u16 stream envelope"),
         }
         .encode_to_vec();
@@ -4665,7 +4656,7 @@ mod poll_framed_lowlatency_tests {
         ] {
             let wire = StreamEnvelope {
                 payload_len: payload.len() as u16,
-                payload: wz_codecs::Bounded::new(payload.as_slice())
+                payload: wz_codecs::Bytes::try_from(payload.as_slice())
                     .expect("a payload of at most 258 bytes fits the u16 stream envelope"),
             }
             .encode_to_vec();

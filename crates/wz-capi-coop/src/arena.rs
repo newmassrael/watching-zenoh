@@ -142,8 +142,6 @@ use core::ptr::NonNull;
 use wz_runtime_coop::faces::EndpointTexts;
 #[cfg(all(feature = "group", wz_on_use))]
 use wz_runtime_coop::group_transport::HeapGroups;
-#[cfg(not(wz_on_use))]
-use wz_runtime_coop::kept::Kept;
 use wz_runtime_coop::link_cells::CountKind;
 #[cfg(wz_on_use)]
 use wz_runtime_coop::link_storage::HeapBuffers;
@@ -162,8 +160,6 @@ use wz_runtime_coop::udp_link::{LentPorts, PortPeerRow, PortRows, QueuedDatagram
 use wz_runtime_coop::RuntimePlace;
 #[cfg(not(wz_on_use))]
 use wz_session_core::bounded::TableLender;
-#[cfg(not(wz_on_use))]
-use wz_session_core::bounded::ZeroEmpty;
 use wz_session_core::bounded::{Arena, LendRefused, ARENA_ALIGN};
 #[cfg(wz_on_use)]
 use wz_session_core::byte_cells::HeapByteCells;
@@ -189,6 +185,8 @@ use crate::engine::ChainSource;
 use crate::engine::FACE_PEER_ROW_BYTES;
 #[cfg(not(wz_on_use))]
 use crate::form::SessionLock;
+#[cfg(not(wz_on_use))]
+use crate::image::{ImageHold, ImageTail};
 use crate::open_source::EndpointList;
 use crate::CoopConfig;
 
@@ -306,9 +304,7 @@ pub enum ArenaPart {
     LinkEventsListenerPlaces,
     AbiValueFlag,
     AbiValue,
-    ArenaKeep,
     RuntimeState,
-    EngineState,
     LinkAdmissionState,
 }
 
@@ -410,9 +406,7 @@ impl ArenaPart {
             }
             Self::AbiValueFlag => ("ABI value flag", ""),
             Self::AbiValue => ("ABI value", ""),
-            Self::ArenaKeep => ("arena keep", ""),
             Self::RuntimeState => ("runtime state", "MAX_TASKS + MAX_TIMERS"),
-            Self::EngineState => ("engine state", ""),
             Self::LinkAdmissionState => ("link admission", ""),
         }
     }
@@ -508,6 +502,32 @@ const fn kinds_with_places() -> usize {
     count
 }
 
+/// The most rows the build keeps of `kind`: its limit's build value ([`entity_rows`] holds the
+/// session's under it), none for a kind the build keeps none of ([`build_keeps`]). The tests'
+/// reference: a table reads its count from the plan its creator's snapshot made.
+#[cfg(test)]
+const fn kind_bound(kind: EntityKind) -> usize {
+    if !build_keeps(kind) {
+        return 0;
+    }
+    match kind {
+        EntityKind::Publisher => caps::MAX_PUBLISHERS,
+        EntityKind::Subscriber => caps::MAX_SUBSCRIPTIONS,
+        EntityKind::Queryable => caps::MAX_QUERYABLES,
+        EntityKind::Token => caps::MAX_LOCAL_TOKENS,
+        EntityKind::LivelinessSubscriber => caps::MAX_LIVELINESS_SUBSCRIPTIONS,
+        EntityKind::Querier => caps::MAX_QUERIERS,
+        EntityKind::PendingGet => caps::MAX_PENDING_QUERIES,
+        EntityKind::PendingLivelinessGet => caps::MAX_PENDING_LIVELINESS_GETS,
+        EntityKind::MatchingListener => caps::MAX_MATCHING_LISTENERS,
+        EntityKind::DeclWatch => caps::MAX_DECL_WATCHES,
+        EntityKind::TransportEventsListener => caps::MAX_TRANSPORT_EVENTS_LISTENERS,
+        EntityKind::AdvancedPublisher => caps::MAX_ADVANCED_PUBLISHERS,
+        EntityKind::AdvancedSubscriber => caps::MAX_ADVANCED_SUBSCRIBERS,
+        EntityKind::LinkEventsListener => caps::MAX_LINK_EVENTS_LISTENERS,
+    }
+}
+
 /// Whether the build keeps rows of `kind` at all: a kind whose feature the build leaves out keeps
 /// none, whatever the session's limits say ([`entity_rows`]).
 pub(crate) const fn build_keeps(kind: EntityKind) -> bool {
@@ -554,7 +574,6 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
     + ABI_VALUE_ROWS
     + CACHE_RING_ROWS
     + RUNTIME_ROWS
-    + ENGINE_STATE_ROWS
     + ADMISSION_ROWS;
 
 /// The flag and the place of the ABI's one value the engine keeps for its life
@@ -565,12 +584,10 @@ const ABI_VALUE_ROWS: usize = 2 * !cfg!(wz_on_use) as usize;
 /// (`advanced-cache`): none where the tables take their memory on use, whose ring takes its own
 /// bytes at the caches' first use.
 const CACHE_RING_ROWS: usize = 2 * cfg!(all(feature = "advanced-cache", not(wz_on_use))) as usize;
-/// The count the arena is kept by and the span the session's runtime is placed in
-/// (`ArenaPlan::holding_runtime`): none where the tables take their memory on use, which reserves
-/// no arena.
-const RUNTIME_ROWS: usize = 2 * !cfg!(wz_on_use) as usize;
-/// The place the session's engine lies in ([`ArenaPlan::holding_engine`]).
-const ENGINE_STATE_ROWS: usize = 1;
+/// The span the session's runtime is placed in (`ArenaPlan::holding_runtime`): none where the
+/// tables take their memory on use, which reserves no arena. The count the arena is kept by lies
+/// in the session's image, and so does the engine (`crate::image`).
+const RUNTIME_ROWS: usize = !cfg!(wz_on_use) as usize;
 /// The admission the links of a session that listens ask while their handshakes run
 /// (`ArenaPlan::lay_admission`, `link-admission`): a build without it lays none out, nor does a
 /// session whose tables take their memory on use, whose admission lies in an allocation of its own.
@@ -850,8 +867,8 @@ impl ArenaRegion {
 
 /// The region of one shape of session an open by it lays out nothing for: the rows of the
 /// session's tables and after them every place the session's engine keeps beside those tables
-/// (its links' cells, its faces' rooms, the ABI's places, its runtime's span, its own place and its
-/// planes'), laid out as an open over a config lays them out ([`ArenaPlan::holding_cells`],
+/// (its links' cells, its faces' rooms, the ABI's places, its runtime's span and its planes'; its
+/// own place lies in the session's image), laid out as an open over a config lays them out ([`ArenaPlan::holding_cells`],
 /// [`ArenaPlan::holding`]), and the shape it was laid out for. The limits it was laid out under
 /// are its holder's: one region's ([`OpenRegion`]), or one set of them for every region of a
 /// build ([`OpenRegions`]).
@@ -859,7 +876,9 @@ impl ArenaRegion {
 pub struct ShapeRegion {
     plan: RegionPlan,
     shape: PlanShape,
-    places: OpenPlaces,
+    /// The bytes of the span the session's runtime is placed in, where the arena holds it.
+    #[cfg(not(wz_on_use))]
+    runtime: usize,
 }
 
 impl ShapeRegion {
@@ -881,9 +900,10 @@ impl ShapeRegion {
         &self.plan
     }
 
-    /// The bytes of the runtime's span and of the engine's place the region laid out.
-    pub(crate) const fn places(&self) -> OpenPlaces {
-        self.places
+    /// The bytes of the runtime's span the region laid out.
+    #[cfg(not(wz_on_use))]
+    pub(crate) const fn runtime_bytes(&self) -> usize {
+        self.runtime
     }
 
     /// The bytes of each link's driver's cell the region laid out, `0` where it holds none.
@@ -905,16 +925,6 @@ pub struct OpenRegion {
     limits: SessionLimits,
 }
 
-/// The bytes of the two places an open lends by their size after its tables: the span its
-/// runtime is placed in, where the arena holds it (a session whose tables take their memory on use
-/// makes its runtime of the allocator), and the place its engine lies in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct OpenPlaces {
-    #[cfg(not(wz_on_use))]
-    pub(crate) runtime: usize,
-    pub(crate) engine: usize,
-}
-
 impl OpenRegion {
     /// `rows` with the places `holds` names laid out after its tables, as an open over a config
     /// lays them out (`crate::engine::lay_out_open`), and refused as that refuses them.
@@ -932,11 +942,8 @@ impl OpenRegion {
                 region: ShapeRegion {
                     plan,
                     shape,
-                    places: OpenPlaces {
-                        #[cfg(not(wz_on_use))]
-                        runtime: holds.runtime,
-                        engine: holds.engine,
-                    },
+                    #[cfg(not(wz_on_use))]
+                    runtime: holds.runtime,
                 },
                 limits,
             }),
@@ -2846,10 +2853,10 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         self.put(ArenaPart::LinkRooms, 1, bytes);
     }
 
-    /// Lay out the span of `bytes` the session's runtime is placed in, and the count its arena is
-    /// kept by beside it (`SessionArena::runtime_place`): its state, its task table and its timer
-    /// table lie in the arena, and the arena's memory is given back once the session and the
-    /// runtime's last holder (a waker or a join handle kept past the session among them) have let
+    /// Lay out the span of `bytes` the session's runtime is placed in
+    /// (`SessionArena::runtime_place`): its state, its task table and its timer table lie in the
+    /// arena, and the block the arena lies in is given back once the session and the runtime's last
+    /// holder (a waker or a join handle kept past the session among them) have let
     /// go. Laid out after every other row, once; a size of `0` adds none. The plan is laid out
     /// where it lies; a refused one is no plan to open by. None where the tables take their memory
     /// on use: no arena is reserved, and the runtime is made of the allocator.
@@ -2859,28 +2866,13 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         self.settled()
     }
 
-    /// The span and the count of `Self::holding_runtime`, the plan not settled.
+    /// The span of `Self::holding_runtime`, the plan not settled.
     #[cfg(not(wz_on_use))]
     pub(crate) const fn lay_runtime(&mut self, bytes: usize) {
         if bytes != 0 && self.runtime_bytes == 0 {
             self.runtime_bytes = bytes;
-            self.put(ArenaPart::ArenaKeep, 1, core::mem::size_of::<ArenaKept>());
             self.put(ArenaPart::RuntimeState, 1, bytes);
         }
-    }
-
-    /// Lay out the place of `bytes` the session's engine lies in, counted by its holders, which
-    /// keeps the arena's memory until the last of them lets go (`SessionArena::engine_place`).
-    /// Laid out after every other row, once, at the open. The plan is laid out where it lies; a
-    /// refused one is no plan to open by.
-    pub fn holding_engine(&mut self, bytes: usize) -> Result<(), ArenaRefused> {
-        self.lay_engine(bytes);
-        self.settled()
-    }
-
-    /// The place of `Self::holding_engine`, the plan not settled.
-    pub(crate) const fn lay_engine(&mut self, bytes: usize) {
-        self.put(ArenaPart::EngineState, 1, bytes);
     }
 
     /// Lay out the table of the faces' read slots and send places where it is lent, a row of
@@ -3936,13 +3928,12 @@ pub struct AllocatorMemory;
 
 impl ArenaMemory for AllocatorMemory {
     fn reserve(&self, layout: Layout) -> Option<NonNull<u8>> {
-        // SAFETY: the layout is not of zero bytes, which the trait's contract rules out.
-        NonNull::new(unsafe { alloc::alloc::alloc(layout) })
+        wz_session_core::on_use::take_block(layout, false)
     }
 
     unsafe fn release(&self, base: NonNull<u8>, layout: Layout) {
-        // SAFETY: the caller's contract: the allocator gave `base` for `layout`, given back once.
-        unsafe { alloc::alloc::dealloc(base.as_ptr(), layout) }
+        // SAFETY: the caller's contract: `reserve` took `base` for `layout`, given back once.
+        unsafe { wz_session_core::on_use::give_block(base, layout) }
     }
 }
 
@@ -4059,8 +4050,23 @@ impl EntityPlaces {
 #[derive(Debug, Default)]
 struct OwnKind {
     bytes: usize,
-    count: usize,
+    /// How many places of the kind may be lent at once: the rows the plan counted of it from the
+    /// limits snapshot the session's creator resolved (`EntityRows`), none for a kind the build
+    /// keeps none of.
+    rows: usize,
     lent: core::cell::Cell<usize>,
+}
+
+#[cfg(wz_on_use)]
+impl OwnKind {
+    /// How many places of the kind may be lent at once: none of a kind the plan names no place of,
+    /// as the arena's form holds no table of it.
+    fn count(&self) -> usize {
+        if self.bytes == 0 {
+            return 0;
+        }
+        self.rows
+    }
 }
 
 /// The ABI's places for the session's entities where the tables take their memory on use: each
@@ -4069,30 +4075,44 @@ struct OwnKind {
 /// place starts [`ARENA_ALIGN`] bytes into its allocation, past the address of the table that
 /// lent it, so a place is taken back by the session that lent it alone. Lent and given back under
 /// the session's lock, as the arena's places are; the table lies in the session's state, which
-/// does not move while a place is lent.
+/// does not move while a place is lent. `Default`, as all zero bytes, names no place's bytes and
+/// lends none.
 #[cfg(wz_on_use)]
 #[derive(Debug, Default)]
 pub(crate) struct EntityPlaces {
     kinds: [OwnKind; ENTITY_KINDS],
 }
 
+// SAFETY: each kind is two counts and a `Cell` of one, whose zero is a kind of no place and no
+// row, as `Default` makes it; a table that names no place lends none, so holds nothing to give back.
+#[cfg(wz_on_use)]
+unsafe impl wz_session_core::bounded::ZeroEmpty for EntityPlaces {}
+
 #[cfg(wz_on_use)]
 impl EntityPlaces {
-    /// The places the plan names (`places`), as many of a kind as `rows` counts of it. Nothing
-    /// is taken now.
+    /// The places the plan names (`places`), as many of a kind as `rows` counts of it, made by
+    /// value as [`Self::count_to`] counts a table where it lies.
+    #[cfg(test)]
     pub(crate) fn counted(places: &PlaceRows, rows: EntityRows) -> Self {
         let mut made = Self::default();
+        made.count_to(places, rows);
+        made
+    }
+
+    /// Count a table that names no place (all zero bytes, as the image the open took holds it, or
+    /// `Default`) where it lies: the places the plan names (`places`), as many of a kind as `rows`
+    /// counts of it. Nothing is taken now.
+    pub(crate) fn count_to(&mut self, places: &PlaceRows, rows: EntityRows) {
+        for (own, kind) in self.kinds.iter_mut().zip(EntityKind::ALL) {
+            own.rows = rows.of_kind(kind);
+        }
         for at in places.held.places() {
-            if let (Some(kind), Some(&bytes), Some(&count)) = (
-                made.kinds.get_mut(at),
-                places.entity_bytes.get(at),
-                rows.kinds.get(at),
-            ) {
+            if let (Some(kind), Some(&bytes)) =
+                (self.kinds.get_mut(at), places.entity_bytes.get(at))
+            {
                 kind.bytes = bytes;
-                kind.count = count;
             }
         }
-        made
     }
 
     /// The allocation of a place of `bytes`, with the owner's address before it.
@@ -4110,12 +4130,11 @@ impl EntityPlaces {
     /// ABI's until it gives it back ([`Self::give_back`]).
     pub(crate) fn claim(&self, kind: EntityKind) -> Option<EntityPlace> {
         let of = self.kinds.get(kind as usize)?;
-        if of.bytes == 0 || of.lent.get() >= of.count {
+        if of.lent.get() >= of.count() {
             return None;
         }
-        let layout = Self::layout(of.bytes)?;
-        // SAFETY: the layout's size is not zero, the owner's address before the place.
-        let block = NonNull::new(unsafe { alloc::alloc::alloc(layout) })?;
+        // The layout is of some bytes, the owner's address before the place.
+        let block = wz_session_core::on_use::take_block(Self::layout(of.bytes)?, false)?;
         // SAFETY: the block is aligned to `ARENA_ALIGN`, as a pointer's alignment divides, and
         // the place starts `ARENA_ALIGN` bytes in, inside the block and aligned as it is.
         let base = unsafe {
@@ -4145,19 +4164,19 @@ impl EntityPlaces {
         if owner != self.owner() || of.lent.get() == 0 {
             return Err(place);
         }
-        // SAFETY: the block was taken by `claim` for this kind's layout, and the place is
-        // consumed, so it goes back once; what the ABI kept there it let go of before.
-        unsafe { alloc::alloc::dealloc(block, layout) };
+        // SAFETY: the block is the one `claim` took for this kind's layout, so not null, and the
+        // place is consumed, so it goes back once; what the ABI kept there it let go of before.
+        unsafe { wz_session_core::on_use::give_block(NonNull::new_unchecked(block), layout) };
         of.lent.set(of.lent.get().saturating_sub(1));
         Ok(())
     }
 
-    /// How many places of `kind` are lent, and how many the session keeps rows for.
+    /// How many places of `kind` are lent, and how many may be lent at once.
     #[cfg(test)]
     pub(crate) fn counts(&self, kind: EntityKind) -> (usize, usize) {
         self.kinds
             .get(kind as usize)
-            .map_or((0, 0), |of| (of.lent.get(), of.count))
+            .map_or((0, 0), |of| (of.lent.get(), of.count()))
     }
 }
 
@@ -4179,8 +4198,8 @@ impl OwnHandle {
         }
         let layout =
             Layout::from_size_align(bytes, ARENA_ALIGN).map_err(|_| ArenaRefused::TooLarge)?;
-        // SAFETY: the layout's size is not zero.
-        let base = NonNull::new(unsafe { alloc::alloc::alloc_zeroed(layout) })
+        // The layout's size is not zero, so the on-use policy's entry takes a block of it.
+        let base = wz_session_core::on_use::take_block(layout, true)
             .ok_or(ArenaRefused::NoMemory { bytes })?;
         Ok(Some(Self {
             place: HandlePlace { base, bytes },
@@ -4199,7 +4218,7 @@ impl Drop for OwnHandle {
         let HandlePlace { base, bytes } = self.place;
         if let Ok(layout) = Layout::from_size_align(bytes, ARENA_ALIGN) {
             // SAFETY: `taken` took the block for this layout, given back once, here.
-            unsafe { alloc::alloc::dealloc(base.as_ptr(), layout) };
+            unsafe { wz_session_core::on_use::give_block(base, layout) };
         }
     }
 }
@@ -4282,61 +4301,39 @@ impl CacheSpan {
     }
 }
 
-/// A session's arena: the memory its open reserved by its plan, given back when the session is let
-/// go. None where the tables take their memory on use: each takes its own at its first row, and
-/// the open reserves the session's state alone (`crate::engine`'s `OwnBlock`).
+/// A session's arena: the tail of the session's image, the memory its open reserved by its plan
+/// after the session's state (`crate::image`), and a count of the image's block, given back when
+/// the session lets the arena go. None where the tables take their memory on use: each takes its
+/// own at its first row, and the open's image holds the session's state alone.
 #[cfg(not(wz_on_use))]
 pub(crate) struct SessionArena {
     arena: Arena,
-    base: NonNull<u8>,
-    layout: Layout,
-    memory: &'static dyn ArenaMemory,
-    /// The count the arena's memory is kept by once a value placed in it may outlive the session
-    /// (`Self::runtime_place`): the session's, which the drop gives back, and one for each such
-    /// value. `None` until then, the memory given back by the drop.
-    kept: Option<NonNull<Kept>>,
-}
-
-/// Where a session's engine is written at its open ([`SessionArena::engine_place`]): a place of
-/// the arena lent to the engine alone, and the count of the arena's memory it takes one of. An
-/// engine whose tables take their memory on use lies in an allocation of its own instead.
-#[cfg(not(wz_on_use))]
-#[derive(Clone, Copy)]
-pub(crate) struct EnginePlace {
-    pub(crate) at: NonNull<u8>,
-    pub(crate) memory: NonNull<Kept>,
-}
-
-/// The count a session's arena is kept by, and what its last holder gives back: lent from the arena
-/// itself, the count first, so a pointer to the count is a pointer to the whole.
-#[cfg(not(wz_on_use))]
-#[repr(C)]
-struct ArenaKept {
-    kept: Kept,
-    base: NonNull<u8>,
-    layout: Layout,
-    memory: &'static dyn ArenaMemory,
-}
-
-/// The last holder of a session's arena let go: its memory goes back to what reserved it.
-///
-/// # Safety
-/// `kept` is the count of an `ArenaKept` `SessionArena::keep` placed, which no holder is left of.
-#[cfg(not(wz_on_use))]
-unsafe fn give_arena_back(kept: NonNull<Kept>) {
-    let held = kept.cast::<ArenaKept>().as_ptr();
-    // SAFETY: the caller's: the count's place is read whole before the memory that holds it goes,
-    // and the memory is given back once, here; every value lent from it was dropped first.
-    unsafe {
-        let (base, layout, memory) = ((*held).base, (*held).layout, (*held).memory);
-        memory.release(base, layout);
-    }
+    /// The count of the block the arena lies in, which every value placed in it that may outlive
+    /// the session takes one of its own of (`Self::runtime_place`).
+    hold: ImageHold,
+    /// Where the arena starts, which the tests read its bytes from.
+    #[cfg(all(test, feature = "std"))]
+    start: NonNull<u8>,
 }
 
 #[cfg(not(wz_on_use))]
 impl SessionArena {
-    /// Reserve the arena `plan` lays out from `memory`. Refused, having taken nothing, when the
-    /// arena is past the address space or the memory has none to give.
+    /// The arena over the tail of a session's image.
+    pub(crate) fn over(tail: ImageTail) -> Self {
+        #[cfg(all(test, feature = "std"))]
+        let start = tail.at();
+        let (arena, hold) = tail.into_arena();
+        Self {
+            arena,
+            hold,
+            #[cfg(all(test, feature = "std"))]
+            start,
+        }
+    }
+
+    /// Reserve the arena `plan` lays out from `memory`, after an image of no state. Refused,
+    /// having taken nothing, when the arena is past the address space or the memory has none to
+    /// give.
     #[cfg(test)]
     pub(crate) fn reserve<const ROWS: usize>(
         plan: &ArenaPlan<ROWS>,
@@ -4345,128 +4342,28 @@ impl SessionArena {
         Self::of_bytes(plan.reserved_bytes().ok_or(ArenaRefused::TooLarge)?, memory)
     }
 
-    /// The arena `plan` lays out and, before it, a `T` of all zero bytes, reserved from `memory`
-    /// as one block: the region the build lays a session's state out in and the arena of what the
-    /// session's open sizes at run time take one reservation, given back whole by the arena's last
-    /// holder (`Self::keep`), so the region's owner drops the `T` in place and gives back nothing.
-    /// Refused as an arena alone is, having taken nothing.
-    #[cfg(not(wz_on_use))]
-    pub(crate) fn reserve_after<T: ZeroEmpty, const ROWS: usize>(
-        plan: &ArenaPlan<ROWS>,
-        memory: &'static dyn ArenaMemory,
-    ) -> Result<(Self, NonNull<T>), ArenaRefused> {
-        let bytes = plan.reserved_bytes().ok_or(ArenaRefused::TooLarge)?;
-        let (arena, base) = Self::of_bytes_after(Layout::new::<T>(), bytes, memory)?;
-        Ok((arena, base.cast::<T>()))
-    }
-
-    /// Reserve an arena of `bytes` from `memory`. Refused, having taken nothing, when the memory has
-    /// none to give.
+    /// Reserve an arena of `bytes` from `memory`, after an image of no state, which is let go at
+    /// once: the arena keeps the block. Refused, having taken nothing, when the memory has none to
+    /// give.
     #[cfg(test)]
     pub(crate) fn of_bytes(
         bytes: usize,
         memory: &'static dyn ArenaMemory,
     ) -> Result<Self, ArenaRefused> {
-        Self::of_bytes_after(Layout::new::<()>(), bytes, memory).map(|(arena, _)| arena)
-    }
-
-    /// An arena of `bytes` reserved from `memory` after a head of `head`'s layout, every byte of
-    /// the head zero, and where the block starts: the head's place. One body for an arena alone
-    /// (a head of no bytes) and for one beside a region. A memory that gives its blocks zero
-    /// ([`ArenaMemory::reserves_zeroed`]) has its block written by none of this, so its pages
-    /// are written only by the rows the session uses; any other has its head written zero and its
-    /// arena's tables written as they are lent. Refused, having taken nothing, when the block is
-    /// past the address space or the memory has none to give.
-    fn of_bytes_after(
-        head: Layout,
-        bytes: usize,
-        memory: &'static dyn ArenaMemory,
-    ) -> Result<(Self, NonNull<u8>), ArenaRefused> {
-        // At least one span, so the memory is never asked for nothing.
-        let (layout, offset) = Layout::from_size_align(bytes.max(ARENA_ALIGN), ARENA_ALIGN)
-            .and_then(|tail| head.extend(tail))
-            .map_err(|_| ArenaRefused::TooLarge)?;
-        let base = memory.reserve(layout).ok_or(ArenaRefused::NoMemory {
-            bytes: offset.saturating_add(bytes),
-        })?;
-        // SAFETY: the memory gave `layout` to this call alone, every byte of it zero where it says
-        // so: the head's `head.size()` bytes at its start are inside it, and its arena starts
-        // `offset` bytes in, aligned to `ARENA_ALIGN` (`Layout::extend`), at least `bytes` long,
-        // used by nothing else until the block is given back (`Drop`, or the last count of
-        // `Self::keep`).
-        let arena = unsafe {
-            let at = NonNull::new_unchecked(base.as_ptr().add(offset));
-            if memory.reserves_zeroed() {
-                Arena::over_zeroed(at, bytes)
-            } else {
-                base.as_ptr().write_bytes(0, head.size());
-                Arena::over(at, bytes)
-            }
-        };
-        Ok((
-            Self {
-                arena,
-                base,
-                layout,
-                memory,
-                kept: None,
-            },
-            base,
-        ))
-    }
-
-    /// The count the arena's memory is kept by, lent from the arena on the first ask: the session
-    /// holds one, given back when it lets the arena go, and each value placed in the arena that
-    /// may outlive the session takes one of its own (`Self::runtime_place`, `Self::engine_place`).
-    pub(crate) fn keep(&mut self) -> Result<NonNull<Kept>, LendRefused> {
-        if let Some(kept) = self.kept {
-            return Ok(kept);
-        }
-        let held = ArenaKept {
-            kept: Kept::new(give_arena_back),
-            base: self.base,
-            layout: self.layout,
-            memory: self.memory,
-        };
-        // The count is the arena's own, ended by its last holder and not by an owner: it has
-        // nothing to drop.
-        let placed = self.arena.place(held)?;
-        let kept = NonNull::from(&*placed).cast::<Kept>();
-        core::mem::forget(placed);
-        self.kept = Some(kept);
-        Ok(kept)
+        let (_, tail) = crate::image::take_with_arena::<[u8; 0], ()>(bytes, memory)?;
+        Ok(Self::over(tail))
     }
 
     /// The span of `bytes` a session's runtime is placed in ([`ArenaPlan::holding_runtime`]), on
-    /// the arena's alignment, and the count that keeps the arena's memory for it: the memory goes
-    /// back once the session lets the arena go and the runtime's last holder lets go, whichever
-    /// is last. Refused past what the arena has left.
+    /// the arena's alignment, and the count of the block that the runtime takes one of its own of:
+    /// the block goes back once the session lets the arena go and the runtime's last holder lets
+    /// go, whichever is last. Refused past what the arena has left.
     pub(crate) fn runtime_place(&mut self, bytes: usize) -> Result<RuntimePlace, LendRefused> {
-        let (at, memory) = self.kept_span(bytes)?;
-        // SAFETY: the span is `bytes` of the arena's memory, lent to the runtime alone, and the
-        // memory stands while a count of `memory` is held, which the session holds until it lets
-        // the arena go, after the runtime is made.
-        Ok(unsafe { RuntimePlace::new(at, bytes, memory) })
-    }
-
-    /// The place of `bytes` a session's engine lies in ([`ArenaPlan::holding_engine`]), on the
-    /// arena's alignment, and the count that keeps the arena's memory: the engine takes one of
-    /// its own when it is written there, so the memory goes back once the engine's last holder
-    /// lets go, whichever of them is last. Refused past what the arena has left.
-    pub(crate) fn engine_place(&mut self, bytes: usize) -> Result<EnginePlace, LendRefused> {
-        let (at, memory) = self.kept_span(bytes)?;
-        Ok(EnginePlace { at, memory })
-    }
-
-    /// A span of `bytes` of the arena, on its alignment, and the count that keeps the arena's
-    /// memory for what is placed there. Refused past what the arena has left. Out of line: the
-    /// runtime's place and the engine's are both lent by it, and a copy in each would carry the
-    /// placing of the count twice.
-    #[inline(never)]
-    fn kept_span(&mut self, bytes: usize) -> Result<(NonNull<u8>, NonNull<Kept>), LendRefused> {
-        let memory = self.keep()?;
         let at = self.arena.lend_span(Some(bytes))?;
-        Ok((at, memory))
+        // SAFETY: the span is `bytes` of the block, lent to the runtime alone, and the block
+        // stands while a count of it is held, which the arena holds until the session lets it go,
+        // after the runtime is made.
+        Ok(unsafe { RuntimePlace::new(at, bytes, self.hold.kept()) })
     }
 
     /// The bytes reserved: the plan's.
@@ -4490,24 +4387,15 @@ impl SessionArena {
     /// Whether `at` is a byte of the arena's memory.
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn holds(&self, at: *const u8) -> bool {
-        // The arena is the tail of the block, after a region's head where there is one, and its
-        // span at least `ARENA_ALIGN` long (`Self::of_bytes_after`).
-        let start =
-            self.base.as_ptr() as usize + self.layout.size() - self.bytes().max(ARENA_ALIGN);
+        let start = self.start.as_ptr() as usize;
         (start..start + self.bytes()).contains(&(at as usize))
     }
-}
 
-#[cfg(not(wz_on_use))]
-impl Drop for SessionArena {
-    fn drop(&mut self) {
-        match self.kept {
-            // SAFETY: the session's count, given back once; the memory goes with the last count.
-            Some(kept) => unsafe { Kept::release(kept) },
-            // SAFETY: `base` is what the memory gave for `layout`, given back here once, and the
-            // session that held the arena dropped every table lent from it first.
-            None => unsafe { self.memory.release(self.base, self.layout) },
-        }
+    /// The arena's bytes as they lie, read while it lends nothing that is written.
+    #[cfg(all(test, feature = "std"))]
+    fn lying(&self) -> &[u8] {
+        // SAFETY: the arena's `bytes` bytes from its start, read while it stands.
+        unsafe { core::slice::from_raw_parts(self.start.as_ptr(), self.bytes()) }
     }
 }
 
@@ -4568,29 +4456,6 @@ mod tests {
         }
     }
 
-    /// The allocator, its reservations written over with a byte that is not zero.
-    #[cfg(not(wz_on_use))]
-    struct Dirty;
-
-    /// The byte [`Dirty`] writes over what it reserves.
-    #[cfg(not(wz_on_use))]
-    const DIRTY: u8 = 0xa5;
-
-    #[cfg(not(wz_on_use))]
-    impl ArenaMemory for Dirty {
-        fn reserve(&self, layout: Layout) -> Option<NonNull<u8>> {
-            let base = AllocatorMemory.reserve(layout)?;
-            // SAFETY: the allocator gave `layout.size()` bytes at `base` to this call alone.
-            unsafe { core::ptr::write_bytes(base.as_ptr(), DIRTY, layout.size()) };
-            Some(base)
-        }
-
-        unsafe fn release(&self, base: NonNull<u8>, layout: Layout) {
-            // SAFETY: the caller's contract: the allocator gave `base` for `layout`.
-            unsafe { AllocatorMemory.release(base, layout) }
-        }
-    }
-
     /// The byte [`Marked`] and [`Plain`] write over what they reserve.
     const MARK: u8 = 0x5a;
 
@@ -4632,49 +4497,6 @@ mod tests {
         }
     }
 
-    /// The bytes of the block `arena` was reserved in.
-    #[cfg(not(wz_on_use))]
-    fn block_of(arena: &SessionArena) -> &[u8] {
-        // SAFETY: the block is the arena's, `layout.size()` bytes from `base`, read while the
-        // arena holds it and lends nothing.
-        unsafe { core::slice::from_raw_parts(arena.base.as_ptr(), arena.layout.size()) }
-    }
-
-    /// Whether every byte of the block `arena` was reserved in is still [`MARK`].
-    #[cfg(not(wz_on_use))]
-    fn still_marked(arena: &SessionArena) -> bool {
-        block_of(arena).iter().all(|byte| *byte == MARK)
-    }
-
-    /// The block of a region's head and its arena, from a memory that says its blocks are zero, is
-    /// laid out as it lies and written by none of the reservation: every byte is as the memory
-    /// gave it. The CONTROL is the same reservation from a memory that does not say so, whose head
-    /// is written zero and whose arena after it is not. Turned red by a reservation that writes
-    /// the block of a zeroed memory, or by one that leaves the head of any other as it lay.
-    #[cfg(not(wz_on_use))]
-    #[test]
-    fn an_arena_of_zeroed_memory_is_written_by_none_of_its_reservation() {
-        let head = Layout::new::<[u8; 41]>();
-        let (arena, base) =
-            SessionArena::of_bytes_after(head, 256, &Marked).expect("the memory answers");
-        assert_eq!(base, arena.base, "the head is the block's start");
-        assert!(still_marked(&arena), "the reservation wrote a byte");
-        drop(arena);
-
-        let (control, _) =
-            SessionArena::of_bytes_after(head, 256, &Plain).expect("the allocator answers");
-        let block = block_of(&control);
-        assert!(
-            block[..head.size()].iter().all(|byte| *byte == 0),
-            "CONTROL: the head of a memory not said zero is written zero"
-        );
-        let arena_start = block.len() - 256_usize.max(ARENA_ALIGN);
-        assert!(
-            block[arena_start..].iter().all(|byte| *byte == MARK),
-            "the reservation wrote the arena of a memory not said zero"
-        );
-    }
-
     /// The allocator is not said to give zeroed blocks: a block it hands from memory given back
     /// before is not zero, and its `calloc` would write all of it where the open writes only the
     /// rows that need it. Turned red by `AllocatorMemory` said zeroed.
@@ -4688,16 +4510,18 @@ mod tests {
     /// lend writes none of their flags or bytes, so a buffer no link claims is never written.
     /// Turned red by the arena made over its block as memory not said to be zero (`Arena::over`),
     /// whose lend writes them.
-    #[cfg(not(wz_on_use))]
+    #[cfg(all(not(wz_on_use), feature = "std"))]
     #[test]
     fn a_session_arena_lends_its_buffers_without_writing_them() {
-        let (mut arena, _) = SessionArena::of_bytes_after(Layout::new::<()>(), 4096, &Marked)
-            .expect("the memory answers");
+        let mut arena = SessionArena::of_bytes(4096, &Marked).expect("the memory answers");
         let mut lend = arena.lender();
         let _cells = lend.byte_cells(1024, 3);
         lend.finish().expect("the arena holds the table");
         assert!(arena.arena.high_water() > 3 * 1024, "the table was lent");
-        assert!(still_marked(&arena), "the lend wrote the table");
+        assert!(
+            arena.lying().iter().all(|byte| *byte == MARK),
+            "the lend wrote the table"
+        );
     }
 
     /// The caches' span is claimed as its table lent it and written by nothing more: bytes put in
@@ -4984,6 +4808,70 @@ mod tests {
         assert!(none.transport().cells_from(&mut lend).is_none());
     }
 
+    /// Each kind's build bound is what the session's rows of it are at the build's limits, the
+    /// reference the tests of the places read the plan's counts against. Turned red by a bound
+    /// named for another kind or limit than `entity_rows` holds the kind's rows under.
+    #[test]
+    fn each_kinds_bound_is_its_rows_at_the_builds_limits() {
+        let rows = entity_rows(&SessionLimits::BUILD).expect("the build's limits");
+        for kind in EntityKind::ALL {
+            assert_eq!(kind_bound(kind), rows.of_kind(kind), "{kind:?}");
+        }
+    }
+
+    /// The ABI's places on use lend as many of a kind as the plan counted of it from the session's
+    /// limits: at the build's limits each kind's build bound, under them the count the limits give,
+    /// and none of a kind whose rows are none or that names no place's bytes; all zero bytes lend
+    /// none. Turned red by a count read from the build rather than the plan's rows, or a kind of
+    /// no place counted as one that lends.
+    #[cfg(wz_on_use)]
+    #[test]
+    fn the_on_use_places_lend_the_plans_count_of_each_kind() {
+        /// `places` with a place of a few bytes named for every kind.
+        fn naming_each(mut places: EntityPlaces) -> EntityPlaces {
+            for own in &mut places.kinds {
+                own.bytes = ARENA_ALIGN;
+            }
+            places
+        }
+        let at_bound = naming_each(EntityPlaces::counted(
+            &PlaceRows::default(),
+            entity_rows(&SessionLimits::BUILD).expect("the build's limits"),
+        ));
+        // SAFETY: `EntityPlaces` is plain counts and `Cell`s of counts, any zero of which is valid.
+        let zeroed: EntityPlaces = unsafe { core::mem::zeroed() };
+        // SAFETY: as above.
+        let named = naming_each(unsafe { core::mem::zeroed() });
+        for kind in EntityKind::ALL {
+            assert_eq!(
+                at_bound.counts(kind),
+                (0, kind_bound(kind)),
+                "{kind:?} at its bound"
+            );
+            assert_eq!(named.counts(kind), (0, 0), "{kind:?} counted no rows");
+            assert_eq!(zeroed.counts(kind), (0, 0), "{kind:?} names no place");
+            assert!(zeroed.claim(kind).is_none(), "{kind:?} names no place");
+        }
+        let mut rows = EntityRows::NONE;
+        rows.kinds[EntityKind::Querier as usize] = 1;
+        let lowered = naming_each(EntityPlaces::counted(&PlaceRows::default(), rows));
+        assert_eq!(lowered.counts(EntityKind::Querier), (0, 1));
+        // SAFETY: as above.
+        let mut in_place: EntityPlaces = unsafe { core::mem::zeroed() };
+        in_place.count_to(&PlaceRows::default(), rows);
+        let in_place = naming_each(in_place);
+        assert_eq!(
+            in_place.counts(EntityKind::Querier),
+            (0, 1),
+            "a zeroed table counted where it lies"
+        );
+        assert_eq!(
+            lowered.counts(EntityKind::Publisher),
+            (0, 0),
+            "a kind of no rows"
+        );
+    }
+
     /// Where the tables take their memory on use the plan holds the ABI's places, the handle's bytes
     /// and each kind's, and lays none out; each kind's places are counted to the rows the session
     /// keeps of it, each lent an allocation of its own aligned as a span starts, none past the
@@ -5167,90 +5055,6 @@ mod tests {
         assert_eq!(names.len(), all.len(), "two limits share a name");
     }
 
-    /// What `a_region_and_its_arena_are_one_reservation_given_back_whole` reserves from: the
-    /// allocator, its reservations written over as [`Dirty`]'s are, counting what it gives and
-    /// what it is given back.
-    #[cfg(not(wz_on_use))]
-    struct OneBlock {
-        reserves: core::sync::atomic::AtomicUsize,
-        reserved: core::sync::atomic::AtomicUsize,
-        releases: core::sync::atomic::AtomicUsize,
-        released: core::sync::atomic::AtomicUsize,
-    }
-
-    #[cfg(not(wz_on_use))]
-    impl ArenaMemory for OneBlock {
-        fn reserve(&self, layout: Layout) -> Option<NonNull<u8>> {
-            let base = Dirty.reserve(layout)?;
-            self.reserves
-                .fetch_add(1, core::sync::atomic::Ordering::SeqCst);
-            self.reserved
-                .fetch_add(layout.size(), core::sync::atomic::Ordering::SeqCst);
-            Some(base)
-        }
-
-        unsafe fn release(&self, base: NonNull<u8>, layout: Layout) {
-            self.releases
-                .fetch_add(1, core::sync::atomic::Ordering::SeqCst);
-            self.released
-                .fetch_add(layout.size(), core::sync::atomic::Ordering::SeqCst);
-            // SAFETY: the caller's contract, handed on to the memory that reserved it.
-            unsafe { Dirty.release(base, layout) }
-        }
-    }
-
-    /// A region and the arena after it are one reservation from a memory whose reservations are
-    /// not zero: the region at the block's start, every byte of it zero, the arena after it of the
-    /// plan's bytes, and the block given back once, whole, when the arena is let go. Turned red by
-    /// a region reserved apart from its arena, by a head left as the memory wrote it, or by a
-    /// release of a layout other than the one reserved.
-    #[cfg(not(wz_on_use))]
-    #[test]
-    fn a_region_and_its_arena_are_one_reservation_given_back_whole() {
-        use core::sync::atomic::{AtomicUsize, Ordering};
-        static BLOCK: OneBlock = OneBlock {
-            reserves: AtomicUsize::new(0),
-            reserved: AtomicUsize::new(0),
-            releases: AtomicUsize::new(0),
-            released: AtomicUsize::new(0),
-        };
-        /// A head of an odd length, so the arena after it starts past a pad.
-        struct Head([u8; 41]);
-        // SAFETY: a head of zero bytes is one of zeros, which holds nothing to drop.
-        unsafe impl ZeroEmpty for Head {}
-
-        let control = Layout::new::<Head>();
-        let base = Dirty.reserve(control).expect("the allocator answers");
-        // SAFETY: the memory gave `control.size()` bytes at `base`, read once and given back.
-        let dirty = unsafe {
-            let read = core::slice::from_raw_parts(base.as_ptr(), control.size())
-                .iter()
-                .all(|byte| *byte == DIRTY);
-            Dirty.release(base, control);
-            read
-        };
-        assert!(dirty, "CONTROL: the memory's own reservation is not zero");
-
-        let mut plan = ArenaPlan::vacant();
-        plan.holding_runtime(64).expect("the span fits");
-        let bytes = plan.reserved_bytes().expect("within the address space");
-        let (arena, head) =
-            SessionArena::reserve_after::<Head, _>(&plan, &BLOCK).expect("the host has it");
-        // SAFETY: the head is the block's first bytes, which nothing else reaches.
-        let zeroed = unsafe { head.as_ref() }.0.iter().all(|byte| *byte == 0);
-        assert!(zeroed, "the region is zero in every byte");
-        assert_eq!(arena.bytes(), bytes, "the arena holds the plan's bytes");
-        let reserved = BLOCK.reserved.load(Ordering::SeqCst);
-        assert!(
-            reserved >= Arena::span(core::mem::size_of::<Head>()).expect("a small span") + bytes,
-            "the arena lies after the region, aligned"
-        );
-        assert_eq!(BLOCK.reserves.load(Ordering::SeqCst), 1, "one reservation");
-        drop(arena);
-        assert_eq!(BLOCK.releases.load(Ordering::SeqCst), 1, "given back once");
-        assert_eq!(BLOCK.released.load(Ordering::SeqCst), reserved, "whole");
-    }
-
     /// What the arena of `an_arena_a_runtime_is_placed_in_goes_back_after_its_last_holder` is
     /// reserved from: the allocator, counting what it is given back.
     #[cfg(not(wz_on_use))]
@@ -5283,7 +5087,7 @@ mod tests {
         }
     }
 
-    /// A plan holds the runtime's span and the arena's count once, and an arena a runtime is placed
+    /// A plan holds the runtime's span once, and an arena a runtime is placed
     /// in is given back once, after both the session and the runtime's last holder let go: the
     /// session letting go first gives nothing back. Turned red by a session that gives the arena
     /// back while the runtime still lies in it, by a runtime that never gives its count back, or by
@@ -5304,7 +5108,7 @@ mod tests {
         let mut plan = ArenaPlan::vacant();
         plan.holding_runtime(bytes).expect("the span fits");
         plan.holding_runtime(bytes).expect("held already");
-        assert_eq!(plan.rows().count(), 2, "the count and the span, once");
+        assert_eq!(plan.rows().count(), 1, "the span, once");
         let mut arena = SessionArena::reserve(&plan, &CountedReleases).expect("the host has it");
         let place = arena.runtime_place(bytes).expect("the plan holds the span");
         let (runtime, local) = CoopRuntime::placed(Still, rows, place).expect("the span fits");

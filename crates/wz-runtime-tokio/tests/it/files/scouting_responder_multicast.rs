@@ -163,7 +163,7 @@ async fn a_foreign_scout_is_answered_with_wzs_hello_unicast_to_the_asker() {
             assert_eq!(body.whatami(), WhatAmI::Peer.to_wire());
             let locators = body
                 .locators
-                .as_ref()
+                .as_option()
                 .expect("wz advertises a locator, so L is set and the list is there");
             assert_eq!(locators.len(), 1);
             assert_eq!(

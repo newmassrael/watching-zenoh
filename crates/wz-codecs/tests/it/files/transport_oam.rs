@@ -58,7 +58,7 @@ fn an_oam_reads_its_chain_before_its_body() {
     assert_eq!((view.enc(), view.id), (1, 2));
     let chain: Vec<u8> = view
         .extensions
-        .as_ref()
+        .as_option()
         .map(|list| list.inner().iter())
         .into_iter()
         .flatten()

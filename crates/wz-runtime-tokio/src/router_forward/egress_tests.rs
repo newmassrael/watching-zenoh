@@ -1290,7 +1290,7 @@ fn a_query_routed_from_a_face_is_held_behind_the_data_its_destination_holds() {
     );
 }
 
-/// Phase 5b: a request and a response are probed. To a link with no room each comes back whole,
+/// Phase 5b: a request and a response are probed. To a link with no room each stays the caller's,
 /// with nothing written; to one with room each leaves. Only a probe answers `NoRoom`, and the link
 /// does not stall a wait, so a send that waited fails the test and does not hang it.
 #[test]
@@ -1324,9 +1324,10 @@ fn a_request_and_a_response_are_probed_and_come_back_whole_when_there_is_no_room
         let kind = format!("{message:?}").chars().take(16).collect::<String>();
         let full = RoomLink::new(true);
         let actions = client_over(&full, zid(0xCC));
-        let outcome = actions.try_send_network_message_qos(message, true, false, Priority::DEFAULT);
+        let outcome =
+            actions.try_send_network_message_qos(&message, true, false, Priority::DEFAULT);
         assert!(
-            matches!(&outcome, Err(Unsent::NoRoom(_))),
+            matches!(&outcome, Err(Unsent::NoRoom)),
             "{kind}: a message that finds no room is the caller's again, got {outcome:?}"
         );
         assert_eq!(full.sent(), 0, "{kind}: nothing was written");
@@ -1334,7 +1335,8 @@ fn a_request_and_a_response_are_probed_and_come_back_whole_when_there_is_no_room
     for message in messages() {
         let open = RoomLink::new(false);
         let actions = client_over(&open, zid(0xCD));
-        let outcome = actions.try_send_network_message_qos(message, true, false, Priority::DEFAULT);
+        let outcome =
+            actions.try_send_network_message_qos(&message, true, false, Priority::DEFAULT);
         assert!(outcome.is_ok(), "a link with room is given the message");
         assert!(open.sent() > 0, "and it was written");
     }
@@ -1569,8 +1571,8 @@ fn a_blocking_local_put_waits_for_room_without_the_tables() {
 
 /// A link-state message can be probed: the flood a router makes when a face comes up goes out
 /// inside its tables, and a send that waits there for a full queue held everything that needs them
-/// for as long as it waited (up to 5 s, measured). Sent to a link with no room it comes back whole
-/// and nothing is written; sent to one with room it leaves.
+/// for as long as it waited (up to 5 s, measured). Sent to a link with no room it stays the
+/// caller's and nothing is written; sent to one with room it leaves.
 #[test]
 fn a_link_state_message_is_probed_and_comes_back_whole_when_there_is_no_room() {
     use wz_session_core::session_actions::Unsent;
@@ -1581,13 +1583,13 @@ fn a_link_state_message_is_probed_and_comes_back_whole_when_there_is_no_room() {
     let actions = client_over(&full, zid(0xCC));
     full.stall_waits();
     let outcome = actions.try_send_network_message_qos(
-        NetworkMessage::Oam(oam()),
+        &NetworkMessage::Oam(oam()),
         true,
         false,
         Priority::DEFAULT,
     );
     assert!(
-        matches!(&outcome, Err(Unsent::NoRoom(NetworkMessage::Oam(_)))),
+        matches!(&outcome, Err(Unsent::NoRoom)),
         "a link-state message that finds no room is the caller's again"
     );
     assert!(
@@ -1599,7 +1601,7 @@ fn a_link_state_message_is_probed_and_comes_back_whole_when_there_is_no_room() {
     let open = RoomLink::new(false);
     let actions = client_over(&open, zid(0xCD));
     let outcome = actions.try_send_network_message_qos(
-        NetworkMessage::Oam(oam()),
+        &NetworkMessage::Oam(oam()),
         true,
         false,
         Priority::DEFAULT,
@@ -1609,7 +1611,7 @@ fn a_link_state_message_is_probed_and_comes_back_whole_when_there_is_no_room() {
 }
 
 /// Phase 5a: a declaration, an interest and the final of a query are probed as a link-state
-/// message is. To a link with no room each comes back whole, with nothing written; to one with
+/// message is. To a link with no room each stays the caller's, with nothing written; to one with
 /// room each leaves. Before, each was sent with a wait for room, which is the thread of a face
 /// parked. Only a probe answers `NoRoom`, so the answer is the proof that no wait was asked for;
 /// the link does not stall a wait here, so that a send that did wait fails the test and does not
@@ -1638,9 +1640,10 @@ fn a_declaration_an_interest_and_a_final_are_probed_and_come_back_whole_when_the
         let kind = format!("{message:?}").chars().take(16).collect::<String>();
         let full = RoomLink::new(true);
         let actions = client_over(&full, zid(0xCC));
-        let outcome = actions.try_send_network_message_qos(message, true, false, Priority::Control);
+        let outcome =
+            actions.try_send_network_message_qos(&message, true, false, Priority::Control);
         assert!(
-            matches!(&outcome, Err(Unsent::NoRoom(_))),
+            matches!(&outcome, Err(Unsent::NoRoom)),
             "{kind}: a message that finds no room is the caller's again, got {outcome:?}"
         );
         assert_eq!(full.sent(), 0, "{kind}: nothing was written");
@@ -1648,7 +1651,8 @@ fn a_declaration_an_interest_and_a_final_are_probed_and_come_back_whole_when_the
     for message in messages() {
         let open = RoomLink::new(false);
         let actions = client_over(&open, zid(0xCD));
-        let outcome = actions.try_send_network_message_qos(message, true, false, Priority::Control);
+        let outcome =
+            actions.try_send_network_message_qos(&message, true, false, Priority::Control);
         assert!(outcome.is_ok(), "a link with room is given the message");
         assert!(open.sent() > 0, "and it was written");
     }

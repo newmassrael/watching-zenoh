@@ -87,7 +87,7 @@ fn key(buf: &mut [u8; 16], i: usize) -> &str {
 
 struct NoopSampleSink;
 impl wz_session_core::sink::SampleSink for NoopSampleSink {
-    fn deliver(&mut self, _sample: &dyn wz_session_core::sink::SampleView) {}
+    fn deliver(&mut self, _sample: &wz_session_core::sink::SampleRef<'_>) {}
 }
 
 struct NoopQuerySink;
@@ -102,7 +102,7 @@ impl wz_session_core::query_sink::QuerySink for NoopQuerySink {
 
 struct NoopReplySink;
 impl wz_session_core::reply_sink::ReplySink for NoopReplySink {
-    fn on_reply(&mut self, _reply: &dyn wz_session_core::reply_sink::ReplyView) {}
+    fn on_reply(&mut self, _reply: &wz_session_core::reply_sink::ReplyRef<'_>) {}
     fn on_final(&mut self, _rid: wz_session_core::wire_id::RequestId) {}
 }
 
@@ -313,20 +313,25 @@ mod peer_tables {
             let (_, allocations) = allocations_during(|| {
                 for m in &msgs {
                     table.dispatch_declare(
-                        &mut peer,
+                        wz_session_core::table_view::TableViewMut::inline(&mut peer),
                         &m.body,
                         MappingSpaces::<Profile, Profile>::for_aliases(&aliases, None),
                     );
                 }
             });
             assert_eq!(
-                (peer.declared_count(), peer.refusals(), allocations),
+                (
+                    wz_session_core::table_view::TableView::inline(&peer).declared_count(),
+                    wz_session_core::table_view::TableView::inline(&peer).refusals(),
+                    allocations
+                ),
                 (caps::MAX_REMOTE_DECLS, 1, 0),
                 "(rows held, refusals counted, allocations)"
             );
             // A refused id is not a held one, and the ids that fit are all there.
-            assert!(peer.has_matching("peer/1"));
-            assert!(!peer.has_matching(&format!("peer/{}", caps::MAX_REMOTE_DECLS + 1)));
+            assert!(wz_session_core::table_view::TableView::inline(&peer).has_matching("peer/1"));
+            assert!(!wz_session_core::table_view::TableView::inline(&peer)
+                .has_matching(&format!("peer/{}", caps::MAX_REMOTE_DECLS + 1)));
         }
 
         #[test]
@@ -338,7 +343,7 @@ mod peer_tables {
             let aliases = PeerAliases::<Profile>::new();
             for m in &declares(caps::MAX_REMOTE_DECLS + 4, sub) {
                 table.dispatch_declare(
-                    &mut flooded,
+                    wz_session_core::table_view::TableViewMut::inline(&mut flooded),
                     &m.body,
                     MappingSpaces::<Profile, Profile>::for_aliases(&aliases, None),
                 );
@@ -346,21 +351,25 @@ mod peer_tables {
             // The same id from the other session means something else there, and fits.
             let one = sub(3, "quiet/three");
             table.dispatch_declare(
-                &mut quiet,
+                wz_session_core::table_view::TableViewMut::inline(&mut quiet),
                 &one.body,
                 MappingSpaces::<Profile, Profile>::for_aliases(&aliases, None),
             );
             assert_eq!(
                 (
-                    flooded.declared_count(),
-                    flooded.refusals(),
-                    quiet.declared_count(),
-                    quiet.refusals()
+                    wz_session_core::table_view::TableView::inline(&flooded).declared_count(),
+                    wz_session_core::table_view::TableView::inline(&flooded).refusals(),
+                    wz_session_core::table_view::TableView::inline(&quiet).declared_count(),
+                    wz_session_core::table_view::TableView::inline(&quiet).refusals()
                 ),
                 (caps::MAX_REMOTE_DECLS, 4, 1, 0),
                 "(flooded rows, flooded refusals, quiet rows, quiet refusals)"
             );
-            assert!(quiet.has_matching("quiet/three") && !flooded.has_matching("quiet/three"));
+            assert!(
+                wz_session_core::table_view::TableView::inline(&quiet).has_matching("quiet/three")
+                    && !wz_session_core::table_view::TableView::inline(&flooded)
+                        .has_matching("quiet/three")
+            );
         }
     }
 
@@ -386,14 +395,18 @@ mod peer_tables {
             let (_, allocations) = allocations_during(|| {
                 for m in &msgs {
                     table.dispatch_declare(
-                        &mut peer,
+                        wz_session_core::table_view::TableViewMut::inline(&mut peer),
                         &m.body,
                         MappingSpaces::<Profile, Profile>::for_aliases(&aliases, None),
                     );
                 }
             });
             assert_eq!(
-                (peer.declared_count(), peer.refusals(), allocations),
+                (
+                    wz_session_core::table_view::TableView::inline(&peer).declared_count(),
+                    wz_session_core::table_view::TableView::inline(&peer).refusals(),
+                    allocations
+                ),
                 (caps::MAX_REMOTE_DECLS, 1, 0),
                 "(rows held, refusals counted, allocations)"
             );
@@ -407,23 +420,23 @@ mod peer_tables {
             let aliases = PeerAliases::<Profile>::new();
             for m in &declares(caps::MAX_REMOTE_DECLS + 4, qbl) {
                 table.dispatch_declare(
-                    &mut flooded,
+                    wz_session_core::table_view::TableViewMut::inline(&mut flooded),
                     &m.body,
                     MappingSpaces::<Profile, Profile>::for_aliases(&aliases, None),
                 );
             }
             let one = qbl(3, "quiet/three");
             table.dispatch_declare(
-                &mut quiet,
+                wz_session_core::table_view::TableViewMut::inline(&mut quiet),
                 &one.body,
                 MappingSpaces::<Profile, Profile>::for_aliases(&aliases, None),
             );
             assert_eq!(
                 (
-                    flooded.declared_count(),
-                    flooded.refusals(),
-                    quiet.declared_count(),
-                    quiet.refusals()
+                    wz_session_core::table_view::TableView::inline(&flooded).declared_count(),
+                    wz_session_core::table_view::TableView::inline(&flooded).refusals(),
+                    wz_session_core::table_view::TableView::inline(&quiet).declared_count(),
+                    wz_session_core::table_view::TableView::inline(&quiet).refusals()
                 ),
                 (caps::MAX_REMOTE_DECLS, 4, 1, 0)
             );
@@ -528,17 +541,31 @@ mod peer_tables {
             let msgs = messages(caps::MAX_PEER_KEYEXPR_ALIASES + 1);
             let (_, allocations) = allocations_during(|| {
                 for m in &msgs {
-                    table.dispatch(&mut peer, m, Reliability::Reliable);
+                    table.dispatch(
+                        wz_session_core::table_view::TableViewMut::inline(&mut peer),
+                        m,
+                        Reliability::Reliable,
+                    );
                 }
             });
             assert_eq!(
-                (peer.alias_count(), peer.alias_refusals(), allocations),
+                (
+                    wz_session_core::table_view::TableView::inline(&peer).alias_count(),
+                    wz_session_core::table_view::TableView::inline(&peer).alias_refusals(),
+                    allocations
+                ),
                 (caps::MAX_PEER_KEYEXPR_ALIASES, 1, 0),
                 "(aliases held, refusals counted, allocations)"
             );
-            assert_eq!(peer.resolve_inbound_mapping(1).as_deref(), Some("peer/1"));
             assert_eq!(
-                peer.resolve_inbound_mapping(caps::MAX_PEER_KEYEXPR_ALIASES as u16 + 1),
+                wz_session_core::table_view::TableView::inline(&peer)
+                    .resolve_inbound_mapping(1)
+                    .as_deref(),
+                Some("peer/1")
+            );
+            assert_eq!(
+                wz_session_core::table_view::TableView::inline(&peer)
+                    .resolve_inbound_mapping(caps::MAX_PEER_KEYEXPR_ALIASES as u16 + 1),
                 None,
                 "the refused alias is not recorded"
             );
@@ -549,26 +576,38 @@ mod peer_tables {
             let mut table: SubscriberTable<NoopSampleSink> = SubscriberTable::with_sink_backing();
             let (mut flooded, mut quiet) = (SubscriberPeer::new(), SubscriberPeer::new());
             for m in &messages(caps::MAX_PEER_KEYEXPR_ALIASES + 4) {
-                table.dispatch(&mut flooded, m, Reliability::Reliable);
+                table.dispatch(
+                    wz_session_core::table_view::TableViewMut::inline(&mut flooded),
+                    m,
+                    Reliability::Reliable,
+                );
             }
             // The same wire id, in the other session, is another keyexpr.
             let one = NetworkMessage::Declare(Box::new(kexpr(3, "quiet/three")));
-            table.dispatch(&mut quiet, &one, Reliability::Reliable);
+            table.dispatch(
+                wz_session_core::table_view::TableViewMut::inline(&mut quiet),
+                &one,
+                Reliability::Reliable,
+            );
             assert_eq!(
                 (
-                    flooded.alias_count(),
-                    flooded.alias_refusals(),
-                    quiet.alias_count(),
-                    quiet.alias_refusals()
+                    wz_session_core::table_view::TableView::inline(&flooded).alias_count(),
+                    wz_session_core::table_view::TableView::inline(&flooded).alias_refusals(),
+                    wz_session_core::table_view::TableView::inline(&quiet).alias_count(),
+                    wz_session_core::table_view::TableView::inline(&quiet).alias_refusals()
                 ),
                 (caps::MAX_PEER_KEYEXPR_ALIASES, 4, 1, 0)
             );
             assert_eq!(
-                quiet.resolve_inbound_mapping(3).as_deref(),
+                wz_session_core::table_view::TableView::inline(&quiet)
+                    .resolve_inbound_mapping(3)
+                    .as_deref(),
                 Some("quiet/three")
             );
             assert_eq!(
-                flooded.resolve_inbound_mapping(3).as_deref(),
+                wz_session_core::table_view::TableView::inline(&flooded)
+                    .resolve_inbound_mapping(3)
+                    .as_deref(),
                 Some("peer/3")
             );
         }
@@ -587,7 +626,14 @@ mod peer_tables {
         ) {
             let mut buf = [0u8; 16];
             let ke = key(&mut buf, id as usize);
-            table.respond_to_subscriber_interest_borrowed(peer, id, Some(ke), false, false, true);
+            table.respond_to_subscriber_interest_borrowed(
+                wz_session_core::table_view::TableViewMut::inline(peer),
+                id,
+                Some(ke),
+                false,
+                false,
+                true,
+            );
         }
 
         #[test]
@@ -601,7 +647,7 @@ mod peer_tables {
             });
             assert_eq!(
                 (
-                    peer.interest_count(),
+                    wz_session_core::table_view::TableView::inline(&peer).interest_count(),
                     peer.interest_staging_refusals().future_interests,
                     allocations
                 ),
@@ -620,9 +666,9 @@ mod peer_tables {
             register(&mut table, &mut quiet, 3);
             assert_eq!(
                 (
-                    flooded.interest_count(),
+                    wz_session_core::table_view::TableView::inline(&flooded).interest_count(),
                     flooded.interest_staging_refusals().future_interests,
-                    quiet.interest_count(),
+                    wz_session_core::table_view::TableView::inline(&quiet).interest_count(),
                     quiet.interest_staging_refusals().future_interests
                 ),
                 (caps::MAX_INBOUND_SUB_INTERESTS, 4, 1, 0)

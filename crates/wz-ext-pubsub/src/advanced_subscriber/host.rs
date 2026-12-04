@@ -73,16 +73,16 @@ use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSa
 use wz_session_core::locality::Locality;
 use wz_session_core::query_mode::{ConsolidationMode, QueryTarget};
 use wz_session_core::query_options::QueryOptionsOf;
-use wz_session_core::reply_sink::ReplyView;
+use wz_session_core::reply_sink::ReplyRef;
 use wz_session_core::sample::EntityGlobalId;
 use wz_session_core::sample_kind::SampleKind;
-use wz_session_core::sink::{SampleRef, SampleView as _};
+use wz_session_core::sink::SampleRef;
 use wz_session_core::text_out::FixedText;
 
 use super::options::{AdvancedSubscriberOptions, PeriodicJobs};
 use super::plans::{
     heartbeat_number, parse_heartbeat_source, recovery_query_timeout_ms, AdvPublisherSource,
-    GetParameters, RecoveredView,
+    GetParameters,
 };
 use super::state::{
     Delivery, HoldBack, Miss, OnSample, PendingSpan, RecoveryRequest, SampleMissListener,
@@ -449,7 +449,7 @@ impl Finish {
 /// # Safety
 /// `owner` is the subscriber's part, which the engine holds for the get its column owns
 /// ([`issue_get`]).
-unsafe fn on_reply<E: EngineHolder>(owner: *mut c_void, reply: &dyn ReplyView) {
+unsafe fn on_reply<E: EngineHolder>(owner: *mut c_void, reply: &ReplyRef<'_>) {
     // SAFETY: the caller's.
     let shared = unsafe { held::<E>(owner) };
     shared.walk(Entry::Reply { tag: 0, reply });
@@ -692,6 +692,8 @@ impl<E: EngineHolder> Rows<E> {
     fn retract(&mut self) -> Retraction {
         let engine = &self.engine;
         let mut found = Retraction::Retracted;
+        // A retraction made before let go of the column already, and joined it.
+        let holds_column = self.subscriber.is_some();
         if let Some(part) = self.source_jobs.take() {
             // SAFETY: the part the subscription's column holds, which stands until its row is
             // retracted below.
@@ -727,6 +729,13 @@ impl<E: EngineHolder> Rows<E> {
         // zenoh-pico's advanced subscriber declares no token, so the token's answer joins none.
         if let Some(row) = self.detection_token.take() {
             engine.undeclare_entity(row);
+        }
+        // The column's place goes with the last of the reaches retracted above, wherever that one
+        // was let go of: a job's runner, a get's last call, a delivery in flight its let-go was
+        // deferred behind. Joined last, so the retraction returns after the program's drops it
+        // makes, as zenoh-pico's undeclare waits for its closure's dropper.
+        if holds_column {
+            engine.join_let_gos();
         }
         found
     }
@@ -1146,7 +1155,10 @@ impl<E: EngineHolder> EngineSubscriber<E> {
         }
         // One job over every source from here, or one for each source as the machine meets it,
         // which the declaration starts none of.
-        match (options.periodic_queries_period(), options.periodic_jobs) {
+        match (
+            options.periodic_queries_period(),
+            options.periodic_jobs.linked(),
+        ) {
             (Some(period), PeriodicJobs::AtDeclare) => {
                 rows.periodic = Some(start_job(engine, shared, period, periodic_job::<E>)?);
             }
@@ -1381,7 +1393,7 @@ unsafe fn write_shared_part<E: EngineHolder>(
                         .as_ref()
                         .and_then(|h| h.sample_depth)
                         .unwrap_or(usize::MAX),
-                    period.is_some() && options.periodic_jobs == PeriodicJobs::PerSource,
+                    period.is_some() && options.periodic_jobs.linked() == PeriodicJobs::PerSource,
                     options.contract,
                 )
             },
@@ -1710,9 +1722,9 @@ unsafe fn walk_machine<E: EngineHolder>(at: *mut c_void, entry: Entry<'_>, now: 
             // `_anyke` opts out of the responder's reply-keyexpr guard, and this is the local half
             // upstream pairs it with. Recovered, not live: the get that produced this reply is the
             // one in flight, so a gap here must not fan another.
-            if wz_session_core::keyexpr_match::keyexpr_intersects(shared.base(), reply.keyexpr()) {
-                if let Some(view) = RecoveredView::of(reply) {
-                    let _ = state.handle_recovered(&view, now);
+            if wz_session_core::keyexpr_match::keyexpr_intersects(shared.base(), reply.keyexpr) {
+                if let Some(sample) = super::plans::recovered_record(reply) {
+                    let _ = state.handle_recovered(&sample, now);
                 }
             }
         }
@@ -1744,7 +1756,7 @@ unsafe fn hand_out_one<E: EngineHolder>(shared: &Shared<E>, out: &ColumnOut) -> 
                 unsafe { crate::advanced_cache::ring::record_view(shared.span(), at) }
             {
                 // SAFETY: the caller's: hand-outs are made one at a time.
-                unsafe { shared.hand_sample(Delivery::Lent(&view)) };
+                unsafe { shared.hand_sample(Delivery::Lent(&view.record())) };
             }
             true
         }
@@ -1789,7 +1801,12 @@ unsafe fn hand_out_one<E: EngineHolder>(shared: &Shared<E>, out: &ColumnOut) -> 
                     // SAFETY: as the held record's: the key is kept until the get is asked.
                     match unsafe { crate::advanced_cache::ring::record_view(shared.span(), at) } {
                         Some(view) => {
-                            self::ask(shared, GetOn::Token(view.keyexpr()), &parameters, finish);
+                            self::ask(
+                                shared,
+                                GetOn::Token(view.record().keyexpr),
+                                &parameters,
+                                finish,
+                            );
                         }
                         None => finish_get(shared, finish),
                     }

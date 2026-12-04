@@ -205,7 +205,7 @@ z_get                                                  L4 export
         CoopEngine::get_on -> ask_legs -> hold_leg     engine: the get's row begun in L3, legs, sends
   reply arrives: GetCall::hand -> ReplyCallback::call  engine -> port
     get_callback::call                                 L4: ReplyMarshal built, the gate applied
-      keep_reply_copy (when kept)                      L4: an owned copy of the reply
+      clone_reply_marshal (when kept)                  L4: one copy, then a count of it
       the C function
   end: end_get                                         L4: the place given back
 ```
@@ -224,9 +224,19 @@ z_get                                                  L4 export (G1 of U2)
 ```
 
 What disappears: `GetRecord`/`GetPlace` in the door (the get's record is the L3 get row, P1), `GetAsk`,
-`ReplyCallback` (the port's erased callback), `get_callback`'s second marshal, `keep_reply_copy` (a kept
-reply is a count of L3's held reply, as a kept query became a count in U6-3), the reply gate (L3's row
-judges the reply's key, as U6-3 made it judge a query's reply), the door's options copy (U2 G1).
+`ReplyCallback` (the port's erased callback), `get_callback`'s second marshal, `keep_reply_copy`, the
+reply gate (L3's row judges the reply's key, as U6-3 made it judge a query's reply), the door's options
+copy (U2 G1).
+
+A kept reply is counted by the door's object, which the C program owns, as a kept query is since U6-3:
+a reply lent to a callback is copied once, into one place of the pool of replies whose parts lie in one
+block of their own length (the body a kept sample is copied by), and every owned reply or owned error of
+it after that is one count more of the same object, which the last owner's drop gives back
+(`crates/wz-capi-pico/src/get.rs` @ `unsafe fn clone_reply_marshal(`). A count of a reply held by L3
+was weighed and rejected: L3 holds no reply that is handed out unconsolidated (the callback is lent a
+view of the frame), so it would need a table of counted rows of its own, which must outlive the session
+(a C program reads a kept reply after its session is closed) and whose rows are of a fixed size, the
+longest key and the largest reply, where the door's block is the reply's own length.
 
 ### 2.6 Answering (`z_queryable` callback, `z_query_reply`, `z_query_reply_err`, `z_query_reply_del`, `z_query_clone`)
 
@@ -816,7 +826,7 @@ that waits on another lane, read again against that tree:
 | D3-2 | the entity relation's insert (`d9-entity-relation.md`) | not on main: the note and its code stay on their branch | no code, as ruled |
 | D3-3 | D5 laying out L3's rows | not on main: the region is still placed by a walk (`crates/wz-session-core/src/key_arena.rs` @ `pub unsafe fn place_region<`, `crates/wz-capi-coop/src/engine/registry/placed.rs` @ `pub(crate) const REGISTRY_REGION_LINES: usize = APP_LINES;`) | blocked |
 | D3-4 | U6-3b (the query row) | landed: one row table per session (`crates/wz-session-core/src/query_rows.rs` @ `pub struct FinalHold {`), `FinalStage` deleted (`aed019d8b6`), a kept query answered under its caller's keep (`b718fc21f7`) | unblocked; its scope is open (below) |
-| D3-5 | U2 G1, U6-2 | neither: no `GetFacts` in the tree; the observer's two drains (`crates/wz-session-core/src/slot_observer.rs` @ `pub(crate) fn drain_query_replies<`), `Onward` and `keep_reply_copy` stand | blocked |
+| D3-5 | U2 G1, U6-2 | neither: no `GetFacts` in the tree; the door's reply copy (`crates/wz-capi-pico/src/get.rs` @ `fn keep_reply_copy(`) and its get place stand. The observer's drains are the answering side's, not the get's, and the cooperative engine reaches none of them (`receive-one-reader.md` 8.8) | blocked |
 | D3-6 | D5.2 | not on main (as D3-3) | blocked |
 | D3-7 | the coordinator's placement | landed as placed (`cb6120cc85`, `97a99d0066`): `wz-platform` holds `os`, `sync`, `tls_material` and the stand-ins, `time_base` is `wz-node-time`'s, `process_limits` is the session core's, and the port re-exports none of them | done |
 | D3-8 | D3-2 to D3-6 | D3-2, D3-3, D3-5, D3-6 not in | blocked |
@@ -855,7 +865,7 @@ them (section 6.2). Every step left waits on a lane that is still not on main:
 |---|---|---|
 | D3-2 | no entity relation in the tree (no note under `docs/design`, no code) | no code, as ruled |
 | D3-3, D3-6 | the region still placed by a walk (`crates/wz-session-core/src/key_arena.rs` @ `pub unsafe fn place_region<`, `crates/wz-capi-coop/src/engine/registry/placed.rs` @ `pub(crate) const REGISTRY_REGION_LINES: usize = APP_LINES;`) | blocked on D5 |
-| D3-5 | no `GetFacts`; the observer's drain (`crates/wz-session-core/src/slot_observer.rs` @ `pub(crate) fn drain_query_replies<`) and the door's reply copy (`crates/wz-capi-pico/src/get.rs` @ `fn keep_reply_copy(`) stand | blocked on U2 G1, U6-2 |
+| D3-5 | no `GetFacts`; the door's reply copy (`crates/wz-capi-pico/src/get.rs` @ `fn keep_reply_copy(`) stands | blocked on U2 G1, U6-2 |
 | D3-8 | D3-2, D3-3, D3-5, D3-6 not in | blocked |
 | D3-9 | P5's preconditions not met | blocked |
 | D3-10 | the door's wait stands (`crates/wz-capi-pico/src/ffi.rs` @ `pub(crate) fn wait_none(&self) {`); the table went with D1.6b (`0cab4c23a0`) | blocked on D1.6a |
@@ -877,3 +887,23 @@ table operation; every other form read +928 to +2,032 B. With the relation refus
 does not rise, so it stays without code. It comes back only with a declaration path that is one table
 operation by another route (lane D1's dispatch, D9 10.4) and a reading of its build in which neither
 image rises. D3-8, which needs D3-2, stays blocked with it.
+
+### 11.7 D3-10: the door's wait goes, the engine is the one eye
+
+The door's count of closures (`wz_capi_pico::ffi` `OpenClosures`) stays only as what gives an owner's
+place back; its wait (`wait_none`, `wait_at_most`) is gone and listed in `REMOVED`. Three windows were
+seen by that wait alone, and each is now the engine's: a get's last call or end on another thread at a
+querier's undeclaration or a close (the get is ended by its owner, `SessionEngine::cancel_gets_of`, and
+the querier's gets are its own, as zenoh-pico's `_z_unregister_pending_queries_from_querier`); a
+column's let-go deferred behind a delivery in flight on another thread; and a job's let-go run where the
+job's runner lets it go. The undeclaration or close that let them go joins them last
+(`SessionEngine::join_let_gos`), which, as D1.6's join, returns at once from inside a delivery.
+
+The join waits for every let-go the engine owes, not only the entity's: a count of them, with no list,
+is what keeps it a word. It can therefore wait past its own entity's let-goes, for those of another
+entity whose last call or deferred delivery is running on another thread at that moment. That wait is
+bounded by the calls running on other threads: a let-go is owed only by such a call, and is paid as
+the call returns, so the join returns the first moment none is running that owes one, and never waits
+for the program's order or for a thread that runs no call. A call that begins on another thread while
+the join waits, and owes a let-go, holds it for as long as that call runs. It never waits from inside
+a delivery, where the call being waited for could be the caller's own.

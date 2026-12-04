@@ -43,7 +43,25 @@ lines each observation counts, their shape, and how each program ended. The verd
     z8_upstream_suite.py generate                 provision the tree and write the packages
     z8_upstream_suite.py measure [names...]       generate, then compile and run each file (all, or the named)
     z8_upstream_suite.py examples-run [names...]  build both arms of the examples, run each scenario
+    z8_upstream_suite.py parts                    the lane's parts, one a line, for the fleet's planner
+    z8_upstream_suite.py part-rows --part P [--examples] [names...]
+                                                  of the rows (or scenarios) named, those part P runs
     z8_upstream_suite.py --selftest               the parsers and the verdicts, on text
+
+## The parts of the fleet
+
+The lane run whole reads about 2,550 s of rows on a hosted runner (run 47129797247), beyond any unit
+a machine of the fleet is lent for ten minutes. The fleet's planner cuts it into parts
+(`scripts/lib/runci_plan.py`, `PARTED_LANES`), each a unit with `WZ_Z8_PART` set: `shard-K-of-N`
+runs the rows of the tests' table that `census_shard_plan.plan` deals to shard K over the seconds
+of `z8_row_weights.tsv`, and `examples` runs the scenarios of the examples' table. Every part
+computes the same plan from the same tree, so the parts partition the rows whatever the weights
+say: the weights decide the balance, never which row runs. Each part compiles the family once;
+the ecosystem crate's graph only in the part that holds one of its rows.
+
+FLEET_SHARDS is the fewest shards whose heaviest is the heaviest row alone: `regions` (543 s) is
+one file whose tests share a process-global subscriber per scenario module, so no part can hold
+less of it, and with six shards the other rows deal to about 400 s a shard.
 """
 
 from __future__ import annotations
@@ -56,6 +74,7 @@ import re
 import shutil
 import signal
 import socket
+import inspect
 import subprocess
 import sys
 import time
@@ -65,8 +84,38 @@ HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
 
+import census_shard_plan  # noqa: E402  (the one cost planner of the sharded lanes)
 import upstream_feature_census as ufc  # noqa: E402
 import z8_expectation_gate as gate  # noqa: E402
+
+#: The seconds of each row in the lane, which balance the parts (module doc, "The parts of the fleet").
+ROW_WEIGHTS = HERE / "z8_row_weights.tsv"
+#: The shards the rows of the tests' table are dealt to, and the part that runs the examples.
+FLEET_SHARDS = 6
+EXAMPLES_PART = "examples"
+SHARD_PART = re.compile(r"shard-(0|[1-9][0-9]*)-of-([1-9][0-9]*)")
+
+
+def fleet_parts(shards: int = FLEET_SHARDS) -> list[str]:
+    """The names of the lane's parts: what `parts` prints for the planner."""
+    return [f"shard-{k}-of-{shards}" for k in range(shards)] + [EXAMPLES_PART]
+
+
+def part_rows(part: str, names: list[str], examples: bool, weights: dict[str, int],
+              notes: list[str]) -> list[str]:
+    """Of `names` (rows of the tests' table, or with `examples` scenarios of the examples'
+    table), the ones part `part` runs, in their order; a ValueError for a name that is no part."""
+    if part == EXAMPLES_PART:
+        return list(names) if examples else []
+    found = SHARD_PART.fullmatch(part)
+    if found is None or int(found.group(1)) >= int(found.group(2)):
+        raise ValueError(f"{part!r} is no part of Layer Z8: a part is shard-K-of-N with K under N "
+                         f"or {EXAMPLES_PART}, as `parts` lists them ({', '.join(fleet_parts())})")
+    if examples:
+        return []
+    shards, shard = int(found.group(2)), int(found.group(1))
+    planned = set(census_shard_plan.plan([(n, "") for n in names], weights, shards, notes)[shard])
+    return [n for n in names if n in planned]
 from artifact_root import artifact  # noqa: E402
 
 TAG = ufc.UPSTREAM_VERSION
@@ -524,6 +573,17 @@ def ext_workspace_manifest(patched: bool) -> str:
     return "\n".join(lines)
 
 
+def start_lock(src: pathlib.Path, root: pathlib.Path) -> None:
+    """Upstream's `Cargo.lock` as the starting lock of the package or workspace generated at `root`.
+
+    Every generated graph starts from it, so the third-party crates the arms share resolve to the
+    versions upstream released with: with no lock a graph takes whatever the registry holds the day
+    the lane runs, and a release after the pin changes what is measured without a change of either
+    tree here. A crate the family adds and upstream's lock lacks is resolved beside it, as a user's
+    patch would resolve it."""
+    shutil.copyfile(src / "Cargo.lock", root / "Cargo.lock")
+
+
 def generate_ext(src: pathlib.Path, ws: pathlib.Path, deps: dict[str, str]) -> list[str]:
     """The ecosystem crate's workspace at `ws`, and the report rows it gives: the library's unit tests
     in each of `EXT_LIB_ARMS` and each of its test files. Its sources and tests and the helper's are
@@ -541,6 +601,7 @@ def generate_ext(src: pathlib.Path, ws: pathlib.Path, deps: dict[str, str]) -> l
         resolved_manifest((helper / "Cargo.toml").read_text(encoding="utf-8"), deps, {}), encoding="utf-8"
     )
     (ws / "Cargo.toml").write_text(ext_workspace_manifest(not stock()), encoding="utf-8")
+    start_lock(src, ws)
     tests = sorted(p.stem for p in (crate / "tests").glob("*.rs"))
     clash = sorted(set(tests) & set(EXT_LIB_ARMS))
     if clash:
@@ -594,6 +655,7 @@ def generate(src: pathlib.Path, out: pathlib.Path) -> list[str]:
     )
     member = member_third_party((src / "zenoh" / "Cargo.toml").read_text(encoding="utf-8"))
     (out / "Cargo.toml").write_text(manifest(deps, member, out), encoding="utf-8")
+    start_lock(src, out)
     # The compiler the repository pins. The package is generated under `target/` of the clone on
     # a build host, where cargo finds the repository's own file by walking up, and anywhere else
     # (a scratch directory of a local run) it finds nothing and builds with whatever the machine
@@ -740,7 +802,7 @@ def generate_examples(src: pathlib.Path, out: pathlib.Path, arm: str, core_featu
         examples_manifest((pkg / "Cargo.toml").read_text(encoding="utf-8"), deps, profile, arm, core_features),
         encoding="utf-8",
     )
-    shutil.copyfile(src / "Cargo.lock", out / "Cargo.lock")
+    start_lock(src, out)
     pin = ROOT / "rust-toolchain.toml"
     if pin.is_file():
         shutil.copyfile(pin, out / "rust-toolchain.toml")
@@ -913,7 +975,7 @@ def generate_z8_examples(src: pathlib.Path, out: pathlib.Path, arm: str) -> dict
     (member / "Cargo.toml").write_text(
         resolved_manifest(ext_text, deps, {"zenoh-examples": ".."}, ext_programs), encoding="utf-8"
     )
-    shutil.copyfile(src / "Cargo.lock", out / "Cargo.lock")
+    start_lock(src, out)
     pin = ROOT / "rust-toolchain.toml"
     if pin.is_file():
         shutil.copyfile(pin, out / "rust-toolchain.toml")
@@ -1057,12 +1119,17 @@ class Running:
 
 
 class Ran(NamedTuple):
-    """What a scenario's programs did on one arm: the port it gave them, each role's lines of output
-    and how each role ended."""
+    """What a scenario's programs did on one arm: the port it gave them, each role's lines of output,
+    how each role ended, what each role that panicked said of it (`panic_reasons` of its errors) and
+    the last line each role wrote to its errors, which is what a row the control does not show is
+    read by: a role that returned an error or gave up says so there or in its last line of output,
+    not in a panic."""
 
     port: int
     lines: dict[str, list[str]]
     endings: dict[str, str]
+    panics: dict[str, list[str]] = {}
+    last_errors: dict[str, str] = {}
 
 
 class Unbuilt(NamedTuple):
@@ -1099,7 +1166,43 @@ def run_scenario(row: gate.Scenario, built: dict[str, pathlib.Path | list[str]],
         role.name: (logs / f"{role.name}.out").read_text(encoding="utf-8", errors="replace").splitlines()
         for role, _running in started
     }
-    return Ran(port, lines, {role.name: running.ending() for role, running in started})
+    errors = {
+        role.name: (logs / f"{role.name}.err").read_text(encoding="utf-8", errors="replace")
+        for role, _running in started
+    }
+    panics = {name: panic_reasons(text) for name, text in errors.items()}
+    last_errors = {name: last_line(text.splitlines()) for name, text in errors.items()}
+    return Ran(
+        port,
+        lines,
+        {role.name: running.ending() for role, running in started},
+        {name: said for name, said in panics.items() if said},
+        {name: said for name, said in last_errors.items() if said},
+    )
+
+
+def last_line(lines: list[str]) -> str:
+    """The last line of `lines` that is not blank, its white space made one space and bounded."""
+    for line in reversed(lines):
+        if line.strip():
+            return re.sub(r"\s+", " ", line).strip()[:160]
+    return ""
+
+
+def unshown_roles(stock: Ran, misses: list[gate.Observation]) -> str:
+    """What each role of an observation the control does not show did instead, for a role that did not
+    panic (`judge` gives a panicked role's own words): how it ended, its last line of output and its
+    last line of errors."""
+    said = ""
+    for role in sorted({obs.role for obs in misses} - set(stock.panics)):
+        parts = [f"ended {stock.endings.get(role, 'not run')}"]
+        printed = last_line(stock.lines.get(role, []))
+        if printed:
+            parts.append(f"last printed {printed!r}")
+        if stock.last_errors.get(role):
+            parts.append(f"last wrote to its errors {stock.last_errors[role]!r}")
+        said += f"; its {role} " + ", ".join(parts)
+    return said
 
 
 def shape(line: str) -> str:
@@ -1143,9 +1246,10 @@ def judge(row: gate.Scenario, stock: Ran | Unbuilt, wz: Ran | Unbuilt) -> tuple[
         return "control", f"the stock arm did not compile {unbuilt_text(stock)}"
     misses = [obs for obs in row.observations if not met(obs, stock)]
     if misses:
+        said = "".join(f"; its {role} panicked: {' | '.join(why)}" for role, why in sorted(stock.panics.items()))
         return "control", "the stock arm does not show " + "; ".join(
             f"{describe(obs)} (it shows {seen(obs, stock)})" for obs in misses
-        )
+        ) + unshown_roles(stock, misses) + said
     if isinstance(wz, Unbuilt):
         return "no-compile", unbuilt_text(wz)
     differences: list[str] = []
@@ -1557,7 +1661,34 @@ def measure(names: list[str], out: pathlib.Path) -> int:
     return 0
 
 
+def selftest_parts() -> None:
+    # Red when the parts stop partitioning the rows, the examples leave their part, or a name that
+    # is no part is taken for one.
+    names = ["a", "b", "c", "d", "e"]
+    weights = {"a": 50, "b": 40, "c": 30, "d": 20, "e": 10}
+    dealt = [part_rows(p, names, False, weights, []) for p in fleet_parts(3)]
+    assert sorted(n for rows in dealt for n in rows) == names, dealt
+    assert dealt[-1] == [], dealt
+    assert all(len(rows) == len(set(rows)) for rows in dealt), dealt
+    # Heaviest first to the least loaded: a | b, then e onto b's 40 | c, then d onto c's 30.
+    assert dealt[0] == ["a"] and dealt[1] == ["b", "e"] and dealt[2] == ["c", "d"], dealt
+    assert part_rows(EXAMPLES_PART, ["s1", "s2"], True, {}, []) == ["s1", "s2"]
+    assert part_rows("shard-0-of-3", ["s1", "s2"], True, {}, []) == []
+    notes: list[str] = []
+    assert sorted(part_rows("shard-0-of-2", names, False, {}, notes)
+                  + part_rows("shard-1-of-2", names, False, {}, notes)) == names
+    assert notes, "rows with no weight are said"
+    for bad in ("shard-3-of-3", "shard-1", "all", "shard-01-of-3"):
+        try:
+            part_rows(bad, names, False, weights, [])
+        except ValueError:
+            continue
+        raise AssertionError(f"{bad!r} was taken for a part")
+    assert fleet_parts()[-1] == EXAMPLES_PART and len(fleet_parts()) == FLEET_SHARDS + 1
+
+
 def selftest() -> int:
+    selftest_parts()
     # A name with spaces and parentheses: the fields are read after the last `)`.
     stat = "4242 (wz-capi (r) x) S 17 4242 4242 0 -1 4194560 10 0 0 0 7 5 0 0 20 0 3 0 99 0 0"
     assert stat_fields(stat) == ("S", 17, 12), stat_fields(stat)
@@ -1646,6 +1777,9 @@ def selftest() -> int:
     assert "[patch.crates-io]" not in stock_examples and "wz-capi-core" not in stock_examples, stock_examples
     assert section("[a]\nx = 1\n[profile.release]\nlto = 1\n\n[b]\n", "profile.release") == (
         "[profile.release]\nlto = 1\n"), section("[a]\nx = 1\n[profile.release]\nlto = 1\n\n[b]\n", "profile.release")
+    # Every generator of a graph starts it from upstream's lock (`start_lock`).
+    for maker in (generate, generate_ext, generate_examples, generate_z8_examples):
+        assert "start_lock(src, " in inspect.getsource(maker), f"{maker.__name__} starts from no lock"
     selftest_ecosystem()
     selftest_examples_bridge()
     print("z8-upstream-suite selftest: OK")
@@ -1858,6 +1992,25 @@ def selftest_examples_bridge() -> None:
         "no-compile", "z_put: error[E0432]: unresolved import `zenoh::internal::TerminatableTask`")
     status, detail = judge(row, stock_ran._replace(lines={"sub": [], "put": []}), wz_ran)
     assert status == "control" and detail.startswith("the stock arm does not show sub =1"), (status, detail)
+    assert "panicked" not in detail, detail
+    assert detail.endswith("; its sub ended stopped"), detail
+    # A role that did not panic says how it ended and the last it printed and wrote to its errors.
+    quiet = stock_ran._replace(
+        lines={"sub": ["Opening session...", "Failed to establish view size of 2", ""], "put": []},
+        last_errors={"sub": "ERROR zenoh: Address already in use"},
+    )
+    status, detail = judge(row, quiet, wz_ran)
+    assert status == "control" and detail.endswith(
+        "; its sub ended stopped, last printed 'Failed to establish view size of 2', "
+        "last wrote to its errors 'ERROR zenoh: Address already in use'"), (status, detail)
+    assert last_line(["a", "  b   c ", " ", ""]) == "b c", last_line(["a", "  b   c ", " ", ""])
+    assert last_line([]) == "", last_line([])
+    # A control that does not show its row says what its roles that panicked said.
+    status, detail = judge(row, stock_ran._replace(endings={"sub": "stopped", "put": "exit 101"},
+                                                   panics={"put": ["1x called `Result::unwrap()` on an `Err` value"]}),
+                           wz_ran)
+    assert status == "control" and detail.endswith(
+        "; its put panicked: 1x called `Result::unwrap()` on an `Err` value"), (status, detail)
     status, _ = judge(row, unbuilt, wz_ran)
     assert status == "control", status
     # A control that fails outranks a wz arm that did not compile: the row judges nothing then.
@@ -1868,10 +2021,13 @@ def selftest_examples_bridge() -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command", nargs="?", choices=("generate", "measure", "examples", "examples-run"))
+    ap.add_argument("command", nargs="?",
+                    choices=("generate", "measure", "examples", "examples-run", "parts", "part-rows"))
     ap.add_argument("names", nargs="*")
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--arm", choices=("stock", "wz"), help="examples: upstream's zenoh, or the family patched in")
+    ap.add_argument("--part", help="part-rows: the part, as `parts` lists it")
+    ap.add_argument("--examples", action="store_true", help="part-rows: the names are scenarios")
     ap.add_argument("--core-features", default="",
                     help="examples, arm wz: the features of wz-capi-core, comma separated (the preset's)")
     args = ap.parse_args()
@@ -1879,6 +2035,27 @@ def main() -> int:
         return selftest()
     if not args.command:
         ap.error("a command, or --selftest")
+    if args.command == "parts":
+        print("\n".join(fleet_parts()))
+        return 0
+    if args.command == "part-rows":
+        if not args.part:
+            ap.error("part-rows takes --part")
+        notes: list[str] = []
+        try:
+            weights = census_shard_plan.read_weights(ROW_WEIGHTS.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            print(f"z8: {ROW_WEIGHTS.name}: {exc}; the rows are dealt at one weight", file=sys.stderr)
+            weights = {}
+        try:
+            rows = part_rows(args.part, args.names, args.examples, weights, notes)
+        except ValueError as exc:
+            print(f"z8: {exc}", file=sys.stderr)
+            return 2
+        for note in notes:
+            print(f"z8: {ROW_WEIGHTS.name}: {note}", file=sys.stderr)
+        print(" ".join(rows))
+        return 0
     src = pathlib.Path(os.environ.get("Z8_UPSTREAM_SRC", artifact("target/z8-upstream")))
     if args.command == "examples":
         # The examples package of one arm of the host parity matrix (docs/upstream-parity.md 5b).

@@ -26,7 +26,7 @@
 //! `z_querier_get` issues a query with them. wz's `Querier` is the same three
 //! fields (`wz-runtime-tokio/src/session/querier.rs`), so the C handle is that
 //! triple against the face registry, and `z_querier_get` delegates to the very
-//! body `z_get` uses (`crate::get::issue_get`). Restating the get instead of
+//! body `z_get` uses (`crate::get::get_family`). Restating the get instead of
 //! sharing it would have put the `_anyke` selector normalisation and the
 //! receive-side reply gate in two places, and those two must agree or a reply is
 //! silently dropped.
@@ -41,14 +41,12 @@
 
 use core::ffi::{c_char, c_void};
 use core::ptr::{addr_of_mut, NonNull};
-use wz_capi_port::lodge::Strong;
 
-use wz_capi_port::cancellation::{CancellationToken, TokenRef};
 use wz_capi_port::FilterPlane;
 
 use crate::abi::{handle_at, impl_handle_ownership7, z_loaned_keyexpr_t, z_moved_bytes_t};
 use crate::ffi::guarded;
-use crate::get::{z_moved_closure_reply_t, GetFrom, GetMoved, GetShape, GetSource};
+use crate::get::{z_moved_closure_reply_t, GetFacts, GetFrom, GetShape, GetSource, ShapeFacts};
 use crate::get::{
     z_query_consolidation_t, z_query_target_t, Z_CONSOLIDATION_MODE_AUTO,
     Z_QUERY_TARGET_BEST_MATCHING,
@@ -60,6 +58,7 @@ use crate::matching::{
 };
 // A build of one engine calls the engine through its own type, so the port's trait is in scope.
 use crate::object_slot::{entity_engine, Answering};
+use crate::option_fields::field_at;
 #[cfg(not(feature = "engine-tokio"))]
 use crate::prelude::*;
 use crate::qos::{Z_CONGESTION_CONTROL_BLOCK, Z_PRIORITY_DEFAULT};
@@ -98,12 +97,6 @@ pub struct z_querier_options_t {
     pub accept_replies: z_reply_keyexpr_t,
 }
 
-crate::locality::locality_option_field!(
-    z_querier_options_t,
-    allowed_destination,
-    "local-queryable"
-);
-
 /// pico `z_querier_get_options_t` (`api/types.h:290-297`), 40 B measured.
 ///
 /// The `cancellation_token` / `source_info` tail exists when the build has
@@ -111,7 +104,7 @@ crate::locality::locality_option_field!(
 /// without it the struct is the 24 B head). Both are HONOURED — `source_info`
 /// since R311y562, `cancellation_token` since R311y575, which is also when it
 /// stopped being a `c_void` that leaked one token per get. The two entry points
-/// describe the same query and share `crate::get::issue_get`, so the
+/// describe the same query and share `crate::get::get_family`, so the
 /// cancellation semantics here are the same ones `z_get` has by construction
 /// rather than by a second implementation.
 #[repr(C)]
@@ -129,25 +122,26 @@ pub struct z_querier_get_options_t {
     pub source_info: *mut crate::pubsub::z_source_info_t,
 }
 
-crate::option_fields::unstable_option_fields!(z_querier_get_options_t {
-    source_info: *mut crate::pubsub::z_source_info_t = core::ptr::null_mut(),
-});
-
-impl z_querier_get_options_t {
-    /// The token the caller handed over, taken, as [`crate::get::z_get_options_t`]'s.
-    ///
-    /// # Safety
-    /// The field must be null or a moved token this crate produced.
+/// What `z_querier_get_options_t` moves into a get ([`crate::get::GetMoved::of`]).
+pub(crate) static QUERIER_GET_MOVED: GetFacts = GetFacts {
+    payload: Some(field_at!(z_querier_get_options_t, payload: *mut z_moved_bytes_t)),
+    encoding: Some(field_at!(z_querier_get_options_t, encoding: *mut c_void)),
+    attachment: Some(field_at!(z_querier_get_options_t, attachment: *mut z_moved_bytes_t)),
     #[cfg(feature = "unstable-api")]
-    unsafe fn take_cancellation_token(&self) -> Option<Strong<CancellationToken>> {
-        crate::cancellation::take_moved_cancellation_token(self.cancellation_token)
-    }
-
+    source_info: Some(field_at!(
+        z_querier_get_options_t,
+        source_info: *mut crate::pubsub::z_source_info_t
+    )),
     #[cfg(not(feature = "unstable-api"))]
-    unsafe fn take_cancellation_token(&self) -> Option<Strong<CancellationToken>> {
-        None
-    }
-}
+    source_info: None,
+    #[cfg(feature = "unstable-api")]
+    token: Some(field_at!(
+        z_querier_get_options_t,
+        cancellation_token: *mut crate::cancellation::z_moved_cancellation_token_t
+    )),
+    #[cfg(not(feature = "unstable-api"))]
+    token: None,
+};
 
 /// One pointer of the host: every field of this struct is one, so its layout is a count of them on
 /// any host (24 and 40 B are the 64-bit host's).
@@ -217,30 +211,29 @@ pub unsafe extern "C" fn z_querier_get_options_default(options: *mut z_querier_g
     };
 }
 
-impl GetShape {
-    /// The shape a querier's `options` state, or [`GetShape::defaults`] for NULL, which
-    /// [`z_querier_options_default`] writes too.
-    ///
-    /// # Safety
-    /// `options` must be null or valid.
-    unsafe fn of_querier(options: *const z_querier_options_t) -> Self {
-        let Some(options) = options.as_ref() else {
-            return Self::defaults();
-        };
-        Self {
-            target: options.target,
-            consolidation: options.consolidation.mode,
-            timeout_ms: options.timeout_ms,
-            accept_replies: options.accept_replies,
-            qos: crate::get::PicoQueryQos {
-                congestion_control: options.congestion_control,
-                priority: options.priority,
-                is_express: options.is_express,
-                destination: options.allowed_destination(),
-            },
-        }
-    }
-}
+/// Where `z_querier_options_t` holds the shape every get of the querier is asked with, which
+/// [`GetShape::of`] reads as it reads a get's own (`crate::get::GET_SHAPE`); NULL options are
+/// the shape [`z_querier_options_default`] writes.
+pub(crate) static QUERIER_SHAPE: ShapeFacts = ShapeFacts {
+    target: field_at!(z_querier_options_t, target: z_query_target_t),
+    consolidation: field_at!(
+        z_querier_options_t,
+        consolidation.mode: crate::get::z_consolidation_mode_t
+    ),
+    timeout_ms: field_at!(z_querier_options_t, timeout_ms: u64),
+    accept_replies: field_at!(z_querier_options_t, accept_replies: z_reply_keyexpr_t),
+    congestion_control: field_at!(
+        z_querier_options_t,
+        congestion_control: crate::qos::z_congestion_control_t
+    ),
+    priority: field_at!(z_querier_options_t, priority: crate::qos::z_priority_t),
+    is_express: field_at!(z_querier_options_t, is_express: bool),
+    #[cfg(feature = "local-queryable")]
+    destination: field_at!(
+        z_querier_options_t,
+        allowed_destination: crate::locality::z_locality_t
+    ),
+};
 
 // --- handle ----------------------------------------------------------------
 
@@ -274,11 +267,6 @@ pub(crate) struct QuerierState {
     /// `&querier->_encoding);  // it is safe to use alias`). Kept as it was moved in, and lent
     /// to each get that names none.
     encoding: Option<crate::encoding::OwnedEncoding>,
-    /// Cancels the gets this querier still has pending when it is undeclared, as pico's
-    /// `_z_unregister_pending_queries_from_querier` does. Every get takes it, unless the program
-    /// gave that get a token of its own. It lies in the querier's place, and each get's fan is
-    /// registered on it there.
-    cancel: CancellationToken,
     /// The links every get through it is limited to (`zext_declare_querier`'s `links`), which its
     /// door admitted by the session's policy: every link for a querier `z_declare_querier` made.
     #[cfg(feature = "switch-doors")]
@@ -350,18 +338,21 @@ pub struct z_moved_querier_t {
     pub(crate) _this: z_owned_querier_t,
 }
 
-/// Let go of a querier: its pending gets are cancelled, as pico's
-/// `_z_unregister_pending_queries_from_querier` does, and the release waits for their reply
-/// callbacks to finish and their closures to be dropped, as pico's `_z_sync_group_wait` does. The
-/// gets' closures are counted in the querier's place (`crate::object_slot::Answering`), which goes
-/// back with the last of the querier and them.
+/// Let go of a querier: every get it asked that is still pending is ended by the engine, the ones
+/// the program gave a token of their own among them, as pico's undeclaration ends its querier's
+/// pending queries by its id (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `_z_unregister_pending_queries_from_querier(_Z_RC_IN_VAL(&s), querier->_id);`), and the
+/// release returns once no call of them runs and their closures were dropped, unless it is made
+/// from inside a callback of the session (`SessionEngine::cancel_gets_of`). The gets' closures are
+/// counted in the querier's place (`crate::object_slot::Answering`), which goes back with the last
+/// of the querier and them.
 ///
 /// # Safety
 /// `h` must be a live handle a querier's slot was filled for, let go of once.
 unsafe fn free_querier(h: *mut c_void) {
     let state = h as *mut QuerierState;
-    (*state).cancel.cancel();
-    crate::object_slot::closures_of::<_, ()>(state).wait_none();
+    // The querier's place is the owner its gets were asked for (`source_of`).
+    entity_engine(state).cancel_gets_of(state.cast_const().cast(), true);
     // Its write filter and the listeners on it, then its key's record, before the state goes.
     (*state).entity.retract(entity_engine(state));
     crate::object_slot::retire_entity::<_, ()>(state);
@@ -490,7 +481,7 @@ unsafe fn declare_querier_at(
     // pico dereferences `options` only when non-null and otherwise takes the
     // defaults, so a null `options` is a valid default querier — which is
     // exactly what `z_get_lat.c` passes.
-    let shape = GetShape::of_querier(options);
+    let shape = GetShape::of(options.cast(), &QUERIER_SHAPE);
     let Some(slot) =
         crate::object_slot::Slot::take_entity(session.engine, crate::object_slot::Kind::Querier)
     else {
@@ -530,7 +521,6 @@ unsafe fn declare_querier_at(
             addr_of_mut!((*at).record).write(crate::keyexpr::RecordKey::UNLENT);
             addr_of_mut!((*at).shape).write(shape);
             addr_of_mut!((*at).encoding).write(encoding);
-            CancellationToken::init_in(NonNull::new_unchecked(addr_of_mut!((*at).cancel)));
             #[cfg(feature = "switch-doors")]
             addr_of_mut!((*at).links).write(links);
         }
@@ -559,7 +549,7 @@ crate::abi::retire_doors! {
 }
 
 /// Issue a get through a querier (pico `z_querier_get`): a row of the one get body
-/// (`crate::get::get_door`).
+/// (`crate::get::get_family`).
 #[no_mangle]
 pub unsafe extern "C" fn z_querier_get(
     querier: *const z_loaned_querier_t,
@@ -568,11 +558,12 @@ pub unsafe extern "C" fn z_querier_get(
     options: *mut z_querier_get_options_t,
 ) -> ZResult {
     let len = crate::abi::c_str_len(parameters);
-    crate::get::get_door(
+    crate::get::get_family(
         GetFrom::Querier { querier, options },
         parameters,
         len,
         callback,
+        crate::get_end::GetExt::NONE,
     )
 }
 
@@ -592,35 +583,19 @@ pub unsafe extern "C" fn z_querier_get_with_parameters_substr(
     callback: *mut z_moved_closure_reply_t,
     options: *mut z_querier_get_options_t,
 ) -> ZResult {
-    crate::get::get_door(
+    crate::get::get_family(
         GetFrom::Querier { querier, options },
         parameters,
         parameters_len,
         callback,
-    )
-}
-
-/// What the options of a get through a querier move in, as `z_get` takes its own: nothing for
-/// NULL options.
-///
-/// # Safety
-/// `options` is null or valid, its moved fields null or moved values this crate produced.
-pub(crate) unsafe fn moved_of(options: *mut z_querier_get_options_t) -> GetMoved {
-    if options.is_null() {
-        return GetMoved::none();
-    }
-    GetMoved::take(
-        (*options).payload,
-        (*options).encoding,
-        (*options).attachment,
-        (*options).source_info(),
-        (*options).take_cancellation_token(),
+        crate::get_end::GetExt::NONE,
     )
 }
 
 /// What a get through the querier `querier` names asks under: the querier's key, shape and
-/// encoding, and the program's token or else the querier's own, its closure counted in the
-/// querier, whose undeclaration waits for it and whose place stands until then.
+/// encoding, the querier's place as the owner the
+/// querier's undeclaration ends the get by, and the get's callback made of `closure`, which
+/// holds the querier's place until the closure's drop has run.
 ///
 /// pico checks the session first, then the write filter, and on either refusal runs the closure's
 /// `drop` (`z_querier_get_with_parameters_substr`, `should_proceed`): a closed session answers
@@ -633,13 +608,11 @@ pub(crate) unsafe fn moved_of(options: *mut z_querier_get_options_t) -> GetMoved
 /// `querier` is null or a live loaned querier.
 pub(crate) unsafe fn source_of<'a>(
     querier: *const z_loaned_querier_t,
-    closure: &mut crate::get::CReplyClosure,
-    token: &mut Option<Strong<CancellationToken>>,
+    closure: crate::get::CReplyClosure,
 ) -> Result<GetSource<'a>, ZResult> {
     let Some(at) = handle_at::<z_loaned_querier_t, QuerierState>(querier) else {
         return Err(Z_ERR_NULL);
     };
-    crate::object_slot::count_in_entity::<_, (), _>(at, closure);
     // A live loaned querier names a live state in its place, whose lender holds the engine.
     let engine = entity_engine(at);
     let state = &*at;
@@ -649,30 +622,28 @@ pub(crate) unsafe fn source_of<'a>(
     if state.entity.filter.holds_back(engine) {
         return Err(Z_OK);
     }
-    let token = match token.take() {
-        Some(token) => TokenRef::shared(token),
-        // SAFETY: the querier's token lies in its place, which is not given back before
-        // `free_querier` has cancelled the token, and that waits for every fan on it.
-        None => unsafe { TokenRef::placed(&state.cancel) },
-    };
+    // Held last, once nothing is left to refuse the get, so no refusal has a hold to let go of.
+    let then = crate::object_slot::entity_let_go::<_, ()>(at);
     Ok(GetSource {
         engine,
         keyexpr: state.entity.keyexpr(),
         wire: state.entity.wire_once(engine),
-        shape: state.shape,
-        // A get's own encoding wins; without one the value is sent with the encoding the
-        // querier was declared with.
-        fallback: state.encoding.as_ref(),
-        token: Some(token),
+        asks: crate::get::Asks::Query {
+            shape: state.shape,
+            // A get's own encoding wins; without one the value is sent with the encoding the
+            // querier was declared with.
+            fallback: state.encoding.as_ref(),
+        },
         asked_for: crate::get::GetFor {
+            owner: at.cast(),
             target_peer: None,
             filter: Some(state.entity.filter.id()),
             #[cfg(feature = "switch-doors")]
             links: state.links,
             #[cfg(not(feature = "switch-doors"))]
             links: wz_session_core::link_restriction::LinkRestriction::Any,
-            ext: crate::get_end::GetExt::NONE,
         },
+        callback: crate::get::reply_callback(closure, Some(then)),
     })
 }
 
@@ -885,8 +856,8 @@ mod tests {
         let (defaulted, null) = unsafe {
             z_querier_options_default(&mut options);
             (
-                GetShape::of_querier(&options),
-                GetShape::of_querier(core::ptr::null()),
+                GetShape::of(core::ptr::from_ref(&options).cast(), &QUERIER_SHAPE),
+                GetShape::of(core::ptr::null(), &QUERIER_SHAPE),
             )
         };
         assert_eq!(defaulted, GetShape::defaults());
@@ -895,7 +866,7 @@ mod tests {
         options.target = crate::get::Z_QUERY_TARGET_ALL_COMPLETE;
         options.is_express = true;
         // SAFETY: `options` is a live struct.
-        let set = unsafe { GetShape::of_querier(&options) };
+        let set = unsafe { GetShape::of(core::ptr::from_ref(&options).cast(), &QUERIER_SHAPE) };
         assert_eq!(set.timeout_ms, 77);
         assert_eq!(set.target, crate::get::Z_QUERY_TARGET_ALL_COMPLETE);
         assert!(set.qos.is_express);

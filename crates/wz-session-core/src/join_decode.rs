@@ -107,7 +107,7 @@ pub fn named_body<'a>(
 ) -> Option<(Join<'a>, crate::session_zid::SessionZid)> {
     let mut join = view.body.clone();
     join.lease = crate::lease::lease_from_wire(view.t(), join.lease);
-    let zid = crate::session_zid::SessionZid::new(join.zid.into_inner()).ok()?;
+    let zid = crate::session_zid::SessionZid::new(join.zid.into_inner().as_slice()).ok()?;
     Some((join, zid))
 }
 
@@ -115,7 +115,7 @@ pub fn named_body<'a>(
 /// announcer's zid (a sub-slice borrow of `bytes`). Returns `None` where
 /// [`decode_join`] does. Thin projection of [`decode_join`].
 pub fn decode_join_zid(bytes: &[u8]) -> Option<&[u8]> {
-    decode_join(bytes).map(|join| join.zid.into_inner())
+    decode_join(bytes).map(|join| join.zid.into_inner().as_slice())
 }
 
 /// The identity of the JOIN QoS extension: id `0x1`, mandatory, a ZBuf

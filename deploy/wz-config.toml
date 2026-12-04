@@ -2643,6 +2643,24 @@ implies = ["multi-thread"]
 help = "Reads of one session from several threads at once, each leading in turn: the read that leads waits on every face no other read is reading, claims the faces with input, and reads them after the next read has taken the lead, so faces are read in parallel, each by one thread at a time (wz-own). Off, as zenoh-pico runs one read task a session, the session has one reader, the read task for its whole run or one program read at a time, and a read beside it reads nothing and answers at once."
 
 [[capability]]
+id = "reassembly-router"
+kconfig = "WZ_CAP_REASSEMBLY_ROUTER"
+# On in a build that names nothing and off in the zenoh-pico preset: zenoh-pico rejoins a peer's
+# fragmented messages in one buffer for each reliability, allocated at a message's first fragment
+# (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+# `static z_result_t _z_unicast_handle_fragment_inner(`), with no quota, no deadline and no wait
+# for a buffer, and drops the peer whose buffer it cannot allocate. The Router is a stronger
+# guarantee than that and is off in that preset, the preset's contract being zenoh-pico's
+# (docs/design/d1-10-pico-face-reassembly.md). A behaviour of the cooperative engine
+# (wz-capi-coop's feature of the same name). The tokio engine's runtime keeps its Router whatever
+# is named.
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "A link's fragmented messages rejoin in its face's reassembly Router: the session's pool of chain buffers shared by its faces, a quota of chains a face, a deadline a chain, and a reliable first fragment that finds no buffer free left unread on its link until one is given back (wz-own). Off, as zenoh-pico, a link rejoins its messages in one buffer for each reliability, claimed of the session's chain buffers at a message's first fragment, with no quota and no deadline, and a first fragment that finds none free closes the session."
+
+[[capability]]
 id = "handshake-regions"
 kconfig = "WZ_CAP_HANDSHAKE_REGIONS"
 # On in a build that names nothing and off in the zenoh-pico preset: zenoh-pico's transport has no
@@ -2659,6 +2677,27 @@ upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
 help = "The region extensions of the unicast establishment (wz-own): the peer's region name on its Init and the bound it announces for this node on its Open, each read and a malformed one refusing the handshake, and the bound this node announces for the peer decided before its Open, as zenoh's establishment does. Off, neither is read, each skipped as an extension the build does not know, as zenoh-pico's decoder skips it, so a malformed one refuses nothing, and no bound is announced."
+
+[[capability]]
+id = "lease-expiry-close"
+kconfig = "WZ_CAP_LEASE_EXPIRY_CLOSE"
+# On in the zenoh-pico preset, which is the pico ABI's default build: zenoh-pico's lease task
+# closes a transport whose peer's lease expired with a Close carrying EXPIRED
+# (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `_z_unicast_transport_close(ztu, _Z_CLOSE_EXPIRED);`),
+# while zenoh's receive task returns an error at the expiry and deletes the link with nothing sent
+# (`io/zenoh-transport/src/unicast/universal/link.rs` @
+# `bail!("{link}: expired after {} milliseconds", lease_tracker.timeout().as_millis());`), so it is off in the
+# zenoh and zenoh-c presets and in the C ABI's build that names nothing. A behaviour of the session
+# core (its feature of the same name, read by the session machine), which each ABI crate turns on
+# itself, so a pico build has it on either engine; the core crate carries only the name, as the
+# zenoh facade over it names its default features. Not a door.
+os_needs = []
+upstream_on = ["zenoh-pico"]
+upstream_off = ["zenoh", "zenoh-c"]
+abis = ["core", "pico", "c"]
+default_off_abis = ["c"]
+implies = []
+help = "A session whose peer's lease expired tells the peer with a Close carrying EXPIRED before it lets the link go, as zenoh-pico's lease task does. Off, as zenoh's transport ends such a link, the expiry ends the link with nothing on the wire, as a lost link ends."
 
 [[capability]]
 id = "ext-body-rules"
@@ -5285,11 +5324,13 @@ How many buffers, each as long as PICO_FRAG_MAX_BYTES, the links of a session
 share to rejoin fragmented messages in when its engine lends them from the
 session's memory at open: one pool for the session, whatever its faces. A
 chain holds one from its first fragment until it ends, and the message it
-rejoined keeps it until its records are handed out. A reliable first
-fragment that finds none free is left unread on its link until a buffer is
-given back; a best-effort one is refused and counted, and its message is
-dropped. The link stays up either way, where zenoh-pico, which cannot
-allocate such a buffer, ends the link. The default holds a chain of each
+rejoined keeps it until its records are handed out. With the reassembly
+Router (capability reassembly-router), a reliable first fragment that
+finds none free is left unread on its link until a buffer is given back; a
+best-effort one is refused and counted, and its message is dropped; the
+link stays up either way. Without it, as zenoh-pico, which ends the link
+whose buffer it cannot allocate, a first fragment of either reliability
+that finds none free closes the session. The default holds a chain of each
 reliability and the message the last of them rejoined; 0 rejoins no
 fragmented message.
 '''
@@ -5782,9 +5823,16 @@ Read only by a build with the app-transport capability.
 zenoh = "none"
 reason = "No key of upstream's configuration states it: a transport the program supplies is a wz capability."
 
+# The bound is never under one batch of either kind with a stream's two length bytes before it.
+# No build writes that floor: the resolver computes it from the batches the build states.
+[limit.derived]
+max_of = ["PICO_UNICAST_BATCH_BYTES", "PICO_MULTICAST_BATCH_BYTES"]
+plus = 2
+reason = "A link queues whole what it carries at once: a stream's frame of up to one unicast batch with its two length bytes, and a group's datagram of up to one multicast batch, which the program hands in by one call, as a datagram is not handed in in parts. A bound under either refuses that datagram whole (a call longer than the bound takes nothing), and a writer bound to a drive thread, which holds what the program did not take whole up to the bound, is refused its frame, so the link closes under traffic its own batches allow."
+
 [limit.pico_preset]
-value = 2050
-reason = "zenoh-pico reads a link into one buffer of one batch and queues nothing in front of it (`vendor/zenoh-pico/src/transport/unicast/transport.c` @ `ztu->_common._zbuf = _z_zbuf_make(zbuf_size);`). The preset holds one batch of the preset's PICO_UNICAST_BATCH_BYTES and PICO_MULTICAST_BATCH_BYTES (2,048) with the two bytes of a stream's length before it: the most the session reads of a link at once and the most a writer that cannot wait hands over. A link's storage, taken at its open, is that and one datagram's head and locator."
+derived = true
+reason = "zenoh-pico reads a link into one buffer of one batch and queues nothing in front of it (`vendor/zenoh-pico/src/transport/unicast/transport.c` @ `ztu->_common._zbuf = _z_zbuf_make(zbuf_size);`). The preset holds the least the bound is, one batch of PICO_UNICAST_BATCH_BYTES and PICO_MULTICAST_BATCH_BYTES at their presets with the two bytes of a stream's length before it: the most the session reads of a link at once and the most a writer that cannot wait hands over. A link's storage, taken at its open, is that and one datagram's head and locator."
 
 [[limit]]
 id = "EVENT_RING_SLOTS"

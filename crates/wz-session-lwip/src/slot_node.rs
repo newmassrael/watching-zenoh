@@ -80,7 +80,7 @@ where
 {
     host: &'a SessionHost<C, L, F::Entropy, S, P>,
     factory: &'a RefCell<F>,
-    listener: &'static SessionListener<LANES>,
+    listener: &'static SessionListener<LANES, L>,
     listen_port: u16,
     listening: bool,
     timeouts: SessionTimeouts,
@@ -114,7 +114,7 @@ where
     pub fn new(
         host: &'a SessionHost<C, L, F::Entropy, S, P>,
         factory: &'a RefCell<F>,
-        listener: &'static SessionListener<LANES>,
+        listener: &'static SessionListener<LANES, L>,
         control: &'static wz_session_mcu::admin_host::ConnectControl,
         peers: &'static PeerStore,
         status: &'static FixedNodeStatus<S>,
@@ -219,7 +219,7 @@ where
         if self.listening {
             return;
         }
-        if let Ok(socket) = self.host.stack().net().bind_socket(self.listen_port) {
+        if let Ok(socket) = self.host.stack().net().bind_listener(self.listen_port) {
             // A listener that already has a socket hands the new one back, which
             // drops it, returning its cell to the pool.
             self.listening = self.listener.listen(socket).is_ok();
@@ -234,9 +234,8 @@ where
         let factory = self.factory;
         let timeouts = self.timeouts;
         let accepted = &mut self.accepted;
-        self.listener.accept_pass(
-            self.host.stack().net().link(),
-            &mut |admission: Admission| -> Result<(), DialRefused> {
+        self.listener
+            .accept_pass(&mut |admission: Admission<L>| -> Result<(), DialRefused> {
                 let entropy = factory.borrow_mut().entropy();
                 let opened = host.admit(
                     admission,
@@ -257,7 +256,6 @@ where
                     refused.abort();
                 }
                 Ok(())
-            },
-        );
+            });
     }
 }

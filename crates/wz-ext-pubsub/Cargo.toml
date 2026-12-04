@@ -49,6 +49,27 @@ host-sync = ["dep:wz-host-sync", "wz-node-time?/host-sync", "wz-capi-port?/os-sy
 # default; the cooperative engine's C library, whose sessions always keep a ring, leaves it off and
 # links the ring's form alone (`CacheStore::in_ring`).
 cache-heap = []
+# Which upstream's advanced rules an image links (`docs/design/s9-advanced-on-primitives.md`,
+# D-S9-1): each door crate turns on the contract it hands (`AdvancedContract`), zenoh's for the
+# Rust and zenoh-c hosts and zenoh-pico's for the zenoh-pico C ABI. With one alone on, every rule
+# reads that contract and the other's arms are not linked; with both or neither, each rule reads
+# the value its door handed. Neither is a behaviour: the door still hands its contract as data.
+contract-zenoh = []
+contract-zenoh-pico = []
+# Which ways of running an advanced subscriber's periodic gets an image links (D-S9-1, as the
+# contracts above): one job from the declaration (`PeriodicJobs::AtDeclare`) or one for each
+# source (`PerSource`). Each door crate turns on each way it may hand; with one alone on, a host
+# runs that way and the other's jobs are not linked; with both or neither, it reads the value its
+# door handed.
+periodic-jobs-at-declare = []
+periodic-jobs-per-source = []
+# Which orders of a numbered sample's number and its time an advanced publisher links (D-S9-1, as
+# the contracts above): the number after the time (`NumberOrder::AfterTime`) or before it
+# (`BeforeTime`). Each door crate turns on each order it may hand; with one alone on, the put body
+# takes that order and the other's arm is not linked; with both or neither, it reads the value its
+# door handed.
+number-after-time = []
+number-before-time = []
 # The advanced publisher's composite (`advanced_publisher`): the four declarations, what a put
 # stamps and retains, the beacon. It stamps a source identity and a timestamp on every put, so it
 # turns on the session-core setters for them and the node's HLC; a build without it pulls in

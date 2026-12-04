@@ -59,7 +59,7 @@
 
 use alloc::vec::Vec;
 
-use sce_forge_runtime::codec::{Bounded, SceBytes, SceCursor};
+use sce_forge_runtime::codec::{Bounded, FrameSlice, SceBytes, SceCursor};
 use wz_codecs::cobs_decode::cobs_decode;
 use wz_codecs::cobs_encode::cobs_encode;
 use wz_codecs::crc32::crc32;
@@ -242,7 +242,7 @@ pub fn stuff_frame(
     let env = SerialEnvelope {
         header,
         payload_len: payload.len() as u16,
-        payload: Bounded::new(payload).ok_or(SerialFrameError::TooLarge)?,
+        payload: Bounded::new(FrameSlice::new(payload)).ok_or(SerialFrameError::TooLarge)?,
         crc32: crc32(payload),
     };
     let mut pre_cobs = [0u8; SERIAL_MFS];
@@ -307,7 +307,7 @@ pub fn decode_frame_in<'d>(
     if cursor.remaining() != 0 {
         return Err(SerialFrameError::Malformed);
     }
-    let payload = env.payload.into_inner();
+    let payload = env.payload.into_inner().as_slice();
     if env.crc32 != crc32(payload) {
         return Err(SerialFrameError::CrcMismatch);
     }
@@ -815,7 +815,7 @@ mod tests {
         let env = SerialEnvelope {
             header: 0x00,
             payload_len: 3,
-            payload: wz_codecs::Bounded::new(&[0xABu8, 0xCD, 0xEF] as &[u8]).unwrap(),
+            payload: wz_codecs::Bounded::new(FrameSlice::new(&[0xABu8, 0xCD, 0xEF])).unwrap(),
             crc32: crc32(&[0xAB, 0xCD, 0xEF]),
         };
         let mut pre_cobs = env.encode_to_vec();

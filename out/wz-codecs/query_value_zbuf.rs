@@ -34,8 +34,9 @@ use super::zbuf_slice::ZbufSliceOwned;
 pub struct QueryValueZbufSlicesField;
 
 impl ::sce_forge_runtime::codec::HoldsList<QueryValueZbufSlicesField> for ::sce_forge_runtime::codec::Inline {
-    type List<T> = ::sce_forge_runtime::heapless::Vec<T, 4294967295> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+    type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 4294967295, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+
 
 /// What `QueryValueZbufIn` and the codecs it holds ask of a storage profile.
 #[allow(dead_code)]
@@ -53,11 +54,67 @@ impl<D: ::core::fmt::Debug + Clone + PartialEq + ::sce_forge_runtime::codec::Hol
 
 /// What a decode of a frame of the lifetime `'f` asks of a storage profile
 /// beside QueryValueZbufStorage: how it stores each field of that frame.
+/// Where the build reads the value by its table, the profile also states
+/// itself (QueryValueZbufStated, docs/adr/0180, D2).
 #[allow(dead_code)]
-pub trait QueryValueZbufFrom<'f>: QueryValueZbufStorage + super::encoding::EncodingFrom<'f> + super::query_value::QueryValueFrom<'f> + super::zbuf_slice::ZbufSliceFrom<'f> {}
+pub trait QueryValueZbufFrom<'f>: QueryValueZbufStorage + super::encoding::EncodingFrom<'f> + super::query_value::QueryValueFrom<'f> + super::zbuf_slice::ZbufSliceFrom<'f> {
+    /// Read a `QueryValueZbufIn` through `cursor` in the form the build
+    /// gives it: by its table, or by its printed body.
+    #[doc(hidden)]
+    fn read_by_form(cursor: &mut ::sce_forge_runtime::codec::SceReader<'f>, after_shm: u8) -> QueryValueZbufIn<Self>
+    where
+        Self: Sized;
 
-impl<'f, S: QueryValueZbufStorage + super::encoding::EncodingFrom<'f> + super::query_value::QueryValueFrom<'f> + super::zbuf_slice::ZbufSliceFrom<'f>> QueryValueZbufFrom<'f> for S {}
+    /// [`Self::read_by_form`] into `out`, which the read writes over.
+    #[doc(hidden)]
+    fn read_into_by_form(cursor: &mut ::sce_forge_runtime::codec::SceReader<'f>, out: &mut QueryValueZbufIn<Self>, after_shm: u8)
+    where
+        Self: Sized;
+}
 
+impl<'f, S: QueryValueZbufStorage + super::encoding::EncodingFrom<'f> + super::query_value::QueryValueFrom<'f> + super::zbuf_slice::ZbufSliceFrom<'f>> QueryValueZbufFrom<'f> for S {
+    #[inline]
+    fn read_by_form(cursor: &mut ::sce_forge_runtime::codec::SceReader<'f>, after_shm: u8) -> QueryValueZbufIn<S> {
+        QueryValueZbufIn::<S>::read(cursor, after_shm)
+    }
+
+    #[inline]
+    fn read_into_by_form(cursor: &mut ::sce_forge_runtime::codec::SceReader<'f>, out: &mut QueryValueZbufIn<S>, after_shm: u8) {
+        QueryValueZbufIn::<S>::read_into(cursor, out, after_shm);
+    }
+}
+
+/// What a table of `QueryValueZbufIn`, or of a codec it holds, asks of a
+/// storage profile beside QueryValueZbufStorage: that the profile and the
+/// container of each field state their layouts (docs/adr/0180, D2). The impls
+/// that read and write a value by its table ask it, and no public signature
+/// does; the profile holds every codec its build keeps printed without it.
+#[allow(dead_code)]
+pub trait QueryValueZbufStated: QueryValueZbufStorage + ::sce_forge_runtime::table::StatedProfile + ::sce_forge_runtime::table::StatesList<QueryValueZbufSlicesField> + super::encoding::EncodingStated + super::query_value::QueryValueStated + super::zbuf_slice::ZbufSliceStated {}
+
+impl<S: QueryValueZbufStorage + ::sce_forge_runtime::table::StatedProfile + ::sce_forge_runtime::table::StatesList<QueryValueZbufSlicesField> + super::encoding::EncodingStated + super::query_value::QueryValueStated + super::zbuf_slice::ZbufSliceStated> QueryValueZbufStated for S {}
+
+/// What an encode of `QueryValueZbufIn` asks of a storage profile beside
+/// QueryValueZbufStorage: that each codec it holds is written at the profile
+/// too, and where the build writes the value by its table, that the profile
+/// states itself (QueryValueZbufStated, docs/adr/0180, D2).
+#[allow(dead_code)]
+pub trait QueryValueZbufWrite: QueryValueZbufStorage + super::encoding::EncodingWrite + super::query_value::QueryValueWrite + super::zbuf_slice::ZbufSliceWrite {
+    /// Write `value` into `w` in the form the build gives it: by its table,
+    /// or by its printed body, with the flags a parent sets where the codec
+    /// has any (docs/adr/0180, D5).
+    #[doc(hidden)]
+    fn write_by_form<K: SceSink>(value: &QueryValueZbufIn<Self>, w: &mut K) -> Result<(), K::Error>
+    where
+        Self: Sized;
+}
+
+impl<S: QueryValueZbufStorage + super::encoding::EncodingWrite + super::query_value::QueryValueWrite + super::zbuf_slice::ZbufSliceWrite> QueryValueZbufWrite for S {
+    #[inline]
+    fn write_by_form<K: SceSink>(value: &QueryValueZbufIn<S>, w: &mut K) -> Result<(), K::Error> {
+        QueryValueZbufWire::write_printed(value, w)
+    }
+}
 /// The group `QueryValueZbufAfterShm` as `QueryValueZbufOwned` holds it, in the storage
 /// profile `S`.
 #[allow(dead_code)]
@@ -68,10 +125,11 @@ pub type QueryValueZbufAfterShmOwned<S> = QueryValueZbufAfterShm<EncodingOwned<S
 // borrows bytes and text from the frame, and `QueryValueZbufOwned<S>` names it
 // at a profile that holds them.
 #[allow(dead_code)]
+#[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct QueryValueZbufIn<S: QueryValueZbufStorage> {
     pub after_shm: QueryValueZbufAfterShmOwned<S>,
-    pub slice_count: Option<u32>,
+    pub slice_count: ::sce_forge_runtime::codec::Maybe<u32>,
 }
 
 /// The eager form: bytes and text borrowed from the frame, lists held inline.
@@ -90,6 +148,9 @@ impl<S: QueryValueZbufStorage> Default for QueryValueZbufIn<S> {
         }
     }
 }
+
+// `QueryValueZbuf` is not a table of its value's layout (docs/adr/0180, D1):
+// its caller hands it flag inputs, which no table reads, so every build reads and writes it by its printed body.
 
 #[allow(dead_code)]
 impl<S: QueryValueZbufStorage> QueryValueZbufIn<S> {
@@ -118,7 +179,7 @@ impl<S: QueryValueZbufStorage> QueryValueZbufIn<S> {
     /// and the errors of [`Self::decode`], with each bounded list and embedded
     /// body built in the field where it will live.
     ///
-    /// `decode` returns its value, and a `heapless::Vec` moves by copying its
+    /// `decode` returns its value, and an inline list moves by copying its
     /// whole declared capacity, so every hop a decoded list takes on the way
     /// up (the struct literal, `Ok(..)`, a variant wrapper, the caller's own
     /// binding) copies the declared maximum however few entries the wire held.
@@ -202,7 +263,7 @@ impl<S: QueryValueZbufStorage> QueryValueZbufIn<S> {
         if let QueryValueZbufAfterShm::AfterShm { value_len: _p_value_len, .. } = &mut _out.after_shm {
             *_p_value_len = value_len;
         }
-        _out.slice_count = slice_count;
+        _out.slice_count = slice_count.into();
 
     }
 
@@ -220,8 +281,8 @@ impl<S: QueryValueZbufStorage> QueryValueZbufIn<S> {
     /// `CodecError::BufferOverflow` from a bounded sink when the destination
     /// has insufficient remaining capacity, and none from a sink that cannot
     /// refuse (`VecSink`, `CountSink`).
-    pub fn encode<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
-        QueryValueZbufWire::encode_source(self, w)
+    pub fn encode<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> where S: QueryValueZbufWrite {
+        QueryValueZbufWire::encode_form(self, w)
     }
 
     /// Heap-backed convenience facade. It reserves nothing, since the
@@ -237,7 +298,7 @@ impl<S: QueryValueZbufStorage> QueryValueZbufIn<S> {
     /// `no_std` builds without `alloc` only see the sink-based
     /// primary `encode`.
     #[cfg(feature = "alloc")]
-    pub fn encode_to_vec(&self) -> Vec<u8> {
+    pub fn encode_to_vec(&self) -> Vec<u8> where S: QueryValueZbufWrite {
         let mut _sce_v: Vec<u8> = Vec::new();
         let Ok(()) = self.encode(&mut VecSink::new(&mut _sce_v));
         _sce_v
@@ -272,98 +333,166 @@ impl<Encoding: Default, Slices: Default, Value: Default> Default for QueryValueZ
     }
 }
 
-// ── Source (ADR 0058) ────────────────────────────────────────────────
-/// What a value of `QueryValueZbuf` says: its presented fields. A length, a count
-/// or the flag a gated field is announced by is not among them; the
-/// encode computes those from what is ([`QueryValueZbufWire::encode_source`]).
-pub trait QueryValueZbufSource {
+// ── Form (docs/adr/0180, D5) ─────────────────────────────────────────
+/// The forms of `QueryValueZbuf` its printed body writes, each read through these
+/// accessors and written by the form the build gives the codec. A length,
+/// a count or the flag a gated field is announced by is not among them;
+/// the encode computes those from what is.
+/// Sealed: the codec's own unit alone implements it, for its value, its view
+/// and its parts, so no writer is generic over a consumer's type; a
+/// consumer's value reaches the encode through [`QueryValueZbufSource`], by filling the
+/// parts ([`QueryValueZbufParts::of`]).
+#[doc(hidden)]
+pub trait QueryValueZbufForm: ::sce_forge_runtime::__private::Form {
     /// The fields `after_shm` decides, held together (docs/adr/0065 §6 R4).
-    fn after_shm(&self) -> QueryValueZbufAfterShm<&impl super::encoding::EncodingSource, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::zbuf_slice::ZbufSliceSource> + Clone, 4294967295>, &impl super::query_value::QueryValueSource>;
+    fn after_shm(&self) -> QueryValueZbufAfterShm<&impl super::encoding::EncodingForm, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::zbuf_slice::ZbufSliceForm> + Clone, 4294967295>, &impl super::query_value::QueryValueForm>;
+
+    /// Write the value into `w` by the form the build gives the codec: its
+    /// printed body, or its table. A parent writes a value it holds
+    /// through this, whatever form the value is in.
+    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error>;
 }
 
-impl<T: QueryValueZbufSource + ?Sized> QueryValueZbufSource for &T {
-    fn after_shm(&self) -> QueryValueZbufAfterShm<&impl super::encoding::EncodingSource, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::zbuf_slice::ZbufSliceSource> + Clone, 4294967295>, &impl super::query_value::QueryValueSource> {
+impl<T: QueryValueZbufForm + ?Sized> QueryValueZbufForm for &T {
+    fn after_shm(&self) -> QueryValueZbufAfterShm<&impl super::encoding::EncodingForm, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::zbuf_slice::ZbufSliceForm> + Clone, 4294967295>, &impl super::query_value::QueryValueForm> {
         (**self).after_shm()
     }
+    #[inline]
+    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
+        (**self).write_form(w)
+    }
+}
+
+// ── Source (ADR 0058) ────────────────────────────────────────────────
+/// What a value of `QueryValueZbuf` says: its presented fields, each in the type
+/// its parts hold it in.
+/// A consumer's type implements it, and its value reaches the encode through
+/// the parts it fills ([`QueryValueZbufParts::of`]), the one way in. A length, a count or
+/// the flag a gated field is announced by is not among them; the encode
+/// computes those from what is.
+pub trait QueryValueZbufSource {
+    /// The fields `after_shm` decides, held together (docs/adr/0065 §6 R4).
+    fn after_shm(&self) -> QueryValueZbufAfterShmParts<'_>;
 }
 
 /// The group `QueryValueZbufAfterShm` as `QueryValueZbufParts` holds it.
 #[allow(dead_code)]
-pub type QueryValueZbufAfterShmParts<'a> = QueryValueZbufAfterShm<&'a super::encoding::EncodingParts<'a>, ::sce_forge_runtime::codec::Bounded<&'a [super::zbuf_slice::ZbufSliceParts<'a>], 4294967295>, &'a super::query_value::QueryValueParts<'a>>;
+pub type QueryValueZbufAfterShmParts<'a> = QueryValueZbufAfterShm<super::encoding::EncodingParts<'a>, ::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameSlice<'a, super::zbuf_slice::ZbufSliceParts<'a>>, 4294967295>, super::query_value::QueryValueParts<'a>>;
 
-/// A value of `QueryValueZbuf` held in the types a caller already has: a source
-/// ([`QueryValueZbufSource`]) whose lists are slices within their bounds and whose
-/// bodies are references.
+/// A value of `QueryValueZbuf` held in the types a caller already has, which the
+/// encode alone reads (docs/adr/0180, D5): each list a slice of its
+/// entries' parts within its bound, each body its own parts in place and
+/// each byte string a run of slices. A consumer's value is read into it
+/// by [`Self::of`], the one way it reaches the encode.
 #[allow(dead_code)]
-#[derive(Debug, Clone, Copy)]
+#[repr(C)]
+#[derive(Debug, Clone)]
 pub struct QueryValueZbufParts<'a> {
     /// The fields `after_shm` decides, held together (docs/adr/0065 §6 R4).
     pub after_shm: QueryValueZbufAfterShmParts<'a>,
 }
 
-impl<'a> QueryValueZbufSource for QueryValueZbufParts<'a> {
-    fn after_shm(&self) -> QueryValueZbufAfterShm<&impl super::encoding::EncodingSource, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::zbuf_slice::ZbufSliceSource> + Clone, 4294967295>, &impl super::query_value::QueryValueSource> {
-        match &self.after_shm {
-            QueryValueZbufAfterShm::AfterShm { encoding, slices, value_len } => QueryValueZbufAfterShm::AfterShm { encoding: *encoding, slices: slices.iter(), value_len: *value_len },
-            QueryValueZbufAfterShm::NotAfterShm { value } => QueryValueZbufAfterShm::NotAfterShm { value: *value },
-        }
-    }
-}
+impl<'a> ::sce_forge_runtime::__private::Form for QueryValueZbufParts<'a> {}
 
-impl<S: QueryValueZbufStorage> QueryValueZbufSource for QueryValueZbufOwned<S> {
-    fn after_shm(&self) -> QueryValueZbufAfterShm<&impl super::encoding::EncodingSource, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::zbuf_slice::ZbufSliceSource> + Clone, 4294967295>, &impl super::query_value::QueryValueSource> {
-        match &self.after_shm {
-            QueryValueZbufAfterShm::AfterShm { encoding, slices, value_len } => QueryValueZbufAfterShm::AfterShm { encoding, slices: slices.list_iter(), value_len: *value_len },
-            QueryValueZbufAfterShm::NotAfterShm { value } => QueryValueZbufAfterShm::NotAfterShm { value },
-        }
-    }
-}
-
-impl<'a> QueryValueZbufSource for QueryValueZbufView<'a> {
-    fn after_shm(&self) -> QueryValueZbufAfterShm<&impl super::encoding::EncodingSource, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::zbuf_slice::ZbufSliceSource> + Clone, 4294967295>, &impl super::query_value::QueryValueSource> {
+impl<'a> QueryValueZbufForm for QueryValueZbufParts<'a> {
+    fn after_shm(&self) -> QueryValueZbufAfterShm<&impl super::encoding::EncodingForm, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::zbuf_slice::ZbufSliceForm> + Clone, 4294967295>, &impl super::query_value::QueryValueForm> {
         match &self.after_shm {
             QueryValueZbufAfterShm::AfterShm { encoding, slices, value_len } => QueryValueZbufAfterShm::AfterShm { encoding, slices: slices.iter(), value_len: *value_len },
             QueryValueZbufAfterShm::NotAfterShm { value } => QueryValueZbufAfterShm::NotAfterShm { value },
         }
     }
+    #[inline]
+    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
+        QueryValueZbufWire::write_printed(self, w)
+    }
 }
 
-/// The codec `QueryValueZbuf` itself: what writes a value read through
-/// [`QueryValueZbufSource`], holding no value and naming no storage profile. Every
-/// form of the value, a parent and a view write through it, so a profile
-/// that cannot hold some field is never asked for here (docs/adr/0077 §7).
+#[allow(dead_code)]
+impl<'a> QueryValueZbufParts<'a> {
+    /// The parts of what `src` says, each accessor of [`QueryValueZbufSource`] read
+    /// once: the one way a consumer's value reaches the encode
+    /// (docs/adr/0180, D5).
+    pub fn of<S: QueryValueZbufSource + ?Sized>(src: &'a S) -> Self {
+        Self {
+            after_shm: src.after_shm(),
+        }
+    }
+
+    /// Encode the parts into the caller-owned sink: the bytes the codec's
+    /// `encode` writes for the value they hold, by the form the build gives
+    /// the codec.
+    pub fn encode<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
+        QueryValueZbufWire::encode_form(self, w)
+    }
+}
+
+impl<S: QueryValueZbufWrite> ::sce_forge_runtime::__private::Form for QueryValueZbufOwned<S> {}
+
+impl<S: QueryValueZbufWrite> QueryValueZbufForm for QueryValueZbufOwned<S> {
+    fn after_shm(&self) -> QueryValueZbufAfterShm<&impl super::encoding::EncodingForm, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::zbuf_slice::ZbufSliceForm> + Clone, 4294967295>, &impl super::query_value::QueryValueForm> {
+        match &self.after_shm {
+            QueryValueZbufAfterShm::AfterShm { encoding, slices, value_len } => QueryValueZbufAfterShm::AfterShm { encoding, slices: slices.list_iter(), value_len: *value_len },
+            QueryValueZbufAfterShm::NotAfterShm { value } => QueryValueZbufAfterShm::NotAfterShm { value },
+        }
+    }
+    #[inline]
+    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
+        QueryValueZbufWire::write_printed(self, w)
+    }
+}
+
+impl<'a> ::sce_forge_runtime::__private::Form for QueryValueZbufView<'a> {}
+
+impl<'a> QueryValueZbufForm for QueryValueZbufView<'a> {
+    fn after_shm(&self) -> QueryValueZbufAfterShm<&impl super::encoding::EncodingForm, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::zbuf_slice::ZbufSliceForm> + Clone, 4294967295>, &impl super::query_value::QueryValueForm> {
+        match &self.after_shm {
+            QueryValueZbufAfterShm::AfterShm { encoding, slices, value_len } => QueryValueZbufAfterShm::AfterShm { encoding, slices: slices.iter(), value_len: *value_len },
+            QueryValueZbufAfterShm::NotAfterShm { value } => QueryValueZbufAfterShm::NotAfterShm { value },
+        }
+    }
+    #[inline]
+    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
+        QueryValueZbufWire::write_printed(self, w)
+    }
+}
+
+/// The codec `QueryValueZbuf` itself: what writes a form of its value (its value,
+/// its view or its parts, [`QueryValueZbufParts`]), holding no value and naming no
+/// storage profile. A parent and every form write through it, so a
+/// profile that cannot hold some field is never asked for here
+/// (docs/adr/0077 §7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct QueryValueZbufWire;
 
 #[allow(dead_code)]
 impl QueryValueZbufWire {
-    /// Encode what `src` says into the caller-owned sink: the bytes
-    /// `QueryValueZbuf::encode` writes for the value it holds, read through
-    /// [`QueryValueZbufSource`]. A length, a count or a gate flag is computed from what
-    /// `src` presents. Every value `src` can present has a frame, so the
+    /// Encode the value `src` holds into the caller-owned sink: the bytes
+    /// `QueryValueZbuf::encode` writes for it. A length, a count or a gate flag is
+    /// computed from what
+    /// `src` holds. Every value `src` can hold has a frame, so the
     /// only error is the sink's (docs/adr/0065).
-    pub fn encode_source<S: QueryValueZbufSource + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
-        Self::write_source(src, w)
+    pub fn encode_form<S: QueryValueZbufForm + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
+        Self::write_printed(src, w)
     }
 
     /// The flag-input `after_shm` that `src` says: set exactly when the value holds the side of `after_shm` present while it holds.
     /// A parent hands the decode this bit and derives it from here for the
     /// encode.
-    pub fn input_after_shm<S: QueryValueZbufSource + ?Sized>(src: &S) -> bool {
-        matches!(QueryValueZbufSource::after_shm(src), QueryValueZbufAfterShm::AfterShm { .. })
+    pub fn input_after_shm<S: QueryValueZbufForm + ?Sized>(src: &S) -> bool {
+        matches!(QueryValueZbufForm::after_shm(src), QueryValueZbufAfterShm::AfterShm { .. })
     }
 
-    /// [`Self::encode_source`] without the guard a parent has already made.
+    /// [`Self::encode_form`] without the guard a parent has already made.
     #[doc(hidden)]
-    pub fn write_source<S: QueryValueZbufSource + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
+    pub fn write_printed<S: QueryValueZbufForm + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
         let (_m_encoding, _m_slices, _m_value_len, _m_value) = match src.after_shm() {
             QueryValueZbufAfterShm::AfterShm { encoding, slices, value_len } => (Some(encoding), Some(slices), Some(value_len), None),
             QueryValueZbufAfterShm::NotAfterShm { value } => (None, None, None, Some(value)),
         };
-        let after_shm: u8 = u8::from(matches!(QueryValueZbufSource::after_shm(src), QueryValueZbufAfterShm::AfterShm { .. }));
+        let after_shm: u8 = u8::from(matches!(QueryValueZbufForm::after_shm(src), QueryValueZbufAfterShm::AfterShm { .. }));
         let _k_slices: usize = _m_slices.clone().map_or(0, |_l| _l.len());
         let _s_value: usize = match _m_value {
-            Some(_v) => super::query_value::QueryValueWire::count_source(_v),
+            Some(_v) => { let mut _c = ::sce_forge_runtime::codec::CountSink::new(); let Ok(()) = super::query_value::QueryValueForm::write_form(_v, &mut _c); _c.len() },
             None => 0,
         };
         let _f_d_value_len: Option<usize> = if _m_value.is_some() { Some(_s_value) } else { None };
@@ -375,47 +504,47 @@ impl QueryValueZbufWire {
         let _d_slice_count: u32 = _f_d_slice_count.unwrap_or(0) as u32;
         ::sce_forge_runtime::cold::put_vle(w, _d_value_len, 64)?;
         if let Some(_v) = _m_value {
-            super::query_value::QueryValueWire::write_source(_v, w)?;
+            super::query_value::QueryValueForm::write_form(_v, w)?;
         }
         if let Some(_v) = _m_encoding {
-            super::encoding::EncodingWire::write_source(_v, w)?;
+            super::encoding::EncodingForm::write_form(_v, w)?;
         }
         if (after_shm & 0x1) != 0 {
             ::sce_forge_runtime::cold::put_vle(w, u64::from(_d_slice_count), 32)?;
         }
         if let Some(_v) = _m_slices.clone() {
             for _e in _v {
-                super::zbuf_slice::ZbufSliceWire::write_source(&_e, w)?;
+                super::zbuf_slice::ZbufSliceForm::write_form(&_e, w)?;
             }
         }
         Ok(())
     }
 
-    /// The bytes [`Self::write_source`] writes for `src`, counted with
+    /// The bytes [`Self::write_printed`] writes for `src`, counted with
     /// nothing written.
     #[doc(hidden)]
-    pub fn count_source<S: QueryValueZbufSource + ?Sized>(src: &S) -> usize {
+    pub fn count_printed<S: QueryValueZbufForm + ?Sized>(src: &S) -> usize {
         let mut _c = ::sce_forge_runtime::codec::CountSink::new();
-        let Ok(()) = Self::write_source(src, &mut _c);
+        let Ok(()) = Self::write_printed(src, &mut _c);
         _c.len()
     }
 }
 
-impl<S: QueryValueZbufSource + ?Sized> ::sce_forge_runtime::codec::SourceWrite<S> for QueryValueZbufWire {
+impl<S: QueryValueZbufForm + ?Sized> ::sce_forge_runtime::codec::SourceWrite<S> for QueryValueZbufWire {
     type Error<E> = E;
 
     fn write<K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> where CodecError: From<K::Error> {
-        Self::write_source(src, w)
+        <S as QueryValueZbufForm>::write_form(src, w)
     }
 }
 
 #[allow(dead_code)]
 impl QueryValueZbufWire {
-    /// The size of the frame [`Self::encode_source`] writes for `src`, found
+    /// The size of the frame [`Self::encode_form`] writes for `src`, found
     /// with nothing written: the encode refuses no value, so neither does
     /// this. The result writes the frame into a window of exactly that size
     /// and cannot fail.
-    pub fn measure<S: QueryValueZbufSource + ?Sized>(src: &S) -> ::sce_forge_runtime::codec::Measured<'_, Self, S> {
+    pub fn measure<S: QueryValueZbufForm + ?Sized>(src: &S) -> ::sce_forge_runtime::codec::Measured<'_, Self, S> {
         let Ok(measured) = ::sce_forge_runtime::codec::measure(src);
         measured
     }
@@ -423,9 +552,9 @@ impl QueryValueZbufWire {
     /// Write `src` into `window` in one pass and return the bytes it is, for a
     /// window as large as the caller can spare. On an error the window holds a
     /// prefix to discard; see [`::sce_forge_runtime::codec::write_window`].
-    pub fn write_window<S: QueryValueZbufSource + ?Sized>(src: &S, window: &mut [u8]) -> Result<usize, CodecError> {
+    pub fn write_window<S: QueryValueZbufForm + ?Sized>(src: &S, window: &mut [u8]) -> Result<usize, CodecError> {
         let mut sink = ::sce_forge_runtime::codec::SliceSink::new(window);
-        Self::write_source(src, &mut sink)?;
+        <S as QueryValueZbufForm>::write_form(src, &mut sink)?;
         Ok(sink.position())
     }
 }
@@ -435,11 +564,73 @@ impl QueryValueZbufWire {
 /// What a read of `QueryValueZbufView` asks of the hook it shows each chain entry to
 /// (docs/adr/0171): a `ChainHook` of the entry of every chain the read reaches, this
 /// codec's and those of every codec it reads. Every type that is all of them is one,
-/// `()` among them.
+/// `()` among them. The view's table shows each entry it reads to the `ChainHook` of
+/// the entry's type, which the trait answers (docs/adr/0180, D4).
 #[allow(dead_code)]
-pub trait QueryValueZbufHook<'f>: super::query_value::QueryValueHook<'f> + super::encoding::EncodingHook<'f> + super::zbuf_slice::ZbufSliceHook<'f> {}
+pub trait QueryValueZbufHook<'f>: super::query_value::QueryValueHook<'f> + super::encoding::EncodingHook<'f> + super::zbuf_slice::ZbufSliceHook<'f> {
+    /// Whether the `ChainHook` of the type of `entry`, an entry the view's table
+    /// reads, judges the entries of a chain by what it admits; `None` for an entry
+    /// of a type no chain the read reaches holds.
+    #[doc(hidden)]
+    fn table_admits(&self, entry: &'static ::sce_forge_runtime::table::TableKey) -> Option<bool> {
+        if let Some(admits) = <Self as super::query_value::QueryValueHook<'f>>::table_admits(self, entry) {
+            return Some(admits);
+        }
+        if let Some(admits) = <Self as super::encoding::EncodingHook<'f>>::table_admits(self, entry) {
+            return Some(admits);
+        }
+        if let Some(admits) = <Self as super::zbuf_slice::ZbufSliceHook<'f>>::table_admits(self, entry) {
+            return Some(admits);
+        }
+        None
+    }
+
+    /// Show `entry`, an entry of the chain `site` the view's table read, to the
+    /// `ChainHook` of its type; `None` for an entry of a type no chain the read
+    /// reaches holds.
+    #[doc(hidden)]
+    fn show_table_entry(
+        &mut self,
+        site: ::sce_forge_runtime::codec::ChainSite,
+        bytes: &'f [u8],
+        entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
+    ) -> Option<Result<(), ::sce_forge_runtime::codec::EntryRefused>> {
+        if let Some(shown) = <Self as super::query_value::QueryValueHook<'f>>::show_table_entry(self, site, bytes, entry) {
+            return Some(shown);
+        }
+        if let Some(shown) = <Self as super::encoding::EncodingHook<'f>>::show_table_entry(self, site, bytes, entry) {
+            return Some(shown);
+        }
+        if let Some(shown) = <Self as super::zbuf_slice::ZbufSliceHook<'f>>::show_table_entry(self, site, bytes, entry) {
+            return Some(shown);
+        }
+        None
+    }
+}
 
 impl<'f, H: ?Sized> QueryValueZbufHook<'f> for H where H: super::query_value::QueryValueHook<'f> + super::encoding::EncodingHook<'f> + super::zbuf_slice::ZbufSliceHook<'f> {}
+
+/// A `QueryValueZbufHook` as the hook the table of `QueryValueZbufView` shows each chain entry to
+/// (docs/adr/0180, D4): each entry is shown to the `ChainHook` of its type, as the
+/// printed read shows it, and judged by what its chain admits where that hook reads
+/// as a participant.
+#[allow(dead_code)]
+pub struct QueryValueZbufTableHook<'h, H: ?Sized>(pub &'h mut H);
+
+impl<'f, H: ?Sized + QueryValueZbufHook<'f>> ::sce_forge_runtime::table::TableHook<'f> for QueryValueZbufTableHook<'_, H> {
+    fn admits(&self, entry: &'static ::sce_forge_runtime::table::TableKey) -> bool {
+        <H as QueryValueZbufHook<'f>>::table_admits(self.0, entry).unwrap_or(true)
+    }
+
+    fn entry(
+        &mut self,
+        site: ::sce_forge_runtime::codec::ChainSite,
+        bytes: &'f [u8],
+        entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
+    ) -> Result<(), ::sce_forge_runtime::codec::EntryRefused> {
+        <H as QueryValueZbufHook<'f>>::show_table_entry(self.0, site, bytes, entry).unwrap_or(Ok(()))
+    }
+}
 
 /// How a list of `QueryValueZbuf` reads its entries when it carries nothing from one
 /// entry to the next: one walk for every such list of every codec.
@@ -492,10 +683,11 @@ pub type QueryValueZbufSlicesWalk = super::zbuf_slice::ZbufSliceWalk;
 pub type QueryValueZbufAfterShmView<'a> = QueryValueZbufAfterShm<EncodingView<'a>, Bounded<ListView<'a, super::zbuf_slice::ZbufSliceWalk, 0>, 4294967295>, QueryValueView<'a>>;
 
 #[allow(dead_code)]
+#[repr(C)]
 #[derive(Default, Debug, Clone, PartialEq)]
 pub struct QueryValueZbufView<'a> {
     pub after_shm: QueryValueZbufAfterShmView<'a>,
-    pub slice_count: Option<u32>,
+    pub slice_count: ::sce_forge_runtime::codec::Maybe<u32>,
 }
 
 #[allow(dead_code)]
@@ -562,14 +754,14 @@ impl<'a> QueryValueZbufView<'a> {
         if (after_shm & 0x01u8) == 0 {
             value = cursor.within(value_len, |_inner| Some(QueryValueView::read_with(_inner, _hook)));
         } else {
-            value = None;
+            value = Default::default();
         }
         #[allow(clippy::needless_late_init)]
         let encoding: Option<EncodingView<'a>>;
         if (after_shm & 0x01u8) != 0 {
             encoding = Some(EncodingView::read_with(cursor, _hook));
         } else {
-            encoding = None;
+            encoding = Default::default();
         }
         let slice_count = if (after_shm & 0x01u8) != 0 {
             let _v = ::sce_forge_runtime::cold::read_vle_u32(cursor);
@@ -601,7 +793,7 @@ impl<'a> QueryValueZbufView<'a> {
         }
         Self {
             after_shm: if (after_shm & 0x01u8) != 0 { QueryValueZbufAfterShm::AfterShm { encoding: encoding.unwrap_or_default(), slices: slices.unwrap_or_default(), value_len } } else { QueryValueZbufAfterShm::NotAfterShm { value: value.unwrap_or_default() } },
-            slice_count,
+            slice_count: slice_count.into(),
         }
 
     }
@@ -653,7 +845,7 @@ impl<'a> QueryValueZbufView<'a> {
                 _out.after_shm = QueryValueZbufAfterShm::NotAfterShm { value: _o_value };
             }
         }
-        _out.slice_count = self.slice_count;
+        _out.slice_count = self.slice_count.clone();
         Ok(())
     }
 
@@ -665,7 +857,7 @@ impl<'a> QueryValueZbufView<'a> {
     /// from, so a frame `decode` accepted in a form that is not canonical is
     /// not passed on as it came.
     pub fn encode<S: SceSink>(&self, w: &mut S) -> Result<(), S::Error> {
-        QueryValueZbufWire::encode_source(self, w)
+        QueryValueZbufWire::encode_form(self, w)
     }
 
     /// Heap-backed convenience facade over [`Self::encode`], which refuses no
@@ -786,7 +978,7 @@ impl<S: QueryValueZbufStorage> QueryValueZbufOwned<S> {
                 _out.after_shm = QueryValueZbufAfterShm::NotAfterShm { value: _o_value };
             }
         }
-        _out.slice_count = self.slice_count;
+        _out.slice_count = self.slice_count.clone();
         Ok(())
     }
 

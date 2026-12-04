@@ -13,15 +13,15 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use wz_capi_port::cancellation::{register_fan, CancellableFan, CancellationToken, TokenRef};
+use wz_capi_port::cancellation::{CancellationToken, TokenRef};
 use wz_capi_port::lodge::Strong;
 use wz_capi_port::{Refusal, ReplyCallback, SessionDrive, SessionEngine, SubscriberSink, WireKey};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
 use wz_session_core::query_options::QueryOptions;
-use wz_session_core::reply_sink::{ReplyKind, ReplyView};
-use wz_session_core::sink::SampleView;
+use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
+use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
 use super::sim::{each_seed, SetClock, Sim, SimEngine, StandIn, STAND_IN_AT};
@@ -72,17 +72,20 @@ pub(super) fn remote_get() -> QueryOptions {
 /// What a reply callback runs from inside itself before it records the reply.
 type Inside = Arc<dyn Fn() + Send + Sync>;
 
-/// Ask a get on `keyexpr` with `opts` of `engine`, its legs recorded in what is returned, each
-/// holding `registration` (the get's fan, which is its registration on its token) when there is
-/// one, as a C get's callbacks hold theirs.
+/// Ask a get on `keyexpr` with `opts` of `engine`, under `token` when there is one, its legs
+/// recorded in what is returned.
 pub(super) fn ask<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
     engine: &CoopEngine<L, C>,
     keyexpr: &str,
     opts: &QueryOptions,
-    fan: Option<&CancellableFan>,
-    registration: Option<Strong<CancellableFan>>,
+    token: Option<TokenRef>,
 ) -> (Result<usize, Refusal>, Arc<Mutex<Leg>>) {
-    ask_running(engine, keyexpr, opts, fan, registration, None)
+    ask_running(engine, keyexpr, opts, token, None)
+}
+
+/// A get under `token`, one count of it the get's.
+pub(super) fn under(token: &Strong<CancellationToken>) -> Option<TokenRef> {
+    Some(TokenRef::shared(token.clone()))
 }
 
 /// [`ask`], each reply callback reading `step`'s session from inside itself, where the session's
@@ -100,7 +103,7 @@ where
     let inside: Inside = Arc::new(move || {
         let _ = SessionDrive::read(&*step, false);
     });
-    ask_running(engine, keyexpr, opts, None, None, Some(inside))
+    ask_running(engine, keyexpr, opts, None, Some(inside))
 }
 
 /// [`ask`], each reply callback running `inside` from inside itself first, when there is one.
@@ -108,21 +111,19 @@ fn ask_running<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
     engine: &CoopEngine<L, C>,
     keyexpr: &str,
     opts: &QueryOptions,
-    fan: Option<&CancellableFan>,
-    registration: Option<Strong<CancellableFan>>,
+    token: Option<TokenRef>,
     inside: Option<Inside>,
 ) -> (Result<usize, Refusal>, Arc<Mutex<Leg>>) {
     let leg = Arc::new(Mutex::new(Leg::default()));
     let ends = Ends::mint(&leg);
-    let callback = ReplyCallback::shared(move |view: &dyn ReplyView| {
-        let _held = &registration;
+    let callback = ReplyCallback::shared(move |view: &ReplyRef<'_>| {
         if let Some(inside) = &inside {
             inside();
         }
         ends.0.lock().unwrap().replies.push((
-            view.kind(),
-            view.keyexpr().to_owned(),
-            view.payload().to_vec(),
+            view.kind,
+            view.keyexpr.to_owned(),
+            view.payload.to_vec(),
         ));
     });
     let issued = engine.get(
@@ -131,7 +132,7 @@ fn ask_running<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
             wire: &WireKey::literal(),
             of: wz_capi_port::GetOf::Query(opts),
         },
-        fan,
+        token,
         callback,
     );
     (issued, leg)
@@ -177,7 +178,7 @@ struct ReadsInside {
 }
 
 /// The raw leg's call: a read of its session from inside the callback, then the reply kept.
-unsafe fn read_inside(context: *mut core::ffi::c_void, reply: &dyn ReplyView) {
+unsafe fn read_inside(context: *mut core::ffi::c_void, reply: &ReplyRef<'_>) {
     // SAFETY: the context is a `ReadsInside` the test leaked, and the session it names outlives
     // every call of the leg, which the session makes.
     let inside = unsafe { &*context.cast::<ReadsInside>() };
@@ -185,9 +186,9 @@ unsafe fn read_inside(context: *mut core::ffi::c_void, reply: &dyn ReplyView) {
     let _ = SessionDrive::read(unsafe { &*inside.engine }, false);
     inside.reads.fetch_add(1, Ordering::SeqCst);
     inside.replies.lock().unwrap().push((
-        reply.kind(),
-        reply.keyexpr().to_owned(),
-        reply.payload().to_vec(),
+        reply.kind,
+        reply.keyexpr.to_owned(),
+        reply.payload.to_vec(),
     ));
 }
 
@@ -257,10 +258,10 @@ fn a_gets_leg_carries_the_id_of_its_row() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/**", b"r"));
-        let (issued, first) = ask(&engine, "demo/g/a", &remote_get(), None, None);
+        let (issued, first) = ask(&engine, "demo/g/a", &remote_get(), None);
         assert_eq!(issued, Ok(1), "one leg: the link's peer");
         sim.reads_until(&engine, "CONTROL: the first get to end", || ended(&first));
-        let (issued, second) = ask(&engine, "demo/g/b", &remote_get(), None, None);
+        let (issued, second) = ask(&engine, "demo/g/b", &remote_get(), None);
         assert_eq!(issued, Ok(1));
         sim.reads_until(&engine, "the second get to end", || ended(&second));
         // The first get takes the table's first row at its first generation, the second the same
@@ -284,7 +285,7 @@ fn a_get_of_one_peer_holds_the_session_once_for_its_links() {
         let (_router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/**", b"r"));
         let takes = || engine.takes.core.load(Ordering::SeqCst);
         let before = takes();
-        let (issued, leg) = ask(&engine, "demo/g/a", &remote_get(), None, None);
+        let (issued, leg) = ask(&engine, "demo/g/a", &remote_get(), None);
         let held = takes() - before;
         assert_eq!(issued, Ok(1), "one leg: the link's peer");
         assert_eq!(
@@ -315,7 +316,7 @@ fn a_reply_is_handed_to_the_gets_alone_by_its_kind() {
                 None,
                 wz_capi_port::EntityOrder::Subscriber {
                     allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                    sink: SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                         count.fetch_add(1, Ordering::SeqCst);
                     }),
                 },
@@ -323,7 +324,7 @@ fn a_reply_is_handed_to_the_gets_alone_by_its_kind() {
             .expect("the session declares the subscriber");
         settle(&sim, &router, &engine, Command::Answer("demo/g/**", b"r"));
         let before = engine.reply_dispatches();
-        let (issued, leg) = ask(&engine, "demo/g/a", &remote_get(), None, None);
+        let (issued, leg) = ask(&engine, "demo/g/a", &remote_get(), None);
         assert_eq!(issued, Ok(1), "one leg: the link's peer");
         sim.reads_until(&engine, "the leg to end", || ended(&leg));
         assert_eq!(
@@ -359,7 +360,7 @@ fn a_latest_get_hands_each_key_it_held_after_its_final() {
         );
         let opts =
             remote_get().with_consolidation(wz_session_core::query_mode::ConsolidationMode::Latest);
-        let (issued, leg) = ask(&engine, "demo/m/**", &opts, None, None);
+        let (issued, leg) = ask(&engine, "demo/m/**", &opts, None);
         assert_eq!(issued, Ok(1));
         sim.reads_until(&engine, "the leg to end", || ended(&leg));
         let leg = leg.lock().unwrap();
@@ -392,7 +393,7 @@ fn a_gets_replies_come_in_their_order_and_its_end_after_them_once() {
         );
         let opts =
             remote_get().with_consolidation(wz_session_core::query_mode::ConsolidationMode::None);
-        let (issued, leg) = ask(&engine, "demo/o/**", &opts, None, None);
+        let (issued, leg) = ask(&engine, "demo/o/**", &opts, None);
         assert_eq!(issued, Ok(1), "one leg: the link's peer");
         sim.reads_until(&engine, "the leg to end", || ended(&leg));
         let in_order = vec![
@@ -433,7 +434,7 @@ fn a_run_of_answered_gets_each_finds_its_faces_one_row_free() {
             Command::Answer("demo/g/**", b"r"),
         );
         for (at, key) in ["demo/g/a", "demo/g/b", "demo/g/c"].into_iter().enumerate() {
-            let (issued, leg) = ask(&engine, key, &remote_get(), None, None);
+            let (issued, leg) = ask(&engine, key, &remote_get(), None);
             assert_eq!(issued, Ok(1), "get {at} is held in the one row");
             sim.reads_until(&engine, "the get to end", || ended(&leg));
             assert_eq!(
@@ -457,7 +458,7 @@ fn a_get_nobody_answers_ends_at_its_deadline() {
         let mut opts = remote_get();
         opts.timeout_ms = 300;
         let asked = sim.clock().now_us();
-        let (issued, leg) = ask(&engine, "demo/g/a", &opts, None, None);
+        let (issued, leg) = ask(&engine, "demo/g/a", &opts, None);
         assert_eq!(issued, Ok(1));
         sim.steps_with_time(&engine, 10, "half the deadline", || {
             since(&sim, asked) >= 150_000
@@ -498,7 +499,7 @@ fn a_get_end_is_called_by_its_timer_with_no_lock() {
                 }
             })
         };
-        let (issued, leg) = ask_running(&engine, "demo/g/timer", &opts, None, None, Some(inside));
+        let (issued, leg) = ask_running(&engine, "demo/g/timer", &opts, None, Some(inside));
         assert_eq!(issued, Ok(1));
         sim.steps_with_time(&engine, 10, "half the deadline", || {
             since(&sim, asked) >= 150_000
@@ -533,7 +534,7 @@ fn a_get_told_silently_ends_at_its_deadline_with_no_reply() {
             remote_get().with_deadline_told(wz_session_core::reply_sink::DeadlineTold::Silent);
         opts.timeout_ms = 300;
         let asked = sim.clock().now_us();
-        let (issued, leg) = ask(&engine, "demo/g/silent", &opts, None, None);
+        let (issued, leg) = ask(&engine, "demo/g/silent", &opts, None);
         assert_eq!(issued, Ok(1));
         sim.steps_with_time(&engine, 10, "half the deadline", || {
             since(&sim, asked) >= 150_000
@@ -574,11 +575,11 @@ fn a_get_between_long_reads_ends_at_its_deadline() {
         );
         let mut later = remote_get();
         later.timeout_ms = 4_000;
-        let (issued, later_leg) = ask(&engine, "demo/g/later", &later, None, None);
+        let (issued, later_leg) = ask(&engine, "demo/g/later", &later, None);
         assert_eq!(issued, Ok(1));
         let mut sooner = remote_get();
         sooner.timeout_ms = 200;
-        let (issued, leg) = ask(&engine, "demo/g/sooner", &sooner, None, None);
+        let (issued, leg) = ask(&engine, "demo/g/sooner", &sooner, None);
         assert_eq!(issued, Ok(1));
         let wait = engine.get_wait_ms().expect("the legs bound a read's wait");
         assert!(
@@ -625,13 +626,13 @@ fn a_run_of_answered_gets_runs_no_bookkeeping() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (_router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/**", b"r"));
-        let (issued, first) = ask(&engine, "demo/g/a", &remote_get(), None, None);
+        let (issued, first) = ask(&engine, "demo/g/a", &remote_get(), None);
         assert_eq!(issued, Ok(1), "CONTROL: one leg, the link's peer");
         sim.reads_until(&engine, "the first get to end", || ended(&first));
         sim.rest(&engine);
         let before = engine.services();
         for n in 0..GETS {
-            let (issued, leg) = ask(&engine, "demo/g/a", &remote_get(), None, None);
+            let (issued, leg) = ask(&engine, "demo/g/a", &remote_get(), None);
             assert_eq!(issued, Ok(1), "get {n}: one leg");
             sim.reads_until(&engine, "the get to end", || ended(&leg));
             assert_eq!(
@@ -656,17 +657,7 @@ fn a_cancelled_get_ends_without_a_step() {
         let sim = Sim::new(seed);
         let (_router, engine) = opened(&sim, sim.config(), Command::Silence);
         let token = CancellationToken::new().expect("a token place is free");
-        let fan = register_fan(&token)
-            .expect("the test's heap")
-            .expect("a fresh token registers");
-        let (issued, leg) = ask(
-            &engine,
-            "demo/g/a",
-            &remote_get(),
-            Some(&fan),
-            Some(fan.clone()),
-        );
-        drop(fan);
+        let (issued, leg) = ask(&engine, "demo/g/a", &remote_get(), under(&token));
         assert_eq!(issued, Ok(1));
         assert!(!ended(&leg), "CONTROL: open before the cancel");
         token.cancel();
@@ -689,17 +680,7 @@ fn a_get_cancelled_before_its_answer_is_handed_nothing_after_the_cancel() {
         let sim = Sim::new(seed);
         let (_router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/**", b"r"));
         let token = CancellationToken::new().expect("a token place is free");
-        let fan = register_fan(&token)
-            .expect("the test's heap")
-            .expect("a fresh token registers");
-        let (issued, cancelled) = ask(
-            &engine,
-            "demo/g/a",
-            &remote_get(),
-            Some(&fan),
-            Some(fan.clone()),
-        );
-        drop(fan);
+        let (issued, cancelled) = ask(&engine, "demo/g/a", &remote_get(), under(&token));
         assert_eq!(issued, Ok(1));
         token.cancel();
         assert!(
@@ -707,7 +688,7 @@ fn a_get_cancelled_before_its_answer_is_handed_nothing_after_the_cancel() {
             "cancel returns once the callback is dropped"
         );
         // The answer the router sent to the cancelled get is read with the later get's.
-        let (issued, later) = ask(&engine, "demo/g/b", &remote_get(), None, None);
+        let (issued, later) = ask(&engine, "demo/g/b", &remote_get(), None);
         assert_eq!(issued, Ok(1));
         sim.reads_until(&engine, "the later get to end", || ended(&later));
         assert!(
@@ -743,11 +724,7 @@ fn a_token_ends_each_get_its_fans_name_and_no_other() {
             ("demo/g/b", &token),
             ("demo/g/c", &other),
         ] {
-            let fan = register_fan(on)
-                .expect("the test's heap")
-                .expect("a fresh token registers");
-            let (issued, leg) = ask(&engine, key, &remote_get(), Some(&fan), Some(fan.clone()));
-            drop(fan);
+            let (issued, leg) = ask(&engine, key, &remote_get(), under(on));
             assert_eq!(issued, Ok(1));
             asked.push(leg);
         }
@@ -763,6 +740,109 @@ fn a_token_ends_each_get_its_fans_name_and_no_other() {
     });
 }
 
+/// A get asked under a token cancelled already is refused as cancelled within the call,
+/// its callback dropped once and no query sent, as zenoh-pico's `_z_query` answers
+/// `Z_ERR_CANCELLED` with no Query on the wire. The CONTROL is a get of no token asked after
+/// it, answered with its own reply, the one query the peer saw. Turned red by an engine that
+/// asks the legs of a get it could not register (the peer sees two queries), that answers
+/// another refusal, or that keeps the refused get's callback.
+#[test]
+fn a_get_under_a_cancelled_token_is_refused_cancelled_with_nothing_asked() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/**", b"r"));
+        let asked_before = router.seen(|seen| seen.queries);
+        let token = CancellationToken::new().expect("a token place is free");
+        token.cancel();
+        let (issued, refused) = ask(&engine, "demo/g/a", &remote_get(), under(&token));
+        assert_eq!(issued, Err(Refusal::Cancelled));
+        assert!(
+            ended(&refused),
+            "the refused get's callback is dropped within the call"
+        );
+        assert_eq!(refused.lock().unwrap().minted, 1);
+        let (issued, later) = ask(&engine, "demo/g/b", &remote_get(), None);
+        assert_eq!(issued, Ok(1));
+        sim.reads_until(&engine, "the later get to end", || ended(&later));
+        assert_eq!(
+            later.lock().unwrap().replies,
+            vec![(ReplyKind::Put, "demo/g/b".to_owned(), b"r".to_vec())],
+            "CONTROL: the later get is answered"
+        );
+        assert_eq!(
+            router.seen(|seen| seen.queries) - asked_before,
+            1,
+            "the peer saw the later get's query alone"
+        );
+        assert!(refused.lock().unwrap().replies.is_empty());
+        assert_eq!(token.active(), 0);
+    });
+}
+
+/// A get asked under a token is registered on it by the engine, its fan in the get's row, so the
+/// token's cancel ends it with no step, and returns only once its callback is dropped: nothing is
+/// handed after. Turned red by an engine that drops the get's token (the get stands past the
+/// cancel, or the token counts no fan while the get stands).
+#[test]
+fn a_get_under_a_token_is_ended_by_its_cancel_through_the_fan_in_its_row() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Silence);
+        let token = CancellationToken::new().expect("a token place is free");
+        let (issued, leg) = ask(&engine, "demo/g/a", &remote_get(), under(&token));
+        assert_eq!(issued, Ok(1));
+        assert_eq!(
+            token.active(),
+            1,
+            "the get's fan is registered while it stands"
+        );
+        assert!(!ended(&leg), "CONTROL: open before the cancel");
+        token.cancel();
+        let leg = leg.lock().unwrap();
+        assert!(leg.ended, "cancel returns once the callback is dropped");
+        assert!(leg.replies.is_empty(), "{:?}", leg.replies);
+        assert_eq!(token.active(), 0);
+    });
+}
+
+/// A get under a token that its answer ended takes its fan off the token as its row is retired,
+/// before the row leaves its slot: the token counts it until the row is let go of, and a later
+/// get under the same token, whose row may take the same slot, is the one its cancel ends. Turned
+/// red by a retirement that leaves the fan listed where the row lay (the later cancel walks a
+/// list through the slot the later get's row took and never ends, or reaches what is no longer
+/// a fan).
+#[test]
+fn a_get_under_a_token_ended_by_its_answer_leaves_the_token_its_later_gets_alone() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/**", b"r"));
+        let token = CancellationToken::new().expect("a token place is free");
+        let (issued, answered) = ask(&engine, "demo/g/a", &remote_get(), under(&token));
+        assert_eq!(issued, Ok(1));
+        sim.reads_until(&engine, "the answered get to end", || ended(&answered));
+        assert_eq!(
+            answered.lock().unwrap().replies,
+            vec![(ReplyKind::Put, "demo/g/a".to_owned(), b"r".to_vec())]
+        );
+        assert_eq!(
+            token.active(),
+            0,
+            "the fan went with the answered get's row"
+        );
+        let (issued, later) = ask(&engine, "demo/g/b", &remote_get(), under(&token));
+        assert_eq!(issued, Ok(1));
+        assert_eq!(
+            token.active(),
+            1,
+            "CONTROL: the later get's fan is registered"
+        );
+        token.cancel();
+        assert!(ended(&later), "the cancel ended the later get");
+        assert!(later.lock().unwrap().replies.is_empty());
+        assert_eq!(token.active(), 0);
+    });
+}
+
 /// The gets one owner asked ([`ReplyCallback::of_owner`]): the tag each handed back at its end.
 #[derive(Default)]
 struct Owner {
@@ -770,7 +850,7 @@ struct Owner {
 }
 
 /// An owner's get's call: the test reads no reply of it.
-unsafe fn owner_reply(_owner: *mut core::ffi::c_void, _reply: &dyn ReplyView) {}
+pub(super) unsafe fn owner_reply(_owner: *mut core::ffi::c_void, _reply: &ReplyRef<'_>) {}
 
 /// An owner's get's end: its tag kept on the owner.
 unsafe fn owner_end(owner: *mut core::ffi::c_void, tag: u64) {
@@ -853,7 +933,7 @@ fn a_get_ends_with_its_link() {
         let sim = Sim::new(seed);
         let (router, engine) = opened(&sim, sim.config(), Command::Silence);
         let before = router.seen(|s| s.queries);
-        let (issued, leg) = ask(&engine, "demo/g/a", &remote_get(), None, None);
+        let (issued, leg) = ask(&engine, "demo/g/a", &remote_get(), None);
         assert_eq!(issued, Ok(1));
         sim.reads_until(&engine, "the query to reach the router", || {
             router.seen(|s| s.queries) == before + 1
@@ -889,7 +969,7 @@ fn a_get_ends_with_its_link_where_the_session_dials_again() {
         let before = router.seen(|s| s.queries);
         let mut opts = remote_get();
         opts.timeout_ms = 10_000;
-        let (issued, leg) = ask(&engine, "demo/g/a", &opts, None, None);
+        let (issued, leg) = ask(&engine, "demo/g/a", &opts, None);
         assert_eq!(issued, Ok(1));
         sim.reads_until(&engine, "the query to reach the router", || {
             router.seen(|s| s.queries) == before + 1
@@ -917,22 +997,12 @@ fn a_get_cancelled_before_its_deadline_bounds_the_wait_no_longer() {
         let (_router, engine) = opened(&sim, sim.config(), Command::Silence);
         let mut later = remote_get();
         later.timeout_ms = 4_000;
-        let (issued, later_leg) = ask(&engine, "demo/g/later", &later, None, None);
+        let (issued, later_leg) = ask(&engine, "demo/g/later", &later, None);
         assert_eq!(issued, Ok(1));
         let token = CancellationToken::new().expect("a token place is free");
-        let fan = register_fan(&token)
-            .expect("the test's heap")
-            .expect("a fresh token registers");
         let mut sooner = remote_get();
         sooner.timeout_ms = 200;
-        let (issued, leg) = ask(
-            &engine,
-            "demo/g/sooner",
-            &sooner,
-            Some(&fan),
-            Some(fan.clone()),
-        );
-        drop(fan);
+        let (issued, leg) = ask(&engine, "demo/g/sooner", &sooner, under(&token));
         assert_eq!(issued, Ok(1));
         let wait = engine.get_wait_ms().expect("the legs bound a read's wait");
         assert!(
@@ -954,7 +1024,7 @@ fn a_get_cancelled_before_its_deadline_bounds_the_wait_no_longer() {
 }
 
 /// A raw leg's call: the tests of a get's cost read no reply.
-pub(super) unsafe fn ignore_reply(_context: *mut core::ffi::c_void, _reply: &dyn ReplyView) {}
+pub(super) unsafe fn ignore_reply(_context: *mut core::ffi::c_void, _reply: &ReplyRef<'_>) {}
 
 /// A raw leg's end: one more on the counter its context names.
 pub(super) unsafe fn count_end(context: *mut core::ffi::c_void) {
@@ -969,19 +1039,19 @@ pub(super) unsafe fn count_end(context: *mut core::ffi::c_void) {
 #[cfg(wz_on_use)]
 fn take_the_gets_rows(sim: &Sim, router: &StandIn, engine: &EngineHold<SimEngine>) {
     let before = router.seen(|s| s.queries);
-    let (issued, _first) = ask(engine, "demo/g/first", &remote_get(), None, None);
+    let (issued, _first) = ask(engine, "demo/g/first", &remote_get(), None);
     assert_eq!(issued, Ok(1), "CONTROL: the first get is asked");
     sim.reads_until(engine, "the first get's query to reach the router", || {
         router.seen(|s| s.queries) == before + 1
     });
 }
 
-/// A get whose fan is registered on a token lying in its owner's place, as a querier's is, is
-/// asked with no allocation: the fan is the token's registration and the engine tags the leg with
-/// the fan's key, keeping no undo of it. Where the tables take their memory on use, the get keeps
+/// A get asked under a token lying in its owner's place, as a querier's is, is asked with no
+/// allocation: its fan, the token's registration, lies in the get's row, and the engine tags the
+/// leg with the row's key, keeping no undo of it. Where the tables take their memory on use, the get keeps
 /// the key its replies must match as an allocation of its own, counted against the session's key
 /// budget as a block of the key arena is elsewhere (`HeapKey`), and that one allocation is all it
-/// takes once the gets' tables have their rows (`take_the_gets_rows`). Cancelling the fan ends
+/// takes once the gets' tables have their rows (`take_the_gets_rows`). Cancelling the token ends
 /// the leg at once, though nothing steps the session, and lets go of the token. The CONTROL is the
 /// leg open before the cancel. The world's send of the query is left out of the count
 /// (`redial_heap::uncounted`).
@@ -993,9 +1063,6 @@ fn a_cancellable_get_allocates_nothing_and_its_fan_ends_it() {
         #[cfg(wz_on_use)]
         take_the_gets_rows(&sim, &_router, &engine);
         let token = CancellationToken::new().expect("a token place is free");
-        let fan = CancellableFan::new();
-        // SAFETY: the fan does not move until its drop below, and the token outlives it.
-        assert!(unsafe { fan.register(TokenRef::placed(&token)) });
         let ended = AtomicUsize::new(0);
         let context = core::ptr::from_ref(&ended)
             .cast_mut()
@@ -1009,7 +1076,9 @@ fn a_cancellable_get_allocates_nothing_and_its_fan_ends_it() {
                     wire: &WireKey::literal(),
                     of: wz_capi_port::GetOf::Query(&opts),
                 },
-                Some(&fan), // SAFETY: the counter outlives the get: the test reads its end below.
+                // SAFETY: the token outlives the get, whose fan its cancel waits for below.
+                Some(unsafe { TokenRef::placed(&token) }),
+                // SAFETY: the counter outlives the get: the test reads its end below.
                 unsafe { ReplyCallback::raw(ignore_reply, context, Some(count_end)) },
             );
         });
@@ -1024,9 +1093,8 @@ fn a_cancellable_get_allocates_nothing_and_its_fan_ends_it() {
             0,
             "CONTROL: open before the cancel"
         );
-        fan.cancel();
+        token.cancel();
         assert_eq!(ended.load(Ordering::SeqCst), 1, "the cancel ended the leg");
-        drop(fan);
         assert_eq!(token.active(), 0);
     });
 }
@@ -1072,32 +1140,6 @@ fn a_get_that_accepts_any_key_allocates_nothing() {
     });
 }
 
-/// A get whose fan was cancelled before it is asked issues no leg: its callback is dropped in the
-/// call, never called, and no query is sent. The CONTROL is a get asked after it with no fan, the
-/// one query the router sees.
-#[test]
-fn a_get_whose_fan_was_cancelled_asks_nobody() {
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let (router, engine) = opened(&sim, sim.config(), Command::Silence);
-        let cancelled = CancellableFan::new();
-        cancelled.cancel();
-        let (refused, leg) = ask(&engine, "demo/g/a", &remote_get(), Some(&cancelled), None);
-        assert_eq!(refused, Ok(0));
-        let seen = leg.lock().unwrap();
-        assert!(
-            seen.ended && seen.replies.is_empty(),
-            "the callback was dropped in the call, with no reply"
-        );
-        drop(seen);
-        let (issued, _leg) = ask(&engine, "demo/g/b", &remote_get(), None, None);
-        assert_eq!(issued, Ok(1), "CONTROL: a get with no fan is asked");
-        sim.reads_until(&engine, "the query to reach the router", || {
-            router.seen(|s| s.queries) == 1
-        });
-    });
-}
-
 /// The session's table of pending gets holds `MAX_PENDING_QUERIES` of them: a get past it is
 /// refused whole, its callback dropped in the call and no query sent, and the row the first gives
 /// back at its deadline holds the next. The CONTROL is the first get, held and sent. What was sent
@@ -1118,13 +1160,13 @@ fn a_get_past_its_table_is_refused_and_sends_nothing() {
         );
         let mut opts = remote_get();
         opts.timeout_ms = 300;
-        let (issued, first) = ask(&engine, "demo/g/a", &opts, None, None);
+        let (issued, first) = ask(&engine, "demo/g/a", &opts, None);
         assert_eq!(issued, Ok(1), "CONTROL: the one row holds the first get");
         sim.reads_until(&engine, "the first query to reach the router", || {
             router.seen(|s| s.queries) == 1
         });
 
-        let (refused, second) = ask(&engine, "demo/g/b", &remote_get(), None, None);
+        let (refused, second) = ask(&engine, "demo/g/b", &remote_get(), None);
         assert_eq!(
             refused,
             Err(Refusal::TableFull),
@@ -1137,7 +1179,7 @@ fn a_get_past_its_table_is_refused_and_sends_nothing() {
         sim.steps_with_time(&engine, 10, "the first get to end at its deadline", || {
             ended(&first)
         });
-        let (issued, _next) = ask(&engine, "demo/g/c", &remote_get(), None, None);
+        let (issued, _next) = ask(&engine, "demo/g/c", &remote_get(), None);
         assert_eq!(issued, Ok(1), "the row the first gave back holds the next");
     });
 }
@@ -1149,11 +1191,11 @@ fn a_get_on_a_closed_session_is_refused_as_closed() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (_router, engine) = opened(&sim, sim.config(), Command::Silence);
-        let (issued, _) = ask(&engine, "demo/g/a", &remote_get(), None, None);
+        let (issued, _) = ask(&engine, "demo/g/a", &remote_get(), None);
         assert_eq!(issued, Ok(1), "CONTROL: the open session asks");
 
         SessionDrive::close(&*engine);
-        let (issued, leg) = ask(&engine, "demo/g/b", &remote_get(), None, None);
+        let (issued, leg) = ask(&engine, "demo/g/b", &remote_get(), None);
         assert_eq!(issued, Err(Refusal::Closed));
         assert!(ended(&leg), "its callback was dropped in the call");
     });
@@ -1227,7 +1269,7 @@ fn a_get_whose_last_leg_is_not_sent_ends_at_once_and_is_handed_out_once() {
         );
         sim.lose_writes_to(STAND_IN_AT);
         let addressed = sim.addressed_to(STAND_IN_AT);
-        let (issued, first) = ask(&engine, "demo/g/a", &remote_get(), None, None);
+        let (issued, first) = ask(&engine, "demo/g/a", &remote_get(), None);
         assert_eq!(
             issued,
             Ok(1),
@@ -1235,7 +1277,7 @@ fn a_get_whose_last_leg_is_not_sent_ends_at_once_and_is_handed_out_once() {
         );
         assert!(!ended(&first), "CONTROL: the first get is open");
 
-        let (refused, unsent) = ask(&engine, "demo/g/b", &remote_get(), None, None);
+        let (refused, unsent) = ask(&engine, "demo/g/b", &remote_get(), None);
         assert_eq!(refused, Err(Refusal::Unavailable), "the get is told why");
         {
             let seen = unsent.lock().unwrap();
@@ -1248,7 +1290,7 @@ fn a_get_whose_last_leg_is_not_sent_ends_at_once_and_is_handed_out_once() {
             );
         }
 
-        let (third, _) = ask(&engine, "demo/g/c", &remote_get(), None, None);
+        let (third, _) = ask(&engine, "demo/g/c", &remote_get(), None);
         assert_eq!(
             third,
             Err(Refusal::Unavailable),
@@ -1260,6 +1302,113 @@ fn a_get_whose_last_leg_is_not_sent_ends_at_once_and_is_handed_out_once() {
             "no write reached the stand-in"
         );
         assert!(!ended(&first), "the first get is still open");
+    });
+}
+
+/// A get whose one leg is its last and whose request its link refused is refused, and told so: its
+/// callback is told it was refused and handed nothing, though the forget of its last leg ended
+/// the get answered and the ended gets are handed out between that hold and the call's return,
+/// as another thread's step may (`Takes::hands_out_mid_issue`). The CONTROL is the first get,
+/// issued and open. Turned red by a refusal not marked in the hold whose forget ended the get
+/// (`refuse_get_in` in `CoopEngine::ask_legs`'s walk of the links, or in its hold of the legs
+/// no link took): the hand-out tells the get answered.
+#[test]
+fn a_get_refused_after_its_last_leg_ended_it_is_told_refused_whatever_runs_between() {
+    each_seed(|seed| {
+        use wz_capi_port::GetOutcome;
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Silence);
+        sim.lose_writes_to(STAND_IN_AT);
+        let (issued, first) = ask(&engine, "demo/g/a", &remote_get(), None);
+        assert_eq!(issued, Ok(1), "CONTROL: the first get's leg is written");
+        assert!(!ended(&first), "CONTROL: the first get is open");
+
+        engine
+            .takes
+            .hands_out_mid_issue
+            .store(true, Ordering::SeqCst);
+        let (refused, told) = ask_told(&engine, "demo/g/b", &remote_get(), None);
+        engine
+            .takes
+            .hands_out_mid_issue
+            .store(false, Ordering::SeqCst);
+        assert_eq!(refused, Err(Refusal::Unavailable), "the get is told why");
+        assert!(told.dropped(), "the get ended before it returned");
+        assert_eq!(told.end(), Some(GetOutcome::Refused));
+        assert_eq!(
+            told.after_drop.load(Ordering::SeqCst),
+            0,
+            "told before the drop"
+        );
+    });
+}
+
+/// In a build that joins groups a query's links are not its last legs: the asker's own leg ends in
+/// the hold after the walk of the groups, whether or not the session joined one, as it does for a
+/// session whose group holds no member. A get whose one link refused its request is refused in
+/// that hold, and told so: its callback is told it was refused and handed nothing, though the
+/// ended gets are handed out between that hold and the call's return
+/// (`Takes::hands_out_mid_issue`). The CONTROL is the first get, issued and open. Turned red by
+/// the asker's end after the groups' walk not refusing a get the call answers an error for
+/// (`CoopEngine::ask_legs`): the hand-out tells the get answered.
+#[cfg(feature = "group")]
+#[test]
+fn a_get_refused_after_the_groups_walk_is_told_refused_whatever_runs_between() {
+    each_seed(|seed| {
+        use wz_capi_port::GetOutcome;
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Silence);
+        sim.lose_writes_to(STAND_IN_AT);
+        let (issued, first) = ask(&engine, "demo/g/a", &remote_get(), None);
+        assert_eq!(issued, Ok(1), "CONTROL: the first get's leg is written");
+        assert!(!ended(&first), "CONTROL: the first get is open");
+
+        engine
+            .takes
+            .hands_out_mid_issue
+            .store(true, Ordering::SeqCst);
+        let (refused, told) = ask_told(&engine, "demo/g/b", &remote_get(), None);
+        engine
+            .takes
+            .hands_out_mid_issue
+            .store(false, Ordering::SeqCst);
+        assert_eq!(refused, Err(Refusal::Unavailable), "the get is told why");
+        assert!(told.dropped(), "the get ended before it returned");
+        assert_eq!(told.end(), Some(GetOutcome::Refused));
+        assert_eq!(
+            told.after_drop.load(Ordering::SeqCst),
+            0,
+            "told before the drop"
+        );
+    });
+}
+
+/// A get under a token, whose asker's own leg ends after its legs are issued, and whose one leg
+/// its link refused, is refused and told so in the hold that ends that leg: its callback is told it
+/// was refused and handed nothing. The CONTROL is the first get, issued and open. Turned red by
+/// the asker's end after the issue not refusing a get the call answers an error for
+/// (`CoopEngine::get_on`, `refuses`): the hand-out after it tells the get answered.
+#[test]
+fn a_get_under_a_token_whose_leg_is_refused_is_told_refused() {
+    each_seed(|seed| {
+        use wz_capi_port::GetOutcome;
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Silence);
+        sim.lose_writes_to(STAND_IN_AT);
+        let (issued, first) = ask(&engine, "demo/g/a", &remote_get(), None);
+        assert_eq!(issued, Ok(1), "CONTROL: the first get's leg is written");
+        assert!(!ended(&first), "CONTROL: the first get is open");
+
+        let token = CancellationToken::new().expect("a token place is free");
+        let (refused, told) = ask_told(&engine, "demo/g/b", &remote_get(), under(&token));
+        assert_eq!(refused, Err(Refusal::Unavailable), "the get is told why");
+        assert!(told.dropped(), "the get ended before it returned");
+        assert_eq!(told.end(), Some(GetOutcome::Refused));
+        assert_eq!(
+            told.after_drop.load(Ordering::SeqCst),
+            0,
+            "told before the drop"
+        );
     });
 }
 
@@ -1286,13 +1435,13 @@ fn a_peer_passes_over_a_face_whose_link_ended_and_a_client_is_refused() {
                 Command::Silence,
             );
             sim.lose_writes_to(STAND_IN_AT);
-            let (issued, _first) = ask(&engine, "demo/p/a", &remote_get(), None, None);
+            let (issued, _first) = ask(&engine, "demo/p/a", &remote_get(), None);
             assert_eq!(
                 issued,
                 Ok(1),
                 "CONTROL: {whatami:?}: the first get's leg is held and written"
             );
-            let (second, leg) = ask(&engine, "demo/p/b", &remote_get(), None, None);
+            let (second, leg) = ask(&engine, "demo/p/b", &remote_get(), None);
             let key = engine.acquire_keyexpr("demo/p/key");
             if whatami == WhatAmI::Client {
                 assert_eq!(second, Err(Refusal::Unavailable), "the client's get");
@@ -1328,7 +1477,7 @@ fn a_get_leg_a_link_refuses_takes_its_face_out_of_the_view_in_every_form() {
                 Command::Silence,
             );
             sim.lose_writes_to(STAND_IN_AT);
-            let (issued, _first) = ask(&engine, "demo/x/a", &remote_get(), None, None);
+            let (issued, _first) = ask(&engine, "demo/x/a", &remote_get(), None);
             assert_eq!(
                 issued,
                 Ok(1),
@@ -1339,7 +1488,7 @@ fn a_get_leg_a_link_refuses_takes_its_face_out_of_the_view_in_every_form() {
                 0,
                 "CONTROL: {whatami:?}: no face is out of the view"
             );
-            let _ = ask(&engine, "demo/x/b", &remote_get(), None, None);
+            let _ = ask(&engine, "demo/x/b", &remote_get(), None);
             assert_eq!(
                 engine.excluded_faces(),
                 1,
@@ -1361,7 +1510,7 @@ fn a_tokens_get_of_a_build_without_them_is_refused_as_not_built() {
         let (router, engine) = opened(&sim, sim.config(), Command::Silence);
         let leg = Arc::new(Mutex::new(Leg::default()));
         let ends = Ends::mint(&leg);
-        let callback = ReplyCallback::shared(move |_: &dyn ReplyView| {
+        let callback = ReplyCallback::shared(move |_: &ReplyRef<'_>| {
             let _held = &ends;
         });
         let refused = engine.get(
@@ -1390,30 +1539,28 @@ fn a_tokens_get_of_a_build_without_them_is_refused_as_not_built() {
 
 /// What a get whose callback is told its end saw ([`ReplyCallback::raw_told`]): the end its
 /// engine noted, as `GetOutcome as usize + 1` (`0` for none), whether that came before the
-/// callback's drop, the drops, and the registration on its token the callback holds, let go of
-/// with it as a C get's place lets go of its fan.
+/// callback's drop, and the drops.
 #[derive(Default)]
-struct Told {
+pub(super) struct Told {
     end: AtomicUsize,
-    after_drop: AtomicUsize,
+    pub(super) after_drop: AtomicUsize,
     dropped: AtomicUsize,
-    registration: Mutex<Option<Strong<CancellableFan>>>,
 }
 
 impl Told {
-    fn end(&self) -> Option<wz_capi_port::GetOutcome> {
-        use wz_capi_port::GetOutcome::{Answered, Cancelled, Closed, TimedOut};
-        [Answered, TimedOut, Cancelled, Closed]
+    pub(super) fn end(&self) -> Option<wz_capi_port::GetOutcome> {
+        use wz_capi_port::GetOutcome::{Answered, Cancelled, Closed, Refused, TimedOut};
+        [Answered, TimedOut, Cancelled, Closed, Refused]
             .into_iter()
             .find(|end| *end as usize + 1 == self.end.load(Ordering::SeqCst))
     }
 
-    fn dropped(&self) -> bool {
+    pub(super) fn dropped(&self) -> bool {
         self.dropped.load(Ordering::SeqCst) == 1
     }
 }
 
-unsafe fn told_reply(_context: *mut core::ffi::c_void, _reply: &dyn ReplyView) {}
+unsafe fn told_reply(_context: *mut core::ffi::c_void, _reply: &ReplyRef<'_>) {}
 
 unsafe fn told_end(context: *mut core::ffi::c_void, end: wz_capi_port::GetOutcome) {
     // SAFETY: the context is a `Told` the test leaked.
@@ -1427,20 +1574,17 @@ unsafe fn told_end(context: *mut core::ffi::c_void, end: wz_capi_port::GetOutcom
 unsafe fn told_drop(context: *mut core::ffi::c_void) {
     // SAFETY: the context is a `Told` the test leaked.
     let told = unsafe { &*context.cast::<Told>() };
-    drop(told.registration.lock().unwrap().take());
     told.dropped.fetch_add(1, Ordering::SeqCst);
 }
 
-/// Ask a get on `keyexpr` with `opts` whose callback is told its end, holding `registration`.
-fn ask_told<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
+/// Ask a get on `keyexpr` with `opts` whose callback is told its end, under `token`.
+pub(super) fn ask_told<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
     engine: &CoopEngine<L, C>,
     keyexpr: &str,
     opts: &QueryOptions,
-    fan: Option<&CancellableFan>,
-    registration: Option<Strong<CancellableFan>>,
+    token: Option<TokenRef>,
 ) -> (Result<usize, Refusal>, &'static Told) {
     let told: &'static Told = Box::leak(Box::default());
-    *told.registration.lock().unwrap() = registration;
     let context = core::ptr::from_ref(told)
         .cast_mut()
         .cast::<core::ffi::c_void>();
@@ -1453,7 +1597,7 @@ fn ask_told<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
             wire: &WireKey::literal(),
             of: wz_capi_port::GetOf::Query(opts),
         },
-        fan,
+        token,
         callback,
     );
     (issued, told)
@@ -1472,7 +1616,7 @@ fn a_get_is_told_how_it_ended_before_its_callback_is_dropped() {
         let (router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/a", b"r"));
         assert!(SessionEngine::tells_get_ends(&*engine));
 
-        let (issued, answered) = ask_told(&engine, "demo/g/a", &remote_get(), None, None);
+        let (issued, answered) = ask_told(&engine, "demo/g/a", &remote_get(), None);
         assert_eq!(issued, Ok(1));
         assert_eq!(answered.end(), None, "CONTROL: told nothing before its end");
         sim.reads_until(&engine, "the answered get to end", || answered.dropped());
@@ -1482,23 +1626,13 @@ fn a_get_is_told_how_it_ended_before_its_callback_is_dropped() {
         settle(&sim, &router, &engine, Command::Silence);
         let mut opts = remote_get();
         opts.timeout_ms = 300;
-        let (issued, timed_out) = ask_told(&engine, "demo/g/silent", &opts, None, None);
+        let (issued, timed_out) = ask_told(&engine, "demo/g/silent", &opts, None);
         assert_eq!(issued, Ok(1));
         sim.steps_with_time(&engine, 10, "the deadline", || timed_out.dropped());
         assert_eq!(timed_out.end(), Some(GetOutcome::TimedOut));
 
         let token = CancellationToken::new().expect("a token place is free");
-        let fan = register_fan(&token)
-            .expect("the test's heap")
-            .expect("a fresh token registers");
-        let (issued, cancelled) = ask_told(
-            &engine,
-            "demo/g/silent",
-            &remote_get(),
-            Some(&fan),
-            Some(fan.clone()),
-        );
-        drop(fan);
+        let (issued, cancelled) = ask_told(&engine, "demo/g/silent", &remote_get(), under(&token));
         assert_eq!(issued, Ok(1));
         assert_eq!(
             cancelled.end(),
@@ -1512,7 +1646,7 @@ fn a_get_is_told_how_it_ended_before_its_callback_is_dropped() {
         );
         assert_eq!(cancelled.end(), Some(GetOutcome::Cancelled));
 
-        let (issued, closed) = ask_told(&engine, "demo/g/silent", &remote_get(), None, None);
+        let (issued, closed) = ask_told(&engine, "demo/g/silent", &remote_get(), None);
         assert_eq!(issued, Ok(1));
         SessionDrive::close(&*engine);
         assert!(
@@ -1531,30 +1665,47 @@ fn a_get_is_told_how_it_ended_before_its_callback_is_dropped() {
     });
 }
 
-/// A get whose fan was cancelled before it was asked is told it was cancelled, and a get the
-/// engine refused is told nothing, its refusal being the call's answer. The CONTROL is the
-/// refused get's callback, dropped in the call all the same. Turned red by the issue dropping a
-/// callback its cancelled fan never placed without noting it (`ask_legs`), or by a refusal
-/// noted as an end the get never had.
+/// A get whose token was cancelled before it was asked is refused as cancelled and told it was
+/// cancelled, a get that reached nobody is told it was answered, and a get the closed engine
+/// refused is told it was refused, its refusal being the call's answer. The CONTROLs are the get
+/// that asked nobody, answered `Ok(0)`, and the refused get's callback, dropped in the call all
+/// the same. Turned red by the issue dropping a callback its cancelled token never let stand
+/// without noting it (`CoopEngine::hold_leg`), by a get that reached nobody let go of with no
+/// end noted (`CoopEngine::ask_legs`), or by a refusal told as an end the get never had.
 #[test]
-fn a_get_cancelled_before_it_is_asked_is_told_so_and_a_refused_one_nothing() {
+fn a_get_cancelled_before_it_is_asked_is_told_so_and_a_refused_one_refused() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (_router, engine) = opened(&sim, sim.config(), Command::Silence);
-        let cancelled = CancellableFan::new();
-        cancelled.cancel();
-        let (issued, told) = ask_told(&engine, "demo/g/a", &remote_get(), Some(&cancelled), None);
-        assert_eq!(issued, Ok(0));
+        let token = CancellationToken::new().expect("a token place is free");
+        token.cancel();
+        let (issued, told) = ask_told(&engine, "demo/g/a", &remote_get(), under(&token));
+        assert_eq!(issued, Err(Refusal::Cancelled));
         assert!(told.dropped());
         assert_eq!(told.end(), Some(wz_capi_port::GetOutcome::Cancelled));
 
+        let mut alone = remote_get();
+        alone.allowed_destination = wz_session_core::locality::Locality::SessionLocal;
+        let (issued, nobody) = ask_told(&engine, "demo/g/n", &alone, None);
+        assert_eq!(
+            issued,
+            Ok(0),
+            "CONTROL: a get for the session alone asks nobody"
+        );
+        assert!(nobody.dropped(), "and ends before it returns");
+        assert_eq!(nobody.end(), Some(wz_capi_port::GetOutcome::Answered));
+
         SessionDrive::close(&*engine);
-        let (issued, refused) = ask_told(&engine, "demo/g/b", &remote_get(), None, None);
+        let (issued, refused) = ask_told(&engine, "demo/g/b", &remote_get(), None);
         assert_eq!(issued, Err(Refusal::Closed));
         assert!(
             refused.dropped(),
             "CONTROL: its callback was dropped in the call"
         );
-        assert_eq!(refused.end(), None, "a refused get is told no end");
+        assert_eq!(
+            refused.end(),
+            Some(wz_capi_port::GetOutcome::Refused),
+            "a refused get is told it was refused"
+        );
     });
 }

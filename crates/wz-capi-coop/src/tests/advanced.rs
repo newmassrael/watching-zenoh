@@ -46,7 +46,7 @@ fn subscribe(
     let into = delivered.clone();
     let declares_before = router.seen(|s| s.declares);
     let subscriber = EngineSubscriber::declare(engine, "demo/data", options, move |sample| {
-        into.lock().unwrap().push(sample.view().payload()[0]);
+        into.lock().unwrap().push(sample.view().payload[0]);
     })
     .expect("the subscriber declares on the cooperative engine");
     until(engine, "the router to see the subscription", || {
@@ -100,7 +100,7 @@ fn a_get_answered_with_several_replies_hands_the_leg_all_of_them() {
         ConsolidationMode::None,
         "the options ask for every reply"
     );
-    let (issued, leg) = super::get::ask(&engine, "demo/data/@adv/**", &options, None, None);
+    let (issued, leg) = super::get::ask(&engine, "demo/data/@adv/**", &options, None);
     assert_eq!(issued, Ok(1));
     until(&engine, "the leg to end", || leg.lock().unwrap().ended);
     let payloads: Vec<Vec<u8>> = leg

@@ -16,7 +16,7 @@ use wz_session_core::admission_retry::AdmissionRetry;
 use wz_session_core::link_restriction::LinkRestriction;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 
 use super::{open, until, CatchAll, Router};
 #[cfg(feature = "link-sets")]
@@ -59,7 +59,7 @@ fn subscriber_on(
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+                sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
             },
         )
         .expect("the session declares the subscriber on its set");
@@ -232,7 +232,7 @@ fn a_declaration_request_carries_its_set_to_the_engine() {
         links,
         order: wz_capi_port::EntityOrder::Subscriber {
             allowed_origin: Locality::Any,
-            sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+            sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
         },
     };
     let router = Router::start(CatchAll::None);
@@ -619,7 +619,7 @@ fn a_publish_on_a_set_goes_to_the_dial_roles_face_only_when_its_slot_is_named() 
 #[test]
 fn a_get_on_a_set_asks_the_dial_roles_face_only_when_its_slot_is_named() {
     use wz_capi_port::ReplyCallback;
-    use wz_session_core::reply_sink::ReplyView;
+    use wz_session_core::reply_sink::ReplyRef;
 
     let router = Router::start(CatchAll::Held);
     let engine = open_on_sets(&router);
@@ -631,7 +631,7 @@ fn a_get_on_a_set_asks_the_dial_roles_face_only_when_its_slot_is_named() {
                 of: wz_capi_port::GetOf::Query(&super::get::remote_get().with_links(links)),
             },
             None,
-            ReplyCallback::shared(|_: &dyn ReplyView| {}),
+            ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
         )
     };
     assert_eq!(ask(slots([1])), Ok(0), "no face of slot 1 is asked");
@@ -664,7 +664,7 @@ fn a_session_whose_policy_admits_a_set_carries_it_and_refuses_the_rest() {
                 None,
                 wz_capi_port::EntityOrder::Subscriber {
                     allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+                    sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
                 },
             )
             .is_ok(),
@@ -704,8 +704,8 @@ mod world {
     use wz_session_core::link_restriction::LinkRestriction;
     use wz_session_core::locality::Locality;
     use wz_session_core::publish_options::PublishOptions;
-    use wz_session_core::reply_sink::ReplyView;
-    use wz_session_core::sink::SampleView;
+    use wz_session_core::reply_sink::ReplyRef;
+    use wz_session_core::sink::SampleRef;
     use wz_session_core::WhatAmI;
 
     use super::super::get::remote_get;
@@ -730,8 +730,8 @@ mod world {
                 None,
                 wz_capi_port::EntityOrder::Subscriber {
                     allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(move |sample: &dyn SampleView| {
-                        into.lock().unwrap().push(sample.payload().to_vec());
+                    sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        into.lock().unwrap().push(sample.payload.to_vec());
                     }),
                 },
             )
@@ -891,9 +891,9 @@ mod world {
                         of: wz_capi_port::GetOf::Query(&remote_get().with_links(links)),
                     },
                     None,
-                    ReplyCallback::shared(move |view: &dyn ReplyView| {
+                    ReplyCallback::shared(move |view: &ReplyRef<'_>| {
                         let _held = &end;
-                        into.lock().unwrap().push(view.keyexpr().to_owned());
+                        into.lock().unwrap().push(view.keyexpr.to_owned());
                     }),
                 );
                 sim.turns_until("the get to end", || *ended.lock().unwrap());
@@ -968,7 +968,7 @@ fn a_stated_publish_is_refused_by_name_and_sends_nothing() {
 fn a_limited_subscriber_is_refused_by_name_and_declares_nothing() {
     let router = Router::start(CatchAll::Held);
     let engine = open(&router);
-    let sink = || SubscriberSink::shared(|_: &dyn SampleView| {});
+    let sink = || SubscriberSink::shared(|_: &SampleRef<'_>| {});
 
     let declares_before = router.seen(|s| s.declares);
     assert_eq!(
@@ -1009,7 +1009,7 @@ fn a_limited_subscriber_is_refused_by_name_and_declares_nothing() {
 fn a_stated_get_is_refused_by_name_and_asks_no_link() {
     use wz_capi_port::ReplyCallback;
     use wz_session_core::query_options::QueryOptions;
-    use wz_session_core::reply_sink::ReplyView;
+    use wz_session_core::reply_sink::ReplyRef;
 
     let router = Router::start(CatchAll::Held);
     let engine = open(&router);
@@ -1040,7 +1040,7 @@ fn a_stated_get_is_refused_by_name_and_asks_no_link() {
                 None,
                 {
                     let into = std::sync::Arc::clone(&called);
-                    ReplyCallback::shared(move |_: &dyn ReplyView| {
+                    ReplyCallback::shared(move |_: &ReplyRef<'_>| {
                         into.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
                     })
                 }
@@ -1093,7 +1093,7 @@ fn a_limited_liveliness_token_is_refused_by_name() {
 #[test]
 fn a_limited_liveliness_get_is_refused_by_name() {
     use wz_capi_port::ReplyCallback;
-    use wz_session_core::reply_sink::ReplyView;
+    use wz_session_core::reply_sink::ReplyRef;
 
     let router = Router::start(CatchAll::Held);
     let engine = open(&router);
@@ -1112,7 +1112,7 @@ fn a_limited_liveliness_get_is_refused_by_name() {
             },
             one_link(),
             None,
-            ReplyCallback::shared(move |_: &dyn ReplyView| {
+            ReplyCallback::shared(move |_: &ReplyRef<'_>| {
                 into.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
             })
         ),

@@ -50,23 +50,14 @@
     feature = "declare-subscriber",
     feature = "codec-response-final"
 ))]
-// A refused claim hands back what it was offered, a whole driver and its socket,
-// which is what makes the refusal free of the heap; boxing it would allocate.
-#![allow(clippy::result_large_err)]
-
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use wz_codecs::wire_const;
-#[cfg(not(feature = "static-link-storage"))]
-use wz_link_lwip::rx_sockets::bind_session_rx;
-use wz_link_lwip::rx_sockets::SessionRxSocket;
-#[cfg(feature = "static-link-storage")]
-use wz_link_lwip::test_bind::session_rx as bind_session_rx;
-use wz_link_lwip::{ipv4_addr_from_octets, LwipLink};
-use wz_runtime_coop::session_drive::{SessionDriveConfig, SessionPump, SessionRole};
+use wz_link_lwip::LwipLink;
+use wz_runtime_coop::session_drive::{DriverPump, SessionDriveConfig, SessionPump, SessionRole};
 use wz_runtime_coop::session_runtime::{new_session_in_slot, SessionEntropy, SessionHandle};
 use wz_runtime_coop::{ClockSource, CoopRuntime, CoopTime};
 use wz_session_core::decl_sink::{BoxedDeclSink, BoxedUndeclSink, DeclView};
@@ -79,12 +70,14 @@ use wz_session_core::session_slot::{SessionSlots, SlotDriver};
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::signing_key::SigningKey;
 use wz_session_core::WhatAmI;
-use wz_session_lwip::driver::{share_socket, LwipUdpDriver};
-use wz_session_lwip::{app_layer, LwipSessionLink};
+use wz_session_lwip::app_layer;
+use wz_session_lwip::datagram::{LwipBody, LwipIpStack, LwipPump};
 
 #[path = "support/alloc_count.rs"]
 mod alloc_count;
 use alloc_count::Measurement;
+#[path = "support/lwip_link.rs"]
+mod lwip_link;
 
 #[global_allocator]
 static GLOBAL: alloc_count::CountingAllocator = alloc_count::CountingAllocator;
@@ -114,10 +107,12 @@ impl wz_session_core::entropy::EntropySource for Counting {
     }
 }
 
-type Rt = CoopRuntime<Frozen, LwipUdpDriver>;
-type Pump = SessionPump<Frozen, LwipSessionLink<Rc<LwipLink>>, LwipUdpDriver>;
-type Handle = SessionHandle<Frozen, LwipUdpDriver>;
-type Slots = SessionSlots<Rt, CoopTime<Frozen>, LwipUdpDriver, Counting, 2>;
+/// A session's link: lwIP's socket in the one link body every slot stack opens.
+type Body = LwipBody<Rc<LwipLink>>;
+type Rt = CoopRuntime<Frozen, Body>;
+type Pump = SessionPump<Frozen, LwipPump<Rc<LwipLink>>, Body>;
+type Handle = SessionHandle<Frozen, Body>;
+type Slots = SessionSlots<Rt, CoopTime<Frozen>, Body, Counting, 2>;
 static SESSIONS: Slots = SessionSlots::new();
 
 fn params(zid: u8) -> SessionInitParams {
@@ -163,7 +158,7 @@ struct End {
     on_event: Box<dyn FnMut(IterationEvent<'_, '_>)>,
     observer: Rc<RefCell<ApplicationLayerObserver>>,
     told: Arc<Told>,
-    sender: SlotDriver<LwipUdpDriver>,
+    sender: SlotDriver<Body>,
 }
 
 impl End {
@@ -184,32 +179,24 @@ fn config(role: SessionRole) -> SessionDriveConfig {
     }
 }
 
-/// One end's state, in a slot: the driver over its socket, the entropy source, the
-/// bundle, and the link the loop reads. Nothing here is on the heap.
+/// One end's state, in a slot: the link the stack writes there, the entropy source, the
+/// bundle, and the pump's hold on the link the loop reads. Nothing here is on the heap.
 fn create(
-    link: &Rc<LwipLink>,
+    stack: &LwipIpStack<Rc<LwipLink>>,
     runtime: &Rt,
-    socket: SessionRxSocket,
-    peer: Option<([u8; 4], u16)>,
+    end: lwip_link::End<Rc<LwipLink>>,
     zid: u8,
 ) -> (
     Handle,
     SessionEntropy,
-    LwipSessionLink<Rc<LwipLink>>,
-    SlotDriver<LwipUdpDriver>,
+    LwipPump<Rc<LwipLink>>,
+    SlotDriver<Body>,
 ) {
-    // A link to `peer` when this end dials it; an accepting link, bound by the
-    // first InitSyn it takes, when `peer` is `None`.
-    let socket = share_socket(socket);
-    let driver = match peer {
-        Some((addr, port)) => LwipUdpDriver::new(socket, ipv4_addr_from_octets(addr), port),
-        None => LwipUdpDriver::accepting(socket),
-    };
-    let Ok(claim) = SESSIONS.claim(driver, Counting(zid)) else {
-        panic!("a slot is free");
+    let Ok(claim) = SESSIONS.claim_with(|out| end.body_in(stack, out), Counting(zid)) else {
+        panic!("a slot is free and the frame table has a buffer");
     };
     let sender = claim.driver_handle();
-    let pump_link = LwipSessionLink::new(link.clone(), claim.driver_handle());
+    let pump_link = DriverPump(claim.driver_handle(), None);
     let (actions, entropy) = new_session_in_slot(claim, || params(zid), CoopTime::new(runtime));
     (actions, entropy, pump_link, sender)
 }
@@ -254,17 +241,10 @@ fn application(actions: &Handle) -> (OnEvent, Rc<RefCell<ApplicationLayerObserve
 
 /// Both ends established over the loopback, each driven by its own pump.
 fn establish(link: &Rc<LwipLink>, runtime: &Rt, port: u16) -> (End, End) {
-    let acceptor_socket = bind_session_rx(link, port).expect("bind the acceptor");
-    let initiator_socket = bind_session_rx(link, 0).expect("bind the initiator");
-    let (a_actions, a_entropy, a_link, a_sender) =
-        create(link, runtime, acceptor_socket, None, 0xa1);
-    let (i_actions, i_entropy, i_link, i_sender) = create(
-        link,
-        runtime,
-        initiator_socket,
-        Some(([127, 0, 0, 1], port)),
-        0xb1,
-    );
+    let stack = lwip_link::stack(link);
+    let (acceptor_end, initiator_end) = lwip_link::pair(link, port);
+    let (a_actions, a_entropy, a_link, a_sender) = create(&stack, runtime, acceptor_end, 0xa1);
+    let (i_actions, i_entropy, i_link, i_sender) = create(&stack, runtime, initiator_end, 0xb1);
     let (a_on_event, a_observer, a_told) = application(&a_actions);
     let (i_on_event, i_observer, i_told) = application(&i_actions);
     let mut acceptor = End {
@@ -520,7 +500,7 @@ fn a_control_record_lent_in_place_costs_the_heap_nothing_and_does_its_work() {
     static RUNTIME: wz_runtime_coop::RuntimeCell<Frozen, 1, 64, 1> =
         wz_runtime_coop::RuntimeCell::new();
     let runtime = RUNTIME
-        .start::<LwipUdpDriver>(Frozen)
+        .start::<Body>(Frozen)
         .expect("the runtime is started once");
     let (mut acceptor, initiator) = establish(&link, &runtime, 7731);
 
@@ -768,7 +748,7 @@ fn a_frame_chain_is_owned_by_no_record_of_the_slot_profile() {
     static RUNTIME: wz_runtime_coop::RuntimeCell<Frozen, 1, 64, 1> =
         wz_runtime_coop::RuntimeCell::new();
     let runtime = RUNTIME
-        .start::<LwipUdpDriver>(Frozen)
+        .start::<Body>(Frozen)
         .expect("the runtime is started once");
     let (mut acceptor, initiator) = establish(&link, &runtime, 7733);
     let measure = Measurement::new();
@@ -816,7 +796,7 @@ fn a_datagram_of_two_frames_is_read_frame_by_frame() {
     static RUNTIME: wz_runtime_coop::RuntimeCell<Frozen, 1, 64, 1> =
         wz_runtime_coop::RuntimeCell::new();
     let runtime = RUNTIME
-        .start::<LwipUdpDriver>(Frozen)
+        .start::<Body>(Frozen)
         .expect("the runtime is started once");
     let (mut acceptor, initiator) = establish(&link, &runtime, 7734);
     let measure = Measurement::new();
@@ -896,7 +876,7 @@ fn what_the_owned_builders_of_the_control_sends_cost_is_bounded() {
     static RUNTIME: wz_runtime_coop::RuntimeCell<Frozen, 1, 64, 1> =
         wz_runtime_coop::RuntimeCell::new();
     let runtime = RUNTIME
-        .start::<LwipUdpDriver>(Frozen)
+        .start::<Body>(Frozen)
         .expect("the runtime is started once");
     let (mut acceptor, mut initiator) = establish(&link, &runtime, 7732);
 

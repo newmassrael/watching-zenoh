@@ -498,7 +498,7 @@ pub enum IterationEvent<'a, 'f> {
     ///
     /// The record is valid for the call only; its bytes go when the link takes
     /// its buffer back. A consumer that keeps something copies it, which is what
-    /// `Sample::from_view` does for a
+    /// `Sample::from_record` does for a
     /// subscriber. Every other record of the same frame still arrives as a
     /// `Poll(FramePayload)` of one owned message, in wire order with these.
     ///
@@ -973,6 +973,18 @@ pub struct InPlaceRecord<'a, 'f: 'a> {
         feature = "codec-declare",
     ))]
     past_sender_bound: bool,
+    // A subscriber, queryable or token the member declared past the ids it may hold of the kind,
+    // by the kind of the table the observer counts it in: the record then hands no declaration on.
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    refused: Option<crate::declare::remote::DeclKind>,
     // The QoS the host's ingress gave the record (`Admission::DeliverWith`), which the dispatch
     // delivers it with in place of the one its chain carries. Only a heap engine runs an ingress.
     #[cfg(feature = "alloc")]
@@ -1148,6 +1160,16 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
                 feature = "codec-declare",
             ))]
             past_sender_bound: false,
+            #[cfg(all(
+                feature = "session-multicast",
+                feature = "alloc",
+                feature = "codec-declare",
+                feature = "codec-frame",
+                feature = "codec-join",
+                feature = "codec-close",
+                feature = "storage-profile"
+            ))]
+            refused: None,
             #[cfg(feature = "alloc")]
             effective_qos: None,
             #[cfg(feature = "multicast-declarations")]
@@ -1287,6 +1309,43 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         self
     }
 
+    /// This record, a subscriber, queryable or token declaration its member made past the ids it
+    /// may hold of the kind (`MAX_REMOTE_DECLS`), `kind` the kind of the observer's table: it
+    /// hands no declaration on ([`Self::declare`] answers `None`), and the observer counts it
+    /// with that table's refusals ([`Self::refused_declaration`]).
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    pub(crate) fn refused_past_sender_bound(
+        mut self,
+        kind: crate::declare::remote::DeclKind,
+    ) -> Self {
+        self.refused = Some(kind);
+        self
+    }
+
+    /// The kind of the table a declaration refused past its member's bound is counted in
+    /// ([`Self::refused_past_sender_bound`]); `None` for every other record.
+    #[cfg(all(
+        wz_lent_records,
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    pub(crate) fn refused_declaration(&self) -> Option<crate::declare::remote::DeclKind> {
+        self.refused
+    }
+
     /// Whether the record's member had declared as many keyexprs as it may hold
     /// ([`Self::past_sender_bound`]).
     #[cfg(all(
@@ -1397,6 +1456,19 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     /// build with the codec, so a consumer reads both forms whatever the build lends.
     #[cfg(feature = "codec-declare")]
     pub fn declare(&self) -> Option<&'a wz_codecs::declare::DeclareView<'f>> {
+        // A declaration refused past its member's bound is no table's.
+        #[cfg(all(
+            feature = "session-multicast",
+            feature = "alloc",
+            feature = "codec-declare",
+            feature = "codec-frame",
+            feature = "codec-join",
+            feature = "codec-close",
+            feature = "storage-profile"
+        ))]
+        if self.refused.is_some() {
+            return None;
+        }
         #[cfg(feature = "rx-control")]
         if let RecordView::Declare(declare) = self.record {
             return Some(declare);
@@ -2523,7 +2595,8 @@ impl<'a> LentWalk<'a> {
 
 /// The record a group's walk lent, sent by the member whose declarations `member` holds: a Declare
 /// scoped by the member (`MemberDeclarations::scope_lent`), put in `scoped` for the record to
-/// borrow, one past the ids it may hold marked so, and every record under the member's tag.
+/// borrow, a declaration past the ids it may hold of its kind marked so, and every record under
+/// the member's tag.
 #[cfg(all(
     feature = "codec-frame",
     feature = "session-multicast",
@@ -2551,7 +2624,8 @@ fn scope_lent_record<'a, 'f>(
             )
             .sent_by(tag)
         }
-        Some(Err(PastBound)) => record.past_sender_bound().sent_by(tag),
+        Some(Err(PastBound::Keyexpr)) => record.past_sender_bound().sent_by(tag),
+        Some(Err(PastBound::Entity(kind))) => record.refused_past_sender_bound(kind).sent_by(tag),
         Some(Ok(None)) | None => record.sent_by(tag),
     }
 }
@@ -2760,6 +2834,53 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
 {
     use crate::reassembly_dispatch::ChainBytes;
     let (reliable, sn, priority) = (fragment.reliable, fragment.sn, fragment.priority);
+    let mut dropped_by_decode = None;
+    let ingested =
+        reasm.ingest_keeping_planned(fragment, plan, sn_mask, now_ms, |chain: ChainBytes<'_>| {
+            dropped_by_decode = walk_rejoined(chain, (reliable, sn, priority), face, &mut *sink);
+        });
+    if let Some(displaced) = reasm.displaced_by_last_ingest() {
+        sink.event(IterationEvent::ReassemblyDropped(
+            ReassemblyDropReason::from_displaced(displaced),
+        ));
+    }
+    if let Some(parse_err) = dropped_by_decode {
+        sink.event(IterationEvent::Poll(&DriverLoopOutcome::ParseError(
+            parse_err,
+        )));
+    }
+    if let Some(reason) = ReassemblyDropReason::from_ingest(ingested) {
+        sink.event(IterationEvent::ReassemblyDropped(reason));
+    }
+}
+
+/// Walk the records of `chain`, a message rejoined from its fragments, into `sink` with what
+/// `face` says, as the records of a `Frame` are walked: the one walk of every face's rejoined
+/// messages, whichever stage rejoined them (a Router's chain, `rejoin_fragment`, or a face's own
+/// buffer, `crate::face_rejoin`). The message is carried as the fragment that completed it
+/// (`carrier`: its reliability, sequence number and priority). A message kept in its buffer
+/// (`ChainBytes::Kept`) is lent to `sink` for the walk and handed to it after, so a sink that
+/// holds the records it was handed holds the buffer with them. The parse error the message was
+/// dropped for, where `face` reports one.
+#[cfg(all(
+    feature = "reassembly",
+    any(
+        feature = "session-unicast",
+        all(
+            feature = "session-multicast",
+            feature = "codec-join",
+            feature = "codec-close",
+        )
+    )
+))]
+#[inline(always)]
+pub(crate) fn walk_rejoined<F: EventSink + ?Sized>(
+    chain: crate::reassembly_dispatch::ChainBytes<'_>,
+    (reliable, sn, priority): (bool, u64, crate::qos::Priority),
+    face: ChainFace<'_>,
+    sink: &mut F,
+) -> Option<crate::parse_error::InboundParseError> {
+    use crate::reassembly_dispatch::ChainBytes;
     let ChainFace {
         rules,
         source,
@@ -2788,124 +2909,107 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
         aliases,
         ..
     } = face;
-    let mut dropped_by_decode = None;
-    let ingested =
-        reasm.ingest_keeping_planned(fragment, plan, sn_mask, now_ms, |chain: ChainBytes<'_>| {
-            if let Some(sender) = source {
-                sink.event(IterationEvent::MulticastSource(sender));
-            }
-            if let ChainBytes::Kept(kept) = &chain {
-                sink.lend_rejoined(kept);
-            }
-            // A chain the session names no namespace for is admitted by `()`, which keeps every
-            // record: the one ingress either walk below is handed.
-            #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
-            let mut admit_all = ();
-            #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
-            let admit: &mut dyn crate::lent_ingress::LentIngress = match admit {
-                Some(admit) => admit,
-                None => &mut admit_all,
-            };
-            // Every face's records go through the walk of the session's sink where the build has it.
-            #[cfg(any(
-                all(
-                    feature = "codec-frame",
-                    feature = "session-multicast",
-                    feature = "codec-join",
-                    feature = "codec-close",
-                    feature = "storage-profile",
-                    any(
-                        all(feature = "session-slot", not(feature = "alloc")),
-                        feature = "alloc"
-                    )
-                ),
-                all(
-                    feature = "codec-frame",
-                    feature = "session-unicast",
-                    feature = "storage-profile"
-                )
-            ))]
-            let walked = {
-                let walk = LentWalk::new(
-                    rules,
-                    chain.as_slice(),
-                    reliable,
-                    sn,
-                    priority,
-                    false,
-                    #[cfg(all(feature = "transport-stats", feature = "alloc"))]
-                    count,
-                );
-                #[cfg(all(
-                    feature = "codec-frame",
-                    feature = "session-multicast",
-                    feature = "alloc",
-                    feature = "codec-declare",
-                    feature = "codec-join",
-                    feature = "codec-close",
-                    feature = "storage-profile"
-                ))]
-                let walk = walk.with_member(member);
-                #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
-                let walk = walk.with_admission(admit);
-                #[cfg(all(
-                    feature = "multicast-declarations",
-                    feature = "codec-frame",
-                    feature = "codec-join",
-                    feature = "codec-close",
-                    feature = "storage-profile"
-                ))]
-                let walk = walk.with_aliases(aliases);
-                sink.walk_lent(walk)
-            };
-            // A build without it stages a link's fragments alone, walked as a `Frame`'s records are.
-            #[cfg(not(any(
-                all(
-                    feature = "codec-frame",
-                    feature = "session-multicast",
-                    feature = "codec-join",
-                    feature = "codec-close",
-                    feature = "storage-profile",
-                    any(
-                        all(feature = "session-slot", not(feature = "alloc")),
-                        feature = "alloc"
-                    )
-                ),
-                all(
-                    feature = "codec-frame",
-                    feature = "session-unicast",
-                    feature = "storage-profile"
-                )
-            )))]
-            let walked = crate::drive::walk_records_in_place(
-                rules,
-                chain.as_slice(),
-                crate::drive::RecordCarrier::rejoined(reliable, sn, priority),
-                crate::drive::UnitFrame::default(),
-                #[cfg(all(feature = "transport-stats", feature = "alloc"))]
-                count,
-                #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
-                admit,
-                &mut *sink,
-            );
-            dropped_by_decode = walked.err();
-            if let ChainBytes::Kept(kept) = chain {
-                sink.end_rejoined(kept);
-            }
-        });
-    if let Some(displaced) = reasm.displaced_by_last_ingest() {
-        sink.event(IterationEvent::ReassemblyDropped(
-            ReassemblyDropReason::from_displaced(displaced),
-        ));
+    if let Some(sender) = source {
+        sink.event(IterationEvent::MulticastSource(sender));
     }
-    if let Some(parse_err) = dropped_by_decode.filter(|_| reports_decode_error) {
-        sink.event(IterationEvent::Poll(&DriverLoopOutcome::ParseError(
-            parse_err,
-        )));
+    if let ChainBytes::Kept(kept) = &chain {
+        sink.lend_rejoined(kept);
     }
-    if let Some(reason) = ReassemblyDropReason::from_ingest(ingested) {
-        sink.event(IterationEvent::ReassemblyDropped(reason));
+    // A chain the session names no namespace for is admitted by `()`, which keeps every
+    // record: the one ingress either walk below is handed.
+    #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+    let mut admit_all = ();
+    #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+    let admit: &mut dyn crate::lent_ingress::LentIngress = match admit {
+        Some(admit) => admit,
+        None => &mut admit_all,
+    };
+    // Every face's records go through the walk of the session's sink where the build has it.
+    #[cfg(any(
+        all(
+            feature = "codec-frame",
+            feature = "session-multicast",
+            feature = "codec-join",
+            feature = "codec-close",
+            feature = "storage-profile",
+            any(
+                all(feature = "session-slot", not(feature = "alloc")),
+                feature = "alloc"
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "session-unicast",
+            feature = "storage-profile"
+        )
+    ))]
+    let walked = {
+        let walk = LentWalk::new(
+            rules,
+            chain.as_slice(),
+            reliable,
+            sn,
+            priority,
+            false,
+            #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+            count,
+        );
+        #[cfg(all(
+            feature = "codec-frame",
+            feature = "session-multicast",
+            feature = "alloc",
+            feature = "codec-declare",
+            feature = "codec-join",
+            feature = "codec-close",
+            feature = "storage-profile"
+        ))]
+        let walk = walk.with_member(member);
+        #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+        let walk = walk.with_admission(admit);
+        #[cfg(all(
+            feature = "multicast-declarations",
+            feature = "codec-frame",
+            feature = "codec-join",
+            feature = "codec-close",
+            feature = "storage-profile"
+        ))]
+        let walk = walk.with_aliases(aliases);
+        sink.walk_lent(walk)
+    };
+    // A build without it stages a link's fragments alone, walked as a `Frame`'s records are.
+    #[cfg(not(any(
+        all(
+            feature = "codec-frame",
+            feature = "session-multicast",
+            feature = "codec-join",
+            feature = "codec-close",
+            feature = "storage-profile",
+            any(
+                all(feature = "session-slot", not(feature = "alloc")),
+                feature = "alloc"
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "session-unicast",
+            feature = "storage-profile"
+        )
+    )))]
+    let walked = crate::drive::walk_records_in_place(
+        rules,
+        chain.as_slice(),
+        crate::drive::RecordCarrier::rejoined(reliable, sn, priority),
+        crate::drive::UnitFrame::default(),
+        #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+        count,
+        #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+        admit,
+        &mut *sink,
+    );
+    if let ChainBytes::Kept(kept) = chain {
+        sink.end_rejoined(kept);
     }
+    walked.err().filter(|_| reports_decode_error)
 }
 
 /// Why a reassembly chain was dropped at ingest, surfaced on

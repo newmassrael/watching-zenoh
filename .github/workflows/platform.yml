@@ -129,6 +129,7 @@ on:
       - "crates/wz-rest/**"
       - "crates/wz-routing-graph/**"
       - "crates/wz-runtime-core/**"
+      - "crates/wz-heap/**"
       - "crates/wz-runtime-tokio-test-support/**"
       - "crates/wz-session-core-test-support/**"
       - "crates/wz-session-wire-fixtures/**"

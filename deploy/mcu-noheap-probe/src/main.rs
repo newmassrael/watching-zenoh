@@ -80,9 +80,9 @@ use wz_session_core::query_sink::{
 use wz_session_core::reliability::Reliability;
 use wz_session_core::reply::ReplyRegistry;
 use wz_session_core::reply_acceptance::ReplyAcceptance;
-use wz_session_core::reply_sink::{BorrowedReply, ReplyKind, ReplySink, ReplyView};
+use wz_session_core::reply_sink::{ReplyKind, ReplyRef, ReplySink};
 use wz_session_core::sample_kind::SampleKind;
-use wz_session_core::sink::{BorrowedSample, SampleSink, SampleView};
+use wz_session_core::sink::{SampleRef, SampleSink};
 
 // R311ho — declarer-side liveliness-token no-heap EMIT proof. The
 // registry stages borrowed `DeclResponseItem`s; this probe encodes each
@@ -180,7 +180,7 @@ static INJECT_HITS: AtomicU32 = AtomicU32::new(0);
 
 struct SampleCounter(&'static AtomicU32);
 impl SampleSink for SampleCounter {
-    fn deliver(&mut self, _sample: &dyn SampleView) {
+    fn deliver(&mut self, _sample: &SampleRef<'_>) {
         self.0.fetch_add(1, Ordering::SeqCst);
     }
 }
@@ -215,7 +215,7 @@ impl ReplyOut for NoopReplyOut {
 
 struct ReplyCounter(&'static AtomicU32);
 impl ReplySink for ReplyCounter {
-    fn on_reply(&mut self, _reply: &dyn ReplyView) {
+    fn on_reply(&mut self, _reply: &ReplyRef<'_>) {
         self.0.fetch_add(1, Ordering::SeqCst);
     }
     fn on_final(&mut self, _rid: wz_session_core::wire_id::RequestId) {}
@@ -278,12 +278,7 @@ fn main() -> ! {
                 .is_ok(),
         );
         let sample_fired = subs.dispatch_borrowed(
-            &BorrowedSample {
-                keyexpr: "home/temp",
-                payload: b"21.5",
-                kind: SampleKind::Put,
-                reliability: Reliability::BestEffort,
-            },
+            &SampleRef::new("home/temp", b"21.5", SampleKind::Put, Reliability::BestEffort),
             /* is_remote = */ true,
         );
         require(
@@ -353,16 +348,9 @@ fn main() -> ! {
             )
             .is_ok(),
         );
-        let reply_fired = rr.dispatch_borrowed(&BorrowedReply {
-            rid: 7,
-            keyexpr: "svc/a",
-            kind: ReplyKind::Put,
-            payload: b"v",
-            err_encoding: None,
-            // A8b — no value side-bands on this no-heap probe reply.
-            attachment: None,
-            put_encoding: None,
-        });
+        // A8b — no value side-bands on this no-heap probe reply.
+        let reply_fired =
+            rr.dispatch_borrowed(&ReplyRef::new(7, "svc/a", ReplyKind::Put, b"v"));
         require(
             "reply",
             reply_fired == 1 && REPLY_HITS.load(Ordering::SeqCst) == 1,
@@ -371,15 +359,8 @@ fn main() -> ! {
         // that only ever feeds a matching reply cannot tell the gate from its
         // absence. Same rid, a keyexpr outside the query: zero sinks fire and
         // the counter does not move. This is the gate's only run on thumbv6m.
-        let refused_fired = rr.dispatch_borrowed(&BorrowedReply {
-            rid: 7,
-            keyexpr: "other/b",
-            kind: ReplyKind::Put,
-            payload: b"v",
-            err_encoding: None,
-            attachment: None,
-            put_encoding: None,
-        });
+        let refused_fired =
+            rr.dispatch_borrowed(&ReplyRef::new(7, "other/b", ReplyKind::Put, b"v"));
         require(
             "reply keyexpr gate",
             refused_fired == 0 && REPLY_HITS.load(Ordering::SeqCst) == 1,

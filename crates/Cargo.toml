@@ -280,6 +280,9 @@ members = [
     # Why a link went, and the one reading of a host's error numbers into the kinds a session tells
     # a program, which both engines read a socket's failure through.
     "wz-link-cause",
+    # The global heap as the runtime services' allocator: the one out-of-line body the session
+    # core, the cooperative runtime and the engine take and give back their heap blocks through.
+    "wz-heap",
     # The platform every engine and C ABI stands on: the one lock their shared state is held under,
     # the mutex, condition variable and threads of the host or the MCU kernel, and the TLS
     # material an open carries. Below the session core, which takes its process-wide lock from it.

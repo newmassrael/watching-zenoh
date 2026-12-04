@@ -22,11 +22,7 @@ use core::ptr::NonNull;
 
 use wz_session_core::sample::{EncodingRef, SampleKind, SourceInfo, TimestampHint};
 #[cfg(feature = "advanced-recovery")]
-use wz_session_core::{
-    reliability::Reliability,
-    sample::QosLevel,
-    sink::{SampleRef, SampleView},
-};
+use wz_session_core::{reliability::Reliability, sample::QosLevel, sink::SampleRef};
 
 use super::{Held, SampleBody};
 
@@ -780,7 +776,7 @@ impl<'a> RecordRing<'a> {
         chain: &mut Chain,
         owner: u32,
         order: Order,
-        view: &dyn SampleView,
+        view: &SampleRef<'_>,
     ) -> bool {
         let Some(at) = self.place(owner, view) else {
             return false;
@@ -861,8 +857,8 @@ impl<'a> RecordRing<'a> {
     /// on with it, in the spare room alone ([`Room::Spare`]), answering where it lies: `None` for a
     /// sample that finds no room after the dead records at the ring's tail.
     #[cfg(feature = "advanced-recovery")]
-    pub(crate) fn place(&mut self, owner: u32, view: &dyn SampleView) -> Option<usize> {
-        let sample = SampleRef::of(view);
+    pub(crate) fn place(&mut self, owner: u32, view: &SampleRef<'_>) -> Option<usize> {
+        let sample = *view;
         let body = SampleBody {
             keyexpr: sample.keyexpr,
             payload: sample.payload,
@@ -1130,36 +1126,30 @@ pub(crate) struct RecordView<'a> {
 }
 
 #[cfg(feature = "advanced-recovery")]
-impl SampleView for RecordView<'_> {
-    fn keyexpr(&self) -> &str {
-        self.held.keyexpr
-    }
-    fn payload(&self) -> &[u8] {
-        self.held.bytes
-    }
-    fn kind(&self) -> SampleKind {
-        self.held.kind
-    }
-    fn reliability(&self) -> Reliability {
-        self.reliability
-    }
-    fn qos(&self) -> Option<QosLevel> {
-        self.qos
-    }
-    fn attachment(&self) -> Option<&[u8]> {
-        self.held.attachment
-    }
-    fn timestamp(&self) -> Option<&TimestampHint> {
-        self.held.timestamp.as_ref()
-    }
-    fn source_info(&self) -> Option<&SourceInfo> {
-        self.held.source_info.as_ref()
-    }
-    fn encoding_parts(&self) -> Option<(u32, Option<&[u8]>)> {
-        self.held
-            .encoding
-            .as_ref()
-            .map(|encoding| (encoding.packed_id, encoding.schema))
+impl<'a> RecordView<'a> {
+    /// The held sample as the record a subscriber is handed, every part read where it lies.
+    pub(crate) fn record(&self) -> SampleRef<'_> {
+        SampleRef {
+            qos: self.qos,
+            attachment: self.held.attachment,
+            timestamp: self
+                .held
+                .timestamp
+                .as_ref()
+                .map(|stamp| (stamp.time, stamp.zid.as_slice())),
+            source_info: self.held.source_info.as_ref(),
+            encoding: self
+                .held
+                .encoding
+                .as_ref()
+                .map(|encoding| (encoding.packed_id, encoding.schema)),
+            ..SampleRef::new(
+                self.held.keyexpr,
+                self.held.bytes,
+                self.held.kind,
+                self.reliability,
+            )
+        }
     }
 }
 
@@ -1424,18 +1414,13 @@ mod tests {
     #[cfg(feature = "advanced-recovery")]
     #[test]
     fn a_spare_keep_lets_no_live_record_go() {
-        use wz_session_core::sink::BorrowedSample;
+        use wz_session_core::sink::SampleRef;
         let mut span = words(RING_HEAD_BYTES + 3 * 96);
         let mut ring = RecordRing::over(bytes(&mut span)).expect("a span of whole records");
         let held = ring.register();
         let mut chain = Chain::default();
-        fn sample(payload: &'static [u8]) -> BorrowedSample<'static> {
-            BorrowedSample {
-                keyexpr: "k/a",
-                payload,
-                kind: SampleKind::Put,
-                reliability: Reliability::BestEffort,
-            }
+        fn sample(payload: &'static [u8]) -> SampleRef<'static> {
+            SampleRef::new("k/a", payload, SampleKind::Put, Reliability::BestEffort)
         }
         for payload in [b"h-one", b"h-two", b"h-thr"] {
             assert!(ring.hold_in(&mut chain, held, Order::Sn, &sample(payload)));
@@ -1458,7 +1443,7 @@ mod tests {
         let (_, at) = ring.chain_first(&chain, Order::Sn).expect("a held record");
         let view = ring.view_at(at).expect("a record read where it lies");
         assert!(
-            matches!(view.reliability(), Reliability::BestEffort),
+            matches!(view.record().reliability, Reliability::BestEffort),
             "the view's reliability is kept with it"
         );
     }
@@ -1501,7 +1486,7 @@ mod tests {
             (false, 1),
         ] {
             let chain = if in_a { &mut a } else { &mut b };
-            assert!(ring.hold_in(chain, owner, Order::Sn, &numbered(sn)));
+            assert!(ring.hold_in(chain, owner, Order::Sn, &numbered(sn).record()));
         }
         assert_eq!((a.held(), b.held()), (3, 3));
         assert!(
@@ -1528,9 +1513,9 @@ mod tests {
         let owner = ring.register();
         let (mut gone, mut stays) = (Chain::default(), Chain::default());
         for sn in [3, 1, 2] {
-            assert!(ring.hold_in(&mut gone, owner, Order::Sn, &numbered(sn)));
+            assert!(ring.hold_in(&mut gone, owner, Order::Sn, &numbered(sn).record()));
         }
-        assert!(ring.hold_in(&mut stays, owner, Order::Sn, &numbered(7)));
+        assert!(ring.hold_in(&mut stays, owner, Order::Sn, &numbered(7).record()));
         ring.chain_let_go_all(&mut gone);
         assert_eq!(gone.held(), 0);
         assert!(ring.chain_first(&gone, Order::Sn).is_none());
@@ -1552,7 +1537,7 @@ mod tests {
         let mut ring = unsafe { RecordRing::over_raw(base) }.expect("a span of whole records");
         let owner = ring.register();
         let mut chain = Chain::default();
-        assert!(ring.hold_in(&mut chain, owner, Order::Sn, &numbered(1)));
+        assert!(ring.hold_in(&mut chain, owner, Order::Sn, &numbered(1).record()));
         let (_, kept) = ring
             .chain_first(&chain, Order::Sn)
             .expect("the record is held");
@@ -1561,7 +1546,7 @@ mod tests {
         assert_eq!(ring.live(owner), 1, "and is kept");
         let mut written = 0;
         for sn in 2..40 {
-            if ring.hold_in(&mut chain, owner, Order::Sn, &numbered(sn)) {
+            if ring.hold_in(&mut chain, owner, Order::Sn, &numbered(sn).record()) {
                 written += 1;
                 let (_, at) = ring.chain_first(&chain, Order::Sn).expect("just held");
                 ring.chain_let_go(&mut chain, at);
@@ -1573,10 +1558,10 @@ mod tests {
         );
         // SAFETY: the record was taken out of its chain and is not let go of yet.
         let view = unsafe { record_view(base, kept) }.expect("the kept record");
-        assert_eq!(view.keyexpr(), "k/a");
-        assert_eq!(view.payload(), [1]);
+        assert_eq!(view.record().keyexpr, "k/a");
+        assert_eq!(view.record().payload, [1]);
         ring.let_go(kept);
         assert_eq!(ring.live(owner), 0, "let go of, its room comes back");
-        assert!(ring.hold_in(&mut chain, owner, Order::Sn, &numbered(50)));
+        assert!(ring.hold_in(&mut chain, owner, Order::Sn, &numbered(50).record()));
     }
 }

@@ -783,6 +783,7 @@ mod tests {
         #[cfg(feature = "alloc")]
         #[test]
         fn a_stream_link_its_owner_waits_for_names_the_streams_wait() {
+            use wz_runtime_coop::link_body::LinkBody;
             use wz_runtime_coop::link_storage::{RxRegion, TxRegion};
             use wz_runtime_coop::session_drive::SessionDatagramLink;
             use wz_runtime_coop::stream_link::link_over;
@@ -791,8 +792,9 @@ mod tests {
             let named = crate::net::wait_on(near.fd);
             assert!(named.is_some(), "CONTROL: an opened stream names its descriptor");
             let tx: TxRegion = TxRegion::heap(2, 2048);
-            let link = link_over::<_, PosixTcpSocket, _>(near, RxRegion::own(std::vec![0u8; 4096]), tx)
-                .waited_by_owner();
+            let link: LinkBody<PosixTcpSocket> =
+                link_over(near, RxRegion::own(std::vec![0u8; 4096]), tx).into();
+            let link = link.waited_by_owner();
             assert_eq!(link.input_wait(), named);
         }
     }
@@ -823,6 +825,7 @@ mod tests {
         #[test]
         fn a_link_that_owes_the_stream_is_woken_by_room_and_writes_the_rest() {
             use std::time::{Duration, Instant};
+            use wz_runtime_coop::link_body::LinkBody;
             use wz_runtime_coop::link_storage::TxRegion;
             use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, SessionDatagramLink};
             use wz_runtime_coop::stream_link::StreamFlow;
@@ -830,9 +833,9 @@ mod tests {
             use wz_session_core::reliability::Reliability;
 
             let (near, mut far) = pair();
-            let link =
-                StreamFlow::<PosixTcpSocket>::with_buffers(near, 4096, TxRegion::heap(2, 2048))
-                    .waited_by_owner();
+            let link: LinkBody<PosixTcpSocket> =
+                StreamFlow::with_buffers(near, 4096, TxRegion::heap(2, 2048)).into();
+            let link = link.waited_by_owner();
             let on = link.input_wait().expect("the owner's wait");
             let waits = crate::net::PosixWaits;
 

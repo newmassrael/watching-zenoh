@@ -46,7 +46,7 @@ use crate::ext_nodeid;
 /// forwarder treats `0` as "the inbound neighbour is the source". Delegates to
 /// the shared [`ext_nodeid::read_source`].
 pub fn read_declare_source(declare: &DeclareOwned) -> u16 {
-    ext_nodeid::read_source(declare.extensions.as_deref())
+    ext_nodeid::read_source(crate::held_list::HeldList::entries(&declare.extensions))
 }
 
 /// Set the routing-context source `node_id` on a Declare's `ext_nodeid`
@@ -97,7 +97,7 @@ mod tests {
         // zenoh stamps on every Declare. What this test gates is unchanged: no
         // ext_nodeid means self-originated, and the reader must not be confused
         // by a chain that exists but holds someone else's extension.
-        assert_eq!(d.extensions.as_ref().map(|e| e.len()), Some(1));
+        assert_eq!(d.extensions.as_option().map(|e| e.len()), Some(1));
         assert_eq!(read_declare_source(&d), 0);
     }
 
@@ -112,7 +112,7 @@ mod tests {
     fn nodeid_header_is_id_mandatory_z64_terminal() {
         let mut d = declare_sub();
         set_declare_source(&mut d, 7).unwrap();
-        let exts = d.extensions.as_ref().expect("ext present after set");
+        let exts = d.extensions.as_option().expect("ext present after set");
         assert_eq!(exts.len(), 2, "the builder's ext_qos, then the nodeid");
         // 0x03 (id) | 0x10 (M) | 0x20 (Z64), Z clear (last entry).
         assert_eq!(exts[1].header, 0x33);
@@ -129,7 +129,7 @@ mod tests {
         // R311y801 — the nodeid entry is dropped, the builder's ext_qos stays,
         // so the chain (and the header Z bit) survive. Removing one ext must
         // not silently take the rest of the chain with it.
-        assert_eq!(d.extensions.as_ref().map(|e| e.len()), Some(1));
+        assert_eq!(d.extensions.as_option().map(|e| e.len()), Some(1));
         assert_eq!(
             crate::declare_ext_qos::read_declare_qos(&d),
             crate::declare_ext_qos::QOS_DECLARE,
@@ -147,7 +147,7 @@ mod tests {
         set_declare_source(&mut d, 7).unwrap();
         set_declare_source(&mut d, 9).unwrap();
         assert_eq!(read_declare_source(&d), 9);
-        let exts = d.extensions.as_ref().expect("ext present");
+        let exts = d.extensions.as_option().expect("ext present");
         assert_eq!(exts.len(), 2, "replaced, not duplicated (ext_qos + nodeid)");
     }
 
@@ -155,11 +155,11 @@ mod tests {
     fn coexists_with_another_ext_and_fixes_chain_z_bits() {
         let mut d = declare_sub();
         // Seed a pre-existing (non-nodeid) extension.
-        d.extensions = Some(crate::held_list::one_entry(other_ext()));
+        d.extensions = Some(crate::held_list::one_entry(other_ext())).into();
         d.header |= MESSAGE_FLAG_Z;
 
         set_declare_source(&mut d, 7).unwrap();
-        let exts = d.extensions.as_ref().expect("chain present");
+        let exts = d.extensions.as_option().expect("chain present");
         assert_eq!(exts.len(), 2, "other ext kept, nodeid appended");
         // The non-last entry carries the continuation bit; nodeid terminates.
         assert_eq!(exts[0].header, 0x01 | EXT_ENC_Z64 | EXT_FLAG_Z);
@@ -168,7 +168,7 @@ mod tests {
 
         // Removing the nodeid leaves the other ext as a terminal entry.
         set_declare_source(&mut d, 0).unwrap();
-        let exts = d.extensions.as_ref().expect("other ext remains");
+        let exts = d.extensions.as_option().expect("other ext remains");
         assert_eq!(exts.len(), 1);
         assert_eq!(exts[0].header, 0x01 | EXT_ENC_Z64, "Z bit cleared (last)");
         assert_eq!(

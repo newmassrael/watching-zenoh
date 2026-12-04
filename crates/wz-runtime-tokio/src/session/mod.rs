@@ -231,9 +231,9 @@ use crate::keyexpr_canon::OutboundKeyexprError;
 use crate::locality::Locality;
 use crate::observer::ApplicationLayerObserver;
 use crate::pubsub::SubscriptionId;
-// R311gb-2b — the subscriber registry now delivers `&dyn SampleView`
+// R311gb-2b — the subscriber registry now delivers `&SampleRef<'_>`
 // (the sink seam accessor contract) rather than the owned `&Sample`.
-use crate::sink::SampleView;
+use crate::sink::SampleRef;
 // R311mn (B2) — `QueryableId` names a queryable-plane id used only by the
 // `transport-unicast`-gated `queryable` submodule (via `use super::*`) and
 // the gated query loopback; gate it so the multicast-only build does not see
@@ -254,7 +254,7 @@ use crate::query_sink::{QueryRef, ReplyOut};
 // R311s — `crate::reply` is type-ungated; `ReplyHandle` is the inner
 // success value of [`Session::query`]'s `Result<ReplyHandle, ...>` and is
 // used unconditionally. R311gb-3c — the z_get `on_reply` callback now
-// dispatches through the `ReplyView` accessor contract (`&dyn ReplyView`,
+// is handed the reply's record (`&ReplyRef<'_>`,
 // also unconditional — the signatures are type-ungated), not the owned
 // `&InboundReply`. `InboundReply` is now named only on the
 // `query-queryable` loopback path (the `QueryReply -> InboundReply`
@@ -274,13 +274,13 @@ use crate::query_sink::{QueryRef, ReplyOut};
 use crate::reply::InboundReply;
 // R311mn (B2) — `ReplyHandle` is the success value of the
 // `transport-unicast`-gated `query{,_aliased,_aliased_auto}` methods (and is
-// re-exported into the gated `querier` submodule); `ReplyView` is the z_get
+// re-exported into the gated `querier` submodule); `ReplyRef` is the z_get
 // reply seam those same gated methods + `liveliness_get` consume. Both are
 // unused in a multicast-only build, so they follow `transport-unicast`.
 #[cfg(feature = "transport-unicast")]
 use crate::reply::ReplyHandle;
 #[cfg(feature = "transport-unicast")]
-use crate::reply_sink::ReplyView;
+use crate::reply_sink::ReplyRef;
 // R311nb (Level B, B5b-2b tail) — import each `Sample` metadata-hint enum to
 // exactly where it has a consumer so every feature subset stays unused-import
 // clean after the publish convergence:
@@ -308,8 +308,8 @@ use crate::sample::TimestampHint;
 // itself: their gates are not this one, and a test build without `query-queryable` lost them here.
 #[cfg(all(feature = "transport-unicast", feature = "query-queryable"))]
 use crate::sample::{EncodingHint, SourceInfo};
-// R311gb-2b / R311nb — `declare_subscriber` takes `impl FnMut(&dyn
-// SampleView)` and the `pubsub-allow-loop` loopback assembly
+// R311gb-2b / R311nb — `declare_subscriber` takes `impl FnMut(&SampleRef<'_>)`
+// and the `pubsub-allow-loop` loopback assembly
 // (`build_loopback_sample`) moved to `publish_common` (importing `Sample`
 // itself), so the only remaining mod.rs consumer of the owned `Sample` type
 // is the `cfg(test)` module (via `super::*`); `subscriber.rs` names it by the
@@ -593,7 +593,7 @@ mod subscriber;
 /// sample as it is offered, in the dispatch that offers it and before its callback is handed the
 /// sample: called under the observer's lock, so it does no more than note the sample.
 #[cfg(feature = "transport-unicast")]
-pub type OfferWatch = Arc<dyn Fn(&dyn wz_session_core::sink::SampleView) + Send + Sync>;
+pub type OfferWatch = Arc<dyn Fn(&wz_session_core::sink::SampleRef<'_>) + Send + Sync>;
 // R311nf — the per-session transport TYPESTATE (was the R311mm `SessionTransport`
 // runtime sum). Internal module; the public surface is re-exported below.
 mod transport;
@@ -687,7 +687,8 @@ pub enum LocalDeliveryDrain {
 /// other declarations and the final (`vendor/zenoh-pico/src/session/interest.c` @
 /// `ret = _z_interest_send_decl_resource(zn, id, NULL, restr_key_opt);`); the session sends it
 /// from the hook that runs after the JOIN the interest asked for, ahead of the observer's. The
-/// rule is the session core's (`GroupKeyexprAnswers`); this is its lock.
+/// rule is the session core's (`GroupKeyexprAnswers`), and this engine is its one user: the
+/// cooperative engine's group answers from its session table (`CoopTables`). This is its lock.
 #[cfg(all(
     feature = "transport-multicast",
     feature = "codec-push",
@@ -2348,7 +2349,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
                             wz_session_core::pubsub::LocalSubscribers::local_publish(
                                 &mut *app.subscribers,
                                 &mut (),
-                                &sample,
+                                &sample.record(),
                             )
                         })
                     });
@@ -3648,7 +3649,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
                 observer.with_parts(|app, face| {
                     let subscribers = &*app.subscribers;
                     app.remote_subscribers
-                        .reevaluate_matching(&*face.remote_subscribers, &|c| {
+                        .reevaluate_matching(face.remote_subscribers.shared(), &|c| {
                             c.matches_local(subscribers)
                         });
                 });
@@ -4402,7 +4403,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
         &self,
         keyexpr: impl Into<String>,
         options: SubscribeOptions,
-        callback: impl FnMut(&dyn SampleView) + Send + 'static,
+        callback: impl FnMut(&SampleRef<'_>) + Send + 'static,
     ) -> Result<Subscriber<R>, RegisterError> {
         let keyexpr_string = keyexpr.into();
         let (id, callback) =
@@ -5140,7 +5141,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                 wz_session_core::pubsub::LocalSubscribers::local_publish(
                     &mut *app.subscribers,
                     &mut (),
-                    &sample,
+                    &sample.record(),
                 )
             })
         });
@@ -5776,7 +5777,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                         wz_session_core::pubsub::LocalSubscribers::local_publish(
                             &mut *app.subscribers,
                             &mut (),
-                            &sample,
+                            &sample.record(),
                         )
                     })
                 });
@@ -5938,13 +5939,13 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         };
         match self
             .actions()
-            .try_send_network_message_qos(msg, reliable, express, priority)
+            .try_send_network_message_qos(&msg, reliable, express, priority)
         {
             Ok(()) => Ok(WireProbe::Queued),
-            Err(Unsent::NoRoom(_)) => Ok(WireProbe::NoRoom),
-            // The message is returned whole and already past the policy and the namespace, so it
-            // goes to the floor of the send, which waits, and not through the stages again.
-            Err(Unsent::Chain(msg)) => Ok(self
+            Err(Unsent::NoRoom) => Ok(WireProbe::NoRoom),
+            // The message is still this call's and already past the policy and the namespace, so
+            // it goes to the floor of the send, which waits, and not through the stages again.
+            Err(Unsent::Chain) => Ok(self
                 .actions()
                 .send_network_message_qos(msg, reliable, express, priority)
                 .map(|()| WireProbe::Queued)?),
@@ -6354,7 +6355,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
     #[cfg(any(feature = "query-get", feature = "liveliness-get"))]
     fn deferred_reply_sink(
         &self,
-        on_reply: impl FnMut(&dyn ReplyView) + Send + 'static,
+        on_reply: impl FnMut(&ReplyRef<'_>) + Send + 'static,
         on_final: impl FnMut(wz_session_core::wire_id::RequestId) + Send + 'static,
         told: wz_session_core::reply_sink::DeadlineTold,
     ) -> crate::reply_sink::BoxedReplySink {
@@ -6365,15 +6366,15 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
             ));
         let queue = self.fires.clone();
         let cell_for_reply = cell.clone();
-        let staged_reply = move |view: &dyn ReplyView| {
+        let staged_reply = move |view: &ReplyRef<'_>| {
             // Owned copy — a deferred fire outlives the dispatch borrow. The
-            // projection is the wz-session-core SSOT (InboundReply::from_view),
+            // projection is the wz-session-core SSOT (InboundReply::from_record),
             // so the attachment / encoding side-bands (A8b) thread through
             // here without this duplicating the per-arm projection.
-            let owned = InboundReply::from_view(view);
+            let owned = InboundReply::from_record(view);
             cell_for_reply.stage(&queue, move |sink| {
                 use crate::reply_sink::ReplySink as _;
-                sink.on_reply(&owned)
+                sink.on_reply(&owned.record())
             });
         };
         let queue = self.fires.clone();
@@ -6488,7 +6489,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         &self,
         keyexpr: &str,
         opts: QueryOptions,
-        on_reply: impl FnMut(&dyn ReplyView) + Send + 'static,
+        on_reply: impl FnMut(&ReplyRef<'_>) + Send + 'static,
         on_final: impl FnMut(wz_session_core::wire_id::RequestId) + Send + 'static,
     ) -> Result<ReplyHandle, QueryAliasError> {
         self.query_via(
@@ -6517,7 +6518,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         keyexpr: &str,
         mut opts: QueryOptions,
         value: &wz_session_core::extshm::ShmSendHandle,
-        on_reply: impl FnMut(&dyn ReplyView) + Send + 'static,
+        on_reply: impl FnMut(&ReplyRef<'_>) + Send + 'static,
         on_final: impl FnMut(wz_session_core::wire_id::RequestId) + Send + 'static,
     ) -> Result<ReplyHandle, QueryAliasError> {
         Self::adopt_shm_value(&mut opts, value);
@@ -6544,7 +6545,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         selector: QuerySelector<'_>,
         opts: QueryOptions,
         shm_value: Option<ShmValueRef<'_>>,
-        on_reply: impl FnMut(&dyn ReplyView) + Send + 'static,
+        on_reply: impl FnMut(&ReplyRef<'_>) + Send + 'static,
         on_final: impl FnMut(wz_session_core::wire_id::RequestId) + Send + 'static,
     ) -> Result<ReplyHandle, QueryAliasError> {
         #[cfg(not(feature = "query-get"))]
@@ -6631,11 +6632,11 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
             // still orders the replies by the timestamp and only the result is shown without it.
             let mut on_reply = on_reply;
             let expose_timestamp = opts.expose_timestamp_by(&self.policy);
-            let on_reply = move |reply: &dyn ReplyView| {
+            let on_reply = move |reply: &ReplyRef<'_>| {
                 if expose_timestamp {
                     on_reply(reply);
                 } else {
-                    on_reply(&wz_session_core::timestamp_visibility::HiddenReplyTimestamp(reply));
+                    on_reply(&reply.without_timestamp());
                 }
             };
             let sink = wz_session_core::reply_sink::ConsolidatingSink::new(
@@ -6913,7 +6914,10 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
                         wz_session_core::reply_stage::ReplyStaging::drain_staged(&mut replies)
                     {
                         let inbound: InboundReply = reply.into();
-                        observer.face().replies.deliver_local_reply(&inbound);
+                        observer
+                            .face()
+                            .replies
+                            .deliver_local_reply(&inbound.record());
                     }
                 });
             }
@@ -7172,7 +7176,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         inline_suffix: Option<&str>,
         loopback_keyexpr: &str,
         opts: QueryOptions,
-        on_reply: impl FnMut(&dyn ReplyView) + Send + 'static,
+        on_reply: impl FnMut(&ReplyRef<'_>) + Send + 'static,
         on_final: impl FnMut(wz_session_core::wire_id::RequestId) + Send + 'static,
     ) -> Result<ReplyHandle, QueryAliasError> {
         self.query_via(
@@ -7220,7 +7224,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         mapping_id: wz_session_core::wire_id::ExprId,
         inline_suffix: Option<&str>,
         opts: QueryOptions,
-        on_reply: impl FnMut(&dyn ReplyView) + Send + 'static,
+        on_reply: impl FnMut(&ReplyRef<'_>) + Send + 'static,
         on_final: impl FnMut(wz_session_core::wire_id::RequestId) + Send + 'static,
     ) -> Result<ReplyHandle, QueryAliasError> {
         self.query_aliased_auto_via(mapping_id, inline_suffix, opts, None, on_reply, on_final)
@@ -7238,7 +7242,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         inline_suffix: Option<&str>,
         mut opts: QueryOptions,
         value: &wz_session_core::extshm::ShmSendHandle,
-        on_reply: impl FnMut(&dyn ReplyView) + Send + 'static,
+        on_reply: impl FnMut(&ReplyRef<'_>) + Send + 'static,
         on_final: impl FnMut(wz_session_core::wire_id::RequestId) + Send + 'static,
     ) -> Result<ReplyHandle, QueryAliasError> {
         Self::adopt_shm_value(&mut opts, value);
@@ -7260,7 +7264,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         inline_suffix: Option<&str>,
         opts: QueryOptions,
         shm_value: Option<ShmValueRef<'_>>,
-        on_reply: impl FnMut(&dyn ReplyView) + Send + 'static,
+        on_reply: impl FnMut(&ReplyRef<'_>) + Send + 'static,
         on_final: impl FnMut(wz_session_core::wire_id::RequestId) + Send + 'static,
     ) -> Result<ReplyHandle, QueryAliasError> {
         #[cfg(not(feature = "query-get"))]
@@ -7654,7 +7658,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         mapping_id: wz_session_core::wire_id::ExprId,
         inline_suffix: Option<&str>,
         options: SubscribeOptions,
-        callback: impl FnMut(&dyn SampleView) + Send + 'static,
+        callback: impl FnMut(&SampleRef<'_>) + Send + 'static,
     ) -> Result<Subscriber<R>, SubscribeAliasError>
     where
         // R311ou — same honest bound as the literal `declare_subscriber` it
@@ -7689,7 +7693,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         mapping_id: wz_session_core::wire_id::ExprId,
         inline_suffix: Option<&str>,
         options: SubscribeOptions,
-        callback: impl Fn(&dyn SampleView) + Send + Sync + 'static,
+        callback: impl Fn(&SampleRef<'_>) + Send + Sync + 'static,
     ) -> Result<Subscriber<R>, SubscribeAliasError>
     where
         wz_session_core::session_actions::SessionLinkActions<R, T>: Send + Sync,
@@ -7859,7 +7863,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                     observer.with_parts(|app, face| {
                         let queryables = &*app.queryables;
                         app.remote_queryables
-                            .reevaluate_matching(&*face.remote_queryables, &|c| {
+                            .reevaluate_matching(face.remote_queryables.shared(), &|c| {
                                 c.matches_local(queryables)
                             });
                     });
@@ -8719,7 +8723,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
     /// same reason.
     ///
     /// `project` runs ON the drive loop and must stay cheap: it exists because
-    /// [`SampleView`] is a borrowed view and wz has no owned `Sample`, so the
+    /// [`SampleRef`] borrows the frame, so the
     /// caller says what to keep rather than this seam inventing a type for it.
     ///
     /// ⚠ The waiting happens in [`Self::drain_buffered`], which a drive loop
@@ -8747,7 +8751,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
     >
     where
         I: Send + 'static,
-        P: FnMut(&dyn SampleView) -> I + Send + 'static,
+        P: FnMut(&SampleRef<'_>) -> I + Send + 'static,
         wz_session_core::session_actions::SessionLinkActions<R, T>: Send + Sync,
         T: 'static,
         // R2708 (item 785) — the profile must offer the two SYNCHRONOUS things
@@ -8837,7 +8841,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         &self,
         keyexpr: impl Into<String>,
         options: SubscribeOptions,
-        callback: impl FnMut(&dyn SampleView) + Send + 'static,
+        callback: impl FnMut(&SampleRef<'_>) + Send + 'static,
     ) -> Result<Subscriber<R>, SubscribeError>
     where
         // R311ou — honest bound: a ROUTED subscriber's RAII `Drop` emits the
@@ -8872,7 +8876,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         &self,
         keyexpr: impl Into<String>,
         options: SubscribeOptions,
-        callback: impl Fn(&dyn SampleView) + Send + Sync + 'static,
+        callback: impl Fn(&SampleRef<'_>) + Send + Sync + 'static,
     ) -> Result<Subscriber<R>, SubscribeError>
     where
         wz_session_core::session_actions::SessionLinkActions<R, T>: Send + Sync,
@@ -8890,7 +8894,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         &self,
         keyexpr: impl Into<String>,
         options: SubscribeOptions,
-        callback: impl Fn(&dyn SampleView) + Send + Sync + 'static,
+        callback: impl Fn(&SampleRef<'_>) + Send + Sync + 'static,
     ) -> Result<SubscriberRow<R>, RegisterError> {
         let keyexpr = keyexpr.into();
         let (id, callback) =
@@ -8912,7 +8916,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         &self,
         keyexpr: impl Into<String>,
         options: SubscribeOptions,
-        callback: impl Fn(&dyn SampleView) + Send + Sync + 'static,
+        callback: impl Fn(&SampleRef<'_>) + Send + Sync + 'static,
         watch: OfferWatch,
     ) -> Result<SubscriberRow<R>, RegisterError> {
         let keyexpr = keyexpr.into();
@@ -9785,7 +9789,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             R::with_mutex_mut(&self.observer, |observer| {
                 observer.with_parts(|app, face| {
                     app.liveliness_subscribers.register(
-                        &*face.tokens,
+                        face.tokens.shared(),
                         interest_id,
                         &keyexpr_string,
                         history,
@@ -9989,7 +9993,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             R::with_mutex_mut(&self.observer, |observer| {
                 observer.with_parts(|app, face| {
                     app.liveliness_subscribers.register(
-                        &*face.tokens,
+                        face.tokens.shared(),
                         interest_id,
                         &resolved,
                         history,
@@ -10331,9 +10335,9 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
     /// invariant keeps this path lock-free.
     ///
     /// The item is [`InboundReply`], the owned retention form of the borrowed
-    /// `&dyn ReplyView` the callback sees, materialised through
-    /// `InboundReply::from_view`. That projection is LOSSLESS across the whole
-    /// accessor surface — payload, attachment, both encodings, `source_info`
+    /// `&ReplyRef<'_>` the callback sees, materialised through
+    /// `InboundReply::from_record`. That projection is LOSSLESS across the whole
+    /// record — payload, attachment, encoding, `source_info`
     /// and `timestamp` — so a receiver is not handed a narrower reply than a
     /// callback would have seen. The `Err` arm carries no attachment, stamp or
     /// source because its wire form has no slot for them, not because this
@@ -10395,9 +10399,9 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         let rid = self.liveliness_get(
             keyexpr,
             options,
-            move |view: &dyn wz_session_core::reply_sink::ReplyView| {
+            move |view: &wz_session_core::reply_sink::ReplyRef<'_>| {
                 // A closed receiver is not an error here; see the doc above.
-                let _ = tx.send(InboundReply::from_view(view));
+                let _ = tx.send(InboundReply::from_record(view));
             },
             // The final needs no body: the entry's removal is what closes the
             // channel, and taking the sender here would race the last replies.
@@ -10464,7 +10468,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         &self,
         keyexpr: impl Into<String>,
         options: LivelinessGetOptions,
-        on_reply: impl FnMut(&dyn ReplyView) + Send + 'static,
+        on_reply: impl FnMut(&ReplyRef<'_>) + Send + 'static,
         on_final: impl FnMut(wz_session_core::wire_id::RequestId) + Send + 'static,
     ) -> Result<u64, LivelinessGetError> {
         #[cfg(feature = "liveliness-get")]
@@ -10526,7 +10530,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                 == wz_session_core::reply_acceptance::ReplyKeyExpr::MatchingQuery)
                 .then(|| keyexpr_string.clone());
             let mut on_reply = on_reply;
-            let on_reply = move |reply: &dyn ReplyView| {
+            let on_reply = move |reply: &ReplyRef<'_>| {
                 if wz_session_core::reply_acceptance::admits_reply(gate.as_deref(), reply) {
                     on_reply(reply);
                 }

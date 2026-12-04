@@ -44,14 +44,14 @@ use wz_runtime_coop::session_drive::{
 use wz_runtime_coop::ClockSource;
 use wz_session_core::entropy::{EntropySource, EntropyUnavailable};
 use wz_session_core::limits::SessionLimits;
-use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome, RxFrame};
+use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome};
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::{SessionPolicy, SnResolution};
 use wz_session_core::query_sink::QueryRef;
 use wz_session_core::reliability::Reliability;
 use wz_session_core::session_init_params::{KeepAliveConf, LinkRxConf, SessionZid, TxQueueConf};
 use wz_session_core::session_timeouts::SessionTimeouts;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
 #[global_allocator]
@@ -149,8 +149,12 @@ impl BoxedLinkDriver for Fed {
 impl SessionDatagramLink for Fed {
     fn service(&self) {}
 
-    fn try_recv(&self) -> Option<RxFrame> {
-        self.0.borrow_mut().pop_front().map(RxFrame::new)
+    fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
+        let Some(datagram) = self.0.borrow_mut().pop_front() else {
+            return false;
+        };
+        f(&datagram);
+        true
     }
 }
 
@@ -212,8 +216,8 @@ fuzz_target!(|data: &[u8]| {
         None,
         EntityOrder::Subscriber {
             allowed_origin: Locality::Any,
-            sink: SubscriberSink::shared(|sample: &dyn SampleView| {
-                assert!(!sample.keyexpr().is_empty(), "a sample names its key");
+            sink: SubscriberSink::shared(|sample: &SampleRef<'_>| {
+                assert!(!sample.keyexpr.is_empty(), "a sample names its key");
             }),
         },
     );

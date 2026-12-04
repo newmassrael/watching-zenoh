@@ -199,6 +199,20 @@ south-subregions = ["alloc", "handshake-regions"]
 # name is on.
 handshake-regions = []
 
+# `lease-expiry-close`: a session whose peer's lease expired tells the peer so with a
+# Close(EXPIRED) before it lets the link go, as zenoh-pico's lease task does
+# (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `_z_unicast_transport_close(ztu, _Z_CLOSE_EXPIRED);`).
+# Off, the lease's expiry ends the link as a loss of it, with nothing on the wire, as zenoh's
+# receive task does: it returns an error at the expiry and the link is deleted unannounced
+# (`io/zenoh-transport/src/unicast/universal/link.rs` @
+# `bail!("{link}: expired after {} milliseconds", lease_tracker.timeout().as_millis());`).
+# Either way the session leaves `Established` through the same exit, its lease and keep-alive
+# stopped. Read by the session machine (`sources/session/session_fsm_unicast.scxml`) and the
+# proposed transport chart; off by default, as in zenoh's and zenoh-c's builds of the session
+# core, and turned on by the ABI crates through their capability of the same name
+# (deploy/wz-config.toml), which the zenoh-pico preset selects and the zenoh presets do not.
+lease-expiry-close = []
+
 # `ext-body-rules`: the rules of an extension chain's admission zenoh-pico's reader does not have
 # (contract switch C33, `ext_body_rules`): an entry of the reserved encoding refused, a timestamp
 # stack read, a zid held to an id, an undeclaration's suffix to UTF-8, a Query's schema to 255
@@ -260,10 +274,10 @@ shared-application-half = ["alloc", "link-sets"]
 link-sets = []
 
 # `link-peer`: the node at the far end of the link each message came over, as the link's handshake
-# named it, carried by the sample, query and reply views (`SampleView::link_peer`,
-# `QueryView::link_peer`, `ReplyView::link_peer`) for an engine that knows the face a message came
-# over to state it (`link_peer`, `SampleRef::with_link_peer`), and kept by a reply a consolidating
-# get holds. Without it no view carries one and neither a sample nor a held reply keeps room for it,
+# named it, carried by the sample, query and reply records (`SampleRef::link_peer`,
+# `QueryRef::link_peer`, `ReplyRef::link_peer`) for an engine that knows the face a message came
+# over to state it in the record's field, and kept by a reply a
+# consolidating get holds. Without it no message carries one and neither a sample nor a held reply keeps room for it,
 # as zenoh-pico's carry none. Off by default; named by the cooperative engine's `link-peer`, which
 # the pico ABI's capability of the same name selects.
 link-peer = []
@@ -314,6 +328,7 @@ alloc = [
     "sce-portable-bytes/alloc",
     "dep:hashbrown",
     "zeroize/alloc",
+    "dep:wz-heap",
 ]
 
 # `storage-profile` -- a STORAGE PROFILE is selected, so the session tier's modules
@@ -1699,6 +1714,8 @@ wz-link-cause = { path = "../wz-link-cause" }
 # or the critical section an image links. Without its default `std`: a host build's C ABI names it.
 wz-platform = { path = "../wz-platform", default-features = false, optional = true }
 wz-runtime-core = { path = "../wz-runtime-core" }
+# The heap's one body (`on_use::take_block` / `give_block` re-export it), under `alloc`.
+wz-heap = { path = "../wz-heap", optional = true }
 # Tier B reassembly — host runtime for the SCE-generated reassembly slot
 # statechart (`Engine<ReassemblySlotPolicy<A>>`). Optional, pulled only by
 # the `reassembly` feature. No feature is forced here: the std default

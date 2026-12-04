@@ -20,15 +20,16 @@
 //! deterministic decode/admission/fan logic is covered without a socket by
 //! the C1q `multicast_glue` unit tests.
 //!
-//! Gated on the data-plane feature union: the whole file is empty under
-//! the default set (no `transport-multicast`), so Layer C1's workspace
-//! test does not build it; the Layer M lane builds it with
-//! `--features transport-multicast` (codec-push / pubsub-put ride the
-//! default set).
+//! Gated on the data-plane feature union and the UDP link the group is
+//! joined over: the whole file is empty under the default set (no
+//! `transport-multicast`), so Layer C1's workspace test does not build it;
+//! the Layer M lane builds it with `--features transport-multicast`
+//! (codec-push / pubsub-put / transport-link-udp ride the default set).
 #![cfg(all(
     feature = "transport-multicast",
     feature = "codec-push",
-    feature = "pubsub-put"
+    feature = "pubsub-put",
+    feature = "transport-link-udp"
 ))]
 
 use std::net::{Ipv4Addr, SocketAddr};
@@ -159,8 +160,8 @@ async fn publisher_push_reaches_group_subscriber() {
         let fired = fired.clone();
         observer
             .subscribe(KEYEXPR, move |sample| {
-                assert_eq!(sample.keyexpr(), KEYEXPR);
-                assert_eq!(sample.payload(), PAYLOAD);
+                assert_eq!(sample.keyexpr, KEYEXPR);
+                assert_eq!(sample.payload, PAYLOAD);
                 fired.fetch_add(1, Ordering::SeqCst);
             })
             .expect("no quota is stated on this table");
@@ -267,8 +268,8 @@ async fn compressing_group_delivers_a_compressed_publish() {
         let expected = payload.clone();
         observer
             .subscribe(KEYEXPR, move |sample| {
-                assert_eq!(sample.keyexpr(), KEYEXPR);
-                assert_eq!(sample.payload(), &expected[..]);
+                assert_eq!(sample.keyexpr, KEYEXPR);
+                assert_eq!(sample.payload, &expected[..]);
                 fired.fetch_add(1, Ordering::SeqCst);
             })
             .expect("no quota is stated on this table");
@@ -380,8 +381,8 @@ async fn qos_group_publish_qos_reaches_subscriber() {
         let fired = fired.clone();
         observer_b
             .subscribe(KEYEXPR, move |sample| {
-                assert_eq!(sample.keyexpr(), KEYEXPR);
-                assert_eq!(sample.payload(), PAYLOAD);
+                assert_eq!(sample.keyexpr, KEYEXPR);
+                assert_eq!(sample.payload, PAYLOAD);
                 fired.fetch_add(1, Ordering::SeqCst);
             })
             .expect("no quota is stated on this table");
@@ -633,8 +634,8 @@ async fn oversize_put_fragments_and_reassembles_across_nodes() {
         let expect = payload.clone();
         observer
             .subscribe(FRAG_KEYEXPR, move |sample| {
-                assert_eq!(sample.keyexpr(), FRAG_KEYEXPR);
-                assert_eq!(sample.payload(), &expect[..]);
+                assert_eq!(sample.keyexpr, FRAG_KEYEXPR);
+                assert_eq!(sample.payload, &expect[..]);
                 fired.fetch_add(1, Ordering::SeqCst);
             })
             .expect("no quota is stated on this table");
@@ -757,8 +758,8 @@ async fn concurrent_peers_fragment_reassemble_in_isolation() {
         let delivered = delivered.clone();
         observer
             .subscribe(CONC_KEYEXPR, move |sample| {
-                assert_eq!(sample.keyexpr(), CONC_KEYEXPR);
-                delivered.lock().unwrap().push(sample.payload().to_vec());
+                assert_eq!(sample.keyexpr, CONC_KEYEXPR);
+                delivered.lock().unwrap().push(sample.payload.to_vec());
             })
             .expect("no quota is stated on this table");
     }
@@ -908,8 +909,8 @@ async fn router_egress_helper_reaches_group_subscriber() {
         let fired = fired.clone();
         observer
             .subscribe(KEYEXPR, move |sample| {
-                assert_eq!(sample.keyexpr(), KEYEXPR);
-                assert_eq!(sample.payload(), PAYLOAD);
+                assert_eq!(sample.keyexpr, KEYEXPR);
+                assert_eq!(sample.payload, PAYLOAD);
                 fired.fetch_add(1, Ordering::SeqCst);
             })
             .expect("no quota is stated on this table");

@@ -56,6 +56,7 @@ use wz_integration_tests::common::{
 use wz_integration_tests::wire_tap::{synthesise_pcap, tap_proxy, Recording, Side};
 use wz_session_core::declare_ext_qos::QOS_EXT_HEADER;
 use wz_session_core::ext_nodeid::read_z64_ext;
+use wz_session_core::held_list::HeldList;
 use wz_session_core::inbound::InboundFrame;
 use wz_session_core::network_message::{parse_frame_payload, NetworkMessage, WireStorage};
 use wz_session_core::passive::Direction;
@@ -102,7 +103,9 @@ struct Answers {
 fn reply_consolidation(body: &ResponseOwnedVariant<WireStorage>) -> Option<Option<u64>> {
     match body {
         ResponseOwnedVariant::CodecZenohReply(reply)
-        | ResponseOwnedVariant::Default { body: reply, .. } => Some(reply.consolidation),
+        | ResponseOwnedVariant::Default { body: reply, .. } => {
+            Some(reply.consolidation.as_option().copied())
+        }
         ResponseOwnedVariant::CodecZenohErr(_) => None,
     }
 }
@@ -114,7 +117,7 @@ fn reply_consolidation(body: &ResponseOwnedVariant<WireStorage>) -> Option<Optio
 /// presence is what makes the assertion about behaviour — under the shared
 /// omit-on-DEFAULT encode rule the two are the same fact.
 fn effective_qos<S: wz_codecs::ext_entry::ExtEntryStorage>(
-    exts: Option<&Vec<wz_codecs::ext_entry::ExtEntryOwned<S>>>,
+    exts: Option<&[wz_codecs::ext_entry::ExtEntryOwned<S>]>,
 ) -> QosLevel {
     read_z64_ext(exts, QOS_EXT_HEADER)
         .map(|v| QosLevel::from_raw(v as u8))
@@ -241,14 +244,14 @@ fn answers_on_the_answerer_half(recording: &Recording) -> Answers {
                 NetworkMessage::Response(r) => {
                     answers
                         .responses
-                        .push(effective_qos(r.extensions.as_deref()));
+                        .push(effective_qos(HeldList::entries(&r.extensions)));
                     if let Some(consolidation) = reply_consolidation(&r.body) {
                         answers.consolidations.push(consolidation);
                     }
                 }
-                NetworkMessage::ResponseFinal(f) => {
-                    answers.finals.push(effective_qos(f.extensions.as_deref()))
-                }
+                NetworkMessage::ResponseFinal(f) => answers
+                    .finals
+                    .push(effective_qos(HeldList::entries(&f.extensions))),
                 _ => {}
             }
         }

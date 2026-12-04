@@ -358,7 +358,7 @@ impl Departed {
         self.retractions_changed();
         let mut taken = false;
         faces.each_retracting(&mut |set| {
-            taken = set.peer.tokens.take_lost(&mut *news);
+            taken = set.peer.tokens_mut().take_lost(&mut *news);
             if !taken {
                 set.retracting = false;
             }
@@ -382,7 +382,7 @@ fn admit_to(
     tables: &mut super::CoopTables,
     get: PendingGetHandle,
     answers: GetKind,
-    reply: &dyn wz_session_core::reply_sink::ReplyView,
+    reply: &wz_session_core::reply_sink::ReplyRef<'_>,
 ) -> Option<GetCall> {
     match tables.admit_reply(get, answers, reply) {
         wz_session_core::session_tables::ReplyAdmitted::Passed(call) => call.map(GetCall::new),
@@ -621,7 +621,8 @@ pub(super) type FacePlace<Rec> = wz_session_core::face_table::FacePlace<RowHold,
 
 /// See the lent form: an allocation of its own for each place, made at its first face.
 #[cfg(wz_on_use)]
-pub(super) type FacePlaceStore<Rec> = wz_session_core::face_table::Allocated<FacePlace<Rec>>;
+pub(super) type FacePlaceStore<Rec> =
+    wz_session_core::face_table::Allocated<FacePlace<Rec>, { crate::arena::MAX_FACE_SETS }>;
 /// See the lent form: the array of places the build's region lays out (`placed`).
 #[cfg(not(wz_on_use))]
 pub(super) type FacePlaceStore<Rec> = wz_session_core::face_table::Strided<FacePlace<Rec>>;
@@ -886,7 +887,7 @@ impl OtherPeers for Others<'_> {
         criterion: &wz_session_core::declare::subscriber::PublisherCriterion,
     ) -> bool {
         self.0
-            .any(&mut |face| face.peer.remote_subscribers.has_matching_for(criterion))
+            .any(&mut |face| face.peer.remote_subscribers().has_matching_for(criterion))
     }
 
     // Without a querier or a queryable the faces hold no queryable a peer declared, and the
@@ -894,7 +895,7 @@ impl OtherPeers for Others<'_> {
     #[cfg(any(feature = "query", feature = "queryable"))]
     fn answers(&self, criterion: &wz_session_core::declare::queryable::QuerierCriterion) -> bool {
         self.0
-            .any(&mut |face| face.peer.remote_queryables.has_matching_for(criterion))
+            .any(&mut |face| face.peer.remote_queryables().has_matching_for(criterion))
     }
 }
 
@@ -923,16 +924,16 @@ fn others_of(_others: &dyn OtherSets) -> OtherFaces<'_> {
 
 // What builds each face's set where its record lies, in each form of the session's tables.
 mod sets;
-// The registry's and each set's descriptions, read by the forms that lay their tables out at the
-// open: the region's and the plan's.
+// What lays out a face's set at the open: its description, which a plan walks where faces come and
+// go, and the rows a region keeps for its one face's set.
 #[cfg(not(wz_on_use))]
 mod described;
 // What the arena's plan counts of the registry and of a set, by the part of its report: the lines
 // of the same descriptions the open walks.
 #[cfg(wz_face_spans)]
 pub(crate) use described::set_peer_bytes;
-// The registry made by value, its tables counted at the open, where they take their memory at
-// their first row.
+// The registry's application half counted where the image holds it and what builds the faces'
+// sets, their tables counted at the open, where they take their memory at their first row.
 #[cfg(wz_on_use)]
 mod counted;
 #[cfg(not(wz_on_use))]
@@ -1058,16 +1059,6 @@ pub(super) type App = SlotObserverOf<CoopSinks, RowPolicy, NoWatch>;
 /// follow it in the dropping crate, so the tables are held in `ManuallyDrop`.
 pub(super) struct AppHold {
     app: ManuallyDrop<App>,
-}
-
-impl AppHold {
-    /// The hold of `app`, made by value.
-    #[cfg(wz_on_use)]
-    pub(super) fn new(app: App) -> Self {
-        Self {
-            app: ManuallyDrop::new(app),
-        }
-    }
 }
 
 impl core::ops::Deref for AppHold {
@@ -1202,11 +1193,11 @@ fn faces_declare(faces: &dyn FaceSets, plane: Plane, keyexpr: &str) -> bool {
 /// as [`faces_declare`] asks each face.
 fn face_declares(face: &FaceRow, plane: Plane, keyexpr: &str) -> bool {
     match plane {
-        Plane::Subscribers => face.peer.remote_subscribers.has_matching(keyexpr),
+        Plane::Subscribers => face.peer.remote_subscribers().has_matching(keyexpr),
         #[cfg(any(feature = "query", feature = "queryable"))]
         Plane::Queryables { complete_required } => face
             .peer
-            .remote_queryables
+            .remote_queryables()
             .answers_query(keyexpr, complete_required),
         // A build without a querier or a queryable holds no queryable a peer declared.
         #[cfg(not(any(feature = "query", feature = "queryable")))]
@@ -1315,7 +1306,7 @@ pub(super) fn in_place_fallbacks(
 ) -> wz_session_core::pubsub::InPlaceFallbacks {
     let mut sum = wz_session_core::pubsub::InPlaceFallbacks::default();
     faces.each(&mut |_, face| {
-        sum = core::mem::take(&mut sum).plus(face.peer.subscribers.in_place_fallbacks());
+        sum = core::mem::take(&mut sum).plus(face.peer.subscribers().in_place_fallbacks());
     });
     sum
 }
@@ -1389,7 +1380,7 @@ impl Departed {
 fn declarations_final(faces: &dyn FaceSets, face: HeldFace) -> bool {
     faces
         .set(face)
-        .is_some_and(|face| face.peer.remote_subscribers.initial_declarations_final())
+        .is_some_and(|face| face.peer.remote_subscribers().initial_declarations_final())
 }
 
 /// The row of the image's allowance the session found for face `face`'s peer
@@ -1400,7 +1391,7 @@ pub(super) fn peer_class(
     faces: &dyn FaceSets,
     face: HeldFace,
 ) -> Option<wz_session_core::key_gate::ClassId> {
-    faces.set(face)?.peer.subscribers.class()
+    faces.set(face)?.peer.subscribers().class()
 }
 
 /// The link of face `face`'s peer, which a row hears its messages through only when its links
@@ -1503,7 +1494,7 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
         {
             let face = self.state.faces.held(id);
             if let Some(set) = self.state.faces.set_mut(face) {
-                set.peer.subscribers.forget_interests();
+                set.peer.subscribers_mut().forget_interests();
             }
         }
         #[cfg(feature = "query")]
@@ -1642,7 +1633,7 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
         };
         let link = super::link_sets::face_link(set);
         let burst = sink.begin_burst();
-        set.peer.subscribers.take_link_interest(
+        set.peer.subscribers_mut().take_link_interest(
             &mut app.tables,
             interest,
             record.sender(),
@@ -1663,9 +1654,9 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
         query: &wz_session_core::wire::parts::QueryOwned,
         replies: &mut wz_session_core::reply_stage::ReplyStage<S>,
     ) -> usize {
-        let (_, queryables) = self.state.app.tables.queries_mut();
+        let (_, mut queryables) = self.state.app.tables.queries_mut();
         wz_session_core::query::ask_local_queryables(
-            queryables,
+            &mut queryables,
             &mut self.state.delivery,
             envelope,
             keyexpr,
@@ -1759,10 +1750,11 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
             face,
             false,
         ) {
-            Some(set) => set
-                .peer
-                .subscribers
-                .lend_in_place(&self.state.app.tables, record, room),
+            Some(set) => {
+                let peer = &mut set.peer;
+                peer.subscribers_mut()
+                    .lend_in_place(&self.state.app.tables, record, room)
+            }
             None => Ok(None),
         }
     }
@@ -1796,10 +1788,15 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
             return Ok(None);
         };
         let own = wz_session_core::pubsub::LocalSubscribers::own_space(&app.tables);
-        let spaces = face.peer.subscribers.mapping_spaces_over(own);
-        face.peer
-            .queries
-            .pin_request_in_place(record, spaces, room, finals)
+        // The aliases are read and the queries written in one lend of the peer's tables, so the
+        // spaces the pinned query keeps borrow only the aliases.
+        let wz_session_core::peer_tables::PeerTablesMut {
+            subscribers,
+            queries,
+            ..
+        } = face.peer.views_mut();
+        let spaces = subscribers.into_shared().mapping_spaces_over(own);
+        queries.pin_request_in_place(record, spaces, room, finals)
     }
 
     /// The peer token of the Declare of face `face` that `record` lends, read over the frame and
@@ -1835,9 +1832,14 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
             return TokenLent::Nothing;
         };
         let own = wz_session_core::pubsub::LocalSubscribers::own_space(&app.tables);
-        let spaces = face
-            .peer
-            .subscribers
+        // The aliases are read and the tokens written in one lend of the peer's tables.
+        let wz_session_core::peer_tables::PeerTablesMut {
+            subscribers,
+            mut tokens,
+            ..
+        } = face.peer.views_mut();
+        let spaces = subscribers
+            .into_shared()
             .mapping_spaces_over(own)
             .from_sender(record.sender());
         // An alive token answering a pending liveliness get is that get's alone; a token whose
@@ -1858,16 +1860,17 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
             if let Some(interest_id) = claimed {
                 return TokenLent::Token(interest_id);
             }
-            if declare.interest_id.is_some_and(pending) {
+            if declare
+                .interest_id
+                .as_option()
+                .copied()
+                .is_some_and(pending)
+            {
                 return TokenLent::Nothing;
             }
         }
-        let told = face.peer.tokens.take_token_view(
-            &declare.body,
-            spaces,
-            declare.interest_id.is_some(),
-            news,
-        );
+        let told =
+            tokens.take_token_view(&declare.body, spaces, declare.interest_id.is_some(), news);
         if told {
             TokenLent::News
         } else {
@@ -1891,8 +1894,8 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
             face,
             false,
         )?;
-        set.peer
-            .subscribers
+        let peer = &mut set.peer;
+        peer.subscribers_mut()
             .project_in_place(&self.state.app.tables, record)
     }
 
@@ -1929,7 +1932,7 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
                     wz_session_core::pubsub::LocalSubscribers::own_space(&self.state.app.tables);
                 let spaces = set
                     .peer
-                    .subscribers
+                    .subscribers()
                     .mapping_spaces_over(own)
                     .from_sender(record.sender());
                 wz_session_core::reply::lend_response(response, spaces, room)
@@ -1958,7 +1961,7 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
         let own = wz_session_core::pubsub::LocalSubscribers::own_space(&self.state.app.tables);
         let spaces = set
             .peer
-            .subscribers
+            .subscribers()
             .mapping_spaces_over(own)
             .from_sender(record.sender());
         set.replies.project_response(response, spaces)
@@ -1974,7 +1977,7 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
     pub(super) fn admit_reply(
         &mut self,
         face: HeldFace,
-        reply: &dyn wz_session_core::reply_sink::ReplyView,
+        reply: &wz_session_core::reply_sink::ReplyRef<'_>,
     ) -> Option<GetCall> {
         let set = face_set(
             #[cfg(all(test, feature = "std"))]
@@ -1990,7 +1993,7 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
             return None;
         }
         // The handle is read off the id, the row looked at by the admission alone.
-        let get = wz_session_core::session_tables::get_of_request(reply.rid())?;
+        let get = wz_session_core::session_tables::get_of_request(reply.rid)?;
         admit_to(&mut self.state.app.tables, get, GetKind::Query, reply)
     }
 
@@ -1999,12 +2002,12 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
     #[cfg(feature = "local-queryable")]
     pub(super) fn admit_local_reply(
         &mut self,
-        reply: &dyn wz_session_core::reply_sink::ReplyView,
+        reply: &wz_session_core::reply_sink::ReplyRef<'_>,
     ) -> Option<GetCall> {
         if !self.state.gets.admits_key(reply) {
             return None;
         }
-        let get = own_get_of(&self.state.app.tables, reply.rid())?;
+        let get = own_get_of(&self.state.app.tables, reply.rid)?;
         admit_to(&mut self.state.app.tables, get, GetKind::Query, reply)
     }
 
@@ -2043,8 +2046,14 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
             false,
         )?;
         let own = wz_session_core::pubsub::LocalSubscribers::own_space(&self.state.app.tables);
-        let spaces = set.peer.subscribers.mapping_spaces_over(own);
-        set.peer.queries.pin_request(request, spaces, room, finals)
+        // As `Self::pin_request`: one lend of the peer's tables, read and written apart.
+        let wz_session_core::peer_tables::PeerTablesMut {
+            subscribers,
+            queries,
+            ..
+        } = set.peer.views_mut();
+        let spaces = subscribers.into_shared().mapping_spaces_over(own);
+        queries.pin_request(request, spaces, room, finals)
     }
 
     /// A member's Interest of the group whose face is `face`, lent where its frame lies
@@ -2096,11 +2105,11 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
             tokens: body.to(),
             key: None,
         };
-        if let Some(wire) = &body.keyexpr {
+        if let Some(wire) = body.keyexpr.as_option() {
             let own = wz_session_core::pubsub::LocalSubscribers::own_space(tables);
             let spaces = set
                 .peer
-                .subscribers
+                .subscribers()
                 .mapping_spaces_over(own)
                 .from_sender(record.sender());
             match wz_session_core::wireexpr_resolve::resolve_wireexpr_viewed(
@@ -2125,7 +2134,7 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
         &mut self,
         face: HeldFace,
         interest_id: u64,
-        reply: &dyn wz_session_core::reply_sink::ReplyView,
+        reply: &wz_session_core::reply_sink::ReplyRef<'_>,
     ) -> Option<GetCall> {
         face_set(
             #[cfg(all(test, feature = "std"))]
@@ -2187,7 +2196,7 @@ pub(super) fn next_history_token<'a>(
         if let Some(set) = admitted {
             if let Some((token, key)) =
                 set.peer
-                    .tokens
+                    .tokens()
                     .next_known_token(app.tables.liveliness_subscribers(), id, after)
             {
                 let next = HistoryCursor {
@@ -2357,9 +2366,19 @@ pub(super) mod test_faces {
     /// an on-use face that went keeping its place builds its state over (`counted`).
     #[cfg(all(wz_on_use, feature = "std", feature = "liveliness", feature = "listen"))]
     pub(in crate::engine) fn faces_of(sets: Sets) -> FaceTable<()> {
-        let store = wz_session_core::face_table::Allocated::counted(sets.face_places())
-            .expect("the host has the memory");
-        FaceTable::made_by(store, sets)
+        let places = sets.face_places();
+        let mut table = MaybeUninit::<FaceTable<()>>::uninit();
+        // SAFETY: the place is this frame's alone, a whole table's and aligned for one; written
+        // whole, it is read out once.
+        unsafe {
+            sets.write_face_table(
+                core::ptr::NonNull::from(&mut table).cast::<FaceTable<()>>(),
+                places,
+                #[cfg(feature = "group")]
+                GROUP_PEERS,
+            );
+            table.assume_init()
+        }
     }
 
     /// Face `id` at the free place `at` of `state`'s table of faces, its row made by `state`'s sets
@@ -2994,10 +3013,11 @@ mod tests {
 
         let peer = &mut set.peer;
         let declare = build_declare_subscriber(sub, 0, Some(key)).expect("a declaration");
+        let views = peer.views_mut();
         app.remote_subscribers.dispatch_declare(
-            &mut peer.remote_subscribers,
+            views.remote_subscribers,
             &declare.body,
-            peer.subscribers.mapping_spaces(),
+            views.subscribers.shared().mapping_spaces(),
         );
     }
 
@@ -3200,10 +3220,10 @@ mod tests {
             declare_on(&mut held.state.app, faces.of(id), 1, key);
             let peer = &faces.of(id).peer;
             assert!(
-                peer.remote_subscribers.has_matching(key),
+                peer.remote_subscribers().has_matching(key),
                 "face {id}: its peer's subscriber is held"
             );
-            assert_eq!(peer.remote_subscribers.refusals(), 0, "face {id}");
+            assert_eq!(peer.remote_subscribers().refusals(), 0, "face {id}");
             assert_eq!(
                 held.state.keys.counts().used,
                 (held_before + 1) * block,
@@ -3287,15 +3307,19 @@ mod tests {
                 let key = std::format!("demo/{id}/{token}");
                 let declare = build_declare_token(token, 0, Some(&key)).expect("a declaration");
                 let (_, subscribers) = held.state.app.tables.liveliness_mut();
-                peer.tokens.dispatch_declare_historical(
+                peer.tokens_mut().dispatch_declare_historical(
                     subscribers,
                     delivery,
                     &declare.body,
-                    peer.subscribers.mapping_spaces(),
+                    peer.subscribers().mapping_spaces(),
                     false,
                 );
             }
-            assert_eq!(peer.tokens.count(), 2, "face {id} holds its peer's tokens");
+            assert_eq!(
+                peer.tokens().count(),
+                2,
+                "face {id} holds its peer's tokens"
+            );
         }
         let tokens_used =
             |made: &Sets| made.source.pool_counts().expect("shared pools").tokens.used;
@@ -3375,7 +3399,7 @@ mod tests {
         let next = add_in(&mut held.state, 7).expect("the place a face left");
         assert_eq!(next.at(), 1, "the first place a face left");
         assert_eq!(
-            row_in(&mut held.state.faces, 7).peer.tokens.count(),
+            row_in(&mut held.state.faces, 7).peer.tokens().count(),
             0,
             "the face that comes holds none of the tokens retracted"
         );
@@ -3405,7 +3429,7 @@ mod tests {
             let mut hand = Dispatch::over(&mut held.state);
             hand.with_face(face, false, &mut |_, _, _, _, others| {
                 let has = |key: &str| {
-                    others.any(&mut |set| set.peer.remote_subscribers.has_matching(key))
+                    others.any(&mut |set| set.peer.remote_subscribers().has_matching(key))
                 };
                 seen = Some([has("demo/dial"), has("demo/5"), has("demo/6")]);
             });
@@ -3659,9 +3683,9 @@ mod tests {
         let face = faces
             .add(held.state.faces.maker_mut(), 5)
             .expect("a free place");
-        let quota = |set: &FaceRow| set.peer.subscribers.alias_quota().get();
+        let quota = |set: &FaceRow| set.peer.subscribers().alias_quota().get();
         let one_peer = quota(&*faces.of(5));
-        faces.of(5).peer.subscribers.limit_aliases_to(fewer);
+        faces.of(5).peer.subscribers_mut().limit_aliases_to(fewer);
         assert_eq!(quota(&*faces.of(5)), Quota::at_most(2), "CONTROL");
         faces
             .of(5)

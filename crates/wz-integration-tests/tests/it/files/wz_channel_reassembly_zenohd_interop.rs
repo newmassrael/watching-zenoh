@@ -322,7 +322,7 @@ async fn subscribe_across_two_conduits(axis: ConduitAxis, fault: RelayFault) -> 
         let lo_expected = lo_value.clone().into_bytes();
         session
             .declare_subscriber(SUB_KEYEXPR, SubscribeOptions::default(), move |sample| {
-                let key = sample.keyexpr().to_string();
+                let key = sample.keyexpr.to_string();
                 let expected = match key.as_str() {
                     HI_KEY => &hi_expected,
                     LO_KEY => &lo_expected,
@@ -334,7 +334,7 @@ async fn subscribe_across_two_conduits(axis: ConduitAxis, fault: RelayFault) -> 
                         return;
                     }
                 };
-                let payload = sample.payload();
+                let payload = sample.payload;
                 let whole_value_in_order = payload.ends_with(&expected[..]);
                 let nothing_extra = payload.len() == ZPUB_PREFIX_LEN + expected.len();
                 // The prefix is checked too, or damage confined to the FIRST

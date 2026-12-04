@@ -46,7 +46,7 @@ use wz_session_core::link::BoxedLinkDriver;
 #[cfg(feature = "alloc")]
 use wz_session_core::observer::ApplicationLayerObserver;
 #[cfg(feature = "session-slot")]
-use wz_session_core::reply_sink::{ReplySink, ReplyView};
+use wz_session_core::reply_sink::{ReplyRef, ReplySink};
 #[cfg(feature = "alloc")]
 use wz_session_core::session_actions::SessionLinkActions;
 #[cfg(feature = "session-slot")]
@@ -105,7 +105,7 @@ pub struct NoReplies;
 
 #[cfg(feature = "session-slot")]
 impl ReplySink for NoReplies {
-    fn on_reply(&mut self, _reply: &dyn ReplyView) {}
+    fn on_reply(&mut self, _reply: &ReplyRef<'_>) {}
 
     fn on_final(&mut self, _rid: wz_session_core::wire_id::RequestId) {}
 }
@@ -615,8 +615,8 @@ mod tests {
         Wireexpr {
             body: WireexprVariant::WireexprNonlocal(WireexprNonlocal {
                 id: 0,
-                suffix_len: Some(suffix.len() as u64),
-                suffix: Some(wz_codecs::Bounded::new(suffix).unwrap()),
+                suffix_len: Some(suffix.len() as u64).into(),
+                suffix: Some(wz_codecs::Text::try_from(suffix).unwrap()).into(),
             }),
         }
     }
@@ -653,10 +653,10 @@ mod tests {
                 ..Push::default()
             };
             if let PushVariant::CodecZenohMsgPut(ref mut put) = push.body {
-                put.payload_len = Some(4);
+                put.payload_len = Some(4).into();
                 put.extensions_has_0x12 = wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 {
                     extensions: None,
-                    payload: wz_codecs::Bounded::new(b"21.0" as &[u8]).unwrap(),
+                    payload: wz_codecs::Bytes::try_from(b"21.0" as &[u8]).unwrap(),
                 };
             }
             NetworkMessage::Push(Box::new(
@@ -680,9 +680,9 @@ mod tests {
         // Whether any datagram the peer received carries the reply payload.
         let peer_saw_pong = || {
             let mut seen = false;
-            while let Some(frame) = peer.try_recv() {
-                seen |= frame.bytes.windows(4).any(|w| w == b"pong");
-            }
+            while peer.recv_with(&mut |bytes| {
+                seen |= bytes.windows(4).any(|w| w == b"pong");
+            }) {}
             seen
         };
 

@@ -877,6 +877,29 @@ impl MulticastTxConduits {
         }
     }
 
+    /// The `(priority)` conduit, read: as [`Self::select_mut`] picks it.
+    #[inline]
+    fn select(&self, _priority: crate::qos::Priority) -> &TxSn {
+        #[cfg(feature = "transport-qos")]
+        {
+            _priority.of(&self.conduits)
+        }
+        #[cfg(not(feature = "transport-qos"))]
+        {
+            &self.conduit
+        }
+    }
+
+    /// The SN the next mint on the `(priority, reliable)` conduit takes, read and not taken.
+    pub fn next(&self, priority: crate::qos::Priority, reliable: bool) -> Sn {
+        let conduit = self.select(priority);
+        if reliable {
+            conduit.next_reliable
+        } else {
+            conduit.next_best_effort
+        }
+    }
+
     /// Mint the next SN for a `(priority, reliable)` conduit: the current `next_*`
     /// on THAT conduit, advanced one step. Under a non-qos multicast session the
     /// emit seam passes `Priority::DEFAULT` and there is one conduit, so behavior
@@ -909,6 +932,35 @@ impl MulticastTxConduits {
             &mut conduit.next_best_effort
         };
         *slot = next & mask;
+    }
+
+    /// Take from `next` the numbers of a sender that keeps them elsewhere (a group's transmit
+    /// state), asking it only of the channels the JOIN states: each priority's two where the group
+    /// carries priorities (`per_priority`, which only a build with `transport-qos` can), the
+    /// DEFAULT conduit's two otherwise, which is all a JOIN without the QoS extension states, as
+    /// zenoh-pico's JOIN reads its transport's two numbers and no other
+    /// (`vendor/zenoh-pico/src/transport/multicast/lease.c` @
+    /// `next_sn._val._plain._reliable = ztm->_common._sn_tx_reliable;`).
+    pub fn take_next(
+        &mut self,
+        per_priority: bool,
+        mut next: impl FnMut(crate::qos::Priority, bool) -> Sn,
+    ) {
+        let mut take = |priority| {
+            for reliable in [true, false] {
+                self.set_next(priority, reliable, next(priority, reliable));
+            }
+        };
+        #[cfg(feature = "transport-qos")]
+        if per_priority {
+            for wire in 0..crate::qos::Priority::NUM as u8 {
+                take(crate::qos::Priority::from_wire(wire));
+            }
+            return;
+        }
+        #[cfg(not(feature = "transport-qos"))]
+        let _ = per_priority;
+        take(crate::qos::Priority::DEFAULT);
     }
 
     /// The DEFAULT-priority conduit as a plain [`TxSn`] snapshot — the source of
@@ -985,6 +1037,70 @@ mod tests {
         ] {
             assert_eq!(narrowest_mask_covering(sn), mask, "sn {sn}");
         }
+    }
+
+    /// A sender's numbers are asked only of the channels the JOIN states: the DEFAULT conduit's two
+    /// for a group without priorities, in every build, and each priority's two for a group with
+    /// them where the build carries priorities, each taken where the JOIN reads it. Turned red by a
+    /// take that asks every priority of a group that states one pair, or one that leaves a
+    /// priority of a group with priorities unasked.
+    #[test]
+    fn a_join_asks_the_sender_only_for_the_numbers_it_states() {
+        use crate::qos::Priority;
+        let mask = mask_from_res(0x02);
+        let number = |priority: Priority, reliable: bool| {
+            Sn::from(priority.wire_byte()) * 2 + Sn::from(reliable) + 10
+        };
+        let default_pair = [(Priority::DEFAULT, true), (Priority::DEFAULT, false)];
+
+        let mut asked = std::vec::Vec::new();
+        let mut on = MulticastTxConduits::new(mask);
+        on.take_next(false, |priority, reliable| {
+            asked.push((priority, reliable));
+            number(priority, reliable)
+        });
+        assert_eq!(
+            asked, default_pair,
+            "one pair for a group without priorities"
+        );
+        let default = on.advertise_default();
+        assert_eq!(
+            (default.next_reliable, default.next_best_effort),
+            (
+                number(Priority::DEFAULT, true),
+                number(Priority::DEFAULT, false)
+            )
+        );
+        #[cfg(feature = "transport-qos")]
+        for (wire, conduit) in on.advertise_per_priority().iter().enumerate() {
+            if wire != usize::from(Priority::DEFAULT.wire_byte()) {
+                assert_eq!(*conduit, TxSn::new(mask), "priority {wire} is left as made");
+            }
+        }
+
+        asked.clear();
+        let mut on = MulticastTxConduits::new(mask);
+        on.take_next(true, |priority, reliable| {
+            asked.push((priority, reliable));
+            number(priority, reliable)
+        });
+        #[cfg(feature = "transport-qos")]
+        {
+            assert_eq!(asked.len(), 2 * Priority::NUM, "every priority's pair");
+            for (wire, conduit) in on.advertise_per_priority().iter().enumerate() {
+                let priority = Priority::from_wire(wire as u8);
+                assert_eq!(
+                    (conduit.next_reliable, conduit.next_best_effort),
+                    (number(priority, true), number(priority, false)),
+                    "priority {wire}"
+                );
+            }
+        }
+        #[cfg(not(feature = "transport-qos"))]
+        assert_eq!(
+            asked, default_pair,
+            "a build without priorities states one pair"
+        );
     }
 
     /// Forward steps within half the ring precede; equality and stale

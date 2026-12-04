@@ -72,7 +72,10 @@
 //! emits them through the sink. Wire ordering is preserved — every
 //! `DeclToken` precedes the terminating `DeclFinal`.
 
-use crate::bounded::{BoundedVec, CapacityFull, KeyMaker, KeyUnkept, Profile, Storage};
+use crate::bounded::{
+    BoundedVec, CapacityFull, KeyMaker, KeyUnkept, Profile, SeqBacking, SeqGrow, SeqsGrow, SetVec,
+    Storage, VecRows,
+};
 use crate::caps;
 use crate::keyexpr_match::keyexpr_intersects;
 use crate::link_restriction::{FaceLink, RowLinks};
@@ -271,7 +274,10 @@ impl<P: Storage> LocalTokenRegistry<P> {
     /// On every backing a registration past the quota the creator stated
     /// ([`Self::limit_to`]) is `Err(TableFull)`, and a keyexpr past the key bound
     /// it stated ([`Self::limit_keys_to`]) is `Err(KeyexprTooLong)`.
-    pub fn register(&mut self, token_id: u64, keyexpr: &str) -> Result<bool, RegisterError> {
+    pub fn register(&mut self, token_id: u64, keyexpr: &str) -> Result<bool, RegisterError>
+    where
+        P: SeqsGrow,
+    {
         self.register_linked(token_id, keyexpr, RowLinks::ANY)
     }
 
@@ -282,7 +288,10 @@ impl<P: Storage> LocalTokenRegistry<P> {
         token_id: u64,
         keyexpr: &str,
         links: RowLinks,
-    ) -> Result<bool, RegisterError> {
+    ) -> Result<bool, RegisterError>
+    where
+        P: SeqsGrow,
+    {
         if self.tokens.iter().any(|t| t.token_id == token_id) {
             return Ok(false);
         }
@@ -350,7 +359,7 @@ impl<P: Storage> LocalTokenRegistry<P> {
 /// is staged from are handed to each answer ([`HeldTokens`]), the session's registry of them
 /// ([`LocalTokenRegistry`]) or its one table set, whichever keeps them.
 pub struct TokenAnswers<P: Storage = Profile> {
-    staged: BoundedVec<DeclResponseItem, { caps::MAX_PENDING_DECLARES }, P>,
+    staged: SetVec<DeclResponseItem, { caps::MAX_PENDING_DECLARES }, P>,
     refused_chains: u32,
     /// The most items staged between two drains (`MAX_PENDING_DECLARES`): what the creator of
     /// the session resolved ([`Self::limit_to`]), the build's value until it does. A growable
@@ -366,7 +375,7 @@ pub struct TokenAnswers<P: Storage = Profile> {
 impl<P: Storage> Default for TokenAnswers<P> {
     fn default() -> Self {
         Self {
-            staged: BoundedVec::default(),
+            staged: SetVec::default(),
             refused_chains: 0,
             quota: crate::limits::MaxPendingDeclaresHeld::build_default(),
             face: FaceLink::UNNAMED,
@@ -379,7 +388,7 @@ impl TokenAnswers<crate::bounded::Static> {
     /// `static` whatever the build's profile is.
     pub const fn new_static() -> Self {
         Self {
-            staged: BoundedVec::new_static(),
+            staged: SetVec::new_static(),
             refused_chains: 0,
             quota: crate::limits::MaxPendingDeclaresHeld::build_default(),
             face: FaceLink::UNNAMED,
@@ -393,7 +402,7 @@ impl TokenAnswers<crate::bounded::OnUse> {
     /// of the rows held so far, which are emptied; the quota and the count of refused chains are
     /// kept.
     pub fn count_rows(&mut self, rows: usize) {
-        self.staged = BoundedVec::counted(rows);
+        self.staged = SetVec::counted(rows);
     }
 
     /// Whether the staging took its rows.
@@ -409,13 +418,30 @@ impl TokenAnswers<crate::bounded::OnUse> {
 unsafe impl<P: crate::bounded::ZeroSeqs> crate::bounded::ZeroEmpty for TokenAnswers<P> {}
 
 impl<P: crate::bounded::LaidOut> TokenAnswers<P> {
-    /// The line of a description that places this staging's rows, the staging at `at` and, in a
-    /// region, its `MAX_PENDING_DECLARES` rows of [`DeclResponseItem`] at `rows`.
+    /// The line of a description that places this staging's rows, the staging at `at` and its
+    /// `MAX_PENDING_DECLARES` rows of [`DeclResponseItem`] at `rows`, the lent policy's. A staging
+    /// that keeps the place of its rows (the region policy's) has none, and stops the build that
+    /// asks for it.
     pub const fn place(at: usize, rows: usize) -> crate::bounded::SeqPlace {
-        crate::bounded::SeqPlace::of_room::<DeclResponseItem, { caps::MAX_PENDING_DECLARES }>(
+        SetVec::<DeclResponseItem, { caps::MAX_PENDING_DECLARES }, P>::place(
             at.wrapping_add(core::mem::offset_of!(Self, staged)),
             rows,
         )
+    }
+}
+
+/// The rows of a [`TokenAnswers`] of the region policy, which its set lays out beside it.
+pub type TokenAnswerRows = VecRows<DeclResponseItem, { caps::MAX_PENDING_DECLARES }>;
+
+impl TokenAnswers<crate::bounded::Region> {
+    /// Lend the staging its rows at `rows`, for good: what its set does once the staging is where
+    /// it stays.
+    ///
+    /// # Safety
+    /// As [`SetVec::lend_rows`]'s.
+    pub unsafe fn lend_rows(&mut self, rows: core::ptr::NonNull<TokenAnswerRows>) {
+        // SAFETY: the caller's contract.
+        unsafe { self.staged.lend_rows(rows) }
     }
 }
 
@@ -459,7 +485,7 @@ impl<P: Storage> TokenAnswers<P> {
 
     /// Drop every staged answer; the count of refused chains is kept.
     pub fn clear(&mut self) {
-        self.staged.clear();
+        self.staged.rows().clear();
     }
 
     /// Take the first staged answer out, in the order it was staged: what the drain sends next.
@@ -468,7 +494,7 @@ impl<P: Storage> TokenAnswers<P> {
         if self.staged.is_empty() {
             None
         } else {
-            Some(self.staged.remove(0))
+            Some(self.staged.rows().remove(0))
         }
     }
 
@@ -520,27 +546,34 @@ impl<P: Storage> TokenAnswers<P> {
         // The room was checked above; a push refused all the same takes back what this chain
         // staged, so the chain is staged whole or not at all whatever the staging answers.
         let start = self.staged.len();
-        let staged = &mut self.staged;
-        let mut refused = false;
-        held.each_token(to, &mut |token_id, keyexpr| {
-            if !refused && token_matches(keyexpr, pattern) {
-                // Staged by id only: the keyexpr stays with the holder and is read at the drain
-                // (`HeldTokens::keyexpr_for`).
-                refused = staged
-                    .push(DeclResponseItem::Token {
-                        token_id,
-                        interest_id,
-                    })
-                    .is_err();
+        let taken = {
+            let mut staged = self.staged.rows();
+            let mut refused = false;
+            held.each_token(to, &mut |token_id, keyexpr| {
+                if !refused && token_matches(keyexpr, pattern) {
+                    // Staged by id only: the keyexpr stays with the holder and is read at the drain
+                    // (`HeldTokens::keyexpr_for`).
+                    refused = staged
+                        .push(DeclResponseItem::Token {
+                            token_id,
+                            interest_id,
+                        })
+                        .is_err();
+                }
+            });
+            if refused
+                || staged
+                    .push(DeclResponseItem::Final { interest_id })
+                    .is_err()
+            {
+                // Take back what this chain staged; `truncate` is the byte list's alone.
+                while staged.as_slice().len() > start && staged.pop().is_some() {}
+                false
+            } else {
+                true
             }
-        });
-        if refused
-            || staged
-                .push(DeclResponseItem::Final { interest_id })
-                .is_err()
-        {
-            // Take back what this chain staged; `truncate` is the byte list's alone.
-            while staged.len() > start && staged.pop().is_some() {}
+        };
+        if !taken {
             return Err(self.refuse());
         }
         Ok(matching)
@@ -553,6 +586,7 @@ impl<P: Storage> TokenAnswers<P> {
         if !self.has_room(1)
             || self
                 .staged
+                .rows()
                 .push(DeclResponseItem::Final { interest_id })
                 .is_err()
         {
@@ -609,7 +643,7 @@ impl<P: Storage> TokenAnswers<P> {
             // out of scope for the liveliness-token declarer.
             return Ok(());
         }
-        let pattern: Option<String> = match &body.keyexpr {
+        let pattern: Option<String> = match body.keyexpr.as_option() {
             Some(w) => match resolve_wireexpr_in(&w.body, peer_keyexpr_table) {
                 Some(p) => Some(p),
                 // Unresolvable mapping id — drop silently.
@@ -645,7 +679,7 @@ impl<P: Storage> TokenAnswers<P> {
             return Ok(());
         }
         let mut composed = crate::wireexpr_resolve::KeyexprBuf::new();
-        let pattern: Option<&str> = match &body.keyexpr {
+        let pattern: Option<&str> = match body.keyexpr.as_option() {
             Some(w) => match crate::wireexpr_resolve::resolve_wireexpr_viewed(
                 &w.body,
                 peer_keyexpr_table,
@@ -751,21 +785,21 @@ pub fn build_token_reply(
 ) -> Result<Declare<'_>, sce_forge_runtime::codec::CodecError> {
     Ok(Declare {
         header: wire_const::N_MID_DECLARE | wire_const::FLAG_N_DECLARE_I,
-        interest_id: Some(interest_id),
-        extensions: None,
+        interest_id: Some(interest_id).into(),
+        extensions: Default::default(),
         body: DeclareVariant::CodecZenohDeclToken(DeclToken {
             header: wire_const::D_MID_TOKEN | wire_const::FLAG_D_N,
             id: token_id,
             keyexpr: Wireexpr {
                 body: WireexprVariant::WireexprLocal(WireexprLocal {
                     id: 0,
-                    suffix_len: Some(keyexpr.len() as u64),
-                    suffix: Some(crate::codec_owned::sent_suffix(keyexpr)?),
+                    suffix_len: Some(keyexpr.len() as u64).into(),
+                    suffix: Some(crate::codec_owned::sent_suffix(keyexpr)?).into(),
                 }),
             },
             // R311y804: Z=0 — the reply's bytes are unchanged; the body's ext
             // chain exists so an INBOUND Z-flagged DeclToken is consumed.
-            extensions: None,
+            extensions: Default::default(),
         }),
     })
 }
@@ -779,12 +813,12 @@ pub fn build_token_reply(
 pub fn build_final_reply(interest_id: u64) -> Declare<'static> {
     Declare {
         header: wire_const::N_MID_DECLARE | wire_const::FLAG_N_DECLARE_I,
-        interest_id: Some(interest_id),
-        extensions: None,
+        interest_id: Some(interest_id).into(),
+        extensions: Default::default(),
         body: DeclareVariant::CodecZenohDeclFinal(DeclFinal {
             header: wire_const::D_MID_FINAL,
             // R311y804: Z=0 — the bare one-byte Final both upstreams write.
-            extensions: None,
+            extensions: Default::default(),
         }),
     }
 }
@@ -1079,7 +1113,7 @@ mod tests {
             header: 0x19, // C/F cleared → final
             interest_id: 3,
             header_c_or_f: None,
-            extensions: None,
+            extensions: Default::default(),
         };
         let mut answers = new_answers();
         answers
@@ -1106,10 +1140,10 @@ mod tests {
                 false,
                 InterestBodyOwned {
                     header: 0x00, // tokens bit clear
-                    keyexpr: None,
+                    keyexpr: Default::default(),
                 },
             ),
-            extensions: None,
+            extensions: Default::default(),
         };
         let mut answers = new_answers();
         answers
@@ -1148,15 +1182,17 @@ mod tests {
                     keyexpr: Some(WireexprOwned {
                         body: WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
                             id: 0,
-                            suffix_len: Some(17),
+                            suffix_len: Some(17).into(),
                             suffix: Some(
                                 crate::codec_owned::owned_string("group1/zenoh-pico").unwrap(),
-                            ),
+                            )
+                            .into(),
                         }),
-                    }),
+                    })
+                    .into(),
                 },
             ),
-            extensions: None,
+            extensions: Default::default(),
         };
         let mut answers = new_answers();
         answers
@@ -1190,15 +1226,17 @@ mod tests {
                     keyexpr: Some(WireexprOwned {
                         body: WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
                             id: 0,
-                            suffix_len: Some(17),
+                            suffix_len: Some(17).into(),
                             suffix: Some(
                                 crate::codec_owned::owned_string("group1/zenoh-pico").unwrap(),
-                            ),
+                            )
+                            .into(),
                         }),
-                    }),
+                    })
+                    .into(),
                 },
             ),
-            extensions: None,
+            extensions: Default::default(),
         };
         let mut answers = new_answers();
         answers
@@ -1245,10 +1283,10 @@ mod tests {
                 false,
                 InterestBodyOwned {
                     header: 0x08, // tokens bit; no keyexpr = match-all
-                    keyexpr: None,
+                    keyexpr: Default::default(),
                 },
             ),
-            extensions: None,
+            extensions: Default::default(),
         })];
         let peers: HashMap<u64, String> = HashMap::new();
         let mut answers = new_answers();
@@ -1301,10 +1339,10 @@ mod tests {
                     false,
                     InterestBodyOwned {
                         header: 0x08, // tokens bit; no keyexpr = match-all
-                        keyexpr: None,
+                        keyexpr: Default::default(),
                     },
                 ),
-                extensions: None,
+                extensions: Default::default(),
             })
         };
         let chain = caps::MAX_LOCAL_TOKENS + 1;
@@ -1364,13 +1402,14 @@ mod tests {
                     keyexpr: Some(WireexprOwned {
                         body: WireexprOwnedVariant::WireexprNonlocal(WireexprNonlocalOwned {
                             id: 7,
-                            suffix_len: None,
-                            suffix: None,
+                            suffix_len: Default::default(),
+                            suffix: Default::default(),
                         }),
-                    }),
+                    })
+                    .into(),
                 },
             ),
-            extensions: None,
+            extensions: Default::default(),
         };
 
         let mut answers = new_answers();
@@ -1426,13 +1465,14 @@ mod tests {
                     keyexpr: Some(WireexprOwned {
                         body: WireexprOwnedVariant::WireexprNonlocal(WireexprNonlocalOwned {
                             id: 7,
-                            suffix_len: None,
-                            suffix: None,
+                            suffix_len: Default::default(),
+                            suffix: Default::default(),
                         }),
-                    }),
+                    })
+                    .into(),
                 },
             ),
-            extensions: None,
+            extensions: Default::default(),
         };
 
         let mut answers = new_answers();

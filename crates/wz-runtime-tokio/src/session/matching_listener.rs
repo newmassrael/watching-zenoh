@@ -605,7 +605,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                 MatchingScope::RemoteSubscribers => {
                     let subscribers = &*app.subscribers;
                     app.remote_subscribers
-                        .reevaluate_matching(&*face.remote_subscribers, &|c| {
+                        .reevaluate_matching(face.remote_subscribers.shared(), &|c| {
                             c.matches_local(subscribers)
                         });
                 }
@@ -621,7 +621,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                     #[cfg(not(feature = "query-queryable"))]
                     let local = |_: &QuerierCriterion| false;
                     app.remote_queryables
-                        .reevaluate_matching(&*face.remote_queryables, &local);
+                        .reevaluate_matching(face.remote_queryables.shared(), &local);
                 }
             });
         });

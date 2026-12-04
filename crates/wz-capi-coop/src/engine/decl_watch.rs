@@ -164,6 +164,51 @@ pub(super) fn named(peer: impl FnOnce() -> Option<SessionZid>) -> Option<Session
 struct Slot {
     sink: Option<DeclWatchSink>,
     gone: bool,
+    /// Set as the watch goes while its sink is out for a call an undeclarer waits for: the call
+    /// hands the sink back to the cell as it returns, for the undeclarer to let go of ([`Gone`]).
+    joined: bool,
+}
+
+/// What a watch that went leaves its undeclarer, or the close, to let go of with no lock held: its
+/// sink, or, while a call of it runs on another thread, the cell the call hands the sink back to.
+#[must_use = "a watch that went is let go of, or its sink outlives its undeclare"]
+pub(super) struct Gone {
+    sink: Option<DeclWatchSink>,
+    /// The cell of a sink out for a call the undeclarer waits for, held so the row takes no other
+    /// watch until the sink is let go of.
+    joined: Option<Arc<Cell>>,
+}
+
+impl Gone {
+    /// Let go of the watch's sink here, after the call that has it out returns when the
+    /// undeclarer waits for it: `join` returns once what it is handed answers `false`, asked
+    /// again as the engine is told the call handed the sink back. The undeclare returns after its
+    /// sink's last call and its drop, as zenoh-pico's undeclaration waits for its closure's
+    /// dropper (`_z_sync_group_wait`).
+    pub(super) fn let_go(self, join: impl FnOnce(&mut dyn FnMut() -> bool)) {
+        drop(self.sink);
+        if let Some(cell) = self.joined {
+            join(&mut || lock(&cell.slot).sink.is_none());
+            let sink = lock(&cell.slot).sink.take();
+            drop(sink);
+        }
+    }
+}
+
+/// Mark the watch whose sink lies in `cell` gone: its sink is taken, or, while a call has it out,
+/// the call is waited for when the undeclarer `joins` (said in the cell, which the call reads as
+/// it returns), and otherwise left to let the sink go itself.
+fn leave(cell: &Arc<Cell>, joins: bool) -> Gone {
+    let mut slot = lock(&cell.slot);
+    slot.gone = true;
+    let sink = slot.sink.take();
+    let joined = sink.is_none() && joins;
+    slot.joined = joined;
+    drop(slot);
+    Gone {
+        sink,
+        joined: joined.then(|| Arc::clone(cell)),
+    }
 }
 
 /// Where a watch's sink lies for the calls the round owes it, each of which holds a count of the
@@ -207,10 +252,13 @@ impl WatchCall {
     }
 
     /// Hand `event` to the watch's sink, taken out of its cell for the call and put back after
-    /// it, or let go of here when the watch went during the call (an undeclare from inside it, or
-    /// the session's close). A watch undeclared before is handed nothing. No lock is held while
-    /// the sink runs, so it may reach back into the session.
-    pub(crate) fn hand(&self, event: DeclEvent<'_>) {
+    /// it, or let go of here when the watch went during the call with no one waiting for it (an
+    /// undeclare from inside it, or a close made inside a callback). A watch undeclared before is
+    /// handed nothing. No lock is held while the sink runs, so it may reach back into the session.
+    /// Whether the sink was handed back to an undeclarer that waits for the call, which the caller
+    /// tells with no lock held.
+    #[must_use = "an undeclarer the sink was handed back to is told"]
+    pub(crate) fn hand(&self, event: DeclEvent<'_>) -> bool {
         let taken = {
             let mut slot = lock(&self.cell.slot);
             if slot.gone {
@@ -220,19 +268,17 @@ impl WatchCall {
             }
         };
         let Some(sink) = taken else {
-            return;
+            return false;
         };
         sink.call(port_event(event));
-        let gone = {
-            let mut slot = lock(&self.cell.slot);
-            if slot.gone {
-                Some(sink)
-            } else {
-                slot.sink = Some(sink);
-                None
-            }
-        };
-        drop(gone);
+        let mut slot = lock(&self.cell.slot);
+        if slot.gone && !slot.joined {
+            drop(slot);
+            drop(sink);
+            return false;
+        }
+        slot.sink = Some(sink);
+        slot.gone
     }
 
     /// End the call: the count of the cell goes with it. No row of the session's tables waits on
@@ -440,7 +486,7 @@ fn held_of(
 ) {
     match plane {
         DeclPlane::Subscribers => {
-            for (declared, keyexpr, held) in tables.peer.remote_subscribers.iter_declared_held() {
+            for (declared, keyexpr, held) in tables.peer.remote_subscribers().iter_declared_held() {
                 if key.admits(keyexpr) {
                     each(declared, keyexpr, held);
                 }
@@ -448,7 +494,7 @@ fn held_of(
         }
         #[cfg(any(feature = "query", feature = "queryable"))]
         DeclPlane::Queryables => {
-            for (declared, keyexpr, held) in tables.peer.remote_queryables.iter_declared_held() {
+            for (declared, keyexpr, held) in tables.peer.remote_queryables().iter_declared_held() {
                 if key.admits(keyexpr) {
                     each(declared, keyexpr, held);
                 }
@@ -754,6 +800,7 @@ impl DeclWatches {
         *lock(&free.cell.slot) = Slot {
             sink: Some(sink),
             gone: false,
+            joined: false,
         };
         free.watch = Some(Watch {
             id,
@@ -862,9 +909,10 @@ impl DeclWatches {
     }
 
     /// Stop watch `id`: nothing more is told it, and the observers of its kind leave `app` with
-    /// the last watch of that kind. Its sink, for the caller to let go of with no lock held, or
-    /// `Some(None)` when the sink is out for a call, which the calling thread lets go of as the
-    /// call returns ([`WatchCall::hand`]); `None` when no watch is declared under `id`.
+    /// the last watch of that kind. What the caller lets go of with no lock held ([`Gone`]): its
+    /// sink, or, while a call has it out, the call's end, waited for when the caller `joins`, and
+    /// otherwise left to the calling thread, which lets the sink go as the call returns
+    /// ([`WatchCall::hand`]). `None` when no watch is declared under `id`.
     pub(super) fn undeclare<
         K: ObserverSinks<Declared = WatchObserver, Undeclared = WatchObserver>,
         P: Storage,
@@ -873,44 +921,39 @@ impl DeclWatches {
         &self,
         app: &mut SlotObserverOf<K, P, M>,
         id: DeclWatchId,
-    ) -> Option<Option<DeclWatchSink>> {
+        joins: bool,
+    ) -> Option<Gone> {
         let mut table = lock(&self.shared.table);
         let row = table
             .rows
             .iter_mut()
             .find(|row| row.watch.as_ref().is_some_and(|watch| watch.id == id))?;
         let watch = row.watch.take()?;
-        let sink = {
-            let mut slot = lock(&row.cell.slot);
-            slot.gone = true;
-            slot.sink.take()
-        };
+        let gone = leave(&row.cell, joins);
         if !table.watches().any(|held| held.plane == watch.plane) {
             if let Some(observers) = table.observers.of(watch.plane).take() {
                 uninstall(app, observers);
             }
         }
         drop(table);
-        Some(sink)
+        Some(gone)
     }
 
     /// The session is closed: every watch goes, and a call of one the round still owes is handed
-    /// nothing. The sinks, for the caller to let go of with no lock held; one out for a call is
-    /// let go of by the thread that called it. The observers stay in the closed session's
-    /// application layer, which dispatches nothing more.
-    pub(super) fn close(&self) -> impl Iterator<Item = DeclWatchSink> {
+    /// nothing. What the caller lets go of with no lock held ([`Gone`]), each as an undeclare's
+    /// that `joins` or not. The observers stay in the closed session's application layer, which
+    /// dispatches nothing more.
+    pub(super) fn close(&self, joins: bool) -> impl Iterator<Item = Gone> {
         let mut table = lock(&self.shared.table);
         table.hearing = None;
         table.room.clear();
-        let sinks: [Option<DeclWatchSink>; caps::MAX_DECL_WATCHES] = core::array::from_fn(|at| {
+        let gone: [Option<Gone>; caps::MAX_DECL_WATCHES] = core::array::from_fn(|at| {
             let row = table.rows.get_mut(at)?;
             row.watch.take()?;
-            let mut slot = lock(&row.cell.slot);
-            slot.gone = true;
-            slot.sink.take()
+            Some(leave(&row.cell, joins))
         });
         drop(table);
-        sinks.into_iter().flatten()
+        gone.into_iter().flatten()
     }
 
     /// The frame dispatched from now on is a link's, whose peer's zid `peer` reads: what its
@@ -1171,7 +1214,7 @@ mod tests {
         let mut told = Told::default();
         let mut calls: usize = 0;
         while let Some(call) = watches.next_call(no_faces, &mut told) {
-            call.hand(told.event());
+            assert!(!call.hand(told.event()), "no undeclarer waits here");
             call.end();
             calls = calls.saturating_add(1);
         }
@@ -1349,16 +1392,19 @@ mod tests {
             .sink
             .take()
             .expect("the sink is in its cell");
+        let gone = watches
+            .undeclare(&mut app, id, false)
+            .expect("the watch is found");
         assert!(
-            matches!(watches.undeclare(&mut app, id), Some(None)),
-            "the watch is found, its sink out for a call"
+            gone.sink.is_none() && gone.joined.is_none(),
+            "its sink is out for a call, which no undeclarer waits for"
         );
         lock(&cell.slot).sink = Some(out);
 
         // A call that finds its watch gone hands nothing; one whose watch goes during the call
         // lets go of the sink as it returns.
         let call = WatchCall::begun(&cell);
-        call.hand(lost(1));
+        assert!(!call.hand(lost(1)), "nothing handed back");
         assert!(lock(&log).is_empty(), "a gone watch is handed nothing");
         assert!(!call.end());
 
@@ -1376,9 +1422,10 @@ mod tests {
         *lock(&cell.slot) = Slot {
             sink: Some(went),
             gone: false,
+            joined: false,
         };
         let call = WatchCall::begun(&cell);
-        call.hand(lost(2));
+        assert!(!call.hand(lost(2)), "no undeclarer waits for it");
         assert_eq!(
             *lock(&went_log),
             [true],
@@ -1390,6 +1437,84 @@ mod tests {
             Arc::strong_count(&cell),
             2,
             "the row and the test hold the cell; the sink and the calls let it go"
+        );
+    }
+
+    /// A sink out for its call when its watch goes, with an undeclarer that waits for the call, is
+    /// handed back to its cell as the call returns, the caller told so, and the undeclarer lets it
+    /// go after the call, itself. Turned red by a call that lets the sink go itself while an
+    /// undeclarer waits (the undeclare then returns before the drop), by one that tells no one,
+    /// or by an undeclare that leaves the undeclarer nothing to wait on.
+    #[test]
+    fn a_watch_undeclared_during_its_call_by_a_joiner_is_handed_back_to_it() {
+        let watches = watches_of(caps::MAX_DECL_WATCHES);
+        let mut app = SlotObserver::new();
+        let (sink, _log) = recording();
+        let id = added(&watches, &mut app, DeclPlane::Subscribers, sink);
+        let cell = {
+            let table = lock(&watches.shared.table);
+            let row = table
+                .rows
+                .iter()
+                .find(|row| row.watch.is_some())
+                .expect("the watch's row");
+            Arc::clone(&row.cell)
+        };
+        let out = lock(&cell.slot)
+            .sink
+            .take()
+            .expect("the sink is in its cell");
+        let gone = watches
+            .undeclare(&mut app, id, true)
+            .expect("the watch is found");
+        assert!(
+            gone.sink.is_none() && gone.joined.is_some(),
+            "its sink is out for a call, which the undeclarer waits for"
+        );
+        assert!(lock(&cell.slot).joined, "the call is told so");
+        drop(gone);
+        drop(out);
+
+        // A call during which its watch goes to an undeclarer that waits.
+        let inner = Arc::clone(&cell);
+        let went = DeclWatchSink::shared(move |_: DeclWatchEvent<'_>| {
+            let mut slot = lock(&inner.slot);
+            slot.gone = true;
+            slot.joined = true;
+        });
+        *lock(&cell.slot) = Slot {
+            sink: Some(went),
+            gone: false,
+            joined: false,
+        };
+        let call = WatchCall::begun(&cell);
+        assert!(
+            call.hand(lost(1)),
+            "the caller is told the sink was handed back"
+        );
+        assert!(
+            lock(&cell.slot).sink.is_some(),
+            "handed back to its cell, not let go of by the call"
+        );
+        assert!(!call.end());
+        let gone = Gone {
+            sink: None,
+            joined: Some(Arc::clone(&cell)),
+        };
+        let mut asked = 0;
+        gone.let_go(|held| {
+            asked += 1;
+            assert!(!held(), "the call returned");
+        });
+        assert_eq!(asked, 1, "the undeclarer waited for the call");
+        assert!(
+            lock(&cell.slot).sink.is_none(),
+            "and let the sink go itself"
+        );
+        assert_eq!(
+            Arc::strong_count(&cell),
+            2,
+            "the row and the test hold the cell; the sink and the undeclarer let it go"
         );
     }
 
@@ -1475,7 +1600,7 @@ mod tests {
             1,
             "one watch's observers"
         );
-        assert!(watches.undeclare(&mut app, id).is_some());
+        assert!(watches.undeclare(&mut app, id, false).is_some());
         let (third, _third_log) = recording();
         added(&watches, &mut app, DeclPlane::Subscribers, third);
         assert_eq!(lock(&watches.shared.table).watches().count(), 1);
@@ -1718,7 +1843,7 @@ mod tests {
         let call = watches
             .next_call(no_faces, &mut told)
             .expect("the first event");
-        call.hand(told.event());
+        assert!(!call.hand(told.event()), "no undeclarer waits here");
         let (late, late_log) = recording();
         assert!(
             watches
@@ -1773,7 +1898,9 @@ mod tests {
         watches.hear_link(|| None);
         undeclared(&watches, 9);
         watches.heard_all();
-        assert!(matches!(watches.undeclare(&mut app, id), Some(Some(_))));
+        assert!(watches
+            .undeclare(&mut app, id, false)
+            .is_some_and(|gone| gone.sink.is_some()));
         assert_eq!(hand_all(&watches), 0);
         assert!(lock(&log).is_empty());
         assert_eq!(Arc::strong_count(&log), 1, "the sink was let go of");
@@ -1783,7 +1910,7 @@ mod tests {
         added(&watches, &mut app, DeclPlane::Subscribers, sink);
         watches.hear_link(|| None);
         undeclared(&watches, 3);
-        assert_eq!(watches.close().count(), 1);
+        assert_eq!(watches.close(false).count(), 1);
         assert!(!watches.owes(), "the close let go of what the room held");
         assert_eq!(hand_all(&watches), 0);
         assert!(lock(&log).is_empty());

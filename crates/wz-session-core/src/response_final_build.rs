@@ -61,7 +61,7 @@ pub fn build_response_final(
         // edit below when a non-DEFAULT qos puts an extension there.
         header: 0x1A,
         request_id,
-        extensions: None,
+        extensions: Default::default(),
     };
     // An edit of an empty chain leaves one entry at most, which every bound holds.
     let _ = crate::declare_ext_qos::set_response_final_qos(&mut response_final, qos);

@@ -108,7 +108,7 @@ fn query_consolidation_bytes(
         for record in records {
             if let NetworkMessage::Request(request) = record {
                 if let RequestOwnedVariant::CodecZenohQuery(query) = &request.body {
-                    out.push(query.consolidation);
+                    out.push(query.consolidation.as_option().copied());
                 }
             }
         }

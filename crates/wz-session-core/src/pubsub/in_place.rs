@@ -17,7 +17,7 @@
 //! and the same sinks the owned path uses. A subscriber's contract was already
 //! a view borrowed for the call ([`SampleDelivery::deliver`]), so no subscriber
 //! changes; one that keeps the sample copies it
-//! ([`Sample::from_view`](crate::sample::Sample::from_view)).
+//! ([`Sample::from_record`](crate::sample::Sample::from_record)).
 //!
 //! What it delivers is what
 //! [`SubscriberRegistry::dispatch_push`](crate::pubsub::SubscriberRegistry::dispatch_push)
@@ -97,7 +97,7 @@ impl Fallback {
 }
 
 /// What a Push the in-place receive path lent comes to before anyone is handed it
-/// ([`SubscriberPeer::lend_in_place`]): the sample to hand to each subscriber its key reaches
+/// (`SubscriberPeer::lend_in_place`): the sample to hand to each subscriber its key reaches
 /// from a peer; `None` for nothing to hand anyone (a record that is not a Push, a body or a key
 /// the delivery drops, the session's own sample echoed back); [`OwedToProjection`] for a Push
 /// the lent form does not represent, which its owned projection delivers.
@@ -138,13 +138,13 @@ fn lent_body<'s, 'f>(push: &'s PushRead<'f>) -> Result<Option<LentBody<'s, 'f>>,
             };
             Ok(Some(LentBody {
                 kind: SampleKind::Put,
-                payload: payload.into_inner(),
+                payload: payload.into_inner().as_slice(),
                 #[cfg(feature = "pubsub-timestamp")]
-                timestamp: put.timestamp.as_ref(),
+                timestamp: put.timestamp.as_option(),
                 #[cfg(not(feature = "pubsub-timestamp"))]
                 timestamp: None,
                 #[cfg(feature = "pubsub-encoding")]
-                encoding: put.encoding.as_ref(),
+                encoding: put.encoding.as_option(),
                 #[cfg(not(feature = "pubsub-encoding"))]
                 encoding: None,
                 #[cfg(feature = "pubsub-attachment")]
@@ -169,7 +169,7 @@ fn lent_body<'s, 'f>(push: &'s PushRead<'f>) -> Result<Option<LentBody<'s, 'f>>,
                 kind: SampleKind::Del,
                 payload: &[],
                 #[cfg(feature = "pubsub-timestamp")]
-                timestamp: del.timestamp.as_ref(),
+                timestamp: del.timestamp.as_option(),
                 #[cfg(not(feature = "pubsub-timestamp"))]
                 timestamp: None,
                 // Encoding is Put-only on the wire.
@@ -194,6 +194,44 @@ fn lent_body<'s, 'f>(push: &'s PushRead<'f>) -> Result<Option<LentBody<'s, 'f>>,
     }
 }
 
+/// What its set lends of the peer's aliases and interests, to write: each operation lent the
+/// set's key handle.
+impl<'v, Q: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<Q>> {
+    /// Lend a Push the in-place receive path read: the sample its subscribers are handed, over the
+    /// frame, this side's table and `room`, for a caller that hands it to the subscribers itself
+    /// (`SessionTables::pin_subscribers`). `subs` are the subscriptions the
+    /// sample is delivered to, read for our own id space alone. What the sample borrows of this
+    /// side (the peer's literal, the room a key is composed in) is written only by the reading of
+    /// this peer's records, so it holds for as long as the caller reads no other.
+    ///
+    /// A Push the lent form does not represent is counted, as the dispatch counts it, and is
+    /// [`OwedToProjection`]: the caller hands out its owned projection
+    /// (`Self::project_in_place`).
+    pub fn lend_in_place<'a: 'v, L: LocalSubscribers>(
+        self,
+        subs: &L,
+        record: &InPlaceRecord<'a, '_>,
+        room: &'v mut LentRoom<Q>,
+    ) -> LentPush<'v> {
+        let (table, keys) = self.into_parts();
+        table.lend_in_place(keys, subs, record, room)
+    }
+
+    /// The owned projection of the Push `record` lends, which the lent form does not represent
+    /// ([`OwedToProjection`]): the sample the copying receive delivers for it, owned, so whoever
+    /// hands it out holds nothing of this side. `None` for a record that is no Push, one the
+    /// projection drops, and every one in a build that lends only (`rx-lent-only`).
+    #[cfg(feature = "alloc")]
+    pub fn project_in_place<L: LocalSubscribers>(
+        &mut self,
+        subs: &L,
+        record: &InPlaceRecord<'_, '_>,
+    ) -> Option<crate::sample::Sample> {
+        let (table, keys) = self.parts();
+        table.project_in_place(keys, subs, record)
+    }
+}
+
 impl<Q: Storage> SubscriberPeer<Q> {
     /// Deliver a Push the in-place receive path lent: the subscriber side of
     /// [`IterationEvent::InPlace`](crate::driver_loop::IterationEvent::InPlace).
@@ -207,6 +245,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// counts it, else none.
     pub(super) fn dispatch_in_place<L: LocalSubscribers, X: SampleDelivery<L::Sink, L::RowId>>(
         &mut self,
+        keys: &Q::Keys,
         subs: &mut L,
         cx: &mut X,
         record: &InPlaceRecord<'_, '_>,
@@ -223,7 +262,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
             #[cfg(all(feature = "alloc", feature = "pubsub-qos"))]
             qos: record.effective_qos(),
         };
-        match self.deliver_lent(subs, cx, push, origin) {
+        match self.deliver_lent(keys, subs, cx, push, origin) {
             Ok(taken) => usize::from(!taken),
             // Each is counted; a build that lends only (`rx-lent-only`) delivers none of them.
             Err(why) => {
@@ -231,6 +270,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
                 #[cfg(all(feature = "alloc", not(feature = "rx-lent-only")))]
                 {
                     self.dispatch_owned_projection(
+                        keys,
                         subs,
                         cx,
                         push,
@@ -252,13 +292,15 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// (`SessionTables::pin_subscribers`). `subs` are the subscriptions the
     /// sample is delivered to, read for our own id space alone. What the sample borrows of this
     /// side (the peer's literal, the room a key is composed in) is written only by the reading of
-    /// this peer's records, so it holds for as long as the caller reads no other.
+    /// this peer's records, so it holds for as long as the caller reads no other. `keys` is the
+    /// handle the peer's tables keep their keys through, which the literal is read over.
     ///
     /// A Push the lent form does not represent is counted, as the dispatch counts it, and is
     /// [`OwedToProjection`]: the caller hands out its owned projection
     /// (`Self::project_in_place`).
-    pub fn lend_in_place<'s, 'a: 's, L: LocalSubscribers>(
+    pub(crate) fn lend_in_place<'s, 'a: 's, L: LocalSubscribers>(
         &'s mut self,
+        keys: &'s Q::Keys,
         subs: &L,
         record: &InPlaceRecord<'a, '_>,
         room: &'s mut LentRoom<Q>,
@@ -276,6 +318,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         } = self;
         Self::lend_sample(
             naming,
+            keys,
             compose,
             subs,
             push,
@@ -299,8 +342,9 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// hands it out holds nothing of this side. `None` for a record that is no Push, one the
     /// projection drops, and every one in a build that lends only (`rx-lent-only`).
     #[cfg(feature = "alloc")]
-    pub fn project_in_place<L: LocalSubscribers>(
+    pub(crate) fn project_in_place<L: LocalSubscribers>(
         &mut self,
+        keys: &Q::Keys,
         subs: &L,
         record: &InPlaceRecord<'_, '_>,
     ) -> Option<crate::sample::Sample> {
@@ -314,11 +358,11 @@ impl<Q: Storage> SubscriberPeer<Q> {
             if let Some(qos) = record.effective_qos() {
                 crate::declare_ext_qos::set_push_qos(&mut owned, qos).ok()?;
             }
-            self.project_push(subs, &owned, reliability, true, record.sender())
+            self.project_push(keys, subs, &owned, reliability, true, record.sender())
         }
         #[cfg(feature = "rx-lent-only")]
         {
-            let _ = (subs, record);
+            let _ = (keys, subs, record);
             None
         }
     }
@@ -328,6 +372,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// took the Push; false for one dropped before any match.
     fn deliver_lent<L: LocalSubscribers, X: SampleDelivery<L::Sink, L::RowId>>(
         &mut self,
+        keys: &Q::Keys,
         subs: &mut L,
         cx: &mut X,
         push: &PushRead<'_>,
@@ -346,8 +391,9 @@ impl<Q: Storage> SubscriberPeer<Q> {
         // The wireexpr is read once: for the key the sample names, and for the memory of what it
         // reached, which a key the peer declared and names by its id alone is kept under.
         let parts = ViewedParts::of(&push.view.keyexpr.body);
-        let Some(sample) =
-            Self::lend_sample(naming, compose, &*subs, push, &parts, origin, &mut room)?
+        let Some(sample) = Self::lend_sample(
+            naming, keys, compose, &*subs, push, &parts, origin, &mut room,
+        )?
         else {
             return Ok(false);
         };
@@ -364,7 +410,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         let reached = match mark {
             Some(mark) => {
                 subs.deliver_from_peer_marked(sample.keyexpr, *class, *face, mark, |id, row| {
-                    cx.deliver_ref(id, row, &sample, turn);
+                    cx.deliver(id, row, &sample, turn);
                     turn = FanOut::later();
                 })
             }
@@ -377,7 +423,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
                     ..PeerDelivery::default()
                 },
                 |id, row| {
-                    cx.deliver_ref(id, row, &sample, turn);
+                    cx.deliver(id, row, &sample, turn);
                     turn = FanOut::later();
                 },
             ),
@@ -392,6 +438,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// buffer. Handed the side's fields alone, so a caller counts a fallback in another.
     fn lend_sample<'s, L: LocalSubscribers>(
         naming: &'s PeerNaming<Q>,
+        keys: &'s Q::Keys,
         compose: &'s mut Q::Compose,
         subs: &L,
         push: &'s PushRead<'_>,
@@ -423,7 +470,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         // of it into the room before the delivery writes it.
         let (keyexpr, held) = match resolve_viewed_parts_held_over(
             parts,
-            naming.spaces().from_sender(sender),
+            naming.spaces(keys).from_sender(sender),
             subs.own_space(),
             ComposeRoom::buffer(compose, frame),
         ) {
@@ -445,9 +492,9 @@ impl<Q: Storage> SubscriberPeer<Q> {
         *source_info = body.source_info;
         let source_info: &'s Option<SourceInfo> = source_info;
         // Every field a range of the frame or a value read off it, valid for the delivery call. The
-        // hints own heap fields (a schema's bytes), so they are built only when a subscriber asks
-        // for them. The attachment and the payload are the link's, lent for the call: a subscriber
-        // that keeps them copies them, as it does a `BorrowedSample`.
+        // timestamp and the encoding are their parts: a keeper makes the owned hints of them. The
+        // attachment and the payload are the link's, lent for the call: a subscriber
+        // that keeps them copies them, as it does loose bytes.
         let sample = SampleRef {
             keyexpr,
             held,
@@ -462,10 +509,15 @@ impl<Q: Storage> SubscriberPeer<Q> {
             encoding: body.encoding.map(|encoding| {
                 (
                     encoding.packed_id,
-                    encoding.schema.map(|schema| schema.into_inner()),
+                    encoding
+                        .schema
+                        .as_option()
+                        .map(|schema| schema.into_inner().as_slice()),
                 )
             }),
-            timestamp: body.timestamp.map(|ts| (ts.time, ts.zid.into_inner())),
+            timestamp: body
+                .timestamp
+                .map(|ts| (ts.time, ts.zid.into_inner().as_slice())),
             source_info: source_info.as_ref(),
             // A message is read in place only off a link, so it was routed to this node.
             #[cfg(feature = "pubsub-ts-stack")]
@@ -473,14 +525,18 @@ impl<Q: Storage> SubscriberPeer<Q> {
             // The session's tables do not know the face's peer: its engine states it.
             #[cfg(feature = "link-peer")]
             link_peer: None,
-            #[cfg(feature = "alloc")]
-            hints: Some(Default::default()),
             // The payload and the attachment are the link's, lent for the call: none is a shared
             // value a keeper could take a reference to.
             #[cfg(feature = "alloc")]
             payload_shared: None,
             #[cfg(feature = "alloc")]
             attachment_shared: None,
+            #[cfg(feature = "alloc")]
+            frame: None,
+            #[cfg(feature = "alloc")]
+            key_unchanged: false,
+            #[cfg(feature = "alloc")]
+            plain: false,
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: None,
         };
@@ -502,6 +558,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
     #[cfg(all(feature = "alloc", not(feature = "rx-lent-only")))]
     fn dispatch_owned_projection<L: LocalSubscribers, X: SampleDelivery<L::Sink, L::RowId>>(
         &mut self,
+        keys: &Q::Keys,
         subs: &mut L,
         cx: &mut X,
         push: &PushRead<'_>,
@@ -520,12 +577,12 @@ impl<Q: Storage> SubscriberPeer<Q> {
                 return 1;
             }
         }
-        self.dispatch_push(subs, cx, &owned, reliability, true, sender)
+        self.dispatch_push(keys, subs, cx, &owned, reliability, true, sender)
     }
 }
 
 // The lent delivery against the owned one on the same record: every field a
-// subscriber can read through `SampleView` must be the same, the fallbacks must
+// subscriber can read off the `SampleRef` must be the same, the fallbacks must
 // deliver what the copying path delivers and be counted, and the self-echo rule
 // must hold on both. The allocation count of the path is the lwIP harness's
 // (`wz-session-lwip/tests/rx_frame_allocations.rs`), which runs it end to end.
@@ -538,7 +595,7 @@ mod tests {
     use crate::pubsub::InPlaceFallbacks;
     use crate::sample::{EncodingHint, TimestampHint};
     use crate::sink::BoxedSink;
-    use crate::sink::SampleView;
+    use crate::sink::SampleRef;
     use alloc::boxed::Box;
     use alloc::string::{String, ToString};
     use alloc::vec::Vec;
@@ -575,21 +632,21 @@ mod tests {
             .register_sink(
                 pattern,
                 Locality::Any,
-                BoxedSink::new(move |s: &dyn SampleView| {
+                BoxedSink::new(move |s: &SampleRef<'_>| {
                     into.lock().unwrap().push(Seen {
-                        keyexpr: s.keyexpr().to_string(),
-                        payload: s.payload().to_vec(),
-                        kind: s.kind(),
-                        reliability: s.reliability(),
-                        qos: s.qos(),
-                        attachment: s.attachment().map(<[u8]>::to_vec),
-                        timestamp: s.timestamp().cloned(),
-                        encoding: s.encoding().cloned(),
-                        source_info: s.source_info().cloned(),
+                        keyexpr: s.keyexpr.to_string(),
+                        payload: s.payload.to_vec(),
+                        kind: s.kind,
+                        reliability: s.reliability,
+                        qos: s.qos,
+                        attachment: s.attachment.map(<[u8]>::to_vec),
+                        timestamp: s.timestamp_hint(),
+                        encoding: s.encoding_hint(),
+                        source_info: s.source_info.cloned(),
                         #[cfg(feature = "pubsub-ts-stack")]
-                        ts_stack: s.ts_stack().cloned(),
+                        ts_stack: s.ts_stack.cloned(),
                         #[cfg(feature = "pubsub-ts-stack")]
-                        routed: s.routed(),
+                        routed: s.routed,
                     });
                 }),
             )
@@ -926,7 +983,8 @@ mod tests {
                         attachment_entry(PUT, b"put"),
                     ])
                     .expect("a chain of five entries is within its bound"),
-                );
+                )
+                .into();
                 crate::ext_nodeid::sync_header_z(&mut del.header, true);
             }
             _ => panic!("a literal del carries a Del"),
@@ -942,7 +1000,7 @@ mod tests {
     fn a_peer_alias_resolves_as_the_owned_path_resolves_it() {
         let peer = |r: &mut SubscriberRegistry| {
             let literal = crate::id_map::key_text("demo/a").expect("fits");
-            let _ = crate::id_map::IdMap::bind(&mut r.peer.naming.aliases_mut(), 5, literal);
+            let _ = crate::id_map::IdMap::bind(&mut r.peer.naming.aliases_mut(&r.keys), 5, literal);
         };
         for suffix in [None, Some("/b")] {
             let built = crate::push_build::build_push_aliased(5, suffix, b"v").expect("build");
@@ -1001,8 +1059,8 @@ mod tests {
         push.keyexpr.body =
             wz_codecs::lent::WireexprVariant::WireexprNonlocal(wz_codecs::lent::WireexprNonlocal {
                 id: local.id,
-                suffix_len: local.suffix_len,
-                suffix: local.suffix,
+                suffix_len: local.suffix_len.clone(),
+                suffix: local.suffix.clone(),
             });
         push.encode_to_vec()
     }
@@ -1031,19 +1089,19 @@ mod tests {
         let PushVariant::CodecZenohMsgPut(put) = &mut push.body else {
             panic!("a Put");
         };
-        let mut slices = sce_forge_runtime::heapless::Vec::new();
+        let mut slices = sce_forge_runtime::codec::BoundedList::new();
         for bytes in [&b"ab"[..], &b"cd"[..]] {
             let _ = slices.push(wz_codecs::lent::ZbufSlice {
                 kind: u32::from(crate::put_payload::SLICE_KIND_RAW),
                 len: bytes.len() as u64,
-                bytes: sce_forge_runtime::codec::Bounded::new(bytes).unwrap(),
+                bytes: sce_forge_runtime::codec::Bytes::try_from(bytes).unwrap(),
             });
         }
         // The sliced layout: the chain is the shared-memory marker alone, which the
         // header's `Z` flag announces, and the payload is the list of slices.
         put.header |= crate::ext_nodeid::MESSAGE_FLAG_Z;
-        put.payload_len = None;
-        put.slice_count = Some(2);
+        put.payload_len = Default::default();
+        put.slice_count = Some(2).into();
         put.extensions_has_0x12 = wz_codecs::msg_put::MsgPutExtensionsHas0x12::Has0x12 {
             extensions: Default::default(),
             slices: sce_forge_runtime::codec::Bounded::new(slices).unwrap(),
@@ -1089,7 +1147,7 @@ mod tests {
         let base = alloc::format!("{long_base}/");
         let peer = |r: &mut SubscriberRegistry| {
             let literal = crate::id_map::key_text(&base).expect("the alias fits the table");
-            let _ = crate::id_map::IdMap::bind(&mut r.peer.naming.aliases_mut(), 9, literal);
+            let _ = crate::id_map::IdMap::bind(&mut r.peer.naming.aliases_mut(&r.keys), 9, literal);
         };
         let built = crate::push_build::build_push_aliased(9, Some("tail"), b"v").expect("build");
         let wire = wire_of(&built);
@@ -1155,6 +1213,7 @@ mod tests {
         push: &PushRead<'_>,
         pattern: &str,
     ) -> Vec<String> {
+        let keys = crate::key_arena::LentKeys::default();
         let (mut registry, seen) = recording(pattern);
         let (table, _) = registry.split_mut();
         let record = InPlaceRecord::of_frame(
@@ -1163,7 +1222,7 @@ mod tests {
             7,
             crate::qos::Priority::DEFAULT,
         );
-        table.dispatch_record(side, &record);
+        table.dispatch_record(crate::table_view::TableViewMut::new(side, &keys), &record);
         let seen = seen.lock().unwrap();
         seen.iter().map(|s| s.keyexpr.clone()).collect()
     }
@@ -1313,7 +1372,8 @@ mod tests {
 
         let mut side = lent_side("mine/", true);
         let mut room = LentRoom::default();
-        let key = match side.lend_in_place(&*table, &record, &mut room) {
+        let keys = crate::key_arena::LentKeys::default();
+        let key = match side.lend_in_place(&keys, &*table, &record, &mut room) {
             Ok(Some(sample)) => sample.keyexpr.to_string(),
             Ok(None) => panic!("a Push the side resolves lent nothing"),
             Err(OwedToProjection) => panic!("a key that fits the row was owed to the projection"),
@@ -1326,7 +1386,7 @@ mod tests {
         let mut room = LentRoom::default();
         assert!(
             matches!(
-                past.lend_in_place(&*table, &record, &mut room),
+                past.lend_in_place(&keys, &*table, &record, &mut room),
                 Err(OwedToProjection)
             ),
             "a key past the row was lent"
@@ -1340,8 +1400,8 @@ mod tests {
             "the fallback counted other than once"
         );
         let projected = past
-            .project_in_place(&*table, &record)
-            .map(|sample| sample.keyexpr().to_string());
+            .project_in_place(&keys, &*table, &record)
+            .map(|sample| sample.keyexpr);
         #[cfg(not(feature = "rx-lent-only"))]
         assert_eq!(projected, Some(alloc::format!("{literal}x")));
         #[cfg(feature = "rx-lent-only")]
@@ -1366,7 +1426,7 @@ mod tests {
             .is_some());
 
         let literal = crate::id_map::key_text("demo/a").expect("fits");
-        let _ = crate::id_map::IdMap::bind(&mut r.peer.naming.aliases_mut(), 5, literal);
+        let _ = crate::id_map::IdMap::bind(&mut r.peer.naming.aliases_mut(&r.keys), 5, literal);
         assert_ne!(r.peer.naming.names, names, "a binding is a change");
         let names = r.peer.naming.names;
         assert!(r
@@ -1420,10 +1480,10 @@ mod tests {
             &mut self,
             _id: crate::session_tables::SubscriberHandle,
             row: crate::sink::RowAccess<'_, u32>,
-            sample: &dyn SampleView,
+            sample: &SampleRef<'_>,
             _turn: FanOut,
         ) {
-            self.0.push((*row.row(), sample.keyexpr().to_string()));
+            self.0.push((*row.row(), sample.keyexpr.to_string()));
         }
     }
 

@@ -158,6 +158,7 @@ default = [
     "dial-in-flight",
     "dial-address-reader",
     "handshake-regions",
+    "lease-expiry-close",
     "ext-body-rules",
     "scouting-ext-read-past",
     "outbound-key-canon",
@@ -168,6 +169,7 @@ default = [
     "accept-cookie",
     "face-send-places",
     "concurrent-reads",
+    "reassembly-router",
     "engine-rows",
     "multicast-beside-unicast",
 ]
@@ -197,6 +199,16 @@ threads = []
 # it on, which the zenoh-pico preset leaves off. Only a build with a
 # read task beside the program's calls reads from two threads, so it asks for `threads`.
 concurrent-reads = ["threads"]
+# `reassembly-router`: a link's fragmented messages rejoin in its face's reassembly Router (a pool of
+# chains the session's faces share, a quota of chains a face, a deadline a chain, a reliable first
+# fragment left unread while no chain buffer is free), lent to the link's receive for each step.
+# Off, which is zenoh-pico's shape (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+# `static z_result_t _z_unicast_handle_fragment_inner(`), a link's receive rejoins them in two
+# buffers of its own, one for each reliability (`wz_session_core::face_rejoin`), claimed of the
+# session's chain buffers at a message's first fragment: no quota, no deadline, and a first
+# fragment that finds no buffer free closes the session. The pico ABI's capability of the same
+# name (deploy/wz-config.toml) turns it on, which the zenoh-pico preset leaves off.
+reassembly-router = []
 # The host without `std` (the pico C ABI's `os-host`, a POSIX host or Windows): the port's `os`
 # made of the host's own calls (`os-sys`; the runtime's locks are those calls on any host), and
 # the runtime's critical sections taking no lock (`single-context`), so a host library built
@@ -486,6 +498,10 @@ handshake-regions = [
     "wz-session-core/handshake-regions",
     "wz-session-core/carries-handshake-regions",
 ]
+# `lease-expiry-close`: a session whose peer's lease expired sends it a Close(EXPIRED) before it
+# lets the link go, the session core's feature of the same name, as zenoh-pico's lease task does.
+# Without it the expiry ends the link with nothing on the wire, as zenoh's receive task does.
+lease-expiry-close = ["wz-session-core/lease-expiry-close"]
 # `ext-body-rules`: the rules of an extension chain's admission zenoh-pico's reader does not have,
 # the session core's feature of the same name: the reserved encoding refused, a timestamp stack
 # read, a zid held to an id, a suffix to UTF-8, a schema to 255 bytes and the bytes a body's fields
@@ -526,12 +542,12 @@ query-replies-with-final = [
     "wz-session-core/query-replies-with-final",
     "wz-session-core/carries-query-replies-with-final",
 ]
-# `multicast-send-hold`: a group's send socket with no room for a datagram holds it in the slot of
-# the group's driver and the send returns, the next send offering it first and waiting for the
-# socket within its own wait (`wz-session-mcu`'s `group_drive::GroupDriver`). A behaviour of a
-# group's sends that zenoh-pico's does not have. Off, a send waits on the socket until it takes the
-# datagram, as zenoh-pico's group send blocks on its socket, and the driver keeps no held slot. A
-# session's group holds only while its policy of the same name is on (`with_send_hold`), whose
+# `multicast-send-hold`: a group's send socket with no room for a datagram keeps it in the group's
+# send place and the send returns, the next send offering it first and waiting for the socket
+# within its own wait (`wz-session-core`'s `group_send`). A behaviour of a group's sends that
+# zenoh-pico's does not have. Off, a send waits on the socket until it takes the datagram, as
+# zenoh-pico's group send blocks on its socket, and nothing is kept. A session's group keeps
+# only while its policy of the same name is on (`group_drive::ReadyDriver::over`), whose
 # `on` this feature puts in the policy's domain (`wz-session-core`'s
 # `carries-multicast-send-hold`): the build carries the hold's code, so a session of it, a test's
 # among them, may turn it on. It changes nothing in a build that joins no group.
@@ -743,7 +759,6 @@ transport-stats = ["wz-session-core/transport-stats", "wz-session-mcu/transport-
 resource-snapshot = [
     "wz-session-core/resource-snapshot",
     "wz-runtime-coop/resource-snapshot",
-    "wz-session-mcu/resource-snapshot",
 ]
 # The declaration watch (`SessionEngine::declare_decl_watch`): what the peers of the session's links
 # declare and retract, told to a watch with the session's other deliveries, outside its lock. The

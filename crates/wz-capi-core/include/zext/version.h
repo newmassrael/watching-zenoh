@@ -50,7 +50,7 @@ extern "C" {
  * answered by zext_version_info, below, whose description gives the check a
  * program makes at start-up. */
 #define ZEXT_ABI_MAJOR 1
-#define ZEXT_ABI_REVISION 16
+#define ZEXT_ABI_REVISION 18
 
 /* THE LAYOUT. A switch of zenoh-pico's that changes the size of a struct a
  * program allocates makes the library one arm of the header among several,
@@ -227,6 +227,8 @@ typedef uint32_t zext_capability_t;
 #define ZEXT_CAP_TRANSFER_SENDER ((zext_capability_t)105)
 #define ZEXT_CAP_TRANSFER_RECEIVER ((zext_capability_t)106)
 #define ZEXT_CAP_CONCURRENT_READS ((zext_capability_t)107)
+#define ZEXT_CAP_LEASE_EXPIRY_CLOSE ((zext_capability_t)108)
+#define ZEXT_CAP_REASSEMBLY_ROUTER ((zext_capability_t)109)
 
 /* ================================================ types */
 

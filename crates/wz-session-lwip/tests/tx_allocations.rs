@@ -72,7 +72,7 @@ use wz_session_core::session_actions::SessionActionsBinding;
 use wz_session_core::session_fsm_unicast::SessionFsmUnicastActions;
 use wz_session_core::session_init_params::SessionInitParams;
 use wz_session_core::WhatAmI;
-use wz_session_lwip::{session_actions, LwipLinkParts, LwipLinks};
+use wz_session_lwip::{lwip_ip_links, session_actions, LwipIpLinks, LwipLinkParts, LwipLinks};
 
 /// Counts the allocations of the measurement the allocating thread works for.
 struct CountingAllocator;
@@ -254,9 +254,7 @@ impl Side {
         let pump = self.link.pump();
         pump.service();
         let mut out = Vec::new();
-        while let Some(frame) = pump.try_recv() {
-            out.push(frame.bytes.as_slice().to_vec());
-        }
+        while pump.recv_with(&mut |bytes| out.push(bytes.to_vec())) {}
         out
     }
 
@@ -268,19 +266,16 @@ impl Side {
     }
 }
 
-/// The links the test opens its sockets with: `LwipLinks::new` by default, and with
-/// `static-link-storage` over a leaked pool, since a test is host code and may
-/// allocate where a firmware declares a `static` pool. The counts below read the
-/// send path, which the pool does not touch.
-fn new_links(link: Rc<LwipLink>) -> LwipLinks {
+/// The links the test opens: lwIP's heap links over sockets bound by `LwipLinks::new` by
+/// default, and with `static-link-storage` over a leaked pool, since a test is host code and
+/// may allocate where a firmware declares a `static` pool. The counts below read the send
+/// path, which the pool does not touch.
+fn new_links(link: Rc<LwipLink>) -> LwipIpLinks {
     #[cfg(not(feature = "static-link-storage"))]
-    {
-        LwipLinks::new(link)
-    }
+    let net = LwipLinks::new(link);
     #[cfg(feature = "static-link-storage")]
-    {
-        LwipLinks::new(link, wz_link_lwip::test_bind::session_sockets())
-    }
+    let net = LwipLinks::new(link, wz_link_lwip::test_bind::session_sockets());
+    lwip_ip_links(net)
 }
 
 /// An acceptor on `port` and an initiator dialling it.
@@ -428,6 +423,7 @@ fn every_handshake_message_is_encoded_without_the_heap() {
             is_ack: true, body, ..
         } => body
             .cookie
+            .as_option()
             .expect("the acceptor minted a cookie")
             .as_slice()
             .to_vec(),
@@ -774,8 +770,8 @@ mod refusal {
     use wz_session_core::send_wire_error::SendWireError;
     use wz_session_core::transport_tx::TxRefusalCounts;
 
-    /// Take every slot the driver will lend, and hold them: the driver has
-    /// `LENT_MAX` (one, the slot it reserves for its link), and it is exactly
+    /// Take every slot the link will lend, and hold them: the link has
+    /// `LWIP_LINK_TX_SLOTS` (one, which lwIP copies out at the send), and it is exactly
     /// that full when the next ask is refused, which is the fill-to-N half of the
     /// exhaustion case R5 (the refusals counted below are its N+1).
     fn hold_every_slot(side: &Side) -> Vec<wz_session_core::link::TxSlotGrant> {
@@ -783,14 +779,14 @@ mod refusal {
         while let Some(grant) = side.sink().tx_slot_acquire(8, Priority::DEFAULT) {
             held.push(grant);
             assert!(
-                held.len() <= wz_session_lwip::driver::LENT_MAX,
-                "the driver lends a bounded number of slots"
+                held.len() <= wz_session_lwip::datagram::LWIP_LINK_TX_SLOTS,
+                "the link lends a bounded number of slots"
             );
         }
         assert_eq!(
             held.len(),
-            wz_session_lwip::driver::LENT_MAX,
-            "the driver lends exactly the slots its lend table has"
+            wz_session_lwip::datagram::LWIP_LINK_TX_SLOTS,
+            "the link lends exactly the slots its stack gave it"
         );
         held
     }
@@ -888,8 +884,8 @@ mod refusal {
         let held = hold_every_slot(&initiator);
         assert_eq!(
             held.len(),
-            wz_session_lwip::driver::LENT_MAX,
-            "the refused send left every slot the driver has"
+            wz_session_lwip::datagram::LWIP_LINK_TX_SLOTS,
+            "the refused send left every slot the link has"
         );
         for grant in held {
             initiator.sink().tx_slot_abort(grant.slot);

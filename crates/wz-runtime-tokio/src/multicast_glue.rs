@@ -5205,7 +5205,7 @@ mod tests {
         join.version = 0x09;
         join.set_whatami(WhatAmI::Peer.to_wire());
         join.set_zid_len_m1((zid.len() - 1) as u8);
-        join.zid = wz_codecs::Bounded::new(&zid[..]).unwrap();
+        join.zid = wz_codecs::Bytes::try_from(&zid[..]).unwrap();
         join.s = Some(JoinS {
             sn_res: 0x01, // 14-bit ring, ours is 0x02 (28-bit)
             batch_size: 0xFFFF,
@@ -5269,8 +5269,8 @@ mod tests {
             let fired = fired.clone();
             observer
                 .subscribe("demo/mc", move |sample| {
-                    assert_eq!(sample.keyexpr(), "demo/mc");
-                    assert_eq!(sample.payload(), b"over-multicast");
+                    assert_eq!(sample.keyexpr, "demo/mc");
+                    assert_eq!(sample.payload, b"over-multicast");
                     fired.fetch_add(1, Ordering::SeqCst);
                 })
                 .expect("no quota is stated on this table");
@@ -5601,8 +5601,8 @@ mod tests {
             // The app names the RELATIVE keyexpr; the namespace is transparent.
             observer
                 .subscribe("demo/mc", move |sample| {
-                    assert_eq!(sample.keyexpr(), "demo/mc");
-                    assert_eq!(sample.payload(), b"in-ns");
+                    assert_eq!(sample.keyexpr, "demo/mc");
+                    assert_eq!(sample.payload, b"in-ns");
                     fired.fetch_add(1, Ordering::SeqCst);
                 })
                 .expect("no quota is stated on this table");
@@ -5825,12 +5825,14 @@ mod tests {
                     for m in &messages {
                         if let NetworkMessage::Response(r) = m {
                             let suffix = match &r.keyexpr.body {
-                                WireexprOwnedVariant::WireexprLocal(a) => {
-                                    a.suffix.as_ref().map(|s| s.as_text().into_inner())
-                                }
-                                WireexprOwnedVariant::WireexprNonlocal(a) => {
-                                    a.suffix.as_ref().map(|s| s.as_text().into_inner())
-                                }
+                                WireexprOwnedVariant::WireexprLocal(a) => a
+                                    .suffix
+                                    .as_option()
+                                    .map(|s| s.as_text().into_inner().as_str()),
+                                WireexprOwnedVariant::WireexprNonlocal(a) => a
+                                    .suffix
+                                    .as_option()
+                                    .map(|s| s.as_text().into_inner().as_str()),
                             };
                             assert_eq!(
                                 suffix,
@@ -5940,7 +5942,7 @@ mod tests {
                                 DeclareOwnedVariant::CodecZenohDeclToken(_) => {
                                     assert_eq!(
                                         d.interest_id,
-                                        Some(9),
+                                        Some(9).into(),
                                         "DeclToken is tagged with the get's interest id"
                                     );
                                     tokens += 1;
@@ -5948,7 +5950,7 @@ mod tests {
                                 DeclareOwnedVariant::CodecZenohDeclFinal(_) => {
                                     assert_eq!(
                                         d.interest_id,
-                                        Some(9),
+                                        Some(9).into(),
                                         "DeclFinal terminates the get's interest id"
                                     );
                                     finals += 1;
@@ -6154,12 +6156,14 @@ mod tests {
             panic!("payload is a Push")
         };
         let suffix = match &p.keyexpr.body {
-            WireexprOwnedVariant::WireexprLocal(a) => {
-                a.suffix.as_ref().map(|s| s.as_text().into_inner())
-            }
-            WireexprOwnedVariant::WireexprNonlocal(a) => {
-                a.suffix.as_ref().map(|s| s.as_text().into_inner())
-            }
+            WireexprOwnedVariant::WireexprLocal(a) => a
+                .suffix
+                .as_option()
+                .map(|s| s.as_text().into_inner().as_str()),
+            WireexprOwnedVariant::WireexprNonlocal(a) => a
+                .suffix
+                .as_option()
+                .map(|s| s.as_text().into_inner().as_str()),
         };
         assert_eq!(
             suffix,
@@ -6235,7 +6239,7 @@ mod tests {
                 let fired = fired.clone();
                 observer
                     .subscribe("demo/mc", move |sample| {
-                        assert_eq!(sample.payload(), expect_payload);
+                        assert_eq!(sample.payload, expect_payload);
                         fired.fetch_add(1, Ordering::SeqCst);
                     })
                     .expect("no quota is stated on this table");
@@ -6667,7 +6671,7 @@ mod tests {
                 let expect = payload.clone();
                 observer
                     .subscribe("demo/mc", move |sample| {
-                        assert_eq!(sample.payload(), &expect[..]);
+                        assert_eq!(sample.payload, &expect[..]);
                         fired.fetch_add(1, Ordering::SeqCst);
                     })
                     .expect("no quota is stated on this table");
@@ -7055,7 +7059,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .subscribe("**", move |sample| {
-                    delivered.lock().unwrap().push(sample.keyexpr().to_owned());
+                    delivered.lock().unwrap().push(sample.keyexpr.to_owned());
                 })
                 .expect("no quota is stated on this table");
         }

@@ -346,7 +346,7 @@ fn answer_scout_under(
     // Gate 3 before gate 2 deliberately: our own Scout's `what` is whatever we
     // are looking FOR, which routinely includes our own role, so the echo would
     // pass the `what` gate and be answered — to ourselves.
-    if let Some(zid) = body.zid.as_ref() {
+    if let Some(zid) = body.zid.as_option() {
         if zid.as_ref() == identity.zid.as_slice() {
             return ScoutDecision::Ignored(ScoutIgnored::SelfEcho);
         }
@@ -460,7 +460,7 @@ fn hello_datagram_with(identity: &ResponderIdentity, advertised: &[String]) -> O
         // A locator past the `u8` length the protocol reads one with has no
         // frame, so it is left out of the list as a locator the list has no
         // room for is.
-        let Some(locator) = sce_forge_runtime::codec::Bounded::new(l.as_str()) else {
+        let Ok(locator) = sce_forge_runtime::codec::Text::try_from(l.as_str()) else {
             continue;
         };
         // The bound is what a node holds of a Hello's list (the `hello` capacity
@@ -473,6 +473,8 @@ fn hello_datagram_with(identity: &ResponderIdentity, advertised: &[String]) -> O
         }
         locators.push(LocatorParts { locator });
     }
+    let zid =
+        sce_forge_runtime::codec::Bytes::<'_, 16, 1>::try_from(identity.zid.as_slice()).ok()?;
     let body = HelloParts {
         version: wz_codecs::wire_const::PROTOCOL_VERSION,
         // The role in the low two bits; the zid's length above them is the
@@ -481,20 +483,23 @@ fn hello_datagram_with(identity: &ResponderIdentity, advertised: &[String]) -> O
         // `try_new` refuses an empty zid and one longer than the 4-bit field,
         // which is the whole reason it is a constructor rather than a struct
         // literal.
-        zid: sce_forge_runtime::codec::Bounded::new(identity.zid.as_slice())?,
+        zid: sce_forge_runtime::codec::Bounded::lent(&zid),
         // A list only when there is a locator: the document sets `L` from it.
-        locators: sce_forge_runtime::codec::Bounded::new(locators.as_slice())
-            .filter(|_| !locators.is_empty()),
+        locators: sce_forge_runtime::codec::Bounded::new(
+            sce_forge_runtime::codec::FrameSlice::new(locators.as_slice()),
+        )
+        .filter(|_| !locators.is_empty())
+        .into(),
     };
     // The whole message, header and chain included, by its document
     // (`sources/codecs/scouting_hello.scxml`).
     let message = ScoutingHelloParts {
         header: wire_const::S_MID_HELLO,
-        body: &body,
-        extensions: None,
+        body,
+        extensions: Default::default(),
     };
     let mut datagram = Vec::with_capacity(ScoutingHelloWire::measure(&message).len());
-    match ScoutingHelloWire::encode_source(&message, &mut VecSink::new(&mut datagram)) {
+    match ScoutingHelloWire::encode_form(&message, &mut VecSink::new(&mut datagram)) {
         Ok(()) => {}
         Err(never) => match never {},
     }
@@ -549,7 +554,7 @@ mod tests {
         if let Some(z) = zid {
             scout.set_i(true);
             scout.set_zid_len_m1((z.len() - 1) as u8);
-            scout.zid = Some(wz_codecs::Bounded::new(z).unwrap());
+            scout.zid = Some(sce_forge_runtime::codec::Bytes::try_from(z).unwrap()).into();
         }
         let body = scout.encode_to_vec();
         let mut wire = vec![wire_const::S_MID_SCOUT];
@@ -730,7 +735,7 @@ mod tests {
             match parse_scouting(&reply).expect("our own Hello must decode") {
                 ScoutingFrame::Hello { body, .. } => body
                     .locators
-                    .as_ref()
+                    .as_option()
                     .map(|list| {
                         list.iter()
                             .map(|l| l.locator.as_str().to_string())
@@ -777,7 +782,10 @@ mod tests {
                     "the Hello carries the 2-bit handshake form of our role"
                 );
                 assert_eq!(body.zid.to_vec(), OUR_ZID);
-                let locators = body.locators.as_ref().expect("L flag set => list present");
+                let locators = body
+                    .locators
+                    .as_option()
+                    .expect("L flag set => list present");
                 assert_eq!(locators.len(), 1);
                 assert_eq!(locators[0].locator.as_str(), OUR_LOCATOR);
             }

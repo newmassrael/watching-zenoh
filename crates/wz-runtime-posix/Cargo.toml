@@ -121,7 +121,9 @@ session-slot = ["wz-runtime-coop/session-slot"]
 # policy its locator states (`multicast`: `#iface=`, `#join=`, `#ttl=`, `#bind=`, `#dscp=`, the
 # loopback and the refusal of an unpinned link) as the transport the shared group drive loop runs
 # on, and a scouting window's sockets, one for each interface that can carry multicast
-# (`scouting`). The heap profile's: the table and the members are lists the host sizes.
+# (`scouting`). The heap profile's: the table and the members are lists the host sizes. A POSIX
+# build without it still lays a group link's two sockets from the same plan (`multicast::lay_link`),
+# which holds no heap.
 host-multicast = ["alloc"]
 # A scouting window's socket joined to the scouting group beside its ask sockets (`scouting`), a
 # behaviour zenoh-pico's scout does not have: it hears a Hello sent to the group rather than to the

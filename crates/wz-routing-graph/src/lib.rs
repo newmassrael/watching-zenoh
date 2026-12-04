@@ -76,7 +76,7 @@ use std::num::NonZeroU16;
 use petgraph::dot::Dot;
 use petgraph::graph::NodeIndex;
 use petgraph::stable_graph::StableUnGraph;
-use sce_forge_runtime::codec::{Aligned, Bounded, CodecError, Heap};
+use sce_forge_runtime::codec::{Aligned, Bounded, CodecError, GrowVec, Heap};
 use wz_codecs::linkstate::LinkstateOptionsH;
 use wz_codecs::linkstate_link::LinkstateLink;
 use wz_codecs::linkstate_weight::LinkstateWeight;
@@ -176,7 +176,8 @@ fn into_list(
 /// `list` within the bound of the codec's list it fills, refused as
 /// `TooManyElements` past it. The lists this graph fills have no bound, so
 /// none is refused today; the check stays for a list the protocol bounds.
-fn within_bound<T, const MAX: usize>(list: Vec<T>) -> Result<Bounded<Vec<T>, MAX>, CodecError> {
+fn within_bound<T, const MAX: usize>(list: Vec<T>) -> Result<Bounded<GrowVec<T>, MAX>, CodecError> {
+    let list = GrowVec::try_from_iter(list).map_err(|_| CodecError::TooManyElements)?;
     Bounded::new(list).ok_or(CodecError::TooManyElements)
 }
 
@@ -203,7 +204,7 @@ fn within_bound<T, const MAX: usize>(list: Vec<T>) -> Result<Bounded<Vec<T>, MAX
 /// session's `MAX_LOCATOR_LEN`, a per-build value of each receiver that a
 /// producer cannot know): a receiver whose own limit is shorter refuses the
 /// longer locator where it stores it, and counts the refusal.
-fn locators_to_wire(locators: &[String]) -> Option<Bounded<Vec<LocatorOwned>, { usize::MAX }>> {
+fn locators_to_wire(locators: &[String]) -> Option<Bounded<GrowVec<LocatorOwned>, { usize::MAX }>> {
     let owned: Vec<LocatorOwned> = locators
         .iter()
         .filter_map(|loc| {
@@ -225,7 +226,7 @@ fn locators_to_wire(locators: &[String]) -> Option<Bounded<Vec<LocatorOwned>, { 
         })
         .take(MAX_LOCATORS_PER_NODE)
         .collect();
-    (!owned.is_empty()).then(|| Bounded::new(owned).expect("a list with no bound holds any count"))
+    (!owned.is_empty()).then(|| within_bound(owned).expect("a list with no bound holds any count"))
 }
 
 /// Project a decoded entry's `LocatorOwned` list back into host `String`s for
@@ -246,7 +247,7 @@ fn locators_to_wire(locators: &[String]) -> Option<Bounded<Vec<LocatorOwned>, { 
 fn locators_from_wire(locators: Option<Vec<LocatorOwned>>) -> Option<Vec<String>> {
     let strings: Vec<String> = locators?
         .into_iter()
-        .map(|loc| loc.locator.as_text().into_inner().to_string())
+        .map(|loc| loc.locator.as_text().into_inner().as_str().to_string())
         .collect();
     (!strings.is_empty()).then_some(strings)
 }
@@ -1652,18 +1653,21 @@ impl LinkstateNetwork {
             options,
             psid: local_psid(idx),
             sn: node.sn,
-            zid_len: want_zid.then_some(node.zid.len() as u64),
+            zid_len: want_zid.then_some(node.zid.len() as u64).into(),
             // every graph zid is <= ZENOHID_MAX_SIZE by construction (the
             // ingest drops an oversized wire zid; the handshake supplies a
             // valid self/neighbour zid), so this never exceeds capacity.
-            zid: want_zid.then(|| {
-                Bounded::from_slice(node.zid.as_slice()).expect("graph zid is <= ZENOHID_MAX_SIZE")
-            }),
+            zid: want_zid
+                .then(|| {
+                    Bounded::from_slice(node.zid.as_slice())
+                        .expect("graph zid is <= ZENOHID_MAX_SIZE")
+                })
+                .into(),
             // the wire carries the raw API-form role byte; the node holds the
             // typed role, so project it back to the byte here at the codec edge.
-            whatami: node.whatami.map(WhatAmI::to_api),
-            num_locators: locators.as_ref().map(|l| l.len() as u64),
-            locators,
+            whatami: node.whatami.map(WhatAmI::to_api).into(),
+            num_locators: locators.as_ref().map(|l| l.len() as u64).into(),
+            locators: locators.into(),
             links_len: links.len() as u64,
             // H, and with it the weights block, rides only when a weight is set;
             // the encode derives the flag from the arm.
@@ -1944,7 +1948,7 @@ impl LinkstateNetwork {
                 let is_gateway = entry.g();
                 // The entry's own zid: present (register the psid->zid
                 // mapping) or referenced by a previously-learned psid.
-                let zid = match entry.zid {
+                let zid = match entry.zid.into_option() {
                     Some(bytes) => {
                         // host-validation obligation (like whatami below): zenoh
                         // rejects a non-conformant zid at decode (its
@@ -1983,7 +1987,7 @@ impl LinkstateNetwork {
                 // dropped (the c2 host-validation obligation — zenoh rejects it
                 // at decode, the wz codec carries the raw byte and the typed
                 // `WhatAmI::try_from` is the single validator).
-                let whatami = match entry.whatami {
+                let whatami = match entry.whatami.into_option() {
                     None => WhatAmI::Router,
                     Some(w) => match WhatAmI::try_from(w) {
                         Ok(role) => role,
@@ -1998,9 +2002,12 @@ impl LinkstateNetwork {
                 let (links, weights) = match entry.options_h {
                     LinkstateOptionsH::H { links_weights } => {
                         let (links, weights) = links_weights.into_parts();
-                        (links.into_inner(), Some(weights.into_inner()))
+                        (
+                            links.into_inner().into_vec(),
+                            Some(weights.into_inner().into_vec()),
+                        )
                     }
-                    LinkstateOptionsH::NotH { links } => (links.into_inner(), None),
+                    LinkstateOptionsH::NotH { links } => (links.into_inner().into_vec(), None),
                 };
                 resolved.push(ResolvedEntry {
                     zid,
@@ -2011,7 +2018,12 @@ impl LinkstateNetwork {
                     weights,
                     // a `None`/empty `L` field projects to `None`, which the
                     // apply step reads as "keep the node's existing locators".
-                    locators: locators_from_wire(entry.locators.map(Bounded::into_inner)),
+                    locators: locators_from_wire(
+                        entry
+                            .locators
+                            .into_option()
+                            .map(|list| list.into_inner().into_vec()),
+                    ),
                 });
             }
             resolved
@@ -3033,6 +3045,23 @@ mod tests {
     use wz_codecs::lent::LinkstateList;
     use wz_codecs::linkstate_link::LinkstateLink;
 
+    /// `wire` read back as a peer reads a link-state list: into the heap
+    /// profile, as `try_parse_linkstate_oam` decodes it. A node's storing
+    /// profile reserves 64 entries of 64 links inline, so reading through it
+    /// and then owning the result moves that whole bound through every frame
+    /// on the way, however few entries the wire held.
+    fn read_back(wire: &[u8]) -> LinkstateListOwned {
+        LinkstateListOwned::decode(&mut SceCursor::new(wire)).expect("decode the link-state list")
+    }
+
+    /// What a node's storing decode answers for `wire`, read into a list that
+    /// lives on the heap: the decode fills the list where it lives, so its
+    /// 64-entry bound is not held by a frame of the decode or of its caller.
+    fn stored_decode(wire: &[u8]) -> Result<(), CodecError> {
+        let mut stored = Box::<LinkstateList<'_>>::default();
+        LinkstateList::decode_into(&mut SceCursor::new(wire), &mut stored)
+    }
+
     /// Build a LinkState entry. The ingest reads the typed `Option` fields,
     /// not their flag bits, so `options` is left 0; the one bit it reads is G,
     /// which gates no field (see [`gateway`]).
@@ -3047,14 +3076,16 @@ mod tests {
             options: 0,
             psid,
             sn,
-            zid_len: zid.map(|z| z.len() as u64),
-            zid: zid.map(|z| Bounded::from_slice(z.as_slice()).unwrap()),
-            whatami,
-            num_locators: None,
-            locators: None,
+            zid_len: zid.map(|z| z.len() as u64).into(),
+            zid: zid
+                .map(|z| Bounded::from_slice(z.as_slice()).unwrap())
+                .into(),
+            whatami: whatami.into(),
+            num_locators: Default::default(),
+            locators: Default::default(),
             links_len: links.len() as u64,
             options_h: LinkstateOptionsH::NotH {
-                links: Bounded::new(
+                links: within_bound(
                     links
                         .iter()
                         .map(|&p| LinkstateLink { psid: p })
@@ -3084,7 +3115,7 @@ mod tests {
     fn list(entries: Vec<LinkstateOwned>) -> LinkstateListOwned {
         LinkstateListOwned {
             num_link_states: entries.len() as u64,
-            link_states: Bounded::new(entries).expect("a fixture's entries are within the bound"),
+            link_states: within_bound(entries).expect("a fixture's entries are within the bound"),
         }
     }
 
@@ -3114,9 +3145,9 @@ mod tests {
     ) -> LinkstateOwned {
         let mut e = entry(psid, sn, zid, whatami, links);
         e.options |= OPT_L;
-        e.num_locators = Some(locators.len() as u64);
+        e.num_locators = Some(locators.len() as u64).into();
         e.locators = Some(
-            Bounded::new(
+            within_bound(
                 locators
                     .iter()
                     .map(|s| LocatorOwned {
@@ -3126,7 +3157,8 @@ mod tests {
                     .collect::<Vec<_>>(),
             )
             .expect("a fixture's locators are within the bound"),
-        );
+        )
+        .into();
         e
     }
 
@@ -3321,7 +3353,7 @@ mod tests {
         let LinkstateOptionsH::NotH { links } = e.options_h else {
             unreachable!("`entry` builds the arm with no weights");
         };
-        let weights = Bounded::new(
+        let weights = within_bound(
             weights
                 .iter()
                 .map(|&w| LinkstateWeight {
@@ -3984,8 +4016,8 @@ mod tests {
 
     /// Weights at the WIRE's width — the codec field is the full zint since
     /// R311y880, and [`entry_weighted`] takes the value width its callers mean.
-    fn alloc_weights(raw: &[u64]) -> Bounded<Vec<LinkstateWeight>, { usize::MAX }> {
-        Bounded::new(
+    fn alloc_weights(raw: &[u64]) -> Bounded<GrowVec<LinkstateWeight>, { usize::MAX }> {
+        within_bound(
             raw.iter()
                 .map(|&weight| LinkstateWeight { weight })
                 .collect::<Vec<_>>(),
@@ -4812,7 +4844,8 @@ mod tests {
             .build_link_added_delta(&zid(0x0C))
             .expect("within the bound")
             .link_states
-            .into_inner();
+            .into_inner()
+            .into_vec();
         reversed.reverse(); // self links-only now precedes C zid-only
         r.ingest_linkstate_list(ra, list(reversed));
 
@@ -4881,11 +4914,11 @@ mod tests {
             options: 0, // P clear -> no zid (links-only)
             psid: 50,   // never mapped on this link
             sn: 5,
-            zid_len: None,
-            zid: None,
-            whatami: Some(2),
-            num_locators: None,
-            locators: None,
+            zid_len: Default::default(),
+            zid: Default::default(),
+            whatami: Some(2).into(),
+            num_locators: Default::default(),
+            locators: Default::default(),
             links_len: 0,
             options_h: LinkstateOptionsH::NotH {
                 links: Bounded::default(),
@@ -5373,11 +5406,7 @@ mod tests {
             .encode_to_vec();
 
         // RX: decode the bytes back (the real peer path), then ingest on B.
-        let mut cursor = SceCursor::new(&wire);
-        let decoded = LinkstateList::decode(&mut cursor)
-            .expect("decode A's link-state list")
-            .try_into_owned_in::<Heap>()
-            .expect("own the decoded list");
+        let decoded = read_back(&wire);
 
         let mut b = LinkstateNetwork::new(zid(0x0B), WhatAmI::Peer);
         let lb_a = b.add_link(zid(0x0A), WhatAmI::Peer);
@@ -5425,10 +5454,7 @@ mod tests {
             .build_linkstate_list()
             .expect("within the bound")
             .encode_to_vec();
-        let decoded = LinkstateList::decode(&mut SceCursor::new(&wire))
-            .expect("decode list wire")
-            .try_into_owned_in::<Heap>()
-            .expect("into owned");
+        let decoded = read_back(&wire);
         let own = decoded
             .link_states
             .iter()
@@ -5739,11 +5765,11 @@ mod tests {
             options: 0,
             psid: 11,
             sn: 5,
-            zid_len: Some(zeros.len() as u64),
-            zid: Some(Bounded::from_slice(&zeros).unwrap()),
-            whatami: Some(2),
-            num_locators: None,
-            locators: None,
+            zid_len: Some(zeros.len() as u64).into(),
+            zid: Some(Bounded::from_slice(&zeros).unwrap()).into(),
+            whatami: Some(2).into(),
+            num_locators: Default::default(),
+            locators: Default::default(),
             links_len: 0,
             options_h: LinkstateOptionsH::NotH {
                 links: Bounded::default(),
@@ -5773,8 +5799,6 @@ mod tests {
 
     #[test]
     fn build_encode_decode_ingest_round_trips_through_the_wire() {
-        use sce_forge_runtime::codec::SceCursor;
-        use wz_codecs::lent::LinkstateList;
         // A builds its list and serializes it through the REAL LinkStateList
         // codec; B decodes the wire bytes and ingests — exercising the
         // encode/decode round-trip the in-process convergence tests skip.
@@ -5785,10 +5809,7 @@ mod tests {
             .expect("within the bound")
             .encode_to_vec();
 
-        let decoded = LinkstateList::decode(&mut SceCursor::new(&wire))
-            .expect("decode list wire")
-            .try_into_owned_in::<Heap>()
-            .expect("into owned");
+        let decoded = read_back(&wire);
 
         let mut b = LinkstateNetwork::new(zid(0x0B), WhatAmI::Peer);
         let lb_a = b.add_link(zid(0x0A), WhatAmI::Peer);
@@ -5897,12 +5918,37 @@ mod tests {
             .expect("the heap decode reads the whole list");
         assert_eq!(read.link_states.len(), 65);
         assert_eq!(
-            wz_codecs::lent::LinkstateList::decode(&mut sce_forge_runtime::codec::SceCursor::new(
-                &wire
-            ))
-            .err(),
-            Some(CodecError::CapacityExceeded),
+            stored_decode(&wire),
+            Err(CodecError::CapacityExceeded),
             "a node stores 64 entries and refuses the 65th as storage"
+        );
+    }
+
+    /// A list of the 64 entries a node stores, read by the node's storing decode and moved into
+    /// the heap profile on the test thread's own stack: the owned projection takes the entries
+    /// out of the inline list where it stands, one at a time, so no frame on the way holds a
+    /// copy of the whole bound beyond the one the move itself hands over.
+    #[test]
+    fn a_stored_list_of_64_entries_moves_into_the_heap_profile_on_the_default_stack() {
+        let mut net = LinkstateNetwork::new(zid(0x01), WhatAmI::Peer);
+        let nodes: Vec<Zid> = (0..64u8).map(|n| zid(0x10 + n)).collect();
+        for node in &nodes {
+            net.add_link(*node, WhatAmI::Peer);
+        }
+        let wire = net
+            .build_linkstate_gossip(&nodes)
+            .expect("a list of what a node stores is built")
+            .encode_to_vec();
+
+        let owned = LinkstateList::decode(&mut SceCursor::new(&wire))
+            .expect("a node stores 64 entries")
+            .try_into_owned_in::<Heap>()
+            .expect("own the stored list");
+        assert_eq!(owned.link_states.len(), 64, "every entry the wire held");
+        assert_eq!(
+            owned,
+            read_back(&wire),
+            "the move keeps each entry as the peer's heap decode reads it"
         );
     }
 
@@ -5941,11 +5987,8 @@ mod tests {
             .expect("the heap decode reads the whole entry");
         assert_eq!(entry_links(&read.link_states[0]).len(), 65);
         assert_eq!(
-            wz_codecs::lent::LinkstateList::decode(&mut sce_forge_runtime::codec::SceCursor::new(
-                &wire
-            ))
-            .err(),
-            Some(CodecError::CapacityExceeded),
+            stored_decode(&wire),
+            Err(CodecError::CapacityExceeded),
             "a node stores 64 links an entry and refuses the 65th as storage"
         );
     }

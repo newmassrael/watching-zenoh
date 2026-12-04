@@ -39,7 +39,7 @@ use wz_runtime_tokio_test_support::fixture_params_with_zid;
 use wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr;
 use wz_session_core::locator::parse_any_locator;
 use wz_session_core::query_sink::{QueryRef, ReplyOut};
-use wz_session_core::reply_sink::ReplyView;
+use wz_session_core::reply_sink::ReplyRef;
 use wz_session_core::session_timeouts::SessionTimeouts;
 
 const ITER_CAP: usize = 256;
@@ -162,8 +162,8 @@ async fn query_reply_round_trips_under_shared_namespace() {
                 if let Ok(handle) = session.query(
                     KEYEXPR,
                     QueryOptions::get(),
-                    move |view: &dyn ReplyView| {
-                        replies_cb.lock().unwrap().push(view.payload().to_vec());
+                    move |view: &ReplyRef<'_>| {
+                        replies_cb.lock().unwrap().push(view.payload.to_vec());
                     },
                     move |_rid| {
                         finals_cb.fetch_add(1, Ordering::SeqCst);

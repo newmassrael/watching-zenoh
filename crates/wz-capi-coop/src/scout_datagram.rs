@@ -93,7 +93,7 @@ pub fn run_scout<U: DatagramSocket<Net = ()>, C: ClockSource>(
     buffer: &mut [u8],
     on_hello: impl FnMut(TableHello<'_>),
 ) -> usize {
-    window::<U, C>(clock, ask, false, table, buffer);
+    scout_window::<U, C>(clock, ask, false, table, buffer);
     table.deliver_in_upstream_order(on_hello)
 }
 
@@ -107,7 +107,7 @@ pub fn scout_first<'t, U: DatagramSocket<Net = ()>, C: ClockSource>(
     table: &'t mut HelloTable,
     buffer: &mut [u8],
 ) -> Option<TableHello<'t>> {
-    window::<U, C>(clock, ask, true, table, buffer);
+    scout_window::<U, C>(clock, ask, true, table, buffer);
     table.first()
 }
 
@@ -119,9 +119,11 @@ fn scout_bind(group: SocketAddr) -> SocketAddr {
 }
 
 /// One window over a socket of `U` bound for `ask`'s group, recording in `table`, which it
-/// clears. A socket that cannot be bound is a window nobody answers. The window opens its own
-/// socket by the host's calls, so `U` is a socket of a host whose network is no value (`()`).
-fn window<U: DatagramSocket<Net = ()>, C: ClockSource>(
+/// clears, ending at the first Hello when `exit_on_first`: the one body a scout and an open's
+/// lookup both run, as both of zenoh-pico's run `_z_scout_inner`. A socket that cannot be bound
+/// is a window nobody answers. The window opens its own socket by the host's calls, so `U` is a
+/// socket of a host whose network is no value (`()`).
+pub fn scout_window<U: DatagramSocket<Net = ()>, C: ClockSource>(
     clock: &C,
     ask: ScoutAsk,
     exit_on_first: bool,

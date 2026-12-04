@@ -189,7 +189,11 @@ fn partial(held: &[u8], capacity: usize) -> Front {
     if held.len() >= capacity {
         Front::TooLong
     } else {
-        Front::Partial
+        // The framing does not say how much of a message is still to come: one byte more may
+        // answer otherwise.
+        Front::Partial {
+            need: held.len().saturating_add(1),
+        }
     }
 }
 

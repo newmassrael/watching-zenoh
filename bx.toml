@@ -245,6 +245,38 @@ install = "ARM_GNU_TOOLCHAIN_ROOT={prefix} bash scripts/install-arm-gnu-toolchai
 install_inputs = ["scripts/install-arm-gnu-toolchain.sh", "vendor/sce/scripts/install_arm_gnu_toolchain.sh"]
 needed_by = ["--layer Bc"]
 
+# THE RUST RELEASE the pinned upstream zenoh and zenoh-c declare, which the upstream oracles are
+# built with: `scripts/build-zenohd.sh` builds zenohd and its examples with `cargo +<release>`, and
+# `scripts/install-zenoh-c-arm.sh` runs zenoh-c's CMake build in a checkout whose
+# rust-toolchain.toml names it. It is not the tree's own release (rust-toolchain.toml), which is the
+# only one bx makes whole for a run (bx RFC 0069), so a machine without it failed those lanes with
+# "toolchain <release> not installed".
+#
+# The version is the answer `scripts/lib/upstream_release_distance.py --fetch` recorded from each
+# pinned release's own rust-toolchain.toml (the snapshot's `toolchains`); Layer U refuses a pin the
+# snapshot does not answer for, so moving a pin moves this tool with it. Both provisioning scripts
+# read the channel from the checkout they build and hold it to the same record (`--agrees`), so the
+# release a machine is given is the one the build asks for. zenoh and zenoh-c are matched together
+# and bx takes the value only when both say one; if their releases ever part, this becomes two tools.
+#
+# The install is the repository's own script: a rustup-init pinned by its digest installs the
+# release in a private home, and the release's directory is the store entry, linked where the
+# account's rustup keeps that toolchain, so `cargo +<release>` and a toolchain file find it installed
+# and install nothing. The fleet's rustup names toolchains for the gnu host on x86_64 (RFC 0069), and
+# the script refuses any other machine. `needed_by` is every lane whose hosted job runs one of the
+# two scripts before it (`runci_plan.py --layer` runs those lines first); `runci_plan.py --check`
+# (Layer 0) holds the list to the workflow. A lane id that begins another (`E6` of `E6u`) asks it of
+# both.
+[tools.rust-upstream-zenoh]
+version_file = "scripts/lib/upstream_releases.json"
+version_pattern = '"eclipse-zenoh/zenoh[-c]*@[^"]+": "([0-9]+\.[0-9]+\.[0-9]+)"'
+path = "~/.rustup/toolchains/{version}-x86_64-unknown-linux-gnu/bin/rustc"
+check = "rustc {version}"
+prefix_link = "~/.rustup/toolchains/{version}-x86_64-unknown-linux-gnu"
+install = "RUSTUP_HOME={scratch}/rh CARGO_HOME={scratch}/ch bash scripts/install-rust-toolchain.sh {version} {prefix}"
+install_inputs = ["scripts/install-rust-toolchain.sh"]
+needed_by = ["--layer C1bp", "--layer C1cc", "--layer C1cd", "--layer C1ce", "--layer C1sp", "--layer C1st", "--layer E10", "--layer E11", "--layer E12", "--layer E13", "--layer E14", "--layer E15", "--layer E16", "--layer E17", "--layer E18", "--layer E2", "--layer E5z", "--layer E6", "--layer E6b", "--layer E6e", "--layer E6f", "--layer E6g", "--layer E6h", "--layer E6i", "--layer E6j", "--layer E7", "--layer E7b", "--layer E7b2", "--layer E7c", "--layer E7g", "--layer E8", "--layer E8t", "--layer E9", "--layer Epico", "--layer Ero", "--layer Ewire", "--layer Ewirez", "--layer M", "--layer P", "--layer Qa", "--layer Qza", "--layer Qzp", "--layer Z"]
+
 [tools.mnemosyne-cli]
 version_file    = "mnemosyne.toml"
 version_pattern = 'pin = "([0-9a-f]{40})"'
@@ -379,16 +411,38 @@ capabilities = ["multicast-loopback"]
 run = "bash -c '. scripts/lib/uring-memlock.sh && uring_raise_memlock $((64 * 1024 * 1024)); cd crates && cargo test --locked --manifest-path ../conformance/differential-shm/Cargo.toml --test zenoh_transport_shm -- --include-ignored --test-threads=1'"
 capabilities = ["multicast-loopback"]
 
+# UPSTREAM TRACES: the pinned zenohd's transport behaviours recorded for the transport chart's judge
+# (docs/formal/transport/upstream-traces.md): `bx --command upstream-traces`. Each scenario runs inside
+# the namespace sandbox of `scripts/lib/netns-sandbox.sh`, which is what `userns-netns` is probed for,
+# where the play writes the loopback's pcap itself from a packet socket; the captures go under the
+# artifact root and are read back with wz-analyze. The lane builds wz-analyze and provisions zenohd itself.
+[commands.upstream-traces]
+run = "python3 scripts/formal/upstream_traces.py"
+capabilities = ["userns-netns"]
+# `ip` is not listed: it answers no --version (iproute2 takes -V), and the
+# userns-netns probe already runs it, which is the usability that counts.
+# tcpdump is not needed: the host confines it (AppArmor on Ubuntu) and the
+# confinement follows it into the sandbox, where it refused tcpdump the
+# capture path and the lane the signal that stops it, so the capture is the
+# play's own, over the CAP_NET_RAW that userns-netns already gives.
+needs = ["bwrap"]
+
 # Regenerating the committed `out/**` from the SCXML sources (`scripts/regen-codegen.sh`): it builds
 # the pinned `sce-codegen` and then the xtask, which compiles `wz-session-core`, so it is a heavy
 # build that used to be refused a build machine because it writes the tree. Declared as an action,
 # it runs on a copy on the build machine and only the files it changed come back, judged here
 # against `outputs` before any is written: `bx --action regen-codegen --host <alias>`.
 #
-# The inputs are not listed one by one: the run reads the sources, the generator crates and the
-# crates they compile, the pinned SCE checkout and the submodules it needs, and a list written by
-# hand is how an input is missed. It is run without `--isolate`, so the whole tracked copy is
-# visible and the declaration is judged only by what the run writes.
+# The inputs name the top-level entries the run reads and not `**`: an action whose inputs meet
+# another's outputs runs after it (bx RFC 0029, 4.8), and `**` met `file-round`'s
+# (`docs/.atomic/**`, `docs/rounds/pending/**`), so a regen filed the pending rounds first. A bx
+# pattern has no exclusion, so the tree is named by its entries instead of `**` less `docs/`: the
+# sources, the generator and the crates it compiles with their `third-party` patches and the
+# `.cargo` config, the pinned SCE and the other submodules, the deploy descriptions the codec leg
+# reads, the scripts the run sources and the crates include, and the toolchain pin. A new top-level
+# entry the run reads joins the list; `bx --action regen-codegen --learn` names a read it misses.
+# It is run without `--isolate`, so the whole tracked copy is visible and the declaration is judged
+# only by what the run writes.
 #
 # The action runs both stages of the script. Stage 2 (the switchboards) compiles `wz-session-core`,
 # so in the middle of a pin move, before the callers follow the new codec tree, the action fails and
@@ -397,7 +451,20 @@ capabilities = ["multicast-loopback"]
 # between actions bx cannot declare.
 [actions.regen-codegen]
 run = "bash scripts/regen-codegen.sh"
-inputs = ["**"]
+inputs = [
+    ".cargo/**",
+    ".gitmodules",
+    "README.md",
+    "crates/**",
+    "deploy/**",
+    "out/**",
+    "rust-toolchain.toml",
+    "scripts/**",
+    "sources/**",
+    "third-party/**",
+    "vendor/**",
+    "xtask/**",
+]
 outputs = ["out/**"]
 
 # THE LEDGER ROUND A COMMIT CARRIES (`scripts/file-round.sh`): a descriptor under
@@ -408,8 +475,8 @@ outputs = ["out/**"]
 # is a fact of the tree it lands on and not of the commit. `scripts/land.sh` writes a descriptor
 # from an author's append-round arguments and submits it, so there is one way to file a round.
 #
-# The inputs are listed here, unlike `regen-codegen`'s, because what a filing reads is small and
-# known: the descriptors, the store, the workspace declaration and the scripts. A missed input is
+# The inputs are listed here file by file because what a filing reads is small and known: the
+# descriptors, the store, the workspace declaration and the scripts. A missed input is
 # not silent: the run is judged by what it writes, and a read outside this list is what
 # `bx --action file-round --trace` names.
 [actions.file-round]

@@ -8,7 +8,7 @@
 # half of the zenoh unicast handshake (InitSyn -> InitAck -> OpenSyn with
 # the real round-tripped cookie -> OpenAck -> Established) followed by an
 # application Frame dispatch, all driven over a live lwIP loopback by the
-# Stage 4b `wz_session_lwip::run_session` sync loop. PASS / FAIL is
+# cooperative drive loop over lwIP's heap links. PASS / FAIL is
 # semihosted + propagated to the QEMU process exit code via SYS_EXIT, so
 # the Layer Q.4 lane in scripts/run-ci.sh can assert on it.
 #

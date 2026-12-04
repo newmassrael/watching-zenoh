@@ -127,7 +127,7 @@ where
         let deadline = self.source.now_us().saturating_add(OPEN_WAIT_US);
         let mut filled = 0usize;
         let held = loop {
-            if let Some(read) = read_answer(&stream, &mut rx, &mut filled, &key) {
+            if let Some(read) = read_answer(&stream, rx.bytes(), &mut filled, &key) {
                 break read?;
             }
             let now = self.source.now_us();
@@ -325,7 +325,11 @@ where
                 continue;
             };
             let since_us = shake.since_us;
-            match answer_request(&shake.stream, &mut shake.rx, &mut shake.filled) {
+            match answer_request(
+                &shake.stream,
+                Some(shake.rx.as_mut_slice()),
+                &mut shake.filled,
+            ) {
                 None if now.saturating_sub(since_us) < OPEN_WAIT_US => {}
                 None | Some(Err(_)) => *row = None,
                 Some(Ok(held)) => {

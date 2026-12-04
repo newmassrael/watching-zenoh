@@ -30,6 +30,7 @@ impl ::sce_forge_runtime::codec::HoldsStr<WireexprNonlocalSuffixField> for ::sce
     type Str = ::sce_forge_runtime::codec::SceString<65535, ::sce_forge_runtime::portable::Inline>;
 }
 
+
 /// What `WireexprNonlocalIn` and the codecs it holds ask of a storage profile.
 #[allow(dead_code)]
 pub trait WireexprNonlocalStorage: ::core::fmt::Debug + Clone + PartialEq + ::sce_forge_runtime::codec::HoldsStr<WireexprNonlocalSuffixField> {}
@@ -46,21 +47,78 @@ impl<D: ::core::fmt::Debug + Clone + PartialEq> WireexprNonlocalLentStorage for 
 
 /// What a decode of a frame of the lifetime `'f` asks of a storage profile
 /// beside WireexprNonlocalStorage: how it stores each field of that frame.
+/// Where the build reads the value by its table, the profile also states
+/// itself (WireexprNonlocalStated, docs/adr/0180, D2).
 #[allow(dead_code)]
-pub trait WireexprNonlocalFrom<'f>: WireexprNonlocalStorage + ::sce_forge_runtime::codec::StoresStr<'f, WireexprNonlocalSuffixField> {}
+pub trait WireexprNonlocalFrom<'f>: WireexprNonlocalStorage + ::sce_forge_runtime::codec::StoresStr<'f, WireexprNonlocalSuffixField> {
+    /// Read a `WireexprNonlocalIn` through `cursor` in the form the build
+    /// gives it: by its table, or by its printed body.
+    #[doc(hidden)]
+    fn read_by_form(cursor: &mut ::sce_forge_runtime::codec::SceReader<'f>, n: u8) -> WireexprNonlocalIn<Self>
+    where
+        Self: Sized;
 
-impl<'f, S: WireexprNonlocalStorage + ::sce_forge_runtime::codec::StoresStr<'f, WireexprNonlocalSuffixField>> WireexprNonlocalFrom<'f> for S {}
+    /// [`Self::read_by_form`] into `out`, which the read writes over.
+    #[doc(hidden)]
+    fn read_into_by_form(cursor: &mut ::sce_forge_runtime::codec::SceReader<'f>, out: &mut WireexprNonlocalIn<Self>, n: u8)
+    where
+        Self: Sized;
+}
 
+impl<'f, S: WireexprNonlocalStorage + ::sce_forge_runtime::codec::StoresStr<'f, WireexprNonlocalSuffixField>> WireexprNonlocalFrom<'f> for S {
+    #[inline]
+    fn read_by_form(cursor: &mut ::sce_forge_runtime::codec::SceReader<'f>, n: u8) -> WireexprNonlocalIn<S> {
+        WireexprNonlocalIn::<S>::read(cursor, n)
+    }
+
+    #[inline]
+    fn read_into_by_form(cursor: &mut ::sce_forge_runtime::codec::SceReader<'f>, out: &mut WireexprNonlocalIn<S>, n: u8) {
+        WireexprNonlocalIn::<S>::read_into(cursor, out, n);
+    }
+}
+
+/// What a table of `WireexprNonlocalIn`, or of a codec it holds, asks of a
+/// storage profile beside WireexprNonlocalStorage: that the profile and the
+/// container of each field state their layouts (docs/adr/0180, D2). The impls
+/// that read and write a value by its table ask it, and no public signature
+/// does; the profile holds every codec its build keeps printed without it.
+#[allow(dead_code)]
+pub trait WireexprNonlocalStated: WireexprNonlocalStorage + ::sce_forge_runtime::table::StatedProfile + ::sce_forge_runtime::table::StatesStr<WireexprNonlocalSuffixField> {}
+
+impl<S: WireexprNonlocalStorage + ::sce_forge_runtime::table::StatedProfile + ::sce_forge_runtime::table::StatesStr<WireexprNonlocalSuffixField>> WireexprNonlocalStated for S {}
+
+/// What an encode of `WireexprNonlocalIn` asks of a storage profile beside
+/// WireexprNonlocalStorage: that each codec it holds is written at the profile
+/// too, and where the build writes the value by its table, that the profile
+/// states itself (WireexprNonlocalStated, docs/adr/0180, D2).
+#[allow(dead_code)]
+pub trait WireexprNonlocalWrite: WireexprNonlocalStorage {
+    /// Write `value` into `w` in the form the build gives it: by its table,
+    /// or by its printed body, with the flags a parent sets where the codec
+    /// has any (docs/adr/0180, D5).
+    #[doc(hidden)]
+    fn write_by_form<K: SceSink>(value: &WireexprNonlocalIn<Self>, w: &mut K) -> Result<(), K::Error>
+    where
+        Self: Sized;
+}
+
+impl<S: WireexprNonlocalStorage> WireexprNonlocalWrite for S {
+    #[inline]
+    fn write_by_form<K: SceSink>(value: &WireexprNonlocalIn<S>, w: &mut K) -> Result<(), K::Error> {
+        WireexprNonlocalWire::write_printed(value, w)
+    }
+}
 // `WireexprNonlocalIn<S>` is the one value this codec has, at the storage
 // profile `S` (docs/adr/0077 §7). `WireexprNonlocal<'a>` is it on `Lent`, which
 // borrows bytes and text from the frame, and `WireexprNonlocalOwned<S>` names it
 // at a profile that holds them.
 #[allow(dead_code)]
+#[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct WireexprNonlocalIn<S: WireexprNonlocalStorage> {
     pub id: u16,
-    pub suffix_len: Option<u64>,
-    pub suffix: Option<::sce_forge_runtime::codec::Bounded<<S as ::sce_forge_runtime::codec::HoldsStr<WireexprNonlocalSuffixField>>::Str, 65535>>,
+    pub suffix_len: ::sce_forge_runtime::codec::Maybe<u64>,
+    pub suffix: ::sce_forge_runtime::codec::Maybe<::sce_forge_runtime::codec::Bounded<<S as ::sce_forge_runtime::codec::HoldsStr<WireexprNonlocalSuffixField>>::Str, 65535>>,
 }
 
 /// The eager form: bytes and text borrowed from the frame, lists held inline.
@@ -80,6 +138,9 @@ impl<S: WireexprNonlocalStorage> Default for WireexprNonlocalIn<S> {
         }
     }
 }
+
+// `WireexprNonlocal` is not a table of its value's layout (docs/adr/0180, D1):
+// its caller hands it flag inputs, which no table reads, so every build reads and writes it by its printed body.
 
 #[allow(dead_code)]
 impl<S: WireexprNonlocalStorage> WireexprNonlocalIn<S> {
@@ -108,7 +169,7 @@ impl<S: WireexprNonlocalStorage> WireexprNonlocalIn<S> {
     /// and the errors of [`Self::decode`], with each bounded list and embedded
     /// body built in the field where it will live.
     ///
-    /// `decode` returns its value, and a `heapless::Vec` moves by copying its
+    /// `decode` returns its value, and an inline list moves by copying its
     /// whole declared capacity, so every hop a decoded list takes on the way
     /// up (the struct literal, `Ok(..)`, a variant wrapper, the caller's own
     /// binding) copies the declared maximum however few entries the wire held.
@@ -168,11 +229,11 @@ impl<S: WireexprNonlocalStorage> WireexprNonlocalIn<S> {
         } else {
             None
         };
-        let suffix = cursor.settle(suffix.map(|_v| ::sce_forge_runtime::codec::Bounded::new(_v).ok_or(CodecError::LengthOutOfRange)).transpose());
+        let suffix = cursor.settle(suffix.map(|_v| ::sce_forge_runtime::codec::Bounded::new(::sce_forge_runtime::codec::FrameText::new(_v)).ok_or(CodecError::LengthOutOfRange)).transpose());
         let suffix = cursor.hold(suffix.map(|_v| _v.store::<S, WireexprNonlocalSuffixField>()).transpose());
         _out.id = id;
-        _out.suffix_len = suffix_len;
-        _out.suffix = suffix;
+        _out.suffix_len = suffix_len.into();
+        _out.suffix = suffix.into();
 
     }
 
@@ -215,11 +276,11 @@ impl<S: WireexprNonlocalStorage> WireexprNonlocalIn<S> {
         } else {
             None
         };
-        let suffix = cursor.settle(suffix.map(|_v| ::sce_forge_runtime::codec::Bounded::new(_v).ok_or(CodecError::LengthOutOfRange)).transpose());
+        let suffix = cursor.settle(suffix.map(|_v| ::sce_forge_runtime::codec::Bounded::new(::sce_forge_runtime::codec::FrameText::new(_v)).ok_or(CodecError::LengthOutOfRange)).transpose());
         let suffix = cursor.hold(suffix.map(|_v| _v.store::<S, WireexprNonlocalSuffixField>()).transpose());
         _out.id = id;
-        _out.suffix_len = suffix_len;
-        _out.suffix = suffix;
+        _out.suffix_len = suffix_len.into();
+        _out.suffix = suffix.into();
 
     }
 
@@ -267,8 +328,8 @@ impl<S: WireexprNonlocalStorage> WireexprNonlocalIn<S> {
     /// `CodecError::BufferOverflow` from a bounded sink when the destination
     /// has insufficient remaining capacity, and none from a sink that cannot
     /// refuse (`VecSink`, `CountSink`).
-    pub fn encode<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
-        WireexprNonlocalWire::encode_source(self, w)
+    pub fn encode<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> where S: WireexprNonlocalWrite {
+        WireexprNonlocalWire::encode_form(self, w)
     }
 
     /// Heap-backed convenience facade. Pre-reserves
@@ -284,17 +345,55 @@ impl<S: WireexprNonlocalStorage> WireexprNonlocalIn<S> {
     /// `no_std` builds without `alloc` only see the sink-based
     /// primary `encode`.
     #[cfg(feature = "alloc")]
-    pub fn encode_to_vec(&self) -> Vec<u8> {
+    pub fn encode_to_vec(&self) -> Vec<u8> where S: WireexprNonlocalWrite {
         let mut _sce_v: Vec<u8> = Vec::with_capacity(Self::MAX_ENCODED_BYTES);
         let Ok(()) = self.encode(&mut VecSink::new(&mut _sce_v));
         _sce_v
     }
 }
 
+// ── Form (docs/adr/0180, D5) ─────────────────────────────────────────
+/// The forms of `WireexprNonlocal` its printed body writes, each read through these
+/// accessors and written by the form the build gives the codec. A length,
+/// a count or the flag a gated field is announced by is not among them;
+/// the encode computes those from what is.
+/// Sealed: the codec's own unit alone implements it, for its value, its view
+/// and its parts, so no writer is generic over a consumer's type; a
+/// consumer's value reaches the encode through [`WireexprNonlocalSource`], by filling the
+/// parts ([`WireexprNonlocalParts::of`]).
+#[doc(hidden)]
+pub trait WireexprNonlocalForm: ::sce_forge_runtime::__private::Form {
+    /// The `id` field.
+    fn id(&self) -> u16;
+    /// The `suffix` field.
+    fn suffix(&self) -> Option<::sce_forge_runtime::codec::Text<'_, 65535>>;
+
+    /// Write the value into `w` by the form the build gives the codec: its
+    /// printed body, or its table. A parent writes a value it holds
+    /// through this, whatever form the value is in.
+    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error>;
+}
+
+impl<T: WireexprNonlocalForm + ?Sized> WireexprNonlocalForm for &T {
+    fn id(&self) -> u16 {
+        (**self).id()
+    }
+    fn suffix(&self) -> Option<::sce_forge_runtime::codec::Text<'_, 65535>> {
+        (**self).suffix()
+    }
+    #[inline]
+    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
+        (**self).write_form(w)
+    }
+}
+
 // ── Source (ADR 0058) ────────────────────────────────────────────────
-/// What a value of `WireexprNonlocal` says: its presented fields. A length, a count
-/// or the flag a gated field is announced by is not among them; the
-/// encode computes those from what is ([`WireexprNonlocalWire::encode_source`]).
+/// What a value of `WireexprNonlocal` says: its presented fields, each in the type
+/// its parts hold it in.
+/// A consumer's type implements it, and its value reaches the encode through
+/// the parts it fills ([`WireexprNonlocalParts::of`]), the one way in. A length, a count or
+/// the flag a gated field is announced by is not among them; the encode
+/// computes those from what is.
 pub trait WireexprNonlocalSource {
     /// The `id` field.
     fn id(&self) -> u16;
@@ -302,74 +401,101 @@ pub trait WireexprNonlocalSource {
     fn suffix(&self) -> Option<::sce_forge_runtime::codec::Text<'_, 65535>>;
 }
 
-impl<T: WireexprNonlocalSource + ?Sized> WireexprNonlocalSource for &T {
-    fn id(&self) -> u16 {
-        (**self).id()
-    }
-    fn suffix(&self) -> Option<::sce_forge_runtime::codec::Text<'_, 65535>> {
-        (**self).suffix()
-    }
-}
-
-/// A value of `WireexprNonlocal` held in the types a caller already has: a source
-/// ([`WireexprNonlocalSource`]) whose lists are slices within their bounds and whose
-/// bodies are references.
+/// A value of `WireexprNonlocal` held in the types a caller already has, which the
+/// encode alone reads (docs/adr/0180, D5): each list a slice of its
+/// entries' parts within its bound, each body its own parts in place and
+/// each byte string a run of slices. A consumer's value is read into it
+/// by [`Self::of`], the one way it reaches the encode.
 #[allow(dead_code)]
-#[derive(Debug, Clone, Copy)]
+#[repr(C)]
+#[derive(Debug, Clone)]
 pub struct WireexprNonlocalParts<'a> {
     /// The `id` field.
     pub id: u16,
     /// The `suffix` field.
-    pub suffix: Option<::sce_forge_runtime::codec::Text<'a, 65535>>,
+    pub suffix: ::sce_forge_runtime::codec::Maybe<::sce_forge_runtime::codec::Text<'a, 65535>>,
 }
 
-impl<'a> WireexprNonlocalSource for WireexprNonlocalParts<'a> {
+impl<'a> ::sce_forge_runtime::__private::Form for WireexprNonlocalParts<'a> {}
+
+impl<'a> WireexprNonlocalForm for WireexprNonlocalParts<'a> {
     fn id(&self) -> u16 {
         self.id
     }
     fn suffix(&self) -> Option<::sce_forge_runtime::codec::Text<'_, 65535>> {
-        self.suffix
+        self.suffix.as_option().copied()
+    }
+    #[inline]
+    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
+        WireexprNonlocalWire::write_printed(self, w)
     }
 }
 
-impl<S: WireexprNonlocalStorage> WireexprNonlocalSource for WireexprNonlocalOwned<S> {
+#[allow(dead_code)]
+impl<'a> WireexprNonlocalParts<'a> {
+    /// The parts of what `src` says, each accessor of [`WireexprNonlocalSource`] read
+    /// once: the one way a consumer's value reaches the encode
+    /// (docs/adr/0180, D5).
+    pub fn of<S: WireexprNonlocalSource + ?Sized>(src: &'a S) -> Self {
+        Self {
+            id: src.id(),
+            suffix: src.suffix().into(),
+        }
+    }
+
+    /// Encode the parts into the caller-owned sink: the bytes the codec's
+    /// `encode` writes for the value they hold, by the form the build gives
+    /// the codec.
+    pub fn encode<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
+        WireexprNonlocalWire::encode_form(self, w)
+    }
+}
+
+impl<S: WireexprNonlocalWrite> ::sce_forge_runtime::__private::Form for WireexprNonlocalOwned<S> {}
+
+impl<S: WireexprNonlocalWrite> WireexprNonlocalForm for WireexprNonlocalOwned<S> {
     fn id(&self) -> u16 {
         self.id
     }
     fn suffix(&self) -> Option<::sce_forge_runtime::codec::Text<'_, 65535>> {
-        self.suffix.as_ref().map(::sce_forge_runtime::codec::Bounded::as_text)
+        self.suffix.as_option().map(::sce_forge_runtime::codec::Bounded::as_text)
+    }
+    #[inline]
+    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
+        WireexprNonlocalWire::write_printed(self, w)
     }
 }
 
-/// The codec `WireexprNonlocal` itself: what writes a value read through
-/// [`WireexprNonlocalSource`], holding no value and naming no storage profile. Every
-/// form of the value, a parent and a view write through it, so a profile
-/// that cannot hold some field is never asked for here (docs/adr/0077 §7).
+/// The codec `WireexprNonlocal` itself: what writes a form of its value (its value,
+/// its view or its parts, [`WireexprNonlocalParts`]), holding no value and naming no
+/// storage profile. A parent and every form write through it, so a
+/// profile that cannot hold some field is never asked for here
+/// (docs/adr/0077 §7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct WireexprNonlocalWire;
 
 #[allow(dead_code)]
 impl WireexprNonlocalWire {
-    /// Encode what `src` says into the caller-owned sink: the bytes
-    /// `WireexprNonlocal::encode` writes for the value it holds, read through
-    /// [`WireexprNonlocalSource`]. A length, a count or a gate flag is computed from what
-    /// `src` presents. Every value `src` can present has a frame, so the
+    /// Encode the value `src` holds into the caller-owned sink: the bytes
+    /// `WireexprNonlocal::encode` writes for it. A length, a count or a gate flag is
+    /// computed from what
+    /// `src` holds. Every value `src` can hold has a frame, so the
     /// only error is the sink's (docs/adr/0065).
-    pub fn encode_source<S: WireexprNonlocalSource + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
-        Self::write_source(src, w)
+    pub fn encode_form<S: WireexprNonlocalForm + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
+        Self::write_printed(src, w)
     }
 
     /// The flag-input `N` that `src` says: set exactly when `suffix` is present.
     /// A parent hands the decode this bit and derives it from here for the
     /// encode.
-    pub fn input_n<S: WireexprNonlocalSource + ?Sized>(src: &S) -> bool {
-        WireexprNonlocalSource::suffix(src).is_some()
+    pub fn input_n<S: WireexprNonlocalForm + ?Sized>(src: &S) -> bool {
+        WireexprNonlocalForm::suffix(src).is_some()
     }
 
-    /// [`Self::encode_source`] without the guard a parent has already made.
+    /// [`Self::encode_form`] without the guard a parent has already made.
     #[doc(hidden)]
-    pub fn write_source<S: WireexprNonlocalSource + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
-        let n: u8 = u8::from(WireexprNonlocalSource::suffix(src).is_some());
+    pub fn write_printed<S: WireexprNonlocalForm + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
+        let n: u8 = u8::from(WireexprNonlocalForm::suffix(src).is_some());
         let _n_d_suffix_len_0: usize = match src.suffix() {
             Some(_v) => _v.len(),
             None => 0,
@@ -386,31 +512,31 @@ impl WireexprNonlocalWire {
         Ok(())
     }
 
-    /// The bytes [`Self::write_source`] writes for `src`, counted with
+    /// The bytes [`Self::write_printed`] writes for `src`, counted with
     /// nothing written.
     #[doc(hidden)]
-    pub fn count_source<S: WireexprNonlocalSource + ?Sized>(src: &S) -> usize {
+    pub fn count_printed<S: WireexprNonlocalForm + ?Sized>(src: &S) -> usize {
         let mut _c = ::sce_forge_runtime::codec::CountSink::new();
-        let Ok(()) = Self::write_source(src, &mut _c);
+        let Ok(()) = Self::write_printed(src, &mut _c);
         _c.len()
     }
 }
 
-impl<S: WireexprNonlocalSource + ?Sized> ::sce_forge_runtime::codec::SourceWrite<S> for WireexprNonlocalWire {
+impl<S: WireexprNonlocalForm + ?Sized> ::sce_forge_runtime::codec::SourceWrite<S> for WireexprNonlocalWire {
     type Error<E> = E;
 
     fn write<K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> where CodecError: From<K::Error> {
-        Self::write_source(src, w)
+        <S as WireexprNonlocalForm>::write_form(src, w)
     }
 }
 
 #[allow(dead_code)]
 impl WireexprNonlocalWire {
-    /// The size of the frame [`Self::encode_source`] writes for `src`, found
+    /// The size of the frame [`Self::encode_form`] writes for `src`, found
     /// with nothing written: the encode refuses no value, so neither does
     /// this. The result writes the frame into a window of exactly that size
     /// and cannot fail.
-    pub fn measure<S: WireexprNonlocalSource + ?Sized>(src: &S) -> ::sce_forge_runtime::codec::Measured<'_, Self, S> {
+    pub fn measure<S: WireexprNonlocalForm + ?Sized>(src: &S) -> ::sce_forge_runtime::codec::Measured<'_, Self, S> {
         let Ok(measured) = ::sce_forge_runtime::codec::measure(src);
         measured
     }
@@ -418,9 +544,9 @@ impl WireexprNonlocalWire {
     /// Write `src` into `window` in one pass and return the bytes it is, for a
     /// window as large as the caller can spare. On an error the window holds a
     /// prefix to discard; see [`::sce_forge_runtime::codec::write_window`].
-    pub fn write_window<S: WireexprNonlocalSource + ?Sized>(src: &S, window: &mut [u8]) -> Result<usize, CodecError> {
+    pub fn write_window<S: WireexprNonlocalForm + ?Sized>(src: &S, window: &mut [u8]) -> Result<usize, CodecError> {
         let mut sink = ::sce_forge_runtime::codec::SliceSink::new(window);
-        Self::write_source(src, &mut sink)?;
+        <S as WireexprNonlocalForm>::write_form(src, &mut sink)?;
         Ok(sink.position())
     }
 }
@@ -430,11 +556,55 @@ impl WireexprNonlocalWire {
 /// What a read of `WireexprNonlocalView` asks of the hook it shows each chain entry to
 /// (docs/adr/0171): a `ChainHook` of the entry of every chain the read reaches, this
 /// codec's and those of every codec it reads. Every type that is all of them is one,
-/// `()` among them.
+/// `()` among them. The view's table shows each entry it reads to the `ChainHook` of
+/// the entry's type, which the trait answers (docs/adr/0180, D4).
 #[allow(dead_code)]
-pub trait WireexprNonlocalHook<'f> {}
+pub trait WireexprNonlocalHook<'f> {
+    /// Whether the `ChainHook` of the type of `entry`, an entry the view's table
+    /// reads, judges the entries of a chain by what it admits; `None` for an entry
+    /// of a type no chain the read reaches holds.
+    #[doc(hidden)]
+    fn table_admits(&self, _entry: &'static ::sce_forge_runtime::table::TableKey) -> Option<bool> {
+        None
+    }
+
+    /// Show `entry`, an entry of the chain `site` the view's table read, to the
+    /// `ChainHook` of its type; `None` for an entry of a type no chain the read
+    /// reaches holds.
+    #[doc(hidden)]
+    fn show_table_entry(
+        &mut self,
+        _site: ::sce_forge_runtime::codec::ChainSite,
+        _bytes: &'f [u8],
+        _entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
+    ) -> Option<Result<(), ::sce_forge_runtime::codec::EntryRefused>> {
+        None
+    }
+}
 
 impl<'f, H: ?Sized> WireexprNonlocalHook<'f> for H {}
+
+/// A `WireexprNonlocalHook` as the hook the table of `WireexprNonlocalView` shows each chain entry to
+/// (docs/adr/0180, D4): each entry is shown to the `ChainHook` of its type, as the
+/// printed read shows it, and judged by what its chain admits where that hook reads
+/// as a participant.
+#[allow(dead_code)]
+pub struct WireexprNonlocalTableHook<'h, H: ?Sized>(pub &'h mut H);
+
+impl<'f, H: ?Sized + WireexprNonlocalHook<'f>> ::sce_forge_runtime::table::TableHook<'f> for WireexprNonlocalTableHook<'_, H> {
+    fn admits(&self, entry: &'static ::sce_forge_runtime::table::TableKey) -> bool {
+        <H as WireexprNonlocalHook<'f>>::table_admits(self.0, entry).unwrap_or(true)
+    }
+
+    fn entry(
+        &mut self,
+        site: ::sce_forge_runtime::codec::ChainSite,
+        bytes: &'f [u8],
+        entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
+    ) -> Result<(), ::sce_forge_runtime::codec::EntryRefused> {
+        <H as WireexprNonlocalHook<'f>>::show_table_entry(self.0, site, bytes, entry).unwrap_or(Ok(()))
+    }
+}
 
 /// How a list of `WireexprNonlocal` reads its entries when it carries nothing from one
 /// entry to the next: one walk for every such list of every codec.
@@ -516,8 +686,8 @@ impl<'a> WireexprNonlocal<'a> {
     // value at any `D` is filled field by field (docs/adr/0077 §7).
     pub fn into_builder<D>(&self, _out: &mut WireexprNonlocalIn<::sce_forge_runtime::codec::Lent<'a, D>>) -> Result<(), CodecError> where D: WireexprNonlocalLentStorage {
         _out.id = self.id;
-        _out.suffix_len = self.suffix_len;
-        _out.suffix = self.suffix;
+        _out.suffix_len = self.suffix_len.clone();
+        _out.suffix = self.suffix.clone();
         Ok(())
     }
 }
@@ -576,7 +746,7 @@ impl<'a, D> WireexprNonlocalIn<::sce_forge_runtime::codec::Lent<'a, D>> where D:
         Ok(WireexprNonlocalOwned {
             id: self.id,
             suffix_len: self.suffix_len,
-            suffix: self.suffix.map(|_v| _v.store::<S, WireexprNonlocalSuffixField>()).transpose()?,
+            suffix: self.suffix.into_option().map(|_v| _v.store::<S, WireexprNonlocalSuffixField>()).transpose()?.into(),
         })
     }
 
@@ -612,8 +782,8 @@ impl<S: WireexprNonlocalStorage> WireexprNonlocalOwned<S> {
     /// and is not to be read.
     pub fn as_borrowed_into<'o>(&'o self, _out: &mut WireexprNonlocalIn<::sce_forge_runtime::codec::Lent<'o, S>>) {
         _out.id = self.id;
-        _out.suffix_len = self.suffix_len;
-        _out.suffix = self.suffix.as_ref().map(::sce_forge_runtime::codec::Bounded::as_text);
+        _out.suffix_len = self.suffix_len.clone();
+        _out.suffix = self.suffix.as_option().map(::sce_forge_runtime::codec::Bounded::as_text).into();
         
     }
 
@@ -656,7 +826,7 @@ impl<'a, D> WireexprNonlocalIn<::sce_forge_runtime::codec::Lent<'a, D>> where D:
         Ok(WireexprNonlocalOwned {
             id: self.id,
             suffix_len: self.suffix_len,
-            suffix: self.suffix.map(|_v| ::sce_forge_runtime::codec::Bounded::from_built_text(<S as ::sce_forge_runtime::codec::OriginStr<WireexprNonlocalSuffixField>>::str_from(origin, _v.into_inner()))).transpose()?,
+            suffix: self.suffix.into_option().map(|_v| ::sce_forge_runtime::codec::Bounded::from_built_text(<S as ::sce_forge_runtime::codec::OriginStr<WireexprNonlocalSuffixField>>::str_from(origin, _v.into_inner().as_str()))).transpose()?.into(),
         })
     }
 }

@@ -3,8 +3,9 @@
 
 //! The application's half of a session whose shape the build fixes, laid out as a field of the
 //! session's region (`crate::region::StateRegion`) instead of lent from an arena: the half, the
-//! rows of the application's tables and of the faces' sets. The application's tables are placed
-//! over their rows by the region's walk at the open (`place_region`); a face's set is written and placed over its
+//! rows of the application's tables and of the faces' sets. The application's tables are handed
+//! the region's key arena at the open (`RegistryRegion::keep_keys_in`) and lent their rows as the
+//! half is bound (`RegistryRegion::bind`); a face's set is written over its place and lent its
 //! place's rows as the face is made (`sets::SetSource::build`), the dial role's among them. A
 //! build of this form takes no face beside its dial role's (`listen` and `group` lay their arena
 //! out at the open), so the region holds one face's row.
@@ -15,17 +16,17 @@
 
 #[cfg(not(wz_face_spans))]
 use core::mem::size_of;
-use core::mem::{offset_of, MaybeUninit};
+use core::mem::MaybeUninit;
 use core::ptr::{addr_of_mut, NonNull};
 
-use wz_session_core::bounded::{RegionLines, ZeroEmpty};
+use wz_session_core::bounded::ZeroEmpty;
+use wz_session_core::key_arena::{KeySpace, LentKeys};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::session_tables::{SessionRows, TableRows};
 use wz_session_core::slot_observer::ObserverRegionRows;
 
 #[cfg(not(wz_face_spans))]
 use super::described::FaceRowRows;
-use super::described::{AppRowsAt, APP_LINES};
 #[cfg(all(test, feature = "std", not(wz_face_spans)))]
 use super::FaceRow;
 use super::{AppHold, CoopSinks};
@@ -33,8 +34,6 @@ use super::{AppHold, CoopSinks};
 use super::{FacePlace, FaceTable, FACE_SETS};
 use crate::engine::CoopRows;
 use crate::region::RegionField;
-#[cfg(not(wz_face_spans))]
-use wz_session_core::key_arena::KeySpace;
 
 // SAFETY: each field is rows of `MaybeUninit` (`ZeroEmpty`), holding no value until placed.
 #[cfg(not(wz_face_spans))]
@@ -73,33 +72,29 @@ pub(crate) struct RegistryRegion<Rec> {
 // SAFETY: `MaybeUninit`s, valid as any bytes and dropped by nothing, and the rows (`ZeroEmpty`).
 unsafe impl<Rec> ZeroEmpty for RegistryRegion<Rec> {}
 
-/// The lines of a [`RegistryRegion`]'s description, at most: the application's half's. A set's are
-/// walked by its build, as its face is made.
-pub(crate) const REGISTRY_REGION_LINES: usize = APP_LINES;
-
 impl<Rec> RegistryRegion<Rec> {
-    /// The description of a registry region at `at` in a region: the application's half's
-    /// description over the rows laid out beside it, the lines that place each of its tables over
-    /// its rows and hand each its handle to the region's key arena.
-    pub(crate) const fn places(at: usize) -> RegionLines<REGISTRY_REGION_LINES> {
-        let rows = at.wrapping_add(offset_of!(Self, rows));
-        RegionLines::EMPTY.with(
-            &AppHold::places(
-                at.wrapping_add(offset_of!(Self, app)),
-                AppRowsAt {
-                    app: rows.wrapping_add(offset_of!(RegistryRows<Rec>, app)),
-                    tables: rows.wrapping_add(offset_of!(RegistryRows<Rec>, tables)),
-                },
-            ),
-            0,
-        )
+    /// Hand the application's tables of the zeroed registry region at `at` the region's key
+    /// arena `keys`, to keep the keys of their rows in: what the region's open does before the
+    /// half is bound.
+    ///
+    /// # Safety
+    /// `at` points at a `RegistryRegion` of all zero bytes, which nothing else reaches; `keys` is
+    /// the region's key arena's space, which outlives the half.
+    pub(crate) unsafe fn keep_keys_in(at: NonNull<Self>, keys: KeySpace) {
+        // SAFETY: the caller's contract: the half's tables are empty at their zero bytes, and are
+        // referenced alone, their rows lying apart from them.
+        unsafe {
+            let app = &mut *addr_of_mut!((*at.as_ptr()).app).cast::<AppHold>();
+            app.tables.keep_keys_in(LentKeys::from(keys));
+        }
     }
 
     /// Make the placed registry region at `at` the session's application's half and hand back its
-    /// handle: the application's tables are held to `tables` and every table to `limits`.
+    /// handle: its watchers and its tables lent their rows where the region keeps them, the
+    /// tables held to `tables` and every table to `limits`.
     ///
     /// # Safety
-    /// `at` points at a `RegistryRegion` the region's open placed (`StateRegion::place`), that
+    /// `at` points at a `RegistryRegion` the region's open made (`StateRegion::place`), that
     /// nothing else reaches, and that neither moves nor is given back before the
     /// handle is dropped.
     pub(in crate::engine) unsafe fn bind(
@@ -108,10 +103,16 @@ impl<Rec> RegistryRegion<Rec> {
         tables: &TableRows,
     ) -> RegionField<AppHold> {
         // SAFETY: the caller's contract. Every field of the half holds its value already: the
-        // application's tables at zero bytes.
+        // application's tables at zero bytes. Their rows are the region's, beside the half and
+        // apart from it, reached through the region's pointer and by nothing but the tables, and
+        // stay where they are while the handle stands.
         unsafe {
             let app = addr_of_mut!((*at.as_ptr()).app).cast::<AppHold>();
+            let watchers = addr_of_mut!((*at.as_ptr()).rows.app);
+            let rows = addr_of_mut!((*at.as_ptr()).rows.tables);
             let mut app = RegionField::new(NonNull::new_unchecked(app));
+            app.lend_rows(NonNull::new_unchecked(watchers));
+            app.tables.lend_rows(NonNull::new_unchecked(rows));
             app.limit_to(limits);
             app.tables.limit_to(tables);
             app
@@ -125,7 +126,7 @@ impl<Rec: 'static> RegistryRegion<Rec> {
     /// takes the first as its record is made.
     ///
     /// # Safety
-    /// `at` points at a `RegistryRegion` the region's open placed (`StateRegion::place`), whose
+    /// `at` points at a `RegistryRegion` the region's open made (`StateRegion::place`), whose
     /// places are reached by nothing else and neither move nor are given back before the table is
     /// dropped.
     #[cfg(not(wz_face_spans))]
@@ -150,7 +151,7 @@ impl<Rec: 'static> RegistryRegion<Rec> {
     /// the rows the region keeps for that place, its keys in `keys`, held to `limits`.
     ///
     /// # Safety
-    /// `at` points at a `RegistryRegion` the region's open placed (`StateRegion::place`), whose
+    /// `at` points at a `RegistryRegion` the region's open made (`StateRegion::place`), whose
     /// sets' rows nothing but the sets built reaches and which outlives them; `keys` is the
     /// region's key arena's space.
     #[cfg(not(wz_face_spans))]
@@ -171,7 +172,7 @@ impl<Rec: 'static> RegistryRegion<Rec> {
     /// The row of the first place of the registry region at `at`: the dial role's face's.
     ///
     /// # Safety
-    /// `at` points at a `RegistryRegion` the region's open placed (`StateRegion::place`).
+    /// `at` points at a `RegistryRegion` the region's open made (`StateRegion::place`).
     #[cfg(all(test, feature = "std", not(wz_face_spans)))]
     pub(in crate::engine) unsafe fn dial_set(at: NonNull<Self>) -> NonNull<FaceRow> {
         // SAFETY: the caller's contract; a field of a value at a pointer that is not null is not
@@ -189,6 +190,7 @@ mod tests {
     use super::*;
     use crate::arena::{ArenaPlan, PlanShape};
     use crate::region::StateRegion;
+    #[cfg(wz_face_spans)]
     use core::mem::size_of;
     use core::ptr::addr_of;
 
@@ -252,13 +254,12 @@ mod tests {
             FaceRow::peer_at(row)
         };
         assert_eq!(
-            peer.subscribers.alias_quota().get(),
+            peer.subscribers().alias_quota().get(),
             Quota::at_most(2),
             "the peer's tables are held to the session's limits"
         );
-        assert_eq!(peer.subscribers.alias_count(), 0);
-        assert_eq!(peer.remote_subscribers.declared_count(), 0);
-        assert_eq!(peer.finals.len(), 0);
+        assert_eq!(peer.subscribers().alias_count(), 0);
+        assert_eq!(peer.remote_subscribers().declared_count(), 0);
         let times = wz_session_core::link_life::LinkTimes {
             open_timeout_ms: 1_000,
             redial_ms: None,
@@ -300,45 +301,44 @@ mod tests {
         // written.
         let app = unsafe { &*app };
         let tables = &app.tables;
-        assert_eq!(tables.keyexprs().capacity(), rows.keyexprs);
+        assert_eq!(tables.keyexprs_table().capacity(), rows.keyexprs);
         // A region lays the one table of entities out at the build's bound of every kind the
         // session core's features lay out, each kind held to its own bound when the registry is
         // bound: a region is sized as the build compiles, not as one session's limits read.
         assert_eq!(
-            tables.subscribers().capacity(),
+            tables.subscribers_table().capacity(),
             wz_session_core::session_tables::SUBSCRIBER_ROWS
         );
         assert!(tables.subscribers().is_empty());
     }
 
-    /// The region's description names no line of a set: a set's tables are placed over its
-    /// place's rows as its face is made, so the open's walk reaches neither the places nor their
-    /// rows. Turned red by a description that still walks the sets.
-    #[cfg(not(wz_face_spans))]
+    /// The application's tables of a region bound after its open keep their keys in the region's
+    /// key arena, which the open handed them, and their rows where the region keeps them. Turned
+    /// red by an open that hands the tables no key arena (the declaration is refused for room).
     #[test]
-    fn the_regions_description_names_no_set() {
+    fn a_bound_halfs_tables_keep_their_keys_in_the_regions_key_arena() {
+        let limits = SessionLimits::BUILD;
+        let shape =
+            PlanShape::dial_only(0, 1024, &wz_session_core::policy::SessionPolicy::defaults());
+        let plan = ArenaPlan::planned(shape, &limits).expect("the build's client");
         let block = Block::zeroed();
-        // SAFETY: the block is a `Region`; its registry's place is read, not reached.
-        let registry =
-            unsafe { Region::registry_at(block.0) }.as_ptr() as usize - block.0.as_ptr() as usize;
-        let rows = registry + core::mem::offset_of!(RegistryRegion<[usize; 3]>, rows);
-        let sets = rows + core::mem::offset_of!(RegistryRows<[usize; 3]>, sets);
-        let places = sets..sets + size_of::<[MaybeUninit<FacePlace<[usize; 3]>>; FACE_SETS]>();
-        let set_rows = rows + core::mem::offset_of!(RegistryRows<[usize; 3]>, set_rows);
-        let kept = set_rows..set_rows + size_of::<[FaceRowRows; FACE_SETS]>();
-        for line in Region::DESCRIPTION.seq_lines() {
-            assert!(
-                !places.contains(&(line.seq as usize)),
-                "no set's table is walked"
-            );
-            assert!(
-                line.room == 0 || !kept.contains(&(line.rows as usize)),
-                "no set's rows are walked"
-            );
-        }
-        for key in Region::DESCRIPTION.key_lines() {
-            assert!(!places.contains(key), "no set's table is handed the keys");
-        }
+        // SAFETY: the block is a zeroed `Region` this test alone reaches; the half bound is
+        // dropped before it (declared after it).
+        let (keys, mut app) = unsafe {
+            let keys = Region::place(block.0, &limits);
+            let app = RegistryRegion::bind(Region::registry_at(block.0), &limits, &plan.tables());
+            (keys, app)
+        };
+        let before = keys.counts().used;
+        assert!(
+            app.tables.declare_keyexpr("demo/region/app").is_ok(),
+            "the tables keep a key"
+        );
+        assert!(
+            keys.counts().used > before,
+            "its key lies in the region's key arena"
+        );
+        drop(app);
     }
 
     /// Where faces come and go the head keeps no place of a face: its registry is the same bytes
@@ -424,10 +424,11 @@ mod tests {
             // SAFETY: the row's peer's tables are whole, reached by this call alone.
             let peer = unsafe { FaceRow::peer_at(row) };
             let declare = build_declare_subscriber(sub, 0, Some(key)).expect("a declaration");
+            let views = peer.views_mut();
             self.app.remote_subscribers.dispatch_declare(
-                &mut peer.remote_subscribers,
+                views.remote_subscribers,
                 &declare.body,
-                peer.subscribers.mapping_spaces(),
+                views.subscribers.shared().mapping_spaces(),
             );
         }
     }
@@ -451,21 +452,22 @@ mod tests {
         if quota {
             // SAFETY: the row is whole, read alone.
             let peer = unsafe { FaceRow::peer_at(row) };
-            assert_eq!(peer.subscribers.alias_quota().get(), Quota::at_most(2));
+            assert_eq!(peer.subscribers().alias_quota().get(), Quota::at_most(2));
         }
         let key = "demo/region/k";
         placed.declare(row, 1, key);
         // SAFETY: the row is whole, read alone.
         let peer = unsafe { FaceRow::peer_at(row) };
         assert!(
-            peer.remote_subscribers.has_matching(key),
+            peer.remote_subscribers().has_matching(key),
             "the peer's subscriber is held"
         );
-        assert_eq!(peer.remote_subscribers.refusals(), 0);
-        assert_eq!(peer.remote_subscribers.declared_count(), 1);
-        assert!(
-            !peer.finals.has_room(),
-            "a face's tables lay out no row of Finals: the plane's rows hold them"
+        assert_eq!(peer.remote_subscribers().refusals(), 0);
+        assert_eq!(peer.remote_subscribers().declared_count(), 1);
+        assert_eq!(
+            core::mem::size_of_val(&peer.finals) + core::mem::size_of_val(&peer.replies),
+            0,
+            "a face's tables keep no stage of Finals or replies: the plane's rows hold them"
         );
         assert!(
             placed.keys.counts().used > 0,
@@ -491,16 +493,40 @@ mod tests {
         Placed::write_face(row);
         // SAFETY: the row is whole, read alone.
         let peer = unsafe { FaceRow::peer_at(row) };
-        assert_eq!(peer.remote_subscribers.declared_count(), 0);
-        assert!(!peer.remote_subscribers.has_matching("demo/region/first"));
+        assert_eq!(peer.remote_subscribers().declared_count(), 0);
+        assert!(!peer.remote_subscribers().has_matching("demo/region/first"));
         placed.declare(row, 2, "demo/region/next");
         // SAFETY: as above.
         let peer = unsafe { FaceRow::peer_at(row) };
         assert!(
-            peer.remote_subscribers.has_matching("demo/region/next"),
+            peer.remote_subscribers().has_matching("demo/region/next"),
             "CONTROL: the set made again keeps its own"
         );
         // SAFETY: as above.
         unsafe { core::ptr::drop_in_place(row) };
+    }
+
+    #[cfg(not(wz_face_spans))]
+    /// A face's tables keep every key through their set's one handle and give each back through it
+    /// as the face goes: the region's key arena holds no key of the face after. Turned red by a
+    /// table that keeps a key past its set (a block stays used).
+    #[test]
+    fn a_face_that_goes_gives_its_keys_back_through_its_sets_handle() {
+        let mut placed = Placed::new(SessionLimits::BUILD);
+        let before = placed.keys.counts().used;
+        let row = placed.make_dial_set();
+        Placed::write_face(row);
+        placed.declare(row, 1, "demo/region/kept");
+        assert!(
+            placed.keys.counts().used > before,
+            "CONTROL: the face's subscriber keeps its key"
+        );
+        // SAFETY: the row is whole and dropped once, in place, as its face goes.
+        unsafe { core::ptr::drop_in_place(row) };
+        assert_eq!(
+            placed.keys.counts().used,
+            before,
+            "the face gave its key back through its set's handle"
+        );
     }
 }

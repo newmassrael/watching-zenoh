@@ -5,8 +5,9 @@
 //! The column's place goes once, after the last of the engine's reaches of it: its row, and each
 //! get and job it owns.
 //!
-//! Each test runs in the simulated world (`tests::sim`): the router stand-in answers on the
-//! test's own thread, and the world's clock moves only as the test moves it.
+//! Each test runs in the simulated world (`tests::sim`): the router stand-ins answer on the
+//! test's own thread, and the world's clock moves only as the test moves it. The join of the
+//! let-goes made on another thread while a step lets a place go is `tests::joins_host`'s.
 
 #[cfg(feature = "ticker")]
 use std::sync::atomic::AtomicPtr;
@@ -16,7 +17,7 @@ use std::sync::Mutex;
 use wz_capi_port::column::{Column, Entry, Side};
 use wz_capi_port::{EntityRow, SessionEngine, SubscriberSink, WireKey};
 use wz_session_core::locality::Locality;
-use wz_session_core::sink::{SampleRef, SampleView};
+use wz_session_core::sink::SampleRef;
 
 use super::sim::{Sim, SimEngine};
 use super::{CatchAll, Command};
@@ -26,6 +27,12 @@ const SEED: u64 = 0x5eed_c01a;
 
 /// The engine of these tests: a session of the simulated world.
 type Engine = SimEngine;
+
+/// Where the second stand-in listens, the router of a test's second session.
+const OTHER_AT: std::net::SocketAddr = std::net::SocketAddr::new(
+    std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 4)),
+    7447,
+);
 
 /// A machine that keeps the payload of each sample of its own row it is walked with and hands
 /// them on in order, and records what its side rows were walked with.
@@ -48,7 +55,7 @@ unsafe fn count_let_go(at: *mut core::ffi::c_void) {
 
 /// A place's life whose let-go counts its runs, and its counter, both leaked so they stand until
 /// it runs.
-fn counted_life() -> (
+pub(super) fn counted_life() -> (
     core::ptr::NonNull<wz_capi_port::column::ColumnLife>,
     &'static AtomicUsize,
 ) {
@@ -66,7 +73,10 @@ fn counted_life() -> (
 }
 
 /// A subscriber of `engine`'s on `keyexpr` whose own callback is never handed anything here.
-fn declared(engine: &Engine, keyexpr: &str) -> EntityRow {
+fn declared<E: SessionEngine>(
+    engine: &impl core::ops::Deref<Target = E>,
+    keyexpr: &str,
+) -> EntityRow {
     engine
         .declare_entity_on_wire(
             keyexpr,
@@ -74,7 +84,7 @@ fn declared(engine: &Engine, keyexpr: &str) -> EntityRow {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+                sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
             },
         )
         .expect("the session declares the subscriber")
@@ -82,7 +92,7 @@ fn declared(engine: &Engine, keyexpr: &str) -> EntityRow {
 }
 
 /// A column over a leaked machine, which no test here walks.
-fn leaked_column() -> Column {
+pub(super) fn leaked_column() -> Column {
     leaked_machine().1
 }
 
@@ -244,7 +254,7 @@ static GET_RUNS: std::sync::OnceLock<&'static AtomicUsize> = std::sync::OnceLock
 #[cfg(feature = "query")]
 unsafe fn no_reply(
     _owner: *mut core::ffi::c_void,
-    _reply: &dyn wz_session_core::reply_sink::ReplyView,
+    _reply: &wz_session_core::reply_sink::ReplyRef<'_>,
 ) {
 }
 
@@ -493,5 +503,114 @@ fn a_side_liveliness_rows_changes_are_walked_through_its_subscribers_column() {
     assert_eq!(
         *machine.sides.lock().unwrap(),
         ["token Put demo/l/pub/a", "token Delete demo/l/pub/a"]
+    );
+}
+
+/// What a hand-out of [`a_columns_hand_out_is_a_delivery_of_its_session_alone`] reads: its own
+/// session and another, what each hand-out saw of their deliveries, and the column of the other
+/// session a hand-out walks from inside itself, once.
+struct Seen {
+    mine: *const Engine,
+    other: *const Engine,
+    saw: Mutex<Vec<(bool, bool)>>,
+    nested: Mutex<Option<EntityRow>>,
+}
+
+/// The walk of a [`Seen`]: it keeps nothing.
+unsafe fn walk_seen(_at: *mut core::ffi::c_void, _entry: Entry<'_>, _now_ms: u64) {}
+
+/// The hand of a [`Seen`]: whether this thread delivers for its session and for the other, and
+/// the other's column walked once from inside it.
+unsafe fn hand_seen(at: *mut core::ffi::c_void, _lent: Option<&SampleRef<'_>>) {
+    use wz_capi_port::EngineDeliveries;
+    // SAFETY: the column's place is a `Seen` the test leaked, and its sessions stand while the
+    // test walks them.
+    let (seen, mine, other) = unsafe {
+        let seen = &*at.cast::<Seen>();
+        let mine = &*seen.mine;
+        let other = &*seen.other;
+        (seen, mine, other)
+    };
+    seen.saw
+        .lock()
+        .unwrap()
+        .push((mine.delivers_here(), other.delivers_here()));
+    let nested = seen.nested.lock().unwrap().take();
+    if let Some(row) = nested {
+        other.walk_column(row, Entry::GetEnd { tag: 1 });
+    }
+}
+
+/// A column's hand-out runs as a delivery of the session whose column it is, and of no other
+/// session, whichever thread walked it: a walk made on the test's thread, which delivers for
+/// neither, hands out inside its own session's delivery alone, and the other session's column
+/// walked from inside that hand-out hands out inside both. Each session stands on a router of its
+/// own. Both end with the hand-out. Turned red
+/// by a hand-out made outside the session's deliveries (`CoopEngine::walk_kept`), whose miss
+/// callbacks an undeclaration of that session would then wait for from inside one of them.
+#[test]
+fn a_columns_hand_out_is_a_delivery_of_its_session_alone() {
+    use wz_capi_port::EngineDeliveries;
+
+    let sim = Sim::new(SEED);
+    let _router = sim.stand_in(CatchAll::None);
+    let _other_router = sim.stand_in_as(OTHER_AT, 0xc6, CatchAll::None);
+    let first = sim.open(sim.config());
+    let second = sim.open(crate::CoopConfig {
+        endpoints: vec![format!("udp/{OTHER_AT}")],
+        ..sim.config()
+    });
+    let (first_row, second_row) = (
+        declared(&first, "demo/d/one"),
+        declared(&second, "demo/d/two"),
+    );
+    let (first_at, second_at) = (
+        core::ptr::from_ref::<Engine>(&first),
+        core::ptr::from_ref::<Engine>(&second),
+    );
+    let outer: &'static Seen = Box::leak(Box::new(Seen {
+        mine: first_at,
+        other: second_at,
+        saw: Mutex::default(),
+        nested: Mutex::new(Some(second_row)),
+    }));
+    let inner: &'static Seen = Box::leak(Box::new(Seen {
+        mine: second_at,
+        other: first_at,
+        saw: Mutex::default(),
+        nested: Mutex::new(None),
+    }));
+    for (engine, row, seen) in [(&first, first_row, outer), (&second, second_row, inner)] {
+        // SAFETY: the `Seen` is leaked and read through shared borrows.
+        let column = unsafe {
+            Column::new(
+                core::ptr::NonNull::from(seen).cast::<core::ffi::c_void>(),
+                walk_seen,
+                hand_seen,
+            )
+        };
+        let (life, _) = counted_life();
+        // SAFETY: the machine and the let-go are leaked.
+        unsafe { engine.attach_column(row, column, life) }
+            .expect("a subscriber of the session holds a column");
+    }
+    assert!(
+        !first.delivers_here() && !second.delivers_here(),
+        "CONTROL: the test's thread delivers for neither"
+    );
+    first.walk_column(first_row, Entry::GetEnd { tag: 1 });
+    assert_eq!(
+        *outer.saw.lock().unwrap(),
+        [(true, false)],
+        "the hand-out delivers for its own session and not for another"
+    );
+    assert_eq!(
+        *inner.saw.lock().unwrap(),
+        [(true, true)],
+        "the other session's hand-out inside it delivers for both"
+    );
+    assert!(
+        !first.delivers_here() && !second.delivers_here(),
+        "each delivery ended with its hand-out"
     );
 }
