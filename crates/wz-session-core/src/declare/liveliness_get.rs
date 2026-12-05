@@ -314,42 +314,24 @@ impl<C: ReplySink> LivelinessGetRegistry<C, crate::bounded::OnUse> {
     }
 }
 
-/// The rows of a [`LivelinessGetRegistry`] of the region policy, which a region lays out beside
-/// it: its pending gets' and the markers they leave, each at the build's bound.
-pub struct LivelinessGetRows<C: ReplySink> {
-    pending: [core::mem::MaybeUninit<PendingGet<C>>; caps::MAX_PENDING_LIVELINESS_GETS],
-    finalized: [core::mem::MaybeUninit<u64>; caps::MAX_PENDING_LIVELINESS_GETS],
-}
-
-// SAFETY: both tables' rows are `MaybeUninit`, valid as any bytes, holding no value until placed.
-unsafe impl<C: ReplySink> crate::bounded::ZeroEmpty for LivelinessGetRows<C> {}
-
 /// The lines a description holds for one [`LivelinessGetRegistry`]: its two tables' rows.
 pub const LIVELINESS_GET_LINES: usize = 2;
 
 impl<C: ReplySink, P: crate::bounded::LaidOut> LivelinessGetRegistry<C, P> {
-    /// The description of a registry at `at` and, in a region, its [`LivelinessGetRows`] at `rows`:
-    /// the lines of its pending gets' rows and of their markers', each lent a face's
-    /// `MAX_PENDING_LIVELINESS_GETS`.
-    pub const fn places(
-        at: usize,
-        rows: usize,
-    ) -> crate::bounded::RegionLines<LIVELINESS_GET_LINES> {
+    /// The description of a registry at `at`: the lines of its pending gets' rows and of their
+    /// markers', each lent a face's `MAX_PENDING_LIVELINESS_GETS`.
+    pub const fn places(at: usize) -> crate::bounded::RegionLines<LIVELINESS_GET_LINES> {
         crate::bounded::RegionLines::EMPTY
             .seq(
                 crate::bounded::SeqPlace::of_room::<
                     PendingGet<C>,
                     { caps::MAX_PENDING_LIVELINESS_GETS },
-                >(
-                    at.wrapping_add(core::mem::offset_of!(Self, pending)),
-                    rows.wrapping_add(core::mem::offset_of!(LivelinessGetRows<C>, pending)),
-                )
+                >(at.wrapping_add(core::mem::offset_of!(Self, pending)))
                 .counted(crate::bounded::RowCount::LivelinessGets),
             )
             .seq(
                 crate::bounded::SeqPlace::of_room::<u64, { caps::MAX_PENDING_LIVELINESS_GETS }>(
                     at.wrapping_add(core::mem::offset_of!(Self, finalized)),
-                    rows.wrapping_add(core::mem::offset_of!(LivelinessGetRows<C>, finalized)),
                 )
                 .counted(crate::bounded::RowCount::LivelinessGets),
             )

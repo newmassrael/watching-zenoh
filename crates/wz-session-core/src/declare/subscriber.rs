@@ -874,14 +874,10 @@ unsafe impl<D: DeclSink, U: UndeclSink, P: crate::bounded::ZeroSeqs, M: Matching
 impl<D: DeclSink, U: UndeclSink, P: crate::bounded::LaidOut, M: MatchingReport>
     RemoteSubscriberTable<D, U, P, M>
 {
-    /// The description of a table at `at` and its watchers'
-    /// [`DeclObserverRows`](crate::decl_sink::DeclObserverRows) standing at `rows`: its pair's
-    /// lines, the lent policy's ([`DeclObserverPair::places`](crate::decl_sink::DeclObserverPair::places)).
-    pub const fn places(
-        at: usize,
-        rows: usize,
-    ) -> crate::bounded::RegionLines<REMOTE_SUBSCRIBER_TABLE_LINES> {
-        RemoteDeclTable::<D, U, P, M>::places(at.wrapping_add(core::mem::offset_of!(Self, 0)), rows)
+    /// The description of a table at `at`: its watcher pair's lines, the lent policy's
+    /// ([`DeclObserverPair::places`](crate::decl_sink::DeclObserverPair::places)).
+    pub const fn places(at: usize) -> crate::bounded::RegionLines<REMOTE_SUBSCRIBER_TABLE_LINES> {
+        RemoteDeclTable::<D, U, P, M>::places(at.wrapping_add(core::mem::offset_of!(Self, 0)))
     }
 }
 

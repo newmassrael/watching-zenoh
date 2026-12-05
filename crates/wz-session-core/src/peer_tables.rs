@@ -471,22 +471,15 @@ impl PeerRows {
 impl<P: crate::bounded::LaidOut> PeerTables<P> {
     /// The description of tables at `at`: the tables' handle to the key arena, what a plan walks
     /// to lend a peer its tables ([`FaceRow::lend_set_at`](crate::face_row::FaceRow::lend_set_at)).
-    /// On the region policy no open walks it: the set hands the tables the key arena itself
-    /// ([`PeerTables::keep_keys_in`]). The bounds are stated after ([`Self::limit_to`]), zero
+    /// The bounds are stated after ([`Self::limit_to`]), zero
     /// bounds refusing everything until then.
     pub const fn places(at: usize) -> RegionLines<PEER_TABLE_LINES> {
         RegionLines::EMPTY.keys_at(at.wrapping_add(core::mem::offset_of!(Self, keys)))
     }
 
-    /// The line that places the rows of the queries answered, the tables at `at` and its rows at
-    /// `rows`: for every plan. A policy whose peer's tables keep no stage ([`Storage::PeerStages`],
-    /// the region's) has none, and stops the build that asks for it.
-    pub const fn finals_place(at: usize, rows: usize) -> crate::bounded::SeqPlace {
-        assert!(
-            <P::PeerStages as Presence>::KEPT,
-            "a policy whose peer's tables keep no stage has no line of one"
-        );
-        FinalHolds::<P>::place(at.wrapping_add(core::mem::offset_of!(Self, finals)), rows)
+    /// The line that lends the rows of the queries answered, the tables at `at`: for every plan.
+    pub const fn finals_place(at: usize) -> crate::bounded::SeqPlace {
+        FinalHolds::<P>::place(at.wrapping_add(core::mem::offset_of!(Self, finals)))
     }
 }
 
@@ -496,7 +489,7 @@ impl PeerTables<Lent> {
     /// start.
     const LINES: RegionLines<LENT_PEER_TABLE_LINES> = RegionLines::EMPTY
         .with(&Self::places(0), 0)
-        .seq(Self::finals_place(0, 0));
+        .seq(Self::finals_place(0));
 
     /// Empty tables, for a peer that has said nothing yet, the rows of each table `rows` states
     /// lent from `arena`, the keys of every row kept in `keys`, the session's key arena, which

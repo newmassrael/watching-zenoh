@@ -1685,8 +1685,7 @@ impl<K, T, const N: usize> SlotMap<K, T, N, crate::bounded::OnUse> {
 unsafe impl<K, T, const N: usize, P: ZeroSeqs> ZeroEmpty for SlotMap<K, T, N, P> {}
 
 /// The rows of a [`SlotMap`] that a region lays out beside its set: its metadata column's and its
-/// rows' column's, `N` of each, lent to the table by its set ([`SetRows`]) on the region policy,
-/// and standing for a description's offsets on the lent one.
+/// rows' column's, `N` of each, lent to the table by its set ([`SetRows`]) on the region policy.
 #[repr(C)]
 pub struct SlotRows<T, const N: usize> {
     meta: [MaybeUninit<Meta>; N],
@@ -1697,27 +1696,19 @@ pub struct SlotRows<T, const N: usize> {
 unsafe impl<T, const N: usize> ZeroEmpty for SlotRows<T, N> {}
 
 impl<K, T, const N: usize, P: LaidOut> SlotMap<K, T, N, P> {
-    /// The lines of a description ([`lend_seqs`]) of this table's two columns, the table at `at`
-    /// and its rows standing at `rows`: the lent policy's, whose plan lends each column its rows.
-    /// A table whose set lends it its rows (the region policy's) has none, and stops the build
-    /// that asks for them.
+    /// The lines of a description ([`lend_seqs`]) of this table's two columns, the table at `at`:
+    /// a plan lends each column its rows.
     ///
     /// [`lend_seqs`]: crate::bounded::lend_seqs
-    pub const fn places(at: usize, rows: usize) -> [SeqPlace; 2] {
-        assert!(
-            !P::ROWS_LENT_BY_SET,
-            "a table whose set lends it its rows has no line of its own"
-        );
+    pub const fn places(at: usize) -> [SeqPlace; 2] {
         let cols = at.wrapping_add(core::mem::offset_of!(Self, cols));
         [
             SeqPlace::of::<Meta>(
                 cols.wrapping_add(core::mem::offset_of!(OwnSlots<T, N, P>, meta)),
-                rows.wrapping_add(core::mem::offset_of!(SlotRows<T, N>, meta)),
                 N,
             ),
             SeqPlace::of::<Option<T>>(
                 cols.wrapping_add(core::mem::offset_of!(OwnSlots<T, N, P>, rows)),
-                rows.wrapping_add(core::mem::offset_of!(SlotRows<T, N>, rows)),
                 N,
             ),
         ]

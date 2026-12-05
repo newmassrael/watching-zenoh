@@ -100,7 +100,7 @@ fn a_rows_peer_is_held_to_the_limits_before_its_face_is_written() {
 }
 
 /// A row's description is its peer's tables' lines at the peer's offset in the row and, where the
-/// session answers queries, one line more: the Finals', over the rows it is handed. Turned red by
+/// session answers queries, one line more: the Finals', at the peer's offset. Turned red by
 /// a description that reads the peer at the row's start, or adds the Finals' line where it is
 /// asked for none.
 #[test]
@@ -108,14 +108,13 @@ fn a_rows_description_adds_the_finals_line_only_where_asked() {
     use crate::bounded::Lent;
     const AT: usize = 64;
     let peer = AT + core::mem::offset_of!(FaceRow<Lent>, peer);
-    let without = FaceRow::<Lent>::places(AT, None);
-    let with = FaceRow::<Lent>::places(AT, Some(8192));
+    let without = FaceRow::<Lent>::places(AT, false);
+    let with = FaceRow::<Lent>::places(AT, true);
     let alone = PeerTables::<Lent>::places(peer);
     assert_eq!(without.seq_lines().len(), alone.seq_lines().len());
     assert_eq!(with.seq_lines().len(), alone.seq_lines().len() + 1);
     let finals = &with.seq_lines()[alone.seq_lines().len()];
-    let expected = PeerTables::<Lent>::finals_place(peer, 8192);
-    assert_eq!((finals.seq, finals.rows), (expected.seq, expected.rows));
+    assert_eq!(*finals, PeerTables::<Lent>::finals_place(peer));
     for (line, peer_line) in without.seq_lines().iter().zip(alone.seq_lines()) {
         assert_eq!(line.seq, peer_line.seq, "the peer's lines at its offset");
     }
