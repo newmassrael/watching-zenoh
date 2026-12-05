@@ -288,7 +288,8 @@ Sum: -24,700 to -38,400 on 47,562, which brings the job to 9,200 to 22,900 again
 
 ### 3.7 What the steps leave, by job (estimate)
 
-The "after" column takes each step at its range and adds nothing for B3, whose bytes are to be read.
+The "after" column takes each step at its range; B3 moves about 0 B in this build (T4), and B2 is
+an estimate until one outlined family is read.
 
 | job | O | after | ceiling | left |
 |---|---:|---:|---:|---:|
@@ -318,7 +319,8 @@ The ranges are this note's and the cited notes' estimates; none is a reading.
 | A1, A2, A3 | L3P E1/E2, D1 to D3b, P2; U1 S1 and S2 are their prerequisites, closed | the ceilings 9,483 / 10,129 / 758 as each step's acceptance |
 | A4 | U6-1 to U6-3b, U6-2b; U2 G1's session half | none |
 | A5, A7 | U1 R1, S3, P2 (= U4-12) | S3 judged by bytes, not by types: `CoopEngine`'s bodies gone, not its name |
-| A6, B2, B3, C1, C2, D4, D5, E1, E2, G1 | none | new steps; each needs a lane |
+| A6, B2, C1, C2, D4, D5, E1, E2, G1 | none | new steps; each needs a lane |
+| B3 | `u3-closed-link-set.md` TL1 | a structure step with about 0 B; it is not a reason to take a lane for size |
 | B1 | `u1-table-core.md` T1 to T4 | none |
 | D1, D2, D3 | U5-4, U5-6, U5-7 | none |
 | L, V, W, X | U2, U3, U4 (done), edge-parity-2 | none |
