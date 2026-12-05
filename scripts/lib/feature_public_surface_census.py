@@ -1078,6 +1078,14 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "handshakes share, which need `std`",
         frozenset({"pubkey"}),
     ),
+    "wz-shm-host": (
+        "the shared memory of the process as a session engine on a host sends and reads it, a "
+        "crate built on the session core's `extshm` seams that both engines, the zenoh-c ABI and "
+        "the top crate link; not a surface the analyzer's diagnostic axis probes. "
+        "`session-extshm` gates the establishment's auth segment and the handoff counters its "
+        "links lease, which the core's handshake of the same name reads",
+        frozenset({"session-extshm"}),
+    ),
     "wz-open-plan": (
         "the reader of a node's configuration document and the open plan it makes, a crate with no "
         "runtime in it; reached through the tokio runtime's re-exports at the paths it had there "
@@ -2268,6 +2276,9 @@ FAMILY_DIFFERENTIAL_MANIFEST = ROOT / "conformance" / "differential" / "Cargo.to
 # `wz-auth` for the same reason: who turns its `pubkey` on (the tokio runtime's
 # `access-extauth-pubkey` and the tokio engine's C ABI crate through it) is a claim no predicate
 # above holds a row to.
+#
+# `wz-shm-host` too: who links it (both engines, the zenoh-c ABI and the top crate) and who turns
+# its `session-extshm` on is a claim no predicate above holds a row to.
 PROSE_ONLY: frozenset[str] = frozenset(
     {
         "wz-auth",
@@ -2280,6 +2291,7 @@ PROSE_ONLY: frozenset[str] = frozenset(
         "wz-node-time",
         "wz-open-plan",
         "wz-platform",
+        "wz-shm-host",
         "wz-tls-mbedtls",
     }
 )

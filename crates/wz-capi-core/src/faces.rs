@@ -1047,7 +1047,7 @@ trait LegBytes {
         not(feature = "multicast-transport"),
         expect(dead_code, reason = "only a group leg sends the chunk of a payload")
     )]
-    fn shm_chunk(&self) -> Option<&dyn wz_runtime_tokio::shm_buffer::ShmPublishable> {
+    fn shm_chunk(&self) -> Option<&dyn wz_shm_host::shm_buffer::ShmPublishable> {
         None
     }
 }
@@ -1059,12 +1059,12 @@ impl LegBytes for &[u8] {
 }
 
 #[cfg(feature = "transport-shm")]
-impl LegBytes for Arc<wz_runtime_tokio::shm_buffer::IssuedBuffer> {
+impl LegBytes for Arc<wz_shm_host::shm_buffer::IssuedBuffer> {
     fn leg_bytes(&self) -> &[u8] {
         self.bytes()
     }
 
-    fn shm_chunk(&self) -> Option<&dyn wz_runtime_tokio::shm_buffer::ShmPublishable> {
+    fn shm_chunk(&self) -> Option<&dyn wz_shm_host::shm_buffer::ShmPublishable> {
         Some(self)
     }
 }
@@ -1075,7 +1075,7 @@ impl LegBytes for wz_session_core::extshm::ShmSendHandle {
         self.bytes()
     }
 
-    fn shm_chunk(&self) -> Option<&dyn wz_runtime_tokio::shm_buffer::ShmPublishable> {
+    fn shm_chunk(&self) -> Option<&dyn wz_shm_host::shm_buffer::ShmPublishable> {
         Some(self)
     }
 }
@@ -3182,7 +3182,7 @@ pub type OpenShmClients = Option<ShmReader>;
 
 /// How a session reads a shared-memory descriptor it was sent, when its host chose.
 ///
-/// The reader is the process's one (`wz_runtime_tokio::shm_reader`): `zenoh-shm`'s, over a
+/// The reader is the process's one (`wz_shm_host::shm_reader`): `zenoh-shm`'s, over a
 /// client storage, which maps a chunk through the client of its protocol and hands the
 /// application a view of the page that is the buffer itself. A host may still make the resolver
 /// of each session itself, when what it hands its sessions is not the storage the session
@@ -3191,7 +3191,7 @@ pub type OpenShmClients = Option<ShmReader>;
 #[derive(Clone)]
 pub enum ShmReader {
     /// The reader is the process's, over this storage of clients.
-    Clients(Arc<wz_runtime_tokio::shm_reader::ShmClientStorage>),
+    Clients(Arc<wz_shm_host::shm_reader::ShmClientStorage>),
     /// The reader is the host's: this makes one for each session. The protocols the session
     /// offers are the default (POSIX alone), so a resolver of this kind reads POSIX chunks.
     Host(
@@ -3448,7 +3448,7 @@ fn shm_resolver_of(
 ) -> Option<Box<dyn wz_session_core::extshm::ShmResolver + Send + Sync>> {
     match clients {
         Some(ShmReader::Clients(storage)) => Some(Box::new(
-            wz_runtime_tokio::shm_reader::ShmReaderResolver::new(Arc::clone(storage)),
+            wz_shm_host::shm_reader::ShmReaderResolver::new(Arc::clone(storage)),
         )),
         Some(ShmReader::Host(make)) => Some(make()),
         None => None,
@@ -3468,7 +3468,7 @@ pub(crate) fn node_shm_resolver(
     clients: &OpenShmClients,
 ) -> Box<dyn wz_session_core::extshm::ShmResolver + Send + Sync> {
     shm_resolver_of(clients)
-        .unwrap_or_else(|| Box::new(wz_runtime_tokio::shm_reader::ShmReaderResolver::global()))
+        .unwrap_or_else(|| Box::new(wz_shm_host::shm_reader::ShmReaderResolver::global()))
 }
 
 impl SharedSession {
@@ -5161,7 +5161,7 @@ impl SharedSession {
     pub fn publish_shm_all(
         &self,
         keyexpr: &str,
-        payload: Arc<wz_runtime_tokio::shm_buffer::IssuedBuffer>,
+        payload: Arc<wz_shm_host::shm_buffer::IssuedBuffer>,
         opts: &PublishOptions,
     ) -> Result<usize, FanoutError> {
         let key = PutKey::Literal(keyexpr);
@@ -13755,7 +13755,7 @@ mod declared_key_put_tests {
     #[cfg(all(feature = "transport-shm", target_os = "linux"))]
     #[tokio::test]
     async fn a_declared_shm_put_names_the_key_whole_to_a_face_whose_link_lacks_the_declaration() {
-        use wz_runtime_tokio::shm_buffer::IssuedBuffer;
+        use wz_shm_host::shm_buffer::IssuedBuffer;
         let (id, near, far) =
             ids_after_a_declared_send(zenoh_c(), 1, LISTENER_FACE_STRIDE + 1, |engine, id| {
                 let mut chunk = IssuedBuffer::alloc(1).expect("a POSIX segment");

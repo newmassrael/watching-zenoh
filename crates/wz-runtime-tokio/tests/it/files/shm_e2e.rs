@@ -49,11 +49,11 @@ use wz_runtime_tokio::session_open::{
     accept_and_open_session_with_shm, connect_and_open_session_with_shm, DialConfig, DialedLink,
     DEFAULT_OPEN_TICK_MS,
 };
-use wz_runtime_tokio::shm_buffer::IssuedBuffer;
-use wz_runtime_tokio::shm_reader::ShmReaderResolver;
 use wz_runtime_tokio_test_support::{establish_capability_pair, fixture_params_with_zid};
 use wz_session_core::locator::parse_any_locator;
 use wz_session_core::session_timeouts::SessionTimeouts;
+use wz_shm_host::shm_buffer::IssuedBuffer;
+use wz_shm_host::shm_reader::ShmReaderResolver;
 
 const ITER_CAP: usize = 4096;
 /// How long a wait for a delivery may run before the test names it stalled: a guard against a
@@ -253,7 +253,7 @@ async fn the_challenge_response_negotiates_shm_over_a_driven_handshake() {
     let pair = establish_capability_pair(true, true, |a| {
         a.set_shm_offer(true);
         a.install_shm_auth(Box::new(
-            wz_runtime_tokio::shm_auth_segment::PosixShmAuthenticator::new()
+            wz_shm_host::shm_auth_segment::PosixShmAuthenticator::new()
                 .expect("publish an auth segment"),
         ));
     })
@@ -287,7 +287,7 @@ async fn a_one_sided_authenticator_leaves_both_sides_without_shm() {
     let init_only = establish_capability_pair(true, false, |a| {
         a.set_shm_offer(true);
         a.install_shm_auth(Box::new(
-            wz_runtime_tokio::shm_auth_segment::PosixShmAuthenticator::new()
+            wz_shm_host::shm_auth_segment::PosixShmAuthenticator::new()
                 .expect("publish an auth segment"),
         ));
     })

@@ -176,7 +176,7 @@ pub fn peer_offered_shm(extensions: &[ExtEntryOwned]) -> bool {
 // session-extshm (R311y507, re-based on zenoh 1.10.0 by R2240) — zenoh's
 // ZBuf-on-Init AND ZBuf-on-Open CHALLENGE-RESPONSE. The wire half; the POSIX
 // auth segment behind it is `std` and lives in
-// `wz-runtime-tokio::shm_auth_segment`, reached through [`ShmAuthenticator`].
+// `wz-shm-host::shm_auth_segment`, reached through [`ShmAuthenticator`].
 // ---------------------------------------------------------------------------
 
 /// The encoded header both establishment `Shm` extensions carry — id `0x2` with
@@ -477,7 +477,7 @@ pub fn peer_shm_zbuf_body(extensions: &[ExtEntryOwned]) -> Option<&[u8]> {
 /// the two processes genuinely share memory, rather than merely both claiming
 /// to. Everything above this trait is wire format; everything behind it is
 /// `shm_open` + `mmap`, which is why it is injected from the AP runtime
-/// (`wz-runtime-tokio::shm_auth_segment`) exactly as [`ShmResolver`] is.
+/// (`wz-shm-host::shm_auth_segment`) exactly as [`ShmResolver`] is.
 #[cfg(feature = "session-extshm")]
 pub trait ShmAuthenticator {
     /// This node's own segment id — what goes on the wire so the peer can open
@@ -1063,7 +1063,7 @@ pub struct ShmReceiveState {
     negotiated: bool,
     /// The AP-injected resolver that maps a descriptor's segment off `/dev/shm` (the
     /// no_std/std seam; the implementation is
-    /// `wz-runtime-tokio::shm_reader::ShmReaderResolver`, zenoh-shm's reader). `None` until bring-up
+    /// `wz-shm-host::shm_reader::ShmReaderResolver`, zenoh-shm's reader). `None` until bring-up
     /// installs it; a descriptor arriving with none installed drops. Shared, so one
     /// resolver serves every registry of a session.
     resolver: crate::bounded::ZeroOption<alloc::sync::Arc<dyn ShmResolver + Send + Sync>>,

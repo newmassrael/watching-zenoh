@@ -49,7 +49,7 @@ pub(crate) fn init_if_asked(config: &zenoh_config::ExpandedConfig) {
 /// What carries a buffer of shared memory across the engine, in both directions.
 ///
 /// The engine owns the one implementation of a buffer it sends and of the reader it hands one up
-/// with (`wz_runtime_tokio::shm_buffer` and `shm_reader`, `docs/shm-transport.md` section 6): a
+/// with (`wz_shm_host::shm_buffer` and `shm_reader`, `docs/shm-transport.md` section 6): a
 /// buffer is `zenoh-shm`'s `ShmBufInner` whoever holds it. What this crate adds is the holder:
 /// the slice of the application's `ZBytes` a put is made of, which the engine sends as it is, and
 /// which a receiver of the sending session is handed as itself. A buffer the reader of the process
@@ -60,13 +60,13 @@ pub(crate) fn init_if_asked(config: &zenoh_config::ExpandedConfig) {
 pub(crate) mod transport {
     use std::{any::Any, sync::Arc};
 
-    use wz_runtime_tokio::{
-        shm_buffer::{ReceiverView, SharedView, ShmBufHolder, ShmBuffer},
-        shm_reader::{global_client_storage, ReceivedBuffer, ShmReaderResolver},
-    };
     use wz_session_core::{
         extshm::{ShmResolver, ShmSendHandle},
         link::RxBytes,
+    };
+    use wz_shm_host::{
+        shm_buffer::{ReceiverView, SharedView, ShmBufHolder, ShmBuffer},
+        shm_reader::{global_client_storage, ReceivedBuffer, ShmReaderResolver},
     };
     use zenoh_buffers::ZSlice;
     use zenoh_shm::{api::client_storage::ShmClientStorage, ShmBufInner};
@@ -134,7 +134,7 @@ pub(crate) mod transport {
     /// and a message that finds it not yet made is sent as bytes, as upstream's is.
     ///
     /// The copy is the transport's and not the application's, the engine's one copy
-    /// (`wz_runtime_tokio::shm_buffer::transport_copy`, which the C ABI's session copies through
+    /// (`wz_shm_host::shm_buffer::transport_copy`, which the C ABI's session copies through
     /// too): the engine sends its descriptor to a face that negotiated shared memory and its bytes
     /// to any other, and a receiver of the session itself is handed the bytes, as upstream's,
     /// which copies at the link, hands them.
@@ -187,7 +187,7 @@ pub(crate) mod transport {
             else {
                 return None;
             };
-            wz_runtime_tokio::shm_buffer::transport_copy(&provider, &payload.to_bytes())
+            wz_shm_host::shm_buffer::transport_copy(&provider, &payload.to_bytes())
         }
     }
 
@@ -283,7 +283,7 @@ pub(crate) mod transport {
             let ours = reservation.descriptor();
             reservation.commit();
             // A buffer the engine allocated, as the C ABI sends its buffer.
-            let mut engine = wz_runtime_tokio::shm_buffer::IssuedBuffer::alloc(64)
+            let mut engine = wz_shm_host::shm_buffer::IssuedBuffer::alloc(64)
                 .expect("a buffer the engine allocated");
             engine.write(&[9u8; 64]);
             let wire = engine.wire_reference();
