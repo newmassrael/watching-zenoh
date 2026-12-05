@@ -8159,7 +8159,7 @@ mod stray_init {
 
     use super::{params, BoxedLinkDriver, CountingLink, NoEntropy, PlainRuntime, StillClock};
     use crate::drive::{dispatch_datagram, step_session, DatagramReader, SessionEngine};
-    use crate::driver_loop::IterationEvent;
+    use crate::driver_loop::{DriverLoopOutcome, IterationEvent};
     use crate::extpatch::{CURRENT_PATCH, NO_PATCH};
     use crate::policy::HandshakeStrayMessage;
     use crate::session_fsm_unicast::{SessionFsmUnicastEvent as E, SessionFsmUnicastState as S};
@@ -8201,33 +8201,74 @@ mod stray_init {
         0x03,
     ];
 
-    fn deliver(actions: &Actions, engine: &mut Machine) {
+    /// `INIT_ACK` delivered to the session, and the outcome of its dispatch, `None` where none
+    /// was told.
+    fn deliver(actions: &Actions, engine: &mut Machine) -> Option<bool> {
         let mut reader = DatagramReader::default();
+        let mut advanced = None;
         dispatch_datagram(
             &INIT_ACK,
             actions,
             engine,
             &mut reader,
             0,
-            &mut |_: IterationEvent<'_, '_>| {},
+            &mut |event: IterationEvent<'_, '_>| {
+                if let IterationEvent::Poll(outcome) = event {
+                    advanced = Some(matches!(outcome, DriverLoopOutcome::AdvancedFsm));
+                }
+            },
         );
+        advanced
     }
 
-    /// The InitAck the step awaits caps the patch level at the peer's (the CONTROL); the same
-    /// InitAck reaching the established session leaves the level it negotiated. Turned red by a
-    /// patch taken off an Init the step does not take (`drive::decide_admitted`).
+    /// Each capability an Init's extensions merge, set as a session that negotiated it holds it:
+    /// `INIT_ACK` offers none of them, so a merge of it takes each one off.
+    fn negotiated_everything(actions: &Actions) {
+        actions.fact_negotiated_patch(|slot| *slot = Some(CURRENT_PATCH));
+        #[cfg(feature = "transport-qos")]
+        actions.fact_is_qos(|slot| *slot = true);
+        #[cfg(all(feature = "session-extcompression", feature = "transport-compression"))]
+        actions.fact_is_compression(|slot| *slot = true);
+        #[cfg(all(feature = "session-extshm", feature = "transport-shm"))]
+        actions.fact_is_shm(|slot| *slot = true);
+    }
+
+    /// Whether each capability `negotiated_everything` set is still held, by name.
+    fn still_negotiated(actions: &Actions) -> alloc::vec::Vec<(&'static str, bool)> {
+        let mut held = alloc::vec![(
+            "patch",
+            actions.fact_negotiated_patch(|slot| *slot) == Some(CURRENT_PATCH)
+        )];
+        #[cfg(feature = "transport-qos")]
+        held.push(("qos", actions.fact_is_qos(|slot| *slot)));
+        #[cfg(all(feature = "session-extcompression", feature = "transport-compression"))]
+        held.push(("compression", actions.fact_is_compression(|slot| *slot)));
+        #[cfg(all(feature = "session-extshm", feature = "transport-shm"))]
+        held.push(("shm", actions.fact_is_shm(|slot| *slot)));
+        held
+    }
+
+    /// The InitAck the step awaits merges every extension of it, taking each capability it does
+    /// not offer off (the CONTROL, which shows each merge reads it); the same InitAck reaching the
+    /// established session is handed to the machine, ends nothing and merges nothing, so the
+    /// session keeps every capability and the patch level it negotiated. Turned red by any merge
+    /// of an Init the step does not take (`drive::decide_admitted`).
     #[test]
-    fn an_init_ack_past_the_establishment_lowers_no_patch_level() {
+    fn an_init_ack_past_the_establishment_merges_none_of_its_extensions() {
         let Some((actions, mut engine)) = failing_after([E::OutboundStart, E::LinkOpened]) else {
             return;
         };
         assert_eq!(engine.get_current_state(), S::SentInitSyn);
+        negotiated_everything(&actions);
         deliver(&actions, &mut engine);
         assert_eq!(
             actions.fact_negotiated_patch(|slot| *slot),
             Some(NO_PATCH),
             "CONTROL: the InitAck its step awaits caps the level at the peer's"
         );
+        for (capability, held) in still_negotiated(&actions).into_iter().skip(1) {
+            assert!(!held, "CONTROL: the awaited InitAck merges {capability}");
+        }
 
         let Some((actions, mut engine)) = failing_after([
             E::OutboundStart,
@@ -8238,17 +8279,19 @@ mod stray_init {
             return;
         };
         assert_eq!(engine.get_current_state(), S::Established);
-        actions.fact_negotiated_patch(|slot| *slot = Some(CURRENT_PATCH));
-        deliver(&actions, &mut engine);
+        negotiated_everything(&actions);
+        assert_eq!(
+            deliver(&actions, &mut engine),
+            Some(true),
+            "the InitAck is handed to the machine"
+        );
         assert_eq!(
             engine.get_current_state(),
             S::Established,
             "CONTROL: under fail the InitAck ends nothing"
         );
-        assert_eq!(
-            actions.fact_negotiated_patch(|slot| *slot),
-            Some(CURRENT_PATCH),
-            "the level the session negotiated stays"
-        );
+        for (capability, held) in still_negotiated(&actions) {
+            assert!(held, "the session keeps the {capability} it negotiated");
+        }
     }
 }

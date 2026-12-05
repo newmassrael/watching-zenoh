@@ -152,6 +152,18 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
             return outcome;
         }
     }
+    // An Init that passed the judgement with no step awaiting it (outside the establishment: one
+    // that reaches an established session under `handshake-stray-message = fail`) is no
+    // negotiation. It is handed to the machine as before, which takes it in no step, and nothing
+    // below reads it: none of its facts is recorded and none of its extensions merged (the patch
+    // level, the region, lowlatency, QoS, compression, shared memory, authentication, multilink),
+    // so a session past its establishment keeps what it negotiated. Every Init that goes on is the
+    // one its step awaits (`handshake_stray::judge` passes another only where none is awaited).
+    #[cfg(feature = "codec-init-body")]
+    if matches!(facts, crate::inbound::ControlFacts::Init(_)) && awaited.is_none() {
+        *to_engine = Some(event);
+        return DriverLoopOutcome::AdvancedFsm;
+    }
     // The peer's chain is read once for every reader below: its patch level and its region
     // identity off an Init as one walk answers them (some for every Init; a chain read where it
     // lies answers what the walk of its read found), and, for the readers of a slice of owned
@@ -350,10 +362,7 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     }
     // The Init the step takes, admitted, is recorded here and nowhere else: the peer's zid, role
     // and sizing caps the checks and the effects below read, with its region and its patch level.
-    // An Init outside the step the machine is in (a repeat under `handshake-stray-message =
-    // ignore`, one that reaches a session past its establishment under `fail`) records nothing
-    // and merges nothing, as the machine takes nothing from it: such an Init is no negotiation,
-    // and a level lowered then would take the chain-boundary markers off a session mid-way.
+    // An Init outside the step the machine is in returned above, so this is the step's own.
     //
     // R311y578 — take the `min(local, peer)` protocol PATCH
     // level off every admitted Init frame (zenoh-pico
@@ -384,10 +393,7 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     if let (crate::inbound::ControlFacts::Init(init), Some(region), Some(patch)) =
         (facts, peer_region, peer_patch)
     {
-        if awaited.is_some()
-            && facts.handshake_message() == awaited
-            && !actions.admit_init_with(init, region, patch)
-        {
+        if !actions.admit_init_with(init, region, patch) {
             *to_engine = Some(E::EstablishmentExtRejected);
             return DriverLoopOutcome::InitRegionRejected;
         }
