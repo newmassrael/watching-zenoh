@@ -306,6 +306,24 @@ install_inputs  = ["scripts/provision-zig.sh", "scripts/lib/artifact-root.sh"]
 prefix_file     = "zig"
 needed_by       = ["abi-file"]
 
+# THE PINNED KCONFIGLIB the same action resolves the baseline gate's arms with: a virtual
+# environment holding kconfiglib at the version and hashes scripts/requirements-kconfig.txt pins,
+# made by the repository's own script into the store's prefix and linked where scripts/abi-file.sh
+# looks. The landing runs the filer with that environment's interpreter and installs nothing, so a
+# landing needs no network; a machine without it does not receive the action. `check` is what
+# the interpreter prints for the module's version.
+[tools.kconfiglib]
+version_file    = "scripts/requirements-kconfig.txt"
+version_pattern = '^kconfiglib==([0-9.]+)'
+path            = "~/.local/share/kconfiglib/{version}/bin/python"
+version_args    = ["-c", "import kconfiglib; print('kconfiglib', '.'.join(map(str, kconfiglib.VERSION)))"]
+check           = "kconfiglib {version}"
+prefix_link     = "~/.local/share/kconfiglib/{version}"
+install         = "KCONFIG_PREFIX={prefix} PIP_NO_CACHE_DIR=1 bash scripts/provision-kconfiglib.sh"
+install_inputs  = ["scripts/provision-kconfiglib.sh", "scripts/requirements-kconfig.txt", "scripts/lib/artifact-root.sh"]
+prefix_file     = "bin/python"
+needed_by       = ["abi-file"]
+
 [commands]
 # NOT `cargo test --workspace`: this tree refuses a whole-workspace build on
 # purpose (`sce-rust-runtime` raises a `compile_error!`), so the workspace form
@@ -502,8 +520,9 @@ outputs = ["out/**"]
 # THE PICO C ABI'S NUMBERS, filed on the candidate (docs/design/abi-revision-at-landing.md): the
 # pending records a commit carries are numbered as one revision with the register's next ids, the
 # register and the files generated from it are written, the token `@abi-revision` is replaced, the
-# baselines are written by the pinned compiler (`[tools.zig]`) and the records deleted. A
-# candidate with no record writes nothing. The inputs are what the baseline gate reads to resolve
+# baselines are written by the pinned compiler (`[tools.zig]`, with the arms resolved by
+# `[tools.kconfiglib]`) and the records deleted. A candidate with no record writes nothing and
+# runs no tool; one with a record installs nothing and reaches no network. The inputs are what the baseline gate reads to resolve
 # the arms and read the headers; the outputs are the register, the records and baselines under
 # docs/abi, the generated files and the tokens.
 [actions.abi-file]
