@@ -17,6 +17,7 @@ use wz_session_core::policy::SessionPolicy;
 use wz_session_core::reply_acceptance::ReplyKeyDialect;
 use wz_session_core::session_init_params::TxQueueConf;
 use wz_session_core::session_timeouts::SessionTimeouts;
+use wz_session_core::transport_mode::UnsupportedCapability;
 use wz_session_core::WhatAmI;
 
 use crate::arena::{admitted_faces, admitted_handshakes, ArenaRefused};
@@ -87,6 +88,12 @@ pub enum PlanNotOpened {
     /// The session limits the plan resolved admit fewer of the session's places than the build's,
     /// as the open's arena refuses them.
     Arena(ArenaRefused),
+    /// The plan asks the session's links for a capability this build of the engine does not
+    /// carry, named with the feature that would: the compression
+    /// `transport/unicast/compression/enabled` asks for, without `transport-compression`. A
+    /// link that offered no compression its peer was told to expect would run uncompressed, and
+    /// nothing would say so. Kept in every build, so a match on the refusals is one in each.
+    NotInBuild(UnsupportedCapability),
 }
 
 impl PlannedOpen {
@@ -111,6 +118,13 @@ impl PlannedOpen {
         // A plan read for a build without the decorator refused a stated namespace.
         #[cfg(not(feature = "routing-namespace"))]
         let namespace = None;
+        #[cfg(not(feature = "transport-compression"))]
+        if plan.offer.compression {
+            return Err(PlanNotOpened::NotInBuild(UnsupportedCapability {
+                capability: "compression",
+                feature: "transport-compression",
+            }));
+        }
         let open_timeout_ms = millis(plan.dial.open_timeout);
         let config = CoopConfig {
             endpoints: plan.connect,
@@ -163,6 +177,16 @@ impl PlannedOpen {
             // `transport/unicast/lowlatency`. A mode the engine does not run is refused at the open
             // with the feature that would run it.
             transport_mode: Some(plan.offer.mode),
+            // The compression the document's links offer (`transport/unicast/compression/enabled`,
+            // off by default upstream).
+            #[cfg(feature = "transport-compression")]
+            compression: plan
+                .offer
+                .compression
+                .then_some(crate::SessionCompression::Lz4),
+            // A plan read for a build without it that asked for it was refused above.
+            #[cfg(not(feature = "transport-compression"))]
+            compression: None,
         };
         Ok(Self {
             config,
@@ -375,6 +399,47 @@ mod tests {
                      transport: { unicast: { qos: { enabled: false }, lowlatency: true } } }"#
             ),
             Some(TransportMode::LowLatency)
+        );
+    }
+
+    /// A document that turns on `transport/unicast/compression/enabled` has each link of the
+    /// session offer compression, and one that states nothing offers none, as upstream's default
+    /// is off. Turned red by a factory that leaves the compression out.
+    #[cfg(feature = "transport-compression")]
+    #[test]
+    fn the_documents_unicast_compression_is_the_sessions() {
+        let compression = |document| opened(document, Some("client"), ROUTER).config.compression;
+        assert_eq!(compression(r#"{ mode: "client" }"#), None);
+        assert_eq!(
+            compression(
+                r#"{ mode: "client", transport: { unicast: { compression: { enabled: true } } } }"#
+            ),
+            Some(crate::SessionCompression::Lz4)
+        );
+    }
+
+    /// A build without `transport-compression` refuses a document that turns compression on,
+    /// naming the feature, and opens one that states nothing. Turned red by a factory that drops
+    /// the document's compression.
+    #[cfg(not(feature = "transport-compression"))]
+    #[test]
+    fn a_build_without_compression_refuses_a_document_that_asks_for_it() {
+        let made = |document| {
+            PlannedOpen::of(
+                plan(document, Some("client"), ROUTER).expect("a document the reader reads"),
+                choices(),
+            )
+        };
+        assert!(made(r#"{ mode: "client" }"#).is_ok_and(|open| open.config.compression.is_none()));
+        assert_eq!(
+            made(
+                r#"{ mode: "client", transport: { unicast: { compression: { enabled: true } } } }"#
+            )
+            .err(),
+            Some(PlanNotOpened::NotInBuild(UnsupportedCapability {
+                capability: "compression",
+                feature: "transport-compression",
+            }))
         );
     }
 

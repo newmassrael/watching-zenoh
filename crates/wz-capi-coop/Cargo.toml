@@ -139,6 +139,8 @@ wz-runtime-posix = { path = "../wz-runtime-posix", optional = true, features = [
 wz-tls-mbedtls = { path = "../wz-tls-mbedtls", optional = true }
 # The secure channel (`tls-rustls` below): rustls on upstream zenoh's provider, without `std`.
 wz-tls-rustls = { path = "../wz-tls-rustls", optional = true }
+# The host's QUIC connections (`quic` below): quinn-proto over its UDP sockets, with `std`.
+wz-link-quic = { path = "../wz-link-quic", optional = true }
 # The flag a build of one thread holds its session's state behind (`in_place::Mutex<T, Flag>`),
 # made of `core` on a target with no host; and the host's own calls the secure channel's host glue
 # takes without `std` (`tls-mbedtls`): its one start (`OnceLock`) and the wall clock a chain's
@@ -655,6 +657,11 @@ tls-mbedtls = ["host-sys", "dep:wz-tls-mbedtls", "wz-tls-mbedtls/vendored", "wz-
 # `std`: rustls runs through its unbuffered API, and its lock and wall clock are `wz-host-sync`'s.
 # Beside `tls-mbedtls` the two are built and Mbed TLS is the one `tls::HostTls` names unless told.
 tls-rustls = ["host-sys", "dep:wz-tls-rustls"]
+# The `quic/` link on a host (`quic`): the host's QUIC connections (`wz-link-quic`, quinn-proto
+# over its UDP sockets) under the TLS a C ABI's config states for its `tls/` links, made by rustls
+# as `tls-rustls`'s channel is. The connections link `std`, so a library built with it is a
+# library with `std`: an opt-in of a host's build, in no release profile.
+quic = ["tls-rustls", "dep:wz-link-quic", "wz-runtime-coop/quic"]
 # The node's event log (`wz-node-time`'s `event-ring`), so that a `tls/` listener tells it when it
 # ended a connection without a stream (`tls::HostTls`): a handshake the arena or the key store had
 # no room for is otherwise a closed connection to the peer and nothing to the program. Without
@@ -818,6 +825,17 @@ transport-qos = ["wz-runtime-coop/transport-qos", "wz-session-core/transport-qos
 transport-lowlatency = [
     "wz-runtime-coop/transport-lowlatency",
     "wz-session-core/transport-lowlatency",
+]
+# The batch compression (zenoh's `transport/unicast/compression/enabled`,
+# `CoopConfig::compression`): each link the session dials or takes offers it, and one whose peer
+# offered it too wraps each batch behind a header of one byte, its payload lz4-compressed where
+# that is shorter (the runtime's `transport-compression`, the session core's
+# `session-extcompression`). A compressed batch is a copy on the heap, so a build that also
+# selects `tx-lend-only` refuses the session at its open. Off, the config's field holds no value,
+# and a plan that asks for it is refused.
+transport-compression = [
+    "wz-runtime-coop/transport-compression",
+    "wz-session-core/session-extcompression",
 ]
 # This engine's factory of the open plan (`open_plan`): what a zenoh configuration document means
 # for an open, read for what this engine carries (`open_plan::CoopBuild`) and made into the

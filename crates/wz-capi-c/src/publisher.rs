@@ -50,7 +50,9 @@ use crate::keyexpr::{keyexpr_str, KeyexprState};
 #[cfg(feature = "router-node")]
 use crate::result::Z_EUNAVAILABLE;
 use crate::result::{publish_refusal, ZResult, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_OK};
-use crate::session::{session_handle, SessionHandle};
+use crate::session::session_handle;
+#[cfg(feature = "router-node")]
+use crate::session::SessionHandle;
 use crate::statement::PublishStatement;
 
 /// zenoh-c's `z_congestion_control_t` — a plain C enum, so `c_int`-sized.

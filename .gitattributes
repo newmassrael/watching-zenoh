@@ -26,3 +26,12 @@
 # (mnemosyne Round 1344), and `load` refuses one whose bytes differ: a checkout that
 # rewrote its line ends would make the whole store unreadable there.
 docs/.atomic/ledger/*.json text eol=lf
+
+# A Rust source a Rust test reads from the tree is the same kind of bytes.
+# `wz-capi-pico`'s `result::tests::no_door_answers_a_bare_number` cuts each
+# file at "#[cfg(test)]\nmod "; on the Windows checkout the sources arrived
+# with CRLF, the cut found nothing, the test module was read as library code,
+# and hosted `C ABI (windows-latest)` failed on run 47512968739 while every
+# Linux lane passed. Every tracked .rs is LF in the index already, so this
+# declares what is there and moves no byte.
+*.rs text eol=lf
