@@ -37,10 +37,9 @@ impl EngineBuild for CoopBuild {
         scout: false,
         gossip: cfg!(feature = "gossip"),
         router_node: false,
-        // The node clock's runtime limits are held for the session's life by reference
-        // (`NodeClockAsk::limits`), and a plan's are its own value: a document that enables
-        // timestamping is refused by its key until the engine holds them.
-        timestamping: false,
+        // The roles the document enables and the runtime limits the plan resolved become the
+        // config's clock (`PlannedOpen::of`) where the build's clock stamps.
+        timestamping: cfg!(feature = "timestamping"),
         namespace: cfg!(feature = "routing-namespace"),
         // The dictionary the plan reads and the credential it states become the session's
         // authentication (`PlannedOpen::of`).
@@ -179,7 +178,16 @@ impl PlannedOpen {
             max_faces,
             groups: plan.groups,
             clock_moves: choices.clock_moves,
-            // No plan read for this engine enables timestamping (`CoopBuild`).
+            // The clock the document's roles stamp with, under the runtime limits the plan resolved;
+            // `UHLC_MAX_DELTA_MS` moves its bound over them, as it moves zenoh's runtime's.
+            #[cfg(feature = "timestamping")]
+            node_clock: Some(crate::NodeClockAsk {
+                enabled: plan.timestamping,
+                limits: wz_node_time::node_clock::NodeClockLimits::of(&plan.runtime_limits),
+                max_delta_ms: None,
+            }),
+            // A plan read for a build without it that enabled timestamping was refused by its key.
+            #[cfg(not(feature = "timestamping"))]
             node_clock: None,
             limits: plan.session_limits,
             initial_interest: choices.initial_interest,
@@ -732,6 +740,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(feature = "timestamping"))]
     #[test]
     fn what_the_engine_does_not_carry_is_refused_by_its_key() {
         assert_eq!(
@@ -743,5 +752,40 @@ mod tests {
             .err(),
             Some(OpenRefusal::TimestampingNotInBuild)
         );
+    }
+
+    /// A document's `timestamping` becomes the config's clock ask: the roles it enables, the
+    /// runtime limits the plan resolved, and no bound of its own, so `UHLC_MAX_DELTA_MS` moves the
+    /// bound as it moves zenoh's runtime's. A document that states none asks for zenoh's default
+    /// map, a router's alone. Turned red by an ask that drops the document's roles.
+    #[cfg(feature = "timestamping")]
+    #[test]
+    fn a_documents_timestamping_is_the_clock_ask() {
+        use wz_session_core::WhatAmI;
+        let ask = opened(
+            r#"{ mode: "client", timestamping: { enabled: { client: true } } }"#,
+            Some("client"),
+            ROUTER,
+        )
+        .config
+        .node_clock
+        .expect("the ask the document makes");
+        assert!(
+            ask.enabled.get(WhatAmI::Client),
+            "the role the document enables"
+        );
+        assert_eq!(
+            ask.limits,
+            wz_node_time::node_clock::NodeClockLimits::BUILD,
+            "a document that states no limit"
+        );
+        assert_eq!(ask.max_delta_ms, None);
+
+        let unstated = opened(r#"{ mode: "client" }"#, Some("client"), ROUTER)
+            .config
+            .node_clock
+            .expect("the ask of zenoh's default map");
+        assert!(!unstated.enabled.get(WhatAmI::Client));
+        assert!(unstated.enabled.get(WhatAmI::Router));
     }
 }

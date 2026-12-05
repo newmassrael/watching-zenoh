@@ -679,6 +679,9 @@ pub(crate) fn publish_outbound(
     payload: Outbound,
     opts: &wz_session_core::publish_options::PublishOptions,
 ) -> Result<usize, wz_capi_port::FanoutError> {
+    // The cooperative engine's session is stamped here, the tokio engine's session stamps its own.
+    #[cfg(feature = "os-host")]
+    let opts = &*crate::session::own_publication(engine, opts);
     match payload {
         Outbound::Bytes(bytes) => {
             engine.publish_on_wire_all(keyexpr, &wire_key(mapping), &bytes, opts)
@@ -704,6 +707,8 @@ pub(crate) fn delete_outbound(
     mapping: Option<wz_session_core::wire_id::ExprId>,
     opts: &wz_session_core::publish_options::PublishOptions,
 ) -> Result<usize, wz_capi_port::FanoutError> {
+    #[cfg(feature = "os-host")]
+    let opts = &*crate::session::own_publication(engine, opts);
     engine.publish_on_wire_all(keyexpr, &wire_key(mapping), &[], opts)
 }
 

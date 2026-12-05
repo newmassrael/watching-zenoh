@@ -895,8 +895,9 @@ pub enum SessionNamespace {}
 pub struct NodeClockAsk {
     /// Which roles of the node stamp.
     pub enabled: wz_node_time::node_clock::TimestampingEnabled,
-    /// The runtime limits the clock runs under.
-    pub limits: &'static wz_session_core::limits::RuntimeLimits,
+    /// What the clock reads of the runtime limits the session's ABI resolved, held by value: the
+    /// clock reads them once, at the open.
+    pub limits: wz_node_time::node_clock::NodeClockLimits,
     /// The bound of the clock the session's configuration states, in milliseconds, held to the
     /// build's domain of `CLOCK_MAX_FORWARD_STEP_MS`: `None` states none, and the bound is then
     /// `limits`' (upstream's 500 ms by default), which `UHLC_MAX_DELTA_MS` may move
@@ -17167,6 +17168,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     fn session_zid(&self) -> SessionZid {
         self.zid
+    }
+
+    // The session's own clock, read with no stamping policy applied, as upstream's
+    // `Session::new_timestamp` reads its runtime's.
+    #[cfg(feature = "node-clock")]
+    fn node_timestamp(&self) -> Option<wz_session_core::sample::TimestampHint> {
+        self.node_clock.view().clock_stamp()
     }
 
     #[cfg(feature = "resource-snapshot")]
