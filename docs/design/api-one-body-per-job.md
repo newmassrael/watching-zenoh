@@ -401,8 +401,18 @@ its mid-lane commits do not build the twin (165, 178, 179, 394, 412, 431). The i
 - 200 to 145, +19,088: codec +9,786 at the SCE pointer move `9a7fdf3507` (`1121462803` to
   `b0b4161823`; `sce_forge_runtime::table::layout` +4,027, new), and the session's
   `slot_map` +6,587, `session_tables` +3,775, `group_send` +3,153 (`bfb7399099`, new),
-  `face_rejoin` +2,268 (`c968e89ef0`, new); `reassembly_dispatch` -3,909. The commit-level split
-  is being read at the interval's merges.
+  `face_rejoin` +2,268 (`c968e89ef0`, new); `reassembly_dispatch` -3,909. At the interval's
+  merges (192 `92e15f8f70` 610,451; 184 `32c836d01b` 621,664; 182 `39bb5296b9` 623,063;
+  160 `9640988222` 624,999; 152 and 149 625,842; 173 does not build):
+  - 200 to 192, +4,916: `engine::direct` +1,636, `row_callback` +1,514, `engine::deliveries` +1,494.
+  - 192 to 184, +11,213, (a): the merge at 184 brings the D5 view lane's tables, each lent its rows by
+    one view (`002c82aa54`, `76c4638e75`, `db2eb46481`, `110b6feac9`): `slot_map` +5,848,
+    `session_tables` +3,214, `multicast_rx` +1,828.
+  - 184 to 182, +1,399, (m): `face_rejoin` +2,273 and `endpoint` +1,645 against
+    `reassembly_dispatch` -3,908 and `capi_pico::endpoint` -1,731.
+  - 182 to 160, +1,936: codec +9,919 (the SCE pointer move at 178 and `table::layout` +4,027) and
+    `group_send` +3,153, against driver -3,493, doors -2,759 and transport -1,804.
+  - 160 to 145, -376.
 - 145 to 95, +5,053: `session_actions` +2,271, `transport_tx` +1,676, `stream_link` +1,440,
   `engine` +2,609; `face` -2,858, `admin_space` -2,237.
 - 95 to 0, -12,296: `engine` -5,202, `multicast_dispatch` -3,075, `session_tables` -3,025,
@@ -411,8 +421,8 @@ its mid-lane commits do not build the twin (165, 178, 179, 394, 412, 431). The i
 What the design takes from it:
 
 - The two largest growths were table steps that added their new form before removing the old one
-  (u4-1201's columns; in 200 to 145 the region lane's key handles by the files they touch, until the
-  commit-level reading names them). Section 5.1's rule would have stopped both at
+  (u4-1201's columns; the D5 view lane's tables lent by one view). Section 5.1's rule would have
+  stopped both at
   their landing; a table step lands with the bodies it replaces removed.
 - F3's codec jump is the SCE pointer move at `9a7fdf3507`; the table layout runtime it brought is a
   new body family in the twin and is SCE's to price.
