@@ -458,22 +458,6 @@ impl<P: Storage> RemoteQueryables<P> {
         self.0.refusals(keys, KIND)
     }
 
-    /// Count a `DeclQueryable` refused before it reached this table (one a group member made past the
-    /// ids it may hold), with the table's refusals.
-    #[cfg(all(
-        wz_lent_records,
-        feature = "session-multicast",
-        feature = "alloc",
-        feature = "codec-declare",
-        feature = "codec-frame",
-        feature = "codec-join",
-        feature = "codec-close",
-        feature = "storage-profile"
-    ))]
-    pub(crate) fn count_refused(&mut self, keys: &P::Keys) {
-        self.0.count_refused(keys, KIND);
-    }
-
     /// How many `UndeclQueryable` named an id this peer's table does not hold. Each changed
     /// nothing and was told to no observer. Kept when the table is forgotten.
     #[cfg(feature = "storage-profile")]

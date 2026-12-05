@@ -711,6 +711,7 @@ pub(super) unsafe fn make_place<Rec>(
         let wz_session_core::face_table::FacePlace {
             row: _,
             told: _,
+            up: _,
             record: _,
         } = place;
     };
@@ -723,6 +724,7 @@ pub(super) unsafe fn make_place<Rec>(
         FaceRow::write_face(RowHold::row_at(row), id, times, role, endpoints);
         super::link_sets::set_face_link(&mut *RowHold::row_at(row), link);
         core::ptr::addr_of_mut!((*at).told).write(Told::default());
+        core::ptr::addr_of_mut!((*at).up).write(wz_session_core::face_table::FaceUp::default());
         make_record(&mut *core::ptr::addr_of_mut!((*at).record).cast::<MaybeUninit<Rec>>());
     }
 }

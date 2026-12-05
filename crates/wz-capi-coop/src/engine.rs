@@ -163,6 +163,7 @@ use wz_session_core::face_send::{
 };
 #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
 use wz_session_core::face_send::{place_of_mark, DropSet};
+use wz_session_core::face_table::FaceUp as CoreFaceUp;
 #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
 use wz_session_core::handed::HandedLimits;
 use wz_session_core::interest_build::InterestKinds;
@@ -5432,26 +5433,14 @@ struct Face<C: ClockSource + 'static, L: CoopLinks + 'static> {
     handshake_owed: bool,
 }
 
-/// What a face's place keeps of the face beside its link: the telling of the session's
-/// declarations to the link's peer, what the link said of its peer, why its last endpoint came to
-/// no link and whether its life brought it up, all under the session's lock. None of it is the
-/// link's send place or its dial.
+/// What a face's record keeps of the face beside its link: the telling of the session's
+/// declarations to the link's peer and what the link said of its peer, under the session's lock.
+/// None of it is the link's send place or its dial; what the face's life left of its link is the
+/// place's (`wz_session_core::face_table::FaceUp`).
 struct FaceUp {
     replay: Replay,
     /// What the link said of its peer when it came up, while it is up (`bring_up`).
     facts: Option<UpFacts>,
-    /// Why the last endpoint the face's life tried came to no link, the endpoint named by its row:
-    /// what the session ends with when the life ends it. Kept with the life, under the session's
-    /// lock.
-    refusal: Option<TransportRefusal>,
-    /// Whether the life brought the link up since the read last told it the replay's first turn
-    /// (`CoopEngine::turn_replay`).
-    brought_up: bool,
-    /// The names of the ends of the face's link its rows name, the face's table of texts: taken
-    /// from its facts as its link comes up, and kept with the face's place, so a departure untold
-    /// is told with the names its row names (`told`).
-    #[cfg(feature = "connectivity")]
-    names: EndNames,
 }
 
 impl FaceUp {
@@ -5460,10 +5449,6 @@ impl FaceUp {
         Self {
             replay: Replay::idle(),
             facts: None,
-            refusal: None,
-            brought_up: false,
-            #[cfg(feature = "connectivity")]
-            names: EndNames::default(),
         }
     }
 }
@@ -7461,6 +7446,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> EngineHalf<L, C> {
 impl<Rec: 'static> FaceLives for CoopSession<Rec> {
     fn life_mut(faces: &mut FaceTable<Rec>, at: usize) -> Option<&mut UnicastLink> {
         faces.get_mut(at).map(|place| &mut place.row.life)
+    }
+
+    fn up_mut(faces: &mut FaceTable<Rec>, at: usize) -> Option<&mut CoreFaceUp> {
+        faces.get_mut(at).map(|place| &mut place.up)
     }
 }
 
@@ -9556,11 +9545,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EngineHalf<L, C> 
         let told = facts.row.is_some() && session.faces_watched();
         #[cfg(wz_initial_final)]
         let peer_hat = facts.peer_hat;
-        if let Some(face) = self.transport.links.face_mut(&mut session.faces, at) {
+        if let Some(place) = self.transport.links.place_mut(&mut session.faces, at) {
             // The names the row names are the face's from here on, kept with its place.
             #[cfg(feature = "connectivity")]
-            let facts = facts.names_into(&mut face.up.names);
-            face.up.facts = Some(facts);
+            let facts = facts.names_into(&mut place.up.names);
+            place.face.up.facts = Some(facts);
         }
         // The link is now one the session's sends go through: what was planned over the links
         // before it no longer holds (`LinkSupervisor::generation`).
@@ -11597,7 +11586,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// The text of the endpoint of each group the config lists, as the session's config holds it
     /// and as the plan in the group's row holds it: what a test of where the session keeps a
     /// group's one copy of its text reads.
-    #[cfg(all(test, feature = "std", feature = "group"))]
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "group",
+        feature = "app-transport",
+        feature = "threads"
+    ))]
     pub(crate) fn group_endpoint_copies(&self) -> (Vec<String>, Vec<String>) {
         let core = self.core.lock();
         let engine = &core.0.engine;
@@ -11608,7 +11603,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             .map(|group| group.endpoint.clone())
             .collect();
         let plans = (0..engine.config.groups.len())
-            .map(|row| String::from(group::GroupEndpoints::endpoint(&engine.groups, row)))
+            .map(|row| {
+                String::from(
+                    engine
+                        .groups
+                        .plan(row)
+                        .map_or("", |plan| plan.locator().endpoint()),
+                )
+            })
             .collect();
         (config, plans)
     }

@@ -92,7 +92,7 @@ use wz_session_core::face_read::{FaceMarks, RowKind};
 use wz_session_core::face_read::{FaceRead, FaceRx, ReadInput, RecordHand, Walked};
 #[cfg(any(feature = "listen", feature = "group"))]
 use wz_session_core::link_life::LinkPhase;
-use wz_session_core::link_life::{FaceIo, LinkInput, Refused, SessionEnded};
+use wz_session_core::link_life::{FaceIo, LinkInput, Refused, SessionEndedBy};
 use wz_session_core::row_link::{RowGate, RowPlace};
 use wz_session_core::session_timers::RowTimers;
 #[cfg(any(feature = "listen", feature = "group"))]
@@ -3709,21 +3709,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> SiteDebt<L, C> {
     pub(super) fn forgo(self) {}
 }
 
-/// Keep in the record of the face at `at` why `endpoint` came to no link
-/// ([`EndpointAt::Unnamed`] for a refusal no endpoint names), `why`: what the session ends with
-/// when the face's life ends it. Out of line and cold: each way the life gives up on an endpoint
-/// keeps its refusal here.
+/// Keep in the place of the face at `at` why `endpoint` came to no link, `why`: what the session
+/// ends with when the face's life ends it. Out of line and cold: each refusal a dial or a
+/// handshake's placing meets is kept here; those the life's effects leave are the look's own
+/// (`SessionState::look`).
 #[cold]
 #[inline(never)]
 fn keep_refusal<L: CoopLinks + 'static, C: ClockSource + 'static>(
-    half: &mut EngineHalf<L, C>,
     session: &mut SessionState<FaceRec<C, L>>,
     at: usize,
     endpoint: EndpointAt,
     why: Refusal,
 ) {
-    if let Some(record) = half.transport.links.face_mut(&mut session.faces, at) {
-        record.up.refusal = Some(TransportRefusal::unreachable(endpoint, why));
+    if let Some(place) = session.faces.get_mut(at) {
+        place.up.keep(endpoint, why);
     }
 }
 
@@ -3830,7 +3829,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFace<L, C> 
         let begun = match transport.begin_dial(peer) {
             Ok(begun) => begun,
             Err(why) => {
-                keep_refusal(half, session, at, EndpointAt::Dial(row), why);
+                keep_refusal(session, at, EndpointAt::Dial(row), why);
                 return LinkInput::DialRefused;
             }
         };
@@ -3870,7 +3869,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFace<L, C> 
             }
             Err(refused) => {
                 keep_refusal(
-                    half,
                     session,
                     at,
                     EndpointAt::from(&endpoint),
@@ -4683,40 +4681,41 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> FaceIo<CoopSessio
         self.half.now_us()
     }
 
-    /// A dial the life gave up on before the network answered it is its endpoint's refusal for
-    /// want of an answer in time, as a build whose links are tasks names it.
-    fn give_up_dial(&mut self, state: &mut SessionState<FaceRec<C, L>>, at: usize, row: usize) {
-        if let Some(endpoint) = self
-            .half
+    /// A dial the life gave up on before the network answered it names the endpoint the look
+    /// keeps refused for want of an answer in time, as a build whose links are tasks names it.
+    fn give_up_dial(
+        &mut self,
+        state: &mut SessionState<FaceRec<C, L>>,
+        at: usize,
+        row: usize,
+    ) -> Option<EndpointAt> {
+        self.half
             .transport
             .links
             .end_dial(&mut state.faces, at, row)
-        {
-            keep_refusal(
-                self.half,
-                state,
-                at,
-                EndpointAt::from(&endpoint),
-                Refusal::NoAnswerInTime,
-            );
-        }
+            .map(|endpoint| EndpointAt::from(&endpoint))
     }
 
     /// Why the handshake ended is read off its link before the link goes; the record lets go of
     /// the link while the place still holds its parts, so what the link's session counted is read
     /// through the place as it goes.
-    fn end_handshake(&mut self, state: &mut SessionState<FaceRec<C, L>>, at: usize, row: usize) {
+    fn end_handshake(
+        &mut self,
+        state: &mut SessionState<FaceRec<C, L>>,
+        at: usize,
+        _row: usize,
+    ) -> Refusal {
         let why = self.half.transport.end_handshake(&state.faces, at);
-        keep_refusal(self.half, state, at, EndpointAt::Dial(row), why);
         self.half
             .transport
             .links
             .put_link(&mut state.faces, at, Link::Idle);
         self.debt
             .owe(self.face.drop_recorded_link(state, self.slot));
+        why
     }
 
-    fn lose(&mut self, state: &mut SessionState<FaceRec<C, L>>, at: usize, ends_session: bool) {
+    fn lose(&mut self, state: &mut SessionState<FaceRec<C, L>>, at: usize, _ends_session: bool) {
         // The lost link's chains end with it.
         self.slot.rx_mut().end_link_chains();
         if let Some(id) = self.face.face_id(state) {
@@ -4729,9 +4728,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> FaceIo<CoopSessio
         }
         self.debt
             .owe(self.face.drop_recorded_link(state, self.slot));
-        if ends_session {
-            keep_refusal(self.half, state, at, EndpointAt::Unnamed, Refusal::LinkLost);
-        }
     }
 
     /// What the link says of its peer is read off the read's own handle on its actions, with
@@ -4750,9 +4746,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> FaceIo<CoopSessio
             }
             self.half
                 .bring_up_with(state, at, now_us, records.up_facts());
-        }
-        if let Some(record) = self.half.transport.links.face_mut(&mut state.faces, at) {
-            record.up.brought_up = true;
         }
     }
 
@@ -4930,7 +4923,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // (`Core::rest_or_require`).
             let partial = core.rest_or_require();
             let now_us = core.now_us();
-            self.drive_link(face, core, slot, LinkInput::Open, now_us, &mut debt)
+            let Core {
+                engine: half,
+                session,
+                ..
+            } = &mut *core;
+            let looked = session.look(
+                face.at(),
+                LinkInput::Open,
+                now_us,
+                &mut DirectIo {
+                    engine: self,
+                    face,
+                    slot: &mut *slot,
+                    debt: &mut debt,
+                    half,
+                },
+            );
+            self.after_look(face, looked)
                 .map_err(|why| dial_refusal(why, partial))?;
             partial
         };
@@ -7863,7 +7873,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let moved = if moves_link {
                 #[cfg(test)]
                 core.engine.link_polls.set(core.engine.link_polls.get() + 1);
-                self.drive_link(face, core, slot, input, now_us, &mut debt)
+                let Core {
+                    engine: half,
+                    session,
+                    ..
+                } = &mut *core;
+                let looked = session.look(
+                    face.at(),
+                    input,
+                    now_us,
+                    &mut DirectIo {
+                        engine: self,
+                        face,
+                        slot: &mut *slot,
+                        debt: &mut debt,
+                        half,
+                    },
+                );
+                self.after_look(face, looked)
             } else {
                 Ok(())
             };
@@ -7873,16 +7900,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 // A look that owes neither holds no face's send place: a droppable publish on
                 // another thread would find it held and be dropped.
                 Ok(()) => {
-                    let record = core
+                    let place = core
                         .engine
                         .transport
                         .links
-                        .face_mut(&mut core.session.faces, face.at());
-                    replays = record.as_ref().is_some_and(|record| {
-                        record.up.brought_up || record.up.replay.turn_due(now_us / 1000)
+                        .place_mut(&mut core.session.faces, face.at());
+                    replays = place.as_ref().is_some_and(|place| {
+                        place.up.brought_up || place.face.up.replay.turn_due(now_us / 1000)
                     });
                     brought_up =
-                        record.is_some_and(|record| core::mem::take(&mut record.up.brought_up));
+                        place.is_some_and(|place| core::mem::take(&mut place.up.brought_up));
                 }
                 Err(why) => {
                     self.end_with_links();
@@ -8511,51 +8538,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         ))
     }
 
-    /// The look at the face's life (`link_life::look`): `input` told at `now_us`, its effects
-    /// carried out with what the read holds of the face's link (`FaceLook` over `DirectIo`), then
-    /// when the life is next to be looked at noted in the face's row. `Err` with why the last
-    /// endpoint came to no link when the life ends the session. Out of line: the open's first
-    /// input and each look at the life carry the effects out through one body.
-    #[inline(never)]
-    fn drive_link(
+    /// What a look at the face's life answered (`SessionState::look`): its next look armed at the
+    /// wake the answer named, or, where the look ended the session, `Err` with why the last
+    /// endpoint came to no link, the face's life due no more.
+    fn after_look(
         &self,
         face: &DirectFace<L, C>,
-        core: &mut Core<L, C>,
-        slot: &mut RowRead<L, C>,
-        input: LinkInput,
-        now_us: u64,
-        debt: &mut SiteDebt<L, C>,
+        looked: Result<Option<u64>, SessionEndedBy>,
     ) -> Result<(), OpenError> {
-        // A close is told to the life by the slot alone, which lets go of what it holds itself
-        // (`DirectFace::let_go`): no input told here asks for that.
-        let Core {
-            engine: half,
-            session,
-            ..
-        } = core;
-        let at = face.at();
-        let mut io = DirectIo {
-            engine: self,
-            face,
-            slot,
-            debt,
-            half,
-        };
-        // The life's next look is the wake its last answer named, none for a face with no
-        // record: the wait-set entry is written from the answer, with no second ask of the life.
-        match session.look(at, input, now_us, &mut io) {
+        match looked {
             Ok(wake_us) => {
                 self.arm_life(face, wake_us.unwrap_or(u64::MAX));
                 Ok(())
             }
-            Err(SessionEnded) => {
+            Err(SessionEndedBy(refusal)) => {
                 face.read.due.life.clear();
-                let refusal = io
-                    .half
-                    .transport
-                    .links
-                    .face_mut(&mut session.faces, at)
-                    .and_then(|record| record.up.refusal.take());
                 Err(walk_ended(refusal))
             }
         }
@@ -8744,8 +8741,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     TransportRefusal::NoTask(_) => Refused::Task,
                     _ => Refused::Endpoint,
                 };
-                if let Some(record) = half.transport.links.face_mut(&mut session.faces, face.at()) {
-                    record.up.refusal = Some(refused);
+                if let Some(place) = session.faces.get_mut(face.at()) {
+                    place.up.refusal = Some(refused);
                 }
                 LinkInput::HandshakeRefused(why)
             }

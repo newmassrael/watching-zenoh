@@ -27,7 +27,7 @@ use wz_session_core::bounded::{push_text, BoundedVec, Lent, OnUse, Storage};
 use wz_session_core::caps;
 use wz_session_core::close_reason::CloseReason;
 use wz_session_core::driver_loop::DriverOutcome;
-use wz_session_core::face_table::{self, FacePlace as CoreFacePlace, FaceTable};
+use wz_session_core::face_table::{self, FacePlace as CoreFacePlace, FaceTable, FaceUp};
 #[cfg(feature = "listen")]
 use wz_session_core::link_admission::{judge_second_link_by, SecondLink};
 use wz_session_core::link_life::{LinkInput, LinkPhase, LinkRead, LinkRole, UnicastLink};
@@ -2385,6 +2385,8 @@ pub struct PlaceRef<'a, F: FaceRecord<N>, D, N: CountKind = OneTask> {
     pub row: &'a F::Row,
     /// What the face's watchers are still to be told of it.
     pub told: &'a F::Told,
+    /// What the face's life left of its link.
+    pub up: &'a FaceUp,
     /// The dial under way of the face, while it dials.
     pub dials: &'a DialPlace<D>,
 }
@@ -2397,6 +2399,8 @@ pub struct PlaceMut<'a, F: FaceRecord<N>, D, N: CountKind = OneTask> {
     pub row: &'a mut F::Row,
     /// What the face's watchers are still to be told of it.
     pub told: &'a mut F::Told,
+    /// What the face's life left of its link.
+    pub up: &'a mut FaceUp,
     /// The dial under way of the face, while it dials.
     pub dials: &'a mut DialPlace<D>,
 }
@@ -2558,6 +2562,7 @@ fn place_ref<F: FaceRecord<N>, D, N: CountKind>(
         face,
         row: &place.row,
         told: &place.told,
+        up: &place.up,
         dials,
     })
 }
@@ -2566,12 +2571,18 @@ fn place_ref<F: FaceRecord<N>, D, N: CountKind>(
 fn place_mut<F: FaceRecord<N>, D, N: CountKind>(
     place: &mut CorePlace<F, D, N>,
 ) -> Option<PlaceMut<'_, F, D, N>> {
-    let CoreFacePlace { row, told, record } = place;
+    let CoreFacePlace {
+        row,
+        told,
+        up,
+        record,
+    } = place;
     let (face, dials) = record.face_and_row_mut()?;
     Some(PlaceMut {
         face,
         row,
         told,
+        up,
         dials,
     })
 }
@@ -3542,6 +3553,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             row: face_row,
             told,
             dials: row,
+            ..
         }) = faces.place_mut(at)
         else {
             return FaceRead {
@@ -4222,6 +4234,7 @@ mod tests {
                     let place = place.as_mut_ptr();
                     core::ptr::addr_of_mut!((*place).row).write(());
                     core::ptr::addr_of_mut!((*place).told).write(());
+                    core::ptr::addr_of_mut!((*place).up).write(FaceUp::default());
                     let record = core::ptr::addr_of_mut!((*place).record);
                     match face {
                         Some(face) => TablePlace::write_holding(record, |at| {
@@ -9065,6 +9078,7 @@ mod tests {
                 let place = place.as_mut_ptr();
                 core::ptr::addr_of_mut!((*place).row).write(());
                 core::ptr::addr_of_mut!((*place).told).write(());
+                core::ptr::addr_of_mut!((*place).up).write(FaceUp::default());
                 core::ptr::addr_of_mut!((*place).record).write(TablePlace::free());
             })
         };
