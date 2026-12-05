@@ -101,7 +101,6 @@ tokio_only!(
     "router-node",
     "transport_tls",
     "identity-make",
-    "lifecycle-doors",
     "segment-sender",
     "rx-callback-offload",
     "shared-key-ids",

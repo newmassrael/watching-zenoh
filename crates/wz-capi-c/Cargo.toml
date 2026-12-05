@@ -309,8 +309,9 @@ transport_tls = ["engine-tokio", "wz-runtime-tokio/transport-link-tls", "wz-capi
 identity-make = ["engine-tokio", "transport_tls", "wz-capi-core/identity-make"]
 # `wz_capi_c_lifecycle_key` and `wz_capi_c_lifecycle_read` (`src/lifecycle.rs`): a node's lifecycle
 # verbs from a client. OFF by default: zenoh-c has no such doors, and they cost every build about
-# 19 KB (hosted C1cs); a client that asks a node's verbs turns it on.
-lifecycle-doors = ["engine-tokio", "wz-capi-core/lifecycle-doors"]
+# 19 KB (hosted C1cs); a client that asks a node's verbs turns it on. The doors are pure calls
+# over the caller's memory, which reach no session, so it selects neither engine.
+lifecycle-doors = ["wz-capi-core?/lifecycle-doors"]
 # `wz_capi_c_segment_sender_*` (`src/segment_sender.rs`): one message of the application's own cut
 # into the pieces a declared segment profile describes, put on a publisher or handed to a callback.
 # OFF by default: zenoh-c has no such doors, and they link the piece writer of `wz-app-frame`; a

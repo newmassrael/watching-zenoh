@@ -188,7 +188,6 @@
         "interceptors",
         "interest-answer",
         "interest-future",
-        "lifecycle-doors",
         "link-udp",
         "liveliness-get",
         "multicast-transport",
@@ -218,6 +217,7 @@
       ],
       "forward": [
         "lease-expiry-close",
+        "lifecycle-doors",
         "liveliness",
         "local-queryable",
         "local-subscriber",
