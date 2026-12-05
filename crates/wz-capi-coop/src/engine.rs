@@ -400,10 +400,32 @@ mod gossip;
 mod transport;
 use transport::TransportState;
 
+/// The engine's hold of the place of the column that owns a periodic job ([`Tick::owner`]), kept in
+/// the job's row and let go of with the row, after the job's last run: a build without columns
+/// keeps none.
+#[cfg(all(feature = "ticker", feature = "advanced"))]
+type JobHold = Option<wz_capi_port::column::ColumnHold>;
+/// A build without columns holds no place for a periodic job.
+#[cfg(all(feature = "ticker", not(feature = "advanced")))]
+#[derive(Default)]
+struct JobHold;
+/// How the session's periodic jobs count the changes of their dues: where the session's due is
+/// read off the counts it follows (`Core::due_inputs`), and nowhere else.
+#[cfg(all(
+    feature = "ticker",
+    feature = "threads",
+    any(feature = "listen", feature = "group")
+))]
+type JobMoves = wz_session_core::periodic_jobs::MoveCount;
+/// A session whose due is read at every wait counts nothing of its jobs.
+#[cfg(all(
+    feature = "ticker",
+    not(all(feature = "threads", any(feature = "listen", feature = "group")))
+))]
+type JobMoves = wz_session_core::periodic_jobs::NoMoves;
+/// The session's periodic jobs ([`wz_capi_port::Tickers::start_ticker`]), a relation of its state.
 #[cfg(feature = "ticker")]
-mod ticker;
-#[cfg(feature = "ticker")]
-use ticker::Tickers;
+type Tickers = wz_session_core::periodic_jobs::PeriodicJobs<Tick, JobHold, JobMoves>;
 use wz_session_core::replay_pacing::ReplayPacing;
 
 #[cfg(any(
@@ -17078,7 +17100,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .owner()
             .and_then(|owner| column_hold_of(&core.0.session.app, owner));
         #[cfg(not(feature = "advanced"))]
-        let hold = ticker::JobHold;
+        let hold = JobHold;
         // A table of the build's `MAX_TICKERS` rows, reserved at the open: a start past them is
         // refused as a full table.
         let started = core
@@ -17109,14 +17131,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         match stopped {
             // Let go of with no lock held, as a run's end lets a job go: the job, then its row's
             // hold of the column that owns it.
-            ticker::Stopped::Taken(tick, _hold) => drop(tick),
+            wz_session_core::periodic_jobs::Stopped::Taken(tick, _hold) => drop(tick),
             // A run in flight: joined until its runner has let the job go and told so, at once
             // inside its own run or another delivery of the session, where the run's end lets it
             // go.
-            ticker::Stopped::Running => {
+            wz_session_core::periodic_jobs::Stopped::Running => {
                 self.join(&mut || self.core.lock_called().0.engine.tickers.holds(id));
             }
-            ticker::Stopped::Not => {}
+            wz_session_core::periodic_jobs::Stopped::Not => {}
         }
     }
 }
