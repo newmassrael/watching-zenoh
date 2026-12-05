@@ -105,9 +105,11 @@ configuration says `wz.postsubmit-sheriff = true`, as one clone is main's writer
 `wz.land-integrator`). After a tip is judged, `rows` reads its record and the file at the tip and
 writes a row for each unit red there that has none: its digest, the first tip of main it failed at
 (the landing the culprit search named, else the tip judged), that landing's Change-Id when it is
-named, and the day. `scripts/postsubmit.sh` commits the file and lands it through
-`scripts/land.sh`; gate 0t holds no landing that changes that file alone. In any other clone
-`rows` writes nothing and says so.
+named, and the day. A row goes when its unit passes at a tip that carries a commit after the
+row's tip saying `Repays: <unit>` (`cleared_rows`): the claim alone opens nothing, and a pass
+nothing claimed may be a flake of a red unit. `scripts/postsubmit.sh` commits the file and lands it
+through `scripts/land.sh`; gate 0t holds no landing that changes that file alone. In any other
+clone `rows` writes nothing and says so.
 
 ## What it does not do
 
@@ -702,6 +704,22 @@ def red_rows(rows: list[dict], record: dict, firsts: dict[str, tuple[str, str | 
     return out
 
 
+def cleared_rows(rows: list[dict], record: dict, repaid: set[str]) -> list[dict]:
+    """`rows` without the row of each unit the tip's `record` observed pass whose repay the tip
+    carries (`repaid`): a repay's claim alone opens nothing, and neither does a pass of a unit
+    nothing said it repays, which may be a flake of a red one."""
+    lanes = record.get("lanes") or {}
+    return [r for r in rows
+            if not (r.get("lane") in repaid and (lanes.get(r.get("lane")) or {}).get("outcome") == "pass")]
+
+
+def repaid_at(root: Path, row: dict, tip: str) -> bool:
+    """Whether a commit main took after the row's first red tip, up to `tip`, says it repays the
+    row's unit (`Repays: <unit>`, COMMIT_FORMAT.md 3a)."""
+    said = ledger.git(root, "log", "--format=%B%x00", f"{row.get('tip')}..{tip}", check=False)
+    return any(row.get("lane") in red_lanes.repays_of(m) for m in said.split("\0") if m.strip())
+
+
 def first_red(root: Path, unit: str, tip: str) -> tuple[str, str | None]:
     """The first tip of main `unit` failed at, read from the culprit search's record at `tip`:
     the landing it named, with the Change-Id of the item that landing merged; the tip itself and
@@ -724,8 +742,9 @@ def is_sheriff(root: Path) -> bool:
 
 
 def rows(root: Path, head: str, write: Path) -> int:
-    """As the sheriff's clone, the red rows of main the tip's record asks for, written to `write`
-    when they differ from the tip's own file; any other clone writes none."""
+    """As the sheriff's clone, the red rows of main the tip's record asks for (`red_rows`,
+    `cleared_rows`), written to `write` when they differ from the tip's own file; any other clone
+    writes none."""
     if not is_sheriff(root):
         print(f"postsubmit: this clone is not the postsubmit sheriff's (git config {SHERIFF_KEY}); "
               f"it writes no row of {red_lanes.RED_LANES}")
@@ -740,10 +759,16 @@ def rows(root: Path, head: str, write: Path) -> int:
         raise ledger.LedgerError(f"{red_lanes.RED_LANES} at {head_sha[:12]} does not read: {'; '.join(problems)}")
     firsts = {unit: first_red(root, unit, head_sha) for unit in rec.get("red") or []}
     want = red_rows(have, rec, firsts, ledger.today_utc().isoformat())
-    added = want[len(have):]
-    if not added:
-        print(f"postsubmit: {red_lanes.RED_LANES} at {head_sha[:12]} has a row of every unit red there")
+    want = cleared_rows(want, rec, {str(r.get("lane")) for r in have if repaid_at(root, r, head_sha)})
+    added = [r for r in want if red_lanes.row_of(have, r["lane"]) is None]
+    gone = [r for r in have if red_lanes.row_of(want, str(r.get("lane"))) is None]
+    if not added and not gone:
+        print(f"postsubmit: {red_lanes.RED_LANES} at {head_sha[:12]} holds what the tip's record says")
         return ROWS_KEPT
+    for row in gone:
+        text = red_lanes.opened(text, str(row.get("lane")))
+        print(f"postsubmit: {row.get('lane')} passed at {head_sha[:12]}, which carries its repay; its row "
+              f"opens the queue again")
     for row in added:
         try:
             text = red_lanes.closed(text, row)
@@ -1076,6 +1101,14 @@ def selftest() -> int:
     unnamed = red_rows([], record, {}, "2026-12-05")
     expect("a red unit whose culprit is not named is red since the tip judged, with no culprit",
            [(r["lane"], r["tip"], r["culprit"]) for r in unnamed] == [("A", tip, None), ("B", tip, None)], unnamed)
+    # Red when a row is opened by a pass with no repay, by a repay with no pass (the unit still red
+    # or unmeasured), or kept after a pass of the unit at a tip that carries its repay.
+    seen = {"tip": tip, "lanes": {"A": {"outcome": "pass"}, "B": {"outcome": "red"},
+                                  "C": {"outcome": "pass"}, "D": {"outcome": "unmeasured"}}}
+    open_rows = [{"lane": u} for u in ("A", "B", "C", "D")]
+    expect("only a pass at a tip that carries the unit's repay opens its row",
+           cleared_rows(open_rows, seen, {"A", "B", "D"}) == [{"lane": "B"}, {"lane": "C"}, {"lane": "D"}],
+           cleared_rows(open_rows, seen, {"A", "B", "D"}))
     try:
         held = all(red_lanes.closed(None, r) for r in got[1:] + unnamed)
     except ValueError as exc:

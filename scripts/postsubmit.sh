@@ -37,7 +37,8 @@
 # main's `deploy/red-lanes.json` has no row of gets one (`postsubmit.py rows`: its digest, the
 # first tip it failed at, the culprit's Change-Id when the search named one), committed on the tip
 # and landed through `scripts/land.sh`; from then on gate 0t closes the queue to the landings
-# that move that unit. Any other clone judges and writes no row.
+# that move that unit. A row goes when the unit passes at a tip that carries a commit saying
+# `Repays: <unit>`, and no other way. Any other clone judges and writes no row.
 #
 # ## Where it runs
 #
@@ -291,7 +292,7 @@ keep_rows() {
         return 1
         ;;
     esac
-    if ! printf '%s\n' "chore(postsubmit): Close the queue to the units red at ${tip:0:12}" "" \
+    if ! printf '%s\n' "chore(postsubmit): Keep main's red units as judged at ${tip:0:12}" "" \
         "- rows the postsubmit sheriff wrote from the tip's record" \
         | git commit -q -F - -- "$file"; then
         echo "postsubmit: the commit of the red rows was refused" >&2
@@ -305,10 +306,12 @@ close_rc=0
 python3 -I "$tool" close --head "$tip" --red-out "$work/red" || close_rc=$?
 case "$close_rc" in
 0)
+    keep_rows || echo "postsubmit: the red rows of ${tip:0:12} did not land (above)" >&2
     echo "postsubmit: every lane passed at ${tip:0:12}"
     exit 0
     ;;
 3)
+    keep_rows || echo "postsubmit: the red rows of ${tip:0:12} did not land (above)" >&2
     echo "postsubmit: no lane is red at ${tip:0:12}, and a lane is flaky (above)" >&2
     exit 3
     ;;
