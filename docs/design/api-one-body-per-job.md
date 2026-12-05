@@ -363,6 +363,61 @@ that each growth is classed as:
 - (b) accidental, fixed at its owner;
 - (m) a move between jobs.
 
+Readings (bytes as section 1 counts them; positions count back from `0efe6839fb` on its first-parent
+chain; the module rows are the explain's largest 30 modules of each area, so a module renamed reads as
+a pair):
+
+| position, commit | total | change |
+|---|---:|---:|
+| 525 `def2719abe` | 582,686 | |
+| 450 `7a514058da` | 568,575 | -14,111 |
+| 375 `1d89a8e9cf` | 597,995 | +29,420 |
+| 300 `8542e61baa` | 598,346 | +351 |
+| 250 `9d43228b47` | 585,450 | -12,896 |
+| 200 `33769dde3a` | 605,535 | +20,085 |
+| 145 `fac5e66f2f` | 624,623 | +19,088 |
+| 130 `5250a0aefa`, 143 | 624,623 | 0 |
+| 95 `f9506de29b` | 629,676 | +5,053 |
+| 59 `ecad8ad83b` | 630,729 | +1,053 |
+| 30 `7b80cb8818` | 624,679 | -6,050 |
+| 0 `0efe6839fb` | 617,380 | -7,299 |
+
+Positions 300 to 200 lie on the receive lane (`d1-receive-1202`), 173 to 181 on the region lane and
+145 to 172 on `int-batch-1204`: a lane's point lacks the main work it merges later, and several of
+its mid-lane commits do not build the twin (165, 178, 179, 394, 412, 431). The intervals read:
+
+- 450 to 375, +29,420, (a): the u4-1201 lane's face table and the advanced subscriber's machine as a
+  column of its row (`006a5e9458`, positions 394 to 420). `face_table` +11,130 (new),
+  `engine::group` +6,077, `advanced_subscriber::state` +4,009, `engine` +3,454,
+  `engine::registry` +2,847, `slot_map` +2,061; `multicast_dispatch` -6,224, `lodge` -2,457,
+  `face_plane` -2,296. 375 to 300 took back `face_table` -5,811 and added `engine` +3,714,
+  `engine::direct` +2,113.
+- 300 to 200, +7,189 net, (m) and (b): the receive lane's own steps (`engine::plan` +3,429,
+  `35dd3ffc5d`; `once_rows` +2,672, `64663b2bfd`; `multicast_dispatch` +4,440;
+  `link_region` +3,052, `bcff4ea1ba`), then main's work arriving at its merges (doors +26,423:
+  `admin_space` +8,365, `capi_pico::session` +3,795, `advanced_subscriber::state` +3,443,
+  `pico_time_range` +2,473). Whether the zenoh-pico preset should carry the admin space's bodies at
+  all is to be read: it is the largest single body set to enter the twin in the interval.
+- 200 to 145, +19,088: codec +9,786 at the SCE pointer move `9a7fdf3507` (`1121462803` to
+  `b0b4161823`; `sce_forge_runtime::table::layout` +4,027, new), and the session's
+  `slot_map` +6,587, `session_tables` +3,775, `group_send` +3,153 (`bfb7399099`, new),
+  `face_rejoin` +2,268 (`c968e89ef0`, new); `reassembly_dispatch` -3,909. The commit-level split
+  is being read at the interval's merges.
+- 145 to 95, +5,053: `session_actions` +2,271, `transport_tx` +1,676, `stream_link` +1,440,
+  `engine` +2,609; `face` -2,858, `admin_space` -2,237.
+- 95 to 0, -12,296: `engine` -5,202, `multicast_dispatch` -3,075, `session_tables` -3,025,
+  `slot_map` -3,008, doors -5,092.
+
+What the design takes from it:
+
+- The two largest growths were table steps that added their new form before removing the old one
+  (u4-1201's columns; in 200 to 145 the region lane's key handles by the files they touch, until the
+  commit-level reading names them). Section 5.1's rule would have stopped both at
+  their landing; a table step lands with the bodies it replaces removed.
+- F3's codec jump is the SCE pointer move at `9a7fdf3507`; the table layout runtime it brought is a
+  new body family in the twin and is SCE's to price.
+- `admin_space` entering the twin through a feature-list change of main is a candidate (b).
+
 ## 6. What this note does not claim
 
 - That the twin reaches 1.0x: section 3.7's ranges are estimates, and their favourable end is above it.
