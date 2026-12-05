@@ -2652,6 +2652,17 @@ mod tests {
     const ONE_TABLE_BYTES: usize =
         wz_session_core::bounded::laid_out_bytes(super::super::CoopTables::places(0).seq_lines());
 
+    /// The lines of a session's tables' description, in a `OneTables`.
+    #[cfg(not(wz_on_use))]
+    const ONE_TABLE_LINES: wz_session_core::bounded::RegionLines<
+        { wz_session_core::session_tables::SESSION_TABLE_LINES },
+    > = super::super::CoopTables::places(core::mem::offset_of!(OneTables, tables));
+
+    /// The writes of a region's open over a `OneTables`, folded from its tables' description.
+    #[cfg(not(wz_on_use))]
+    const ONE_TABLE_LAID: [wz_session_core::bounded::LaidLine; ONE_TABLE_LINES.seq_lines().len()] =
+        wz_session_core::bounded::laid_out(ONE_TABLE_LINES.seq_lines());
+
     /// A session's tables of the region policy, their rows and their key arena, laid out as a
     /// region of the build's shape lays them out: tables made rowless hold no row to declare in.
     #[cfg(not(wz_on_use))]
@@ -2683,18 +2694,15 @@ mod tests {
         // SAFETY: the tables of the zeroed block, which hold nothing, lent the rows field of the
         // block, apart from them, of zero bytes and aligned as a `LaidRows`; the block stays until
         // the tables are dropped below, and every pointer is the block's, made of no reference.
-        let laid = unsafe {
-            wz_session_core::bounded::lend_laid_out(
+        unsafe {
+            wz_session_core::bounded::write_laid_out(
                 NonNull::new_unchecked(block),
-                super::super::CoopTables::places(core::mem::offset_of!(OneTables, tables))
-                    .seq_lines(),
+                &ONE_TABLE_LAID,
                 wz_session_core::bounded::LaidRows::first(NonNull::new_unchecked(addr_of_mut!(
                     (*at).rows
                 ))),
-                ONE_TABLE_BYTES,
-            )
-        };
-        assert!(laid.is_ok(), "the rows hold the tables' description");
+            );
+        }
         // SAFETY: the tables field alone; the rows and the key arena are reached only through the
         // tables from here on.
         let tables = unsafe { &mut *addr_of_mut!((*at).tables) };

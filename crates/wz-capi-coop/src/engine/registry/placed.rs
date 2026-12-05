@@ -20,7 +20,9 @@ use core::mem::size_of;
 use core::mem::MaybeUninit;
 use core::ptr::{addr_of_mut, NonNull};
 
-use wz_session_core::bounded::{laid_out_bytes, lend_laid_out, LaidRows, RegionLines, ZeroEmpty};
+use wz_session_core::bounded::{
+    laid_out, laid_out_bytes, write_laid_out, LaidLine, LaidRows, RegionLines, ZeroEmpty,
+};
 use wz_session_core::key_arena::{KeySpace, LentKeys};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::session_tables::{TableRows, SESSION_TABLE_LINES};
@@ -47,6 +49,10 @@ const APP_LINES: RegionLines<{ SLOT_OBSERVER_LINES + SESSION_TABLE_LINES }> = {
 
 /// The bytes of the rows the application's half's description lays out ([`APP_LINES`]).
 const APP_ROW_BYTES: usize = laid_out_bytes(APP_LINES.seq_lines());
+
+/// The writes of the open over the application's half: its description folded by the build, each
+/// column's span a constant ([`RegistryRegion::open`]).
+const APP_LAID: [LaidLine; APP_LINES.seq_lines().len()] = laid_out(APP_LINES.seq_lines());
 
 /// The rows of the registry: the application's half's, as its description lays them out, and, for
 /// a session of its dial role's face alone, the place of the table of faces, holding the engine's
@@ -78,8 +84,9 @@ pub(crate) struct RegistryRegion<Rec> {
 unsafe impl<Rec> ZeroEmpty for RegistryRegion<Rec> {}
 
 impl<Rec> RegistryRegion<Rec> {
-    /// Lend the application's half of the zeroed registry region at `at` its rows, by one walk of
-    /// its description over the rows the region keeps for it ([`APP_LINES`]), and hand its tables
+    /// Lend the application's half of the zeroed registry region at `at` its rows, by the writes
+    /// its description folds to over the rows the region keeps for it ([`APP_LAID`]), and hand its
+    /// tables
     /// the region's key arena `keys`, to keep the keys of their rows in: what the region's open
     /// does before the half is bound.
     ///
@@ -95,20 +102,18 @@ impl<Rec> RegistryRegion<Rec> {
                 addr_of_mut!((*at.as_ptr()).rows.app),
             )
         };
-        // SAFETY: the caller's contract: the half is empty at its zero bytes, each line of its
-        // description is a column or a set's handle of it, and the rows are the region's, zero,
-        // aligned as a `LaidRows`, apart from the half and reached by nothing but its sets, all
-        // made of the region's pointer and of no reference.
-        let laid = unsafe {
-            lend_laid_out(
+        // SAFETY: the caller's contract: the half is empty at its zero bytes, each write is folded
+        // from its description, a column's span or a set's handle of it, and the rows are the
+        // region's, the bytes the fold takes, zero, aligned as a `LaidRows`, apart from the half
+        // and reached by nothing but its sets, all made of the region's pointer and of no
+        // reference.
+        unsafe {
+            write_laid_out(
                 NonNull::new_unchecked(half),
-                APP_LINES.seq_lines(),
+                &APP_LAID,
                 LaidRows::first(NonNull::new_unchecked(rows)),
-                APP_ROW_BYTES,
-            )
-        };
-        // The rows are the bytes the description takes, so the walk is refused no line.
-        debug_assert!(laid.is_ok(), "the half's rows hold its description");
+            );
+        }
         // SAFETY: the caller's contract: the half's tables are empty, lent their rows, and are
         // referenced alone, their rows lying apart from them.
         unsafe {
