@@ -57,32 +57,23 @@ pub(crate) const fn app_row_bytes<Abi: EngineCallbacks>() -> usize {
     laid_out_bytes(app_lines::<Abi>().seq_lines())
 }
 
-/// The rows of the registry: for a session of its dial role's face alone, the place of the table
-/// of faces, holding the engine's record `Rec` of its face beside the face's row; the application's
-/// half's lie in the session's arena (`RegistryRegion::open`). Where faces come and go a
-/// face's place and its set's rows lie together in a block of the arena after the head
-/// (`wz_face_spans`, `super::Sets::face_table`), so the head keeps none of either.
-struct RegistryRows<Rec> {
-    /// The places of the session's table of faces, each row's set columns written where it lies
-    /// before the region is placed; the table writes the rest as a face takes the place
-    /// (`Self::faces`).
+/// The application's half of a session of the build's shape, a field of the session's region, and,
+/// for a session of its dial role's face alone, the places of its table of faces. The half's rows
+/// lie in the session's arena (`RegistryRegion::open`); where faces come and go a face's place
+/// and its set's rows lie together in a block of the arena after the head (`wz_face_spans`,
+/// `super::Sets::face_table`), so the head keeps none of either.
+pub(crate) struct RegistryRegion<Rec, Abi: EngineCallbacks> {
+    app: MaybeUninit<AppHold<Abi>>,
+    /// The places of the session's table of faces, each holding the engine's record `Rec` of its
+    /// face beside the face's row, its set columns written where it lies before the region is
+    /// placed; the table writes the rest as a face takes the place (`Self::faces`).
     #[cfg(not(wz_face_spans))]
     sets: [MaybeUninit<FacePlace<Rec>>; FACE_SETS],
     #[cfg(wz_face_spans)]
     _records: core::marker::PhantomData<fn() -> Rec>,
 }
 
-// SAFETY: each field is rows of `MaybeUninit` or of `ZeroEmpty` rows, holding no value until placed.
-unsafe impl<Rec> ZeroEmpty for RegistryRows<Rec> {}
-
-/// The application's half of a session of the build's shape and its rows, a field of the session's
-/// region.
-pub(crate) struct RegistryRegion<Rec, Abi: EngineCallbacks> {
-    app: MaybeUninit<AppHold<Abi>>,
-    rows: RegistryRows<Rec>,
-}
-
-// SAFETY: `MaybeUninit`s, valid as any bytes and dropped by nothing, and the rows (`ZeroEmpty`).
+// SAFETY: `MaybeUninit`s, valid as any bytes and dropped by nothing, and a marker of no bytes.
 unsafe impl<Rec, Abi: EngineCallbacks> ZeroEmpty for RegistryRegion<Rec, Abi> {}
 
 impl<Rec, Abi: EngineCallbacks> RegistryRegion<Rec, Abi> {
@@ -164,8 +155,7 @@ impl<Rec: 'static, Abi: EngineCallbacks> RegistryRegion<Rec, Abi> {
         // SAFETY: the caller's contract; the places are an array of `FACE_SETS` places, each
         // aligned for one and a place's size apart, inside the region.
         unsafe {
-            let places =
-                NonNull::new_unchecked(addr_of_mut!((*at.as_ptr()).rows.sets)).cast::<u8>();
+            let places = NonNull::new_unchecked(addr_of_mut!((*at.as_ptr()).sets)).cast::<u8>();
             FaceTable::made_by(
                 wz_session_core::face_table::Strided::over(
                     places,
@@ -186,7 +176,7 @@ impl<Rec: 'static, Abi: EngineCallbacks> RegistryRegion<Rec, Abi> {
         // SAFETY: the caller's contract; a field of a value at a pointer that is not null is not
         // null either, and the row is a column of the first of the places.
         unsafe {
-            let place = addr_of_mut!((*at.as_ptr()).rows.sets).cast::<FacePlace<Rec>>();
+            let place = addr_of_mut!((*at.as_ptr()).sets).cast::<FacePlace<Rec>>();
             NonNull::new_unchecked(addr_of_mut!((*place).row).cast::<FaceRow>())
         }
     }
