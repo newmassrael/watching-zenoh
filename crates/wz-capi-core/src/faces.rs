@@ -80,18 +80,11 @@ use wz_runtime_tokio::declare::LivelinessSample;
 #[cfg(feature = "liveliness")]
 use wz_runtime_tokio::declare::LivelinessSampleKind;
 #[cfg(feature = "gossip")]
-use wz_runtime_tokio::gossip_plane::{FaceIdentity, GossipPlane, Outbound};
+use wz_runtime_tokio::gossip_plane::{face_identity, GossipPlane, Outbound};
 use wz_runtime_tokio::keyexpr_match::keyexpr_intersects_text;
 
 #[cfg(feature = "peer")]
 use crate::gossip::GossipPolicy;
-#[cfg(any(
-    feature = "remote-declaration-watch",
-    feature = "declarations-synced-event"
-))]
-use wz_capi_port::{
-    DeclPhase, DeclPlane, DeclWatchEvent, DeclWatchId, DeclWatchKey, DeclWatchSink,
-};
 #[cfg(feature = "group")]
 use wz_runtime_tokio::group::Member;
 use wz_runtime_tokio::locality::Locality;
@@ -144,6 +137,16 @@ use wz_session_core::session_tables::{
     KeyexprHandle, KeyexprHolds, KeyexprRef, RowCallbacks, SessionTables, KEY_LOAN_WORDS,
 };
 use wz_session_core::wire_id::{EntityId, ExprId};
+#[cfg(any(
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+))]
+use {
+    wz_capi_port::DeclWatchSink,
+    wz_session_core::decl_watch::{
+        DeclPhase, DeclPlane, DeclWatchEvent, DeclWatchId, DeclWatchKey,
+    },
+};
 
 #[cfg(feature = "multicast-transport")]
 mod multicast;
@@ -669,6 +672,15 @@ impl Reserved<WireReservation> {
             Ok(WireRoom::NoRoom) => Reserved::NoRoom,
             // The only refusal a reservation can meet is a session that cannot send, which is
             // per-face; no frame has been built that a codec could refuse.
+            Err(_) => Reserved::Absent,
+        }
+    }
+
+    /// [`Self::of_reserve`] for an id the face must hold: one it was never told takes no part,
+    /// as a face that cannot be written to does.
+    fn of_reserve_alias(result: Result<WireRoom, PublishAliasError>) -> Self {
+        match result {
+            Ok(room) => Self::of_reserve(Ok(room)),
             Err(_) => Reserved::Absent,
         }
     }
@@ -3119,7 +3131,8 @@ pub struct SharedSession {
     /// ([`wz_capi_port::SessionEngine::keep_query`]), each under the row its keep answers. The
     /// faces' holders hold it weakly, so a keep the program never releases goes with the session.
     #[cfg(feature = "queryable")]
-    pub(crate) kept_queries: Arc<wz_capi_port::HeldSlab<crate::engine_port::FaceKept>>,
+    pub(crate) kept_queries:
+        Arc<wz_session_core::held_slab::HeldSlab<crate::engine_port::FaceKept>>,
     /// The gets the session asked for itself that still hold their callback, which its close ends and joins
     /// ([`SharedSession::end_live_gets`]).
     pub(crate) live_gets: Arc<crate::live_gets::LiveGets>,
@@ -3154,7 +3167,7 @@ pub struct SharedSession {
     /// `MAX_ADVANCED_SUBSCRIBERS` bounds nothing on this engine's heap, so a fixed table would
     /// refuse the listeners of a subscriber past it.
     #[cfg(feature = "advanced")]
-    pub(crate) ext_listeners: Box<wz_capi_port::ext_listeners::ExtListenerRows>,
+    pub(crate) ext_listeners: Box<wz_session_core::ext_listeners::ExtListenerRows>,
     /// The one value of a C ABI's the session keeps for its life, last: its drop runs after every
     /// other field, the record of the faces' watchers among them, which may borrow it.
     pub(crate) abi_value: crate::engine_port::AbiValue,
@@ -3726,7 +3739,7 @@ impl SharedSession {
             closed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             face_record: Arc::new(wz_capi_port::face_record::FaceRecord::new()),
             #[cfg(feature = "queryable")]
-            kept_queries: Arc::new(wz_capi_port::HeldSlab::new()),
+            kept_queries: Arc::new(wz_session_core::held_slab::HeldSlab::new()),
             live_gets: Arc::default(),
             #[cfg(feature = "query")]
             pending_queries: crate::pending_gets::PendingGets::new(pending_gets.queries),
@@ -3739,7 +3752,7 @@ impl SharedSession {
             #[cfg(feature = "advanced")]
             next_ticker_id: std::sync::atomic::AtomicU64::new(1),
             #[cfg(feature = "advanced")]
-            ext_listeners: wz_capi_port::ext_listeners::ExtListenerRows::boxed(
+            ext_listeners: wz_session_core::ext_listeners::ExtListenerRows::boxed(
                 true,
                 session_policy.advanced_miss_self_retract(),
             ),
@@ -4360,7 +4373,7 @@ impl SharedSession {
         // FIFO: whoever learns a declaration of this node has already learned its links.
         #[cfg(feature = "gossip")]
         if let Some(gossip) = &self.gossip {
-            let outbound = gossip.face_up(id, &FaceIdentity::of(actions));
+            let outbound = gossip.face_up(id, &face_identity(actions));
             #[cfg(feature = "liveliness-get")]
             {
                 let mut ids: Vec<u64> = outbound
@@ -5167,36 +5180,6 @@ impl SharedSession {
         )
     }
 
-    /// [`Self::publish_aliased_all`] for a payload that lives in shared memory: the key is
-    /// named on the wire by the declared id, and the payload is the descriptor where a face
-    /// negotiated shared memory.
-    #[cfg(feature = "transport-shm")]
-    pub fn publish_shm_aliased_all(
-        &self,
-        mapping_id: ExprId,
-        suffix: Option<&str>,
-        payload: Arc<wz_runtime_tokio::shm_buffer::IssuedBuffer>,
-        opts: &PublishOptions,
-    ) -> Result<usize, FanoutError> {
-        let key = PutKey::Alias { mapping_id, suffix };
-        let narrowed = self.without_an_unheard_shm_local_leg(key, opts);
-        self.fan_out_with(
-            None,
-            narrowed.as_ref().unwrap_or(opts),
-            key,
-            payload,
-            |session, leg, payload| {
-                Leg::of_alias(session.publish_shm_aliased_auto(mapping_id, suffix, payload, leg))
-            },
-            None,
-            |session, leg, payload| {
-                Leg::of_alias(
-                    session.deliver_shm_local_aliased_owned(mapping_id, suffix, payload, leg),
-                )
-            },
-        )
-    }
-
     /// The options a publish of a chunk of shared memory the caller gives up is fanned out with
     /// when they are not `opts`: `opts` narrowed to the remote legs, when they reach both and no
     /// subscriber of this node hears the key.
@@ -5704,6 +5687,10 @@ impl SharedSession {
     /// of a segment holds, which is how a program that supplies its own provider publishes: each
     /// face that negotiated shared memory is sent the buffer's descriptor, each that did not the
     /// bytes read back out of it, and a subscriber of this session is handed the buffer.
+    ///
+    /// `payload` is given up as [`Self::publish_shm_all`]'s is: lent to each wire leg and handed
+    /// over to the local leg, so a subscriber here holds the buffer alone when nothing else does,
+    /// and a put nobody here hears lets it go once its frames are on the links.
     #[cfg(feature = "transport-shm")]
     pub fn publish_shm_handle_on_wire_all(
         &self,
@@ -5713,38 +5700,46 @@ impl SharedSession {
         opts: &PublishOptions,
     ) -> Result<usize, FanoutError> {
         let (mapping_id, suffix) = wire.names_in(keyexpr);
+        let key = if mapping_id == 0 {
+            PutKey::Literal(keyexpr)
+        } else {
+            PutKey::Declared {
+                literal: keyexpr,
+                mapping_id,
+                suffix,
+            }
+        };
+        let narrowed = self.without_an_unheard_shm_local_leg(key, opts);
+        let opts = narrowed.as_ref().unwrap_or(opts);
+        // The key's whole text is in hand, so the local leg needs no declaration resolved.
         if mapping_id == 0 {
             self.fan_out_with(
                 None,
                 opts,
-                PutKey::Literal(keyexpr),
+                key,
                 payload,
                 |session, leg, payload| Leg::of_publish(session.publish_shm(keyexpr, payload, leg)),
                 None,
                 |session, leg, payload| {
-                    Leg::of_publish(session.publish_shm(keyexpr, &payload, leg))
+                    Leg::Delivered(session.deliver_shm_local_handle(keyexpr, payload, leg))
                 },
             )
         } else {
             self.fan_out_with(
                 None,
                 opts,
-                PutKey::Declared {
-                    literal: keyexpr,
-                    mapping_id,
-                    suffix,
-                },
+                key,
                 payload,
+                // A face whose link lacks the declaration is sent the key whole, as the bytes are
+                // (`Self::publish_declared_to`).
                 |session, leg, payload| {
-                    Leg::of_alias(
-                        session.publish_shm_aliased_auto(mapping_id, suffix, payload, leg),
+                    Leg::of_publish(
+                        session.publish_shm_aliased(mapping_id, suffix, keyexpr, payload, leg),
                     )
                 },
                 None,
                 |session, leg, payload| {
-                    Leg::of_alias(
-                        session.publish_shm_aliased_auto(mapping_id, suffix, &payload, leg),
-                    )
+                    Leg::Delivered(session.deliver_shm_local_handle(keyexpr, payload, leg))
                 },
             )
         }
@@ -5781,14 +5776,9 @@ impl SharedSession {
         }
         match wire.names_in(keyexpr) {
             (0, _) => self.publish_literal(matching, keyexpr, payload, opts),
-            (mapping_id, suffix) => self.publish_aliased_all_for(
-                matching,
-                Some(keyexpr),
-                mapping_id,
-                suffix,
-                payload,
-                opts,
-            ),
+            (mapping_id, suffix) => {
+                self.publish_declared_to(matching, keyexpr, mapping_id, suffix, payload, opts)
+            }
         }
     }
 
@@ -5818,11 +5808,15 @@ impl SharedSession {
             opts,
             key,
             payload,
+            // A declaration the link does not hold names the key whole there, as on a node
+            // without the ids (`Session::publish_aliased`).
             |session, leg| match on_link(session, keyexpr, wire).names_in(keyexpr) {
                 (0, _) => Leg::of_publish(session.publish(keyexpr, payload, leg)),
-                (mapping_id, suffix) => {
-                    Leg::of_alias(session.publish_aliased_auto(mapping_id, suffix, payload, leg))
-                }
+                (mapping_id, suffix) => Leg::of_alias(
+                    session
+                        .publish_aliased(mapping_id, suffix, keyexpr, payload, leg)
+                        .map_err(PublishAliasError::from),
+                ),
             },
             WireCalls {
                 probe: |session: &TokioSession, leg: PublishOptions| match on_link(
@@ -5831,8 +5825,8 @@ impl SharedSession {
                 .names_in(keyexpr)
                 {
                     (0, _) => Leg::of_probe(session.publish_probe(keyexpr, payload, leg)),
-                    (mapping_id, suffix) => Leg::of_probe_alias(
-                        session.publish_aliased_auto_probe(mapping_id, suffix, payload, leg),
+                    (mapping_id, suffix) => Leg::of_probe(
+                        session.publish_aliased_probe(mapping_id, suffix, keyexpr, payload, leg),
                     ),
                 },
                 reserve: |session: &TokioSession, leg: &PublishOptions| match on_link(
@@ -5843,16 +5837,9 @@ impl SharedSession {
                     (0, _) => {
                         Reserved::of_reserve(session.reserve_wire_chain(keyexpr, payload, leg))
                     }
-                    (mapping_id, _)
-                        if session
-                            .actions()
-                            .resolve_outbound_mapping(mapping_id)
-                            .is_none() =>
-                    {
-                        Reserved::Absent
-                    }
                     (mapping_id, suffix) => Reserved::of_reserve(
-                        session.reserve_wire_chain_aliased(mapping_id, suffix, payload, leg),
+                        session
+                            .reserve_wire_chain_aliased(mapping_id, suffix, keyexpr, payload, leg),
                     ),
                 },
                 reserved: |session: &TokioSession,
@@ -5864,11 +5851,12 @@ impl SharedSession {
                                 .publish_reserved(keyexpr, payload, leg, reservation)
                                 .map(|()| WireProbe::Queued),
                         ),
-                        (mapping_id, suffix) => Leg::of_probe_alias(
+                        (mapping_id, suffix) => Leg::of_probe(
                             session
-                                .publish_aliased_auto_reserved(
+                                .publish_aliased_reserved(
                                     mapping_id,
                                     suffix,
+                                    keyexpr,
                                     payload,
                                     leg,
                                     reservation,
@@ -5909,21 +5897,6 @@ impl SharedSession {
         payload: &[u8],
         opts: &PublishOptions,
     ) -> Result<usize, FanoutError> {
-        self.publish_aliased_all_for(None, None, mapping_id, suffix, payload, opts)
-    }
-
-    /// [`Self::publish_aliased_all`] for a caller that also holds the literal key the alias
-    /// stands for, which is what lets a peer that wants nothing the key reaches be left
-    /// unwritten; without it every face is written to. `matching` is [`Self::fan_out`]'s.
-    fn publish_aliased_all_for(
-        &self,
-        matching: Option<FilterMatch<'_>>,
-        key: Option<&str>,
-        mapping_id: ExprId,
-        suffix: Option<&str>,
-        payload: &[u8],
-        opts: &PublishOptions,
-    ) -> Result<usize, FanoutError> {
         // R311y554 / R311y557 — the same one-local-leg split as
         // [`Self::publish_all`]; see that function for why N faces must not each
         // deliver the sample to the one C callback. The aliased local leg needs
@@ -5935,18 +5908,10 @@ impl SharedSession {
         // (`declare_keyexpr` announces to both, and `undeclare_keyexpr` retracts from
         // both), so an unknown mapping is the caller publishing on an alias it never
         // declared, and is skipped on every leg (see [`Leg::of_alias`]).
-        let key = match key {
-            Some(literal) => PutKey::Declared {
-                literal,
-                mapping_id,
-                suffix,
-            },
-            None => PutKey::Alias { mapping_id, suffix },
-        };
         self.fan_out(
-            matching,
+            None,
             opts,
-            key,
+            PutKey::Alias { mapping_id, suffix },
             payload,
             |session, leg| {
                 Leg::of_alias(session.publish_aliased_auto(mapping_id, suffix, payload, leg))
@@ -5960,17 +5925,9 @@ impl SharedSession {
                 // An id the face was never told is not a face that lacks room: it takes no part,
                 // and is found out here and not by the send that follows.
                 reserve: |session: &TokioSession, leg: &PublishOptions| {
-                    if session
-                        .actions()
-                        .resolve_outbound_mapping(mapping_id)
-                        .is_none()
-                    {
-                        Reserved::Absent
-                    } else {
-                        Reserved::of_reserve(
-                            session.reserve_wire_chain_aliased(mapping_id, suffix, payload, leg),
-                        )
-                    }
+                    Reserved::of_reserve_alias(
+                        session.reserve_wire_chain_aliased_auto(mapping_id, suffix, payload, leg),
+                    )
                 },
                 reserved: |session: &TokioSession,
                            leg: PublishOptions,
@@ -5998,8 +5955,11 @@ impl SharedSession {
     ///
     /// The faces are the ones the key was announced on: [`Self::face_up`] replays every
     /// declaration before a face is visible to a sender, so a face in the registry holds the
-    /// mapping, and the lookup was a check of something already true. A face whose declare
-    /// failed mid-teardown is a face that is going away.
+    /// mapping. One that does not (its declare failed mid-teardown) is still sent the put, and a
+    /// plain put names the key there as its link does, whole without the declaration, as zenoh
+    /// names a put on each face by the best declaration that face holds and by the whole key
+    /// without one (`zenoh/src/net/routing/dispatcher/resource.rs` @
+    /// `.unwrap_or_else(|| [&self.expr, suffix].concat().into())`).
     pub fn publish_declared_all(
         &self,
         keyexpr: &str,
@@ -6007,30 +5967,48 @@ impl SharedSession {
         payload: &[u8],
         opts: &PublishOptions,
     ) -> Result<usize, FanoutError> {
+        self.publish_declared_to(None, keyexpr, mapping_id, None, payload, opts)
+    }
+
+    /// [`Self::publish_declared_all`] to the faces and groups `matching` leaves, or to every one
+    /// for `None` ([`Self::fan_out`]), naming the key as declaration `mapping_id` and the rest of
+    /// it, `suffix`: what the port's publish on a wire key of a declaration sends.
+    fn publish_declared_to(
+        &self,
+        matching: Option<FilterMatch<'_>>,
+        keyexpr: &str,
+        mapping_id: ExprId,
+        suffix: Option<&str>,
+        payload: &[u8],
+        opts: &PublishOptions,
+    ) -> Result<usize, FanoutError> {
         let key = PutKey::Declared {
             literal: keyexpr,
             mapping_id,
-            suffix: None,
+            suffix,
         };
         self.fan_out(
-            None,
+            matching,
             opts,
             key,
             payload,
             |session, leg| {
                 Leg::of_alias(
                     session
-                        .publish_aliased(mapping_id, None, keyexpr, payload, leg)
+                        .publish_aliased(mapping_id, suffix, keyexpr, payload, leg)
                         .map_err(PublishAliasError::from),
                 )
             },
             WireCalls {
                 probe: |session: &TokioSession, leg: PublishOptions| {
-                    Leg::of_probe(session.publish_aliased_probe(mapping_id, None, payload, leg))
+                    Leg::of_probe(
+                        session.publish_aliased_probe(mapping_id, suffix, keyexpr, payload, leg),
+                    )
                 },
                 reserve: |session: &TokioSession, leg: &PublishOptions| {
                     Reserved::of_reserve(
-                        session.reserve_wire_chain_aliased(mapping_id, None, payload, leg),
+                        session
+                            .reserve_wire_chain_aliased(mapping_id, suffix, keyexpr, payload, leg),
                     )
                 },
                 reserved: |session: &TokioSession,
@@ -6038,7 +6016,14 @@ impl SharedSession {
                            reservation: WireReservation| {
                     Leg::of_probe(
                         session
-                            .publish_aliased_reserved(mapping_id, None, payload, leg, reservation)
+                            .publish_aliased_reserved(
+                                mapping_id,
+                                suffix,
+                                keyexpr,
+                                payload,
+                                leg,
+                                reservation,
+                            )
                             .map(|()| WireProbe::Queued),
                     )
                 },
@@ -10425,6 +10410,16 @@ mod matching_aggregate_tests {
             ),
             "no subscriber, no face: sent to nobody"
         );
+        // A door that holds the session as the port's engine is answered the same.
+        assert!(
+            matches!(
+                shared
+                    .engine_ref()
+                    .put_plain_declared("wz/plain/target", mapping, b"x", &params),
+                Some(Ok(0))
+            ),
+            "the port's plain lane is the registry's"
+        );
 
         let seen = Arc::new(StdMutex::new(Vec::<Vec<u8>>::new()));
         let sink_log = seen.clone();
@@ -10444,6 +10439,13 @@ mod matching_aggregate_tests {
                 .put_plain_declared("wz/plain/target", mapping, b"y", &params)
                 .is_none(),
             "a local subscriber wants it: the general publish owns the loopback leg"
+        );
+        assert!(
+            shared
+                .engine_ref()
+                .put_plain_declared("wz/plain/target", mapping, b"y", &params)
+                .is_none(),
+            "the port steps aside for the same subscriber"
         );
         assert_eq!(
             shared.drain_local_plane(),
@@ -13605,6 +13607,246 @@ mod face_up_order_tests {
     }
 }
 
+/// A put on a declared key, sent through the port, to a face whose link does not hold the
+/// declaration: zenoh names a put on each face by the best declaration that face holds, and by
+/// the whole key without one (`zenoh/src/net/routing/dispatcher/resource.rs` @
+/// `.unwrap_or_else(|| [&self.expr, suffix].concat().into())`).
+#[cfg(test)]
+mod declared_key_put_tests {
+    use super::*;
+    use wz_runtime_tokio_test_support::{establish_capability_pair_between, EstablishedPair};
+    use wz_session_core::inbound::InboundFrame;
+    use wz_session_core::network_message::{parse_frame_payload, NetworkMessage};
+
+    /// The key every put of these tests is on; no dictionary holds it.
+    const KEY: &str = "wz/declared/put";
+
+    /// The declaration each push a link was sent after its `before`-th send names its key by, `0`
+    /// for a key named whole.
+    fn pushed_key_ids_since(pair: &EstablishedPair, before: usize) -> Vec<ExprId> {
+        use wz_codecs::wireexpr::WireexprOwnedVariant;
+        let mut ids = Vec::new();
+        for (bytes, _) in pair.resp_driver.snapshot().sends.iter().skip(before) {
+            let Ok(InboundFrame::Frame { payload, .. }) = pair.init_actions.handle_inbound(bytes)
+            else {
+                continue;
+            };
+            for message in parse_frame_payload(&payload).expect("the frame decodes") {
+                if let NetworkMessage::Push(push) = message {
+                    ids.push(match &push.keyexpr.body {
+                        WireexprOwnedVariant::WireexprLocal(wire) => wire.id,
+                        WireexprOwnedVariant::WireexprNonlocal(wire) => wire.id,
+                    });
+                }
+            }
+        }
+        ids
+    }
+
+    /// What the two links of a node were sent by a put through the port on the wire key of
+    /// `KEY`'s declaration, `opts` stated: see [`ids_after_a_declared_send`].
+    async fn ids_after_a_declared_put(
+        resources: SessionResources,
+        near_face: u64,
+        far_face: u64,
+        opts: &PublishOptions<'_>,
+    ) -> (ExprId, Vec<ExprId>, Vec<ExprId>) {
+        ids_after_a_declared_send(resources, near_face, far_face, |engine, id| {
+            engine
+                .publish_on_wire_all(KEY, &wz_capi_port::WireKey::aliased_whole(id), b"x", opts)
+                .expect("the put is taken");
+        })
+        .await
+    }
+
+    /// What the two links of a node were sent by `send`, given the port and the id of `KEY`'s
+    /// declaration: `near`, face `near_face`, let the declaration go, as a link whose declare
+    /// failed never held it, and `far`, face `far_face`, holds it.
+    async fn ids_after_a_declared_send(
+        resources: SessionResources,
+        near_face: u64,
+        far_face: u64,
+        send: impl FnOnce(&wz_capi_port::PortEngine, ExprId),
+    ) -> (ExprId, Vec<ExprId>, Vec<ExprId>) {
+        let near = establish_capability_pair_between(0x01, 0x02, false, false, |_| {}).await;
+        let far = establish_capability_pair_between(0x03, 0x04, false, false, |_| {}).await;
+        let shared =
+            SharedSession::new_with_resources(TokioTime::new(), [0x11; 16].into(), resources)
+                .expect("test host entropy");
+        assert!(shared.face_up(near_face, &near.resp_actions, false), "near");
+        assert!(shared.face_up(far_face, &far.resp_actions, false), "far");
+        let id = shared
+            .declare_keyexpr(KEY.to_owned())
+            .expect("an id is free");
+        near.resp_actions.send_undeclare_kexpr(id);
+        let (near_before, far_before) = (
+            near.resp_driver.snapshot().sends.len(),
+            far.resp_driver.snapshot().sends.len(),
+        );
+        send(shared.engine_ref(), id);
+        (
+            id,
+            pushed_key_ids_since(&near, near_before),
+            pushed_key_ids_since(&far, far_before),
+        )
+    }
+
+    /// The resources of a node of the build's policy for zenoh-c.
+    fn zenoh_c() -> SessionResources {
+        SessionResources::under(SessionPolicy::of_original(
+            wz_session_core::policy::Original::ZenohC,
+        ))
+    }
+
+    /// A plain put: the face whose link lacks the declaration is sent the key whole, the other
+    /// the declaration's id. Turned red by a fan-out that skips the face whose link lacks the id.
+    #[tokio::test]
+    async fn a_declared_put_names_the_key_whole_to_a_face_whose_link_lacks_the_declaration() {
+        let (id, near, far) = ids_after_a_declared_put(
+            zenoh_c(),
+            1,
+            LISTENER_FACE_STRIDE + 1,
+            &PublishOptions::put(),
+        )
+        .await;
+        assert_eq!(
+            near,
+            [0],
+            "named whole where the link lacks the declaration"
+        );
+        assert_eq!(
+            far,
+            [id],
+            "named by the declaration where the link holds it"
+        );
+    }
+
+    /// A put with an attachment, which is no plain put and is built whole: named as the plain put
+    /// is on each link. Turned red by a Push built from the caller's id without asking the link
+    /// (`Session::publish_aliased` off the plain lane).
+    #[tokio::test]
+    async fn a_declared_put_with_an_attachment_names_the_key_whole_where_the_link_lacks_it() {
+        let mut opts = PublishOptions::put();
+        opts.attachment = Some(b"meta");
+        let (id, near, far) =
+            ids_after_a_declared_put(zenoh_c(), 1, LISTENER_FACE_STRIDE + 1, &opts).await;
+        assert_eq!(
+            near,
+            [0],
+            "named whole where the link lacks the declaration"
+        );
+        assert_eq!(
+            far,
+            [id],
+            "named by the declaration where the link holds it"
+        );
+    }
+
+    /// A Del, which is never the plain lane: named as a put is on each link. Turned red as the
+    /// put with an attachment is.
+    #[tokio::test]
+    async fn a_declared_del_names_the_key_whole_to_a_face_whose_link_lacks_the_declaration() {
+        let (id, near, far) = ids_after_a_declared_put(
+            zenoh_c(),
+            1,
+            LISTENER_FACE_STRIDE + 1,
+            &PublishOptions::del(),
+        )
+        .await;
+        assert_eq!(
+            near,
+            [0],
+            "named whole where the link lacks the declaration"
+        );
+        assert_eq!(
+            far,
+            [id],
+            "named by the declaration where the link holds it"
+        );
+    }
+
+    /// A put of a buffer of shared memory through the port, which a face that negotiated none is
+    /// sent as its bytes: named as the plain put is on each link. Turned red by a fan-out that
+    /// asks the face for the declaration it lacks and skips it
+    /// (`Session::publish_shm_aliased_auto` in `SharedSession::publish_shm_handle_on_wire_all`).
+    #[cfg(all(feature = "transport-shm", target_os = "linux"))]
+    #[tokio::test]
+    async fn a_declared_shm_put_names_the_key_whole_to_a_face_whose_link_lacks_the_declaration() {
+        use wz_runtime_tokio::shm_buffer::IssuedBuffer;
+        let (id, near, far) =
+            ids_after_a_declared_send(zenoh_c(), 1, LISTENER_FACE_STRIDE + 1, |engine, id| {
+                let mut chunk = IssuedBuffer::alloc(1).expect("a POSIX segment");
+                chunk.write(b"x");
+                engine
+                    .publish_shm_on_wire_all(
+                        KEY,
+                        &wz_capi_port::WireKey::aliased_whole(id),
+                        IssuedBuffer::into_send_handle(Arc::new(chunk)),
+                        &PublishOptions::put(),
+                    )
+                    .expect("the put is taken");
+            })
+            .await;
+        assert_eq!(
+            near,
+            [0],
+            "named whole where the link lacks the declaration"
+        );
+        assert_eq!(
+            far,
+            [id],
+            "named by the declaration where the link holds it"
+        );
+    }
+
+    /// A node of fixed key ids, whose first listener names keys in the `shared` form, and whose
+    /// second takes the session's `declared` form: the face of the second whose link lacks the
+    /// declaration is sent a plain put and a Del by the whole key, as on a node without the ids,
+    /// and the face of the first the key whole, which no dictionary names. Turned red by a
+    /// fan-out by link form that skips the face whose link lacks the id
+    /// (`SharedSession::publish_by_link`).
+    #[cfg(feature = "shared-key-ids")]
+    #[tokio::test]
+    async fn a_node_of_key_ids_names_a_declared_key_whole_where_the_link_lacks_it() {
+        use wz_session_core::policy::KeyWireForm;
+        use wz_session_core::shared_key_ids::{KeyIds, KeyIdsAtOpen};
+        const SHARED_AT: &str = "tcp/127.0.0.1:7447";
+        const DECLARED_AT: &str = "tcp/127.0.0.1:7448";
+        let resources = || {
+            let at_open = KeyIdsAtOpen {
+                ids: Some(Arc::new(
+                    KeyIds::new([(1, "wz/other")]).expect("a valid dictionary"),
+                )),
+                links: vec![(SHARED_AT.to_owned(), KeyWireForm::Shared)],
+            };
+            let mut resources = zenoh_c();
+            resources.key_ids = KeyIdPlan::new(
+                &at_open,
+                KeyWireForm::Declared,
+                &resources.session_limits,
+                &[],
+                &[SHARED_AT.to_owned(), DECLARED_AT.to_owned()],
+            )
+            .expect("the plan is admitted");
+            resources
+        };
+        for opts in [PublishOptions::put(), PublishOptions::del()] {
+            let (_, near, far) =
+                ids_after_a_declared_put(resources(), LISTENER_FACE_STRIDE + 1, 1, &opts).await;
+            assert_eq!(
+                near,
+                [0],
+                "named whole where the declared link lacks the declaration"
+            );
+            assert_eq!(
+                far,
+                [0],
+                "named whole on the shared link, which no dictionary entry covers"
+            );
+        }
+    }
+}
+
 /// `aggregation/subscribers` on the registry of faces: what each face is declared.
 #[cfg(test)]
 mod aggregation_tests {
@@ -14890,8 +15132,8 @@ mod send_deferral_tests {
 mod ext_listener_tests {
     use super::*;
     use core::ffi::c_void;
-    use wz_capi_port::ext_listeners::{ExtListener, EXT_LISTENER_ROWS};
     use wz_capi_port::SessionEngine;
+    use wz_session_core::ext_listeners::{ExtListener, EXT_LISTENER_ROWS};
 
     unsafe extern "C" fn ignore(_event: *const c_void, _context: *mut c_void) {}
 
@@ -14931,7 +15173,7 @@ mod ext_listener_tests {
     /// reentrant by the build alone.
     #[test]
     fn the_sessions_listener_rows_are_reentrant_only_under_its_policy() {
-        use wz_capi_port::ext_listeners::ExtListenerRows;
+        use wz_session_core::ext_listeners::ExtListenerRows;
         use wz_session_core::policy::AdvancedMissSelfRetract;
         for value in [AdvancedMissSelfRetract::Off, AdvancedMissSelfRetract::On] {
             let mut policy = SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC);

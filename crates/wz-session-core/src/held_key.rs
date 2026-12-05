@@ -4,7 +4,7 @@
 //! The key an object of a C ABI keeps ([`HeldKey`]): a block of its session's key arena, or a copy
 //! of its own, and the one door an engine that keeps a key arena offers for it ([`SessionKeys`]).
 //!
-//! An engine whose session keeps its keys in a key arena (`wz_session_core::key_arena`) holds
+//! An engine whose session keeps its keys in a key arena ([`crate::key_arena`]) holds
 //! each text once, as a block every holder counts, instead of a copy of the key in each object
 //! that names it. The objects of a C ABI (a declared key expression, a write filter, an entity's
 //! own key) live outside the session's lock and are dropped from any thread, while the arena's
@@ -19,7 +19,7 @@
 use alloc::boxed::Box;
 use core::ptr::NonNull;
 
-use wz_session_core::key_arena::{KeyRef, KeysLocked};
+use crate::key_arena::{KeyRef, KeysLocked};
 
 /// Why an engine kept no key for an object of the C ABI.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -181,8 +181,8 @@ pub enum KeyAsk<'a> {
 }
 
 /// What an engine whose session keeps a key arena offers the objects of a C ABI for their keys
-/// ([`crate::SessionEngine::key_arena`]): one call, which the engine answers under the session's
-/// lock in one body for every key an object holds.
+/// (the engine port's `SessionEngine::key_arena`): one call, which the engine answers under the
+/// session's lock in one body for every key an object holds.
 pub trait SessionKeys {
     /// Do what `ask` asks: the key held or shared, `None` for a release, or why no key was held.
     fn key(&self, ask: KeyAsk<'_>) -> Result<Option<HeldKey>, KeyNotHeld>;
@@ -191,8 +191,8 @@ pub trait SessionKeys {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wz_session_core::bounded::{Arena, ARENA_ALIGN};
-    use wz_session_core::key_arena::{block_bytes, KeySpace};
+    use crate::bounded::{Arena, ARENA_ALIGN};
+    use crate::key_arena::{block_bytes, KeySpace};
 
     /// One block of an arena's memory in a test, aligned as an arena's spans start.
     #[derive(Clone, Copy)]
@@ -219,7 +219,7 @@ mod tests {
         arena
             .lend_keys(
                 bytes,
-                wz_session_core::limits::SessionLimits::defaults().max_keyexpr_bytes_held(),
+                crate::limits::SessionLimits::defaults().max_keyexpr_bytes_held(),
             )
             .expect("the arena is the key arena's span")
     }

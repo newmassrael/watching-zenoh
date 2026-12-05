@@ -985,6 +985,12 @@ fn publish_shm_aliased_puts_the_descriptor_on_the_wire_under_the_declared_id() {
     let (session, driver) = build_session();
     session.actions().set_shm_offer(true);
     assert!(session.actions().is_shm(), "the fixture negotiated SHM");
+    // The link holds the declaration, so the key is named by it.
+    session
+        .actions()
+        .send_declare_keyexpr(7, "home/temp")
+        .expect("declare");
+    let declared = driver.frame_count();
 
     let mut payload = crate::shm_buffer::IssuedBuffer::alloc(11).expect("alloc");
     payload.write(b"zero-copy!!");
@@ -996,8 +1002,8 @@ fn publish_shm_aliased_puts_the_descriptor_on_the_wire_under_the_declared_id() {
         .publish_shm_aliased(7, Some("/kitchen"), "home/temp/kitchen", &payload, opts())
         .expect("publish");
 
-    assert_eq!(driver.frame_count(), 1, "one Push on the wire");
-    let frame = driver.frame_bytes(0);
+    assert_eq!(driver.frame_count(), declared + 1, "one Push on the wire");
+    let frame = driver.frame_bytes(declared);
     let carries = |push: &wz_session_core::wire::PushOwned| {
         let bytes = encoded(push);
         frame.windows(bytes.len()).any(|w| w == bytes)
@@ -1033,6 +1039,63 @@ fn publish_shm_aliased_puts_the_descriptor_on_the_wire_under_the_declared_id() {
     assert!(
         !carries(&inline),
         "and does not carry the bytes, which is what a copy would send"
+    );
+}
+
+/// The control of the test above: an id the link was never told names the key by its whole text,
+/// the descriptor still in place of the bytes, as zenoh names a put on a face by the best
+/// declaration that face holds (`zenoh/src/net/routing/dispatcher/resource.rs` @
+/// `.unwrap_or_else(|| [&self.expr, suffix].concat().into())`). Turned red by a descriptor
+/// built from the caller's id without asking the link (`Session::publish_shm_aliased`).
+#[cfg(all(
+    feature = "session-extshm",
+    feature = "codec-push",
+    feature = "pubsub-put",
+    target_os = "linux"
+))]
+#[test]
+fn publish_shm_aliased_names_the_key_whole_where_the_link_lacks_the_declaration() {
+    let (session, driver) = build_session();
+    session.actions().set_shm_offer(true);
+    assert!(session.actions().is_shm(), "the fixture negotiated SHM");
+
+    let mut payload = crate::shm_buffer::IssuedBuffer::alloc(11).expect("alloc");
+    payload.write(b"zero-copy!!");
+    let opts = || PublishOptions::put().with_locality(Locality::Remote);
+    let meta_opts = opts();
+    let meta = meta_opts.push_metadata();
+    let before = driver.frame_count();
+
+    session
+        .publish_shm_aliased(7, Some("/kitchen"), "home/temp/kitchen", &payload, opts())
+        .expect("publish");
+
+    assert_eq!(driver.frame_count(), before + 1, "one Push on the wire");
+    let frame = driver.frame_bytes(before);
+    let carries = |push: &wz_session_core::wire::PushOwned| {
+        let bytes = encoded(push);
+        frame.windows(bytes.len()).any(|w| w == bytes)
+    };
+    let literal = wz_session_core::push_build::build_push_shm_literal(
+        "home/temp/kitchen",
+        &payload.descriptor(),
+        &meta,
+    )
+    .expect("build");
+    assert!(
+        carries(&literal),
+        "the frame carries the descriptor under the whole key"
+    );
+    let aliased = wz_session_core::push_build::build_push_shm_aliased(
+        7,
+        Some("/kitchen"),
+        &payload.descriptor(),
+        &meta,
+    )
+    .expect("build");
+    assert!(
+        !carries(&aliased),
+        "and not under an id the link was never told"
     );
 }
 
@@ -1213,6 +1276,51 @@ fn a_chunk_handed_to_the_local_leg_is_the_subscribers_sole_holder_only_when_noth
         vec![true, false, false],
         "sole holder after a hand-over; not while the put keeps its reference; not while \
          another `Arc` of the chunk is alive"
+    );
+    drop(other);
+}
+
+/// The same answer for a put that gives up the engine-neutral handle a port publish carries: the
+/// handle is let go before the callback runs, so the subscriber holds the chunk alone, unless a
+/// second handle of it is still alive. Turned red by a local leg that keeps the handle past the
+/// callbacks (`ShmHand::into_view` borrowing it) or that clones it in.
+#[cfg(all(
+    feature = "session-extshm",
+    feature = "codec-push",
+    feature = "pubsub-put",
+    feature = "pubsub-allow-loop",
+    target_os = "linux"
+))]
+#[test]
+fn a_handle_handed_to_the_local_leg_is_let_go_before_the_subscriber_runs() {
+    let (session, _driver) = build_session();
+    let sole: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let sole_cb = sole.clone();
+    let _sub = session.declare_subscriber("home/temp", SubscribeOptions::default(), move |s| {
+        let unique = s
+            .payload_shared
+            .and_then(|bytes| bytes.shm_chunk().map(|view| view.is_unique()))
+            .unwrap_or(false);
+        sole_cb.lock().unwrap().push(unique);
+    });
+    let make = || {
+        let mut payload = crate::shm_buffer::IssuedBuffer::alloc(6).expect("alloc");
+        payload.write(b"handle");
+        crate::shm_buffer::IssuedBuffer::into_send_handle(std::sync::Arc::new(payload))
+    };
+
+    let handed = session.deliver_shm_local_handle("home/temp", make(), PublishOptions::put());
+    assert_eq!(handed, 1, "the subscriber was delivered to");
+    let other = make();
+    let also = session.deliver_shm_local_handle("home/temp", other.clone(), PublishOptions::put());
+    assert_eq!(also, 1, "the subscriber was delivered to again");
+    let nobody = session.deliver_shm_local_handle("home/other", make(), PublishOptions::put());
+    assert_eq!(nobody, 0, "a key nobody here listens to fires nothing");
+
+    assert_eq!(
+        *sole.lock().unwrap(),
+        vec![true, false],
+        "sole holder after a hand-over; not while another handle of the chunk is alive"
     );
     drop(other);
 }

@@ -624,6 +624,13 @@ object-pool|files::ext_handles_across_threads::"
     # The refusal of an open whose document asks for the program's transport while the config is
     # handed none: it needs the document reader and the program's transport together.
     "wz-capi-pico|hook|config-document,app-transport|config_policy::tests::an_open_without_the_program_transport_its_document_asks_for_is_refused"
+    # A peer's gossip on the cooperative engine (`gossip`): the policy the open resolves for the
+    # session's role (`gossip::tests::`) from the `scouting/gossip` keys of the config's document,
+    # which only the document door reads (`config_policy::tests::gossip::`).
+    "wz-capi-pico|hook|gossip,config-document|gossip::"
+    # Two peers that each dial a third come to hold a link to each other, and stay apart under a
+    # document that gives gossip nobody to dial (`files::coop_gossip_mesh::`, the `it` target).
+    "wz-capi-pico|hook|gossip,config-document,object-pool|files::coop_gossip_mesh::"
     # The cooperative engine's dispatch in a build with the program's transport: the host's links
     # and the program's are one type of links, so the engine is built once
     # (`session::static_dispatch_tests::`, its transport test behind `app-transport`).
@@ -874,9 +881,9 @@ files::decl_watch_doors::"
     # The report a panic of the host's library writes, formatted whole (`panic-report-formatted`):
     # the formatted form's tests beside the literal form's, which the default build runs.
     "wz-capi-pico|hook|panic-report-formatted|panic_report_tests::"
-    # What those doors do, once, in the port both C ABIs and both engines share
-    # (`wz-capi-port`'s `observation`): the unit tests of the clock callback and of the refusals.
-    "wz-capi-port|hook|clock-source,event-ring,supervision,resource-snapshot|"
+    # What those doors do, once, in the node's time both C ABIs and both engines share
+    # (`wz-node-time`'s `observation`): the unit tests of the clock callback and of the refusals.
+    "wz-node-time|hook|clock-source,event-ring,supervision,resource-snapshot|observation::"
     # How an Interest names its key on a link of each key-wire form, the rule both engines take
     # from the port (`interest_on_link`): its unit tests compile only with `shared-key-ids`.
     "wz-capi-port|hook|shared-key-ids|link_form_tests::"
@@ -905,10 +912,22 @@ files::decl_watch_doors::"
     # The listener rows a session holds for an extension (`ext-listeners`), which only an engine
     # whose ABI hosts the advanced plane holds: the walk per owner, the bound, the growth, and the
     # walk holding the table's lock across its calls as zenoh-pico's does (`ext_listeners::tests::`).
-    "wz-capi-port|hook|ext-listeners|ext_listeners::tests::"
+    "wz-session-core|hook|ext-listeners|ext_listeners::tests::"
     # The same rows with a row's calls counted (`ext-listeners-reentrant`, which the pico ABI's
     # `advanced-miss-self-retract` names): the retraction inside and outside a call.
-    "wz-capi-port|hook|ext-listeners,ext-listeners-reentrant|ext_listeners::tests::"
+    "wz-session-core|hook|ext-listeners-reentrant|ext_listeners::tests::"
+    # The set of a program's listeners on one entity of a C ABI (`listener-sets`, which the
+    # zenoh-c ABI's engine names): listeners that stand side by side and leave one at a time
+    # (`listener_set::tests::`).
+    "wz-session-core|hook|listener-sets|listener_set::tests::"
+    # The queries an engine keeps past their callbacks (`held-slab`, which the tokio engine's
+    # faces and router node name): a keep read until its one release, a row's turn that never
+    # reaches the bit of a callback's row (`held_slab::tests::`).
+    "wz-session-core|hook|held-slab|held_slab::tests::"
+    # A periodic job held by an engine that runs it in a task or a thread of its own (`held-tick`,
+    # which the tokio engine names): a stop that waits for a run in flight on another thread and
+    # not for one it is inside of (`held_tick::tests::`).
+    "wz-session-core|hook|held-tick|held_tick::tests::"
     # The platform's `os` made of the host's own calls (`os-sys`, `wz-host-sync`), which a host
     # library without `std` runs its read task and holds its locks on: a test build with `std`
     # compiles the module beside `std`'s for its own tests (`os::sys::tests::`), a spawned thread's
@@ -925,9 +944,10 @@ files::decl_watch_doors::"
     # carries, and by its kind without one, the one test only that feature compiles. The whole
     # crate.
     "wz-link-cause|hook|std|"
-    # The router's tables (`wz-router-core`'s `routing-peer`): every table module and its unit
-    # tests, which a build without the feature compiles none of. The whole crate.
-    "wz-router-core|hook|routing-peer|"
+    # The router's tables (`wz-router-core`'s `routing-peer`) and a peer's gossip (its `gossip`):
+    # every table module, the gossip core and their unit tests, which a build without the features
+    # compiles none of. The whole crate.
+    "wz-router-core|hook|routing-peer,gossip|"
     # The same four as the zenoh-c ABI's doors (`wz_capi_c_*`): the unit tests of each module, which
     # a build made as the reference is compiles none of.
     "wz-capi-c|hook|clock-source,event-ring,supervision,resource-snapshot,identity-make,lifecycle-doors,switch-doors,segment-sender,rx-callback-offload|"
@@ -1036,6 +1056,13 @@ files::decl_watch_doors::"
     # The sessions a host holds at once (`tests/tls_sessions.rs`, 1, compiled with the same
     # feature) starts the provider's own arena and so runs in a binary of its own.
     "wz-capi-coop|hook|advanced,connectivity,interest-answer,link-admission,listen,liveliness,liveliness-get,local-queryable,local-subscriber,query,queryable,scout,ticker,tls-mbedtls,transport-stats,udp-listen|"
+    # A peer's gossip (`gossip`, which brings `listen`): the session's core told of each face
+    # and each OAM a face reads, what it answers kept until the session's turn carries it out
+    # (`engine::gossip::tests::`, 6), and two peers that each dial a third coming to hold a face
+    # to each other in the simulated world, and staying apart where gossip introduces neither
+    # (`tests::gossip::`, 2). MEASURED: 8 passed. The core's own tests are `wz-router-core`'s
+    # row above.
+    "wz-capi-coop|hook|gossip|gossip::"
     # The same suite in the form the C library ships for pico's single-threaded arm: no `threads`,
     # so the rows count their calls on the latch of one thread, a delivery is one flag and no read
     # task starts (`row_callback::OneThread`). The tests a read task or a second thread on one

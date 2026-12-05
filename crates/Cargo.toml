@@ -229,7 +229,7 @@ members = [
     # wz-runtime-tokio so the runtime-agnostic kernel mirrors the
     # kernel(wz-session-core)/forwarder(wz-runtime-tokio) split (its first pair,
     # RouteTable and RoutingForwarder, was retired in R2912).
-    # std-allowed (petgraph is std-only), pulled only by routing-peer.
+    # It builds without `std`, for the gossip plane of a cooperative engine.
     "wz-routing-graph",
     # R311tt — the §5.16 access-control ACL policy KERNEL (pure decision engine,
     # zenoh interceptor/authorization.rs mirror). Lifted out of wz-runtime-tokio

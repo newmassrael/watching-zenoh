@@ -4771,7 +4771,7 @@ mod tests {
 
         /// Records every map handed to it, and reports the `bool` it is told to.
         struct RecordingSink {
-            installs: RefCell<Vec<std::collections::HashMap<Zid, LinkEdgeWeight>>>,
+            installs: RefCell<Vec<wz_routing_graph::LinkWeights>>,
             moved: bool,
         }
 
@@ -4785,7 +4785,7 @@ mod tests {
             fn calls(&self) -> usize {
                 self.installs.borrow().len()
             }
-            fn last(&self) -> std::collections::HashMap<Zid, LinkEdgeWeight> {
+            fn last(&self) -> wz_routing_graph::LinkWeights {
                 self.installs
                     .borrow()
                     .last()
@@ -4795,10 +4795,7 @@ mod tests {
         }
 
         impl RouterLinkWeightSink for RecordingSink {
-            fn set_router_link_weights(
-                &self,
-                weights: std::collections::HashMap<Zid, LinkEdgeWeight>,
-            ) -> bool {
+            fn set_router_link_weights(&self, weights: wz_routing_graph::LinkWeights) -> bool {
                 self.installs.borrow_mut().push(weights);
                 self.moved
             }

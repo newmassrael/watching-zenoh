@@ -7,7 +7,7 @@
 //! A device often has a better clock than the system's, a disciplined hardware clock or a time
 //! master on its bus. A program registers it as a read callback, and a timestamp is then stamped
 //! with it. The rules for which source answers, and for a source that cannot say what time it is,
-//! are those of [`wz_node_time::clock_registry`]; this is the C face of that registry and adds
+//! are those of [`crate::clock_registry`]; this is the C face of that registry and adds
 //! none.
 //!
 //! The library cannot know whether the registered clock follows a reference. The program can, so
@@ -17,8 +17,8 @@
 
 use core::ffi::c_void;
 
-use wz_node_time::clock_registry::{ReadCallback, SourceId, GLOBAL};
-pub use wz_node_time::clock_registry::{ReadContextLastFn, ReadFn};
+use crate::clock_registry::{ReadCallback, SourceId, GLOBAL};
+pub use crate::clock_registry::{ReadContextLastFn, ReadFn};
 
 use super::Refusal;
 

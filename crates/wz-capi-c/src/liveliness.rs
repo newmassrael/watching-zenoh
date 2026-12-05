@@ -34,9 +34,9 @@
 
 use std::sync::Arc;
 
-use wz_capi_core::faces::WireKey;
+use wz_capi_port::WireKey;
 use wz_capi_port::{EntityOrder, EntityRow, LivelinessSink, Refusal, SessionEngine};
-use wz_runtime_tokio::declare::{LivelinessSample, LivelinessSampleKind};
+use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 use wz_session_core::link_restriction::LinkRestriction;
 
 use crate::abi::{
@@ -213,7 +213,7 @@ pub(crate) unsafe fn declare_token_on(
         let ke = ke.to_owned();
         // The same outbound canonicity gate the data plane applies, hoisted so the
         // verdict is uniform whether or not a peer is connected yet.
-        if wz_runtime_tokio::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
+        if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
             return Z_EINVAL;
         }
         // One declaration through the port, whichever engine holds the session: the registry
@@ -410,7 +410,7 @@ pub(crate) unsafe fn declare_subscriber_on(
             return Z_ENULL;
         };
         let ke = ke.to_owned();
-        if wz_runtime_tokio::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
+        if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
             return Z_EINVAL;
         }
         // A NULL options pointer is upstream's "defaults", not an error.
@@ -623,7 +623,7 @@ pub(crate) unsafe fn liveliness_get_on(
             return crate::result::Z_ENULL;
         };
         let ke = ke.to_owned();
-        if wz_runtime_tokio::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
+        if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
             return crate::result::Z_EINVAL;
         }
         // A NULL options pointer is upstream's "defaults", not an error.
@@ -648,15 +648,7 @@ pub(crate) unsafe fn liveliness_get_on(
         let callback = crate::get::reply_callback(closure);
         // A node answers from its own tables, which read no restriction of links: the engine
         // refuses a get that states one, and asks nothing.
-        let issued = match held {
-            crate::session::SessionHandle::Registry(state) => {
-                SessionEngine::get_on_link_set(&*state.shared, ask, links, token, callback)
-            }
-            #[cfg(feature = "router-node")]
-            crate::session::SessionHandle::Node(node) => {
-                SessionEngine::get_on_link_set(&**node, ask, links, token, callback)
-            }
-        };
+        let issued = SessionEngine::get_on_link_set(held.engine_ref(), ask, links, token, callback);
         crate::get::get_answer(issued)
     })
 }
@@ -794,5 +786,62 @@ mod tests {
             1,
             "the closure was let go of by the time the undeclare returned"
         );
+    }
+
+    /// A liveliness get asks the session's engine: a closed session refuses it with zenoh-c's
+    /// closed-session code, and the C closure is let go of once, within the call. Red on a door
+    /// that asks anything but the engine the session holds, or that keeps the closure.
+    #[cfg(feature = "liveliness-get")]
+    #[test]
+    fn a_liveliness_get_on_a_closed_session_is_refused_by_its_engine() {
+        use std::ffi::CString;
+
+        use crate::abi::{z_moved_closure_reply_t, z_owned_closure_reply_t, z_view_keyexpr_t};
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use crate::session::quiet_peer::{close, open};
+        use crate::session::{z_close, z_session_loan, z_session_loan_mut};
+
+        static GET_DROPS: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "C" fn count_get_drop(_context: *mut c_void) {
+            GET_DROPS.fetch_add(1, Ordering::SeqCst);
+        }
+
+        // SAFETY: a session, a key view and a closure this test makes, each a local.
+        unsafe {
+            let mut session = open();
+            assert_eq!(
+                z_close(z_session_loan_mut(&mut session), std::ptr::null_mut()),
+                crate::result::Z_OK
+            );
+            let key = CString::new("wz/liveliness/closed").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(
+                z_view_keyexpr_from_str(&mut view, key.as_ptr()),
+                crate::result::Z_OK
+            );
+            let mut closure: z_owned_closure_reply_t = std::mem::zeroed();
+            crate::get::z_closure_reply(
+                &mut closure,
+                None,
+                Some(count_get_drop),
+                std::ptr::null_mut(),
+            );
+            assert_eq!(
+                z_liveliness_get(
+                    z_session_loan(&session),
+                    z_view_keyexpr_loan(&view),
+                    (&mut closure as *mut z_owned_closure_reply_t)
+                        .cast::<z_moved_closure_reply_t>(),
+                    std::ptr::null_mut(),
+                ),
+                crate::result::Z_ESESSION_CLOSED
+            );
+            assert_eq!(
+                GET_DROPS.load(Ordering::SeqCst),
+                1,
+                "let go of within the call"
+            );
+            close(session);
+        }
     }
 }

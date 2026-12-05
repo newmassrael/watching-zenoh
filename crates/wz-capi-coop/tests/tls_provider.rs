@@ -479,7 +479,7 @@ fn a_begun_dial_meets_the_listener_on_one_thread_and_no_roots_refuse_it() {
 fn a_connection_that_is_no_handshake_is_dropped_and_the_event_log_is_told() {
     use std::io::Write;
 
-    use wz_capi_port::observation::events::{
+    use wz_node_time::observation::events::{
         self, Read, LEVEL_LIBRARY, SOURCE_TLS_HANDSHAKE_DROPPED, TLS_DROP_OTHER,
     };
 

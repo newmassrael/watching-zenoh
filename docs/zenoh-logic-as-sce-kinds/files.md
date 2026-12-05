@@ -456,23 +456,11 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-port/src/drive.rs` | S7 | |
 | `crates/wz-capi-port/src/engine.rs` | S7 | |
 | `crates/wz-capi-port/src/entity_place.rs` | S7 | |
-| `crates/wz-capi-port/src/ext_listeners.rs` | S7 | |
-| `crates/wz-capi-port/src/ext_listeners/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-port/src/group.rs` | S7 | |
-| `crates/wz-capi-port/src/held_key.rs` | S7 | |
-| `crates/wz-capi-port/src/held_slab.rs` | S7 | |
 | `crates/wz-capi-port/src/face_record.rs` | S7 | |
-| `crates/wz-capi-port/src/face_rows.rs` | S7 | |
-| `crates/wz-capi-port/src/held_tick.rs` | S7 | |
 | `crates/wz-capi-port/src/lib.rs` | S7 | |
 | `crates/wz-capi-port/src/link_facts.rs` | S7 | |
-| `crates/wz-capi-port/src/listeners.rs` | S7 | |
 | `crates/wz-capi-port/src/lodge.rs` | S7 | |
-| `crates/wz-capi-port/src/observation/clock.rs` | S7 | |
-| `crates/wz-capi-port/src/observation/events.rs` | S7 | |
-| `crates/wz-capi-port/src/observation/mod.rs` | S7 | |
-| `crates/wz-capi-port/src/observation/snapshot.rs` | S7 | |
-| `crates/wz-capi-port/src/observation/supervision.rs` | S7 | |
 | `crates/wz-capi-port/src/peers.rs` | S7 | |
 | `crates/wz-capi-port/src/query.rs` | S7 | |
 | `crates/wz-capi-port/src/refusal.rs` | S7 | |
@@ -565,6 +553,11 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-node-time/src/lib.rs` | S9 | |
 | `crates/wz-node-time/src/node_clock.rs` | S9 | |
 | `crates/wz-node-time/src/node_clock/tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-node-time/src/observation/clock.rs` | S7 | |
+| `crates/wz-node-time/src/observation/events.rs` | S7 | |
+| `crates/wz-node-time/src/observation/mod.rs` | S7 | |
+| `crates/wz-node-time/src/observation/snapshot.rs` | S7 | |
+| `crates/wz-node-time/src/observation/supervision.rs` | S7 | |
 | `crates/wz-node-time/src/standing_cell.rs` | S9 | |
 | `crates/wz-node-time/src/time_base.rs` | S9 | |
 | `crates/wz-node-time/src/time_base/program_calls.rs` | S9 | |
@@ -975,6 +968,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/ext_chain_role.rs` | S1 | |
 | `crates/wz-session-core/src/ext_chains_cfg.rs` | S1 | |
 | `crates/wz-session-core/src/ext_header.rs` | S1 | |
+| `crates/wz-session-core/src/ext_listeners.rs` | S7 | |
+| `crates/wz-session-core/src/ext_listeners/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-session-core/src/ext_name.rs` | S1 | |
 | `crates/wz-session-core/src/ext_nodeid.rs` | S1 | |
 | `crates/wz-session-core/src/ext_view.rs` | S1 | |
@@ -1016,7 +1011,10 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/handshake_encode.rs` | S1 | |
 | `crates/wz-session-core/src/handshake_stray.rs` | S12 | |
 | `crates/wz-session-core/src/heap_account.rs` | S3 | |
+| `crates/wz-session-core/src/held_key.rs` | S7 | |
 | `crates/wz-session-core/src/held_list.rs` | S2 | |
+| `crates/wz-session-core/src/held_slab.rs` | S7 | |
+| `crates/wz-session-core/src/held_tick.rs` | S7 | |
 | `crates/wz-session-core/src/hlc.rs` | S1 | |
 | `crates/wz-session-core/src/id_map.rs` | S2 | |
 | `crates/wz-session-core/src/identity_provision.rs` | S1 | |
@@ -1063,6 +1061,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/link_restriction.rs` | S1 | |
 | `crates/wz-session-core/src/link_settings.rs` | S1 | |
 | `crates/wz-session-core/src/linkstate_oam.rs` | S10 | |
+| `crates/wz-session-core/src/listener_set.rs` | S7 | |
 | `crates/wz-session-core/src/locality.rs` | S2 | |
 | `crates/wz-session-core/src/locator.rs` | S1 | |
 | `crates/wz-session-core/src/locator_directory.rs` | S1 | |

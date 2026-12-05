@@ -423,7 +423,8 @@ use crate::declare_build::*;
     feature = "declare-interest",
     any(
         not(all(feature = "alloc", feature = "tx-lend-only")),
-        feature = "session-reconnect"
+        feature = "session-reconnect",
+        feature = "routing-namespace"
     )
 ))]
 use crate::interest_build::*;
@@ -8781,23 +8782,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// reconnect declaration replay ([`Self::replay_one`]). The cache and the
     /// local `own_keyexprs` keep the BARE keyexpr — transparent namespace
     /// (bare to the app + local loopback, namespaced on the wire, the zenoh
-    /// model). No-op when no namespace is installed.
+    /// model). No-op when no namespace is installed. The declarations and
+    /// retractions of the session's own entities are dispatched directly too
+    /// (`Self::send_owned_declaration`, `Self::retract_queryable`).
     #[cfg(all(
         feature = "routing-namespace",
         any(
             feature = "declare-keyexpr",
-            all(
-                feature = "session-reconnect",
-                any(
-                    feature = "declare-subscriber",
-                    feature = "declare-queryable",
-                    feature = "declare-token"
-                )
-            ),
-            all(
-                feature = "alloc",
-                any(feature = "liveliness-token", feature = "declare-subscriber")
-            )
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token",
+            feature = "liveliness-token"
         )
     ))]
     fn namespace_egress_declare(
@@ -8813,15 +8808,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// §5.21 routing-namespace — the interest counterpart of
-    /// [`Self::namespace_egress_declare`]. Only the reconnect replay
-    /// ([`Self::replay_one`]) dispatches interests directly past the egress arm
-    /// (the live liveliness interests route through the decorated send seam), so
-    /// this is reconnect-gated.
-    #[cfg(all(
-        feature = "routing-namespace",
-        feature = "session-reconnect",
-        feature = "declare-interest"
-    ))]
+    /// [`Self::namespace_egress_declare`]: the interests the session originates
+    /// through its own sends (`Self::send_interest_kinds` and the liveliness
+    /// interests) and the reconnect replay ([`Self::replay_one`]) are dispatched
+    /// directly, past the egress arm.
+    #[cfg(all(feature = "routing-namespace", feature = "declare-interest"))]
     fn namespace_egress_interest(
         &self,
         mut i: crate::transport_profile::owned::InterestOwned,
@@ -13838,6 +13829,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let _ = complete;
         #[cfg(any(not(feature = "alloc"), feature = "tx-lend-only"))]
         {
+            // A namespace decorates the key, which is done to the owned declaration.
+            #[cfg(feature = "routing-namespace")]
+            if self.rewrites_originated_keys() {
+                return self.send_owned_declaration(kind, id, key, complete);
+            }
             key.check_outbound(self.params.key_gate)?;
             let (mapping_id, suffix) = (key.wire().id(), key.wire().suffix());
             let what = match kind {
@@ -13890,13 +13886,58 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
         {
-            match kind {
-                #[cfg(feature = "declare-subscriber")]
-                DeclaredKind::Subscriber => self.send_declare_subscriber(id, key),
-                #[cfg(feature = "declare-queryable")]
-                DeclaredKind::Queryable => self.send_declare_queryable(id, key, complete),
-                #[cfg(feature = "declare-token")]
-                DeclaredKind::Token => self.send_declare_token(id, key),
+            self.send_owned_declaration(kind, id, key, complete)
+        }
+    }
+
+    /// Declare the entity `id` of `kind` on `key` by its owned declaration, recorded for the
+    /// reconnect replay and sent: the heap form's one send of every entity's declaration, and a
+    /// lend-only session's where a namespace decorates the key. The cache keeps the key as the
+    /// session holds it; the declaration on the wire is decorated
+    /// ([`Self::namespace_egress_declare`]), as upstream's `Namespace` decorates every
+    /// declaration its face sends
+    /// (`zenoh/src/net/routing/namespace.rs` @
+    /// `fn send_declare(&self, msg: &mut zenoh_protocol::network::Declare) {`).
+    #[cfg(all(
+        feature = "alloc",
+        any(not(feature = "tx-lend-only"), feature = "routing-namespace"),
+        any(
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token"
+        )
+    ))]
+    fn send_owned_declaration(
+        &self,
+        kind: DeclaredKind,
+        id: crate::wire_id::EntityId,
+        key: crate::named_key::NamedKey<'_>,
+        complete: bool,
+    ) -> Result<(), SendDeclareError> {
+        #[cfg(not(feature = "declare-queryable"))]
+        let _ = complete;
+        let (mapping_id, suffix) = (key.wire().id(), key.wire().suffix());
+        let send = |declare: crate::transport_profile::owned::DeclareOwned| -> Result<(), SendDeclareError> {
+            #[cfg(feature = "routing-namespace")]
+            let declare = self.namespace_egress_declare(declare)?;
+            self.dispatch_declare(declare, /*reliable=*/ true)
+                .map_err(SendDeclareError::from)
+        };
+        match kind {
+            #[cfg(feature = "declare-subscriber")]
+            DeclaredKind::Subscriber => {
+                let declare = self.prepare_declare_subscriber(id, key)?;
+                self.declare_subscriber_recorded(id, mapping_id, suffix, || send(declare))
+            }
+            #[cfg(feature = "declare-queryable")]
+            DeclaredKind::Queryable => {
+                let declare = self.prepare_declare_queryable(id, key, complete)?;
+                self.declare_queryable_recorded(id, mapping_id, suffix, complete, || send(declare))
+            }
+            #[cfg(feature = "declare-token")]
+            DeclaredKind::Token => {
+                let declare = self.prepare_declare_token(id, key)?;
+                self.declare_token_recorded(id, mapping_id, suffix, || send(declare))
             }
         }
     }
@@ -13921,6 +13962,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(all(feature = "tx-lend-only", feature = "declare-undeclare"))]
         {
             let emit = || {
+                // The key a queryable's retraction names is decorated by a namespace, which is
+                // done to the owned retraction (`namespace::apply_egress_declare`); the
+                // retractions of the other kinds go undecorated, as upstream's do.
+                #[cfg(all(feature = "routing-namespace", feature = "declare-queryable"))]
+                if let (DeclaredKind::Queryable, Some((mapping_id, suffix)), true) =
+                    (kind, names, self.rewrites_originated_keys())
+                {
+                    // A key that cannot be named goes by the id alone, as the heap form's does.
+                    let declare = build_undeclare_queryable_on_wire(id, mapping_id, suffix)
+                        .and_then(|declare| self.namespace_egress_declare(declare))
+                        .unwrap_or_else(|_| build_undeclare_queryable(id));
+                    let _ = self.dispatch_declare(declare, /*reliable=*/ true);
+                    return;
+                }
                 let mut body = crate::lent_control::NamedKeyexpr::empty();
                 let key = self.named_key_body(&mut body, names);
                 let what = match kind {
@@ -14011,24 +14066,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             not(feature = "tx-lend-only")
         ))]
         {
-            let (keyexpr_mapping_id, keyexpr_suffix) = (key.wire().id(), key.wire().suffix());
-            // R311ou — build half (R300 pico-safety gate + envelope) is the
-            // shared `prepare_declare_subscriber` SSOT, also called by the
-            // seam-routed `Session::declare_subscriber`; this wrapper keeps the
-            // dispatch + reconnect-cache half (byte-stable-wire test callers +
-            // any direct low-level caller).
-            let declare = self.prepare_declare_subscriber(subscriber_id, key)?;
-            // A4 — record for post-reconnect replay (pico `_z_cache_declaration` on
-            // `_Z_RES_OK`) and send, as one step.
-            self.declare_subscriber_recorded(
-                subscriber_id,
-                keyexpr_mapping_id,
-                keyexpr_suffix,
-                || {
-                    self.dispatch_declare(declare, /*reliable=*/ true)
-                        .map_err(SendDeclareError::from)
-                },
-            )
+            // The build half is the shared `prepare_declare_subscriber`, which the seam-routed
+            // `Session::declare_subscriber` calls too; the owned send records the declaration
+            // for the reconnect replay (pico `_z_cache_declaration` on `_Z_RES_OK`) and sends it.
+            self.send_owned_declaration(DeclaredKind::Subscriber, subscriber_id, key, false)
         }
         #[cfg(not(feature = "declare-subscriber"))]
         {
@@ -14080,27 +14121,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             not(feature = "tx-lend-only")
         ))]
         {
-            let (keyexpr_mapping_id, keyexpr_suffix) = (key.wire().id(), key.wire().suffix());
-            // R311ow — build half (R300 pico-safety gate + envelope) is the
-            // shared `prepare_declare_queryable` SSOT, also called by the
-            // seam-routed `Session::declare_queryable`; this wrapper keeps the
-            // dispatch + reconnect-cache half (byte-stable-wire test callers +
-            // any direct low-level caller). Mirror of the declare-subscriber
-            // split landed in R311ou.
-            let declare = self.prepare_declare_queryable(queryable_id, key, complete)?;
-            // A4 — record for post-reconnect replay (pico `_z_cache_declaration` on
-            // `_Z_RES_OK`), carrying `complete` so a complete queryable survives the replay,
-            // and send, as one step.
-            self.declare_queryable_recorded(
-                queryable_id,
-                keyexpr_mapping_id,
-                keyexpr_suffix,
-                complete,
-                || {
-                    self.dispatch_declare(declare, /*reliable=*/ true)
-                        .map_err(SendDeclareError::from)
-                },
-            )
+            // See `send_declare_subscriber`: the record carries `complete`, so a complete
+            // queryable survives the replay.
+            self.send_owned_declaration(DeclaredKind::Queryable, queryable_id, key, complete)
         }
         #[cfg(not(feature = "declare-queryable"))]
         {
@@ -14156,14 +14179,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             not(feature = "tx-lend-only")
         ))]
         {
-            let (keyexpr_mapping_id, keyexpr_suffix) = (key.wire().id(), key.wire().suffix());
-            let declare = self.prepare_declare_token(token_id, key)?;
-            // A4 — record for post-reconnect replay (pico `_z_cache_declaration` on
-            // `_Z_RES_OK`) and send, as one step.
-            self.declare_token_recorded(token_id, keyexpr_mapping_id, keyexpr_suffix, || {
-                self.dispatch_declare(declare, /*reliable=*/ true)
-                    .map_err(SendDeclareError::from)
-            })
+            self.send_owned_declaration(DeclaredKind::Token, token_id, key, false)
         }
         #[cfg(not(feature = "declare-token"))]
         {
@@ -15110,6 +15126,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     }
                     None => build_undeclare_queryable(queryable_id),
                 };
+                // The key a queryable's retraction names is decorated, as upstream's
+                // `Namespace` decorates it (`namespace::apply_egress_declare`).
+                #[cfg(feature = "routing-namespace")]
+                let Ok(declare) = self.namespace_egress_declare(declare) else {
+                    return;
+                };
                 let _ = self.dispatch_declare(declare, /*reliable=*/ true);
             });
         }
@@ -15272,6 +15294,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             feature = "tx-lend-only"
         ))]
         {
+            // A namespace decorates the key, which is done to the owned interest.
+            #[cfg(feature = "routing-namespace")]
+            if self.rewrites_originated_keys() {
+                return self.send_owned_liveliness_subscriber_interest(
+                    interest_id,
+                    history,
+                    keyexpr_mapping_id,
+                    keyexpr_suffix,
+                );
+            }
             let interest = crate::lent_control::interest_propagated(crate::lent_control::interest(
                 interest_id,
                 InterestKinds::TOKENS,
@@ -15294,20 +15326,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             not(all(feature = "alloc", feature = "tx-lend-only"))
         ))]
         {
-            let interest = build_interest_liveliness_subscriber(
+            self.send_owned_liveliness_subscriber_interest(
                 interest_id,
                 history,
                 keyexpr_mapping_id,
                 keyexpr_suffix,
-            )?;
-            // A4 — record for post-reconnect replay (pico caches the liveliness Interest via
-            // `_z_send_declare`, `net/liveliness.c:209`) and send, as one step.
-            self.declare_subscriber_interest_recorded(
-                interest_id,
-                history,
-                keyexpr_mapping_id,
-                keyexpr_suffix,
-                || self.dispatch_interest(interest, /*reliable=*/ true),
             )
         }
         #[cfg(not(feature = "declare-interest"))]
@@ -15315,6 +15338,55 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let _ = (interest_id, history, keyexpr_mapping_id, keyexpr_suffix);
             Err(SendWireError::FeatureDisabled)
         }
+    }
+
+    /// The liveliness subscriber's interest by its owned message: the heap form's send, and a
+    /// lend-only session's where a namespace decorates the key. Recorded for the reconnect replay
+    /// (pico caches the liveliness Interest via `_z_send_declare`, `net/liveliness.c:209`) with
+    /// the key as the session holds it, and sent decorated
+    /// ([`Self::dispatch_originated_interest`]).
+    #[cfg(all(
+        feature = "declare-interest",
+        any(not(feature = "tx-lend-only"), feature = "routing-namespace")
+    ))]
+    fn send_owned_liveliness_subscriber_interest(
+        &self,
+        interest_id: u64,
+        history: bool,
+        keyexpr_mapping_id: crate::wire_id::ExprId,
+        keyexpr_suffix: Option<&str>,
+    ) -> Result<(), SendWireError> {
+        let interest = build_interest_liveliness_subscriber(
+            interest_id,
+            history,
+            keyexpr_mapping_id,
+            keyexpr_suffix,
+        )?;
+        self.declare_subscriber_interest_recorded(
+            interest_id,
+            history,
+            keyexpr_mapping_id,
+            keyexpr_suffix,
+            || self.dispatch_originated_interest(interest),
+        )
+    }
+
+    /// Send `interest`, one this session originates, under the session's routing namespace
+    /// ([`Self::namespace_egress_interest`]): an interest is dispatched below the egress arm, so
+    /// it is decorated here, as upstream's `Namespace` decorates every interest its face sends
+    /// (`zenoh/src/net/routing/namespace.rs` @
+    /// `fn send_interest(&self, msg: &mut zenoh_protocol::network::Interest) {`).
+    #[cfg(all(
+        feature = "declare-interest",
+        any(not(feature = "tx-lend-only"), feature = "routing-namespace")
+    ))]
+    fn dispatch_originated_interest(
+        &self,
+        interest: crate::transport_profile::owned::InterestOwned,
+    ) -> Result<(), SendWireError> {
+        #[cfg(feature = "routing-namespace")]
+        let interest = self.namespace_egress_interest(interest)?;
+        self.dispatch_interest(interest, /*reliable=*/ true)
     }
 
     /// R311mw/R311mx — record a liveliness subscriber Interest for reconnect replay and send it, as
@@ -15383,6 +15455,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             feature = "tx-lend-only"
         ))]
         {
+            // A namespace decorates the key, which is done to the owned interest.
+            #[cfg(feature = "routing-namespace")]
+            if self.rewrites_originated_keys() {
+                return self.send_owned_liveliness_get_interest(
+                    interest_id,
+                    keyexpr_mapping_id,
+                    keyexpr_suffix,
+                );
+            }
             let interest = crate::lent_control::interest(
                 interest_id,
                 InterestKinds::TOKENS,
@@ -15404,24 +15485,35 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             not(all(feature = "alloc", feature = "tx-lend-only"))
         ))]
         {
-            let interest =
-                build_interest_liveliness_get(interest_id, keyexpr_mapping_id, keyexpr_suffix)?;
-            // A4 — record for post-reconnect replay (pico caches the one-shot CURRENT Interest
-            // via `_z_send_declare`, `net/liveliness.c:355`; never pruned there either — the
-            // post-reconnect replay is a harmless re-snapshot whose replies find no pending
-            // query) and send, as one step.
-            self.declare_get_interest_recorded(
-                interest_id,
-                keyexpr_mapping_id,
-                keyexpr_suffix,
-                || self.dispatch_interest(interest, /*reliable=*/ true),
-            )
+            self.send_owned_liveliness_get_interest(interest_id, keyexpr_mapping_id, keyexpr_suffix)
         }
         #[cfg(not(feature = "declare-interest"))]
         {
             let _ = (interest_id, keyexpr_mapping_id, keyexpr_suffix);
             Err(SendWireError::FeatureDisabled)
         }
+    }
+
+    /// The one-shot liveliness interest by its owned message: the heap form's send, and a
+    /// lend-only session's where a namespace decorates the key. Recorded for the reconnect replay
+    /// (pico caches the one-shot CURRENT Interest via `_z_send_declare`, `net/liveliness.c:355`,
+    /// and never prunes it: the replay is a harmless re-snapshot whose replies find no pending
+    /// query) and sent decorated ([`Self::dispatch_originated_interest`]).
+    #[cfg(all(
+        feature = "declare-interest",
+        any(not(feature = "tx-lend-only"), feature = "routing-namespace")
+    ))]
+    fn send_owned_liveliness_get_interest(
+        &self,
+        interest_id: u64,
+        keyexpr_mapping_id: crate::wire_id::ExprId,
+        keyexpr_suffix: Option<&str>,
+    ) -> Result<(), SendWireError> {
+        let interest =
+            build_interest_liveliness_get(interest_id, keyexpr_mapping_id, keyexpr_suffix)?;
+        self.declare_get_interest_recorded(interest_id, keyexpr_mapping_id, keyexpr_suffix, || {
+            self.dispatch_originated_interest(interest)
+        })
     }
 
     /// R311mw/R311mx — record a one-shot CURRENT liveliness get Interest for reconnect replay and
@@ -15618,6 +15710,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // so does this.
         #[cfg(all(feature = "declare-interest", feature = "tx-lend-only"))]
         {
+            // A namespace decorates the key, which is done to the owned interest.
+            #[cfg(feature = "routing-namespace")]
+            if self.rewrites_originated_keys() {
+                return self.send_owned_kinds_interest(
+                    interest_id,
+                    ask,
+                    keyexpr_mapping_id,
+                    keyexpr_suffix,
+                );
+            }
             let interest = crate::lent_control::interest(
                 interest_id,
                 kinds,
@@ -15637,23 +15739,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         #[cfg(all(feature = "declare-interest", not(feature = "tx-lend-only")))]
         {
-            let interest = build_interest_kinds_with_aggregate(
-                interest_id,
-                kinds,
-                current,
-                future,
-                aggregate,
-                keyexpr_mapping_id,
-                keyexpr_suffix,
-            )?;
-            // A4 — record for post-reconnect replay and send, as one step.
-            self.declare_matching_interest_recorded(
-                interest_id,
-                ask,
-                keyexpr_mapping_id,
-                keyexpr_suffix,
-                || self.dispatch_interest(interest, /*reliable=*/ true),
-            )
+            let _ = (kinds, current, future, aggregate);
+            self.send_owned_kinds_interest(interest_id, ask, keyexpr_mapping_id, keyexpr_suffix)
         }
         #[cfg(not(feature = "declare-interest"))]
         {
@@ -15679,6 +15766,39 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// PER FACE, so without this replay the peer stops feeding the registry
     /// while every matching listener stays registered — the silent half-dead
     /// state.
+    /// The subscriber or queryable interest `ask` by its owned message: the heap form's send, and
+    /// a lend-only session's where a namespace decorates the key. Recorded for the reconnect
+    /// replay with the key as the session holds it, and sent decorated
+    /// ([`Self::dispatch_originated_interest`]).
+    #[cfg(all(
+        feature = "declare-interest",
+        any(not(feature = "tx-lend-only"), feature = "routing-namespace")
+    ))]
+    fn send_owned_kinds_interest(
+        &self,
+        interest_id: u64,
+        ask: InterestAsk,
+        keyexpr_mapping_id: crate::wire_id::ExprId,
+        keyexpr_suffix: Option<&str>,
+    ) -> Result<(), SendWireError> {
+        let interest = build_interest_kinds_with_aggregate(
+            interest_id,
+            ask.kinds,
+            ask.current,
+            ask.future,
+            ask.aggregate,
+            keyexpr_mapping_id,
+            keyexpr_suffix,
+        )?;
+        self.declare_matching_interest_recorded(
+            interest_id,
+            ask,
+            keyexpr_mapping_id,
+            keyexpr_suffix,
+            || self.dispatch_originated_interest(interest),
+        )
+    }
+
     #[cfg(all(feature = "declare-interest", feature = "alloc"))]
     pub fn declare_matching_interest_recorded<E>(
         &self,
@@ -15868,7 +15988,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     fn send_owned_get(&self, parts: crate::query_parts::GetParts<'_>) -> Result<(), SendWireError> {
         #[cfg(feature = "alloc")]
         {
-            self.dispatch_request(parts.owned_request()?, /*reliable=*/ true)
+            let request = parts.owned_request()?;
+            // A request is dispatched below the egress arm, so the namespace decorates it here,
+            // as upstream's `Namespace` decorates every query its face sends
+            // (`zenoh/src/net/routing/namespace.rs` @ `fn send_request(&self, msg: &mut Request) {`).
+            #[cfg(feature = "routing-namespace")]
+            let request = {
+                let mut request = request;
+                self.fact_namespace_egress(|slot| match slot.as_ref() {
+                    Some(ns) => crate::namespace::apply_egress_request(ns, &mut request),
+                    None => Ok(()),
+                })?;
+                request
+            };
+            self.dispatch_request(request, /*reliable=*/ true)
         }
         #[cfg(not(feature = "alloc"))]
         {
@@ -16100,6 +16233,22 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         {
             false
         }
+    }
+
+    /// Apply this session's routing namespace to `msg`, a message it originates, before an
+    /// engine hands it to the owned send (`Self::send_network_message_qos`), which sits below
+    /// the egress arm and decorates nothing, since what a node relays was decorated where it was
+    /// made: the message as given where the session has none
+    /// (`crate::namespace::apply_egress`).
+    #[cfg(feature = "routing-namespace")]
+    pub fn namespace_egress(
+        &self,
+        msg: &mut crate::network_message::NetworkMessage,
+    ) -> Result<(), sce_forge_runtime::codec::CodecError> {
+        self.fact_namespace_egress(|slot| match slot.as_ref() {
+            Some(ns) => crate::namespace::apply_egress(ns, msg),
+            None => Ok(()),
+        })
     }
 
     /// Whether the installed [`ReplyEgressGate`] admits `message`: `true` with none installed.

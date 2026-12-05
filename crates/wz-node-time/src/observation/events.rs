@@ -14,7 +14,7 @@
 //! `drop-newest` nothing is freed by reading; the program says how far it is done with
 //! ([`release`]), and that is what makes room.
 
-use wz_node_time::event_log::{global, library, process_clock, LogRead};
+use crate::event_log::{global, library, process_clock, LogRead};
 use wz_session_core::event_ring::Pushed;
 
 use super::Refusal;

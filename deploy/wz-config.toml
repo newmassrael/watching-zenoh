@@ -204,7 +204,10 @@ core = ["rx-busy-poll", "open-plan"]
 # switches of its drive (`wz_config.py` `engine_features`).
 pico = ["os-host"]
 
-c = []
+# `engine-tokio`: the engine a zenoh-c build runs its sessions on (docs/design/tokio-engine-exit.md,
+# T3). Not a capability, as pico's `os-host` is not: every capability of this ABI turns it on until
+# its doors run on the cooperative engine too, and a build that selects none names it here.
+c = ["engine-tokio"]
 
 # The operating-system facilities every HOST build asks for whatever its capabilities
 # (docs/target-build-contract.md T9): the runtime keeps threads, dials TCP, and draws entropy for
@@ -1350,7 +1353,7 @@ upstream_on = ["zenoh", "zenoh-c"]
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico", "c"]
 # Off in the pico preset (decision Q7 of docs/c-abi-engine-and-memory.md): zenoh-pico has no such
-# plane, and the pico ABI runs it on the tokio engine alone until the cooperative engine starts it.
+# plane, and the pico ABI runs it on the cooperative engine as an opt-in.
 default_off_abis = ["pico"]
 implies = ["peer"]
 help = "A session told of a node by one it holds a link to dials it."

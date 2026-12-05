@@ -20,7 +20,7 @@
 
 use super::DynSink;
 use super::LinkActions;
-use wz_capi_port::{LivelinessSink, SubId, WireKey};
+use wz_capi_port::{PortLiveliness, SubId, WireKey};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::declare::liveliness_sample::LivelinessSample;
 use wz_session_core::session_tables::WireForm;
@@ -34,14 +34,17 @@ use crate::prelude::*;
 /// of it, its callback. The subscriber is that one row (`docs/c-abi-architecture.md`, P1), and so
 /// is its callback's life (P11): a call is begun on the row's latch with the session held and made
 /// after it, and an undeclared row is let go of by whoever sees its last call end.
-pub(crate) type LivelinessRow = super::LatchedRow<LivelinessSink, super::LivelinessShown>;
+pub(crate) type LivelinessRow<Abi> = super::LatchedRow<
+    <Abi as wz_session_core::callbacks::AbiCallbacks>::Liveliness,
+    super::LivelinessShown,
+>;
 
-impl LivelinessRow {
+impl<V: PortLiveliness> super::LatchedRow<V, super::LivelinessShown> {
     /// Hand `sample` to the callback, unless the subscriber was undeclared since the call was
     /// begun: the one place a token's change is handed to a liveliness subscriber's callback.
     fn hand(&self, sample: LivelinessSample<'_>) {
         if !self.latch.retired() {
-            self.sink.call(sample);
+            self.sink.hand(sample);
         }
     }
 }
@@ -68,13 +71,13 @@ pub(super) fn ask<C: ClockSource + 'static, D: ?Sized + DynSink>(
 /// makes after it, as a subscriber's ([`super::SubscriberCall`]): where its row lies, and nothing
 /// else. Each is ended once ([`Self::end`]), or its row would keep its slot for good.
 #[must_use = "a call is ended, or its row is never let go of"]
-pub(crate) struct LivelinessCall {
-    call: super::RowCall<LivelinessSink, super::LivelinessShown>,
+pub(crate) struct LivelinessCall<V> {
+    call: super::RowCall<V, super::LivelinessShown>,
 }
 
-impl LivelinessCall {
+impl<V: PortLiveliness> LivelinessCall<V> {
     /// `call`, begun on a liveliness subscriber's row.
-    pub(crate) fn new(call: super::RowCall<LivelinessSink, super::LivelinessShown>) -> Self {
+    pub(crate) fn new(call: super::RowCall<V, super::LivelinessShown>) -> Self {
         Self { call }
     }
 

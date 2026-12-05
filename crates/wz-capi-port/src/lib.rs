@@ -77,6 +77,7 @@ use alloc::sync::Arc;
 use core::mem::ManuallyDrop;
 use core::ops::Deref;
 
+use wz_session_core::decl_watch::DeclWatchId;
 use wz_session_core::declare::liveliness_sample::LivelinessSample;
 use wz_session_core::link_restriction::LinkRestriction;
 use wz_session_core::sink::SampleRef;
@@ -90,68 +91,30 @@ mod deliveries;
 mod drive;
 mod engine;
 pub mod entity_place;
-#[cfg(feature = "ext-listeners")]
-pub mod ext_listeners;
 // The faces of an engine that tells snapshots, as its watchers were last told them. Such an engine
 // tells them from tasks of a host's runtime, so the record is a host's: it is made as a value
 // under the host's lock, which may move, where an image's kernel lock is made where it stays
 // (`wz_platform::os::mutex_in`) and an image's engine numbers its changes in its own plane.
 #[cfg(any(feature = "std", feature = "os-sys"))]
 pub mod face_record;
-// A watcher of rows in a place of its maker's, and a watcher of the faces' snapshots told through
-// their rows.
-pub mod face_rows;
 pub mod group;
-pub mod held_key;
 // The calls of a host engine's queryable callbacks, found through a thread-local head.
 #[cfg(feature = "std")]
 pub mod answering;
-mod held_slab;
-mod held_tick;
-pub mod listeners;
 // What an engine says of each link beside its row: which end opened it, whether the two ends
 // have told each other their declarations.
 mod link_facts;
 pub mod lodge;
-// The instruments of the observation plane keep process-wide state under the host's lock and read
-// its clocks (`wz-host-sync`): a host's, with `std` or its own calls (`os-sys`). An image's kernel
-// answers neither, so a build of one without a host is refused here by name.
-#[cfg(all(
-    any(
-        feature = "clock-source",
-        feature = "event-ring",
-        feature = "supervision",
-        feature = "resource-snapshot"
-    ),
-    not(any(feature = "std", feature = "os-sys"))
-))]
-compile_error!(
-    "wz-capi-port: the observation plane needs a host's lock and clock: `std`, or `os-sys` for a \
-     host library without it"
-);
-
-// What the doors of the observation plane do, for every C ABI: one behaviour, named by each ABI
-// for itself. Only the features of the instruments compile it.
-#[cfg(any(
-    feature = "clock-source",
-    feature = "event-ring",
-    feature = "supervision",
-    feature = "resource-snapshot"
-))]
-pub mod observation;
 mod peers;
 mod query;
 mod refusal;
 pub mod scout_ask;
-pub use decl_watch::{
-    DeclPhase, DeclPlane, DeclWatchEvent, DeclWatchId, DeclWatchKey, DeclWatchMarshal,
-    DeclWatchSink,
-};
+pub use decl_watch::{DeclWatchMarshal, DeclWatchSink};
 pub use declare_request::{
     non_wild_prefix, DeclareRefusal, DeclareRequest, DeclaredFiltered, EntityOrder, FilterOrder,
     FilteredRequest, HeldDeclaration, InterestRule, OwnPrefix,
 };
-pub use deliveries::{DeferredLetGo, EngineDeliveries};
+pub use deliveries::DeferredLetGo;
 pub use drive::{
     CalledFromReadTask, ReadTaskStartRefused, SessionClosed, SessionDrive, StepRefused,
     TransmitHoldRefused,
@@ -161,20 +124,21 @@ pub use engine::{
     RedeclareRefusal, Retraction, SessionEngine, Tickers, TokenState,
 };
 pub use entity_place::{CacheBytes, EntityKind, EntityPlace, PlaceLender, ENTITY_KINDS};
-pub use held_key::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};
-pub use held_slab::{HeldSlab, CALL_ROWS};
-pub use held_tick::HeldTick;
 pub use link_facts::{LinkFacts, LinkRole};
 pub use peers::{
     each_group_member, each_known_node, each_peer, KnownNode, PeerIdentity, PeerLists,
 };
 pub use query::{
-    CQueryCallback, CQueryMarshal, CReplyCallback, CReplyMarshal, GetOutcome, GetsOwner, QblId,
-    QueryRow, QueryableSink, RawQueryCallback, RawQueryFn, ReplyCallback, SessionWord,
-    SharedQueryFn,
+    CQueryCallback, CQueryMarshal, CReplyCallback, CReplyMarshal, GetOutcome, GetsOwner, MadeReply,
+    PortReply, QblId, QueryRow, QueryableSink, RawQueryCallback, RawQueryFn, ReplyCallback,
+    SessionWord, SharedQueryFn, ToldState, CALL_ROWS,
 };
 pub use refusal::Refusal;
 pub use scout_ask::ScoutAsk;
+// Whether a thread delivers for an engine is the session core's question; the port's engines and
+// its doors name it here as they did before it moved.
+pub use wz_session_core::callbacks::EngineDeliveries;
+pub use wz_session_core::held_key::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};
 
 /// The entity id a subscription is declared under on the wire, of upstream's width (`EntityId`,
 /// `u32`): an engine that has handed out every one refuses the declaration
@@ -335,12 +299,12 @@ impl<M> Drop for PlainCallback<M> {
 
 /// The one letting go of a plain closure's parts, whatever it is called with: its C drop with its
 /// context, then what was held with it. Apart from [`PlainCallback`]'s marshal type, so every sink
-/// lets go through one body.
+/// lets go through one body, an ABI's own callback set's among them.
 ///
 /// # Safety
 /// As the constructor's that took the parts: called once, after the closure's last call.
 #[inline(never)]
-unsafe fn let_go_c(context: *mut core::ffi::c_void, drop: Option<CDrop>, then: Option<LetGo>) {
+pub unsafe fn let_go_c(context: *mut core::ffi::c_void, drop: Option<CDrop>, then: Option<LetGo>) {
     if let Some(drop) = drop {
         // SAFETY: the caller's: the drop's one call, after the last call of the closure.
         unsafe { drop(context) };
@@ -508,9 +472,12 @@ impl wz_session_core::callbacks::SampleCallback for SubscriberSink {
 /// What an engine asks of a subscriber callback past handing it a sample: the route of a side
 /// subscription, which the engine walks through its subscriber's column instead of calling it.
 pub trait PortSample: wz_session_core::callbacks::SampleCallback {
-    /// The route of a side subscription, none for a callback.
+    /// The route of a side subscription, none for a callback: a set with no column form of its
+    /// own answers none for each of its callbacks.
     #[cfg(feature = "column-sides")]
-    fn column_route(&self) -> Option<ColumnRoute>;
+    fn column_route(&self) -> Option<ColumnRoute> {
+        None
+    }
 }
 
 impl PortSample for SubscriberSink {
@@ -555,14 +522,63 @@ impl MadeSample for SubscriberSink {
     }
 }
 
+/// What an engine asks of a liveliness subscriber's callback past handing it a change: the row of
+/// a side subscription, whose changes the engine walks through that subscriber's column instead of
+/// calling it.
+pub trait PortLiveliness: wz_session_core::callbacks::LivelinessCallback {
+    /// The subscriber row whose column walks this side subscription's changes, none for a
+    /// callback: a set with no column form of its own answers none for each of its callbacks.
+    #[cfg(feature = "column-sides")]
+    fn column_route(&self) -> Option<EntityRow> {
+        None
+    }
+}
+
+impl PortLiveliness for LivelinessSink {
+    #[cfg(feature = "column-sides")]
+    fn column_route(&self) -> Option<EntityRow> {
+        LivelinessSink::column_route(self)
+    }
+}
+
+// A set whose build keeps no liveliness subscriber names no callback of the kind.
+impl PortLiveliness for core::convert::Infallible {}
+
+/// The liveliness callback a plane over an engine makes itself, rather than take from a program: a
+/// side subscription walked through a subscriber's column. What the advanced subscriber's host asks
+/// of its engine's set, as [`MadeSample`].
+pub trait MadeLiveliness: PortLiveliness + Sized {
+    /// A side subscription walked through the column of `row`.
+    #[cfg(feature = "column-sides")]
+    fn column(row: EntityRow) -> Self;
+}
+
+impl MadeLiveliness for LivelinessSink {
+    #[cfg(feature = "column-sides")]
+    fn column(row: EntityRow) -> Self {
+        LivelinessSink::column(row)
+    }
+}
+
 /// A callback set an engine of this port takes: each callback what the engine asks of it.
 pub trait EngineCallbacks:
-    wz_session_core::callbacks::AbiCallbacks<Sample: PortSample> + Send + Sync
+    wz_session_core::callbacks::AbiCallbacks<
+        Sample: PortSample,
+        Liveliness: PortLiveliness,
+        Reply: PortReply,
+    > + Send
+    + Sync
 {
 }
 
-impl<A: wz_session_core::callbacks::AbiCallbacks<Sample: PortSample> + Send + Sync> EngineCallbacks
-    for A
+impl<
+        A: wz_session_core::callbacks::AbiCallbacks<
+                Sample: PortSample,
+                Liveliness: PortLiveliness,
+                Reply: PortReply,
+            > + Send
+            + Sync,
+    > EngineCallbacks for A
 {
 }
 
@@ -572,6 +588,11 @@ pub enum PortCallbacks {}
 
 impl wz_session_core::callbacks::AbiCallbacks for PortCallbacks {
     type Sample = SubscriberSink;
+    type Liveliness = LivelinessSink;
+    type Matching = MatchingSink;
+    type Queryable = QueryableSink;
+    type Reply = ReplyCallback;
+    type DeclWatch = DeclWatchSink;
 }
 
 /// An engine held as an object, over the port's callback set: what every ABI that holds its engine
@@ -608,6 +629,13 @@ pub enum Tick {
 /// A Rust program's periodic job, as an engine that runs it in a task of its own shares it
 /// ([`Tick::into_shared`]).
 pub type SharedTickFn = dyn Fn() -> bool + Send + Sync;
+
+// A job's run as the session core's holder of a periodic job asks for it.
+impl wz_session_core::callbacks::PeriodicJob for Tick {
+    fn call(&self) -> bool {
+        Tick::call(self)
+    }
+}
 
 /// The parts of a job of an owner's about one of its parts ([`Tick::Owned`]).
 #[derive(Clone, Copy)]
@@ -1004,6 +1032,13 @@ impl LivelinessSink {
     }
 }
 
+impl wz_session_core::callbacks::LivelinessCallback for LivelinessSink {
+    #[inline]
+    fn hand(&self, sample: LivelinessSample<'_>) {
+        self.call(sample);
+    }
+}
+
 impl Drop for LivelinessSink {
     // Out of line, every form's parts let go of here and nowhere else: the sink is held in the
     // rows of several tables, and the drop of each wrote the forms' drops out in line.
@@ -1134,6 +1169,13 @@ impl MatchingSink {
             #[cfg(feature = "shared-sinks")]
             Self::Shared(call) => call(matching),
         }
+    }
+}
+
+impl wz_session_core::callbacks::MatchingCallback for MatchingSink {
+    #[inline]
+    fn tell(&self, matching: bool) {
+        self.call(matching);
     }
 }
 

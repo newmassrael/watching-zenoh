@@ -38,18 +38,17 @@ use wz_session_core::session_zid::SessionZid;
 use wz_session_core::wire_id::EntityId;
 
 use crate::cancellation::TokenRef;
-use crate::decl_watch::{DeclPlane, DeclWatchKey, DeclWatchSink};
 use crate::declare_request::{
     DeclareRefusal, DeclareRequest, DeclaredFiltered, EntityOrder, FilterOrder, FilteredRequest,
 };
 use crate::entity_place::{CacheBytes, PlaceLender};
-use crate::held_key::SessionKeys;
 use crate::peers::PeerIdentity;
 use crate::{
     BatchStep, Declared, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut, FilteredWrite,
-    HoldRefused, KeyHold, LinksNotHonoured, MatchId, MatchingSink, QueryRow, Refusal,
-    ReplyCallback, Tick, TickerId, WireKey,
+    HoldRefused, KeyHold, LinksNotHonoured, MatchId, QueryRow, Refusal, Tick, TickerId, WireKey,
 };
+use wz_session_core::decl_watch::{DeclPlane, DeclWatchKey};
+use wz_session_core::held_key::SessionKeys;
 
 /// Why [`SessionEngine::redeclare`] told no peer anything.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,7 +158,7 @@ pub trait Tickers: Send + Sync {
     /// its callback has been. Made from inside that run, or where this thread delivers for this
     /// engine ([`crate::EngineDeliveries::delivers_here`]), whose call the run may be waiting for,
     /// it returns at once and the run's end lets the job go. The engine keeps this, so every ABI
-    /// over it means the same; [`crate::HeldTick`] is its one body for an engine that runs its jobs
+    /// over it means the same; the session core's `HeldTick` is its one body for an engine that runs its jobs
     /// in a task or a thread of their own. Ending one already ended, or one never started, does
     /// nothing.
     fn stop_ticker(&self, id: TickerId) {
@@ -338,7 +337,7 @@ pub trait SessionEngine:
     /// Refused, with `sink` let go of, on a closed session, which no face comes up on, and with
     /// [`Refusal::NotBuilt`] by an engine built without the connectivity plane, which is the
     /// provided answer. An engine that tells its faces a row at a time answers it by gathering
-    /// each face's rows into its snapshot ([`crate::face_rows::snapshots_of_rows`]).
+    /// each face's rows into its snapshot (`wz_session_core::face::RowGathering`).
     fn watch_faces(&self, sink: FaceEventSink) -> Result<u64, Refusal> {
         let _ = sink;
         Err(Refusal::NotBuilt)
@@ -381,7 +380,7 @@ pub trait SessionEngine:
         &self,
         plane: DeclPlane,
         key: DeclWatchKey<'_>,
-        sink: DeclWatchSink,
+        sink: <Self::Callbacks as wz_session_core::callbacks::AbiCallbacks>::DeclWatch,
     ) -> Result<EntityRow, Refusal> {
         let _ = (plane, key, sink);
         Err(Refusal::NotBuilt)
@@ -460,6 +459,23 @@ pub trait SessionEngine:
         payload: &[u8],
         opts: &PublishOptions,
     ) -> Result<usize, FanoutError>;
+
+    /// Send a plain Put on `keyexpr`, which the session's declaration `mapping_id` names whole,
+    /// from `params`, to every link with no write filter asked: the plain way of an entity whose
+    /// writes no filter holds back, as zenoh-c's publisher's are. `None`, nothing sent, when the
+    /// put is not plain on this session (one of its own subscribers wants it, or a link stamps or
+    /// judges what it sends); the caller then sends it the general way
+    /// ([`Self::publish_on_wire_all`]), which answers what `Some` would have. The provided answer
+    /// is `None`, for an engine whose general way is its only one.
+    fn put_plain_declared(
+        &self,
+        _keyexpr: &str,
+        _mapping_id: wz_session_core::wire_id::ExprId,
+        _payload: &[u8],
+        _params: &PlainPutParams,
+    ) -> Option<Result<usize, FanoutError>> {
+        None
+    }
 
     /// Whether some peer negotiated shared memory, so that a payload put into shared memory is
     /// sent to someone as a descriptor. The provided answer is no, which is right for an engine
@@ -734,7 +750,7 @@ pub trait SessionEngine:
     /// sample-miss listeners), which the session lets go of with itself. `None`, the provided
     /// answer, from an engine built without them, whose ABI declares no such listener.
     #[cfg(feature = "ext-listeners")]
-    fn ext_listeners(&self) -> Option<&crate::ext_listeners::ExtListenerRows> {
+    fn ext_listeners(&self) -> Option<&wz_session_core::ext_listeners::ExtListenerRows> {
         None
     }
 
@@ -752,7 +768,7 @@ pub trait SessionEngine:
         &self,
         plane: FilterPlane,
         keyexpr: &str,
-        sink: MatchingSink,
+        sink: <Self::Callbacks as wz_session_core::callbacks::AbiCallbacks>::Matching,
         count_local: bool,
     ) -> Result<MatchId, Refusal>;
 
@@ -765,7 +781,7 @@ pub trait SessionEngine:
         &self,
         plane: FilterPlane,
         keyexpr: &str,
-        sink: MatchingSink,
+        sink: <Self::Callbacks as wz_session_core::callbacks::AbiCallbacks>::Matching,
         locality: Locality,
     ) -> Result<MatchId, Refusal> {
         let _ = (plane, keyexpr, sink, locality);
@@ -797,7 +813,7 @@ pub trait SessionEngine:
     fn declare_filter_matching_listener(
         &self,
         filter: FilterId,
-        sink: MatchingSink,
+        sink: <Self::Callbacks as wz_session_core::callbacks::AbiCallbacks>::Matching,
     ) -> Result<EntityRow, Refusal>;
 
     /// Stop the matching listener `id` declared on a key ([`Self::declare_matching_listener`]).
@@ -1007,7 +1023,7 @@ pub trait SessionEngine:
         &self,
         ask: GetAsk<'_, '_>,
         token: Option<TokenRef>,
-        callback: ReplyCallback,
+        callback: <Self::Callbacks as wz_session_core::callbacks::AbiCallbacks>::Reply,
     ) -> Result<usize, Refusal> {
         let _ = (ask, token, callback);
         Err(Refusal::NotBuilt)
@@ -1023,7 +1039,7 @@ pub trait SessionEngine:
         filter: FilterId,
         ask: GetAsk<'_, '_>,
         token: Option<TokenRef>,
-        callback: ReplyCallback,
+        callback: <Self::Callbacks as wz_session_core::callbacks::AbiCallbacks>::Reply,
     ) -> Result<usize, Refusal> {
         let _ = filter;
         self.get(ask, token, callback)
@@ -1099,7 +1115,7 @@ pub trait SessionEngine:
         opts: &QueryOptionsOf<'_>,
         value: wz_session_core::extshm::ShmSendHandle,
         token: Option<TokenRef>,
-        callback: ReplyCallback,
+        callback: <Self::Callbacks as wz_session_core::callbacks::AbiCallbacks>::Reply,
     ) -> Result<usize, Refusal> {
         let opts = opts.clone().with_payload_lent(value.bytes());
         let of = GetOf::Query(&opts);
@@ -1253,7 +1269,7 @@ pub trait SessionEngine:
         ask: GetAsk<'_, '_>,
         links: LinkRestriction,
         token: Option<TokenRef>,
-        callback: ReplyCallback,
+        callback: <Self::Callbacks as wz_session_core::callbacks::AbiCallbacks>::Reply,
     ) -> Result<usize, Refusal> {
         LinksNotHonoured::unless_unrestricted(links)?;
         self.get(ask, token, callback)

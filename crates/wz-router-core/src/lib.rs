@@ -9,7 +9,8 @@
 //! The crate is `no_std`. Without `routing-peer` it holds the face ids alone ([`face`]). The
 //! tables come with `routing-peer` and need an allocator: their maps hash a key a remote chooses
 //! under keys the router holds and a key this node assigns with a fixed hasher ([`hash`]), and the
-//! caller tells them the time as a reading of its own monotonic clock ([`tick`]).
+//! caller tells them the time as a reading of its own monotonic clock ([`tick`]). The gossip of a
+//! peer comes with `gossip`, which needs an allocator too.
 //!
 //! The interceptors a router runs at its faces' boundary come with `interceptors`: the chain a
 //! message passes only when every enforcer admits it, each enforcer with its own `access-*`
@@ -19,10 +20,19 @@
 
 #![cfg_attr(not(test), no_std)]
 
-#[cfg(any(feature = "routing-peer", feature = "interceptor-rules"))]
+#[cfg(any(
+    feature = "routing-peer",
+    feature = "gossip",
+    feature = "interceptor-rules"
+))]
 extern crate alloc;
 
 pub mod face;
+
+// The gossip of a peer: what a new link is told, what a received list changes and passes on, the
+// nodes worth dialling, and the policy a configuration's `scouting/gossip` keys resolve to.
+#[cfg(feature = "gossip")]
+pub mod gossip;
 
 // The hashers of the tables, by who chooses the keys they hash.
 #[cfg(feature = "routing-peer")]

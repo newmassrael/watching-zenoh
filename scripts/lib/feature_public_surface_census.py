@@ -488,11 +488,19 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "`OpenError::ClockRefused`, the session's node clock the open builds from the config's ask "
         "and keeps in the engine's place, which the pico ABI's stampers borrow through the engine "
         "and the crate's own `the_open_builds_the_node_clock_its_config_asks_for_over_the_sessions_zid` "
-        "and `an_open_whose_clock_bound_is_refused_opens_nothing` run",
+        "and `an_open_whose_clock_bound_is_refused_opens_nothing` run; `gossip` gates `GossipAsk`, "
+        "the policy the session gossips under, which the pico ABI's open resolves from the "
+        "config's document and hands the engine, and which the crate's own `tests::gossip` and "
+        "the pico ABI's `coop_gossip_mesh` run between peers that each dial a third; "
+        "`routing-namespace` gates `SessionNamespace`, the routing namespace "
+        "`CoopConfig::namespace` opens a session under (an empty enum of the same name without "
+        "it, so the config names the field in either build), which the crate's own "
+        "`tests::namespace` runs over the simulated world",
         frozenset(
             {
                 "advanced-cache",
                 "app-transport",
+                "gossip",
                 "group",
                 "group-host",
                 "key-set-closed",
@@ -503,6 +511,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "queryable",
                 "raweth",
                 "resource-snapshot",
+                "routing-namespace",
                 "runtime-plan",
                 "scout",
                 "scout-datagram",
@@ -533,10 +542,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
     ),
     "wz-capi-port": (
         "the port between a wz C ABI and its engine: a workspace-internal rlib with no path a C "
-        "program names. Its four features gate `observation`, the one behaviour of the node's "
-        "clock registry, event log, supervisor and resource sampler that the doors of both C ABIs "
-        "call; each function in it is run by this crate's own tests and again through each ABI's "
-        "doors (`wz-capi-pico`'s `observation_links` and `wz-capi-c`'s door tests). "
+        "program names. "
         "`shared-key-ids` gates `wire_on_link` and `interest_on_link`, a key and an Interest's "
         "key as one link's key-wire form names them, which both engines call for each link, this "
         "crate's `link_form_tests` run and the cooperative engine's `shared_key_ids` tests run; "
@@ -554,10 +560,6 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "the Rust API and the advanced subscriber's host make, `key-anchors` names and this "
         "crate's own `tests::an_owned_rest_` run; without it a key has no drop, which "
         "`tests::a_key_holds_no_text_of_its_own_where_no_abi_makes_one` holds. "
-        "`ext-listeners` gates `ext_listeners` and `SessionEngine::ext_listeners`, the "
-        "listener rows a session holds for an extension's listeners, which an engine whose ABI "
-        "hosts the advanced plane holds and this crate's `ext_listeners::tests` run; without it "
-        "the port has no table and no entry for one. "
         "`column-sides` gates `SubscriberSink::Column`, `LivelinessSink::Column` and "
         "`ColumnRoute`, a side subscription whose deliveries are walked through a subscriber's "
         "column by the route its engine's form has, which an engine whose ABI hosts the advanced "
@@ -570,17 +572,12 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "default `os-host` turns it on",
         frozenset(
             {
-                "clock-source",
                 "column-sides",
-                "event-ring",
-                "ext-listeners",
                 "key-anchors",
                 "os-sys",
                 "owned-key-rests",
-                "resource-snapshot",
                 "shared-key-ids",
                 "shared-sinks",
-                "supervision",
             }
         ),
     ),
@@ -1016,6 +1013,12 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "one ring the node writes events into, stamped with the node clock), and `time-base` "
         "(the time base a program supplies, which the tokio runtime's `program-time` re-exports "
         "and the pico ABI's door makes, and which a session's timers then read and wait on). "
+        "With `clock-source` and `event-ring` they gate `observation`, the one behaviour of the "
+        "doors of both C ABIs over the node's clock registry, event log, supervisor and resource "
+        "sampler, with `supervision` (`observation::supervision`) and `resource-snapshot` "
+        "(`observation::snapshot`), the supervisor and the snapshot being the session core's; "
+        "each function in it is run by this crate's own `observation::` tests and again through "
+        "each ABI's doors (`wz-capi-pico`'s `observation_links` and `wz-capi-c`'s door tests). "
         "`host-sync` is the one the crate's tests do not turn on: its one public item is "
         "`timestamp_source`, the module `std` gates, behind a cfg of either, and what it changes "
         "is the wall clock and the lock beneath it, the host's own calls in place of `std`'s, for "
@@ -1029,8 +1032,45 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "event-ring",
                 "host-sync",
                 "pubsub-ts-stack",
+                "resource-snapshot",
+                "supervision",
                 "time-base",
                 "time-hlc",
+            }
+        ),
+    ),
+    "wz-open-plan": (
+        "the reader of a node's configuration document and the open plan it makes, a crate with no "
+        "runtime in it; reached through the tokio runtime's re-exports at the paths it had there "
+        "(`zenoh_config`, `zenoh_config_finding`, `accept_bounds`) and through the tokio "
+        "engine's C ABI crate (`wz-capi-core`: its open plan, session defaults, dial and listen "
+        "phases, and the node's policy and authentication), whose features of the same names "
+        "forward here; it is not a surface the analyzer's diagnostic axis probes. What each "
+        "gates: `zenoh-config` (the document's reader, its findings, the gossip and scouting "
+        "plans), the four interceptor capabilities `access-acl`, `access-downsampling`, "
+        "`access-quota` and `access-qos-overwrite` (their rule types and their part of the "
+        "policy statement), `access-extauth-usrpwd` and `access-extauth-pubkey` (the dictionary "
+        "file and the RSA identity of the authentication statement), `adminspace-core` (the "
+        "first key of upstream's document the reader leaves unhonoured, which the admin space "
+        "reports), `session-defaults` (the publication QoS rules a session applies itself), "
+        "`transport-unicast` (the timeouts left to an accept, the dial phase) and `open-plan` "
+        "(the plan an open runs and the facilities it asks of the system). All but `open-plan` "
+        "are run by this crate's own lane leg of `nondefault-tests-gate.sh` at every feature it "
+        "has; `open-plan`'s modules hold no test of their own and are run through the tokio "
+        "engine's C ABI crate, whose `open-plan` turns it on",
+        frozenset(
+            {
+                "access-acl",
+                "access-downsampling",
+                "access-extauth-pubkey",
+                "access-extauth-usrpwd",
+                "access-qos-overwrite",
+                "access-quota",
+                "adminspace-core",
+                "open-plan",
+                "session-defaults",
+                "transport-unicast",
+                "zenoh-config",
             }
         ),
     ),
@@ -1163,11 +1203,13 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         frozenset({"std"}),
     ),
     "wz-router-core": (
-        "the router's tables, lifted out of the tokio engine: its one non-default feature gates "
-        "every table module at the crate root, which a consumer meets at the paths they had in "
-        "`wz-runtime-tokio`, re-exported there behind that crate's own `routing-peer`. Held to "
+        "the router's tables, lifted out of the tokio engine: `routing-peer` gates every table "
+        "module at the crate root, which a consumer meets at the paths they had in "
+        "`wz-runtime-tokio`, re-exported there behind that crate's own `routing-peer`, and "
+        "`gossip` the crate-root `pub mod gossip`, the sans-I/O gossip core and policy the tokio "
+        "engine's `gossip_plane` re-exports behind its `routing-gossip`. Held to "
         "`AXIS_REACHABLE` below rather than to this sentence",
-        frozenset({"routing-peer"}),
+        frozenset({"routing-peer", "gossip"}),
     ),
     # `wz-runtime-tokio` used to sit here, carrying all 62 of its
     # public-gating features. R2194 put it ON the axis, so its features are
@@ -1899,9 +1941,9 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
     # `std` gates one site, `LinkCause::of_io_error`, a method inside `impl LinkCause`: nested,
     # which the second clause reads off the site, as `wz-runtime-core`'s `alloc` method is.
     "wz-link-cause": frozenset({"std"}),
-    # `routing-peer` gates crate-root `pub mod`s under a simple cfg, the shape the derivation
-    # probes, so the row is excused only while the axis could take it for free.
-    "wz-router-core": frozenset({"routing-peer"}),
+    # `routing-peer` and `gossip` gate crate-root `pub mod`s under a simple cfg, the shape the
+    # derivation probes, so the row is excused only while the axis could take it for free.
+    "wz-router-core": frozenset({"routing-peer", "gossip"}),
     "wz-runtime-zephyr": frozenset({"session-slot"}),
     # The host profile: `session-slot` gates one crate-root `pub mod slot`, and `host-multicast`
     # three crate-root modules, the simple shape the axis names, so the row is excused only while
@@ -2113,6 +2155,10 @@ FAMILY_DIFFERENTIAL_MANIFEST = ROOT / "conformance" / "differential" / "Cargo.to
 # beside the crate root and refuses a re-export, and this crate's door modules are `#[path]` files
 # of the other crate and its view of the core an inline module re-exported at the root, so no
 # predicate above holds the row; the doors themselves are held under `wz-capi-pico`.
+#
+# `wz-open-plan` too, for the reason `wz-node-time` is: who consumes the crate (the tokio
+# runtime's re-exports and the tokio engine's C ABI crate) is a claim no predicate above holds a
+# row to.
 PROSE_ONLY: frozenset[str] = frozenset(
     {
         "wz-capi-core",
@@ -2122,6 +2168,7 @@ PROSE_ONLY: frozenset[str] = frozenset(
         "wz-host-net",
         "wz-ext-pubsub",
         "wz-node-time",
+        "wz-open-plan",
         "wz-platform",
         "wz-tls-mbedtls",
     }

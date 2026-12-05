@@ -429,7 +429,7 @@ mod tests {
                 "demo/**",
                 false,
                 KeyForm::default(),
-                crate::engine::LivelinessRow::new(
+                crate::engine::LivelinessRow::<wz_capi_port::PortCallbacks>::new(
                     WireKey::literal().into_anchor(),
                     LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
                         if sample.kind == LivelinessSampleKind::Delete {

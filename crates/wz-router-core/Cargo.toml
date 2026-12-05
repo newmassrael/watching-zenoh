@@ -31,18 +31,31 @@ path = "src/lib.rs"
 # `routing-peer` names them: the stores keyed by face and by keyexpr, the link-state peers'
 # interest table over the topology graph's types, and the pending-query and pending-interest
 # return tables. They need an allocator and no `std`: their maps are `hashbrown`'s and the
-# persistent ones of the crate, and the caller hands them the time (`tick`).
+# persistent ones of the crate, and the caller hands them the time (`tick`). They read the session
+# core as its default features build it.
 routing-peer = [
     "dep:wz-routing-graph",
     "dep:hashbrown",
     "dep:foldhash",
     "dep:siphasher",
     "dep:wz-session-core",
+    "wz-session-core/default",
     "wz-session-core/codec-declare",
     # The types a face is read and sent through (`face_io`): the session bundle's refusals and
     # the encoded Push.
     "wz-session-core/session-unicast",
     "wz-session-core/codec-push",
+]
+# The gossip of a peer (`gossip`): the sans-I/O core that tells a new link the nodes this one
+# knows and names the nodes worth dialling, and the policy `scouting/gossip` resolves to. It
+# needs an allocator and no `std`, so the cooperative engine runs it as the tokio one does.
+gossip = [
+    "dep:wz-routing-graph",
+    "dep:wz-session-core",
+    "dep:wz-codecs",
+    "dep:log",
+    "wz-session-core/alloc",
+    "wz-session-core/codec-linkstate",
 ]
 # The features of the session core a method of `face_io::FaceIo` is under, so the engine that
 # turns one on asks the method of its face with it.
@@ -113,11 +126,13 @@ access-qos-overwrite = [
 codec-response-final = ["wz-session-core?/codec-response-final"]
 
 [dependencies]
+# The node roles and the sets of them a policy names (`gossip`).
+wz-codecs = { path = "../wz-codecs", default-features = false, optional = true }
+# Why a topology list was not sent (`gossip`).
+log = { version = "0.4", optional = true }
 # The admin space's session row (`adminspace-core`).
 wz-admin = { path = "../wz-admin", default-features = false, optional = true }
-# The link-state peers' ids and the versioned table the interest table is kept in. It still builds
-# with `std` here; its build without `std` comes with the topology graph's own step of the exit
-# (T2b), and this crate needs nothing of it but that.
+# The link-state peers' ids and the versioned table the interest table is kept in.
 wz-routing-graph = { path = "../wz-routing-graph", optional = true }
 # The maps of the tables without `std` (`hash`), with the hasher each kind of key is given.
 hashbrown = { version = "0.15", default-features = false, optional = true }
@@ -125,12 +140,12 @@ hashbrown = { version = "0.15", default-features = false, optional = true }
 foldhash = { version = "0.1", default-features = false, optional = true }
 # std's SipHash-1-3 without `std`, keyed by the router, for a key a remote chooses.
 siphasher = { version = "1", default-features = false, optional = true }
-# The keyexpr matching, the queryable info and the request ids the tables hold.
-wz-session-core = { path = "../wz-session-core", optional = true }
+# The keyexpr matching, the queryable info and the request ids the tables hold. Without its
+# defaults: each feature above names what it reads of the session core, so an engine that takes
+# the gossip alone keeps the session core's features its own.
+wz-session-core = { path = "../wz-session-core", default-features = false, optional = true }
 # The access-control policy engine the enforcer asks (`access-acl`).
 wz-access-control = { path = "../wz-access-control", optional = true }
-# The wire expression a declaration names (`interceptors`).
-wz-codecs = { path = "../wz-codecs", default-features = false, features = ["alloc"], optional = true }
 # The refusal of a QoS extension that cannot be written (`access-qos-overwrite`).
 sce-forge-runtime = { path = "../../vendor/sce/backends/rust/forge-runtime", default-features = false, optional = true }
 

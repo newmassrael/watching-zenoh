@@ -38,11 +38,12 @@ use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_EPARSE, Z_OK};
 /// `z_declare_keyexpr` bound.
 pub(crate) struct KeyexprState {
     pub(crate) keyexpr: String,
-    /// The wire alias id a [`z_declare_keyexpr`] bound to this keyexpr, or
+    /// The wire alias id a `z_declare_keyexpr` bound to this keyexpr, or
     /// `None` for an undeclared view.
     ///
     /// The publish path consults it to choose between an aliased Push — the
     /// bandwidth saving a declaration exists to enable — and a literal one.
+    #[cfg(feature = "engine-tokio")]
     pub(crate) mapping: Option<wz_session_core::wire_id::ExprId>,
 }
 
@@ -51,6 +52,7 @@ impl KeyexprState {
     pub(crate) fn new(keyexpr: String) -> Self {
         Self {
             keyexpr,
+            #[cfg(feature = "engine-tokio")]
             mapping: None,
         }
     }
@@ -64,18 +66,20 @@ impl KeyexprState {
 /// same two things: the state, and a `z_loaned_keyexpr_t` VALUE whose address
 /// they can return. Writing that pair into three declaration-state structs
 /// would be three copies of the bind discipline
-/// ([`crate::sample::SampleMarshal::bind`]'s: never bind before the final
+/// (`crate::sample::SampleMarshal::bind`'s: never bind before the final
 /// address), which is the shape that gets one of them wrong.
 ///
 /// Held by value inside a BOXED declaration state, so the address it hands out
 /// lives exactly as long as the declaration — which is upstream's contract for
 /// these accessors (the borrow is valid while the subscriber / queryable /
 /// querier is).
+#[cfg(feature = "engine-tokio")]
 pub(crate) struct DeclaredKeyexpr {
     state: KeyexprState,
     loaned: z_loaned_keyexpr_t,
 }
 
+#[cfg(feature = "engine-tokio")]
 impl DeclaredKeyexpr {
     /// Build it UNBOUND. [`Self::bind`] must run once the owner is boxed.
     pub(crate) fn new(keyexpr: String) -> Self {
@@ -271,7 +275,7 @@ pub unsafe extern "C" fn z_view_keyexpr_from_substr(
 /// Intersection, not inclusion and not equality: `z_storage.c` uses it to decide
 /// which of its stored keys a wildcard query covers, so `demo/**` must intersect
 /// `demo/a` in BOTH argument orders. Routed through the one matching SSOT
-/// ([`wz_runtime_tokio::keyexpr_match`]) that the reply gate uses, rather than
+/// ([`wz_session_core::keyexpr_match`]) that the reply gate uses, rather than
 /// re-derived.
 ///
 /// # Safety
@@ -287,7 +291,7 @@ pub unsafe extern "C" fn z_keyexpr_intersects(
         else {
             return false;
         };
-        wz_runtime_tokio::keyexpr_match::keyexpr_intersects(a, b)
+        wz_session_core::keyexpr_match::keyexpr_intersects(a, b)
     })
 }
 
@@ -327,15 +331,15 @@ unsafe fn substr(s: *const c_char, len: usize) -> Option<&'static str> {
 /// (1) The dialect: zenoh-c and zenoh-pico produce different canonical forms
 /// for a `$*` inside a wild run, so this crate cannot use the default
 /// (pico) one — see
-/// [`KeyexprDialect`](wz_runtime_tokio::keyexpr_canon::KeyexprDialect).
+/// [`KeyexprDialect`](wz_session_core::keyexpr_canon::KeyexprDialect).
 /// (2) The code: upstream answers `-1` for EVERY canon failure — empty chunk,
 /// reserved character, bare star mid-chunk — where wz's typed errors would
 /// naturally have mapped onto distinct ones. A drop-in that returned `-2`
 /// would break a caller comparing against `Z_EINVAL`.
 fn canonize(text: &str) -> Result<String, ZResult> {
-    wz_runtime_tokio::keyexpr_canon::canonize_keyexpr_in(
+    wz_session_core::keyexpr_canon::canonize_keyexpr_in(
         text,
-        wz_runtime_tokio::keyexpr_canon::KeyexprDialect::ZenohC,
+        wz_session_core::keyexpr_canon::KeyexprDialect::ZenohC,
     )
     .map(|canon| canon.as_str().to_owned())
     .map_err(|_| Z_EINVAL)
@@ -486,7 +490,7 @@ pub unsafe extern "C" fn z_keyexpr_from_substr_autocanonize(
 
 /// `Ok` iff `text` is a key expression: non-empty and CANONICAL.
 ///
-/// The verdict is `wz_runtime_tokio::keyexpr_canon::validate_keyexpr`, the
+/// The verdict is `wz_session_core::keyexpr_canon::validate_keyexpr`, the
 /// one validator the payload-declaration reader and the dissection library's
 /// pattern door ask as well, so the constructors, [`z_keyexpr_is_canon`] and a
 /// declaration cannot disagree about what a key expression is. It replaced
@@ -500,7 +504,7 @@ pub unsafe extern "C" fn z_keyexpr_from_substr_autocanonize(
 /// a keyexpr can be wrong, and a drop-in comparing against it would break on a
 /// finer code.
 fn require_canonical(text: &str) -> Result<(), ZResult> {
-    wz_runtime_tokio::keyexpr_canon::validate_keyexpr(text).map_err(|_| Z_EINVAL)
+    wz_session_core::keyexpr_canon::validate_keyexpr(text).map_err(|_| Z_EINVAL)
 }
 
 /// Canonize a keyexpr IN PLACE (zenoh-c `z_keyexpr_canonize`).
@@ -644,7 +648,7 @@ pub unsafe extern "C" fn z_keyexpr_includes(
         else {
             return false;
         };
-        wz_runtime_tokio::keyexpr_match::keyexpr_includes(a, b)
+        wz_session_core::keyexpr_match::keyexpr_includes(a, b)
     })
 }
 
@@ -831,7 +835,7 @@ pub unsafe extern "C" fn z_keyexpr_loan(
 /// Free an owned keyexpr (zenoh-c `z_keyexpr_drop`).
 ///
 /// Frees the state and gravestones the caller's slot. This does NOT retract a
-/// declaration — [`z_undeclare_keyexpr`] is the session-aware path and is what a
+/// declaration — `z_undeclare_keyexpr` is the session-aware path and is what a
 /// program that declared must call, exactly as upstream splits them.
 ///
 /// # Safety
@@ -988,11 +992,12 @@ pub unsafe extern "C" fn z_view_keyexpr_from_substr_unchecked(
     unsafe { *this_ = z_view_keyexpr_t::alias(text) };
 }
 
-/// The wire alias a [`z_declare_keyexpr`] bound to this keyexpr, or `None` for
+/// The wire alias a `z_declare_keyexpr` bound to this keyexpr, or `None` for
 /// an undeclared view.
 ///
 /// # Safety
 /// `ke` must be null or a valid loaned keyexpr whose handle is live.
+#[cfg(feature = "engine-tokio")]
 pub(crate) unsafe fn keyexpr_mapping(
     ke: *const z_loaned_keyexpr_t,
 ) -> Option<wz_session_core::wire_id::ExprId> {
@@ -1023,6 +1028,7 @@ pub(crate) unsafe fn keyexpr_mapping(
 /// # Safety
 /// `session` must be a valid loaned session; `declared_key_expr` must be valid
 /// and writable; `key_expr` must be null or a valid loaned keyexpr.
+#[cfg(feature = "engine-tokio")]
 #[no_mangle]
 pub unsafe extern "C" fn z_declare_keyexpr(
     session: *const crate::abi::z_loaned_session_t,
@@ -1085,6 +1091,7 @@ pub unsafe extern "C" fn z_declare_keyexpr(
 /// # Safety
 /// `session` must be a valid loaned session; `key_expr` must be null or a
 /// valid, writable moved keyexpr.
+#[cfg(feature = "engine-tokio")]
 #[no_mangle]
 pub unsafe extern "C" fn z_undeclare_keyexpr(
     session: *const crate::abi::z_loaned_session_t,
@@ -1169,6 +1176,7 @@ mod tests {
                 "a view's handle is the mark, not a heap block"
             );
             assert_eq!(keyexpr_str(z_view_keyexpr_loan(&view)), Some("demo/a/b"));
+            #[cfg(feature = "engine-tokio")]
             assert_eq!(keyexpr_mapping(z_view_keyexpr_loan(&view)), None);
             assert!(!z_view_keyexpr_is_empty(&view));
 

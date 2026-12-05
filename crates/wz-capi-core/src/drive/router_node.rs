@@ -382,7 +382,7 @@ impl RouterState {
 pub struct RouterQueryHolder {
     forwarder: std::sync::Weak<RouterForwarder>,
     closed: Arc<AtomicBool>,
-    kept: std::sync::Weak<wz_capi_port::HeldSlab<RouterKept>>,
+    kept: std::sync::Weak<wz_session_core::held_slab::HeldSlab<RouterKept>>,
 }
 
 /// What a node keeps of a query a program keeps past its handler by id: the forwarder's hold of
@@ -427,7 +427,9 @@ impl RouterQueryHolder {
         let Some(held) = forwarder.hold_current_query() else {
             return Ok(None);
         };
-        kept.keep(view.rid, RouterKept { held }).map(Some)
+        kept.keep(view.rid, RouterKept { held })
+            .map(Some)
+            .map_err(|_full| wz_capi_port::Refusal::TableFull)
     }
 }
 

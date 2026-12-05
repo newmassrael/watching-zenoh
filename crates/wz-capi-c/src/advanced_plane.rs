@@ -30,10 +30,10 @@ use wz_ext_pubsub::advanced_publisher::{
     heartbeat_publish_options, AdvancedPublisherError, AdvancedPublisherOptions,
     AdvancedPutOptions, PublisherBlock, PublisherPlan,
 };
-use wz_runtime_tokio::locality::Locality;
-use wz_runtime_tokio::node_clock::NodeHlc;
+use wz_node_time::node_clock::NodeHlc;
 use wz_runtime_tokio::session::{PublishError, PublishOptions};
 use wz_session_core::declare_form::InterestAsk;
+use wz_session_core::locality::Locality;
 use wz_session_core::session_zid::SessionZid;
 
 /// One zenoh-c session, as its advanced publishers declare and send on it.
@@ -122,10 +122,10 @@ impl CPlane {
         // going out on the query's own, by the row of the call. The session is held weakly: the
         // queryable lives in it, and a strong hold would keep it standing through its own
         // declaration.
-        let answer = store.query_handler(wz_runtime_tokio::timestamp_source::wall_clock_ntp64);
+        let answer = store.query_handler(wz_node_time::timestamp_source::wall_clock_ntp64);
         let engine = Arc::downgrade(&self.engine);
         let sink = QueryableSink::shared(
-            move |query: &wz_runtime_tokio::query_sink::QueryRef<'_>, row: QueryRow| {
+            move |query: &wz_session_core::query_sink::QueryRef<'_>, row: QueryRow| {
                 // A session that is gone answers nothing.
                 if let Some(engine) = engine.upgrade() {
                     let _ = engine.answer_query(row, query.keyexpr, &mut |out| answer(query, out));
@@ -419,7 +419,7 @@ impl NodePlane {
             keyexpr,
             false,
             Locality::Any,
-            Box::new(store.query_handler(wz_runtime_tokio::timestamp_source::wall_clock_ntp64)),
+            Box::new(store.query_handler(wz_node_time::timestamp_source::wall_clock_ntp64)),
         );
         NodeCacheQueryable {
             forwarder: self.node.shared_forwarder(),
@@ -621,7 +621,7 @@ mod tests {
     use wz_ext_pubsub::advanced_subscriber::{
         AdvancedSubscriberOptions, EngineSubscriber, HistoryConfig, RecoveryConfig,
     };
-    use wz_runtime_tokio::node_clock::TimestampingEnabled;
+    use wz_node_time::node_clock::TimestampingEnabled;
     use wz_runtime_tokio::runtime_impl::TokioTime;
     use wz_runtime_tokio::session_glue::WhatAmI;
 

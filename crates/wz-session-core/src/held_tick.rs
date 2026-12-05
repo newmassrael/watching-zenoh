@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! A periodic job as an engine that runs it in a task or a thread of its own holds it, and the one
-//! body of its stop ([`crate::Tickers::stop_ticker`]): a stop made while a run is in flight on
-//! another thread returns once that run has ended and the job has been let go of, as an
+//! body of its stop (the engine port's `Tickers::stop_ticker`): a stop made while a run is in
+//! flight on another thread returns once that run has ended and the job has been let go of, as an
 //! undeclaration returns once its callback has been; made inside that run, or inside a delivery of
 //! the session, it returns at once and the run's end lets the job go.
 //!
@@ -15,24 +15,25 @@ use core::ptr::{addr_of_mut, NonNull};
 
 use alloc::sync::Arc;
 
-use crate::Tick;
 use wz_platform::os::{self, Condvar, Mutex};
+
+use crate::callbacks::PeriodicJob;
 
 /// What the runner's word holds while no thread runs the job.
 const NO_RUNNER: usize = 0;
 
 /// A periodic job an engine runs from a task or a thread of its own: run by [`Self::run`],
 /// stopped by [`Self::stop`].
-pub struct HeldTick {
-    state: Mutex<HeldState>,
+pub struct HeldTick<J> {
+    state: Mutex<HeldState<J>>,
     /// Told when the job has been let go of.
     let_go: Condvar,
 }
 
 /// A held job's state, under its lock.
-struct HeldState {
+struct HeldState<J> {
     /// The job: `None` while it runs, its runner holding it, and once it has been let go of.
-    tick: Option<Tick>,
+    tick: Option<J>,
     /// The word of the thread that runs the job now, or [`NO_RUNNER`]. It stays a runner's until
     /// the job the run ends with is let go of, so a stop does not take a job being dropped for one
     /// it may drop itself.
@@ -43,11 +44,11 @@ struct HeldState {
     gone: bool,
 }
 
-impl HeldTick {
+impl<J: PeriodicJob> HeldTick<J> {
     /// `tick`, held to be run and stopped, in a count of its own that an engine's task or thread
     /// shares with the table it stops it from. Its lock and condition are made where they stay, as
-    /// every form of the port's `os` makes them, a kernel's among them.
-    pub fn in_arc(tick: Tick) -> Arc<Self> {
+    /// every form of the platform's `os` makes them, a kernel's among them.
+    pub fn in_arc(tick: J) -> Arc<Self> {
         let place = Arc::<Self>::new_uninit();
         // SAFETY: the count was just made and is the only one, so nothing else reaches its place;
         // `Arc::as_ptr` names the allocation's own place, valid and aligned for a `Self`, never
@@ -69,7 +70,7 @@ impl HeldTick {
     /// `place` is valid for writes of a `Self` and aligned for it, and what it held is overwritten
     /// without being dropped. The held job is not moved from `place` until it is dropped there:
     /// a kernel's lock may point at itself.
-    pub unsafe fn init_in(place: NonNull<Self>, tick: Tick) {
+    pub unsafe fn init_in(place: NonNull<Self>, tick: J) {
         let at = place.as_ptr();
         // SAFETY: the caller's: each part is made once, in the place it stays, through a pointer
         // to it, which lies inside `place` and so is not null.
@@ -169,13 +170,12 @@ impl HeldTick {
     }
 }
 
-// Run on every form of the port's `os`: a kernel's through the image stand-in the tests link.
+// Run on every form of the platform's `os`: a kernel's through the image stand-in the tests link.
 #[cfg(test)]
 mod tests {
     extern crate std;
 
     use super::*;
-    use core::ffi::c_void;
     use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
 
@@ -187,7 +187,7 @@ mod tests {
         running: AtomicBool,
         release: AtomicBool,
         dropped: AtomicBool,
-        held: std::sync::OnceLock<Arc<HeldTick>>,
+        held: std::sync::OnceLock<Arc<HeldTick<SeenJob>>>,
         stops_itself: bool,
     }
 
@@ -204,39 +204,43 @@ mod tests {
         }
     }
 
-    unsafe fn seen_run(context: *mut c_void) -> bool {
-        // SAFETY: the test's static `Seen`.
-        let seen = unsafe { &*context.cast::<Seen>() };
-        seen.runs.fetch_add(1, Ordering::SeqCst);
-        seen.running.store(true, Ordering::SeqCst);
-        while !seen.release.load(Ordering::SeqCst) {
-            std::thread::yield_now();
+    /// `seen`'s job: its call is the test's run, and its drop tells `seen` it was let go of.
+    struct SeenJob(&'static Seen);
+
+    impl PeriodicJob for SeenJob {
+        fn call(&self) -> bool {
+            let seen = self.0;
+            seen.runs.fetch_add(1, Ordering::SeqCst);
+            seen.running.store(true, Ordering::SeqCst);
+            while !seen.release.load(Ordering::SeqCst) {
+                std::thread::yield_now();
+            }
+            if seen.stops_itself {
+                seen.held.get().expect("held before its run").stop(false);
+            }
+            seen.running.store(false, Ordering::SeqCst);
+            true
         }
-        if seen.stops_itself {
-            seen.held.get().expect("held before its run").stop(false);
-        }
-        seen.running.store(false, Ordering::SeqCst);
-        true
     }
 
-    unsafe fn seen_drop(context: *mut c_void) {
-        // SAFETY: as `seen_run`.
-        let seen = unsafe { &*context.cast::<Seen>() };
-        seen.dropped.store(true, Ordering::SeqCst);
+    impl Drop for SeenJob {
+        fn drop(&mut self) {
+            self.0.dropped.store(true, Ordering::SeqCst);
+        }
     }
 
     /// `seen`'s job, held.
-    fn held_over(seen: &'static Seen) -> Arc<HeldTick> {
-        let context = core::ptr::from_ref(seen).cast_mut().cast::<c_void>();
-        // SAFETY: `seen` is static and read through atomics from any thread.
-        let tick = unsafe { Tick::raw(seen_run, context, Some(seen_drop)) };
-        let held = HeldTick::in_arc(tick);
+    fn held_over(seen: &'static Seen) -> Arc<HeldTick<SeenJob>> {
+        let held = HeldTick::in_arc(SeenJob(seen));
         assert!(seen.held.set(Arc::clone(&held)).is_ok());
         held
     }
 
     /// `held` run on a thread of its own, once `seen` has entered the run.
-    fn running(seen: &'static Seen, held: &Arc<HeldTick>) -> std::thread::JoinHandle<bool> {
+    fn running(
+        seen: &'static Seen,
+        held: &Arc<HeldTick<SeenJob>>,
+    ) -> std::thread::JoinHandle<bool> {
         seen.release.store(false, Ordering::SeqCst);
         let runner = {
             let held = Arc::clone(held);

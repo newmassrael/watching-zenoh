@@ -74,6 +74,13 @@ pubsub-timestamp = ["wz-session-core/pubsub-timestamp"]
 # (a simulation, paused or faster or slower than the wall clock). Off, the module is not built.
 # Its pool is the host's lock's, as the event ring's is.
 time-base = []
+# The node's supervisor and the doors of every C ABI that drive it (`observation::supervision`):
+# the machine and the supervisor are the session core's, held process-wide under the host's lock.
+supervision = ["wz-session-core/supervision", "wz-session-core/process-runtime"]
+# The node's resource snapshot and the doors of every C ABI that read it
+# (`observation::snapshot`): the record and the sampler are the session core's, the doors' state
+# is held process-wide under the host's lock.
+resource-snapshot = ["wz-session-core/resource-snapshot"]
 
 [dependencies]
 # The timestamp type, the NTP64 word, the epoch port and (with `codec-push`) the Push the forward

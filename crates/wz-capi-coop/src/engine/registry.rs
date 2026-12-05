@@ -393,7 +393,7 @@ fn admit_to<Abi: EngineCallbacks>(
     answers: GetKind,
     at: usize,
     reply: &wz_session_core::reply_sink::ReplyRef<'_>,
-) -> Option<GetCall> {
+) -> Option<GetCall<Abi::Reply>> {
     match tables.admit_reply(get, answers, at, reply) {
         wz_session_core::session_tables::ReplyAdmitted::Passed(call) => call.map(GetCall::new),
         wz_session_core::session_tables::ReplyAdmitted::Held
@@ -1027,12 +1027,12 @@ impl<Abi: EngineCallbacks> ObserverSinks for CoopSinks<Abi> {
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
     ))]
-    type Declared = WatchObserver;
+    type Declared = WatchObserver<<Abi as wz_session_core::callbacks::AbiCallbacks>::DeclWatch>;
     #[cfg(any(
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
     ))]
-    type Undeclared = WatchObserver;
+    type Undeclared = WatchObserver<<Abi as wz_session_core::callbacks::AbiCallbacks>::DeclWatch>;
     #[cfg(not(any(
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
@@ -1993,7 +1993,7 @@ impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
         &mut self,
         face: HeldFace,
         reply: &wz_session_core::reply_sink::ReplyRef<'_>,
-    ) -> Option<GetCall> {
+    ) -> Option<GetCall<Abi::Reply>> {
         let set = face_set(
             #[cfg(all(test, feature = "std"))]
             &mut self.state.delivery.counts,
@@ -2025,7 +2025,7 @@ impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
     pub(super) fn admit_local_reply(
         &mut self,
         reply: &wz_session_core::reply_sink::ReplyRef<'_>,
-    ) -> Option<GetCall> {
+    ) -> Option<GetCall<Abi::Reply>> {
         if !self.state.gets.admits_key(reply) {
             return None;
         }
@@ -2159,7 +2159,7 @@ impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
         face: HeldFace,
         interest_id: u64,
         reply: &wz_session_core::reply_sink::ReplyRef<'_>,
-    ) -> Option<GetCall> {
+    ) -> Option<GetCall<Abi::Reply>> {
         face_set(
             #[cfg(all(test, feature = "std"))]
             &mut self.state.delivery.counts,
@@ -2305,14 +2305,13 @@ pub(super) mod test_faces {
     ))]
     fn watches_beside(
         _: &RoundDelivery<wz_capi_port::PortCallbacks>,
-    ) -> crate::engine::DeclWatchesOf {
+    ) -> wz_session_core::placed::Placed<
+        crate::engine::decl_watch::DeclWatches<wz_capi_port::DeclWatchSink>,
+    > {
+        type Watches = crate::engine::decl_watch::DeclWatches<wz_capi_port::DeclWatchSink>;
         let limits = wz_session_core::limits::SessionLimits::defaults();
-        let rows = crate::engine::decl_watch::DeclWatches::rows(&limits)
-            .expect("the defaults admit the build's watches");
-        let at = core::ptr::NonNull::from(crate::engine::decl_watch::DeclWatches::leaked(
-            rows,
-            limits.max_keyexpr_bytes(),
-        ));
+        let rows = Watches::rows(&limits).expect("the defaults admit the build's watches");
+        let at = core::ptr::NonNull::from(Watches::leaked(rows, limits.max_keyexpr_bytes()));
         // SAFETY: the watches were made whole in a block that is never given back, and this owner
         // is the one that drops them.
         unsafe { wz_session_core::placed::Placed::written_at(at, |_| {}) }
@@ -2331,7 +2330,7 @@ pub(super) mod test_faces {
     ))]
     fn watches_beside(
         _: &RoundDelivery<wz_capi_port::PortCallbacks>,
-    ) -> crate::engine::DeclWatchesOf {
+    ) -> crate::engine::NoDeclWatches {
         crate::engine::NoDeclWatches
     }
 
@@ -3342,7 +3341,7 @@ mod tests {
                 "demo/**",
                 false,
                 KeyForm::default(),
-                crate::engine::LivelinessRow::new(
+                crate::engine::LivelinessRow::<wz_capi_port::PortCallbacks>::new(
                     WireKey::literal().into_anchor(),
                     LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
                         if sample.kind == LivelinessSampleKind::Delete {
@@ -3526,13 +3525,15 @@ mod tests {
         put_in(&mut held.state, 0, DIAL_FACE);
         Dispatch::over(&mut held.state)
             .hear_decl_link(|| panic!("CONTROL: no watch is held, so no peer is read"));
-        let sink = wz_capi_port::DeclWatchSink::shared(|_: wz_capi_port::DeclWatchEvent<'_>| {});
+        let sink = wz_capi_port::DeclWatchSink::shared(
+            |_: wz_session_core::decl_watch::DeclWatchEvent<'_>| {},
+        );
         held.state
             .decl_watches
             .add(
                 &mut *held.state.app,
-                wz_capi_port::DeclPlane::Subscribers,
-                wz_capi_port::DeclWatchKey::default(),
+                wz_session_core::decl_watch::DeclPlane::Subscribers,
+                wz_session_core::decl_watch::DeclWatchKey::default(),
                 &held.state.keys,
                 sink,
             )

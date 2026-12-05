@@ -46,8 +46,7 @@
 //! (`keyexpr::retraction_names_key`).
 
 use wz_capi_port::{
-    EntityRow, FilterId, FilterPlane, FilteredPut, FilteredRequest, InterestRule, MatchingSink,
-    Refusal,
+    EntityRow, FilterId, FilterPlane, FilteredPut, FilteredRequest, InterestRule, Refusal,
 };
 use wz_session_core::WhatAmI;
 
@@ -239,7 +238,7 @@ impl WriteFilter {
     pub(crate) fn declare_matching_listener(
         &self,
         engine: &EngineHold,
-        sink: MatchingSink,
+        sink: crate::session::Matching,
     ) -> Result<EntityRow, Refusal> {
         engine.declare_filter_matching_listener(self.id, sink)
     }

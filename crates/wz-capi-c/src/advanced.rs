@@ -91,9 +91,9 @@ use crate::session::{not_a_registry, session_handle, SessionHandle};
 use crate::sub::{state_handle, z_subscriber_options_t, CClosure, SubscriberHolder};
 use crate::zid::{z_id_t, Z_ID_SIZE};
 
-use wz_capi_core::faces::{SharedSession, WireKey};
+use wz_capi_core::faces::SharedSession;
 use wz_capi_core::listeners::ListenerSet;
-use wz_capi_port::{EntityOrder, LivelinessSink, Refusal};
+use wz_capi_port::{EntityOrder, LivelinessSink, Refusal, WireKey};
 use wz_ext_pubsub::advanced_subscriber::{Delivery, EngineSubscriber, HostError};
 
 /// `true` when this build targets a zenoh-c compiled WITH
@@ -775,7 +775,7 @@ pub unsafe extern "C" fn ze_declare_advanced_publisher(
         // The same outbound canon gate every declare in this crate hoists: the
         // per-face declare is best-effort, so a per-face reject would be
         // swallowed and the call would report success for a dead SSOT entry.
-        if wz_runtime_tokio::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
+        if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
             return Z_EINVAL;
         }
         // A heartbeat mode with a ZERO period is a publisher that would beacon in
@@ -941,7 +941,7 @@ pub unsafe extern "C" fn ze_internal_advanced_publisher_null(
 /// This advanced publisher's GLOBAL ENTITY ID (zenoh-c
 /// `ze_advanced_publisher_id`).
 ///
-/// Through the shared [`z_entity_global_id_t::for_entity`] constructor, like the
+/// Through the shared [`z_entity_global_id_t::for_entity_of`] constructor, like the
 /// four base-plane accessors.
 ///
 /// # Safety
@@ -1536,7 +1536,7 @@ unsafe fn declare_subscriber_state(
         return Err(unsafe { not_a_registry(session) });
     };
     let ke = ke.to_owned();
-    if wz_runtime_tokio::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
+    if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
         return Err(Z_EINVAL);
     }
     let miss: MissSlot = Arc::new(ListenerSet::new());
@@ -2427,11 +2427,11 @@ mod tests {
         assert_eq!(cache.max_samples, 4);
         assert_eq!(
             cache.replies_config.congestion_control,
-            wz_runtime_tokio::qos::CongestionControl::Block
+            wz_session_core::qos::CongestionControl::Block
         );
         assert_eq!(
             cache.replies_config.priority,
-            wz_runtime_tokio::qos::Priority::RealTime
+            wz_session_core::qos::Priority::RealTime
         );
         assert!(cache.replies_config.is_express);
     }

@@ -221,7 +221,7 @@ enum ChunkBacking {
     /// buffers of one payload that are alive in this process are counted by it, and a
     /// received buffer is writable only while it is the only one (R3058).
     Received {
-        bytes: wz_runtime_tokio::RxBytes,
+        bytes: wz_session_core::link::RxBytes,
         holders: Arc<()>,
     },
 }
@@ -5370,7 +5370,7 @@ mod received_chunk_tests {
     use crate::abi::z_moved_bytes_t;
     use crate::bytes::{z_bytes_drop, z_bytes_loan, z_bytes_loan_mut, Payload};
     use std::sync::atomic::{AtomicBool, Ordering};
-    use wz_runtime_tokio::{RxBytes, RxStorage, ShmChunkView};
+    use wz_session_core::link::{RxBytes, RxStorage, ShmChunkView};
 
     /// A received chunk of shared memory, as far as the C side can tell. The bytes are
     /// never written through the pointer it hands out; the tests compare the pointer.

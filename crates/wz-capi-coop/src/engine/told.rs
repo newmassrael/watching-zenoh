@@ -19,6 +19,11 @@ use super::*;
 use wz_session_core::face::{EndNames, EndpointId, LinkTexts, NumberedRow, RowTexts, TextId};
 use wz_session_core::face_plane::{Announced, UntoldChange};
 
+use core::ffi::c_void;
+use core::mem::ManuallyDrop;
+use wz_capi_port::lodge::{Lent, Strong};
+use wz_session_core::face::RowGathering;
+
 /// The texts the rows of the session's faces name, as the session holds them: the names of a
 /// face's link's ends, which its record keeps ([`EndNames`]), and the endpoints of the groups the
 /// config lists, as written, which a member's row names by its group's row of the list and the
@@ -374,6 +379,162 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .count()
         };
         full_for_untold(faces.faces().count(), untold, self.engine.config.max_faces)
+    }
+}
+
+/// A watcher of the faces' snapshots told through the session's watch of rows, in a place of its
+/// own: the rows of each face gathered into its snapshot ([`RowGathering`]) under a lock made
+/// where it lies, since a row is told from whichever thread hands the faces out, and the watcher
+/// the snapshot is handed to at the face's last row.
+pub(super) struct SnapshotsOfRows {
+    gathering: Mutex<RowGathering>,
+    sink: FaceEventSink,
+}
+
+impl SnapshotsOfRows {
+    /// The watch of rows `sink` is told the snapshots of the faces through, gathered in `place`,
+    /// which its holder lent and gets back with the last copy of the watch.
+    pub(super) fn sink_in(sink: FaceEventSink, place: Lent<Self>) -> FaceRowSink {
+        let make = |at: NonNull<Self>| {
+            let at = at.as_ptr();
+            // SAFETY: the place is the lent one's, valid for one `Self` and never moved while it is
+            // counted; each field is written once through a pointer to it, not null as it is
+            // inside the place.
+            unsafe {
+                addr_of_mut!((*at).sink).write(sink);
+                wz_platform::os::mutex_in(
+                    NonNull::new_unchecked(addr_of_mut!((*at).gathering)),
+                    |gathering| gathering.write(RowGathering::default()),
+                );
+            }
+        };
+        // SAFETY: `make` writes both fields of the value in the place it is handed.
+        let count = unsafe { Strong::lodge_at(place, make) };
+        // SAFETY: `into_raw` gives up a count of a lodging, never null, to the sink; the value is
+        // reached from any thread through its lock and its sink, and stands while a count of it is
+        // held; the three functions tell it, take a count and let one go.
+        unsafe {
+            FaceRowSink::counted(
+                NonNull::new_unchecked(Strong::into_raw(count)),
+                tell_snapshots,
+                retain_snapshots,
+                release_snapshots,
+            )
+        }
+    }
+
+    fn row(&self, kind: FaceEventKind, told: &NumberedRow) {
+        let whole = self.gathering.lock().row(told);
+        // Handed on with the gathering let go of: the watcher may reach back into the session,
+        // whose next face's rows would wait on it.
+        if let Some(face) = whole {
+            self.sink.tell(kind, &face);
+        }
+    }
+}
+
+/// Tell the gathering lodged at `raw` a row.
+///
+/// # Safety
+/// `raw` names a lodging of a [`SnapshotsOfRows`] of which the caller holds a count for the call.
+unsafe fn tell_snapshots(raw: *const c_void, kind: FaceEventKind, told: &NumberedRow) {
+    // SAFETY: the caller's count holds the value.
+    unsafe { Strong::<SnapshotsOfRows>::value_of(raw) }.row(kind, told);
+}
+
+/// Take one more count of the gathering lodged at `raw`, given up to the copy that asked.
+///
+/// # Safety
+/// As [`tell_snapshots`].
+unsafe fn retain_snapshots(raw: *const c_void) {
+    // SAFETY: the caller's count, borrowed and not let go of here, holds the lodging.
+    let held = ManuallyDrop::new(unsafe { Strong::<SnapshotsOfRows>::from_raw(raw.cast_mut()) });
+    let _ = Strong::into_raw((*held).clone());
+}
+
+/// Let go of one count of the gathering lodged at `raw`.
+///
+/// # Safety
+/// `raw` is a count of a [`SnapshotsOfRows`]'s lodging that the caller gives up, once.
+unsafe fn release_snapshots(raw: *mut c_void) {
+    // SAFETY: the caller's.
+    drop(unsafe { Strong::<SnapshotsOfRows>::from_raw(raw) });
+}
+
+#[cfg(test)]
+mod snapshot_tests {
+    use super::*;
+    use alloc::sync::Arc;
+    use wz_session_core::face::LinkSnapshot;
+
+    /// A face of one TCP link.
+    fn one_link_face(first: u8) -> FaceSnapshot {
+        FaceSnapshot {
+            zid: [first; 16],
+            whatami: 1,
+            is_qos: false,
+            is_multicast: false,
+            is_shm: false,
+            links: alloc::vec![LinkSnapshot::unicast("tcp/a0", "tcp/b", None, 1500)],
+        }
+    }
+
+    /// The snapshots of the faces whose rows a watch of rows is told are handed to its watcher,
+    /// each once at its last row. Turned red by a gathering that hands a face on before its last
+    /// row, or never.
+    #[test]
+    fn a_watch_of_rows_tells_its_watcher_the_faces_the_rows_make() {
+        let told: Arc<Mutex<alloc::vec::Vec<(FaceEventKind, u8, usize)>>> =
+            Arc::new(Mutex::new(alloc::vec::Vec::new()));
+        let into = Arc::clone(&told);
+        let by_row = SnapshotsOfRows::sink_in(
+            FaceEventSink::of_arc(Arc::new(move |kind: FaceEventKind, face: &FaceSnapshot| {
+                into.lock().push((kind, face.zid[0], face.links.len()));
+            })),
+            Lent::try_boxed().expect("the test's heap"),
+        );
+        let mut two = one_link_face(3);
+        two.links
+            .push(LinkSnapshot::unicast("tcp/a1", "tcp/b", None, 1500));
+        for (kind, face) in [
+            (FaceEventKind::Up, two),
+            (FaceEventKind::Down, one_link_face(4)),
+        ] {
+            FaceLinkRow::each_of_snapshot(&face, |row, texts| {
+                by_row.tell(kind, &NumberedRow { at: 0, row, texts });
+            });
+        }
+        assert_eq!(
+            *told.lock(),
+            [(FaceEventKind::Up, 3, 2), (FaceEventKind::Down, 4, 1)]
+        );
+    }
+
+    /// The gathering is one watcher however many copies of its sink the plane takes: the watcher
+    /// of snapshots it hands on to is let go of with the last of them, not before. Turned red by a
+    /// copy that takes no count of the gathering, which lets the watcher go with the first drop.
+    #[test]
+    fn a_gathering_is_let_go_of_with_the_last_copy_of_its_sink() {
+        let held = Arc::new(());
+        let in_watcher = Arc::clone(&held);
+        let by_row = SnapshotsOfRows::sink_in(
+            FaceEventSink::of_arc(Arc::new(move |_: FaceEventKind, _: &FaceSnapshot| {
+                let _ = Arc::strong_count(&in_watcher);
+            })),
+            Lent::try_boxed().expect("the test's heap"),
+        );
+        let copy = by_row.clone();
+        drop(by_row);
+        assert_eq!(
+            Arc::strong_count(&held),
+            2,
+            "a copy still holds the gathering"
+        );
+        FaceLinkRow::each_of_snapshot(&one_link_face(6), |row, texts| {
+            copy.tell(FaceEventKind::Up, &NumberedRow { at: 0, row, texts });
+        });
+        drop(copy);
+        assert_eq!(Arc::strong_count(&held), 1, "the last copy let it go");
     }
 }
 

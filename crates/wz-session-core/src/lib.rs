@@ -201,6 +201,11 @@ pub mod bounded;
 // Unconditional, like [`bounded`].
 pub mod key_arena;
 
+// The key an object outside the session's lock keeps (a block of the key arena, or a copy of its
+// own), and the one door an engine offers it for holding, sharing and letting go of a block.
+#[cfg(feature = "alloc")]
+pub mod held_key;
+
 // The column and the keys of the on-use storage policy ([`bounded::OnUse`]): a table's rows taken
 // from the allocator at its first value, all at once, and a key an allocation of its own counted
 // against the session's key budget. Gated on `alloc`, whose allocator it takes them from.
@@ -500,6 +505,30 @@ pub mod reply_sink;
 // scalar. First step of the declare model-B migration; the registry
 // generic-over-sink rewrites land in the apply sub-rounds.
 pub mod decl_sink;
+
+// What a declaration watch is told and the key it is narrowed to: one vocabulary for every ABI
+// that hands a program the peers' declarations.
+pub mod decl_watch;
+
+// The listener rows a session holds for an extension (the advanced subscriber's sample-miss
+// listeners), keyed by their owner and walked without reading the event.
+#[cfg(feature = "ext-listeners")]
+pub mod ext_listeners;
+
+// The set of a program's listeners declared on one entity of a C ABI, each removed by the id it
+// was given, called with the set unlocked.
+#[cfg(feature = "listener-sets")]
+pub mod listener_set;
+
+// The queries an engine whose runtime holds a kept query as a value of its own keeps past their
+// callbacks, each under a row of its own whose turn moves as it is let go of.
+#[cfg(feature = "held-slab")]
+pub mod held_slab;
+
+// A periodic job as an engine that runs it in a task or a thread of its own holds it, and the one
+// body of its stop.
+#[cfg(feature = "held-tick")]
+pub mod held_tick;
 
 // R311y442 — the zenoh SELECTOR-PARAMETER dialect (`;` list separator, `=`
 // field separator, the bare `_anyke` reply-keyexpr flag) as ONE definition for

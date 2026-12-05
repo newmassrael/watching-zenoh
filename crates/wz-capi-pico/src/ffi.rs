@@ -222,7 +222,7 @@ impl<C> CClosure<C> {
     }
 
     /// The closure's context, C function and C drop, for a holder that runs the drop itself (an
-    /// engine's row, `wz_capi_port::SubscriberSink::c`): this value no longer drops it. Taken
+    /// engine's row, `crate::pubsub::subscriber_sink`): this value no longer drops it. Taken
     /// from a closure counted in no owner, as that holder tells none.
     pub(crate) fn into_c_parts(
         self,
