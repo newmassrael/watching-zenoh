@@ -544,7 +544,7 @@ pub unsafe extern "C" fn z_liveliness_get_options_default(this_: *mut z_liveline
 ///
 /// The request is a CURRENT liveliness `Interest`, each live token comes back as
 /// a `Declare(DeclToken)` and the snapshot ends with one `DeclFinal`. wz models
-/// that with [`wz_runtime_tokio::session::Session::liveliness_get`], whose
+/// that as the engine's get of the tokens, whose
 /// application surface is already reply-shaped — which is why this maps onto the
 /// same `z_owned_closure_reply_t` and the same `crate::get::fire_reply` marshal
 /// `z_get` uses, rather than a parallel one.
