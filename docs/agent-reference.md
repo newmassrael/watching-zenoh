@@ -48,7 +48,7 @@ git config core.hooksPath .githooks
   main's one writer (0p), the schema pin (1), no pending ABI record on main (1b)
   and the SSOT (2) (owner, 2026-12-05: local verification and a landing each
   within five minutes, every other check on hosted CI on each push to main; the
-  former default gates 2b, 2c, 2f, 2c2 and 2c3 run only in the extended sweep). The owner's
+  opt-in extended sweep that ran the rest locally was deleted). The owner's
   2026-09-23 instruction supersedes the accumulated local-sweep requirements:
   **slow checks belong in hosted CI**, even when they only parse source files.
   One push spent over 16 minutes in static checks; the previous full hook took
@@ -113,11 +113,11 @@ git config core.hooksPath .githooks
   vocabulary, home paths, identities) over what they add
   (`scripts/lib/push-refs.sh`); the repository's own gates judge the candidate
   after the integrator has put it on the tip. bx writes no installation's path
-  into the queue's public log (bx RFC 0024, 4.3a). A red previous run is
-  acknowledged by a row in `docs/hosted-red-acks.md` that the pushed range
-  adds, naming the run (`scripts/lib/hosted_red_ack.py`); `--ack-red` and
-  `WZ_ACK_RED` are gone, since a verdict that depends on the pusher's
-  environment cannot be reproduced by a queue integrator.
+  into the queue's public log (bx RFC 0024, 4.3a). The previous hosted run's
+  verdict holds no push back (owner, 2026-12-05): a red there is paid as a
+  round of its own. `--ack-red` and `WZ_ACK_RED` are gone, since a verdict
+  that depends on the pusher's environment cannot be reproduced by a queue
+  integrator.
 
   The integrator's clone has to be a directory named `watching-zenoh`, hold the
   six submodules (`validate-workspace` fails without `vendor/`), read the
@@ -128,43 +128,23 @@ git config core.hooksPath .githooks
   server's rule admits only the integrator's identity to `main` (RFC 4.12, the
   owner's step), the marker is the only thing that keeps a second writer out.
 
-  Mandatory gates remain: the one writer of main (0p), confidential vocabulary, home
-  paths and identities (0/0b/0c), schema and tool pins (1), workspace SSOT
-  validation (2), the claim-scoped proof audit (2b), and the previous hosted
-  verdict (2c, without waiting for a running job). The owner's 2026-10-27
-  decision keeps beside them only the cheap checks that refuse often, judged by
-  how often `docs/hosted-red-acks.md` names them: the upstream-citation form
-  gate (2f, about 11s), the doc-link lane C0d (2c2, about 5s), and the
-  count-guard oracle in its build-free mode (2c3, item 898, about 2s). The
-  store-reason and prose-feature gates, C0e, C0f, the count-guard and
-  build-evidence lints and the region gate moved to hosted CI (the extended
-  sweep runs them as gate 2c2x). The count-guard oracle row works like this:
-  `guarded_count_gate.py --cached-only` selects the guards the push range
-  reaches and judges them against the per-clone measurement cache. A cached
-  count that disagrees with its declared number REFUSES the push (a known wrong
-  number); a reached guard with no measurement for this tree prints one
-  DEFERRED line, naming the count and the command that measures them, and the
-  push proceeds (hosted CI judges it); an oracle that cannot run or read
-  refuses, since that says nothing about any count. `scripts/lib/hook_default_region_gate.py`
-  holds the list of checks above the boundary, with each check's measured
-  seconds, and the checks that stay hosted on purpose (Layer U, which seldom
-  refuses, and the count-guard builds, whose cold measurement was 473s for one
-  guard). The default hook exits after these checks.
+  The hook's gates are the one writer of main (0p), the queue's refs (0q),
+  confidential vocabulary, home paths and identities (0/0b/0b2/0c), the schema
+  and tool pins (1), no pending ABI record on main (1b) and workspace SSOT
+  validation (2). Every other check runs on hosted CI on each push to main
+  (owner, 2026-12-05); the opt-in extended sweep that ran them below a policy
+  boundary was deleted as a second copy of hosted CI.
+  `scripts/lib/hook_default_region_gate.py` holds the list: the checks every
+  push runs, with each one's measured seconds, the checks left to hosted CI with
+  the `run-ci.sh` lane each is left to, and a refusal of any switch
+  (`WZ_PREPUSH_...`) that would bring a local sweep back.
 
-  The remaining static gates, feature tests/census, Layer 0, changed-crate
-  tests and documentation checks, reduced-feature checks, clippy and workspace
-  builds are **deferred to hosted CI**. Deferral is printed and is not a local
-  passing result. Verify the change's focused behavior during development;
-  do not repeat a broad CI sweep just because a push is about to happen.
-
-  To explicitly request the preserved extended local sweep, use
-  `WZ_PREPUSH_EXTENDED=1 bash scripts/land.sh`: before it submits, `land.sh`
-  runs the hook over `origin/main..HEAD` as a branch push would be judged, with
-  the sweep on, and submits nothing when it refuses. The integrator's verdict
-  does not see the variable. This does not bypass mandatory checks. Count-guard builds remain separately opt-in with
-  `WZ_PREPUSH_COUNT_GUARD=1` inside that extended sweep. The scripts and hosted
-  lane assertions are unchanged; hosted failures are diagnosed next round.
-  Run `bash scripts/run-ci.sh` manually when a full local CI run is wanted.
+  The static gates, feature tests and census, Layer 0, changed-crate tests,
+  documentation checks, reduced-feature checks, clippy and workspace builds run
+  on hosted CI. Verify the change's focused behavior during development; do not
+  repeat a broad CI sweep just because a push is about to happen.
+  `bash scripts/verify-once.sh` re-runs a lane on demand, and
+  `bash scripts/run-ci.sh` runs the whole local CI.
 
 - **Development speed first** (owner, 2026-10-09). Verification is batched,
   not repeated per item. A worker on one item verifies only that item: its
@@ -211,13 +191,12 @@ or more independent gates, except the lanes in its shrinking `BASELINE`.
 
 **Soft jobs and steps.** A `continue-on-error` job or step, or a step whose
 command ends `|| echo "::warning::..."`, concludes `success` whatever it did,
-so gate 2c never reads it; for a soft STEP the jobs API says `success` too and
+so a reader of run verdicts never sees it; for a soft STEP the jobs API says `success` too and
 only the job log holds the verdict. Every such site has an entry in
 `deploy/soft_jobs.json`: why it is soft, the condition that makes it a gate,
 `promote_after_green`, `allowed_consecutive_red`, and an expiry at most 90
 days after its date, moved only by a renewal that says why. `python3
-scripts/lib/soft_job_gate.py --check` (Layer C0, and gate 2z of the extended
-sweep) refuses a site with no entry, an entry with no site, a lapsed entry and
+scripts/lib/soft_job_gate.py --check` (Layer C0) refuses a site with no entry, an entry with no site, a lapsed entry and
 a malformed one. The hosted half belongs to the first move of a round, beside
 the previous run's jobs, and to the preflight before a landing:
 
@@ -231,7 +210,7 @@ It prints each soft site's reading per matrix row, newest run first, and exits
 (and while it recovers from that, until it has the greens that would promote
 it); it prints `promote:` with the edit when a site has earned its gate, and
 exits 3 (NOT-MEASURED, never a pass) when gh, the network or a log cannot be
-read. It is not part of gate 2c, which refuses a push: a soft site that breaks
+read. It refuses no push: a soft site that breaks
 its promise is a debt to pay as its own round, not a reason the fix for some
 other red cannot land.
 

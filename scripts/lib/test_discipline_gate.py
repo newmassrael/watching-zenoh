@@ -14,10 +14,10 @@ ledger entry.
 
 These three checks lived INLINE in `run-ci.sh`'s `layer_c0_test_discipline`,
 as a bash loop and a Python heredoc. Every other check in that layer is a
-`scripts/lib` module, and that difference is what let the red through. The push
-hook's gate 2z runs a DERIVED population, `round_fed_gate_reach.py`, of modules
-that enumerate the tracked corpus. A heredoc is not a module, so the derivation
-could not contain it, and this layer is not runnable green on a developer
+`scripts/lib` module, and that difference is what let the red through.
+`round_fed_gate_reach.py` DERIVES a population of modules that enumerate the
+tracked corpus and holds each to a lane that runs it. A heredoc is not a module,
+so the derivation could not contain it, and this layer is not runnable green on a developer
 machine. R2581 added two `zenohd` storage legs whose fn names carried no skip
 token. Nothing local graded them, hosted C0 was already dead on an earlier red
 that hid this one, and after that red was repaired the hosted run redded in C0

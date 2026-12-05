@@ -91,8 +91,8 @@ guards were SELECTED (`wz-session-core ... --lib reassembly`, `wz-runtime-tokio
 What the measurement found instead is that the oracle's answer was never asked
 for. Selecting a guard is free; MEASURING it is one cargo build per feature
 set. 4 guards cost 492 s cold and 146 s warm on this tree, 74 guards cost ~25
-minutes on R2708's push, and for that reason the hook prints the count and
-defers the run (`WZ_PREPUSH_COUNT_GUARD`). A gate whose verdict costs more than
+minutes on R2708's push, and for that reason the hook printed the count and
+deferred the run behind a switch of its own. A gate whose verdict costs more than
 the push is a gate nobody runs, so a moved count reached origin three times
 while the selection was right every time.
 

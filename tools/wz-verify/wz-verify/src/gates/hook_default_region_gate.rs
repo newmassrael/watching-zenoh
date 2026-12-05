@@ -3,9 +3,9 @@
 
 //! `hook-default-region`: what an ordinary push runs, as a list that can fail.
 //!
-//! The port of `scripts/lib/hook_default_region_gate.py`, whose docstring states the policy
-//! boundary of `.githooks/pre-push`, the checks that must sit above it, the ones that stay
-//! hosted, and how the hook's text is read. Its output is that script's, byte for byte.
+//! The port of `scripts/lib/hook_default_region_gate.py`, whose docstring states the checks
+//! every push through `.githooks/pre-push` must run, the ones that stay hosted, and how the
+//! hook's text is read. Its output is that script's, byte for byte.
 //!
 //! Deliberate differences:
 //!
@@ -28,13 +28,8 @@ use wz_corpus::shell;
 
 const HOOK_REL: &str = ".githooks/pre-push";
 
-/// The line that ends the ordinary push.
-static BOUNDARY: LazyLock<Re> = LazyLock::new(|| {
-    Re::new(
-        r#"^\s*if \[\[ "\$\{WZ_PREPUSH_EXTENDED:-0\}" != "1" \]\]; then\s*$"#,
-        pyre::NONE,
-    )
-});
+/// A switch of a local sweep, read on a code line (the hook's policy boundary until 2026-12-05).
+static OPT_IN: LazyLock<Re> = LazyLock::new(|| Re::new(r"\bWZ_PREPUSH_[A-Z_]+\b", pyre::NONE));
 /// A command whose exit status is thrown away.
 static DISCARDS_RC: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"\|\|\s*(true|:)(\s|;|$)", pyre::NONE));
@@ -84,15 +79,14 @@ const REQUIRED: &[Required] = &[
 /// The reason shared by the rows the owner's 2026-10-27 decision moved off the ordinary push.
 const SELDOM: &str = "owner decision 2026-10-27: the push hook keeps only the checks that refuse \
                       often, and this one is named by at most five rows of \
-                      docs/hosted-red-acks.md; hosted Layer C0 runs it, and the hook's extended \
-                      sweep (gate 2c2x) runs it locally";
+                      docs/hosted-red-acks.md; hosted CI runs it";
 
 /// The reason shared by the rows the owner's 2026-12-05 decision moved off the ordinary push,
 /// which had stayed on it because they refused often.
 const HOSTED: &str = "owner decision 2026-12-05: local verification and a landing each finish \
                       within five minutes, and every check but the publication, pin and SSOT \
                       gates is judged by hosted CI on each push to main, a red there paid as a \
-                      round of its own; the hook's extended sweep still runs it locally";
+                      round of its own";
 
 const DEFERRED: &[Deferred] = &[
     Deferred {
@@ -169,8 +163,7 @@ const DEFERRED: &[Deferred] = &[
     Deferred {
         needle: "scripts/lib/hook_default_region_gate.py",
         why: "this gate grades the hook's TEXT, so only a change to the hook can move its \
-              verdict; hosted Layer C0 runs it on every push, and the hook's extended sweep runs \
-              it locally (owner decision 2026-10-27)",
+              verdict; hosted Layer C0 runs it on every push (owner decision 2026-10-27)",
         lane: Some("C0"),
         runs: "hook_default_region_gate.py",
     },
@@ -264,27 +257,8 @@ fn is_inert_message(text: &str) -> bool {
     MESSAGE.match_(py::strip(text)).is_some() && !CHAINS.is_match(text)
 }
 
-/// `(default, extended)` around the single policy boundary, or the problem.
-fn split_regions(lines: &[Line]) -> Result<(&[Line], &[Line]), String> {
-    let hits: Vec<usize> = lines
-        .iter()
-        .enumerate()
-        .filter(|(_, (_, text))| BOUNDARY.match_(text).is_some())
-        .map(|(i, _)| i)
-        .collect();
-    if hits.len() != 1 {
-        return Err(format!(
-            "the hook has {} policy boundary line(s) matching \x60if [[ \"${{WZ_PREPUSH_EXTENDED:-0}}\" \
-             != \"1\" ]]; then\x60, wanted exactly 1: the split between an ordinary push and the \
-             extended sweep is this gate's subject, so a hook it cannot split has not been graded",
-            hits.len()
-        ));
-    }
-    Ok(lines.split_at(hits[0]))
-}
-
-fn on_one_line(region: &[Line], needles: &[&str]) -> bool {
-    region
+fn on_one_line(lines: &[Line], needles: &[&str]) -> bool {
+    lines
         .iter()
         .any(|(_, text)| needles.iter().all(|n| text.contains(n)))
 }
@@ -292,35 +266,31 @@ fn on_one_line(region: &[Line], needles: &[&str]) -> bool {
 /// Every finding for a hook's text; empty means it holds.
 fn grade(src: &str) -> Vec<String> {
     let lines = code_lines(src);
-    let (default, extended) = match split_regions(&lines) {
-        Ok(regions) => regions,
-        Err(problem) => return vec![problem],
-    };
-    if default.is_empty() {
-        return vec!["the default region is empty: nothing runs on an ordinary push".to_string()];
+    if lines.is_empty() {
+        return vec!["the hook has no code: nothing runs on a push".to_string()];
     }
     let mut findings = Vec::new();
-    for req in REQUIRED {
-        if on_one_line(default, req.needles) {
-            continue;
-        }
-        let what = req.needles.join(" ");
-        if on_one_line(extended, req.needles) {
+    for (no, text) in &lines {
+        if let Some(switch) = OPT_IN.search(text) {
             findings.push(format!(
-                "\x60{what}\x60 runs only AFTER the policy boundary, i.e. only when \
-                 WZ_PREPUSH_EXTENDED=1 is set. That is the shape that let seven hosted runs go \
-                 red: the hook names the check and no ordinary push runs it. ({})",
-                req.why
+                "line {no}: \x60{}\x60 switches on a local sweep, the region the owner decision \
+                 of 2026-12-05 deleted: a check that is not a row here runs on hosted CI, and a \
+                 copy of it behind a switch is one no ordinary push runs",
+                switch.whole()
             ));
-        } else {
+        }
+    }
+    for req in REQUIRED {
+        if !on_one_line(&lines, req.needles) {
             findings.push(format!(
-                "\x60{what}\x60 is not in the hook at all. ({})",
+                "\x60{}\x60 is not in the hook at all. ({})",
+                req.needles.join(" "),
                 req.why
             ));
         }
     }
     for d in DEFERRED {
-        if on_one_line(default, &[d.needle]) {
+        if on_one_line(&lines, &[d.needle]) {
             findings.push(format!(
                 "\x60{}\x60 runs on an ordinary push, but this gate records it as deferred: {}. \
                  Either the deferral is stale or the call does not belong here.",
@@ -329,7 +299,7 @@ fn grade(src: &str) -> Vec<String> {
         }
     }
     for (needle, companions, why) in FORBIDDEN_UNLESS {
-        for (no, text) in default {
+        for (no, text) in &lines {
             if text.contains(needle) && !companions.iter().any(|c| text.contains(c)) {
                 let spelled: Vec<String> =
                     companions.iter().map(|c| format!("\x60{c}\x60")).collect();
@@ -341,7 +311,7 @@ fn grade(src: &str) -> Vec<String> {
         }
     }
     for req in REQUIRED.iter().filter(|r| r.judges) {
-        for (no, text) in default {
+        for (no, text) in &lines {
             if req.needles.iter().all(|n| text.contains(n)) && DISCARDS_RC.is_match(text) {
                 findings.push(format!(
                     "line {no}: \x60{}\x60 has its exit status discarded (\x60|| true\x60): the row \
@@ -435,7 +405,7 @@ fn hosted_count() -> usize {
 }
 
 fn table(report: &mut Report) {
-    report.out("hook-default-region: checks an ORDINARY push (no WZ_PREPUSH_EXTENDED) must run");
+    report.out("hook-default-region: checks every push must run");
     for r in REQUIRED {
         report.out(format!(
             "  RUNS      {:<62} {}s",
@@ -462,7 +432,7 @@ fn check(src: &str, hosted: Vec<String>) -> Report {
         return report;
     }
     report.out(format!(
-        "hook-default-region: OK -- {} check(s) sit above the policy boundary of {HOOK_REL}, {} \
+        "hook-default-region: OK -- {} check(s) run on every push through {HOOK_REL}, {} \
          deferral(s) are still deferred, {} check(s) left to hosted lanes run there",
         REQUIRED.len(),
         DEFERRED.len(),
@@ -471,16 +441,16 @@ fn check(src: &str, hosted: Vec<String>) -> Report {
     report
 }
 
-/// A hook-shaped text: `default_cmds`, the boundary, `extended_cmds`.
-fn fixture_hook(default_cmds: &[String], extended_cmds: &[String], boundary: usize) -> String {
+/// A hook-shaped text: `cmds`, then `swept` behind the old switch of a local sweep.
+fn fixture_hook(cmds: &[String], swept: Option<&[String]>) -> String {
     let mut parts: Vec<String> = vec!["#!/usr/bin/env bash".into(), "set -euo pipefail".into()];
-    parts.extend(default_cmds.iter().cloned());
-    for _ in 0..boundary {
+    parts.extend(cmds.iter().cloned());
+    if let Some(swept) = swept {
         parts.push(r#"if [[ "${WZ_PREPUSH_EXTENDED:-0}" != "1" ]]; then"#.into());
         parts.push("    exit 0".into());
         parts.push("fi".into());
+        parts.extend(swept.iter().cloned());
     }
-    parts.extend(extended_cmds.iter().cloned());
     format!("{}\n", parts.join("\n"))
 }
 
@@ -547,46 +517,52 @@ fn rows() -> Vec<Row> {
     echoed.extend(every[moved + 1..].iter().cloned());
     vec![
         (
-            "every required check above the boundary",
-            fixture_hook(&every, &[], 1),
+            "every required check in the hook",
+            fixture_hook(&every, None),
             0,
             "",
         ),
         (
             "the same checks, one command wrapped across lines by a backslash",
-            fixture_hook(&wrapped, &[], 1),
+            fixture_hook(&wrapped, None),
             0,
             "",
         ),
         (
-            "a check named only in the extended sweep: the 2026-10-09 shape",
-            fixture_hook(&without_moved, &[every[moved].clone()], 1),
+            "a check named only behind the switch of a local sweep: the 2026-10-09 shape",
+            fixture_hook(&without_moved, Some(&[every[moved].clone()])),
             1,
-            "AFTER the policy boundary",
+            "switches on a local sweep",
+        ),
+        (
+            "a local sweep switched on after every required check",
+            fixture_hook(
+                &every,
+                Some(&["bash scripts/run-ci.sh --layer C0".to_string()]),
+            ),
+            1,
+            "\x60WZ_PREPUSH_EXTENDED\x60 switches on a local sweep",
         ),
         (
             "a check absent from the hook altogether",
-            fixture_hook(&without_moved, &[], 1),
+            fixture_hook(&without_moved, None),
             1,
             "not in the hook at all",
         ),
         (
-            "a check present only as a comment above the boundary",
-            fixture_hook(&commented, &[], 1),
+            "a check present only as a comment",
+            fixture_hook(&commented, None),
             1,
             "not in the hook at all",
         ),
         (
-            "a hook with no policy boundary",
-            format!("{}\n", every.join("\n")),
-            1,
-            "0 policy boundary",
-        ),
-        (
-            "a hook with two policy boundaries",
-            fixture_hook(&every, &[], 2),
-            1,
-            "2 policy boundary",
+            "a switch of a local sweep named only in a message is not one",
+            fixture_hook(
+                &with(&every, "echo \"the sweep was WZ_PREPUSH_EXTENDED=1\""),
+                None,
+            ),
+            0,
+            "",
         ),
         (
             "the count gate run in full on an ordinary push",
@@ -595,8 +571,7 @@ fn rows() -> Vec<Row> {
                     &every,
                     "python3 scripts/lib/guarded_count_gate.py --range a..b",
                 ),
-                &[],
-                1,
+                None,
             ),
             1,
             "without \x60--count-only\x60",
@@ -608,8 +583,7 @@ fn rows() -> Vec<Row> {
                     &every,
                     "python3 scripts/lib/guarded_count_gate.py --range a..b --cached-only",
                 ),
-                &[],
-                1,
+                None,
             ),
             1,
             "records it as deferred",
@@ -621,8 +595,7 @@ fn rows() -> Vec<Row> {
                     &every,
                     "python3 scripts/lib/guarded_count_gate.py --range a..b",
                 ),
-                &[],
-                1,
+                None,
             ),
             1,
             "without \x60--count-only\x60 or \x60--cached-only\x60",
@@ -634,15 +607,14 @@ fn rows() -> Vec<Row> {
                     &every,
                     "echo \"measure now: python3 scripts/lib/guarded_count_gate.py --range a..b\"",
                 ),
-                &[],
-                1,
+                None,
             ),
             0,
             "",
         ),
         (
             "an echo naming a required check does not stand in for running it",
-            fixture_hook(&echoed, &[], 1),
+            fixture_hook(&echoed, None),
             1,
             "not in the hook at all",
         ),
@@ -653,8 +625,7 @@ fn rows() -> Vec<Row> {
                     &every,
                     "echo x | python3 scripts/lib/guarded_count_gate.py --range a..b",
                 ),
-                &[],
-                1,
+                None,
             ),
             1,
             "without \x60--count-only\x60 or \x60--cached-only\x60",
@@ -666,15 +637,14 @@ fn rows() -> Vec<Row> {
                     &without_home,
                     "if ! wz_home_path_range 'pre-push' \"$range\" || true; then",
                 ),
-                &[],
-                1,
+                None,
             ),
             1,
             "exit status discarded",
         ),
         (
             "a deferred check that has crept into the ordinary push",
-            fixture_hook(&with(&every, "bash scripts/run-ci.sh --layer U"), &[], 1),
+            fixture_hook(&with(&every, "bash scripts/run-ci.sh --layer U"), None),
             1,
             "records it as deferred",
         ),
@@ -840,13 +810,13 @@ fn selftest() -> Report {
     }
     report.out(
         "hook-default-region: selftest passed -- a hook holding every row is green (also with a \
-         command wrapped by a backslash); a row only below the boundary, absent, or only in a \
-         comment is red and the first is named as the extended-only shape; no boundary and two \
-         boundaries are red; the count gate without --count-only/--cached-only, a judging row \
-         with its exit status discarded, and a deferred check in the ordinary region, the count \
-         gate's build-free spelling among them, are red; an echo naming a command neither \
-         satisfies nor trips a row; a check left to a hosted lane that is unregistered, unwired \
-         or does not run it, or still run by the pre-commit hook it left, is red",
+         command wrapped by a backslash); a row only behind the switch of a local sweep, absent, \
+         or only in a comment is red, and so is a switch of a local sweep on any code line; the \
+         count gate without --count-only/--cached-only, a judging row with its exit status \
+         discarded, and a deferred check in the hook, the count gate's build-free spelling among \
+         them, are red; an echo naming a command neither satisfies nor trips a row; a check left \
+         to a hosted lane that is unregistered, unwired or does not run it, or still run by the \
+         pre-commit hook it left, is red",
     );
     report
 }
@@ -944,22 +914,22 @@ mod tests {
     }
 
     #[test]
-    fn hook_default_region_every_row_above_the_boundary_is_green() {
-        holds("every required check above the boundary");
+    fn hook_default_region_every_row_in_the_hook_is_green() {
+        holds("every required check in the hook");
         holds("the same checks, one command wrapped across lines by a backslash");
     }
 
     #[test]
-    fn hook_default_region_a_row_below_absent_or_commented_is_red() {
-        holds("a check named only in the extended sweep: the 2026-10-09 shape");
+    fn hook_default_region_a_row_swept_absent_or_commented_is_red() {
+        holds("a check named only behind the switch of a local sweep: the 2026-10-09 shape");
         holds("a check absent from the hook altogether");
-        holds("a check present only as a comment above the boundary");
+        holds("a check present only as a comment");
     }
 
     #[test]
-    fn hook_default_region_needs_exactly_one_boundary() {
-        holds("a hook with no policy boundary");
-        holds("a hook with two policy boundaries");
+    fn hook_default_region_refuses_a_switch_of_a_local_sweep() {
+        holds("a local sweep switched on after every required check");
+        holds("a switch of a local sweep named only in a message is not one");
     }
 
     #[test]
@@ -986,7 +956,7 @@ mod tests {
     fn hook_default_region_selftest_passes_and_prints_its_table() {
         assert_eq!(rows().len(), 15);
         assert_eq!(selftest().code, 0);
-        let report = check(&fixture_hook(&every_required(), &[], 1), Vec::new());
+        let report = check(&fixture_hook(&every_required(), None), Vec::new());
         assert_eq!(report.code, 0);
         let lines: Vec<&str> = report.stdout.lines().collect();
         assert_eq!(lines.len(), 1 + REQUIRED.len() + DEFERRED.len() + 1);
@@ -999,12 +969,11 @@ mod tests {
         );
         assert_eq!(
             lines[16],
-            "hook-default-region: OK -- 2 check(s) sit above the policy boundary of \
-             .githooks/pre-push, 13 deferral(s) are still deferred, 13 check(s) left to hosted \
-             lanes run there"
+            "hook-default-region: OK -- 2 check(s) run on every push through .githooks/pre-push, \
+             13 deferral(s) are still deferred, 13 check(s) left to hosted lanes run there"
         );
         let refused = check(
-            &fixture_hook(&every_required(), &[], 1),
+            &fixture_hook(&every_required(), None),
             vec!["cannot read what hosted CI runs: x".to_string()],
         );
         assert_eq!(refused.code, 1);

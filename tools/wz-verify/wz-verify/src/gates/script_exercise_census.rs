@@ -80,8 +80,8 @@ const DECLARED: &[(&str, &str, &str)] = &[
     ),
     (
         "scripts/gc-build-artifacts.sh",
-        "garbage collection of a build host's target directory; the pre-push hook runs its installed-toolchain mode where cargo-sweep is present",
-        "runs on a push through the pre-push hook, and by hand around a full run-ci.sh",
+        "garbage collection of a build host's target directory, which changes the machine and grades nothing",
+        "run by hand around a full run-ci.sh",
     ),
     (
         "scripts/host-bench/heap_sites.py",
@@ -125,8 +125,8 @@ const DECLARED: &[(&str, &str, &str)] = &[
     ),
     (
         "scripts/lib/previous-run-gate.sh",
-        "reads the previous hosted run's verdict; the pre-push hook sources it (gate 2c)",
-        "runs on every push through the pre-push hook",
+        "reads the previous hosted run's verdict, which the pre-push hook's gate 2c sourced until the owner decision of 2026-12-05 left a red to be paid as a round of its own; no hook or lane reads it now",
+        "sourced by hand in a shell at a clone's root to read that verdict",
     ),
     (
         "scripts/lib/schema-pin-gate.sh",
@@ -137,11 +137,6 @@ const DECLARED: &[(&str, &str, &str)] = &[
         "scripts/lib/test_build_size.sh",
         "measures one crate's test build into a fresh target directory, before and after a merge of its test executables",
         "run by hand on one host around a merge_tests.py move",
-    ),
-    (
-        "scripts/lib/workspace-check-gate.sh",
-        "the workspace type-check of the pre-push hook; the lanes build the crates themselves",
-        "runs on every push through the pre-push hook",
     ),
     (
         "scripts/measure-link-policies.sh",
