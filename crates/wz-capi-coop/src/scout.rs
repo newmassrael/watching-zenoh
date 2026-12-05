@@ -437,6 +437,9 @@ impl<F: FnMut(&ScoutedHello) -> bool> HelloRecord for Handing<'_, F> {
     }
 }
 
+#[cfg(feature = "scout-responder")]
+pub mod responder;
+
 // The tests run responders on threads of `std`.
 #[cfg(all(test, feature = "std", unix))]
 mod tests;

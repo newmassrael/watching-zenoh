@@ -463,7 +463,10 @@ impl<'a> Plan<'a> {
     /// What a scouting window's group socket binds: the group itself where the platform lets a
     /// socket be bound to one. Windows binds the IPv4 wildcard whatever the family, as upstream's
     /// scouting socket does there.
-    #[cfg(all(feature = "scout-group-socket", feature = "host-multicast"))]
+    #[cfg(all(
+        any(feature = "scout-group-socket", feature = "scout-responder"),
+        feature = "host-multicast"
+    ))]
     fn scout_bind_addr(&self, port: u16) -> SocketAddr {
         if cfg!(unix) {
             self.peer(port)
@@ -826,6 +829,43 @@ pub fn bind_scout_group<S: MulticastSocket>(
         Loopback::OsDefault,
         None,
     )?;
+    bound.socket.make_nonblocking()?;
+    Ok(bound)
+}
+
+/// The socket a scouting responder hears `group` on `port` by: bound as a window's group socket
+/// is bound, and an IPv4 group joined besides on each IPv4 address of `interfaces`, as zenoh's
+/// responder socket is joined on every interface it scouts on
+/// (`zenoh/src/net/runtime/orchestrator.rs` @ `match socket.join_multicast_v4(&addr, iface_addr) {`).
+/// A join refused is passed over with a warning, as zenoh warns and goes on; an IPv6 group is
+/// joined once on the system's interface and a refusal fails the bind, as zenoh's
+/// (`match socket.join_multicast_v6(&addr, 0) {`). An address of the other family joins nothing.
+/// Non-blocking, as zenoh's is.
+#[cfg(all(feature = "scout-responder", feature = "host-multicast"))]
+pub fn bind_responder_group<S: MulticastSocket>(
+    group: IpAddr,
+    port: u16,
+    interfaces: &[IpAddr],
+) -> Result<Bound<S>, S::Error> {
+    let plan = Plan::unpinned(group);
+    let bound = joined_on::<S>(
+        &plan,
+        plan.scout_bind_addr(port),
+        true,
+        Loopback::OsDefault,
+        None,
+    )?;
+    if group.is_ipv4() {
+        for iface in interfaces.iter().filter_map(|iface| v4_of(*iface)) {
+            if let Err(e) = bound.socket.join_group(group, GroupInterface::V4(iface)) {
+                wz_session_core::diag_warn!(
+                    "wz: unable to join multicast group {} on interface {}: {e:?}",
+                    AddrText(group),
+                    AddrText(IpAddr::V4(iface))
+                );
+            }
+        }
+    }
     bound.socket.make_nonblocking()?;
     Ok(bound)
 }
@@ -2125,6 +2165,28 @@ mod tests {
             ),
             Err(MulticastError::Plan(PlanError::IfaceFamily))
         ));
+    }
+
+    /// A responder's group socket is bound on its group and goes on past an interface it cannot
+    /// join, one no interface holds and one of the other family alike, and reads nothing yet
+    /// without blocking. Turned red by a refused join that fails the bind, or a socket that
+    /// blocks.
+    #[cfg(feature = "scout-responder")]
+    #[test]
+    fn a_responders_group_socket_goes_on_past_an_interface_it_cannot_join() {
+        let bound = bind_responder_group::<PosixUdpSocket>(
+            IpAddr::V4(GROUP),
+            0,
+            &[
+                IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)),
+                IpAddr::V6(Ipv6Addr::LOCALHOST),
+            ],
+        )
+        .expect("the group socket binds");
+        assert_eq!(bound.peer.ip(), IpAddr::V4(GROUP));
+        assert_eq!(bound.socket.local().ip(), IpAddr::V4(GROUP));
+        let mut buffer = [0u8; 8];
+        assert!(matches!(bound.socket.try_recv(&mut buffer), Ok(None)));
     }
 
     /// An IPv6 asker is bound to the IPv6 wildcard, leaves by the index of the interface that

@@ -5668,6 +5668,8 @@ mod replay;
 mod shared_key_ids;
 // The simulated world the unit tests of a session step through: an in-memory network, a clock
 // the test moves and a router stand-in on the test's own thread.
+#[cfg(all(feature = "scout-responder", feature = "listen"))]
+mod scout_responder;
 mod sim;
 #[cfg(feature = "liveliness-get")]
 mod snapshot;
