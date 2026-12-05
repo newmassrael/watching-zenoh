@@ -54,11 +54,13 @@ bytes, so writing twice changes nothing.
 
 from __future__ import annotations
 
+import argparse
 import base64
 import hashlib
 import pathlib
 import re
 import struct
+import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -884,44 +886,63 @@ def selftest() -> int:
     if table != {"a": ["wz-capi-pico/a"], "b": ["wz-capi-pico/c"]} or len(forwarding_findings(table)) != 1:
         print(f"fuzz_seeds: FAIL -- the [features] reader read {table}", file=sys.stderr)
         return 1
+    # Red if a mode reads another's words, or a run given the wrong number of words is not refused.
+    def mode(*words: str) -> tuple[int, str]:
+        done = subprocess.run([sys.executable, __file__, *words], capture_output=True, text=True, check=False)
+        return done.returncode, done.stdout
+    reader, read = next(iter(READS_CORPUS_OF.items()))
+    alone = next(t for t in TARGETS if t not in READS_CORPUS_OF)
+    got = [mode("--reads", reader), mode("--reads", alone), mode("--reads")[0], mode("--targets", reader)[0],
+           mode(reader)[0], mode("--reads", "no-such-target")[0]]
+    if got != [(0, f"{read}\n"), (0, ""), 2, 2, 2, 2]:
+        print(f"fuzz_seeds: FAIL -- the modes answered {got}", file=sys.stderr)
+        return 1
     print("fuzz_seeds: selftest OK")
     return 0
 
 
-def main(argv: list[str]) -> int:
-    if argv == ["--targets"]:
-        print("\n".join(TARGETS))
-        return 0
-    if argv == ["--packages"]:
-        print("\n".join(f"{target} {PACKAGES.get(target, DEFAULT_PACKAGE)}" for target in TARGETS))
-        return 0
-    if argv == ["--selftest"]:
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--targets", action="store_true", help="print the targets, one a line")
+    mode.add_argument("--packages", action="store_true", help="print each target and its package")
+    mode.add_argument("--reads", action="store_true", help="print the target whose corpus TARGET also reads")
+    mode.add_argument("--features-of", action="store_true", help="print the features PACKAGE is built with")
+    mode.add_argument("--resolved-packages", action="store_true", help="print the packages resolved")
+    mode.add_argument("--selftest", action="store_true", help="check every target writes seeds")
+    ap.add_argument("words", nargs="*", metavar="WORD", help="TARGET, PACKAGE, or TARGET OUT-DIR")
+    args = ap.parse_args()
+    reads = 1 if args.reads or args.features_of else 2 if not (
+        args.targets or args.packages or args.resolved_packages or args.selftest) else 0
+    if len(args.words) != reads:
+        ap.error(f"this mode takes {reads} word(s), not {len(args.words)}")
+    # One chain: a run given one mode reaches that mode's branch alone.
+    if args.selftest:
         return selftest()
-    if argv == ["--resolved-packages"]:
+    elif args.targets:
+        print("\n".join(TARGETS))
+    elif args.packages:
+        print("\n".join(f"{target} {PACKAGES.get(target, DEFAULT_PACKAGE)}" for target in TARGETS))
+    elif args.resolved_packages:
         print("\n".join(RESOLVED_PACKAGES))
-        return 0
-    if len(argv) == 2 and argv[0] == "--features-of":
+    elif args.features_of:
         try:
-            print(features_of(argv[1]))
+            print(features_of(args.words[0]))
         except (FeatureError, OSError) as error:
-            print(f"fuzz_seeds: the features of {argv[1]} did not resolve: {error}", file=sys.stderr)
+            print(f"fuzz_seeds: the features of {args.words[0]} did not resolve: {error}", file=sys.stderr)
             return 1
-        return 0
-    if len(argv) == 2 and argv[0] == "--reads":
-        if argv[1] not in TARGETS:
-            print(f"fuzz_seeds: no target `{argv[1]}`", file=sys.stderr)
+    elif args.reads:
+        if args.words[0] not in TARGETS:
+            print(f"fuzz_seeds: no target `{args.words[0]}`", file=sys.stderr)
             return 2
-        other = READS_CORPUS_OF.get(argv[1])
+        other = READS_CORPUS_OF.get(args.words[0])
         if other is not None:
             print(other)
-        return 0
-    if len(argv) != 2:
-        print(__doc__, file=sys.stderr)
-        return 2
-    written = write(argv[0], pathlib.Path(argv[1]))
-    print(f"fuzz_seeds: {argv[0]}: {written} new seed(s) in {argv[1]}")
+    else:
+        written = write(args.words[0], pathlib.Path(args.words[1]))
+        print(f"fuzz_seeds: {args.words[0]}: {written} new seed(s) in {args.words[1]}")
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(main())
