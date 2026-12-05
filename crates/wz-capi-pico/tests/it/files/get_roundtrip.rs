@@ -64,11 +64,12 @@ use wz_capi_pico::{
     z_config_loan_mut, z_config_move, z_declare_queryable, z_get, z_get_options_default,
     z_get_options_t, z_loaned_bytes_t, z_loaned_query_t, z_loaned_reply_t, z_open,
     z_owned_closure_query_t, z_owned_closure_reply_t, z_owned_config_t, z_owned_query_t,
-    z_owned_queryable_t, z_owned_session_t, z_owned_slice_t, z_query_clone, z_query_drop,
-    z_query_keyexpr, z_query_move, z_query_reply, z_queryable_move, z_reply_is_ok, z_reply_ok,
-    z_sample_kind, z_sample_payload, z_session_drop, z_session_loan, z_session_move, z_slice_data,
-    z_slice_drop, z_slice_len, z_slice_loan, z_slice_move, z_undeclare_queryable, zp_config_insert,
-    Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_OK, Z_SAMPLE_KIND_PUT,
+    z_owned_queryable_t, z_owned_session_t, z_owned_slice_t, z_query_clone,
+    z_query_consolidation_none, z_query_drop, z_query_keyexpr, z_query_move, z_query_reply,
+    z_queryable_move, z_reply_is_ok, z_reply_ok, z_sample_kind, z_sample_payload, z_session_drop,
+    z_session_loan, z_session_move, z_slice_data, z_slice_drop, z_slice_len, z_slice_loan,
+    z_slice_move, z_undeclare_queryable, zp_config_insert, Z_CONFIG_CONNECT_KEY,
+    Z_CONFIG_LISTEN_KEY, Z_OK, Z_SAMPLE_KIND_PUT,
 };
 
 const KEYEXPR: &str = "demo/g";
@@ -244,6 +245,9 @@ unsafe fn issue_get_returning(
 
     let mut opts: z_get_options_t = std::mem::zeroed();
     z_get_options_default(&mut opts);
+    // Every far end answers on the queried key, and pico's default consolidation keeps one reply
+    // of each key: a get across two faces would be handed one reply of the two made for it.
+    opts.consolidation = z_query_consolidation_none();
     opts.timeout_ms = timeout_ms;
 
     let rc = z_get(

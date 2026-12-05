@@ -32,8 +32,9 @@ use wz_session_core::session_init_params::WAIT_BEFORE_CLOSE_US;
 
 use wz_capi_pico::{
     z_bytes_copy_from_buf, z_bytes_to_slice, z_close, z_closure_sample, z_config_default,
-    z_config_loan_mut, z_config_move, z_declare_subscriber, z_loaned_bytes_t, z_loaned_sample_t,
-    z_open, z_owned_config_t, z_owned_session_t, z_owned_slice_t, z_owned_subscriber_t, z_put,
+    z_config_loan_mut, z_config_move, z_congestion_control_t, z_declare_subscriber,
+    z_loaned_bytes_t, z_loaned_sample_t, z_open, z_owned_config_t, z_owned_session_t,
+    z_owned_slice_t, z_owned_subscriber_t, z_put, z_put_options_default, z_put_options_t,
     z_sample_payload, z_session_drop, z_session_loan, z_session_loan_mut, z_session_move,
     z_slice_data, z_slice_drop, z_slice_len, z_slice_loan, z_slice_move, z_undeclare_subscriber,
     z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t, zp_config_insert,
@@ -73,6 +74,11 @@ const _: () = {
     assert!(STALL_TRIGGER_BYTES != TAIL_BYTES && CALIBRATION_BYTES != TAIL_BYTES);
     assert!(STALL_TRIGGER_BYTES != CALIBRATION_BYTES);
 };
+
+/// zenoh-pico's `Z_CONGESTION_CONTROL_BLOCK`, the tails' congestion control. A put's default is
+/// `Z_CONGESTION_CONTROL_DROP`, whose `Z_OK` promises no delivery while the link is full: a tail
+/// dropped as it was put would be counted as one the close discarded.
+const CONGESTION_BLOCK: z_congestion_control_t = 1;
 
 /// The put whose delivery makes the acceptor stop reading.
 ///
@@ -386,11 +392,14 @@ fn a_put_immediately_before_z_close_is_drained_not_discarded() {
                 z_bytes_copy_from_buf(&mut bytes, tail.as_ptr(), tail.len()),
                 Z_OK
             );
+            let mut options: z_put_options_t = std::mem::zeroed();
+            z_put_options_default(&mut options);
+            options.congestion_control = CONGESTION_BLOCK;
             z_put(
                 z_session_loan(&session),
                 z_view_keyexpr_loan(&ke),
                 wz_capi_pico::z_bytes_move(&mut bytes),
-                std::ptr::null(),
+                &options,
             )
         };
         assert_eq!(

@@ -1320,8 +1320,7 @@ const OPEN_FRAME: Plan = Plan::laid(&Counts {
 });
 
 /// The entities of `sessions` sessions under `limits` that lie in the process pools, every other
-/// count none: each session's declared keys, and on the tokio engine every entity of a session,
-/// as the cooperative engine holds the rest in each session's own arena. Each count is as many as
+/// count none: each session's declared keys, as each session holds the rest in its own arena. Each count is as many as
 /// `limits` admit within the build's value of the limit, the bound itself where it holds one.
 const fn pooled_entities(limits: &SessionLimits, sessions: usize) -> Result<Counts, Unplanned> {
     let entities = Counts {
@@ -1580,8 +1579,7 @@ pub(crate) fn plan_of(stated: &Counts) -> Result<Plan, Unplanned> {
 
 /// Lay `plan` out over the memory at `base` and hold it as the reservation, with `sessions`
 /// sessions open at once, unless one is held already: then the memory is not touched, and is let
-/// go as `origin` says. On the tokio engine the sessions are the plan's slots of handles; on the
-/// cooperative engine they hold its table of engines to that many rows
+/// go as `origin` says. The sessions hold the engine's table to that many rows
 /// (`wz_capi_coop::RowClaim::hold_to`), which a heap with no room for them refuses, the memory
 /// let go the same way.
 ///
@@ -1689,14 +1687,6 @@ fn kept(pool: usize) -> Option<usize> {
         .then_some(pool)
 }
 
-/// The pool of the tokio engine's sessions, or none on the cooperative engine, whose sessions lie
-/// in their own arenas.
-#[cfg(any(test, feature = "object-pool"))]
-const SESSION_POOL: usize = {
-    let pool = POOLS;
-    pool
-};
-
 /// The pool of gets, or none in a build without them.
 #[cfg(any(test, feature = "object-pool"))]
 const GET_POOL: usize = {
@@ -1737,7 +1727,8 @@ const ADVANCED_POOLS: [usize; 2] = {
 #[cfg(any(test, feature = "object-pool"))]
 pub(crate) fn pool_of_kind(number: usize) -> Result<usize, KindNotReported> {
     let pool = match number {
-        0 => SESSION_POOL,
+        // A session lies in its own arena, in no pool.
+        0 => POOLS,
         6 => Kind::Sample as usize,
         7 => REPLY_POOL,
         8 => QUERY_POOL,
@@ -1772,10 +1763,9 @@ pub(crate) fn kind_report(number: usize) -> Result<ClassReport, KindNotReported>
     }))
 }
 
-/// Give the pools up, and on the cooperative engine the count of sessions they were reserved with,
-/// unless they hold an object or a session is open: `false` then, and both are kept. A session of
-/// the cooperative engine holds a row of its engine's table and no slot of the pools, so its row is
-/// asked (`wz_capi_coop::RowClaim::let_go_of_count`), as the tokio engine's handle's slot is.
+/// Give the pools up, and the count of sessions they were reserved with, unless they hold an object
+/// or a session is open: `false` then, and both are kept. A session holds a row of its engine's
+/// table and no slot of the pools, so its row is asked (`wz_capi_coop::RowClaim::let_go_of_count`).
 #[cfg(feature = "object-pool")]
 pub(crate) fn release() -> bool {
     let (released, kept) = RESERVED.with(|reserved| {
