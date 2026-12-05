@@ -1445,25 +1445,12 @@ pub mod observer;
 #[cfg(any(feature = "transport-unicast", feature = "transport-multicast"))]
 pub mod session;
 
-// R4b — the §5.16 pubkey transport-auth method (`PubKeyMethod`, mutual RSA
-// challenge-response, the wz mirror of zenoh `auth/pubkey.rs`). AP-only +
-// std-gated because the `rsa` crate requires std — unlike usrpwd, which lives
-// in the no_std session kernel. The `AuthMethod` trait + dispatch + ZBuf codec
-// stay in `wz-session-core`; this is the concrete impl where its crypto dep
-// mandates. Gated on `access-extauth-pubkey`.
+// The RSA identity a node's document names (`keypair_from_config`), decoded into the key
+// the pubkey method is built with. The method and its shared accepted-key set are
+// `wz-auth`'s (`wz_auth::pubkey`); this is where the document's reader and that crate
+// meet in this runtime. Gated on `access-extauth-pubkey`.
 #[cfg(feature = "access-extauth-pubkey")]
-pub mod extauth_pubkey;
-
-// R2627 — the SHARED pubkey accepted-key store (`PubKeyLookup`) and the RSA
-// identity loader (`keypair_from_config`), the wz analogues of zenoh's
-// `RwLock<AuthPubKey>` and `AuthPubKey::from_config`. It carries runtime
-// `add_pubkey` / `del_pubkey` / `disable` and the inline-PEM / PEM-file load,
-// the two residuals that kept `access-extauth-pubkey` PARTIAL. Split from the
-// wire method for the reason `extauth_usrpwd_store` is: a lock and a filesystem
-// belong here, not in the code that encodes a handshake. Gated on
-// `access-extauth-pubkey`.
-#[cfg(feature = "access-extauth-pubkey")]
-pub mod extauth_pubkey_store;
+pub mod extauth_pubkey_identity;
 
 // R2567 — the SHARED usrpwd credential store (`UsrPwdStore`), the wz analogue
 // of zenoh's `RwLock<AuthUsrPwd>`. It carries runtime `add_user` / `del_user`
@@ -1473,13 +1460,6 @@ pub mod extauth_pubkey_store;
 // on `access-extauth-usrpwd`.
 #[cfg(feature = "access-extauth-usrpwd")]
 pub mod extauth_usrpwd_store;
-
-/// R4b — re-export the `rsa` crate the pubkey method is built against: a
-/// `PubKeyMethod`'s constructors take `RsaPrivateKey` / `RsaPublicKey`, so a
-/// consumer must name those types, and re-exporting the exact version avoids a
-/// version-skew between the caller's `rsa` and the method's.
-#[cfg(feature = "access-extauth-pubkey")]
-pub use rsa;
 
 // R311y205 (transport-multilink IMPL-1) — the AP-side ephemeral-RSA glue for
 // the §5.1 multi-link aggregation feature: the process-wide ephemeral RSA-512

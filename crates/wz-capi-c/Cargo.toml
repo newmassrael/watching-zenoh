@@ -642,8 +642,8 @@ wz-runtime-tokio = { path = "../wz-runtime-tokio", features = ["scouting-respond
 # The config doors' tests read the document they emit back through the reader, which a build of
 # the cooperative engine does not otherwise turn on. Dev-only; already in the graph.
 wz-open-plan = { path = "../wz-open-plan", features = ["zenoh-config"] }
-# `listener_auth` dials a listener with a usrpwd initiator (`UsrPwdMethod` from `wz-auth`,
-# `AuthDispatch` from the core), which the runtime does not re-export. Dev-only; both crates are
+# `listener_auth` dials a listener with a usrpwd or pubkey initiator (`UsrPwdMethod` and
+# `PubKeyMethod` from `wz-auth`, `AuthDispatch` from the core), which the runtime does not re-export. Dev-only; both crates are
 # already in the graph.
 wz-session-core = { path = "../wz-session-core", default-features = false, features = ["session-extauth"] }
 wz-auth = { path = "../wz-auth" }

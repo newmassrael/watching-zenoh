@@ -1016,7 +1016,7 @@ pub struct ZenohNodeConfig {
     /// must not depend on the machine it is parsed on, and this ingest also
     /// VALIDATES configs destined for other nodes. The pairing rules (inline PEM
     /// before files, half a pair is an error, a mismatched pair is refused) are
-    /// applied by `extauth_pubkey_store::keypair_from_config`, which takes these
+    /// applied by `extauth_pubkey_identity::keypair_from_config`, which takes these
     /// four as one `PubKeyPemConfig` so that decision lives in one place.
     ///
     /// They are unconditional rather than gated on `access-extauth-pubkey`, again
@@ -1785,7 +1785,7 @@ impl Default for ZenohNodeConfig {
 #[cfg(feature = "access-extauth-pubkey")]
 impl ZenohNodeConfig {
     /// The parsed pubkey identity, borrowed as the loader's input. Pass it to
-    /// `wz_runtime_tokio::extauth_pubkey_store::keypair_from_config`.
+    /// `wz_runtime_tokio::extauth_pubkey_identity::keypair_from_config`.
     pub fn pubkey_pem_config(&self) -> crate::pubkey_pem::PubKeyPemConfig<'_> {
         crate::pubkey_pem::PubKeyPemConfig {
             public_key_pem: self.pubkey_public_key_pem.as_deref(),
@@ -2639,7 +2639,7 @@ pub const HONOURED_CONFIG_KEYS: &[&str] = &[
     // `UNHONOURED_UPSTREAM_CONFIG_KEYS` / `UNHONOURED_BEYOND_WZ` / the
     // `CredentialStore` beyond-group, and moved rather than deleted for the
     // reason R2567 records above. wz now ACTS on all four:
-    // `extauth_pubkey_store::keypair_from_config` pairs them with upstream's
+    // `extauth_pubkey_identity::keypair_from_config` pairs them with upstream's
     // precedence and refusals, and `PubKeyLookup` is the store the group said
     // wz lacked. They were kept out on "`AuthPubKey::from_config` reads all four",
     // which was true and is now true of wz too.
