@@ -29,6 +29,9 @@
         or each with a line added), with no commit a ref names; and the number of units.
     plan_for_diff(root, rev, start, end, *, env_reader=None, tables=None) -> (list[str], int)
         the same with the change from `start` to `end` applied to `rev`'s tree.
+    report() -> str
+        one line of where this process's analyses came from (made, from the store, carried) and
+        of the store files it wrote; every command but --selftest and --check prints it on stderr.
     parse_shell(text) -> ShellDefs
         a shell text's top-level function definitions and the code outside them, each without
         comments; ShellParseError where the text cannot be split (see "The dispatch script").
@@ -197,11 +200,13 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import types
 from pathlib import Path
 from typing import Callable, Iterator, NamedTuple
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+#: This file, resolved once at import: `lanes` plans inside a checkout (`_chdir`), where a
+#: `__file__` given relative names another file.
+_SELF = Path(__file__).resolve()
+sys.path.insert(0, str(_SELF.parent))
 import lane_decl  # noqa: E402
 import lane_graph  # noqa: E402
 import runci_plan  # noqa: E402
@@ -1765,6 +1770,11 @@ def _resolve_call(ctx: Ctx, call: Call) -> tuple[list[tuple[str, str]], list[str
 _ANALYSIS: dict[tuple[str, str, bytes, str | None], Analysis] = {}
 #: The latest analysis of each (lane, entry, part), with the commit it was made at.
 _LATEST: dict[tuple[str, bytes, str | None], tuple[str, Analysis]] = {}
+#: Where this process's analyses came from: made, read from the store, carried from another
+#: commit of the run; the store files written and those that did not read back; and the units
+#: `_unmoved` told without their records. `report` says it.
+COUNTS: dict[str, int] = dict.fromkeys(("made", "stored", "carried", "written", "unwritten", "unreadable",
+                                         "unmoved"), 0)
 
 
 def analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
@@ -1785,12 +1795,16 @@ def analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
     latest = _LATEST.get((lane, canon, part))
     if latest is not None and _carried(ctx.tree.root, latest[0], commit, latest[1]):
         found = latest[1]
+        COUNTS["carried"] += 1
     else:
         # An analysis stored at this very commit first, then the others in order.
         stored = sorted(_stored(lane, canon, part), key=lambda e: e[0] != commit)
         found = next((a for then, a in stored if _carried(ctx.tree.root, then, commit, a)), None)
+        if found is not None:
+            COUNTS["stored"] += 1
     if found is None:
         found = _analyse(ctx, lane, part)
+        COUNTS["made"] += 1
         _store(lane, canon, part, commit, found)
     _ANALYSIS[key] = found
     _LATEST[(lane, canon, part)] = (commit, found)
@@ -1862,24 +1876,30 @@ def _carried(root: Path, then: str | None, now: str, a: Analysis) -> bool:
 
 @functools.lru_cache(maxsize=None)
 def _reader_version() -> str:
-    """sha256 of the reader's code: this module and every module of its directory it reaches by
-    its imports, and the schema. A stored analysis of other code is never read."""
-    here = Path(__file__).resolve().parent
-    found: dict[str, Path] = {}
-    stack = [sys.modules[__name__]]
+    """sha256 of the schema and of the reader's code: this file and every file of its directory
+    it imports, followed through their imports. Read from the files and not from the modules this
+    process holds, so a run under a profiler, through `runpy` or as an imported module keys the
+    store alike."""
+    found: set[Path] = set()
+    stack = [_SELF]
     while stack:
-        module = stack.pop()
-        path = getattr(module, "__file__", None)
-        if not path or Path(path).resolve().parent != here or Path(path).resolve() in found.values():
+        path = stack.pop()
+        if path in found:
             continue
-        found[module.__name__] = Path(path).resolve()
-        for value in vars(module).values():
-            if isinstance(value, types.ModuleType):
-                stack.append(value)
-            elif isinstance(getattr(value, "__module__", None), str) and value.__module__ in sys.modules:
-                stack.append(sys.modules[value.__module__])
+        found.add(path)
+        for node in ast.walk(ast.parse(path.read_bytes(), filename=str(path))):
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
+                names = [node.module]
+            else:
+                continue
+            for name in names:
+                near = _SELF.parent / f"{name.split('.')[0]}.py"
+                if near.is_file():
+                    stack.append(near)
     h = hashlib.sha256(SCHEMA.encode())
-    for path in sorted(found.values()):
+    for path in sorted(found):
         h.update(f"\0{path.name}\0".encode())
         h.update(path.read_bytes())
     return h.hexdigest()
@@ -1915,7 +1935,10 @@ def _stored(lane: str, canon: bytes, part: str | None) -> list[tuple[str, Analys
                     out.append((e["commit"], Analysis(a["runci"], dict(a["scripts"]), set(a["files"]),
                                                       dict(a["links"]), list(a["lock"]), list(a["opaque"]),
                                                       dict(a["views"]), frozenset(a["reads"]))))
+        except FileNotFoundError:
+            out = []
         except (OSError, ValueError, KeyError, TypeError):
+            COUNTS["unreadable"] += 1
             out = []
         _STORED[path] = out
     return _STORED[path]
@@ -1939,7 +1962,19 @@ def _store(lane: str, canon: bytes, part: str | None, commit: str, a: Analysis) 
         os.replace(tmp, path)
     except OSError:
         # The store saves work; a run that cannot write it reads every lane itself next time.
-        pass
+        COUNTS["unwritten"] += 1
+    else:
+        COUNTS["written"] += 1
+
+
+def report() -> str:
+    """Where this process's analyses came from and what it wrote, in one line: a second run of
+    the same plan makes none."""
+    where = STORE / _reader_version()[:16] if STORE is not None else "none (this process only)"
+    return (f"lane_digest: analyses {COUNTS['made']} made, {COUNTS['stored']} from the store, "
+            f"{COUNTS['carried']} carried in the run; store files {COUNTS['written']} written, "
+            f"{COUNTS['unwritten']} unwritten, {COUNTS['unreadable']} unreadable; "
+            f"{COUNTS['unmoved']} unit(s) unmoved unrecorded; store {where}")
 
 
 def _analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
@@ -2466,8 +2501,10 @@ def _unmoved(root: Path, base: str, head: str, lane_id: str) -> bool:
         after = analyse(context(root, head), lane, part)
     except DigestError:
         return False
-    return (before is after and not after.opaque and d.paths.isdisjoint(after.files)
-            and d.paths.isdisjoint(_ENV_PATHS))
+    unmoved = (before is after and not after.opaque and d.paths.isdisjoint(after.files)
+               and d.paths.isdisjoint(_ENV_PATHS))
+    COUNTS["unmoved"] += int(unmoved)
+    return unmoved
 
 
 def plan_for_paths(root: Path, rev: str, paths: list[str], source: str | None = None, *,
@@ -3355,6 +3392,16 @@ def selftest() -> int:
         # Red if the commit a plan writes holds its time, so the next plan finds no stored analysis.
         expect("the same change on the same commit is the same commit",
                diff_commit(fx3.root, revs3[0], revs3[0], revs3[1]) == diff_commit(fx3.root, revs3[0], revs3[0], revs3[1]))
+        # Red if the store is keyed by how the reader was started or by the process's hash seed,
+        # or a plan run again in a new process analyses again: the second run loads this file
+        # through `runpy`, as a profiler does, under another seed.
+        with tempfile.TemporaryDirectory(prefix="wz-lane-digest-store-") as store:
+            runs = [_plan_in_a_new_process(fx3.root, revs3[0], revs3[1], Path(store), tables, machine, how, seed)
+                    for how, seed in (("import", "1"), ("runpy", "2"))]
+            expect("a plan run again in a new process makes no analysis and selects the same",
+                   runs[0]["made"] > 0 and runs[0]["written"] > 0 and runs[1]["made"] == 0
+                   and runs[1]["stored"] > 0 and runs[0]["moved"] == runs[1]["moved"] == applied
+                   and runs[0]["version"] == runs[1]["version"] == _reader_version(), runs)
     # Red if `tier_findings` lets an opaque lane gate a landing, or refuses an opaque postsubmit
     # lane or a presubmit lane whose inputs are declared.
     tiered = {lane: lane_decl.LaneDecl(lane, "layer_x", "D", "", (), (), (), "", tier)
@@ -3364,6 +3411,37 @@ def selftest() -> int:
            len(got) == 1 and got[0].startswith("lane P is presubmit and opaque"), got)
     print(f"lane_digest selftest: {cases} cases pass")
     return 0
+
+
+#: A plan in a process of its own, for the selftest: (lib dir, how to load this file, root, rev,
+#: start, end, tables, machine) in argv[1]; prints the moved units, the store's key and `COUNTS`.
+_PLAN_IN_A_NEW_PROCESS = """
+import json, runpy, sys
+lib, how, root, rev, start, end, tables, machine = json.loads(sys.argv[1])
+sys.path.insert(0, lib)
+if how == "import":
+    import lane_digest
+    ns = vars(lane_digest)
+else:
+    ns = runpy.run_path(lib + "/lane_digest.py", run_name="lane_digest_run")
+moved, _ = ns["plan_for_diff"](ns["Path"](root), rev, start, end, env_reader=lambda channel: dict(machine),
+                               tables=tables)
+print(json.dumps({"moved": moved, "version": ns["_reader_version"](), **ns["COUNTS"]}))
+"""
+
+
+def _plan_in_a_new_process(root: Path, rev: str, end: str, store: Path, tables: dict, machine: dict[str, str],
+                           how: str, seed: str) -> dict:
+    """`plan_for_diff(root, rev, rev, end)` in a new python process loading this file `how`
+    ("import" or "runpy"), with `store` as the artifact root and `seed` as its hash seed."""
+    env = dict(os.environ, WZ_ARTIFACT_ROOT=str(store), PYTHONHASHSEED=seed)
+    arg = json.dumps([str(_SELF.parent), how, str(root), rev, rev, end, tables, machine])
+    done = subprocess.run([sys.executable, "-c", _PLAN_IN_A_NEW_PROCESS, arg], capture_output=True, env=env,
+                          check=False)
+    if done.returncode != 0:
+        raise AssertionError(f"lane_digest selftest: a plan in a new process failed: "
+                             f"{done.stderr.decode(errors='replace')}")
+    return json.loads(done.stdout.decode().strip().splitlines()[-1])
 
 
 def tier_findings(decls: dict[str, lane_decl.LaneDecl], opaque: list[str]) -> list[str]:
@@ -3479,6 +3557,8 @@ def main() -> int:
     except (DigestError, lane_graph.GraphError, GitError) as err:
         print(f"lane_digest: {err}", file=sys.stderr)
         return 2
+    finally:
+        print(report(), file=sys.stderr)
     return 0
 
 
