@@ -303,7 +303,7 @@ use crate::region::RegionField;
 use crate::region::StateRegion;
 use filter_scope::{FilterMatch, Reach};
 #[cfg(not(wz_on_use))]
-pub(crate) use registry::placed::RegistryRegion;
+pub(crate) use registry::placed::{app_row_bytes, RegistryRegion};
 // The values the state owns and its tasks reach by handles, as fields of the region.
 mod state_places;
 #[cfg(wz_face_spans)]
@@ -1452,8 +1452,9 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: E
     };
     // The session's image, the one block the open takes, zeroed: its state (the region the build
     // lays out, which holds the registry and the key arena, or on use the state of the session's
-    // own values and its key budget) and the place its engine is written in, the arena of what the
-    // open sizes at run time after it where the build fixes the session's shape. The state's
+    // own values and its key budget) and the place its engine is written in, and, where the build
+    // fixes the session's shape, the rows its application's half's description sizes after it and
+    // the arena of what the open sizes at run time after them. The state's
     // owner, the engine's claim and the arena each hold a count of the block, so a refusal below
     // gives it back once its last holder of them lets go, whichever order they go in.
     #[cfg(not(wz_on_use))]
@@ -1462,8 +1463,10 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: E
             state,
             engine: claim,
         },
+        app_rows,
         tail,
     ) = crate::image::take_with_arena::<StateLayout<FaceRec<C, L, Abi>, Abi>, CoopEngine<L, C, Abi>>(
+        app_row_bytes::<Abi>(),
         plan.reserved_bytes().ok_or(ArenaRefused::TooLarge)?,
         memory,
     )?;
@@ -1516,7 +1519,12 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: E
     lend.finish().map_err(ArenaRefused::Lend)?;
     // SAFETY: the block is a zeroed state (`StateLayout`) this open alone reaches; it neither moves
     // nor goes back before the registry and every key of it are let go of, being held after them
-    // by what this hands back and then by the session's state.
+    // by what this hands back and then by the session's state; the application's half's rows are
+    // the image's, after its head, of the bytes its description lays out, which stand as long.
+    #[cfg(not(wz_on_use))]
+    let keys = unsafe { StateLayout::place(state.as_ptr(), resolve_limits(config), app_rows) };
+    // SAFETY: as above.
+    #[cfg(wz_on_use)]
     let keys = unsafe { StateLayout::place(state.as_ptr(), resolve_limits(config)) };
     // The plane, the round, the queryables' plane and the plain tables' rows lie
     // in the region where the build fixes the session's shape, each in a field of it no other owner
@@ -12879,13 +12887,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         asked: &Asked<'p>,
         droppable: bool,
     ) -> Result<usize, FanoutError> {
+        // One body of the leg for both holds of the dial role's face, its blocking put's and its
+        // droppable put's: a closure of each would carry `Self::put_leg` inlined whole.
+        let leg = |tx: LinkTxOf<'_, C, L>| self.put_leg(put, asked, tx);
         #[cfg(wz_dial_alone)]
         if !droppable {
-            return self.on_dial_unheld(|tx| self.put_leg(put, asked, tx));
+            return self.on_dial_unheld(&leg);
         }
         self.on_faces(
             droppable,
-            |tx| self.put_leg(put, asked, tx),
+            leg,
             // A put dropped at a face's place another send holds, before anything of the session
             // is taken, is answered as one dropped behind the session. The one-lock form holds no
             // place apart from the session's lock and asks this never.

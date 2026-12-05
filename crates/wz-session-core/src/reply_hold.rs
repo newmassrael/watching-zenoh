@@ -388,7 +388,7 @@ pub struct HeldChain {
 /// fixed number of rows of a fixed size where the policy fixes them ([`caps::MAX_PENDING_REPLIES`]
 /// rows of [`HOLD_ROW_BYTES`]), so holding a reply allocates nothing; a full hold refuses, and
 /// counts. Its rows are read and changed through a lend of it ([`Self::lend`]), which is what its
-/// set lends it its rows by on the region policy and nothing elsewhere.
+/// set lends it its rows by on the lent and the region policies and nothing elsewhere.
 pub struct HeldReplies<P: Storage = Profile> {
     rows: HeldColumn<P>,
     /// The first of the free rows, linked through them; a row made and never freed is in no chain.
@@ -455,7 +455,8 @@ impl<P: Storage> HeldReplies<P> {
     }
 
     /// Drop every reply the hold holds, where it lies, its set lending `rows`, for a hold whose
-    /// rows its own drop does not reach (the region policy's); nothing for the others.
+    /// rows its own drop does not reach (the lent and the region policies'); nothing for the
+    /// others.
     ///
     /// # Safety
     /// `rows` is what the hold's set lends it, and no row is reached after.
