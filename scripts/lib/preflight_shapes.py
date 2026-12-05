@@ -2526,6 +2526,18 @@ def shape_of(call: Call, names: frozenset[str]) -> Shape | str | None:
     toolchain = None
     if argv and argv[0].startswith("+"):
         toolchain = argv.pop(0)
+    # cargo's `-C <dir>` changes the directory before cargo reads anything, its configuration
+    # (`.cargo/config.toml`, whose `[env]` a deploy crate sets its build inputs in) included: the
+    # unit has to run there, not where the lane's shell was.
+    cwd = call.cwd
+    while argv and argv[0].startswith("-C"):
+        word = argv.pop(0)
+        target = word[2:] if word != "-C" else (argv.pop(0) if argv else "")
+        if unknowns(target):
+            return f"the directory of cargo -C is {shown(target)}"
+        cwd = _join_dir(cwd, target)
+        if cwd is None:
+            return "the directory cargo -C runs in is not given by the text"
     if not argv:
         return "cargo with no subcommand"
     sub = argv.pop(0)
@@ -2537,7 +2549,7 @@ def shape_of(call: Call, names: frozenset[str]) -> Shape | str | None:
         return f"the toolchain {shown(toolchain)} is computed"
     if sub not in BUILDS:
         return f"cargo {sub} is not a build this reader maps"
-    if call.cwd is None:
+    if cwd is None:
         return "the directory it runs in is not given by the text"
     env: dict[str, str] = {}
     for name, value in sorted(call.exported.items()):
@@ -2642,7 +2654,7 @@ def shape_of(call: Call, names: frozenset[str]) -> Shape | str | None:
         i += 1
     if s["manifest"] and s["manifest"].startswith(ROOT):
         rest = s["manifest"][len(ROOT):].lstrip("/")
-        s["manifest"] = posixpath.relpath(rest, call.cwd or ".") if call.cwd else rest
+        s["manifest"] = posixpath.relpath(rest, cwd or ".") if cwd else rest
     sel: set[str] = s["selectors"]
     profile = s["profile"]
     kind = "check"
@@ -2673,7 +2685,7 @@ def shape_of(call: Call, names: frozenset[str]) -> Shape | str | None:
     if "--all-targets" in sel:
         sel = {"--all-targets"}
     return Shape(
-        kind=kind, cwd=call.cwd, toolchain=toolchain, manifest=s["manifest"],
+        kind=kind, cwd=cwd, toolchain=toolchain, manifest=s["manifest"],
         packages=tuple(sorted(set(s["packages"]))), workspace=s["workspace"],
         exclude=tuple(sorted(set(s["exclude"]))), no_default=s["no_default"],
         all_features=s["all_features"], features=tuple(sorted(set(s["features"]))),
@@ -3327,26 +3339,36 @@ def evidence(output: str, markers: re.Pattern[str]) -> list[str]:
     return out + lines[-TAIL_LINES:]
 
 
+def bound(root: Path, env: list[str], argv: list[str], host: Callable[[], str]) -> tuple[dict[str, str], list[str]]:
+    """A unit's environment and command as it runs: `ROOT` the checkout it runs in, `HOST` the host
+    of the toolchain there (`host`, asked only when a word names it). Bound where the unit runs and
+    not where it is planned: a fleet machine's checkout is not at the planner's path, and a value a
+    build reads with `include!(env!(..))` must be absolute, since a relative one is read from the
+    source file's directory."""
+    def word(w: str) -> str:
+        w = w.replace(ROOT, str(root))
+        return w.replace(HOST, host()) if HOST in w else w
+
+    return dict(e.split("=", 1) for e in (word(w) for w in env)), [word(w) for w in argv]
+
+
 def run_shape(root: Path, cwd: str, env: list[str], argv: list[str]) -> int:
     """One unit: build the shape, say PASS or FAIL; NO_TARGET when the machine has no standard
     library for its target."""
     where = root / cwd
     host: str | None = None
 
-    def resolved(word: str) -> str:
+    def host_of() -> str:
         nonlocal host
-        if HOST not in word:
-            return word
         if host is None:
             done = subprocess.run(["rustc", "-vV"], cwd=where, capture_output=True, text=True, check=False)
             m = re.search(r"(?m)^host: (\S+)", done.stdout)
             if m is None:
                 raise RuntimeError(f"rustc -vV named no host: {done.stderr.strip()}")
             host = m.group(1)
-        return word.replace(HOST, host)
+        return host
 
-    argv = [resolved(w) for w in argv]
-    env_words = dict(e.split("=", 1) for e in (resolved(w) for w in env))
+    env_words, argv = bound(root, env, argv, host_of)
     shown_cmd = f"cd {cwd} && " + (" ".join(f"{k}={shlex.quote(v)}" for k, v in env_words.items()) + " "
                                    if env_words else "") + shlex.join(argv)
     if "--target" in argv:
@@ -3786,6 +3808,26 @@ def selftest() -> int:
     expect("the key bx refused is refused here too",
            bx_name_problems([{**u, "exclusive": ["cargo-target:deploy/mcu-qemu-demo"]}]) != []
            and bx_name_problems([{**u, "name": "z" * 129}]) != [])
+    moved = call(["-C", "deploy/d", "check", "-p", "x"], cwd="")
+    expect("cargo -C runs the unit in its directory, which is in its name",
+           isinstance(moved, Shape) and moved.cwd == "deploy/d" and moved.shown().startswith("cd deploy/d && ")
+           and moved.name() != call(["check", "-p", "x"], cwd="").name(), moved)
+    expect("a -C that leaves the tree is said", isinstance(call(["-C", "../x", "check"], cwd=""), str)
+           and isinstance(call(["-C@ROOT@/crates", "check", "-p", "x"], cwd="deploy"), Shape))
+
+    def handed(u: dict) -> tuple[list[str], list[str]]:
+        argv = u["argv"]
+        k = argv.index("--")
+        return [argv[i + 1] for i in range(k) if argv[i] == "--env"], argv[k + 1:]
+
+    rendered = [unit(s, workspace_of(tree, s)) for r in readings.values() for s, _ in r.shapes]
+    ran = [bound(Path("/r"), *handed(u), lambda: "x86_64-unknown-linux-gnu") for u in rendered]
+    expect("no unit runs with @ROOT@ or the host's placeholder left in a word or a value",
+           len(ran) > 5 and not any(ROOT in w or HOST in w for env, argv in ran for w in [*env.values(), *argv]),
+           [argv for _, argv in ran])
+    expect("@ROOT@ is the checkout the unit runs in, the host the toolchain's there",
+           any(env.get("WZ_PORT") == "/r/crates/wz-e/port" for env, _ in ran)
+           and any("x86_64-unknown-linux-gnu" in argv for _, argv in ran), ran)
     expect("a name is a function of the command", clip.name() == call(
         ["clippy", "--all-targets", "-p", "x", "--", "-D", "warnings"]).name())
 
