@@ -3860,9 +3860,8 @@ mod woken {
     /// reading of the clock; a closed session owes the read its end, asked with no take either.
     /// Turned red by an ask that takes the session's lock where the word is read with nothing held
     /// (`CoopEngine::read_owed` through `CoopEngine::live`), one take a datagram, which a put of
-    /// another thread then waits behind. Not the one-lock form's, whose word is a cell read under
-    /// the session's lock alone.
-    #[cfg(not(wz_one_lock))]
+    /// another thread then waits behind; in the one-lock form too, whose word is the target's
+    /// atomic word.
     #[test]
     fn a_waiting_reads_ask_for_a_turn_takes_no_lock() {
         use std::sync::atomic::Ordering::SeqCst;
