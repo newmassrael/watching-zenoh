@@ -1207,7 +1207,10 @@ dependencies = [
  "wz-capi-port",
  "wz-capture",
  "wz-cdylib-build",
+ "wz-codecs",
  "wz-conformance-build",
+ "wz-node-time",
+ "wz-open-plan",
  "wz-runtime-tokio",
  "wz-session-core",
 ]
@@ -1284,8 +1287,6 @@ dependencies = [
 name = "wz-capi-port"
 version = "0.1.0"
 dependencies = [
- "wz-host-sync",
- "wz-node-time",
  "wz-platform",
  "wz-session-core",
 ]
