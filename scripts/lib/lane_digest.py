@@ -42,7 +42,7 @@
         arguments) -> dict | None is what it hashes.
     stored_output(key) -> str | int | None / store_output(key, argv, got) -> None
         what a program's run printed (or its exit status when it failed), kept by its
-        `program_digest` under the artifact root.
+        `program_digest` in the clone's plan store (`plan_store.py`).
     parse_shell(text) -> ShellDefs
         a shell text's top-level function definitions and the code outside them, each without
         comments; ShellParseError where the text cannot be split (see "The dispatch script").
@@ -228,7 +228,7 @@ sys.path.insert(0, str(_SELF.parent))
 import lane_decl  # noqa: E402
 import lane_graph  # noqa: E402
 import runci_plan  # noqa: E402
-from artifact_root import artifact  # noqa: E402
+import plan_store  # noqa: E402
 from git_tree import Fixture, GitError, GitTree, clean_env, git  # noqa: E402
 
 SCHEMA = "wz-lane-digest/3"
@@ -1660,8 +1660,8 @@ def _hosted(tree: GitTree) -> dict[str, runci_plan.Hosted]:
 #: Where readings of a tree's context are kept between runs, by the texts they read: the dispatch
 #: script's functions, the declaration's entries and the hosted runs of the workflows, each under
 #: the sha256 of its texts and the reader's code (`_reader_version`); None keeps them in this
-#: process only. Under the artifact root (`artifact_root.py`).
-CONTEXT_STORE: Path | None = artifact("target/lane-digest/context")
+#: process only. In the clone's plan store (`plan_store.py`).
+CONTEXT_STORE: Path | None = plan_store.store("lane-digest/context")
 
 
 def _context_file(kind: str, texts: tuple[str | None, ...]) -> Path | None:
@@ -1889,7 +1889,7 @@ _LATEST: dict[tuple[str, bytes, str | None], tuple[str, Analysis]] = {}
 #: records. `report` says it.
 COUNTS: dict[str, int] = dict.fromkeys(("made", "stored", "carried", "written", "unwritten", "unreadable",
                                          "listed", "told moved", "told unmoved", "digests made", "digests read", "scanned", "records",
-                                         "records remembered"),
+                                         "records remembered", "explanations read"),
                        0)
 
 
@@ -2161,8 +2161,8 @@ def _try_analyse(ctx: Ctx, lane: str, part: str | None) -> Analysis | None:
 # store's key (`_reader_version`); everything else is `_carried`'s test.
 
 #: Where analyses are kept between runs, one file per (lane, entry, part) holding the latest; None
-#: keeps them in this process only. Under the artifact root (`artifact_root.py`).
-STORE: Path | None = artifact("target/lane-digest/analyses")
+#: keeps them in this process only. In the clone's plan store (`plan_store.py`).
+STORE: Path | None = plan_store.store("lane-digest/analyses")
 
 
 class Delta(NamedTuple):
@@ -2230,8 +2230,8 @@ def _tree(root: Path, commit: str) -> GitTree:
 
 
 #: Where the reader's version is kept with the size and modification time of each file it was
-#: hashed from, one file per checkout of the reader; None keeps none. Under the artifact root.
-READER_STORE: Path | None = artifact("target/lane-digest/reader")
+#: hashed from, one file per checkout of the reader; None keeps none. In the plan store.
+READER_STORE: Path | None = plan_store.store("lane-digest/reader")
 
 
 @functools.lru_cache(maxsize=None)
@@ -2385,7 +2385,7 @@ def report() -> str:
             f"{COUNTS['listed']} time(s); told without records {COUNTS['told moved']} moved, "
             f"{COUNTS['told unmoved']} unmoved; digests {COUNTS['digests made']} made, "
             f"{COUNTS['digests read']} read back; records {COUNTS['records']} in {SPENT['recording']:.1f} s, "
-            f"{COUNTS['records remembered']} remembered; "
+            f"{COUNTS['records remembered']} remembered; explanations {COUNTS['explanations read']} read back; "
             f"store {where}"
             + (f"\nlane_digest: made by this process {MADE_BY.get(0, 0)}, by "
                f"{len(MADE_BY) - (0 in MADE_BY)} worker(s) in {len(POOLS)} pool(s) of "
@@ -2825,7 +2825,7 @@ def _whole_tree(tree: GitTree) -> dict:
 def digest(root: Path, rev: str, lane_id: str, *, env_reader: EnvReader | None = None,
            decls_from: str | None = None) -> str:
     """D(L, t): read back from `DIGEST_STORE` where this machine's report keys it (`_Digests`),
-    else made from the record. `keep_digests` keeps those made."""
+    else made from the record. `keep_stores` keeps those made."""
     return _digests(root, env_reader or machine_reader).of(rev, lane_id, decls_from)
 
 
@@ -2840,10 +2840,24 @@ def _digests(root: Path, reader: EnvReader) -> "_Digests":
     return _DIGESTS[key]
 
 
-def keep_digests() -> None:
-    """Keeps every digest `digest` made in this process where its key is kept (`_Digests`)."""
+def keep_stores() -> None:
+    """Keeps every digest `digest` and every sentence `explain` made in this process where its
+    key is kept (`_Digests`, `EXPLAIN_STORE`)."""
     for digests in _DIGESTS.values():
         digests.keep()
+    for path, table, new in _EXPLAINED.values():
+        if path is None or not new[0]:
+            continue
+        new[0] = False
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+            tmp.write_text(json.dumps(table, sort_keys=True), encoding="utf-8")
+            os.replace(tmp, path)
+        except OSError:
+            COUNTS["unwritten"] += 1
+        else:
+            COUNTS["written"] += 1
 
 
 #: The digest of each record `record` made, by the record's identity; the record is held with it,
@@ -2972,8 +2986,8 @@ def _planned(root: Path, rev: str, *, tables: dict | None = None, decls_from: st
 
 #: Where the parts each lister of a parted lane printed at a tree are kept between runs; None
 #: keeps none. A lister runs in a checkout of the tree (`_checkout`) and lists from its files, so
-#: what it printed at one tree it prints there again. Under the artifact root (`artifact_root.py`).
-PARTS_STORE: Path | None = artifact("target/lane-digest/parts")
+#: what it printed at one tree it prints there again. In the plan store (`plan_store.py`).
+PARTS_STORE: Path | None = plan_store.store("lane-digest/parts")
 
 
 def _parts_file(tree: GitTree, argv: list[str]) -> Path | None:
@@ -3019,9 +3033,9 @@ def _store_parts(tree: GitTree, lane: str, argv: list[str], parts: list[str]) ->
         COUNTS["written"] += 1
 
 
-#: Where what a program of the tree printed is kept by `program_digest`; None keeps none. Under
-#: the artifact root (`artifact_root.py`).
-PROGRAMS_STORE: Path | None = artifact("target/lane-digest/programs")
+#: Where what a program of the tree printed is kept by `program_digest`; None keeps none. In
+#: the clone's plan store (`plan_store.py`).
+PROGRAMS_STORE: Path | None = plan_store.store("lane-digest/programs")
 #: The variables of this process's environment a program's run is keyed by: the tree's own and
 #: the toolchain's. A run gets the whole environment; any other variable it reads is not keyed.
 _PROGRAM_ENVIRON = re.compile(r"^(WZ_|CARGO|RUST)")
@@ -3162,7 +3176,50 @@ def _runci_lines(before: dict, after: dict) -> list[str]:
     return out
 
 
+#: Where `explain`'s sentences are kept between runs, one file per pair of trees as a plan names
+#: them and the machine (`_Digests`): a sentence is a function of the two records and those names.
+#: None keeps none. In the clone's plan store (`plan_store.py`).
+EXPLAIN_STORE: Path | None = plan_store.store("lane-digest/explanations")
+
+#: The sentences of each pair of trees as named, by (checkout, names, commits, reader), with the
+#: file they are kept in and whether this process added one.
+_EXPLAINED: dict[tuple, tuple[Path | None, dict[str, str], list[bool]]] = {}
+
+
 def explain(root: Path, base: str, head: str, lane_id: str, *, env_reader: EnvReader | None = None) -> str:
+    """Why the unit is selected or not, read back where a plan of the same two trees said it
+    (`EXPLAIN_STORE`, kept by `keep_stores`)."""
+    reader = env_reader or machine_reader
+    commits = (_commit_of(root, base), _commit_of(root, head))
+    key = (str(Path(root).resolve()), base, head, *commits, reader)
+    if key not in _EXPLAINED:
+        path = None
+        digests = _digests(root, reader)
+        marks = [digests._mark(c) for c in commits]
+        if EXPLAIN_STORE is not None and None not in marks:
+            name = _sha(json.dumps([base, head, *commits, *marks]))[:32]
+            path = EXPLAIN_STORE / _reader_version()[:16] / f"{name}.json"
+        table: dict[str, str] = {}
+        if path is not None:
+            try:
+                doc = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(doc, dict) and all(isinstance(v, str) for v in doc.values()):
+                    table = doc
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError):
+                COUNTS["unreadable"] += 1
+        _EXPLAINED[key] = (path, table, [False])
+    path, table, new = _EXPLAINED[key]
+    if lane_id in table:
+        COUNTS["explanations read"] += 1
+    else:
+        table[lane_id] = _explain(root, base, head, lane_id, env_reader=env_reader)
+        new[0] = path is not None
+    return table[lane_id]
+
+
+def _explain(root: Path, base: str, head: str, lane_id: str, *, env_reader: EnvReader | None) -> str:
     after = record(root, head, lane_id, env_reader=env_reader)
     d_after = _digest_of(after)
     try:
@@ -3248,9 +3305,9 @@ def _moved(root: Path, base: str, head: str, units: list[dict], env_reader: EnvR
 
 #: Where digests are kept between runs, one file per (commit, commit whose entries it borrows,
 #: machine): a unit's digest there is a function of those two trees, what the machine reports for
-#: the tree's toolchain channel and the reader's code (`_reader_version`). None keeps none. Under
-#: the artifact root.
-DIGEST_STORE: Path | None = artifact("target/lane-digest/digests")
+#: the tree's toolchain channel and the reader's code (`_reader_version`). None keeps none. In
+#: the clone's plan store (`plan_store.py`).
+DIGEST_STORE: Path | None = plan_store.store("lane-digest/digests")
 
 
 class _Digests:
@@ -3624,10 +3681,10 @@ FIXTURE: dict[str, str] = {
 
 
 def selftest() -> int:
-    global STORE, PARTS_STORE, READER_STORE, CONTEXT_STORE, DIGEST_STORE, PROGRAMS_STORE
+    global STORE, PARTS_STORE, READER_STORE, CONTEXT_STORE, DIGEST_STORE, PROGRAMS_STORE, EXPLAIN_STORE
     # The selftest's trees are its own; it keeps no analysis of them beyond the process but where
     # a case says so.
-    STORE = PARTS_STORE = READER_STORE = CONTEXT_STORE = DIGEST_STORE = PROGRAMS_STORE = None
+    STORE = PARTS_STORE = READER_STORE = CONTEXT_STORE = DIGEST_STORE = PROGRAMS_STORE = EXPLAIN_STORE = None
     lane_graph.SPACES_STORE = lane_graph.SCAN_STORE = None
     lane_graph.SCAN_STORE = None
     cases = 0
@@ -3849,6 +3906,23 @@ def selftest() -> int:
         expect("explain names the input that moved", "crates/core/src/lib.rs" in text and text.startswith("C: selected"), text)
         expect("explain reads the records the digests made", COUNTS["records"] == made
                and COUNTS["records remembered"] == remembered + 2, (made, remembered, COUNTS))
+        with tempfile.TemporaryDirectory(prefix="wz-lane-digest-explained-") as kept_said:
+            EXPLAIN_STORE = Path(kept_said)
+            said = explain(root, dep[0], dep[1], "C", env_reader=_one_machine)
+            explain(root, outside[0], outside[1], "C", env_reader=reader)
+            keep_stores()
+            kept_files = sorted(Path(kept_said).rglob("*.json"))
+            _EXPLAINED.clear()
+            made, read = COUNTS["records"] + COUNTS["records remembered"], COUNTS["explanations read"]
+            again = explain(root, dep[0], dep[1], "C", env_reader=_one_machine)
+            # Red if a plan of the same two trees explains a lane again instead of reading back
+            # what the last one said, or keeps what a reader the store cannot key said.
+            expect("an explanation is kept by its trees and read back as said",
+                   again == said and said.startswith("C: selected") and len(kept_files) == 1
+                   and COUNTS["records"] + COUNTS["records remembered"] == made
+                   and COUNTS["explanations read"] == read + 1, (said, again, kept_files))
+            EXPLAIN_STORE = None
+            _EXPLAINED.clear()
         text = explain(root, outside[0], outside[1], "C", env_reader=reader)
         expect("explain says when a lane is not selected", text.startswith("C: not selected"), text)
         sel = select(root, data[0], data[1], env_reader=reader, tables=tables)
@@ -4391,7 +4465,7 @@ def selftest() -> int:
         with tempfile.TemporaryDirectory(prefix="wz-lane-digest-refused-") as store:
             refused = [subprocess.run([sys.executable, str(_SELF), "--root", str(fx3.root), "--rev", revs3[0],
                                        "--plan-for-diff", change], capture_output=True, text=True, check=False,
-                                      env=dict(os.environ, WZ_ARTIFACT_ROOT=store))
+                                      env=dict(os.environ, WZ_ARTIFACT_ROOT=store, WZ_PLAN_STORE=store))
                        for change in (f"{revs3[1]}..{revs3[0]}", f"{revs3[0]}..{revs3[0]}")]
         # Red if a change that does not apply, or no change, exits 0 or prints a unit: an empty plan
         # reads as "nothing moved", which is the one answer a selector must never give by mistake.
@@ -4511,8 +4585,8 @@ print(json.dumps({"moved": moved, "version": ns["_reader_version"](), **ns["COUN
 def _plan_in_a_new_process(root: Path, rev: str, end: str, store: Path, tables: dict, machine: dict[str, str],
                            how: str, seed: str) -> dict:
     """`plan_for_diff(root, rev, rev, end)` in a new python process loading this file `how`
-    ("import" or "runpy"), with `store` as the artifact root and `seed` as its hash seed."""
-    env = dict(os.environ, WZ_ARTIFACT_ROOT=str(store), PYTHONHASHSEED=seed)
+    ("import" or "runpy"), with `store` as the artifact root and the plan store, and `seed` as its hash seed."""
+    env = dict(os.environ, WZ_ARTIFACT_ROOT=str(store), WZ_PLAN_STORE=str(store), PYTHONHASHSEED=seed)
     arg = json.dumps([str(_SELF.parent), how, str(root), rev, rev, end, tables, machine])
     done = subprocess.run([sys.executable, "-c", _PLAN_IN_A_NEW_PROCESS, arg], capture_output=True, env=env,
                           check=False)

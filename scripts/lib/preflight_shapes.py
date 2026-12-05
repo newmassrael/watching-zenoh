@@ -135,7 +135,7 @@ from typing import Callable, Iterable, Protocol
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import runci_plan  # noqa: E402  (a sibling: the dispatch table, read one way)
-from artifact_root import artifact  # noqa: E402
+import plan_store  # noqa: E402
 
 RUNCI = "scripts/run-ci.sh"
 #: The file whose ERE names the lines of a build log that carry an error: one statement of it.
@@ -3024,8 +3024,8 @@ def _reading_of(lane: str, doc: dict) -> Reading:
 #: The modules whose code decides a reading: a change to one is a new reader, whose readings are
 #: kept apart from the old one's.
 READER_MODULES = ("preflight_shapes.py", "runci_plan.py", "lane_digest.py")
-#: Where the readings are kept, under the artifact root (`artifact_root.py`).
-READINGS_STORE = "target/preflight-shapes/readings"
+#: Where the readings are kept, in the clone's plan store (`plan_store.py`).
+READINGS_STORE = "preflight-shapes/readings"
 #: How many readings of one lane under one key are kept, newest first.
 KEPT_VARIANTS = 4
 
@@ -3650,7 +3650,7 @@ def read_plan(root: Path, only: list[str] | None = None) -> Plan:
         pins["C1bf"] = [err]
     lap("workspace")
     queries = Queries(root, tree.commit)
-    store = ReadingStore(artifact(READINGS_STORE))
+    store = ReadingStore(plan_store.store(READINGS_STORE))
     marks = {LEGS_GATE: "the tree"}
     if FEATURES_GATE in providers:
         marks[FEATURES_GATE] = _mark(repr(ws))

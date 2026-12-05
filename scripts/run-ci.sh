@@ -3347,6 +3347,9 @@ layer_c0_test_discipline() {
     # A text read.
     _runci_leg red_lanes.selftest -- python3 scripts/lib/red_lanes.py --selftest
     _runci_leg red_lanes --after red_lanes.selftest -- python3 scripts/lib/red_lanes.py --check
+    # Where the planner keeps what it read, once for every checkout of a clone: the selftest's
+    # clone, worktree and unpacked tree are directories of its own.
+    _runci_leg plan_store.selftest -- python3 scripts/lib/plan_store.py --selftest
     # The expected time of the units verify-once --plan prints, by bx's own model of its timings;
     # the selftest is bx's cases of that model, on fixture rows.
     _runci_leg unit_times.selftest -- python3 scripts/lib/unit_times.py --selftest

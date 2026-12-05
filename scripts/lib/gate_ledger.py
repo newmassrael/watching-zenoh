@@ -254,8 +254,8 @@ class LaneDigest:
         return str(self.module.report())
 
     def keep(self) -> None:
-        """Keeps the digests this plan made, so the next plan reads them back."""
-        keep = getattr(self.module, "keep_digests", None)
+        """Keeps the digests and explanations this plan made, so the next plan reads them back."""
+        keep = getattr(self.module, "keep_stores", None)
         if keep is not None:
             self._read(keep)
 
@@ -1178,6 +1178,7 @@ def main() -> int:
                              tier=args.tier)
             planned = time.monotonic()
             print_plan(plan, provider)
+            provider.keep()
             print(f"gate-ledger: plan made in {planned - started:.1f} s, printed with its explanations "
                   f"in {time.monotonic() - planned:.1f} s\n{provider.report()}", file=sys.stderr)
             if plan.refused:
