@@ -13243,14 +13243,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// row kept retired for a call of it that runs is let go of as that call returns, which this
     /// waits for, as an entity's undeclaration does. Answers whether the tables held it.
     fn undeclare_listener(&self, handle: MatchingListenerHandle) -> bool {
-        // A listener's calls never run two at once, and its callback is out of the row for the one
-        // that runs: that is its pin, so the join reads the row it keeps retired for the call
-        // under the session's lock until the call that returns lets it go.
-        let unwatched = self.unwatch(WatchedRow::Listener(handle));
-        if let Some((Some(listener), true)) = unwatched {
-            self.join_listener(listener);
+        self.unwatch_joined(WatchedRow::Listener(handle))
+    }
+
+    /// Undeclare the write filter or the matching listener `what` names (`Self::unwatch`), then
+    /// return once each listener that went is let go of: a listener's undeclaration takes its own
+    /// row, a filter's takes its listeners one an unwatch and itself by the unwatch that finds none
+    /// left. Answers whether the tables held `what`.
+    // Out of line: the port's undeclarations of filters and of listeners and the entity's
+    // undeclaration of a listener are this one loop, which each held a copy of with its join.
+    #[inline(never)]
+    fn unwatch_joined(&self, what: WatchedRow) -> bool {
+        let mut found = false;
+        while let Some((listener, deferred)) = self.unwatch(what) {
+            found = true;
+            // A filter's unwatch that hands back no listener took the filter itself.
+            let Some(listener) = listener else {
+                break;
+            };
+            // A listener's calls never run two at once, and its callback is out of the row for
+            // the one that runs: that is its pin, so the join reads the row it keeps retired for
+            // the call under the session's lock until the call that returns lets it go.
+            if deferred {
+                self.join_listener(listener);
+            }
+            if matches!(what, WatchedRow::Listener(_)) {
+                break;
+            }
         }
-        unwatched.is_some()
+        found
     }
 
     /// Return once the row of the matching listener `handle`, kept retired for a call of its
@@ -17906,14 +17927,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     pub fn undeclare_write_filter(&self, id: FilterId) {
         if let Some(handle) = row_of(id) {
-            // Its listeners go first, one an unwatch, each as its own undeclaration lets it go: its
-            // callback let go of after the lock and waited for, as zenoh-pico's filter takes its
-            // callbacks with it. The unwatch that finds none left takes the filter.
-            while let Some((Some(listener), deferred)) = self.unwatch(WatchedRow::Filter(handle)) {
-                if deferred {
-                    self.join_listener(listener);
-                }
-            }
+            // Its listeners go first, each as its own undeclaration lets it go: its callback let go
+            // of after the lock and waited for, as zenoh-pico's filter takes its callbacks with it.
+            self.unwatch_joined(WatchedRow::Filter(handle));
         }
     }
 
