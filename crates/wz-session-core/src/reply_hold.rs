@@ -427,12 +427,14 @@ impl HeldReplies<crate::bounded::OnUse> {
 // (`ZeroSeqs`), a zero link is no free row, and a hold that refused nothing is a zero count.
 unsafe impl<P: crate::bounded::ZeroSeqs> crate::bounded::ZeroEmpty for HeldReplies<P> {}
 
-impl<P: crate::bounded::LaidOut> HeldReplies<P> {
+impl<P: crate::bounded::Described> HeldReplies<P> {
     /// The line of a description ([`lend_seqs`](crate::bounded::lend_seqs)) of this hold's rows:
     /// the hold at `at`, lent at most `MAX_PENDING_REPLIES` rows.
     pub const fn place(at: usize) -> crate::bounded::SeqPlace {
-        crate::bounded::SeqPlace::of_room::<HeldReply<P>, { caps::MAX_PENDING_REPLIES }>(
-            at.wrapping_add(core::mem::offset_of!(Self, rows)),
+        crate::bounded::set_column::<P, HeldReply<P>>(
+            at.wrapping_add(core::mem::offset_of!(Self, rows))
+                .wrapping_add(<HeldColumn<P> as VecColumn<HeldReply<P>>>::LINE_AT),
+            caps::MAX_PENDING_REPLIES,
         )
     }
 }
@@ -990,12 +992,12 @@ mod tests {
         assert!(hold.is_empty());
     }
 
-    /// A hold of the region policy and its rows, as its set lays them out: the hold beside the rows
-    /// it is lent, in one zeroed block reached through its pointer alone.
+    /// A hold of the region policy and the handle its set lends it its rows by, in one zeroed block
+    /// reached through its pointer alone, the rows laid out apart by their description.
     #[repr(C)]
     struct RegionHold {
+        rows: crate::bounded::SetHandle,
         hold: HeldReplies<crate::bounded::Region>,
-        rows: VecRows<HeldReply<crate::bounded::Region>, { caps::MAX_PENDING_REPLIES }>,
     }
 
     /// A row of a hold of the region policy, reached through the block's pointer, still reads the
@@ -1012,11 +1014,17 @@ mod tests {
         // SAFETY: the layout is of a type of some bytes.
         let block = unsafe { std::alloc::alloc_zeroed(layout) }.cast::<RegionHold>();
         assert!(!block.is_null(), "the test allocator answers");
-        // SAFETY: the rows beside the hold, apart from it, reached through the block's pointer and
-        // by nothing but the hold; the block stays until the rows are dropped below.
-        let lend: HeldLend<crate::bounded::Region> = unsafe {
-            crate::bounded::SetRows::at(NonNull::new_unchecked(addr_of_mut!((*block).rows)))
+        let lines = [
+            crate::bounded::SeqPlace::handle(core::mem::offset_of!(RegionHold, rows)),
+            HeldReplies::<crate::bounded::Region>::place(core::mem::offset_of!(RegionHold, hold)),
+        ];
+        // SAFETY: the lines are the block's handle and its hold's column, which holds nothing; the
+        // rows go back after the hold's are dropped below.
+        let rows = unsafe {
+            crate::bounded::TestRows::lend(NonNull::new(block.cast::<u8>()).expect("held"), &lines)
         };
+        // SAFETY: the handle the walk wrote, read through the block's pointer.
+        let lend: HeldLend<crate::bounded::Region> = unsafe { *addr_of!((*block).rows) };
         let latest = ConsolidationMode::Latest;
         let (mut one, mut two) = (HeldChain::default(), HeldChain::default());
         let mut forwarded = 0;
@@ -1030,10 +1038,13 @@ mod tests {
             &mut |_| forwarded += 1,
         );
         assert_eq!(done, Consolidated::Held);
-        // The first row's place, its provenance the block's: no reference to the hold or to its
-        // rows is made of it.
-        // SAFETY: a field of the block, read as a place only.
-        let row = unsafe { addr_of!((*block).rows) }.cast::<HeldReply<crate::bounded::Region>>();
+        // The first row's place, its provenance the rows' block's: no reference to the hold or to
+        // its rows is made of it.
+        // SAFETY: the span the walk wrote in the block, which nothing writes during the read.
+        let row = unsafe { rows.column(NonNull::new_unchecked(block.cast::<u8>()), &lines[1]) }
+            .as_ptr()
+            .cast_const()
+            .cast::<HeldReply<crate::bounded::Region>>();
         // SAFETY: as above.
         let hold = unsafe { &mut *addr_of_mut!((*block).hold) };
         let done = consolidate(
@@ -1062,6 +1073,7 @@ mod tests {
             hold.drop_lent_rows(lend);
             std::alloc::dealloc(block.cast::<u8>(), layout);
         }
+        drop(rows);
     }
 
     /// A row reads back the key it was filled with, and a fill refused part way leaves the row

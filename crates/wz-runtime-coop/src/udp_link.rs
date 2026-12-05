@@ -183,8 +183,9 @@ pub trait DatagramSocket: Sized {
     /// (docs/win-budget/win-io-structure.md section 4.1): the link then receives through
     /// [`Self::recv_posted`], keeps its buffer where it is while a receive is posted
     /// ([`Self::posted_read`]), takes a completed datagram as the one a wait kept for the next
-    /// receive, and makes no receive of its own while it waits. A constant, so a link over a socket
-    /// whose receives complete in the call compiles none of it; the provided answer is no.
+    /// receive, and makes no receive of its own while it waits. The provided answer is no; a build
+    /// whose sockets all answer so leaves out the `posted-reads` feature and compiles none of it,
+    /// and such a build refuses a socket that says yes.
     ///
     /// A stack whose sockets say so lends its links receive buffers that lie apart from the link
     /// (a table's, the heap's), so that no move of the link moves the bytes a posted receive writes.
@@ -512,6 +513,9 @@ pub fn datagram_ends_fit<S: DatagramSocket>(socket: &S, peer: Option<SocketAddr>
     }
 }
 
+/// A link's receive: hands each datagram it reads to the closure, and answers whether it read one.
+type ReceiveOf<L> = fn(&L, &mut dyn FnMut(&[u8])) -> bool;
+
 /// The session's link over one datagram socket, held as an [`ErasedSocket`] whatever its platform,
 /// with its receive buffer and its outbound frames in regions of flags `C`: regions of the heap on
 /// the heap profile, of the image's byte tables on the fixed one (`crate::ip_stack::IpStack`).
@@ -539,6 +543,11 @@ pub struct DatagramFlow<P, C: CellFlag = Cell<bool>> {
     /// The largest datagram the link receives whole: the length of `rx_buf`, or what a socket that
     /// lends in place queues.
     rx_len: usize,
+    /// The receive of the socket's kind (`Self::recv_lent` or `Self::recv_copied`), chosen
+    /// where the link is made over a socket of a known type: the table it reaches its socket
+    /// through answers only at run time whether it lends, which would link the lending receive
+    /// into every build whose sockets lend nothing.
+    recv: ReceiveOf<Self>,
     /// The memory the session encodes its frames into, and which of it is out.
     tx: TxRegion<C>,
     /// The length of a datagram the binding admitted already that the next receive lends before
@@ -721,6 +730,7 @@ impl<P, C: CellFlag> DatagramFlow<P, C> {
                 binding: _,
                 rx_buf: _,
                 rx_len: _,
+                recv: _,
                 tx: _,
                 ahead: _,
                 keeping: _,
@@ -739,6 +749,13 @@ impl<P, C: CellFlag> DatagramFlow<P, C> {
                 (rx_buf, len)
             }
         };
+        // A condition the compiler reads as a constant, so the receive a socket of this type does
+        // not use is not compiled for it.
+        let recv: ReceiveOf<Self> = if const { S::LENT_CAPACITY.is_some() } {
+            Self::recv_lent
+        } else {
+            Self::recv_copied
+        };
         let binding = match peer {
             Some(peer) => PeerBinding::dialled(peer),
             None => PeerBinding::accepting(),
@@ -751,6 +768,7 @@ impl<P, C: CellFlag> DatagramFlow<P, C> {
             core::ptr::addr_of_mut!((*at).binding).write(binding);
             core::ptr::addr_of_mut!((*at).rx_buf).write(RefCell::new(rx_buf));
             core::ptr::addr_of_mut!((*at).rx_len).write(rx_len);
+            core::ptr::addr_of_mut!((*at).recv).write(recv);
             core::ptr::addr_of_mut!((*at).tx).write(tx);
             core::ptr::addr_of_mut!((*at).ahead).write(Cell::new(None));
             core::ptr::addr_of_mut!((*at).keeping).write(Cell::new(false));
@@ -871,9 +889,6 @@ impl<P, C: CellFlag> DatagramFlow<P, C> {
     /// ([`DatagramSocket::lend_recv`]): the head of the queue is lent to `f` there when the
     /// binding admits it, passed over and taken off the queue when it does not, and left at the
     /// head when the session keeps it, to be lent again whole, unjudged, by the next receive.
-    // Out of line: the closure's body is the receive's whole, and `recv_with` stays a branch to it
-    // beside the buffer's receive.
-    #[inline(never)]
     fn recv_lent(&self, f: &mut dyn FnMut(&[u8])) -> bool {
         // The receive memory the link does not hold still marks a receive under way: a receive
         // asked for from inside `f` finds it taken and reads nothing, as the copying form's does.
@@ -905,6 +920,50 @@ impl<P, C: CellFlag> DatagramFlow<P, C> {
                 }
             }
         }
+    }
+
+    /// The receive of a link whose socket receives into the buffer the link hands it: the datagram
+    /// is lent out of that buffer, which the stack has just written, with no heap copy of it. The
+    /// buffer stays borrowed while `f` runs; the session's sends go through the socket, not
+    /// through it, and a receive from inside `f` finds it lent and reads nothing.
+    fn recv_copied(&self, f: &mut dyn FnMut(&[u8])) -> bool {
+        let Ok(mut buf) = self.rx_buf.try_borrow_mut() else {
+            return false;
+        };
+        // A link of a pool that holds no buffer and finds none free reads nothing: its datagrams
+        // wait in the stack (`SessionDatagramLink::waits_for_buffer`).
+        let Some(bytes) = buf.bytes() else {
+            return false;
+        };
+        let len = match self.ahead.take() {
+            Some(len) => len,
+            None => match self.next_admitted(bytes) {
+                Ok(Some(len)) => len,
+                // A buffer a receive is posted into stays the link's: the stack may still write it.
+                Ok(None) => {
+                    if !self.read_is_posted() {
+                        buf.idle();
+                    }
+                    return false;
+                }
+                Err(e) => {
+                    self.rx_error.set(Some(e));
+                    if !self.read_is_posted() {
+                        buf.idle();
+                    }
+                    return false;
+                }
+            },
+        };
+        self.keeping.set(false);
+        f(datagram_of(bytes, len));
+        if self.keeping.replace(false) {
+            self.ahead.set(Some(len));
+        } else {
+            // A datagram is whole: once lent and not kept, nothing of the link's own is left.
+            buf.idle();
+        }
+        true
     }
 
     /// The peer every send goes to, once one is known.
@@ -1279,51 +1338,9 @@ impl<P, C: CellFlag> DatagramFlow<P, C> {
         }
     }
 
-    // The datagram is lent out of the link's own receive buffer, which the
-    // stack has just written: no heap copy of it. The buffer stays borrowed
-    // while `f` runs; the session's sends go through the socket, not through
-    // it, and a receive from inside `f` finds it lent and reads nothing.
+    // The receive the link was made with for its socket's type (its `recv`).
     pub(crate) fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
-        if self.socket.lends_in_place() {
-            return self.recv_lent(f);
-        }
-        let Ok(mut buf) = self.rx_buf.try_borrow_mut() else {
-            return false;
-        };
-        // A link of a pool that holds no buffer and finds none free reads nothing: its datagrams
-        // wait in the stack (`SessionDatagramLink::waits_for_buffer`).
-        let Some(bytes) = buf.bytes() else {
-            return false;
-        };
-        let len = match self.ahead.take() {
-            Some(len) => len,
-            None => match self.next_admitted(bytes) {
-                Ok(Some(len)) => len,
-                // A buffer a receive is posted into stays the link's: the stack may still write it.
-                Ok(None) => {
-                    if !self.read_is_posted() {
-                        buf.idle();
-                    }
-                    return false;
-                }
-                Err(e) => {
-                    self.rx_error.set(Some(e));
-                    if !self.read_is_posted() {
-                        buf.idle();
-                    }
-                    return false;
-                }
-            },
-        };
-        self.keeping.set(false);
-        f(datagram_of(bytes, len));
-        if self.keeping.replace(false) {
-            self.ahead.set(Some(len));
-        } else {
-            // A datagram is whole: once lent and not kept, nothing of the link's own is left.
-            buf.idle();
-        }
-        true
+        (self.recv)(self, f)
     }
 }
 
@@ -2341,11 +2358,19 @@ mod tests {
     use wz_session_core::link::LinkEndpoints;
 
     /// The place of the tests' links: each socket they hold one in, as a composer states it.
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[cfg(all(
+        feature = "alloc",
+        not(feature = "session-slot"),
+        feature = "posted-reads"
+    ))]
     type Tested =
         crate::erased_socket::OneOf<Loop, crate::erased_socket::OneOf<PostingUdp, Lending>>;
-    /// See the heap profile's form, which has a posting socket beside the loop and the lender.
-    #[cfg(feature = "session-slot")]
+    /// See the heap profile's form with posted reads, which has a posting socket beside the loop
+    /// and the lender.
+    #[cfg(any(
+        feature = "session-slot",
+        all(feature = "alloc", not(feature = "posted-reads"))
+    ))]
     type Tested = crate::erased_socket::OneOf<Loop, Lending>;
 
     /// The link the tests make, over the sockets of [`Tested`].
@@ -3195,7 +3220,11 @@ mod tests {
     /// posted only when the test completes it ([`PostingUdp::complete`]), or in the call that
     /// posts it when it is queued already. Its reads time out, so a wait of the link's loop would
     /// receive in the wait (`recv_waiting`), which it counts.
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[cfg(all(
+        feature = "alloc",
+        not(feature = "session-slot"),
+        feature = "posted-reads"
+    ))]
     #[derive(Default)]
     struct PostingUdp {
         inbound: core::cell::RefCell<VecDeque<Datagram>>,
@@ -3208,7 +3237,11 @@ mod tests {
         waiting_reads: Cell<u32>,
     }
 
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[cfg(all(
+        feature = "alloc",
+        not(feature = "session-slot"),
+        feature = "posted-reads"
+    ))]
     impl PostingUdp {
         fn take(&self, buf: &mut [u8]) -> Option<Received> {
             let (bytes, from) = self.inbound.borrow_mut().pop_front()?;
@@ -3232,7 +3265,11 @@ mod tests {
         }
     }
 
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[cfg(all(
+        feature = "alloc",
+        not(feature = "session-slot"),
+        feature = "posted-reads"
+    ))]
     impl DatagramSocket for PostingUdp {
         type Error = Refused;
 
@@ -3307,7 +3344,11 @@ mod tests {
     /// Turned red by `holds_input` not asking the socket, or by a wait that receives into the
     /// buffer a receive is posted into (`wait_for_datagram` not asking
     /// `COMPLETES_INTO_BUFFER`).
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[cfg(all(
+        feature = "alloc",
+        not(feature = "session-slot"),
+        feature = "posted-reads"
+    ))]
     #[test]
     fn a_completed_datagram_is_the_stash_the_next_receive_lends() {
         let link: DatagramFlow = DatagramFlow::initiator_with_buffers(
