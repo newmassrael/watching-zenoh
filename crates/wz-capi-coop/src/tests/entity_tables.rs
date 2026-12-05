@@ -1026,7 +1026,7 @@ fn a_liveliness_subscribers_row_is_a_slot_of_the_one_table() {
     });
 }
 
-/// One undeclaration retracts every kind (`SessionEngine::undeclare_entity`), the kind read off
+/// One undeclaration retracts every kind (`wz_capi_port::SessionApi::undeclare_entity`), the kind read off
 /// the row: a token's row takes the token alone, a liveliness subscriber's its own sink alone and
 /// a subscriber's its own, each leaving the others standing; a row retracted already lets nothing
 /// go. Turned red by an undeclaration that leaves a kind out (a token, here) or that reads one
@@ -1783,7 +1783,11 @@ fn a_filter_that_asks_nothing_holds_its_place_and_is_told_nothing() {
         });
         sim.rest(&engine);
         let asked = router.seen(|s| s.interests);
-        assert_eq!(SessionEngine::redeclare(&*engine), Ok(1), "the dial link");
+        assert_eq!(
+            wz_capi_port::SessionApi::redeclare(&*engine),
+            Ok(1),
+            "the dial link"
+        );
         sim.reads_until(&engine, "the asking filter's Interest told again", || {
             router.seen(|s| s.interests) == asked + 1
         });
@@ -1936,9 +1940,9 @@ fn a_filters_row_keeps_its_entitys_schema_and_words() {
 }
 
 /// The words the ABI keeps beside an entity lie in the session's row of it
-/// (`SessionEngine::entity_key_loan`): zero when the entity is declared, written and read back at
+/// (`wz_capi_port::SessionApi::entity_key_loan`): zero when the entity is declared, written and read back at
 /// one address while it stands, and none once it is undeclared or its session closed; its key
-/// (`SessionEngine::entity_key`) is read off the same row, and absent once it went. The CONTROL
+/// (`wz_capi_port::SessionApi::entity_key`) is read off the same row, and absent once it went. The CONTROL
 /// is the entity's id, read off the same row. Turned red by an engine that answers words from a
 /// place other than the row, or answers them past the entity.
 #[test]

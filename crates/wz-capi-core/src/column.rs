@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //! The subscribers whose callbacks share one machine on this crate's engines, held as a column of
-//! the subscriber's row (`SessionEngine::attach_column`): an advanced subscriber's ordering of its
+//! the subscriber's row (`wz_capi_port::SessionApi::attach_column`): an advanced subscriber's ordering of its
 //! sources. These engines call their callbacks on the threads of a runtime, with no round of
 //! deliveries to order them, so each column has a lock of its own: every entry of the machine is
 //! walked under it, and what the walk kept is handed on before it is let go of, so the machine's
@@ -146,7 +146,7 @@ fn columns() -> MutexGuard<'static, Vec<Named>> {
 /// already or one `keep` refuses.
 ///
 /// # Safety
-/// As `SessionEngine::attach_column`'s, for `column` and `life`.
+/// As `wz_capi_port::SessionApi::attach_column`'s, for `column` and `life`.
 pub(crate) unsafe fn attach(
     engine: *const (),
     deliveries: Deliveries,

@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 #[cfg(feature = "interest-answer")]
 use wz_capi_port::EntityRow;
-use wz_capi_port::{SessionEngine, SubscriberSink, WireKey};
+use wz_capi_port::{SubscriberSink, WireKey};
 use wz_session_core::interest_build::InterestKinds;
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::SessionPolicy;

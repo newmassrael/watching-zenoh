@@ -352,7 +352,7 @@ pub(crate) struct LivelinessSubscription<'a> {
 }
 
 /// What the engine finds the gets of a session or of one of its queriers by, and ends them by at
-/// the session's close or the querier's undeclaration (`SessionEngine::cancel_gets_of`): the
+/// the session's close or the querier's undeclaration (`wz_capi_port::SessionApi::cancel_gets_of`): the
 /// name of the session's state or of the querier's place, each standing while its gets can.
 #[cfg(feature = "engine-tokio")]
 pub(crate) use wz_capi_port::GetsOwner;
@@ -1510,7 +1510,7 @@ impl Engine {
     fn cancel_gets_of(&self, owner: GetsOwner) {
         match self {
             Engine::Router(router) => {
-                wz_capi_port::SessionEngine::cancel_gets_of(&*router.node, owner, false)
+                wz_capi_port::SessionApi::cancel_gets_of(&*router.node, owner, false)
             }
             Engine::Tokio(state) => state.shared.as_engine().cancel_gets_of(owner, false),
         }

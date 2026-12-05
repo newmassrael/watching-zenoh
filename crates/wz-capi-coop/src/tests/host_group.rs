@@ -21,7 +21,7 @@ use crate::EngineHold;
 use wz_capi_port::group::{GroupDeclarations, GroupJoin, GroupProfile};
 #[cfg(feature = "threads")]
 use wz_capi_port::SessionDrive;
-use wz_capi_port::{FilterPlane, PeerLists, SessionEngine, SubscriberSink, WireKey};
+use wz_capi_port::{FilterPlane, PeerLists, SubscriberSink, WireKey};
 use wz_runtime_coop::ip_stack::IpLinks;
 use wz_runtime_coop::stream_link::NoDial;
 use wz_runtime_posix::net::PosixUdpSocket;

@@ -13,7 +13,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use wz_capi_port::{FilterPlane, SessionDrive, SessionEngine, SubscriberSink, WireKey};
+use wz_capi_port::{FilterPlane, SessionDrive, SubscriberSink, WireKey};
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
