@@ -20,7 +20,7 @@
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::{Arc, Mutex};
 
-use wz_capi_port::{SessionApi, SessionEngine, SubscriberSink, WireKey};
+use wz_capi_port::{SessionApi, SubscriberSink, WireKey};
 use wz_session_core::link::RxBytes;
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::sink::SampleRef;

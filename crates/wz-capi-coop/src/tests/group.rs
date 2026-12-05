@@ -2501,6 +2501,7 @@ mod alive {
 /// (`GroupDeclarations::Mapped`, zenoh-pico's multicast declarations).
 mod mapped {
     use std::sync::Arc;
+    use wz_capi_port::SessionApi;
 
     use wz_capi_port::group::GroupDeclarations;
     use wz_capi_port::{FilterPlane, SessionDrive, WireKey};
@@ -3674,6 +3675,7 @@ mod cut {
 /// waits on beside the session's links, and the group's session being due with nothing arriving,
 /// and nothing else.
 mod woken {
+    use wz_capi_port::SessionApi;
     use wz_runtime_coop::ClockSource;
 
     use super::*;
@@ -5615,6 +5617,7 @@ mod gap_return {
 /// itself, so what the session answers is written before the read returns.
 mod member_interest {
     use std::sync::Arc;
+    use wz_capi_port::SessionApi;
 
     use wz_capi_port::group::GroupDeclarations;
     use wz_capi_port::SessionDrive;

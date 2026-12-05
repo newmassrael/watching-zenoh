@@ -13,7 +13,8 @@
 //! frames it owes when a put expires are written once the peer reads again.
 
 use wz_capi_port::{
-    FanoutError, FilterId, FilterPlane, FilteredPut, FilteredWrite, KeyHold, SessionDrive, WireKey,
+    FanoutError, FilterId, FilterPlane, FilteredPut, FilteredWrite, KeyHold, SessionApi,
+    SessionDrive, WireKey,
 };
 use wz_runtime_coop::ClockSource;
 use wz_session_core::declare_form::InterestAsk;
