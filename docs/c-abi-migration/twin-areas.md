@@ -311,6 +311,16 @@ the receive count of `ir-receive.md` (must not move), the put's count on `pico-c
 on the integration l reading), read again after the façade's entry is the doors' one path, since
 the sites move with `arch-l4-facade.md`'s F4 to F10.
 
+Read again on 2026-12-06 (the C API's cooperative build, no-std): every take and release of
+`RawLock` is a call of its one body already (289 takes, 332 releases), so TD4's out-of-line form
+is in place and the read's sites are calls too. Merging the holds a body takes more than once (136
+takes past the first, in 54 bodies, about 2.7 KB at most) is not a step: most are different locks,
+and the rest let the session go so a program's callback runs with no lock held, as zenoh-pico's
+do. Nor is the system job's remainder: the atomic words (`runtime_cell`, `portable_atomic`,
+`core::sync`) are counted to their own owners where zenoh-pico's are counted in their callers'
+files, and the futex wait and sleep are libc's on zenoh-pico's side, which is the owner's ruling
+on what each side counts, not code to take out.
+
 ## 7. The peer and twin designs' estimates by area
 
 ### 7.1 How a step is split
