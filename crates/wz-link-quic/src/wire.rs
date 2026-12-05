@@ -518,6 +518,12 @@ impl Wire {
     }
 }
 
+/// The milliseconds until `due`, rounded up so a wait that long finds it come.
+fn ms_until(due: Instant) -> u64 {
+    let left = due.saturating_duration_since(Instant::now());
+    u64::try_from(left.as_micros().div_ceil(1_000)).unwrap_or(u64::MAX)
+}
+
 /// An endpoint over its socket, shared by the connections and the listener over it.
 struct Shared<U> {
     socket: U,
@@ -666,8 +672,7 @@ impl<U: DatagramSocket> StreamSocket for QuicConnection<U> {
         {
             return Some(0);
         }
-        let left = wire.next_timer()?.saturating_duration_since(Instant::now());
-        Some(u64::try_from(left.as_micros().div_ceil(1_000)).unwrap_or(u64::MAX))
+        wire.next_timer().map(ms_until)
     }
 
     fn ms_since_apart(&self) -> Option<u64> {
@@ -780,6 +785,22 @@ impl<U: DatagramSocket> StreamListen for QuicListener<U> {
 
     fn input_wait(&self) -> Option<WaitOn> {
         self.shared.socket.input_wait()
+    }
+
+    // A handshake under way sends its lost flight again when its timer comes due, which nothing on
+    // the port wakes the owner for. A handshake a call over another connection of the socket drove
+    // to its end waits to be taken, so the listener is due at once for it.
+    fn step_due_ms(&self) -> Option<u64> {
+        let mut wire = self.shared.wire();
+        let done = wire.accepted.iter().any(|handle| {
+            wire.conns
+                .get(handle)
+                .is_some_and(|conn| conn.state == State::Open)
+        });
+        if done {
+            return Some(0);
+        }
+        wire.next_timer().map(ms_until)
     }
 
     // A connection that ended before it was taken is passed over.

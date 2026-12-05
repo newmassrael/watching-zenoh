@@ -630,6 +630,11 @@ where
         on_side!(EitherListener, self, listener => listener.asked_when_ready())
     }
 
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    fn step_due_ms(&self) -> Option<u64> {
+        on_side!(EitherListener, self, listener => listener.step_due_ms())
+    }
+
     fn opening(&self) -> PortOpen {
         on_side!(EitherListener, self, listener => listener.opening())
     }
