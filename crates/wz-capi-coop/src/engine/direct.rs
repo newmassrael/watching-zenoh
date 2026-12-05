@@ -4967,7 +4967,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 NO_STEP_BOUND_MS,
             );
             #[cfg(wz_leaders)]
-            let read = self.lead_read(NO_STEP_BOUND_MS, false);
+            let read = self.lead_read(
+                NO_STEP_BOUND_MS,
+                false,
+                #[cfg(feature = "read-team")]
+                None,
+            );
             read.map_err(|SessionClosed| OpenError::NoEndpoint)?;
         }
         if self.live().is_some_and(|live| live.0.besides_short()) {
@@ -4999,6 +5004,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 most_ms,
                 #[cfg(any(feature = "listen", feature = "group"))]
                 false,
+                #[cfg(feature = "read-team")]
+                None,
             )
         }
         #[cfg(not(wz_leaders))]
@@ -5017,14 +5024,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The read the read task makes, over and over, as one of the reads that lead and follow each
     /// other (`ReaderBody`): [`Self::read_direct`], with no bound of its own
-    /// ([`NO_STEP_BOUND_MS`]).
+    /// ([`NO_STEP_BOUND_MS`]). With `read-team`, `run` is the run of read tasks the read's
+    /// thread was made in.
     #[cfg(wz_leaders)]
-    pub(super) fn read_on_task(&self) -> Result<(), SessionClosed> {
+    pub(super) fn read_on_task(
+        &self,
+        #[cfg(feature = "read-team")] run: usize,
+    ) -> Result<(), SessionClosed> {
         self.lead_read(
             NO_STEP_BOUND_MS,
             #[cfg(any(feature = "listen", feature = "group"))]
             true,
+            #[cfg(feature = "read-team")]
+            Some(run),
         )
+    }
+
+    /// Whether the run of read tasks `run` names is over, `None` naming a read of no task
+    /// (`read-team`). A stop wakes the session's wait once, which ends the wait of the read seated
+    /// then; a thread of the team that sits after it would wait with nothing to end its wait, so a
+    /// read of the task reads this once it sat, and one whose run is over reads nothing.
+    #[cfg(all(wz_leaders, feature = "read-team"))]
+    fn run_over(&self, run: Option<usize>) -> bool {
+        run.is_some_and(|run| self.reader_run.load(Ordering::Acquire) != run)
     }
 
     /// The read the read task makes, over and over, sitting in the reader's seat for its whole
@@ -5061,7 +5083,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// other read returns once its pass is done, as zenoh-pico's `zp_read` does.
     #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
     #[inline(never)]
-    fn lead_read(&self, most_ms: u32, task: bool) -> Result<(), SessionClosed> {
+    fn lead_read(
+        &self,
+        most_ms: u32,
+        task: bool,
+        #[cfg(feature = "read-team")] run: Option<usize>,
+    ) -> Result<(), SessionClosed> {
         // The kept set is resumed by the read's first pass, as a pump resumes it once
         // (`Self::resume_kept`): a pass after it waits from the last pass's reading.
         let mut resumes = true;
@@ -5072,6 +5099,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let Some(mut seat) = self.sit_to_read(most_ms) else {
                     return self.read_nothing();
                 };
+                #[cfg(feature = "read-team")]
+                if self.run_over(run) {
+                    return self.read_nothing();
+                }
                 #[cfg(test)]
                 let _inside = ReaderInside::enter(&self.takes);
                 let lead = Lead {
@@ -5195,6 +5226,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     self.takes.quiet_steps.fetch_add(1, Ordering::Relaxed);
                     continue;
                 }
+                #[cfg(feature = "read-team")]
+                if self.leaves_to_follower(claims) {
+                    own.kept.whole();
+                    continue;
+                }
                 let claim = Claim {
                     face,
                     held,
@@ -5267,6 +5303,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if !(pass.every || face.site.facts().read().holds_input || pass.ready.contains(&on)) {
                 continue;
             }
+            #[cfg(feature = "read-team")]
+            if self.leaves_to_follower(claims) {
+                whole = true;
+                continue;
+            }
             #[cfg(test)]
             self.takes.read_slot_takes.fetch_add(1, Ordering::Relaxed);
             let Some(held) = face.try_slot() else {
@@ -5288,6 +5329,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if whole {
             kept.whole();
         }
+    }
+
+    /// Whether a pass that claimed a face already leaves the next face it owes a turn to a read
+    /// that waits for the seat (`read-team`): that read leads the next pass as this one stands up
+    /// and steps the face while this one steps its own, as upstream's receive tasks of two links
+    /// run on two threads at once. A face is stepped by the read holding its slot alone, so what
+    /// one face brings is handed out in the order it came whichever read steps it. The face left
+    /// unclaimed has its slot let go of; the session's wake is woken once, so the next pass's wait
+    /// ends at once for input the face's link holds already as for input its stack holds
+    /// (`Self::step_owed`). With no read waiting the pass claims every face it owes a turn.
+    #[cfg(all(
+        wz_leaders,
+        feature = "read-team",
+        any(feature = "listen", feature = "group")
+    ))]
+    #[inline(always)]
+    fn leaves_to_follower(&self, claims: &Claims<'_, L, C, Abi>) -> bool {
+        if claims.is_empty() || !self.seat.followed() {
+            return false;
+        }
+        if let Some(waker) = &self.reader_wake {
+            waker.wake_by_ref();
+        }
+        #[cfg(test)]
+        self.takes
+            .faces_left_to_followers
+            .fetch_add(1, Ordering::Relaxed);
+        true
     }
 
     /// Whether the pass at `pass`'s reading owes `face` a turn, its read slot held as `slot`: a
@@ -5396,12 +5465,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// dues its slot holds, and turned whole once the read stood up.
     #[cfg(all(wz_leaders, not(any(feature = "listen", feature = "group"))))]
     #[inline(never)]
-    fn lead_read(&self, most_ms: u32) -> Result<(), SessionClosed> {
+    fn lead_read(
+        &self,
+        most_ms: u32,
+        #[cfg(feature = "read-team")] run: Option<usize>,
+    ) -> Result<(), SessionClosed> {
         let mut claims = Claims::new_static();
         let led = {
             let Some(mut seat) = self.sit_to_read(most_ms) else {
                 return self.read_nothing();
             };
+            #[cfg(feature = "read-team")]
+            if self.run_over(run) {
+                return self.read_nothing();
+            }
             #[cfg(test)]
             let _inside = ReaderInside::enter(&self.takes);
             self.lead(&mut seat, most_ms, &mut claims)

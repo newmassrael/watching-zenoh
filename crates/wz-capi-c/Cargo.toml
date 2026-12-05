@@ -180,6 +180,9 @@ os-host = [
     # by default) in a buffer grown as its fragments come, as zenoh-c's does; the zenoh-pico
     # preset's bound of the build (`PICO_FRAG_MAX_BYTES`) is not this preset's.
     "wz-capi-coop/growing-chains",
+    # The session's read task is a team of threads whose reads lead and follow each other, so the
+    # callbacks of two peers run at once, as zenoh-c's receive tasks run on its runtime's two.
+    "wz-capi-coop/read-team",
 ]
 # The roles beyond the client: a listener, a router or a peer, and the gossip that introduces
 # the nodes of a mesh. A build without them opens a client session to the endpoints it dials.

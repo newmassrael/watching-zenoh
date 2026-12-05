@@ -237,6 +237,14 @@ reassembly-router = []
 # buffer the open lent or a chain took whole, as zenoh-pico holds one (docs/c-abi-engine-and-memory.md
 # section 3).
 growing-chains = ["std", "wz-runtime-coop/growing-chains"]
+# `read-team`: the library's read task is `READ_TEAM` threads (`src/engine.rs`), each a read that
+# leads and follows the others on the reader's seat (`concurrent-reads`), and a pass that claimed a
+# face leaves the next face it owes a turn to a read waiting for the seat, so the faces of two peers
+# are stepped, their callbacks run, at once: upstream's receive tasks, one a link, on a runtime of
+# two threads (`commons/zenoh-runtime/src/lib.rs` @ `#[param(worker_threads = 2)]`), which the
+# zenoh-c preset on a host keeps. Off, which is zenoh-pico's one read task, a pass claims every face
+# it owes a turn and one thread steps them in turn.
+read-team = ["concurrent-reads"]
 # The host without `std` (the pico C ABI's `os-host`, a POSIX host or Windows): the port's `os`
 # made of the host's own calls (`os-sys`; the runtime's locks are those calls on any host), and
 # the runtime's critical sections taking no lock (`single-context`), so a host library built

@@ -1464,6 +1464,13 @@ engine::sending_on_tests::a_droppable_put_is_judged_on_each_group_row_alone"
     # Chains that grow to the session's message bound (`growing-chains`): the arena lays out no
     # reassembly table (`tests::arena::`).
     "wz-capi-coop|hook|growing-chains|tests::arena::"
+    # The read task as a team of threads that lead and follow each other (`read-team`, the zenoh-c
+    # preset's), on a listening session that answers queries, as `tests::listen_host` is built:
+    # two peers' callbacks at once, each peer's order, the stop and the start of the team, a
+    # callback's refusal on any thread of it (every name holds `team`), and the seat's count of
+    # the readers waiting for it.
+    "wz-capi-coop|hook|listen,query,queryable,read-team|team"
+    "wz-capi-coop|hook|listen,query,queryable,read-team|engine::seat::tests::"
     "wz-capi-coop|hook|liveliness,liveliness-get,local-queryable,query,queryable,tables-on-use|"
     # A build that names both `tables-on-use` and `runtime-plan` takes its tables' memory on use,
     # their counts laid out from its config (the crate's build script, `TablePolicy`), whatever

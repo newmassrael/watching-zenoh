@@ -2895,6 +2895,13 @@ pub(crate) struct Takes {
     /// The steps of a face begun while another thread stepped it.
     #[cfg(wz_leaders)]
     pub(crate) rows_stepped_twice: core::sync::atomic::AtomicUsize,
+    /// The faces a pass owed a turn and left to a read waiting for the seat (`read-team`).
+    #[cfg(all(
+        wz_leaders,
+        feature = "read-team",
+        any(feature = "listen", feature = "group")
+    ))]
+    pub(crate) faces_left_to_followers: core::sync::atomic::AtomicUsize,
     /// The faces stepped now, on every thread.
     #[cfg(wz_leaders)]
     pub(crate) steps_inside: core::sync::atomic::AtomicUsize,
@@ -5666,12 +5673,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dro
     }
 }
 
+/// How many threads the library's read task is made of where its reads lead and follow each other
+/// as a team (`read-team`): upstream's default for the runtime its links' receive tasks run on
+/// (`commons/zenoh-runtime/src/lib.rs` @ `#[param(worker_threads = 2)]`), so the callbacks of
+/// two peers run at once as they do there. Upstream reads another count from its `ZENOH_RUNTIME`
+/// environment variable, which this preset does not read: a parity item of its own.
+#[cfg(feature = "read-team")]
+pub(crate) const READ_TEAM: usize = 2;
+
+/// The threads of the library's read task past its first (`read-team`), each the identity of a
+/// thread made by the start and joined by the stop, none where the system gave none.
+#[cfg(feature = "read-team")]
+type Team = [Option<(JoinHandle, ThreadId)>; READ_TEAM - 1];
+
 /// The read task: a thread that steps the session until it is told to stop, the library's own or
 /// one the program made ([`CoopEngine::arm_program_reader`]).
 #[cfg(feature = "threads")]
 enum ReadTask {
-    /// A thread the library made, joined by a stop.
-    Own { thread: JoinHandle, id: ThreadId },
+    /// A thread the library made, joined by a stop; with `read-team`, the first of its team.
+    Own {
+        thread: JoinHandle,
+        id: ThreadId,
+        #[cfg(feature = "read-team")]
+        team: Team,
+    },
     /// The program's to run on a thread it makes, in the run of read tasks current when it was
     /// armed: a stop waits until it is withdrawn or its run returns.
     Armed { run: usize },
@@ -5686,6 +5711,16 @@ impl ReadTask {
         match self {
             Self::Own { id, .. } | Self::Running { id, .. } => Some(*id),
             Self::Armed { .. } => None,
+        }
+    }
+
+    /// Whether the calling thread is one of the library's team past its first (`read-team`).
+    #[cfg(feature = "read-team")]
+    fn team_runs_here(&self) -> bool {
+        let here = os::current();
+        match self {
+            Self::Own { team, .. } => team.iter().flatten().any(|(_, id)| *id == here),
+            Self::Armed { .. } | Self::Running { .. } => false,
         }
     }
 
@@ -5765,7 +5800,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // nowhere; it ends once the engine starts another run or the session's read fails.
         while running() {
             #[cfg(wz_leaders)]
-            let read = self.engine.read_on_task();
+            let read = self.engine.read_on_task(
+                #[cfg(feature = "read-team")]
+                self.run,
+            );
             #[cfg(not(wz_leaders))]
             let read = self.engine.read_on_task(&mut seat);
             if read.is_err() {
@@ -17678,15 +17716,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Start the read task on the thread `spawn` makes; idempotent. A system that gives no thread
     /// is answered (`NoThread`), and the task is left not running, so a later start tries again:
     /// zenoh-pico's start answers its task creation's error the same way, and a panic here would
-    /// leave the C caller nothing to read on a build that aborts on one.
+    /// leave the C caller nothing to read on a build that aborts on one. With `read-team` the
+    /// task is [`READ_TEAM`] threads, each made by `spawn`: a team the system gives fewer threads
+    /// is stopped whole and answered `NoThread` as well.
     #[cfg(feature = "threads")]
     pub(crate) fn start_reader(
         &self,
-        spawn: impl FnOnce(ReaderBody<L, C, Abi>) -> Option<(JoinHandle, ThreadId)>,
+        #[cfg(not(feature = "read-team"))] spawn: impl FnOnce(
+            ReaderBody<L, C, Abi>,
+        ) -> Option<(JoinHandle, ThreadId)>,
+        #[cfg(feature = "read-team")] mut spawn: impl FnMut(
+            ReaderBody<L, C, Abi>,
+        ) -> Option<(JoinHandle, ThreadId)>,
     ) -> Result<(), ReadTaskStartRefused> {
         let mut reader = lock(&self.reader);
         if let Some(task) = reader.as_ref() {
             if task.thread_id() == Some(os::current()) {
+                return Err(ReadTaskStartRefused::CalledFromReadTask);
+            }
+            #[cfg(feature = "read-team")]
+            if task.team_runs_here() {
                 return Err(ReadTaskStartRefused::CalledFromReadTask);
             }
             return Ok(());
@@ -17698,7 +17747,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let run = self.reader_run.load(Ordering::Acquire);
         let (thread, id) =
             spawn(ReaderBody { engine, run }).ok_or(ReadTaskStartRefused::NoThread)?;
-        *reader = Some(ReadTask::Own { thread, id });
+        #[cfg(feature = "read-team")]
+        let (team, short) = {
+            let mut team: Team = [const { None }; READ_TEAM - 1];
+            let mut short = false;
+            for member in &mut team {
+                *member = self
+                    .hold()
+                    .and_then(|engine| spawn(ReaderBody { engine, run }));
+                if member.is_none() {
+                    short = true;
+                    break;
+                }
+            }
+            (team, short)
+        };
+        *reader = Some(ReadTask::Own {
+            thread,
+            id,
+            #[cfg(feature = "read-team")]
+            team,
+        });
+        // The threads made already are stopped by the run they were made in, as any stop ends it.
+        #[cfg(feature = "read-team")]
+        if short {
+            drop(reader);
+            let _ = self.stop_reader();
+            return Err(ReadTaskStartRefused::NoThread);
+        }
         Ok(())
     }
 
@@ -17706,6 +17782,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// task of the program's is waited for until its run returns or it is withdrawn.
     #[cfg(feature = "threads")]
     fn stop_reader(&self) -> Result<(), CalledFromReadTask> {
+        #[cfg(feature = "read-team")]
+        let mut team: Team = [const { None }; READ_TEAM - 1];
         let (own, stopped) = {
             let mut reader = lock(&self.reader);
             match reader.as_ref() {
@@ -17713,12 +17791,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Some(task) if task.thread_id() == Some(os::current()) => {
                     return Err(CalledFromReadTask)
                 }
+                #[cfg(feature = "read-team")]
+                Some(task) if task.team_runs_here() => return Err(CalledFromReadTask),
                 Some(_) => {
                     // The task's run is over: it ends after the step it is in, and a run of the
                     // program's that has not begun begins over.
                     let stopped = self.reader_run.fetch_add(1, Ordering::AcqRel);
                     match reader.take() {
-                        Some(ReadTask::Own { thread, .. }) => (Some(thread), stopped),
+                        Some(ReadTask::Own {
+                            thread,
+                            #[cfg(feature = "read-team")]
+                                team: members,
+                            ..
+                        }) => {
+                            #[cfg(feature = "read-team")]
+                            {
+                                team = members;
+                            }
+                            (Some(thread), stopped)
+                        }
                         program => {
                             *reader = program;
                             (None, stopped)
@@ -17734,6 +17825,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // beside its links.
         if let Some(waker) = &self.reader_wake {
             waker.wake_by_ref();
+        }
+        // Each thread of a team past the first ends at its next sit, which reads the run over
+        // (`CoopEngine::lead_read`): the seat's sitter is ended by the wake, and the threads that
+        // wait for the seat sit in turn as each stands up.
+        #[cfg(feature = "read-team")]
+        for (thread, _) in team.into_iter().flatten() {
+            thread.join();
         }
         match own {
             Some(thread) => thread.join(),
