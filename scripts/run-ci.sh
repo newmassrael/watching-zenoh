@@ -3338,6 +3338,11 @@ layer_c0_test_discipline() {
     # this leg red on its own. A text read.
     _runci_leg quarantine_gate.selftest -- python3 scripts/lib/quarantine_gate.py --selftest
     _runci_leg quarantine_gate --after quarantine_gate.selftest -- python3 scripts/lib/quarantine_gate.py --check
+    # The units red on main (deploy/red-lanes.json), each closing the landing queue to the items
+    # that move it until the postsubmit tier sees it pass: the rows against the lane declaration.
+    # A text read.
+    _runci_leg red_lanes.selftest -- python3 scripts/lib/red_lanes.py --selftest
+    _runci_leg red_lanes --after red_lanes.selftest -- python3 scripts/lib/red_lanes.py --check
     # The expected time of the units verify-once --plan prints, by bx's own model of its timings;
     # the selftest is bx's cases of that model, on fixture rows.
     _runci_leg unit_times.selftest -- python3 scripts/lib/unit_times.py --selftest
