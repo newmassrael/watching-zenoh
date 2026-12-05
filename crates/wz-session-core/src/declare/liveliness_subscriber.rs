@@ -2707,7 +2707,7 @@ impl<P: Storage> RemoteTokens<P> {
                     }
                 }
                 // R311xx — an inbound `Interest` is the responder's
-                // concern (`TokenAnswers::answer`), not
+                // concern (`local_token::answer`), not
                 // the subscriber's; the CURRENT-replay completion arrives
                 // as the `Declare(DeclFinal)` handled above. Ignored here.
                 _ => {}
@@ -4575,7 +4575,8 @@ mod tests {
     #[cfg(all(feature = "storage-profile", feature = "liveliness-token"))]
     #[test]
     fn responder_replay_drives_subscriber_put_and_history_complete() {
-        use crate::declare::local_token::{LocalTokenRegistry, TokenAnswers};
+        use crate::declare::local_token::{answer, LocalTokenRegistry};
+        use crate::link_restriction::FaceLink;
         use crate::response_sink::DeclareReplySink;
         use crate::transport_profile::owned::InterestOwned;
         use wz_codecs::interest_body::InterestBodyOwned;
@@ -4633,7 +4634,13 @@ mod tests {
             fn send_undeclare_subscriber_reply(&self, _subscriber_id: u64) {}
         }
         let written = Wire(core::cell::RefCell::new(Vec::new()));
-        TokenAnswers::default().answer(&responder, &interest, &HashMap::new(), &written);
+        answer(
+            &responder,
+            FaceLink::UNNAMED,
+            &interest,
+            &HashMap::new(),
+            &written,
+        );
         let wire = written.0.into_inner();
         assert_eq!(wire.len(), 2, "the one token and the Final");
 
