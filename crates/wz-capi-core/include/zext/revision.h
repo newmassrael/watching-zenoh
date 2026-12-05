@@ -6,9 +6,8 @@
  * revision and the id of each capability, whose meaning zext/version.h
  * states.
  *
- * GENERATED from docs/abi/capi-pico/register.toml by
- * scripts/lib/abi_register.py; do not edit. The landing of each change
- * numbers it (docs/design/abi-revision-at-landing.md).
+ * GENERATED from the register of the ABI; do not edit. The landing of
+ * each change numbers it.
  *
  * Part of zext.h, whose opening comment states the rules every declaration
  * here follows; a program includes zext.h after zenoh-pico.h.

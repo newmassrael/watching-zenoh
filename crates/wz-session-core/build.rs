@@ -11,7 +11,9 @@
 //! the graph, so any crate in it can turn on what declares the items. Whether this build answers a
 //! peer's Interest (`interest-answer`) is stated the same way, as `interest_answer`, and whether
 //! it keeps the Interest's row (`interest-future`), as `interest_future`, for an engine that
-//! compiles its own half of the answer beside this crate's.
+//! compiles its own half of the answer beside this crate's. Whether it was built for a zenoh
+//! preset (`limits-zenoh`) is stated as `limits_zenoh`, which a C ABI crate's conformance
+//! statement reads.
 
 #[path = "src/ext_chains_cfg.rs"]
 mod ext_chains_cfg;
@@ -71,6 +73,12 @@ fn main() {
     println!(
         "cargo:interest_future={}",
         u8::from(on("CARGO_FEATURE_INTEREST_FUTURE"))
+    );
+    // Which default the limits that a zenoh preset takes upstream's value of were compiled with
+    // (`limits-zenoh`, `caps_generated.rs`), for a C ABI crate's conformance statement.
+    println!(
+        "cargo:limits_zenoh={}",
+        u8::from(on("CARGO_FEATURE_LIMITS_ZENOH"))
     );
 
     // Whether this build admits what a frame walk reads (`drive::decide_admitted`): a build that

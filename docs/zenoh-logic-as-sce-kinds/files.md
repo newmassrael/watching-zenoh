@@ -625,6 +625,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-router-core/src/linkstate_routes.rs` | S4 | |
 | `crates/wz-router-core/src/persistent_map.rs` | S5 | |
 | `crates/wz-router-core/src/route_cache.rs` | S4 | |
+| `crates/wz-router-core/src/router_locks.rs` | S4 | |
 | `crates/wz-router-core/src/routing_region.rs` | S4 | |
 | `crates/wz-routing-graph/src/autoconnect.rs` | S4 | |
 | `crates/wz-routing-graph/src/lib.rs` | S4 | |

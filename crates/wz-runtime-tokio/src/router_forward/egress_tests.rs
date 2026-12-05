@@ -1680,8 +1680,8 @@ fn a_blocking_local_put_that_finds_room_leaves_at_once() {
 /// routed before it.
 #[test]
 fn the_face_being_routed_is_the_threads_own_for_this_credit_stage_and_is_put_back() {
-    let credit = Arc::new(super::egress::Credit::default());
-    let other_credit = super::egress::Credit::default();
+    let credit = Arc::new(super::egress::Credit::<Locks>::default());
+    let other_credit = super::egress::Credit::<Locks>::default();
     assert_eq!(credit.source(), None);
     let outer = credit.routing_from(FaceId(1));
     assert_eq!(credit.source(), Some(FaceId(1)));

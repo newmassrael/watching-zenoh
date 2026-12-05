@@ -85,6 +85,9 @@ impl EntropySource for Counting {
 /// The datagrams the far end has sent and the engine not yet read.
 type Queue = Rc<RefCell<VecDeque<Vec<u8>>>>;
 
+/// The engine over the harness's link and clock, with the callbacks a C program's are.
+type Engine = CoopEngine<Links, Clock>;
+
 /// The network the engine opens its links on: every dial reaches the one far end, whose
 /// datagrams are the harness's queue; nothing listens.
 struct Links(Queue);
@@ -207,7 +210,7 @@ fuzz_target!(|data: &[u8]| {
     reset_clock();
     let queue: Queue = Rc::default();
     queue.borrow_mut().extend(handshake_replies());
-    let Ok(engine) = CoopEngine::open(Links(queue.clone()), Clock, Counting(0), config()) else {
+    let Ok(engine) = Engine::open(Links(queue.clone()), Clock, Counting(0), config()) else {
         panic!("the far end's handshake opens the engine: the harness is wrong when it does not");
     };
     assert!(

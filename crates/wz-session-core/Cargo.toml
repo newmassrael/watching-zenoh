@@ -933,6 +933,13 @@ session-unicast = ["dep:sce-rust-runtime", "link-dial-walk"]
 # schedule carries neither the growth's arithmetic nor a field of it.
 retry-schedule = ["session-unicast"]
 
+# `limits-zenoh`: the build is a zenoh preset's, so each limit whose upstream key states it
+# (`zenoh_build` in `deploy/wz-config.toml`) defaults to zenoh's own value of that key, and the
+# preset opens upstream's own document: the zenoh-c ABI on the cooperative engine turns it on.
+# Cargo unifies it over a graph, so the build script states it (`links`) and a C ABI crate's
+# conformance statement reads what was compiled. Off, every limit keeps the declared default.
+limits-zenoh = []
+
 # `link-dial-walk`: the life of a face's link (`link_life`) walks the session's endpoints itself,
 # dialling each and running its handshake in the machine's `Dialing` and `Handshaking`, and stands
 # by in `Held` for a node another face holds (all three under this feature in

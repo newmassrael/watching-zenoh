@@ -95,6 +95,11 @@ pub mod linkstate_pending;
 #[cfg(feature = "routing-peer")]
 pub mod interest_broker;
 
+// The locks a router's forwarder keeps its state under: a guard held across statements, a take that
+// does not wait, and the engine's answers for a router under load, beyond a plane's closure.
+#[cfg(feature = "routing-peer")]
+pub mod router_locks;
+
 // The route memo of a routing node: a route per (source, keyexpr), computed once and served until
 // a table it was read from changes, upstream's `Routes<T>` on the routing `Resource`. Its locks
 // are the engine's (`plane_lock::RwLockFamily`).
