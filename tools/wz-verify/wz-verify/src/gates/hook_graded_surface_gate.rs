@@ -51,14 +51,13 @@ static INDEX_PATHS: LazyLock<[Re; 2]> = LazyLock::new(|| {
     ]
 });
 /// Commands that can only read the checkout.
-static WORKTREE_CMD: LazyLock<[Re; 6]> = LazyLock::new(|| {
+static WORKTREE_CMD: LazyLock<[Re; 5]> = LazyLock::new(|| {
     [
         Re::new(r"cargo\s+fmt", pyre::NONE),
         Re::new(r"cargo\s+clippy", pyre::NONE),
         Re::new(r"mnemosyne-cli\s+validate-workspace", pyre::NONE),
         Re::new(r"\bvalidate_once\.py\b", pyre::NONE),
         Re::new(r"\brustfmt(?![\w.-])", pyre::NONE),
-        Re::new(r"run-ci\.sh\s+--layer\s+L\b", pyre::NONE),
     ]
 });
 static COMMENT_OR_ECHO: LazyLock<Re> =
@@ -236,16 +235,6 @@ fn cases() -> Vec<(&'static str, bool, String)> {
         ("worktree declared and a worktree command present", true, sec(c1, Some("worktree"), FMT_TREE)),
         ("worktree declared with nothing to refute it", false, sec(c1, Some("worktree"), "echo hi\n")),
         (
-            "worktree declared over the lockfile layer",
-            true,
-            sec(c1, Some("worktree"), "lock_out=\"$(bash scripts/run-ci.sh --layer L 2>&1)\"\n"),
-        ),
-        (
-            "worktree declared over a layer that is not the lockfile one",
-            false,
-            sec(c1, Some("worktree"), "lock_out=\"$(bash scripts/run-ci.sh --layer M 2>&1)\"\n"),
-        ),
-        (
             "worktree declared over the store's validator door",
             true,
             sec(c1, Some("worktree"), "exec python3 -I scripts/lib/validate_once.py\n"),
@@ -417,7 +406,7 @@ mod tests {
         let report = HookGradedSurface.selftest(&cx);
         assert_eq!(
             report.stdout,
-            "  hook-surface: selftest passed (21 cases, both verdicts)\n"
+            "  hook-surface: selftest passed (19 cases, both verdicts)\n"
         );
     }
 
