@@ -667,7 +667,7 @@ impl PicoReply {
         }
     }
 
-    /// The get asked for `owner`, which `wz_capi_port::SessionEngine::cancel_gets_of` finds it by,
+    /// The get asked for `owner`, which `wz_capi_port::SessionApi::cancel_gets_of` finds it by,
     /// as `wz_capi_port::ReplyCallback::asked_for` asks one. An owner's get names its owner
     /// already, and is handed back as it is.
     #[cfg(feature = "query")]

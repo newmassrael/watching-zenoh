@@ -167,7 +167,7 @@ pub(crate) fn refusal_code(refusal: Refusal, door: Door) -> ZResult {
 }
 
 /// The code of an entity's declaration the engine refused
-/// ([`wz_capi_port::SessionEngine::declare_entity`], `declare_filtered`), by the step that
+/// ([`wz_capi_port::SessionApi::declare_entity`], `declare_filtered`), by the step that
 /// refused it: the declaration of the entity's own key at the key's door, as zenoh-pico's declaring
 /// call answers the declaration it makes first, and the entity at `door`. A publisher or a querier
 /// that finds no id left is refused with the generic error: zenoh-pico's `_z_get_entity_id` never

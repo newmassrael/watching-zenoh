@@ -48,7 +48,7 @@ impl<E> EngineHold<E> {
     }
 }
 
-impl<E: wz_capi_port::SessionEngine> EngineHold<E> {
+impl<E: wz_capi_port::SessionApi> EngineHold<E> {
     /// Where the engine lies, fixed while it stands: what a record that lies where no holder does
     /// names the session by, read back by [`Self::hold_at`].
     pub fn address(this: &Self) -> core::ptr::NonNull<E> {
@@ -64,7 +64,7 @@ impl<E: wz_capi_port::SessionEngine> EngineHold<E> {
     pub unsafe fn hold_at(engine: core::ptr::NonNull<E>) -> Option<Self> {
         // SAFETY: the caller's: the engine is the value of a `Shared` whose place stands.
         let held = unsafe { Shared::retain_live(engine) }.map(Self)?;
-        (!wz_capi_port::SessionEngine::is_closed(&*held.0)).then_some(held)
+        (!wz_capi_port::SessionApi::is_closed(&*held.0)).then_some(held)
     }
 }
 

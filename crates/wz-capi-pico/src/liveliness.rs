@@ -778,7 +778,7 @@ mod tests {
         )
         .expect("declared");
         let held =
-            wz_capi_port::SessionEngine::acquire_keyexpr(EngineHold::as_ref(&engine), "demo/tok/*")
+            wz_capi_port::SessionApi::acquire_keyexpr(EngineHold::as_ref(&engine), "demo/tok/*")
                 .expect("room for a hold");
         // SAFETY: the declaration's row stands while the token's record holds it, which it does
         // until the token is dropped below, after the last read of the count.
@@ -790,7 +790,7 @@ mod tests {
         );
         held.release(EngineHold::as_ref(&engine));
         assert_eq!(count.holds(), 1, "the token's record holds it alone");
-        wz_capi_port::SessionEngine::undeclare_entity(EngineHold::as_ref(&engine), token);
+        wz_capi_port::SessionApi::undeclare_entity(EngineHold::as_ref(&engine), token);
         drop(engine);
         // SAFETY: the session is live and owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };
@@ -823,8 +823,6 @@ mod tests {
             engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
             z_session_move,
         };
-        use wz_capi_port::SessionEngine;
-
         let mut session = listening_on_loopback();
         // SAFETY: the session is live and owned by this frame.
         let loaned = unsafe { z_session_loan(&session) };
@@ -845,7 +843,7 @@ mod tests {
         let declared = unsafe { entity_of(z_liveliness_token_loan(&token).cast()) };
         let row = declared.expect("the block holds the handle").row();
         assert!(
-            SessionEngine::entity_id_of(EngineHold::as_ref(&engine), row).is_some(),
+            wz_capi_port::SessionApi::entity_id_of(EngineHold::as_ref(&engine), row).is_some(),
             "the row stands"
         );
         assert_eq!(
@@ -860,7 +858,7 @@ mod tests {
                 Z_OK
             );
             assert!(
-                SessionEngine::entity_id_of(EngineHold::as_ref(&engine), row).is_none(),
+                wz_capi_port::SessionApi::entity_id_of(EngineHold::as_ref(&engine), row).is_none(),
                 "its undeclaration retracted it"
             );
             assert_eq!(

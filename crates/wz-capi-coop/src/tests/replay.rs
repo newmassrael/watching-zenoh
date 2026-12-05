@@ -11,7 +11,7 @@
 use crate::EngineHold;
 use std::time::{Duration, Instant};
 
-use wz_capi_port::{EntityRow, PeerLists, SessionDrive, SessionEngine, SubscriberSink, WireKey};
+use wz_capi_port::{EntityRow, PeerLists, SessionDrive, SubscriberSink, WireKey};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 use wz_session_core::replay_pacing::ReplayPacing;
@@ -900,6 +900,7 @@ fn changes_made_while_no_link_is_lent_fail_nothing_and_the_next_lap_tells_what_s
 #[test]
 fn a_query_kept_across_a_redial_is_answered_on_no_link() {
     use std::sync::{Arc, Mutex};
+    use wz_capi_port::SessionApi;
     use wz_capi_port::{QueryRow, QueryableSink};
 
     let first = Router::start(CatchAll::None);

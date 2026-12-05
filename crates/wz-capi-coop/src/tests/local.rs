@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use wz_capi_port::{
-    EntityRow, FanoutError, FilterPlane, FilteredPut, SessionEngine, SubscriberSink, WireKey,
+    EntityRow, FanoutError, FilterPlane, FilteredPut, SessionApi, SubscriberSink, WireKey,
 };
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::locality::Locality;
@@ -779,7 +779,7 @@ fn an_undeclare_returns_after_its_call_on_another_thread_and_the_drop() {
 }
 
 /// A column's let-go deferred behind a delivery in flight on another thread is joined by the
-/// engine's join of its let-goes (`SessionEngine::join_let_gos`), made on a third thread as a
+/// engine's join of its let-goes (`wz_capi_port::SessionApi::join_let_gos`), made on a third thread as a
 /// teardown makes it after its retractions: it returns once the delivery returned and the let-go
 /// ran where it did. The CONTROL is the undeclaration of the column's row, which returns with the
 /// let-go deferred. Turned red by a join that counts no deferred let-go (`Deliveries::defer`
@@ -1359,5 +1359,74 @@ fn a_held_and_a_lent_push_reach_the_same_callbacks_in_one_order() {
         engine.takes.pinned_calls.load(Ordering::SeqCst) - calls,
         2 * SUBSCRIBERS,
         "every callback of both samples run by the subscribers' one hand-out"
+    );
+}
+
+/// A buffer of shared memory put to the session's own subscribers is handed to them as the buffer:
+/// a subscriber that keeps the payload holds a share of it, which goes back with the subscriber's
+/// drop. The CONTROL is the buffer's bytes put as bytes, which the subscriber keeps a copy of and
+/// the owner then holds the buffer alone. Turned red by a local leg that hands a buffer's bytes
+/// (the owner holds it alone while the subscriber keeps them), or one whose share outlives the
+/// subscriber's drop.
+#[cfg(feature = "transport-shm")]
+#[test]
+fn a_buffer_put_to_the_sessions_own_subscriber_is_handed_as_the_buffer() {
+    use wz_session_core::link::RxBytes;
+    use wz_shm_host::shm_buffer::IssuedBuffer;
+
+    let router = Router::start(CatchAll::Held);
+    let engine = open_delivering(&router);
+    let kept: Arc<Mutex<Vec<(Vec<u8>, Option<RxBytes>)>>> = Arc::default();
+    let into = kept.clone();
+    engine
+        .declare_entity_on_wire(
+            "demo/shm/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::SessionLocal,
+                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    into.lock()
+                        .unwrap()
+                        .push((sample.payload.to_vec(), sample.payload_shared_owned()));
+                }),
+            },
+        )
+        .expect("a session with ids left declares");
+    let mut issued = IssuedBuffer::alloc(3).expect("the host gives a buffer");
+    issued.write(b"own");
+    let issued = Arc::new(issued);
+    let own = PublishOptions::put().with_locality(Locality::SessionLocal);
+    let heard = |kept: &Mutex<Vec<(Vec<u8>, Option<RxBytes>)>>| -> Vec<Vec<u8>> {
+        kept.lock()
+            .unwrap()
+            .iter()
+            .map(|(bytes, _)| bytes.clone())
+            .collect()
+    };
+
+    engine
+        .publish_shm_on_wire_all(
+            "demo/shm/a",
+            &WireKey::literal(),
+            issued.send_handle(),
+            &own,
+        )
+        .expect("the publish is accepted");
+    assert_eq!(heard(&kept), [b"own".to_vec()]);
+    assert!(
+        !issued.is_unique(),
+        "the subscriber that keeps the payload holds a share of the buffer"
+    );
+    kept.lock().unwrap().clear();
+    assert!(issued.is_unique(), "the share goes back with its drop");
+
+    engine
+        .publish_on_wire_all("demo/shm/a", &WireKey::literal(), issued.bytes(), &own)
+        .expect("the publish is accepted");
+    assert_eq!(heard(&kept), [b"own".to_vec()]);
+    assert!(
+        issued.is_unique(),
+        "CONTROL: the bytes put as bytes are kept as a copy"
     );
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The periodic jobs a program starts on the session (`SessionEngine::start_ticker`): one runs
+//! The periodic jobs a program starts on the session (`SessionApi::start_ticker`): one runs
 //! from the call that steps the session once its time has come and not before, a period after
 //! its last run ended, never alongside itself, outside the session's lock, and ends when it says
 //! so or is stopped.
@@ -15,7 +15,7 @@
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use wz_capi_port::{SessionDrive, SessionEngine, Tick, Tickers, WireKey};
+use wz_capi_port::{SessionDrive, Tick, Tickers, WireKey};
 use wz_session_core::publish_options::PublishOptions;
 
 use super::sim::Sim;

@@ -22,7 +22,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use wz_capi_port::{SessionDrive, SessionEngine, SubscriberSink, WireKey};
+use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
 use wz_runtime_coop::group_transport::NoGroups;
 use wz_runtime_coop::ip_stack::IpLinks;
 use wz_runtime_coop::stream_link::{NoDial, StreamDial};

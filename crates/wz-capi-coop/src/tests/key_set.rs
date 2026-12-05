@@ -6,7 +6,7 @@
 //! asked of once the open has installed it, a closed session holding none admits no key, and an
 //! open one admits every key whatever it holds. The keys are synthetic.
 
-use wz_capi_port::{Refusal, SessionEngine};
+use wz_capi_port::Refusal;
 use wz_session_core::key_catalogue::{EntityId, EntityKind, EntityRow, KeyCatalogue, KeyId};
 use wz_session_core::key_gate::Refusal as KeyRefusal;
 use wz_session_core::policy::{KeySet, SessionPolicy};
@@ -77,7 +77,7 @@ fn opened(
 
 /// What the session's gate answers a local declaration of `kind` on `key`.
 fn asked(engine: &SimEngine, key: &str, kind: EntityKind) -> Result<(), Refusal> {
-    SessionEngine::admit_declared(engine, key, kind)
+    wz_capi_port::SessionApi::admit_declared(engine, key, kind)
 }
 
 /// A closed session that holds a catalogue admits a declaration in a role the catalogue declares

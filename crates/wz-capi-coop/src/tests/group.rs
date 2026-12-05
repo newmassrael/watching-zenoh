@@ -12,9 +12,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use wz_capi_port::{
-    BatchStep, FilterPlane, PeerLists, SessionDrive, SessionEngine, SubscriberSink, WireKey,
-};
+use wz_capi_port::{BatchStep, FilterPlane, PeerLists, SessionDrive, SubscriberSink, WireKey};
 use wz_runtime_posix::{PosixClock, PosixEntropy};
 use wz_session_core::app_link_table::{
     AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
@@ -161,6 +159,7 @@ fn a_lost_group_is_joined_again_at_its_rows_due() {
 
 #[test]
 fn a_join_asked_between_two_beacons_is_sent_at_once() {
+    use wz_capi_port::SessionApi;
     let network = Arc::new(Network::default());
     let mut config = member_config(1, GROUP);
     config.groups[0].profile.lease_ms = 180_000;
@@ -348,14 +347,15 @@ fn walking_a_groups_members_a_row_at_a_time_allocates_nothing() {
 
     let mut rows = 0;
     let allocations = super::redial_heap::counted(|| {
-        while let Some(row) = SessionEngine::face_link_at(&*first, rows) {
+        while let Some(row) = wz_capi_port::SessionApi::face_link_at(&*first, rows) {
             core::hint::black_box(&row);
             rows += 1;
         }
     });
     assert_eq!(rows, 1, "the other member, one link");
     assert_eq!(allocations, 0, "the walk allocates nothing");
-    let (row, texts) = SessionEngine::face_link_at(&*first, 0).expect("the member's row");
+    let (row, texts) =
+        wz_capi_port::SessionApi::face_link_at(&*first, 0).expect("the member's row");
     assert_eq!(row.group_endpoint(&texts), Some(endpoint.as_str()));
     assert!(row.is_multicast);
     SessionDrive::close(&*second);
@@ -622,8 +622,7 @@ fn a_group_is_joined_again_from_the_plan_its_open_read() {
     until_members_know_each_other(&first, &second);
     #[cfg(feature = "connectivity")]
     {
-        use wz_capi_port::SessionEngine;
-        let reported: Vec<Option<String>> = SessionEngine::face_snapshots(&*second)
+        let reported: Vec<Option<String>> = wz_capi_port::SessionApi::face_snapshots(&*second)
             .iter()
             .flat_map(|face| face.links.iter())
             .map(|link| link.group.as_ref().map(|group| group.endpoint.clone()))
@@ -939,6 +938,7 @@ fn a_close_leaves_the_group_through_its_rows_send_place() {
 #[cfg(all(feature = "threads", feature = "std", not(wz_one_lock)))]
 #[test]
 fn a_join_asked_while_the_groups_place_is_held_leaves_once_it_is_let_go() {
+    use wz_capi_port::SessionApi;
     let network = Arc::new(Network::default());
     let mut config = member_config(1, GROUP);
     config.groups[0].profile.lease_ms = 180_000;
@@ -1000,6 +1000,7 @@ fn a_join_asked_while_the_groups_place_is_held_leaves_once_it_is_let_go() {
 #[cfg(all(feature = "threads", feature = "std"))]
 #[test]
 fn a_join_asked_from_a_callback_of_the_groups_data_leaves_inside_the_call() {
+    use wz_capi_port::SessionApi;
     type Answer = (Result<usize, wz_capi_port::Refusal>, usize, usize);
     let network = Arc::new(Network::default());
     let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
@@ -1352,12 +1353,12 @@ fn a_session_that_joins_a_group_holds_a_transport() {
     let network = Arc::new(Network::default());
     let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
     assert!(
-        SessionEngine::has_transport(&*member),
+        wz_capi_port::SessionApi::has_transport(&*member),
         "its group is its transport"
     );
     SessionDrive::close(&*member);
     assert!(
-        !SessionEngine::has_transport(&*member),
+        !wz_capi_port::SessionApi::has_transport(&*member),
         "CONTROL: a closed session holds none"
     );
 }
@@ -1662,7 +1663,7 @@ mod asked {
     use std::sync::{Arc, Mutex};
 
     use wz_capi_port::{
-        QueryRow, QueryableSink, Refusal, ReplyCallback, SessionDrive, SessionEngine, WireKey,
+        QueryRow, QueryableSink, Refusal, ReplyCallback, SessionApi, SessionDrive, WireKey,
     };
     use wz_session_core::locality::Locality;
     use wz_session_core::query_options::QueryOptions;
@@ -2100,7 +2101,7 @@ mod watched {
     use std::sync::{Arc, Condvar, Mutex};
     use std::time::Duration;
 
-    use wz_capi_port::{PeerLists, SessionDrive, SessionEngine};
+    use wz_capi_port::{PeerLists, SessionApi, SessionDrive};
     use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
     use wz_session_core::link::LinkKind;
 
@@ -2134,7 +2135,7 @@ mod watched {
         SessionDrive::start_read_task(&*second).expect("the second's read task starts");
         let rows = || {
             (0..)
-                .map_while(|at| SessionEngine::face_link_at(&*first, at))
+                .map_while(|at| wz_capi_port::SessionApi::face_link_at(&*first, at))
                 .map(|(row, texts)| {
                     let endpoint = row.group_endpoint(&texts).map(str::to_owned);
                     (row.zid[0], endpoint, row.kind, row.is_shm)
@@ -2300,7 +2301,7 @@ mod watched {
     /// and what a watcher is told. The member that came first is read first, though its zid sorts
     /// after the other's. Turned red by a reader that walks the members by any order but their
     /// rows' (`Core::face_link_at`, `Core::announced_face_link_at`, `Core::standing_faces`,
-    /// `SessionEngine::next_group_member`).
+    /// `wz_capi_port::SessionApi::next_group_member`).
     #[test]
     fn every_reader_reads_the_members_in_the_order_they_came() {
         let network = Arc::new(Network::default());
@@ -2321,12 +2322,12 @@ mod watched {
             "the walk of the members by key"
         );
         let standing: Vec<u8> = (0..)
-            .map_while(|at| SessionEngine::face_link_at(&*first, at))
+            .map_while(|at| wz_capi_port::SessionApi::face_link_at(&*first, at))
             .map(|(row, _)| row.zid[0])
             .collect();
         assert_eq!(standing, [3, 2], "the rows that stand");
         let announced: Vec<u8> = (0..)
-            .map_while(|at| SessionEngine::announced_face_link_at(&*first, at))
+            .map_while(|at| wz_capi_port::SessionApi::announced_face_link_at(&*first, at))
             .map(|(row, _)| row.zid[0])
             .collect();
         assert_eq!(announced, [3, 2], "the rows as told");
@@ -2398,7 +2399,7 @@ mod watched {
 mod alive {
     use std::sync::{Arc, Mutex};
 
-    use wz_capi_port::{EntityRow, LivelinessSink, SessionDrive, SessionEngine, WireKey};
+    use wz_capi_port::{EntityRow, LivelinessSink, SessionDrive, WireKey};
     use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 
     use super::{
@@ -2502,7 +2503,7 @@ mod mapped {
     use std::sync::Arc;
 
     use wz_capi_port::group::GroupDeclarations;
-    use wz_capi_port::{FilterPlane, SessionDrive, SessionEngine, WireKey};
+    use wz_capi_port::{FilterPlane, SessionDrive, WireKey};
 
     use super::{
         eventually, member_config, open_member, put, subscribe, until_members_know_each_other,
@@ -3430,6 +3431,7 @@ mod cut {
     /// no `join_at_once`), the reader then asleep until the beacon.
     #[test]
     fn a_join_asked_while_the_read_task_waits_leaves_at_once() {
+        use wz_capi_port::SessionApi;
         let network = Arc::new(Network::default());
         let mut config = member_config(1, GROUP);
         config.groups[0].profile.lease_ms = 180_000;
@@ -3508,6 +3510,7 @@ mod cut {
     /// asked for while the socket was full among them.
     #[test]
     fn a_chain_the_lane_has_no_room_for_is_cut_with_the_drop_marker_and_dropped() {
+        use wz_capi_port::SessionApi;
         let network = Arc::new(Network::default());
         let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
         SessionDrive::start_read_task(&*second).expect("the second's read task starts");
@@ -4110,7 +4113,7 @@ mod woken {
         let base = stack.sent.lock().unwrap().len();
         let takes = member.takes.core.load(SeqCst);
         assert!(
-            SessionEngine::has_transport(&*member),
+            wz_capi_port::SessionApi::has_transport(&*member),
             "its group is its transport"
         );
         assert_eq!(
@@ -4138,7 +4141,7 @@ mod woken {
         );
         SessionDrive::close(&*member);
         assert!(
-            !SessionEngine::has_transport(&*member),
+            !wz_capi_port::SessionApi::has_transport(&*member),
             "a closed session holds none"
         );
     }
@@ -4229,7 +4232,7 @@ mod woken {
 mod in_place {
     use std::sync::Arc;
 
-    use wz_capi_port::{FilterPlane, SessionDrive, SessionEngine, WireKey};
+    use wz_capi_port::{FilterPlane, SessionApi, SessionDrive, WireKey};
     use wz_session_core::declare_build::build_declare_subscriber;
     use wz_session_core::frame_encode::{encode_frame_with_declare, encode_frame_with_push};
     use wz_session_core::handshake_encode::encode_multicast_close_into_slice;
@@ -5114,7 +5117,7 @@ mod in_place {
 mod member_keyexprs {
     use std::sync::Arc;
 
-    use wz_capi_port::{FilterPlane, SessionDrive, SessionEngine, WireKey};
+    use wz_capi_port::{FilterPlane, SessionDrive, WireKey};
     use wz_session_core::declare_build::{build_declare_kexpr, build_declare_subscriber};
     use wz_session_core::frame_encode::{encode_frame_with_declare, encode_frame_with_push};
     use wz_session_core::handshake_encode::encode_multicast_close_into_slice;
@@ -5253,7 +5256,7 @@ mod member_keyexprs {
 mod link_slots {
     use std::sync::{Arc, Mutex};
 
-    use wz_capi_port::{SessionDrive, SessionEngine, SubscriberSink, WireKey};
+    use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
     use wz_runtime_posix::{PosixClock, PosixEntropy};
     use wz_session_core::app_link_table::{
         AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
@@ -5438,7 +5441,7 @@ mod gap_return {
     use std::time::Duration;
 
     use wz_capi_port::group::GroupDeclarations;
-    use wz_capi_port::{FilterPlane, PeerLists, SessionDrive, SessionEngine, WireKey};
+    use wz_capi_port::{FilterPlane, PeerLists, SessionDrive, WireKey};
     use wz_session_core::frame_encode::encode_frame_with_push;
     use wz_session_core::handshake_encode::encode_multicast_close_into_slice;
     use wz_session_core::policy::{ReliableGapReconnect, SessionPolicy, WriteFilterScope};
@@ -5614,7 +5617,7 @@ mod member_interest {
     use std::sync::Arc;
 
     use wz_capi_port::group::GroupDeclarations;
-    use wz_capi_port::{SessionDrive, SessionEngine};
+    use wz_capi_port::SessionDrive;
     use wz_codecs::declare::DeclareVariantIn;
     use wz_session_core::frame_encode::{encode_frame_with_interest, encode_frame_with_push};
     use wz_session_core::inbound::{parse_inbound_consuming, InboundFrame};
@@ -6258,5 +6261,203 @@ mod member_interest {
             assert_eq!(session.group_drops(), drops, "the Final was not dropped");
             SessionDrive::close(&*session);
         }
+    }
+}
+
+/// A group of shared memory: one whose join says the session's transports on it are
+/// (`GroupJoin::is_shm`), in a session that holds shared memory. A put of a buffer of shared memory
+/// on it, and a get whose value is one, reach every member as the buffer's descriptor, with nothing
+/// asked of a member first, as upstream's multicast transport maps every message once it holds a
+/// shared-memory context (`io/zenoh-transport/src/multicast/tx.rs` @
+/// `if let Some(shm_context) = &self.shm_context {`), and its face reads a member's descriptor; a
+/// group that is not one sends the bytes.
+#[cfg(feature = "transport-shm")]
+mod shared_memory {
+    use std::sync::{Arc, Mutex};
+
+    use wz_capi_port::{SessionApi, SessionDrive, SubscriberSink, WireKey};
+    use wz_session_core::link::RxBytes;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::sink::SampleRef;
+    use wz_shm_host::shm_buffer::IssuedBuffer;
+
+    use super::{eventually, member_config, open_member, until_members_know_each_other, GROUP};
+    use super::{Engine, Network};
+    use crate::{CoopConfig, EngineHold, SessionShm};
+
+    /// The bytes the first member writes into the buffer it sends.
+    const IN_BUFFER: &[u8] = b"over the group in shared memory";
+
+    /// What a member keeps of each payload or value it is handed: its bytes and a share of the
+    /// storage they lie in.
+    type Kept = Arc<Mutex<Vec<(Vec<u8>, Option<RxBytes>)>>>;
+
+    /// `member`'s config, holding the process's shared memory, its group one of shared memory
+    /// where `is_shm`.
+    fn shm_member(member: u8, is_shm: bool) -> CoopConfig {
+        let mut config = member_config(member, GROUP);
+        config.groups[0].is_shm = is_shm;
+        CoopConfig {
+            shared_memory: Some(SessionShm::of_process()),
+            ..config
+        }
+    }
+
+    /// Two members of a group that is one of shared memory where `is_shm`, each stepped by its
+    /// read task, which know each other.
+    fn members(is_shm: bool) -> [EngineHold<Engine>; 2] {
+        let network = Arc::new(Network::default());
+        let first = open_member(&network, 1, shm_member(1, is_shm)).expect("the first joins");
+        let second = open_member(&network, 2, shm_member(2, is_shm)).expect("the second joins");
+        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+        until_members_know_each_other(&first, &second);
+        [first, second]
+    }
+
+    /// A buffer holding [`IN_BUFFER`].
+    fn buffer() -> Arc<IssuedBuffer> {
+        let mut issued = IssuedBuffer::alloc(IN_BUFFER.len()).expect("the host gives a buffer");
+        issued.write(IN_BUFFER);
+        Arc::new(issued)
+    }
+
+    /// What `kept` was handed, once `eventually` it was, and whether the owner of `issued` then
+    /// held it alone; `kept` let go of after.
+    fn handed(kept: &Kept, issued: &IssuedBuffer) -> (Vec<Vec<u8>>, bool) {
+        eventually("the second member to be handed the buffer", || {
+            !kept.lock().unwrap().is_empty()
+        });
+        let heard = kept
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(bytes, _)| bytes.clone())
+            .collect();
+        let alone = issued.is_unique();
+        kept.lock().unwrap().clear();
+        (heard, alone)
+    }
+
+    /// The first member of a group of shared memory where `is_shm` puts a buffer on it, which the
+    /// second's subscriber keeps a share of: what it was handed, and whether the owner held the
+    /// buffer alone meanwhile.
+    fn put_buffer(is_shm: bool) -> (Vec<Vec<u8>>, bool) {
+        let [first, second] = members(is_shm);
+        let kept: Kept = Arc::default();
+        let into = kept.clone();
+        second
+            .declare_entity_on_wire(
+                "demo/shm/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        into.lock()
+                            .unwrap()
+                            .push((sample.payload.to_vec(), sample.payload_shared_owned()));
+                    }),
+                },
+            )
+            .expect("a session with ids left declares");
+        let issued = buffer();
+        first
+            .publish_shm_on_wire_all(
+                "demo/shm/a",
+                &WireKey::literal(),
+                issued.send_handle(),
+                &PublishOptions::put().with_locality(Locality::Remote),
+            )
+            .expect("a put the group carries");
+        let seen = handed(&kept, &issued);
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
+        seen
+    }
+
+    /// A buffer put on a group of shared memory reaches the other member as its descriptor: it
+    /// hears the bytes the buffer holds, and while it keeps them the owner does not hold the buffer
+    /// alone. Turned red by a group's send that puts the bytes on the group
+    /// (`GroupTx::publish_shm` passed over), or a group's face that does not read a descriptor
+    /// (nothing is heard).
+    #[test]
+    fn a_buffer_put_on_a_group_of_shared_memory_goes_as_its_descriptor() {
+        assert_eq!(put_buffer(true), (vec![IN_BUFFER.to_vec()], false));
+    }
+
+    /// CONTROL: a buffer put on a group that is not one of shared memory reaches the other member
+    /// as its bytes, and the owner holds the buffer alone. Turned red by a group's send that puts a
+    /// descriptor on any group.
+    #[test]
+    fn a_buffer_put_on_a_group_that_is_not_one_of_shared_memory_goes_as_its_bytes() {
+        assert_eq!(put_buffer(false), (vec![IN_BUFFER.to_vec()], true));
+    }
+
+    /// The first member of a group of shared memory where `is_shm` asks it a get whose value is a
+    /// buffer, which the second's queryable keeps a share of: what it was handed, and whether the
+    /// owner held the buffer alone meanwhile.
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    fn ask_with_buffer(is_shm: bool) -> (Vec<Vec<u8>>, bool) {
+        let [first, second] = members(is_shm);
+        let kept: Kept = Arc::default();
+        let into = kept.clone();
+        second
+            .declare_entity_on_wire(
+                "demo/shm/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Queryable {
+                    history: false,
+                    complete: false,
+                    allowed_origin: Locality::Any,
+                    sink: wz_capi_port::QueryableSink::shared(
+                        move |query: &wz_session_core::query_sink::QueryRef<'_>, _| {
+                            into.lock().unwrap().push((
+                                query.payload.unwrap_or_default().to_vec(),
+                                query.payload_shared.cloned(),
+                            ));
+                        },
+                    ),
+                },
+            )
+            .expect("the engine has queryables in this build");
+        let issued = buffer();
+        let mut opts = wz_session_core::query_options::QueryOptions::get();
+        opts.allowed_destination = Locality::Remote;
+        opts.timeout_ms = 60_000;
+        first
+            .get_shm_on_wire(
+                "demo/shm/a",
+                &WireKey::literal(),
+                &opts,
+                issued.send_handle(),
+                None,
+                wz_capi_port::ReplyCallback::shared(
+                    |_: &wz_session_core::reply_sink::ReplyRef<'_>| {},
+                ),
+            )
+            .expect("the get is issued");
+        let seen = handed(&kept, &issued);
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
+        seen
+    }
+
+    /// A get whose value is a buffer, asked of a group of shared memory, reaches the other member's
+    /// queryable with the buffer's descriptor for its value; the CONTROL is the same get of a group
+    /// that is not one, which carries the bytes and leaves the owner holding the buffer alone.
+    /// Turned red by a group's leg that asks with the bytes on every group (`GroupFace::ask_shm`
+    /// passed over), or one that sends a descriptor on any group.
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    #[test]
+    fn a_get_whose_value_is_a_buffer_goes_on_a_group_of_shared_memory_with_its_descriptor() {
+        assert_eq!(ask_with_buffer(true), (vec![IN_BUFFER.to_vec()], false));
+        assert_eq!(
+            ask_with_buffer(false),
+            (vec![IN_BUFFER.to_vec()], true),
+            "CONTROL: a group that is not one of shared memory"
+        );
     }
 }

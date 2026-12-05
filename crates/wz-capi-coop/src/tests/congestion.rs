@@ -606,7 +606,7 @@ fn a_blocking_sends_wait_marks_its_faces_until_it_ends() {
 #[cfg(feature = "transport-stats")]
 #[test]
 fn the_sessions_counters_are_its_links_counters() {
-    use wz_capi_port::{SessionEngine, WireKey};
+    use wz_capi_port::WireKey;
     use wz_session_core::locality::Locality;
     use wz_session_core::publish_options::PublishOptions;
 
@@ -641,7 +641,7 @@ fn the_sessions_counters_are_its_links_counters() {
 
 /// The session's message reading is its links': what the router sent in the handshake is counted,
 /// the engine answers it through the port as `Some`, and the reading does not fall from one read
-/// to the next. Turned red by an engine that leaves `SessionEngine::message_reading` to the
+/// to the next. Turned red by an engine that leaves `wz_capi_port::SessionApi::message_reading` to the
 /// port's provided `None`, or by a link that counts nothing it receives. Run in the simulated
 /// world under each seed of its list.
 #[cfg(feature = "resource-snapshot")]
@@ -659,7 +659,7 @@ fn the_sessions_message_reading_counts_what_its_link_received() {
             own.messages >= 1,
             "the router's answer to the handshake was received and counted: {own:?}"
         );
-        let ported = wz_capi_port::SessionEngine::message_reading(&*engine)
+        let ported = wz_capi_port::SessionApi::message_reading(&*engine)
             .expect("an engine built with the snapshot answers a reading");
         assert!(
             ported.messages >= own.messages,
@@ -691,7 +691,7 @@ fn the_sessions_message_reading_counts_what_its_link_received() {
 fn a_droppable_publish_behind_the_one_faces_held_send_place_is_dropped_at_once() {
     use std::panic::{catch_unwind, AssertUnwindSafe};
 
-    use wz_capi_port::{FanoutError, SessionEngine, WireKey};
+    use wz_capi_port::{FanoutError, WireKey};
     use wz_runtime_coop::sync::FacePlace;
     use wz_session_core::locality::Locality;
     use wz_session_core::publish_options::PublishOptions;
@@ -768,7 +768,7 @@ mod stalled_link {
 
     use wz_capi_port::{
         BareWrite, FanoutError, FilterId, FilterPlane, FilteredPut, FilteredWrite, KeyHold,
-        SessionDrive, SessionEngine, WireKey,
+        SessionDrive, WireKey,
     };
     use wz_runtime_coop::ClockSource;
     use wz_session_core::declare_form::InterestAsk;
@@ -983,9 +983,7 @@ mod stalled_link {
     mod retried {
         use std::sync::atomic::Ordering;
 
-        use wz_capi_port::{
-            FanoutError, SessionDrive, SessionEngine, StatementNotHonoured, WireKey,
-        };
+        use wz_capi_port::{FanoutError, SessionDrive, StatementNotHonoured, WireKey};
         use wz_session_core::admission_retry::AdmissionRetry;
         use wz_session_core::locality::Locality;
         use wz_session_core::policy::PublisherAdmissionRetry;
@@ -1432,7 +1430,7 @@ mod stalled_link {
 
     /// A publisher declared on `key` by `publisher`, whose put with no options of its own goes
     /// the plain way `congestion` names, as a pico program's declared publisher puts
-    /// (`SessionEngine::publish_filtered` bare): its write filter is named by the key's own
+    /// (`wz_capi_port::SessionApi::publish_filtered` bare): its write filter is named by the key's own
     /// declaration, counts the session's own subscribers when `count_local`, and the way, to
     /// `destination`, is kept on the filter's row. The hold of the key's declaration is the
     /// caller's.

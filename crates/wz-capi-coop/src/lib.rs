@@ -10,7 +10,7 @@
 //! (`docs/capi-pico-on-coop-engine.md`, decisions D2 and D8). There is no runtime thread and no
 //! async executor of its own: between two calls the session does not move.
 //!
-//! The engine implements the port's [`SessionEngine`](wz_capi_port::SessionEngine) and
+//! The engine implements the port's [`SessionApi`](wz_capi_port::SessionApi) and
 //! [`SessionDrive`](wz_capi_port::SessionDrive), so the ABI over it names neither this crate's
 //! types nor the tokio engine's. What it does on a session is session-core's: the application
 //! layer's observer keeps the subscribers, what the peer declared and the matching watches, and
@@ -307,6 +307,9 @@ pub const CARRIES_ADMISSION_RETRY: bool = cfg!(all(
 
 #[cfg(feature = "time-base")]
 pub use engine::ClockMoves;
+/// A time base the program supplies as a session's clock and the word its reads wait on.
+#[cfg(feature = "time-base")]
+pub mod time_base;
 /// Why the share of the rows kept for history caches a session states was refused.
 #[cfg(feature = "queryable")]
 pub use engine::HistoryShareRefused;
@@ -317,8 +320,8 @@ pub use engine::{
     ClockMovesWord, ComposedLinks, CoopConfig, CoopDrive, CoopEngine, CoopLinks, DialSet,
     EndpointAt, EndpointRefusal, EngineHold, GossipAsk, KeyWireFormRefused, NodeClockAsk,
     OpenError, OpenKeyIds, OpenPersistence, OpenRetry, OpenUntil, PaceRule, Refusal,
-    SessionCompression, SessionMaxLinks, SessionNamespace, SessionPubKey, SessionTransport,
-    SessionUsrPwd, StepReport,
+    SessionCompression, SessionMaxLinks, SessionNamespace, SessionPubKey, SessionShm,
+    SessionTransport, SessionUsrPwd, StepReport,
 };
 /// The process's table of engines and the reach of an engine through it, in a build with a reader
 /// of it (`engine-rows`, which the requesting end, the answering end and the connectivity plane
