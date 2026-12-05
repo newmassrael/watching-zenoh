@@ -449,7 +449,6 @@ impl<R: SessionRuntime> TransportTx<R> {
         feature = "declare-queryable",
         feature = "declare-token",
         feature = "liveliness-token",
-        feature = "transport-batching",
     ))]
     // Out of line: every send path ends here, and a copy inlined into each of them cost more
     // than the call.
@@ -1098,7 +1097,6 @@ impl<W: crate::runtime_cell::WordCell> LentRecord<W> {
     /// The word that names `slot` as held: read where a slot is recorded (`Self::hold`) or
     /// compared (`Self::holds`).
     #[cfg(any(
-        feature = "transport-batching",
         feature = "codec-push",
         feature = "codec-request",
         feature = "codec-response",
@@ -1158,22 +1156,16 @@ impl<W: crate::runtime_cell::WordCell> LentRecord<W> {
     #[cfg(all(
         feature = "transport-tx-lend",
         any(
-            feature = "transport-batching",
-            all(
-                feature = "codec-frame",
-                any(
-                    feature = "codec-push",
-                    feature = "codec-request",
-                    feature = "codec-response",
-                    feature = "codec-response-final",
-                    feature = "declare-keyexpr",
-                    feature = "declare-subscriber",
-                    feature = "declare-queryable",
-                    feature = "declare-token",
-                    feature = "declare-interest",
-                    feature = "liveliness-token",
-                )
-            )
+            feature = "codec-push",
+            feature = "codec-request",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "declare-keyexpr",
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token",
+            feature = "declare-interest",
+            feature = "liveliness-token",
         )
     ))]
     pub(crate) fn holds(&self, slot: crate::link::TxSlot) -> bool {
@@ -1244,7 +1236,6 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             feature = "declare-queryable",
             feature = "declare-token",
             feature = "liveliness-token",
-            feature = "transport-batching",
         )
     ))]
     fn select_link(
@@ -1327,8 +1318,8 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     ///
     /// cfg = the union of the routed emit bodies (the `Reliability`
     /// import union above): the handshake / close encoders, the
-    /// frame_encode consumer-plane union, the batch flush, and the
-    /// keepalive emitter. A build with no active wire-emit body must
+    /// frame_encode consumer-plane union, whose send places flush their
+    /// batches through it. A build with no active wire-emit body must
     /// not carry the dead seam (CI denies warnings on the minimal MCU
     /// lanes).
     // R311y205 — codec-close / transport-keepalive are NOT in this union: the
@@ -1371,7 +1362,6 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             feature = "declare-queryable",
             feature = "declare-token",
             feature = "liveliness-token",
-            feature = "transport-batching",
         )
     ))]
     pub(crate) fn send_wire(
@@ -1491,25 +1481,19 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     #[cfg(all(
         feature = "transport-tx-lend",
         any(
-            feature = "transport-batching",
-            all(
-                feature = "codec-frame",
-                any(
-                    feature = "codec-push",
-                    feature = "codec-request",
-                    feature = "codec-response",
-                    feature = "codec-response-final",
-                    feature = "declare-keyexpr",
-                    feature = "declare-subscriber",
-                    feature = "declare-queryable",
-                    feature = "declare-token",
-                    feature = "declare-interest",
-                    feature = "liveliness-token",
-                )
-            )
+            feature = "codec-push",
+            feature = "codec-request",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "declare-keyexpr",
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token",
+            feature = "declare-interest",
+            feature = "liveliness-token",
         )
     ))]
-    pub(crate) fn conduit_routes_to(
+    fn conduit_routes_to(
         &self,
         link: &LinkTx<R>,
         reliability: crate::reliability::Reliability,
@@ -1536,25 +1520,19 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     #[cfg(all(
         feature = "transport-tx-lend",
         any(
-            feature = "transport-batching",
-            all(
-                feature = "codec-frame",
-                any(
-                    feature = "codec-push",
-                    feature = "codec-request",
-                    feature = "codec-response",
-                    feature = "codec-response-final",
-                    feature = "declare-keyexpr",
-                    feature = "declare-subscriber",
-                    feature = "declare-queryable",
-                    feature = "declare-token",
-                    feature = "declare-interest",
-                    feature = "liveliness-token",
-                )
-            )
+            feature = "codec-push",
+            feature = "codec-request",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "declare-keyexpr",
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token",
+            feature = "declare-interest",
+            feature = "liveliness-token",
         )
     ))]
-    pub(crate) fn with_batch_holder<O>(
+    fn with_batch_holder<O>(
         &self,
         idx: usize,
         slot: crate::link::TxSlot,
@@ -4344,7 +4322,6 @@ impl<R: SessionRuntime> TxConduits<R> {
         feature = "transport-batching",
         any(
             feature = "transport-qos",
-            feature = "transport-tx-lend",
             feature = "codec-push",
             feature = "codec-request",
             feature = "codec-response",
