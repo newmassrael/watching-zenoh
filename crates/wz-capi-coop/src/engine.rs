@@ -5891,17 +5891,19 @@ impl UpFacts {
     fn of_actions<C: ClockSource + 'static, D: ?Sized + DynSink>(
         actions: &LinkActions<C, D>,
     ) -> Self {
+        // Every fact of the peer in one hold of the session's facts, which each read below shares.
+        let peer = actions.peer_facts();
         #[cfg(feature = "connectivity")]
         let mut names = EndNames::default();
         #[cfg(feature = "connectivity")]
-        let row = FaceLinkRow::first_of_actions(actions, &mut names);
+        let row = FaceLinkRow::first_of_actions(actions, &peer, &mut names);
         Self {
-            peer: actions.peer_session_zid(),
-            whatami: actions.peer_whatami_wire(),
+            peer: peer.zid,
+            whatami: peer.whatami,
             #[cfg(feature = "gossip")]
-            remote_bound: actions.peer_remote_bound(),
+            remote_bound: peer.remote_bound,
             #[cfg(any(wz_initial_final, feature = "link-facts"))]
-            peer_hat: actions.meets_remote_as_peer_hat(),
+            peer_hat: actions.meets_as_peer_hat(&peer),
             #[cfg(all(feature = "link-facts", feature = "listen"))]
             accepted: actions.link_accepted(),
             #[cfg(feature = "queryable")]
