@@ -187,20 +187,30 @@ read the rows. What moves, what goes, how the tests change, the lock order each 
 
 ### 8.2 The structure
 
-- **The rows are handed to the walks.** A trait of the runtime, `FaceWires`: the wire of the
-  face at a place, `fn wire(&self, at: usize) -> Option<Self::Wire<'_>>`, where the wire is a
-  borrowed view. Every supervisor walk that reads a link takes `&impl FaceWires` beside the
-  table (`FacePlaces`), handed by its caller. The engine's callers hold both the engine
-  (`CoopEngine::direct`) and the session's guard, so the view borrows the row and the borrow
-  checker proves what `FaceAt::new`'s safety contract states today: the unsafe pointer goes.
-- **`FaceAt` becomes the view, not a holder.** `SiteWire<'a, K, P, E>` holds `&'a FaceSite`,
-  `&'a E` and `&'a PlacedLink`. `FaceAt`'s impls of `FaceSession`, `FaceWire` and
-  `LendsSession`, and `lend_wire`/`OnWire`/`ActOn`/`LendInto`, move onto it unchanged, since
-  they are the sends' try of the place. Nothing of it is stored.
+- **The record reaches the row through one handle.** `PlacedLink` keeps a handle on the row
+  the link was placed from (`PlacedLink::new`, unsafe, called at the engine's one placing,
+  `CoopEngine::place_link_session`, where the reason the row outlives the handle is stated in
+  order). The design first had the walks find the row by the face's place (`FaceWires::wire`
+  read off the engine's table of rows). Measured, that cannot reach the base: every read of a
+  link then carries the rows' handle, the place and the row's lookup, against the one load of
+  a handle the record kept before, and those reads are most of the bodies that grew (8.7). One
+  handle where `FaceAt` kept two (the site and the end, both now read off the row) is the
+  record's whole cost of reaching the row.
+- **`FaceWires` stays the walks' one door to a link.** Every supervisor walk that reads a
+  link takes `&impl FaceWires` beside the table (`FacePlaces`). The engine answers through
+  the record's handle (`PlacedRows`, which reads no place); a record whose link lies in it
+  answers with the link (the test doubles' `InRecord`).
+- **`FaceAt` becomes the view, not a holder.** `SiteWire<'a, R>` holds `&'a PlacedLink<R>`,
+  one register, and reads the place and the end off the row (`SiteRow`, which `DirectFace`
+  implements). `FaceAt`'s impls of `FaceSession`, `FaceWire` and `LendsSession`, and
+  `lend_wire`/`OnWire`/`ActOn`/`LendInto`, move onto it unchanged, since they are the
+  sends' try of the place. Nothing of it is stored.
 - **The record keeps what the session owns of the link.** `Link::Wire(W)` becomes
-  `Link::Placed(PlacedLink)`. `PlacedLink` holds the input and room waits and the count,
-  written by the placing under the session's lock as `FaceAt::new` writes them now. The site
-  and the end are the row's, reached by place.
+  `Link::Placed(PlacedLink)`. `PlacedLink` holds the row's handle, the input and room waits
+  and the count, written by the placing under the session's lock as `FaceAt::new` wrote them.
+  The handle goes with the record's link: a link let go of or placed over takes it, and a link
+  placed again is placed from the same row
+  (`a_link_placed_again_reads_its_own_row_and_not_the_last`).
 - **`FaceRecord::Wire` goes**, and with it the record's second view of the link. What stays of
   `FaceRecord` is the face's id, life, dial and told mark, which are the session's state.
   T2-4 then reads what the supervisor keeps (ports, dial bookkeeping, face ids, the move and
@@ -266,12 +276,12 @@ What the build changed of 8.2 to 8.4, read off the compiler:
   `link(at, &Link)` and `up(at, face, row)` provided. A walk borrows the record's link field
   alone, so a replay's cursor moves beside the view (`fan_out`, `exclude_refused_now`), which
   `wire(at)` over the whole record would refuse.
-- **The engine reads its rows through one handle, not a borrow.** `direct::RowWires` holds a
-  pointer to `CoopEngine::direct`, written once at the open into the engine's half
-  (`EngineHalf::wires`). The state's walks run where only the session's guard is in hand
-  (`Core`'s methods), so 8.2's "the borrow checker proves it" does not hold: the safety
-  contract stays, one per session instead of one per face, and it is the contract
-  `FaceAt::new` stated (the engine's drop ends the links before the rows go).
+- **The engine reads its rows through one handle, not a borrow.** As first built,
+  `direct::RowWires` held a pointer to `CoopEngine::direct`, written once at the open, and
+  found each row by its place. The state's walks run where only the session's guard is in hand
+  (`Core`'s methods), so no borrow proves the rows outlive a read: the safety contract stays.
+  Since the measurement (8.7) it is the record's handle on its row instead, one contract at the
+  engine's one placing (8.2), and `RowWires` is gone.
 - **The test doubles keep their wires in their records.** `Placed = TestWire` or
   `ApartWire`, read through `InRecord` (the record's link is its wire, `&W` the view), so no
   test's `put_link` changed but the variant's name. `SiteFace` reads through `SiteRows`, one
@@ -289,6 +299,7 @@ Measured by the main session against the merge base `428584e0db` (nm, text):
 |---|---:|---:|---:|
 | `d5205196f8` (8.6) | +407 | +1,523 | +1,634 |
 | `20a40d9ec2` (the row read out of line) | +407 | +958 | +582 |
+| `25f7bd2f44` (a view of two handles) | +1,217 | +798 | +509 |
 
 Read off the api image's disassembly (`read_node`, `link_to_node`, `up_wire`):
 
@@ -303,7 +314,18 @@ Read off the api image's disassembly (`read_node`, `link_to_node`, `up_wire`):
   `up_wire` and `answer_wire` handed it back through memory and every `&wire` wrote three
   words to the stack. It holds the row and the record's keep now: the row gives the place and
   the end (`SiteRow`, which `DirectFace` implements), and a view goes in two registers.
-- **nostd** moved by neither: its rows are one, so its +407 is read off its own image.
+- **nostd** moved by neither: its rows are one, so its +407 is read off its own image. There
+  the one-row store's read of a place tested `at == 0` at every step of a walk, and with the
+  walk's place out of the compiler's sight (`Iterator::next` out of line) the test split
+  `link_wait` and `end_links` into two copies of their walk each (`7562993e02` names the
+  one row with no test).
+- **What stays by place costs at every read.** In the api image of `25f7bd2f44` the bodies that
+  grew are the reads of a link (`put_on_faces` +133, `look` +161, `up_wire` +94,
+  `session_turn` +83, `write_plan` +77, `mark_faces_up` +72), and what the deletions gave back
+  is about 600 bytes (`pump` -167, `put_on_group_rows` -107, `open_links` -98, `push_face`
+  -85). `up_wire` reads the record and returns one word at the base (157 bytes); by place it
+  loads the rows' handle, calls the row's read with the place and returns two words (251
+  bytes). So the record keeps one handle on its row (8.2).
 
 ### 8.8 T2-4 and the one tell, in order
 
