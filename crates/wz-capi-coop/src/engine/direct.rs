@@ -7483,8 +7483,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let tx = {
                 let mut core = self.core.lock_called();
                 let core = &mut core.0;
-                let joined =
-                    core.join_group_face(at, at_place, &mut held.0.rx_mut().group_column(face));
+                let joined = core.plan_group(at).and_then(|()| {
+                    core.join_group_face(at, at_place, &mut held.0.rx_mut().group_column(face))
+                });
                 core.group_judged(at, joined)?;
                 // A group passed over holds no join.
                 if group_at(&core.session.faces, &core.engine.groups, at_place).is_none() {

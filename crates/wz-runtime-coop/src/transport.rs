@@ -30,6 +30,8 @@ use crate::ClockSource;
 // Documented in its own `//!`.
 #[cfg(feature = "reassembly")]
 mod state;
+#[cfg(all(feature = "reassembly", feature = "group"))]
+pub use state::GroupPlan;
 #[cfg(feature = "reassembly")]
 pub use state::{
     ActionsCell, ActionsCellOf, FaceStep, LinkOf, LinkPump, OpenedAs, PlacedWire, PumpPlace,

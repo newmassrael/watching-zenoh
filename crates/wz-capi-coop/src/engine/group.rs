@@ -29,14 +29,12 @@ use core::net::SocketAddr;
 #[cfg(feature = "reassembly-router")]
 use super::SessionReassembly;
 use wz_capi_port::group::GroupDeclarations;
-#[cfg(feature = "connectivity")]
-use wz_capi_port::group::GroupJoin;
 use wz_capi_port::{FanoutError, FilterPlane, WireKey};
 use wz_runtime_coop::group_transport::{
     GroupOpen, GroupReceive, GroupSend, GroupTransport, SplitGroup,
 };
 use wz_runtime_coop::session_drive::{DynSink, LinkWait, LinkWaits, WaitOn};
-use wz_runtime_coop::transport::GroupRecord;
+use wz_runtime_coop::transport::{GroupPlan, GroupRecord};
 use wz_runtime_coop::ClockSource;
 use wz_runtime_coop::CoopRuntime;
 #[cfg(not(wz_on_use))]
@@ -170,6 +168,11 @@ pub(super) struct GroupSlot<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> 
     /// The group's share of the replies its session queues while another holder has its row's
     /// send place (`ReplySlots`).
     replies: ReplySlots,
+    /// What each join of the group is opened from, read once at the session's open
+    /// (`Core::plan_group`): the endpoint as written, the session's one copy of its text, which a
+    /// member's row is reported by too (`GroupEndpoints`). `None` before it is read, and for a
+    /// group whose endpoint was refused.
+    plan: core::cell::UnsafeCell<Option<GroupPlan>>,
 }
 
 impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> GroupSlot<K, C, G> {
@@ -192,6 +195,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             core::ptr::addr_of_mut!((*at).row).write(GroupRow::vacant());
             core::ptr::addr_of_mut!((*at).row_place).write(Cell::new(None));
             core::ptr::addr_of_mut!((*at).replies).write(replies);
+            core::ptr::addr_of_mut!((*at).plan).write(core::cell::UnsafeCell::new(None));
             MemberPlace::init_in(
                 &mut *core::ptr::addr_of_mut!((*at).members)
                     .cast::<core::mem::MaybeUninit<MemberPlace>>(),
@@ -580,6 +584,23 @@ impl ReplySlots {
 /// (`crate::arena::ArenaPlan::group_replies`), where the read steps each group's session itself.
 pub(super) type ReplyShape = (usize, usize);
 
+/// The endpoints of the session's groups, as written, by the config's row of each: what a member's
+/// row is reported by (`wz_session_core::face::RowTexts::endpoint`), read off the plan each
+/// group's joins are opened from, the session's one copy of the text. A trait so the faces' texts
+/// name the table of groups with no type of its stack.
+pub(super) trait GroupEndpoints {
+    /// The endpoint of the config's group `row`, as written; empty where none is read.
+    fn endpoint(&self, row: usize) -> &str;
+}
+
+impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> GroupEndpoints
+    for GroupTable<K, C, G>
+{
+    fn endpoint(&self, row: usize) -> &str {
+        self.plan(row).map_or("", |plan| plan.locator().endpoint())
+    }
+}
+
 impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> GroupTable<K, C, G> {
     /// The table of `rows` groups' rows, lent by `arena`, each made where it lies, then the
     /// replies their sessions queue, laid out as `replies` says, in the order the plan lays them
@@ -680,6 +701,24 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     #[cfg(not(feature = "multicast-beside-unicast"))]
     fn keyed(&self, GroupKey: GroupKey) -> Option<&GroupSlot<K, C, G>> {
         self.rows.first()
+    }
+
+    /// What the joins of the config's group `row` are opened from; `None` past the table, or
+    /// before it is read.
+    pub(super) fn plan(&self, row: usize) -> Option<&GroupPlan> {
+        // SAFETY: the plan is written only with the table borrowed unique (`Self::set_plan`), so no
+        // unique borrow of it is live beside this shared one.
+        self.row(row)
+            .and_then(|slot| unsafe { &*slot.plan.get() }.as_ref())
+    }
+
+    /// Keep `plan`, read at the session's open, as what the joins of the config's group `row` are
+    /// opened from.
+    pub(super) fn set_plan(&mut self, row: usize, plan: GroupPlan) {
+        if let Some(slot) = self.row(row) {
+            // SAFETY: as in `Self::plan`: the table is borrowed unique.
+            unsafe { *slot.plan.get() = Some(plan) };
+        }
     }
 
     /// The handle on the row of the config's group `row`; `None` past the table.
@@ -810,14 +849,15 @@ pub(super) struct GroupLabel {
 
 #[cfg(feature = "connectivity")]
 impl GroupLabel {
-    /// The label of the group `join` states in row `row` of the config's list of groups.
-    pub(super) fn of(join: &GroupJoin, row: usize) -> Self {
+    /// The label of the group joined by `endpoint`, as written, in row `row` of the config's list
+    /// of groups, whose transports are shared-memory ones where `is_shm` says so.
+    pub(super) fn of(endpoint: &str, is_shm: bool, row: usize) -> Self {
         Self {
             // The list's rows are fewer than the build's task cells; a row past a handle names no
             // endpoint, and reads as none.
             group: EndpointId::new(u16::try_from(row).unwrap_or(u16::MAX)),
-            kind: member_link_kind(&join.endpoint),
-            is_shm: join.is_shm,
+            kind: member_link_kind(endpoint),
+            is_shm,
         }
     }
 

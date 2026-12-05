@@ -16,17 +16,18 @@
 //! place holds one row.
 
 use super::*;
-use wz_capi_port::group::GroupJoin;
 use wz_session_core::face::{EndNames, EndpointId, LinkTexts, NumberedRow, RowTexts, TextId};
 use wz_session_core::face_plane::{Announced, UntoldChange};
 
 /// The texts the rows of the session's faces name, as the session holds them: the names of a
 /// face's link's ends, which its record keeps ([`EndNames`]), and the endpoints of the groups the
-/// config lists, which a member's row names by its group's row of the list. What a row is read
-/// through under the session's lock, and copied out of with it for a reader that holds none.
+/// config lists, as written, which a member's row names by its group's row of the list and the
+/// table of groups holds in each group's plan (`group`). What a row is read through under the
+/// session's lock, and copied out of with it for a reader that holds none.
 struct FaceTexts<'a> {
     names: Option<&'a EndNames>,
-    groups: &'a [GroupJoin],
+    #[cfg(feature = "group")]
+    groups: &'a dyn group::GroupEndpoints,
 }
 
 impl RowTexts for FaceTexts<'_> {
@@ -35,9 +36,16 @@ impl RowTexts for FaceTexts<'_> {
     }
 
     fn endpoint(&self, id: EndpointId) -> &str {
-        self.groups
-            .get(id.index())
-            .map_or("", |group| group.endpoint.as_str())
+        #[cfg(feature = "group")]
+        {
+            self.groups.endpoint(id.index())
+        }
+        // A build without groups joins none, whose endpoint a row could name.
+        #[cfg(not(feature = "group"))]
+        {
+            let _ = id;
+            ""
+        }
     }
 }
 
@@ -97,7 +105,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             }
         }
         let (stamp, first) = first?;
-        let groups = self.engine.config.groups.as_slice();
+        #[cfg(feature = "group")]
+        let groups: &dyn group::GroupEndpoints = &self.engine.groups;
         match first {
             First::Face(at) => {
                 let place = self.session.faces.place_mut(at)?;
@@ -110,6 +119,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 };
                 let texts = FaceTexts {
                     names: Some(&face.names),
+                    #[cfg(feature = "group")]
                     groups,
                 };
                 let change = change.map(|(kind, row)| {
@@ -134,6 +144,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 let change = group_at(&self.session.faces, &self.engine.groups, at).map(|group| {
                     let texts = FaceTexts {
                         names: None,
+                        #[cfg(feature = "group")]
                         groups,
                     };
                     let (row, texts) = LinkTexts::copied(&group.peer_row(&facts), &texts);
@@ -190,7 +201,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         member_says: impl FnOnce(&FaceLinkRow) -> T,
     ) -> Option<(FaceLinkRow, LinkTexts, T)> {
         let mut at = at;
-        let groups = self.engine.config.groups.as_slice();
+        #[cfg(feature = "group")]
+        let groups: &dyn group::GroupEndpoints = &self.engine.groups;
         for (_, place) in self.session.faces.placed() {
             let face = place.face;
             let Some(facts) = face.facts(place.row) else {
@@ -205,6 +217,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 None => {
                     let texts = FaceTexts {
                         names: Some(&face.names),
+                        #[cfg(feature = "group")]
                         groups,
                     };
                     let (row, texts) = LinkTexts::copied(row, &texts);
@@ -229,6 +242,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             if let Some(row) = member {
                 let texts = FaceTexts {
                     names: None,
+                    #[cfg(feature = "group")]
                     groups,
                 };
                 let (row, texts) = LinkTexts::copied(&row, &texts);
@@ -250,7 +264,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// out between two rows.
     pub(super) fn announced_face_link_at(&self, at: usize) -> Option<(FaceLinkRow, LinkTexts)> {
         let mut at = at;
-        let groups = self.engine.config.groups.as_slice();
+        #[cfg(feature = "group")]
+        let groups: &dyn group::GroupEndpoints = &self.engine.groups;
         for (_, place) in self.session.faces.placed() {
             let face = place.face;
             let row = match place.told.untold.announced() {
@@ -269,6 +284,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 None => {
                     let texts = FaceTexts {
                         names: Some(&face.names),
+                        #[cfg(feature = "group")]
                         groups,
                     };
                     return Some(LinkTexts::copied(row, &texts));
@@ -291,6 +307,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             if let Some(row) = member {
                 let texts = FaceTexts {
                     names: None,
+                    #[cfg(feature = "group")]
                     groups,
                 };
                 return Some(LinkTexts::copied(&row, &texts));
@@ -303,7 +320,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// came up, then each member of a group the session joined, a transport of its own as both
     /// upstreams report it, read from its peer row of the group's face (`group`).
     pub(super) fn standing_faces(&self) -> Vec<FaceSnapshot> {
-        let groups = self.engine.config.groups.as_slice();
+        #[cfg(feature = "group")]
+        let groups: &dyn group::GroupEndpoints = &self.engine.groups;
         let rows = &self.session.faces;
         let faces = rows.placed().filter_map(|(_, place)| {
             let face = place.face;
@@ -318,6 +336,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             };
             let texts = FaceTexts {
                 names: Some(&face.names),
+                #[cfg(feature = "group")]
                 groups,
             };
             face.facts(place.row)?.snapshot(&link, &texts)
@@ -326,6 +345,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         let faces = faces.chain(self.engine.groups.placed().flat_map(|(place, group)| {
             let texts = FaceTexts {
                 names: None,
+                #[cfg(feature = "group")]
                 groups,
             };
             rows.peers_of(place).map(move |(_, facts)| {
