@@ -666,8 +666,9 @@ pub(crate) type CReplyClosure = FfiClosure<z_closure_reply_callback_t>;
 /// The get's one callback, made of its adopted C closure: each reply a leg of the get was handed,
 /// which the get's row admitted, goes to the C function through [`hand_reply`], and its drop at
 /// the get's end runs the C `drop(context)` and then lets `then` go, the hold of whom the get
-/// was asked under (its session, or its querier), so a close or an undeclaration made from inside
-/// the closure's own callback finds that owner's place standing until the drop has run. The
+/// was asked under (its session; a querier's get holds none, the engine's row of it holding the
+/// closure), so a close made from inside the closure's own callback finds the session's place
+/// standing until the drop has run. The
 /// callback is the get's own: a get with no token and no told end is handed to the engine as it
 /// is, and lies in no place.
 pub(crate) fn reply_callback(
@@ -1591,10 +1592,10 @@ pub(crate) struct GetSource<'a> {
 /// querier was limited to (`zext_get`, `zext_declare_querier`). None of them,
 /// for a get of the session.
 pub(crate) struct GetFor {
-    /// Whom the get is asked for, which ends it as it goes: a querier's place, as zenoh-pico's
-    /// querier undeclaration ends its pending queries (`SessionEngine::cancel_gets_of`). Null for
-    /// a get of the session.
-    pub(crate) owner: *const c_void,
+    /// Whom the get is asked for, which ends it as it goes: a querier, as zenoh-pico's querier
+    /// undeclaration ends its pending queries (`SessionEngine::cancel_gets_of`). None for a get of
+    /// the session.
+    pub(crate) owner: Option<wz_capi_port::GetsOwner>,
     pub(crate) target_peer: Option<SessionZid>,
     pub(crate) filter: Option<wz_capi_port::FilterId>,
     pub(crate) links: LinkRestriction,
@@ -1603,7 +1604,7 @@ pub(crate) struct GetFor {
 impl GetFor {
     /// A get of the session: no node, no filter, no set of links, no owner.
     pub(crate) const SESSION: Self = Self {
-        owner: core::ptr::null(),
+        owner: None,
         target_peer: None,
         filter: None,
         links: LinkRestriction::Any,
@@ -1759,7 +1760,10 @@ pub(crate) unsafe fn get_family(
                 wire: &wire,
                 of,
             };
-            let leg = leg.asked_for(owner);
+            let leg = match owner {
+                Some(owner) => leg.asked_for(owner),
+                None => leg,
+            };
             match filter {
                 Some(filter) => engine.get_through_filter(filter, ask, token, leg),
                 None => engine.get(ask, token, leg),

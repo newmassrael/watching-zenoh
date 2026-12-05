@@ -19,8 +19,8 @@
 #      (scripts/lib/nda-scan.sh), applied here so the refusal comes while
 #      the message can still be reworded.
 #   6. The change's identity (COMMIT_FORMAT.md §3a, bx RFC 0087): the
-#      message ends with a trailer paragraph of `Change-Id: I<40 hex>` and
-#      `Supersedes: I<40 hex>` lines. `bx-change-id` (installed with bx)
+#      message ends with a trailer paragraph of `Change-Id: I<40 hex>`,
+#      `Supersedes: I<40 hex>` and `Repays: <unit>` lines. `bx-change-id` (installed with bx)
 #      writes the Change-Id first when there is none; a commit made where it
 #      is not installed (the landing queue's integrator account, whose
 #      commits land on main directly) keeps what the message has.
@@ -91,8 +91,8 @@ if [[ "$last_nonempty" -ge 1 && -n "${lines[1]:-}" ]]; then
 fi
 
 # The trailer paragraph (Rule 6): the last paragraph when every line of it is a
-# Change-Id or a Supersedes, after a blank line; the body ends before it.
-trailer_re='^(Change-Id|Supersedes): I[0-9a-f]{40}$'
+# Change-Id, a Supersedes or a Repays, after a blank line; the body ends before it.
+trailer_re='^((Change-Id|Supersedes): I[0-9a-f]{40}|Repays: [A-Za-z0-9_.-]+(:[A-Za-z0-9_.-]+)?)$'
 body_end=$last_nonempty
 t=$last_nonempty
 while (( t >= 2 )) && [[ "${lines[t]}" =~ $trailer_re ]]; do t=$((t-1)); done
@@ -100,7 +100,7 @@ if (( t < last_nonempty )) && [[ -z "${lines[t]}" ]]; then
     body_end=$((t-1))
 fi
 for ((i=2; i<=body_end; i++)); do
-    if [[ "${lines[i]:-}" =~ ^(Change-Id|Supersedes): ]]; then
+    if [[ "${lines[i]:-}" =~ ^(Change-Id|Supersedes|Repays): ]]; then
         errors+=("Line $((i+1)): a trailer outside the last paragraph (COMMIT_FORMAT.md §3a)")
     fi
 done

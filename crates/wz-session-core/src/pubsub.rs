@@ -1296,7 +1296,8 @@ impl<C, P: Storage> SubscriberTable<C, P> {
     ) where
         C: SampleSink,
     {
-        let (peer, keys) = peer.into_parts();
+        let (peer, lent) = peer.into_lent();
+        let keys = lent.keys();
         peer.dispatch_record(keys, self, &mut (), record, answers);
     }
 
@@ -1312,7 +1313,8 @@ impl<C, P: Storage> SubscriberTable<C, P> {
     ) where
         C: SampleSink,
     {
-        let (peer, keys) = peer.into_parts();
+        let (peer, lent) = peer.into_lent();
+        let keys = lent.keys();
         peer.dispatch(keys, self, &mut (), message, reliability, answers);
     }
 
@@ -1355,7 +1357,8 @@ impl<C, P: Storage> SubscriberTable<C, P> {
         ask: SubInterestAsk<'_>,
         answers: &dyn DeclareReplySink,
     ) -> usize {
-        let (peer, keys) = peer.into_parts();
+        let (peer, lent) = peer.into_lent();
+        let keys = lent.keys();
         peer.interests.answer(keys, self, ask, answers)
     }
 

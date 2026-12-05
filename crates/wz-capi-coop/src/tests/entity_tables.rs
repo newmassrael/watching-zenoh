@@ -1684,8 +1684,9 @@ fn each_filter_and_each_keys_listener_asks_an_interest_of_its_own() {
 /// listener's own undeclaration after that lets go of nothing more. A listener is undeclared by
 /// its row through the one undeclaration of every entity, which answers what it found. The
 /// CONTROL is a listener of another filter, which stands. Turned red by a filter that leaves its
-/// listeners standing, one that takes another filter's, or an undeclaration of a listener's row
-/// that retracts nothing or answers it found what it did not.
+/// listeners standing, one that takes another filter's, an undeclaration of a listener's row
+/// that retracts nothing or answers it found what it did not, or a listener's row named otherwise
+/// than under a listener's tag, as a declaration's would be.
 #[test]
 fn a_write_filters_undeclaration_retires_its_listeners() {
     each_seed(|seed| {
@@ -1713,6 +1714,16 @@ fn a_write_filters_undeclaration_retires_its_listeners() {
                 }),
             )
             .expect("a row is free");
+        assert!(
+            on_first.as_matching().is_some() && on_other.as_matching().is_some(),
+            "a listener's row is named under a listener's tag"
+        );
+        assert_ne!(on_first, on_other, "each listener its own row");
+        assert_eq!(
+            engine.undeclare_entity(wz_capi_port::EntityRow::of_matching(0)),
+            wz_capi_port::Retraction::Unknown,
+            "a listener's tag over a word no handle writes names no row"
+        );
         engine.undeclare_write_filter(first);
         assert!(
             first_alive.upgrade().is_none(),

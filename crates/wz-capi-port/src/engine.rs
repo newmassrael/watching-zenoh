@@ -1044,7 +1044,7 @@ pub trait SessionEngine:
     /// A walk of the session's pending gets, made at an owner's undeclaration, which is rare. The
     /// provided answer ends none: an engine that finds no get by its owner lets each run to its
     /// end, which its owner reads closing.
-    fn cancel_gets_of(&self, owner: *const core::ffi::c_void, wait: bool) {
+    fn cancel_gets_of(&self, owner: crate::GetsOwner, wait: bool) {
         let _ = (owner, wait);
     }
 

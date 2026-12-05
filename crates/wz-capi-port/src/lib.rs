@@ -1968,11 +1968,11 @@ impl EntityRow {
         wz_session_core::wire_id::EntityId::try_from(self.0).ok()
     }
 
-    /// The row of the matching listener `id` names, on an engine that names its listeners by
-    /// their ids: the id under the word's tag of a listener, which no entity's id and no watch's
-    /// row sets ([`Self::as_id`], [`Self::of_decl_watch`]), so its undeclaration tells them
-    /// apart. An id's own two top bits are not kept; an engine numbers its listeners from one up
-    /// and never reaches them.
+    /// The row of the matching listener `id` names, `id` the word the engine names its listener
+    /// by (its id, or its row's handle widened): the word under the tag of a listener, which no
+    /// entity's row and no watch's sets ([`Self::as_id`], [`Self::of_decl_watch`]), on either
+    /// engine, so its undeclaration tells them apart. A word's own two top bits are not kept; an
+    /// engine numbers its listeners from one up, or by a handle's 32 bits, and never reaches them.
     pub const fn of_matching(id: MatchId) -> Self {
         Self(MATCHING_ROW | (id & !ROW_TAG))
     }
@@ -2010,8 +2010,7 @@ impl EntityRow {
 /// entity's: none set for an entity's row, whose word no id and no cooperative row reaches
 /// (`DeclaredRow::to_bits` keeps a table's code, a byte, above the handle's 32 bits).
 const ROW_TAG: u64 = 0b11 << 62;
-/// The tag of a matching listener's row on an engine that names its rows by ids
-/// ([`EntityRow::of_matching`]).
+/// The tag of a matching listener's row ([`EntityRow::of_matching`]).
 const MATCHING_ROW: u64 = 0b10 << 62;
 /// The tag of a declaration watch's row ([`EntityRow::of_decl_watch`]).
 const DECL_WATCH_ROW: u64 = 0b01 << 62;
@@ -2677,7 +2676,7 @@ mod tests {
         assert_eq!(listener.as_decl_watch(), None, "a listener's is no watch's");
         assert_ne!(watch, listener);
         assert_eq!(EntityRow::by_id(7).as_decl_watch(), None);
-        let last_table = EntityRow::from_bits((6 << 32) | u64::from(u32::MAX));
+        let last_table = EntityRow::from_bits((5 << 32) | u64::from(u32::MAX));
         assert_eq!(last_table.as_decl_watch(), None, "a cooperative row's");
         assert_eq!(last_table.as_matching(), None);
         assert_eq!(

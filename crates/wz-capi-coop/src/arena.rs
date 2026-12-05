@@ -265,8 +265,6 @@ pub enum ArenaPart {
     UdpPortQueue,
     DirectFaces,
     GroupRows,
-    GroupReplyHeads,
-    GroupReplyBodies,
     LinkRooms,
     ReassemblyFlags,
     ReassemblyBuffers,
@@ -336,8 +334,6 @@ impl ArenaPart {
             Self::UdpPortQueue => ("udp port queue", "UDP_PORT_SLOTS"),
             Self::DirectFaces => ("direct faces", "MAX_FACES"),
             Self::GroupRows => ("group rows", "MAX_TASKS"),
-            Self::GroupReplyHeads => ("group reply heads", "MAX_MULTICAST_REPLIES"),
-            Self::GroupReplyBodies => ("group reply bodies", "PICO_MULTICAST_BATCH_BYTES"),
             Self::LinkRooms => ("link rooms", ""),
             Self::ReassemblyFlags => ("reassembly flags", "REASSEMBLY_CHAINS"),
             Self::ReassemblyBuffers => ("reassembly buffers", "REASSEMBLY_CHAINS"),
@@ -422,11 +418,6 @@ const GROUP_RX_ROWS: usize = 2 * cfg!(all(feature = "group", not(wz_on_use))) as
 /// ([`ArenaPlan::lay_group_rows`]): none where the tables take their memory on use, whose table
 /// of groups the open takes of the allocator.
 const GROUP_ROW_ROWS: usize = cfg!(all(feature = "group", not(wz_on_use))) as usize;
-/// The heads and the bodies of the replies each group's session queues while its row's send place
-/// is held by another (`group`, where the read steps each group's session itself), laid out at
-/// the open ([`ArenaPlan::lay_group_replies`]): none where the tables take their memory on use,
-/// whose table of groups takes them of the allocator, nor where each face's session is a task.
-const GROUP_REPLY_ROWS: usize = 2 * cfg!(all(feature = "group", not(wz_on_use))) as usize;
 /// The slots of the datagrams the udp ports of a session that listens hold and their flags, and the
 /// rows of the peers the ports took and of the datagrams sorted for them (`udp-listen`): none
 /// where the tables take their memory on use, whose ports take theirs of the heap.
@@ -545,7 +536,6 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
     + DIRECT_FACE_ROWS
     + GROUP_RX_ROWS
     + GROUP_ROW_ROWS
-    + GROUP_REPLY_ROWS
     + PORT_RX_ROWS
     + HANDED_ROWS
     + ROOM_ROWS
@@ -1086,7 +1076,7 @@ impl RegionSet for OpenRegion {
 }
 
 /// The regions of a build that lays the rows of every open out from its config
-/// ([`PlanFrom::config`]): none. No value of it is made, so no open is handed
+/// (`PlanFrom::config`): none. No value of it is made, so no open is handed
 /// [`PlanFrom::Regions`] of it and an open over it holds no admission of a region in its image.
 #[derive(Debug)]
 pub enum NoRegions {}
@@ -1232,7 +1222,6 @@ pub enum ArenaLimit {
     MaxInboundSubInterests,
     SessionMaxInboundSubInterests,
     MaxReplyPayloadBytes,
-    MaxMulticastReplies,
     RxPoolBuffers,
     TxPoolSlots,
     ReassemblyChains,
@@ -1291,7 +1280,6 @@ impl ArenaLimit {
             Self::RxPoolBuffers => "RX_POOL_BUFFERS",
             Self::TxPoolSlots => "TX_POOL_SLOTS",
             Self::ReassemblyChains => "REASSEMBLY_CHAINS",
-            Self::MaxMulticastReplies => "MAX_MULTICAST_REPLIES",
             Self::LimitsDifferFromBuild => "LIMITS_DIFFER_FROM_BUILD",
             Self::ShapeDiffersFromBuild => "SHAPE_DIFFERS_FROM_BUILD",
         }
@@ -1481,10 +1469,6 @@ pub struct TransportRows {
     /// The receive buffers of the groups the session may join: how many, and the bytes of each.
     #[cfg(feature = "group")]
     group_rx: (usize, usize),
-    /// How many replies each group's session queues at most while its row's send place is held
-    /// (`MAX_MULTICAST_REPLIES`), each of a group's batch (`group_rx`).
-    #[cfg(feature = "group")]
-    group_replies: usize,
     /// The slots of the datagrams the session's udp ports hold: how many, and the bytes of each.
     #[cfg(feature = "udp-listen")]
     port_rx: (usize, usize),
@@ -1558,8 +1542,6 @@ impl TransportRows {
         handed_legs: 0,
         #[cfg(feature = "group")]
         group_rx: (0, 0),
-        #[cfg(feature = "group")]
-        group_replies: 0,
         #[cfg(feature = "udp-listen")]
         port_rx: (0, 0),
         #[cfg(feature = "udp-listen")]
@@ -2142,8 +2124,6 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             handed_legs: 0,
             #[cfg(feature = "group")]
             group_rx: (0, 0),
-            #[cfg(feature = "group")]
-            group_replies: 0,
             #[cfg(feature = "udp-listen")]
             port_rx: (0, 0),
             #[cfg(feature = "udp-listen")]
@@ -2264,14 +2244,6 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                 self.face_peer_rows(),
                 FACE_PEER_ROW_BYTES,
             );
-            // The replies a group's session queues while another holder has its row's send
-            // place, each of the groups' batch (`ArenaPlan::lay_group_replies`).
-            {
-                self.transport.group_replies = self.lent_to::<{ caps::MAX_MULTICAST_REPLIES }>(
-                    ArenaLimit::MaxMulticastReplies,
-                    limits.max_multicast_replies_held().get(),
-                );
-            }
             // Where the tables take their memory on use none is laid out: each group takes its
             // own buffer of the batch as it is joined (`TransportRows::groups_sized`).
             #[cfg(not(wz_on_use))]
@@ -2885,28 +2857,6 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         if groups > 0 {
             self.put(ArenaPart::GroupRows, groups, bytes);
         }
-    }
-
-    /// Lay out the replies each group's session queues while another holder has its row's send
-    /// place, where the arena lends them: for each group the plan counts, as many heads of
-    /// `head_bytes` as the session's `MAX_MULTICAST_REPLIES`, then as many bodies of the groups'
-    /// batch (`crate::engine::group::GroupTable`). A plan that counts no group, or no reply, lays
-    /// none out. Laid out once, at the open, right after the rows of the groups.
-    #[cfg(all(feature = "group", not(wz_on_use)))]
-    pub(crate) const fn lay_group_replies(&mut self, head_bytes: usize) {
-        let (groups, bytes) = self.transport.group_rx;
-        let slots = groups.saturating_mul(self.transport.group_replies);
-        if slots > 0 {
-            self.put(ArenaPart::GroupReplyHeads, slots, head_bytes);
-            self.put(ArenaPart::GroupReplyBodies, slots, bytes);
-        }
-    }
-
-    /// How many replies each group's session queues while another holder has its row's send
-    /// place, and the bytes of each (`Self::lay_group_replies`).
-    #[cfg(feature = "group")]
-    pub(crate) const fn group_replies(&self) -> (usize, usize) {
-        (self.transport.group_replies, self.transport.group_rx.1)
     }
 
     /// Lay out the session's table of its faces, a span of one place of `bytes` for each place, the
@@ -4319,7 +4269,7 @@ impl SessionArena {
         bytes: usize,
         memory: &'static dyn ArenaMemory,
     ) -> Result<Self, ArenaRefused> {
-        let (_, tail) = crate::image::take_with_arena::<[u8; 0], ()>(bytes, memory)?;
+        let (_, _, tail) = crate::image::take_with_arena::<[u8; 0], ()>(0, bytes, memory)?;
         Ok(Self::over(tail))
     }
 
@@ -4606,8 +4556,11 @@ mod tests {
             }
         }
         assert!(
-            !EntityKind::Publisher.keeps_place() && EntityKind::Querier.keeps_place(),
-            "CONTROL: a publisher's handle is its filter's row, a querier keeps a place"
+            !EntityKind::Publisher.keeps_place()
+                && !EntityKind::Querier.keeps_place()
+                && EntityKind::PendingGet.keeps_place(),
+            "CONTROL: a publisher's and a querier's handles are their filter's row, a pending get \
+             keeps a place"
         );
         assert_eq!(LAST.entities[ENTITY_KINDS - 1], Some(PLACE));
         assert_eq!(LAST.entities[..ENTITY_KINDS - 1], [None; ENTITY_KINDS - 1]);
@@ -4708,9 +4661,9 @@ mod tests {
 
         let wide = Layout::from_size_align(ARENA_ALIGN * 2, ARENA_ALIGN * 2).expect("a layout");
         let mut plan = empty_plan();
-        plan.session.entities.kinds[EntityKind::Querier as usize] = 1;
+        plan.session.entities.kinds[EntityKind::PendingGet as usize] = 1;
         let held = HeldPlaces::NONE
-            .with_entity(EntityKind::Querier, place)
+            .with_entity(EntityKind::PendingGet, place)
             .with_entity(EntityKind::AdvancedSubscriber, wide);
         assert_eq!(plan.holding(&held), Err(ArenaRefused::TooLarge));
     }
@@ -4822,15 +4775,15 @@ mod tests {
             assert!(zeroed.claim(kind).is_none(), "{kind:?} names no place");
         }
         let mut rows = EntityRows::NONE;
-        rows.kinds[EntityKind::Querier as usize] = 1;
+        rows.kinds[EntityKind::PendingGet as usize] = 1;
         let lowered = naming_each(EntityPlaces::counted(&PlaceRows::default(), rows));
-        assert_eq!(lowered.counts(EntityKind::Querier), (0, 1));
+        assert_eq!(lowered.counts(EntityKind::PendingGet), (0, 1));
         // SAFETY: as above.
         let mut in_place: EntityPlaces = unsafe { core::mem::zeroed() };
         in_place.count_to(&PlaceRows::default(), rows);
         let in_place = naming_each(in_place);
         assert_eq!(
-            in_place.counts(EntityKind::Querier),
+            in_place.counts(EntityKind::PendingGet),
             (0, 1),
             "a zeroed table counted where it lies"
         );
@@ -4852,40 +4805,40 @@ mod tests {
     #[test]
     fn an_on_use_plan_holds_the_abis_places_and_lends_each_of_its_own() {
         let mut plan = empty_plan();
-        plan.session.entities.kinds[EntityKind::Querier as usize] = 2;
+        plan.session.entities.kinds[EntityKind::PendingGet as usize] = 2;
         let place = Layout::new::<[u64; 3]>();
         let held = HeldPlaces::handle(place)
-            .with_entity(EntityKind::Querier, place)
+            .with_entity(EntityKind::PendingGet, place)
             .with_entity(EntityKind::Token, place);
         plan.holding(&held).expect("the places fit");
         assert_eq!(plan.rows().count(), 0, "no row is laid out for them");
         assert_eq!(plan.handle_bytes(), place.size());
-        assert_eq!(plan.entity_bytes(EntityKind::Querier), place.size());
+        assert_eq!(plan.entity_bytes(EntityKind::PendingGet), place.size());
 
         let places = EntityPlaces::counted(plan.places(), plan.entities());
-        assert_eq!(places.counts(EntityKind::Querier), (0, 2));
+        assert_eq!(places.counts(EntityKind::PendingGet), (0, 2));
         assert_eq!(places.counts(EntityKind::Token), (0, 0), "a kind of no row");
         assert!(places.claim(EntityKind::Token).is_none());
-        let first = places.claim(EntityKind::Querier).expect("a place");
-        let second = places.claim(EntityKind::Querier).expect("another place");
+        let first = places.claim(EntityKind::PendingGet).expect("a place");
+        let second = places.claim(EntityKind::PendingGet).expect("another place");
         assert!(
-            places.claim(EntityKind::Querier).is_none(),
+            places.claim(EntityKind::PendingGet).is_none(),
             "none past the rows"
         );
         assert_eq!(first.as_ptr().as_ptr() as usize % ARENA_ALIGN, 0);
-        assert_eq!(places.counts(EntityKind::Querier), (2, 2));
+        assert_eq!(places.counts(EntityKind::PendingGet), (2, 2));
         let other = EntityPlaces::counted(plan.places(), plan.entities());
         let first = other
             .give_back(first)
             .expect_err("a table takes back no place another lent");
         assert_eq!(places.give_back(first), Ok(()));
-        assert_eq!(places.counts(EntityKind::Querier), (1, 2));
+        assert_eq!(places.counts(EntityKind::PendingGet), (1, 2));
         let again = places
-            .claim(EntityKind::Querier)
+            .claim(EntityKind::PendingGet)
             .expect("a place given back is lent again");
         assert_eq!(places.give_back(again), Ok(()));
         assert_eq!(places.give_back(second), Ok(()));
-        assert_eq!(places.counts(EntityKind::Querier), (0, 2));
+        assert_eq!(places.counts(EntityKind::PendingGet), (0, 2));
 
         let handle = OwnHandle::taken(plan.handle_bytes())
             .expect("the allocator answers")

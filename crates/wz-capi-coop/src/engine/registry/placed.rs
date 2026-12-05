@@ -2,9 +2,10 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The application's half of a session whose shape the build fixes, laid out as a field of the
-//! session's region (`crate::region::StateRegion`) instead of lent from an arena: the half, the
-//! rows of the application's tables and of the faces' sets. The application's half is lent its
-//! rows by one walk of its description and handed the region's key arena at the open
+//! session's region (`crate::region::StateRegion`) instead of lent from an arena: the half and the
+//! rows of the faces' sets. The application's half is lent its rows, the bytes the session's
+//! image lays out after its head from the half's own description ([`app_row_bytes`]), by the
+//! writes that description folds to, and handed the region's key arena at the open
 //! (`RegistryRegion::open`), and held to the session's limits as it is bound
 //! (`RegistryRegion::bind`); a face's set is written over its place and handed the
 //! region's key arena as the face is made (`sets::SetSource::build`), the dial role's among them. A
@@ -22,7 +23,7 @@ use core::ptr::{addr_of_mut, NonNull};
 use wz_capi_port::EngineCallbacks;
 
 use wz_session_core::bounded::{
-    laid_out, laid_out_bytes, write_laid_out, LaidLine, LaidRows, RegionLines, ZeroEmpty,
+    laid_out_bytes, write_laid_out, LaidLine, LaidLines, RegionLines, ZeroEmpty,
 };
 use wz_session_core::key_arena::{KeySpace, LentKeys};
 use wz_session_core::limits::SessionLimits;
@@ -40,8 +41,7 @@ use crate::region::RegionField;
 /// The description of the application's half of callback set `Abi` from its start: its watchers'
 /// lines and its tables', each set's handle among them. What the open's writes are folded from
 /// ([`RegistryRegion::APP_LAID`]), each column lent the rows of the build's bound of it.
-const fn app_lines<Abi: EngineCallbacks>(
-) -> RegionLines<{ SLOT_OBSERVER_LINES + SESSION_TABLE_LINES }> {
+const fn app_lines<Abi: EngineCallbacks>() -> RegionLines<APP_LINE_ROOM> {
     let app = core::mem::offset_of!(AppHold<Abi>, app);
     RegionLines::EMPTY.with(&App::<Abi>::places(app), 0).with(
         &CoopTables::<Abi>::places(app.wrapping_add(core::mem::offset_of!(App<Abi>, tables))),
@@ -49,89 +49,78 @@ const fn app_lines<Abi: EngineCallbacks>(
     )
 }
 
-/// The callback set the region's rows are laid out for: the port's, which the ABIs over the
-/// engine name. The rows are a field of the region, whose length is a constant, and a constant
-/// is not generic over the callback set; the half of another set takes them where it fits them
-/// ([`RegistryRegion::APP_LAID`]).
-type LaidCallbacks = wz_capi_port::PortCallbacks;
+/// The room the application's half's description has for its lines ([`app_lines`]).
+const APP_LINE_ROOM: usize = SLOT_OBSERVER_LINES + SESSION_TABLE_LINES;
 
-/// The bytes of the rows the application's half's description lays out ([`app_lines`]).
-const APP_ROW_BYTES: usize = laid_out_bytes(app_lines::<LaidCallbacks>().seq_lines());
+/// The bytes of the rows the application's half of callback set `Abi` lays out, from its own
+/// description ([`app_lines`]): what the session's image lays out for them after its head
+/// (`crate::image::take_with_arena`), so each set's rows are its own size. A constant of the set's
+/// types, folded by the build, so it is the image's static layout and not a row of the arena's
+/// plan, which holds only what the open's config sizes: a call at run time would build and walk
+/// the whole description at every open, and a row of the plan a lend at every open.
+#[inline(always)]
+pub(crate) const fn app_row_bytes<Abi: EngineCallbacks>() -> usize {
+    const {
+        match laid_out_bytes(app_lines::<Abi>().seq_lines()) {
+            Ok(bytes) => bytes,
+            Err(refused) => panic!("{}", refused.reason()),
+        }
+    }
+}
 
-/// The writes of the open over the application's half, one for each line of its description.
-const APP_WRITES: usize = app_lines::<LaidCallbacks>().seq_lines().len();
-
-/// The rows of the registry: the application's half's, as its description lays them out, and, for
-/// a session of its dial role's face alone, the place of the table of faces, holding the engine's
-/// record `Rec` of its face beside the face's row. Where faces come and go a
+/// The application's half of a session of the build's shape, a field of the session's region, and,
+/// for a session of its dial role's face alone, the places of its table of faces. The half's rows
+/// lie in the session's image after its head (`RegistryRegion::open`); where faces come and go a
 /// face's place and its set's rows lie together in a block of the arena after the head
-/// (`wz_face_spans`, `super::Sets::face_table`), so the head keeps none of either.
-struct RegistryRows<Rec> {
-    app: LaidRows<APP_ROW_BYTES>,
-    /// The places of the session's table of faces, each row's set columns written where it lies
-    /// before the region is placed; the table writes the rest as a face takes the place
-    /// (`Self::faces`).
+/// (`wz_face_spans`, `super::Sets::face_table`), so the region keeps none of either.
+pub(crate) struct RegistryRegion<Rec, Abi: EngineCallbacks> {
+    app: MaybeUninit<AppHold<Abi>>,
+    /// The places of the session's table of faces, each holding the engine's record `Rec` of its
+    /// face beside the face's row, its set columns written where it lies before the region is
+    /// placed; the table writes the rest as a face takes the place (`Self::faces`).
     #[cfg(not(wz_face_spans))]
     sets: [MaybeUninit<FacePlace<Rec>>; FACE_SETS],
     #[cfg(wz_face_spans)]
     _records: core::marker::PhantomData<fn() -> Rec>,
 }
 
-// SAFETY: each field is rows of `MaybeUninit` or of `ZeroEmpty` rows, holding no value until placed.
-unsafe impl<Rec> ZeroEmpty for RegistryRows<Rec> {}
-
-/// The application's half of a session of the build's shape and its rows, a field of the session's
-/// region.
-pub(crate) struct RegistryRegion<Rec, Abi: EngineCallbacks> {
-    app: MaybeUninit<AppHold<Abi>>,
-    rows: RegistryRows<Rec>,
-}
-
-// SAFETY: `MaybeUninit`s, valid as any bytes and dropped by nothing, and the rows (`ZeroEmpty`).
+// SAFETY: `MaybeUninit`s, valid as any bytes and dropped by nothing, and a marker of no bytes.
 unsafe impl<Rec, Abi: EngineCallbacks> ZeroEmpty for RegistryRegion<Rec, Abi> {}
 
 impl<Rec, Abi: EngineCallbacks> RegistryRegion<Rec, Abi> {
     /// The writes of the open over the application's half: its description folded by the build,
-    /// each column's span a constant ([`Self::open`]). A half whose rows the region's do not hold
-    /// stops the build here.
-    const APP_LAID: [LaidLine; APP_WRITES] = {
-        let lines = app_lines::<Abi>();
-        assert!(
-            laid_out_bytes(lines.seq_lines()) <= APP_ROW_BYTES,
-            "the region's rows hold the application's half of its callback set"
-        );
-        laid_out(lines.seq_lines())
-    };
+    /// each column's span a constant, in the room its lines have.
+    const APP_LAID_ROOM: &'static LaidLines<APP_LINE_ROOM> =
+        &match LaidLines::of(app_lines::<Abi>().seq_lines()) {
+            Ok(laid) => laid,
+            Err(refused) => panic!("{}", refused.reason()),
+        };
 
-    /// Lend the application's half of the zeroed registry region at `at` its rows, by the writes
-    /// its description folds to over the rows the region keeps for it ([`Self::APP_LAID`]), and
-    /// hand its tables
-    /// the region's key arena `keys`, to keep the keys of their rows in: what the region's open
-    /// does before the half is bound.
+    /// The writes of the open over the application's half, one for each line of its description
+    /// ([`Self::open`]): a `'static` slice of the build's, so the open copies no room of them.
+    const APP_LAID: &'static [LaidLine] = Self::APP_LAID_ROOM.as_slice();
+
+    /// Lend the application's half of the zeroed registry region at `at` its rows, `rows`, by the
+    /// writes its description folds to ([`Self::APP_LAID`]), and hand its tables the region's key
+    /// arena `keys`, to keep the keys of their rows in: what the region's open does before the
+    /// half is bound.
     ///
     /// # Safety
     /// `at` points at a `RegistryRegion` of all zero bytes, which nothing else reaches and which
     /// neither moves nor is given back while the half stands; `keys` is the region's key arena's
-    /// space, which outlives the half.
-    pub(crate) unsafe fn open(at: NonNull<Self>, keys: KeySpace) {
-        // SAFETY: the caller's contract: fields of a region at a pointer that is not null.
-        let (half, rows) = unsafe {
-            (
-                addr_of_mut!((*at.as_ptr()).app).cast::<u8>(),
-                addr_of_mut!((*at.as_ptr()).rows.app),
-            )
-        };
+    /// space, which outlives the half. `rows` are [`app_row_bytes`] bytes on
+    /// [`ARENA_ALIGN`](wz_session_core::bounded::ARENA_ALIGN), zero or not (a column writes each
+    /// row before it reads it), of the provenance of the memory they lie in, reached by nothing but
+    /// the half and neither moved nor given back while it stands.
+    pub(crate) unsafe fn open(at: NonNull<Self>, keys: KeySpace, rows: NonNull<u8>) {
+        // SAFETY: the caller's contract: a field of a region at a pointer that is not null.
+        let half = unsafe { addr_of_mut!((*at.as_ptr()).app).cast::<u8>() };
         // SAFETY: the caller's contract: the half is empty at its zero bytes, each write is folded
         // from its description, a column's span or a set's handle of it, and the rows are the
-        // region's, the bytes the fold takes, zero, aligned as a `LaidRows`, apart from the half
-        // and reached by nothing but its sets, all made of the region's pointer and of no
-        // reference.
+        // bytes the fold takes, aligned, apart from the half and reached by nothing but its
+        // sets, the half's place made of the region's pointer and of no reference.
         unsafe {
-            write_laid_out(
-                NonNull::new_unchecked(half),
-                &Self::APP_LAID,
-                LaidRows::first(NonNull::new_unchecked(rows)),
-            );
+            write_laid_out(NonNull::new_unchecked(half), Self::APP_LAID, rows);
         }
         // SAFETY: the caller's contract: the half's tables are empty, lent their rows, and are
         // referenced alone, their rows lying apart from them.
@@ -182,8 +171,7 @@ impl<Rec: 'static, Abi: EngineCallbacks> RegistryRegion<Rec, Abi> {
         // SAFETY: the caller's contract; the places are an array of `FACE_SETS` places, each
         // aligned for one and a place's size apart, inside the region.
         unsafe {
-            let places =
-                NonNull::new_unchecked(addr_of_mut!((*at.as_ptr()).rows.sets)).cast::<u8>();
+            let places = NonNull::new_unchecked(addr_of_mut!((*at.as_ptr()).sets)).cast::<u8>();
             FaceTable::made_by(
                 wz_session_core::face_table::Strided::over(
                     places,
@@ -204,7 +192,7 @@ impl<Rec: 'static, Abi: EngineCallbacks> RegistryRegion<Rec, Abi> {
         // SAFETY: the caller's contract; a field of a value at a pointer that is not null is not
         // null either, and the row is a column of the first of the places.
         unsafe {
-            let place = addr_of_mut!((*at.as_ptr()).rows.sets).cast::<FacePlace<Rec>>();
+            let place = addr_of_mut!((*at.as_ptr()).sets).cast::<FacePlace<Rec>>();
             NonNull::new_unchecked(addr_of_mut!((*place).row).cast::<FaceRow>())
         }
     }
@@ -214,7 +202,7 @@ impl<Rec: 'static, Abi: EngineCallbacks> RegistryRegion<Rec, Abi> {
 mod tests {
     use super::super::FaceRow;
     use super::*;
-    use crate::arena::{ArenaPlan, PlanShape};
+    use crate::arena::{AllocatorMemory, ArenaPlan, PlanShape, SessionArena};
     use crate::region::StateRegion;
     #[cfg(wz_face_spans)]
     use core::mem::size_of;
@@ -224,28 +212,55 @@ mod tests {
     /// role's set lies past a record as an engine's does.
     type Region = StateRegion<[usize; 3], wz_capi_port::PortCallbacks>;
 
-    /// A zeroed `Region`, given back when dropped.
-    struct Block(NonNull<Region>);
+    /// A zeroed region of callback set `Abi`, its engine's record of a face as `Region`'s, and an
+    /// arena of the bytes its application's half's rows take alone; given back when dropped.
+    struct RegionOf<Abi: EngineCallbacks> {
+        region: NonNull<StateRegion<[usize; 3], Abi>>,
+        rows: SessionArena,
+    }
 
-    impl Block {
+    /// A zeroed `Region` and the arena of its half's rows.
+    type Block = RegionOf<wz_capi_port::PortCallbacks>;
+
+    impl<Abi: EngineCallbacks> RegionOf<Abi> {
         fn zeroed() -> Self {
-            let layout = std::alloc::Layout::new::<Region>();
+            let layout = std::alloc::Layout::new::<StateRegion<[usize; 3], Abi>>();
             // SAFETY: the layout is of a type of some bytes.
             let block = unsafe { std::alloc::alloc_zeroed(layout) };
-            Self(NonNull::new(block.cast::<Region>()).expect("the test allocator answers"))
+            Self {
+                region: NonNull::new(block.cast()).expect("the test allocator answers"),
+                rows: SessionArena::of_bytes(app_row_bytes::<Abi>(), &AllocatorMemory)
+                    .expect("the host has the memory"),
+            }
+        }
+
+        /// Place the region, its application's half lent its rows from the arena.
+        ///
+        /// # Safety
+        /// Called once, before anything reaches the region; a half bound over it is dropped
+        /// before the region.
+        unsafe fn place(&mut self, limits: &SessionLimits) -> KeySpace {
+            let rows = self
+                .rows
+                .arena_mut()
+                .lend_span(Some(app_row_bytes::<Abi>()))
+                .expect("the arena holds the half's rows");
+            // SAFETY: the caller's contract; the region is zeroed and this test's alone, and it
+            // and the arena's span stand until the region is dropped.
+            unsafe { StateRegion::place(self.region, limits, rows) }
         }
     }
 
-    impl Drop for Block {
+    impl<Abi: EngineCallbacks> Drop for RegionOf<Abi> {
         fn drop(&mut self) {
-            // SAFETY: the region is dropped once, in place (its application's half, never bound, is `MaybeUninit`s the drop leaves alone and hold nothing to give back);
-            // then the block
-            // goes back with the layout it was given with.
+            // SAFETY: the region is dropped once, in place (its application's half, never bound,
+            // is `MaybeUninit`s the drop leaves alone and hold nothing to give back); then the
+            // block goes back with the layout it was given with, and the arena after it.
             unsafe {
-                core::ptr::drop_in_place(self.0.as_ptr());
+                core::ptr::drop_in_place(self.region.as_ptr());
                 std::alloc::dealloc(
-                    self.0.as_ptr().cast::<u8>(),
-                    std::alloc::Layout::new::<Region>(),
+                    self.region.as_ptr().cast::<u8>(),
+                    std::alloc::Layout::new::<StateRegion<[usize; 3], Abi>>(),
                 );
             }
         }
@@ -317,12 +332,12 @@ mod tests {
             PlanShape::dial_only(0, 1024, &wz_session_core::policy::SessionPolicy::defaults());
         let plan = ArenaPlan::planned(shape, &SessionLimits::BUILD).expect("the build's client");
         let rows = plan.tables();
-        let block = Block::zeroed();
+        let mut block = Block::zeroed();
         // SAFETY: the block is a zeroed `Region` this test alone reaches, freed after.
-        unsafe { Region::place(block.0, &SessionLimits::BUILD) };
+        unsafe { block.place(&SessionLimits::BUILD) };
         // SAFETY: the application's half's field of the region, read through its pointer alone.
         let app = unsafe {
-            addr_of!((*Region::registry_at(block.0).as_ptr()).app)
+            addr_of!((*Region::registry_at(block.region).as_ptr()).app)
                 .cast::<AppHold<wz_capi_port::PortCallbacks>>()
         };
         // SAFETY: the application's half, a value at its placed state, referenced alone and not
@@ -349,12 +364,13 @@ mod tests {
         let shape =
             PlanShape::dial_only(0, 1024, &wz_session_core::policy::SessionPolicy::defaults());
         let plan = ArenaPlan::planned(shape, &limits).expect("the build's client");
-        let block = Block::zeroed();
+        let mut block = Block::zeroed();
         // SAFETY: the block is a zeroed `Region` this test alone reaches; the half bound is
         // dropped before it (declared after it).
         let (keys, mut app) = unsafe {
-            let keys = Region::place(block.0, &limits);
-            let app = RegistryRegion::bind(Region::registry_at(block.0), &limits, &plan.tables());
+            let keys = block.place(&limits);
+            let app =
+                RegistryRegion::bind(Region::registry_at(block.region), &limits, &plan.tables());
             (keys, app)
         };
         let before = keys.counts().used;
@@ -367,6 +383,100 @@ mod tests {
             "its key lies in the region's key arena"
         );
         drop(app);
+    }
+
+    /// A subscriber's callback of more bytes than the port's sink: what a callback set of an ABI
+    /// whose subscribers' rows are larger than the port's holds.
+    struct BigSample {
+        sink: wz_capi_port::SubscriberSink,
+        _wide: [u64; 8],
+    }
+
+    impl wz_session_core::callbacks::SampleCallback for BigSample {
+        fn hand(&self, sample: &wz_session_core::sink::SampleRef<'_>, shows_timestamp: bool) {
+            self.sink.hand(sample, shows_timestamp);
+        }
+    }
+
+    // The tests' build turns the port's side subscriptions on (`wz-ext-pubsub`'s `engine-host`).
+    impl wz_capi_port::PortSample for BigSample {
+        fn column_route(&self) -> Option<wz_capi_port::ColumnRoute> {
+            None
+        }
+    }
+
+    /// A callback set whose subscribers' rows are larger than the port's.
+    enum BigCallbacks {}
+
+    impl wz_session_core::callbacks::AbiCallbacks for BigCallbacks {
+        type Sample = BigSample;
+    }
+
+    /// Does nothing with what it is handed: the callback of a row this test never calls.
+    unsafe fn hears_nothing(
+        _context: *mut core::ffi::c_void,
+        _sample: &wz_session_core::sink::SampleRef<'_>,
+    ) {
+    }
+
+    /// A callback set whose subscribers' rows are larger than the port's lays its application
+    /// half's rows out from its own description: they take more bytes than the port's set's, the
+    /// half takes every byte of them and no more as it is placed, and it keeps a subscriber in
+    /// them. The CONTROL is the port's set, whose half takes its own bytes the same way. Turned red
+    /// by rows of one set's size held for every set, or a place that lends a half other bytes than
+    /// its own description lays out.
+    #[test]
+    fn a_larger_callback_set_is_laid_its_own_rows() {
+        use wz_capi_port::{SubscriberSink, WireKey};
+        use wz_session_core::locality::Locality;
+        use wz_session_core::session_tables::KeyForm;
+
+        let port = app_row_bytes::<wz_capi_port::PortCallbacks>();
+        let big = app_row_bytes::<BigCallbacks>();
+        assert!(big > port, "a larger subscriber's row takes more bytes");
+        let limits = SessionLimits::BUILD;
+        let mut control = Block::zeroed();
+        // SAFETY: the block is a zeroed region this test alone reaches, never bound.
+        unsafe { control.place(&limits) };
+        assert!(
+            control.rows.arena_mut().lend_span(Some(1)).is_err(),
+            "CONTROL: the port's half takes its own rows whole"
+        );
+        let shape =
+            PlanShape::dial_only(0, 1024, &wz_session_core::policy::SessionPolicy::defaults());
+        let plan = ArenaPlan::planned(shape, &limits).expect("the build's client");
+        let mut block = RegionOf::<BigCallbacks>::zeroed();
+        // SAFETY: the block is a zeroed region this test alone reaches; the half bound is dropped
+        // before it (declared after it).
+        let mut app = unsafe {
+            block.place(&limits);
+            RegistryRegion::bind(
+                StateRegion::registry_at(block.region),
+                &limits,
+                &plan.tables(),
+            )
+        };
+        // SAFETY: `hears_nothing` reads nothing, and no context or drop is given.
+        let sink = unsafe { SubscriberSink::raw(hears_nothing, core::ptr::null_mut(), None) };
+        let declared = app.tables.declare_subscriber(
+            "demo/region/big",
+            Locality::Any,
+            KeyForm::default(),
+            crate::engine::SubscriberRow::<BigCallbacks>::new(
+                WireKey::literal().into_anchor(),
+                BigSample {
+                    sink,
+                    _wide: [0; 8],
+                },
+                false,
+            ),
+        );
+        assert!(declared.is_ok(), "the larger set's half keeps a subscriber");
+        drop(app);
+        assert!(
+            block.rows.arena_mut().lend_span(Some(1)).is_err(),
+            "the larger set's half took its own rows whole"
+        );
     }
 
     /// Where faces come and go the head keeps no place of a face: its registry is the same bytes
@@ -398,12 +508,12 @@ mod tests {
             let shape =
                 PlanShape::dial_only(0, 1024, &wz_session_core::policy::SessionPolicy::defaults());
             let plan = ArenaPlan::planned(shape, &limits).expect("the build's client");
-            let block = Block::zeroed();
+            let mut block = Block::zeroed();
             // SAFETY: the block is a zeroed `Region` this test alone reaches; the half bound and
             // the sets made are dropped before it (`Placed`'s fields' order).
             unsafe {
-                let keys = Region::place(block.0, &limits);
-                let registry = Region::registry_at(block.0);
+                let keys = block.place(&limits);
+                let registry = Region::registry_at(block.region);
                 Self {
                     app: RegistryRegion::bind(registry, &limits, &plan.tables()),
                     sets: super::super::Sets::region(keys, limits),
@@ -417,7 +527,7 @@ mod tests {
         fn make_dial_set(&mut self) -> *mut FaceRow {
             // SAFETY: the first place of the placed region, reached by this test alone; a
             // `RowHold` is its row.
-            let row = unsafe { RegistryRegion::dial_set(Region::registry_at(self.block.0)) };
+            let row = unsafe { RegistryRegion::dial_set(Region::registry_at(self.block.region)) };
             // SAFETY: as above: the row's place is a `RowHold`'s, whose set is made over it.
             self.sets.make_set(0, unsafe {
                 &mut *row.as_ptr().cast::<MaybeUninit<super::super::RowHold>>()

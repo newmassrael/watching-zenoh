@@ -13,7 +13,7 @@
 //! QUERYABLES rather than subscribers, which is the one thing that differs from
 //! the publisher's ([`crate::matching`]).
 
-use std::ffi::{c_char, c_int, c_void};
+use std::ffi::{c_char, c_int};
 use std::sync::{Arc, Mutex};
 
 use wz_runtime_tokio::session::QueryOptions;
@@ -850,8 +850,8 @@ pub unsafe extern "C" fn z_internal_querier_null(this_: *mut z_owned_querier_t) 
 
 /// The owner a querier's gets are asked for: its handle, which stays where it is from its
 /// declaration to its undeclaration.
-fn owner_of(held: &QuerierHandle) -> *const c_void {
-    core::ptr::from_ref(held).cast()
+fn owner_of(held: &QuerierHandle) -> wz_capi_port::GetsOwner {
+    wz_capi_port::GetsOwner::of_place(held)
 }
 
 /// End every get the querier asked that is still pending, as upstream's undeclaration removes

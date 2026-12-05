@@ -215,7 +215,7 @@ fn a_blocking_publish_waits_for_a_slot_a_slow_link_holds_and_a_droppable_one_doe
     let takes = &publisher.takes;
     let payload = vec![0x5a; PAYLOAD];
     // How many rounds filled the stream, how many had the slow peer read, and how many tries the
-    // kernel ended by giving the slow stream room while a publish waited.
+    // kernel ended by giving the slow stream room before the blocking publish waited.
     let (mut rounds, mut nudged, mut lost) = (0usize, 0usize, 0usize);
     let mut drops = Vec::new();
     let mut held = None;
@@ -339,22 +339,9 @@ fn a_blocking_publish_waits_for_a_slot_a_slow_link_holds_and_a_droppable_one_doe
         );
 
         // The session answers while the publish waits.
-        let wakes = takes.slot_wakes.load(Ordering::Relaxed);
         let up = publisher.faces_up();
         let waiting = takes.slot_waits_begun.load(Ordering::Relaxed)
             - takes.slot_waits_ended.load(Ordering::Relaxed);
-        if takes.slot_wakes.load(Ordering::Relaxed) != wakes {
-            // The kernel gave the slow stream room while the publish waited, and the publish
-            // woke to it: whether the session answered while the publish waited is not told by
-            // this try. The slow peer reads until the publish is sent, and the stream is filled
-            // again.
-            lost += 1;
-            SessionDrive::start_read_task(&*slow).expect("the slow peer reads");
-            let _ = blocking.join().expect("the blocking publisher");
-            SessionDrive::stop_read_task(&*slow).expect("the slow peer's read task stops");
-            SessionDrive::start_read_task(&*publisher).expect("the publisher's read task starts");
-            continue;
-        }
         assert_eq!(
             waiting, 1,
             "the blocking publish still waits once the session answered"

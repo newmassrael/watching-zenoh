@@ -53,8 +53,9 @@ Change-Id: I<40 hex digits>
 
 ### 3a. Trailers: the change's identity
 - The message ends with one blank line and a trailer paragraph:
-  `Change-Id: I<40 hex digits>`, and `Supersedes: I<40 hex digits>` lines
-  when there are any. A trailer anywhere else is rejected.
+  `Change-Id: I<40 hex digits>`, and `Supersedes: I<40 hex digits>` and
+  `Repays: <unit>` lines when there are any. A trailer anywhere else is
+  rejected.
 - The `commit-msg` hook writes the Change-Id (`bx-change-id`, installed with
   bx) when the message has none; do not write one by hand. Rebase,
   cherry-pick and amend keep it. A commit made where bx is not installed
@@ -65,8 +66,27 @@ Change-Id: I<40 hex digits>
 - Work taken from another branch is taken with `git cherry-pick`, which keeps
   its Change-Id. Work written again in a commit of its own names what it
   replaces: `Supersedes: <that commit's Change-Id>`.
+- A commit that repays a unit red on main (a row of `deploy/red-lanes.json`)
+  says so with `Repays: <unit>` in the same paragraph, one line per unit
+  (`C1co`, or a part, `C1cs:shard-0-of-2`). Main takes no landing that moves
+  a red unit without one, and none that names a unit that is not red
+  (pre-push gate 0t, `scripts/lib/red_lanes.py --judge`).
 - Work nobody wants is abandoned on the record (`bx-wt abandon <name>
   --reason "..." --apply`), not left as a branch.
+
+### 3b. A merge carries its conflict resolution and nothing else
+
+A merge commit's tree is git's own merge of its parents (`git merge-tree --write-tree
+P1 P2`, what `git show --remerge-diff` compares with), except inside the regions git
+left in conflict, whose replacement is the resolution. A region git merged cleanly is
+kept as git merged it, on both sides; a fix the merged tree needs (a generic parameter
+one side's new caller lacks, an import, a renamed call) is a commit of its own after
+the merge, with its own subject. Pre-push gate 0m (`scripts/lib/merge_keeps_parents_gate.py`)
+refuses a pushed merge that differs from the re-merge outside its conflict regions, and
+names the file, the lines and the commits that brought them. To repair one, merge
+again with `git merge`, resolve only the conflicts and commit; then bring the old
+merge's adaptation over (`git checkout <old merge> -- <file>`) and commit it on top,
+with a subject of its own. `git reset --soft` keeps the refused tree and repairs nothing.
 
 ### 4. Style
 - **English only** — subject and body must be written in English so the

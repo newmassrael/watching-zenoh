@@ -12,7 +12,9 @@
 # the checks that refuse often; hosted CI judges the rest.
 #
 # Gates 0q (the queue's refs), 0p (one writer), 0/0b/0b2/0c (publication),
-# 1 (schema and tool pin), 1b (no pending ABI record on main) and 2 (SSOT):
+# 0m (a merge keeps its parents' work), 0t (a landing repays the red units
+# it moves), 1 (schema and tool pin), 1b (no
+# pending ABI record on main) and 2 (SSOT):
 # owner decision 2026-12-05, local verification and a landing each within
 # five minutes and every other check on hosted CI, run on each push to main,
 # a red there paid as a round of its own. The hook has no opt-in sweep: a
@@ -70,6 +72,7 @@ has_work=0
 push_shas=()          # every non-delete local sha of a branch, for the per-ref schema gate
 pushes_main=0         # a non-delete ref lands on main: gate 0p's subject
 main_sha=""           # the commit that ref lands: gate 1b's subject
+main_base=""          # main's tip on origin, which that ref moves from: gate 0t's base
 queue_pushes=()       # "<kind> <remote sha> <local sha>" of each queue ref (push-refs.sh)
 # shellcheck disable=SC1091  # constant path, resolved at run time
 if ! source scripts/lib/push-refs.sh; then
@@ -94,6 +97,7 @@ while read -r _local_ref l_sha remote_ref r_sha; do
         if [[ "$remote_ref" == "refs/heads/main" ]]; then
             pushes_main=1
             main_sha="$l_sha"
+            main_base="$r_sha"
         fi
     fi
 done
@@ -329,6 +333,62 @@ for sha in "${push_shas[@]}"; do
         exit 1
     fi
 done
+
+# ─── gate 0m — a merge keeps what each of its parents brought ────────
+# grades: pushed-range
+# A merge is a tree and its parents, and nothing in git says the tree holds what the
+# parents brought: a merge of main into an integration branch once took the branch's
+# side of files only main had changed, and five landed commits of run-ci.sh and part
+# of about twenty-five crate commits left the tree the next landing carried, through
+# every gate. This reads each merge the push sends against git's own merge of its
+# parents made again (`git merge-tree`, what `git show --remerge-diff` compares
+# with): outside the conflict regions the two are the same, so a merge carries its
+# resolution and nothing else (`merge_keeps_parents_gate.py`, COMMIT_FORMAT.md 3b).
+# The range is the one gate 0b2 reads; with no base the gate says it did not run.
+for sha in "${push_shas[@]}"; do
+    mk_base=""
+    if [[ -n "$remote_sha" && "$remote_sha" != "$zero_sha" ]]; then
+        mk_base="$remote_sha"
+    elif git rev-parse --verify --quiet origin/main >/dev/null; then
+        mk_base="origin/main"
+    fi
+    if [[ -z "$mk_base" ]]; then
+        echo "pre-push: [gate 0m] no base (new ref, no origin/main);" >&2
+        echo "          the merges of the push were NOT read." >&2
+        continue
+    fi
+    if ! python3 -I -B scripts/lib/merge_keeps_parents_gate.py --range "${mk_base}..${sha}"; then
+        echo "" >&2
+        echo "pre-push: [gate 0m] a pushed merge changes what git merged (above: the file," >&2
+        echo "          the lines and the commits that brought them). A merge carries its" >&2
+        echo "          conflict resolution and nothing else: merge again with git merge," >&2
+        echo "          resolve only the conflicts and commit; then commit the adaptation" >&2
+        echo "          (git checkout <old merge> -- <file>) as its own commit on top." >&2
+        echo "          git reset --soft keeps the refused tree and repairs nothing." >&2
+        exit 1
+    fi
+done
+
+# ─── gate 0t — a landing that moves a unit red on main repays it ─────
+# grades: pushed-range
+# A unit the postsubmit tier confirmed red on main is a row of deploy/red-lanes.json in
+# main's tree. While it stands, main takes no landing that moves that unit's digest unless
+# a commit of the landing says it repays it (`Repays: <unit>`, COMMIT_FORMAT.md 3a), and
+# no landing that claims to repay a unit that is not red: a red lane closes the queue to
+# the changes that reach it and to no other (`red_lanes.py`, "--judge"). Read on the
+# range main moves by, against main's rows at its tip.
+if [[ $pushes_main -eq 1 ]]; then
+    if [[ -z "$main_base" || "$main_base" == "$zero_sha" ]]; then
+        echo "pre-push: [gate 0t] main has no tip on origin to judge the landing on;" >&2
+        echo "          the red units were NOT read." >&2
+    elif ! python3 -I -B scripts/lib/red_lanes.py --judge "${main_base}..${main_sha}"; then
+        echo "" >&2
+        echo "pre-push: [gate 0t] the landing moves a unit red on main without repaying it," >&2
+        echo "          or claims to repay one that is not red (above). A commit that repays" >&2
+        echo "          a red unit says so in its trailer paragraph: \`Repays: <unit>\`." >&2
+        exit 1
+    fi
+fi
 
 # ─── gate 1 — schema pin, on the COMMITS BEING PUSHED (R311y418) ────
 # grades: pushed-range

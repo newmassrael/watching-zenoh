@@ -255,15 +255,12 @@ pub unsafe extern "C" fn z_closure_matching_status_drop(
 // --- matching-listener ownership family ------------------------------------
 
 // A listener's block holds an entity's handle, its session's engine and its row, let go of by the
-// one release of every entity, whose answer is pico's for a listener: `Z_OK` on every path, a
-// closed session's and a listener its filter retired already too
-// (`vendor/zenoh-pico/src/net/matching.c` @ `_z_write_filter_ctx_remove_callback`). The engine's
-// row of the listener holds the C closure and lets it go, and the entity's write filter retires
-// the row with itself, so the door keeps nothing of the listener beside its block.
-crate::abi::impl_type_facts!(
-    z_owned_matching_listener_t,
-    entity answering crate::entity_handle::UndeclareAnswer::AlwaysOk
-);
+// one release of every entity, whose answer is pico's for a listener, as its row's tag tells it
+// (`crate::entity_handle::undeclare_code`): `Z_OK` on every path, a closed session's and a
+// listener its filter retired already too. The engine's row of the listener holds the C closure
+// and lets it go, and the entity's write filter retires the row with itself, so the door keeps
+// nothing of the listener beside its block.
+crate::abi::impl_type_facts!(z_owned_matching_listener_t, entity);
 
 /// Null an owned matching listener (pico `z_internal_matching_listener_null`).
 #[no_mangle]
@@ -631,24 +628,6 @@ mod tests {
         }
     }
 
-    /// A listener's block is an entity's, whose undeclaration answers `Z_OK` as pico's does,
-    /// where a subscriber's answers what it found. The CONTROL is the subscriber's facts. Turned
-    /// red by a listener's facts that read the subscriber's answer, or a block that holds no
-    /// entity's handle.
-    #[test]
-    fn a_listeners_block_is_an_entitys_that_answers_ok() {
-        use crate::entity_handle::UndeclareAnswer;
-        assert_eq!(
-            z_owned_matching_listener_t::facts().undeclare_answer(),
-            Some(UndeclareAnswer::AlwaysOk)
-        );
-        assert_eq!(
-            crate::pubsub::z_owned_subscriber_t::facts().undeclare_answer(),
-            Some(UndeclareAnswer::Found),
-            "CONTROL: a subscriber answers what it found"
-        );
-    }
-
     /// A listener's block holds an entity's handle: its session's engine, one count of it, and its
     /// row; its undeclaration lets the closure go once and the count back, leaving the block null.
     /// A background listener holds no block, and goes with its publisher, as does a listener whose
@@ -656,8 +635,8 @@ mod tests {
     /// listener, where the engine found nothing. The CONTROL is the session's count of its engine
     /// before the declarations. Turned red by a handle that keeps no count or one too many, an
     /// undeclaration that leaves the closure held, a publisher whose undeclaration leaves a
-    /// listener standing, or a listener's kind that answers what the engine found
-    /// (`UndeclareAnswer::Found` in its facts).
+    /// listener standing, or a listener's row that answers what the engine found
+    /// (`crate::entity_handle::undeclare_code` reading no listener's tag).
     #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
     #[test]
     fn a_listeners_handle_holds_its_engine_and_its_filter_retires_the_rest() {

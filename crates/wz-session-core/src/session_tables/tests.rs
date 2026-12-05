@@ -4035,28 +4035,29 @@ impl RowCallbacks for NoneKept {
     type GetLegs = crate::get_legs::OwedLegs<0, 0>;
 }
 
-/// Tables that keep none of the kinds a build may leave out are described by the key
-/// expressions', the subscribers' and the reply hold's lines alone on the lent policy, and refuse a token, a
-/// liveliness subscriber, a write filter and a get, finding none of them. The CONTROL is the same
-/// rows on tables that keep every kind, which take each declaration. Turned red by a line of a
+/// Tables that keep none of the kinds a build may leave out are described by their set's handle
+/// and the key expressions', the subscribers' and the reply hold's lines alone on the lent policy,
+/// and refuse a token, a liveliness subscriber, a write filter and a get, finding none of them.
+/// The CONTROL is the same rows on tables that keep every kind, which take each declaration. Turned red by a line of a
 /// kind the tables keep none of, or a declaration of one admitted.
 #[test]
 fn tables_that_keep_no_optional_kind_place_none_and_refuse_each() {
     let rows = small_rows();
-    // Two lines of each table's columns, and one of the held replies where the build holds any.
+    // The set's handle, two lines of each table's columns, and one of the held replies where the
+    // build holds any.
     let held = usize::from(cfg!(feature = "storage-profile"));
     assert_eq!(
         SessionTables::<NoneKept, crate::bounded::Lent>::places(0)
             .seq_lines()
             .len(),
-        2 + 2 + held,
+        1 + 2 + 2 + held,
         "the optional kinds take no line"
     );
     assert_eq!(
         SessionTables::<Calls, crate::bounded::Lent>::places(0)
             .seq_lines()
             .len(),
-        5 * 2 + held,
+        1 + 5 * 2 + held,
         "CONTROL: every kind kept takes its lines"
     );
     let (mut tables, _) = placed::<NoneKept>(&rows, 256);
@@ -7005,48 +7006,10 @@ fn a_rows_word_names_its_handle_in_its_own_table_alone() {
     assert_eq!(read.handle::<kind::Subscriber>(), None);
     assert_eq!(DeclaredRow::from_bits(0), None, "no handle's bits");
     assert_eq!(
-        DeclaredRow::from_bits((7 << 32) | u64::from(DeclaredRow::of(subscriber).row.get())),
+        DeclaredRow::from_bits((6 << 32) | u64::from(DeclaredRow::of(subscriber).row.get())),
         None,
         "a code past the last table's"
     );
-}
-
-/// A matching listener's row is named as data as an entity's is, in a table of its own: its word
-/// names it back as a matching listener and as no entity, its slot is the matching listeners'
-/// table's, and it is no row of the one table of entities. Turned red by a word that reads it as
-/// another table's (`of_code`), a table that names an entity kind for it (`listener`), or its
-/// slots read as another table's (`slots_of`).
-#[test]
-fn a_matching_listeners_row_is_named_in_its_own_table() {
-    let mut tables = Tables::new();
-    let filter = tables
-        .declare_write_filter(Plane::Subscribers, "m", false)
-        .unwrap();
-    let listener = tables.declare_matching_listener(filter.handle, 9).unwrap();
-    let row = DeclaredRow::of(listener);
-    assert_eq!(row.table, DeclaredTable::MatchingListeners);
-    assert_eq!(
-        row.table.listener(),
-        None,
-        "a matching listener is no entity kind"
-    );
-    let read = DeclaredRow::from_bits(row.to_bits()).expect("its word names a row");
-    assert_eq!(read, row);
-    assert_eq!(read.handle::<kind::MatchingListener>(), Some(listener));
-    assert_eq!(read.handle::<kind::Subscriber>(), None);
-    assert!(tables.holds_row(row), "its own table holds it");
-    assert_eq!(
-        tables
-            .slots_of(DeclaredTable::MatchingListeners)
-            .rank_of(row.row),
-        Some(0)
-    );
-    assert!(
-        tables.entity_of(row).is_none(),
-        "it is no row of the one table of entities"
-    );
-    assert!(tables.undeclare_row(row).is_none(), "nor undeclared as one");
-    assert!(tables.holds_row(row), "which leaves it standing");
 }
 
 /// A write filter that asks nothing holds a place among the Interests' slots, its row read there

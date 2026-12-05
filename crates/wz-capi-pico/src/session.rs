@@ -6120,14 +6120,11 @@ pub unsafe extern "C" fn z_querier_keyexpr(
     querier: *const crate::querier::z_loaned_querier_t,
 ) -> *const crate::abi::z_loaned_keyexpr_t {
     crate::ffi::guard_val(|| {
-        match crate::abi::handle_ref::<
-            crate::querier::z_loaned_querier_t,
-            crate::querier::QuerierState,
-        >(querier)
-        {
-            Some(state) => state.loaned_keyexpr(),
-            None => core::ptr::null(),
-        }
+        // SAFETY: the caller's: a null or live loaned querier.
+        unsafe { crate::querier::querier_at(querier.cast()) }.map_or(
+            core::ptr::null(),
+            crate::querier::QuerierHandle::loaned_keyexpr,
+        )
     })
 }
 
@@ -6140,13 +6137,9 @@ pub unsafe extern "C" fn z_querier_keyexpr(
 pub unsafe extern "C" fn z_querier_id(
     querier: *const crate::querier::z_loaned_querier_t,
 ) -> crate::entity::z_entity_global_id_t {
+    // SAFETY: the caller's: a null or live loaned querier.
     entity_id_of(
-        crate::abi::handle_at::<_, crate::querier::QuerierState>(querier).map(|state| {
-            // SAFETY: the caller's: a live loaned querier names a live state in its place.
-            let engine = unsafe { crate::object_slot::entity_engine(state) };
-            // SAFETY: as above.
-            (engine.zid(), unsafe { (*state).entity_id() })
-        }),
+        unsafe { crate::querier::querier_at(querier.cast()) }.map(|handle| handle.global_id()),
     )
 }
 

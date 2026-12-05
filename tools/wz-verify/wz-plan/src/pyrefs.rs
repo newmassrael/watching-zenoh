@@ -7,7 +7,7 @@
 use indexmap::IndexMap;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::OnceLock;
-use wz_corpus::ast::{CmpOp, Ctx, Id, Tree, C, K};
+use wz_corpus::ast::{BinOpKind, CmpOp, Ctx, Id, Tree, C, K};
 use wz_corpus::py;
 use wz_corpus::pyparse;
 use wz_corpus::pyre::{self, Re};
@@ -125,6 +125,8 @@ pub struct PyRefs {
     pub runs_lane: bool,
     /// for each module imported, the top-level names of it the code uses (None: unreadable)
     pub uses: IndexMap<String, Names>,
+    /// each read of the environment a program's key does not hold ([`environ_reads`])
+    pub environ: Vec<String>,
 }
 
 /// `PyOptions`: a script's argparse options as a call site spells them.
@@ -157,6 +159,13 @@ const NO_VALUE: [&str; 7] = [
     "count",
     "help",
     "version",
+];
+/// The argparse calls that parse a command line: given no list, the script's own.
+const PARSES: [&str; 4] = [
+    "parse_args",
+    "parse_known_args",
+    "parse_intermixed_args",
+    "parse_known_intermixed_args",
 ];
 const UNREAD_MODES: [&str; 11] = [
     "sys.argv",
@@ -218,8 +227,9 @@ fn word(t: &Tree, e: Id, consts: &IndexMap<String, String>) -> Option<String> {
     t.name_id(e).and_then(|n| consts.get(n)).cloned()
 }
 
-/// `_cargo_argv`: (the subcommand, the words after "cargo" when all are constants) of an argv
-/// list whose first string literal is "cargo".
+/// `_cargo_argv`: (the subcommand, the words after "cargo" when all are constants) of a list
+/// whose first string literal is "cargo"; the list is an argv only where its value can reach a
+/// call (`Flow`).
 pub fn cargo_argv(
     t: &Tree,
     elts: &[Id],
@@ -254,6 +264,273 @@ pub fn cargo_argv(
         break;
     }
     Some((sub, constant.then_some(words)))
+}
+
+/// `_FLOW_DEPTH`: how many containers deep `Flow` follows a value before it takes it to reach
+/// a call.
+const FLOW_DEPTH: usize = 8;
+
+/// `_SCOPES`: the nodes that open a scope of names.
+fn opens_scope(t: &Tree, id: Id) -> bool {
+    matches!(
+        t.kind(id),
+        K::Module { .. } | K::FunctionDef { .. } | K::Lambda { .. } | K::ClassDef { .. }
+    )
+}
+
+/// One step of a value's flow: the nodes it goes on to, each with its depth; None when it can
+/// reach a call there.
+type Steps = Option<Vec<(Id, usize)>>;
+
+/// `_Flow`: where the value of an expression of a module can go, read by its syntax and the
+/// scopes of its names. A value reaches a call when it can become an argument of one, or when it
+/// is returned, yielded, kept in an attribute or an item, or passed by a way not followed here.
+struct Flow<'a> {
+    t: &'a Tree,
+    parents: HashMap<Id, Id>,
+    /// the scope around each node but the module
+    scope: HashMap<Id, Id>,
+    local: HashMap<Id, HashSet<String>>,
+    globals: HashMap<Id, HashSet<String>>,
+    /// the loads of each name, by the scope whose binding they read
+    loads: HashMap<(Id, String), Vec<Id>>,
+}
+
+impl<'a> Flow<'a> {
+    fn new(t: &'a Tree) -> Self {
+        let walked = t.walk(t.root);
+        let mut parents: HashMap<Id, Id> = HashMap::new();
+        let mut scope: HashMap<Id, Id> = HashMap::new();
+        for &node in &walked {
+            let around = if opens_scope(t, node) {
+                node
+            } else {
+                scope.get(&node).copied().unwrap_or(t.root)
+            };
+            for child in t.children(node) {
+                parents.insert(child, node);
+                scope.insert(child, around);
+            }
+        }
+        let mut local: HashMap<Id, HashSet<String>> = HashMap::new();
+        let mut declared: HashMap<Id, HashSet<String>> = HashMap::new();
+        let mut globals: HashMap<Id, HashSet<String>> = HashMap::new();
+        for &node in &walked {
+            let Some(&around) = scope.get(&node) else {
+                continue;
+            };
+            match t.kind(node) {
+                K::Global(names) => {
+                    declared
+                        .entry(around)
+                        .or_default()
+                        .extend(names.iter().cloned());
+                    globals
+                        .entry(around)
+                        .or_default()
+                        .extend(names.iter().cloned());
+                }
+                K::Nonlocal(names) => {
+                    declared
+                        .entry(around)
+                        .or_default()
+                        .extend(names.iter().cloned());
+                }
+                _ => local
+                    .entry(around)
+                    .or_default()
+                    .extend(bound_names(t, node)),
+            }
+        }
+        for (around, names) in local.iter_mut() {
+            if let Some(gone) = declared.get(around) {
+                names.retain(|n| !gone.contains(n));
+            }
+        }
+        let mut flow = Flow {
+            t,
+            parents,
+            scope,
+            local,
+            globals,
+            loads: HashMap::new(),
+        };
+        let mut loads: HashMap<(Id, String), Vec<Id>> = HashMap::new();
+        for &node in &walked {
+            if let K::Name { id, ctx } = t.kind(node) {
+                if *ctx == Ctx::Load {
+                    loads
+                        .entry((flow.resolve(node, id), id.clone()))
+                        .or_default()
+                        .push(node);
+                }
+            }
+        }
+        flow.loads = loads;
+        flow
+    }
+
+    /// `_Flow.resolve`: the scope whose binding of `name` the name at `node` is.
+    fn resolve(&self, node: Id, name: &str) -> Id {
+        let root = self.t.root;
+        let mut here = self.scope.get(&node).copied().unwrap_or(root);
+        let mut inner = true;
+        while here != root {
+            if self.globals.get(&here).is_some_and(|g| g.contains(name)) {
+                return root;
+            }
+            if (inner || !matches!(self.t.kind(here), K::ClassDef { .. }))
+                && self.local.get(&here).is_some_and(|l| l.contains(name))
+            {
+                return here;
+            }
+            here = self.scope.get(&here).copied().unwrap_or(root);
+            inner = false;
+        }
+        here
+    }
+
+    /// `_Flow.reaches_call`: whether the value of `start` can reach a call.
+    fn reaches_call(&self, start: Id) -> bool {
+        let mut todo: Vec<(Id, usize)> = vec![(start, 0)];
+        let mut seen: HashSet<(Id, usize)> = HashSet::new();
+        while let Some((node, depth)) = todo.pop() {
+            if !seen.insert((node, depth)) {
+                continue;
+            }
+            if depth > FLOW_DEPTH {
+                return true;
+            }
+            match self.step(node, self.parents.get(&node).copied(), depth) {
+                Some(next) => todo.extend(next),
+                None => return true,
+            }
+        }
+        false
+    }
+
+    /// `_Flow._step`: where the value of `x`, held `depth` containers deep, goes in its parent.
+    fn step(&self, x: Id, p: Option<Id>, depth: usize) -> Steps {
+        let t = self.t;
+        let p = p?;
+        match t.kind(p) {
+            K::Call { func, .. } => (*func == x).then(Vec::new),
+            K::Starred { .. } | K::BoolOp { .. } => Some(vec![(p, depth)]),
+            K::IfExp { test, .. } => Some(if *test == x { vec![] } else { vec![(p, depth)] }),
+            K::BinOp { op, .. } => {
+                matches!(op, BinOpKind::Add | BinOpKind::Mult).then(|| vec![(p, depth)])
+            }
+            K::List { .. } | K::Tuple { .. } | K::Set(_) => {
+                let spread = matches!(t.kind(x), K::Starred { .. });
+                Some(vec![(p, if spread { depth } else { depth + 1 })])
+            }
+            K::Dict { keys, values } => {
+                let spread = keys.iter().zip(values).any(|(k, &v)| k.is_none() && v == x);
+                Some(vec![(p, if spread { depth } else { depth + 1 })])
+            }
+            K::ListComp { .. }
+            | K::SetComp { .. }
+            | K::GeneratorExp { .. }
+            | K::DictComp { .. } => Some(vec![(p, depth + 1)]),
+            K::Comprehension { target, iter, .. } => {
+                if *iter == x {
+                    self.iterated(*target, depth)
+                } else {
+                    Some(vec![])
+                }
+            }
+            K::For { target, iter, .. } => {
+                if *iter == x {
+                    self.iterated(*target, depth)
+                } else {
+                    None
+                }
+            }
+            K::Subscript { value, slice, .. } => {
+                if *value != x {
+                    Some(vec![])
+                } else if matches!(t.kind(*slice), K::Slice { .. }) {
+                    Some(vec![(p, depth)])
+                } else if depth > 0 {
+                    Some(vec![(p, depth - 1)])
+                } else {
+                    Some(vec![])
+                }
+            }
+            K::Compare { .. }
+            | K::UnaryOp { .. }
+            | K::FormattedValue { .. }
+            | K::Expr(_)
+            | K::If { .. }
+            | K::While { .. }
+            | K::Assert { .. } => Some(vec![]),
+            K::NamedExpr { target, .. } => {
+                let mut out = vec![(p, depth)];
+                out.extend(self.stored(*target, depth)?);
+                Some(out)
+            }
+            K::Assign { targets, value } => {
+                if *value != x {
+                    return Some(vec![]);
+                }
+                let mut out = Vec::new();
+                for &target in targets {
+                    out.extend(self.stored(target, depth)?);
+                }
+                Some(out)
+            }
+            K::AnnAssign { target, value, .. } => {
+                if *value != Some(x) {
+                    Some(vec![])
+                } else {
+                    self.stored(*target, depth)
+                }
+            }
+            K::AugAssign { target, value, .. } => {
+                if *value != x {
+                    Some(vec![])
+                } else {
+                    self.stored(*target, depth)
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// `_Flow._iterated`: a loop over a value `depth` deep binds `target` to each item; the
+    /// items of an argv are its words.
+    fn iterated(&self, target: Id, depth: usize) -> Steps {
+        if depth == 0 {
+            Some(vec![])
+        } else {
+            self.stored(target, depth - 1)
+        }
+    }
+
+    /// `_Flow._stored`: the loads of what `target` binds to a value `depth` deep; None when it
+    /// keeps the value in an attribute or an item.
+    fn stored(&self, target: Id, depth: usize) -> Steps {
+        match self.t.kind(target) {
+            K::Name { id, .. } => Some(
+                self.loads
+                    .get(&(self.resolve(target, id), id.clone()))
+                    .map(|found| found.iter().map(|&n| (n, depth)).collect())
+                    .unwrap_or_default(),
+            ),
+            K::Tuple { elts, .. } | K::List { elts, .. } => {
+                let mut out = Vec::new();
+                for &e in elts {
+                    if let K::Starred { value, .. } = self.t.kind(e) {
+                        out.extend(self.stored(*value, depth)?);
+                    } else if depth > 0 {
+                        out.extend(self.stored(e, depth - 1)?);
+                    }
+                }
+                Some(out)
+            }
+            _ => None,
+        }
+    }
 }
 
 fn dynamic(t: &Tree, id: Id) -> bool {
@@ -610,6 +887,7 @@ pub fn py_options(text: &str) -> Option<PyOptions> {
     let mut flags: IndexMap<String, String> = IndexMap::new();
     let mut valued: BTreeSet<String> = BTreeSet::new();
     let mut others: BTreeSet<String> = BTreeSet::new();
+    let consts = module_constants(&t);
     for node in t.walk(t.root) {
         let K::Call {
             func,
@@ -622,17 +900,19 @@ pub fn py_options(text: &str) -> Option<PyOptions> {
         let K::Attribute { attr, .. } = t.kind(*func) else {
             continue;
         };
-        if (attr == "parse_args" || attr == "parse_known_args")
-            && !(args.is_empty() && keywords.is_empty())
-        {
+        if PARSES.contains(&attr.as_str()) && !(args.is_empty() && keywords.is_empty()) {
             return None;
         }
         if attr != "add_argument" {
             continue;
         }
+        // An option string is spelled as itself or by a module constant's name.
         let names: Vec<String> = args
             .iter()
-            .filter_map(|&a| t.const_str(a).map(String::from))
+            .filter_map(|&a| match t.const_str(a) {
+                Some(s) => Some(s.to_string()),
+                None => t.name_id(a).and_then(|n| consts.get(n).cloned()),
+            })
             .collect();
         if names.is_empty() {
             continue;
@@ -692,7 +972,7 @@ fn py_reached(t: &Tree, opts: &PyOptions, given: &BTreeSet<String>) -> Option<Ve
             K::Assign { targets, value } => {
                 let parses = match t.kind(*value) {
                     K::Call { func, .. } => {
-                        matches!(t.kind(*func), K::Attribute { attr, .. } if attr == "parse_args" || attr == "parse_known_args")
+                        matches!(t.kind(*func), K::Attribute { attr, .. } if PARSES.contains(&attr.as_str()))
                     }
                     _ => false,
                 };
@@ -724,7 +1004,28 @@ fn py_reached(t: &Tree, opts: &PyOptions, given: &BTreeSet<String>) -> Option<Ve
             defs.insert(name.to_string(), s);
         }
     }
+    let consts = module_constants(t);
+    // A constant's string is bound once at the top and spelled where its name is read: in
+    // `add_argument` it declares an option, anywhere else it may run the script with it.
+    let bound: HashSet<Id> = t
+        .body()
+        .iter()
+        .filter_map(|&s| match t.kind(s) {
+            K::Assign { targets, value } if !targets.is_empty() => Some((targets[0], *value)),
+            K::AnnAssign {
+                target,
+                value: Some(value),
+                ..
+            } => Some((*target, *value)),
+            _ => None,
+        })
+        .filter(|(target, _)| t.name_id(*target).is_some_and(|n| consts.contains_key(n)))
+        .map(|(_, value)| value)
+        .collect();
     let mut on: BTreeSet<String> = given.clone();
+    // While no reached code runs the script again with other options, the run is this one
+    // alone: an option it is given holds, so the `else` of a test of it is not reached.
+    let mut alone = true;
     loop {
         let mut roots: Vec<Id> = Vec::new();
         for &stmt in t.body() {
@@ -739,16 +1040,22 @@ fn py_reached(t: &Tree, opts: &PyOptions, given: &BTreeSet<String>) -> Option<Ve
         let mut left_out = false;
         while let Some(node) = roots.pop() {
             out.push(node);
-            if let K::If { test, orelse, .. } = t.kind(node) {
+            if let K::If { test, body, orelse } = t.kind(node) {
                 if let K::Attribute { value, attr, .. } = t.kind(*test) {
-                    if t.name_id(*value).is_some_and(|v| parsed.contains(v))
-                        && dests.contains(attr)
-                        && !on.contains(attr)
+                    if t.name_id(*value).is_some_and(|v| parsed.contains(v)) && dests.contains(attr)
                     {
-                        roots.push(*test);
-                        roots.extend(orelse);
-                        left_out = true;
-                        continue;
+                        if !on.contains(attr) {
+                            roots.push(*test);
+                            roots.extend(orelse);
+                            left_out = true;
+                            continue;
+                        }
+                        if alone && given.contains(attr) {
+                            roots.push(*test);
+                            roots.extend(body);
+                            left_out = left_out || !orelse.is_empty();
+                            continue;
+                        }
                     }
                 }
             }
@@ -760,7 +1067,14 @@ fn py_reached(t: &Tree, opts: &PyOptions, given: &BTreeSet<String>) -> Option<Ve
                 if let K::FunctionDef { body, .. } | K::ClassDef { body, .. } = t.kind(defs[n]) {
                     roots.extend(body);
                 }
-            } else if let Some(s) = t.const_str(node).filter(|_| !declared.contains(&node)) {
+            } else if let Some(s) = match t.kind(node) {
+                K::Name { id, ctx: Ctx::Load } if !declared.contains(&node) => {
+                    consts.get(id).map(String::as_str)
+                }
+                _ => t
+                    .const_str(node)
+                    .filter(|_| !declared.contains(&node) && !bound.contains(&node)),
+            } {
                 more.extend(
                     opts.flags
                         .iter()
@@ -769,6 +1083,11 @@ fn py_reached(t: &Tree, opts: &PyOptions, given: &BTreeSet<String>) -> Option<Ve
                 );
             }
             roots.extend(t.children(node));
+        }
+        if alone && !more.is_empty() {
+            alone = false;
+            on.extend(more);
+            continue;
         }
         if more.is_subset(&on) {
             return if left_out { Some(out) } else { None };
@@ -816,13 +1135,18 @@ pub fn python_refs(
     let mut found: Vec<(String, bool)> = Vec::new();
     let mut cargo = Vec::new();
     let mut runs_lane = false;
+    let mut flow: Option<Flow> = None;
     let mut bound: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut uses: IndexMap<String, Names> = IndexMap::new();
     for &node in &nodes {
         if let K::List { elts, .. } | K::Tuple { elts, .. } = t.kind(node) {
             let words: Vec<&str> = elts.iter().filter_map(|&e| t.const_str(e)).collect();
             if let Some(argv) = cargo_argv(&t, elts, &consts) {
-                cargo.push(argv);
+                // A list is an argv only where it can reach a call: a row of data that holds
+                // the word is not one.
+                if flow.get_or_insert_with(|| Flow::new(&t)).reaches_call(node) {
+                    cargo.push(argv);
+                }
             }
             runs_lane = runs_lane
                 || (words.iter().any(|w| w.ends_with("run-ci.sh")) && words.contains(&"--layer"));
@@ -938,13 +1262,129 @@ pub fn python_refs(
             _ => {}
         }
     }
+    let environ = environ_reads(&t, &nodes, &consts);
     Some(PyRefs {
         imports,
         found,
         cargo,
         runs_lane,
         uses,
+        environ,
     })
+}
+
+/// `_PROGRAM_ENVIRON`: whether a program's run is keyed by a variable of this process's
+/// environment: the tree's own and the toolchain's. A run gets the whole environment; any other
+/// variable it reads is not keyed.
+pub fn keyed_variable(name: &str) -> bool {
+    name.starts_with("WZ_") || name.starts_with("CARGO") || name.starts_with("RUST")
+}
+
+/// What a value of the environment is read by: a method of `os.environ` given its name.
+const ENVIRON_GETS: [&str; 3] = ["get", "pop", "setdefault"];
+/// What writes the environment and reads none of it.
+const ENVIRON_WRITES: [&str; 4] = ["update", "clear", "__setitem__", "__delitem__"];
+
+/// `_environ_reads`: each read of this process's environment in `nodes` that a program's key
+/// does not hold ([`keyed_variable`]): a variable named by a constant of another name, one named
+/// by no constant, or the whole environment (`dict(os.environ)`, `os.environ` passed or
+/// iterated). What the code does with a value it is handed is not read, so a whole environment
+/// handed on is a read of all of it.
+fn environ_reads(t: &Tree, nodes: &[Id], consts: &IndexMap<String, String>) -> Vec<String> {
+    let mut parents: HashMap<Id, Id> = HashMap::new();
+    for node in t.walk(t.root) {
+        for child in t.children(node) {
+            parents.insert(child, node);
+        }
+    }
+    let name_of = |node: Option<Id>| -> Option<String> {
+        let node = node?;
+        match t.const_str(node) {
+            Some(s) => Some(s.to_string()),
+            None => t.name_id(node).and_then(|n| consts.get(n).cloned()),
+        }
+    };
+    let said = |name: Option<String>, node: Id| -> Option<String> {
+        match name {
+            Some(n) if keyed_variable(&n) => None,
+            n => Some(format!(
+                "reads {} of the environment (line {})",
+                n.as_deref().unwrap_or("a variable no constant names"),
+                t.line(node)
+            )),
+        }
+    };
+    let is_os = |id: Id| t.name_id(id) == Some("os");
+    let mut out = Vec::new();
+    for &node in nodes {
+        let got = match t.kind(node) {
+            K::Call { func, args, .. } if matches!(t.kind(*func), K::Attribute { value, attr, .. } if attr == "getenv" && is_os(*value)) => {
+                said(name_of(args.first().copied()), node)
+            }
+            K::Attribute { value, attr, ctx }
+                if attr == "environ" && *ctx == Ctx::Load && is_os(*value) =>
+            {
+                // `(os.environ if env is None else env).get(NAME)` reads NAME of the environment.
+                let mut here = node;
+                let mut parent = parents.get(&here).copied();
+                while let Some(p) = parent {
+                    let climbs = match t.kind(p) {
+                        K::IfExp { test, .. } => *test != here,
+                        K::BoolOp { .. } => true,
+                        _ => false,
+                    };
+                    if !climbs {
+                        break;
+                    }
+                    here = p;
+                    parent = parents.get(&p).copied();
+                }
+                match parent.map(|p| (p, t.kind(p))) {
+                    Some((_, K::Attribute { value, attr, .. }))
+                        if *value == here && ENVIRON_WRITES.contains(&attr.as_str()) =>
+                    {
+                        None
+                    }
+                    Some((p, K::Attribute { value, attr, .. }))
+                        if *value == here && ENVIRON_GETS.contains(&attr.as_str()) =>
+                    {
+                        let first = parents.get(&p).and_then(|&call| match t.kind(call) {
+                            K::Call { func, args, .. } if *func == p => args.first().copied(),
+                            _ => None,
+                        });
+                        said(name_of(first), node)
+                    }
+                    Some((_, K::Subscript { value, slice, ctx })) if *value == here => {
+                        if *ctx == Ctx::Load {
+                            said(name_of(Some(*slice)), node)
+                        } else {
+                            None
+                        }
+                    }
+                    Some((
+                        _,
+                        K::Compare {
+                            left,
+                            ops,
+                            comparators,
+                        },
+                    )) if ops.len() == 1
+                        && matches!(ops[0], CmpOp::In | CmpOp::NotIn)
+                        && comparators.first() == Some(&here) =>
+                    {
+                        said(name_of(Some(*left)), node)
+                    }
+                    _ => Some(format!(
+                        "reads the whole environment (line {})",
+                        t.line(node)
+                    )),
+                }
+            }
+            _ => continue,
+        };
+        out.extend(got);
+    }
+    out
 }
 
 /// `_site_words`: the words of a command line after a script's name, up to the first operator
@@ -1140,6 +1580,29 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn pyrefs_argv_only_where_it_reaches_a_call() {
+        let words = |text: &str| -> Vec<(String, Option<Vec<String>>)> {
+            let mut got = python_refs(text, None, None).unwrap().cargo;
+            got.sort();
+            got
+        };
+        let rows = "import subprocess\n\n\ndef roles(home):\n    found = ((\"checkout\", \"/c\"), (\"cargo\", home))\n    for role, path in found:\n        print(role, path)\n    return [r for r, _ in found]\n\n\nif [\"cargo\", \"build\"] == argv():\n    pass\n";
+        assert!(words(rows).is_empty(), "{:?}", words(rows));
+        let spawned = "import subprocess\n\n\ndef go():\n    cmd = [\"cargo\", \"tree\"]\n    subprocess.run(cmd)\n\n\nfor one in ([\"cargo\", \"doc\"],):\n    subprocess.run(one)\nbase, cwd = [\"cargo\", \"test\"], \".\"\nsubprocess.run([*base, \"--no-run\"], cwd=cwd)\n\n\ndef make():\n    return [\"cargo\", \"vendor\"]\n\n\nTABLE = {\"x\": [\"cargo\", \"build\"]}\nTABLE[\"x\"].append(\"-q\")\nsubprocess.run([\"cargo\", \"fetch\"])\n";
+        let want: Vec<(String, Option<Vec<String>>)> =
+            ["build", "doc", "fetch", "test", "tree", "vendor"]
+                .iter()
+                .map(|&s| (s.to_string(), Some(strs(&[s]))))
+                .collect();
+        assert_eq!(words(spawned), want);
+        let scoped = "import subprocess\n\n\ndef a(home):\n    found = ((\"cargo\", home),)\n    for role, path in found:\n        print(role, path)\n\n\ndef b(found):\n    subprocess.run(found)\n\n\ndef c():\n    global KEPT\n    KEPT = [\"cargo\", \"fetch\"]\n\n\ndef d():\n    subprocess.run(KEPT)\n";
+        assert_eq!(
+            words(scoped),
+            vec![("fetch".to_string(), Some(strs(&["fetch"])))]
+        );
+    }
+
+    #[test]
     fn pyrefs_inert_tables_wait_for_their_readers() {
         let tabled = "from typing import NamedTuple\n\n\nclass Row(NamedTuple):\n    path: str\n\n\nROWS = {(\"a\", \"b\"): Row(\"scripts/run-ci.sh\"), \"c\": (Row(path=\"deploy/table.json\"), KIND)}\nNAMES: frozenset[str] = frozenset({\"docs/other.md\"})\nKIND = \"k\"\n\n\ndef parse(text):\n    return text.split()\n\n\ndef check():\n    return [r for r in ROWS.values()] + list(NAMES)\n";
         let read_by = |text: &str, used: &[&str]| -> Option<BTreeSet<String>> {
@@ -1302,5 +1765,76 @@ pub(crate) mod tests {
         assert!(reads_runci(
             &python_refs(&own_list, Some(&set(&["read"])), None).unwrap()
         ));
+    }
+
+    #[test]
+    fn pyrefs_a_run_given_an_option_reaches_its_branch_alone() {
+        let moded = "import argparse\n\nparser = argparse.ArgumentParser()\nparser.add_argument(\"--a\", action=\"store_true\")\nparser.add_argument(\"--b\", action=\"store_true\")\nargs, rest = parser.parse_known_args()\nif args.a:\n    print(\"docs/x.md\")\nelif args.b:\n    print(\"docs/y.md\")\nelse:\n    print(\"docs/z.md\")\n";
+        let spawning = moded.replace(
+            "print(\"docs/x.md\")",
+            "subprocess.run([\"python3\", \"m.py\", \"--b\"])",
+        );
+        let reads = |text: &str, given: &[&str]| -> Vec<String> {
+            let mut found: Vec<String> = python_refs(text, Some(&set(given)), None)
+                .map(|refs| refs.found.into_iter().map(|(p, _)| p).collect())
+                .unwrap_or_default();
+            found.sort();
+            found
+        };
+        // Red if a run given an option reaches the `else` of its test, or one given none reaches
+        // less than every branch it can take, or a run that starts itself with another option is
+        // read as this run alone.
+        assert_eq!(reads(moded, &["a"]), strs(&["docs/x.md"]));
+        assert_eq!(reads(moded, &["b"]), strs(&["docs/y.md"]));
+        // Red if a command line parsed with its options and words intermixed is not read as one,
+        // or a list the script builds and parses itself is read as its command line.
+        let intermixed = moded.replace(
+            "args, rest = parser.parse_known_args()",
+            "args = parser.parse_intermixed_args()",
+        );
+        assert_eq!(reads(&intermixed, &["b"]), strs(&["docs/y.md"]));
+        let listed = intermixed.replace("parse_intermixed_args()", "parse_intermixed_args(words)");
+        assert_eq!(
+            reads(&listed, &["b"]),
+            strs(&["docs/x.md", "docs/y.md", "docs/z.md"])
+        );
+        assert_eq!(reads(moded, &[]), strs(&["docs/z.md"]));
+        assert_eq!(
+            reads(&spawning, &["a"]),
+            strs(&["docs/y.md", "docs/z.md", "m.py"])
+        );
+        let const_moded = "import argparse\nimport subprocess\nimport sys\n\nOPT = \"--p\"\n\nparser = argparse.ArgumentParser()\nparser.add_argument(OPT, action=\"store_true\")\nparser.add_argument(\"--q\", action=\"store_true\")\nargs = parser.parse_args()\nif args.p:\n    print(\"docs/p.md\")\nelif args.q:\n    print(\"docs/q.md\")\n";
+        let respawned = format!("{const_moded}subprocess.run([sys.executable, __file__, OPT])\n");
+        // Red if an option a constant spells is not read as one, the constant's binding is read as
+        // a run of the script with it, or a read of its name that runs the script is not.
+        assert_eq!(reads(const_moded, &["q"]), strs(&["docs/q.md"]));
+        assert_eq!(reads(&respawned, &["q"]), strs(&["docs/p.md", "docs/q.md"]));
+    }
+
+    #[test]
+    fn pyrefs_reads_of_the_environment_the_key_does_not_hold_are_said() {
+        let text = "import os\n\nNAME = \"CC\"\nOWN = \"WZ_ROOT\"\n\na = os.environ.get(NAME)\nb = os.environ.get(OWN, \"\")\nc = (os.environ if a else {}).get(\"RUSTFLAGS\")\nd = dict(os.environ)\ne = os.environ[\"HOME\"]\nos.environ[\"WZ_SET\"] = \"1\"\nos.environ.update(d)\nf = \"QNX_TARGET\" in os.environ\ng = os.getenv(\"CARGO_HOME\")\n";
+        let mut got: Vec<String> = python_refs(text, None, None)
+            .unwrap()
+            .environ
+            .iter()
+            .map(|read| {
+                read.rsplit_once(" (")
+                    .map_or(read.as_str(), |(head, _)| head)
+                    .to_string()
+            })
+            .collect();
+        got.sort();
+        // Red if a variable the key does not hold, or the whole environment, is read and not
+        // said, or a variable the key holds or a write of the environment is said.
+        assert_eq!(
+            got,
+            strs(&[
+                "reads CC of the environment",
+                "reads HOME of the environment",
+                "reads QNX_TARGET of the environment",
+                "reads the whole environment",
+            ])
+        );
     }
 }

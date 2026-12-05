@@ -141,7 +141,7 @@ impl<R: PortReply> LatchedRow<R, GetShown, ()> {
 
     /// Whether the get was asked for `owner` ([`PortReply::owner`]): what a cancellation of
     /// that owner's gets retires.
-    pub(crate) fn owned_by(&self, owner: *const core::ffi::c_void) -> bool {
+    pub(crate) fn owned_by(&self, owner: wz_capi_port::GetsOwner) -> bool {
         self.sink.owner() == Some(owner)
     }
 }

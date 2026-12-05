@@ -989,7 +989,7 @@ impl SessionEngine for SharedSession {
 
     // The fans the owner's gets were given ([`crate::fan_undo::owned_get`]), cancelled.
     #[cfg(feature = "query")]
-    fn cancel_gets_of(&self, owner: *const core::ffi::c_void, wait: bool) {
+    fn cancel_gets_of(&self, owner: wz_capi_port::GetsOwner, wait: bool) {
         crate::fan_undo::cancel_owned(owner, wait, self);
     }
 

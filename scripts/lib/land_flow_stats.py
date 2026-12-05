@@ -30,7 +30,10 @@ the derive actions after each (`land: derive:`, a bx job whose id carries the se
 ended by the `actions: ...; <secs>s` line), then the last item's account has the hook's judgement
 and the push. So per landing: derive, the sum of its items' derive runs; judge+push, the end of
 the last derive run to the land; merge, the rest of the attempt (the merges, the submodules, the
-derive's own placement before its job). Where an account cannot be read (the machine holding it
+derive's own placement before its job). An attempt whose accounts each say no derive action had
+work (`land: derive: no derive action has work`) derived for 0 s; with no derive job to time, its
+merge and its judge+push are not told apart, and its whole attempt is its own row (merge+judge+push,
+no derive). Where an account cannot be read (the machine holding it
 unreachable, a landing older than the accounts, `--no-accounts`) the phases are inferred from
 the integrator's own commits: the first-parent commits of the candidate that no item of the
 landing reaches (the merges, and a ledger round when the derive filed one). The newest of them
@@ -52,6 +55,16 @@ weighted by time.
 commit, which stands for the time of the first landing whose candidate holds it: when it took
 effect on main. Each `--split` cuts the window, and the windows print side by side.
 
+## By day (`daily`)
+
+One line a UTC day of three measures, each as count, p50, p90 and max: submit to landed of each
+item that landed that day (the queue's log, as `flow` reads it); the red dwell of each row of
+`deploy/red-lanes.json` that went that day, from its tip's time (when the unit first failed on
+main) to the tip whose pass opened it (the parent of the sheriff's commit that removed it), read
+from the file's history along main's first parents; and the plan at a new commit, the first plan
+`verify-once.sh` kept for each head (`gate_ledger.py plan-time`, this clone's store alone). The
+rows still standing follow, each with how long it has been red.
+
 ## The hooks (`hooks`)
 
 The hooks print no timing, so their sections are timed from bash's own trace: each hook runs
@@ -66,6 +79,7 @@ however the hook ends.
 
 Usage:
     land_flow_stats.py flow [--log REF] [--since T] [--until T] [--split T]... [--no-accounts]
+    land_flow_stats.py daily [--log REF] [--main REF] [--since T] [--until T]
     land_flow_stats.py hooks --commit C [--tree DIR] [--hook pre-commit|pre-push|both]
                              [--base REF]
     land_flow_stats.py --selftest
@@ -77,6 +91,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import json
 import math
 import os
 import re
@@ -89,6 +104,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 LOG_REF = "refs/remotes/bxland/log"
+#: The rows of the units red on main (`red_lanes.py`), whose history gives the red dwell.
+RED_LANES = "deploy/red-lanes.json"
 FIVE_MINUTES = 300
 CAUSES = {"conflict": "conflict", "derive-failed": "derive", "violated": "judge"}
 CAUSE_ORDER = ("conflict", "derive", "judge", "other")
@@ -96,6 +113,8 @@ SECTION = re.compile(r"^# ─── (.+?)\s*─*\s*$")
 TRACE = re.compile(r"^\++(\d+\.\d+)\|([^|]*)\|(\d+)\| ")
 ACCOUNT_LINE = "land: | "
 ACCOUNT_JOB = re.compile(r"\bbx: job (\d{8}T\d{6}Z)-")
+#: What an account says when every derive action's `when` found nothing: no job ran.
+ACCOUNT_IDLE = "land: derive: no derive action has work"
 ACCOUNT_DERIVED = re.compile(r"^actions: \d+ unit\(s\): .*; exit \d+; (\d+(?:\.\d+)?)s$")
 REPORT_ID = re.compile(r"^(m[0-9a-f]+):")
 PS4 = "+${EPOCHREALTIME}|${BASH_SOURCE[0]}|${LINENO}| "
@@ -254,19 +273,24 @@ def change_groups(changes: dict[int, set[str]]) -> dict[int, int]:
 
 @dataclass
 class Account:
-    """What an attempt's account says of its derive runs (start, seconds) and its judgement."""
+    """What an attempt's account says of its derive runs (start, seconds) and its judgement, and
+    whether it says no derive action had work (`idle`)."""
     derives: list[tuple[int, float]]
     judged: bool
+    idle: bool = False
 
 
 def parse_account(text: str) -> Account:
     derives: list[tuple[int, float]] = []
     judged = False
+    idle = False
     start = None
     deriving = False
     for raw in text.split("\n"):
         line = raw[len(ACCOUNT_LINE):] if raw.startswith(ACCOUNT_LINE) else raw
-        if line.startswith("land: derive:"):
+        if line.startswith(ACCOUNT_IDLE):
+            idle = True
+        elif line.startswith("land: derive:"):
             deriving, start = True, None
         elif line.startswith("land: judged by the pre-push hook"):
             judged = True
@@ -279,17 +303,22 @@ def parse_account(text: str) -> Account:
             if done and start is not None:
                 derives.append((start, float(done.group(1))))
                 deriving = False
-    return Account(derives, judged)
+    return Account(derives, judged, idle)
 
 
 def account_phases(at: int, pick: int, seqs: list[int],
-                   accounts: dict[int, Account]) -> tuple[float, float, float, list[float]] | None:
-    """(merge, derive, judge+push, each item's derive) of a landing from its items' accounts, or
-    None when one is missing or none ran a derive, so that the judgement's start is not known."""
-    if any(accounts.get(s) is None for s in seqs):
+                   accounts: dict[int, Account]
+                   ) -> tuple[float | None, float, float | None, list[float]] | None:
+    """(merge, derive, judge+push, each item's derive) of a landing from its items' accounts;
+    merge and judge+push None when every account says no derive action had work (derive 0, and
+    nothing times where the merge ends); None when an account is missing, the last holds no
+    judgement, or none ran a derive and one does not say why."""
+    if any(accounts.get(s) is None for s in seqs) or not accounts[seqs[-1]].judged:
         return None
     runs = [d for s in seqs for d in accounts[s].derives]
-    if not runs or not accounts[seqs[-1]].judged:
+    if not runs:
+        if all(accounts[s].idle for s in seqs):
+            return None, 0.0, None, [0.0] * len(seqs)
         return None
     derive = sum(secs for _, secs in runs)
     judge = at - max(start + secs for start, secs in runs)
@@ -338,6 +367,8 @@ class Window:
     judge: list[float] = field(default_factory=list)
     merge_inferred: list[float] = field(default_factory=list)
     judge_inferred: list[float] = field(default_factory=list)
+    #: attempts that derived nothing, whose merge and judge+push are not told apart
+    undivided: list[float] = field(default_factory=list)
     attempt: list[float] = field(default_factory=list)
     batch_items: list[float] = field(default_factory=list)
     total: list[float] = field(default_factory=list)
@@ -374,10 +405,13 @@ def tally(events: list[Event], items: dict[int, dict], committed: dict[int, int]
         read = account_phases(b.at, b.pick, b.seqs, accounts or {})
         if read:
             merge, derive, judge, per_item = read
-            w.merge.append(merge)
             w.derive.append(derive)
-            w.judge.append(judge)
             w.derive_item.extend(per_item)
+            if merge is None or judge is None:
+                w.undivided.append(b.at - b.pick)
+            else:
+                w.merge.append(merge)
+                w.judge.append(judge)
         elif b.integrator:
             last = b.integrator[-1][0]
             w.merge_inferred.append(last - b.pick)
@@ -425,6 +459,7 @@ def render(windows: list[Window], ref: str) -> list[str]:
         ("(c) derive", [summary(w.derive) for w in windows]),
         ("    derive per item", [summary(w.derive_item) for w in windows]),
         ("(d) judge+push", [summary(w.judge) for w in windows]),
+        ("(c+d) merge+judge+push, no derive", [summary(w.undivided) for w in windows]),
         ("(c) merge+derive, inferred", [summary(w.merge_inferred) for w in windows]),
         ("(d) judge+push, inferred", [summary(w.judge_inferred) for w in windows]),
         ("    attempt (pick..land)", [summary(w.attempt) for w in windows]),
@@ -745,6 +780,130 @@ def hooks(root: Path, args) -> int:
     return 1 if refused else 0
 
 
+# -- by day (`daily`) -------------------------------------------------------------------------
+
+
+def day_of(at: int) -> str:
+    return datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%d")
+
+
+def land_times(items: dict[int, dict]) -> list[tuple[int, float]]:
+    """(landed at, submit to landed) of each landed item."""
+    out = []
+    for item in items.values():
+        sub, land = item.get("submit", {}).get("at"), item.get("land", {}).get("at")
+        if isinstance(sub, int) and isinstance(land, int):
+            out.append((land, float(land - sub)))
+    return out
+
+
+def red_dwells(states: list[tuple[int, list[dict]]], red_at: dict[str, int]
+               ) -> tuple[list[tuple[int, float]], list[tuple[str, int]]]:
+    """From the red lanes file's states along main (when each took effect, its rows), oldest
+    first: (opened at, red_at to the pass that opened it) of each row that went, and (unit,
+    red_at) of each still standing. A row's red_at is its tip's time (`red_at`); a row whose tip
+    has none is left out."""
+    went: list[tuple[int, float]] = []
+    before: list[dict] = []
+    for at, rows in states:
+        now = {str(r.get("lane")) for r in rows}
+        for r in before:
+            since = red_at.get(str(r.get("tip")))
+            if str(r.get("lane")) not in now and since is not None:
+                went.append((at, float(at - since)))
+        before = rows
+    standing = [(str(r.get("lane")), red_at[str(r.get("tip"))]) for r in before if str(r.get("tip")) in red_at]
+    return went, standing
+
+
+def first_plans(records: list[dict]) -> list[tuple[int, float]]:
+    """(when, seconds) of the first kept plan of each head: its plan at a new commit."""
+    seen: set[str] = set()
+    out = []
+    for rec in sorted(records, key=lambda r: int(r.get("recorded_ns") or 0)):
+        head = str(rec.get("head"))
+        if head in seen:
+            continue
+        seen.add(head)
+        try:
+            at = int(datetime.fromisoformat(str(rec.get("at")).replace("Z", "+00:00")).timestamp())
+        except ValueError:
+            continue
+        out.append((at, float(rec["seconds"])))
+    return out
+
+
+def render_daily(lands: list[tuple[int, float]], dwells: list[tuple[int, float]],
+                 standing: list[tuple[str, int]], plans: list[tuple[int, float]], now: int) -> list[str]:
+    """One line a UTC day: submit to landed, red dwell (red_at to the pass that opened the row)
+    and the plan at a new commit, each as count: p50/p90/max; then each row still standing."""
+    days = sorted({day_of(at) for at, _ in (*lands, *dwells, *plans)})
+
+    def on(rows: list[tuple[int, float]], day: str) -> list[float]:
+        return [v for at, v in rows if day_of(at) == day]
+
+    out = [f"{d}  submit-to-land {summary(on(lands, d))}  red dwell {summary(on(dwells, d))}  "
+           f"plan at a new commit {summary(on(plans, d))}" for d in days]
+    out += [f"  red now: {unit} since {day_of(since)} ({span(now - since)})" for unit, since in standing]
+    return out or ["no landing, red row or plan in the window"]
+
+
+def red_states(root: Path, main: str) -> tuple[list[tuple[int, list[dict]]], dict[str, int]]:
+    """The red lanes file's states along `main`'s first parents, each with the time of the tip
+    the sheriff judged when it wrote it (the parent of its own commit), and the time of each row's
+    tip."""
+    commits = git(root, "rev-list", "--first-parent", "--reverse", main).split()
+    checks = git(root, "cat-file", "--batch-check",
+                 stdin="".join(f"{c}:{RED_LANES}\n" for c in commits)).split("\n")
+    states: list[tuple[int, list[dict]]] = []
+    blob = None
+    for commit, line in zip(commits, checks):
+        oid = None if line.endswith(" missing") else line.split(" ", 1)[0]
+        if oid == blob:
+            continue
+        blob = oid
+        rows: list[dict] = []
+        if oid is not None:
+            try:
+                doc = json.loads(git(root, "cat-file", "-p", oid))
+                rows = [r for r in doc.get("rows", []) if isinstance(r, dict)]
+            except (ValueError, AttributeError):
+                rows = []
+        parents = git(root, "show", "-s", "--format=%P", commit).split()
+        judged = (git(root, "rev-parse", "--verify", "--quiet", f"{parents[1]}^1").strip()
+                  if len(parents) > 1 else (parents[0] if parents else commit))
+        at = int(git(root, "show", "-s", "--format=%ct", judged or commit).strip())
+        states.append((at, rows))
+    tips = sorted({str(r.get("tip")) for _, rows in states for r in rows})
+    red_at: dict[str, int] = {}
+    for tip in tips:
+        try:
+            red_at[tip] = int(git(root, "show", "-s", "--format=%ct", tip).strip())
+        except (ReadError, ValueError):
+            continue
+    return states, red_at
+
+
+def daily(root: Path, args) -> int:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import gate_ledger  # noqa: PLC0415 -- the receipt store's plan times, read only here
+
+    items = read_items(root, args.log)
+    states, red_at = red_states(root, args.main)
+    dwells, standing = red_dwells(states, red_at)
+    plans = first_plans(gate_ledger.plan_times(root))
+    start = point(root, args.since, items) if args.since else 0
+    end = point(root, args.until, items) + 1 if args.until else 2 ** 62
+
+    def inside(rows: list[tuple[int, float]]) -> list[tuple[int, float]]:
+        return [(at, v) for at, v in rows if start <= at < end]
+
+    print("\n".join(render_daily(inside(land_times(items)), inside(dwells), standing, inside(plans),
+                                 int(time.time()))))
+    print(f"  plans read from {gate_ledger.store_root(root) / gate_ledger.PLANS_DIR}: this clone's alone")
+    return 0
+
+
 # -- selftest --------------------------------------------------------------------------------
 
 _LANDED = """seq = 8
@@ -904,6 +1063,21 @@ def selftest() -> int:
     expect("an account's derive run and judgement", (read.derives, read.judged),
            ([(420, 100.0)], True))
     expect("an account with no derive run", parse_account("land: | Merge made").derives, [])
+    idle = parse_account("\n".join([
+        "land: | land: derive: action `file-round`: no file matches its `when`: nothing to do",
+        "land: | land: derive: no derive action has work on this candidate: nothing ran",
+        "land: | land: judged by the pre-push hook for the line k9 k9 refs/heads/main b0",
+    ]))
+    # Red if `parse_account` stops reading ACCOUNT_IDLE.
+    expect("an account that says no derive action had work", (idle.derives, idle.judged, idle.idle),
+           ([], True, True))
+    # Red if `account_phases` drops a landing that derived nothing instead of giving it 0 s.
+    expect("a landing whose accounts derived nothing derives 0 s, its merge and judgement untold",
+           account_phases(1600, 1000, [7, 8], {7: Account([], False, True), 8: idle}),
+           (None, 0.0, None, [0.0, 0.0]))
+    # Red if an account that says nothing of its derive is read as having derived nothing.
+    expect("an account silent about its derive is not read as 0 s",
+           account_phases(1600, 1000, [7, 8], {7: Account([], False), 8: idle}), None)
     first = Account([(1100, 50.0)], False)
     phases = account_phases(1600, 1000, [7, 8], {7: first, 8: read})
     # Derives of 50s and 100s, the later ending at 1150: judge+push 450s, merge 600 - 150 - 450.
@@ -918,12 +1092,42 @@ def selftest() -> int:
     expect("an accounted landing's phases replace the inference",
            (c.merge, c.derive, c.derive_item, c.judge, c.merge_inferred),
            ([250.0], [150.0], [50.0, 100.0], [200.0], []))
+    idles = {7: Account([], False, True), 8: Account([], True, True)}
+    c, _ = tally(events, items, committed, integrator, changes, 900, 2101, [1650], idles)
+    # Red if `tally` leaves a landing with no derive out of (c) derive, or splits its attempt.
+    expect("a landing with no derive counts 0 s of derive and its attempt whole",
+           (c.derive, c.derive_item, c.undivided, c.merge, c.judge, c.merge_inferred),
+           ([0.0], [0.0, 0.0], [600.0], [], [], []))
     expect("items per batch", (a.batch_items, b.batch_items), ([2], [1]))
     expect("a count is printed as one", summary([0, 1, 10], str), "3: 1/10/10")
     expect("the integrators, the newest first",
            integrator_ids({1: {"return": {"report": "ma:1/attempt-1.log", "at": 5}},
                            2: {"return": {"report": "mb:2/attempt-2.log", "at": 9}},
                            3: {"return": {"report": "ma:3/attempt-1.log", "at": 2}}}), ["mb", "ma"])
+
+    # By day: an item counts on the day it landed; a row's dwell runs from its tip to the pass that
+    # removed it, a row still standing is listed and not counted; a head's first plan alone counts.
+    day = 86400 * 20000
+    expect("submit to landed of each landed item", sorted(land_times(items)), [(1600, 600.0), (1600, 700.0),
+                                                                                (2100, 350.0)])
+    states = [(day + 10, [{"lane": "A", "tip": "t1"}]),
+              (day + 50, [{"lane": "A", "tip": "t1"}, {"lane": "B", "tip": "t2"}]),
+              (day + 90, [{"lane": "B", "tip": "t2"}]),
+              (day + 99, [{"lane": "B", "tip": "t2"}, {"lane": "C", "tip": "gone"}])]
+    expect("a row's dwell is red_at to the pass that removed it; a standing row is listed",
+           red_dwells(states, {"t1": day, "t2": day + 40}), ([(day + 90, 90.0)], [("B", day + 40)]))
+    plans = [{"head": "h1", "at": "2024-10-04T00:00:10Z", "recorded_ns": 1, "seconds": 55.0},
+             {"head": "h1", "at": "2024-10-04T00:05:00Z", "recorded_ns": 2, "seconds": 3.0},
+             {"head": "h2", "at": "2024-10-05T00:00:00Z", "recorded_ns": 3, "seconds": 19.5}]
+    firsts = first_plans(plans)
+    expect("only the first plan of a head is a plan at a new commit", [s for _, s in firsts], [55.0, 19.5])
+    lines = render_daily([(firsts[0][0], 600.0)], [(firsts[0][0], 90.0)], [("B", firsts[0][0])], firsts,
+                         firsts[0][0] + 3600)
+    expect("one line a day, then the rows standing",
+           [ln.split("  ")[0] for ln in lines], ["2024-10-04", "2024-10-05", ""])
+    expect("a day's line says each measure",
+           lines[0], "2024-10-04  submit-to-land 1: 10m00s/10m00s/10m00s  red dwell 1: 1m30s/1m30s/1m30s  "
+                     "plan at a new commit 1: 55s/55s/55s")
 
     failed = arms.count(False)
     print(f"land-flow-stats selftest: {len(arms) - failed}/{len(arms)} arm(s) pass")
@@ -941,6 +1145,11 @@ def main(argv: list[str]) -> int:
     f.add_argument("--until")
     f.add_argument("--split", action="append", default=[])
     f.add_argument("--no-accounts", action="store_true")
+    d = sub.add_parser("daily")
+    d.add_argument("--log", default=LOG_REF)
+    d.add_argument("--main", default="origin/main")
+    d.add_argument("--since")
+    d.add_argument("--until")
     h = sub.add_parser("hooks")
     h.add_argument("--commit", required=True)
     h.add_argument("--tree")
@@ -949,6 +1158,8 @@ def main(argv: list[str]) -> int:
     args = p.parse_args(argv)
     try:
         root = Path(git(Path.cwd(), "rev-parse", "--show-toplevel").strip())
+        if args.mode == "daily":
+            return daily(root, args)
         return flow(root, args) if args.mode == "flow" else hooks(root, args)
     except ReadError as exc:
         print(f"land-flow-stats: {exc}", file=sys.stderr)

@@ -166,10 +166,6 @@ pub enum DeclaredTable {
     Tokens = 4,
     /// The liveliness subscribers.
     LivelinessSubscribers = 5,
-    /// The matching listeners. A listener on a write filter tells the peers nothing of its own,
-    /// and one on a key is told as the Interest of the filter it holds ([`Self::Interests`]):
-    /// its row is named here so its holder retracts it as it retracts an entity.
-    MatchingListeners = 6,
 }
 
 impl DeclaredTable {
@@ -182,7 +178,6 @@ impl DeclaredTable {
             3 => Self::Queryables,
             4 => Self::Tokens,
             5 => Self::LivelinessSubscribers,
-            6 => Self::MatchingListeners,
             _ => return None,
         })
     }
@@ -196,7 +191,7 @@ impl DeclaredTable {
             Self::LivelinessSubscribers => Some(ListenerKind::Tokens),
             Self::Tokens => Some(ListenerKind::Token),
             Self::Queryables => Some(ListenerKind::Queries),
-            Self::Keyexprs | Self::Interests | Self::MatchingListeners => None,
+            Self::Keyexprs | Self::Interests => None,
         }
     }
 
@@ -241,10 +236,6 @@ impl DeclaredKind for kind::Token {
 
 impl DeclaredKind for kind::LivelinessSubscriber {
     const TABLE: DeclaredTable = DeclaredTable::LivelinessSubscribers;
-}
-
-impl DeclaredKind for kind::MatchingListener {
-    const TABLE: DeclaredTable = DeclaredTable::MatchingListeners;
 }
 
 /// A row of one of the tables of declarations, named as data: its table and the bits of its
@@ -3624,9 +3615,10 @@ impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
 }
 
 impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
-    /// Tables of no rows, each holding at most the build's bound. On the region policy tables made
-    /// so are lent no rows and refuse every declaration; the region a session holds lends its
-    /// tables theirs by a walk of their description ([`SessionTables::places`]).
+    /// Tables of no rows, each holding at most the build's bound. On the lent and the region
+    /// policies tables made so are lent no rows and refuse every declaration; the arena or the
+    /// region a session holds lends its tables theirs by a walk of their description
+    /// ([`SessionTables::places`]).
     pub fn new() -> Self {
         Self::of(
             Default::default(),
@@ -4678,9 +4670,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                         .taking(TakenRow::of_listener),
                 )
             }
-            DeclaredTable::Keyexprs
-            | DeclaredTable::Interests
-            | DeclaredTable::MatchingListeners => None,
+            DeclaredTable::Keyexprs | DeclaredTable::Interests => None,
         }
     }
 
@@ -6293,8 +6283,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 self.release_drained_subscriber(cursor)?.into_callback(),
             )),
             DeclaredTable::Keyexprs | DeclaredTable::Tokens | DeclaredTable::Interests => None,
-            // A matching listener's callback is let go of by its own retirement, which joins it.
-            DeclaredTable::MatchingListeners => None,
         }
     }
 
@@ -6320,9 +6308,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     .release(SubscriberHandle::from_bits(row.row)?)?
                     .into_callback(),
             )),
-            DeclaredTable::Keyexprs
-            | DeclaredTable::Interests
-            | DeclaredTable::MatchingListeners => None,
+            DeclaredTable::Keyexprs | DeclaredTable::Interests => None,
         }
     }
 
@@ -6363,7 +6349,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     // ---- the tables, to read ---------------------------------------------------------------
 
     /// What the tables' set lends the table of the key expression declarations: its rows in the
-    /// set's [`SessionRows`] on the region policy, nothing where the table keeps them itself.
+    /// set's [`SessionRows`] on the lent and the region policies, nothing where the table keeps
+    /// them itself.
     fn keyexprs_lend(
         &self,
     ) -> SlotsLend<KeyexprRow<P::Key, P::KeyLen>, { caps::MAX_DECLARED_KEYEXPRS }, P> {
@@ -6524,9 +6511,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             | DeclaredTable::Queryables => self.subscribers().slots(),
             DeclaredTable::Interests => {
                 self.kept_write_filters().map_or(Slots::NONE, |t| t.slots())
-            }
-            DeclaredTable::MatchingListeners => {
-                self.kept_matching().map_or(Slots::NONE, |t| t.slots())
             }
         }
     }

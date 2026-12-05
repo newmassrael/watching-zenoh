@@ -118,7 +118,7 @@ impl CountIn {
             test,
             not(feature = "engine-tokio"),
             feature = "peer",
-            feature = "query"
+            feature = "connectivity"
         )
     ))]
     pub(crate) fn keep(self) -> KeptIn {
@@ -154,7 +154,7 @@ impl CountIn {
         test,
         not(feature = "engine-tokio"),
         feature = "peer",
-        feature = "query"
+        feature = "connectivity"
     )
 ))]
 pub(crate) struct KeptIn(CountIn);
@@ -165,7 +165,7 @@ pub(crate) struct KeptIn(CountIn);
         test,
         not(feature = "engine-tokio"),
         feature = "peer",
-        feature = "query"
+        feature = "connectivity"
     )
 ))]
 impl Drop for KeptIn {
@@ -353,7 +353,6 @@ impl OpenClosures {
     #[cfg(any(
         test,
         not(feature = "engine-tokio"),
-        feature = "query",
         feature = "connectivity",
         feature = "advanced"
     ))]

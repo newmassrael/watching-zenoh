@@ -91,7 +91,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from artifact_root import artifact  # noqa: E402
+import plan_store  # noqa: E402
 from git_tree import Fixture, GitTree, glob_regex  # noqa: E402
 
 
@@ -367,10 +367,10 @@ def _read(tree) -> tuple[dict[str, Workspace], dict[str, str]]:
     return out, bad
 
 
-#: Where readings of the graph are kept between runs, one file per what they read (`_read`), under
-#: the artifact root; None keeps them in this process only. The reader's code is the key's other
-#: half (`_scanner_version`).
-SPACES_STORE: Path | None = artifact("target/lane-digest/spaces")
+#: Where readings of the graph are kept between runs, one file per what they read (`_read`), in
+#: the clone's plan store (`plan_store.py`); None keeps them in this process only. The reader's
+#: code is the key's other half (`_scanner_version`).
+SPACES_STORE: Path | None = plan_store.store("lane-digest/spaces")
 
 
 def _spaces_file(content: tuple) -> Path | None:
@@ -993,10 +993,10 @@ _PLACES: dict[tuple[str, str, str, str | None, bool], frozenset[str]] = {}
 _DIRS: dict[str, frozenset[str]] = {}
 _SHAPES: dict[str, str] = {}
 
-#: Where scans are kept between runs, one file per blob, under the artifact root
-#: (`artifact_root.py`); None keeps them in this process only. A blob names its text, and the
+#: Where scans are kept between runs, one file per blob, in the clone's plan store
+#: (`plan_store.py`); None keeps them in this process only. A blob names its text, and the
 #: scanner's own code is the key's other half (`_scanner_version`).
-SCAN_STORE: Path | None = artifact("target/lane-digest/rust-scan")
+SCAN_STORE: Path | None = plan_store.store("lane-digest/rust-scan")
 
 
 @functools.lru_cache(maxsize=None)

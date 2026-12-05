@@ -3003,6 +3003,18 @@ layer_c0_test_discipline() {
     # rows against the families the no-heap test declares. The reading itself is the lane's.
     _runci_leg no_heap_ratchet_gate.selftest -- python3 scripts/lib/no_heap_ratchet_gate.py --selftest
     _runci_leg no_heap_ratchet_gate --after no_heap_ratchet_gate.selftest -- python3 scripts/lib/no_heap_ratchet_gate.py --declared
+    # The tokio engine's exit (docs/design/tokio-engine-exit.md, A1, A2, A6): the members on its two
+    # crates and the libraries' features that reach them, read off the manifests, only falling.
+    _runci_leg tokio_exit_ratchet.selftest -- python3 scripts/lib/tokio_exit_ratchet.py --selftest
+    _runci_leg tokio_exit_ratchet --after tokio_exit_ratchet.selftest -- python3 scripts/lib/tokio_exit_ratchet.py --check
+    # Its performance rule (A5): a build's default moves to the cooperative engine only with every
+    # cell of its swap measured on both engines and held.
+    _runci_leg engine_swap_perf_gate.selftest --after tokio_exit_ratchet.selftest -- python3 scripts/lib/engine_swap_perf_gate.py --selftest
+    _runci_leg engine_swap_perf_gate --after engine_swap_perf_gate.selftest -- python3 scripts/lib/engine_swap_perf_gate.py --check
+    # Its share of the zenoh-c cases' code (section 3.1): the gate's fixtures and the table's cases
+    # against the size gate's. The reading itself needs the size lane's builds (--check).
+    _runci_leg tokio_share_gate.selftest -- python3 scripts/lib/tokio_share_gate.py --selftest
+    _runci_leg tokio_share_gate --after tokio_share_gate.selftest -- python3 scripts/lib/tokio_share_gate.py --declared
     # Open-debt item 938 — the leg ledger's rules held on the text, and the
     # census of lanes whose independent gates still stop at the first red; and
     # the ledger's runtime, driven through fixture legs.
@@ -3328,6 +3340,10 @@ layer_c0_test_discipline() {
     # the hook keeps the publication, pin and SSOT gates and has no opt-in sweep).
     _runci_leg hook_default_region_gate.selftest -- python3 scripts/lib/hook_default_region_gate.py --selftest
     _runci_leg hook_default_region_gate --after hook_default_region_gate.selftest -- python3 scripts/lib/hook_default_region_gate.py
+    # Pre-push gate 0m: a merge is git's re-merge of its parents outside its conflict regions.
+    # The selftest judges fixture merges (one that drops, one that is clean, one that resolves a
+    # true conflict), and the history's own where the clone holds it.
+    _runci_leg merge_keeps_parents_gate.selftest -- python3 scripts/lib/merge_keeps_parents_gate.py --selftest
     # R3353 -- the receipt store and the plans of scripts/verify-once.sh, which runs
     # the lanes a change moved, after a landing. The selftest builds a throwaway repository with a
     # lane set of its own and drives the plans, the link(2) publication, the refused
@@ -3341,6 +3357,14 @@ layer_c0_test_discipline() {
     # this leg red on its own. A text read.
     _runci_leg quarantine_gate.selftest -- python3 scripts/lib/quarantine_gate.py --selftest
     _runci_leg quarantine_gate --after quarantine_gate.selftest -- python3 scripts/lib/quarantine_gate.py --check
+    # The units red on main (deploy/red-lanes.json), each closing the landing queue to the items
+    # that move it until the postsubmit tier sees it pass: the rows against the lane declaration.
+    # A text read.
+    _runci_leg red_lanes.selftest -- python3 scripts/lib/red_lanes.py --selftest
+    _runci_leg red_lanes --after red_lanes.selftest -- python3 scripts/lib/red_lanes.py --check
+    # Where the planner keeps what it read, once for every checkout of a clone: the selftest's
+    # clone, worktree and unpacked tree are directories of its own.
+    _runci_leg plan_store.selftest -- python3 scripts/lib/plan_store.py --selftest
     # The expected time of the units verify-once --plan prints, by bx's own model of its timings;
     # the selftest is bx's cases of that model, on fixture rows.
     _runci_leg unit_times.selftest -- python3 scripts/lib/unit_times.py --selftest
@@ -7948,7 +7972,10 @@ layer_c1ax_cargo_test_routing_namespace() {
     # ingress over records read where their frame lies (`codec-frame`, two of them
     # `codec-declare`). The reopen case in the bundle tests needs `session-reconnect`,
     # which this selection does not name.
-    _runci_guarded_test "C1AX namespace 27" 27 \
+    # 27 -> 29, LISTED by this command with `-- --list` on 2026-12-05 and printed by hosted
+    # run 47452082455: the note above does not count the two `ingress_*_held_to_the_stated_bound*`
+    # tests of bfa203a88c, which sit behind no feature this leg lacks.
+    _runci_guarded_test "C1AX namespace 29" 29 \
         cargo test -p wz-session-core --features routing-namespace,session-unicast,codec-push,codec-request,codec-response,codec-response-final,codec-declare,reassembly --lib namespace --quiet || return 1
     wz_test_args wz-runtime-tokio namespace_e2e
     _runci_guarded_test "C1AX namespace_e2e 4" 4 \
@@ -9128,7 +9155,10 @@ layer_c1af_cargo_test_shm() {
     # (07d26bbc23), which the filter selects by the `shm` inside `establishment`; ungated, so
     # the leg below moves by +1 too. Hosted run 46109638264 printed 41 at efcd53ffe3, where
     # 46074485333 printed 40 at ab79e5a6a8.
-    _runci_guarded_test C1af 41 cargo test -p wz-session-core --features session-extshm,codec-push --lib shm --quiet \
+    # 41 -> 42: `seams::session_body::tests::row_session_establishment_opens_the_gate_then_brings_the_face_up`
+    # (4c0c6d31c6), selected by the `shm` inside `establishment` and behind no feature, so the
+    # leg below moves by +1 too. Hosted run 47452082455 printed 42; both LISTED on 2026-12-05.
+    _runci_guarded_test C1af 42 cargo test -p wz-session-core --features session-extshm,codec-push --lib shm --quiet \
         || return 1
     # R311y894 — the establishment SHM surface WITH THE DISSECTOR ON, which no
     # lane had. `dissect` and `session-extshm` are disjoint feature sets: the
@@ -9191,7 +9221,8 @@ layer_c1af_cargo_test_shm() {
     # 57 -> 58, counted from the source: the link life's look test of 07d26bbc23, as the leg
     # above counts it (`link_life` is compiled with `session-unicast`, which
     # `session-extshm` brings).
-    _runci_guarded_test C1af 58 cargo test -p wz-session-core --features session-extshm,dissect --lib shm --quiet \
+    # 58 -> 59: the seam test the leg above gained, for the same reason.
+    _runci_guarded_test C1af 59 cargo test -p wz-session-core --features session-extshm,dissect --lib shm --quiet \
         || return 1
     # Round 2037, open-debt item 330 — THE TRANSPORT-OAM BATCH WALK, which no
     # lane in this file was running.
@@ -10437,21 +10468,24 @@ layer_c1an_cargo_test_adminspace_nodefault() {
     # +1 on each of the three, counted from the source: a client answered under its own role. The
     # other of C1AM's two (its queryable announced on the wire) needs `declare-queryable`, which
     # none of these builds selects.
+    # `local-queryable` puts `on` in the domain of its policy: without it a session the tests open as
+    # zenoh's asks none of its own queryables, the admin space's among them, as zenoh-pico's default
+    # build does, which no leg here is about.
     _runci_guarded_test "C1AN declare_adminspace 5" 5 \
-        cargo test -p wz-runtime-tokio --no-default-features --features adminspace-core,query-get --lib declare_adminspace --quiet || return 1
+        cargo test -p wz-runtime-tokio --no-default-features --features adminspace-core,query-get,local-queryable --lib declare_adminspace --quiet || return 1
     _runci_guarded_test "C1AN declare_adminspace 7" 7 \
-        cargo test -p wz-runtime-tokio --no-default-features --features adminspace-metrics,query-get --lib declare_adminspace --quiet || return 1
+        cargo test -p wz-runtime-tokio --no-default-features --features adminspace-metrics,query-get,local-queryable --lib declare_adminspace --quiet || return 1
     # 6 -> 7, the same live-permit witness C1AM pins — here on the slim build, so
     # the source-taking declare and its per-GET resolve compose without the default
     # feature set too.
     _runci_guarded_test "C1AN declare_adminspace 9" 9 \
-        cargo test -p wz-runtime-tokio --no-default-features --features adminspace-read,adminspace-metrics,query-get --lib declare_adminspace --quiet || return 1
+        cargo test -p wz-runtime-tokio --no-default-features --features adminspace-read,adminspace-metrics,query-get,local-queryable --lib declare_adminspace --quiet || return 1
     (cd crates \
         && cargo clippy -p wz-admin --no-default-features --features adminspace-core --all-targets --quiet -- -D warnings \
         && cargo clippy -p wz-admin --no-default-features --features adminspace-router-linkstate --all-targets --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --no-default-features --features adminspace-core,query-get --all-targets --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --no-default-features --features adminspace-metrics,query-get --all-targets --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --no-default-features --features adminspace-read,adminspace-metrics,query-get --all-targets --quiet -- -D warnings)
+        && cargo clippy -p wz-runtime-tokio --no-default-features --features adminspace-core,query-get,local-queryable --all-targets --quiet -- -D warnings \
+        && cargo clippy -p wz-runtime-tokio --no-default-features --features adminspace-metrics,query-get,local-queryable --all-targets --quiet -- -D warnings \
+        && cargo clippy -p wz-runtime-tokio --no-default-features --features adminspace-read,adminspace-metrics,query-get,local-queryable --all-targets --quiet -- -D warnings)
 }
 
 # ─── Layer C1ao — §5.23 config-mutate-runtime: typed WzConfig live reconfigure ─
@@ -12138,7 +12172,11 @@ layer_c1z_cargo_test_storage_driver() {
     # ungated `refused_writes` case for a refused capture, its aligned twin
     # (`storage-aligner`) and the replication cycle-overrun advice
     # (`storage-replication`, which only the aligner subset enables here).
-    _runci_guarded_test "C1z storage" 53 \
+    # +1 on every `-p wz-storage --lib storage` leg below: the ungated
+    # `storage_state::tests::a_captured_sample_is_stored_with_the_parts_it_holds`
+    # (ed1fc52d9b). Each leg's count LISTED by its own command with `-- --list`
+    # on 2026-12-05; hosted run 47452082455 printed 54 for this one.
+    _runci_guarded_test "C1z storage" 54 \
         cargo test -p wz-storage --lib storage --quiet || return 1
     # The reader of the manager's `plugins` document and its diff followed it (step 3), with
     # its fifteen, which only `adminspace-config-hotreload` builds.
@@ -12166,7 +12204,7 @@ layer_c1z_cargo_test_storage_driver() {
         cargo test -p wz-runtime-tokio --features storage-mgr-multi-storage-host "${WZ_TEST_ARGS[@]}" --quiet || return 1
     _runci_guarded_test "C1z storage_strip_prefix" 6 \
         cargo test -p wz-storage --features storage-mgr-strip-prefix --lib storage_strip_prefix --quiet || return 1
-    _runci_guarded_test "C1z storage" 66 \
+    _runci_guarded_test "C1z storage" 67 \
         cargo test -p wz-storage --features storage-mgr-strip-prefix --lib storage --quiet || return 1
     # R2350 56 -> 62: the `storage-history` atom closed its named residual, so
     # its module gained five cases (a delete is now a versioned tombstone: the
@@ -12181,7 +12219,7 @@ layer_c1z_cargo_test_storage_driver() {
     # unify it in. The lane then re-measured the other seven at their old counts
     # (16 of 16 legs reached, all green) rather than assume them unaffected.
     # CONTROL: put 56 back and this leg alone reds — measured, not claimed.
-    _runci_guarded_test "C1z storage" 82 \
+    _runci_guarded_test "C1z storage" 83 \
         cargo test -p wz-storage --features storage-history,storage-mgr-strip-prefix --lib storage --quiet || return 1
     # R2352 45 -> 49 / 59 -> 63: the `storage-mgr-wildcard-updates` atom closed
     # its named residual (dispatch-on-override-kind), and the new
@@ -12198,9 +12236,9 @@ layer_c1z_cargo_test_storage_driver() {
     # re-measured at their old counts in the same run rather than assumed
     # unaffected, and the two `-p wz-runtime-tokio` gc/aligner guards do not
     # move because every new case lives in wz-session-core's storage_state.rs.
-    _runci_guarded_test "C1z storage" 70 \
+    _runci_guarded_test "C1z storage" 71 \
         cargo test -p wz-storage --features storage-mgr-wildcard-updates --lib storage --quiet || return 1
-    _runci_guarded_test "C1z storage" 84 \
+    _runci_guarded_test "C1z storage" 85 \
         cargo test -p wz-storage --features storage-mgr-wildcard-updates,storage-mgr-strip-prefix --lib storage --quiet || return 1
     # R311y829 128 -> 132: the four publication-schedule tests. This is the
     # ONLY `-p wz-session-core --lib storage` subset that moved — the schedule
@@ -12254,7 +12292,7 @@ layer_c1z_cargo_test_storage_driver() {
     # `storage-aligner,storage-mgr-garbage-collection`, which is not a guard
     # here. The two `-p wz-runtime-tokio` aligner guards do NOT move (40 and 1,
     # re-measured, not assumed): every new case lives in wz-session-core.
-    _runci_guarded_test "C1z storage" 187 \
+    _runci_guarded_test "C1z storage" 188 \
         cargo test -p wz-storage --features storage-aligner,storage-mgr-wildcard-updates --lib storage --quiet || return 1
     _runci_guarded_test "C1z storage_service" 9 \
         cargo test -p wz-runtime-tokio --features storage-mgr-complete-flag --lib storage_service --quiet || return 1
@@ -12264,7 +12302,7 @@ layer_c1z_cargo_test_storage_driver() {
     # requires the wildcard registries it sweeps, so this subset compiles the
     # four `override_dispatch` cases too. It carries no aligner, so it does NOT
     # gain the fifth.
-    _runci_guarded_test "C1z storage" 77 \
+    _runci_guarded_test "C1z storage" 78 \
         cargo test -p wz-storage --features storage-mgr-garbage-collection --lib storage --quiet || return 1
     # R2801 3 -> 4: the collector holds its storage WEAKLY, so dropping the
     # storage's owner releases the backend while the collector still lives.
@@ -12432,12 +12470,15 @@ layer_c1d_cargo_test_pubsub() {
 #     never builds the crate where `PublishOptions::with_qos` and the three
 #     per-field setters live, so the gate's API surface needs its own arm.
 layer_c1bi_cargo_test_pubsub_qos() {
+    # `local-subscriber` puts `on` in the domain of its policy: without it a session the tests open as
+    # zenoh's delivers none of its own puts to its own subscribers, as zenoh-pico's default build
+    # does, which no leg here is about.
     (cd crates \
         && cargo test -p wz-session-core --no-default-features --features alloc,codec-push,pubsub-qos --lib push_build::tests::build_push_outer_extensions --quiet \
         && test "$(cargo test -p wz-session-core --no-default-features --features alloc,codec-push --lib push_build::tests::build_push_outer_extensions -- --list 2>/dev/null | grep -c ': test')" = "1" \
         && cargo test -p wz-session-core --no-default-features --features alloc,codec-push,pubsub-express --lib push_build::tests::build_push_outer_extensions --quiet \
-        && cargo test -p wz-runtime-tokio --no-default-features --features transport-unicast,codec-push,pubsub-put,pubsub-allow-loop,pubsub-qos --lib --quiet \
-        && cargo clippy -p wz-runtime-tokio --all-targets --no-default-features --features transport-unicast,codec-push,pubsub-put,pubsub-allow-loop,pubsub-qos --quiet -- -D warnings \
+        && cargo test -p wz-runtime-tokio --no-default-features --features transport-unicast,codec-push,pubsub-put,pubsub-allow-loop,pubsub-qos,local-subscriber --lib --quiet \
+        && cargo clippy -p wz-runtime-tokio --all-targets --no-default-features --features transport-unicast,codec-push,pubsub-put,pubsub-allow-loop,pubsub-qos,local-subscriber --quiet -- -D warnings \
         && cargo clippy -p wz-runtime-tokio --all-targets --no-default-features --features transport-unicast,codec-push,pubsub-put,pubsub-allow-loop --quiet -- -D warnings)
 }
 
@@ -12485,7 +12526,10 @@ layer_c1bi_cargo_test_pubsub_qos() {
 # loopback fan occurs).
 layer_c1bk_cargo_test_query_pub_field_gates() {
     local base="transport-unicast,transport-link-tcp,session-unicast-open,session-unicast-accept,codec-frame,codec-keep-alive,codec-init-body,codec-open-body,codec-close,keyexpr-canon"
-    local feats="$base,codec-response,codec-response-final,query-get,query-reply,query-queryable"
+    # `local-queryable` puts `on` in the domain of its policy: without it a session the tests open as
+    # zenoh's asks none of its own queryables, as zenoh-pico's default build does, which no leg here
+    # is about; the consolidation leg below asks its own queryable too.
+    local feats="$base,codec-response,codec-response-final,query-get,query-reply,query-queryable,local-queryable"
     local expected="loopback_target_pub_field_cannot_bypass_the_query_target_gate
 query_consolidation_pub_field_cannot_bypass_the_gate
 query_target_pub_field_cannot_bypass_the_query_target_gate
@@ -12518,7 +12562,7 @@ query_timeout_pub_field_cannot_bypass_the_query_timeout_gate"
     # is about DELIVERY of two stamped replies, not about a frame.
     _runci_guarded_test "C1bk consolidation-resolution OFF" 1 \
         cargo test -p wz-runtime-tokio --no-default-features \
-        --features transport-unicast,codec-push,codec-request,codec-response,codec-response-final,query-get,query-queryable,query-reply,pubsub-put,pubsub-allow-loop,pubsub-timestamp \
+        --features transport-unicast,codec-push,codec-request,codec-response,codec-response-final,query-get,query-queryable,query-reply,pubsub-put,pubsub-allow-loop,pubsub-timestamp,local-queryable \
         --lib a_default_get_does_not_consolidate_without --quiet
 }
 

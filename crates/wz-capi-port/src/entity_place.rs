@@ -76,6 +76,7 @@ impl EntityKind {
         !matches!(
             self,
             Self::Publisher
+                | Self::Querier
                 | Self::Subscriber
                 | Self::Queryable
                 | Self::Token
