@@ -618,6 +618,7 @@ impl wz_session_core::callbacks::AbiCallbacks for PortCallbacks {
     type Sample = SubscriberSink;
     type Liveliness = LivelinessSink;
     type Matching = MatchingSink;
+    type Queryable = QueryableSink;
 }
 
 /// An engine held as an object, over the port's callback set: what every ABI that holds its engine

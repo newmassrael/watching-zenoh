@@ -8,6 +8,7 @@
 //! `sub_info->_callback(&sample, sub_info->_arg);`).
 
 use crate::declare::liveliness_sample::LivelinessSample;
+use crate::query_sink::{QueryRef, QueryRow};
 use crate::sink::SampleRef;
 
 /// A subscriber's callback as a row of the session holds it. It is called through a shared borrow,
@@ -34,6 +35,21 @@ impl LivelinessCallback for core::convert::Infallible {
     }
 }
 
+/// A queryable's callback as a row of the session holds it: handed each query it answers with the
+/// query's row, by which it answers the query and keeps it, called and let go of as a
+/// [`SampleCallback`] is.
+pub trait QueryableCallback: Send + Sync {
+    /// Hand `query` to the callback, with `row`, the name its engine answers and keeps it by.
+    fn ask(&self, query: &QueryRef<'_>, row: QueryRow);
+}
+
+// The queryable callback of a set whose build answers no query: no row holds one, so none is made.
+impl QueryableCallback for core::convert::Infallible {
+    fn ask(&self, _query: &QueryRef<'_>, _row: QueryRow) {
+        match *self {}
+    }
+}
+
 /// A matching listener's callback as a row of the session holds it: told whether anything its
 /// entity's write filter counts matches, each time that changes, and let go of once, after its
 /// last call. Its calls never overlap, and it is called from any thread and from inside itself.
@@ -52,4 +68,6 @@ pub trait AbiCallbacks: 'static {
     type Liveliness: LivelinessCallback;
     /// A matching listener's.
     type Matching: MatchingCallback;
+    /// A queryable's: [`core::convert::Infallible`] for a set whose build answers no query.
+    type Queryable: QueryableCallback;
 }

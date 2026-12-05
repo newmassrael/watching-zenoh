@@ -13,6 +13,11 @@ use core::ffi::c_void;
 use wz_capi_port::{CCall, CDrop, LetGo};
 use wz_session_core::callbacks::{AbiCallbacks, MatchingCallback, SampleCallback};
 use wz_session_core::sink::SampleRef;
+#[cfg(feature = "queryable")]
+use {
+    wz_capi_port::QueryRow, wz_session_core::callbacks::QueryableCallback,
+    wz_session_core::query_sink::QueryRef,
+};
 #[cfg(feature = "liveliness")]
 use {
     wz_session_core::callbacks::LivelinessCallback,
@@ -30,6 +35,11 @@ impl AbiCallbacks for PicoCallbacks {
     #[cfg(not(feature = "liveliness"))]
     type Liveliness = core::convert::Infallible;
     type Matching = PicoMatching;
+    #[cfg(feature = "queryable")]
+    type Queryable = PicoQueryable;
+    // A build that answers no query keeps no queryable's row.
+    #[cfg(not(feature = "queryable"))]
+    type Queryable = core::convert::Infallible;
 }
 
 /// A subscriber's callback as the engine's row holds it. A C program's closure is the one form of
@@ -145,8 +155,9 @@ pub(crate) struct CParts {
 impl Drop for CParts {
     fn drop(&mut self) {
         // SAFETY: the contract of the constructor that made the parts (`PicoSample::c`,
-        // `PicoLiveliness::c`, `PicoMatching::c`): the row drops its callback once, after its last
-        // call, since a call borrows the row and the row is dropped only once no borrow is left.
+        // `PicoLiveliness::c`, `PicoMatching::c`, `PicoQueryable::c`): the row drops its callback
+        // once, after its last call, since a call borrows the row and the row is dropped only once
+        // no borrow is left.
         unsafe { wz_capi_port::let_go_c(self.context, self.drop, self.then) };
     }
 }
@@ -239,6 +250,142 @@ impl MatchingCallback for PicoMatching {
 unsafe impl Send for PicoMatching {}
 // SAFETY: as `Send`.
 unsafe impl Sync for PicoMatching {}
+
+/// A queryable's callback as the engine's row holds it: a C program's closure, held with its
+/// session for a query the callback keeps; with `advanced`, the publisher cache's own function over
+/// its place; with `admin-space`, the admin space's Rust closure. Each form is matched where it
+/// lies, with no load of a marshal.
+#[cfg(feature = "queryable")]
+pub(crate) enum PicoQueryable {
+    /// A C program's closure.
+    C(CQuery),
+    /// A Rust function over a context: an advanced publisher's cache answering out of its place.
+    #[cfg(feature = "advanced")]
+    Raw(RawQuery),
+    /// A Rust closure the library answers with itself: the admin space's.
+    #[cfg(feature = "admin-space")]
+    Shared(alloc::sync::Arc<wz_capi_port::SharedQueryFn>),
+}
+
+/// A C program's queryable closure: its parts, let go of first, and the session a query its
+/// callback keeps is kept on, plain words with nothing to let go of.
+#[cfg(feature = "queryable")]
+pub(crate) struct CQuery {
+    parts: CParts,
+    session: crate::session::EngineHandle,
+}
+
+/// A queryable's Rust function over a context, as the advanced publisher's cache makes it.
+#[cfg(feature = "advanced")]
+pub(crate) struct RawQuery {
+    call: wz_capi_port::RawQueryFn,
+    context: *mut c_void,
+    drop: Option<unsafe fn(context: *mut c_void)>,
+}
+
+#[cfg(feature = "advanced")]
+impl Drop for RawQuery {
+    fn drop(&mut self) {
+        if let Some(drop) = self.drop {
+            // SAFETY: `PicoQueryable::raw`'s contract: the drop's one call, after the last call.
+            unsafe { drop(self.context) };
+        }
+    }
+}
+
+#[cfg(feature = "queryable")]
+impl PicoQueryable {
+    /// A C program's queryable closure: `call(query, context)` through the query marshal for each
+    /// query while `call` is given, `drop(context)` once when the engine lets it go, and `then`
+    /// after that drop; `session` is the session a query the callback keeps is kept on.
+    ///
+    /// # Safety
+    /// `call` is a C query callback erased by its first argument's pointee alone, and may be
+    /// called with `context` from any thread, at once from several and from inside itself, until
+    /// `drop` is called; `drop`, when given, may be called with `context` once, on any thread,
+    /// after the last call has returned, and `then` after it.
+    pub(crate) unsafe fn c(
+        call: Option<CCall>,
+        context: *mut c_void,
+        drop: Option<CDrop>,
+        then: Option<LetGo>,
+        session: crate::session::EngineHandle,
+    ) -> Self {
+        Self::C(CQuery {
+            parts: CParts {
+                call,
+                context,
+                drop,
+                then,
+            },
+            session,
+        })
+    }
+
+    /// A Rust function: `call` with `context` for each query, and `drop` with `context` once,
+    /// when the engine lets it go.
+    ///
+    /// # Safety
+    /// `call` may be called with `context` from any thread, at once from several and from inside
+    /// itself, until `drop` is called; `drop`, when given, may be called with `context` once, on
+    /// any thread, after the last call has returned.
+    #[cfg(feature = "advanced")]
+    pub(crate) unsafe fn raw(
+        call: wz_capi_port::RawQueryFn,
+        context: *mut c_void,
+        drop: Option<unsafe fn(context: *mut c_void)>,
+    ) -> Self {
+        Self::Raw(RawQuery {
+            call,
+            context,
+            drop,
+        })
+    }
+
+    /// A Rust closure, shared.
+    #[cfg(feature = "admin-space")]
+    pub(crate) fn shared(call: impl Fn(&QueryRef<'_>, QueryRow) + Send + Sync + 'static) -> Self {
+        Self::Shared(alloc::sync::Arc::new(call))
+    }
+}
+
+#[cfg(feature = "queryable")]
+impl QueryableCallback for PicoQueryable {
+    #[inline]
+    fn ask(&self, query: &QueryRef<'_>, row: QueryRow) {
+        match self {
+            Self::C(closure) => {
+                if let Some(call) = closure.parts.call {
+                    // SAFETY: `Self::c`'s contract: the closure's own C function with its own
+                    // context, which may be called from here, now.
+                    unsafe {
+                        crate::query::marshal_query(
+                            call,
+                            closure.parts.context,
+                            query,
+                            row,
+                            &closure.session,
+                        )
+                    }
+                }
+            }
+            // SAFETY: `Self::raw`'s contract: the call may be made from here, now.
+            #[cfg(feature = "advanced")]
+            Self::Raw(raw) => unsafe { (raw.call)(raw.context, query, row) },
+            #[cfg(feature = "admin-space")]
+            Self::Shared(call) => call(query, row),
+        }
+    }
+}
+
+// SAFETY: a queryable's callback is made only by `PicoQueryable::c` or `PicoQueryable::raw`, whose
+// caller promises what the marker traits ask of it, or by `PicoQueryable::shared` of a closure
+// that is `Send + Sync` itself; the session it keeps is plain words.
+#[cfg(feature = "queryable")]
+unsafe impl Send for PicoQueryable {}
+// SAFETY: as `Send`.
+#[cfg(feature = "queryable")]
+unsafe impl Sync for PicoQueryable {}
 
 /// A liveliness subscriber's callback as the engine's row holds it: a C program's closure, or, with
 /// `advanced`, the late-publisher side subscription the advanced subscriber's host walks through
@@ -343,6 +490,18 @@ mod tests {
             core::mem::size_of::<super::PicoMatching>()
                 < core::mem::size_of::<wz_capi_port::MatchingSink>(),
             "the pico matching callback keeps no marshal"
+        );
+    }
+
+    /// A queryable's C closure is held with its session and no marshal or session word: smaller
+    /// than the port's queryable sink. Turned red by a pico form that keeps a marshal.
+    #[cfg(all(feature = "queryable", not(feature = "admin-space")))]
+    #[test]
+    fn a_c_queryable_closures_row_is_smaller_than_the_ports_sink() {
+        assert!(
+            core::mem::size_of::<super::PicoQueryable>()
+                < core::mem::size_of::<wz_capi_port::QueryableSink>(),
+            "the pico queryable callback keeps no marshal"
         );
     }
 

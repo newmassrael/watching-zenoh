@@ -50,7 +50,8 @@ use wz_capi_port::EngineCallbacks;
 
 use core::cell::Cell;
 
-use wz_capi_port::{QueryRow, QueryableSink, Refusal};
+use wz_capi_port::{QueryRow, Refusal};
+use wz_session_core::callbacks::QueryableCallback;
 
 use super::CoopLinks;
 use wz_runtime_coop::ClockSource;
@@ -81,9 +82,10 @@ pub(super) mod answering;
 /// (P11): a call is begun on the row's latch as a query arrives, under the session's lock, and
 /// ended once the query was handed to the callback, or dropped unhanded, with no lock held; an
 /// undeclared row is let go of by whoever ends its last call.
-pub(crate) type QueryableRow = super::LatchedRow<QueryableSink>;
+pub(crate) type QueryableRow<Abi> =
+    super::LatchedRow<<Abi as wz_session_core::callbacks::AbiCallbacks>::Queryable>;
 
-impl QueryableRow {
+impl<Q: QueryableCallback> super::LatchedRow<Q> {
     /// Hand `query` to the callback with `row`, which it answers and keeps the query by, unless
     /// the queryable was undeclared since the call was begun: the one place a query is handed to a
     /// queryable's callback.
@@ -91,7 +93,7 @@ impl QueryableRow {
         if self.latch.retired() {
             return;
         }
-        self.sink.call(query, row);
+        self.sink.ask(query, row);
     }
 }
 
@@ -100,8 +102,8 @@ impl QueryableRow {
 /// copied nor dropped unended: each is ended once ([`Self::end`]), or its row would keep its slot
 /// for good.
 #[must_use = "a call is ended, or its row is never let go of"]
-pub(crate) struct QueryableCall {
-    call: super::RowCall<QueryableSink>,
+pub(crate) struct QueryableCall<Q> {
+    call: super::RowCall<Q>,
 }
 
 // SAFETY: a call reaches its row through a shared borrow alone, and of the row it reads only what
@@ -109,17 +111,17 @@ pub(crate) struct QueryableCall {
 // call (`crate::form::CoopForm`): its latch, and its callback, which is `Send + Sync` and called
 // through a shared borrow. The row lies in the session's arena, which
 // the tables never move a row in, until its last call ended.
-unsafe impl Send for QueryableCall {}
+unsafe impl<Q: QueryableCallback> Send for QueryableCall<Q> {}
 
-impl QueryableCall {
+impl<Q: QueryableCallback> QueryableCall<Q> {
     /// A call begun on `row`'s latch, under the session's lock as a query arrives: `None` past the
     /// most calls the latch counts, which hands the row nothing.
-    pub(super) fn begin(row: &QueryableRow) -> Option<Self> {
+    pub(super) fn begin(row: &super::LatchedRow<Q>) -> Option<Self> {
         RowCallback::begin(row).map(|call| Self { call })
     }
 
     /// The row, where it lies.
-    fn row(&self) -> &QueryableRow {
+    fn row(&self) -> &super::LatchedRow<Q> {
         // SAFETY: the row lies where the call began until its last call ended, and this one has
         // not.
         unsafe { self.call.0.as_ref() }
@@ -240,9 +242,13 @@ pub(super) type OwnFinalHold<'a, Abi> =
 #[cfg(feature = "local-queryable")]
 pub(super) type Asked<Abi> = wz_session_core::query_plane::Asked<CoopCalls<Abi>>;
 
-// A call is a row's address alone; the stack cost stated on `Asked` holds while it stays so.
+// A call is a row's address alone, whatever set's callback the row holds; the stack cost stated on
+// `Asked` holds while it stays so.
 #[cfg(feature = "local-queryable")]
-const _: () = assert!(core::mem::size_of::<QueryableCall>() <= core::mem::size_of::<usize>());
+const _: () = assert!(
+    core::mem::size_of::<QueryableCall<wz_capi_port::QueryableSink>>()
+        <= core::mem::size_of::<usize>()
+);
 
 /// The session's own get as each of its queryables is shown it: the get's own key and options,
 /// read where they lie. What it shows is what the loopback body the wire builder makes of the same

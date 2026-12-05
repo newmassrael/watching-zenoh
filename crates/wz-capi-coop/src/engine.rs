@@ -225,7 +225,6 @@ use wz_session_core::WhatAmI;
 #[cfg(feature = "queryable")]
 use {
     query::{QueryPlane, QueryableRow},
-    wz_capi_port::QueryableSink,
     wz_session_core::query::QueryResponder,
     wz_session_core::query_sink::QueryRef,
     wz_session_core::query_sink::ReplyError,
@@ -4524,7 +4523,7 @@ pub(crate) struct CoopRows<Abi>(core::marker::PhantomData<fn() -> Abi>);
 impl<Abi: EngineCallbacks> RowCallbacks for CoopRows<Abi> {
     type Subscriber = SubscriberRow<Abi>;
     #[cfg(feature = "queryable")]
-    type Queryable = QueryableRow;
+    type Queryable = QueryableRow<Abi>;
     // A row of the one table of entities is no queryable's: the kind takes no room and no arm of
     // it is compiled.
     #[cfg(not(feature = "queryable"))]
@@ -4671,7 +4670,7 @@ enum RowOrder<'w, Abi: EngineCallbacks> {
         origin: Locality,
         complete: bool,
         history: bool,
-        sink: QueryableSink,
+        sink: Abi::Queryable,
     },
     /// A liveliness token.
     #[cfg(feature = "liveliness")]
@@ -6253,12 +6252,13 @@ impl<Abi: EngineCallbacks>
 
 #[cfg(feature = "queryable")]
 impl<Abi: EngineCallbacks>
-    wz_session_core::query::QueryDelivered<RoundDelivery<Abi>, QueryableHandle> for QueryableRow
+    wz_session_core::query::QueryDelivered<RoundDelivery<Abi>, QueryableHandle>
+    for QueryableRow<Abi>
 {
     fn ask(
         cx: &mut RoundDelivery<Abi>,
         _id: QueryableHandle,
-        row: RowAccess<'_, QueryableRow>,
+        row: RowAccess<'_, QueryableRow<Abi>>,
         query: &QueryRef<'_>,
         _responder: &mut QueryResponder<'_>,
     ) {
@@ -12538,7 +12538,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// on the Final is let go. A queryable undeclared since lets go of the hold all the same. The
     /// caller ends the call.
     #[cfg(feature = "queryable")]
-    fn run_queryable(&self, call: &QueryableCall, query: &QueryRef<'_>, generation: u64) {
+    fn run_queryable(
+        &self,
+        call: &QueryableCall<Abi::Queryable>,
+        query: &QueryRef<'_>,
+        generation: u64,
+    ) {
         // The record of the answer lies in this frame for the call, so every reply the callback
         // makes by its row is built from it and joins one turn.
         let raised = !call.retired() && {
@@ -14392,7 +14397,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     origin,
                     complete,
                     history,
-                    callback: QueryableRow::new(wire.into_anchor(), sink),
+                    callback: QueryableRow::<Abi>::new(wire.into_anchor(), sink),
                 },
                 // The token's row holds the declaration its key is named by, so the key the ABI
                 // named it by is not kept.
@@ -16172,7 +16177,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// call it was is let go of here, with no lock held, as a link's query's walk lets it go
     /// (`queries`).
     #[cfg(feature = "local-queryable")]
-    fn end_own_call(&self, call: QueryableCall) {
+    fn end_own_call(&self, call: QueryableCall<Abi::Queryable>) {
         self.entity_call_ended(call.end());
     }
 

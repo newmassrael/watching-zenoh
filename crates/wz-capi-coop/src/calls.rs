@@ -21,6 +21,8 @@ use crate::form::CoopForm;
 #[cfg(feature = "liveliness")]
 use wz_capi_port::PortLiveliness;
 use wz_capi_port::{EngineCallbacks, PortSample};
+#[cfg(feature = "queryable")]
+use wz_session_core::callbacks::QueryableCallback;
 #[cfg(feature = "liveliness")]
 use wz_session_core::declare::liveliness_sample::LivelinessSample;
 
@@ -39,7 +41,7 @@ impl<Abi: EngineCallbacks> RoundCalls for CoopCalls<Abi> {
     #[cfg(not(feature = "liveliness"))]
     type Liveliness = core::convert::Infallible;
     #[cfg(feature = "queryable")]
-    type Queryable = QueryableCall;
+    type Queryable = QueryableCall<Abi::Queryable>;
     #[cfg(not(feature = "queryable"))]
     type Queryable = core::convert::Infallible;
     type Watch = core::convert::Infallible;
@@ -158,7 +160,7 @@ impl<V: PortLiveliness> wz_session_core::round::TokenCall for LivelinessCall<V> 
 }
 
 #[cfg(feature = "queryable")]
-impl RoundCall for QueryableCall {
+impl<Q: QueryableCallback> RoundCall for QueryableCall<Q> {
     fn end(self) -> bool {
         walked(QueryableCall::end(self))
     }

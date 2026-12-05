@@ -18,25 +18,16 @@ use core::mem::ManuallyDrop;
 
 use wz_session_core::query_sink::QueryRef;
 use wz_session_core::reply_sink::ReplyRef;
-use wz_session_core::wire_id::RequestId;
 
 /// The entity id a queryable is declared under on the wire, of the width [`crate::SubId`] has for
 /// the same reason; what an ABI's object of the queryable keeps is its row ([`crate::EntityRow`]).
 pub type QblId = wz_session_core::wire_id::EntityId;
 
-/// A query an engine answers, named as its engine names the query's row: plain values, copied
-/// freely and dropped with nothing to let go of. A queryable's callback is handed the row of the
-/// query it answers; a reply names it ([`crate::SessionEngine::reply_query`]), and so does a
-/// program that keeps the query past the callback ([`crate::SessionEngine::keep_query`]), by the
-/// row the keep answers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct QueryRow {
-    /// What the engine knows the query by beside its request id: the cooperative engine's
-    /// generation of the link the query came in on.
-    pub generation: u64,
-    /// The query's request id.
-    pub rid: RequestId,
-}
+/// A query an engine answers, named as its engine names the query's row: a reply names it
+/// ([`crate::SessionEngine::reply_query`]), and so does a program that keeps the query past the
+/// callback ([`crate::SessionEngine::keep_query`]), by the row the keep answers. The session's
+/// tables name it, so a callback set types its queryable's callback by it.
+pub use wz_session_core::query_sink::QueryRow;
 
 /// A queryable's callback, as an ABI hands it to an engine: one for the declaration, kept in the
 /// queryable's row and called through a shared borrow with the query and its row, by which the
@@ -190,6 +181,13 @@ impl QueryableSink {
             },
             Self::Shared(call) => call(query, row),
         }
+    }
+}
+
+impl wz_session_core::callbacks::QueryableCallback for QueryableSink {
+    #[inline]
+    fn ask(&self, query: &QueryRef<'_>, row: QueryRow) {
+        self.call(query, row);
     }
 }
 

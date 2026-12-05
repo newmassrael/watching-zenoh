@@ -55,7 +55,7 @@ use core::ffi::c_void;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use wz_capi_port::{QueryRow, QueryableSink, Refusal};
+use wz_capi_port::{QueryRow, Refusal};
 use wz_session_core::keyexpr_canon::CanonKey;
 use wz_session_core::query_sink::{
     AnswerParts, ErrParts, QueryAnswer, QueryRef, ReplyError, ReplyMeta, ReplyOut,
@@ -957,6 +957,7 @@ fn hand_query(
 }
 
 // The weak session a queryable's row keeps lies in the two words the port holds for it.
+#[cfg(feature = "engine-tokio")]
 const _: () = assert!(
     core::mem::size_of::<EngineHandle>() <= core::mem::size_of::<[usize; 2]>()
         && core::mem::align_of::<EngineHandle>() <= core::mem::align_of::<[usize; 2]>()
@@ -966,6 +967,7 @@ const _: () = assert!(
 /// ([`wz_capi_port::SessionWord`]), let go of once with the row's callback where the handle has
 /// anything to let go of: the weak count of the tokio engine's, none of the cooperative engine's,
 /// which is plain words itself.
+#[cfg(feature = "engine-tokio")]
 fn session_word(session: EngineHandle) -> wz_capi_port::SessionWord {
     let session = core::mem::ManuallyDrop::new(session);
     let mut words = [0_usize; 2];
@@ -988,6 +990,7 @@ fn session_word(session: EngineHandle) -> wz_capi_port::SessionWord {
 ///
 /// # Safety
 /// `words` hold a handle `session_word` moved into them, let go of once, here.
+#[cfg(feature = "engine-tokio")]
 unsafe fn release_session_word(mut words: [usize; 2]) {
     // SAFETY: the caller's: the words hold the handle, aligned for it, dropped in place once.
     unsafe { core::ptr::drop_in_place(words.as_mut_ptr().cast::<EngineHandle>()) };
@@ -1018,10 +1021,72 @@ pub(crate) fn queryable_sink(
     closure: CQueryClosure,
     session: EngineHandle,
     then: Option<wz_capi_port::LetGo>,
-) -> QueryableSink {
+) -> crate::session::Queryable {
+    let (context, call, drop) = closure.into_c_parts();
+    // SAFETY: `marshal_query` calls the closure's own C function with its own context, which a C
+    // query closure admits from any thread and from inside itself (`CQueryClosure` is `Sync` for
+    // this plane); the row runs the drop once, after the last call, lets `then` go after it, and
+    // the session last.
+    unsafe { held_queryable(call.map(erase_query_call), context, drop, then, session) }
+}
+
+/// Hand `view` with `row` to a C queryable's closure: the function its row holds, erased, called
+/// with `context`, with `session` the queryable's session for a query the callback keeps.
+///
+/// # Safety
+/// `call` is a query callback `erase_query_call` erased, `context` its closure's context, and
+/// the call may be made from here, now.
+pub(crate) unsafe fn marshal_query(
+    call: wz_capi_port::CCall,
+    context: *mut c_void,
+    view: &QueryRef<'_>,
+    row: QueryRow,
+    session: &EngineHandle,
+) {
+    // SAFETY: the caller's: `call` was erased from this type, and is called only as it.
+    let call = unsafe {
+        core::mem::transmute::<
+            wz_capi_port::CCall,
+            unsafe extern "C" fn(*const z_loaned_query_t, *mut c_void),
+        >(call)
+    };
+    hand_query(call, context, view, row, session);
+}
+
+/// A C queryable closure's parts as the cooperative engine's row holds them, with its session:
+/// this ABI's own queryable callback.
+///
+/// # Safety
+/// [`crate::callbacks::PicoQueryable::c`]'s.
+#[cfg(not(feature = "engine-tokio"))]
+#[inline(always)]
+unsafe fn held_queryable(
+    call: Option<wz_capi_port::CCall>,
+    context: *mut c_void,
+    drop: Option<wz_capi_port::CDrop>,
+    then: Option<wz_capi_port::LetGo>,
+    session: EngineHandle,
+) -> crate::session::Queryable {
+    // SAFETY: the caller's.
+    unsafe { crate::callbacks::PicoQueryable::c(call, context, drop, then, session) }
+}
+
+/// A C queryable closure's parts as the tokio engine's row holds them: the port's sink, with the
+/// query marshal beside them and the session moved into the words the port keeps for it.
+///
+/// # Safety
+/// `wz_capi_port::QueryableSink::c`'s, with the marshal below.
+#[cfg(feature = "engine-tokio")]
+#[inline(always)]
+unsafe fn held_queryable(
+    call: Option<wz_capi_port::CCall>,
+    context: *mut c_void,
+    drop: Option<wz_capi_port::CDrop>,
+    then: Option<wz_capi_port::LetGo>,
+    session: EngineHandle,
+) -> crate::session::Queryable {
     /// # Safety
-    /// `call` is a query callback `erase_query_call` erased, `session` a word `session_word`
-    /// made, and the port's contract for a call of the row's callback holds.
+    /// `marshal_query`'s, with `session` a word `session_word` made.
     unsafe fn marshal(
         call: wz_capi_port::CCall,
         context: *mut c_void,
@@ -1029,32 +1094,31 @@ pub(crate) fn queryable_sink(
         view: &QueryRef<'_>,
         row: QueryRow,
     ) {
-        // SAFETY: the caller's: `call` was erased from this type, and is called only as it.
-        let call = unsafe {
-            core::mem::transmute::<
-                wz_capi_port::CCall,
-                unsafe extern "C" fn(*const z_loaned_query_t, *mut c_void),
-            >(call)
-        };
         // SAFETY: the caller's: the words hold the handle `session_word` moved into them, lent for
         // as long as the row keeps them, which outlives this call.
         let session = unsafe { &*session.words().as_ptr().cast::<EngineHandle>() };
-        hand_query(call, context, view, row, session);
+        // SAFETY: the caller's.
+        unsafe { marshal_query(call, context, view, row, session) }
     }
-    let (context, call, drop) = closure.into_c_parts();
-    // SAFETY: `marshal` calls the closure's own C function with its own context, which a C query
-    // closure admits from any thread and from inside itself (`CQueryClosure` is `Sync` for this
-    // plane); the row runs the drop once, after the last call, lets `then` go after it, and the
-    // session's word last.
+    // SAFETY: the caller's.
     unsafe {
-        QueryableSink::c(
-            marshal,
-            call.map(erase_query_call),
-            context,
-            session_word(session),
-            drop,
-            then,
-        )
+        wz_capi_port::QueryableSink::c(marshal, call, context, session_word(session), drop, then)
+    }
+}
+
+/// A Rust closure the library answers queries with itself, as a row of the session holds it: the
+/// admin space's.
+#[cfg(feature = "admin-space")]
+pub(crate) fn shared_queryable(
+    call: impl Fn(&QueryRef<'_>, QueryRow) + Send + Sync + 'static,
+) -> crate::session::Queryable {
+    #[cfg(not(feature = "engine-tokio"))]
+    {
+        crate::callbacks::PicoQueryable::shared(call)
+    }
+    #[cfg(feature = "engine-tokio")]
+    {
+        wz_capi_port::QueryableSink::shared(call)
     }
 }
 
@@ -1576,7 +1640,7 @@ impl PlainQueryable {
         keyexpr: &str,
         existing: Option<&crate::keyexpr::DeclaredKeyexpr>,
         complete: bool,
-        sink: QueryableSink,
+        sink: crate::session::Queryable,
         links: wz_session_core::link_restriction::LinkRestriction,
     ) -> Result<Self, ZResult> {
         Self::declare_as(session, keyexpr, existing, complete, false, sink, links)
@@ -1589,7 +1653,7 @@ impl PlainQueryable {
     pub(crate) fn declare_cache(
         session: crate::write_filter::PicoSession<'_>,
         keyexpr: &str,
-        sink: QueryableSink,
+        sink: crate::session::Queryable,
         links: wz_session_core::link_restriction::LinkRestriction,
     ) -> Result<Self, ZResult> {
         Self::declare_as(session, keyexpr, None, false, true, sink, links)
@@ -1603,7 +1667,7 @@ impl PlainQueryable {
         existing: Option<&crate::keyexpr::DeclaredKeyexpr>,
         complete: bool,
         history: bool,
-        sink: QueryableSink,
+        sink: crate::session::Queryable,
         links: wz_session_core::link_restriction::LinkRestriction,
     ) -> Result<Self, ZResult> {
         // Declared as pico declares its own (`z_declare_queryable` with NULL options):
@@ -3772,8 +3836,8 @@ mod tests {
             generation: 1,
             rid: 7,
         };
-        sink.call(&view.record(), row);
-        sink.call(&view.record(), row);
+        wz_session_core::callbacks::QueryableCallback::ask(&sink, &view.record(), row);
+        wz_session_core::callbacks::QueryableCallback::ask(&sink, &view.record(), row);
         assert_eq!(ROW_CALLS.load(Ordering::SeqCst), 2);
         assert_eq!(ROW_CONTEXT.load(Ordering::SeqCst), 0x5a);
         assert_eq!(ROW_DROPS.load(Ordering::SeqCst), 0);
@@ -3833,7 +3897,7 @@ mod tests {
         drop(marshal);
         let closure = CQueryClosure::uncounted(core::ptr::null_mut(), Some(cloning_call), None);
         let sink = queryable_sink(closure, no_session(), None);
-        sink.call(&view.record(), row);
+        wz_session_core::callbacks::QueryableCallback::ask(&sink, &view.record(), row);
         assert_eq!(
             CLONED.load(Ordering::SeqCst),
             Z_ERR_SESSION_CLOSED,
