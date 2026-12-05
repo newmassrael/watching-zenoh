@@ -1607,4 +1607,74 @@ mod tests {
             z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
         }
     }
+
+    /// A session's own put reaches its own subscriber inside the call, as zenoh-c's session
+    /// delivers it when the open states nothing, and reaches none when the open states the
+    /// `local-subscriber` policy off: both in this binary, the policy and not a build choosing.
+    /// Turned red by an engine whose filter plane leaves the session's own subscribers out (no
+    /// sample heard on the default open) or one that delivers past the policy (a sample heard on
+    /// the open that states it off).
+    #[cfg(feature = "local-subscriber")]
+    #[test]
+    fn a_sessions_own_put_reaches_its_own_subscriber_only_under_the_policy() {
+        use crate::abi::{
+            z_moved_bytes_t, z_moved_session_t, z_moved_subscriber_t, z_view_keyexpr_t,
+        };
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use std::sync::atomic::Ordering::SeqCst;
+
+        let key = CString::new("wz/coop/own").unwrap();
+        for (stated, delivered) in [
+            (None, 1),
+            (Some(r#"{ policies: { "local-subscriber": "off" } }"#), 0),
+        ] {
+            let endpoint = format!(
+                "[\"tcp/127.0.0.1:{}\"]",
+                wz_runtime_tokio_test_support::free_port()
+            );
+            let mut entries = vec![
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint),
+            ];
+            if let Some(object) = stated {
+                entries.push(("zext", object.to_owned()));
+            }
+            let heard: &'static Heard = Box::leak(Box::default());
+            // SAFETY: every handle is a local of the test's, used on this thread and dropped by
+            // move.
+            unsafe {
+                let (code, mut session) = open_stating(&entries);
+                assert_eq!(code, Z_OK, "{stated:?}");
+                let mut view: z_view_keyexpr_t = std::mem::zeroed();
+                assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+                let ke = z_view_keyexpr_loan(&view);
+                let mut subscriber = subscribe(&session, ke, heard);
+                let mut payload = payload_of(7);
+                assert_eq!(
+                    crate::put::z_put(
+                        z_session_loan(&session),
+                        ke,
+                        (&mut payload as *mut crate::abi::z_owned_bytes_t)
+                            .cast::<z_moved_bytes_t>(),
+                        std::ptr::null_mut(),
+                    ),
+                    Z_OK
+                );
+                assert_eq!(heard.samples.load(SeqCst), delivered, "{stated:?}");
+                if delivered > 0 {
+                    assert_eq!(heard.bytes.load(SeqCst), 7);
+                }
+                assert_eq!(
+                    crate::sub::z_undeclare_subscriber(
+                        (&mut subscriber as *mut crate::abi::z_owned_subscriber_t)
+                            .cast::<z_moved_subscriber_t>()
+                    ),
+                    Z_OK
+                );
+                z_session_drop(
+                    (&mut session as *mut z_owned_session_t).cast::<z_moved_session_t>(),
+                );
+            }
+        }
+    }
 }
