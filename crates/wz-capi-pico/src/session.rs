@@ -1101,11 +1101,11 @@ crate::abi::impl_type_facts!(
     Some(release_handle as unsafe fn(*mut c_void))
 );
 
-/// The engine a session's client surface goes through: the port's [`SessionEngine`], so the
+/// The engine a session's client surface goes through: the port's [`SessionApi`], so the
 /// modules that publish, subscribe, hold key expressions, watch for matches and filter writes
 /// name no engine (`docs/capi-pico-on-coop-engine.md`, decision D1).
 ///
-/// [`SessionEngine`]: wz_capi_port::SessionEngine
+/// [`SessionApi`]: wz_capi_port::SessionApi
 #[cfg(feature = "engine-tokio")]
 pub(crate) type Engine = wz_capi_port::PortEngine;
 /// The cooperative engine is reached as its own type, every call to it resolved when the build is
@@ -5258,6 +5258,7 @@ unsafe fn open_on_coop(
                 pubkey: None,
                 // zenoh-pico holds one link to a peer and runs no multilink extension.
                 max_links: None,
+                shared_memory: None,
             },
             endpoints: unicast_endpoints(dial_texts, &listen_text, found),
             // What each link states apart from the session's, which the session holds and reads
@@ -6306,7 +6307,7 @@ unsafe fn row_entity_id(loaned: *const c_void) -> crate::entity::z_entity_global
         unsafe { crate::entity_handle::entity_of(loaned) }.and_then(|handle| {
             let engine = handle.engine();
             let eid = wz_capi_port::SessionApi::entity_id_of(&**engine, handle.row())?;
-            Some((engine.zid(), eid))
+            Some((wz_capi_port::SessionApi::zid(&**engine), eid))
         }),
     )
 }

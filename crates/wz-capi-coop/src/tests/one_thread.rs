@@ -115,7 +115,7 @@ fn hearing<E, T>(
     read: fn(&SampleRef<'_>) -> T,
 ) -> Arc<std::sync::Mutex<Vec<T>>>
 where
-    E: SessionDrive + wz_capi_port::SessionEngine<Callbacks = wz_capi_port::PortCallbacks>,
+    E: SessionDrive + wz_capi_port::SessionApi<Callbacks = wz_capi_port::PortCallbacks>,
     T: Send + 'static,
 {
     use wz_capi_port::{SubscriberSink, WireKey};
@@ -151,7 +151,7 @@ fn payload(sample: &SampleRef<'_>) -> Vec<u8> {
 #[cfg(any(feature = "listen", all(feature = "group", feature = "app-transport")))]
 fn put<E>(session: &OwnThread<E>, keyexpr: &'static str, payload: &'static [u8])
 where
-    E: SessionDrive + wz_capi_port::SessionEngine,
+    E: SessionDrive + wz_capi_port::SessionApi,
 {
     use wz_capi_port::WireKey;
     use wz_session_core::locality::Locality;
@@ -560,7 +560,7 @@ mod shared_key_ids {
     use std::sync::Arc;
 
     use crate::tests::host_links;
-    use wz_capi_port::{SessionEngine, WireKey};
+    use wz_capi_port::{SessionApi, WireKey};
     use wz_runtime_posix::stream::PosixTcpDial;
     use wz_runtime_posix::{PosixClock, PosixEntropy};
     use wz_session_core::locality::Locality;
@@ -657,7 +657,7 @@ mod group {
     use std::sync::Arc;
 
     use wz_capi_port::group::GroupDeclarations;
-    use wz_capi_port::{PeerLists, SessionEngine, WireKey};
+    use wz_capi_port::{PeerLists, SessionApi, WireKey};
     use wz_session_core::locality::Locality;
     use wz_session_core::publish_options::PublishOptions;
 

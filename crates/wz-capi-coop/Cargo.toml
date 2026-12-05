@@ -8,7 +8,7 @@
 # single-threaded arm does (`zp_read`, `zp_spin_once`), and a read task, when the
 # program starts one, is a thread that makes the same calls
 # (docs/capi-pico-on-coop-engine.md, decisions D2 and D8). It implements the
-# port's `SessionEngine` and `SessionDrive` (`wz-capi-port`), so the ABI over it
+# port's `SessionApi` and `SessionDrive` (`wz-capi-port`), so the ABI over it
 # names neither this crate's types nor the tokio engine's.
 #
 # Built over the session shell's heap profile (`wz-session-mcu`, `wz-runtime-coop`)
@@ -152,6 +152,9 @@ wz-node-time = { path = "../wz-node-time", optional = true, default-features = f
 wz-open-plan = { path = "../wz-open-plan", optional = true, features = ["open-plan"] }
 # The public-key method's key types, which the session's identity is held as (`auth-pubkey` below).
 wz-auth = { path = "../wz-auth", optional = true }
+# The process's reader of the shared memory a peer names, and the session's auth segment
+# (`transport-shm` below).
+wz-shm-host = { path = "../wz-shm-host", optional = true }
 
 [features]
 # The host: `std`'s mutex, threads and sleep behind the port's `os`, and the runtime's critical
@@ -235,7 +238,7 @@ host-sys = [
 # last session closed, where zenoh-pico's program holds none. A page holds the rows of many opens.
 # A host's: an image maps no pages, and its rows are the heap's or its static table's.
 host-pages = []
-# Periodic jobs on the session (`SessionEngine::start_ticker`): a job run from the call that steps
+# Periodic jobs on the session (`SessionApi::start_ticker`): a job run from the call that steps
 # the session once its time has come, which the advanced publisher's heartbeat is. A build that
 # starts none leaves it out, so the job table, the cut to a read's wait and the run after a step
 # are not in its text (the capability-cost gate measures it).
@@ -554,7 +557,7 @@ query-replies-with-final = [
 ]
 # `multicast-send-hold`: a group's send socket with no room for a datagram keeps it in the group's
 # send place and the send returns, the next send offering it first and waiting for the socket
-# within its own wait (`wz-session-core`'s `group_send`). A behaviour of a group's sends that
+# within its own wait (`wz-session-core`'s `send_place`). A behaviour of a group's sends that
 # zenoh-pico's does not have. Off, a send waits on the socket until it takes the datagram, as
 # zenoh-pico's group send blocks on its socket, and nothing is kept. A session's group keeps
 # only while its policy of the same name is on (`group_drive::ReadyDriver::over`), whose
@@ -691,7 +694,7 @@ connectivity = [
     "wz-session-core/face-departures",
 ]
 # What a connectivity reader is told of one link beside its row
-# (`SessionEngine::face_link_facts_at`): which end opened it and whether the two ends have told
+# (`wz_capi_port::SessionApi::face_link_facts_at`): which end opened it and whether the two ends have told
 # each other their declarations, read off what the face keeps of its link as it came up, and the
 # frames the link did not write, which its transmit half counts (`wz-session-core`'s
 # `link-loss-count`). The pico ABI's `link-facts`; without it the engine answers the port's
@@ -776,7 +779,7 @@ shared-key-ids = [
 # `transport-stats`), which the engine sums with its links'.
 # A Rust surface only: neither zenoh-c nor zenoh-pico reports transport counters through C.
 transport-stats = ["wz-session-core/transport-stats", "wz-session-mcu/transport-stats"]
-# The node's resource snapshot (`SessionEngine::message_reading`): what the receive paths of the
+# The node's resource snapshot (`wz_capi_port::SessionApi::message_reading`): what the receive paths of the
 # session's links and the sessions of its groups counted, those up and those let go of, as one
 # reading that only grows. Off, which
 # is pico's build (pico has no snapshot), no link counts and the engine answers `None`, as the
@@ -785,7 +788,7 @@ resource-snapshot = [
     "wz-session-core/resource-snapshot",
     "wz-runtime-coop/resource-snapshot",
 ]
-# The declaration watch (`SessionEngine::declare_decl_watch`): what the peers of the session's links
+# The declaration watch (`wz_capi_port::SessionApi::declare_decl_watch`): what the peers of the session's links
 # declare and retract, told to a watch with the session's other deliveries, outside its lock. The
 # two features are the pico ABI's of the same names, which this engine honours as the tokio engine
 # does: with `remote-declaration-watch` each event names the peer its link's handshake gave, and
@@ -869,6 +872,21 @@ auth-pubkey = [
 # reads the count. Off, the config's field holds no value, and a plan that asks for more than one
 # link to a peer is refused.
 transport-multilink = ["wz-runtime-coop/transport-multilink"]
+# The shared memory (zenoh's `transport/shared_memory/enabled`, `CoopConfig::shared_memory`): each
+# link the session dials or takes offers it and runs its challenge over an auth segment the open
+# makes for the session (the runtime's `transport-shm`), and a face whose link negotiated it reads
+# a payload its peer names in shared memory through the session's reader (`wz-shm-host`'s, over
+# the process's client storage), acknowledging each slice through the counters the peer named. The
+# segments are the operating system's, so it needs a host with `std`. The open plan reads the
+# key. Off, the config's field holds no value, and a document's keys of it are inert, as upstream
+# built without shared memory reads them.
+transport-shm = [
+    "wz-runtime-coop/transport-shm",
+    "wz-session-core/transport-shm",
+    "wz-session-core/session-extshm",
+    "wz-capi-port/transport-shm",
+    "dep:wz-shm-host",
+]
 # This engine's factory of the open plan (`open_plan`): what a zenoh configuration document means
 # for an open, read for what this engine carries (`open_plan::CoopBuild`) and made into the
 # config it opens a session from (`open_plan::PlannedOpen`), as the tokio engine's is

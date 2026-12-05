@@ -49,52 +49,11 @@ use wz_session_core::lifecycle_query::{OpenMode, OpenOutcome, PeerOpener};
 use wz_session_core::zid_hex::zenoh_hex_to_zid;
 
 use crate::accept_loop::{ConnectReconcile, ReconcileSender};
-use crate::linkstate_routes::{read_net, NetHandle};
+use crate::linkstate_routes::NetHandle;
 use crate::session_open::plan_endpoint;
 
-/// The link-state graphs a node learns where its peers can be reached from: one
-/// for a peer, and one per region for a router. Read-only: all it answers is the
-/// locators a node advertised.
-///
-/// Holds each graph by a `NetHandle` because that is how the router holds
-/// them (as fields of the hats in its tables, shared between the threads that
-/// drive its faces), so this shares the graphs the floods populate rather than
-/// a copy that could disagree with them. A forwarder mints one for its own
-/// graphs (`node_locators`); the handle is never something a consumer mints
-/// over a graph it obtained some other way.
-#[derive(Clone)]
-pub struct NodeLocators {
-    nets: Vec<Arc<dyn NetHandle + Send + Sync>>,
-}
-
-impl NodeLocators {
-    /// The locators of `nets`, in order.
-    pub(crate) fn new(nets: Vec<Arc<dyn NetHandle + Send + Sync>>) -> Self {
-        Self { nets }
-    }
-
-    /// The locators any graph holds for `zid`, in the order the graphs and the
-    /// node's advertisement give them, or `None` when no graph holds the node.
-    /// Borrowed, copied out and dropped, so a caller may send on a channel with
-    /// no graph borrowed.
-    fn of(&self, zid: &Zid) -> Option<Vec<String>> {
-        let mut found: Option<Vec<String>> = None;
-        for net in &self.nets {
-            let locators: Option<Vec<String>> = read_net(&**net, |graph| {
-                graph.node_locators(zid).map(|locators| locators.to_vec())
-            });
-            if let Some(locators) = locators {
-                let all = found.get_or_insert_with(Vec::new);
-                for locator in locators {
-                    if !all.contains(&locator) {
-                        all.push(locator);
-                    }
-                }
-            }
-        }
-        found
-    }
-}
+/// The link-state graphs a node reads its peers' locators from, the router core's.
+pub use wz_router_core::net_handle::NodeLocators;
 
 /// Opens sessions by resolving the key's target through the link-state
 /// directory and asking the face loop to dial what that node advertised.

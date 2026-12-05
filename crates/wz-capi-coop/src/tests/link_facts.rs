@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! What a session says of each of its links beside its row (`SessionEngine::face_link_facts_at`):
+//! What a session says of each of its links beside its row (`wz_capi_port::SessionApi::face_link_facts_at`):
 //! the end that opened it, as its establishment said, and whether both ends told each other their
 //! declarations. The two ends are the engine itself over a stream of the simulated world
 //! (`tests::sim`), a listener and a session that dials it, each handed to the world, under each
@@ -10,7 +10,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
-use wz_capi_port::{LinkFacts, LinkRole, SessionEngine};
+use wz_capi_port::{LinkFacts, LinkRole, SessionApi};
 use wz_session_core::WhatAmI;
 
 use super::sim::{each_seed, HandedSession, IpEngine, Sim, SESSION_HOST};

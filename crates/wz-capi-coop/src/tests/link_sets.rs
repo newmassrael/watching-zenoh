@@ -9,10 +9,8 @@
 //! without the feature, with nothing made. A retry of a publish, the all-or-none form and a
 //! query's one node are refused by name in every build, the engine carrying none of them out.
 
-#[cfg(any(feature = "set-reads", feature = "filter-links"))]
+#[cfg(any(feature = "set-reads", feature = "filter-links", feature = "link-sets"))]
 use wz_capi_port::SessionApi;
-#[cfg(feature = "link-sets")]
-use wz_capi_port::SessionEngine;
 use wz_capi_port::{FanoutError, Refusal, StatementNotHonoured, SubscriberSink, WireKey};
 use wz_session_core::admission_retry::AdmissionRetry;
 use wz_session_core::link_restriction::LinkRestriction;

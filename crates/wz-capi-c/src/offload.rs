@@ -9,10 +9,13 @@
 //! [`wz_capi_c_declare_subscriber_offloaded`] is `z_declare_subscriber` with one more argument,
 //! the answer a full lane gives. Every place a sample of the subscription arrives (each face, the
 //! session's own puts, a joined group) copies it into ONE lane of `DELIVERY_LANE_EVENTS` samples
-//! and `DELIVERY_LANE_BYTES` bytes and returns; the C callback runs on a task of the application
-//! runtime, one sample after another in the order they were admitted, with no lock of the session
-//! held. A slow callback then holds up its own lane and nothing else: not the drive thread of a
-//! face, and not the thread that made a put.
+//! and `DELIVERY_LANE_BYTES` bytes and returns; the C callback runs on a thread of the
+//! subscriber's own, one sample after another in the order they were admitted, with no lock of the
+//! session held. A slow callback then holds up its own lane and nothing else: not the read task of
+//! a session, not the drive thread of a face, not the thread that made a put, and not another
+//! offloaded subscriber, which a thread shared by several would make it wait for. The lane is the
+//! session core's ([`CopiedLane`]), the one every engine's offloaded subscription runs, so the door
+//! is the same on either engine and names neither.
 //!
 //! ## The answers it takes, and the one it refuses
 //!
@@ -27,8 +30,10 @@
 //! whose policy is `block`.
 //!
 //! What the lane holds, refused and took out is read with
-//! [`wz_capi_c_subscriber_offload_stats`]. Undeclaring the subscriber stops the lane: a sample
-//! waiting at that moment is not delivered, as a sample after an undeclare is not.
+//! [`wz_capi_c_subscriber_offload_stats`]. Undeclaring the subscriber stops the lane and waits for
+//! its thread, so the C `drop(context)` has run when the undeclare returns: a sample waiting at
+//! that moment is not delivered, as a sample after an undeclare is not. An undeclare made from the
+//! callback itself does not wait for its own thread, which ends when the callback returns.
 
 use crate::abi::{
     z_loaned_keyexpr_t, z_loaned_session_t, z_loaned_subscriber_t, z_moved_closure_sample_t,
@@ -38,8 +43,14 @@ use crate::ffi::guarded;
 use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_OK};
 use crate::session::session_handle;
 use crate::sub::{declare_subscriber_delivered, offload_of, z_subscriber_options_t, Delivery};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
+
+use wz_session_core::delivery_lane::copied::{Admission, CopiedLane, CopiedStats, LaneSample};
+use wz_session_core::limits::SessionLimits;
 use wz_session_core::link_restriction::LinkRestriction;
 use wz_session_core::policy::{SessionPolicy, SubscriberOverload};
+use wz_session_core::sink::SampleRef;
 
 /// The `subscriber-overload` policy of the session, asked for by name: refused where that is
 /// `block`.
@@ -122,6 +133,137 @@ fn overload_value(overload: SubscriberOverload) -> u8 {
 
 fn wide(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
+}
+
+/// A lane and what wakes the thread that empties it.
+struct Shared {
+    lane: Mutex<CopiedLane>,
+    /// Wakes the consumer: a sample is published, or the lane is stopping.
+    wake: Condvar,
+}
+
+impl Shared {
+    /// The lane, locked. Nothing panics while it holds the lock but the lane's own bounds checks,
+    /// and a lane they stopped short is still one the stop and the stats may read.
+    fn lock(&self) -> MutexGuard<'_, CopiedLane> {
+        self.lane.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn stop(&self) {
+        self.lock().stop();
+        self.wake.notify_one();
+    }
+}
+
+/// Stops the lane when the consumer ends, however it ends, so that a lane nobody empties refuses
+/// as stopping instead of filling and refusing without saying why.
+struct StopOnExit<'a>(&'a Shared);
+
+impl Drop for StopOnExit<'_> {
+    fn drop(&mut self) {
+        self.0.stop();
+    }
+}
+
+/// Run `callback` for each sample the lane admits, in order, with the lane unlocked, until the lane
+/// is stopping. A sample still waiting then is not delivered, as one after the undeclare is not.
+fn consume(shared: &Shared, callback: impl Fn(&SampleRef<'_>)) {
+    let _stop = StopOnExit(shared);
+    let mut scratch = Vec::new();
+    loop {
+        let meta = {
+            let mut lane = shared.lock();
+            loop {
+                if lane.is_stopping() {
+                    return;
+                }
+                if let Some(meta) = lane.take_head(&mut scratch) {
+                    break meta;
+                }
+                lane = shared
+                    .wake
+                    .wait(lane)
+                    .unwrap_or_else(PoisonError::into_inner);
+            }
+        };
+        callback(&LaneSample::of(&scratch, &meta).record());
+        shared.lock().complete();
+    }
+}
+
+/// The lane an offloaded subscriber's callback runs behind, and the thread that runs it: one for
+/// each offloaded subscriber, as the module note says why. Dropping it stops the lane and waits
+/// for the thread, which drops the callback as it ends.
+pub(crate) struct SubscriberLane {
+    shared: Arc<Shared>,
+    overload: SubscriberOverload,
+    consumer: Option<JoinHandle<()>>,
+}
+
+impl SubscriberLane {
+    /// Start the thread of a new lane held to the delivery-lane limits of `limits`, the snapshot
+    /// of the session the subscriber is declared on; `callback` runs there for each admitted
+    /// sample. `None`, with the callback dropped, for `block` (see the module note) and for a host
+    /// that starts no thread.
+    pub(crate) fn spawn(
+        limits: &SessionLimits,
+        overload: SubscriberOverload,
+        callback: impl Fn(&SampleRef<'_>) + Send + 'static,
+    ) -> Option<Self> {
+        if overload == SubscriberOverload::Block {
+            return None;
+        }
+        let shared = Arc::new(Shared {
+            lane: Mutex::new(CopiedLane::new(limits)),
+            wake: Condvar::new(),
+        });
+        let consumed = shared.clone();
+        let consumer = std::thread::Builder::new()
+            .name("wz-capi-c-offload".to_owned())
+            .spawn(move || consume(&consumed, callback))
+            .ok()?;
+        Some(Self {
+            shared,
+            overload,
+            consumer: Some(consumer),
+        })
+    }
+
+    /// The sink every place a sample arrives calls: it copies the sample in and wakes the thread,
+    /// or counts why it was refused, and never waits for the callback.
+    pub(crate) fn feed(&self) -> impl Fn(&SampleRef<'_>) + Send + Sync + 'static {
+        let shared = self.shared.clone();
+        let overload = self.overload;
+        move |view: &SampleRef<'_>| {
+            let admitted = shared.lock().admit(view, overload) == Admission::Admitted;
+            if admitted {
+                shared.wake.notify_one();
+            }
+        }
+    }
+
+    /// What a full lane does: the answer it was started with.
+    pub(crate) fn overload(&self) -> SubscriberOverload {
+        self.overload
+    }
+
+    /// A snapshot of the lane: what waits, what was refused and why.
+    pub(crate) fn stats(&self) -> CopiedStats {
+        self.shared.lock().stats()
+    }
+}
+
+impl Drop for SubscriberLane {
+    fn drop(&mut self) {
+        self.shared.stop();
+        if let Some(consumer) = self.consumer.take() {
+            // Undeclared from its own callback, the thread cannot be waited for from inside it; it
+            // ends, and drops the callback, when the callback returns.
+            if consumer.thread().id() != std::thread::current().id() {
+                let _ = consumer.join();
+            }
+        }
+    }
 }
 
 /// The statement of nothing, which NULL stands for too: `reject`, an answer this lane gives in
@@ -233,6 +375,212 @@ pub unsafe extern "C" fn wz_capi_c_subscriber_offload_stats(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::thread::ThreadId;
+    use std::time::{Duration, Instant};
+    use wz_session_core::reliability::Reliability;
+    use wz_session_core::sample_kind::SampleKind;
+
+    /// A reliable sample on key `k` whose payload is `n`, little-endian, handed to `feed`.
+    fn feed_n(feed: &impl Fn(&SampleRef<'_>), n: u16) {
+        let payload = n.to_le_bytes();
+        feed(&SampleRef::new(
+            "k",
+            &payload,
+            SampleKind::Put,
+            Reliability::Reliable,
+        ));
+    }
+
+    /// Whether `check` holds within a bound that only names a stall.
+    fn within_stall(check: impl Fn() -> bool) -> bool {
+        let stall = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < stall {
+            if check() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        check()
+    }
+
+    struct DropFlag(Arc<AtomicBool>);
+
+    impl Drop for DropFlag {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// What a callback saw: each payload's number and the thread it ran on.
+    type Seen = Arc<Mutex<Vec<(u16, ThreadId)>>>;
+
+    fn numbers(seen: &Seen) -> Vec<u16> {
+        seen.lock().unwrap().iter().map(|(n, _)| *n).collect()
+    }
+
+    /// A lane under `overload` whose callback records what it sees, and whose FIRST call waits
+    /// until `release` is set, so the lane fills behind a head that is being delivered.
+    fn gated(overload: SubscriberOverload, release: &Arc<AtomicBool>) -> (SubscriberLane, Seen) {
+        let seen: Seen = Arc::default();
+        let (record, release) = (seen.clone(), release.clone());
+        let lane = SubscriberLane::spawn(&SessionLimits::defaults(), overload, move |view| {
+            let n = u16::from_le_bytes([view.payload[0], view.payload[1]]);
+            let first = {
+                let mut seen = record.lock().unwrap();
+                seen.push((n, std::thread::current().id()));
+                seen.len() == 1
+            };
+            if first {
+                let stall = Instant::now() + Duration::from_secs(10);
+                while !release.load(Ordering::SeqCst) && Instant::now() < stall {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+        })
+        .expect("a lane that does not block starts");
+        (lane, seen)
+    }
+
+    /// Under `reject`, the lane holds its events while its callback is busy with the head, refuses
+    /// the rest by reason and as reliable losses without waiting for the callback, and delivers what
+    /// it holds in order on a thread that is not the feeder's. Turned red by a feed that waits for
+    /// the callback, or a callback run on the feeding thread.
+    #[test]
+    fn a_lane_refuses_past_its_events_and_runs_its_callback_on_its_own_thread() {
+        let release = Arc::new(AtomicBool::new(false));
+        let (lane, seen) = gated(SubscriberOverload::Reject, &release);
+        let events = lane.stats().lane.event_capacity;
+        let feed = lane.feed();
+        feed_n(&feed, 0);
+        assert!(
+            within_stall(|| numbers(&seen) == [0]),
+            "the thread took the head"
+        );
+        let extra = 3u16;
+        for n in 1..(events as u16 + extra) {
+            feed_n(&feed, n);
+        }
+        let full = lane.stats();
+        assert_eq!(full.lane.queued_events, events);
+        assert_eq!(full.lane.refused.events_full, usize::from(extra));
+        assert_eq!(full.dropped_reliable, usize::from(extra));
+        release.store(true, Ordering::SeqCst);
+        assert!(within_stall(|| numbers(&seen).len() == events));
+        let expected: Vec<u16> = (0..events as u16).collect();
+        assert_eq!(numbers(&seen), expected);
+        let here = std::thread::current().id();
+        assert!(seen
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(_, thread)| *thread != here));
+        assert_eq!(lane.overload(), SubscriberOverload::Reject);
+    }
+
+    /// Under `keep-latest`, each sample past a full lane takes out the newest one queued behind the
+    /// head, so the last sample fed is the last delivered. Turned red by an eviction of the head.
+    #[test]
+    fn a_lane_under_keep_latest_delivers_the_last_sample_fed() {
+        let release = Arc::new(AtomicBool::new(false));
+        let (lane, seen) = gated(SubscriberOverload::KeepLatest, &release);
+        let events = lane.stats().lane.event_capacity;
+        let feed = lane.feed();
+        feed_n(&feed, 0);
+        assert!(within_stall(|| numbers(&seen) == [0]));
+        let last = events as u16 + 2;
+        for n in 1..=last {
+            feed_n(&feed, n);
+        }
+        assert_eq!(lane.stats().lane.evicted, 3);
+        release.store(true, Ordering::SeqCst);
+        assert!(within_stall(|| numbers(&seen).len() == events));
+        let order = numbers(&seen);
+        assert_eq!(order.first(), Some(&0));
+        assert_eq!(order.last(), Some(&last));
+    }
+
+    /// `block` starts nothing and drops the callback it was handed rather than keep it. Turned red
+    /// by a lane started under `block`, whose held samples no drain of this ABI would admit.
+    #[test]
+    fn a_lane_under_block_is_not_started_and_drops_its_callback() {
+        let dropped = Arc::new(AtomicBool::new(false));
+        let flag = DropFlag(dropped.clone());
+        let refused = SubscriberLane::spawn(
+            &SessionLimits::defaults(),
+            SubscriberOverload::Block,
+            move |_| {
+                let _ = &flag;
+            },
+        );
+        assert!(refused.is_none());
+        assert!(dropped.load(Ordering::SeqCst));
+    }
+
+    /// Dropping the lane waits for its thread, which drops the callback, so the callback is gone
+    /// when the drop returns; a feed that outlives the lane reaches no callback. Turned red by a
+    /// drop that leaves the thread running.
+    #[test]
+    fn dropping_a_lane_waits_for_its_thread_and_drops_the_callback() {
+        let dropped = Arc::new(AtomicBool::new(false));
+        let flag = DropFlag(dropped.clone());
+        let seen: Seen = Arc::default();
+        let record = seen.clone();
+        let lane = SubscriberLane::spawn(
+            &SessionLimits::defaults(),
+            SubscriberOverload::Reject,
+            move |view| {
+                let _ = &flag;
+                let n = u16::from_le_bytes([view.payload[0], view.payload[1]]);
+                record
+                    .lock()
+                    .unwrap()
+                    .push((n, std::thread::current().id()));
+            },
+        )
+        .expect("starts");
+        let feed = lane.feed();
+        feed_n(&feed, 4);
+        assert!(within_stall(|| numbers(&seen) == [4]));
+        drop(lane);
+        assert!(
+            dropped.load(Ordering::SeqCst),
+            "the drop waited for the thread"
+        );
+        feed_n(&feed, 5);
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(numbers(&seen), [4]);
+    }
+
+    /// A lane dropped from inside its own callback does not wait for its own thread: the drop
+    /// returns, and the thread ends and drops the callback when the callback returns. Turned red by
+    /// a drop that joins the thread it runs on.
+    #[test]
+    fn a_lane_dropped_from_its_own_callback_does_not_wait_for_itself() {
+        let dropped = Arc::new(AtomicBool::new(false));
+        let flag = DropFlag(dropped.clone());
+        let slot: Arc<Mutex<Option<SubscriberLane>>> = Arc::default();
+        let held = slot.clone();
+        let returned = Arc::new(AtomicBool::new(false));
+        let told = returned.clone();
+        let lane = SubscriberLane::spawn(
+            &SessionLimits::defaults(),
+            SubscriberOverload::Reject,
+            move |_| {
+                let _ = &flag;
+                let own = held.lock().unwrap().take();
+                drop(own);
+                told.store(true, Ordering::SeqCst);
+            },
+        )
+        .expect("starts");
+        let feed = lane.feed();
+        *slot.lock().unwrap() = Some(lane);
+        feed_n(&feed, 1);
+        assert!(within_stall(|| returned.load(Ordering::SeqCst)));
+        assert!(within_stall(|| dropped.load(Ordering::SeqCst)));
+    }
 
     /// Every C value maps to the answer it names, and back; a value past the last names none.
     #[test]
