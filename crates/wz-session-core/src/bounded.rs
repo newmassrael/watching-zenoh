@@ -2775,7 +2775,8 @@ impl RowCounts {
 // sequence of a session, and no type a session lays out is 4 GiB.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SeqPlace {
-    /// Where the table's [`LentSeq`] lies.
+    /// Where what the line writes lies: a table's [`LentSeq`], a set column's [`Span`] or a
+    /// set's handle ([`Shape`]).
     pub seq: u32,
     /// The build's bound of its rows: the most a plan lends.
     pub room: u32,
@@ -2783,6 +2784,23 @@ pub struct SeqPlace {
     pub stride: u32,
     /// Which count of a plan sets the rows it is lent.
     pub count: RowCount,
+    /// What the line writes at `seq`.
+    pub shape: Shape,
+}
+
+/// What a line of a description ([`SeqPlace`]) writes where it names: the one walk of a
+/// description ([`lend_seqs`]) writes each line by its shape, so a set's columns, its handle and
+/// the sequences no set lends are lent by one body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Shape {
+    /// A table's [`LentSeq`]: where its rows lie, and how many.
+    Seq,
+    /// A set column's [`Span`]: its rows' offset from the arena's first byte, and how many.
+    Column,
+    /// A set's handle, which its columns' spans are offsets from: the arena's first byte, an
+    /// `Option<NonNull<u8>>`. It is lent no rows.
+    Handle,
 }
 
 impl SeqPlace {
@@ -2803,6 +2821,32 @@ impl SeqPlace {
             room: room as u32,
             stride: Self::offset(core::mem::size_of::<T>()),
             count: RowCount::Bound,
+            shape: Shape::Seq,
+        }
+    }
+
+    /// The place of a set column of rows of `T` whose [`Span`] lies at `at`, lent `room` rows
+    /// as [`Self::of`]'s table is.
+    pub const fn column<T>(at: usize, room: usize) -> Self {
+        Self {
+            shape: Shape::Column,
+            ..Self::of::<T>(at, room)
+        }
+    }
+
+    /// [`Self::column`] for a column whose bound is `ROOM`.
+    pub const fn column_of_room<T, const ROOM: usize>(at: usize) -> Self {
+        Self::column::<T>(at, ROOM)
+    }
+
+    /// The place of a set's handle at `at`, which the walk writes with the arena's first byte.
+    pub const fn handle(at: usize) -> Self {
+        Self {
+            seq: Self::offset(at),
+            room: 0,
+            stride: 0,
+            count: RowCount::Bound,
+            shape: Shape::Handle,
         }
     }
 
@@ -2828,15 +2872,57 @@ impl SeqPlace {
     }
 }
 
+/// Where a set's column finds its rows: their offset from the handle its set holds, the first byte
+/// of the memory the set's rows were lent from, and how many lie there. Written once, by the walk
+/// of the set's description ([`lend_seqs`]), and never moved, so a column holds no pointer and no
+/// code of it reads a capacity: the room is the span's. All zero bytes are a column lent no rows.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Span {
+    at: u32,
+    room: u32,
+}
+
+// SAFETY: two `u32`s; zero is a span of no rows.
+unsafe impl ZeroEmpty for Span {}
+
+impl Span {
+    /// The span of `room` rows `offset` bytes from the handle, or `None` past what a span's
+    /// 32 bits address.
+    pub const fn new(offset: usize, room: u32) -> Option<Self> {
+        if offset > u32::MAX as usize {
+            return None;
+        }
+        Some(Self {
+            at: offset as u32,
+            room,
+        })
+    }
+
+    /// How many rows lie in the span.
+    pub const fn room(self) -> u32 {
+        self.room
+    }
+
+    /// The first row, from `handle`, the set's: `None` where the set was lent nothing. The place
+    /// keeps the handle's provenance: it is moved, never made again.
+    pub fn first(self, handle: Option<NonNull<u8>>) -> Option<NonNull<u8>> {
+        handle.and_then(|base| NonNull::new(base.as_ptr().wrapping_add(self.at as usize)))
+    }
+}
+
 /// Lend each table `lines` names its rows by `lend`, as many as `counts` states for its line and at
-/// most its room, and tell it where they lie: the one walk of a description, each table's rows the
-/// arena's next span in the lines' order. Once a table is refused it and every table after it are
+/// most its room, and tell it where they lie, as its line's [`Shape`] says: the one walk of a
+/// description, each table's rows the arena's next span in the lines' order, each set's handle the
+/// arena's first byte. Once a table is refused it and every table after it are
 /// lent no rows, and `lend` keeps the refusal ([`TableLender::finish`]). The arena takes [`seq_bytes`] of the lines under `counts`.
 ///
 /// # Safety
-/// For each line: a [`LentSeq`] of a table of rows of some `T` lies at `seq` from `base` and holds
-/// no value, `T`'s size is the line's `stride` (as [`SeqPlace::of`] states it, which holds `T`'s
-/// alignment to an arena's spans), and nothing reaches the sequence during the call.
+/// For each line, at `seq` from `base`, aligned, reached by nothing else during the call: for a
+/// [`Shape::Seq`] line a [`LentSeq`] of a table of rows of some `T` that holds no value, `T`'s size
+/// the line's `stride` (as [`SeqPlace::of`] states it, which holds `T`'s alignment to an arena's
+/// spans); for a [`Shape::Column`] line the [`Span`] of such a column, which holds no value; for a
+/// [`Shape::Handle`] line the handle of a set whose columns are lent by these lines.
 #[inline(never)]
 pub unsafe fn lend_seqs(
     base: NonNull<u8>,
@@ -2845,12 +2931,28 @@ pub unsafe fn lend_seqs(
     lend: &mut TableLender<'_>,
 ) {
     for line in lines {
-        let (rows, room) =
-            lend.lend_stride(counts.of(line), line.room as usize, line.stride as usize);
-        // SAFETY: the caller's contract for the sequence; the rows are a span the arena lent to
-        // this table alone, of `room` rows of `stride` bytes, or a span of no rows, either starting
-        // on `ARENA_ALIGN`, which is at least the rows' alignment.
-        unsafe { write_seq(base, line.seq as usize, rows, room) };
+        let at = base.as_ptr().wrapping_add(line.seq as usize);
+        let (rows, ceiling, stride) = (counts.of(line), line.room as usize, line.stride as usize);
+        match line.shape {
+            Shape::Seq => {
+                let (rows, room) = lend.lend_stride(rows, ceiling, stride);
+                // SAFETY: the caller's contract for the sequence; the rows are a span the arena
+                // lent to this table alone, of `room` rows of `stride` bytes, or a span of no
+                // rows, either starting on `ARENA_ALIGN`, which is at least the rows' alignment.
+                unsafe { write_seq(base, line.seq as usize, rows, room) };
+            }
+            Shape::Column => {
+                let span = lend.lend_span(rows, ceiling, stride);
+                // SAFETY: the caller's contract for the column; it is written through the raw
+                // pointer, so no reference to the set that holds it is made.
+                unsafe { at.cast::<Span>().write(span) };
+            }
+            Shape::Handle => {
+                let handle = Some(lend.base());
+                // SAFETY: the caller's contract for the handle, written as the column is.
+                unsafe { at.cast::<Option<NonNull<u8>>>().write(handle) };
+            }
+        }
     }
 }
 
@@ -3225,6 +3327,7 @@ impl<const MAX: usize> RegionLines<MAX> {
             room: 0,
             stride: 0,
             count: RowCount::Bound,
+            shape: Shape::Seq,
         }; MAX],
         seq_count: 0,
         keys: [0; MAX],
@@ -3656,6 +3759,29 @@ impl<'a> TableLender<'a> {
             }
         }
         (self.arena.next_span(), 0)
+    }
+
+    /// The span of a set column of `rows` rows of `stride` bytes, at most `ceiling`, as
+    /// [`Self::lend_stride`] lends it, named by its offset from the arena's first byte
+    /// ([`Self::base`]). A column addresses its rows in 32 bits from there, so a span that would
+    /// start past them is refused as one past what the arena has left, taking nothing; a refused
+    /// column is lent no rows.
+    pub(crate) fn lend_span(&mut self, rows: usize, ceiling: usize, stride: usize) -> Span {
+        let start = self.arena.lent;
+        if self.refused.is_none() && Span::new(start, 0).is_none() {
+            self.refused = Some(LendRefused::Exhausted {
+                asked: Arena::stride_bytes(rows, stride),
+                left: 0,
+            });
+        }
+        let (_, room) = self.lend_stride(rows, ceiling, stride);
+        Span::new(start, room).unwrap_or_default()
+    }
+
+    /// The arena's first byte, of the whole arena's provenance: the handle of a set whose columns
+    /// it lends ([`Span`]).
+    pub(crate) fn base(&self) -> NonNull<u8> {
+        self.arena.base
     }
 
     /// The table `lend` lends from the arena; the table of no rows when it is refused or a table
@@ -6081,6 +6207,105 @@ mod tests {
         drop(tables);
         // SAFETY: the tables lent from the block are gone; it goes back with its layout.
         unsafe { std::alloc::dealloc(block, layout) };
+    }
+
+    /// A set of the span shape: its handle and two columns.
+    #[repr(C)]
+    struct SpannedSet {
+        rows: Option<NonNull<u8>>,
+        names: Span,
+        words: Span,
+    }
+
+    // SAFETY: a null handle and two spans of no rows.
+    unsafe impl ZeroEmpty for SpannedSet {}
+
+    /// The set's description: its handle and its two columns, the first lent a count.
+    const SPANNED_SET: [SeqPlace; 3] = [
+        SeqPlace::handle(core::mem::offset_of!(SpannedSet, rows)),
+        SeqPlace::column::<u32>(core::mem::offset_of!(SpannedSet, names), 4)
+            .counted(RowCount::Keyexprs),
+        SeqPlace::column_of_room::<u64, 3>(core::mem::offset_of!(SpannedSet, words)),
+    ];
+
+    /// The walk writes a set's handle with the arena's first byte and each column's span with its
+    /// rows' offset from there and the rows its count states, the spans in the lines' order and
+    /// taking what the plan counted; a refused column and every one after it are lent no rows.
+    /// Turned red by a column line written as a sequence, by a span measured from anything but
+    /// the arena's first byte, or by `seq_bytes` counting a span the lend does not take.
+    #[test]
+    fn a_column_line_lends_its_span_from_the_arenas_first_byte() {
+        let counts = RowCounts::NONE.with(RowCount::Keyexprs, 2);
+        let bytes = seq_bytes(&SPANNED_SET, &counts).expect("within the address space");
+        let names = Arena::stride_bytes(2, core::mem::size_of::<u32>()).expect("small");
+        let words = Arena::stride_bytes(3, core::mem::size_of::<u64>()).expect("small");
+        assert_eq!(bytes, names + words, "a handle line takes no bytes");
+        let layout = std::alloc::Layout::from_size_align(bytes, ARENA_ALIGN).expect("a layout");
+        // SAFETY: the layout is of some bytes.
+        let block = unsafe { std::alloc::alloc_zeroed(layout) };
+        let base = NonNull::new(block).expect("the test allocator answers");
+        // SAFETY: the block is aligned to `ARENA_ALIGN` and used by this arena alone until it
+        // goes back below.
+        let mut arena = unsafe { Arena::over(base, bytes) };
+        let mut set = zeroed::<SpannedSet>();
+        assert_eq!(
+            set.names.first(set.rows),
+            None,
+            "a set of zero bytes is lent nothing"
+        );
+        let at = NonNull::from(&mut set).cast::<u8>();
+        let mut lend = TableLender::new(&mut arena);
+        // SAFETY: the lines name the handle and the two spans of `set`, which hold no value.
+        unsafe { lend_seqs(at, &SPANNED_SET, &counts, &mut lend) };
+        assert_eq!(lend.finish(), Ok(()));
+        assert_eq!(
+            arena.high_water(),
+            bytes,
+            "the lend took what the plan counted"
+        );
+        assert_eq!(set.rows, Some(base), "the handle is the arena's first byte");
+        assert_eq!(set.names, Span::new(0, 2).expect("small"));
+        assert_eq!(set.names.first(set.rows), Some(base));
+        assert_eq!(set.words, Span::new(names, 3).expect("small"));
+        assert_eq!(
+            set.words
+                .first(set.rows)
+                .map(|rows| rows.as_ptr() as usize - block as usize),
+            Some(names),
+            "the second column's rows follow the first's span"
+        );
+
+        let over = RowCounts::NONE.with(RowCount::Keyexprs, 5);
+        let mut short = Arena::empty();
+        let mut refused = zeroed::<SpannedSet>();
+        let at = NonNull::from(&mut refused).cast::<u8>();
+        let mut lend = TableLender::new(&mut short);
+        // SAFETY: as above.
+        unsafe { lend_seqs(at, &SPANNED_SET, &over, &mut lend) };
+        assert_eq!(
+            lend.finish(),
+            Err(LendRefused::OverCeiling {
+                rows: 5,
+                ceiling: 4
+            })
+        );
+        assert_eq!((refused.names.room(), refused.words.room()), (0, 0));
+        // SAFETY: nothing lent from the block is used after; it goes back with its layout.
+        unsafe { std::alloc::dealloc(block, layout) };
+    }
+
+    /// A span addresses its rows in 32 bits from its handle: an offset past them is no span, and
+    /// the lend that would start one there is refused. Read on offsets alone. Turned red by a
+    /// span that keeps the offset's low bits.
+    #[test]
+    fn an_offset_past_32_bits_is_refused() {
+        let last = u32::MAX as usize;
+        assert_eq!(Span::new(last, 1).map(Span::room), Some(1));
+        if let Ok(past) = usize::try_from(u64::from(u32::MAX) + 1) {
+            assert_eq!(Span::new(past, 1), None);
+        }
+        assert_eq!(Span::default().first(None), None);
+        assert_eq!(Span::default().room(), 0);
     }
 
     /// The region's room composes a key in the row it holds, and of all zero bytes holds none.
