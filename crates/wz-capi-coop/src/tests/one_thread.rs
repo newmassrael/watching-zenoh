@@ -115,7 +115,7 @@ fn hearing<E, T>(
     read: fn(&SampleRef<'_>) -> T,
 ) -> Arc<std::sync::Mutex<Vec<T>>>
 where
-    E: SessionDrive + wz_capi_port::SessionEngine,
+    E: SessionDrive + wz_capi_port::SessionEngine<Callbacks = wz_capi_port::PortCallbacks>,
     T: Send + 'static,
 {
     use wz_capi_port::{SubscriberSink, WireKey};
