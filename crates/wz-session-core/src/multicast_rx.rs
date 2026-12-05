@@ -100,10 +100,8 @@ pub enum MulticastRxNext {
 /// that guessed would dispatch bytes parsed out of the middle of something.
 fn multicast_message_len(msg: &[u8]) -> Option<usize> {
     match msg.first().map(|h| h & 0x1f) {
-        // A Frame or a Fragment reads to the end of its unit by construction
-        // (`zenoh-codec-1.5.0/src/transport/frame.rs:173`), which is why a real
-        // batch ends with one. Answered from the MID alone so an admitted data
-        // frame is never parsed a second time just to be told it was last.
+        // A Frame's extent is the one its arm read (`FrameRead::end`), so it is not read a
+        // second time here. A Fragment reads to the end of its unit by construction.
         Some(wire_const::T_MID_FRAME) | Some(wire_const::T_MID_FRAGMENT) => None,
         // A JOIN's extent is the one its arm of `dispatch_multicast_message` read
         // (`MessageRead::read`), so it is not read a second time here: one that arm could not
@@ -645,9 +643,10 @@ where
             }
             done
         }
-        // The frame is read where its datagram lies and each record lent
-        Some(wire_const::T_MID_FRAME) => MessageRead::unread(
-            dispatch_multicast_frame_in_place::<_, _, _, _, MAX_PEERS, LENT, _>(
+        // The frame is read where its datagram lies and each record lent; the walk steps past it
+        // by how far its records went, a transport message of the same batch read on from there.
+        Some(wire_const::T_MID_FRAME) => {
+            let read = dispatch_multicast_frame_in_place::<_, _, _, _, MAX_PEERS, LENT, _>(
                 dispatcher,
                 GroupDatagram { bytes, src, now_ms },
                 FrameWalk {
@@ -658,9 +657,12 @@ where
                 on_event,
                 on_evict,
                 stats,
-            )
-            .next,
-        ),
+            );
+            MessageRead {
+                next: read.next,
+                read: Some(followed(bytes, read.end)),
+            }
+        }
         Some(wire_const::T_MID_FRAGMENT) => {
             stats.transport_message_received();
             MessageRead::unread(MulticastRxNext::Fragment)
@@ -688,6 +690,21 @@ struct FrameRead {
     // Read by the walk of a datagram a transport keeps, which a build without reassembly has none of.
     #[cfg(feature = "reassembly")]
     stopped_at: Option<usize>,
+    /// Where in the message the frame's records ended: the end of its unit, or a transport message
+    /// of the same batch that follows its last record, which the walk reads on from.
+    end: usize,
+}
+
+impl FrameRead {
+    /// A frame whose read ends the walk of its datagram with `next`.
+    fn ended(next: MulticastRxNext, message: &[u8]) -> Self {
+        Self {
+            next,
+            #[cfg(feature = "reassembly")]
+            stopped_at: None,
+            end: message.len(),
+        }
+    }
 }
 
 /// How the walk of one group `Frame` goes: from where an earlier walk stopped in it, whether it
@@ -742,27 +759,10 @@ fn let_go_of_member<
     retract_departed::<LENT, MAX_PEERS, _, _, _>(dispatcher, on_event);
 }
 
-/// The `Frame` arm of [`dispatch_multicast_message`] for a build that lends a group's records:
-/// the frame is read where its datagram lies, admitted by the same per-channel SN gate, and each
-/// record of its payload is lent to the observer as [`IterationEvent::InPlace`], preceded by the
-/// [`IterationEvent::MulticastSource`] that names the member, a member's declarations scoped by
-/// the member where the dispatcher keeps its members apart.
-///
-/// `resume` is where in `bytes` the next record starts in a frame an earlier walk stopped in:
-/// its head was admitted then, so the SN gate is not asked again, and its records are read on
-/// from there. With `may_stop` (a transport that keeps the datagram) the walk ends before a
-/// record once `on_event` takes no other (`FrameRead::stopped_at`). With `lets_go`
-/// ([`gap_lets_go`]) a frame whose reliable channel jumped forward lets its member go
-/// ([`let_go_of_member`], `on_evict` handed the member's row first) and none of its records is
-/// lent; without it the frame is lent as the next one is.
-///
-/// A payload that stops decoding ends the walk where it fails, with the records before it
-/// already handed over: a multicast peer has no session to tell, so the datagram stays
-/// unanswered, which is also what the owned form does with a batch that does not decode
-/// (there nothing before the failure has been handed over, because the batch is decoded
-/// whole first). A build with `transport-stats` counts each record lent against the member that
-/// sent it, by the class read off the record, where the owned form counts each message of the
-/// batch it hands over.
+/// The `Frame` arm of [`dispatch_multicast_message`]: the frame's head read where its datagram
+/// lies, and a head that does not decode, or whose own extension chain a participant must refuse,
+/// ends the walk with nothing of the frame read, as zenoh's decode of a frame refuses it; an
+/// admitted head is read on by [`member_frame_in_place`].
 fn dispatch_multicast_frame_in_place<
     F,
     R,
@@ -784,22 +784,78 @@ where
     E: FnMut(usize),
     R: MulticastStatsRecorder + ?Sized,
 {
+    match crate::inbound::parse_frame_in_place(dispatcher.get().chain_rules(), datagram.bytes) {
+        Some(Ok((head, payload_at)))
+            if head.ext_admission() == crate::ext_admit::ExtAdmission::Admissible =>
+        {
+            member_frame_in_place::<F, R, E, Grow, MAX_PEERS, LENT, W>(
+                dispatcher,
+                datagram,
+                (head, payload_at),
+                walk,
+                on_event,
+                on_evict,
+                stats,
+            )
+        }
+        _ => FrameRead::ended(MulticastRxNext::Done, datagram.bytes),
+    }
+}
+
+/// A group `Frame` whose head was read and admitted by its own chain (its head, and where its
+/// payload starts), for a build that lends a group's records: the frame is read where its datagram
+/// lies, admitted by the same per-channel SN gate, and each record of its payload is lent to the
+/// observer as [`IterationEvent::InPlace`], preceded by the [`IterationEvent::MulticastSource`]
+/// that names the member, a member's declarations scoped by the member where the dispatcher keeps
+/// its members apart. The records end at the end of the unit or at a transport message of the same
+/// batch (`FrameRead::end`), which the walk reads on from, as a link's walk does.
+///
+/// `resume` is where in `bytes` the next record starts in a frame an earlier walk stopped in:
+/// its head was admitted then, so the SN gate is not asked again, and its records are read on
+/// from there. With `may_stop` (a transport that keeps the datagram) the walk ends before a
+/// record once `on_event` takes no other (`FrameRead::stopped_at`). With `lets_go`
+/// ([`gap_lets_go`]) a frame whose reliable channel jumped forward lets its member go
+/// ([`let_go_of_member`], `on_evict` handed the member's row first) and none of its records is
+/// lent; without it the frame is lent as the next one is.
+///
+/// A payload that stops decoding ends the walk where it fails, with the records before it
+/// already handed over: a multicast peer has no session to tell, so the datagram stays
+/// unanswered, which is also what the owned form does with a batch that does not decode
+/// (there nothing before the failure has been handed over, because the batch is decoded
+/// whole first). A build with `transport-stats` counts each record lent against the member that
+/// sent it, by the class read off the record, where the owned form counts each message of the
+/// batch it hands over.
+fn member_frame_in_place<
+    F,
+    R,
+    E,
+    Grow: TableGrowth,
+    const MAX_PEERS: usize,
+    const LENT: bool,
+    W: crate::runtime_cell::WordCell,
+>(
+    dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
+    datagram: GroupDatagram<&[u8]>,
+    (head, payload_at): (
+        crate::inbound::FrameHead<crate::inbound::InPlaceExtChain>,
+        usize,
+    ),
+    walk: FrameWalk,
+    on_event: &mut F,
+    on_evict: &mut E,
+    stats: &R,
+) -> FrameRead
+where
+    F: crate::driver_loop::EventSink + ?Sized,
+    E: FnMut(usize),
+    R: MulticastStatsRecorder + ?Sized,
+{
     let GroupDatagram { bytes, src, now_ms } = datagram;
     let FrameWalk {
         resume,
         may_stop,
         lets_go,
     } = walk;
-    let done = |next| FrameRead {
-        next,
-        #[cfg(feature = "reassembly")]
-        stopped_at: None,
-    };
-    let Some(Ok((head, payload_at))) =
-        crate::inbound::parse_frame_in_place(dispatcher.get().chain_rules(), bytes)
-    else {
-        return done(MulticastRxNext::Done);
-    };
     let (reliable, sn, priority) = (head.reliable, head.sn, head.priority());
     // A frame read on from where an earlier walk stopped was counted and admitted then.
     if resume.is_none() {
@@ -818,14 +874,17 @@ where
                 on_evict,
                 on_event,
             );
-            return done(MulticastRxNext::Done);
+            return FrameRead::ended(MulticastRxNext::Done, bytes);
         }
         match judged.verdict() {
             Some(crate::sn::RxAdmit::Stale) => {
-                return done(MulticastRxNext::FrameOutOfOrder { reliable, priority })
+                return FrameRead::ended(
+                    MulticastRxNext::FrameOutOfOrder { reliable, priority },
+                    bytes,
+                )
             }
             Some(_) => {}
-            None => return done(MulticastRxNext::Done),
+            None => return FrameRead::ended(MulticastRxNext::Done, bytes),
         }
     }
     let records_at = resume.unwrap_or(payload_at).min(bytes.len());
@@ -838,16 +897,16 @@ where
         on_event,
         stats,
     );
-    // Only a datagram a transport keeps is walked on from where the walk stopped.
-    #[cfg(not(feature = "reassembly"))]
-    let _ = walked;
+    let end = match walked {
+        Ok((read, _)) => records_at.saturating_add(read),
+        Err(_) => bytes.len(),
+    };
     FrameRead {
         next: MulticastRxNext::Done,
+        // Only a datagram a transport keeps is walked on from where the walk stopped.
         #[cfg(feature = "reassembly")]
-        stopped_at: match walked {
-            Ok((read, true)) => Some(records_at.saturating_add(read)),
-            _ => None,
-        },
+        stopped_at: matches!(walked, Ok((_, true))).then_some(end),
+        end,
     }
 }
 
@@ -1213,8 +1272,6 @@ fn reassembling_tail<
         src,
         now_ms,
     } = datagram;
-    // A walk that lends counts a record of a chain only where the counters are kept.
-    let _ = stats;
     match next {
         MulticastRxNext::Done => {}
         MulticastRxNext::FrameOutOfOrder { reliable, priority } => {
@@ -1230,38 +1287,25 @@ fn reassembling_tail<
         }
         MulticastRxNext::Fragment => {
             // A walk that lends stages the fragment from where its datagram lies and lends the
-            // records of a completed chain (`ingest_multicast_fragment_in_place`).
+            // records of a completed chain; one whose own chain a participant must refuse is
+            // dropped whole, as zenoh's decode of a fragment refuses it.
             if LENT {
-                if let Some(Ok((head, payload_at))) =
+                if let Some(Ok(fragment)) =
                     crate::inbound::parse_fragment_in_place(dispatcher.get().chain_rules(), msg)
                 {
-                    let jumped = ingest_multicast_fragment_in_place(
-                        dispatcher,
-                        reasm,
-                        crate::multicast_dispatch::GroupFragment {
-                            src,
-                            reliable: head.reliable,
-                            sn: head.sn,
-                            more: head.more,
-                            priority: head.priority(),
-                            markers: head.markers(),
-                            payload: msg.get(payload_at..).unwrap_or_default(),
-                        },
-                        now_ms,
-                        lets_go,
-                        on_event,
-                        #[cfg(all(feature = "transport-stats", feature = "alloc"))]
-                        &mut |zid: &[u8], record: &crate::network_message::RecordClass<'_>| {
-                            stats.network_record_received(zid, record.priority, &record.class)
-                        },
-                    );
-                    if jumped {
-                        let_go_of_member::<LENT, MAX_PEERS, _, _, _, _>(
+                    if fragment.0.ext_admission() == crate::ext_admit::ExtAdmission::Admissible {
+                        stage_member_fragment::<_, MAX_PEERS, _, _, _, LENT, _>(
                             dispatcher,
-                            src,
-                            MulticastPeerLostReason::ReliableGap,
-                            &mut |idx: usize| reasm.let_go(idx),
+                            reasm,
+                            GroupDatagram {
+                                bytes: msg,
+                                src,
+                                now_ms,
+                            },
+                            fragment,
+                            lets_go,
                             on_event,
+                            stats,
                         );
                     }
                 }
@@ -1288,6 +1332,74 @@ fn reassembling_tail<
             #[cfg(all(feature = "codec-declare", feature = "alloc"))]
             retract_departed::<LENT, MAX_PEERS, _, _, _>(dispatcher, on_event);
         }
+    }
+}
+
+/// A member's `Fragment` whose head was read and admitted by its own chain (its head, and where
+/// its payload starts), staged from where its datagram lies into the member's chains and the
+/// records of a chain it completes lent (`ingest_multicast_fragment_in_place`); with `lets_go`
+/// ([`gap_lets_go`]) a fragment whose reliable channel jumped forward lets its member go, its
+/// chains aborted. `LENT` is the form of the walk that reached it.
+#[cfg(feature = "reassembly")]
+fn stage_member_fragment<
+    F,
+    const MAX_PEERS: usize,
+    M: MemberChains,
+    R,
+    Grow: TableGrowth,
+    const LENT: bool,
+    W: crate::runtime_cell::WordCell,
+>(
+    dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
+    reasm: &mut M,
+    datagram: GroupDatagram<&[u8]>,
+    (head, payload_at): (
+        crate::inbound::FragmentHead<crate::inbound::InPlaceExtChain>,
+        usize,
+    ),
+    lets_go: bool,
+    on_event: &mut F,
+    stats: &R,
+) where
+    F: crate::driver_loop::EventSink + ?Sized,
+    R: MulticastStatsRecorder + ?Sized,
+{
+    let GroupDatagram {
+        bytes: msg,
+        src,
+        now_ms,
+    } = datagram;
+    // A walk that lends counts a record of a chain only where the counters are kept.
+    #[cfg(not(all(feature = "transport-stats", feature = "alloc")))]
+    let _ = stats;
+    let jumped = ingest_multicast_fragment_in_place(
+        dispatcher,
+        reasm,
+        crate::multicast_dispatch::GroupFragment {
+            src,
+            reliable: head.reliable,
+            sn: head.sn,
+            more: head.more,
+            priority: head.priority(),
+            markers: head.markers(),
+            payload: msg.get(payload_at..).unwrap_or_default(),
+        },
+        now_ms,
+        lets_go,
+        on_event,
+        #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+        &mut |zid: &[u8], record: &crate::network_message::RecordClass<'_>| {
+            stats.network_record_received(zid, record.priority, &record.class)
+        },
+    );
+    if jumped {
+        let_go_of_member::<LENT, MAX_PEERS, _, _, _, _>(
+            dispatcher,
+            src,
+            MulticastPeerLostReason::ReliableGap,
+            &mut |idx: usize| reasm.let_go(idx),
+            on_event,
+        );
     }
 }
 
@@ -1467,7 +1579,11 @@ where
     }
 }
 
-/// The walk behind [`dispatch_multicast_inbound_kept`], which lends a group's records.
+/// The walk behind [`dispatch_multicast_inbound_kept`], which lends a group's records: the walk of
+/// a link's datagram (`unit_walk::walk_units`) with each message's head read by a link's reader
+/// (`unit_walk::read_head`), whose `Frame` and `Fragment` arms read the member at `src` and
+/// whose control arm is the group's (a JOIN, a KeepAlive, a Close). A head refused whole ends the
+/// walk: a member has no session to tell.
 #[cfg(feature = "reassembly")]
 fn walk_kept<const MAX_PEERS: usize, M: MemberChains, R, Grow, W: crate::runtime_cell::WordCell>(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
@@ -1482,84 +1598,89 @@ where
     R: MulticastStatsRecorder + ?Sized,
     Grow: TableGrowth,
 {
+    use crate::unit_walk::Head;
     let GroupDatagram { bytes, src, now_ms } = datagram;
     let GroupWalk { resume, may_stop } = walk;
-    let mut at = resume.map_or(0, |resume| resume.message);
-    let mut record = resume.and_then(|resume| resume.record);
-    let mut first = true;
-    while at < bytes.len() {
-        // A walk always moves on: the host is asked only after it was handed something.
-        if !first && may_stop && !on_event.takes_another() {
-            return Some(GroupResume {
-                message: at,
-                record: None,
-            });
-        }
-        first = false;
-        let msg = bytes.get(at..).unwrap_or_default();
-        let read = if msg.first().map(|h| h & 0x1f) == Some(wire_const::T_MID_FRAME) {
-            let read = dispatch_multicast_frame_in_place::<_, _, _, _, MAX_PEERS, true, _>(
-                dispatcher,
-                GroupDatagram {
-                    bytes: msg,
-                    src,
-                    now_ms,
-                },
-                FrameWalk {
-                    resume: record.take(),
-                    may_stop,
-                    lets_go: gap_lets_go(params),
-                },
-                on_event,
-                &mut |idx: usize| reasm.let_go(idx),
-                stats,
-            );
-            if let Some(stopped) = read.stopped_at {
-                return Some(GroupResume {
-                    message: at,
-                    record: Some(stopped),
-                });
-            }
-            MessageRead::unread(read.next)
-        } else {
-            // A member the message drops takes its chains with it, as in the walk of a whole
-            // datagram.
-            dispatch_multicast_message::<_, _, _, _, MAX_PEERS, true, _>(
-                dispatcher,
-                params,
-                GroupDatagram {
-                    bytes: msg,
-                    src,
-                    now_ms,
-                },
-                #[cfg(feature = "alloc")]
-                None,
-                &mut |event: IterationEvent<'_, '_>| on_event.event(event),
-                &mut |idx: usize| reasm.let_go(idx),
-                stats,
-            )
-        };
-        match read.next {
-            MulticastRxNext::Done => at = at.saturating_add(read.step(msg)?),
-            other => {
-                reassembling_tail::<_, MAX_PEERS, _, _, _, true, _>(
-                    dispatcher,
-                    reasm,
-                    GroupDatagram {
-                        bytes: msg,
-                        src,
-                        now_ms,
-                    },
-                    other,
-                    gap_lets_go(params),
-                    on_event,
-                    stats,
-                );
-                return None;
-            }
-        }
-    }
-    None
+    let rules = dispatcher.get().chain_rules();
+    let lets_go = gap_lets_go(params);
+    let from = resume.map(|resume| (resume.message, resume.record));
+    let (_, stop) =
+        crate::unit_walk::walk_units(bytes, from, may_stop, on_event, |msg, record, on_event| {
+            let message = GroupDatagram {
+                bytes: msg,
+                src,
+                now_ms,
+            };
+            let used = match crate::unit_walk::read_head(rules, msg) {
+                Ok(Head::Frame(head, payload_at)) => {
+                    let read = member_frame_in_place::<_, _, _, _, MAX_PEERS, true, _>(
+                        dispatcher,
+                        message,
+                        (head, payload_at),
+                        FrameWalk {
+                            resume: record,
+                            may_stop,
+                            lets_go,
+                        },
+                        on_event,
+                        &mut |idx: usize| reasm.let_go(idx),
+                        stats,
+                    );
+                    if let Some(stopped) = read.stopped_at {
+                        return ((), stopped, true);
+                    }
+                    match read.next {
+                        MulticastRxNext::Done => read.end,
+                        // A frame the SN gate refused clears its channel's chain and ends the walk.
+                        other => {
+                            reassembling_tail::<_, MAX_PEERS, _, _, _, true, _>(
+                                dispatcher, reasm, message, other, lets_go, on_event, stats,
+                            );
+                            msg.len()
+                        }
+                    }
+                }
+                Ok(Head::Fragment(head, payload_at)) => {
+                    stats.transport_message_received();
+                    stage_member_fragment::<_, MAX_PEERS, _, _, _, true, _>(
+                        dispatcher,
+                        reasm,
+                        message,
+                        (head, payload_at),
+                        lets_go,
+                        on_event,
+                        stats,
+                    );
+                    msg.len()
+                }
+                Ok(Head::Control) => {
+                    // A member the message drops takes its chains with it, as in the walk of a
+                    // whole datagram.
+                    let read = dispatch_multicast_message::<_, _, _, _, MAX_PEERS, true, _>(
+                        dispatcher,
+                        params,
+                        message,
+                        #[cfg(feature = "alloc")]
+                        None,
+                        &mut |event: IterationEvent<'_, '_>| on_event.event(event),
+                        &mut |idx: usize| reasm.let_go(idx),
+                        stats,
+                    );
+                    match read.next {
+                        MulticastRxNext::Done => read.step(msg).unwrap_or(msg.len()),
+                        other => {
+                            reassembling_tail::<_, MAX_PEERS, _, _, _, true, _>(
+                                dispatcher, reasm, message, other, lets_go, on_event, stats,
+                            );
+                            msg.len()
+                        }
+                    }
+                }
+                Err(_) => msg.len(),
+            };
+            ((), used, false)
+        });
+    stop.map(|(message, record, _)| GroupResume { message, record })
 }
 
 /// The reassembly-aware multicast sweep tick: reclaim stalled reassembly chains
@@ -2994,6 +3115,163 @@ mod batch_walk_tests {
             );
             assert!(!rows.holds(row, true), "and its buffer with it");
         }
+    }
+    /// The frames a member's datagram `unit` lends on the walk of a datagram the transport keeps,
+    /// counted by the report of each (an empty frame reports one).
+    #[cfg(feature = "reassembly")]
+    fn kept_frames(
+        d: &mut MulticastDispatcher<4>,
+        rows: &mut crate::face_rejoin::MemberRejoin<
+            4,
+            4,
+            4096,
+            crate::chain_staging::HeapStaging<4, 4096>,
+        >,
+        local: &MulticastParams,
+        unit: &[u8],
+    ) -> usize {
+        let mut polls = 0usize;
+        let mut sink = |event: IterationEvent<'_, '_>| {
+            if matches!(event, IterationEvent::Poll(_)) {
+                polls += 1;
+            }
+        };
+        let stopped = walk_group_kept(
+            &mut TableRef::of(d),
+            rows,
+            local,
+            GroupDatagram {
+                bytes: unit,
+                src: PEER,
+                now_ms: 1,
+            },
+            GroupWalk {
+                resume: None,
+                may_stop: false,
+            },
+            &mut sink,
+            &(),
+        );
+        assert_eq!(stopped, None, "a walk that may not stop goes to the end");
+        polls
+    }
+
+    /// The frames a member's datagram `unit` lends on the walk of a whole datagram.
+    #[cfg(feature = "reassembly")]
+    fn whole_frames(d: &mut MulticastDispatcher<4>, local: &MulticastParams, unit: &[u8]) -> usize {
+        let mut polls = 0usize;
+        dispatch_multicast_inbound(
+            d,
+            local,
+            unit,
+            PEER,
+            1,
+            &mut |event| {
+                if matches!(event, IterationEvent::Poll(_)) {
+                    polls += 1;
+                }
+            },
+            &(),
+        );
+        polls
+    }
+
+    /// A member's `Frame` whose own extension chain holds a mandatory entry no reader knows is
+    /// refused whole by both walks of a group's datagram, as zenoh's decode of a frame refuses it,
+    /// and its sequence number is not taken: a frame of the same number is lent after it. The
+    /// controls: the QoS extension, which every reader knows, and an unknown entry that is not
+    /// mandatory are lent. Turned red by a member's walk that reads a frame's head without
+    /// judging its chain (`unit_walk::read_head`, `dispatch_multicast_frame_in_place`).
+    #[test]
+    #[cfg(feature = "reassembly")]
+    fn a_members_frame_whose_own_chain_must_be_refused_is_lent_nothing() {
+        use crate::chain_staging::HeapStaging;
+        use crate::face_rejoin::MemberRejoin;
+
+        /// An empty reliable `Frame` at `sn` whose own chain is `chain`.
+        fn frame_with(sn: u8, chain: &[u8]) -> Vec<u8> {
+            let mut unit = alloc::vec![
+                wire_const::T_MID_FRAME
+                    | wz_codecs::wire_const::FLAG_T_FRAME_R
+                    | wz_codecs::wire_const::FLAG_T_Z,
+                sn,
+            ];
+            unit.extend_from_slice(chain);
+            unit
+        }
+        // The QoS extension at priority Data; a unit extension of id 0xF, not mandatory; the
+        // same, mandatory.
+        const QOS: &[u8] = &[0x31, 0x05];
+        const UNKNOWN: &[u8] = &[0x0F];
+        const UNKNOWN_MANDATORY: &[u8] = &[0x1F];
+
+        let local = params(&[0x11; 4]);
+        let mut d = running::<4>();
+        let mut rows = MemberRejoin::<4, 4, 4096, HeapStaging<4, 4096>>::new(HeapStaging::new());
+        assert_eq!(
+            kept_frames(&mut d, &mut rows, &local, &peer_join(&[0x22; 4])),
+            0
+        );
+        assert!(
+            d.peer_index_by_src(PEER).is_some(),
+            "the JOIN admitted the member"
+        );
+        assert_eq!(
+            kept_frames(&mut d, &mut rows, &local, &frame_with(0, QOS)),
+            1,
+            "CONTROL: a frame carrying the QoS extension is lent"
+        );
+        assert_eq!(
+            kept_frames(&mut d, &mut rows, &local, &frame_with(1, UNKNOWN)),
+            1,
+            "CONTROL: an unknown entry that is not mandatory is stepped over"
+        );
+        assert_eq!(
+            kept_frames(&mut d, &mut rows, &local, &frame_with(2, UNKNOWN_MANDATORY)),
+            0,
+            "the kept walk refuses the frame whole"
+        );
+        assert_eq!(
+            kept_frames(&mut d, &mut rows, &local, &frame_at(2, true)),
+            1,
+            "the refused frame took no sequence number"
+        );
+        assert_eq!(
+            whole_frames(&mut d, &local, &frame_with(3, UNKNOWN_MANDATORY)),
+            0,
+            "the walk of a whole datagram refuses it too"
+        );
+        assert_eq!(whole_frames(&mut d, &local, &frame_at(3, true)), 1);
+    }
+
+    /// Two `Frame`s of one member in one datagram are both lent, by both walks of a group's
+    /// datagram: the records of the first end at the second's header, and the walk reads on from
+    /// there, as a link's walk does and as zenoh's batch walk reads every message of a batch.
+    /// Turned red by a walk that takes a member's frame to end its datagram (`FrameRead::end`).
+    #[test]
+    #[cfg(feature = "reassembly")]
+    fn a_members_two_frames_in_one_datagram_are_both_lent() {
+        use crate::chain_staging::HeapStaging;
+        use crate::face_rejoin::MemberRejoin;
+
+        let local = params(&[0x11; 4]);
+        let mut d = running::<4>();
+        let mut rows = MemberRejoin::<4, 4, 4096, HeapStaging<4, 4096>>::new(HeapStaging::new());
+        kept_frames(&mut d, &mut rows, &local, &peer_join(&[0x22; 4]));
+        let mut two = frame_at(0, true);
+        two.extend_from_slice(&frame_at(1, true));
+        assert_eq!(
+            kept_frames(&mut d, &mut rows, &local, &two),
+            2,
+            "the kept walk lends both"
+        );
+        let mut two = frame_at(2, true);
+        two.extend_from_slice(&frame_at(3, false));
+        assert_eq!(
+            whole_frames(&mut d, &local, &two),
+            2,
+            "the walk of a whole datagram lends both"
+        );
     }
 }
 

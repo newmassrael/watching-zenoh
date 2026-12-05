@@ -26,7 +26,7 @@ use crate::session_actions::{SessionActionsBinding, SessionLinkActions, SESSION_
 use crate::session_fsm_unicast::{
     SessionFsmUnicastActions, SessionFsmUnicastMachine, SessionFsmUnicastPolicy,
 };
-#[cfg(feature = "codec-frame")]
+#[cfg(all(feature = "codec-frame", feature = "transport-lowlatency"))]
 use wz_codecs::wire_const;
 
 /// Count one record the in-place walk lent, by its class read off the record as it was decoded
@@ -1084,17 +1084,7 @@ pub enum DatagramPath {
 /// ([`DatagramPath::Refused`]): the FSM's `framing.error` arm, as both reference
 /// implementations end a batch they cannot read.
 #[cfg(feature = "codec-frame")]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Refused {
-    /// A `Frame` whose head does not decode: the error its decode gave is reported.
-    FrameHead,
-    /// A `Frame` whose own extension chain a participant must refuse.
-    FrameExt,
-    /// A `Fragment` whose head does not decode: the error its decode gave is reported.
-    FragmentHead,
-    /// A `Fragment` whose own extension chain a participant must refuse.
-    FragmentExt,
-}
+pub use crate::unit_walk::Refused;
 
 /// What the reader of a link's datagrams keeps from one datagram to the next
 /// ([`dispatch_datagram`]): where the dispatch of a datagram its link keeps ([`crate::driver_loop::EventSink::holds_datagram`]) stopped, for the
@@ -1421,55 +1411,27 @@ fn dispatch_units<F: crate::driver_loop::EventSink + ?Sized>(
     resume: &mut DatagramResume,
     kept: bool,
     on_event: &mut F,
-    mut unit_at: impl FnMut(&[u8], Option<usize>, &mut F) -> (DatagramPath, usize, bool),
+    unit_at: impl FnMut(&[u8], Option<usize>, &mut F) -> (DatagramPath, usize, bool),
 ) -> DatagramPath {
     // Only a kept datagram has a step to go on from, and only a build with an allocator keeps one.
     #[cfg(feature = "alloc")]
     let from = if kept { resume.at.take() } else { None };
     #[cfg(not(feature = "alloc"))]
     let from: Option<(usize, Option<usize>)> = None;
-    let mut at = from.map_or(0, |(unit, _)| unit);
-    let mut next_record = from.and_then(|(_, record)| record);
-    let mut path = None;
-    // Where the dispatch stopped (the unit, and the record of a `Frame` it stopped in), noted
-    // once after the walk: the host asked for no more before a unit, or a `Frame` stopped before
-    // a record.
-    let mut stop = None;
-    let mut for_buffer = false;
     // A lent datagram is read from its first unit, an empty one too; a kept one that a step read
-    // to its end has nothing left. The host is asked before each unit after the first, so the
-    // question closes the loop and the walk has one call of `unit_at`.
-    if !kept || at < datagram.len() {
-        while let Some(rest) = datagram.get(at..) {
-            let (read_by, used, stopped) = unit_at(rest, next_record.take(), &mut *on_event);
-            path.get_or_insert(read_by);
-            if stopped {
-                stop = Some((at, Some(used)));
-                for_buffer = read_by == DatagramPath::FragmentHeld;
-                break;
-            }
-            if used == 0 {
-                break;
-            }
-            at = at.saturating_add(used);
-            if at >= datagram.len() {
-                break;
-            }
-            if kept && !on_event.takes_another() {
-                stop = Some((at, None));
-                break;
-            }
-        }
-    }
+    // to its end has nothing left.
+    let (path, stop) = crate::unit_walk::walk_units(datagram, from, kept, on_event, unit_at);
+    // Where the dispatch stopped is noted once after the walk, and whether it stopped there for a
+    // fragment that waits for a chain buffer rather than for a host that took no more.
     #[cfg(feature = "alloc")]
-    {
-        resume.for_buffer = for_buffer && stop.is_some();
-        if stop.is_some() {
-            resume.at = stop;
-        }
+    if let Some((at, record, by)) = stop {
+        resume.for_buffer = by == Some(DatagramPath::FragmentHeld);
+        resume.at = Some((at, record));
+    } else {
+        resume.for_buffer = false;
     }
     #[cfg(not(feature = "alloc"))]
-    let _ = (stop, for_buffer, resume);
+    let _ = (stop, resume);
     path.unwrap_or(DatagramPath::InPlace)
 }
 
@@ -2719,41 +2681,25 @@ fn read_unit<R: SessionRuntime, T: TimeSource>(
     unit: &[u8],
     actions: &SessionLinkActions<R, T>,
 ) -> Unit {
-    use crate::ext_admit::ExtAdmission;
-    let id = unit.first().map(|header| header & 0x1F);
+    use crate::unit_walk::Head;
     // The lean transport frames nothing (zenoh's lean receive, `codec/transport/mod.rs`): a unit
     // is a bare network message batch, or a KeepAlive or a Close, whose wire form is the same in
     // both modes and which the control arm reads as on any session. An empty unit is no batch.
     #[cfg(feature = "transport-lowlatency")]
     if actions.is_lowlatency() && actions.is_established() {
-        return match id {
+        return match unit.first().map(|header| header & 0x1F) {
             None | Some(wire_const::T_MID_KEEP_ALIVE) => Unit::Control,
             #[cfg(feature = "codec-close")]
             Some(wire_const::T_MID_CLOSE) => Unit::Control,
             Some(_) => Unit::Lean,
         };
     }
-    match id {
-        Some(wire_const::T_MID_FRAME) => {
-            match crate::inbound::frame_head_in_place(actions.chain_rules(), unit) {
-                Err(error) => Unit::Refused(Refused::FrameHead, Some(error)),
-                Ok((head, payload_at)) => match head.ext_admission() {
-                    ExtAdmission::Admissible => Unit::Frame(head, payload_at),
-                    _ => Unit::Refused(Refused::FrameExt, None),
-                },
-            }
-        }
+    match crate::unit_walk::read_head(actions.chain_rules(), unit) {
+        Ok(Head::Frame(head, payload_at)) => Unit::Frame(head, payload_at),
         #[cfg(feature = "reassembly")]
-        Some(wire_const::T_MID_FRAGMENT) => {
-            match crate::inbound::fragment_head_in_place(actions.chain_rules(), unit) {
-                Err(error) => Unit::Refused(Refused::FragmentHead, Some(error)),
-                Ok((head, payload_at)) => match head.ext_admission() {
-                    ExtAdmission::Admissible => Unit::Fragment(head, payload_at),
-                    _ => Unit::Refused(Refused::FragmentExt, None),
-                },
-            }
-        }
-        _ => Unit::Control,
+        Ok(Head::Fragment(head, payload_at)) => Unit::Fragment(head, payload_at),
+        Ok(Head::Control) => Unit::Control,
+        Err((refused, error)) => Unit::Refused(refused, error),
     }
 }
 
