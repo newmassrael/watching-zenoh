@@ -402,6 +402,8 @@ impl Deliveries {
     }
 
     /// Something a wait may be waiting on has been let go of, with no lock of the session held.
+    // Out of line: each place a row or a job is let go of inlined the gate's lock and the wake.
+    #[inline(never)]
     pub(super) fn tell_let_go(&self) {
         let _gate = self.let_go.gate.lock();
         self.let_go.told.notify_all();
