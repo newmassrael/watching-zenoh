@@ -9,12 +9,12 @@ to resolve; the honest pair is this sentence and `no register item` above.
 
 ## The defect
 
-`.githooks/pre-push` has two regions. Everything up to the policy boundary
-(`if [[ "${WZ_PREPUSH_EXTENDED:-0}" != "1" ]]; then ... exit 0`) runs on EVERY
-push; everything after it runs only when a person sets `WZ_PREPUSH_EXTENDED=1`.
+`.githooks/pre-push` had two regions. Everything up to the policy boundary
+(`if [[ "${WZ_PREPUSH_EXTENDED:-0}" != "1" ]]; then ... exit 0`) ran on EVERY
+push; everything after it ran only when a person set `WZ_PREPUSH_EXTENDED=1`.
 The owner's 2026-09-23 instruction put the boundary directly after gate 2c, so
-the ~90 gates the hook is known for -- the 87-entry round-fed array, the
-upstream-citation gate, the changed-crate tests -- are all BELOW it.
+the ~90 gates the hook was known for -- the 87-entry round-fed array, the
+upstream-citation gate, the changed-crate tests -- were all BELOW it.
 
 Nothing said so in a form that could fail. `round_fed_gate_reach.py` grades
 which gates the hook NAMES, and its own text records that it checks reach "in
@@ -29,27 +29,27 @@ that a local run takes seconds to answer.
 
 ## What this holds
 
-A short table of the checks that MUST sit above the boundary, each with the
-seconds it was measured at and the incident that put it there; and a short
-table of checks that deliberately stay hosted, each with the reason, so that a
-deferral is a written decision rather than a silence. Both tables are printed on
-every run. The check is textual on purpose, over the hook's own code lines (a
-comment does not run), with a backslash-continued command read as one line:
+A short table of the checks that MUST run on every push, each with the seconds
+it was measured at and the incident that put it there; and a short table of
+checks that deliberately stay hosted, each with the reason, so that a deferral
+is a written decision rather than a silence. Both tables are printed on every
+run. The check is textual on purpose, over the hook's own code lines (a comment
+does not run), with a backslash-continued command read as one line:
 
-  * a REQUIRED check absent from the default region is a finding, and one that
-    appears only AFTER the boundary is named as the shape this gate exists for;
-  * a default-region run of a DEFERRED check is a finding too -- a deferral the
-    hook has quietly stopped honouring is a stale claim about cost;
-  * a default-region run of `guarded_count_gate.py` without `--count-only` or
+  * a REQUIRED check absent from the hook is a finding;
+  * a switch of a local sweep (`WZ_PREPUSH_...`) on a code line is a finding:
+    it is the shape this gate was written against, a check the hook names and
+    no ordinary push runs;
+  * a run of a DEFERRED check is a finding too -- a deferral the hook has
+    quietly stopped honouring is a stale claim about cost;
+  * a run of `guarded_count_gate.py` without `--count-only` or
     `--cached-only` is a finding: its full run builds one cargo target per guard
     it reaches, and a single cold guard measured 473s. The ordinary push runs it
     with `--cached-only` (item 898), and that row must keep its exit status: a
     line ending `|| true` is a report, not a check, and is a finding too;
   * an `echo`/`printf` line that merely NAMES a command does not run it (it
     neither satisfies a required row nor trips a forbidden one), the same way a
-    comment does not; one that chains another command is read as code;
-  * a hook with no boundary, or two, is a finding: the split is the subject, so
-    a scanner that found none has agreed with nothing.
+    comment does not; one that chains another command is read as code.
 
 ## 2026-10-27: only the checks that refuse often
 
@@ -69,8 +69,11 @@ The owner's 2026-12-05 decision bounds local verification and a landing to five
 minutes each and gives every other check to hosted CI, run on each push to main,
 a red there paid as a round of its own. The citation form, the doc-link lane C0d,
 the cached count guards, the claim-scoped cross-impl audit and the previous run's
-verdict moved below the boundary and are DEFERRED rows; the required rows left are
-the home-path range of the pushed commits and main's one writer. The count gate's
+verdict left the ordinary push and are DEFERRED rows; the required rows left are
+the home-path range of the pushed commits and main's one writer. The opt-in sweep
+that ran below the policy boundary went with them, as a second copy of hosted CI,
+so the whole hook is what a push runs and a switch that brings a sweep back is
+red. The count gate's
 build-free modes stay held (`FORBIDDEN_UNLESS`) for the day a row brings it back.
 
 Each deferred row, and each check the pre-commit hook gave up on that date,
@@ -84,8 +87,8 @@ the local hooks is left unrun.
 
 That the listed checks are sufficient. They are the ones with a measured cost
 under a minute whose absence cost a hosted run. A check that is not listed is
-not thereby deferred; it is simply unlisted, and `round_fed_gate_reach.py`
-still grades it in the extended sweep.
+not thereby deferred; it is simply unlisted, and hosted CI runs it
+(`round_fed_gate_reach.py`, `script_exercise_census.py`).
 
 Usage:
     python3 scripts/lib/hook_default_region_gate.py            # grade the real hook
@@ -106,10 +109,9 @@ from runci_plan import HOSTED_WORKFLOWS
 REPO_ROOT = Path(__file__).resolve().parents[2]
 HOOK_REL = ".githooks/pre-push"
 
-#: The line that ends the ordinary push. Matched on the code line, not a
-#: comment, and required to be unique: two of them would make "before the
-#: boundary" mean two things.
-BOUNDARY = re.compile(r'^\s*if \[\[ "\$\{WZ_PREPUSH_EXTENDED:-0\}" != "1" \]\]; then\s*$')
+#: A switch of a local sweep, read on a code line: the policy boundary the hook had
+#: until 2026-12-05 was `if [[ "${WZ_PREPUSH_EXTENDED:-0}" != "1" ]]; then ... exit 0`.
+OPT_IN = re.compile(r"\bWZ_PREPUSH_[A-Z_]+\b")
 
 #: A command whose exit status is thrown away.
 DISCARDS_RC = re.compile(r"\|\|\s*(true|:)(\s|;|$)")
@@ -167,8 +169,7 @@ REQUIRED: tuple[Required, ...] = (
 _SELDOM = (
     "owner decision 2026-10-27: the push hook keeps only the checks that refuse "
     "often, and this one is named by at most five rows of "
-    "docs/hosted-red-acks.md; hosted Layer C0 runs it, and the hook's extended "
-    "sweep (gate 2c2x) runs it locally"
+    "docs/hosted-red-acks.md; hosted CI runs it"
 )
 
 #: The reason shared by the rows the owner's 2026-12-05 decision moved off the
@@ -177,7 +178,7 @@ _HOSTED = (
     "owner decision 2026-12-05: local verification and a landing each finish "
     "within five minutes, and every check but the publication, pin and SSOT "
     "gates is judged by hosted CI on each push to main, a red there paid as a "
-    "round of its own; the hook's extended sweep still runs it locally"
+    "round of its own"
 )
 
 DEFERRED: tuple[Deferred, ...] = (
@@ -218,8 +219,8 @@ DEFERRED: tuple[Deferred, ...] = (
     Deferred(
         "scripts/lib/hook_default_region_gate.py",
         "this gate grades the hook's TEXT, so only a change to the hook can move "
-        "its verdict; hosted Layer C0 runs it on every push, and the hook's "
-        "extended sweep runs it locally (owner decision 2026-10-27)",
+        "its verdict; hosted Layer C0 runs it on every push (owner decision "
+        "2026-10-27)",
         "C0",
         "hook_default_region_gate.py",
     ),
@@ -309,54 +310,32 @@ def _is_inert_message(text: str) -> bool:
     return bool(_MESSAGE.match(text.strip())) and not _CHAINS.search(text)
 
 
-def split_regions(
-    lines: list[tuple[int, str]]
-) -> tuple[list[tuple[int, str]], list[tuple[int, str]], list[str]]:
-    """`(default, extended, problems)` around the single policy boundary."""
-    hits = [i for i, (_, text) in enumerate(lines) if BOUNDARY.match(text)]
-    if len(hits) != 1:
-        return (
-            [],
-            [],
-            [
-                f"the hook has {len(hits)} policy boundary line(s) matching "
-                f"`if [[ \"${{WZ_PREPUSH_EXTENDED:-0}}\" != \"1\" ]]; then`, "
-                "wanted exactly 1: the split between an ordinary push and the "
-                "extended sweep is this gate's subject, so a hook it cannot "
-                "split has not been graded"
-            ],
-        )
-    return lines[: hits[0]], lines[hits[0] :], []
-
-
 def grade(src: str) -> list[str]:
     """Every finding for a hook's text; empty means it holds."""
-    default, extended, problems = split_regions(code_lines(src))
-    if problems:
-        return problems
-    if not default:
-        return ["the default region is empty: nothing runs on an ordinary push"]
+    lines = code_lines(src)
+    if not lines:
+        return ["the hook has no code: nothing runs on a push"]
     findings: list[str] = []
+    for no, text in lines:
+        switch = OPT_IN.search(text)
+        if switch:
+            findings.append(
+                f"line {no}: `{switch.group(0)}` switches on a local sweep, the region "
+                "the owner decision of 2026-12-05 deleted: a check that is not a row "
+                "here runs on hosted CI, and a copy of it behind a switch is one no "
+                "ordinary push runs"
+            )
 
-    def on_one_line(region: list[tuple[int, str]], needles: tuple[str, ...]) -> bool:
-        return any(all(n in text for n in needles) for _, text in region)
+    def on_one_line(needles: tuple[str, ...]) -> bool:
+        return any(all(n in text for n in needles) for _, text in lines)
 
     for req in REQUIRED:
-        if on_one_line(default, req.needles):
-            continue
-        what = " ".join(req.needles)
-        if on_one_line(extended, req.needles):
-            findings.append(
-                f"`{what}` runs only AFTER the policy boundary, i.e. only when "
-                "WZ_PREPUSH_EXTENDED=1 is set. That is the shape that let seven "
-                "hosted runs go red: the hook names the check and no ordinary "
-                f"push runs it. ({req.why})"
-            )
-        else:
+        if not on_one_line(req.needles):
+            what = " ".join(req.needles)
             findings.append(f"`{what}` is not in the hook at all. ({req.why})")
 
     for d in DEFERRED:
-        if on_one_line(default, (d.needle,)):
+        if on_one_line((d.needle,)):
             findings.append(
                 f"`{d.needle}` runs on an ordinary push, but this gate records "
                 f"it as deferred: {d.why}. Either the deferral is stale or the "
@@ -364,7 +343,7 @@ def grade(src: str) -> list[str]:
             )
 
     for needle, companions, why in FORBIDDEN_UNLESS:
-        for no, text in default:
+        for no, text in lines:
             if needle in text and not any(c in text for c in companions):
                 findings.append(
                     f"line {no}: `{needle}` runs on an ordinary push without "
@@ -375,7 +354,7 @@ def grade(src: str) -> list[str]:
     for req in REQUIRED:
         if not req.judges:
             continue
-        for no, text in default:
+        for no, text in lines:
             if all(n in text for n in req.needles) and DISCARDS_RC.search(text):
                 findings.append(
                     f"line {no}: `{' '.join(req.needles)}` has its exit status "
@@ -441,7 +420,7 @@ def hosted_count() -> int:
 
 
 def report() -> None:
-    print("hook-default-region: checks an ORDINARY push (no WZ_PREPUSH_EXTENDED) must run")
+    print("hook-default-region: checks every push must run")
     for r in REQUIRED:
         print(f"  RUNS      {' '.join(r.needles):<62} {r.seconds}s")
     for d in DEFERRED:
@@ -470,22 +449,23 @@ def check(root: Path) -> int:
     if findings:
         return 1
     print(
-        f"hook-default-region: OK -- {len(REQUIRED)} check(s) sit above the policy "
-        f"boundary of {HOOK_REL}, {len(DEFERRED)} deferral(s) are still deferred, "
+        f"hook-default-region: OK -- {len(REQUIRED)} check(s) run on every push "
+        f"through {HOOK_REL}, {len(DEFERRED)} deferral(s) are still deferred, "
         f"{hosted_count()} check(s) left to hosted lanes run there"
     )
     return 0
 
 
-def _fixture_hook(default_cmds: list[str], extended_cmds: list[str], boundary: int = 1) -> str:
-    """A hook-shaped text: `default_cmds`, the boundary, `extended_cmds`."""
-    parts = ["#!/usr/bin/env bash", "set -euo pipefail", *default_cmds]
-    parts += [
-        'if [[ "${WZ_PREPUSH_EXTENDED:-0}" != "1" ]]; then',
-        "    exit 0",
-        "fi",
-    ] * boundary
-    parts += extended_cmds
+def _fixture_hook(cmds: list[str], swept: list[str] | None = None) -> str:
+    """A hook-shaped text: `cmds`, then `swept` behind the old switch of a local sweep."""
+    parts = ["#!/usr/bin/env bash", "set -euo pipefail", *cmds]
+    if swept is not None:
+        parts += [
+            'if [[ "${WZ_PREPUSH_EXTENDED:-0}" != "1" ]]; then',
+            "    exit 0",
+            "fi",
+            *swept,
+        ]
     return "\n".join(parts) + "\n"
 
 
@@ -585,47 +565,48 @@ def _hosted_rows() -> list[tuple[str, tuple[str, list[str]], str, int, str]]:
 def selftest() -> int:
     failures: list[str] = []
     every = _every_required()
-    moved = 1  # index of a row to push below the boundary; any row will do
+    moved = 1  # index of a row to take out of the hook; any row will do
     rows: list[tuple[str, str, int, str]] = [
-        ("every required check above the boundary", _fixture_hook(every, []), 0, ""),
+        ("every required check in the hook", _fixture_hook(every), 0, ""),
         (
             "the same checks, one command wrapped across lines by a backslash",
-            _fixture_hook(
-                [every[0], every[1] + " \\", "    --extra-flag", *every[2:]], []
-            ),
+            _fixture_hook([every[0], every[1] + " \\", "    --extra-flag", *every[2:]]),
             0,
             "",
         ),
         (
-            "a check named only in the extended sweep: the 2026-10-09 shape",
+            "a check named only behind the switch of a local sweep: the 2026-10-09 shape",
             _fixture_hook(every[:moved] + every[moved + 1 :], [every[moved]]),
             1,
-            "AFTER the policy boundary",
+            "switches on a local sweep",
+        ),
+        (
+            "a local sweep switched on after every required check",
+            _fixture_hook(every, ["bash scripts/run-ci.sh --layer C0"]),
+            1,
+            "`WZ_PREPUSH_EXTENDED` switches on a local sweep",
         ),
         (
             "a check absent from the hook altogether",
-            _fixture_hook(every[:moved] + every[moved + 1 :], []),
+            _fixture_hook(every[:moved] + every[moved + 1 :]),
             1,
             "not in the hook at all",
         ),
         (
-            "a check present only as a comment above the boundary",
-            _fixture_hook(["# " + every[moved], *every[:moved], *every[moved + 1 :]], []),
+            "a check present only as a comment",
+            _fixture_hook(["# " + every[moved], *every[:moved], *every[moved + 1 :]]),
             1,
             "not in the hook at all",
         ),
-        ("a hook with no policy boundary", "\n".join(every) + "\n", 1, "0 policy boundary"),
         (
-            "a hook with two policy boundaries",
-            _fixture_hook(every, [], boundary=2),
-            1,
-            "2 policy boundary",
+            "a switch of a local sweep named only in a message is not one",
+            _fixture_hook([*every, 'echo "the sweep was WZ_PREPUSH_EXTENDED=1"']),
+            0,
+            "",
         ),
         (
             "the count gate run in full on an ordinary push",
-            _fixture_hook(
-                [*every, "python3 scripts/lib/guarded_count_gate.py --range a..b"], []
-            ),
+            _fixture_hook([*every, "python3 scripts/lib/guarded_count_gate.py --range a..b"]),
             1,
             "without `--count-only`",
         ),
@@ -636,17 +617,13 @@ def selftest() -> int:
                     *every,
                     "python3 scripts/lib/guarded_count_gate.py --range a..b --cached-only",
                 ],
-                [],
             ),
             1,
             "records it as deferred",
         ),
         (
             "the count gate spelled without a build-free flag but with --range only",
-            _fixture_hook(
-                [*every, "python3 scripts/lib/guarded_count_gate.py --range a..b"],
-                [],
-            ),
+            _fixture_hook([*every, "python3 scripts/lib/guarded_count_gate.py --range a..b"]),
             1,
             "without `--count-only` or `--cached-only`",
         ),
@@ -658,7 +635,6 @@ def selftest() -> int:
                     'echo "measure now: python3 scripts/lib/guarded_count_gate.py '
                     '--range a..b"',
                 ],
-                [],
             ),
             0,
             "",
@@ -671,7 +647,6 @@ def selftest() -> int:
                     f'echo "run {every[moved]} some time"',
                     *every[moved + 1 :],
                 ],
-                [],
             ),
             1,
             "not in the hook at all",
@@ -679,8 +654,7 @@ def selftest() -> int:
         (
             "an echo piped into the count gate is code, and is read as code",
             _fixture_hook(
-                [*every, 'echo x | python3 scripts/lib/guarded_count_gate.py --range a..b'],
-                [],
+                [*every, "echo x | python3 scripts/lib/guarded_count_gate.py --range a..b"]
             ),
             1,
             "without `--count-only` or `--cached-only`",
@@ -692,14 +666,13 @@ def selftest() -> int:
                     *[c for c in every if "wz_home_path_range" not in c],
                     "if ! wz_home_path_range 'pre-push' \"$range\" || true; then",
                 ],
-                [],
             ),
             1,
             "exit status discarded",
         ),
         (
             "a deferred check that has crept into the ordinary push",
-            _fixture_hook([*every, "bash scripts/run-ci.sh --layer U"], []),
+            _fixture_hook([*every, "bash scripts/run-ci.sh --layer U"]),
             1,
             "records it as deferred",
         ),
@@ -733,11 +706,11 @@ def selftest() -> int:
         return 1
     print(
         "hook-default-region: selftest passed -- a hook holding every row is green "
-        "(also with a command wrapped by a backslash); a row only below the "
-        "boundary, absent, or only in a comment is red and the first is named "
-        "as the extended-only shape; no boundary and two boundaries are red; "
+        "(also with a command wrapped by a backslash); a row only behind the "
+        "switch of a local sweep, absent, or only in a comment is red, and so is "
+        "a switch of a local sweep on any code line; "
         "the count gate without --count-only/--cached-only, a judging row with "
-        "its exit status discarded, and a deferred check in the ordinary region, "
+        "its exit status discarded, and a deferred check in the hook, "
         "the count gate's build-free spelling among them, are red; "
         "an echo naming a command neither satisfies nor trips a row; a check "
         "left to a hosted lane that is unregistered, unwired or does not run it, "

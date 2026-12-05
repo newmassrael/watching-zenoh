@@ -72,14 +72,8 @@ as worktree wherever it appears.
 ## Why the population is `pre-commit` and not both hooks
 
 `pre-push` asks a related question -- the pushed commits versus the checkout --
-and it is NOT the same question, established by READING all nineteen of its
-gates rather than pattern-matching them: most grade the CHECKOUT after selecting
-from the range (gate 3 picks changed crates out of `$diff_base..$local_sha` and
-then runs `cargo test` on the working tree), and gate 2c grades no file surface
-at all -- it reads the PREVIOUS hosted run's verdict. Declaring nineteen gates
-from a heuristic, inside a gate whose subject is declarations that do not match
-what they describe, would be the defect wearing the repair's clothes. That half
-is filed as its own register item with this reading attached.
+and it is NOT the same question; `hook_gate_boundary_gate.py` holds its gates'
+own `# grades:` vocabulary (pushed-range, worktree, not-a-file).
 """
 
 from __future__ import annotations
@@ -118,11 +112,6 @@ WORKTREE_CMD = (
     # The formatter as a command, not a file named after it: Check 2 asks the INDEX
     # for `rustfmt.toml` paths, and that query read as rustfmt over the checkout.
     re.compile(r"\brustfmt(?![\w.-])"),
-    # R3013 — Layer L resolves every committed Cargo.lock with `cargo metadata`,
-    # which reads the manifests and locks of the CHECKOUT and has no index mode.
-    # pre-commit Check 7 is the commit-time caller; a worktree declaration over
-    # this command is a true one.
-    re.compile(r"run-ci\.sh\s+--layer\s+L\b"),
 )
 
 
@@ -286,12 +275,6 @@ _CASES = [
      _sec("Check 1", "worktree", _FMT_TREE)),
     ("worktree declared with nothing to refute it", False,
      _sec("Check 1", "worktree", "echo hi\n")),
-    # R3013 — the lock-resolution layer reads the checkout, and only that layer:
-    # another layer's name does not count.
-    ("worktree declared over the lockfile layer", True,
-     _sec("Check 1", "worktree", "lock_out=\"$(bash scripts/run-ci.sh --layer L 2>&1)\"\n")),
-    ("worktree declared over a layer that is not the lockfile one", False,
-     _sec("Check 1", "worktree", "lock_out=\"$(bash scripts/run-ci.sh --layer M 2>&1)\"\n")),
     ("worktree declared over the store's validator door", True,
      _sec("Check 1", "worktree", "exec python3 -I scripts/lib/validate_once.py\n")),
     ("worktree declared over rustfmt on a checkout file", True,

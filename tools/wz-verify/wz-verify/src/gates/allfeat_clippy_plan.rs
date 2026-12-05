@@ -75,7 +75,7 @@ Usage:
                                                          line per configuration of shard I, the
                                                          target arguments first
     allfeat_clippy_plan.py --check                       the whole plan's refusals, one line
-                                                         when there are none (pre-push gate 2z)
+                                                         when there are none (Layer C0)
     allfeat_clippy_plan.py --selftest
 Exit: 0 printed; 1 usage or the workspace could not be read; 2 a manifest's sets or the cost
 table are wrong.

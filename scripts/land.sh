@@ -29,11 +29,8 @@
 #      (`docs/rounds/pending/`, `round_descriptor.py write`), checks it the way the
 #      append would (`file-round.sh --check`) and commits it; an item the queue
 #      returns keeps that commit, and `bash scripts/land.sh` alone lands it again;
-#   3. with `WZ_PREPUSH_EXTENDED=1`, runs the hook's extended local sweep over
-#      `origin/main..HEAD` first, as a branch push is judged; it only adds a local
-#      refusal, the item's verdict is the integrator's;
-#   4. submits HEAD with `bx --land` and waits for its end;
-#   5. once it landed, moves the branch onto `origin/main`, which holds the
+#   3. submits HEAD with `bx --land` and waits for its end;
+#   4. once it landed, moves the branch onto `origin/main`, which holds the
 #      landed commits and the round the integrator filed.
 #
 # It never pushes `main`, and it passes nothing that turns a hook off.
@@ -57,10 +54,9 @@
 # The arguments after `--` are `scripts/append-round.sh`'s own, without
 # `--entry-id`: the number is the store's on the tree the item lands on.
 #
-# Acknowledging a red hosted run is a row in docs/hosted-red-acks.md in a commit of the
-# item (the previous-run gate reads it from the range being pushed), not an option of
-# this script, because the integrator that judges the item never sees this process's
-# environment.
+# A red hosted run holds no item back (owner decision 2026-12-05); it is paid as a round
+# of its own. No option of this script acknowledges one, because the integrator that
+# judges the item never sees this process's environment.
 #
 # `bx` is the one on PATH, else `~/.local/bin/bx`.
 #
@@ -88,7 +84,7 @@ while [[ $# -gt 0 ]]; do
         shift
         ;;
     --ack-red | --round)
-        echo "land: $1 is gone (see the header of scripts/land.sh): acknowledge a red run with a row in docs/hosted-red-acks.md in a commit of this item" >&2
+        echo "land: $1 is gone (see the header of scripts/land.sh): a red hosted run holds no item back and is paid as a round of its own" >&2
         exit 2
         ;;
     --)
@@ -142,20 +138,6 @@ if [[ ${#ledger_args[@]} -gt 0 ]]; then
     if ! printf '%s\n' "docs: Carry the ledger round of this landing" \
         | git commit -q -F - -- "$descriptor"; then
         echo "land: the commit of the round descriptor was refused; $descriptor is staged" >&2
-        exit 1
-    fi
-fi
-
-if [[ "${WZ_PREPUSH_EXTENDED:-0}" == "1" ]]; then
-    # The hook's own sweep, asked as a branch push of this range would ask it. Gate 0p
-    # grades only a push to main, which is the integrator's; everything else the hook
-    # grades is the same.
-    precheck="$(git rev-parse --path-format=absolute --git-path "wz-land-precheck-$$")"
-    trap 'rm -f -- "$precheck"' EXIT
-    printf 'HEAD %s refs/heads/wz-land-precheck %s\n' \
-        "$(git rev-parse HEAD)" "$(git rev-parse origin/main)" >"$precheck"
-    if ! git hook run --to-stdin="$precheck" pre-push -- origin "$(git remote get-url origin)"; then
-        echo "land: the extended local sweep refused this item; nothing was submitted" >&2
         exit 1
     fi
 fi

@@ -4,7 +4,7 @@
 //! `store-reason-citations`: the upstream claims in the atomic store's live atom reasons are
 //! held to the pin the way the tree's own claims are.
 //!
-//! The gate the pre-push extended sweep and Layer Z of `scripts/run-ci.sh` run, as
+//! The gate Layer Z of `scripts/run-ci.sh` runs, as
 //! `scripts/wz-verify.sh store_reason_citation_gate`. It is the port of the script of the same
 //! name, whose output it gave byte for byte; that script is deleted, and the rule and the budgets
 //! are this file's. The reasons are classified by the upstream citation

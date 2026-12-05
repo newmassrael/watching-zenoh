@@ -1018,11 +1018,10 @@ fn a_put_on_a_group_is_written_under_the_sessions_lock_in_the_one_lock_form() {
     SessionDrive::close(&*member);
 }
 
-/// An operation reaches each group through the group row's send place its hold keeps: a member
-/// that declares a subscriber tells its group through that place. Turned red by an operation's
-/// hold that keeps no group row's place (`KeptSend::keep`, `KeptSend::group_for`), or a group's
-/// arm that reaches the group's transmit state through its join and not through its row
-/// (`through_group`).
+/// An operation reaches each group through the group row's send place: a member that declares a
+/// subscriber tells its group through that place. Turned red by a plan's leg to a group's row
+/// that is not written (`CoopEngine::write_group_leg`), or a group's arm that reaches the group's
+/// transmit state through its join and not through its row (`Legs::tell_group`).
 #[test]
 fn an_operation_tells_the_group_through_the_group_rows_send_place() {
     let network = Arc::new(Network::default());
@@ -1032,6 +1031,49 @@ fn an_operation_tells_the_group_through_the_group_rows_send_place() {
     assert!(
         member.groups_told() > told,
         "the subscriber's declaration reached the group through its row's send place"
+    );
+    SessionDrive::close(&*member);
+}
+
+/// A declaration is decided while another thread holds the group's row's send place: the operation
+/// holds no row's place across its decision, so it lets the session go and waits for the row's
+/// place only to write its leg to the group, which is told once that place is let go of. The
+/// CONTROL is that the group is told nothing while its place is held. Turned red by a decision
+/// that holds the groups' rows' places before the session's lock, which waits for the place before
+/// it decides and so never waits to write.
+#[cfg(all(feature = "std", wz_plans))]
+#[test]
+fn a_declaration_decided_while_the_groups_place_is_held_is_written_once_it_is_let_go() {
+    let network = Arc::new(Network::default());
+    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    let told = member.groups_told();
+    let waits = member.takes.plan_place_waits.load(Ordering::SeqCst);
+    std::thread::scope(|scope| {
+        let mut declaring = None;
+        let held = member.holding_the_group_place(|| {
+            declaring = Some(scope.spawn(|| subscribe(&member, "demo/group/held")));
+            eventually("the leg's writer to wait for the group's place", || {
+                member.takes.plan_place_waits.load(Ordering::SeqCst) > waits
+            });
+            assert!(
+                member.session_is_free(),
+                "the decision let the session go before its write"
+            );
+            assert_eq!(
+                member.groups_told(),
+                told,
+                "CONTROL: the group is told nothing while its place is held"
+            );
+        });
+        assert!(held.is_some(), "the group's row holds its send part");
+        let _heard = declaring
+            .expect("the declaration began")
+            .join()
+            .expect("the declaration returns once the group's place is free");
+    });
+    assert!(
+        member.groups_told() > told,
+        "the group is told the declaration once its place is let go of"
     );
     SessionDrive::close(&*member);
 }

@@ -1,0 +1,459 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+//! What a build of a package as another package's dependency compiles of a Rust source
+//! (`scripts/lib/lane_graph.py`'s `rust_scan`): the text without the items `#[cfg(test)]`
+//! keeps out of every build but the package's own tests, the `mod` declarations on each side,
+//! and the string literals, which name the files a source includes or reads.
+//!
+//! The text is read as rustc tokenizes it as far as this needs: comments (nested block comments
+//! too), strings, raw strings, character literals and lifetimes are units, so no brace or `#` in
+//! one of them is read as code. Of the identifiers only those the reading below spells are kept
+//! (`tokens`), which keeps the Python reader's work per file small. An item is test-only when its `cfg` is `test` or an `all(..)`
+//! with `test` as one argument. An attribute inside a macro's tokens is never read: a macro
+//! defined here expands in its caller, where `test` may hold.
+
+use sha2::{Digest as _, Sha256};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Punct,
+    Ident,
+    Str,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Tok<'t> {
+    kind: Kind,
+    value: &'t str,
+    start: usize,
+}
+
+impl Tok<'_> {
+    fn is(&self, kind: Kind, value: &str) -> bool {
+        self.kind == kind && self.value == value
+    }
+
+    fn opens(&self) -> bool {
+        self.kind == Kind::Punct && matches!(self.value, "(" | "{" | "[")
+    }
+
+    fn closes(&self) -> bool {
+        self.kind == Kind::Punct && matches!(self.value, ")" | "}" | "]")
+    }
+}
+
+/// What one source holds for a build that is not its package's test build.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RustScan {
+    /// sha256 of the text without its test-only items; none when it has none
+    pub free: Option<String>,
+    /// `(name, #[path] literal)` of each `mod name;` that is a test-only item
+    pub test_mods: Vec<TestMod>,
+    /// the name of each `mod name;` outside the test-only items
+    pub mods: Vec<String>,
+    /// the string literals outside the test-only items
+    pub kept_strings: Vec<String>,
+    /// every string literal
+    pub strings: Vec<String>,
+}
+
+/// After the opening quote at `pos`: the end of the string (after its closing quote), or none
+/// when it is not closed.
+pub(crate) fn string_end(bytes: &[u8], pos: usize) -> Option<usize> {
+    let mut i = pos;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => return Some(i + 1),
+            b'\\' if i + 1 >= bytes.len() => return None,
+            b'\\' => i += 2,
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+/// The end of the character literal whose quote is at `q`, or none when the quote opens a
+/// lifetime or a label.
+fn char_end(text: &str, q: usize) -> Option<usize> {
+    let rest = &text[q + 1..];
+    let b = rest.as_bytes();
+    let close = |at: usize| (b.get(at) == Some(&b'\'')).then_some(q + 2 + at);
+    if b.first() == Some(&b'\\') {
+        if b.get(1) == Some(&b'x')
+            && b.len() > 3
+            && b[2].is_ascii_hexdigit()
+            && b[3].is_ascii_hexdigit()
+        {
+            if let Some(end) = close(4) {
+                return Some(end);
+            }
+        }
+        if b.get(1) == Some(&b'u') && b.get(2) == Some(&b'{') {
+            let mut i = 3;
+            while i < b.len() && (b[i].is_ascii_hexdigit() || b[i] == b'_') {
+                i += 1;
+            }
+            if b.get(i) == Some(&b'}') {
+                if let Some(end) = close(i + 1) {
+                    return Some(end);
+                }
+            }
+        }
+        let c = rest[1..].chars().next()?;
+        if c == '\n' {
+            return None;
+        }
+        return close(1 + c.len_utf8());
+    }
+    let c = rest.chars().next()?;
+    if matches!(c, '\'' | '\\' | '\n') {
+        return None;
+    }
+    close(c.len_utf8())
+}
+
+/// The words a test-only `cfg`, a `#[path]` and a `mod` declaration are made of; every other
+/// identifier is read only where it names a macro.
+const KEEP: [&str; 6] = ["cfg", "test", "all", "pub", "path", "macro_rules"];
+
+fn ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn ident_start(b: u8) -> bool {
+    b.is_ascii_alphabetic() || b == b'_'
+}
+
+fn word_end(bytes: &[u8], from: usize) -> usize {
+    let mut j = from;
+    while j < bytes.len() && ident_byte(bytes[j]) {
+        j += 1;
+    }
+    j
+}
+
+fn skip_space(bytes: &[u8], from: usize) -> usize {
+    let mut j = from;
+    while j < bytes.len() && matches!(bytes[j], b' ' | b'\t' | b'\r' | b'\n') {
+        j += 1;
+    }
+    j
+}
+
+/// At a raw string's prefix (`r`, `br`, `cr`): the index of its opening quote and the number
+/// of its `#`s.
+fn raw_open(bytes: &[u8], pos: usize) -> Option<(usize, usize)> {
+    let mut k = match (bytes[pos], bytes.get(pos + 1)) {
+        (b'r', _) => pos + 1,
+        (b'b' | b'c', Some(b'r')) => pos + 2,
+        _ => return None,
+    };
+    let from = k;
+    while bytes.get(k) == Some(&b'#') {
+        k += 1;
+    }
+    (bytes.get(k) == Some(&b'"')).then_some((k, k - from))
+}
+
+/// Pushes the string whose body starts at `body`, after its opening quote; its end.
+fn push_string<'t>(text: &'t str, out: &mut Vec<Tok<'t>>, start: usize, body: usize) -> usize {
+    let n = text.len();
+    let end = string_end(text.as_bytes(), body);
+    out.push(Tok {
+        kind: Kind::Str,
+        value: &text[body..end.map_or(n, |e| e - 1)],
+        start,
+    });
+    end.unwrap_or(n)
+}
+
+/// The tokens this module reads: punctuation, string literals, and the identifiers `KEEP` names,
+/// a `mod` with the name after it, and a name a `!` follows. Comments, character literals,
+/// lifetimes and every other identifier are passed over.
+fn tokens(text: &str) -> Vec<Tok<'_>> {
+    let bytes = text.as_bytes();
+    let n = bytes.len();
+    let mut out = vec![];
+    let mut pos = 0;
+    while pos < n {
+        let b = bytes[pos];
+        let fresh = pos == 0 || !ident_byte(bytes[pos - 1]);
+        if b == b'/' && bytes.get(pos + 1) == Some(&b'/') {
+            pos = text[pos..].find('\n').map_or(n, |i| pos + i);
+        } else if b == b'/' && bytes.get(pos + 1) == Some(&b'*') {
+            let mut depth = 1;
+            pos += 2;
+            while depth > 0 {
+                let mut i = pos;
+                while i + 1 < n
+                    && !(bytes[i] == b'/' && bytes[i + 1] == b'*')
+                    && !(bytes[i] == b'*' && bytes[i + 1] == b'/')
+                {
+                    i += 1;
+                }
+                if i + 1 >= n {
+                    pos = n;
+                    break;
+                }
+                depth += if bytes[i] == b'/' { 1 } else { -1 };
+                pos = i + 2;
+            }
+        } else if b == b'"' {
+            pos = push_string(text, &mut out, pos, pos + 1);
+        } else if b == b'\'' {
+            pos = char_end(text, pos).unwrap_or(pos + 1);
+        } else if fresh && matches!(b, b'b' | b'c') && bytes.get(pos + 1) == Some(&b'"') {
+            pos = push_string(text, &mut out, pos, pos + 2);
+        } else if let Some((quote, hashes)) = raw_open(bytes, pos).filter(|_| fresh) {
+            let close = format!("\"{}", "#".repeat(hashes));
+            let found = text[quote + 1..].find(&close).map(|i| quote + 1 + i);
+            out.push(Tok {
+                kind: Kind::Str,
+                value: &text[quote + 1..found.unwrap_or(n)],
+                start: pos,
+            });
+            pos = found.map_or(n, |e| e + close.len());
+        } else if fresh && b == b'b' && bytes.get(pos + 1) == Some(&b'\'') {
+            pos = char_end(text, pos + 1).unwrap_or(pos + 1);
+        } else if fresh && ident_start(b) {
+            let j = word_end(bytes, pos + 1);
+            let word = &text[pos..j];
+            pos = j;
+            if word == "mod" {
+                out.push(Tok {
+                    kind: Kind::Ident,
+                    value: word,
+                    start: j - 3,
+                });
+                let k = skip_space(bytes, j);
+                if k < n && ident_start(bytes[k]) {
+                    let e = word_end(bytes, k + 1);
+                    out.push(Tok {
+                        kind: Kind::Ident,
+                        value: &text[k..e],
+                        start: k,
+                    });
+                    pos = e;
+                }
+            } else if KEEP.contains(&word) || bytes.get(skip_space(bytes, j)) == Some(&b'!') {
+                out.push(Tok {
+                    kind: Kind::Ident,
+                    value: word,
+                    start: j - word.len(),
+                });
+            }
+        } else if b"{}()[];,#!".contains(&b) {
+            out.push(Tok {
+                kind: Kind::Punct,
+                value: &text[pos..pos + 1],
+                start: pos,
+            });
+            pos += 1;
+        } else {
+            pos += 1;
+        }
+    }
+    out
+}
+
+/// The index of the bracket that closes the one at `i`.
+fn matching(toks: &[Tok], i: usize) -> Option<usize> {
+    let mut depth = 0i32;
+    for (j, t) in toks.iter().enumerate().skip(i) {
+        if t.opens() {
+            depth += 1;
+        } else if t.closes() {
+            depth -= 1;
+            if depth == 0 {
+                return Some(j);
+            }
+        }
+    }
+    None
+}
+
+fn only_test(arg: &[Tok]) -> bool {
+    arg.len() == 1 && arg[0].is(Kind::Ident, "test")
+}
+
+/// Whether a `cfg` predicate holds only where `test` does.
+fn test_only(pred: &[Tok]) -> bool {
+    if only_test(pred) {
+        return true;
+    }
+    let last = pred.len().saturating_sub(1);
+    if pred.len() < 3
+        || !pred[0].is(Kind::Ident, "all")
+        || !pred[1].is(Kind::Punct, "(")
+        || !pred[last].is(Kind::Punct, ")")
+    {
+        return false;
+    }
+    let mut depth = 0i32;
+    let mut start = 2;
+    let mut found = false;
+    for (j, t) in pred.iter().enumerate().take(last).skip(2) {
+        if t.opens() {
+            depth += 1;
+        } else if t.closes() {
+            depth -= 1;
+            if depth < 0 {
+                return false;
+            }
+        } else if depth == 0 && t.is(Kind::Punct, ",") {
+            found |= only_test(&pred[start..j]);
+            start = j + 1;
+        }
+    }
+    found || only_test(&pred[start..last])
+}
+
+/// The name of the module an item declares without a body (`pub(crate) mod name;`).
+fn mod_decl(words: &[Tok]) -> Option<String> {
+    let mut k = 0;
+    if words.first().is_some_and(|t| t.is(Kind::Ident, "pub")) {
+        k = 1;
+        if words.get(1).is_some_and(|t| t.is(Kind::Punct, "(")) {
+            k = matching(words, 1)? + 1;
+        }
+    }
+    (words.len() == k + 3
+        && words[k].is(Kind::Ident, "mod")
+        && words[k + 1].kind == Kind::Ident
+        && words[k + 2].is(Kind::Punct, ";"))
+    .then(|| words[k + 1].value.to_string())
+}
+
+/// A test-only `mod name;`: its name and its `#[path]` literal.
+pub type TestMod = (String, Option<String>);
+
+/// The test-only item the attribute at `i` opens: (the index after it, the offset its text ends
+/// at, the module it declares without a body with its `#[path]`). An item ends at a `;` or
+/// `,` outside its brackets, at the `}` that closes its first brace, or before a bracket it did
+/// not open, which is never past its end; an item that does not end there is not stripped.
+fn test_item(toks: &[Tok], i: usize) -> Option<(usize, usize, Option<TestMod>)> {
+    let n = toks.len();
+    if !(i + 3 < n
+        && toks[i + 1].is(Kind::Punct, "[")
+        && toks[i + 2].is(Kind::Ident, "cfg")
+        && toks[i + 3].is(Kind::Punct, "("))
+    {
+        return None;
+    }
+    let close = matching(toks, i + 3)?;
+    if close + 1 >= n || !toks[close + 1].is(Kind::Punct, "]") || !test_only(&toks[i + 4..close]) {
+        return None;
+    }
+    let mut j = close + 2;
+    let mut path = None;
+    while j + 1 < n && toks[j].is(Kind::Punct, "#") && toks[j + 1].is(Kind::Punct, "[") {
+        let end = matching(toks, j + 1)?;
+        if end == j + 4 && toks[j + 2].is(Kind::Ident, "path") && toks[j + 3].kind == Kind::Str {
+            path = Some(toks[j + 3].value.to_string());
+        }
+        j = end + 1;
+    }
+    let start = j;
+    let mut depth = 0;
+    let done = |next: usize, end: usize| {
+        let decl = mod_decl(&toks[start..next]).map(|name| (name, path.clone()));
+        Some((next, end, decl))
+    };
+    while j < n {
+        let t = toks[j];
+        let after = t.start + t.value.len();
+        if t.opens() {
+            depth += 1;
+        } else if t.closes() {
+            if depth == 0 {
+                return done(j, t.start);
+            }
+            depth -= 1;
+            if depth == 0 && t.value == "}" {
+                return done(j + 1, after);
+            }
+        } else if depth == 0 && t.is(Kind::Punct, ";") {
+            return done(j + 1, after);
+        } else if depth == 0 && t.is(Kind::Punct, ",") {
+            return done(j, t.start);
+        }
+        j += 1;
+    }
+    None
+}
+
+/// The text without its test-only items (none when it has none), and what [`RustScan`] lists.
+fn scan_parts(text: &str) -> (Option<String>, RustScan) {
+    let toks = tokens(text);
+    let mut gone = vec![false; toks.len()];
+    let mut spans: Vec<(usize, usize)> = vec![];
+    let mut scan = RustScan::default();
+    let mut stack: Vec<bool> = vec![];
+    let mut i = 0;
+    while i < toks.len() {
+        let t = toks[i];
+        if t.opens() {
+            let invoked =
+                i >= 2 && toks[i - 1].is(Kind::Punct, "!") && toks[i - 2].kind == Kind::Ident;
+            let defined = i >= 3
+                && toks[i - 1].kind == Kind::Ident
+                && toks[i - 2].is(Kind::Punct, "!")
+                && toks[i - 3].is(Kind::Ident, "macro_rules");
+            stack.push(invoked || defined);
+        } else if t.closes() {
+            stack.pop();
+        } else if t.is(Kind::Punct, "#") && !stack.iter().any(|m| *m) {
+            if let Some((next, end, decl)) = test_item(&toks, i) {
+                spans.push((t.start, end));
+                for g in &mut gone[i..next] {
+                    *g = true;
+                }
+                scan.test_mods.extend(decl);
+                i = next;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    for (k, t) in toks.iter().enumerate() {
+        if t.kind == Kind::Str {
+            scan.strings.push(t.value.to_string());
+            if !gone[k] {
+                scan.kept_strings.push(t.value.to_string());
+            }
+        }
+        if !gone[k]
+            && t.is(Kind::Ident, "mod")
+            && toks.get(k + 1).is_some_and(|w| w.kind == Kind::Ident)
+            && toks.get(k + 2).is_some_and(|w| w.is(Kind::Punct, ";"))
+        {
+            scan.mods.push(toks[k + 1].value.to_string());
+        }
+    }
+    if spans.is_empty() {
+        return (None, scan);
+    }
+    let mut kept = String::with_capacity(text.len());
+    let mut at = 0;
+    for (s, e) in spans {
+        kept.push_str(&text[at..s]);
+        at = e;
+    }
+    kept.push_str(&text[at..]);
+    (Some(kept), scan)
+}
+
+/// The text without its test-only items; none when it has none.
+pub fn without_test_items(text: &str) -> Option<String> {
+    scan_parts(text).0
+}
+
+/// What `text` holds for a build that is not its package's test build.
+pub fn rust_scan(text: &str) -> RustScan {
+    let (kept, mut scan) = scan_parts(text);
+    scan.free = kept.map(|k| crate::digest::hex(&Sha256::digest(k.as_bytes())));
+    scan
+}
+
+#[cfg(test)]
+mod tests;

@@ -2536,6 +2536,77 @@ fn a_latest_get_holds_its_replies_until_they_are_taken_and_retires_with_the_rest
     );
 }
 
+/// A get retired with replies still held hands back every row it held, in one step at its
+/// retirement: none is held after it, and a get begun after it holds its keys in those rows, on
+/// every policy. The CONTROL is the rows held under the first get. Turned red by a retirement that
+/// leaves the rows in the retired get's chain (they are still held, and the later get's rows are
+/// made beside them or refused).
+#[cfg(feature = "storage-profile")]
+#[test]
+fn a_retired_get_hands_back_every_row_it_held() {
+    use crate::reply_sink::{ReplyKind, ReplyRef};
+    let keys: Vec<std::string::String> = (0..caps::MAX_PENDING_REPLIES)
+        .map(|n| std::format!("k/{n}"))
+        .collect();
+    let mut tables = Tables::new();
+    let begin = |tables: &mut Tables, callback| {
+        let get = tables
+            .begin_get(
+                PendingGetAsk {
+                    kind: GetKind::Query,
+                    accept: ReplyAcceptance::Any,
+                    mode: ConsolidationMode::Latest,
+                    legs: 1,
+                    deadline: u64::MAX,
+                    told: DeadlineTold::Reply,
+                },
+                callback,
+            )
+            .unwrap()
+            .handle;
+        assert!(tables.owe_leg(get, ASKED_AT, crate::get_legs::LegOwes::Final, true));
+        get
+    };
+    let first = begin(&mut tables, 1);
+    for key in &keys {
+        let reply = ReplyRef::new(0, key, ReplyKind::Put, b"1");
+        assert!(matches!(
+            tables.admit_reply(first, GetKind::Query, ASKED_AT, &reply),
+            ReplyAdmitted::Held
+        ));
+    }
+    let held = |tables: &mut Tables| {
+        let lend = tables.held_lend();
+        tables.held.lend(lend).len()
+    };
+    assert_eq!(held(&mut tables), keys.len(), "CONTROL: a row a key held");
+    assert!(tables.retire_get(first).is_some());
+    assert_eq!(held(&mut tables), 0, "the retired get's rows are free");
+    let second = begin(&mut tables, 2);
+    for key in &keys {
+        let reply = ReplyRef::new(0, key, ReplyKind::Put, b"2");
+        assert!(
+            matches!(
+                tables.admit_reply(second, GetKind::Query, ASKED_AT, &reply),
+                ReplyAdmitted::Held
+            ),
+            "the rows the retired get held are held again: {key}"
+        );
+    }
+    assert_eq!(
+        (held(&mut tables), tables.held_refused()),
+        (keys.len(), 0),
+        "the later get's keys are held in the rows handed back, none refused"
+    );
+    let mut room = crate::reply_hold::HeldReply::room();
+    let mut taken = 0;
+    while tables.take_held_into(second, &mut room) {
+        assert_eq!(room.record().payload, b"2");
+        taken += 1;
+    }
+    assert_eq!(taken, keys.len());
+}
+
 /// A reply passes to a get that does not consolidate, and an Err to any get, each with a call
 /// begun on the get's row; one off the gate's key, or handed to a get that ended, is dropped, and
 /// what an ended get held stays for its end. The gate is a literal key, so what the build's

@@ -92,9 +92,9 @@ One-time per clone: `git config core.hooksPath .githooks`. Requires
   not a local pass. Before `land.sh` an author checks the crates it touched
   (`cargo check`) and runs the tests it wrote or changed, by name; do not
   repeat a broad sweep because a push is near.
-  `WZ_PREPUSH_EXTENDED=1 bash scripts/land.sh` requests the extended sweep;
-  `bash scripts/run-ci.sh` is the full local CI.
-  Gate list, timings and opt-ins: `docs/agent-reference.md` § Local CI gates.
+  The hook has no opt-in sweep: `bash scripts/verify-once.sh` re-runs a lane on
+  demand and `bash scripts/run-ci.sh` is the full local CI.
+  Gate list and timings: `docs/agent-reference.md` § Local CI gates.
 - **Verification is batched** (owner, 2026-10-09 and 2026-12-05). A
   worker on one item verifies only that item: `cargo check` of the crates it
   touched and the tests it wrote or changed, by name — not clippy, the full
