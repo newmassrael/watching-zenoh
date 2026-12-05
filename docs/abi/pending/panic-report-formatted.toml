@@ -1,9 +1,0 @@
-summary = '''
-The capability `panic-report-formatted` is numbered: a build that names it reports a panic of the
-host's C library with its message formatted from its arguments, for a debug build, and one that
-does not reports the place the panic was raised and its message where that is a literal, a marker
-where it is formatted, with no formatting linked for it. No door, type or value changed; a program
-asks whether the library was built with it by its id, as it asks of every other capability.
-'''
-change = "addition"
-adds = ["panic-report-formatted"]
