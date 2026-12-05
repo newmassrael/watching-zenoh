@@ -108,10 +108,10 @@
 
 use std::ffi::c_char;
 
-use wz_runtime_tokio::zenoh_config::{
+use wz_open_plan::zenoh_config::{
     validate_topology_with_external, ConfigIngestError, ZenohNodeConfig, ZENOH_LINK_PROTOCOLS,
 };
-use wz_runtime_tokio::zenoh_config_finding::{variant_name, BlamedSite, Finding};
+use wz_open_plan::zenoh_config_finding::{variant_name, BlamedSite, Finding};
 
 use crate::abi::{z_loaned_config_t, z_owned_string_t};
 use crate::config::{config_state, NestConflict};
@@ -275,7 +275,7 @@ pub(crate) unsafe fn node_config(
 /// each and a second copy of THIS would be the same mistake one level down.
 ///
 /// The derivation itself lives with the domain types, in
-/// `wz_runtime_tokio::zenoh_config_finding::variant_name`, because the row
+/// `wz_open_plan::zenoh_config_finding::variant_name`, because the row
 /// doors need the same name and two derivations of it would be free to
 /// disagree.
 fn defect_line<D: std::fmt::Debug + std::fmt::Display>(defect: &D) -> String {
@@ -666,7 +666,7 @@ pub(crate) mod tests {
     use std::collections::BTreeSet;
     use std::ffi::CString;
 
-    use wz_runtime_tokio::zenoh_config::{ConfigDefect, TopologyDefect};
+    use wz_open_plan::zenoh_config::{ConfigDefect, TopologyDefect};
 
     use crate::abi::{z_moved_string_t, z_owned_config_t};
     use crate::config::{

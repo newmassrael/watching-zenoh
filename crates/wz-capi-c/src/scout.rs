@@ -22,9 +22,9 @@ use std::ffi::{c_int, c_void};
 
 use wz_capi_core::runtime::policy::SessionPolicy;
 use wz_capi_core::runtime::runtime_impl::TokioTime;
-use wz_capi_core::runtime::zenoh_config::ZenohNodeConfig;
 use wz_capi_core::scouting::{SCOUTING_TIMEOUT_DEFAULT_MS, SCOUTING_WHAT_DEFAULT};
 use wz_capi_core::scouting_node::{scout_for, ScoutingPlan};
+use wz_open_plan::zenoh_config::ZenohNodeConfig;
 
 use crate::abi::{
     z_loaned_hello_t, z_moved_closure_hello_t, z_moved_config_t, z_moved_hello_t,

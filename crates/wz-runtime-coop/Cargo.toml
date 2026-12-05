@@ -276,6 +276,13 @@ ws = ["session-unicast", "wz-session-core/transport-link-ws"]
 # endpoint is a scheme the build does not carry.
 unixpipe = ["alloc", "session-unicast"]
 
+# QUIC links (`quic/` locators): the locator of one, read at the socket address a TCP link is
+# reached at with the `multistream` and `mixed_rel` keys the session core reads, and written under
+# its own scheme. The connection is a host's (std): a QUIC stack over this engine's sockets is the
+# host's to give, so this takes `alloc` and the unicast session and links on no image. Without it a
+# `quic/` endpoint is a scheme the build does not carry.
+quic = ["alloc", "session-unicast"]
+
 # Multicast groups over raw Ethernet (`reth/` endpoints, `raweth_group`): the joiner that opens
 # the device a host gives for the interface a `reth/` group names, and hands every other group to
 # the joiner it wraps. What a frame is and where it goes is the session core's raweth link

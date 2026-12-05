@@ -170,7 +170,8 @@ pub mod bytes;
 // is UNSTABLE-gated upstream and is gated the same way here.
 #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
 pub mod cancellation;
-#[cfg(feature = "engine-tokio")]
+// The configuration doors read a document with no engine in them (`wz-open-plan`), so every build
+// has them, whichever engine its sessions run on.
 pub mod config;
 // R2300 (open-debt item 631) — EMITTING a stock-zenoh config and JUDGING one.
 // A wz-own surface rather than a drop-in one, so it carries no

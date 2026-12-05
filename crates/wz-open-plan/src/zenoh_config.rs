@@ -10521,22 +10521,14 @@ mod tests {
     }
 
     // R2070 (open-debt item 487) — the catalogue half. `LINK_SCHEME_FEATURES`
-    // is prose in a const until something reads BOTH of its columns, and the
-    // right reader for the second column is cargo's own manifest: a feature
-    // that gets renamed (which has happened in this crate — the `zenoh-config`
-    // / `zenoh-config-emit` divergence this comment used to log as open was
-    // settled by R2161, open-debt item 198, onto the first spelling) would
-    // otherwise leave a defect message telling an operator to enable a feature
-    // that no longer exists. That rename is precisely the event this test
-    // exists for, and it is the reason the manifest is read rather than
-    // mirrored: this round moved a feature name and the assertion below is
-    // what proves no scheme row was left pointing at the old one.
+    // is prose in a const until something reads BOTH of its columns. The first
+    // column is held here to the upstream list. The second names the features
+    // of the runtime that compiles the link backends in, not of this reader, so
+    // the manifest that declares them is read by that runtime's own test
+    // (`wz-runtime-tokio`'s
+    // `every_scheme_names_a_cargo_feature_that_this_crate_actually_declares`).
     #[test]
-    fn every_scheme_names_a_cargo_feature_that_this_crate_actually_declares() {
-        // The manifest is read from the SHIPPED file, not from a fixture, so
-        // the assertion is about the crate rather than about a copy of it.
-        const MANIFEST: &str = include_str!("../Cargo.toml");
-
+    fn the_scheme_catalogue_is_the_upstream_list_and_the_defect_names_its_feature() {
         let mut catalogued: Vec<&str> = LINK_SCHEME_FEATURES.iter().map(|(s, _)| *s).collect();
         let mut upstream: Vec<&str> = ZENOH_LINK_PROTOCOLS.to_vec();
         catalogued.sort_unstable();
@@ -10547,12 +10539,6 @@ mod tests {
         );
 
         for (scheme, feature) in LINK_SCHEME_FEATURES {
-            assert!(
-                MANIFEST
-                    .lines()
-                    .any(|line| line.starts_with(&format!("{feature} ="))),
-                "{scheme} names the {feature} feature, which this crate does not declare"
-            );
             assert_eq!(link_scheme_feature(scheme), Some(*feature));
         }
         // A scheme wz has no backend for at all would answer `None`, and the
