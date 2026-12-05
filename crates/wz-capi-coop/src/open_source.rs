@@ -68,12 +68,15 @@ pub struct Counted {
 impl Counted {
     /// The count of `texts`.
     pub fn of<'a>(texts: impl IntoIterator<Item = &'a str>) -> Self {
-        texts
-            .into_iter()
-            .fold(Self::default(), |counted, endpoint| Self {
-                count: counted.count.saturating_add(1),
-                udp: counted.udp.saturating_add(usize::from(is_udp(endpoint))),
-            })
+        Self::default().and(texts)
+    }
+
+    /// This count with `texts` counted after it: a list read in two parts.
+    pub fn and<'a>(self, texts: impl IntoIterator<Item = &'a str>) -> Self {
+        texts.into_iter().fold(self, |counted, endpoint| Self {
+            count: counted.count.saturating_add(1),
+            udp: counted.udp.saturating_add(usize::from(is_udp(endpoint))),
+        })
     }
 }
 
