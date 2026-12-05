@@ -29,7 +29,7 @@ pub(super) struct FaceRuntime<F: FaceIo, L: RouterEngine> {
     /// nothing (see [`egress`](super::egress)).
     pub(super) held: Queues<L>,
     /// What this face, as a SOURCE, waits on while it is gated
-    /// ([`FaceForwarder::read_gate`](crate::accept_loop::FaceForwarder::read_gate)): the pass that
+    /// ([`FaceForwarder::read_gate`](wz_router_core::router_inbound::RouterInbound::read_gate)): the pass that
     /// takes its last gate away wakes it, once, with a stored permit, and no other face's release
     /// or link's room does.
     pub(super) gate_wake: Arc<L::Wake>,
