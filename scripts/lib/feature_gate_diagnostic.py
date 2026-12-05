@@ -940,6 +940,10 @@ DEFERRED: dict[str, dict[str, str]] = {
                 # host's holdover bound passing, a METHOD under a simple cfg; the rest of what
                 # it changes in this package is a match arm and the body of a method.
                 "clock-source",
+                # `growing-chains` gates `HeapByteCells::try_growing`, a table whose buffers
+                # start empty and grow as they are written, a METHOD under a simple cfg; the
+                # rest is the table's private `grows` field and the claim's room.
+                "growing-chains",
                 "declare-interest",
                 # `link-loss-count` counts the frames a session handed a link that the link did
                 # not write. What it gates in public is METHODS under a simple cfg: the link's

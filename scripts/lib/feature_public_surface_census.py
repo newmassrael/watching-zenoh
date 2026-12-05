@@ -1257,6 +1257,10 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # public-key authentication (`auth::PubKeyAuth`, `TransportState::pubkey`), the module
         # now gated on either method. `transport-multilink` joins the same way: the multilink
         # extension of a session's links (`pub mod peer_links`, `TransportState::peer_links`).
+        # `growing-chains` joins: chains whose buffers grow to the session's bound
+        # (`reassembly_rx::SESSION_CHAIN_CAP`, `HeapChains::try_growing`), selected by
+        # `wz-capi-coop`'s feature of the same name; sites inside a `pub mod` or an `impl`, the
+        # shape `udp-listen`'s have.
         frozenset(
             {
                 "alloc",
@@ -1264,6 +1268,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "auth-pubkey",
                 "auth-usrpwd",
                 "group",
+                "growing-chains",
                 "held-sessions",
                 "link-loss-count",
                 "link-settings",
@@ -2018,6 +2023,7 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
             "auth-pubkey",
             "auth-usrpwd",
             "group",
+            "growing-chains",
             "held-sessions",
             "link-loss-count",
             "link-settings",
