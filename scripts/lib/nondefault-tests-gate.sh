@@ -1532,7 +1532,7 @@ tests::arena::"
     # The access control of a session's faces (`interceptors`): a put the ingress rules deny is
     # handed nowhere, a rule naming a peer governs that peer's face alone, a put the egress rules
     # deny leaves nothing on the link, and a key declared before the link is up is read by its gate.
-    "wz-capi-coop|hook|connectivity,interceptors,listen|tests::access_control::"
+    "wz-capi-coop|hook|connectivity,interceptors,listen|tests::access_rules::"
     # The closed key set a session asks its declarations of (`key-set-closed`,
     # `CoopEngine::hold_key_set`), whose module only that feature compiles (`tests::key_set::`).
     "wz-capi-coop|hook|key-set-closed|tests::key_set::"

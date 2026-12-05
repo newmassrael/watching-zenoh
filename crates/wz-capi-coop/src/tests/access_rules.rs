@@ -134,7 +134,7 @@ fn a_put_the_ingress_rules_deny_is_handed_nowhere_and_one_they_allow_is_handed()
 
 /// A rule that names a peer governs that peer's face and no other: a deny naming the client's zid
 /// refuses its put, and the same deny naming another node's leaves the face ungoverned. Turned red
-/// by a context that names no subject (`IngressPeer::peer_zid_routing`), under which a rule
+/// by a context that names no subject (`FacePeer::peer_zid_routing`), under which a rule
 /// naming a peer governs no face.
 #[test]
 fn a_rule_that_names_a_peer_governs_that_peers_face_alone() {
