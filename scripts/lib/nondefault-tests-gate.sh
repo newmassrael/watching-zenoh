@@ -1178,6 +1178,9 @@ files::decl_watch_doors::"
         transport-compression,\
         transport-lowlatency\
         |open_plan::tests::"
+    # The open plan with the interceptors carried (`interceptors`): a document's access control is
+    # the session's, and a kind of traffic policy the engine does not run is refused by its key.
+    "wz-capi-coop|hook|interceptors,open-plan|open_plan::tests::"
     # The keys a session names by a dictionary it shares with its peers (`tests::shared_key_ids::`,
     # 19), compiled with `shared-key-ids` beside `listen`, `query` and `queryable`, the four the
     # module's `cfg` names; the rest of the crate's tests are the leg above's. `liveliness` and

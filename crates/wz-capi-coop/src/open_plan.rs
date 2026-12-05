@@ -13,6 +13,8 @@
 #[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
 use wz_open_plan::auth_statement::AuthStatement;
 use wz_open_plan::open_plan::{EngineBuild, EngineCarries, OpenPlan, OpenRefusal};
+#[cfg(feature = "interceptors")]
+use wz_open_plan::policy_statement::PolicyStatement;
 use wz_open_plan::session_defaults::SessionDefaults;
 use wz_open_plan::startup_phase::PhaseBudget;
 use wz_session_core::policy::SessionPolicy;
@@ -47,11 +49,14 @@ impl EngineBuild for CoopBuild {
         // The RSA identity the plan reads becomes the session's public-key authentication
         // (`PlannedOpen::of`).
         auth_pubkey: cfg!(feature = "auth-pubkey"),
+        // The access control the document states becomes the config's (`PlannedOpen::of`), whose
+        // rules the session's faces judge in both directions; the other kinds of a traffic policy
+        // are refused there by their key.
+        interceptors: cfg!(feature = "interceptors"),
         // What follows is the zenoh-c ABI's default the engine does not take from a document yet
         // (docs/design/tokio-engine-exit.md, T4): each is refused by the key that asks for it.
         multicast_compression: false,
         tls: false,
-        interceptors: false,
         shared_memory: false,
     };
 }
@@ -142,6 +147,11 @@ impl PlannedOpen {
                 feature: "transport-multilink",
             }));
         }
+        #[cfg(feature = "interceptors")]
+        let access_control = access_control_of(&plan.policy).map_err(PlanNotOpened::Refused)?;
+        // A plan read for a build without the interceptors that stated a policy was refused.
+        #[cfg(not(feature = "interceptors"))]
+        let access_control = None;
         let open_timeout_ms = millis(plan.dial.open_timeout);
         let config = CoopConfig {
             endpoints: plan.connect,
@@ -232,15 +242,30 @@ impl PlannedOpen {
             // A plan read for a build without it that asked for more than one was refused above.
             #[cfg(not(feature = "transport-multilink"))]
             max_links: None,
-            // This engine carries no access control yet (`CARRIES.interceptors`), so a plan that
-            // states a policy was refused.
-            access_control: None,
+            access_control,
         };
         Ok(Self {
             config,
             policy: plan.session_policy,
             session: plan.session,
         })
+    }
+}
+
+/// The access control `policy` states, `None` for none; refused as security when it states a
+/// kind of traffic policy this engine does not run (a downsampling, a low-pass filter or a QoS
+/// overwrite), since a node told to enforce one that opens and enforces nothing is worse than one
+/// that does not open, as an engine without the interceptors refuses every kind.
+#[cfg(feature = "interceptors")]
+fn access_control_of(
+    policy: &PolicyStatement,
+) -> Result<Option<crate::SessionAccessControl>, OpenRefusal> {
+    let mut config = policy.interceptor_config();
+    let access_control = config.acl.take();
+    if config.is_inert() {
+        Ok(access_control)
+    } else {
+        Err(OpenRefusal::Security)
     }
 }
 
@@ -754,6 +779,85 @@ mod tests {
             )
             .err(),
             Some(OpenRefusal::TimestampingNotInBuild)
+        );
+    }
+
+    /// The access control a document enables is the session's, its default and its rules as the
+    /// document states them, and one it disables or leaves out is none. Turned red by a factory
+    /// that leaves the document's policy out of the config.
+    #[cfg(feature = "interceptors")]
+    #[test]
+    fn the_documents_access_control_is_the_sessions() {
+        use wz_router_core::interceptor::Permission;
+
+        let access_control = |document| {
+            opened(document, Some("client"), ROUTER)
+                .config
+                .access_control
+        };
+        assert!(access_control(r#"{ mode: "client" }"#).is_none());
+        assert!(access_control(
+            r#"{ mode: "client",
+                 access_control: { enabled: false, default_permission: "deny" } }"#
+        )
+        .is_none());
+        let stated = access_control(
+            r#"{ mode: "client",
+                 access_control: { enabled: true, default_permission: "deny",
+                   rules: [ { id: "r1", key_exprs: ["lab/**"], messages: ["put"],
+                              flows: ["egress"], permission: "allow" } ],
+                   subjects: [ { id: "s1", zids: ["1a2b"] } ],
+                   policies: [ { rules: ["r1"], subjects: ["s1"] } ] } }"#,
+        )
+        .expect("an enabled access control is the session's");
+        assert_eq!(stated.default_permission(), Permission::Deny);
+        assert!(!stated.rules().is_empty(), "the document's rule");
+    }
+
+    /// A document that states a kind of traffic policy this engine does not run, a downsampling
+    /// item, is refused as security, beside an access control or alone, and opens nothing: by the
+    /// reader where the graph built it without the kind, and by this factory where it reads it.
+    /// Turned red, in a graph whose reader reads the kind, by a factory that keeps the access
+    /// control and drops what it does not run (`access_control_of`).
+    #[cfg(feature = "interceptors")]
+    #[test]
+    fn a_policy_kind_the_engine_does_not_run_is_refused() {
+        let refusal = |document| match plan(document, Some("client"), ROUTER) {
+            Err(refusal) => refusal,
+            Ok(plan) => match PlannedOpen::of(plan, choices()) {
+                Err(PlanNotOpened::Refused(refusal)) => refusal,
+                Err(other) => panic!("refused otherwise: {other:?}"),
+                Ok(_) => panic!("opened a policy it does not run: {document}"),
+            },
+        };
+        for document in [
+            r#"{ mode: "client",
+                 downsampling: [ { messages: ["put"],
+                                   rules: [ { key_expr: "a/**", freq: 1.0 } ] } ] }"#,
+            r#"{ mode: "client",
+                 access_control: { enabled: true, default_permission: "deny" },
+                 downsampling: [ { messages: ["put"],
+                                   rules: [ { key_expr: "a/**", freq: 1.0 } ] } ] }"#,
+        ] {
+            assert_eq!(refusal(document), OpenRefusal::Security, "{document}");
+        }
+    }
+
+    /// A build without `interceptors` refuses a document that enables access control, by the
+    /// key, rather than open a session that enforces nothing. Turned red by a build that states
+    /// the interceptors in what it carries without carrying them.
+    #[cfg(not(feature = "interceptors"))]
+    #[test]
+    fn a_build_without_the_interceptors_refuses_a_document_that_enables_access_control() {
+        assert_eq!(
+            plan(
+                r#"{ mode: "client",
+                     access_control: { enabled: true, default_permission: "deny" } }"#,
+                Some("client"),
+                ROUTER,
+            )
+            .err(),
+            Some(OpenRefusal::Security)
         );
     }
 
