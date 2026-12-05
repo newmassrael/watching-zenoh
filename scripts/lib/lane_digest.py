@@ -1624,8 +1624,60 @@ def _hosted(tree: GitTree) -> dict[str, runci_plan.Hosted]:
     that leaves them alone share one reading."""
     texts = tuple(tree.text(path) for path in WORKFLOWS)
     if texts not in _HOSTED:
-        _HOSTED[texts] = _read_hosted(tree, texts)
+        kept = _kept("hosted", texts)
+        try:
+            _HOSTED[texts] = {lane: runci_plan.Hosted(dict(h["env"]), [(dict(e), list(argv)) for e, argv in h["prep"]])
+                              for lane, h in kept.items()}
+        except (KeyError, TypeError, ValueError, AttributeError):
+            _HOSTED[texts] = _read_hosted(tree, texts)
+            _keep("hosted", texts, {lane: {"env": h.env, "prep": [[e, argv] for e, argv in h.prep]}
+                                    for lane, h in _HOSTED[texts].items()})
     return _HOSTED[texts]
+
+
+#: Where readings of a tree's context are kept between runs, by the texts they read: the dispatch
+#: script's functions, the declaration's entries and the hosted runs of the workflows, each under
+#: the sha256 of its texts and the reader's code (`_reader_version`); None keeps them in this
+#: process only. Under the artifact root (`artifact_root.py`).
+CONTEXT_STORE: Path | None = artifact("target/lane-digest/context")
+
+
+def _context_file(kind: str, texts: tuple[str | None, ...]) -> Path | None:
+    if CONTEXT_STORE is None:
+        return None
+    name = _sha(json.dumps([kind, *texts]).encode("utf-8", "surrogateescape"))
+    return CONTEXT_STORE / _reader_version()[:16] / kind / f"{name}.json"
+
+
+def _kept(kind: str, texts: tuple[str | None, ...]) -> object:
+    """What `_keep` kept of `texts` as `kind`; None where it kept nothing. A caller that cannot
+    read it as its kind reads the texts itself."""
+    path = _context_file(kind, texts)
+    if path is None:
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        COUNTS["unreadable"] += 1
+        return None
+
+
+def _keep(kind: str, texts: tuple[str | None, ...], doc: object) -> None:
+    path = _context_file(kind, texts)
+    if path is None:
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(doc), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        # The store saves work; a run that cannot write it reads the texts itself next time.
+        COUNTS["unwritten"] += 1
+    else:
+        COUNTS["written"] += 1
 
 
 def _read_hosted(tree: GitTree, texts: tuple[str | None, ...]) -> dict[str, runci_plan.Hosted]:
@@ -1670,17 +1722,29 @@ def _read_context(root: Path, rev: str, commit: str) -> Ctx:
     # What two trees share is read once: a change to sources leaves the script, the declaration,
     # the workflows, the paths and the cargo graph as they were.
     if text not in _SHELLS:
+        kept = _kept("shell", (text,))
         try:
-            _SHELLS[text] = parse_shell(text)
-        except ShellParseError as err:
-            raise DigestError(f"{RUNCI} at {commit[:12]} does not parse ({err}): no lane of it can run, "
-                              f"so none has a digest") from err
+            _SHELLS[text] = ShellDefs(dict(kept["funcs"]), kept["top"])
+        except (KeyError, TypeError, ValueError):
+            try:
+                _SHELLS[text] = parse_shell(text)
+            except ShellParseError as err:
+                raise DigestError(f"{RUNCI} at {commit[:12]} does not parse ({err}): no lane of it can run, "
+                                  f"so none has a digest") from err
+            _keep("shell", (text,), _SHELLS[text]._asdict())
     shell = _SHELLS[text]
     dispatch = {m.group(1): m.group(2) for m in runci_plan.DISPATCH.finditer(text)}
     decl = tree.text(lane_decl.DECL_PATH) or ""
     if decl not in _DECLS:
-        entries, _findings = lane_decl.parse(decl)
-        _DECLS[decl] = {e.id: e for e in entries}
+        kept = _kept("decls", (decl,))
+        try:
+            _DECLS[decl] = {e[0]: lane_decl.LaneDecl(e[0], e[1], e[2], e[3], tuple(e[4]), tuple(e[5]), tuple(e[6]), e[7],
+                                                      e[8], None if e[9] is None else (e[9][0], e[9][1]), e[10])
+                            for e in kept}
+        except (KeyError, TypeError, ValueError, IndexError):
+            entries, _findings = lane_decl.parse(decl)
+            _DECLS[decl] = {e.id: e for e in entries}
+            _keep("decls", (decl,), [list(e) for e in entries])
     return Ctx(tree, text, shell.funcs, shell.top, dispatch, dict(_DECLS[decl]), _hosted(tree),
                lane_graph.tree_dirs(tree), lane_graph.workspaces(tree))
 
@@ -1802,7 +1866,8 @@ _LATEST: dict[tuple[str, bytes, str | None], tuple[str, Analysis]] = {}
 #: parted lanes' parts run (`lanes`); and the units `_told` told moved or unmoved without their
 #: records. `report` says it.
 COUNTS: dict[str, int] = dict.fromkeys(("made", "stored", "carried", "written", "unwritten", "unreadable",
-                                         "listed", "told moved", "told unmoved"), 0)
+                                         "listed", "told moved", "told unmoved", "digests made", "digests read"),
+                       0)
 
 
 def analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
@@ -1885,11 +1950,26 @@ def _made(commit: str, lane: str, canon: bytes, part: str | None, a: Analysis) -
 
 #: Fewer analyses to make than this are made in this process: starting workers costs more.
 _POOL_FLOOR = 8
+#: At most this many workers: a plan shares its machine with builds and other runs, and each
+#: worker past the cores it is given only slows the others.
+_POOL_CAP = 16
 
 
 def _cpus() -> int:
-    """The CPUs this process may run on."""
-    return len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
+    """How many workers `_make_all` starts: the cores bx granted the run (`BX_GRANT_CORES`), else
+    the CPUs this process may run on less the machine's load over the last minute, but a quarter
+    of them however loaded the machine is; at least one and at most `_POOL_CAP`."""
+    granted = os.environ.get("BX_GRANT_CORES", "")
+    if granted.isdigit() and int(granted) > 0:
+        cores = int(granted)
+    else:
+        cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
+        try:
+            load = os.getloadavg()[0]
+        except OSError:
+            load = 0.0
+        cores = max(cpus - int(load), cpus // 4)
+    return max(1, min(cores, _POOL_CAP))
 
 
 def _make_all(ctx: Ctx, wanted: list[tuple[str, str | None]], jobs: int | None = None) -> list[Analysis | None]:
@@ -2198,7 +2278,8 @@ def report() -> str:
             f"{COUNTS['carried']} carried in the run; store files {COUNTS['written']} written, "
             f"{COUNTS['unwritten']} unwritten, {COUNTS['unreadable']} unreadable; parts listed "
             f"{COUNTS['listed']} time(s); told without records {COUNTS['told moved']} moved, "
-            f"{COUNTS['told unmoved']} unmoved; store {where}"
+            f"{COUNTS['told unmoved']} unmoved; digests {COUNTS['digests made']} made, "
+            f"{COUNTS['digests read']} read back; store {where}"
             + (f"\nlane_digest: made by this process {MADE_BY.get(0, 0)}, by "
                f"{len(MADE_BY) - (0 in MADE_BY)} worker(s) "
                f"{' '.join(str(n) for pid, n in sorted(MADE_BY.items()) if pid) or '-'}; slowest "
@@ -2774,6 +2855,7 @@ def _moved(root: Path, base: str, head: str, units: list[dict], env_reader: EnvR
     between the two only where the toolchain channel does, and the channel is read from the
     toolchain file, whose blob the env holds too."""
     reader = env_reader or _one_machine
+    digests = _Digests(root, reader)
     try:
         base_ctx: Ctx | None = context(root, base, decls_from=head)
     except DigestError:
@@ -2788,13 +2870,76 @@ def _moved(root: Path, base: str, head: str, units: list[dict], env_reader: EnvR
                 out.append(u["id"])
             continue
         try:
-            before = digest(root, base, u["id"], env_reader=reader, decls_from=head)
+            before = digests.of(base, u["id"], head)
         except DigestError:
             out.append(u["id"])
             continue
-        if before != digest(root, head, u["id"], env_reader=reader):
+        if before != digests.of(head, u["id"], None):
             out.append(u["id"])
+    digests.keep()
     return out
+
+
+#: Where `_moved`'s digests are kept between runs, one file per (commit, commit whose entries it
+#: borrows): read with `_one_machine`, a unit's digest there is a function of those two trees and
+#: the reader's code (`_reader_version`). None keeps none. Under the artifact root.
+DIGEST_STORE: Path | None = artifact("target/lane-digest/digests")
+
+
+class _Digests:
+    """The digests one `_moved` asks for, read from `DIGEST_STORE` and kept back to it when its
+    machine is `_one_machine`; with any other machine each is made, since what a machine reports
+    can change between runs."""
+
+    def __init__(self, root: Path, reader: EnvReader) -> None:
+        self.root = root
+        self.reader = reader
+        self.tables: dict[tuple[str, str], dict[str, str]] = {}
+        self.new: set[tuple[str, str]] = set()
+
+    def _file(self, key: tuple[str, str]) -> Path | None:
+        if DIGEST_STORE is None or self.reader is not _one_machine or not all(
+                _COMMIT_ID.fullmatch(c) for c in key if c):
+            return None
+        return DIGEST_STORE / _reader_version()[:16] / f"{key[0]}-{key[1] or 'own'}.json"
+
+    def of(self, rev: str, lane_id: str, decls_from: str | None) -> str:
+        key = (rev, decls_from or "")
+        if key not in self.tables:
+            self.tables[key] = {}
+            path = self._file(key)
+            if path is not None:
+                try:
+                    doc = json.loads(path.read_text(encoding="utf-8"))
+                    if isinstance(doc, dict) and all(isinstance(v, str) for v in doc.values()):
+                        self.tables[key] = doc
+                except FileNotFoundError:
+                    pass
+                except (OSError, ValueError):
+                    COUNTS["unreadable"] += 1
+        table = self.tables[key]
+        if lane_id in table:
+            COUNTS["digests read"] += 1
+        else:
+            table[lane_id] = digest(self.root, rev, lane_id, env_reader=self.reader, decls_from=decls_from)
+            COUNTS["digests made"] += 1
+            self.new.add(key)
+        return table[lane_id]
+
+    def keep(self) -> None:
+        for key in sorted(self.new):
+            path = self._file(key)
+            if path is None:
+                continue
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+                tmp.write_text(json.dumps(self.tables[key], sort_keys=True), encoding="utf-8")
+                os.replace(tmp, path)
+            except OSError:
+                COUNTS["unwritten"] += 1
+            else:
+                COUNTS["written"] += 1
 
 
 def _one_machine(channel: str | None) -> dict[str, str]:
@@ -3085,10 +3230,11 @@ FIXTURE: dict[str, str] = {
 
 
 def selftest() -> int:
-    global STORE, PARTS_STORE, READER_STORE
+    global STORE, PARTS_STORE, READER_STORE, CONTEXT_STORE, DIGEST_STORE
     # The selftest's trees are its own; it keeps no analysis of them beyond the process but where
     # a case says so.
-    STORE = PARTS_STORE = READER_STORE = None
+    STORE = PARTS_STORE = READER_STORE = CONTEXT_STORE = DIGEST_STORE = None
+    lane_graph.SPACES_STORE = None
     lane_graph.SCAN_STORE = None
     cases = 0
 
@@ -3744,6 +3890,36 @@ def selftest() -> int:
         expect("analyses made by workers are the ones made in this process, and a failing one is none",
                pooled == alone and pooled[-1] is None and any(a is not None for a in pooled),
                (pooled, alone))
+        with tempfile.TemporaryDirectory(prefix="wz-lane-digest-kept-") as kept_dir:
+            CONTEXT_STORE = DIGEST_STORE = Path(kept_dir)
+            readings = []
+            writes = []
+            for _ in range(2):
+                _SHELLS.clear()
+                _DECLS.clear()
+                _HOSTED.clear()
+                again = _read_context(fx3.root, noted, noted)
+                readings.append((again.funcs, again.preamble, again.decls, again.hosted))
+                writes.append(COUNTS["written"])
+            written = COUNTS["written"]
+            # Red if a kept reading of the dispatch script, the declaration or the workflows loses
+            # anything, or is read again instead of read back (the second reading writes nothing).
+            expect("a tree's context is kept by its texts and read back as read",
+                   readings[0] == readings[1] and bool(readings[0][2]) and bool(readings[0][3])
+                   and writes[1] == writes[0], (readings, writes))
+            told_digest = _Digests(fx3.root, _one_machine)
+            first = told_digest.of(noted, "G", None)
+            told_digest.keep()
+            back_digest = _Digests(fx3.root, _one_machine)
+            read_before = COUNTS["digests read"]
+            # Red if a kept digest is not read back by the next plan, or differs from the record's.
+            expect("a digest made with one machine is kept by its trees and read back",
+                   back_digest.of(noted, "G", None) == first == digest(fx3.root, noted, "G", env_reader=_one_machine)
+                   and COUNTS["digests read"] == read_before + 1 and COUNTS["written"] > written, first)
+            # Red if a digest read with this host's machine is kept, which can change between runs.
+            expect("a digest read with another machine is not kept",
+                   _Digests(fx3.root, reader)._file((noted, "")) is None)
+            CONTEXT_STORE = DIGEST_STORE = None
         # Red if the commit a plan writes holds its time, so the next plan finds no stored analysis.
         expect("the same change on the same commit is the same commit",
                diff_commit(fx3.root, revs3[0], revs3[0], revs3[1]) == diff_commit(fx3.root, revs3[0], revs3[0], revs3[1]))
@@ -3855,11 +4031,47 @@ def check(root: Path) -> int:
     for finding in tier_findings(ctx.decls, opaque):
         print(f"lane_digest: FAIL -- {finding}", file=sys.stderr)
         failed += 1
+    failed += _guard_selection(root, ctx)
     if failed:
         return 1
     print(f"lane_digest: OK -- {len(ctx.dispatch)} lane(s) digested at HEAD; {len(opaque)} opaque "
           f"(always selected): {' '.join(opaque) or 'none'}")
     return 0
+
+
+#: The change `--check` plans at HEAD to guard the selection: a line added to each integration
+#: test of one crate, which builds nothing but that crate's tests. A lint that reads python alone
+#: is never moved by it.
+_GUARD_TESTS = "crates/wz-session-mcu/tests"
+_GUARD_UNMOVED = "C0:python_floor_lint"
+
+
+def _guard_selection(root: Path, ctx: Ctx) -> int:
+    """Plans `_GUARD_TESTS`'s change at HEAD and prints what it moves and how long the plan took;
+    the number of findings: no test file to change, nothing moved, or `_GUARD_UNMOVED` moved."""
+    tests = sorted(p for p in ctx.tree.under(_GUARD_TESTS) if p.endswith(".rs"))
+    if not tests:
+        print(f"lane_digest: FAIL -- the selection guard changes the integration tests under {_GUARD_TESTS}, "
+              f"and HEAD has none: name another crate's", file=sys.stderr)
+        return 1
+    start = time.monotonic()
+    try:
+        moved, total = plan_for_paths(root, "HEAD", tests)
+    except (DigestError, lane_graph.GraphError, GitError) as err:
+        print(f"lane_digest: FAIL -- the selection guard could not plan: {err}", file=sys.stderr)
+        return 1
+    seconds = time.monotonic() - start
+    findings = []
+    if not moved:
+        findings.append("it moves no unit, so no lane builds those tests")
+    if _GUARD_UNMOVED in moved:
+        findings.append(f"it moves {_GUARD_UNMOVED}, which reads no Rust source")
+    for finding in findings:
+        print(f"lane_digest: FAIL -- a line added to {len(tests)} test file(s) under {_GUARD_TESTS}: {finding}",
+              file=sys.stderr)
+    print(f"lane_digest: a line added to {len(tests)} test file(s) under {_GUARD_TESTS} moves {len(moved)} of "
+          f"{total} unit(s), planned in {seconds:.1f} s", file=sys.stderr)
+    return len(findings)
 
 
 def main() -> int:

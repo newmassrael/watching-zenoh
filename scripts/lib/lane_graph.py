@@ -326,13 +326,18 @@ def _read(tree) -> tuple[dict[str, Workspace], dict[str, str]]:
     cache_key = getattr(tree, "commit", None)
     if cache_key is not None and cache_key in _SPACES:
         return _SPACES[cache_key]
-    # What the graph reads of a tree: its paths, its manifests and locks, and its gitlinks. Two
-    # commits that agree on those (a base and a change to sources) share one reading.
+    # What the graph reads of a tree: its manifests and locks, and its gitlinks (`_workspace` asks
+    # the paths only which locks there are). Two commits that agree on those (a base and a change
+    # to sources) share one reading, here and in the store.
     content = None
     if cache_key is not None:
-        content = (shape(tree), tuple(sorted((p, e.oid) for p, e in tree.entries.items()
-                                             if posixpath.basename(p) in ("Cargo.toml", "Cargo.lock"))),
+        content = (tuple(sorted((p, e.oid) for p, e in tree.entries.items()
+                                if posixpath.basename(p) in ("Cargo.toml", "Cargo.lock"))),
                    tuple(sorted(tree.gitlinks().items())))
+        if content not in _SPACES_BY_CONTENT:
+            stored = _stored_spaces(content)
+            if stored is not None:
+                _SPACES_BY_CONTENT[content] = stored
         if content in _SPACES_BY_CONTENT:
             _SPACES[cache_key] = _SPACES_BY_CONTENT[content]
             return _SPACES[cache_key]
@@ -350,7 +355,60 @@ def _read(tree) -> tuple[dict[str, Workspace], dict[str, str]]:
             bad[root] = str(err)
     if cache_key is not None:
         _SPACES[cache_key] = _SPACES_BY_CONTENT[content] = (out, bad)
+        _store_spaces(content, out, bad)
     return out, bad
+
+
+#: Where readings of the graph are kept between runs, one file per what they read (`_read`), under
+#: the artifact root; None keeps them in this process only. The reader's code is the key's other
+#: half (`_scanner_version`).
+SPACES_STORE: Path | None = artifact("target/lane-digest/spaces")
+
+
+def _spaces_file(content: tuple) -> Path | None:
+    if SPACES_STORE is None:
+        return None
+    name = hashlib.sha256(json.dumps(content).encode("utf-8", "surrogateescape")).hexdigest()
+    return SPACES_STORE / _scanner_version() / f"{name}.json"
+
+
+def _stored_spaces(content: tuple) -> tuple[dict[str, Workspace], dict[str, str]] | None:
+    path = _spaces_file(content)
+    if path is None:
+        return None
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        spaces = {
+            root: Workspace(w["root"],
+                            {k: Package(p[0], p[1], p[2], p[3], p[4], tuple(p[5]), tuple(p[6]), p[7])
+                             for k, p in w["packages"].items()},
+                            {k: frozenset(v) for k, v in w["edges"].items()},
+                            {k: frozenset(v) for k, v in w["dev_only"].items()},
+                            tuple(w["members"]), tuple(w["manifests"]))
+            for root, w in doc["spaces"].items()}
+        return spaces, dict(doc["broken"])
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        return None
+
+
+def _store_spaces(content: tuple, spaces: dict[str, Workspace], broken: dict[str, str]) -> None:
+    path = _spaces_file(content)
+    if path is None:
+        return
+    doc = {"spaces": {root: {"root": w.root, "packages": {k: list(p) for k, p in w.packages.items()},
+                             "edges": {k: sorted(v) for k, v in w.edges.items()},
+                             "dev_only": {k: sorted(v) for k, v in w.dev_only.items()},
+                             "members": list(w.members), "manifests": list(w.manifests)}
+                      for root, w in spaces.items()},
+           "broken": broken}
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(doc), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        # The store saves work; a run that cannot write it reads the graph itself next time.
+        pass
 
 
 def _workspace(tree, root: str, manifests: dict[str, str], names: dict[str, str | None],
@@ -1168,10 +1226,10 @@ FIXTURE_LINKS = {"vendor/sub": "1" * 40}
 
 
 def selftest() -> int:
-    global SCAN_STORE
+    global SCAN_STORE, SPACES_STORE
     # The selftest's blobs are its own; it keeps no scan of them beyond the process but where a
     # case says so.
-    SCAN_STORE = None
+    SCAN_STORE = SPACES_STORE = None
     cases = 0
 
     def expect(name: str, ok: bool, detail: object = "") -> None:
@@ -1185,6 +1243,18 @@ def selftest() -> int:
         tree = GitTree(fx.root, rev)
         spaces = workspaces(tree)
         expect("every lock beside a manifest is a workspace", sorted(spaces) == ["crates", "tool"], sorted(spaces))
+        with tempfile.TemporaryDirectory(prefix="wz-lane-graph-spaces-") as kept:
+            SPACES_STORE = Path(kept)
+            _SPACES.clear()
+            _SPACES_BY_CONTENT.clear()
+            made = _read(tree)
+            _SPACES.clear()
+            _SPACES_BY_CONTENT.clear()
+            back = _read(tree)
+            # Red if the store loses a field of a workspace, or a reading is not read back from it.
+            expect("a reading of the graph is stored and read back as made",
+                   back == made and back is not made and back[0] == spaces, (back, made))
+            SPACES_STORE = None
         ws = spaces["crates"]
         names = lambda keys: sorted(ws.packages[k].name for k in keys)  # noqa: E731
         app = ws.find("app")
