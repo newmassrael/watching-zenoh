@@ -11995,7 +11995,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
 
     /// Whether a publish dropped behind a send is kept for the session's other faces and not sent
     /// yet (`Self::hand_off`).
-    #[cfg(all(test, all(wz_one_lock, any(feature = "listen", feature = "group"))))]
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        wz_one_lock
+    ))]
     pub(crate) fn handed_owed(&self) -> bool {
         self.owed.load(Ordering::SeqCst)
     }
@@ -12005,7 +12013,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg(all(
         test,
         feature = "std",
-        all(wz_one_lock, any(feature = "listen", feature = "group"))
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        wz_one_lock
     ))]
     pub(crate) fn holding_as_a_send_on(&self, at: usize, held: impl FnOnce()) {
         let _core = self.live();
