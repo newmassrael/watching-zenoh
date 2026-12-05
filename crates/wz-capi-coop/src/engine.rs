@@ -4139,7 +4139,7 @@ struct Publication<'a> {
     /// for it. `None` for a publish no publisher made, or a way that keeps no head.
     head: Option<lent_push::PutHead>,
     /// The buffer the payload lies in ([`PutOn::shm`]).
-    shm: PutShm<'a>,
+    shm: InShm<'a>,
     /// The faces and groups the publish is sent to (`filter_scope`): those of its set of links,
     /// and under `write-filter-scope = link` those its write filter sends it to. Where each face's
     /// leg is sent apart, the take that decides a put marks those faces
@@ -4228,16 +4228,16 @@ impl PutWire<'_> {
     }
 }
 
-/// The buffer of shared memory a put's payload lies in, which a link whose peer reads its protocol
-/// is sent as its descriptor and any other link as its bytes (`transport-shm`): `None` for a put
-/// of bytes.
+/// The buffer of shared memory a put's payload or a query's value lies in, which a link whose peer
+/// reads its protocol is sent as its descriptor and any other link as its bytes (`transport-shm`):
+/// `None` for one of bytes.
 #[cfg(feature = "transport-shm")]
-type PutShm<'a> = Option<&'a wz_session_core::extshm::ShmSendHandle>;
+type InShm<'a> = Option<&'a wz_session_core::extshm::ShmSendHandle>;
 
-/// What a put's payload lies in beside its bytes in a build without `transport-shm`: nothing, in
-/// no byte.
+/// What a payload lies in beside its bytes in a build without `transport-shm`: nothing, in no
+/// byte.
 #[cfg(not(feature = "transport-shm"))]
-type PutShm<'a> = core::marker::PhantomData<&'a ()>;
+type InShm<'a> = core::marker::PhantomData<&'a ()>;
 
 /// One put of the session as its sender hands it (`CoopEngine::put_on_links`).
 #[derive(Clone, Copy)]
@@ -4248,7 +4248,7 @@ struct PutOn<'a> {
     by: PutBy<'a>,
     /// The buffer the payload lies in, which each link whose peer reads it is sent the descriptor
     /// of.
-    shm: PutShm<'a>,
+    shm: InShm<'a>,
 }
 
 impl<'a> PutOn<'a> {
@@ -4457,12 +4457,21 @@ struct LinkLeg<'a> {
     /// asked how it names the key, and each is sent the head.
     planned: bool,
     /// The buffer the payload lies in ([`PutOn::shm`]).
-    shm: PutShm<'a>,
+    shm: InShm<'a>,
     /// The faces and groups the put goes to (`filter_scope`): a face or a group it does not reach
     /// is not sent it. Where each face's leg is sent apart, the take that decides a put marks the
     /// faces it reaches (`CoopEngine::put_on_faces`), and no leg carries it.
     #[cfg(not(wz_face_places))]
     reach: Reach<'a>,
+}
+
+/// A message whose payload or value is the descriptor of a buffer of shared memory, beside the
+/// reference that descriptor carries for its peer, which the message's send keeps once its link
+/// took it (`LinkLeg::shm_push`).
+#[cfg(feature = "transport-shm")]
+struct ShmMessage {
+    msg: NetworkMessage,
+    reservation: Box<dyn wz_session_core::extshm::ShmReservation>,
 }
 
 /// What one link's send of a put came to ([`LinkLeg::send_to`]).
@@ -4564,6 +4573,10 @@ impl LinkLeg<'_> {
         &self,
         actions: &LinkActions<C, D>,
     ) -> (Result<usize, FanoutError>, Option<Offered>) {
+        #[cfg(feature = "transport-shm")]
+        if let Some(offered) = self.shm.and_then(|buffer| self.offer_shm(actions, buffer)) {
+            return offered;
+        }
         let (key, parts) = self.push_on(actions);
         match actions.offer_push_qos(key, parts, self.send) {
             Some(Ok(Probed::Sent)) => (Ok(0), Some(Offered::Took)),
@@ -4652,21 +4665,22 @@ impl LinkLeg<'_> {
         Ok(msg)
     }
 
-    /// The put sent over the link of `actions` as the descriptor of `buffer`, the buffer its payload
-    /// lies in, as `how` says it is sent: `None` for a deletion and a link whose peer does not
-    /// read the buffer's protocol, which are sent the bytes. The reference the
-    /// descriptor carries for the peer is taken before the Push is built and kept only once the
-    /// link took it, so a Push that does not build, a send that fails and a link with no room
-    /// give it back (`ShmSendBuffer::reserve_for_receiver`). The owned send carries it, inside
-    /// the link's shared-memory transaction, which the lent forms of a Push do not open.
+    /// The owned Push of the put on the link of `actions` as the descriptor of `buffer`, the buffer
+    /// its payload lies in, beside the reference the descriptor carries for the peer: `None` for a
+    /// deletion and a link whose peer does not read the buffer's protocol, which are sent the
+    /// bytes; refused for a Push that does not build. The reference is taken before the Push is
+    /// built and is the link's to keep (`ShmReservation::commit`) only once the link took the
+    /// Push: a reservation dropped any other way gives it back. The owned send carries it, inside
+    /// the link's shared-memory transaction, which the lent forms of a Push do not open, as
+    /// upstream maps every Push its transport schedules
+    /// (`io/zenoh-transport/src/unicast/universal/tx.rs` @
+    /// `crate::common::shm::interop::map_zmsg_to_partner(`).
     #[cfg(feature = "transport-shm")]
-    fn send_shm_to<C: ClockSource + 'static, D: ?Sized + DynSink>(
+    fn shm_push<C: ClockSource + 'static, D: ?Sized + DynSink>(
         &self,
         actions: &LinkActions<C, D>,
-        how: FaceSend,
         buffer: &wz_session_core::extshm::ShmSendHandle,
-    ) -> Option<LegSent> {
-        use wz_session_core::session_actions::Unsent;
+    ) -> Option<Result<ShmMessage, FanoutError>> {
         if self.kind != SampleKind::Put || !actions.shm_admits(buffer.protocol()) {
             return None;
         }
@@ -4687,7 +4701,7 @@ impl LinkLeg<'_> {
             ),
         };
         let Ok(push) = push else {
-            return Some(LegSent::of(Err(FanoutError::ExceedsCapacity), false));
+            return Some(Err(FanoutError::ExceedsCapacity));
         };
         let msg = NetworkMessage::Push(Box::new(push));
         // A key the namespace would take past the protocol's bound is a put no face could carry.
@@ -4695,9 +4709,26 @@ impl LinkLeg<'_> {
         let msg = {
             let mut msg = msg;
             if actions.namespace_egress(&mut msg).is_err() {
-                return Some(LegSent::of(Err(FanoutError::ExceedsCapacity), false));
+                return Some(Err(FanoutError::ExceedsCapacity));
             }
             msg
+        };
+        Some(Ok(ShmMessage { msg, reservation }))
+    }
+
+    /// The put sent over the link of `actions` as the descriptor of `buffer` (`Self::shm_push`),
+    /// as `how` says it is sent: `None` where the link is sent the bytes.
+    #[cfg(feature = "transport-shm")]
+    fn send_shm_to<C: ClockSource + 'static, D: ?Sized + DynSink>(
+        &self,
+        actions: &LinkActions<C, D>,
+        how: FaceSend,
+        buffer: &wz_session_core::extshm::ShmSendHandle,
+    ) -> Option<LegSent> {
+        use wz_session_core::session_actions::Unsent;
+        let ShmMessage { msg, reservation } = match self.shm_push(actions, buffer)? {
+            Ok(message) => message,
+            Err(refused) => return Some(LegSent::of(Err(refused), false)),
         };
         let wz_session_core::session_actions::SendAs {
             reliable,
@@ -4722,6 +4753,44 @@ impl LinkLeg<'_> {
             reservation.commit();
         }
         Some(LegSent::of(leg_outcome(sent), false))
+    }
+
+    /// [`Self::offer_to`] of the put as the descriptor of `buffer` (`Self::shm_push`), offered
+    /// without waiting for room as the bytes are: `None` where the link is offered the bytes. A
+    /// retried put is mapped as any other Push its transport schedules: upstream maps the
+    /// message, not the way it waits for room.
+    #[cfg(all(
+        feature = "transport-shm",
+        feature = "admission-retry",
+        wz_face_places,
+        feature = "listen"
+    ))]
+    fn offer_shm<C: ClockSource + 'static, D: ?Sized + DynSink>(
+        &self,
+        actions: &LinkActions<C, D>,
+        buffer: &wz_session_core::extshm::ShmSendHandle,
+    ) -> Option<(Result<usize, FanoutError>, Option<Offered>)> {
+        use wz_session_core::session_actions::Unsent;
+        let ShmMessage { msg, reservation } = match self.shm_push(actions, buffer)? {
+            Ok(message) => message,
+            Err(refused) => return Some((Err(refused), None)),
+        };
+        let wz_session_core::session_actions::SendAs {
+            reliable,
+            express,
+            priority,
+        } = self.send;
+        Some(
+            match actions.try_send_network_message_qos(&msg, reliable, express, priority) {
+                Ok(()) => {
+                    reservation.commit();
+                    (Ok(0), Some(Offered::Took))
+                }
+                Err(Unsent::NoRoom) => (Ok(0), Some(Offered::NoRoom)),
+                Err(Unsent::Chain) => (Err(FanoutError::RetriedChain), None),
+                Err(Unsent::Failed(error)) => (leg_outcome(Err(error)), None),
+            },
+        )
     }
 
     /// Send the put over the link of `actions`, as `how` says it is sent
@@ -7137,6 +7206,9 @@ struct GetAsked<'a, 'o> {
     /// (`filter_scope`): its get, on its filter's key, is asked only of the faces and groups
     /// whose peers declared it. `None` for any other get.
     filtered: Option<Plane>,
+    /// The buffer of shared memory a query's value lies in (`SessionEngine::get_shm_on_wire`);
+    /// `None` for a value of bytes and for a snapshot.
+    shm: InShm<'a>,
 }
 
 #[cfg(feature = "query")]
@@ -7149,6 +7221,7 @@ impl<'a, 'o> GetAsked<'a, 'o> {
             told: opts.deadline_told(),
             links: link_sets::of_set(opts.links),
             filtered: None,
+            shm: InShm::default(),
         }
     }
 
@@ -7168,6 +7241,7 @@ impl<'a, 'o> GetAsked<'a, 'o> {
             told,
             links,
             filtered: None,
+            shm: InShm::default(),
         }
     }
 
@@ -7247,6 +7321,9 @@ struct GetSend<'a> {
     /// The places of the faces whose link ended under the send and which the session passes over:
     /// no refusal of theirs is the get's.
     ended: core::cell::RefCell<registry::GetColumn>,
+    /// The buffer the query's value lies in, which each link whose peer reads it is sent the
+    /// descriptor of.
+    shm: InShm<'a>,
 }
 
 #[cfg(feature = "query")]
@@ -7287,8 +7364,107 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for GetSend<'_>
     }
 }
 
+/// The owned request of `parts` whose value is the descriptor of `buffer`, the buffer the value
+/// lies in, under the encoding the parts state, beside the reference the descriptor carries for
+/// its receiver, taken before the request is built and given back unless the send that takes the
+/// request commits it. The value rides as the list of slices after the marker
+/// (`request_build::attach_query_value_shm`), so the parts' own value slot is left empty.
+#[cfg(all(feature = "query", feature = "transport-shm"))]
+fn shm_request(
+    parts: wz_session_core::query_parts::GetParts<'_>,
+    buffer: &wz_session_core::extshm::ShmSendHandle,
+) -> Result<
+    (
+        wz_session_core::wire::RequestOwned,
+        Box<dyn wz_session_core::extshm::ShmReservation>,
+    ),
+    sce_forge_runtime::codec::CodecError,
+> {
+    let encoding = parts
+        .query
+        .value
+        .map(|(encoding, _)| wz_session_core::sample::EncodingHint {
+            packed_id: encoding.packed_id,
+            schema: encoding.schema.map(<[u8]>::to_vec),
+        })
+        .unwrap_or_default();
+    let parts = wz_session_core::query_parts::GetParts {
+        query: wz_session_core::query_parts::QueryParts {
+            value: None,
+            ..parts.query
+        },
+        ..parts
+    };
+    let mut request = parts.owned_request()?;
+    // The owned builder makes a Query of every get's parts: a body of another kind is a request
+    // whose value has no slot to ride in.
+    let wz_session_core::wire::RequestOwnedVariant::CodecZenohQuery(query) = &mut request.body
+    else {
+        return Err(sce_forge_runtime::codec::CodecError::PresentIfMismatch);
+    };
+    let reservation = buffer.reserve_for_receiver();
+    wz_session_core::request_build::attach_query_value_shm(
+        query,
+        &encoding,
+        &reservation.descriptor(),
+    )?;
+    Ok((request, reservation))
+}
+
 #[cfg(feature = "query")]
 impl GetSend<'_> {
+    /// The request of `parts` sent to the link of `actions` with its value the descriptor of
+    /// `buffer`, the buffer the value lies in: `None` for a link whose peer does not read the
+    /// buffer's protocol, which is sent the bytes. Upstream maps the value of every Query its
+    /// transport schedules, as it maps a Push's payload
+    /// (`io/zenoh-transport/src/common/shm/interop.rs` @ `impl MapShm for Query {`). The
+    /// reference the descriptor carries for the peer is taken before the request is built and
+    /// kept only once the link took it, and the request is sent owned, inside the link's
+    /// shared-memory transaction, as a Push of a buffer is (`LinkLeg::shm_push`).
+    #[cfg(feature = "transport-shm")]
+    fn send_shm<C: ClockSource + 'static, D: ?Sized + DynSink>(
+        actions: &LinkActions<C, D>,
+        parts: wz_session_core::query_parts::GetParts<'_>,
+        buffer: &wz_session_core::extshm::ShmSendHandle,
+    ) -> Option<Result<(), SendWireError>> {
+        if !actions.shm_admits(buffer.protocol()) {
+            return None;
+        }
+        Some(
+            Self::shm_message(actions, parts, buffer).and_then(|message| {
+                let ShmMessage { msg, reservation } = message;
+                let qos = parts.query.qos;
+                // Reliable, as every query is (`SessionLinkActions::send_get_parts`).
+                actions.send_network_message_qos(msg, true, qos.is_express(), qos.priority())?;
+                reservation.commit();
+                Ok(())
+            }),
+        )
+    }
+
+    /// [`shm_request`] as the link of `actions` is sent it, decorated by the session's namespace
+    /// as the lent send decorates a query ([`Self::send_shm`]).
+    #[cfg(feature = "transport-shm")]
+    fn shm_message<C: ClockSource + 'static, D: ?Sized + DynSink>(
+        actions: &LinkActions<C, D>,
+        parts: wz_session_core::query_parts::GetParts<'_>,
+        buffer: &wz_session_core::extshm::ShmSendHandle,
+    ) -> Result<ShmMessage, SendWireError> {
+        let (request, reservation) = shm_request(parts, buffer).map_err(SendWireError::Codec)?;
+        let msg = NetworkMessage::Request(Box::new(request));
+        #[cfg(feature = "routing-namespace")]
+        let msg = {
+            let mut msg = msg;
+            actions
+                .namespace_egress(&mut msg)
+                .map_err(SendWireError::Codec)?;
+            msg
+        };
+        #[cfg(not(feature = "routing-namespace"))]
+        let _ = actions;
+        Ok(ShmMessage { msg, reservation })
+    }
+
     /// Send the request to the link of `actions`: whether it took it.
     fn send_now<C: ClockSource + 'static, D: ?Sized + DynSink>(
         &self,
@@ -7302,12 +7478,16 @@ impl GetSend<'_> {
             |mapping_id, suffix| match self.request {
                 Some(query) => wz_session_core::wire_key::WireKey::from_parts(mapping_id, suffix)
                     .is_some_and(|key| {
+                        let parts = wz_session_core::query_parts::GetParts { rid, key, query };
+                        #[cfg(feature = "transport-shm")]
+                        if let Some(sent) = self
+                            .shm
+                            .and_then(|buffer| Self::send_shm(actions, parts, buffer))
+                        {
+                            return sent.map_err(|why| self.refused.set(Some(why))).is_ok();
+                        }
                         actions
-                            .send_get_parts(wz_session_core::query_parts::GetParts {
-                                rid,
-                                key,
-                                query,
-                            })
+                            .send_get_parts(parts)
                             .map_err(|why| self.refused.set(Some(why)))
                             .is_ok()
                     }),
@@ -7340,6 +7520,7 @@ fn a_gets_message_notes_only_the_faces_whose_link_took_it() {
         passes_ended: core::cell::Cell::new(false),
         ended_now: core::cell::Cell::new(false),
         ended: core::cell::RefCell::new(registry::GetColumn::NONE),
+        shm: InShm::default(),
     };
     let told = |at, took| {
         <GetSend<'_> as SendTo<wz_runtime_posix::PosixClock, SinkOf<crate::tests::PosixLinks>>>::told(
@@ -7381,6 +7562,7 @@ fn a_gets_leg_written_on_no_link_is_passed_over_by_a_peer_alone() {
             passes_ended: core::cell::Cell::new(passes_ended),
             ended_now: core::cell::Cell::new(false),
             ended: core::cell::RefCell::new(registry::GetColumn::NONE),
+            shm: InShm::default(),
         };
         <GetSend<'_> as SendTo<PosixClock, SinkOf<PosixLinks>>>::told_no_link(&send, 2);
         assert_eq!(
@@ -7942,6 +8124,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Eng
         self.clock_reads.set(self.clock_reads.get() + 1);
         self.clock.now_us()
     }
+
+    /// The shared memory of the session where the group of the config's row `at` is one of shared
+    /// memory: the group's join says the session's transports on it are (`GroupJoin::is_shm`) and
+    /// the session holds shared memory to read and send through. `None` for any other group.
+    #[cfg(all(feature = "group", feature = "transport-shm"))]
+    fn group_shm(&self, at: usize) -> Option<&crate::SessionShm> {
+        self.config
+            .groups
+            .get(at)
+            .filter(|group| group.is_shm)
+            .and(self.config.shared_memory.as_ref())
+    }
 }
 
 /// Where the lives of the session's faces lie: in each place's row of its table of faces
@@ -8487,6 +8681,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "group")]
     fn make_group_face(&mut self, at: usize, face: HeldFace) -> Result<(), OpenError> {
         let at_place = face.at();
+        #[cfg(feature = "transport-shm")]
+        let reader = self.engine.group_shm(at).map(SessionShm::reader);
         let times = link_times(&self.engine.config);
         let reply_keys = self.engine.config.reply_keys;
         #[cfg(all(feature = "key-set-closed", feature = "query"))]
@@ -8523,6 +8719,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let set = &mut *place.row;
         set.answer_unresolved_with(policy.query_unanswerable_final());
         set.read_reply_keys_in(reply_keys);
+        // A group of shared memory negotiates nothing with its members: its face reads every
+        // descriptor a member sends, as upstream's multicast transport maps every message it
+        // receives once it holds a shared-memory context
+        // (`io/zenoh-transport/src/multicast/rx.rs` @ `if let Some(shm_context) = &self.shm_context {`),
+        // and holds no handoff, which an unreliable transport has none of.
+        #[cfg(feature = "transport-shm")]
+        if let Some(reader) = &reader {
+            registry::read_shm_with(set, reader);
+            registry::ShmStamp::UNHANDED.stamp(set);
+        }
         #[cfg(all(feature = "key-set-closed", feature = "query"))]
         set.replies.set_key_gate(gate);
         // Each member's keyexprs are its own, and the face holds them all.
@@ -13916,6 +14122,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 meta,
                 reliable: send.reliable,
                 priority: send.priority,
+                shm: put.shm,
             }),
             _ => None,
         };
@@ -14353,6 +14560,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             payload,
             kind,
             meta,
+            shm,
             ..
         } = *put;
         GroupPut {
@@ -14363,6 +14571,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             meta,
             reliable: send.reliable,
             priority: send.priority,
+            shm,
         }
     }
 
@@ -14657,7 +14866,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             priority: opts.priority_band(),
                         },
                         head: None,
-                        shm: PutShm::default(),
+                        shm: InShm::default(),
                         reach: Reach::new(
                             link_sets::of_put(
                                 link_sets::of_set(link_sets::of_publish(&opts)),
@@ -15494,19 +15703,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         token: Option<TokenRef>,
         callback: Abi::Reply,
     ) -> Result<usize, Declined> {
-        self.get_on(ask, RowLinks::ANY, None, token, callback)
+        self.get_on(ask, RowLinks::ANY, None, InShm::default(), token, callback)
     }
 
     /// [`Self::get`] of a liveliness snapshot asked on the links of `snapshot_links` alone; a
     /// query is asked on the links its options state, whatever this says, and, for a querier
     /// whose write filter counts `filtered` (`write-filter-scope = link`), of the faces and
-    /// groups whose peers declared what it counts alone.
+    /// groups whose peers declared what it counts alone. A query whose value lies in the buffer of
+    /// shared memory `shm` sends each link whose peer reads it the buffer's descriptor.
     #[cfg(feature = "query")]
     fn get_on(
         &self,
         ask: wz_capi_port::GetAsk<'_, '_>,
         snapshot_links: RowLinks,
         filtered: Option<Plane>,
+        shm: InShm<'_>,
         token: Option<TokenRef>,
         callback: Abi::Reply,
     ) -> Result<usize, Declined> {
@@ -15518,6 +15729,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let asked_for = match ask.of {
             wz_capi_port::GetOf::Query(opts) => GetAsked {
                 filtered,
+                shm,
                 ..GetAsked::query(opts)
             },
             #[cfg(feature = "liveliness-get")]
@@ -15671,6 +15883,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             passes_ended: core::cell::Cell::new(false),
             ended_now: core::cell::Cell::new(false),
             ended: core::cell::RefCell::new(registry::GetColumn::NONE),
+            shm: asked_for.shm,
         };
         use wz_session_core::get_legs::LegColumn;
         let mut planned = registry::GetColumn::NONE;
@@ -16006,7 +16219,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
                 let written = place
                     .tx()
-                    .is_some_and(|tx| group.ask(tx, rid, keyexpr, wire, request));
+                    .is_some_and(|tx| group.ask(tx, rid, keyexpr, wire, request, asked_for.shm));
                 if !written {
                     // Nothing was queued: the leg goes, and with it its count on the get's row.
                     let _ = tables_mut(&mut core.session.app).unsent_leg(get, at);
@@ -16051,7 +16264,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             drop(guard);
             if let Some(asked) = asked {
                 issued = issued.saturating_add(1);
-                self.hand_own_get(asked, get.as_ref());
+                self.hand_own_get(asked, get.as_ref(), asked_for.shm);
             }
         }
         drop(unbegun);
@@ -16745,12 +16958,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `_z_session_deliver_query_locally` hands it to `_z_trigger_queryables`, which calls each
     /// callback where it stands (`vendor/zenoh-pico/src/session/queryable.c` @
     /// `qle_info->_callback(&query, qle_info->_arg);`): a callback is called through a shared
-    /// borrow, from inside itself too, so nothing of the query is kept or copied.
+    /// borrow, from inside itself too, so nothing of the query is kept or copied. A query whose
+    /// value lies in a buffer of shared memory (`shm`) hands it as the range of the page a
+    /// receiver of this session views, which a queryable that keeps the value takes a share of, as
+    /// the session's own subscriber is handed a put's buffer; a buffer that gives no view is handed
+    /// its bytes.
     #[cfg(feature = "local-queryable")]
-    fn hand_own_get(&self, asked: query::Asked<Abi>, get: Option<&OwnQuery<'_>>) {
+    fn hand_own_get(&self, asked: query::Asked<Abi>, get: Option<&OwnQuery<'_>>, shm: InShm<'_>) {
         // A callback that steps the session or asks a get from inside one of these hands out
         // nothing itself, as one inside a delivery does.
         let get = get.map(OwnQuery::record);
+        #[cfg(feature = "transport-shm")]
+        let view = shm.and_then(wz_session_core::extshm::ShmSendHandle::receiver_view);
+        #[cfg(feature = "transport-shm")]
+        let get = get.map(|record| QueryRef {
+            payload_shared: view.as_ref().or(record.payload_shared),
+            ..record
+        });
+        #[cfg(not(feature = "transport-shm"))]
+        let _ = shm;
         self.deliveries.within(|_| {
             // A get whose Query the wire refuses asked none of them.
             let Some(get) = get else {
@@ -17669,7 +17895,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             named: PutNamed::Given { keyexpr, wire },
             payload,
             by: PutBy::Options(opts),
-            shm: PutShm::default(),
+            shm: InShm::default(),
         }) {
             FilteredPut::Sent(sent) => sent,
             // A publish no publisher made has no filter to hold it back, and is no plain put.
@@ -17759,7 +17985,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             Self::filter_row(&core.0, Some(filter)).map(|row| row.plane())
         });
-        self.get_on(ask, RowLinks::ANY, filtered, token, callback)
+        self.get_on(
+            ask,
+            RowLinks::ANY,
+            filtered,
+            InShm::default(),
+            token,
+            callback,
+        )
     }
 
     // A query states its set in its options, so one asked with a set here is refused as the
@@ -17782,7 +18015,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 wz_capi_port::StatementNotHonoured::Links,
             ));
         }
-        self.get_on(ask, link_sets::of_set(links), None, token, callback)
+        self.get_on(
+            ask,
+            link_sets::of_set(links),
+            None,
+            InShm::default(),
+            token,
+            callback,
+        )
     }
 
     // Out of line: the release of every entity of every ABI over the engine, whatever its kind,
@@ -18250,7 +18490,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 given: Some(*params),
                 rides: wz_capi_port::BareWrite::of_plain(params),
             },
-            shm: PutShm::default(),
+            shm: InShm::default(),
         })
     }
 
@@ -18331,7 +18571,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             named: PutNamed::Row(filter),
             payload,
             by,
-            shm: PutShm::default(),
+            shm: InShm::default(),
         })
     }
 
@@ -18416,6 +18656,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         callback: Abi::Reply,
     ) -> Result<usize, Declined> {
         CoopEngine::get(self, ask, token, callback)
+    }
+
+    // The query's value is the buffer's bytes for every leg that cannot carry the buffer, and each
+    // link whose peer reads the buffer is sent its descriptor (`GetSend::send_shm`).
+    #[cfg(all(feature = "query", feature = "transport-shm"))]
+    fn get_shm_on_wire(
+        &self,
+        keyexpr: &str,
+        wire: &WireKey,
+        opts: &QueryOptionsOf<'_>,
+        value: wz_session_core::extshm::ShmSendHandle,
+        token: Option<TokenRef>,
+        callback: Abi::Reply,
+    ) -> Result<usize, Declined> {
+        let opts = opts.clone().with_payload_lent(value.bytes());
+        let ask = wz_capi_port::GetAsk {
+            keyexpr,
+            wire,
+            of: wz_capi_port::GetOf::Query(&opts),
+        };
+        self.get_on(ask, RowLinks::ANY, None, Some(&value), token, callback)
     }
 
     // Each get's row is retired by one of the walks that tell its callback how it ended: the

@@ -122,7 +122,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         keyexpr: &str,
         payload: &[u8],
         opts: &PublishOptions,
-        shm: super::PutShm<'_>,
+        shm: super::InShm<'_>,
     ) -> Result<usize, FanoutError> {
         if !self.local_subscribers || !opts.allowed_destination.allows_local() {
             return Ok(0);

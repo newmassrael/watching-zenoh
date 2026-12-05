@@ -491,6 +491,14 @@ impl ShmStamp {
         handoff: Some(None),
     };
 
+    /// What a group's face reads where the group is one of shared memory: every descriptor a
+    /// member names, and no handoff, which nothing negotiates with a group's members.
+    #[cfg(feature = "group")]
+    pub(crate) const UNHANDED: Self = Self {
+        negotiated: true,
+        handoff: Some(None),
+    };
+
     /// Write it into each table of `set` that reads a payload: its subscribers', its peer's
     /// queries' and, where the session asks gets, its replies'.
     pub(crate) fn stamp(self, set: &mut FaceRow) {

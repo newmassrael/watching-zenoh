@@ -7,26 +7,29 @@
 //! shared memory and hold the counters the peer named to acknowledge it by; a link either end of
 //! which offers none runs without it, as upstream ANDs the two offers.
 //!
-//! A put of a buffer of shared memory (`SessionEngine::publish_shm_on_wire_all`) then goes to a
-//! peer that negotiated it as the buffer's descriptor, which the peer reads the buffer through,
-//! and to any other as the bytes.
+//! A put of a buffer of shared memory (`SessionEngine::publish_shm_on_wire_all`), plain or by
+//! passes of an admission retry, and a get whose value is one (`SessionEngine::get_shm_on_wire`),
+//! then go to a peer that negotiated it as the buffer's descriptor, which the peer reads the buffer
+//! through, and to any other as the bytes.
 //!
 //! The links are the world's streams (`tests::sim`): a listener handed to the world and a client
 //! that dials it. The segments are the host's, which both sessions of a test map.
 
 #![cfg(all(feature = "listen", feature = "connectivity"))]
 
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::{Arc, Mutex};
 
 use wz_capi_port::{SessionEngine, SubscriberSink, WireKey};
 use wz_session_core::link::RxBytes;
+use wz_session_core::policy::SessionPolicy;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::{locality::Locality, publish_options::PublishOptions};
 use wz_shm_host::shm_buffer::IssuedBuffer;
 
 use super::client_config;
 use super::sim::{each_seed, HandedSession, Sim, SEEDS};
-use super::transport_mode::{dialler, hear, listener};
+use super::transport_mode::{hear, listener};
 use crate::{CoopConfig, SessionShm};
 
 /// A client's config that offers shared memory, read through the process's reader.
@@ -63,12 +66,54 @@ impl Ends {
     }
 }
 
+/// A client on another host of the world offering what `offers` does, dialling `endpoint` under
+/// the policy `adjust` makes of the one its config resolves, handed to the world once its face is
+/// up at `listener`: `transport_mode::dialler` under a policy of the test's.
+fn dial_under(
+    sim: &Sim,
+    listener: &HandedSession,
+    endpoint: &str,
+    offers: CoopConfig,
+    adjust: impl FnOnce(&mut SessionPolicy),
+) -> HandedSession {
+    let config = CoopConfig {
+        endpoints: vec![endpoint.to_owned()],
+        zid: super::config_zid(0xc1),
+        ..offers
+    };
+    let mut policy = crate::engine::resolve_policy(&config);
+    adjust(&mut policy);
+    let client = sim.hand(
+        sim.open_ip_keyed(
+            IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)),
+            config,
+            policy,
+            crate::OpenKeyIds::none(),
+        )
+        .expect("the client opens"),
+    );
+    sim.turns_until("the listener to hold the client's face", || {
+        listener.faces_up() == 1
+    });
+    client
+}
+
 /// A listener of `at_listener` and a client of `at_client` linked in `sim`, each put to the
 /// other until it is heard, the listener's first.
 fn link(sim: &Sim, at_listener: CoopConfig, at_client: CoopConfig) -> [HandedSession; 2] {
+    link_under(sim, at_listener, at_client, |_| {})
+}
+
+/// [`link`], the client opened under the policy `adjust` makes ([`dial_under`]).
+fn link_under(
+    sim: &Sim,
+    at_listener: CoopConfig,
+    at_client: CoopConfig,
+    adjust: impl FnOnce(&mut SessionPolicy),
+) -> [HandedSession; 2] {
     let (listener, endpoint) = listener(sim, at_listener);
     let at_lab = hear(&listener, "lab/**");
-    let client = dialler(sim, &listener, &endpoint, at_client);
+    let client = dial_under(sim, &listener, &endpoint, at_client, adjust);
     let back = hear(&client, "back/**");
     let remote = PublishOptions::put().with_locality(Locality::Remote);
     sim.turns_until("the listener to hear the client's put", || {
@@ -99,59 +144,166 @@ fn linked(at_listener: CoopConfig, at_client: CoopConfig, seed: u64) -> Ends {
     }
 }
 
-/// The bytes the client of [`put_buffer`] writes into its buffer.
+/// The bytes the client writes into the buffer it puts or asks with.
 const IN_BUFFER: &[u8] = b"in shared memory";
 
-/// What a listener heard of a buffer of shared memory its client put, and what the buffer's
-/// owner found of it while the listener kept what it heard.
+/// What a listener was handed of a buffer of shared memory its client sent, and what the buffer's
+/// owner found of it while the listener kept what it was handed.
 #[derive(Debug, PartialEq, Eq)]
 struct Buffered {
-    /// The payloads the listener heard.
+    /// The payloads the listener was handed.
     heard: Vec<Vec<u8>>,
     /// Whether the owner held the buffer alone (`IssuedBuffer::is_unique`): no descriptor of it
     /// sent and no receiver holding it.
     alone: bool,
 }
 
-/// The ends [`link`] links in the world of `seed`, the client then putting a buffer of shared
-/// memory holding [`IN_BUFFER`] once, until the listener, which keeps a share of what it hears,
-/// heard it.
-fn put_buffer(at_listener: CoopConfig, at_client: CoopConfig, seed: u64) -> Buffered {
+impl Buffered {
+    /// The listener handed [`IN_BUFFER`] once, the owner holding the buffer `alone` or not.
+    fn handed(alone: bool) -> Self {
+        Self {
+            heard: vec![IN_BUFFER.to_vec()],
+            alone,
+        }
+    }
+}
+
+/// What a listener keeps of each payload or value it is handed: its bytes and a share of the
+/// storage they lie in.
+type Kept = Arc<Mutex<Vec<(Vec<u8>, Option<RxBytes>)>>>;
+
+/// How the client sends the buffer to the listener.
+#[derive(Clone, Copy)]
+enum Sends {
+    /// A put.
+    Put,
+    /// A put that states an admission retry, which offers each face its leg without a wait for
+    /// room (`LinkLeg::offer_to`), from a client whose `publisher-admission-retry` is on.
+    #[cfg(feature = "admission-retry")]
+    RetriedPut,
+    /// A get whose value is the buffer, which a queryable of the listener is handed.
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    Get,
+}
+
+impl Sends {
+    /// The client's policy as this send needs it.
+    fn adjust(self, policy: &mut SessionPolicy) {
+        #[cfg(feature = "admission-retry")]
+        if matches!(self, Self::RetriedPut) {
+            policy
+                .select_publisher_admission_retry(
+                    wz_session_core::policy::PublisherAdmissionRetry::On,
+                )
+                .expect("a build with admission-retry admits it on");
+        }
+        let _ = (self, policy);
+    }
+
+    /// Have `listener` keep what it is handed of this send on `shm/**` into `kept`.
+    fn receive(self, listener: &HandedSession, kept: &Kept) {
+        let into = kept.clone();
+        #[cfg(all(feature = "query", feature = "queryable"))]
+        if matches!(self, Self::Get) {
+            listener
+                .declare_entity_on_wire(
+                    "shm/**",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::Queryable {
+                        history: false,
+                        complete: false,
+                        allowed_origin: Locality::Any,
+                        sink: wz_capi_port::QueryableSink::shared(
+                            move |query: &wz_session_core::query_sink::QueryRef<'_>, _| {
+                                into.lock().unwrap().push((
+                                    query.payload.unwrap_or_default().to_vec(),
+                                    query.payload_shared.cloned(),
+                                ));
+                            },
+                        ),
+                    },
+                )
+                .expect("the listener declares");
+            return;
+        }
+        let order = wz_capi_port::EntityOrder::Subscriber {
+            allowed_origin: Locality::Any,
+            sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                into.lock()
+                    .unwrap()
+                    .push((sample.payload.to_vec(), sample.payload_shared_owned()));
+            }),
+        };
+        listener
+            .declare_entity_on_wire("shm/**", WireKey::literal(), None, order)
+            .expect("the listener declares");
+    }
+
+    /// Send `buffer` from `client` on `shm/rig`, to its peers alone.
+    fn send(self, client: &HandedSession, buffer: wz_session_core::extshm::ShmSendHandle) {
+        let remote = PublishOptions::put().with_locality(Locality::Remote);
+        match self {
+            Self::Put => {
+                client
+                    .publish_shm_on_wire_all("shm/rig", &WireKey::literal(), buffer, &remote)
+                    .expect("the client puts the buffer");
+            }
+            #[cfg(feature = "admission-retry")]
+            Self::RetriedPut => {
+                let retried =
+                    remote.with_admission_retry(wz_session_core::admission_retry::AdmissionRetry {
+                        attempts: 3,
+                        delay_ms: 1,
+                    });
+                client
+                    .publish_shm_on_wire_all("shm/rig", &WireKey::literal(), buffer, &retried)
+                    .expect("the client puts the buffer by passes");
+            }
+            #[cfg(all(feature = "query", feature = "queryable"))]
+            Self::Get => {
+                let mut opts = wz_session_core::query_options::QueryOptions::get();
+                opts.allowed_destination = Locality::Remote;
+                opts.timeout_ms = 60_000;
+                client
+                    .get_shm_on_wire(
+                        "shm/rig",
+                        &WireKey::literal(),
+                        &opts,
+                        buffer,
+                        None,
+                        wz_capi_port::ReplyCallback::shared(
+                            |_: &wz_session_core::reply_sink::ReplyRef<'_>| {},
+                        ),
+                    )
+                    .expect("the client asks with the buffer");
+            }
+        }
+    }
+}
+
+/// The ends [`link`] links in the world of `seed`, the client then sending a buffer of shared
+/// memory holding [`IN_BUFFER`] once as `sends` says, until the listener, which keeps a share of
+/// what it is handed, was handed it.
+fn send_buffer(
+    at_listener: CoopConfig,
+    at_client: CoopConfig,
+    seed: u64,
+    sends: Sends,
+) -> Buffered {
     let sim = Sim::new(seed);
-    let [listener, client] = link(&sim, at_listener, at_client);
-    let kept: Arc<Mutex<Vec<(Vec<u8>, Option<RxBytes>)>>> = Arc::default();
-    let into = kept.clone();
-    listener
-        .declare_entity_on_wire(
-            "shm/**",
-            WireKey::literal(),
-            None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                    into.lock()
-                        .unwrap()
-                        .push((sample.payload.to_vec(), sample.payload_shared_owned()));
-                }),
-            },
-        )
-        .expect("the listener declares");
+    let [listener, client] =
+        link_under(&sim, at_listener, at_client, |policy| sends.adjust(policy));
+    let kept: Kept = Arc::default();
+    sends.receive(&listener, &kept);
     let mut issued = IssuedBuffer::alloc(IN_BUFFER.len()).expect("the host gives a buffer");
     issued.write(IN_BUFFER);
     let issued = Arc::new(issued);
-    let remote = PublishOptions::put().with_locality(Locality::Remote);
-    // The subscriber's declaration reaches the client before the put does: a put the client
-    // sends before it knows the subscriber is not routed.
+    // The listener's declaration reaches the client before the buffer does: one the client sends
+    // before it knows the entity is not routed.
     sim.turns_to_rest();
-    client
-        .publish_shm_on_wire_all(
-            "shm/rig",
-            &WireKey::literal(),
-            issued.send_handle(),
-            &remote,
-        )
-        .expect("the client puts the buffer");
-    sim.turns_until("the listener to hear the buffer", || {
+    sends.send(&client, issued.send_handle());
+    sim.turns_until("the listener to be handed the buffer", || {
         !kept.lock().unwrap().is_empty()
     });
     let heard = kept
@@ -165,6 +317,16 @@ fn put_buffer(at_listener: CoopConfig, at_client: CoopConfig, seed: u64) -> Buff
     Buffered { heard, alone }
 }
 
+/// The ends of a link neither or only one of which offers shared memory, as a CONTROL and the two
+/// halves of the AND upstream makes of the offers, each named.
+fn unshared() -> [(CoopConfig, CoopConfig, &'static str); 3] {
+    [
+        (client_config(), client_config(), "CONTROL: neither offers"),
+        (offering(), client_config(), "the listener alone offers"),
+        (client_config(), offering(), "the client alone offers"),
+    ]
+}
+
 /// A buffer of shared memory put to a peer that negotiated shared memory reaches it as the
 /// buffer's descriptor: the peer hears the bytes the buffer holds, read through the descriptor,
 /// and while it keeps them its owner does not hold the buffer alone. Turned red by a leg that
@@ -174,11 +336,8 @@ fn put_buffer(at_listener: CoopConfig, at_client: CoopConfig, seed: u64) -> Buff
 fn a_buffer_put_to_a_peer_that_reads_shared_memory_goes_as_its_descriptor() {
     each_seed(|seed| {
         assert_eq!(
-            put_buffer(offering(), offering(), seed),
-            Buffered {
-                heard: vec![IN_BUFFER.to_vec()],
-                alone: false,
-            }
+            send_buffer(offering(), offering(), seed, Sends::Put),
+            Buffered::handed(false)
         );
     });
 }
@@ -189,17 +348,62 @@ fn a_buffer_put_to_a_peer_that_reads_shared_memory_goes_as_its_descriptor() {
 /// to a peer that does not read shared memory (nothing is heard, or the owner shares the buffer).
 #[test]
 fn a_buffer_put_to_a_peer_that_does_not_read_shared_memory_goes_as_its_bytes() {
-    for (at_listener, at_client, what) in [
-        (client_config(), client_config(), "CONTROL: neither offers"),
-        (offering(), client_config(), "the listener alone offers"),
-        (client_config(), offering(), "the client alone offers"),
-    ] {
+    for (at_listener, at_client, what) in unshared() {
         assert_eq!(
-            put_buffer(at_listener, at_client, SEEDS[0]),
-            Buffered {
-                heard: vec![IN_BUFFER.to_vec()],
-                alone: true,
-            },
+            send_buffer(at_listener, at_client, SEEDS[0], Sends::Put),
+            Buffered::handed(true),
+            "{what}"
+        );
+    }
+}
+
+/// A buffer of shared memory put by passes of an admission retry reaches a peer that negotiated
+/// shared memory as its descriptor, as a put that waits for room does: upstream maps the message
+/// its transport schedules, not the way it waits. The CONTROL is the same put over a link that did
+/// not negotiate it, which goes as the bytes. Turned red by a retried put's offer that sends the
+/// bytes to every peer (`LinkLeg::offer_shm` passed over: the owner then holds the buffer alone).
+#[cfg(feature = "admission-retry")]
+#[test]
+fn a_buffer_put_by_passes_of_a_retry_goes_as_its_descriptor_where_the_peer_reads_it() {
+    each_seed(|seed| {
+        assert_eq!(
+            send_buffer(offering(), offering(), seed, Sends::RetriedPut),
+            Buffered::handed(false)
+        );
+    });
+    assert_eq!(
+        send_buffer(
+            client_config(),
+            client_config(),
+            SEEDS[0],
+            Sends::RetriedPut
+        ),
+        Buffered::handed(true),
+        "CONTROL: neither offers"
+    );
+}
+
+/// A get whose value is a buffer of shared memory reaches a queryable of a peer that negotiated
+/// shared memory with the buffer's descriptor for its value, as upstream maps a Query's value
+/// (`io/zenoh-transport/src/common/shm/interop.rs` @ `impl MapShm for Query {`): the queryable is
+/// handed the bytes the buffer holds, and while it keeps them the owner does not hold the buffer
+/// alone. The CONTROL is each link that did not negotiate it, whose queryable is handed the bytes
+/// with the owner holding the buffer alone. Turned red by a get's leg that asks every peer with
+/// the bytes (`GetSend::send_shm` passed over), or one that sends a descriptor to a peer that
+/// does not read it.
+#[cfg(all(feature = "query", feature = "queryable"))]
+#[test]
+fn a_get_whose_value_is_a_buffer_goes_with_its_descriptor_where_the_peer_reads_it() {
+    each_seed(|seed| {
+        assert_eq!(
+            send_buffer(offering(), offering(), seed, Sends::Get),
+            Buffered::handed(false)
+        );
+    });
+    for (at_listener, at_client, what) in unshared() {
+        assert_eq!(
+            send_buffer(at_listener, at_client, SEEDS[0], Sends::Get),
+            Buffered::handed(true),
             "{what}"
         );
     }
