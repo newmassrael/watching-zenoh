@@ -7904,6 +7904,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         Ok(())
     }
 
+    /// Read the endpoint of the config's group `at` into the plan each of its joins is opened from,
+    /// kept in the group's row of the table of groups (`TransportState::plan_group`), where the
+    /// open admits the group: the plan holds the endpoint as written, so the config's copy of the
+    /// text is let go of and the row's is the session's one. [`OpenError::Group`] naming the row
+    /// for an endpoint that names no group this build joins, the config's text left as it was.
+    #[cfg(feature = "group")]
+    fn plan_group(&mut self, at: usize) -> Result<(), OpenError> {
+        let EngineHalf {
+            config,
+            transport,
+            groups,
+            ..
+        } = &mut self.engine;
+        let Some(join) = config.groups.get_mut(at) else {
+            return Err(OpenError::NoTask(SpawnRefusal::NoTaskCell));
+        };
+        let plan = transport
+            .plan_group(&join.endpoint)
+            .map_err(|why| OpenError::Group(EndpointRefusal::new(EndpointAt::Group(at), why)))?;
+        join.endpoint = String::new();
+        groups.set_plan(at, plan);
+        Ok(())
+    }
+
     /// Join the group of the config's row `at` as the face at place `at_place`, in two phases, as
     /// a prepare comes before its commit: first what can refuse the join, the stack's join of the
     /// group, its driver held and its state made in the group's row of the table of groups, and its
@@ -8037,17 +8061,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         // The group's row of the session's table of groups, made at the open for each group the
         // config states up to the build's task cells, which a join of the group again finds as the
         // join before left it; and the config's one copy of the group, which no join copies.
-        let (Some(slot), Some(join)) = (
+        // The plan the group's joins are opened from, read once at the open (`Self::plan_group`),
+        // so no join reads the endpoint's text again.
+        let (Some(slot), Some(join), Some(plan)) = (
             self.engine.groups.slot(row),
             self.engine.config.groups.get(row),
+            self.engine.groups.plan(row),
         ) else {
             return Err(OpenError::NoTask(SpawnRefusal::NoTaskCell));
         };
-        let halves = self
-            .engine
-            .transport
-            .open_group(&join.endpoint)
-            .map_err(|why| OpenError::Group(EndpointRefusal::new(EndpointAt::Group(row), why)))?;
+        let halves =
+            self.engine.transport.open_group(plan).map_err(|why| {
+                OpenError::Group(EndpointRefusal::new(EndpointAt::Group(row), why))
+            })?;
         #[cfg(all(test, feature = "std"))]
         seams::group_join_answered(row);
         let params = join.profile.params(
@@ -8061,11 +8087,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         // The width the group's Join states and the origin its conduits start at, where its
         // endpoint states them apart from the session's (`link-settings`).
         #[cfg(feature = "link-settings")]
-        let stated = self
-            .engine
-            .transport
-            .link_settings
-            .of(Some(join.endpoint.as_str()));
+        let stated = plan.stated();
         #[cfg(feature = "link-settings")]
         let params = wz_session_core::multicast_params::MulticastParams {
             seq_num_res: stated
@@ -8089,7 +8111,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             face,
             declarations: join.declarations,
             #[cfg(feature = "connectivity")]
-            label: group::GroupLabel::of(join, row),
+            label: group::GroupLabel::of(plan.locator().endpoint(), join.is_shm, row),
             row,
             transport: halves.transport,
             receive: halves.receive,
@@ -11557,6 +11579,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     ))]
     pub(crate) fn group_places_made(&self) -> usize {
         self.core.lock().0.engine.group_places_made
+    }
+
+    /// The text of the endpoint of each group the config lists, as the session's config holds it
+    /// and as the plan in the group's row holds it: what a test of where the session keeps a
+    /// group's one copy of its text reads.
+    #[cfg(all(test, feature = "std", feature = "group"))]
+    pub(crate) fn group_endpoint_copies(&self) -> (Vec<String>, Vec<String>) {
+        let core = self.core.lock();
+        let engine = &core.0.engine;
+        let config = engine
+            .config
+            .groups
+            .iter()
+            .map(|group| group.endpoint.clone())
+            .collect();
+        let plans = (0..engine.config.groups.len())
+            .map(|row| String::from(group::GroupEndpoints::endpoint(&engine.groups, row)))
+            .collect();
+        (config, plans)
     }
 
     /// How many samples the session handed to its subscribers' callbacks since the open, each

@@ -589,6 +589,54 @@ fn a_member_whose_group_link_is_lost_joins_the_group_again() {
     SessionDrive::close(&*first);
 }
 
+/// A group's endpoint is read once, at the open, into the plan its row holds, and every join of
+/// it is opened from that plan: once the open returns the config keeps no copy of the text and the
+/// row's plan holds it as written, a member joined again is joined by the stack with the
+/// endpoint as written (the stack refuses any other), and its member's link is reported by that
+/// endpoint. Turned red by a join again that reads the config's text (`Core::group_joining`
+/// asking `TransportState::plan_group` again: the text is gone and the join is refused), by an
+/// open that keeps the config's copy beside the plan, or by a report read from another copy.
+#[test]
+fn a_group_is_joined_again_from_the_plan_its_open_read() {
+    let network = Arc::new(Network::default());
+    let redialling = |member: u8| CoopConfig {
+        redial_ms: Some(100),
+        ..member_config(member, GROUP)
+    };
+    let first = open_member(&network, 1, redialling(1)).expect("the first joins");
+    let second = open_member(&network, 2, redialling(2)).expect("the second joins");
+    assert_eq!(
+        second.group_endpoint_copies(),
+        (vec![String::new()], vec![String::from(GROUP)]),
+        "the row's plan is the one copy of the endpoint, as written"
+    );
+    SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+    SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+    until_members_know_each_other(&first, &second);
+    assert_eq!(network.joins_of(2), 1, "CONTROL: joined once at the open");
+
+    network.cut(2);
+    eventually("the second member's stack to be joined again", || {
+        network.joins_of(2) == 2
+    });
+    until_members_know_each_other(&first, &second);
+    #[cfg(feature = "connectivity")]
+    {
+        use wz_capi_port::SessionEngine;
+        let reported: Vec<Option<String>> = SessionEngine::face_snapshots(&*second)
+            .iter()
+            .flat_map(|face| face.links.iter())
+            .map(|link| link.group.as_ref().map(|group| group.endpoint.clone()))
+            .collect();
+        assert!(
+            !reported.is_empty() && reported.iter().all(|group| group.as_deref() == Some(GROUP)),
+            "each member's link is reported by the endpoint as written: {reported:?}"
+        );
+    }
+    SessionDrive::close(&*second);
+    SessionDrive::close(&*first);
+}
+
 /// A put on an empty key is refused on the groups as a face's leg refuses it, whatever face
 /// the session has up: here none. The CONTROL is the put on a key, which the group takes. Turned
 /// red by a put on the groups that sends a key the session's tables name nothing by

@@ -331,8 +331,8 @@ bodies of section 1 (all of them, not the job's share alone); Ir estimates are
 
 ### 8.1 What the lane holds (2026-12-04)
 
-D2-1 and D2-2 are on main, and D2-7's posix half's first commit. D2-3, D2-4a and D2-4b are on the lane,
-D2-4a in the commit that writes its row:
+D2-1 and D2-2 are on main, and D2-7's posix half's first commit. D2-3, D2-4a, D2-4b and D2-7's coop
+half are on the lane, D2-4a in the commit that writes its row:
 
 | step | commits | state |
 |---|---|---|
@@ -344,6 +344,7 @@ D2-4a in the commit that writes its row:
 | D2-4b | `2800f6cd6f` the hold out of the preset, this row's commit the one send call | a group's put is sent by one call for each hold of the group row's place, which leaves the row due itself where the send left a frame held (`group_leg_held`), and the carrier's one caller takes the leg in; a build without `multicast-send-hold`, as the zenoh-pico preset is (`configs/zenoh-pico_defconfig`), asks nothing of a hold: the driver's trait has no held answers, its deque is not built, and the transmit state answers none held as a constant, so a full socket is waited on inside the send as zenoh-pico's group send blocks on its socket |
 | D2-7, posix half | `e86691f349` the link's two sockets laid from one plan, this row's commit the fixed-memory node's | a group link's interface, sender address and egress are read of the host once (`LinkPlan`) and both sockets stand on that interface, as zenoh-pico's POSIX link stands on the one it names (`udp_multicast_posix.c` @ `__get_ip_from_iface`); `Plan::fill_unspecified` is gone from `wz-runtime-posix`. The plan holds no heap (its `#join=` groups are the locator's row, read where it lies), so the fixed-memory node lays its group by it too (`lay_link`, `GroupSockets::laid`) and its routing-first join with a second walk of the host's interfaces is gone (`join_by_routing_or_first_interface`, `net::multicast_interface`, `PosixGroupTransport`); Winsock's `GroupSockets::join` is the Windows lane's |
 | D2-8 | this row's commit | the JOIN is written by one body of the transmit state for a holder whose socket the state's driver owns: the coop group's beacon is `GroupTxCore::join_at_once`, the JOIN it sends ahead of an answer, and `GroupTxCore::write_join` is the fixed-memory step's alone, whose send waits on the stack's; it is read by one body (`join_decode::join_at`), the observer's owned decode included, which showed no hook its chain before. Test: `a_join_with_a_patch_is_read_to_the_same_member_by_every_reader` |
+| D2-7, coop half | `14489172d7` the group endpoint held once with its names as views of it, this row's commit the plan in the group's row | a group locator holds the endpoint as written, its one copy of the text, and its interface (and a raw link's routes and interface) as spans into it (`GroupLocator::endpoint`, `span_in`); the session reads each group's endpoint once at its open into a plan (`TransportState::plan_group`: the locator and the endpoint's link statement) kept in the group's row (`GroupTable::plan`), lets the config's copy of the text go, and every join and rejoin opens from the plan (`TransportState::open_group`); a member's row is reported by the plan's text (`GroupEndpoints`), and the stack of a program is still handed the endpoint as written |
 
 Main read the lane's tip of 12-02 (`fdf6fad0e6`) against its base `0e84586930`: twin -2,907 B
 (session -1,334, multicast -784, tasks -589, collections -404, codec +131, the rest within +-80);
@@ -351,6 +352,12 @@ client -8 B. Against the table's estimate for D2-1 and D2-2 together (-6,100 to 
 the half that moved the counts; the bodies of the join and the carrier are the second half's. The
 client's -8 B misses A2's letter (equal to the byte) and is attributed when main reads D2-2 whole;
 A2 is not moved.
+
+### 8.1a What the lane leaves owed
+
+| debt | against | what differs | where it is paid |
+|---|---|---|---|
+| a member's link's source names no config | zenoh-pico's member entry, whose `_link_src` is the whole endpoint with its config written again from the link's map (`src/transport/multicast/rx.c` @ `_z_endpoint_to_string`, `src/link/endpoint.c` @ `_z_endpoint_config_to_string`) | wz labels a member's link by the group's locator cut at its metadata and config (`wz_session_core::face::group_locator`), where zenoh-pico writes the locator followed by its config; the locator itself is the written one in both, and the group's endpoint the row names (`GroupEndpoints`) is the whole text as written | the report's step: the label written from the plan's text, its config in zenoh-pico's order |
 
 ### 8.2 The steps
 
