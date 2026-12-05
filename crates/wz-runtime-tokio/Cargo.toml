@@ -2512,6 +2512,9 @@ default-features = false
 features = ["reassembly"]
 
 [dev-dependencies]
+# The route memo's instruments, which the router's tests read (`asks_off_version`, the retire
+# forms, the keys of a router of the tests); never in a build of this crate.
+wz-router-core = { path = "../wz-router-core", features = ["route-instruments"] }
 # The witness of `tracing-instrument` (`runtime_pool`'s span test) needs a subscriber that gives
 # spans ids; the registry is the smallest, and the family's runtime crate takes the same one.
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }

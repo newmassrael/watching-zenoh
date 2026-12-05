@@ -145,6 +145,11 @@ impl<T, const N: usize> RegionMap<T, N> {
         self.table().get_in(self.lend(), handle)
     }
 
+    fn get_mut_in(&mut self, handle: Handle<Test>) -> Option<&mut T> {
+        let lend = self.lend();
+        self.table_mut().get_mut_in(lend, handle)
+    }
+
     fn get_mut(&mut self, handle: Handle<Test>) -> Option<&mut T> {
         self.write().into_mut(handle)
     }
@@ -1552,6 +1557,59 @@ fn a_tables_one_call_read_finds_what_its_lend_finds() {
         "lent no rows, finds none"
     );
     assert_eq!(region.get_in(SetHandle::default(), kept), None);
+}
+
+/// A table's one-call change (`SlotMap::get_mut_in`) reaches the row a change through its lend
+/// reaches, on every policy: a live row of a narrow and of a wide type, changed where it lies and
+/// read back by the lend, its neighbour untouched, and nothing for a stale handle, for a retired
+/// row a pin still holds, or in a table lent no rows. Turned red by `SlotColumns::find_mut`
+/// reaching a row at a stride other than the table's, or finding a retired row.
+#[test]
+fn a_tables_one_call_change_reaches_what_its_lend_reaches() {
+    let mut narrow = placed::<u8, 3>();
+    let mut wide = placed::<[u64; 4], 3>();
+    let n0 = narrow.insert(1).unwrap();
+    let n1 = narrow.insert(2).unwrap();
+    let w0 = wide.insert([1; 4]).unwrap();
+    let w1 = wide.insert([2; 4]).unwrap();
+    *narrow.get_mut_in(n1).unwrap() = 7;
+    *wide.get_mut_in(w1).unwrap() = [5, 6, 7, 8];
+    assert_eq!((narrow.get(n0), narrow.get(n1)), (Some(&1), Some(&7)));
+    assert_eq!(
+        (wide.get(w0), wide.get(w1)),
+        (Some(&[1; 4]), Some(&[5, 6, 7, 8]))
+    );
+
+    assert_eq!(narrow.remove(n0), Some(Removal::Taken(1)));
+    let again = narrow.insert(3).unwrap();
+    assert_eq!(again.place(), n0.place());
+    assert!(
+        narrow.get_mut_in(n0).is_none(),
+        "a stale handle names nothing"
+    );
+    *narrow.get_mut_in(again).unwrap() = 4;
+    assert_eq!(narrow.get(again), Some(&4));
+
+    let pin = wide.pin(w0).unwrap();
+    assert_eq!(wide.remove(w0), Some(Removal::AfterCalls));
+    assert!(
+        wide.get_mut_in(w0).is_none(),
+        "a retired row is not reached by its handle"
+    );
+    assert_eq!(wide.unpin(pin), Some([1; 4]));
+
+    let mut fixed = Map::<4>::new();
+    let kept = fixed.insert(7).unwrap();
+    *fixed.get_mut_in(Default::default(), kept).unwrap() = 8;
+    assert_eq!(fixed.get(kept), Some(&8));
+    assert_eq!(fixed.remove(kept), Some(Removal::Taken(8)));
+    assert!(fixed.get_mut_in(Default::default(), kept).is_none());
+
+    let mut lent = SlotMap::<Test, u32, 4, Lent>::new();
+    // SAFETY: a table of the region policy is `ZeroEmpty`.
+    let mut region: SlotMap<Test, u32, 4, Region> = unsafe { core::mem::zeroed() };
+    assert!(lent.get_mut_in(SetHandle::default(), kept).is_none());
+    assert!(region.get_mut_in(SetHandle::default(), kept).is_none());
 }
 
 /// A slot map of the lent policy holds no pointer: its two columns are offsets from its set's

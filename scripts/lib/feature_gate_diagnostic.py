@@ -372,6 +372,15 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # Both sites are compound, so it was DEFERRED below as
             # `compound-cfg` beside `transport-tx-lend`, not probed; a method
             # under the bare feature since makes it `impl-method` (its own row).
+            # `ext-listeners-reentrant` gates the private call count and leaving mark of an
+            # extension's listener rows, and the `wait` parameter of `ExtListeners::retract` and
+            # `retract_owner`, which exist in every build; in public it appears only as `cfg!` in
+            # the constant `ext_listeners::BUILT_REENTRANT`, which exists in every build too.
+            "ext-listeners-reentrant",
+            # `link-peer` gates the `link_peer` field of the sample, query and reply records
+            # (`SampleRef`, `QueryRef`, `ReplyRef`) and of a held reply's row: struct fields and
+            # their initialisers, never an item with a path of its own.
+            "link-peer",
         )
     } | {
         # Decision D2 of docs/session-lifecycle-intent.md. A marker the secure-channel

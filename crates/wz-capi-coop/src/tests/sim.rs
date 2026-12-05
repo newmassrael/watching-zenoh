@@ -309,6 +309,31 @@ struct NetState {
     /// step bounded at nothing does not make, so the wait it ends finds it and the world's rest
     /// does not read it.
     wakes: BTreeMap<usize, bool>,
+    /// The bytes the streams of a tapped stream address carried, both ways ([`Sim::tap_streams_at`]).
+    #[cfg(all(
+        feature = "transport-lowlatency",
+        feature = "listen",
+        feature = "connectivity"
+    ))]
+    tapped: Option<StreamTap>,
+}
+
+/// What the streams of one stream address carried since the test tapped it ([`Sim::tap_streams_at`]):
+/// the bytes written to the end that holds the address, and those its peers were written, each
+/// in the order the stream took them.
+#[cfg(all(
+    feature = "transport-lowlatency",
+    feature = "listen",
+    feature = "connectivity"
+))]
+#[derive(Clone, Debug, Default)]
+pub(super) struct StreamTap {
+    /// The address the tap is on.
+    at: Option<SocketAddr>,
+    /// The bytes the ends at the address were written.
+    pub(super) towards: Vec<u8>,
+    /// The bytes the ends at the address wrote to their peers.
+    pub(super) from: Vec<u8>,
 }
 
 impl NetState {
@@ -486,6 +511,18 @@ impl NetState {
         }
         let other = self.streams.get_mut(&other).ok_or(StreamReset)?;
         other.inbox.extend(bytes);
+        #[cfg(all(
+            feature = "transport-lowlatency",
+            feature = "listen",
+            feature = "connectivity"
+        ))]
+        if let Some(tap) = self.tapped.as_mut() {
+            if tap.at == Some(other.local) {
+                tap.towards.extend_from_slice(bytes);
+            } else if tap.at == Some(other.peer) {
+                tap.from.extend_from_slice(bytes);
+            }
+        }
         self.moves += 1;
         Ok(bytes.len())
     }
@@ -2214,6 +2251,31 @@ impl Sim {
     #[cfg(feature = "listen")]
     pub(super) fn dialled_from(&self, host: IpAddr, to: SocketAddr) -> Option<SocketAddr> {
         self.net.state().dialled_from(host, to)
+    }
+
+    /// From now on record what the streams of the stream address `at` carry, both ways, as a
+    /// capture on a host's port reads it: what a test that asserts the framing of a stream reads
+    /// ([`Self::tapped`]). One address at a time; tapping another starts over.
+    #[cfg(all(
+        feature = "transport-lowlatency",
+        feature = "listen",
+        feature = "connectivity"
+    ))]
+    pub(super) fn tap_streams_at(&self, at: SocketAddr) {
+        self.net.state().tapped = Some(StreamTap {
+            at: Some(at),
+            ..StreamTap::default()
+        });
+    }
+
+    /// What the streams of the tapped address carried so far ([`Self::tap_streams_at`]).
+    #[cfg(all(
+        feature = "transport-lowlatency",
+        feature = "listen",
+        feature = "connectivity"
+    ))]
+    pub(super) fn tapped(&self) -> StreamTap {
+        self.net.state().tapped.clone().unwrap_or_default()
     }
 
     /// Give back the room [`Self::withhold_room`] withheld from the streams to `peer`.

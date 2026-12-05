@@ -290,7 +290,6 @@ pub mod sample;
 #[cfg(feature = "scout")]
 pub mod scout;
 pub mod serde;
-#[cfg(feature = "engine-tokio")]
 pub mod session;
 // The SHM provider / buffer plane is
 // `#if (defined(Z_FEATURE_SHARED_MEMORY) && defined(Z_FEATURE_UNSTABLE_API))`

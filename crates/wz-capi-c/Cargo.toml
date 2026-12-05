@@ -148,7 +148,15 @@ engine-tokio = ["dep:wz-capi-core", "dep:wz-runtime-tokio", "wz-open-plan/zenoh-
 # `std`. It holds the doors that reach the engine through the port (`wz-capi-port`'s
 # `SessionEngine`) and none that still name the tokio engine, so a capability that turns
 # `engine-tokio` on is refused beside it by name (`src/lib.rs`), and so is a build that names both.
-os-host = ["dep:wz-capi-coop"]
+# A session opens from zenoh's document through the engine's factory of the open plan
+# (`open-plan`, its opens from a config at `runtime-plan`), over the host's sockets and clock
+# (`wz-runtime-posix`).
+os-host = [
+    "dep:wz-capi-coop",
+    "wz-capi-coop/open-plan",
+    "wz-capi-coop/runtime-plan",
+    "dep:wz-runtime-posix",
+]
 # The roles beyond the client: a listener, a router or a peer, and the gossip that introduces
 # the nodes of a mesh. A build without them opens a client session to the endpoints it dials.
 peer = ["engine-tokio", "scout", "wz-capi-core/peer"]
@@ -503,11 +511,14 @@ wz-codecs = { path = "../wz-codecs", default-features = false }
 # states (`configured_zid`) for every build, and, where the tokio engine opens from the document
 # (`zenoh-config`, which `engine-tokio` turns on), the reader whose keys and verdicts the doors
 # report. Already in the graph through the tokio engine; named here because the doors are this
-# crate's own and read it where it lives.
-wz-open-plan = { path = "../wz-open-plan" }
+# crate's own and read it where it lives. `open-plan`: `z_open` reads a document into the plan of an
+# open the same way on either engine (`src/session.rs`).
+wz-open-plan = { path = "../wz-open-plan", features = ["open-plan"] }
 wz-ext-pubsub = { path = "../wz-ext-pubsub", optional = true }
 # The cooperative engine (`os-host`), at its host defaults (`std`, the read task's threads).
 wz-capi-coop = { path = "../wz-capi-coop", optional = true }
+# The host's sockets, clock and random source the cooperative engine's sessions run on (`os-host`).
+wz-runtime-posix = { path = "../wz-runtime-posix", optional = true }
 # `query-reply-err` is DECLARED rather than inherited from the default set, and
 # R311y568 is why: `z_query_reply_err` routes through
 # `ReplyOut::send_err`, whose body is `#[cfg(feature = "query-reply-err")]` and

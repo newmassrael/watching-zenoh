@@ -1232,11 +1232,14 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "rule modules inside those two, as the tokio engine's features of the same names forward "
         "here. `routing-regions` gates the crate-root `pub mod routing_region`, the regions and "
         "hats every routing node builds, which the tokio engine re-exports behind its "
-        "`routing-accept`. Held to `AXIS_REACHABLE` below rather than to this sentence",
+        "`routing-accept`, and `route-instruments` the route memo's instruments inside "
+        "`route_cache`, which the tokio engine's tests turn on. Held to `AXIS_REACHABLE` below "
+        "rather than to this sentence",
         frozenset(
             {
                 "routing-peer",
                 "routing-regions",
+                "route-instruments",
                 "gossip",
                 "interceptors",
                 "interceptor-rules",
@@ -1984,11 +1987,13 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
     # `routing-peer`, `routing-regions`, `gossip`, `interceptors` and `interceptor-rules` gate
     # crate-root `pub mod`s under a simple cfg, the shape the derivation probes, and each `access-*`
     # gates modules and items inside those public modules, which the submodule walk reads, so the
-    # row is excused only while the axis could take it for free.
+    # row is excused only while the axis could take it for free; `route-instruments` gates methods
+    # inside the public `route_cache`, nested, as the `access-*` items are.
     "wz-router-core": frozenset(
         {
             "routing-peer",
             "routing-regions",
+            "route-instruments",
             "gossip",
             "interceptors",
             "interceptor-rules",
