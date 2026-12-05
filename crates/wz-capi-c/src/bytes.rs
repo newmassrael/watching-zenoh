@@ -702,10 +702,9 @@ pub(crate) fn wire_key(mapping: Option<wz_session_core::wire_id::ExprId>) -> wz_
 ///
 /// The one place the put entry points decide how a payload goes out, so a declared key
 /// and a payload in shared memory are both honoured wherever they meet. The port carries it,
-/// but for two cases the registry still sends by its own calls: a declared key, which its
-/// calls name to a face that lacks the declaration otherwise than the port's do, and a chunk,
-/// whose one holder its calls hand a subscriber of the session where the port's hand it a
-/// second beside the put's own.
+/// but for a chunk on the registry, which the registry still sends by its own calls: they hand
+/// a subscriber of the session the chunk's one holder, where the port's hand it a second beside
+/// the put's own.
 ///
 /// R3069 -- the payload is CONSUMED, because the put is: `z_put` takes its payload by move
 /// and a chunk is handed on to the local leg, whose subscriber's callback runs inside this
@@ -720,14 +719,10 @@ pub(crate) fn publish_outbound(
     opts: &wz_session_core::publish_options::PublishOptions,
 ) -> Result<usize, wz_capi_port::FanoutError> {
     match payload {
-        Outbound::Bytes(bytes) => match (via, mapping) {
-            (Publishing::Registry(shared), Some(mapping)) => {
-                shared.publish_declared_all(keyexpr, mapping, &bytes, opts)
-            }
-            _ => via
-                .engine()
-                .publish_on_wire_all(keyexpr, &wire_key(mapping), &bytes, opts),
-        },
+        Outbound::Bytes(bytes) => {
+            via.engine()
+                .publish_on_wire_all(keyexpr, &wire_key(mapping), &bytes, opts)
+        }
         #[cfg(all(
             feature = "zenoh-c-shared-memory",
             not(feature = "zenoh-c-no-unstable-api")
@@ -750,7 +745,8 @@ pub(crate) fn publish_outbound(
 
 /// Publish a Del on `keyexpr` over every face, under the declared id when the key was declared
 /// (`mapping`): the port carries it, but for a declared key on the registry, which its own call
-/// sends as [`publish_outbound`] says.
+/// still sends. A Del is never the plain lane, and off that lane the port's call sends a face
+/// whose link lacks the declaration the id it cannot read, where the registry's skips that face.
 #[cfg(feature = "engine-tokio")]
 pub(crate) fn delete_outbound(
     via: Publishing<'_>,

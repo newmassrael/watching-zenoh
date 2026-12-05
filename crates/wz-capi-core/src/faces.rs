@@ -5781,14 +5781,9 @@ impl SharedSession {
         }
         match wire.names_in(keyexpr) {
             (0, _) => self.publish_literal(matching, keyexpr, payload, opts),
-            (mapping_id, suffix) => self.publish_aliased_all_for(
-                matching,
-                Some(keyexpr),
-                mapping_id,
-                suffix,
-                payload,
-                opts,
-            ),
+            (mapping_id, suffix) => {
+                self.publish_declared_to(matching, keyexpr, mapping_id, suffix, payload, opts)
+            }
         }
     }
 
@@ -5909,21 +5904,6 @@ impl SharedSession {
         payload: &[u8],
         opts: &PublishOptions,
     ) -> Result<usize, FanoutError> {
-        self.publish_aliased_all_for(None, None, mapping_id, suffix, payload, opts)
-    }
-
-    /// [`Self::publish_aliased_all`] for a caller that also holds the literal key the alias
-    /// stands for, which is what lets a peer that wants nothing the key reaches be left
-    /// unwritten; without it every face is written to. `matching` is [`Self::fan_out`]'s.
-    fn publish_aliased_all_for(
-        &self,
-        matching: Option<FilterMatch<'_>>,
-        key: Option<&str>,
-        mapping_id: ExprId,
-        suffix: Option<&str>,
-        payload: &[u8],
-        opts: &PublishOptions,
-    ) -> Result<usize, FanoutError> {
         // R311y554 / R311y557 — the same one-local-leg split as
         // [`Self::publish_all`]; see that function for why N faces must not each
         // deliver the sample to the one C callback. The aliased local leg needs
@@ -5935,18 +5915,10 @@ impl SharedSession {
         // (`declare_keyexpr` announces to both, and `undeclare_keyexpr` retracts from
         // both), so an unknown mapping is the caller publishing on an alias it never
         // declared, and is skipped on every leg (see [`Leg::of_alias`]).
-        let key = match key {
-            Some(literal) => PutKey::Declared {
-                literal,
-                mapping_id,
-                suffix,
-            },
-            None => PutKey::Alias { mapping_id, suffix },
-        };
         self.fan_out(
-            matching,
+            None,
             opts,
-            key,
+            PutKey::Alias { mapping_id, suffix },
             payload,
             |session, leg| {
                 Leg::of_alias(session.publish_aliased_auto(mapping_id, suffix, payload, leg))
@@ -5998,8 +5970,11 @@ impl SharedSession {
     ///
     /// The faces are the ones the key was announced on: [`Self::face_up`] replays every
     /// declaration before a face is visible to a sender, so a face in the registry holds the
-    /// mapping, and the lookup was a check of something already true. A face whose declare
-    /// failed mid-teardown is a face that is going away.
+    /// mapping. One that does not (its declare failed mid-teardown) is still sent the put, and a
+    /// plain put names the key there as its link does, whole without the declaration, as zenoh
+    /// names a put on each face by the best declaration that face holds and by the whole key
+    /// without one (`zenoh/src/net/routing/dispatcher/resource.rs` @
+    /// `.unwrap_or_else(|| [&self.expr, suffix].concat().into())`).
     pub fn publish_declared_all(
         &self,
         keyexpr: &str,
@@ -6007,30 +5982,45 @@ impl SharedSession {
         payload: &[u8],
         opts: &PublishOptions,
     ) -> Result<usize, FanoutError> {
+        self.publish_declared_to(None, keyexpr, mapping_id, None, payload, opts)
+    }
+
+    /// [`Self::publish_declared_all`] to the faces and groups `matching` leaves, or to every one
+    /// for `None` ([`Self::fan_out`]), naming the key as declaration `mapping_id` and the rest of
+    /// it, `suffix`: what the port's publish on a wire key of a declaration sends.
+    fn publish_declared_to(
+        &self,
+        matching: Option<FilterMatch<'_>>,
+        keyexpr: &str,
+        mapping_id: ExprId,
+        suffix: Option<&str>,
+        payload: &[u8],
+        opts: &PublishOptions,
+    ) -> Result<usize, FanoutError> {
         let key = PutKey::Declared {
             literal: keyexpr,
             mapping_id,
-            suffix: None,
+            suffix,
         };
         self.fan_out(
-            None,
+            matching,
             opts,
             key,
             payload,
             |session, leg| {
                 Leg::of_alias(
                     session
-                        .publish_aliased(mapping_id, None, keyexpr, payload, leg)
+                        .publish_aliased(mapping_id, suffix, keyexpr, payload, leg)
                         .map_err(PublishAliasError::from),
                 )
             },
             WireCalls {
                 probe: |session: &TokioSession, leg: PublishOptions| {
-                    Leg::of_probe(session.publish_aliased_probe(mapping_id, None, payload, leg))
+                    Leg::of_probe(session.publish_aliased_probe(mapping_id, suffix, payload, leg))
                 },
                 reserve: |session: &TokioSession, leg: &PublishOptions| {
                     Reserved::of_reserve(
-                        session.reserve_wire_chain_aliased(mapping_id, None, payload, leg),
+                        session.reserve_wire_chain_aliased(mapping_id, suffix, payload, leg),
                     )
                 },
                 reserved: |session: &TokioSession,
@@ -6038,7 +6028,7 @@ impl SharedSession {
                            reservation: WireReservation| {
                     Leg::of_probe(
                         session
-                            .publish_aliased_reserved(mapping_id, None, payload, leg, reservation)
+                            .publish_aliased_reserved(mapping_id, suffix, payload, leg, reservation)
                             .map(|()| WireProbe::Queued),
                     )
                 },
@@ -12001,6 +11991,82 @@ mod face_up_order_tests {
             pushes(&PublishOptions::put().with_target_peer(nobody)),
             (0, 0),
             "addressed to a node no face reaches"
+        );
+    }
+
+    /// The declaration each push a link was sent after its `before`-th send names its key by, `0`
+    /// for a key named whole.
+    fn pushed_key_ids_since(
+        pair: &wz_runtime_tokio_test_support::EstablishedPair,
+        before: usize,
+    ) -> Vec<wz_session_core::wire_id::ExprId> {
+        use wz_codecs::wireexpr::WireexprOwnedVariant;
+        let mut ids = Vec::new();
+        for (bytes, _) in pair.resp_driver.snapshot().sends.iter().skip(before) {
+            let Ok(InboundFrame::Frame { payload, .. }) = pair.init_actions.handle_inbound(bytes)
+            else {
+                continue;
+            };
+            for message in parse_frame_payload(&payload).expect("the frame decodes") {
+                if let NetworkMessage::Push(push) = message {
+                    ids.push(match &push.keyexpr.body {
+                        WireexprOwnedVariant::WireexprLocal(wire) => wire.id,
+                        WireexprOwnedVariant::WireexprNonlocal(wire) => wire.id,
+                    });
+                }
+            }
+        }
+        ids
+    }
+
+    /// A put through the port on the wire key of a declaration is written to every face: by the
+    /// declaration's id where the face's link holds it, and by the key whole where it does not (a
+    /// face whose declare failed mid-teardown), as zenoh names a put on each face by the best
+    /// declaration that face holds and whole without one. Turned red by a fan-out that skips the
+    /// face whose link lacks the id.
+    #[tokio::test]
+    async fn a_declared_put_names_the_key_whole_to_a_face_whose_link_lacks_the_declaration() {
+        use wz_runtime_tokio_test_support::establish_capability_pair_between;
+        let near = establish_capability_pair_between(0x01, 0x02, false, false, |_| {}).await;
+        let far = establish_capability_pair_between(0x03, 0x04, false, false, |_| {}).await;
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            [0x11; 16].into(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
+        )
+        .expect("test host entropy");
+        assert!(shared.face_up(1, &near.resp_actions, false), "slot 1");
+        assert!(
+            shared.face_up(LISTENER_FACE_STRIDE + 1, &far.resp_actions, false),
+            "slot 2"
+        );
+        let id = shared
+            .declare_keyexpr("wz/declared/put".to_owned())
+            .expect("an id is free");
+        // The near link lets the declaration go, as a link whose declare failed never held it.
+        near.resp_actions.send_undeclare_kexpr(id);
+        let (near_before, far_before) = (
+            near.resp_driver.snapshot().sends.len(),
+            far.resp_driver.snapshot().sends.len(),
+        );
+        shared
+            .engine_ref()
+            .publish_on_wire_all(
+                "wz/declared/put",
+                &wz_capi_port::WireKey::aliased_whole(id),
+                b"x",
+                &PublishOptions::put(),
+            )
+            .expect("the put is taken");
+        assert_eq!(
+            pushed_key_ids_since(&near, near_before),
+            [0],
+            "named whole where the link lacks the declaration"
+        );
+        assert_eq!(
+            pushed_key_ids_since(&far, far_before),
+            [id],
+            "named by the declaration where the link holds it"
         );
     }
 
