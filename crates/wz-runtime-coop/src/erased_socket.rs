@@ -109,7 +109,11 @@ pub struct SocketOps {
     type_id: fn() -> core::any::TypeId,
     drop: unsafe fn(&mut SocketPlace),
     wait_readable: unsafe fn(&SocketPlace, c_int),
+    // A read posted into the link's buffer is a stack's that completes it there later; a build
+    // whose sockets read in the call carries none of it (`posted-reads`).
+    #[cfg(feature = "posted-reads")]
     posted_read: unsafe fn(&SocketPlace) -> PostedRead,
+    #[cfg(feature = "posted-reads")]
     completes_into_buffer: bool,
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     input_wait: unsafe fn(&SocketPlace) -> Option<WaitOn>,
@@ -117,6 +121,7 @@ pub struct SocketOps {
     write: unsafe fn(&SocketPlace, &[u8]) -> Result<usize, SocketFault>,
     wait_writable: unsafe fn(&SocketPlace, u64) -> (bool, u64),
     try_read: unsafe fn(&SocketPlace, &mut [u8]) -> Result<Option<usize>, SocketFault>,
+    #[cfg(feature = "posted-reads")]
     read_posted: unsafe fn(&SocketPlace, &mut [u8]) -> Result<Option<usize>, SocketFault>,
     connected: unsafe fn(&mut SocketPlace) -> Result<bool, SocketFault>,
     shutdown: unsafe fn(&SocketPlace),
@@ -132,6 +137,7 @@ pub struct SocketOps {
     set_receive_timeout: unsafe fn(&SocketPlace, c_int) -> bool,
     recv_waiting: unsafe fn(&SocketPlace, &mut [u8]) -> Result<Option<Received>, SocketFault>,
     try_recv: unsafe fn(&SocketPlace, &mut [u8]) -> Result<Option<Received>, SocketFault>,
+    #[cfg(feature = "posted-reads")]
     recv_posted: unsafe fn(&SocketPlace, &mut [u8]) -> Result<Option<Received>, SocketFault>,
     holds_datagram: unsafe fn(&SocketPlace) -> bool,
     can_set_receive_timeout: bool,
@@ -172,38 +178,51 @@ unsafe fn socket_mut<S>(place: &mut SocketPlace) -> &mut S {
 struct StreamTable<S>(PhantomData<fn() -> S>);
 
 impl<S: StreamSocket + 'static> StreamTable<S> {
-    const OPS: SocketOps = SocketOps {
-        flow: Flow::Stream,
-        #[cfg(test)]
-        type_id: core::any::TypeId::of::<S>,
-        drop: drop_socket::<S>,
-        wait_readable: stream_wait_readable::<S>,
-        posted_read: stream_posted_read::<S>,
-        completes_into_buffer: S::COMPLETES_INTO_BUFFER,
-        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-        input_wait: stream_input_wait::<S>,
-        write: stream_write::<S>,
-        wait_writable: stream_wait_writable::<S>,
-        try_read: stream_try_read::<S>,
-        read_posted: stream_read_posted::<S>,
-        connected: stream_connected::<S>,
-        shutdown: stream_shutdown::<S>,
-        ends: stream_ends::<S>,
-        peer_credential_zid: stream_peer_credential_zid::<S>,
-        writes_now: S::WRITES_NOW,
-        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-        room_wait: stream_room_wait::<S>,
-        local: no_local,
-        send_to: no_send_to,
-        times_out: no_answer,
-        set_receive_timeout: no_receive_timeout,
-        recv_waiting: no_recv,
-        try_recv: no_recv,
-        recv_posted: no_recv,
-        holds_datagram: no_answer,
-        can_set_receive_timeout: false,
-        lent_capacity: 0,
-        lend_recv: no_lend,
+    const OPS: SocketOps = {
+        // A stream whose reads complete into the buffer is refused where its table is made, in a
+        // build that cannot read it so (`posted-reads`).
+        #[cfg(not(feature = "posted-reads"))]
+        assert!(
+            !S::COMPLETES_INTO_BUFFER,
+            "a stream whose reads complete into the buffer needs the `posted-reads` feature"
+        );
+        SocketOps {
+            flow: Flow::Stream,
+            #[cfg(test)]
+            type_id: core::any::TypeId::of::<S>,
+            drop: drop_socket::<S>,
+            wait_readable: stream_wait_readable::<S>,
+            #[cfg(feature = "posted-reads")]
+            posted_read: stream_posted_read::<S>,
+            #[cfg(feature = "posted-reads")]
+            completes_into_buffer: S::COMPLETES_INTO_BUFFER,
+            #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+            input_wait: stream_input_wait::<S>,
+            write: stream_write::<S>,
+            wait_writable: stream_wait_writable::<S>,
+            try_read: stream_try_read::<S>,
+            #[cfg(feature = "posted-reads")]
+            read_posted: stream_read_posted::<S>,
+            connected: stream_connected::<S>,
+            shutdown: stream_shutdown::<S>,
+            ends: stream_ends::<S>,
+            peer_credential_zid: stream_peer_credential_zid::<S>,
+            writes_now: S::WRITES_NOW,
+            #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+            room_wait: stream_room_wait::<S>,
+            local: no_local,
+            send_to: no_send_to,
+            times_out: no_answer,
+            set_receive_timeout: no_receive_timeout,
+            recv_waiting: no_recv,
+            try_recv: no_recv,
+            #[cfg(feature = "posted-reads")]
+            recv_posted: no_recv,
+            holds_datagram: no_answer,
+            can_set_receive_timeout: false,
+            lent_capacity: 0,
+            lend_recv: no_lend,
+        }
     };
 }
 
@@ -211,46 +230,58 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
 struct DatagramTable<S>(PhantomData<fn() -> S>);
 
 impl<S: DatagramSocket + 'static> DatagramTable<S> {
-    const OPS: SocketOps = SocketOps {
-        flow: Flow::Datagram,
-        #[cfg(test)]
-        type_id: core::any::TypeId::of::<S>,
-        drop: drop_socket::<S>,
-        wait_readable: datagram_wait_readable::<S>,
-        posted_read: datagram_posted_read::<S>,
-        completes_into_buffer: S::COMPLETES_INTO_BUFFER,
-        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-        input_wait: datagram_input_wait::<S>,
-        write: no_write,
-        wait_writable: no_room,
-        try_read: no_read,
-        read_posted: no_read,
-        connected: no_connection,
-        shutdown: no_shutdown,
-        ends: no_ends,
-        peer_credential_zid: no_credential,
-        writes_now: false,
-        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-        room_wait: no_wait,
-        local: datagram_local::<S>,
-        send_to: datagram_send_to::<S>,
-        times_out: datagram_times_out::<S>,
-        set_receive_timeout: datagram_set_receive_timeout::<S>,
-        recv_waiting: datagram_recv_waiting::<S>,
-        try_recv: datagram_try_recv::<S>,
-        recv_posted: datagram_recv_posted::<S>,
-        holds_datagram: datagram_holds_datagram::<S>,
-        can_set_receive_timeout: S::CAN_SET_RECEIVE_TIMEOUT,
-        lent_capacity: match S::LENT_CAPACITY {
-            Some(len) => len,
-            None => 0,
-        },
-        // Named only for a socket that lends: the table is a constant, so a socket that does not
-        // compiles no lend of its own.
-        lend_recv: match S::LENT_CAPACITY {
-            Some(_) => datagram_lend_recv::<S>,
-            None => no_lend,
-        },
+    const OPS: SocketOps = {
+        // As a stream's (`StreamTable::OPS`).
+        #[cfg(not(feature = "posted-reads"))]
+        assert!(
+            !S::COMPLETES_INTO_BUFFER,
+            "a socket whose receives complete into the buffer needs the `posted-reads` feature"
+        );
+        SocketOps {
+            flow: Flow::Datagram,
+            #[cfg(test)]
+            type_id: core::any::TypeId::of::<S>,
+            drop: drop_socket::<S>,
+            wait_readable: datagram_wait_readable::<S>,
+            #[cfg(feature = "posted-reads")]
+            posted_read: datagram_posted_read::<S>,
+            #[cfg(feature = "posted-reads")]
+            completes_into_buffer: S::COMPLETES_INTO_BUFFER,
+            #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+            input_wait: datagram_input_wait::<S>,
+            write: no_write,
+            wait_writable: no_room,
+            try_read: no_read,
+            #[cfg(feature = "posted-reads")]
+            read_posted: no_read,
+            connected: no_connection,
+            shutdown: no_shutdown,
+            ends: no_ends,
+            peer_credential_zid: no_credential,
+            writes_now: false,
+            #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+            room_wait: no_wait,
+            local: datagram_local::<S>,
+            send_to: datagram_send_to::<S>,
+            times_out: datagram_times_out::<S>,
+            set_receive_timeout: datagram_set_receive_timeout::<S>,
+            recv_waiting: datagram_recv_waiting::<S>,
+            try_recv: datagram_try_recv::<S>,
+            #[cfg(feature = "posted-reads")]
+            recv_posted: datagram_recv_posted::<S>,
+            holds_datagram: datagram_holds_datagram::<S>,
+            can_set_receive_timeout: S::CAN_SET_RECEIVE_TIMEOUT,
+            lent_capacity: match S::LENT_CAPACITY {
+                Some(len) => len,
+                None => 0,
+            },
+            // Named only for a socket that lends: the table is a constant, so a socket that does
+            // not compiles no lend of its own.
+            lend_recv: match S::LENT_CAPACITY {
+                Some(_) => datagram_lend_recv::<S>,
+                None => no_lend,
+            },
+        }
     };
 }
 
@@ -266,13 +297,16 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         type_id: core::any::TypeId::of::<S>,
         drop: drop_socket::<S>,
         wait_readable: line_wait_readable::<S>,
+        #[cfg(feature = "posted-reads")]
         posted_read: no_posted_read,
+        #[cfg(feature = "posted-reads")]
         completes_into_buffer: false,
         #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
         input_wait: line_input_wait::<S>,
         write: line_write::<S>,
         wait_writable: line_wait_writable::<S>,
         try_read: line_try_read::<S>,
+        #[cfg(feature = "posted-reads")]
         read_posted: line_try_read::<S>,
         connected: no_connection,
         shutdown: no_shutdown,
@@ -288,6 +322,7 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         set_receive_timeout: no_receive_timeout,
         recv_waiting: no_recv,
         try_recv: no_recv,
+        #[cfg(feature = "posted-reads")]
         recv_posted: no_recv,
         holds_datagram: no_answer,
         can_set_receive_timeout: false,
@@ -452,13 +487,29 @@ impl<P, F: CellFlag> ErasedSocket<P, F> {
 
     /// Where the read or receive last posted stands.
     pub fn posted_read(&self) -> PostedRead {
-        // SAFETY: as in `Self::wait_readable`.
-        unsafe { (self.ops.posted_read)(self.place()) }
+        #[cfg(feature = "posted-reads")]
+        {
+            // SAFETY: as in `Self::wait_readable`.
+            unsafe { (self.ops.posted_read)(self.place()) }
+        }
+        // No socket of the build posts one (the tables' refusal).
+        #[cfg(not(feature = "posted-reads"))]
+        {
+            PostedRead::None
+        }
     }
 
-    /// Whether a read of the socket completes into the buffer after the call returns.
+    /// Whether a read of the socket completes into the buffer after the call returns: never in a
+    /// build without `posted-reads`, a constant there, so a link's posted-read paths fold away.
     pub fn completes_into_buffer(&self) -> bool {
-        self.ops.completes_into_buffer
+        #[cfg(feature = "posted-reads")]
+        {
+            self.ops.completes_into_buffer
+        }
+        #[cfg(not(feature = "posted-reads"))]
+        {
+            false
+        }
     }
 
     /// What another thread waits on for the socket's input.
@@ -493,8 +544,16 @@ impl<P, F: CellFlag> ErasedSocket<P, F> {
     ///
     /// The contract of `StreamSocket::read_posted` for `buf`.
     pub unsafe fn read_posted(&self, buf: &mut [u8]) -> Result<Option<usize>, SocketFault> {
-        // SAFETY: as in `Self::wait_readable`; the caller keeps the posted read's contract.
-        unsafe { (self.ops.read_posted)(self.place(), buf) }
+        #[cfg(feature = "posted-reads")]
+        {
+            // SAFETY: as in `Self::wait_readable`; the caller keeps the posted read's contract.
+            unsafe { (self.ops.read_posted)(self.place(), buf) }
+        }
+        // The provided form of `StreamSocket::read_posted`, every socket's in such a build.
+        #[cfg(not(feature = "posted-reads"))]
+        {
+            self.try_read(buf)
+        }
     }
 
     /// Whether a connection begun without waiting is made (`StreamSocket::connected`).
@@ -584,8 +643,16 @@ impl<P, F: CellFlag> ErasedSocket<P, F> {
     ///
     /// The contract of `DatagramSocket::recv_posted` for `buf`.
     pub unsafe fn recv_posted(&self, buf: &mut [u8]) -> Result<Option<Received>, SocketFault> {
-        // SAFETY: as in `Self::wait_readable`; the caller keeps the posted receive's contract.
-        unsafe { (self.ops.recv_posted)(self.place(), buf) }
+        #[cfg(feature = "posted-reads")]
+        {
+            // SAFETY: as in `Self::wait_readable`; the caller keeps the posted receive's contract.
+            unsafe { (self.ops.recv_posted)(self.place(), buf) }
+        }
+        // The provided form of `DatagramSocket::recv_posted`, every socket's in such a build.
+        #[cfg(not(feature = "posted-reads"))]
+        {
+            self.try_recv(buf)
+        }
     }
 
     /// Whether a datagram for the link was taken off the stack already
@@ -655,6 +722,7 @@ unsafe fn stream_wait_readable<S: StreamSocket>(place: &SocketPlace, timeout_ms:
     unsafe { socket::<S>(place) }.wait_readable(timeout_ms);
 }
 
+#[cfg(feature = "posted-reads")]
 unsafe fn stream_posted_read<S: StreamSocket>(place: &SocketPlace) -> PostedRead {
     // SAFETY: the caller's contract.
     unsafe { socket::<S>(place) }.posted_read()
@@ -700,6 +768,7 @@ unsafe fn stream_try_read<S: StreamSocket>(
         .map_err(stream_fault::<S>)
 }
 
+#[cfg(feature = "posted-reads")]
 unsafe fn stream_read_posted<S: StreamSocket>(
     place: &SocketPlace,
     buf: &mut [u8],
@@ -798,6 +867,7 @@ unsafe fn datagram_wait_readable<S: DatagramSocket>(place: &SocketPlace, timeout
     unsafe { socket::<S>(place) }.wait_readable(timeout_ms);
 }
 
+#[cfg(feature = "posted-reads")]
 unsafe fn datagram_posted_read<S: DatagramSocket>(place: &SocketPlace) -> PostedRead {
     // SAFETY: the caller's contract.
     unsafe { socket::<S>(place) }.posted_read()
@@ -855,6 +925,7 @@ unsafe fn datagram_try_recv<S: DatagramSocket>(
         .map_err(datagram_fault::<S>)
 }
 
+#[cfg(feature = "posted-reads")]
 unsafe fn datagram_recv_posted<S: DatagramSocket>(
     place: &SocketPlace,
     buf: &mut [u8],
@@ -893,7 +964,7 @@ unsafe fn no_read(_: &SocketPlace, _: &mut [u8]) -> Result<Option<usize>, Socket
     Err(SocketFault::WRONG_FLOW)
 }
 
-#[cfg(feature = "serial")]
+#[cfg(all(feature = "serial", feature = "posted-reads"))]
 unsafe fn no_posted_read(_: &SocketPlace) -> PostedRead {
     PostedRead::None
 }

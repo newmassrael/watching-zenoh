@@ -258,6 +258,32 @@ fn each_call_reaches_the_socket_it_was_made_for() {
     );
 }
 
+/// A posted read or receive of a socket that reads in the call is its read of what is queued,
+/// and none stands posted after it, as the traits provide, in a build with `posted-reads` and
+/// in one without, where the table carries no posted call. Turned red by a posted read that
+/// reaches another call of the socket, or a socket answered as one that completes into the
+/// buffer.
+#[test]
+fn a_socket_that_reads_in_the_call_posts_nothing() {
+    let journal = Journal::default();
+    let drops = Rc::new(Cell::new(0));
+    let a = ErasedSocket::<Place>::stream(Probe::new("a", 3, &journal, &drops));
+    let p = ErasedSocket::<Place>::datagram(port("p", 9, &journal, &drops));
+    let mut buf = [0u8; 4];
+    // SAFETY: the socket reads in the call, so no read stays posted into `buf`.
+    assert_eq!(unsafe { a.read_posted(&mut buf) }, Ok(Some(1)));
+    assert_eq!(buf[0], 3);
+    // SAFETY: as above, for a receive.
+    assert_eq!(unsafe { p.recv_posted(&mut buf) }, Ok(Some((1, at(9000)))));
+    assert_eq!(buf[0], 9);
+    assert_eq!(
+        (a.posted_read(), p.posted_read()),
+        (PostedRead::None, PostedRead::None)
+    );
+    assert!(!a.completes_into_buffer() && !p.completes_into_buffer());
+    assert_eq!(*journal.borrow(), [("a", "try_read"), ("p", "try_recv")]);
+}
+
 /// A socket's failure is the link's as the socket names it: a stream's always ends the link, for
 /// the cause the stream gives; a datagram socket's ends none unless the socket says so. A call of
 /// the other flow's is refused and reaches no socket. Turned red by a fault read without the

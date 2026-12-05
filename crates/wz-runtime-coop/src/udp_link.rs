@@ -183,8 +183,9 @@ pub trait DatagramSocket: Sized {
     /// (docs/win-budget/win-io-structure.md section 4.1): the link then receives through
     /// [`Self::recv_posted`], keeps its buffer where it is while a receive is posted
     /// ([`Self::posted_read`]), takes a completed datagram as the one a wait kept for the next
-    /// receive, and makes no receive of its own while it waits. A constant, so a link over a socket
-    /// whose receives complete in the call compiles none of it; the provided answer is no.
+    /// receive, and makes no receive of its own while it waits. The provided answer is no; a build
+    /// whose sockets all answer so leaves out the `posted-reads` feature and compiles none of it,
+    /// and such a build refuses a socket that says yes.
     ///
     /// A stack whose sockets say so lends its links receive buffers that lie apart from the link
     /// (a table's, the heap's), so that no move of the link moves the bytes a posted receive writes.
@@ -2357,11 +2358,19 @@ mod tests {
     use wz_session_core::link::LinkEndpoints;
 
     /// The place of the tests' links: each socket they hold one in, as a composer states it.
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[cfg(all(
+        feature = "alloc",
+        not(feature = "session-slot"),
+        feature = "posted-reads"
+    ))]
     type Tested =
         crate::erased_socket::OneOf<Loop, crate::erased_socket::OneOf<PostingUdp, Lending>>;
-    /// See the heap profile's form, which has a posting socket beside the loop and the lender.
-    #[cfg(feature = "session-slot")]
+    /// See the heap profile's form with posted reads, which has a posting socket beside the loop
+    /// and the lender.
+    #[cfg(any(
+        feature = "session-slot",
+        all(feature = "alloc", not(feature = "posted-reads"))
+    ))]
     type Tested = crate::erased_socket::OneOf<Loop, Lending>;
 
     /// The link the tests make, over the sockets of [`Tested`].
@@ -3211,7 +3220,11 @@ mod tests {
     /// posted only when the test completes it ([`PostingUdp::complete`]), or in the call that
     /// posts it when it is queued already. Its reads time out, so a wait of the link's loop would
     /// receive in the wait (`recv_waiting`), which it counts.
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[cfg(all(
+        feature = "alloc",
+        not(feature = "session-slot"),
+        feature = "posted-reads"
+    ))]
     #[derive(Default)]
     struct PostingUdp {
         inbound: core::cell::RefCell<VecDeque<Datagram>>,
@@ -3224,7 +3237,11 @@ mod tests {
         waiting_reads: Cell<u32>,
     }
 
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[cfg(all(
+        feature = "alloc",
+        not(feature = "session-slot"),
+        feature = "posted-reads"
+    ))]
     impl PostingUdp {
         fn take(&self, buf: &mut [u8]) -> Option<Received> {
             let (bytes, from) = self.inbound.borrow_mut().pop_front()?;
@@ -3248,7 +3265,11 @@ mod tests {
         }
     }
 
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[cfg(all(
+        feature = "alloc",
+        not(feature = "session-slot"),
+        feature = "posted-reads"
+    ))]
     impl DatagramSocket for PostingUdp {
         type Error = Refused;
 
@@ -3323,7 +3344,11 @@ mod tests {
     /// Turned red by `holds_input` not asking the socket, or by a wait that receives into the
     /// buffer a receive is posted into (`wait_for_datagram` not asking
     /// `COMPLETES_INTO_BUFFER`).
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[cfg(all(
+        feature = "alloc",
+        not(feature = "session-slot"),
+        feature = "posted-reads"
+    ))]
     #[test]
     fn a_completed_datagram_is_the_stash_the_next_receive_lends() {
         let link: DatagramFlow = DatagramFlow::initiator_with_buffers(

@@ -168,9 +168,9 @@ pub trait StreamSocket: Sized {
     /// completes there after the call returns, as a socket on a completion port does
     /// (docs/win-budget/win-io-structure.md section 4.1), in place of a read of what is queued:
     /// the link then reads through [`Self::read_posted`], keeps its buffer where it is while a read
-    /// is posted ([`Self::posted_read`]), and takes a completed read as input it holds. A constant,
-    /// so a link over a stream whose reads complete in the call compiles none of it; the provided
-    /// answer is no.
+    /// is posted ([`Self::posted_read`]), and takes a completed read as input it holds. The
+    /// provided answer is no; a build whose streams all answer so leaves out the `posted-reads`
+    /// feature and compiles none of it, and such a build refuses a stream that says yes.
     ///
     /// A stack whose streams say so lends its links receive buffers that lie apart from the link
     /// (a table's, the heap's), so that no move of the link moves the bytes a posted read writes.
@@ -2222,7 +2222,11 @@ mod tests {
     use wz_session_core::link::LinkEndpoints;
 
     /// The place of the tests' links: each stream they hold one in, as a composer states it.
+    #[cfg(feature = "posted-reads")]
     type Tested = crate::erased_socket::OneOf<Pipe, Posting>;
+    /// See the form with posted reads, which has a posting stream beside the pipe.
+    #[cfg(not(feature = "posted-reads"))]
+    type Tested = Pipe;
 
     /// The link the tests make, over the streams of [`Tested`].
     type StreamFlow = super::StreamFlow<Tested>;
@@ -3217,6 +3221,7 @@ mod tests {
     /// a socket's on a completion port do: bytes the test queues (`arriving`) are written into a
     /// read posted only when the test completes it ([`Posting::complete`]), or in the call that
     /// posts it when they are queued already, a completion in place.
+    #[cfg(feature = "posted-reads")]
     #[derive(Default)]
     struct Posting {
         arriving: RefCell<VecDeque<u8>>,
@@ -3228,6 +3233,7 @@ mod tests {
         moved_under: Cell<u32>,
     }
 
+    #[cfg(feature = "posted-reads")]
     impl Posting {
         /// Write what is queued into `room`: how many bytes.
         fn fill(&self, room: &mut [u8]) -> usize {
@@ -3253,6 +3259,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "posted-reads")]
     impl StreamSocket for Posting {
         type Error = Broken;
 
@@ -3312,10 +3319,12 @@ mod tests {
 
     /// A link over [`Posting`] whose buffer, of a table, takes a batch of 32 bytes behind its
     /// length.
+    #[cfg(feature = "posted-reads")]
     fn posting() -> StreamFlow {
         StreamFlow::over(Posting::default(), buffer(), slots())
     }
 
+    #[cfg(feature = "posted-reads")]
     fn posting_received(link: &StreamFlow) -> Option<Vec<u8>> {
         let mut got = None;
         link.recv_with(&mut |bytes| got = Some(bytes.to_vec()));
@@ -3329,6 +3338,7 @@ mod tests {
     /// read is posted, never under one. Turned red by a receive that does not add the completed
     /// length to `held` (no batch lent), by `input_held` not asking the stream, or by a receive
     /// that moves the part of a batch under a posted read.
+    #[cfg(feature = "posted-reads")]
     #[test]
     fn completed_bytes_extend_a_streams_part_as_a_read_of_their_length() {
         let link = posting();
@@ -3389,6 +3399,7 @@ mod tests {
     /// A read that completes in the call that posts it, its bytes queued already, is taken by the
     /// receive that posted it: the batch is lent there and no read is left posted. Turned red by a
     /// receive that ends on a read answered with bytes.
+    #[cfg(feature = "posted-reads")]
     #[test]
     fn a_read_completed_in_place_is_lent_by_the_receive_that_posted_it() {
         let link = posting();
@@ -3407,7 +3418,7 @@ mod tests {
     /// over a stream that reads what is queued gives its buffer back at once when it found
     /// nothing. Turned red by a receive that gives the buffer back with a read posted into it
     /// (`read_is_posted` not asked), which another link of the pool would then read into.
-    #[cfg(feature = "session-unicast-accept")]
+    #[cfg(all(feature = "session-unicast-accept", feature = "posted-reads"))]
     #[test]
     fn a_pooled_buffer_stays_the_links_while_a_read_is_posted_into_it() {
         let pool = pool(2);
