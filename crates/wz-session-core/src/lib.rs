@@ -501,6 +501,10 @@ pub mod reply_sink;
 // generic-over-sink rewrites land in the apply sub-rounds.
 pub mod decl_sink;
 
+// What a declaration watch is told and the key it is narrowed to: one vocabulary for every ABI
+// that hands a program the peers' declarations.
+pub mod decl_watch;
+
 // R311y442 — the zenoh SELECTOR-PARAMETER dialect (`;` list separator, `=`
 // field separator, the bare `_anyke` reply-keyexpr flag) as ONE definition for
 // every wz crate that reads or writes a selector. It lives here rather than

@@ -512,8 +512,8 @@ impl SessionEngine for SharedSession {
     ))]
     fn declare_decl_watch(
         &self,
-        plane: wz_capi_port::DeclPlane,
-        key: wz_capi_port::DeclWatchKey<'_>,
+        plane: wz_session_core::decl_watch::DeclPlane,
+        key: wz_session_core::decl_watch::DeclWatchKey<'_>,
         sink: wz_capi_port::DeclWatchSink,
     ) -> Result<EntityRow, Refusal> {
         SharedSession::declare_decl_watch(self, plane, key, sink).map(EntityRow::of_decl_watch)

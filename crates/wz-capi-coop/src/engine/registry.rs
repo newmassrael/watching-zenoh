@@ -3522,13 +3522,15 @@ mod tests {
         put_in(&mut held.state, 0, DIAL_FACE);
         Dispatch::over(&mut held.state)
             .hear_decl_link(|| panic!("CONTROL: no watch is held, so no peer is read"));
-        let sink = wz_capi_port::DeclWatchSink::shared(|_: wz_capi_port::DeclWatchEvent<'_>| {});
+        let sink = wz_capi_port::DeclWatchSink::shared(
+            |_: wz_session_core::decl_watch::DeclWatchEvent<'_>| {},
+        );
         held.state
             .decl_watches
             .add(
                 &mut *held.state.app,
-                wz_capi_port::DeclPlane::Subscribers,
-                wz_capi_port::DeclWatchKey::default(),
+                wz_session_core::decl_watch::DeclPlane::Subscribers,
+                wz_session_core::decl_watch::DeclWatchKey::default(),
                 &held.state.keys,
                 sink,
             )

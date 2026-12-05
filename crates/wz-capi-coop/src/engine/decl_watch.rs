@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The declaration watch: what the peers of the session's links declare and retract, told to the
-//! program ([`wz_capi_port::decl_watch`]).
+//! program ([`wz_session_core::decl_watch`]).
 //!
 //! The application layer's observers of what a peer declares are installed once for each kind of
 //! entity some watch is of. While a link's frame is dispatched, under the session's lock, they hold
@@ -39,14 +39,15 @@ use alloc::sync::Arc;
 use crate::prelude::*;
 
 use core::ptr::{addr_of_mut, NonNull};
+use wz_capi_port::DeclWatchSink;
 use wz_capi_port::Refusal as Declined;
-use wz_capi_port::{
-    DeclPhase, DeclPlane, DeclWatchEvent, DeclWatchId, DeclWatchKey, DeclWatchSink,
-};
 use wz_platform::os::{self, Mutex};
 use wz_session_core::bounded::{LendRefused, Storage};
 use wz_session_core::caps;
 use wz_session_core::decl_sink::{BoxedDeclSink, DeclSink, DeclView, UndeclSink};
+use wz_session_core::decl_watch::{
+    DeclPhase, DeclPlane, DeclWatchEvent, DeclWatchId, DeclWatchKey,
+};
 use wz_session_core::declare::MatchingReport;
 use wz_session_core::key_arena::KeyRef;
 use wz_session_core::limit_binding::Quota;

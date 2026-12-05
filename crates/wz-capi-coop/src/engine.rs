@@ -418,7 +418,8 @@ mod decl_watch;
 ))]
 use {
     decl_watch::DeclWatches,
-    wz_capi_port::{DeclPlane, DeclWatchId, DeclWatchKey, DeclWatchSink},
+    wz_capi_port::DeclWatchSink,
+    wz_session_core::decl_watch::{DeclPlane, DeclWatchId, DeclWatchKey},
 };
 
 /// The watchers of the session's faces and the events queued for them, under the port's mutex

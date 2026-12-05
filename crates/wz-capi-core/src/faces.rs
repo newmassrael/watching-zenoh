@@ -85,13 +85,6 @@ use wz_runtime_tokio::keyexpr_match::keyexpr_intersects_text;
 
 #[cfg(feature = "peer")]
 use crate::gossip::GossipPolicy;
-#[cfg(any(
-    feature = "remote-declaration-watch",
-    feature = "declarations-synced-event"
-))]
-use wz_capi_port::{
-    DeclPhase, DeclPlane, DeclWatchEvent, DeclWatchId, DeclWatchKey, DeclWatchSink,
-};
 #[cfg(feature = "group")]
 use wz_runtime_tokio::group::Member;
 use wz_runtime_tokio::locality::Locality;
@@ -144,6 +137,16 @@ use wz_session_core::session_tables::{
     KeyexprHandle, KeyexprHolds, KeyexprRef, RowCallbacks, SessionTables, KEY_LOAN_WORDS,
 };
 use wz_session_core::wire_id::{EntityId, ExprId};
+#[cfg(any(
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+))]
+use {
+    wz_capi_port::DeclWatchSink,
+    wz_session_core::decl_watch::{
+        DeclPhase, DeclPlane, DeclWatchEvent, DeclWatchId, DeclWatchKey,
+    },
+};
 
 #[cfg(feature = "multicast-transport")]
 mod multicast;

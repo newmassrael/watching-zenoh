@@ -26,7 +26,7 @@
 //! * a listener whose events the library had no room to hold is told how many it lost
 //!   (`ZEXT_DECLARATION_LOST`, the count in `id`) ahead of its next event.
 //!
-//! What a listener hears, and what it does not, is the port's ([`wz_capi_port::decl_watch`]): of
+//! What a listener hears, and what it does not, is the port's ([`wz_session_core::decl_watch`]): of
 //! subscribers and queryables, what each peer holds when the listener is declared, told first as
 //! declarations, then the peers' declarations from then on, on every link the session holds and
 //! every link that comes up later; of tokens, what comes after; and no undeclaration for what a
@@ -44,9 +44,8 @@
 
 use core::ffi::{c_char, c_void};
 
-use wz_capi_port::{
-    CCall, DeclPhase, DeclPlane, DeclWatchEvent, DeclWatchKey, DeclWatchMarshal, DeclWatchSink,
-};
+use wz_capi_port::{CCall, DeclWatchMarshal, DeclWatchSink};
+use wz_session_core::decl_watch::{DeclPhase, DeclPlane, DeclWatchEvent, DeclWatchKey};
 use wz_session_core::session_zid::ZID_MAX;
 
 pub use crate::closures::{

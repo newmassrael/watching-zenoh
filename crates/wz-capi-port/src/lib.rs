@@ -77,6 +77,7 @@ use alloc::sync::Arc;
 use core::mem::ManuallyDrop;
 use core::ops::Deref;
 
+use wz_session_core::decl_watch::DeclWatchId;
 use wz_session_core::declare::liveliness_sample::LivelinessSample;
 use wz_session_core::link_restriction::LinkRestriction;
 use wz_session_core::sink::SampleRef;
@@ -143,10 +144,7 @@ mod peers;
 mod query;
 mod refusal;
 pub mod scout_ask;
-pub use decl_watch::{
-    DeclPhase, DeclPlane, DeclWatchEvent, DeclWatchId, DeclWatchKey, DeclWatchMarshal,
-    DeclWatchSink,
-};
+pub use decl_watch::{DeclWatchMarshal, DeclWatchSink};
 pub use declare_request::{
     non_wild_prefix, DeclareRefusal, DeclareRequest, DeclaredFiltered, EntityOrder, FilterOrder,
     FilteredRequest, HeldDeclaration, InterestRule, OwnPrefix,
