@@ -98,7 +98,6 @@ tokio_only!(
     "interest-future",
     "query",
     "queryable",
-    "liveliness",
     "liveliness-get",
     "advanced",
     "advanced-periodic-at-declare",

@@ -28,14 +28,14 @@ use std::ops::Index;
 /// The router's faces by id and by tier. Keyed by the face numbers the accept loop gives out, so
 /// hashed by their own bits: every message a face brings looks its face up here.
 #[derive(Clone)]
-pub(super) struct FaceTable<F: FaceIo> {
+pub(super) struct FaceTable<F: FaceIo, L: RouterLocks> {
     /// Every face, by id.
-    all: AssignedKeyMap<FaceId, Arc<RouterFaceState<F>>>,
+    all: AssignedKeyMap<FaceId, Arc<RouterFaceState<F, L>>>,
     /// The ids of the faces of each tier.
     by_tier: RegionMap<AssignedKeySet<FaceId>>,
 }
 
-impl<F: FaceIo> Default for FaceTable<F> {
+impl<F: FaceIo, L: RouterLocks> Default for FaceTable<F, L> {
     fn default() -> Self {
         Self {
             all: AssignedKeyMap::default(),
@@ -44,18 +44,18 @@ impl<F: FaceIo> Default for FaceTable<F> {
     }
 }
 
-impl<F: FaceIo> FaceTable<F> {
+impl<F: FaceIo, L: RouterLocks> FaceTable<F, L> {
     pub(super) fn new() -> Self {
         Self::default()
     }
 
     /// The face `id`.
-    pub(super) fn get(&self, id: &FaceId) -> Option<&Arc<RouterFaceState<F>>> {
+    pub(super) fn get(&self, id: &FaceId) -> Option<&Arc<RouterFaceState<F, L>>> {
         self.all.get(id)
     }
 
     /// The face `id`, for writing any fact of it but its tier (see the module).
-    pub(super) fn get_mut(&mut self, id: &FaceId) -> Option<&mut Arc<RouterFaceState<F>>> {
+    pub(super) fn get_mut(&mut self, id: &FaceId) -> Option<&mut Arc<RouterFaceState<F, L>>> {
         self.all.get_mut(id)
     }
 
@@ -68,12 +68,12 @@ impl<F: FaceIo> FaceTable<F> {
     }
 
     /// Every face with its id, in no stated order.
-    pub(super) fn iter(&self) -> Iter<'_, FaceId, Arc<RouterFaceState<F>>> {
+    pub(super) fn iter(&self) -> Iter<'_, FaceId, Arc<RouterFaceState<F, L>>> {
         self.all.iter()
     }
 
     /// Every face, in no stated order.
-    pub(super) fn values(&self) -> impl Iterator<Item = &Arc<RouterFaceState<F>>> + '_ {
+    pub(super) fn values(&self) -> impl Iterator<Item = &Arc<RouterFaceState<F, L>>> + '_ {
         self.all.values()
     }
 
@@ -82,7 +82,7 @@ impl<F: FaceIo> FaceTable<F> {
     pub(super) fn of_tier(
         &self,
         tier: Region,
-    ) -> impl Iterator<Item = (FaceId, &Arc<RouterFaceState<F>>)> + '_ {
+    ) -> impl Iterator<Item = (FaceId, &Arc<RouterFaceState<F, L>>)> + '_ {
         self.by_tier.get(&tier).into_iter().flat_map(move |ids| {
             ids.iter().map(move |id| {
                 let state = self.all.get(id).expect(
@@ -98,8 +98,8 @@ impl<F: FaceIo> FaceTable<F> {
     pub(super) fn insert(
         &mut self,
         id: FaceId,
-        state: Arc<RouterFaceState<F>>,
-    ) -> Option<Arc<RouterFaceState<F>>> {
+        state: Arc<RouterFaceState<F, L>>,
+    ) -> Option<Arc<RouterFaceState<F, L>>> {
         let tier = state.tier;
         let before = self.all.insert(id, state);
         if let Some(before) = &before {
@@ -119,7 +119,7 @@ impl<F: FaceIo> FaceTable<F> {
     }
 
     /// Let face `id` go, from the table and from its tier.
-    pub(super) fn remove(&mut self, id: &FaceId) -> Option<Arc<RouterFaceState<F>>> {
+    pub(super) fn remove(&mut self, id: &FaceId) -> Option<Arc<RouterFaceState<F, L>>> {
         let state = self.all.remove(id)?;
         self.leave_tier(*id, state.tier);
         Some(state)
@@ -133,10 +133,10 @@ impl<F: FaceIo> FaceTable<F> {
 }
 
 /// `faces[&id]`, as a map's: the face `id` holds, and a panic for one it does not.
-impl<F: FaceIo> Index<&FaceId> for FaceTable<F> {
-    type Output = Arc<RouterFaceState<F>>;
+impl<F: FaceIo, L: RouterLocks> Index<&FaceId> for FaceTable<F, L> {
+    type Output = Arc<RouterFaceState<F, L>>;
 
-    fn index(&self, id: &FaceId) -> &Arc<RouterFaceState<F>> {
+    fn index(&self, id: &FaceId) -> &Arc<RouterFaceState<F, L>> {
         self.get(id).expect("the table holds the face")
     }
 }

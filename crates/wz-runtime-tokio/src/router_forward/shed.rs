@@ -29,7 +29,6 @@
 
 use std::collections::BTreeMap;
 
-use super::Locks;
 use crate::accept_loop::FaceId;
 use wz_router_core::face_io::FaceIo;
 use wz_router_core::router_locks::RouterLocks;
@@ -41,7 +40,7 @@ struct Held<F: FaceIo> {
 }
 
 /// The sessions a router holds, as far as shedding needs them.
-pub struct ShedRegistry<F: FaceIo, L: RouterLocks = Locks> {
+pub struct ShedRegistry<F: FaceIo, L: RouterLocks = crate::sync::PlainLocks> {
     held: L::Lock<BTreeMap<FaceId, Held<F>>>,
     shed: std::sync::atomic::AtomicUsize,
 }
