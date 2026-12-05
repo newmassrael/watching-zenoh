@@ -54,10 +54,10 @@
 
 use std::ffi::{c_char, CStr};
 
-use wz_runtime_tokio::zenoh_config::{
+use wz_open_plan::zenoh_config::{
     positional_node_name, validate_labelled_topology, LabelledNode, ZenohNodeConfig,
 };
-use wz_runtime_tokio::zenoh_config_finding::{BlamedSite, Finding};
+use wz_open_plan::zenoh_config_finding::{BlamedSite, Finding};
 
 use crate::abi::{z_loaned_config_t, z_view_string_t, Handle};
 use crate::config_verdict::{node_config, DoorRefusal, Refusal};

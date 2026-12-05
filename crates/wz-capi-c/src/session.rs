@@ -25,12 +25,13 @@ use wz_runtime_tokio::session::LocalDeliveryDrain;
 use wz_runtime_tokio::session_glue::TxQueueConf;
 #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
 use wz_session_core::face::{FaceEventSink, FaceSnapshot};
+use wz_session_core::json5::Json5Value;
 use wz_session_core::policy::{Original, SessionPolicy};
 
 use crate::abi::{
     z_loaned_session_t, z_moved_config_t, z_moved_session_t, z_owned_session_t, Handle,
 };
-use crate::config::{config_state, ConfigState, CONNECT_KEY, LISTEN_KEY, MODE_KEY};
+use crate::config::{config_state, ConfigState};
 use crate::ffi::{guard_val, guarded};
 #[cfg(feature = "router-node")]
 use crate::result::Z_EUNAVAILABLE;
@@ -480,11 +481,57 @@ pub(crate) const SESSION_REACH: wz_capi_core::open_plan::SessionReach =
         },
     };
 
+/// zenoh-c's `mode` key (`Z_CONFIG_MODE_KEY`, `zenoh_constants.h:23`).
+const MODE_KEY: &str = "mode";
+/// `connect/endpoints` (`Z_CONFIG_CONNECT_KEY`, `:24`).
+const CONNECT_KEY: &str = "connect/endpoints";
+/// `listen/endpoints` (`Z_CONFIG_LISTEN_KEY`, `:25`).
+const LISTEN_KEY: &str = "listen/endpoints";
+
+/// Every string the value at `key` denotes, in written order: a string itself, an array its
+/// string elements, anything else none.
+///
+/// Upstream's own `parse_args.h` spells a mode and an endpoint either bare or as a one-element
+/// list, and zenoh-c dials the whole `connect/endpoints` list.
+fn stated_strings<'a>(cfg: &'a ConfigState, key: &str) -> Vec<&'a str> {
+    match cfg.value(key) {
+        Some(Json5Value::String(text)) => vec![text.as_str()],
+        Some(Json5Value::Array(items)) => items
+            .iter()
+            .filter_map(|item| match item {
+                Json5Value::String(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// A copy of `cfg` that states `mode`, as `mode` when it states none.
+///
+/// The open picks its role from `mode` and dials as a client when the key is absent, while
+/// wz's reader resolves an absent `mode` to upstream's default. A mode-dependent value such as
+/// `connect/timeout_ms: { client: 0, peer: -1 }` read through that reader would then be resolved
+/// for a role the session does not dial as; stating the dialled role first makes the two
+/// readings one.
+fn stating_mode(cfg: &ConfigState, mode: &str) -> ConfigState {
+    let mut copy = cfg.deep_copy();
+    if copy.value(MODE_KEY).is_none() {
+        copy.insert_value(MODE_KEY, Json5Value::String(mode.to_owned()));
+    }
+    copy
+}
+
 /// The endpoints the flat config store states for this open: `connect/endpoints` is the whole
 /// list (R2948: each endpoint is dialled on its own schedule) and `listen/endpoints` is what the
 /// store holds, empty when it holds none (the plan then asks the document).
 fn stated_endpoints(cfg: &ConfigState) -> StatedEndpoints {
-    let all = |key| cfg.all(key).into_iter().map(str::to_owned).collect();
+    let all = |key| {
+        stated_strings(cfg, key)
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    };
     StatedEndpoints {
         connect: all(CONNECT_KEY),
         listen: all(LISTEN_KEY),
@@ -501,12 +548,12 @@ fn stated_endpoints(cfg: &ConfigState) -> StatedEndpoints {
 pub(crate) const STANDS_IN_FOR: Original = Original::ZenohC;
 
 /// The document is read for the role the session DIALS as, because several keys are
-/// mode-dependent upstream ([`ConfigState::with_default_mode`]). It goes through wz's one reader
+/// mode-dependent upstream ([`stating_mode`]). It goes through wz's one reader
 /// of a stock config, in the plan.
 fn plan_of(cfg: &ConfigState) -> Result<OpenPlan, OpenRefusal> {
-    let role = dial_role::<TokioEngine>(cfg.first(MODE_KEY));
+    let role = dial_role::<TokioEngine>(stated_strings(cfg, MODE_KEY).first().copied());
     let stated = stated_endpoints(cfg);
-    let document = cfg.with_default_mode(role.to_str()).render_nested().ok();
+    let document = stating_mode(cfg, role.to_str()).render_nested().ok();
     let plan = OpenPlan::resolve::<TokioEngine>(role, stated, document.as_deref(), STANDS_IN_FOR)?;
     // Subregions of `gateway/south` are placed by a node alone. A build with `router-node` opens
     // one where the plan fits it; a build without it has nothing here to place a remote by, and
@@ -1052,6 +1099,64 @@ pub unsafe extern "C" fn z_session_is_closed(session: *const z_loaned_session_t)
         // SAFETY: the caller's contract, delegated.
         unsafe { session_handle(session) }.is_none_or(SessionHandle::is_closed)
     })
+}
+
+#[cfg(test)]
+mod stated_key_tests {
+    use super::*;
+
+    fn stating(key: &str, value: Json5Value) -> ConfigState {
+        let mut cfg = ConfigState::default();
+        cfg.insert_value(key, value);
+        cfg
+    }
+
+    fn text(s: &str) -> Json5Value {
+        Json5Value::String(s.to_owned())
+    }
+
+    #[test]
+    fn a_key_denotes_its_string_or_the_strings_of_its_list_in_order() {
+        assert_eq!(
+            stated_strings(&stating(MODE_KEY, text("peer")), MODE_KEY),
+            ["peer"]
+        );
+        let list = Json5Value::Array(vec![
+            text("tcp/127.0.0.1:1"),
+            Json5Value::Number("7".to_owned()),
+            text("udp/127.0.0.1:2"),
+        ]);
+        assert_eq!(
+            stated_strings(&stating(CONNECT_KEY, list), CONNECT_KEY),
+            ["tcp/127.0.0.1:1", "udp/127.0.0.1:2"],
+            "a list's strings in written order, its other elements none"
+        );
+        assert!(stated_strings(&stating(MODE_KEY, Json5Value::Bool(true)), MODE_KEY).is_empty());
+        assert!(stated_strings(&ConfigState::default(), LISTEN_KEY).is_empty());
+        assert!(
+            stated_strings(&stating(MODE_KEY, text("peer")), LISTEN_KEY).is_empty(),
+            "another key's value is not this one's"
+        );
+    }
+
+    #[test]
+    fn a_stated_mode_is_kept_and_an_absent_one_is_the_dialled_role() {
+        let peer = stating(MODE_KEY, text("peer"));
+        assert_eq!(
+            stating_mode(&peer, "client").value(MODE_KEY),
+            Some(&text("peer"))
+        );
+        let none = ConfigState::default();
+        assert_eq!(
+            stating_mode(&none, "client").value(MODE_KEY),
+            Some(&text("client"))
+        );
+        assert_eq!(
+            none.value(MODE_KEY),
+            None,
+            "the config itself is not changed"
+        );
+    }
 }
 
 #[cfg(all(test, feature = "config-verdict"))]
