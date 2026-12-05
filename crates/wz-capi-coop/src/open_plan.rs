@@ -385,18 +385,19 @@ fn faces_beside_dial_role(plan: &OpenPlan, dial_set: DialSet) -> Result<usize, A
     Ok(0)
 }
 
-/// Whether a session of `plan` connects to the nodes its scouting finds: a peer or a router whose
+/// Whether a session of `plan` connects to nodes it was not told to dial: a peer or a router whose
 /// scouting looks for anyone, as zenoh's runtime autoconnects one
-/// (`zenoh/src/net/runtime/orchestrator.rs` @ `match (listen, autoconnect.is_enabled()) {`); a
-/// client only looks for the first node to open to. Never, in a build without the faces beside the
-/// dial role's.
+/// (`zenoh/src/net/runtime/orchestrator.rs` @ `match (listen, autoconnect.is_enabled()) {`), or
+/// that gossips, and so dials the nodes it is told of; a client only looks for the first node to
+/// open to. Never, in a build without the faces beside the dial role's.
 fn autoconnects(plan: &OpenPlan) -> bool {
     cfg!(feature = "listen")
         && plan.role != WhatAmI::Client
-        && plan
-            .scouting
-            .as_ref()
-            .is_some_and(wz_open_plan::scouting_plan::ScoutingPlan::scouts)
+        && (plan.gossip.is_some()
+            || plan
+                .scouting
+                .as_ref()
+                .is_some_and(wz_open_plan::scouting_plan::ScoutingPlan::scouts))
 }
 
 /// How long the engine dials or listens again under `budget`: once for upstream's `0`, without
@@ -855,7 +856,7 @@ mod tests {
         let admitted = admitted_faces(&wz_session_core::limits::SessionLimits::defaults())
             .expect("the build's limits");
         let dialling = opened(
-            r#"{ mode: "peer", listen: { endpoints: [] }, scouting: { multicast: { enabled: false } } }"#,
+            r#"{ mode: "peer", listen: { endpoints: [] }, scouting: { multicast: { enabled: false }, gossip: { enabled: false } } }"#,
             Some("peer"),
             &[
                 "tcp/127.0.0.1:7447",
@@ -882,8 +883,8 @@ mod tests {
 
     /// A peer that listens on nothing and connects to the nodes its scouting finds holds every
     /// face its limits admit, less its dial's, for the nodes it will find; one whose autoconnect
-    /// names nobody, and a client, which only looks for its first node, hold none. Turned red by a
-    /// peer that autoconnects with no face to open.
+    /// names nobody and that does not gossip, and a client, which only looks for its first node,
+    /// hold none. Turned red by a peer that autoconnects with no face to open.
     #[cfg(all(feature = "listen", feature = "scout-survey"))]
     #[test]
     fn a_peer_that_connects_to_what_it_finds_holds_the_faces_for_them() {
@@ -896,13 +897,30 @@ mod tests {
         );
         assert_eq!(finding.config.max_faces, admitted.saturating_sub(1));
         let nobody = opened(
-            r#"{ mode: "peer", listen: { endpoints: [] }, scouting: { multicast: { autoconnect: { peer: [] } } } }"#,
+            r#"{ mode: "peer", listen: { endpoints: [] }, scouting: { multicast: { autoconnect: { peer: [] } }, gossip: { enabled: false } } }"#,
             Some("peer"),
             ROUTER,
         );
         assert_eq!(nobody.config.max_faces, 0);
         let client = opened(r#"{ mode: "client" }"#, Some("client"), ROUTER);
         assert_eq!(client.config.max_faces, 0);
+    }
+
+    /// A peer that listens on nothing and gossips holds every face its limits admit, less its
+    /// dial's, for the nodes it is told of. Turned red by a gossiping peer with no face to dial
+    /// a node it is told of on.
+    #[cfg(feature = "gossip")]
+    #[test]
+    fn a_peer_that_gossips_holds_the_faces_for_the_nodes_it_is_told_of() {
+        let admitted = admitted_faces(&wz_session_core::limits::SessionLimits::defaults())
+            .expect("the build's limits");
+        let told = opened(
+            r#"{ mode: "peer", listen: { endpoints: [] }, scouting: { multicast: { enabled: false } } }"#,
+            Some("peer"),
+            ROUTER,
+        );
+        assert!(told.config.gossip.is_some());
+        assert_eq!(told.config.max_faces, admitted.saturating_sub(1));
     }
 
     #[cfg(not(feature = "listen"))]

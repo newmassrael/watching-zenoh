@@ -49,6 +49,8 @@ pub struct AutoconnectSockets {
 /// session it connects for is closed.
 pub struct Connecting {
     stop: Arc<AtomicBool>,
+    /// Set once the first node found is reached: what a peer's open waits for in its start window.
+    reached: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -81,6 +83,8 @@ impl Connecting {
     {
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&stop);
+        let reached = Arc::new(AtomicBool::new(false));
+        let reaching = Arc::clone(&reached);
         let thread = std::thread::Builder::new()
             .name(String::from("wz-scout-autoconnect"))
             .spawn(move || {
@@ -97,8 +101,8 @@ impl Connecting {
                     },
                     &mut buffer,
                     |hello| {
-                        if admit(hello) {
-                            connect(&engine, hello, open_wait, &stop_now);
+                        if admit(hello) && connect(&engine, hello, open_wait, &stop_now) {
+                            reaching.store(true, Ordering::Release);
                         }
                         true
                     },
@@ -107,8 +111,16 @@ impl Connecting {
             })?;
         Ok(Self {
             stop,
+            reached,
             thread: Some(thread),
         })
+    }
+
+    /// Whether a node the scouting found has been reached, by a face this autoconnect opened or
+    /// one the session held already: the start condition zenoh's peer waits for when it was told
+    /// no endpoint to dial.
+    pub fn has_reached(&self) -> bool {
+        self.reached.load(Ordering::Acquire)
     }
 
     /// Whether the thread still scouts.
@@ -131,20 +143,25 @@ impl Drop for Connecting {
 /// Open a face of `engine`'s session to the node `hello` names, unless the session reaches it
 /// already or the Hello names no locator, which zenoh passes over too (`if hello.locators.is_empty() {`).
 /// Each locator is dialled in turn until the node is reached through one within `open_wait` of
-/// its dial; a dial the session refuses is passed over at once.
+/// its dial; a dial the session refuses is passed over at once. Whether the session reaches the
+/// node once it returns.
 fn connect<L, C, Abi>(
     engine: &CoopEngine<L, C, Abi>,
     hello: &ScoutedHello,
     open_wait: Duration,
     stop: &dyn Fn() -> bool,
-) where
+) -> bool
+where
     L: CoopLinks + 'static,
     C: ClockSource + Clone + 'static,
     Abi: EngineCallbacks,
 {
     let zid = hello.zid.as_slice();
-    if hello.locators.is_empty() || reaches(engine, zid) {
-        return;
+    if reaches(engine, zid) {
+        return true;
+    }
+    if hello.locators.is_empty() {
+        return false;
     }
     for locator in &hello.locators {
         if engine.attach_face(locator).is_err() {
@@ -152,12 +169,16 @@ fn connect<L, C, Abi>(
         }
         let deadline = Instant::now() + open_wait;
         while Instant::now() < deadline {
-            if stop() || reaches(engine, zid) {
-                return;
+            if reaches(engine, zid) {
+                return true;
+            }
+            if stop() {
+                return false;
             }
             std::thread::sleep(DIAL_LOOK);
         }
     }
+    false
 }
 
 /// Whether `engine`'s session holds an established peer of zid `zid`.

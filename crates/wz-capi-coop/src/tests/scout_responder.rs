@@ -86,10 +86,10 @@ fn a_listening_peer_answers_a_scout_with_where_it_is_bound_until_it_closes() {
 }
 
 /// A peer that autoconnects scouts the group, finds the peer that answers it and opens a face to
-/// it at the port the Hello names, which then counts among its peers; once dropped the scouting
-/// ends. The CONTROL is that neither peer reaches the other before. Turned red by a Hello's node
-/// not dialled, dialled at a locator it did not name, or a scouting thread that goes on after its
-/// drop.
+/// it at the port the Hello names, which then counts among its peers and as the start condition
+/// it reports; once dropped the scouting ends. The CONTROL is that neither peer reaches the other
+/// before. Turned red by a Hello's node not dialled, dialled at a locator it did not name, a reach
+/// not reported, or a scouting thread that goes on after its drop.
 #[cfg(all(feature = "scout-autoconnect", feature = "threads"))]
 #[test]
 fn an_autoconnecting_peer_opens_a_face_to_the_peer_that_answers_it() {
@@ -161,7 +161,7 @@ fn an_autoconnecting_peer_opens_a_face_to_the_peer_that_answers_it() {
     .expect("a thread to scout on");
 
     let deadline = Instant::now() + Duration::from_secs(10);
-    while !reaches(&finding, &[0xa2; 4]) {
+    while !(reaches(&finding, &[0xa2; 4]) && connecting.has_reached()) {
         assert!(Instant::now() < deadline, "the found peer was not reached");
         std::thread::sleep(Duration::from_millis(10));
     }
