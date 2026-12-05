@@ -3760,9 +3760,6 @@ wz-session-core/query-reply-err|"
     # `declarations-synced-event` and `remote-declaration-watch` join for the declaration
     # listener's synced event and the peer it names (`session::tests`, three tests); the census
     # of the hosted run of d7dc86a826 named all three unclaimed.
-    # `tls-identity-make` joins for the TLS identity a node makes at its first start
-    # (`tls_identity::tests`, six tests), which no other feature builds; the census of the hosted
-    # run of c91572906a named all six unclaimed.
     "wz-runtime-tokio|lane|\
         access-acl,\
         access-acl-multicast,\
@@ -3833,7 +3830,6 @@ wz-session-core/query-reply-err|"
         storage-replication,\
         switchboard,\
         time-hlc,\
-        tls-identity-make,\
         transport-compression,\
         transport-fragmentation,\
         transport-link-quic,\

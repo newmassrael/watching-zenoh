@@ -92,7 +92,6 @@ tokio_only!(
     "gossip",
     "multicast-transport",
     "router-node",
-    "identity-make",
     "transport_quic",
     "transport_quic_datagram",
     "transport_ws",
