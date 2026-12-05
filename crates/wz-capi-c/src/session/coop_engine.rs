@@ -298,12 +298,20 @@ fn open_config(cfg: Box<ConfigState>) -> Result<SessionHandle, NotOpened> {
         policy,
         session: defaults,
     } = PlannedOpen::of(plan, choices).map_err(NotOpened::Planned)?;
-    let engine = CoopEngine::open_with_policy(
+    // The key ids the document's `zext/key-ids` states, which a link names keys by where its form
+    // says so. A build without the capability hands none, and its engine refuses any form but
+    // `declared` rather than open a session that names its keys otherwise than it was told.
+    #[cfg(feature = "shared-key-ids")]
+    let key_ids = wz_capi_coop::OpenKeyIds::new(defaults.key_ids.clone());
+    #[cfg(not(feature = "shared-key-ids"))]
+    let key_ids = wz_capi_coop::OpenKeyIds::none();
+    let engine = CoopEngine::open_with_key_ids(
         host::links(),
         host::clock(),
         host::entropy(),
         config,
         policy,
+        key_ids,
     )
     .map_err(NotOpened::Engine)?;
     let drive = CoopEngine::into_drive(engine);
@@ -2280,6 +2288,43 @@ mod tests {
             );
             z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
             z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
+    /// A session told to name its links' keys by shared ids holds the dictionary they are named
+    /// from, or it is not opened: a `shared` form with no dictionary is a setting the open cannot
+    /// honour, `Z_EINVAL`, and the same document with the dictionary opens. Turned red by an open
+    /// that drops the document's key ids (the CONTROL is refused too) and by one that opens a
+    /// session told to name keys by ids it does not hold.
+    #[cfg(feature = "shared-key-ids")]
+    #[test]
+    fn a_shared_key_form_opens_only_with_its_dictionary() {
+        use crate::abi::z_moved_session_t;
+
+        let shared = r#"{ policies: { "key-wire-form": "shared" } }"#;
+        let with_dictionary = r#"{ policies: { "key-wire-form": "shared" },
+            "key-ids": { dictionary: [ { id: 40, key: "lab/rig" } ] } }"#;
+        for (zext, opens) in [(shared, false), (with_dictionary, true)] {
+            let endpoint = format!(
+                "[\"tcp/127.0.0.1:{}\"]",
+                wz_runtime_tokio_test_support::free_port()
+            );
+            // SAFETY: the session is a local of the test's, dropped by move.
+            unsafe {
+                let (code, mut session) = open_stating(&[
+                    ("mode", "\"peer\"".to_owned()),
+                    ("listen/endpoints", endpoint),
+                    ("zext", zext.to_owned()),
+                ]);
+                if opens {
+                    assert_eq!(code, Z_OK, "CONTROL: the dictionary opens the session");
+                    z_session_drop(
+                        (&mut session as *mut z_owned_session_t).cast::<z_moved_session_t>(),
+                    );
+                } else {
+                    assert_eq!(code, Z_EINVAL, "no dictionary, no session");
+                }
+            }
         }
     }
 

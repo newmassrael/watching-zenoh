@@ -192,7 +192,6 @@
         "rx-callback-offload",
         "scout",
         "scout-wildcard-ask",
-        "shared-key-ids",
         "stats",
         "switch-doors",
         "time-base",
@@ -222,6 +221,7 @@
         "queryable",
         "resource-snapshot",
         "segment-sender",
+        "shared-key-ids",
         "supervision",
         "timestamping"
       ]

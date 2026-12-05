@@ -101,7 +101,6 @@ tokio_only!(
     "transport_tls",
     "identity-make",
     "rx-callback-offload",
-    "shared-key-ids",
     "switch-doors",
     "transport_quic",
     "transport_quic_datagram",

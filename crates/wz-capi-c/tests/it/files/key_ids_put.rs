@@ -13,7 +13,9 @@
 //! `pub fn get_best_key<'a>(&self, suffix: &'a str, sid: usize) -> WireExpr<'a> {`): the name is
 //! the face's, not the put's. The ids and keys are synthetic.
 
-#![cfg(all(feature = "shared-key-ids", feature = "peer"))]
+// Two sessions that each listen or dial as a peer: a tokio build names `peer`, and the
+// cooperative engine's peer listens and dials in any build.
+#![cfg(all(feature = "shared-key-ids", any(feature = "peer", feature = "os-host")))]
 
 use std::collections::BTreeSet;
 use std::ffi::{c_void, CString};
