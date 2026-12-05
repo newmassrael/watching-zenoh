@@ -1998,6 +1998,9 @@ impl OpenPersistence {
             connect_required: self.connect_exit_on_failure,
             listen: open_retry(self.listen_timeout_ms),
             listen_required: self.listen_exit_on_failure,
+            // pico paces both by its own backoff, which no key of its config moves.
+            connect_pace: wz_capi_coop::PaceRule::PICO,
+            listen_pace: wz_capi_coop::PaceRule::PICO,
         }
     }
 }
@@ -2275,6 +2278,8 @@ mod open_persistence_tests {
                 connect_required: true,
                 listen: OpenRetry::Endless,
                 listen_required: false,
+                connect_pace: wz_capi_coop::PaceRule::PICO,
+                listen_pace: wz_capi_coop::PaceRule::PICO,
             }
         );
         let once = PASSING.engine();

@@ -926,6 +926,13 @@ scout-rx-verdicts = []
 # forwards here.
 session-unicast = ["dep:sce-rust-runtime", "link-dial-walk"]
 
+# `retry-schedule`: the waits between the tries of a link's open, and between the rounds of a
+# session that dials its endpoints again, grow by a rule its owner states (`link_life::PaceRule`,
+# zenoh's `connect/retry`), and a session that dials again grows its waits until a link is up.
+# Off, every pace is zenoh-pico's fixed one and the rule holds nothing, so an image that names no
+# schedule carries neither the growth's arithmetic nor a field of it.
+retry-schedule = ["session-unicast"]
+
 # `link-dial-walk`: the life of a face's link (`link_life`) walks the session's endpoints itself,
 # dialling each and running its handshake in the machine's `Dialing` and `Handshaking`, and stands
 # by in `Held` for a node another face holds (all three under this feature in

@@ -314,8 +314,8 @@ pub use engine::ProgramTaskRefused;
 pub use engine::{
     ClockMovesWord, ComposedLinks, CoopConfig, CoopDrive, CoopEngine, CoopLinks, DialSet,
     EndpointAt, EndpointRefusal, EngineHold, GossipAsk, KeyWireFormRefused, NodeClockAsk,
-    OpenError, OpenKeyIds, OpenPersistence, OpenRetry, OpenUntil, Refusal, SessionNamespace,
-    StepReport,
+    OpenError, OpenKeyIds, OpenPersistence, OpenRetry, OpenUntil, PaceRule, Refusal,
+    SessionNamespace, StepReport,
 };
 /// The process's table of engines and the reach of an engine through it, in a build with a reader
 /// of it (`engine-rows`, which the requesting end, the answering end and the connectivity plane

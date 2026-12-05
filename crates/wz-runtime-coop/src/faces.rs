@@ -4570,6 +4570,7 @@ mod tests {
             dial_look_ms: DIAL_LOOK_MS,
             accept_timeout_ms: 1,
             open_retry: wz_session_core::link_life::OpenRetry::Once,
+            pace: wz_session_core::link_life::PaceRule::PICO,
         };
         let mut life = UnicastLink::new(times, LinkRole::Dial, 2);
         for input in inputs {
@@ -8840,7 +8841,11 @@ mod tests {
         open.set(PortOpen::Refused(LinkOpenError::Refused));
         assert!(matches!(faces.accept_at(0), Some(Accepted::Refused(0, _))));
         assert_eq!(faces.links.port_pace(0), None, "refused for the first time");
-        let pace = RetryPace::from(wz_session_core::link_life::OpenRetry::Endless, 0);
+        let pace = RetryPace::from(
+            wz_session_core::link_life::OpenRetry::Endless,
+            wz_session_core::link_life::PaceRule::PICO,
+            0,
+        );
         faces.links.listen_again_at(0, pace, 100);
         assert_eq!(faces.links.port_due_again(99), None);
         assert_eq!(faces.links.port_due_again(100), Some(0));

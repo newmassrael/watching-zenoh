@@ -307,6 +307,7 @@ mod tests {
             dial_look_ms: 10,
             accept_timeout_ms: 1_000,
             open_retry: wz_session_core::link_life::OpenRetry::Once,
+            pace: wz_session_core::link_life::PaceRule::PICO,
         };
         // SAFETY: the row's face is written once, which makes it whole; it is dropped once, in
         // place, and the block goes back with the layout it was given with.
@@ -551,6 +552,7 @@ mod tests {
                 dial_look_ms: 10,
                 accept_timeout_ms: 1_000,
                 open_retry: wz_session_core::link_life::OpenRetry::Once,
+                pace: wz_session_core::link_life::PaceRule::PICO,
             };
             // SAFETY: the row's set columns were made; its number and life are written once.
             unsafe {
