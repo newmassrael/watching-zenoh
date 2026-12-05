@@ -4525,7 +4525,8 @@ mod facts_lock {
     #[cfg(feature = "shared-key-ids")]
     #[test]
     fn a_keys_wire_form_reads_the_peers_role_in_the_one_hold() {
-        use crate::shared_key_ids::{KeyIds, KeyWire, KeyWireForm, LinkKeys};
+        use crate::policy::KeyWireForm;
+        use crate::shared_key_ids::{KeyIds, KeyWire, LinkKeys};
         let (actions, _link) = bundle();
         let ids = alloc::sync::Arc::new(KeyIds::new([(40, "lab/rig")]).expect("valid"));
         actions.install_link_keys(LinkKeys::new(Some(ids), KeyWireForm::Shared, 1));
