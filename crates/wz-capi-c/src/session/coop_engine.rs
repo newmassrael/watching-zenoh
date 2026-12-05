@@ -205,7 +205,7 @@ impl SessionHandle {
         not(feature = "zenoh-c-no-unstable-api")
     ))]
     pub(crate) fn has_shm_peer(&self) -> bool {
-        SessionEngine::has_shm_peer(self.engine_ref())
+        wz_capi_port::SessionApi::has_shm_peer(self.engine_ref())
     }
 
     /// What the session applies itself above its links, as its open compiled it from the
@@ -867,6 +867,10 @@ mod tests {
     }
 
     /// [`open_stating`], the session opened by `open` from the config.
+    #[cfg(all(
+        feature = "zenoh-c-shared-memory",
+        not(feature = "zenoh-c-no-unstable-api")
+    ))]
     unsafe fn open_stating_by(
         entries: &[(&str, String)],
         open: impl FnOnce(*mut z_owned_session_t, *mut z_moved_config_t) -> ZResult,

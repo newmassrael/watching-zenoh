@@ -418,7 +418,7 @@ pub(crate) fn publish_promoted(
     // stamps a put of bytes; the tokio engine's session stamps its own.
     #[cfg(feature = "os-host")]
     let options = &*crate::session::own_publication(engine, options);
-    wz_capi_port::SessionEngine::publish_shm_on_wire_all(
+    wz_capi_port::SessionApi::publish_shm_on_wire_all(
         engine,
         keyexpr,
         &crate::bytes::wire_key(mapping),

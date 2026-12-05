@@ -679,7 +679,8 @@ pub(crate) fn publish_outbound(
             feature = "zenoh-c-shared-memory",
             not(feature = "zenoh-c-no-unstable-api")
         ))]
-        Outbound::Chunk(chunk) => engine.publish_shm_on_wire_all(
+        Outbound::Chunk(chunk) => wz_capi_port::SessionApi::publish_shm_on_wire_all(
+            engine,
             keyexpr,
             &wire_key(mapping),
             wz_shm_host::shm_buffer::IssuedBuffer::into_send_handle(chunk),

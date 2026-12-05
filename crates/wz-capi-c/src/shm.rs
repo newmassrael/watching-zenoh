@@ -1979,7 +1979,7 @@ impl Promotion {
             let engine = wz_capi_port::EngineHolder::downgrade(&session.engine());
             Arc::new(move || {
                 <crate::session::EngineHold as wz_capi_port::EngineHolder>::upgrade(&engine)
-                    .is_some_and(|engine| wz_capi_port::SessionEngine::has_shm_peer(&*engine))
+                    .is_some_and(|engine| wz_capi_port::SessionApi::has_shm_peer(&*engine))
             })
         };
         Some(Self {
