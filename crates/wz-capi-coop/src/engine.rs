@@ -6932,19 +6932,6 @@ fn a_gets_leg_written_on_no_link_is_passed_over_by_a_peer_alone() {
     }
 }
 
-/// The leg of the get `get` held at place `at` of its column, whose request or Interest did not go
-/// out: what it owed is taken back from the get's row. That count took the asker's own where the
-/// leg was the get's last, which then ends the get; any other leaves the asker's own leg keeping
-/// the get standing. Whether that ended the get.
-#[cfg(feature = "query")]
-fn forget_unsent_leg<Rec: 'static>(
-    hand: Dispatch<'_, Rec>,
-    get: PendingGetHandle,
-    at: usize,
-) -> bool {
-    tables_mut(&mut hand.state.app).unsent_leg(get, at) == Some(LegEnded::Over)
-}
-
 /// Whether a get the call answers `outcome` for is refused: an error other than its token's cancel,
 /// which ended it cancelled, as zenoh-pico's get answers the error of its send or registration
 /// with its pending query unregistered (`vendor/zenoh-pico/src/net/primitives.c` @
@@ -15244,7 +15231,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                         if took == Some(false) {
                             core.exclude_refused_now(at);
                         }
-                        let over = forget_unsent_leg(core.hand(), get, at);
+                        // What the leg owed is taken back from the get's row; where it was the get's last that
+                        // took the asker's own count, which ends the get.
+                        let over = tables_mut(&mut core.session.app).unsent_leg(get, at)
+                            == Some(LegEnded::Over);
                         // A face whose link ended under it is not asked where the session passes
                         // over such a face, as one whose link went before the walk is not: no
                         // refusal.
@@ -15310,7 +15300,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let mut from = 0;
             while let Some(at) = untaken.next_owed(from) {
                 from = at.saturating_add(1);
-                over |= forget_unsent_leg(core.hand(), get, at);
+                over |=
+                    tables_mut(&mut core.session.app).unsent_leg(get, at) == Some(LegEnded::Over);
                 refused_by_a_link |= !link_ended.owes(at);
             }
             drop(link_ended);
@@ -15418,7 +15409,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     .is_some_and(|tx| group.ask(tx, rid, keyexpr, wire, request));
                 if !written {
                     // Nothing was queued: the leg goes, and with it its count on the get's row.
-                    forget_unsent_leg(Dispatch::over(&mut core.session), get, at);
+                    let _ = tables_mut(&mut core.session.app).unsent_leg(get, at);
                     continue;
                 }
                 drop(guard);
