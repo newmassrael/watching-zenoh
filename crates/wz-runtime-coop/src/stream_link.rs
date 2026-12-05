@@ -496,6 +496,46 @@ pub fn stream_ends_fit<S: StreamSocket>(stream: &S) -> bool {
     stream.ends().fit()
 }
 
+/// The family of a connected socket a stream link runs over besides IP's: the scheme its ends
+/// are written under and the kind of link it reports.
+#[cfg(feature = "unixsock-stream")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SockFamily {
+    /// A Unix-domain stream socket on this host (`unixsock-stream/`).
+    UnixsockStream,
+}
+
+#[cfg(feature = "unixsock-stream")]
+impl SockFamily {
+    /// The kind of link a socket of the family carries.
+    pub const fn kind(self) -> wz_session_core::link::LinkKind {
+        match self {
+            Self::UnixsockStream => wz_session_core::link::LinkKind::UnixsockStream,
+        }
+    }
+
+    /// The scheme the ends of the family's links are written under.
+    pub const fn scheme(self) -> &'static str {
+        match self {
+            Self::UnixsockStream => crate::session_drive::UNIXSOCK_STREAM_SCHEME,
+        }
+    }
+
+    /// What a link of the family reports of itself to a connectivity plane: its kind, on no
+    /// interface this engine names.
+    #[cfg(feature = "alloc")]
+    pub fn subject(self) -> &'static wz_session_core::link::LinkSubject {
+        use wz_session_core::link::{LinkKind, LinkSubject};
+        static UNIXSOCK: LinkSubject = LinkSubject {
+            kind: Some(LinkKind::UnixsockStream),
+            ..LinkSubject::UNKNOWN
+        };
+        match self {
+            Self::UnixsockStream => &UNIXSOCK,
+        }
+    }
+}
+
 /// The two ends of a connected stream, each kind of link in the form its locators take: the
 /// branches of [`Locator`](crate::session_drive::Locator) a stream link can be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -520,11 +560,15 @@ pub enum StreamEnds<'a> {
         /// The FIFO this end writes.
         peer: &'a str,
     },
-    /// A link over a Unix-domain stream socket: this end's name, then the peer's, as upstream
-    /// names a unixsock-stream link's two ends (`io/zenoh-links/zenoh-link-unixsock_stream/src/unicast.rs`
+    /// A link over a connected socket of a family other than IP's: the family, then this end's
+    /// name and the peer's, each the text its locator is written with after the family's scheme,
+    /// as upstream names a unixsock-stream link's two ends
+    /// (`io/zenoh-links/zenoh-link-unixsock_stream/src/unicast.rs`
     /// @ `fn new(socket: UnixStream, src_path: &str, dst_path: &str) -> LinkUnicastUnixSocketStream {`).
     #[cfg(feature = "unixsock-stream")]
-    UnixsockStream {
+    Socket {
+        /// The socket's family.
+        family: SockFamily,
         /// This end's name.
         local: &'a str,
         /// The peer's.
@@ -561,9 +605,11 @@ impl<'a> StreamEnds<'a> {
                 LinkEnds::named(wz_session_core::link::LinkKind::Unixpipe, local, peer)
             }
             #[cfg(feature = "unixsock-stream")]
-            Self::UnixsockStream { local, peer } => {
-                LinkEnds::named(wz_session_core::link::LinkKind::UnixsockStream, local, peer)
-            }
+            Self::Socket {
+                family,
+                local,
+                peer,
+            } => LinkEnds::named(family.kind(), local, peer),
             #[cfg(feature = "quic")]
             Self::Quic {
                 local,
@@ -590,8 +636,13 @@ impl<'a> StreamEnds<'a> {
                     <= wz_session_core::caps::MAX_LOCATOR_LEN
             }),
             #[cfg(feature = "unixsock-stream")]
-            Self::UnixsockStream { local, peer } => [local, peer].into_iter().all(|name| {
-                crate::session_drive::UNIXSOCK_STREAM_SCHEME
+            Self::Socket {
+                family,
+                local,
+                peer,
+            } => [local, peer].into_iter().all(|name| {
+                family
+                    .scheme()
                     .len()
                     .saturating_add(1)
                     .saturating_add(name.len())
@@ -616,7 +667,7 @@ impl<'a> StreamEnds<'a> {
             #[cfg(feature = "unixpipe")]
             Self::Unixpipe { .. } => None,
             #[cfg(feature = "unixsock-stream")]
-            Self::UnixsockStream { .. } => None,
+            Self::Socket { .. } => None,
             #[cfg(feature = "quic")]
             Self::Quic { local, peer, .. } => Some((local, peer)),
             #[cfg(not(any(feature = "unixpipe", feature = "unixsock-stream")))]
@@ -632,7 +683,7 @@ impl<'a> StreamEnds<'a> {
             #[cfg(feature = "unixpipe")]
             unixpipe @ Self::Unixpipe { .. } => unixpipe,
             #[cfg(feature = "unixsock-stream")]
-            unixsock @ Self::UnixsockStream { .. } => unixsock,
+            socket @ Self::Socket { .. } => socket,
             #[cfg(feature = "quic")]
             quic @ Self::Quic { .. } => quic,
             #[cfg(not(any(feature = "unixpipe", feature = "unixsock-stream")))]
@@ -656,14 +707,7 @@ impl<'a> StreamEnds<'a> {
                 &UNIXPIPE
             }
             #[cfg(feature = "unixsock-stream")]
-            Self::UnixsockStream { .. } => {
-                use wz_session_core::link::{LinkKind, LinkSubject};
-                static UNIXSOCK: LinkSubject = LinkSubject {
-                    kind: Some(LinkKind::UnixsockStream),
-                    ..LinkSubject::UNKNOWN
-                };
-                &UNIXSOCK
-            }
+            Self::Socket { family, .. } => family.subject(),
             #[cfg(feature = "quic")]
             Self::Quic { datagrams, .. } => {
                 use wz_session_core::link::{LinkKind, LinkSubject};
@@ -2782,7 +2826,8 @@ mod tests {
     fn the_ends_of_a_unix_socket_link_are_its_two_names() {
         let row = wz_session_core::caps::MAX_LOCATOR_LEN - "unixsock-stream/".len();
         let longest = "a".repeat(row);
-        let ends = StreamEnds::UnixsockStream {
+        let ends = StreamEnds::Socket {
+            family: SockFamily::UnixsockStream,
             local: &longest,
             peer: "/tmp/wz.sock",
         };
@@ -2794,7 +2839,8 @@ mod tests {
             ends.subject().kind,
             Some(wz_session_core::link::LinkKind::UnixsockStream)
         );
-        let written = StreamEnds::UnixsockStream {
+        let written = StreamEnds::Socket {
+            family: SockFamily::UnixsockStream,
             local: "/tmp/wz.sock",
             peer: "0f1e2d3c-4b5a-4978-8695-a4b3c2d1e0f9",
         }
@@ -2807,7 +2853,8 @@ mod tests {
             "unixsock-stream/0f1e2d3c-4b5a-4978-8695-a4b3c2d1e0f9"
         );
         let past = "a".repeat(row + 1);
-        let ends = StreamEnds::UnixsockStream {
+        let ends = StreamEnds::Socket {
+            family: SockFamily::UnixsockStream,
             local: "/tmp/wz.sock",
             peer: &past,
         };

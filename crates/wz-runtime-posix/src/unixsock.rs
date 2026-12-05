@@ -4,8 +4,8 @@
 //! The host profile's Unix-domain stream sockets: what the cooperative engine's
 //! `unixsock-stream/` links run over.
 //!
-//! [`PosixUnixSocket`] is the socket `wz_runtime_coop::unixsock_link` is written against
-//! ([`UnixSocket`]), [`PosixUnixListener`] the accepting end of a path ([`UnixsockListen`]) and
+//! [`PosixUnixSocket`] is the socket `wz_runtime_coop::sock_stream_link` is written against
+//! ([`FamilySocket`]), [`PosixUnixListener`] the accepting end of a path ([`FamilyListen`]) and
 //! [`PosixUnixsockOpen`] what a stack opens both with ([`UnixsockOpen`]). A socket never blocks
 //! once it is connected or accepted, as the host's TCP socket does not (`crate::stream`).
 //!
@@ -24,7 +24,8 @@ use alloc::format;
 use core::ffi::c_int;
 
 use wz_runtime_coop::session_drive::WaitOn;
-use wz_runtime_coop::unixsock_link::{UnixSocket, UnixsockListen, UnixsockOpen};
+use wz_runtime_coop::sock_stream_link::{FamilyListen, FamilySocket};
+use wz_runtime_coop::unixsock_link::UnixsockOpen;
 use wz_runtime_coop::ClockSource;
 use wz_session_core::entropy::EntropySource;
 use wz_session_core::link::LostCause;
@@ -97,7 +98,7 @@ impl PosixUnixSocket {
     }
 }
 
-impl UnixSocket for PosixUnixSocket {
+impl FamilySocket for PosixUnixSocket {
     type Error = PosixNetError;
 
     const WRITES_NOW: bool = true;
@@ -192,7 +193,7 @@ pub struct PosixUnixListener {
     path: CString,
 }
 
-impl UnixsockListen for PosixUnixListener {
+impl FamilyListen for PosixUnixListener {
     type Socket = PosixUnixSocket;
 
     fn accept(&self) -> Result<Option<PosixUnixSocket>, LinkOpenError> {
@@ -350,7 +351,7 @@ pub type PosixUnixsockLinks<S, N = wz_runtime_coop::link_cells::OneTask> =
 /// The socket a `unixsock-stream/` link of [`PosixUnixsockLinks`] holds, which the stack `S` it
 /// wraps places as one of its own links: what the composer of `S` states `S`'s place with
 /// beside the sockets of its own.
-pub type PosixUnixsockStream = wz_runtime_coop::unixsock_link::UnixsockStream<PosixUnixSocket>;
+pub type PosixUnixsockStream = wz_runtime_coop::sock_stream_link::SockStream<PosixUnixSocket>;
 
 #[cfg(test)]
 mod tests {

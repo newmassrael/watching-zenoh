@@ -193,9 +193,14 @@ pub mod ws_link;
 #[cfg(all(feature = "unixpipe", not(feature = "session-slot")))]
 pub mod unixpipe_link;
 
+// The session's links over a connected socket of a family other than IP's, under the stream
+// link's framing, and the stack that opens a family's beside another's
+// ([`sock_stream_link::SockStreamLinks`]).
+#[cfg(all(feature = "unixsock-stream", not(feature = "session-slot")))]
+pub mod sock_stream_link;
+
 // The session's link over a Unix-domain stream socket on this host: the sockets a platform
-// connects and listens on ([`unixsock_link::UnixsockOpen`], [`unixsock_link::UnixSocket`]) under
-// the stream link's framing, and the stack that opens it beside another's
+// connects and listens on ([`unixsock_link::UnixsockOpen`]), as a family of the links above
 // ([`unixsock_link::UnixsockLinks`]).
 #[cfg(all(feature = "unixsock-stream", not(feature = "session-slot")))]
 pub mod unixsock_link;
