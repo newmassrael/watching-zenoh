@@ -106,6 +106,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-app-schema/src/proto_types.rs` | S11 | |
 | `crates/wz-app-schema/src/segment_profile.rs` | S10 | |
 | `crates/wz-auth/src/lib.rs` | S6 | |
+| `crates/wz-auth/src/pubkey/mod.rs` | S6 | |
+| `crates/wz-auth/src/pubkey/store.rs` | S6 | |
 | `crates/wz-auth/src/usrpwd.rs` | S6 | |
 | `crates/wz-capi-c/src/abi.rs` | S8 | |
 | `crates/wz-capi-c/src/abi_origin.rs` | S8 | |
@@ -627,6 +629,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-router-core/src/route_cache.rs` | S4 | |
 | `crates/wz-router-core/src/router_locks.rs` | S4 | |
 | `crates/wz-router-core/src/routing_region.rs` | S4 | |
+| `crates/wz-router-core/src/tables_hold.rs` | S4 | |
 | `crates/wz-routing-graph/src/autoconnect.rs` | S4 | |
 | `crates/wz-routing-graph/src/lib.rs` | S4 | |
 | `crates/wz-routing-graph/src/versioned.rs` | S4 | |
@@ -740,8 +743,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-tokio/src/declare.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/dynamic_volume.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/emission_cost.rs` | S4 | |
-| `crates/wz-runtime-tokio/src/extauth_pubkey.rs` | S5 | |
-| `crates/wz-runtime-tokio/src/extauth_pubkey_store.rs` | S5 | |
+| `crates/wz-runtime-tokio/src/extauth_pubkey_identity.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/extauth_usrpwd_store.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/face_pump.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/face_pump/link.rs` | S5 | |
@@ -816,6 +818,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-tokio/src/router_forward/shed_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-runtime-tokio/src/router_forward/table_sharing_pair_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-runtime-tokio/src/router_forward/table_sharing_tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-runtime-tokio/src/router_forward/tables.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/router_forward/tables_cell.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/routing_policy.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/runtime_impl.rs` | S5 | |

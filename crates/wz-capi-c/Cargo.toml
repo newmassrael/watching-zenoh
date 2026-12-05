@@ -226,8 +226,9 @@ interest-future = [
 query = ["wz-capi-core?/query", "wz-capi-coop?/query"]
 # `z_declare_queryable` and the replies, the answering end of a query.
 queryable = ["wz-capi-core?/queryable", "wz-capi-coop?/queryable"]
-# The liveliness token and subscriber.
-liveliness = ["engine-tokio", "wz-capi-core/liveliness"]
+# The liveliness token and subscriber, which both engines declare through the port, so it selects
+# neither.
+liveliness = ["wz-capi-port/liveliness", "wz-capi-core?/liveliness", "wz-capi-coop?/liveliness"]
 # The snapshot get of the liveliness plane; it is a query.
 liveliness-get = ["engine-tokio", "liveliness", "query", "wz-capi-core/liveliness-get"]
 # The advanced publisher and subscriber, with the plane they replay through.
@@ -636,8 +637,8 @@ wz-runtime-tokio = { path = "../wz-runtime-tokio", features = ["scouting-respond
 # The config doors' tests read the document they emit back through the reader, which a build of
 # the cooperative engine does not otherwise turn on. Dev-only; already in the graph.
 wz-open-plan = { path = "../wz-open-plan", features = ["zenoh-config"] }
-# `listener_auth` dials a listener with a usrpwd initiator (`UsrPwdMethod` from `wz-auth`,
-# `AuthDispatch` from the core), which the runtime does not re-export. Dev-only; both crates are
+# `listener_auth` dials a listener with a usrpwd or pubkey initiator (`UsrPwdMethod` and
+# `PubKeyMethod` from `wz-auth`, `AuthDispatch` from the core), which the runtime does not re-export. Dev-only; both crates are
 # already in the graph.
 wz-session-core = { path = "../wz-session-core", default-features = false, features = ["session-extauth"] }
 wz-auth = { path = "../wz-auth" }

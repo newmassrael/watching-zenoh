@@ -510,11 +510,15 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "`SessionCompression`, the batch compression `CoopConfig::compression` offers on each "
         "link (an empty enum of the same name without it), which the crate's own "
         "`tests::compression` runs between two sessions of the simulated world and reads off "
-        "the stream they write",
+        "the stream they write; `auth-usrpwd` gates `SessionUsrPwd`, the user-password "
+        "authentication `CoopConfig::usrpwd` runs on each link (an empty enum of the same name "
+        "without it), which the crate's own `tests::user_password` runs between two sessions of "
+        "the simulated world",
         frozenset(
             {
                 "advanced-cache",
                 "app-transport",
+                "auth-usrpwd",
                 "gossip",
                 "group",
                 "group-host",
@@ -1059,6 +1063,13 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
             }
         ),
     ),
+    "wz-auth": (
+        "the auth methods a node plugs into the session handshake, a crate above the session "
+        "core built by the engines that authenticate; not a surface the analyzer's diagnostic "
+        "axis probes. `pubkey` gates the RSA public-key method and the accepted-key set its "
+        "handshakes share, which need `std`",
+        frozenset({"pubkey"}),
+    ),
     "wz-open-plan": (
         "the reader of a node's configuration document and the open plan it makes, a crate with no "
         "runtime in it; reached through the tokio runtime's re-exports at the paths it had there "
@@ -1175,10 +1186,15 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # `TransportState::link_settings_of`), methods of an `impl`. `link-loss-count` gates,
         # beside `resource-snapshot` in an `any(..)`, `faces::MessageCount` and
         # `FaceAt::counted_by`, the count of the frames a link did not write.
+        # `auth-usrpwd` joins: the user-password authentication of a session's links
+        # (`pub mod auth`: `UsrPwdAuth`, and `TransportState::usrpwd`), selected by
+        # `wz-capi-coop`'s feature of the same name, which is where a consumer reaches it; a
+        # crate-root module, the shape `raweth`'s site has.
         frozenset(
             {
                 "alloc",
                 "app-link",
+                "auth-usrpwd",
                 "group",
                 "held-sessions",
                 "link-loss-count",
@@ -1904,10 +1920,13 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
     # `BothWaits`) are in `pub mod either_links`, which the derivation probes, as `listen`'s in
     # `pub mod faces`; the rest are methods. `link-loss-count` joins the same way: both of its
     # sites are behind an `any(..)` with `resource-snapshot`, which the second clause reads.
+    # `auth-usrpwd` joins with its OFF_AXIS row: its site is the crate-root `pub mod auth`, gated
+    # by the feature alone, which the derivation probes.
     "wz-runtime-coop": frozenset(
         {
             "alloc",
             "app-link",
+            "auth-usrpwd",
             "group",
             "held-sessions",
             "link-loss-count",
@@ -2229,8 +2248,13 @@ FAMILY_DIFFERENTIAL_MANIFEST = ROOT / "conformance" / "differential" / "Cargo.to
 # `wz-open-plan` too, for the reason `wz-node-time` is: who consumes the crate (the tokio
 # runtime's re-exports and the tokio engine's C ABI crate) is a claim no predicate above holds a
 # row to.
+#
+# `wz-auth` for the same reason: who turns its `pubkey` on (the tokio runtime's
+# `access-extauth-pubkey` and the tokio engine's C ABI crate through it) is a claim no predicate
+# above holds a row to.
 PROSE_ONLY: frozenset[str] = frozenset(
     {
+        "wz-auth",
         "wz-capi-core",
         "wz-capi-coop",
         "wz-capi-pico-ext",

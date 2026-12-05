@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The pubkey auth method (`access-extauth-pubkey`) — the wz mirror of zenoh
+//! The pubkey auth method (the `pubkey` feature) — the wz mirror of zenoh
 //! `establishment/ext/auth/pubkey.rs`. A MUTUAL RSA challenge-response
 //! [`AuthMethod`] on the Z_EXT_AUTH dispatch (method id [`id::PUBKEY`] = `0x1`).
 //!
-//! # Why this lives in `wz-runtime-tokio`, not the no_std session kernel
+//! # Why it is behind a feature
 //!
-//! The `rsa` crate requires `std`, so — unlike usrpwd (no_std, in
-//! `wz-session-core`) — pubkey is AP-only and lives here. The [`AuthMethod`]
-//! trait, the [`AuthDispatch`](wz_session_core::auth_dispatch::AuthDispatch), the
+//! The `rsa` crate requires `std`, so, unlike usrpwd, which builds with no
+//! operating system, this module is behind this crate's `pubkey` feature, and
+//! that feature is what turns `std` on here. The [`AuthMethod`] trait, the
+//! [`AuthDispatch`](wz_session_core::auth_dispatch::AuthDispatch), the
 //! [`id`] namespace and the [`read_zbuf`]/[`write_zbuf`] ZBuf codec all stay in
-//! the kernel; only the concrete impl lives where its crypto dependency mandates
-//! (the clean trait/impl split). It plugs into the SAME method-agnostic dispatch
-//! + open seams (`connect_/accept_and_open_session_with_auth`) as usrpwd.
+//! the session core; only the concrete method lives where its crypto dependency
+//! can be built. It plugs into the SAME method-agnostic dispatch as usrpwd.
 //!
 //! # Wire (zenoh-faithful, mutual challenge-response)
 //!
@@ -53,6 +53,8 @@
 //! timing, which the encrypted-transport assumption bounds. This is the faithful
 //! catalog mirror of zenoh's own choice, adopted per an explicit dep decision.
 
+use alloc::vec::Vec;
+
 use rand::rngs::OsRng;
 use rsa::traits::PublicKeyParts;
 use rsa::{BigUint, Pkcs1v15Encrypt, RsaPrivateKey, RsaPublicKey};
@@ -61,13 +63,20 @@ use sce_forge_runtime::codec::SceCursor;
 use wz_session_core::auth_dispatch::{id, AuthError, AuthIdentity, AuthMethod, AuthSubExt};
 use wz_session_core::vle::{read_zbuf, write_zbuf};
 
-use crate::extauth_pubkey_store::PubKeyLookup;
+mod store;
+
+pub use store::PubKeyLookup;
+
+/// The `rsa` crate this method is built against. Its constructors take [`RsaPrivateKey`] and
+/// [`RsaPublicKey`], so a caller names those types through this path and so builds against the
+/// same version of the crate the method does.
+pub use rsa;
 
 /// Generate a fresh RSA keypair of `bits` size from OS entropy — for ephemeral
 /// identities and tests. The public half is `RsaPublicKey::from`.
 ///
-/// A persistent deploy loads its key from PEM instead, through
-/// [`keypair_from_config`](crate::extauth_pubkey_store::keypair_from_config).
+/// A persistent deploy loads its key from PEM instead: the engine decodes the
+/// identity its configuration document names into an [`RsaPrivateKey`].
 /// R2627 corrected this comment: it used to call that surface "deferred until a
 /// deploy needs it", which was the reason the atom's PEM residual stayed shut and
 /// was never a measurement of anything. (zenoh's `key_size` does not drive this
@@ -509,6 +518,8 @@ impl AuthMethod for PubKeyMethod {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::boxed::Box;
+    use alloc::vec;
     use wz_codecs::ext_entry::ExtEntryOwned;
     use wz_session_core::auth_dispatch::AuthDispatch;
 
@@ -610,7 +621,7 @@ mod tests {
     /// R2627 — runtime `add_pubkey` / `del_pubkey` change a REAL handshake's
     /// verdict, which is the capability the atom's residual named.
     ///
-    /// `extauth_pubkey_store`'s own tests prove the store's clones share state,
+    /// The `store` module's own tests prove the store's clones share state,
     /// and none of them can see whether `PubKeyMethod` READS that state at the
     /// moment it checks a key. The distinguishing case is a method BUILT BEFORE
     /// the add: a `with_store` that snapshotted the set at construction would

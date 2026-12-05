@@ -893,11 +893,10 @@ pub(crate) unsafe fn declare_publisher_stated(
                 matching: std::sync::Mutex::new(None),
                 #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
                 zid: held.zid(),
-                keyexpr: crate::keyexpr::KeyexprState {
-                    keyexpr,
-                    // SAFETY: the caller's contract for `key_expr`.
-                    mapping: unsafe { crate::keyexpr::keyexpr_mapping(key_expr) },
-                },
+                // SAFETY: the caller's contract for `key_expr`.
+                keyexpr: crate::keyexpr::KeyexprState::aliased(keyexpr, unsafe {
+                    crate::keyexpr::keyexpr_mapping(key_expr)
+                }),
                 loaned_keyexpr: z_loaned_keyexpr_t::null_value(),
                 base,
                 #[cfg(all(
@@ -987,10 +986,7 @@ pub(crate) unsafe fn declare_publisher_stated(
             // `z_publisher_keyexpr` hands out points at this field, and a program may
             // keep a copy of it past the publisher, where the publisher's own
             // declaration is already let go.
-            keyexpr: crate::keyexpr::KeyexprState {
-                keyexpr,
-                mapping: declared,
-            },
+            keyexpr: crate::keyexpr::KeyexprState::aliased(keyexpr, declared),
             held_declaration: own_declaration,
             interest,
             loaned_keyexpr: z_loaned_keyexpr_t::null_value(),

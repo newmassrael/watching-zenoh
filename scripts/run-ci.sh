@@ -12010,10 +12010,15 @@ layer_c1y_cargo_test_routing_peer() {
     # witness is replaced by `a_proved_key_over_plain_tcp_verifies_nobody`, which is
     # ungated like its predecessor and so still lands in both e2e legs. READ off the
     # three commands, which printed 12, 2 and 3; the store guard is untouched.
-    _runci_guarded_test "C1y extauth_pubkey" 12 \
-        cargo test -p wz-runtime-tokio --features access-extauth-pubkey --lib extauth_pubkey:: --quiet || return 1
-    _runci_guarded_test "C1y extauth_pubkey_store" 12 \
-        cargo test -p wz-runtime-tokio --features access-extauth-pubkey --lib extauth_pubkey_store:: --quiet || return 1
+    # The method and its accepted-key set are `wz-auth`'s, behind its `pubkey` feature, and the
+    # loader of a document's identity stays in this runtime: the same 24 tests, as 12 method
+    # tests, the 5 of the key set and the 7 of the loader, each guard on its own module path.
+    _runci_guarded_test "C1y wz-auth pubkey" 12 \
+        cargo test -p wz-auth --features pubkey --lib pubkey::tests:: --quiet || return 1
+    _runci_guarded_test "C1y wz-auth pubkey store" 5 \
+        cargo test -p wz-auth --features pubkey --lib pubkey::store:: --quiet || return 1
+    _runci_guarded_test "C1y extauth_pubkey_identity" 7 \
+        cargo test -p wz-runtime-tokio --features access-extauth-pubkey --lib extauth_pubkey_identity:: --quiet || return 1
     wz_test_args wz-runtime-tokio pubkey_handshake_e2e
     _runci_guarded_test "C1y pubkey e2e" 2 \
         cargo test -p wz-runtime-tokio --features access-extauth-pubkey \

@@ -10,6 +10,8 @@
 //! what it carries and how a plan's values become its config. Where the engine runs a value of
 //! the plan otherwise than zenoh's runtime does, the field that takes it says so.
 
+#[cfg(feature = "auth-usrpwd")]
+use wz_open_plan::auth_statement::AuthStatement;
 use wz_open_plan::open_plan::{EngineBuild, EngineCarries, OpenPlan, OpenRefusal};
 use wz_open_plan::session_defaults::SessionDefaults;
 use wz_open_plan::startup_phase::PhaseBudget;
@@ -40,11 +42,13 @@ impl EngineBuild for CoopBuild {
         // timestamping is refused by its key until the engine holds them.
         timestamping: false,
         namespace: cfg!(feature = "routing-namespace"),
+        // The dictionary the plan reads and the credential it states become the session's
+        // authentication (`PlannedOpen::of`).
+        auth_usrpwd: cfg!(feature = "auth-usrpwd"),
         // What follows is the zenoh-c ABI's default the engine does not take from a document yet
         // (docs/design/tokio-engine-exit.md, T4): each is refused by the key that asks for it.
         multicast_compression: false,
         tls: false,
-        auth_usrpwd: false,
         auth_pubkey: false,
         interceptors: false,
         shared_memory: false,
@@ -187,6 +191,12 @@ impl PlannedOpen {
             // A plan read for a build without it that asked for it was refused above.
             #[cfg(not(feature = "transport-compression"))]
             compression: None,
+            // The dictionary and the credential the document's `transport/auth/usrpwd` states.
+            #[cfg(feature = "auth-usrpwd")]
+            usrpwd: plan.auth.as_ref().and_then(usrpwd_of),
+            // A plan read for a build without it that stated one of its keys was refused by the key.
+            #[cfg(not(feature = "auth-usrpwd"))]
+            usrpwd: None,
         };
         Ok(Self {
             config,
@@ -194,6 +204,24 @@ impl PlannedOpen {
             session: plan.session,
         })
     }
+}
+
+/// The user-password authentication `statement` asks the session's links to run: its dictionary
+/// asked of the peers they take and its credential presented to the peers they dial, `None` for a
+/// statement of neither.
+#[cfg(feature = "auth-usrpwd")]
+fn usrpwd_of(statement: &AuthStatement) -> Option<crate::SessionUsrPwd> {
+    let mut auth = crate::SessionUsrPwd::default();
+    if let Some(dictionary) = statement.dictionary() {
+        auth = auth.asking(dictionary.clone());
+    }
+    if let Some((user, password)) = statement.credential() {
+        auth = auth.presenting(
+            user.as_bytes().to_vec(),
+            password.expose().as_bytes().to_vec(),
+        );
+    }
+    (auth.asks() || auth.presents()).then_some(auth)
 }
 
 /// How a session of `role` holds the endpoints it dials: a client's are alternatives, the first
@@ -415,6 +443,41 @@ mod tests {
                 r#"{ mode: "client", transport: { unicast: { compression: { enabled: true } } } }"#
             ),
             Some(crate::SessionCompression::Lz4)
+        );
+    }
+
+    /// A document that states a user and a password has each link the session dials present them,
+    /// and one that states nothing runs no authentication. Turned red by a factory that leaves the
+    /// document's credential out.
+    #[cfg(feature = "auth-usrpwd")]
+    #[test]
+    fn the_documents_usrpwd_credential_is_presented_by_the_sessions_links() {
+        let usrpwd = |document| opened(document, Some("client"), ROUTER).config.usrpwd;
+        assert!(usrpwd(r#"{ mode: "client" }"#).is_none());
+        let stated = usrpwd(
+            r#"{ mode: "client",
+                 transport: { auth: { usrpwd: { user: "alice", password: "secret" } } } }"#,
+        )
+        .expect("a stated credential is the session's authentication");
+        assert!(stated.presents());
+        assert!(!stated.asks(), "no dictionary was stated");
+    }
+
+    /// A build without `auth-usrpwd` refuses a document that states a user and a password, by
+    /// the key, rather than dial without presenting them. Turned red by a build that carries the
+    /// method in its statement of what it carries without carrying it.
+    #[cfg(not(feature = "auth-usrpwd"))]
+    #[test]
+    fn a_build_without_usrpwd_refuses_a_document_that_states_a_credential() {
+        assert_eq!(
+            plan(
+                r#"{ mode: "client",
+                     transport: { auth: { usrpwd: { user: "alice", password: "secret" } } } }"#,
+                Some("client"),
+                ROUTER,
+            )
+            .err(),
+            Some(OpenRefusal::Security)
         );
     }
 

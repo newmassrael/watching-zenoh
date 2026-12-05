@@ -5262,6 +5262,8 @@ unsafe fn open_on_coop(
                 transport_mode: None,
                 // zenoh-pico compresses no batch.
                 compression: None,
+                // zenoh-pico authenticates no peer.
+                usrpwd: None,
             },
             endpoints: unicast_endpoints(dial_texts, &listen_text, found),
             // What each link states apart from the session's, which the session holds and reads

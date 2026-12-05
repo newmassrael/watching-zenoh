@@ -3915,6 +3915,8 @@ name = "wz-auth"
 version = "0.1.0"
 dependencies = [
  "hmac",
+ "rand 0.8.6",
+ "rsa",
  "sce-forge-runtime",
  "sha3",
  "wz-codecs",
@@ -4549,6 +4551,7 @@ dependencies = [
  "critical-section",
  "portable-atomic",
  "portable-atomic-util",
+ "wz-auth",
  "wz-heap",
  "wz-host-sync",
  "wz-runtime-core",
@@ -4605,7 +4608,6 @@ dependencies = [
  "rand 0.8.6",
  "rcgen",
  "rocksdb",
- "rsa",
  "rustls-pemfile",
  "sce-forge-runtime",
  "sce-rust-runtime",
