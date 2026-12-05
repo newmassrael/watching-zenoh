@@ -2006,8 +2006,14 @@ pub(crate) fn report_lent_record<'f, S: EventSink + ?Sized>(
         ..
     } = place;
     if let Some(record) = lent_in_place(one, reliable, sn, priority) {
+        // The frame is set in place, as the QoS is below, for the reason given there: a build
+        // that reads no kind of record (a Push codec without `rx-push`) has none to make.
         #[cfg(feature = "rx-shared-bytes")]
-        let record = record.lying_in(frame);
+        let record = {
+            let mut record = record;
+            record.frame = frame;
+            record
+        };
         #[cfg(all(
             feature = "codec-frame",
             feature = "session-multicast",

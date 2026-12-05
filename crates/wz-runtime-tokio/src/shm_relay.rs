@@ -21,13 +21,13 @@ pub fn posix() -> ShmRelay {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
-    use crate::shm_buffer::{reference_state, IssuedBuffer, ReferenceState};
     use wz_session_core::extshm::{
         decode_shm_descriptor, ShmDescriptor, ShmRelayHolds, ShmResolver,
     };
     use wz_session_core::metadata::PushMetadata;
     use wz_session_core::push_build::build_push_shm_literal;
     use wz_session_core::wire::{PushOwned, PushOwnedVariant};
+    use wz_shm_host::shm_buffer::{reference_state, IssuedBuffer, ReferenceState};
 
     /// A descriptor sent the way a publisher sends one: the reference is taken for the receiver and
     /// the owner then lets go of its own, so the one reference left is the receiver's.
@@ -126,10 +126,10 @@ mod tests {
             "the pass gave back the reference the message arrived with; each receiver owns one"
         );
 
-        assert!(crate::shm_reader::ShmReaderResolver::of_default_set()
+        assert!(wz_shm_host::shm_reader::ShmReaderResolver::of_default_set()
             .resolve(&descriptor)
             .is_some());
-        assert!(crate::shm_reader::ShmReaderResolver::of_default_set()
+        assert!(wz_shm_host::shm_reader::ShmReaderResolver::of_default_set()
             .resolve(&descriptor)
             .is_some());
         assert_eq!(held_count(&descriptor), 0, "both receivers released theirs");
@@ -246,7 +246,7 @@ mod tests {
         }
         drop(pass);
         assert_eq!(held_count(&descriptor), 1, "the group's reference stays");
-        assert!(crate::shm_reader::ShmReaderResolver::of_default_set()
+        assert!(wz_shm_host::shm_reader::ShmReaderResolver::of_default_set()
             .resolve(&descriptor)
             .is_some());
         assert_eq!(held_count(&descriptor), 0, "a member released it");
@@ -395,7 +395,7 @@ mod tests {
             "the pass gave back the reference the message arrived with; each receiver owns one"
         );
         for _ in 0..2 {
-            assert!(crate::shm_reader::ShmReaderResolver::of_default_set()
+            assert!(wz_shm_host::shm_reader::ShmReaderResolver::of_default_set()
                 .resolve(&descriptor)
                 .is_some());
         }

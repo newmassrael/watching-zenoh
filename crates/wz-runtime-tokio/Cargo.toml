@@ -381,6 +381,7 @@ ext-pubsub-advanced-cache = ["query-queryable", "codec-response-final", "pubsub-
 # @adv liveliness token (liveliness-token), and owns the cache
 # (ext-pubsub-advanced-cache).
 ext-pubsub-advanced-publisher = [
+    "wz-shm-host?/advanced-publisher",
     "ext-pubsub-advanced-cache",
     "pubsub-put",
     "pubsub-source-info",
@@ -865,25 +866,25 @@ session-extcompression = ["wz-session-core/session-extcompression"]
 
 # transport-shm — the scoped same-host SHM data path: forwards the session-core
 # no_std machinery (descriptor + 0x2 marker + is_shm + ShmResolver trait). AP-only (no MCU
-# forward -- pico has no SHM). The segments, the metadata, the watchdog, the providers, the
-# reader and the client storage are `zenoh-shm`'s, the one implementation of them in the process
-# (`docs/shm-transport.md`, section 6), with `zenoh-result` for the error type its clients return
-# and `zenoh-core` for the `Wait` its builders resolve by.
+# forward -- pico has no SHM). The buffers and the reader of the process are `wz-shm-host`'s,
+# over `zenoh-shm`, the one implementation of them in the process (`docs/shm-transport.md`,
+# section 6); this crate keeps what only its router does with them (`shm_relay`).
 transport-shm = [
     "wz-session-core/transport-shm",
     "wz-router-core/transport-shm",
     "wz-ext-pubsub/transport-shm",
-    "dep:zenoh-shm",
-    "dep:zenoh-result",
-    "dep:zenoh-core",
+    "dep:wz-shm-host",
 ]
 
 # session-extshm — the scoped Z_EXT_SHM establishment handshake; forwards the session-core
-# negotiation + transport-shm (the data path it enables). AP-only. The auth segment is
-# `zenoh-shm`'s `StructInSHM`, as upstream's transport makes it. `getrandom` is already an
-# unconditional dep (the handshake nonce source), and the auth challenge draws from the same one
-# deliberately: a guessable challenge would make the whole exchange decorative.
-session-extshm = ["wz-session-core/session-extshm", "wz-router-core/session-extshm", "transport-shm"]
+# negotiation + transport-shm (the data path it enables). AP-only. The auth segment a session's
+# authenticator publishes is `wz-shm-host`'s.
+session-extshm = [
+    "wz-session-core/session-extshm",
+    "wz-router-core/session-extshm",
+    "transport-shm",
+    "wz-shm-host?/session-extshm",
+]
 # R311h — codec-push forwards wz-codecs and pulls codec-frame as a
 # hard imply (Frame envelope is the wire carrier for every Push). When
 # the feature is off the wz-runtime-tokio Push import + N_MID_PUSH +
@@ -2103,14 +2104,10 @@ x509-parser = { version = "0.18", optional = true }
 # No feature knobs to choose: the crate declares no `[features]` at all and is
 # `#![no_std]` (`webpki-roots-1.0.9/src/lib.rs:25`) — it is one const table.
 webpki-roots = { version = "1", optional = true }
-# The shared memory of the process: upstream's segments, metadata, watchdog, providers, reader and
-# client storage, from the family crate that carries upstream's name and surface, so the engine,
-# the C ABI and the top crate share one implementation of them (`docs/shm-transport.md`, section
-# 6). A client of a storage returns `zenoh-result`'s error, and a builder of the crate resolves by
-# `zenoh-core`'s `Wait`. All three behind `transport-shm`.
-zenoh-shm = { path = "../wz-zenoh-shm", optional = true }
-zenoh-result = { path = "../wz-zenoh-result", optional = true }
-zenoh-core = { path = "../wz-zenoh-core", optional = true }
+# The shared memory of the process: the send buffers, the reader and the auth segment, which both
+# engines, the C ABI and the top crate share (`docs/shm-transport.md`, section 6). Behind
+# `transport-shm`.
+wz-shm-host = { path = "../wz-shm-host", optional = true }
 # The node's time (the wall clock in NTP64, the node HLC, the fallback stamper) is `wz-node-time`'s,
 # which owns the `uhlc` dependency (zenoh's own Hybrid Logical Clock crate, at zenoh's pin); this
 # crate re-exports it at the paths it has always had and forwards the features below.

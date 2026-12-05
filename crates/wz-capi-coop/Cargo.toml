@@ -911,6 +911,16 @@ time-base = []
 # advanced publisher and `z_timestamp_new`) borrows it through the engine's hold and counts no
 # holder of it. Off, the config's field holds no value and the engine holds no clock.
 node-clock = ["dep:wz-node-time"]
+# A node clock that stamps (`wz-node-time`'s `time-hlc`), which a document's `timestamping` asks
+# for: a plan read for this engine (`open-plan`) then makes the document's roles and the runtime
+# limits it resolved into the config's ask, as zenoh's runtime builds its HLC. Without it the clock
+# a session holds stamps nothing, so a document that enables timestamping is refused by its key.
+timestamping = ["node-clock", "wz-node-time/time-hlc"]
+# A Put the session receives takes the time of its node clock where the clock stamps: a bare one is
+# stamped and a stamped one moves the clock, as zenoh's node treats a Put it routes
+# (`zenoh/src/net/routing/dispatcher/pubsub.rs` @ `macro_rules! treat_timestamp {`). zenoh-pico's
+# session stamps nothing it receives, so the pico ABI leaves it off and its text has none of it.
+stamp-received = ["node-clock", "wz-node-time/codec-push"]
 
 [dev-dependencies]
 # A test build with neither `std` nor `host-sys` links the runtime without a host lock, so the

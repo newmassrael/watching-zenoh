@@ -894,9 +894,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-tokio/src/session_lifecycle_open.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/session_open.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/session_spans.rs` | S5 | |
-| `crates/wz-runtime-tokio/src/shm_auth_segment.rs` | S5 | |
-| `crates/wz-runtime-tokio/src/shm_buffer.rs` | S5 | |
-| `crates/wz-runtime-tokio/src/shm_reader.rs` | S5 | |
+| `crates/wz-runtime-tokio/src/shm_link_handoff_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-runtime-tokio/src/shm_relay.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/startup_phase.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/storage_aligner_service.rs` | S5 | |
@@ -1365,6 +1363,10 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-mcu/src/slot_replay.rs` | S5 | |
 | `crates/wz-session-mcu/src/slot_schedule.rs` | S5 | |
 | `crates/wz-session-mcu/src/test_heap.rs` | excluded: test | The allocator of the unit tests, which refuses every allocation of a thread that asks it to; compiled only under `#[cfg(all(test, not(feature = "session-slot")))]` (`lib.rs:83`). |
+| `crates/wz-shm-host/src/lib.rs` | S5 | |
+| `crates/wz-shm-host/src/shm_auth_segment.rs` | S5 | |
+| `crates/wz-shm-host/src/shm_buffer.rs` | S5 | |
+| `crates/wz-shm-host/src/shm_reader.rs` | S5 | |
 | `crates/wz-spi-scb/src/lib.rs` | S9 | |
 | `crates/wz-spi-scb/src/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-statechart-bridge/src/lib.rs` | S9 | |
