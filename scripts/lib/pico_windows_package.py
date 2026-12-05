@@ -272,8 +272,10 @@ ARCHES = {
 # naming those features through its dependency on the ABI crate (`abi/<feature>`).
 CRATE = "wz-capi-pico"
 LIB_CRATE = "wz-capi-pico-lib"
-# Where the ABI crate states its revision (`WZ_CAPI_PICO_ABI_REVISION`), read by `abi_revision`.
-REVISION_RS = CRATES / "wz-capi-pico" / "src" / "revision.rs"
+# Where the ABI crate states its revision (`WZ_CAPI_PICO_ABI_REVISION`), read by `abi_revision`: the
+# file `abi_register.py` generates from the register of the ABI (docs/abi/capi-pico/register.toml),
+# which the crate's `revision.rs` includes.
+REVISION_RS = CRATES / "wz-capi-pico" / "src" / "revision_generated.rs"
 REVISION_RE = re.compile(r"^pub const WZ_CAPI_PICO_ABI_REVISION: u32 = ([0-9]+);$", re.MULTILINE)
 # Where the ABI crate states its ABI major (`WZ_CAPI_PICO_ABI_MAJOR`), read by `abi_major`: the
 # one library's DLL is named with it (`dll_file`).
@@ -3507,7 +3509,7 @@ def release_findings(directory: pathlib.Path, commit: str, tag: str, *,
             continue
         if major is not None and major not in released:
             findings.append(f"{archive.name}: ABI major {major}, which the release's commit does not record "
-                            "as released (WZ_CAPI_PICO_RELEASED_MAJORS in revision.rs)")
+                            "as released (released_majors of docs/abi/capi-pico/register.toml)")
         if form not in RELEASE_FORMS:
             findings.append(f"{archive.name}: the {form} form, which no release carries "
                             f"({', '.join(RELEASE_FORMS)})")
