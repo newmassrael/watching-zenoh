@@ -111,6 +111,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime
+import functools
 import hashlib
 import io
 import itertools
@@ -193,7 +194,14 @@ def merge_base(root: Path, base: str, head: str) -> str:
 
 
 def common_dir(root: Path) -> Path:
-    return Path(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").strip())
+    return _common_dir(str(Path(root).resolve()))
+
+
+@functools.lru_cache(maxsize=None)
+def _common_dir(root: str) -> Path:
+    # A plan reads a receipt directory for each lane; a checkout's git directory stays where it is
+    # while a process runs, so it is asked once.
+    return Path(git(Path(root), "rev-parse", "--path-format=absolute", "--git-common-dir").strip())
 
 
 def tree_is_clean(root: Path) -> bool:
@@ -244,6 +252,12 @@ class LaneDigest:
 
     def report(self) -> str:
         return str(self.module.report())
+
+    def keep(self) -> None:
+        """Keeps the digests this plan made, so the next plan reads them back."""
+        keep = getattr(self.module, "keep_digests", None)
+        if keep is not None:
+            self._read(keep)
 
     def explain(self, base: str, head: str, lane_id: str) -> str | None:
         explain = getattr(self.module, "explain", None)
@@ -552,6 +566,8 @@ def make_plan(root: Path, provider, mode: str, base: str, head: str,
     refused = mode == "all" and not reason and any(
         receipts(root, r.id, r.digest) for r in rows if r.state == "run"
     )
+    if hasattr(provider, "keep"):
+        provider.keep()
     return Plan(mode, base, head_sha, rows, refused, tier)
 
 

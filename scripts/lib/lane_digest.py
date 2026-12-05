@@ -259,8 +259,11 @@ def digest_of(rec: dict) -> str:
     its length, so no two different records share a byte string."""
     h = hashlib.sha256()
     inputs = rec["inputs"]
-    # A whole tree's inputs are encoded once (`_whole_tree`); the same object is the same bytes.
+    # A whole tree's inputs are encoded once (`_whole_tree`), and a listing's rows once per tree
+    # (`_listing`); the same object is the same bytes.
     whole = next((canon for kept, canon in _WHOLE.values() if kept is inputs), None)
+    if whole is None:
+        whole = _listing_bytes(inputs)
     for part in (rec["schema"].encode("utf-8"), _canon(rec["spec"]), _canon(rec["env"]),
                  whole if whole is not None else _canon(inputs)):
         h.update(str(len(part)).encode("ascii") + b":")
@@ -2754,13 +2757,7 @@ def _record(root: Path, rev: str, lane_id: str, env_reader: EnvReader | None, de
         "runci": a.runci,
         "scripts": sorted([p, oid] for p, oid in a.scripts.items()),
     }
-    tree = ctx.tree
-    if a.opaque:
-        inputs = _whole_tree(tree)
-    else:
-        files = sorted([p, tree.entries[p].mode, a.views.get(p, tree.entries[p].oid)] for p in a.files if p in tree.entries)
-        links = sorted([p, c] for p, c in a.links.items())
-        inputs = {"files": files, "gitlinks": links, "lock": a.lock}
+    inputs = _whole_tree(ctx.tree) if a.opaque else _listing(ctx.tree, a)
     return {
         "schema": SCHEMA,
         "lane": lane_id,
@@ -2776,6 +2773,47 @@ def _record(root: Path, rev: str, lane_id: str, env_reader: EnvReader | None, de
 _WHOLE: dict[str, tuple[dict, bytes]] = {}
 
 
+#: Each file row a listing of a tree holds, with its canonical bytes, by commit and then by the
+#: path and the blob or view it is listed with: the lanes of a tree list mostly the same files,
+#: so each row is made and encoded once.
+_ROWS: dict[str, dict[tuple[str, str], tuple[list, bytes]]] = {}
+
+#: The canonical bytes of each listing's rows, by the listing's identity; the listing is held with
+#: them, so an identity is never another listing's.
+_LISTED: dict[int, tuple[dict, list[bytes]]] = {}
+
+
+def _listing(tree: GitTree, a: Analysis) -> dict:
+    """The inputs of a record that is not opaque: each file of the analysis the tree has, with its
+    mode and its blob or view, its gitlinks and its lock, in the order the canonical bytes take.
+    A path is listed once, so the rows sort by their paths."""
+    rows = _ROWS.setdefault(tree.commit, {})
+    entries = tree.entries
+    files: list[list] = []
+    encoded: list[bytes] = []
+    for p in sorted(p for p in a.files if p in entries):
+        entry = entries[p]
+        listed = a.views.get(p, entry.oid)
+        row = rows.get((p, listed))
+        if row is None:
+            item = [p, entry.mode, listed]
+            row = rows[(p, listed)] = (item, _canon(item))
+        files.append(row[0])
+        encoded.append(row[1])
+    inputs = {"files": files, "gitlinks": sorted([p, c] for p, c in a.links.items()), "lock": a.lock}
+    _LISTED[id(inputs)] = (inputs, encoded)
+    return inputs
+
+
+def _listing_bytes(inputs: dict) -> bytes | None:
+    """`_canon(inputs)` of a listing `_listing` made, from its rows' bytes; None for any other."""
+    held = _LISTED.get(id(inputs))
+    if held is None or held[0] is not inputs:
+        return None
+    return (b'{"files":[' + b",".join(held[1]) + b'],"gitlinks":' + _canon(inputs["gitlinks"])
+            + b',"lock":' + _canon(inputs["lock"]) + b"}")
+
+
 def _whole_tree(tree: GitTree) -> dict:
     if tree.commit not in _WHOLE:
         inputs = {"files": sorted([p, e.mode, e.oid] for p, e in tree.entries.items() if e.kind == "blob"),
@@ -2786,7 +2824,26 @@ def _whole_tree(tree: GitTree) -> dict:
 
 def digest(root: Path, rev: str, lane_id: str, *, env_reader: EnvReader | None = None,
            decls_from: str | None = None) -> str:
-    return _digest_of(record(root, rev, lane_id, env_reader=env_reader, decls_from=decls_from))
+    """D(L, t): read back from `DIGEST_STORE` where this machine's report keys it (`_Digests`),
+    else made from the record. `keep_digests` keeps those made."""
+    return _digests(root, env_reader or machine_reader).of(rev, lane_id, decls_from)
+
+
+#: The digests of each checkout and reader this process asked for (`digest`).
+_DIGESTS: dict[tuple[str, EnvReader], "_Digests"] = {}
+
+
+def _digests(root: Path, reader: EnvReader) -> "_Digests":
+    key = (str(Path(root).resolve()), reader)
+    if key not in _DIGESTS:
+        _DIGESTS[key] = _Digests(root, reader)
+    return _DIGESTS[key]
+
+
+def keep_digests() -> None:
+    """Keeps every digest `digest` made in this process where its key is kept (`_Digests`)."""
+    for digests in _DIGESTS.values():
+        digests.keep()
 
 
 #: The digest of each record `record` made, by the record's identity; the record is held with it,
@@ -3164,7 +3221,7 @@ def _moved(root: Path, base: str, head: str, units: list[dict], env_reader: EnvR
     between the two only where the toolchain channel does, and the channel is read from the
     toolchain file, whose blob the env holds too."""
     reader = env_reader or _one_machine
-    digests = _Digests(root, reader)
+    digests = _digests(root, reader)
     try:
         base_ctx: Ctx | None = context(root, base, decls_from=head)
     except DigestError:
@@ -3189,30 +3246,50 @@ def _moved(root: Path, base: str, head: str, units: list[dict], env_reader: EnvR
     return out
 
 
-#: Where `_moved`'s digests are kept between runs, one file per (commit, commit whose entries it
-#: borrows): read with `_one_machine`, a unit's digest there is a function of those two trees and
-#: the reader's code (`_reader_version`). None keeps none. Under the artifact root.
+#: Where digests are kept between runs, one file per (commit, commit whose entries it borrows,
+#: machine): a unit's digest there is a function of those two trees, what the machine reports for
+#: the tree's toolchain channel and the reader's code (`_reader_version`). None keeps none. Under
+#: the artifact root.
 DIGEST_STORE: Path | None = artifact("target/lane-digest/digests")
 
 
 class _Digests:
-    """The digests one `_moved` asks for, read from `DIGEST_STORE` and kept back to it when its
-    machine is `_one_machine`; with any other machine each is made, since what a machine reports
-    can change between runs."""
+    """The digests of one checkout read with one machine, read from `DIGEST_STORE` and kept back
+    to it where the machine is this one (`machine_reader`) or `_one_machine`: each is keyed by
+    what the machine reports for the tree's channel, asked once in a process, so a toolchain or
+    a machine that changes between runs is another key. With any other reader each is made."""
 
     def __init__(self, root: Path, reader: EnvReader) -> None:
         self.root = root
         self.reader = reader
         self.tables: dict[tuple[str, str], dict[str, str]] = {}
         self.new: set[tuple[str, str]] = set()
+        self.marks: dict[str, str | None] = {}
+
+    def _mark(self, rev: str) -> str | None:
+        """What the machine reports for the channel `rev`'s tree pins, as a file name takes it."""
+        if self.reader is not machine_reader and self.reader is not _one_machine:
+            return None
+        if rev not in self.marks:
+            try:
+                channel, _ = _tree_env(_tree(self.root, rev))
+            except GitError:
+                self.marks[rev] = None
+            else:
+                self.marks[rev] = _sha(_canon(self.reader(channel)))[:16]
+        return self.marks[rev]
 
     def _file(self, key: tuple[str, str]) -> Path | None:
-        if DIGEST_STORE is None or self.reader is not _one_machine or not all(
-                _COMMIT_ID.fullmatch(c) for c in key if c):
+        if DIGEST_STORE is None or not all(_COMMIT_ID.fullmatch(c) for c in key if c):
             return None
-        return DIGEST_STORE / _reader_version()[:16] / f"{key[0]}-{key[1] or 'own'}.json"
+        mark = self._mark(key[0])
+        if mark is None:
+            return None
+        return DIGEST_STORE / _reader_version()[:16] / f"{key[0]}-{key[1] or 'own'}-{mark}.json"
 
     def of(self, rev: str, lane_id: str, decls_from: str | None) -> str:
+        rev = _commit_of(self.root, rev)
+        decls_from = None if decls_from is None else _commit_of(self.root, decls_from)
         key = (rev, decls_from or "")
         if key not in self.tables:
             self.tables[key] = {}
@@ -3230,13 +3307,15 @@ class _Digests:
         if lane_id in table:
             COUNTS["digests read"] += 1
         else:
-            table[lane_id] = digest(self.root, rev, lane_id, env_reader=self.reader, decls_from=decls_from)
+            table[lane_id] = _digest_of(record(self.root, rev, lane_id, env_reader=self.reader,
+                                               decls_from=decls_from))
             COUNTS["digests made"] += 1
             self.new.add(key)
         return table[lane_id]
 
     def keep(self) -> None:
-        for key in sorted(self.new):
+        new, self.new = self.new, set()
+        for key in sorted(new):
             path = self._file(key)
             if path is None:
                 continue
@@ -3601,6 +3680,11 @@ def selftest() -> int:
         # Red if the D lane's key carries the machine (`_env` stops dropping it for D).
         expect("a D lane's key holds no machine identity", "machine" not in rec["env"]["machine"], rec["env"])
         expect("an E lane's key holds it", record(root, first, "W", env_reader=reader)["env"]["machine"].get("machine") == "m1")
+        listed = record(root, first, "C", env_reader=reader)["inputs"]
+        # Red if a listing's bytes made from its rows' are not the canonical bytes of the listing.
+        expect("a listing is encoded as its canonical bytes",
+               bool(listed["files"]) and _listing_bytes(listed) == _canon(listed)
+               and _listing_bytes(dict(listed)) is None, listed)
         expect("the helper function the lane calls is in its spec",
                "_fixture_helper" in [n for n, _ in rec["spec"]["runci"]["defs"]], rec["spec"]["runci"])
 
@@ -4279,11 +4363,27 @@ def selftest() -> int:
             read_before = COUNTS["digests read"]
             # Red if a kept digest is not read back by the next plan, or differs from the record's.
             expect("a digest made with one machine is kept by its trees and read back",
-                   back_digest.of(noted, "G", None) == first == digest(fx3.root, noted, "G", env_reader=_one_machine)
+                   back_digest.of(noted, "G", None) == first == digest_of(record(fx3.root, noted, "G", env_reader=_one_machine))
                    and COUNTS["digests read"] == read_before + 1 and COUNTS["written"] > written, first)
-            # Red if a digest read with this host's machine is kept, which can change between runs.
+            # Red if a digest read with a reader the store cannot key is kept: its answers can change
+            # between runs.
             expect("a digest read with another machine is not kept",
                    _Digests(fx3.root, reader)._file((noted, "")) is None)
+            channel3 = _tree_env(_tree(fx3.root, noted))[0]
+            held_machine = _MACHINE.pop(channel3, None)
+            try:
+                files_of = []
+                for rustc in ("rustc 1", "rustc 1", "rustc 2"):
+                    _MACHINE[channel3] = {**_one_machine(channel3), "rustc": rustc}
+                    files_of.append(_Digests(fx3.root, machine_reader)._file((noted, "")))
+                # Red if this machine's digests are not kept, or are kept under one name whatever
+                # it reports, so a new compiler reads back a digest the old one was keyed by.
+                expect("this machine's digest is kept by what it reports",
+                       files_of[0] is not None and files_of[0] == files_of[1] != files_of[2], files_of)
+            finally:
+                _MACHINE.pop(channel3, None)
+                if held_machine is not None:
+                    _MACHINE[channel3] = held_machine
             CONTEXT_STORE = DIGEST_STORE = None
         # Red if the commit a plan writes holds its time, so the next plan finds no stored analysis.
         expect("the same change on the same commit is the same commit",
