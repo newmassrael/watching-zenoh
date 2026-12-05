@@ -476,7 +476,9 @@ config-verdict = ["engine-tokio", "wz-capi-core/config-verdict"]
 # `z_timestamp_new` then reads (`clock-source`), writes and reads the node's event log
 # (`event-ring`), supervises checkpoints (`supervision`) and asks for a snapshot of the node's
 # resources (`resource-snapshot`).
-clock-source = ["engine-tokio", "timestamping", "wz-capi-core/clock-source", "wz-node-time/clock-source"]
+# A registered clock is read by the node clock `wz-node-time` builds, which both engines hold, so
+# `clock-source` selects neither.
+clock-source = ["timestamping", "wz-capi-core?/clock-source", "wz-node-time/clock-source"]
 event-ring = ["engine-tokio", "wz-capi-core/event-ring", "wz-node-time/event-ring"]
 supervision = ["engine-tokio", "wz-capi-core/supervision", "wz-node-time/supervision"]
 resource-snapshot = ["engine-tokio", "wz-capi-core/resource-snapshot", "wz-node-time/resource-snapshot"]

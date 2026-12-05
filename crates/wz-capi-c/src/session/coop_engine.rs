@@ -2105,6 +2105,91 @@ mod tests {
         }
     }
 
+    /// What the registered clock of [`a_registered_clock_is_the_stamping_nodes_clock`] reads.
+    #[cfg(feature = "clock-source")]
+    const REGISTERED_SECS: u64 = 1_700_000_000;
+
+    #[cfg(feature = "clock-source")]
+    unsafe extern "C" fn reads_the_registered_time(
+        _context: *mut std::ffi::c_void,
+        secs: *mut u64,
+        nanos: *mut u32,
+    ) -> i8 {
+        // SAFETY: the registry hands two writable outputs.
+        unsafe {
+            *secs = REGISTERED_SECS;
+            *nanos = 0;
+        }
+        0
+    }
+
+    /// A clock the program registers is the clock of a node that holds one, as the tokio engine's
+    /// is: `z_timestamp_new` on a session whose role stamps gives the registered clock's time. The
+    /// CONTROL is a client, whose role holds no clock and which zenoh gives the system's time
+    /// (`zenoh/src/api/session.rs` @ `Called when the runtime is not initialized with an HLC.`).
+    /// The clock is registered before either session is opened, since a clock never goes back from
+    /// a time it gave. Turned red by an engine whose node clock does not read the registry.
+    #[cfg(feature = "clock-source")]
+    #[test]
+    fn a_registered_clock_is_the_stamping_nodes_clock() {
+        use crate::abi::z_moved_session_t;
+        use crate::clock_source::{
+            wz_capi_c_clock_source_register, wz_capi_c_clock_source_unregister,
+        };
+        use crate::timestamp::{z_timestamp_new, z_timestamp_ntp64_time, z_timestamp_t};
+
+        let mut handle = u32::MAX;
+        // SAFETY: a function safe to call from any thread, no context, a writable handle.
+        assert_eq!(
+            unsafe {
+                wz_capi_c_clock_source_register(
+                    Some(reads_the_registered_time),
+                    std::ptr::null_mut(),
+                    &mut handle,
+                )
+            },
+            Z_OK
+        );
+        let endpoint = format!(
+            "[\"tcp/127.0.0.1:{}\"]",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        let secs_of = |session: &z_owned_session_t| {
+            // SAFETY: a live session of the test's and a local timestamp.
+            unsafe {
+                let mut stamp: z_timestamp_t = std::mem::zeroed();
+                assert_eq!(z_timestamp_new(&mut stamp, z_session_loan(session)), Z_OK);
+                z_timestamp_ntp64_time(&stamp) >> 32
+            }
+        };
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint.clone()),
+                ("timestamping", "{ enabled: { peer: true } }".to_owned()),
+            ]);
+            assert_eq!(code, Z_OK, "the peer stamps");
+            let (code, mut client) = open_stating(&[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint),
+            ]);
+            assert_eq!(code, Z_OK, "the client reaches the peer");
+            let stamped = secs_of(&peer);
+            assert!(
+                (REGISTERED_SECS..REGISTERED_SECS + 60).contains(&stamped),
+                "the stamping node reads the registered clock: {stamped}"
+            );
+            assert!(
+                secs_of(&client) > REGISTERED_SECS + 86_400,
+                "CONTROL: a node with no clock is given the system's time"
+            );
+            z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+        assert_eq!(wz_capi_c_clock_source_unregister(handle), Z_OK);
+    }
+
     /// A session's own get reaches its own queryable as zenoh's does, which hands a get to the
     /// session's queryables beside sending it (`zenoh/src/api/session.rs` @
     /// `if destination != Locality::Remote {`), under the zenoh-c original's `local-queryable`

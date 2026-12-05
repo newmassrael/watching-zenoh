@@ -176,7 +176,6 @@
         "advanced-periodic-at-declare",
         "auth_pubkey",
         "auth_usrpwd",
-        "clock-source",
         "config-verdict",
         "default",
         "engine-tokio",
@@ -213,6 +212,7 @@
         "zenoh-c-shared-memory"
       ],
       "forward": [
+        "clock-source",
         "e2e-sender",
         "lease-expiry-close",
         "lifecycle-doors",
