@@ -643,10 +643,6 @@ pub trait SeqBacking<T>: Sized + IntoIterator<Item = T> {
     /// Remove and return the last element, if any.
     fn pop(&mut self) -> Option<T>;
 
-    /// Remove and return the element at `index`, shifting the ones after it down so the
-    /// order holds. Panics when `index` is out of bounds.
-    fn remove(&mut self, index: usize) -> T;
-
     /// Keep only the elements for which `keep` returns `true`, in order.
     fn retain<F: FnMut(&T) -> bool>(&mut self, keep: F);
 
@@ -657,10 +653,14 @@ pub trait SeqBacking<T>: Sized + IntoIterator<Item = T> {
     fn truncate(&mut self, len: usize);
 }
 
-/// The growing half of a [`SeqBacking`]: what puts a value in a sequence. A sequence that holds no
-/// rows (the region policy's, [`NoRows`]) has none, so a table that puts a value in one is
-/// refused by the compiler.
+/// The growing half of a [`SeqBacking`]: what puts a value in a sequence, and takes one out by its
+/// place. A sequence that holds no rows (the region policy's, [`NoRows`]) has none, so a table
+/// that puts a value in one, or takes one out of it by a place it never had, is refused by the
+/// compiler.
 pub trait SeqGrow<T>: SeqBacking<T> {
+    /// Remove and return the element at `index`, shifting the ones after it down so the
+    /// order holds. Panics when `index` is out of bounds.
+    fn remove(&mut self, index: usize) -> T;
     /// Whether the next push is taken, its room made now where the sequence takes its memory at
     /// its first value (`FirstUse`): what a caller that grows two
     /// sequences as one asks of each before it pushes to either, so a refusal of the second leaves
@@ -1170,8 +1170,8 @@ pub trait SeqsGrow: Storage {
     fn grow<T, const N: usize>(seq: &mut Self::Seq<T, N>) -> &mut Self::GrowSeq<T, N>;
 }
 
-/// A body that puts values in sequences of the policy `P`, run only where `P`'s sequences hold
-/// values ([`Storage::when_grows`]): what a body written once for every policy hands its policy
+/// A body that puts values in sequences of the policy `P`, or takes them out by their place, run
+/// only where `P`'s sequences hold values ([`Storage::when_grows`]): what a body written once for every policy hands its policy
 /// where it grows a table that only some policies fill (a match memory, a reply stage), so the
 /// growing is written where the compiler knows `P` is [`SeqsGrow`].
 pub trait GrowsWith<P: Storage>: Sized {
@@ -1182,6 +1182,24 @@ pub trait GrowsWith<P: Storage>: Sized {
     fn run(self) -> Self::Out
     where
         P: SeqsGrow;
+}
+
+/// The entry at `index` of `seq`, taken out ([`BoundedVec::take`]); the caller has checked that
+/// the sequence holds one there.
+struct TakeAt<'a, T, const N: usize, P: Storage> {
+    seq: &'a mut P::Seq<T, N>,
+    index: usize,
+}
+
+impl<T, const N: usize, P: Storage> GrowsWith<P> for TakeAt<'_, T, N, P> {
+    type Out = T;
+
+    fn run(self) -> T
+    where
+        P: SeqsGrow,
+    {
+        P::grow(self.seq).remove(self.index)
+    }
 }
 
 #[cfg(feature = "alloc")]
@@ -1278,10 +1296,6 @@ impl<T> SeqBacking<T> for Vec<T> {
         Vec::pop(self)
     }
 
-    fn remove(&mut self, index: usize) -> T {
-        Vec::remove(self, index)
-    }
-
     fn retain<F: FnMut(&T) -> bool>(&mut self, keep: F) {
         Vec::retain(self, keep);
     }
@@ -1297,6 +1311,9 @@ impl<T> SeqBacking<T> for Vec<T> {
 
 #[cfg(feature = "alloc")]
 impl<T> SeqGrow<T> for Vec<T> {
+    fn remove(&mut self, index: usize) -> T {
+        Vec::remove(self, index)
+    }
     fn push(&mut self, value: T) -> Result<(), CapacityFull<T>> {
         Vec::push(self, value);
         Ok(())
@@ -1344,10 +1361,6 @@ impl<T, const N: usize> SeqBacking<T> for heapless::Vec<T, N> {
         heapless::Vec::pop(self)
     }
 
-    fn remove(&mut self, index: usize) -> T {
-        heapless::Vec::remove(self, index)
-    }
-
     fn retain<F: FnMut(&T) -> bool>(&mut self, keep: F) {
         heapless::Vec::retain(self, keep);
     }
@@ -1362,6 +1375,9 @@ impl<T, const N: usize> SeqBacking<T> for heapless::Vec<T, N> {
 }
 
 impl<T, const N: usize> SeqGrow<T> for heapless::Vec<T, N> {
+    fn remove(&mut self, index: usize) -> T {
+        heapless::Vec::remove(self, index)
+    }
     fn push(&mut self, value: T) -> Result<(), CapacityFull<T>> {
         heapless::Vec::push(self, value).map_err(CapacityFull)
     }
@@ -1882,9 +1898,27 @@ impl<T, const N: usize, P: Storage> BoundedVec<T, N, P> {
 
     /// Remove and return the entry at `index`, the entries after it moving down so the order
     /// holds. A table whose index is its declaration order (a replay walks it by position) keeps
-    /// it. Panics when `index` is out of bounds, as `Vec::remove` does.
-    pub fn remove(&mut self, index: usize) -> T {
-        self.inner.remove(index)
+    /// it. Panics when `index` is out of bounds, as `Vec::remove` does. Only a policy whose
+    /// sequences hold values has a place to take one from ([`SeqsGrow`]).
+    pub fn remove(&mut self, index: usize) -> T
+    where
+        P: SeqsGrow,
+    {
+        P::grow(&mut self.inner).remove(index)
+    }
+
+    /// [`Self::remove`] for a table of any policy: the entry at `index`, taken out with the entries
+    /// after it moving down, or `None` where there is none, past the end and in a table of the
+    /// region policy, which holds none ([`NoRows`]).
+    pub fn take(&mut self, index: usize) -> Option<T> {
+        if index >= self.len() {
+            return None;
+        }
+        P::when_grows(TakeAt::<T, N, P> {
+            seq: &mut self.inner,
+            index,
+        })
+        .ok()
     }
 
     /// Retain only the entries for which `keep` returns `true`,
@@ -1932,7 +1966,7 @@ impl<T, const N: usize, P: Storage> BoundedVec<T, N, P> {
     {
         while let Some(entry) = self.inner.as_mut_slice().get_mut(*at) {
             if extract(entry) {
-                return Some(self.inner.remove(*at));
+                return self.take(*at);
             }
             // Below the table's length, so the next place does not wrap.
             *at = at.wrapping_add(1);
@@ -2085,6 +2119,14 @@ impl<T: fmt::Debug, const N: usize, P: Storage> fmt::Debug for BoundedVec<T, N, 
 /// let _ = table.push(1);
 /// ```
 ///
+/// and so is one that would take a value out by its place, which such a table never has:
+///
+/// ```compile_fail
+/// use wz_session_core::bounded::{BoundedVec, Region};
+/// let mut table = BoundedVec::<u32, 4, Region>::default();
+/// let _ = table.remove(0);
+/// ```
+///
 /// where the same call on a policy whose sequences hold values is taken:
 ///
 /// ```
@@ -2116,10 +2158,6 @@ impl<T> SeqBacking<T> for NoRows<T> {
 
     fn pop(&mut self) -> Option<T> {
         None
-    }
-
-    fn remove(&mut self, index: usize) -> T {
-        panic!("removal index (is {index}) should be < len (is 0)")
     }
 
     fn retain<F: FnMut(&T) -> bool>(&mut self, _keep: F) {}
@@ -3327,22 +3365,6 @@ impl<T> SeqBacking<T> for LentSeq<T> {
         Some(unsafe { self.rows().as_ptr().add(self.len()).read() })
     }
 
-    fn remove(&mut self, index: usize) -> T {
-        let mut out = core::mem::MaybeUninit::<T>::uninit();
-        // SAFETY: the table is a live `LentSeq` of rows of `T`, `size_of::<T>()` bytes apart,
-        // reached by this borrow alone, and `out` is a place for one `T` apart from its rows;
-        // `remove_erased` moves a whole value there or panics, so `out` holds one after it.
-        unsafe {
-            remove_erased(
-                self.erased(),
-                index,
-                core::mem::size_of::<T>(),
-                NonNull::from(&mut out).cast::<u8>(),
-            );
-            out.assume_init()
-        }
-    }
-
     fn retain<F: FnMut(&T) -> bool>(&mut self, mut keep: F) {
         // Each value is asked once, in order: one taken out moves the next to where it stood.
         let mut keep_row = |row: NonNull<u8>| {
@@ -3373,6 +3395,21 @@ impl<T> SeqBacking<T> for LentSeq<T> {
 }
 
 impl<T> SeqGrow<T> for LentSeq<T> {
+    fn remove(&mut self, index: usize) -> T {
+        let mut out = core::mem::MaybeUninit::<T>::uninit();
+        // SAFETY: the table is a live `LentSeq` of rows of `T`, `size_of::<T>()` bytes apart,
+        // reached by this borrow alone, and `out` is a place for one `T` apart from its rows;
+        // `remove_erased` moves a whole value there or panics, so `out` holds one after it.
+        unsafe {
+            remove_erased(
+                self.erased(),
+                index,
+                core::mem::size_of::<T>(),
+                NonNull::from(&mut out).cast::<u8>(),
+            );
+            out.assume_init()
+        }
+    }
     fn push(&mut self, value: T) -> Result<(), CapacityFull<T>> {
         self.refuse_unlent();
         // SAFETY: the table is a live `LentSeq` of rows of `T`, `size_of::<T>()` bytes apart,
@@ -5804,6 +5841,27 @@ mod tests {
         assert_eq!(fixed.pop(), Some(1));
     }
 
+    /// A table of a policy that holds values hands back the entry at a place it holds, the ones
+    /// after it moving down, and nothing past its end; a table of the region policy, which holds
+    /// none, hands back nothing. Turned red by a take that answers a value the table never held,
+    /// or one that leaves the entries out of order.
+    #[test]
+    fn a_take_answers_the_entry_at_its_place_or_nothing() {
+        let mut fixed = BoundedVec::<u64, 8, Static>::default();
+        for value in [1, 2, 3] {
+            assert!(fixed.push(value).is_ok());
+        }
+        assert_eq!(fixed.take(1), Some(2));
+        assert_eq!(*fixed, [1, 3]);
+        assert_eq!(fixed.take(2), None, "past the end");
+        let mut region = BoundedVec::<u64, 8, Region>::default();
+        assert_eq!(
+            region.take(0),
+            None,
+            "a region table holds no entry to take"
+        );
+    }
+
     /// A body that puts one value in a table, run where the table's policy grows.
     struct PushOne<'a, P: Storage>(&'a mut BoundedVec<u64, 8, P>);
 
@@ -5816,15 +5874,6 @@ mod tests {
         {
             self.0.push(1)
         }
-    }
-
-    /// A table of the region policy has no row to remove, and says so as every sequence does.
-    /// Turned red by a removal that answers a value it never held.
-    #[test]
-    #[should_panic(expected = "removal index")]
-    fn a_region_table_has_no_row_to_remove() {
-        let mut table = BoundedVec::<u64, 8, Region>::default();
-        let _ = table.remove(0);
     }
 
     /// A `ZeroOption` of all zero bytes holds nothing; one that holds a value lends it, gives it

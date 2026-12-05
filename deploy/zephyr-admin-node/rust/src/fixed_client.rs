@@ -418,7 +418,12 @@ fn start(port: &mut ZephyrPort) -> Result<impl NodeLoop<ZephyrPort>, i32> {
     };
 
     #[cfg(not(feature = "tls"))]
-    let stack = Stack::new(address, &storage.rx, &storage.tx);
+    let stack = Stack::new(
+        address,
+        &storage.rx,
+        &storage.tx,
+        wz_runtime_coop::stream_link::NoDial,
+    );
     #[cfg(feature = "tls")]
     let stack = crate::fixed_tls::stack(address, &storage.rx, &storage.tx, &RINGS, channel);
     let stack = if IDLE_WAIT_MS > 0 {

@@ -1411,6 +1411,7 @@ mod action_trace {
         use crate::keyexpr_prefix::OwnedNonWildKeyExpr;
         use crate::namespace::LentIngress;
         use crate::session_actions::NamespaceAdmit;
+        use sce_forge_runtime::codec::{Bounded, FrameText, Maybe};
         use wz_codecs::decl_subscriber::DeclSubscriberView;
         use wz_codecs::declare::{DeclareView, DeclareViewVariant};
         use wz_codecs::wireexpr::{WireexprView, WireexprViewVariant};
@@ -1421,10 +1422,9 @@ mod action_trace {
             WireexprView {
                 body: WireexprViewVariant::WireexprLocal(WireexprLocalView {
                     id: 0,
-                    suffix_len: Some(key.len() as u64),
-                    suffix: Some(
-                        sce_forge_runtime::codec::Bounded::new(key)
-                            .expect("a key within the bound"),
+                    suffix_len: Maybe::some(key.len() as u64),
+                    suffix: Maybe::some(
+                        Bounded::new(FrameText::new(key)).expect("a key within the bound"),
                     ),
                 }),
             }
@@ -6975,6 +6975,7 @@ fn a_reopen_clears_the_namespace_blocks_and_keeps_the_namespace() {
     use crate::keyexpr_prefix::OwnedNonWildKeyExpr;
     use crate::namespace::LentIngress;
     use crate::session_actions::NamespaceAdmit;
+    use sce_forge_runtime::codec::{Bounded, FrameText, Maybe};
     use wz_codecs::decl_subscriber::DeclSubscriberView;
     use wz_codecs::declare::{DeclareView, DeclareViewVariant};
     use wz_codecs::undecl_subscriber::UndeclSubscriberView;
@@ -6989,10 +6990,9 @@ fn a_reopen_clears_the_namespace_blocks_and_keeps_the_namespace() {
                 keyexpr: WireexprView {
                     body: WireexprViewVariant::WireexprLocal(WireexprLocalView {
                         id: 0,
-                        suffix_len: Some(key.len() as u64),
-                        suffix: Some(
-                            sce_forge_runtime::codec::Bounded::new(key)
-                                .expect("a key within the bound"),
+                        suffix_len: Maybe::some(key.len() as u64),
+                        suffix: Maybe::some(
+                            Bounded::new(FrameText::new(key)).expect("a key within the bound"),
                         ),
                     }),
                 },

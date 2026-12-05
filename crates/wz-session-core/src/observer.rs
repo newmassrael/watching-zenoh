@@ -1619,9 +1619,7 @@ mod tests {
             let mut registrar = ApplicationLayerObserver::sharing(Arc::clone(&half), &limits);
             let mut carrier = ApplicationLayerObserver::sharing(half, &limits);
             carrier.with_parts(|app, mut face| {
-                let (subscribers, keys) = face.subscribers.parts();
-                subscribers.answer_subscriber_interest(
-                    keys,
+                face.subscribers.answer_subscriber_interest(
                     app.subscribers,
                     7,
                     Some("home/temp"),
@@ -3954,9 +3952,7 @@ mod shared_half_reconcile_tests {
         let mut registrar = ApplicationLayerObserver::sharing(Arc::clone(&half), &limits);
         let mut carrier = ApplicationLayerObserver::sharing(half, &limits);
         let current = carrier.with_parts(|app, mut face| {
-            let (subscribers, keys) = face.subscribers.parts();
-            subscribers.answer_subscriber_interest(
-                keys,
+            face.subscribers.answer_subscriber_interest(
                 app.subscribers,
                 7,
                 Some("demo/a"),

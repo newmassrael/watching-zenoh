@@ -221,6 +221,37 @@ fn an_init_syn_with_every_lane_held_is_dropped_and_counted() {
     assert_eq!(listener.pool_stat("lanes").refused, 1);
 }
 
+/// Where the build keeps the mark (`pool-monitor`), the lanes say the most that belonged to a
+/// session at once, and the mark stays when the sessions let their lanes go. Turned red by a pass
+/// that does not note the lane it reserved, or a mark that falls with the lanes.
+#[cfg(feature = "pool-monitor")]
+#[test]
+fn the_lanes_mark_the_most_held_at_once() {
+    let listener = listener::<2>();
+    let mut held = Vec::new();
+    for peer in [A, B] {
+        queue(listener).arrive(INIT_SYN, peer);
+        let pass = listener.accept_pass(&mut |admission| {
+            held.push(admission.into_link());
+            Ok(())
+        });
+        assert_eq!(pass.admitted, 1);
+        assert!(
+            queue(listener).inbound.borrow_mut().pop_front().is_some(),
+            "its session read it"
+        );
+    }
+    assert_eq!(listener.in_use(), 2);
+    assert_eq!(listener.pool_stat("lanes").high_water, Some(2));
+    held.clear();
+    assert_eq!(listener.in_use(), 0, "CONTROL: every lane let go");
+    assert_eq!(
+        listener.pool_stat("lanes").high_water,
+        Some(2),
+        "the mark stays"
+    );
+}
+
 /// A refusal by a table drops the `InitSyn`, counts it by that table, and gives the lane back with
 /// the admission. Turned red by a refusal counted under another table, or a lane kept.
 #[test]

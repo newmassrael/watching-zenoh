@@ -269,15 +269,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
                 why.count_in(&mut self.in_place_fallbacks);
                 #[cfg(all(feature = "alloc", not(feature = "rx-lent-only")))]
                 {
-                    self.dispatch_owned_projection(
-                        keys,
-                        subs,
-                        cx,
-                        push,
-                        reliability,
-                        sender,
-                        record.effective_qos(),
-                    )
+                    self.dispatch_owned_projection(keys, subs, cx, push, record)
                 }
                 #[cfg(not(all(feature = "alloc", not(feature = "rx-lent-only"))))]
                 {
@@ -317,8 +309,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
             ..
         } = self;
         Self::lend_sample(
-            naming,
-            keys,
+            crate::table_view::TableView::new(naming, keys),
             compose,
             subs,
             push,
@@ -392,7 +383,13 @@ impl<Q: Storage> SubscriberPeer<Q> {
         // reached, which a key the peer declared and names by its id alone is kept under.
         let parts = ViewedParts::of(&push.view.keyexpr.body);
         let Some(sample) = Self::lend_sample(
-            naming, keys, compose, &*subs, push, &parts, origin, &mut room,
+            crate::table_view::TableView::new(naming, keys),
+            compose,
+            &*subs,
+            push,
+            &parts,
+            origin,
+            &mut room,
         )?
         else {
             return Ok(false);
@@ -431,14 +428,14 @@ impl<Q: Storage> SubscriberPeer<Q> {
         Ok(reached != 0)
     }
 
-    /// The sample of `push`, over the frame, the peer's table (`naming`) and `room`; `None`
+    /// The sample of `push`, over the frame, the peer's table (`naming`, lent its set's keys)
+    /// and `room`; `None`
     /// for a Push the owned path drops too, or the session's own sample echoed back. A keyexpr
     /// that has to be composed is composed in the side's room (`compose`, [`Storage::Compose`]):
     /// on the lent policy the row lent at open, which refuses one past it; elsewhere `room`'s
     /// buffer. Handed the side's fields alone, so a caller counts a fallback in another.
     fn lend_sample<'s, L: LocalSubscribers>(
-        naming: &'s PeerNaming<Q>,
-        keys: &'s Q::Keys,
+        naming: crate::table_view::TableView<'s, PeerNaming<Q>>,
         compose: &'s mut Q::Compose,
         subs: &L,
         push: &'s PushRead<'_>,
@@ -446,6 +443,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         origin: PushOrigin,
         room: &'s mut LentRoom<Q>,
     ) -> Result<Option<SampleRef<'s>>, Fallback> {
+        let (naming, keys) = naming.parts();
         let PushOrigin {
             reliability,
             sender,
@@ -551,10 +549,10 @@ impl<Q: Storage> SubscriberPeer<Q> {
         Ok(Some(sample))
     }
 
-    /// The fallback: the owned projection of `push`, delivered by the path the
-    /// copying receive takes ([`Self::dispatch_push`]), so a Put the lent form
-    /// cannot represent is delivered exactly as it always was. One when no subscription took
-    /// it, as there.
+    /// The fallback: the owned projection of `push`, the Push `record` lends, delivered by the
+    /// path the copying receive takes ([`Self::dispatch_push`]) with the reliability, sender and
+    /// QoS the record carries, so a Put the lent form cannot represent is delivered exactly as it
+    /// always was. One when no subscription took it, as there.
     #[cfg(all(feature = "alloc", not(feature = "rx-lent-only")))]
     fn dispatch_owned_projection<L: LocalSubscribers, X: SampleDelivery<L::Sink, L::RowId>>(
         &mut self,
@@ -562,9 +560,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         subs: &mut L,
         cx: &mut X,
         push: &PushRead<'_>,
-        reliability: Reliability,
-        sender: u64,
-        effective_qos: Option<QosLevel>,
+        record: &InPlaceRecord<'_, '_>,
     ) -> usize {
         // The wire profile is unbounded (`Heap`, or the AP's shared frame
         // ranges), so this projection cannot refuse a Push its view read.
@@ -572,12 +568,13 @@ impl<Q: Storage> SubscriberPeer<Q> {
             return 1;
         };
         // The projection is delivered with the QoS the host's ingress gave the record.
-        if let Some(qos) = effective_qos {
+        if let Some(qos) = record.effective_qos() {
             if crate::declare_ext_qos::set_push_qos(&mut owned, qos).is_err() {
                 return 1;
             }
         }
-        self.dispatch_push(keys, subs, cx, &owned, reliability, true, sender)
+        let reliability = Reliability::from_reliable_bool(record.reliable());
+        self.dispatch_push(keys, subs, cx, &owned, reliability, record.sender())
     }
 }
 

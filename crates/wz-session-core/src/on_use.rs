@@ -391,6 +391,28 @@ impl<T, const N: usize> SeqBacking<T> for FirstUse<T, N> {
         Some(unsafe { self.base().as_ptr().add(self.len()).read() })
     }
 
+    fn retain<F: FnMut(&T) -> bool>(&mut self, mut keep: F) {
+        // Each value is asked once, in order: one taken out moves the next to where it stood.
+        let mut index = 0usize;
+        while let Some(value) = self.as_slice().get(index) {
+            if keep(value) {
+                index = index.wrapping_add(1);
+            } else {
+                crate::bounded::SeqGrow::remove(self, index);
+            }
+        }
+    }
+
+    fn clear(&mut self) {
+        self.drop_from(0);
+    }
+
+    fn truncate(&mut self, len: usize) {
+        self.drop_from(len);
+    }
+}
+
+impl<T, const N: usize> crate::bounded::SeqGrow<T> for FirstUse<T, N> {
     fn remove(&mut self, index: usize) -> T {
         assert!(
             index < self.len(),
@@ -411,29 +433,6 @@ impl<T, const N: usize> SeqBacking<T> for FirstUse<T, N> {
             value
         }
     }
-
-    fn retain<F: FnMut(&T) -> bool>(&mut self, mut keep: F) {
-        // Each value is asked once, in order: one taken out moves the next to where it stood.
-        let mut index = 0usize;
-        while let Some(value) = self.as_slice().get(index) {
-            if keep(value) {
-                index = index.wrapping_add(1);
-            } else {
-                self.remove(index);
-            }
-        }
-    }
-
-    fn clear(&mut self) {
-        self.drop_from(0);
-    }
-
-    fn truncate(&mut self, len: usize) {
-        self.drop_from(len);
-    }
-}
-
-impl<T, const N: usize> crate::bounded::SeqGrow<T> for FirstUse<T, N> {
     fn make_room(&mut self) -> bool {
         self.room_for(1)
     }

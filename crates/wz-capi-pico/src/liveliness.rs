@@ -439,8 +439,6 @@ pub(crate) static LIVELINESS_GET_MOVED: crate::get::GetFacts = crate::get::GetFa
         z_liveliness_get_options_t,
         cancellation_token: *mut crate::cancellation::z_moved_cancellation_token_t
     )),
-    #[cfg(not(feature = "unstable-api"))]
-    token: None,
 };
 
 /// The upstream layout this struct must match, measured against the reference

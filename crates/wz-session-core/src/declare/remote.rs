@@ -245,6 +245,10 @@ pub struct RemoteDeclPeer<P: Storage = Profile> {
     _policy: core::marker::PhantomData<P>,
 }
 
+impl<P: Storage> crate::table_view::KeyedTable for RemoteDeclPeer<P> {
+    type Keys = P::Keys;
+}
+
 impl<P: Storage> Default for RemoteDeclPeer<P> {
     fn default() -> Self {
         Self {
@@ -938,7 +942,14 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
                 return;
             }
         };
-        self.apply_declared(kind, peer, keys, id, resolved, complete, local_matching);
+        self.apply_declared(
+            kind,
+            crate::table_view::TableViewMut::new(peer, keys),
+            id,
+            resolved,
+            complete,
+            local_matching,
+        );
     }
 
     /// `Self::dispatch_declare_with_local` for a `Declare` the in-place receive path lends
@@ -986,7 +997,14 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
                 return;
             }
         };
-        self.apply_declared(kind, peer, keys, id, resolved, complete, local_matching);
+        self.apply_declared(
+            kind,
+            crate::table_view::TableViewMut::new(peer, keys),
+            id,
+            resolved,
+            complete,
+            local_matching,
+        );
     }
 
     /// What a declaration does once its keyexpr and completeness are read, whichever form carried
@@ -999,13 +1017,13 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
     fn apply_declared<Q: Storage>(
         &mut self,
         kind: DeclKind,
-        peer: &mut RemoteDeclPeer<Q>,
-        keys: &Q::Keys,
+        peer: crate::table_view::TableViewMut<'_, RemoteDeclPeer<Q>>,
         id: u64,
         resolved: &str,
         complete: bool,
         local_matching: &dyn Fn(&Criterion) -> bool,
     ) {
+        let (peer, keys) = peer.into_parts();
         // Consumed only by the `session-matching` re-evaluation below.
         let _ = &local_matching;
         #[cfg(feature = "alloc")]

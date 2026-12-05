@@ -5625,7 +5625,14 @@ fn a_peers_subscriber_interest_is_answered_out_of_the_tables() {
     let mut peer: SubscriberPeer = SubscriberPeer::default();
     // A CURRENT interest on a/b: one subscription answers it, then the Final.
     assert_eq!(
-        peer.answer_subscriber_interest(&keys, &mut tables, 7, Some("a/b"), false, true, false),
+        crate::table_view::TableViewMut::new(&mut peer, &keys).answer_subscriber_interest(
+            &mut tables,
+            7,
+            Some("a/b"),
+            false,
+            true,
+            false
+        ),
         1
     );
     let staged = peer.take_staged_sub_interest_replies();
@@ -5648,7 +5655,14 @@ fn a_peers_subscriber_interest_is_answered_out_of_the_tables() {
     assert_eq!(after, Some(sub.id + 3));
     // A FUTURE interest is told of a subscription registered after it.
     assert_eq!(
-        peer.answer_subscriber_interest(&keys, &mut tables, 8, Some("d/e"), false, false, true),
+        crate::table_view::TableViewMut::new(&mut peer, &keys).answer_subscriber_interest(
+            &mut tables,
+            8,
+            Some("d/e"),
+            false,
+            false,
+            true
+        ),
         0
     );
     let _ = peer.take_staged_sub_interest_replies();
@@ -5901,8 +5915,8 @@ fn tables_told_to_keep_no_interest_answer_one_by_subscription() {
         }
         let mut peer: SubscriberPeer = SubscriberPeer::default();
         let before = tables.next_entity_id();
-        let told =
-            peer.answer_subscriber_interest(&keys, &mut tables, 7, Some("a/*"), true, true, true);
+        let told = crate::table_view::TableViewMut::new(&mut peer, &keys)
+            .answer_subscriber_interest(&mut tables, 7, Some("a/*"), true, true, true);
         let staged = peer.take_staged_sub_interest_replies();
         let concrete = staged
             .iter()

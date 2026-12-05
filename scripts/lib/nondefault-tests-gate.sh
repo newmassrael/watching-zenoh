@@ -3095,6 +3095,10 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # The client on the heap profile (`client-node`, `client_node::`): what it registers is declared
     # once per session over the in-memory network, and a query on a registered key is answered.
     "wz-session-mcu|hook|client-node|client_node::"
+    # The listener's lanes with the pool mark kept (`pool-monitor`): the most lanes that belonged to
+    # a session at once is noted as each is reserved, and stays when they are let go
+    # (`slot_listener::tests::the_lanes_mark_the_most_held_at_once`). `session-slot` builds it.
+    "wz-session-mcu|hook|session-slot,pool-monitor|slot_listener::"
     # S9d: the receive path of the slot profile lends the control records (a
     # Declare, an Interest, a ResponseFinal) where their frame lies, and every
     # registry that consumes one reads the lent form and the owned form through one

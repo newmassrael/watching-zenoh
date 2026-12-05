@@ -590,7 +590,7 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
             hold.stage = Stage::Leaving;
             return hold.due;
         }
-        self.holds.remove(at).due
+        self.holds.take(at)?.due
     }
 
     /// `f` on the table, each Final that leaves meanwhile kept in its row, leaving, until its
@@ -649,7 +649,7 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
             return false;
         };
         if left {
-            self.holds.remove(at);
+            let _ = self.holds.take(at);
         } else if let Some(row) = self.holds.get_mut(at) {
             row.stage = Stage::Unsent;
         }
