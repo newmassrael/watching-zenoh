@@ -77,7 +77,9 @@ red. The count gate's
 build-free modes stay held (`FORBIDDEN_UNLESS`) for the day a row brings it back.
 A third required row came the same day: gate 0m, which refuses a pushed merge that
 differs from git's re-merge of its parents outside the conflict regions
-(`merge_keeps_parents_gate.py`).
+(`merge_keeps_parents_gate.py`). A fourth followed: gate 0t, which refuses a
+landing to main that moves a unit red on main without a commit that repays it, or
+that claims a repay of a unit that is not red (`red_lanes.py --judge`).
 
 Each deferred row, and each check the pre-commit hook gave up on that date,
 names the `run-ci.sh` lane hosted CI runs it in and a token of the check: the
@@ -164,6 +166,16 @@ REQUIRED: tuple[Required, ...] = (
         "twenty-five crate commits left the next landing's tree through every gate; "
         "this refuses a pushed merge that differs from git's re-merge of its parents "
         "outside the conflict regions",
+        judges=True,
+    ),
+    Required(
+        ("scripts/lib/red_lanes.py --judge",),
+        "not measured at writing; with no row on main it reads one file and git's log of "
+        "the landing, and a row asks lane_digest for that unit's digest at both ends",
+        "a unit red on main is a row of deploy/red-lanes.json, and a landing that moves it "
+        "would land on a red no run has judged since; this refuses a landing to main that "
+        "moves a red unit with no commit saying `Repays: <unit>`, or that claims a repay "
+        "of a unit that is not red",
         judges=True,
     ),
     Required(
