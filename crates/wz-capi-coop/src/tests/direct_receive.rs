@@ -16,7 +16,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use wz_capi_port::{SessionDrive, SessionEngine, SubscriberSink, WireKey};
+use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;

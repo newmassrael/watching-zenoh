@@ -646,6 +646,206 @@ impl wz_capi_port::SessionApi for SharedSession {
     fn token_state(&self, row: EntityRow) -> Option<wz_capi_port::TokenState> {
         SharedSession::token_state(self, row.as_id()?)
     }
+
+    fn publish_on_wire_all(
+        &self,
+        keyexpr: &str,
+        wire: &WireKey,
+        payload: &[u8],
+        opts: &PublishOptions,
+    ) -> Result<usize, FanoutError> {
+        SharedSession::publish_on_wire_all(self, keyexpr, wire, payload, opts)
+    }
+
+    fn put_plain_declared(
+        &self,
+        keyexpr: &str,
+        mapping_id: wz_session_core::wire_id::ExprId,
+        payload: &[u8],
+        params: &PlainPutParams,
+    ) -> Option<Result<usize, FanoutError>> {
+        SharedSession::put_plain_declared(self, keyexpr, mapping_id, payload, params)
+    }
+
+    #[cfg(feature = "transport-shm")]
+    fn has_shm_peer(&self) -> bool {
+        SharedSession::has_shm_peer(self)
+    }
+
+    #[cfg(feature = "transport-shm")]
+    fn publish_shm_on_wire_all(
+        &self,
+        keyexpr: &str,
+        wire: &WireKey,
+        payload: wz_session_core::extshm::ShmSendHandle,
+        opts: &PublishOptions,
+    ) -> Result<usize, FanoutError> {
+        SharedSession::publish_shm_handle_on_wire_all(self, keyexpr, wire, payload, opts)
+    }
+
+    fn put_plain_filtered(
+        &self,
+        filter: FilterId,
+        payload: &[u8],
+        params: &PlainPutParams,
+    ) -> FilteredPut {
+        // This engine names a plain put's key on each face from that face's own record of the
+        // session's declarations, which it keys by id: the filter's entry keeps the id its entity's
+        // writes name the whole key by.
+        SharedSession::put_plain_filtered(self, filter, payload, params)
+    }
+
+    fn publish_filtered(
+        &self,
+        filter: FilterId,
+        payload: &[u8],
+        write: FilteredWrite<'_>,
+    ) -> FilteredPut {
+        // A bare write rides as the plain way the session's filter entry keeps, which its send
+        // reads where it decides how it waits.
+        match write {
+            // A link that names keys its own way is sent a bare write the general way.
+            #[cfg(feature = "shared-key-ids")]
+            FilteredWrite::Bare(_) if SharedSession::names_keys_by_link(self) => {
+                if SharedSession::write_filter_holds_back(self, filter) {
+                    FilteredPut::Suppressed
+                } else {
+                    FilteredPut::NotPlain
+                }
+            }
+            FilteredWrite::Bare(_) => SharedSession::put_kept_plain(self, filter, payload),
+            // On the key the filter's entry keeps, named as it names it, to the links the session's
+            // `write-filter-scope` sends it to.
+            FilteredWrite::Options(opts) => {
+                SharedSession::publish_through_filter(self, filter, payload, opts)
+            }
+        }
+    }
+
+    fn has_transport(&self) -> bool {
+        !self.face_set().is_empty() || !SharedSession::listen_locators(self).is_empty()
+    }
+
+    fn batch_all(&self, step: BatchStep) -> usize {
+        match step {
+            BatchStep::Start => SharedSession::batch_start_all(self),
+            BatchStep::Flush => SharedSession::batch_flush_all(self),
+            BatchStep::Stop => SharedSession::batch_stop_all(self),
+        }
+    }
+
+    // A query by the registry's fan; the liveliness tokens by one leg per connected face, as the
+    // snapshot get always fanned. Each leg names the key as its face's link names it in the ask's
+    // `wire` form.
+    #[cfg(feature = "query")]
+    fn get(
+        &self,
+        ask: wz_capi_port::GetAsk<'_, '_>,
+        token: Option<wz_capi_port::cancellation::TokenRef>,
+        callback: wz_capi_port::ReplyCallback,
+    ) -> Result<usize, Refusal> {
+        self.get_reaching(ask, None, token, callback)
+    }
+
+    // Under `write-filter-scope = link` the querier's get is asked only where a peer declared a
+    // queryable its filter counts; under the other scopes, and for a filter gone, as `get` is.
+    #[cfg(feature = "query")]
+    fn get_through_filter(
+        &self,
+        filter: FilterId,
+        ask: wz_capi_port::GetAsk<'_, '_>,
+        token: Option<wz_capi_port::cancellation::TokenRef>,
+        callback: wz_capi_port::ReplyCallback,
+    ) -> Result<usize, Refusal> {
+        let reach = SharedSession::filter_reach(self, filter);
+        let matching = reach
+            .as_ref()
+            .map(|(plane, keyexpr)| crate::faces::FilterMatch::of(*plane, keyexpr));
+        self.get_reaching(ask, matching, token, callback)
+    }
+
+    // The fans the owner's gets were given ([`crate::fan_undo::owned_get`]), cancelled.
+    #[cfg(feature = "query")]
+    fn cancel_gets_of(&self, owner: wz_capi_port::GetsOwner, wait: bool) {
+        crate::fan_undo::cancel_owned(owner, wait, self);
+    }
+
+    #[cfg(all(feature = "transport-shm", feature = "query"))]
+    fn get_shm_on_wire(
+        &self,
+        keyexpr: &str,
+        _wire: &WireKey,
+        opts: &wz_session_core::query_options::QueryOptionsOf<'_>,
+        value: wz_session_core::extshm::ShmSendHandle,
+        token: Option<wz_capi_port::cancellation::TokenRef>,
+        callback: wz_capi_port::ReplyCallback,
+    ) -> Result<usize, Refusal> {
+        if SharedSession::is_closed(self) {
+            return Err(Refusal::Closed);
+        }
+        // Refused past the session's pending gets, as `get`'s is.
+        let place = self.pending_queries.admit().ok_or(Refusal::TableFull)?;
+        // Registered on its token, as `get`'s is.
+        let token_fan = wz_capi_port::cancellation::fan_on(token, crate::fan_undo::canceller())?;
+        let fan = token_fan.as_deref();
+        // An owner's get is given a fan of its own, which its owner's undeclaration cancels, as
+        // `get`'s is.
+        let (own, callback) = crate::fan_undo::owned_get(fan, callback);
+        let fan = own.as_deref().or(fan);
+        // Each leg keeps its options past the call: the slots the caller lent are copied.
+        let opts = &opts.to_owned_options();
+        // Each leg holds a count of the get's one callback, as `get`'s does, its fan and its place.
+        let callback = Arc::new(crate::pending_gets::PlacedGet {
+            callback,
+            _fan: token_fan.clone(),
+            _place: place,
+        });
+        // `get`'s fan, each leg asking with the chunk (`QueryLeg::query_shm`): a face that
+        // negotiated shared memory is sent its descriptor and every other leg the bytes. A query
+        // whose value is a chunk names its key literally, as the registry's own getter does, so
+        // `wire` is not used.
+        let mut issued = 0;
+        self.fan_query(
+            opts.allowed_destination,
+            crate::faces::QueryReach::of(opts),
+            fan,
+            |query_leg| {
+                let rid = query_leg
+                    .query_shm(keyexpr, opts.clone(), &value, self.face_leg(&callback))
+                    .ok()
+                    .map(|handle| handle.rid());
+                issued += usize::from(rid.is_some());
+                rid
+            },
+        );
+        Ok(issued)
+    }
+
+    // The liveliness tokens on the links of `links`; a query states its links in its options, so
+    // one asked with a set here is refused as the provided answer refuses it.
+    #[cfg(feature = "liveliness-get")]
+    fn get_on_link_set(
+        &self,
+        ask: wz_capi_port::GetAsk<'_, '_>,
+        links: LinkRestriction,
+        token: Option<wz_capi_port::cancellation::TokenRef>,
+        callback: wz_capi_port::ReplyCallback,
+    ) -> Result<usize, Refusal> {
+        match ask.of {
+            wz_capi_port::GetOf::Tokens { timeout_ms, told } => self.liveliness_get_on_port(
+                ask.keyexpr,
+                ask.wire,
+                (timeout_ms, told),
+                links,
+                token,
+                callback,
+            ),
+            wz_capi_port::GetOf::Query(_) => {
+                wz_capi_port::LinksNotHonoured::unless_unrestricted(links)?;
+                wz_capi_port::SessionApi::get(self, ask, token, callback)
+            }
+        }
+    }
 }
 
 impl SessionEngine for SharedSession {
@@ -865,42 +1065,6 @@ impl SessionEngine for SharedSession {
         SharedSession::linkstate_regions(self)
     }
 
-    fn publish_on_wire_all(
-        &self,
-        keyexpr: &str,
-        wire: &WireKey,
-        payload: &[u8],
-        opts: &PublishOptions,
-    ) -> Result<usize, FanoutError> {
-        SharedSession::publish_on_wire_all(self, keyexpr, wire, payload, opts)
-    }
-
-    fn put_plain_declared(
-        &self,
-        keyexpr: &str,
-        mapping_id: wz_session_core::wire_id::ExprId,
-        payload: &[u8],
-        params: &PlainPutParams,
-    ) -> Option<Result<usize, FanoutError>> {
-        SharedSession::put_plain_declared(self, keyexpr, mapping_id, payload, params)
-    }
-
-    #[cfg(feature = "transport-shm")]
-    fn has_shm_peer(&self) -> bool {
-        SharedSession::has_shm_peer(self)
-    }
-
-    #[cfg(feature = "transport-shm")]
-    fn publish_shm_on_wire_all(
-        &self,
-        keyexpr: &str,
-        wire: &WireKey,
-        payload: wz_session_core::extshm::ShmSendHandle,
-        opts: &PublishOptions,
-    ) -> Result<usize, FanoutError> {
-        SharedSession::publish_shm_handle_on_wire_all(self, keyexpr, wire, payload, opts)
-    }
-
     // The entry is the one the id its box keeps names.
     unsafe fn key_of_loan(
         &self,
@@ -936,57 +1100,6 @@ impl SessionEngine for SharedSession {
         links: LinkRestriction,
     ) -> Result<wz_capi_port::KeyHold, Refusal> {
         self.declared(|| SharedSession::acquire_keyexpr_on(self, keyexpr.to_owned(), links))
-    }
-
-    fn put_plain_filtered(
-        &self,
-        filter: FilterId,
-        payload: &[u8],
-        params: &PlainPutParams,
-    ) -> FilteredPut {
-        // This engine names a plain put's key on each face from that face's own record of the
-        // session's declarations, which it keys by id: the filter's entry keeps the id its entity's
-        // writes name the whole key by.
-        SharedSession::put_plain_filtered(self, filter, payload, params)
-    }
-
-    fn publish_filtered(
-        &self,
-        filter: FilterId,
-        payload: &[u8],
-        write: FilteredWrite<'_>,
-    ) -> FilteredPut {
-        // A bare write rides as the plain way the session's filter entry keeps, which its send
-        // reads where it decides how it waits.
-        match write {
-            // A link that names keys its own way is sent a bare write the general way.
-            #[cfg(feature = "shared-key-ids")]
-            FilteredWrite::Bare(_) if SharedSession::names_keys_by_link(self) => {
-                if SharedSession::write_filter_holds_back(self, filter) {
-                    FilteredPut::Suppressed
-                } else {
-                    FilteredPut::NotPlain
-                }
-            }
-            FilteredWrite::Bare(_) => SharedSession::put_kept_plain(self, filter, payload),
-            // On the key the filter's entry keeps, named as it names it, to the links the session's
-            // `write-filter-scope` sends it to.
-            FilteredWrite::Options(opts) => {
-                SharedSession::publish_through_filter(self, filter, payload, opts)
-            }
-        }
-    }
-
-    fn has_transport(&self) -> bool {
-        !self.face_set().is_empty() || !SharedSession::listen_locators(self).is_empty()
-    }
-
-    fn batch_all(&self, step: BatchStep) -> usize {
-        match step {
-            BatchStep::Start => SharedSession::batch_start_all(self),
-            BatchStep::Flush => SharedSession::batch_flush_all(self),
-            BatchStep::Stop => SharedSession::batch_stop_all(self),
-        }
     }
 
     // A reply by the row of a call goes into the responder the face lent the call; one by a kept
@@ -1030,36 +1143,6 @@ impl SessionEngine for SharedSession {
     fn release_query(&self, row: wz_capi_port::QueryRow) {
         self.kept_queries.release(row);
     }
-    // A query by the registry's fan; the liveliness tokens by one leg per connected face, as the
-    // snapshot get always fanned. Each leg names the key as its face's link names it in the ask's
-    // `wire` form.
-    #[cfg(feature = "query")]
-    fn get(
-        &self,
-        ask: wz_capi_port::GetAsk<'_, '_>,
-        token: Option<wz_capi_port::cancellation::TokenRef>,
-        callback: wz_capi_port::ReplyCallback,
-    ) -> Result<usize, Refusal> {
-        self.get_reaching(ask, None, token, callback)
-    }
-
-    // Under `write-filter-scope = link` the querier's get is asked only where a peer declared a
-    // queryable its filter counts; under the other scopes, and for a filter gone, as `get` is.
-    #[cfg(feature = "query")]
-    fn get_through_filter(
-        &self,
-        filter: FilterId,
-        ask: wz_capi_port::GetAsk<'_, '_>,
-        token: Option<wz_capi_port::cancellation::TokenRef>,
-        callback: wz_capi_port::ReplyCallback,
-    ) -> Result<usize, Refusal> {
-        let reach = SharedSession::filter_reach(self, filter);
-        let matching = reach
-            .as_ref()
-            .map(|(plane, keyexpr)| crate::faces::FilterMatch::of(*plane, keyexpr));
-        self.get_reaching(ask, matching, token, callback)
-    }
-
     // A column of the process's table, walked under its own lock and let go of with the
     // subscriber's callback ([`crate::column`]).
     #[cfg(feature = "advanced")]
@@ -1095,91 +1178,8 @@ impl SessionEngine for SharedSession {
         });
     }
 
-    // The fans the owner's gets were given ([`crate::fan_undo::owned_get`]), cancelled.
-    #[cfg(feature = "query")]
-    fn cancel_gets_of(&self, owner: wz_capi_port::GetsOwner, wait: bool) {
-        crate::fan_undo::cancel_owned(owner, wait, self);
-    }
-
-    #[cfg(all(feature = "transport-shm", feature = "query"))]
-    fn get_shm_on_wire(
-        &self,
-        keyexpr: &str,
-        _wire: &WireKey,
-        opts: &wz_session_core::query_options::QueryOptionsOf<'_>,
-        value: wz_session_core::extshm::ShmSendHandle,
-        token: Option<wz_capi_port::cancellation::TokenRef>,
-        callback: wz_capi_port::ReplyCallback,
-    ) -> Result<usize, Refusal> {
-        if SharedSession::is_closed(self) {
-            return Err(Refusal::Closed);
-        }
-        // Refused past the session's pending gets, as `get`'s is.
-        let place = self.pending_queries.admit().ok_or(Refusal::TableFull)?;
-        // Registered on its token, as `get`'s is.
-        let token_fan = wz_capi_port::cancellation::fan_on(token, crate::fan_undo::canceller())?;
-        let fan = token_fan.as_deref();
-        // An owner's get is given a fan of its own, which its owner's undeclaration cancels, as
-        // `get`'s is.
-        let (own, callback) = crate::fan_undo::owned_get(fan, callback);
-        let fan = own.as_deref().or(fan);
-        // Each leg keeps its options past the call: the slots the caller lent are copied.
-        let opts = &opts.to_owned_options();
-        // Each leg holds a count of the get's one callback, as `get`'s does, its fan and its place.
-        let callback = Arc::new(crate::pending_gets::PlacedGet {
-            callback,
-            _fan: token_fan.clone(),
-            _place: place,
-        });
-        // `get`'s fan, each leg asking with the chunk (`QueryLeg::query_shm`): a face that
-        // negotiated shared memory is sent its descriptor and every other leg the bytes. A query
-        // whose value is a chunk names its key literally, as the registry's own getter does, so
-        // `wire` is not used.
-        let mut issued = 0;
-        self.fan_query(
-            opts.allowed_destination,
-            crate::faces::QueryReach::of(opts),
-            fan,
-            |query_leg| {
-                let rid = query_leg
-                    .query_shm(keyexpr, opts.clone(), &value, self.face_leg(&callback))
-                    .ok()
-                    .map(|handle| handle.rid());
-                issued += usize::from(rid.is_some());
-                rid
-            },
-        );
-        Ok(issued)
-    }
-
     // The registry numbers its links (`faces::link_slot_of_face`) and honours a set on every
     // operation that states one, so none of these refuses.
-
-    // The liveliness tokens on the links of `links`; a query states its links in its options, so
-    // one asked with a set here is refused as the provided answer refuses it.
-    #[cfg(feature = "liveliness-get")]
-    fn get_on_link_set(
-        &self,
-        ask: wz_capi_port::GetAsk<'_, '_>,
-        links: LinkRestriction,
-        token: Option<wz_capi_port::cancellation::TokenRef>,
-        callback: wz_capi_port::ReplyCallback,
-    ) -> Result<usize, Refusal> {
-        match ask.of {
-            wz_capi_port::GetOf::Tokens { timeout_ms, told } => self.liveliness_get_on_port(
-                ask.keyexpr,
-                ask.wire,
-                (timeout_ms, told),
-                links,
-                token,
-                callback,
-            ),
-            wz_capi_port::GetOf::Query(_) => {
-                wz_capi_port::LinksNotHonoured::unless_unrestricted(links)?;
-                SessionEngine::get(self, ask, token, callback)
-            }
-        }
-    }
 }
 
 impl SharedSession {

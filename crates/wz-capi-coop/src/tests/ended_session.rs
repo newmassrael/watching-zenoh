@@ -462,7 +462,11 @@ fn an_owners_gets_cancelled_after_a_step_ended_the_session_are_ended_then() {
             owner.ended.lock().unwrap().is_empty(),
             "CONTROL: the kept query holds the get open past the end"
         );
-        SessionEngine::cancel_gets_of(&*engine, wz_capi_port::GetsOwner::of_place(owner), true);
+        wz_capi_port::SessionApi::cancel_gets_of(
+            &*engine,
+            wz_capi_port::GetsOwner::of_place(owner),
+            true,
+        );
         assert_eq!(
             *owner.ended.lock().unwrap(),
             [7],

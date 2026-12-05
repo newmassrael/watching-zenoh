@@ -691,7 +691,7 @@ fn the_sessions_message_reading_counts_what_its_link_received() {
 fn a_droppable_publish_behind_the_one_faces_held_send_place_is_dropped_at_once() {
     use std::panic::{catch_unwind, AssertUnwindSafe};
 
-    use wz_capi_port::{FanoutError, SessionEngine, WireKey};
+    use wz_capi_port::{FanoutError, WireKey};
     use wz_runtime_coop::sync::FacePlace;
     use wz_session_core::locality::Locality;
     use wz_session_core::publish_options::PublishOptions;
@@ -1432,7 +1432,7 @@ mod stalled_link {
 
     /// A publisher declared on `key` by `publisher`, whose put with no options of its own goes
     /// the plain way `congestion` names, as a pico program's declared publisher puts
-    /// (`SessionEngine::publish_filtered` bare): its write filter is named by the key's own
+    /// (`wz_capi_port::SessionApi::publish_filtered` bare): its write filter is named by the key's own
     /// declaration, counts the session's own subscribers when `count_local`, and the way, to
     /// `destination`, is kept on the filter's row. The hold of the key's declaration is the
     /// caller's.

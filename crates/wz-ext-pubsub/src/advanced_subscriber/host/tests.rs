@@ -596,42 +596,7 @@ impl wz_capi_port::SessionApi for Script {
         let recorded = self.events.lock().unwrap().len();
         self.let_gos_joined.lock().unwrap().push(recorded);
     }
-}
 
-impl SessionEngine for Script {
-    fn session_zid(&self) -> SessionZid {
-        ZID.into()
-    }
-    fn now_ms(&self) -> u64 {
-        let pause = self.pause_now.lock().unwrap().take();
-        if let Some(pause) = pause {
-            pause.wait();
-            pause.wait();
-        }
-        self.now.load(Ordering::SeqCst)
-    }
-    fn next_peer(&self, _from: u64) -> Option<(u64, wz_capi_port::PeerIdentity)> {
-        None
-    }
-    fn face_link_at(
-        &self,
-        _at: usize,
-    ) -> Option<(
-        wz_session_core::face::FaceLinkRow,
-        wz_session_core::face::LinkTexts,
-    )> {
-        None
-    }
-    fn has_router_peer(&self) -> bool {
-        false
-    }
-    fn admit_declared(
-        &self,
-        _keyexpr: &str,
-        _kind: wz_session_core::key_gate::EntityKind,
-    ) -> Result<(), Refusal> {
-        Ok(())
-    }
     fn publish_on_wire_all(
         &self,
         _keyexpr: &str,
@@ -641,23 +606,7 @@ impl SessionEngine for Script {
     ) -> Result<usize, FanoutError> {
         Ok(0)
     }
-    unsafe fn key_of_loan(
-        &self,
-        words: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
-    ) -> wz_capi_port::KeyView {
-        // SAFETY: the caller's: the words are a standing record's box's.
-        match unsafe { IdentifiedLoan::owner_of(words) } {
-            wz_capi_port::LoanOwner::Entity(id) => self.entity_key(EntityRow::by_id(id)),
-            // The script keeps no write filter's words.
-            wz_capi_port::LoanOwner::Filter(_) => wz_capi_port::KeyView::ABSENT,
-        }
-    }
-    fn longest_key(&self) -> wz_session_core::limit_binding::Quota {
-        wz_session_core::limits::SessionLimits::defaults().max_keyexpr_bytes()
-    }
-    fn acquire_keyexpr(&self, _keyexpr: &str) -> Result<wz_capi_port::KeyHold, Refusal> {
-        Err(Refusal::NotBuilt)
-    }
+
     fn put_plain_filtered(
         &self,
         _filter: FilterId,
@@ -738,6 +687,90 @@ impl SessionEngine for Script {
         });
         Ok(count)
     }
+
+    fn cancel_gets_of(&self, owner: wz_capi_port::GetsOwner, wait: bool) {
+        // A cancellation made inside a hand-out of the owner's column waits for no call: a call of
+        // a get waits for the column this thread holds.
+        let held_here = self.walking.lock().unwrap().iter().any(|&(at, thread)| {
+            wz_capi_port::GetsOwner::of_place(at as *const u8) == owner
+                && thread == std::thread::current().id()
+        });
+        let wait = wait && !held_here;
+        self.cancels.lock().unwrap().push(wait);
+        let (forgotten, ending): (Vec<Arc<ReplyCallback>>, Vec<Weak<ReplyCallback>>) = {
+            let gets = self.gets.lock().unwrap();
+            let of_owner: Vec<&GetRecord> =
+                gets.iter().filter(|get| get.owner == Some(owner)).collect();
+            (
+                of_owner
+                    .iter()
+                    .flat_map(|get| get.legs.iter())
+                    .filter_map(|slot| slot.lock().unwrap().take())
+                    .collect(),
+                of_owner
+                    .iter()
+                    .map(|get| Weak::clone(&get.callback))
+                    .collect(),
+            )
+        };
+        drop(forgotten);
+        while wait && ending.iter().any(|callback| callback.strong_count() != 0) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+impl SessionEngine for Script {
+    fn session_zid(&self) -> SessionZid {
+        ZID.into()
+    }
+    fn now_ms(&self) -> u64 {
+        let pause = self.pause_now.lock().unwrap().take();
+        if let Some(pause) = pause {
+            pause.wait();
+            pause.wait();
+        }
+        self.now.load(Ordering::SeqCst)
+    }
+    fn next_peer(&self, _from: u64) -> Option<(u64, wz_capi_port::PeerIdentity)> {
+        None
+    }
+    fn face_link_at(
+        &self,
+        _at: usize,
+    ) -> Option<(
+        wz_session_core::face::FaceLinkRow,
+        wz_session_core::face::LinkTexts,
+    )> {
+        None
+    }
+    fn has_router_peer(&self) -> bool {
+        false
+    }
+    fn admit_declared(
+        &self,
+        _keyexpr: &str,
+        _kind: wz_session_core::key_gate::EntityKind,
+    ) -> Result<(), Refusal> {
+        Ok(())
+    }
+    unsafe fn key_of_loan(
+        &self,
+        words: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
+    ) -> wz_capi_port::KeyView {
+        // SAFETY: the caller's: the words are a standing record's box's.
+        match unsafe { IdentifiedLoan::owner_of(words) } {
+            wz_capi_port::LoanOwner::Entity(id) => self.entity_key(EntityRow::by_id(id)),
+            // The script keeps no write filter's words.
+            wz_capi_port::LoanOwner::Filter(_) => wz_capi_port::KeyView::ABSENT,
+        }
+    }
+    fn longest_key(&self) -> wz_session_core::limit_binding::Quota {
+        wz_session_core::limits::SessionLimits::defaults().max_keyexpr_bytes()
+    }
+    fn acquire_keyexpr(&self, _keyexpr: &str) -> Result<wz_capi_port::KeyHold, Refusal> {
+        Err(Refusal::NotBuilt)
+    }
     /// The script forgets each leg of the owner's gets, dropping its callback after letting go of
     /// its own lock; waiting, it returns once no call of them holds a share of a callback.
     unsafe fn attach_column(
@@ -816,36 +849,6 @@ impl SessionEngine for Script {
             if let Some(at) = walking.iter().position(|walk| *walk == mine) {
                 walking.swap_remove(at);
             }
-        }
-    }
-    fn cancel_gets_of(&self, owner: wz_capi_port::GetsOwner, wait: bool) {
-        // A cancellation made inside a hand-out of the owner's column waits for no call: a call of
-        // a get waits for the column this thread holds.
-        let held_here = self.walking.lock().unwrap().iter().any(|&(at, thread)| {
-            wz_capi_port::GetsOwner::of_place(at as *const u8) == owner
-                && thread == std::thread::current().id()
-        });
-        let wait = wait && !held_here;
-        self.cancels.lock().unwrap().push(wait);
-        let (forgotten, ending): (Vec<Arc<ReplyCallback>>, Vec<Weak<ReplyCallback>>) = {
-            let gets = self.gets.lock().unwrap();
-            let of_owner: Vec<&GetRecord> =
-                gets.iter().filter(|get| get.owner == Some(owner)).collect();
-            (
-                of_owner
-                    .iter()
-                    .flat_map(|get| get.legs.iter())
-                    .filter_map(|slot| slot.lock().unwrap().take())
-                    .collect(),
-                of_owner
-                    .iter()
-                    .map(|get| Weak::clone(&get.callback))
-                    .collect(),
-            )
-        };
-        drop(forgotten);
-        while wait && ending.iter().any(|callback| callback.strong_count() != 0) {
-            std::thread::sleep(Duration::from_millis(1));
         }
     }
 }

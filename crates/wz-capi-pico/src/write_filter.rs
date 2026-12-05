@@ -223,7 +223,7 @@ pub(crate) struct WriteFilter {
 
 impl WriteFilter {
     /// The engine's name of this filter, through which a get of the querier holding it is asked
-    /// ([`wz_capi_port::SessionEngine::get_through_filter`]).
+    /// ([`wz_capi_port::SessionApi::get_through_filter`]).
     #[cfg(feature = "query")]
     pub(crate) fn id(&self) -> FilterId {
         self.id

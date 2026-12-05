@@ -49,7 +49,7 @@ impl<'k> FilterMatch<'k> {
     }
 
     /// What a filter on `plane` counts on `keyexpr`, whatever the session's scope: a querier's
-    /// get the caller asks under `link` (`SessionEngine::get_through_filter`), and the answer of
+    /// get the caller asks under `link` (`wz_capi_port::SessionApi::get_through_filter`), and the answer of
     /// a filter link by link (`wz_capi_port::SessionApi::write_filter_links`).
     #[cfg(any(feature = "query", feature = "filter-links"))]
     pub(super) fn counting(plane: Plane, keyexpr: &'k str) -> Self {

@@ -1352,12 +1352,12 @@ fn a_session_that_joins_a_group_holds_a_transport() {
     let network = Arc::new(Network::default());
     let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
     assert!(
-        SessionEngine::has_transport(&*member),
+        wz_capi_port::SessionApi::has_transport(&*member),
         "its group is its transport"
     );
     SessionDrive::close(&*member);
     assert!(
-        !SessionEngine::has_transport(&*member),
+        !wz_capi_port::SessionApi::has_transport(&*member),
         "CONTROL: a closed session holds none"
     );
 }
@@ -4110,7 +4110,7 @@ mod woken {
         let base = stack.sent.lock().unwrap().len();
         let takes = member.takes.core.load(SeqCst);
         assert!(
-            SessionEngine::has_transport(&*member),
+            wz_capi_port::SessionApi::has_transport(&*member),
             "its group is its transport"
         );
         assert_eq!(
@@ -4138,7 +4138,7 @@ mod woken {
         );
         SessionDrive::close(&*member);
         assert!(
-            !SessionEngine::has_transport(&*member),
+            !wz_capi_port::SessionApi::has_transport(&*member),
             "a closed session holds none"
         );
     }

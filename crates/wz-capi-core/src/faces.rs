@@ -9883,7 +9883,7 @@ mod matching_aggregate_tests {
     #[cfg(feature = "query")]
     #[test]
     fn the_port_refuses_a_get_on_a_closed_session() {
-        use wz_capi_port::{Refusal, SessionEngine};
+        use wz_capi_port::Refusal;
         use wz_session_core::query_options::QueryOptions;
 
         let shared = SharedSession::new(
@@ -9902,7 +9902,7 @@ mod matching_aggregate_tests {
         let dropped = Arc::new(AtomicUsize::new(0));
         let ask = |shared: &SharedSession| {
             let gone = Dropped(Arc::clone(&dropped));
-            SessionEngine::get(
+            wz_capi_port::SessionApi::get(
                 shared,
                 wz_capi_port::GetAsk {
                     keyexpr: "wz/get/port",
@@ -13451,7 +13451,6 @@ mod face_up_order_tests {
     #[cfg(feature = "liveliness-get")]
     #[tokio::test]
     async fn the_registry_as_the_ports_engine_honours_a_set_of_links() {
-        use wz_capi_port::SessionEngine;
         use wz_runtime_tokio_test_support::establish_capability_pair_between;
         let near = establish_capability_pair_between(0x01, 0x02, false, false, |_| {}).await;
         let far = establish_capability_pair_between(0x03, 0x04, false, false, |_| {}).await;
@@ -13472,7 +13471,7 @@ mod face_up_order_tests {
 
         let asked = |links: LinkRestriction| {
             let callback = wz_capi_port::ReplyCallback::shared(|_view: &ReplyRef<'_>| {});
-            SessionEngine::get_on_link_set(
+            wz_capi_port::SessionApi::get_on_link_set(
                 engine,
                 wz_capi_port::GetAsk {
                     keyexpr: "wz/link/live",
@@ -14358,8 +14357,6 @@ mod sink_release_tests {
     #[cfg(all(feature = "query", feature = "queryable"))]
     #[test]
     fn an_undeclare_inside_a_queryable_callback_of_the_session_returns_at_once() {
-        use wz_capi_port::SessionEngine;
-
         let shared = session(0x12);
         let (entered, go, dropped) = (
             Arc::new(AtomicBool::new(false)),
@@ -14399,7 +14396,7 @@ mod sink_release_tests {
         .expect("an open session declares");
         let opts = wz_session_core::query_options::QueryOptions::get()
             .with_allowed_destination(Locality::SessionLocal);
-        SessionEngine::get(
+        wz_capi_port::SessionApi::get(
             &*shared,
             wz_capi_port::GetAsk {
                 keyexpr: "wz/inside/qbl",

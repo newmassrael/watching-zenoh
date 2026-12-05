@@ -1383,7 +1383,7 @@ impl core::fmt::Display for LinksNotHonoured {
 impl core::error::Error for LinksNotHonoured {}
 
 /// What a `zp_batch_*` call asks of every batch window of a session
-/// ([`SessionEngine::batch_all`]).
+/// ([`crate::SessionApi::batch_all`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BatchStep {
     /// Open a window (zenoh-pico `zp_batch_start`).
@@ -1394,7 +1394,7 @@ pub enum BatchStep {
     Stop,
 }
 
-/// What a write of a declared entity brings of its own ([`SessionEngine::publish_filtered`]).
+/// What a write of a declared entity brings of its own ([`crate::SessionApi::publish_filtered`]).
 #[derive(Clone, Copy)]
 pub enum FilteredWrite<'a> {
     /// Options of its own: the write goes the general way, sent and judged by them.

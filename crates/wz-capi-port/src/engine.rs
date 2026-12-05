@@ -166,7 +166,7 @@ pub trait Tickers: Send + Sync {
     }
 }
 
-/// What one get asks of the faces it reaches, whichever its kind ([`SessionEngine::get`]): the key
+/// What one get asks of the faces it reaches, whichever its kind ([`SessionApi::get`]): the key
 /// it asks on, how the wire names it, and the get's kind as data. Built by the door that asks it
 /// and carried whole by every engine's one issue of a get.
 #[derive(Clone, Copy)]
@@ -619,6 +619,202 @@ pub trait SessionApi: Send + Sync + 'static {
         let _ = row;
         None
     }
+
+    /// Publish `payload` on `keyexpr`, naming it on the wire as `wire` says, with `opts`. The
+    /// count of deliveries, or why nothing could have carried it.
+    fn publish_on_wire_all(
+        &self,
+        keyexpr: &str,
+        wire: &WireKey,
+        payload: &[u8],
+        opts: &PublishOptions,
+    ) -> Result<usize, FanoutError>;
+
+    /// Send a plain Put on `keyexpr`, which the session's declaration `mapping_id` names whole,
+    /// from `params`, to every link with no write filter asked: the plain way of an entity whose
+    /// writes no filter holds back, as zenoh-c's publisher's are. `None`, nothing sent, when the
+    /// put is not plain on this session (one of its own subscribers wants it, or a link stamps or
+    /// judges what it sends); the caller then sends it the general way
+    /// ([`Self::publish_on_wire_all`]), which answers what `Some` would have. The provided answer
+    /// is `None`, for an engine whose general way is its only one.
+    fn put_plain_declared(
+        &self,
+        _keyexpr: &str,
+        _mapping_id: wz_session_core::wire_id::ExprId,
+        _payload: &[u8],
+        _params: &PlainPutParams,
+    ) -> Option<Result<usize, FanoutError>> {
+        None
+    }
+
+    /// Whether some peer negotiated shared memory, so that a payload put into shared memory is
+    /// sent to someone as a descriptor. The provided answer is no, which is right for an engine
+    /// with none.
+    #[cfg(feature = "transport-shm")]
+    fn has_shm_peer(&self) -> bool {
+        false
+    }
+
+    /// [`Self::publish_on_wire_all`] for a payload that is a buffer of shared memory some owner of
+    /// a segment holds: a peer that negotiated shared memory is sent the buffer's descriptor and
+    /// any other the bytes it holds, and a subscriber of this session is handed the buffer. The
+    /// provided answer is the bytes, which is right for an engine with no shared memory.
+    #[cfg(feature = "transport-shm")]
+    fn publish_shm_on_wire_all(
+        &self,
+        keyexpr: &str,
+        wire: &WireKey,
+        payload: wz_session_core::extshm::ShmSendHandle,
+        opts: &PublishOptions,
+    ) -> Result<usize, FanoutError> {
+        self.publish_on_wire_all(keyexpr, wire, payload.bytes(), opts)
+    }
+
+    /// Send a plain Put through write filter `filter` on its entity's key, as the filter's record
+    /// keeps it and names it on the wire, sent from `params`.
+    fn put_plain_filtered(
+        &self,
+        filter: FilterId,
+        payload: &[u8],
+        params: &PlainPutParams,
+    ) -> FilteredPut;
+
+    /// Publish what an entity holding write filter `filter` writes: the one entry a declared
+    /// entity's put and delete go through. The filter's record keeps the entity's key and how the
+    /// wire names it, as the entity was declared with them ([`SessionEngine::declare_filtered`]), so the
+    /// caller keeps neither. Nothing is sent when the filter holds the write back
+    /// (`Suppressed`, answered as a success as zenoh-pico answers it), nor for a filter the
+    /// engine holds no more (`Suppressed` too: its entity is gone). A write with options of its
+    /// own (`FilteredWrite::Options`) goes the general way. A bare one brings nothing of its own
+    /// but how it rides (`FilteredWrite::Bare`): it goes the plain way its filter's row keeps
+    /// ([`SessionApi::keep_write_filter_plain`]), or is answered `NotPlain`, nothing sent, for the
+    /// caller to send it again with the options it is sent with the general way.
+    fn publish_filtered(
+        &self,
+        filter: FilterId,
+        payload: &[u8],
+        write: FilteredWrite<'_>,
+    ) -> FilteredPut;
+
+    /// Whether the session has a transport to carry a batch window: a face, or a listener that
+    /// takes one. This is zenoh-pico's `_z_transport_get_common` being non-NULL, which its three
+    /// `zp_batch_*` answer `_Z_ERR_TRANSPORT_NOT_AVAILABLE` for when it is not (a client whose
+    /// link is gone, until it reconnects). The provided answer is `true`, for an engine with no
+    /// notion of a session without a transport.
+    fn has_transport(&self) -> bool {
+        true
+    }
+
+    /// Take `step` on the batch window of each of the session's links (zenoh-pico's
+    /// `zp_batch_start`, `zp_batch_flush` and `zp_batch_stop`): how many windows took it. One
+    /// walk of the links for the three steps.
+    fn batch_all(&self, step: BatchStep) -> usize;
+
+    /// Ask the get `ask` names, of either kind, by one issue: one leg per peer the engine reaches;
+    /// for a query, one to the session's own queryables where its options admit them; for the
+    /// liveliness tokens, each leg ended by its peer's DeclFinal, its timeout or the loss of its
+    /// link, and its replies token declarations under the token's key, a get its timeout ended told
+    /// as it says. `callback` is the get's one [`ReplyCallback`], which every leg hands its replies
+    /// to: the engine drops it once, when the get is over, which is once its last leg ended and its
+    /// issue returned, or within this call for a get that reached nobody or was refused; a get is
+    /// over exactly when its callback is dropped. An engine that holds a callback per leg (a query
+    /// asked of each face apart) counts its legs itself, as what holds the one. `token`, when the
+    /// get can be cancelled, is what cancels it: the engine registers the get's fan on it before
+    /// the get's first leg is asked, keeps the fan with the get's own record, and lets it go after
+    /// the callback, so the token's cancel returns once the callback is dropped. A token whose
+    /// cancel started already refuses the get ([`Refusal::Cancelled`]), nothing asked.
+    ///
+    /// The number of legs issued, `0` for a get that reached nobody (its destination admits
+    /// nobody, or no link is up), which is over at once. A refused get issued no leg and sent
+    /// nothing, and answers why: the session is closed; a peer or queryable it had to ask found no
+    /// room in the table that holds the session's pending gets ([`Refusal::TableFull`]; where some
+    /// found room, the legs that found it are issued); a query states what this engine does not
+    /// carry out ([`Refusal::NotHonoured`]: a set of links, or the one node it is addressed to,
+    /// which asked of every link would widen it); or the engine has no requesting end of the get's
+    /// kind in this build ([`Refusal::NotBuilt`], the provided answer). A get whose request no link
+    /// took, where a link was up to send it on, issued no leg either: its legs were ended at once,
+    /// and it answers [`Refusal::Unavailable`], or [`Refusal::ExceedsCapacity`] for a request
+    /// larger than the session sends.
+    fn get(
+        &self,
+        ask: GetAsk<'_, '_>,
+        token: Option<TokenRef>,
+        callback: <Self::Callbacks as wz_session_core::callbacks::AbiCallbacks>::Reply,
+    ) -> Result<usize, Refusal> {
+        let _ = (ask, token, callback);
+        Err(Refusal::NotBuilt)
+    }
+
+    /// [`Self::get`] for a querier, whose write filter `filter` decides the links its get is asked
+    /// on as the session's `write-filter-scope` decides them for its writes: under `link`, only
+    /// the faces and groups whose peers declared a queryable the filter counts, and a group whose
+    /// members declare nothing. The provided answer is [`Self::get`] on every link the get may
+    /// use, which is what `session` and `off` ask, for an engine that reads no scope.
+    fn get_through_filter(
+        &self,
+        filter: FilterId,
+        ask: GetAsk<'_, '_>,
+        token: Option<TokenRef>,
+        callback: <Self::Callbacks as wz_session_core::callbacks::AbiCallbacks>::Reply,
+    ) -> Result<usize, Refusal> {
+        let _ = filter;
+        self.get(ask, token, callback)
+    }
+
+    /// Whether this engine tells each get's callback how its get ended
+    /// ([`ReplyCallback::note_end`]): answered, timed out, cancelled or closed, as it retires the
+    /// get. The provided answer is no, for an engine that keeps no end of a get apart from the
+    /// drop of its callback.
+    fn tells_get_ends(&self) -> bool {
+        false
+    }
+
+    /// End every get `owner` asked ([`ReplyCallback::of_owner`]) that is still in flight, as a
+    /// cancellation of each does: no reply of it is handed after, and each ends once, its callback
+    /// let go of with the tag it kept. With `wait`, returns only once no call of them runs, as an
+    /// undeclaration does; without, a call that runs ends them as it ends, for an owner that
+    /// cancels from inside one of its own calls, which holds what another call of them waits for.
+    /// A walk of the session's pending gets, made at an owner's undeclaration, which is rare. The
+    /// provided answer ends none: an engine that finds no get by its owner lets each run to its
+    /// end, which its owner reads closing.
+    fn cancel_gets_of(&self, owner: crate::GetsOwner, wait: bool) {
+        let _ = (owner, wait);
+    }
+
+    /// [`Self::get`] of a query whose VALUE is a buffer of shared memory some owner of a
+    /// segment holds, as upstream's `get(..).payload(shm_buf)`: a peer that negotiated shared
+    /// memory is sent the buffer's descriptor, any other its bytes, and a queryable of this
+    /// session is handed the buffer. The value is `value` under the encoding `opts` name, and not
+    /// `opts`' payload. The provided answer asks with the bytes, which is right for an engine with
+    /// no shared memory, and is what [`Self::publish_shm_on_wire_all`]'s is for a publication.
+    #[cfg(feature = "transport-shm")]
+    fn get_shm_on_wire(
+        &self,
+        keyexpr: &str,
+        wire: &WireKey,
+        opts: &QueryOptionsOf<'_>,
+        value: wz_session_core::extshm::ShmSendHandle,
+        token: Option<TokenRef>,
+        callback: <Self::Callbacks as wz_session_core::callbacks::AbiCallbacks>::Reply,
+    ) -> Result<usize, Refusal> {
+        let opts = opts.clone().with_payload_lent(value.bytes());
+        let of = GetOf::Query(&opts);
+        self.get(GetAsk { keyexpr, wire, of }, token, callback)
+    }
+
+    /// [`Self::get`] limited to the links of `links`: asked of the nodes behind those links only. A
+    /// set the engine cannot honour is refused as that statement ([`Refusal::NotHonoured`]), no leg
+    /// is issued and `callback` is dropped.
+    fn get_on_link_set(
+        &self,
+        ask: GetAsk<'_, '_>,
+        links: LinkRestriction,
+        token: Option<TokenRef>,
+        callback: <Self::Callbacks as wz_session_core::callbacks::AbiCallbacks>::Reply,
+    ) -> Result<usize, Refusal> {
+        LinksNotHonoured::unless_unrestricted(links)?;
+        self.get(ask, token, callback)
+    }
 }
 
 /// The operations a C ABI's client surface makes on one session, whatever engine runs it.
@@ -840,56 +1036,6 @@ pub trait SessionEngine:
     /// condition under which a peer-mode session sends Interests at all.
     fn has_router_peer(&self) -> bool;
 
-    /// Publish `payload` on `keyexpr`, naming it on the wire as `wire` says, with `opts`. The
-    /// count of deliveries, or why nothing could have carried it.
-    fn publish_on_wire_all(
-        &self,
-        keyexpr: &str,
-        wire: &WireKey,
-        payload: &[u8],
-        opts: &PublishOptions,
-    ) -> Result<usize, FanoutError>;
-
-    /// Send a plain Put on `keyexpr`, which the session's declaration `mapping_id` names whole,
-    /// from `params`, to every link with no write filter asked: the plain way of an entity whose
-    /// writes no filter holds back, as zenoh-c's publisher's are. `None`, nothing sent, when the
-    /// put is not plain on this session (one of its own subscribers wants it, or a link stamps or
-    /// judges what it sends); the caller then sends it the general way
-    /// ([`Self::publish_on_wire_all`]), which answers what `Some` would have. The provided answer
-    /// is `None`, for an engine whose general way is its only one.
-    fn put_plain_declared(
-        &self,
-        _keyexpr: &str,
-        _mapping_id: wz_session_core::wire_id::ExprId,
-        _payload: &[u8],
-        _params: &PlainPutParams,
-    ) -> Option<Result<usize, FanoutError>> {
-        None
-    }
-
-    /// Whether some peer negotiated shared memory, so that a payload put into shared memory is
-    /// sent to someone as a descriptor. The provided answer is no, which is right for an engine
-    /// with none.
-    #[cfg(feature = "transport-shm")]
-    fn has_shm_peer(&self) -> bool {
-        false
-    }
-
-    /// [`Self::publish_on_wire_all`] for a payload that is a buffer of shared memory some owner of
-    /// a segment holds: a peer that negotiated shared memory is sent the buffer's descriptor and
-    /// any other the bytes it holds, and a subscriber of this session is handed the buffer. The
-    /// provided answer is the bytes, which is right for an engine with no shared memory.
-    #[cfg(feature = "transport-shm")]
-    fn publish_shm_on_wire_all(
-        &self,
-        keyexpr: &str,
-        wire: &WireKey,
-        payload: wz_session_core::extshm::ShmSendHandle,
-        opts: &PublishOptions,
-    ) -> Result<usize, FanoutError> {
-        self.publish_on_wire_all(keyexpr, wire, payload.bytes(), opts)
-    }
-
     /// Declare the entity `request` names on its own key, in one body for every kind: the key's
     /// own declaration first, whole or up to its non-wild prefix as the request states (none for
     /// an empty prefix, and the caller's own when its key is that declaration already), then the
@@ -1026,46 +1172,6 @@ pub trait SessionEngine:
         None
     }
 
-    /// Send a plain Put through write filter `filter` on its entity's key, as the filter's record
-    /// keeps it and names it on the wire, sent from `params`.
-    fn put_plain_filtered(
-        &self,
-        filter: FilterId,
-        payload: &[u8],
-        params: &PlainPutParams,
-    ) -> FilteredPut;
-
-    /// Publish what an entity holding write filter `filter` writes: the one entry a declared
-    /// entity's put and delete go through. The filter's record keeps the entity's key and how the
-    /// wire names it, as the entity was declared with them ([`Self::declare_filtered`]), so the
-    /// caller keeps neither. Nothing is sent when the filter holds the write back
-    /// (`Suppressed`, answered as a success as zenoh-pico answers it), nor for a filter the
-    /// engine holds no more (`Suppressed` too: its entity is gone). A write with options of its
-    /// own (`FilteredWrite::Options`) goes the general way. A bare one brings nothing of its own
-    /// but how it rides (`FilteredWrite::Bare`): it goes the plain way its filter's row keeps
-    /// ([`SessionApi::keep_write_filter_plain`]), or is answered `NotPlain`, nothing sent, for the
-    /// caller to send it again with the options it is sent with the general way.
-    fn publish_filtered(
-        &self,
-        filter: FilterId,
-        payload: &[u8],
-        write: FilteredWrite<'_>,
-    ) -> FilteredPut;
-
-    /// Whether the session has a transport to carry a batch window: a face, or a listener that
-    /// takes one. This is zenoh-pico's `_z_transport_get_common` being non-NULL, which its three
-    /// `zp_batch_*` answer `_Z_ERR_TRANSPORT_NOT_AVAILABLE` for when it is not (a client whose
-    /// link is gone, until it reconnects). The provided answer is `true`, for an engine with no
-    /// notion of a session without a transport.
-    fn has_transport(&self) -> bool {
-        true
-    }
-
-    /// Take `step` on the batch window of each of the session's links (zenoh-pico's
-    /// `zp_batch_start`, `zp_batch_flush` and `zp_batch_stop`): how many windows took it. One
-    /// walk of the links for the three steps.
-    fn batch_all(&self, step: BatchStep) -> usize;
-
     /// Answer the query `row` names with what `write` writes into a responder of it, built as
     /// its callback's is (the replies its parameters accept, its QoS, and `query_key`, the query's
     /// own key, which the caller holds), on the route it came in on: inside the query's callback on
@@ -1120,77 +1226,6 @@ pub trait SessionEngine:
     fn release_query(&self, row: QueryRow) {
         let _ = row;
     }
-    /// Ask the get `ask` names, of either kind, by one issue: one leg per peer the engine reaches;
-    /// for a query, one to the session's own queryables where its options admit them; for the
-    /// liveliness tokens, each leg ended by its peer's DeclFinal, its timeout or the loss of its
-    /// link, and its replies token declarations under the token's key, a get its timeout ended told
-    /// as it says. `callback` is the get's one [`ReplyCallback`], which every leg hands its replies
-    /// to: the engine drops it once, when the get is over, which is once its last leg ended and its
-    /// issue returned, or within this call for a get that reached nobody or was refused; a get is
-    /// over exactly when its callback is dropped. An engine that holds a callback per leg (a query
-    /// asked of each face apart) counts its legs itself, as what holds the one. `token`, when the
-    /// get can be cancelled, is what cancels it: the engine registers the get's fan on it before
-    /// the get's first leg is asked, keeps the fan with the get's own record, and lets it go after
-    /// the callback, so the token's cancel returns once the callback is dropped. A token whose
-    /// cancel started already refuses the get ([`Refusal::Cancelled`]), nothing asked.
-    ///
-    /// The number of legs issued, `0` for a get that reached nobody (its destination admits
-    /// nobody, or no link is up), which is over at once. A refused get issued no leg and sent
-    /// nothing, and answers why: the session is closed; a peer or queryable it had to ask found no
-    /// room in the table that holds the session's pending gets ([`Refusal::TableFull`]; where some
-    /// found room, the legs that found it are issued); a query states what this engine does not
-    /// carry out ([`Refusal::NotHonoured`]: a set of links, or the one node it is addressed to,
-    /// which asked of every link would widen it); or the engine has no requesting end of the get's
-    /// kind in this build ([`Refusal::NotBuilt`], the provided answer). A get whose request no link
-    /// took, where a link was up to send it on, issued no leg either: its legs were ended at once,
-    /// and it answers [`Refusal::Unavailable`], or [`Refusal::ExceedsCapacity`] for a request
-    /// larger than the session sends.
-    fn get(
-        &self,
-        ask: GetAsk<'_, '_>,
-        token: Option<TokenRef>,
-        callback: <Self::Callbacks as wz_session_core::callbacks::AbiCallbacks>::Reply,
-    ) -> Result<usize, Refusal> {
-        let _ = (ask, token, callback);
-        Err(Refusal::NotBuilt)
-    }
-
-    /// [`Self::get`] for a querier, whose write filter `filter` decides the links its get is asked
-    /// on as the session's `write-filter-scope` decides them for its writes: under `link`, only
-    /// the faces and groups whose peers declared a queryable the filter counts, and a group whose
-    /// members declare nothing. The provided answer is [`Self::get`] on every link the get may
-    /// use, which is what `session` and `off` ask, for an engine that reads no scope.
-    fn get_through_filter(
-        &self,
-        filter: FilterId,
-        ask: GetAsk<'_, '_>,
-        token: Option<TokenRef>,
-        callback: <Self::Callbacks as wz_session_core::callbacks::AbiCallbacks>::Reply,
-    ) -> Result<usize, Refusal> {
-        let _ = filter;
-        self.get(ask, token, callback)
-    }
-
-    /// Whether this engine tells each get's callback how its get ended
-    /// ([`ReplyCallback::note_end`]): answered, timed out, cancelled or closed, as it retires the
-    /// get. The provided answer is no, for an engine that keeps no end of a get apart from the
-    /// drop of its callback.
-    fn tells_get_ends(&self) -> bool {
-        false
-    }
-
-    /// End every get `owner` asked ([`ReplyCallback::of_owner`]) that is still in flight, as a
-    /// cancellation of each does: no reply of it is handed after, and each ends once, its callback
-    /// let go of with the tag it kept. With `wait`, returns only once no call of them runs, as an
-    /// undeclaration does; without, a call that runs ends them as it ends, for an owner that
-    /// cancels from inside one of its own calls, which holds what another call of them waits for.
-    /// A walk of the session's pending gets, made at an owner's undeclaration, which is rare. The
-    /// provided answer ends none: an engine that finds no get by its owner lets each run to its
-    /// end, which its owner reads closing.
-    fn cancel_gets_of(&self, owner: crate::GetsOwner, wait: bool) {
-        let _ = (owner, wait);
-    }
-
     /// Hold `column` as the machine of the subscriber `row` names: from here every entry of the
     /// subscriber, its side subscriptions, its tokens, its gets (found by the column's place,
     /// their owner) and its jobs is walked through it under the lock the engine serializes the
@@ -1227,27 +1262,6 @@ pub trait SessionEngine:
         let _ = (row, entry);
     }
 
-    /// [`Self::get`] of a query whose VALUE is a buffer of shared memory some owner of a
-    /// segment holds, as upstream's `get(..).payload(shm_buf)`: a peer that negotiated shared
-    /// memory is sent the buffer's descriptor, any other its bytes, and a queryable of this
-    /// session is handed the buffer. The value is `value` under the encoding `opts` name, and not
-    /// `opts`' payload. The provided answer asks with the bytes, which is right for an engine with
-    /// no shared memory, and is what [`Self::publish_shm_on_wire_all`]'s is for a publication.
-    #[cfg(feature = "transport-shm")]
-    fn get_shm_on_wire(
-        &self,
-        keyexpr: &str,
-        wire: &WireKey,
-        opts: &QueryOptionsOf<'_>,
-        value: wz_session_core::extshm::ShmSendHandle,
-        token: Option<TokenRef>,
-        callback: <Self::Callbacks as wz_session_core::callbacks::AbiCallbacks>::Reply,
-    ) -> Result<usize, Refusal> {
-        let opts = opts.clone().with_payload_lent(value.bytes());
-        let of = GetOf::Query(&opts);
-        self.get(GetAsk { keyexpr, wire, of }, token, callback)
-    }
-
     // The operations below state a set of links (policy `entity-link-restriction`), which each
     // engine decides: the provided answers are those of an engine that does not number its links,
     // which refuses a set by name ([`LinksNotHonoured`]) and makes the call of its no-set twin for
@@ -1267,20 +1281,6 @@ pub trait SessionEngine:
     ) -> Result<KeyHold, Refusal> {
         LinksNotHonoured::unless_unrestricted(links)?;
         self.acquire_keyexpr(keyexpr)
-    }
-
-    /// [`Self::get`] limited to the links of `links`: asked of the nodes behind those links only. A
-    /// set the engine cannot honour is refused as that statement ([`Refusal::NotHonoured`]), no leg
-    /// is issued and `callback` is dropped.
-    fn get_on_link_set(
-        &self,
-        ask: GetAsk<'_, '_>,
-        links: LinkRestriction,
-        token: Option<TokenRef>,
-        callback: <Self::Callbacks as wz_session_core::callbacks::AbiCallbacks>::Reply,
-    ) -> Result<usize, Refusal> {
-        LinksNotHonoured::unless_unrestricted(links)?;
-        self.get(ask, token, callback)
     }
 }
 

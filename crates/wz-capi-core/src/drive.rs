@@ -7181,7 +7181,7 @@ mod tests {
         });
         let mut opts = wz_session_core::query_options::QueryOptions::get();
         opts.allowed_destination = wz_session_core::locality::Locality::Any;
-        let asked = wz_capi_port::SessionEngine::get(
+        let asked = wz_capi_port::SessionApi::get(
             &*state.shared,
             wz_capi_port::GetAsk {
                 keyexpr: "demo/close/kept",
@@ -7262,7 +7262,7 @@ mod tests {
             });
             let mut opts = wz_session_core::query_options::QueryOptions::get();
             opts.allowed_destination = wz_session_core::locality::Locality::Any;
-            wz_capi_port::SessionEngine::get(
+            wz_capi_port::SessionApi::get(
                 &*state.shared,
                 wz_capi_port::GetAsk {
                     keyexpr: "demo/bound/kept",
@@ -7366,7 +7366,7 @@ mod tests {
         let ask = |state: &SessionState| {
             let mut opts = wz_session_core::query_options::QueryOptions::get();
             opts.allowed_destination = wz_session_core::locality::Locality::Remote;
-            wz_capi_port::SessionEngine::get(
+            wz_capi_port::SessionApi::get(
                 &*state.shared,
                 wz_capi_port::GetAsk {
                     keyexpr: "demo/unbound",
@@ -7472,7 +7472,7 @@ mod tests {
         let (state, opts) = (&state, &opts);
         std::thread::scope(|scope| {
             let asking = scope.spawn(move || {
-                wz_capi_port::SessionEngine::get(
+                wz_capi_port::SessionApi::get(
                     &*state.shared,
                     wz_capi_port::GetAsk {
                         keyexpr: "demo/close/g",

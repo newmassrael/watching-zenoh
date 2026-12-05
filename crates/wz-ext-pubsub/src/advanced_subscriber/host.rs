@@ -29,7 +29,7 @@
 //!
 //! Dropping the handle retracts the entities in the order the tokio runtime's does, and in the
 //! middle of them ends the gets in flight, every one the engine holds of this subscriber
-//! ([`SessionEngine::cancel_gets_of`]), so that nothing arriving afterwards reaches the
+//! ([`wz_capi_port::SessionApi::cancel_gets_of`]), so that nothing arriving afterwards reaches the
 //! application's callback, which the application may free the moment the handle is dropped. A
 //! cancelled get's callback is dropped by the engine, and a dropped callback is a get's end for
 //! any reason, so the subscription is retracted first: a get that ends after it walks a column the
@@ -1513,7 +1513,7 @@ fn get_options<'a, E: SubscriberHost>(
 /// its column owns, and carries `finish` as its tag ([`Finish::tag`]): the engine keeps both in its row of the get and hands the tag back at the
 /// get's end, within the call for a get it refused or that reached nobody, so the subscriber keeps
 /// no record of the get and the teardown finds it by the subscriber
-/// ([`SessionEngine::cancel_gets_of`]).
+/// ([`wz_capi_port::SessionApi::cancel_gets_of`]).
 fn issue_get<E: SubscriberHost>(
     shared: &Shared<E>,
     keyexpr: &str,

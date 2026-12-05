@@ -704,6 +704,167 @@ impl wz_capi_port::SessionApi for RouterState {
         #[cfg(feature = "advanced")]
         crate::column::join_detached(core::ptr::from_ref(self).cast(), self);
     }
+
+    fn publish_on_wire_all(
+        &self,
+        keyexpr: &str,
+        _wire: &WireKey,
+        payload: &[u8],
+        opts: &PublishOptions,
+    ) -> Result<usize, FanoutError> {
+        // The router writes to its faces by its own tables: it numbers no link, offers no frame
+        // without waiting and reserves none, so a publish that states a set of links, a retry or
+        // the all-or-none form is refused by name, before anything is sent.
+        StatementNotHonoured::of_publish(opts)?;
+        self.forwarder
+            .publish_with(keyexpr, payload, opts)
+            .map(|()| payload.len())
+            .map_err(|_| FanoutError::ExceedsCapacity)
+    }
+
+    #[cfg(feature = "transport-shm")]
+    fn has_shm_peer(&self) -> bool {
+        RouterState::has_shm_peer(self)
+    }
+
+    #[cfg(feature = "transport-shm")]
+    fn publish_shm_on_wire_all(
+        &self,
+        keyexpr: &str,
+        _wire: &WireKey,
+        payload: wz_session_core::extshm::ShmSendHandle,
+        opts: &PublishOptions,
+    ) -> Result<usize, FanoutError> {
+        StatementNotHonoured::of_publish(opts)?;
+        let size = payload.bytes().len();
+        self.publish_shm(keyexpr, payload, opts)
+            .map(|()| size)
+            .map_err(|_| FanoutError::ExceedsCapacity)
+    }
+
+    fn put_plain_filtered(
+        &self,
+        _filter: FilterId,
+        _payload: &[u8],
+        _params: &PlainPutParams,
+    ) -> FilteredPut {
+        // The caller takes the general publish, which is the node's.
+        FilteredPut::NotPlain
+    }
+
+    fn publish_filtered(
+        &self,
+        filter: FilterId,
+        payload: &[u8],
+        write: FilteredWrite<'_>,
+    ) -> FilteredPut {
+        // The node's filters hold nothing back; a bare write is answered for the caller to send
+        // the general way. A write goes on the key its filter's record keeps, as it names it; a
+        // filter gone has no entity to write for.
+        let FilteredWrite::Options(opts) = write else {
+            return FilteredPut::NotPlain;
+        };
+        match self.engine.filter_wire(filter) {
+            Some((keyexpr, wire)) => {
+                FilteredPut::Sent(self.publish_on_wire_all(&keyexpr, &wire, payload, opts))
+            }
+            None => FilteredPut::Suppressed,
+        }
+    }
+
+    fn batch_all(&self, _step: BatchStep) -> usize {
+        0
+    }
+
+    // A query by one leg of the node's own face, the liveliness tokens by another.
+    fn get(
+        &self,
+        ask: wz_capi_port::GetAsk<'_, '_>,
+        token: Option<TokenRef>,
+        callback: ReplyCallback,
+    ) -> Result<usize, Refusal> {
+        // A closed node asks nothing, as upstream's query on a session whose primitives are gone
+        // fails (`zenoh/src/api/session.rs` @ `let primitives = state.primitives()?;`).
+        if RouterState::is_closed(self) {
+            return Err(Refusal::Closed);
+        }
+        // The get's fan, registered on its token before any leg is asked, as upstream's session
+        // registers a query's cancellation before it sends it, and held by the get's callback,
+        // which is all the node keeps of a get.
+        let token_fan = wz_capi_port::cancellation::fan_on(token, crate::fan_undo::canceller())?;
+        let fan = token_fan.as_deref();
+        match ask.of {
+            wz_capi_port::GetOf::Query(opts) => {
+                // An owner's get is given a fan of its own, which its owner's undeclaration
+                // cancels.
+                let (own, callback) = crate::fan_undo::owned_get(fan, callback);
+                let callback = crate::fan_undo::holding_fan(token_fan.clone(), callback);
+                self.query_get(ask.keyexpr, opts, own.as_deref().or(fan), callback)
+            }
+            #[cfg(feature = "liveliness-get")]
+            wz_capi_port::GetOf::Tokens { .. } => {
+                let callback = crate::fan_undo::holding_fan(token_fan.clone(), callback);
+                self.tokens_get(ask.keyexpr, fan, callback)
+            }
+            #[cfg(not(feature = "liveliness-get"))]
+            wz_capi_port::GetOf::Tokens { .. } => Err(Refusal::NotBuilt),
+        }
+    }
+
+    // The fans the owner's gets were given ([`crate::fan_undo::owned_get`]), cancelled.
+    fn cancel_gets_of(&self, owner: wz_capi_port::GetsOwner, wait: bool) {
+        crate::fan_undo::cancel_owned(owner, wait, self);
+    }
+
+    #[cfg(feature = "transport-shm")]
+    fn get_shm_on_wire(
+        &self,
+        keyexpr: &str,
+        _wire: &WireKey,
+        opts: &QueryOptionsOf<'_>,
+        value: wz_session_core::extshm::ShmSendHandle,
+        token: Option<TokenRef>,
+        callback: ReplyCallback,
+    ) -> Result<usize, Refusal> {
+        // Refused on a closed node, and when it states what the router does not read, as a
+        // query's `get` is.
+        if RouterState::is_closed(self) {
+            return Err(Refusal::Closed);
+        }
+        StatementNotHonoured::of_query(opts)?;
+        // Registered on its token, and given a fan of its own when it is an owner's, as a query's
+        // `get` is.
+        let token_fan = wz_capi_port::cancellation::fan_on(token, crate::fan_undo::canceller())?;
+        let fan = token_fan.as_deref();
+        let (own, callback) = crate::fan_undo::owned_get(fan, callback);
+        let callback = crate::fan_undo::holding_fan(token_fan.clone(), callback);
+        let fan = own.as_deref().or(fan);
+        // The node keeps the query's options past the call: the slots the caller lent are copied.
+        let opts = &opts.to_owned_options();
+        // One leg, as a query's `get`'s, holding a count of the get's callback as it does: the
+        // node's own face asks, with the chunk as the value, and the router sends its descriptor
+        // to a face that negotiated shared memory and its bytes to any other
+        // (`RouterState::get_numbered_shm`).
+        let callback = Arc::new(callback);
+        let leg = Arc::clone(&callback);
+        let deliveries = self.engine.deliveries;
+        let id = self
+            .get_numbered_shm(
+                keyexpr,
+                opts,
+                value,
+                None,
+                Box::new(move |view| deliveries.within(|| leg.call(view))),
+                Box::new(|| {}),
+            )
+            // The node fails to ask a query its codec cannot build, or a chunk it cannot send.
+            .map_err(|_| Refusal::ExceedsCapacity)?;
+        if let Some(fan) = fan {
+            let face = Arc::clone(&self.liveliness);
+            crate::fan_undo::record(fan, Box::new(move || face.cancel_query(id)));
+        }
+        Ok(1)
+    }
 }
 
 impl SessionEngine for RouterState {
@@ -796,43 +957,6 @@ impl SessionEngine for RouterState {
             .any(|face| face.whatami == 0)
     }
 
-    fn publish_on_wire_all(
-        &self,
-        keyexpr: &str,
-        _wire: &WireKey,
-        payload: &[u8],
-        opts: &PublishOptions,
-    ) -> Result<usize, FanoutError> {
-        // The router writes to its faces by its own tables: it numbers no link, offers no frame
-        // without waiting and reserves none, so a publish that states a set of links, a retry or
-        // the all-or-none form is refused by name, before anything is sent.
-        StatementNotHonoured::of_publish(opts)?;
-        self.forwarder
-            .publish_with(keyexpr, payload, opts)
-            .map(|()| payload.len())
-            .map_err(|_| FanoutError::ExceedsCapacity)
-    }
-
-    #[cfg(feature = "transport-shm")]
-    fn has_shm_peer(&self) -> bool {
-        RouterState::has_shm_peer(self)
-    }
-
-    #[cfg(feature = "transport-shm")]
-    fn publish_shm_on_wire_all(
-        &self,
-        keyexpr: &str,
-        _wire: &WireKey,
-        payload: wz_session_core::extshm::ShmSendHandle,
-        opts: &PublishOptions,
-    ) -> Result<usize, FanoutError> {
-        StatementNotHonoured::of_publish(opts)?;
-        let size = payload.bytes().len();
-        self.publish_shm(keyexpr, payload, opts)
-            .map(|()| size)
-            .map_err(|_| FanoutError::ExceedsCapacity)
-    }
-
     // The entry is the one the id its box keeps names, found by it as every other look does: an
     // entity's, or a filter's, whose key its record keeps whole.
     unsafe fn key_of_loan(
@@ -856,40 +980,6 @@ impl SessionEngine for RouterState {
     fn acquire_keyexpr(&self, _keyexpr: &str) -> Result<wz_capi_port::KeyHold, Refusal> {
         // A node names every key whole: there is no alias to hold.
         Err(Refusal::NotBuilt)
-    }
-
-    fn put_plain_filtered(
-        &self,
-        _filter: FilterId,
-        _payload: &[u8],
-        _params: &PlainPutParams,
-    ) -> FilteredPut {
-        // The caller takes the general publish, which is the node's.
-        FilteredPut::NotPlain
-    }
-
-    fn publish_filtered(
-        &self,
-        filter: FilterId,
-        payload: &[u8],
-        write: FilteredWrite<'_>,
-    ) -> FilteredPut {
-        // The node's filters hold nothing back; a bare write is answered for the caller to send
-        // the general way. A write goes on the key its filter's record keeps, as it names it; a
-        // filter gone has no entity to write for.
-        let FilteredWrite::Options(opts) = write else {
-            return FilteredPut::NotPlain;
-        };
-        match self.engine.filter_wire(filter) {
-            Some((keyexpr, wire)) => {
-                FilteredPut::Sent(self.publish_on_wire_all(&keyexpr, &wire, payload, opts))
-            }
-            None => FilteredPut::Suppressed,
-        }
-    }
-
-    fn batch_all(&self, _step: BatchStep) -> usize {
-        0
     }
 
     // A reply by the row of a call goes into the responder the forwarder lent the call; one by a
@@ -926,41 +1016,6 @@ impl SessionEngine for RouterState {
 
     fn release_query(&self, row: QueryRow) {
         self.engine.kept.release(row);
-    }
-
-    // A query by one leg of the node's own face, the liveliness tokens by another.
-    fn get(
-        &self,
-        ask: wz_capi_port::GetAsk<'_, '_>,
-        token: Option<TokenRef>,
-        callback: ReplyCallback,
-    ) -> Result<usize, Refusal> {
-        // A closed node asks nothing, as upstream's query on a session whose primitives are gone
-        // fails (`zenoh/src/api/session.rs` @ `let primitives = state.primitives()?;`).
-        if RouterState::is_closed(self) {
-            return Err(Refusal::Closed);
-        }
-        // The get's fan, registered on its token before any leg is asked, as upstream's session
-        // registers a query's cancellation before it sends it, and held by the get's callback,
-        // which is all the node keeps of a get.
-        let token_fan = wz_capi_port::cancellation::fan_on(token, crate::fan_undo::canceller())?;
-        let fan = token_fan.as_deref();
-        match ask.of {
-            wz_capi_port::GetOf::Query(opts) => {
-                // An owner's get is given a fan of its own, which its owner's undeclaration
-                // cancels.
-                let (own, callback) = crate::fan_undo::owned_get(fan, callback);
-                let callback = crate::fan_undo::holding_fan(token_fan.clone(), callback);
-                self.query_get(ask.keyexpr, opts, own.as_deref().or(fan), callback)
-            }
-            #[cfg(feature = "liveliness-get")]
-            wz_capi_port::GetOf::Tokens { .. } => {
-                let callback = crate::fan_undo::holding_fan(token_fan.clone(), callback);
-                self.tokens_get(ask.keyexpr, fan, callback)
-            }
-            #[cfg(not(feature = "liveliness-get"))]
-            wz_capi_port::GetOf::Tokens { .. } => Err(Refusal::NotBuilt),
-        }
     }
 
     // A column of the process's table, walked under its own lock and let go of with the
@@ -1006,61 +1061,6 @@ impl SessionEngine for RouterState {
         crate::column::walk(core::ptr::from_ref(self).cast(), row, entry, || {
             SessionEngine::now_ms(self)
         });
-    }
-
-    // The fans the owner's gets were given ([`crate::fan_undo::owned_get`]), cancelled.
-    fn cancel_gets_of(&self, owner: wz_capi_port::GetsOwner, wait: bool) {
-        crate::fan_undo::cancel_owned(owner, wait, self);
-    }
-
-    #[cfg(feature = "transport-shm")]
-    fn get_shm_on_wire(
-        &self,
-        keyexpr: &str,
-        _wire: &WireKey,
-        opts: &QueryOptionsOf<'_>,
-        value: wz_session_core::extshm::ShmSendHandle,
-        token: Option<TokenRef>,
-        callback: ReplyCallback,
-    ) -> Result<usize, Refusal> {
-        // Refused on a closed node, and when it states what the router does not read, as a
-        // query's `get` is.
-        if RouterState::is_closed(self) {
-            return Err(Refusal::Closed);
-        }
-        StatementNotHonoured::of_query(opts)?;
-        // Registered on its token, and given a fan of its own when it is an owner's, as a query's
-        // `get` is.
-        let token_fan = wz_capi_port::cancellation::fan_on(token, crate::fan_undo::canceller())?;
-        let fan = token_fan.as_deref();
-        let (own, callback) = crate::fan_undo::owned_get(fan, callback);
-        let callback = crate::fan_undo::holding_fan(token_fan.clone(), callback);
-        let fan = own.as_deref().or(fan);
-        // The node keeps the query's options past the call: the slots the caller lent are copied.
-        let opts = &opts.to_owned_options();
-        // One leg, as a query's `get`'s, holding a count of the get's callback as it does: the
-        // node's own face asks, with the chunk as the value, and the router sends its descriptor
-        // to a face that negotiated shared memory and its bytes to any other
-        // (`RouterState::get_numbered_shm`).
-        let callback = Arc::new(callback);
-        let leg = Arc::clone(&callback);
-        let deliveries = self.engine.deliveries;
-        let id = self
-            .get_numbered_shm(
-                keyexpr,
-                opts,
-                value,
-                None,
-                Box::new(move |view| deliveries.within(|| leg.call(view))),
-                Box::new(|| {}),
-            )
-            // The node fails to ask a query its codec cannot build, or a chunk it cannot send.
-            .map_err(|_| Refusal::ExceedsCapacity)?;
-        if let Some(fan) = fan {
-            let face = Arc::clone(&self.liveliness);
-            crate::fan_undo::record(fan, Box::new(move || face.cancel_query(id)));
-        }
-        Ok(1)
     }
 }
 
@@ -1123,10 +1123,10 @@ impl RouterState {
     }
 }
 
-/// The two kinds of get of the node, which the port's one get ([`SessionEngine::get`]) picks by
+/// The two kinds of get of the node, which the port's one get ([`wz_capi_port::SessionApi::get`]) picks by
 /// the kind its ask names.
 impl RouterState {
-    /// A query of the node ([`SessionEngine::get`]): one leg, the node's own face asking.
+    /// A query of the node ([`wz_capi_port::SessionApi::get`]): one leg, the node's own face asking.
     fn query_get(
         &self,
         keyexpr: &str,
@@ -1163,7 +1163,7 @@ impl RouterState {
         Ok(1)
     }
 
-    /// The liveliness tokens alive on `keyexpr` ([`SessionEngine::get`]).
+    /// The liveliness tokens alive on `keyexpr` ([`wz_capi_port::SessionApi::get`]).
     #[cfg(feature = "liveliness-get")]
     fn tokens_get(
         &self,

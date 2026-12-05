@@ -218,7 +218,7 @@ impl Drop for QueryableSink {
 
 /// The one callback of a get: it reads each reply any leg of the get delivers, and dropping it is
 /// the get's end (its last leg's final, its timeout, the loss of its faces, its cancellation, with
-/// its issue returned), whichever comes last ([`crate::SessionEngine::get`]). Called
+/// its issue returned), whichever comes last ([`crate::SessionApi::get`]). Called
 /// through a shared borrow, from any thread and at any depth, as a subscriber's callback is
 /// ([`crate::SubscriberSink`]).
 pub enum ReplyCallback {
@@ -235,7 +235,7 @@ pub enum ReplyCallback {
     Owned(OwnedReplyCallback),
 }
 
-/// Whom a get is asked for: what [`crate::SessionEngine::cancel_gets_of`] finds the gets it ends
+/// Whom a get is asked for: what [`crate::SessionApi::cancel_gets_of`] finds the gets it ends
 /// by, compared whole and never read through. An owner's place, by its address while the place
 /// stands ([`Self::of_place`]), or an entity, by the id of its write filter ([`Self::of_filter`]),
 /// as zenoh-pico ends a querier's pending queries by the querier's id
@@ -373,7 +373,7 @@ pub enum GetOutcome {
     Answered = 0,
     /// Its deadline passed before its legs were over.
     TimedOut = 1,
-    /// Its fan's token, or its owner ([`crate::SessionEngine::cancel_gets_of`]), cancelled it.
+    /// Its fan's token, or its owner ([`crate::SessionApi::cancel_gets_of`]), cancelled it.
     Cancelled = 2,
     /// Its session closed under it.
     Closed = 3,
@@ -398,7 +398,7 @@ impl GetOutcome {
 
 /// The parts of an owner's get an engine calls ([`ReplyCallback::Owned`]): the context its
 /// functions are called with, the owner, which a cancellation of every get it asked finds the get
-/// by ([`crate::SessionEngine::cancel_gets_of`]), and the caller's tag, which the get's row keeps
+/// by ([`crate::SessionApi::cancel_gets_of`]), and the caller's tag, which the get's row keeps
 /// and its end hands back.
 #[derive(Clone, Copy)]
 pub struct OwnedReplyCallback {
@@ -439,7 +439,7 @@ impl ReplyCallback {
 
     /// [`Self::raw`], told how its get ended: `told` with `context` and the end, once, as the
     /// callback is let go of and before `drop`, by an engine that keeps how each get ended
-    /// ([`crate::SessionEngine::tells_get_ends`]): what the engine made of the get
+    /// ([`crate::SessionApi::tells_get_ends`]): what the engine made of the get
     /// ([`Self::accept`], [`Self::refuse`], [`Self::note_end`]).
     ///
     /// # Safety
@@ -481,7 +481,7 @@ impl ReplyCallback {
     }
 
     /// A C program's closure ([`Self::raw`], [`Self::raw_told`], [`Self::c`]) asked for `owner`, which
-    /// [`crate::SessionEngine::cancel_gets_of`] finds the get by, as zenoh-pico ends a querier's
+    /// [`crate::SessionApi::cancel_gets_of`] finds the get by, as zenoh-pico ends a querier's
     /// pending queries by the querier's id as it undeclares it
     /// (`vendor/zenoh-pico/src/session/query.c` @
     /// `void _z_unregister_pending_queries_from_querier(_z_session_t *zn, uint32_t querier_id) {`).
@@ -509,7 +509,7 @@ impl ReplyCallback {
 
     /// A get of `owner`: `call` with `context` for each reply, and `end` with `context` and
     /// `tag` once, at the get's end, which hands back the tag its row kept. Every get of `owner` is
-    /// ended at once by [`crate::SessionEngine::cancel_gets_of`].
+    /// ended at once by [`crate::SessionApi::cancel_gets_of`].
     ///
     /// # Safety
     /// As [`crate::SubscriberSink::raw`]'s.
@@ -539,7 +539,7 @@ impl ReplyCallback {
         }
     }
 
-    /// The owner the get was asked for, which [`crate::SessionEngine::cancel_gets_of`] finds it
+    /// The owner the get was asked for, which [`crate::SessionApi::cancel_gets_of`] finds it
     /// by; `None` for a get of no owner.
     pub fn owner(&self) -> Option<GetsOwner> {
         match self {
@@ -615,7 +615,7 @@ impl wz_session_core::callbacks::GetCallback for ReplyCallback {
 /// [`ReplyCallback::refuse`], [`ReplyCallback::note_end`]). A set whose gets are told no end and
 /// asked for no owner answers none and notes nothing.
 pub trait PortReply: wz_session_core::callbacks::GetCallback {
-    /// The owner the get was asked for, which [`crate::SessionEngine::cancel_gets_of`] finds it
+    /// The owner the get was asked for, which [`crate::SessionApi::cancel_gets_of`] finds it
     /// by; `None` for a get of no owner.
     fn owner(&self) -> Option<GetsOwner> {
         None
