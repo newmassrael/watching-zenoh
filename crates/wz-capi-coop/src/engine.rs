@@ -17393,6 +17393,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The session's [`SessionApi::write_filter_active`].
+    // Out of line: every door that reads a filter's matching status is this one call, which
+    // would carry the hold and the peers' answer inlined.
+    #[inline(never)]
     pub fn write_filter_active(&self, id: FilterId) -> bool {
         let Some(core) = self.live() else {
             return false;
@@ -17413,13 +17416,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     pub fn undeclare_write_filter(&self, id: FilterId) {
         if let Some(handle) = row_of(id) {
-            // Its listeners go first, each as its own undeclaration lets it go: its callback let
-            // go of after the lock and waited for, as zenoh-pico's filter takes its callbacks with
-            // it.
-            while let Some(listener) = self.listener_of(handle) {
-                self.undeclare_listener(listener);
+            // Its listeners go first, one an unwatch, each as its own undeclaration lets it go: its
+            // callback let go of after the lock and waited for, as zenoh-pico's filter takes its
+            // callbacks with it. The unwatch that finds none left takes the filter.
+            while let Some((Some(listener), deferred)) = self.unwatch(WatchedRow::Filter(handle)) {
+                if deferred {
+                    self.join_listener(listener);
+                }
             }
-            let _ = self.unwatch(WatchedRow::Filter(handle));
         }
     }
 
