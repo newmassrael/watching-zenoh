@@ -16104,11 +16104,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn matching_declared(
         &self,
         declare: impl FnOnce(&mut Core<L, C, Abi>) -> MatchingDeclared,
-    ) -> Result<MatchingListenerHandle, Declined> {
+    ) -> Result<MatchId, Declined> {
         // The listener's callback the tables refuse, let go of once neither is held: the
         // declaration answers only why, so its answer carries no callback.
         let mut refused_call = None;
-        let declared = self.planned(|core, legs| -> Result<MatchingListenerHandle, Declined> {
+        let declared = self.planned(|core, legs| -> Result<MatchId, Declined> {
             let watching = match declare(core) {
                 Ok(watching) => watching,
                 Err(refused) => {
@@ -16125,13 +16125,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // it (`vendor/zenoh-pico/src/net/filtering.c` @ `_z_write_filter_ctx_add_callback`):
             // its row is owed its first verdict whether or not a filter's status changed here.
             self.read_matching(core);
-            Ok(watching.handle)
+            Ok(watching.handle.to_word())
         });
         drop(refused_call);
         match declared {
-            Some(Ok(handle)) => {
+            Some(Ok(id)) => {
                 self.tell_matching(true);
-                Ok(handle)
+                Ok(id)
             }
             Some(Err(why)) => Err(why),
             None => Err(Declined::Closed),
@@ -17242,8 +17242,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // A matching listener is a row of its own table, retired as its filter's callback and
         // named by its handle's word; it is no declaration, so no table of declarations names it.
-        if let Some(id) = row.as_matching() {
-            let found = row_of(id).is_some_and(|listener| self.undeclare_listener(listener));
+        if let Some(word) = row.as_matching() {
+            // The word under the tag is the handle's own 32 bits, as its declaration wrote them, so
+            // it is read back as they are, with no range to check.
+            let listener = NonZeroU32::new(word as u32).and_then(Handle::from_bits);
+            let found = listener.is_some_and(|listener| self.undeclare_listener(listener));
             return wz_capi_port::Retraction::found(found, || SessionEngine::is_closed(self));
         }
         // Every other kind is a row of the one table of entities, whose kind `undeclare_row` reads
@@ -17538,7 +17541,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     MatchingCall { sink: Some(sink) },
                 )
             })
-            .map(Handle::to_word)
         }
     }
 
@@ -17561,7 +17563,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     interest: None,
                 })
         })
-        .map(|listener| EntityRow::of_matching(listener.to_word()))
+        .map(EntityRow::of_matching)
     }
 
     fn undeclare_matching_listener(&self, id: MatchId) {
