@@ -676,24 +676,29 @@ const DISCOVERED: [&str; 7] = [
     "benches",
 ];
 
+/// `graph_file`: whether cargo reads what `path` holds when it reads the package graph: a
+/// manifest, a lock, a toolchain pin or a cargo configuration. Of the other paths
+/// [`manifest_inputs`] gives it reads only whether they are there.
+pub fn graph_file(path: &str) -> bool {
+    matches!(
+        py::basename(path),
+        "Cargo.toml" | "Cargo.lock" | "rust-toolchain" | "rust-toolchain.toml"
+    ) || format!("/{path}").contains("/.cargo/")
+}
+
 /// What a call that reads the package graph and builds nothing reads.
 pub fn manifest_inputs(tree: &Corpus) -> (BTreeSet<String>, IndexMap<String, String>) {
     let links = tree.gitlinks();
     let mut paths = BTreeSet::new();
     let mut discovered: BTreeSet<String> = BTreeSet::new();
     for p in tree.entries().keys() {
-        let base = py::basename(p);
         if links.contains_key(p) {
             continue;
         }
-        if matches!(
-            base,
-            "Cargo.toml" | "Cargo.lock" | "rust-toolchain" | "rust-toolchain.toml"
-        ) || format!("/{p}").contains("/.cargo/")
-        {
+        if graph_file(p) {
             paths.insert(p.clone());
         }
-        if base == "Cargo.toml" {
+        if py::basename(p) == "Cargo.toml" {
             let d = dir_of(p);
             discovered.extend(DISCOVERED.iter().map(|rel| {
                 if d.is_empty() {
@@ -1119,6 +1124,23 @@ pub fn owners(spaces: &IndexMap<String, Workspace>, path: &str) -> Vec<(String, 
 mod tests {
     use super::*;
     use wz_corpus::scratch::Fixture;
+
+    #[test]
+    fn graph_file_reads_manifests_locks_pins_and_configs() {
+        // Red if a manifest, a lock, a pin or a cargo configuration is read for its presence
+        // alone, or a path that only decides target discovery for what it holds.
+        let held = [
+            "crates/Cargo.toml",
+            "crates/Cargo.lock",
+            "rust-toolchain.toml",
+            "crates/.cargo/config.toml",
+            "crates/core/src/lib.rs",
+            "crates/core/tests/t.rs",
+            "crates/core/build.rs",
+        ];
+        let got: Vec<bool> = held.iter().map(|p| graph_file(p)).collect();
+        assert_eq!(got, vec![true, true, true, true, false, false, false]);
+    }
 
     fn commit_fixture(fx: &Fixture) -> String {
         let files: Vec<(&str, Option<&str>)> =

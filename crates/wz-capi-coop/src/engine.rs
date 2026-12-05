@@ -620,7 +620,7 @@ pub struct CoopConfig<E = Vec<String>> {
     pub clock_moves: Option<ClockMovesWord>,
     /// Which roles of the node stamp with its node clock, and the runtime limits the clock runs
     /// under: the open builds the clock from the session's zid and policy and keeps it in the
-    /// engine's place, where whatever stamps for the session borrows it ([`CoopEngine::node_clock`]).
+    /// engine's place, where whatever stamps for the session borrows it (`CoopEngine::node_clock`).
     /// `None` for a session whose ABI stamps nothing. Always `None` in a build without
     /// `node-clock`, whose [`NodeClockAsk`] has no value.
     pub node_clock: Option<NodeClockAsk>,
@@ -2412,11 +2412,6 @@ pub(crate) struct Takes {
     /// given up.
     #[cfg(feature = "listen")]
     pub(crate) slot_waits_ended: core::sync::atomic::AtomicUsize,
-    /// The waits such a publish came back from (`CoopEngine::look_for_room`): each ended by a
-    /// link's room or input, or by its bound. Where each wait is a look of a tick
-    /// (`wz_behind_waiters`) none is counted, as a tick's end tells nothing of the room.
-    #[cfg(feature = "listen")]
-    pub(crate) slot_wakes: core::sync::atomic::AtomicUsize,
     /// The waits for an outbound slot made, each counted once what it waits on is noted in
     /// [`Self::slot_wait_on`] and [`Self::slot_wait_bound_ms`].
     #[cfg(feature = "listen")]
