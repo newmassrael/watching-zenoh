@@ -6545,8 +6545,12 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         let link = self.mcast_link.read();
         let facts = JudgedFacts::of_message(msg, reliable);
         let ctx = match keyexpr {
-            Some(keyexpr) => crate::interceptor::GroupContext::resolved(&link, keyexpr),
-            None => crate::interceptor::GroupContext::of_facts(&link, &facts),
+            Some(keyexpr) => {
+                crate::interceptor::GroupContext::resolved(&link, keyexpr, crate::interceptor_now)
+            }
+            None => {
+                crate::interceptor::GroupContext::of_facts(&link, &facts, crate::interceptor_now)
+            }
         };
         let verdict = chain.admit(&ctx, &facts);
         if !verdict.is_admitted() {
@@ -16351,6 +16355,10 @@ impl<F: FaceIo> InterceptorContext for RouterFaceContext<'_, F> {
         // table — one governed-kind match for every interceptor context.
         resolve_governed_keyexpr(facts, &self.face.keyexpr_table)
             .or_else(|| self.known.map(str::to_owned))
+    }
+
+    fn now(&self) -> core::time::Duration {
+        crate::interceptor_now()
     }
 }
 

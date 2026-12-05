@@ -4412,12 +4412,23 @@ dependencies = [
 name = "wz-open-plan"
 version = "0.1.0"
 dependencies = [
+ "num-bigint-dig",
+ "num-integer",
+ "num-traits",
+ "pkcs1",
+ "pkcs8",
+ "rand 0.8.6",
+ "rsa",
  "tempfile",
  "wz-access-control",
+ "wz-capi-port",
  "wz-codecs",
  "wz-node-time",
+ "wz-platform",
  "wz-routing-graph",
  "wz-session-core",
+ "wz-tls-pem",
+ "zeroize",
 ]
 
 [[package]]

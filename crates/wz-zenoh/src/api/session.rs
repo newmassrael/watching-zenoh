@@ -670,7 +670,9 @@ impl Engine {
             Arc<zenoh_shm::api::client_storage::ShmClientStorage>,
         >,
     ) -> ZResult<(Engine, ZenohId)> {
-        use wz_capi_core::open_plan::{AbiChoices, OpenPlan, StatedEndpoints};
+        use wz_capi_core::open_plan::{
+            AbiChoices, IntoArguments, OpenPlan, StatedEndpoints, TokioEngine,
+        };
 
         let expanded = config.0.clone().expanded();
         let zid = expanded.id();
@@ -686,8 +688,13 @@ impl Engine {
         tokio_engine::refuse_repeated_ids(&document)?;
         // The document is zenoh's configuration alone: the `zext` member was resolved with the
         // open's own layer before this, and the plan runs under those snapshots.
-        let plan = OpenPlan::resolve_under(role, stated, Some(&document.to_string()), |_| snapshot)
-            .map_err(tokio_engine::refusal_error)?;
+        let plan = OpenPlan::resolve_under::<TokioEngine>(
+            role,
+            stated,
+            Some(&document.to_string()),
+            |_| snapshot,
+        )
+        .map_err(tokio_engine::refusal_error)?;
         // Subregions of `gateway/south` are placed by a node alone: a shape that fits none is
         // refused by the key's name and not opened as the registry of faces, which has no south.
         plan.refuse_uncarried_south(role, true)
@@ -2044,7 +2051,7 @@ mod tokio_engine {
     use wz_capi_core::runtime::Reliability as EngineReliability;
     use wz_capi_core::{
         drive::OpenError,
-        open_plan::{key_state, KeyState, OpenRefusal, SessionReach},
+        open_plan::{key_state, KeyState, OpenRefusal, SessionReach, TokioEngine},
         runtime::session_glue::WhatAmI as EngineWhatAmI,
         runtime::zenoh_config::SESSION_HONOURED_KEYS,
         session_defaults::PromotedMessages,
@@ -2433,7 +2440,7 @@ mod tokio_engine {
             .chain(SESSION_HONOURED_KEYS.iter().copied())
             .filter(|key| {
                 !matches!(
-                    key_state(key, SESSION_REACH),
+                    key_state::<TokioEngine>(key, SESSION_REACH),
                     Some(KeyState::Inert | KeyState::Mapped)
                 )
             })
@@ -7832,7 +7839,9 @@ mod tests {
     /// the pinned upstream adds fails here until it is given one.
     #[test]
     fn every_key_of_the_default_configuration_has_a_state() {
-        use wz_capi_core::open_plan::{is_section_of_keys_with_a_state, key_state, KeyState};
+        use wz_capi_core::open_plan::{
+            is_section_of_keys_with_a_state, key_state, KeyState, TokioEngine,
+        };
 
         let all: Vec<String> = Config::default().0.keys().collect();
         // The configuration lists its sections beside its leaves; a section has no state of its
@@ -7846,7 +7855,7 @@ mod tests {
             .cloned()
             .collect();
         assert!(keys.len() > 100, "{} keys", keys.len());
-        let state = |key: &str| key_state(key, tokio_engine::SESSION_REACH);
+        let state = |key: &str| key_state::<TokioEngine>(key, tokio_engine::SESSION_REACH);
         let stateless: Vec<&String> = keys
             .iter()
             .filter(|key| state(key.as_str()).is_none() && !is_section_of_keys_with_a_state(key))
