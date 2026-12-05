@@ -132,6 +132,24 @@ engine-host = [
     "wz-session-core/reply-source-info",
     "wz-session-core/ext-pubsub-serde-codec",
 ]
+# zenoh-ext's group membership (`group`): the publish options of a group's events, which every
+# host of a group sends them with. The tokio runtime's `ext-pubsub-group-membership` forwards here.
+group-events = ["wz-session-core/ext-pubsub-group-membership"]
+# The union a C session reads one group as, and the group a host joins over the engine's port
+# (`group::HostedGroup`): a router node's, and the cooperative engine's behind the zenoh-c ABI.
+# `std`'s, as the C program's thread waits on the union for its size.
+group-membership = [
+    "group-events",
+    "std",
+    "dep:wz-capi-port",
+    # The event subscriber's and the beacon's closures.
+    "wz-capi-port/shared-sinks",
+    # The member's own queryable, which serves its record.
+    "wz-capi-port/queryable",
+    # The unknown member's get is bounded, and takes every answer.
+    "wz-session-core/query-timeout",
+    "wz-session-core/query-consolidation",
+]
 # A cached sample may hold a buffer of shared memory and a recovery reply sends its descriptor
 # again (`CachedSample::shared`). The tokio runtime's feature of the same name forwards here.
 transport-shm = ["wz-session-core/transport-shm"]

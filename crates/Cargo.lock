@@ -3995,6 +3995,7 @@ dependencies = [
  "wz-auth",
  "wz-capi-port",
  "wz-codecs",
+ "wz-ext-pubsub",
  "wz-open-plan",
  "wz-platform",
  "wz-routing-graph",

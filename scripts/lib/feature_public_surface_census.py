@@ -1018,7 +1018,10 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "`engine-host` (the subscriber hosted on an engine's port, which the cooperative "
         "engine's C ABI turns on), and `callback-outlet` (the subscriber's machine handing its "
         "samples and holes to callbacks it holds itself, which the tokio runtime's subscriber "
-        "turns on and every test build of this crate keeps). `host-sync` is the one this "
+        "turns on and every test build of this crate keeps), and `group-events` (zenoh-ext's "
+        "group membership, `group`, whose `group-membership` adds the union and the host over "
+        "the engine's port inside it, which the tokio runtime's `ext-pubsub-group-membership` "
+        "and the C ABI's `group` turn on). `host-sync` is the one this "
         "crate's tests do not turn on: its "
         "one public item is `advanced_cache`, the module `std` gates, behind a cfg of either, and "
         "what it changes is the lock beneath it, the host's own calls in place of `std`'s, for the "
@@ -1037,6 +1040,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "engine-host",
                 "callback-outlet",
                 "ext-pubsub-sample-miss-detection",
+                "group-events",
             }
         ),
     ),

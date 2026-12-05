@@ -1687,6 +1687,10 @@ ext-pubsub-sample-miss-detection|"
     # quiet source, and the host's tests read the events of that build. NOT YET MEASURED.
     "wz-ext-pubsub|hook|transport-shm,advanced-publisher,advanced-history,engine-host,pubsub-qos,\
 pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subscriber::host::tests::"
+    # zenoh-ext's group membership: the union a C session reads one group as, and its tests (one
+    # member seen through two copies, a copy gone, a retired copy, the leader, a callback that
+    # reads the view, a waiter), compiled only with `group-membership`. NOT YET MEASURED.
+    "wz-ext-pubsub|hook|group-membership|group::aggregate::tests::"
     # The node's time (the wall clock, the node HLC with its per-role switch, the stamper). The HLC,
     # the Push stamp and its tests are compiled only with the three features, which the tokio
     # runtime forwards; the leg is the crate's, with no filter. MEASURED: 6 passed with default
