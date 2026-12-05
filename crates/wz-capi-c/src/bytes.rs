@@ -87,7 +87,7 @@ pub(crate) enum Payload {
         feature = "zenoh-c-shared-memory",
         not(feature = "zenoh-c-no-unstable-api")
     ))]
-    Issued(std::sync::Arc<wz_runtime_tokio::shm_buffer::IssuedBuffer>),
+    Issued(std::sync::Arc<wz_shm_host::shm_buffer::IssuedBuffer>),
 }
 
 /// A buffer a C program handed over with its deleter (`z_bytes_from_buf`, `z_bytes_from_str`).
@@ -550,7 +550,7 @@ pub(crate) enum Outbound {
         feature = "zenoh-c-shared-memory",
         not(feature = "zenoh-c-no-unstable-api")
     ))]
-    Chunk(std::sync::Arc<wz_runtime_tokio::shm_buffer::IssuedBuffer>),
+    Chunk(std::sync::Arc<wz_shm_host::shm_buffer::IssuedBuffer>),
 }
 
 impl Outbound {
@@ -693,7 +693,7 @@ pub(crate) fn publish_outbound(
         Outbound::Chunk(chunk) => engine.publish_shm_on_wire_all(
             keyexpr,
             &wire_key(mapping),
-            wz_runtime_tokio::shm_buffer::IssuedBuffer::into_send_handle(chunk),
+            wz_shm_host::shm_buffer::IssuedBuffer::into_send_handle(chunk),
             opts,
         ),
     }
@@ -2239,12 +2239,12 @@ mod outbound_chunk_tests {
     use wz_capi_core::faces::SharedSession;
     use wz_capi_port::{EntityOrder, SubscriberSink, WireKey};
     use wz_runtime_tokio::runtime_impl::TokioTime;
-    use wz_runtime_tokio::shm_buffer::IssuedBuffer;
     use wz_session_core::link_restriction::LinkRestriction;
     use wz_session_core::locality::Locality;
     use wz_session_core::policy::SessionPolicy;
     use wz_session_core::publish_options::PublishOptions;
     use wz_session_core::sink::SampleRef;
+    use wz_shm_host::shm_buffer::IssuedBuffer;
 
     /// The key every put of the test is on.
     const KEY: &str = "wz/outbound/chunk";
