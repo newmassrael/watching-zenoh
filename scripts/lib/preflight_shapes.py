@@ -3041,6 +3041,11 @@ class ReadingStore:
         self.kept = 0
         self.made = 0
         self._reader: str | None = None
+        #: each kind of fact checked: how many were and in how many seconds
+        self.checks: dict[str, list] = {}
+        #: the value each fact has now, while the tree, the programs and the marks are these
+        self._now: dict[tuple[str, str], object] = {}
+        self._against: tuple | None = None
 
     def reader(self) -> str:
         if self._reader is None:
@@ -3069,13 +3074,27 @@ class ReadingStore:
         for v in self._variants(self._file(lane, key)):
             try:
                 facts = v["facts"]
-                if all(fact_now(kind, name, tree, query, marks) == value for kind, name, value in facts):
+                if all(self._fact(kind, name, tree, query, marks) == value for kind, name, value in facts):
                     got = _reading_of(lane, v["reading"])
                     self.kept += 1
                     return got
             except (KeyError, TypeError, ValueError):
                 continue
         return None
+
+    def _fact(self, kind: str, name: str, tree: Tree, query, marks: dict[str, str]) -> object:
+        """`fact_now`, once a fact while the tree, the programs and the marks stay the same objects:
+        every lane holds the facts of the code outside the lanes, and many lanes the same files."""
+        against = (tree, query, marks)
+        if self._against is None or any(a is not b for a, b in zip(self._against, against)):
+            self._against, self._now = against, {}
+        if (kind, name) not in self._now:
+            started = time.monotonic()
+            self._now[(kind, name)] = fact_now(kind, name, tree, query, marks)
+            spent = self.checks.setdefault(kind, [0, 0.0])
+            spent[0] += 1
+            spent[1] += time.monotonic() - started
+        return self._now[(kind, name)]
 
     def save(self, lane: str, key: str, facts: Facts, reading: Reading) -> None:
         path = self._file(lane, key)
@@ -3369,6 +3388,10 @@ class Plan:
     shell_reads: tuple[int, int] = (0, 0)
     #: the lanes whose reading was read back from the store (`ReadingStore`), which read nothing
     readings_kept: int = 0
+    #: each kind of fact the store checked against the tree: (how many, seconds)
+    fact_checks: dict[str, tuple[int, float]] = field(default_factory=dict)
+    #: the keys of programs a lane captures a value of made (`Queries`): (how many, seconds)
+    query_keys: tuple[int, float] = (0, 0.0)
 
     def underived(self) -> list[tuple[str, Unread]]:
         out = [("<top>", u) for u in self.top]
@@ -3520,15 +3543,22 @@ class Queries:
         self.seconds: dict[tuple, float] = {}
         #: the runs read back from the store, which ran no program
         self.kept = 0
+        #: the keys made (`_digest`), and the seconds they took
+        self.keyed = 0
+        self.keying = 0.0
 
     def _digest(self, cwd: str, env: list[str], argv: list[str], path: str) -> str | None:
         import lane_digest
 
+        started = time.monotonic()
         try:
             return lane_digest.program_digest(self.root, self.commit, path, argv, cwd=cwd, env=env)
         except (lane_digest.DigestError, lane_digest.GitError, lane_digest.lane_graph.GraphError,
                 OSError, ValueError):
             return None
+        finally:
+            self.keyed += 1
+            self.keying += time.monotonic() - started
 
     def __call__(self, cwd: str, env: list[str], argv: list[str], path: str) -> str | int:
         import lane_digest
@@ -3632,6 +3662,8 @@ def read_plan(root: Path, only: list[str] | None = None) -> Plan:
     plan.query_runs = queries.spent()
     plan.query_kept = queries.kept
     plan.readings_kept = store.kept
+    plan.fact_checks = {kind: (n, secs) for kind, (n, secs) in store.checks.items()}
+    plan.query_keys = (queries.keyed, queries.keying)
     plan.shell_reads = (SHELL_READS["lexed"] - shells["lexed"], SHELL_READS["remembered"] - shells["remembered"])
     return plan
 
@@ -3658,6 +3690,11 @@ def spent_lines(plan: Plan) -> list[str]:
     slow = sorted(plan.query_runs, key=lambda q: (-q[1], q[0]))[:SLOWEST]
     if slow:
         out.append(f"{SAY} slowest program runs: " + "; ".join(f"{secs:.1f} s {cmd}" for cmd, secs in slow))
+    if plan.fact_checks or plan.query_keys[0]:
+        checks = sorted(plan.fact_checks.items(), key=lambda c: (-c[1][1], c[0]))
+        out.append(f"{SAY} facts checked: "
+                   + (", ".join(f"{n} {kind} in {secs:.1f} s" for kind, (n, secs) in checks) or "none")
+                   + f"; {plan.query_keys[0]} program key(s) made in {plan.query_keys[1]:.1f} s")
     return out
 
 
@@ -3983,6 +4020,11 @@ def selftest() -> int:
         "read again from memory",
         f"{SAY} slowest lanes: B 5.0 s, A 2.0 s",
         f"{SAY} slowest program runs: 3.0 s cd x && python3 r.py; 1.0 s cd . && python3 q.py"], said)
+    timed.fact_checks, timed.query_keys = {"text": (40, 0.5), "query": (3, 2.0)}, (3, 1.5)
+    # Red if the facts a read-back costs are not said, slowest kind first, with the programs' keys.
+    expect("the plan says what its facts cost", spent_lines(timed)[3:] == [
+        f"{SAY} facts checked: 3 query in 2.0 s, 40 text in 0.5 s; 3 program key(s) made in 1.5 s"],
+        spent_lines(timed))
 
     tree = DictTree({**_FIXTURE_FILES, RUNCI: _FIXTURE_RUNCI})
     names = frozenset({"WZ_LIMIT_X", "WZ_PORT"})
@@ -4038,6 +4080,20 @@ def selftest() -> int:
         expect("a program's new answer moves the lanes that asked it", 0 < fifth.made < len(first)
                and fifth_got["E"] != first["E"], (fifth.made, fifth.kept))
         expect("no store keeps nothing", ReadingStore(None).lookup("E", "k", tree, query, {}) is None)
+        counted: list[str] = []
+
+        def counting(cwd: str, env: list[str], argv: list[str], path: str) -> str | int:
+            counted.append(path)
+            return 0
+
+        asking = json.dumps(["", [], ["python3", "q.py"], "q.py"])
+        once, marks0 = ReadingStore(None), {}
+        got = [once._fact("query", asking, tree, counting, marks0) for _ in range(2)]
+        got.append(once._fact("query", asking, moved_tree, counting, marks0))
+        # Red if a fact is checked again for each lane that holds it, or kept past the tree it
+        # was checked against.
+        expect("a fact is checked once against one tree", len(counted) == 2 and got[0] == got[1] == got[2]
+               and once.checks["query"][0] == 2, (counted, once.checks))
     # Red if a run is asked without the tree path of the program it runs (the key of its output).
     expect("each program run is asked with its path in the tree", asked and all(
         path.endswith(".py") and not path.startswith(("/", ROOT)) and any(w.endswith(path) for w in argv)
