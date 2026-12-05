@@ -280,3 +280,52 @@ What the build changed of 8.2 to 8.4, read off the compiler:
 - **Also gone:** `HeldLink`, `TransportFaces::Wire`, and `push_face`'s link parameter, which
   every caller passed `Link::Idle`. `PlacedLink::room_wait` serves the one record read that
   needs no wire (the room a publish holds as a link comes up).
+
+### 8.7 The bytes of T2-2 as measured, and what took them
+
+Measured by the main session against the merge base `428584e0db` (nm, text):
+
+| tip | nostd | pdef | api |
+|---|---:|---:|---:|
+| `d5205196f8` (8.6) | +407 | +1,523 | +1,634 |
+| `20a40d9ec2` (the row read out of line) | +407 | +958 | +582 |
+
+Read off the api image's disassembly (`read_node`, `link_to_node`, `up_wire`):
+
+- **The row lookup was inlined at every read.** Where the record kept `FaceAt`, a read loaded
+  the site's pointer from the record (one load). Through the rows, each read checks the place
+  against the rows' count, reads the row's made mark and multiplies the place by the row's
+  stride (0xca0 in the api twin), about 35 bytes, inlined at 46 places against 32 before (the
+  engine's own `self.direct.get(at)` included). `RowStore::row` of the two tables whose rows
+  are made at first use (`LentOnceRows`, `OnceRows`) is one body now; a store of one row
+  (`[R; 1]`, no `listen` or `group`) keeps its `at == 0` inline.
+- **The view was three handles.** `SiteWire` held the site, the end and the record's keep;
+  `up_wire` and `answer_wire` handed it back through memory and every `&wire` wrote three
+  words to the stack. It holds the row and the record's keep now: the row gives the place and
+  the end (`SiteRow`, which `DirectFace` implements), and a view goes in two registers.
+- **nostd** moved by neither: its rows are one, so its +407 is read off its own image.
+
+### 8.8 T2-4 and the one tell, in order
+
+The one tell is one body owned by these E lanes: A6 (`api-one-body-per-job.md` 3.1, one walk
+tells a face or a group what the tables hold), L3P E2 (`l3-parity.md` 7, the groups' asks and
+retractions through it), entity-machine E1 (`entity-machine.md` 5, one `LentDeclaration` sent
+once) and CP-B1 (`core-parity-2.md`, announce, retract and replay one walk of the face rows over
+`&mut dyn SendTo`). zenoh-pico's form is one body for the replay to a new peer and the answer
+to an Interest (`interest.c` 194: four walks and the final).
+
+1. **T2-2**, at or under its parent in api, nostd and pdef (8.7): every read of a face's link
+   goes through `FaceWires` over the rows.
+2. **The one tell**, where its own prerequisites stand (CP-B1: U1 K4 and L3 E1). It reads each
+   face through the rows' view that step 1 made and nothing of the supervisor's state that T2-4
+   moves, so the two do not touch one body. It is the larger cut (the api twin's
+   `engine::replay` 13,384 B and `engine::registry` 5,611 B by module, before the reading
+   that separates `told`, `faces_added` and `pinned`), and T2-4 is then measured against
+   the walks the tell leaves. The groups' part (L3P E2) follows U1 S2, as `l3-parity.md`
+   orders it.
+3. **T2-4**, the supervisor's state as the transport state. Where the tell's prerequisites do
+   not stand when step 1 lands, T2-4 goes before it, as it waits on none of them.
+
+Not decided here: whether the ownership form of U1 T4 lets the plan path (`wz_plans`, where
+most of the replay's large bodies are) go. The tell is written over the plan's decide and write
+as they stand.
