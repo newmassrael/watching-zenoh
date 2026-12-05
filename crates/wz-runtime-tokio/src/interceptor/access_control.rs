@@ -22,7 +22,7 @@
 //! explicitly-unfiltered arms. Because the per-kind dispatch is a `match`,
 //! adding an action is a new arm, not a new check site.
 
-use std::any::Any;
+use core::any::Any;
 
 use wz_access_control::{AclFlow, AclMessage, AclPolicy, Permission};
 use wz_session_core::judged::{DataArm, DeclareArm, JudgedFacts, JudgedKind, RequestArm};
@@ -470,6 +470,9 @@ mod tests {
         }
         fn username(&self) -> Option<String> {
             self.username.clone()
+        }
+        fn now(&self) -> core::time::Duration {
+            core::time::Duration::ZERO
         }
     }
 

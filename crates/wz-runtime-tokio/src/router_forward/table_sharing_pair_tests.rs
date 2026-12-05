@@ -50,7 +50,7 @@ fn declare_sub(keyexpr: &str) -> NetworkMessage {
 }
 
 /// Whether `tables` hold a client's subscription of exactly `keyexpr`.
-fn holds(tables: &Tables, keyexpr: &str) -> bool {
+fn holds(tables: &Tables<TokioFace>, keyexpr: &str) -> bool {
     tables.owner_broker(CLIENTS_REGION).subs.names_key(keyexpr)
 }
 
@@ -473,7 +473,7 @@ fn a_callback_of_the_nodes_own_subscriber_may_declare_while_the_group_ingress_ro
 #[test]
 fn routing_table_sharing_a_writer_keeps_the_routes_of_its_draft_when_the_draft_memos_are_on() {
     /// The faces of the client leg of `KEY` in `tables`, every keyexpr taken as declared.
-    fn client_leg(tables: &Tables) -> Vec<FaceId> {
+    fn client_leg(tables: &Tables<TokioFace>) -> Vec<FaceId> {
         let hat = tables.owner_broker(CLIENTS_REGION);
         let names = |_: &str| true;
         client_route(

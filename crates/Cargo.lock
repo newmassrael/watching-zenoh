@@ -4416,13 +4416,24 @@ dependencies = [
 name = "wz-open-plan"
 version = "0.1.0"
 dependencies = [
+ "num-bigint-dig",
+ "num-integer",
+ "num-traits",
+ "pkcs1",
+ "pkcs8",
+ "rand 0.8.6",
+ "rsa",
  "tempfile",
  "wz-access-control",
+ "wz-capi-port",
  "wz-codecs",
  "wz-node-time",
+ "wz-platform",
  "wz-router-core",
  "wz-routing-graph",
  "wz-session-core",
+ "wz-tls-pem",
+ "zeroize",
 ]
 
 [[package]]
@@ -4489,7 +4500,11 @@ dependencies = [
 name = "wz-router-core"
 version = "0.1.0"
 dependencies = [
+ "foldhash 0.1.5",
+ "hashbrown 0.15.5",
  "log",
+ "siphasher",
+ "wz-admin",
  "wz-codecs",
  "wz-routing-graph",
  "wz-session-core",

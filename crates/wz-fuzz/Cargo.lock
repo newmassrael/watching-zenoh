@@ -1481,6 +1481,9 @@ dependencies = [
 [[package]]
 name = "wz-router-core"
 version = "0.1.0"
+dependencies = [
+ "wz-session-core",
+]
 
 [[package]]
 name = "wz-routing-graph"

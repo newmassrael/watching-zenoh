@@ -2,7 +2,7 @@
  "format": "wz-capi-abi-baseline",
  "version": 2,
  "major": 1,
- "revision": 21,
+ "revision": 22,
  "open_enums": [
   "_z_reply_tag_t",
   "z_congestion_control_t",
@@ -225,6 +225,15 @@
     "type struct <zext_owned_declaration_listener_t>: struct <zext_owned_declaration_listener_t> size=8 {_handle@0:void *} -> struct <zext_owned_declaration_listener_t> size=24 {_handle@0:void *; _pad@8:void *[2]}",
     "macro ZEXT_OBJECT_POOL_KIND_DECL_WATCH removed",
     "macro ZEXT_OBJECT_POOL_KIND_QUERIER removed"
+   ]
+  },
+  {
+   "major": 1,
+   "revision": 22,
+   "reason": "events-listener-handle-in-block: An ABI break of the zext object pool: ZEXT_OBJECT_POOL_KIND_TRANSPORT_EVENTS_LISTENER and ZEXT_OBJECT_POOL_KIND_LINK_EVENTS_LISTENER went with the places the listeners no longer keep, their handles written into their owned blocks.",
+   "breaks": [
+    "macro ZEXT_OBJECT_POOL_KIND_LINK_EVENTS_LISTENER removed",
+    "macro ZEXT_OBJECT_POOL_KIND_TRANSPORT_EVENTS_LISTENER removed"
    ]
   }
  ],
@@ -2377,7 +2386,7 @@
  },
  "macros": {
   "ZEXT_ABI_MAJOR": "= 1",
-  "ZEXT_ABI_REVISION": "= 21",
+  "ZEXT_ABI_REVISION": "= 22",
   "ZEXT_API": "text ",
   "ZEXT_CALL": "text ",
   "ZEXT_CAP_ACCEPT_COOKIE": "= 94",
@@ -2658,6 +2667,7 @@
   "ZEXT_FEATURE_OBJECT_POOL_REGION": "= 0",
   "ZEXT_FEATURE_OPEN_DECLARED": "= 0",
   "ZEXT_FEATURE_OUTBOUND_KEY_CANON": "= 0",
+  "ZEXT_FEATURE_PANIC_REPORT_FORMATTED": "= 0",
   "ZEXT_FEATURE_PLACED_CHANNELS": "= 0",
   "ZEXT_FEATURE_PROTO_TEXT": "= 0",
   "ZEXT_FEATURE_PUBLICATION_OPTIONS": "= 0",
@@ -2770,7 +2780,6 @@
   "ZEXT_OBJECT_POOL_KIND_HELLO": "= 11",
   "ZEXT_OBJECT_POOL_KIND_KEYEXPR": "= 13",
   "ZEXT_OBJECT_POOL_KIND_LARGE_PAYLOAD_BLOCK": "= 25",
-  "ZEXT_OBJECT_POOL_KIND_LINK_EVENTS_LISTENER": "= 22",
   "ZEXT_OBJECT_POOL_KIND_LIVELINESS_GET": "= 16",
   "ZEXT_OBJECT_POOL_KIND_MEDIUM_PAYLOAD_BLOCK": "= 24",
   "ZEXT_OBJECT_POOL_KIND_QUERY": "= 8",
@@ -2778,7 +2787,6 @@
   "ZEXT_OBJECT_POOL_KIND_SAMPLE": "= 6",
   "ZEXT_OBJECT_POOL_KIND_SESSION": "= 0",
   "ZEXT_OBJECT_POOL_KIND_SMALL_PAYLOAD_BLOCK": "= 23",
-  "ZEXT_OBJECT_POOL_KIND_TRANSPORT_EVENTS_LISTENER": "= 19",
   "ZEXT_QOS_CONGESTION_CONTROL": "= 1",
   "ZEXT_QOS_DESTINATION": "= 16",
   "ZEXT_QOS_EXPRESS": "= 4",

@@ -1,38 +1,24 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The authentication a node's config asks for, held by the node and installed on each of its
-//! sessions before the first wire byte.
+//! The authentication a node holds, built from what its document states and installed on each of
+//! its sessions before the first wire byte.
 //!
-//! `transport/auth/usrpwd/*` was parsed into the node's config and then went nowhere: nothing a
-//! program could reach built an authenticating session from it, so a node configured to demand
-//! credentials started without a word and admitted everyone, and a node told what to present
-//! dialled without it. This module is where the keys become behaviour, for both halves:
+//! `transport/auth/usrpwd/*` and `transport/auth/pubkey/*` are read, and refused when they cannot
+//! be held, by the configuration's reader (`wz_open_plan::auth_statement`), which hands the
+//! result over as data. This module is where that data becomes behaviour, for both halves:
 //!
-//!   * `dictionary_file` makes the node a RESPONDER: a peer it accepts reaches Established only
+//!   * a dictionary makes the node a RESPONDER: a peer it accepts reaches Established only
 //!     by presenting a user of that dictionary;
-//!   * `user` and `password` make the node an INITIATOR: a peer it dials is shown that
+//!   * a user and password make the node an INITIATOR: a peer it dials is shown that
 //!     credential when it asks.
 //!
-//! `transport/auth/pubkey/*` names an RSA identity, and a node that states one uses it on both
-//! sides, as upstream's does: it presents the key to the peers it dials and asks a key of the
-//! peers it accepts. The set of peer keys it admits is upstream's from-config set, which is EMPTY
-//! and shared by every session of the node; on the two sides an empty set means opposite things
-//! (`PubKeyLookup::admits_initiator` and `admits_responder` carry the two rules), so such a node
-//! reaches any peer it dials and admits no peer that dials it.
-//!
-//! # What a bad config does
-//!
-//! It fails the open. A node told to demand credentials from a file it cannot read, or from a
-//! file that holds nobody, is not one that should start and hope: the alternative to refusing is
-//! a node that believes it is protected and admits every peer. (Upstream folds an empty
-//! dictionary to "no authentication" and opens; that is the same hole reached by a quieter road,
-//! and this surface reports it as the configuration error it is.) A user without a password, or
-//! a password without a user, is half a credential and is refused for the same reason: it cannot
-//! authenticate to anything, and the node would only discover that when a peer refuses it. An RSA
-//! identity that cannot be loaded (half a pair, a key that does not parse, a public key that is
-//! not the private key's) is refused by the loader the runtime keeps for it
-//! (`extauth_pubkey_store::keypair_from_config`).
+//! An RSA identity is used on both sides, as upstream's is: the node presents the key to the
+//! peers it dials and asks a key of the peers it accepts. The set of peer keys it admits is
+//! upstream's from-config set, which is EMPTY and shared by every session of the node; on the two
+//! sides an empty set means opposite things (`PubKeyLookup::admits_initiator` and
+//! `admits_responder` carry the two rules), so such a node reaches any peer it dials and admits no
+//! peer that dials it.
 //!
 //! # Why the type exists in every build
 //!
@@ -47,62 +33,23 @@ use std::sync::Arc;
 
 #[cfg(feature = "access-extauth-usrpwd")]
 use wz_auth::usrpwd::UsrPwdMethod;
+use wz_open_plan::auth_statement::AuthStatement;
+#[cfg(feature = "access-extauth-usrpwd")]
+use wz_open_plan::secret_text::SecretText;
 #[cfg(any(feature = "access-extauth-usrpwd", feature = "access-extauth-pubkey"))]
 use wz_runtime_tokio::accept_loop::{AuthRole, SessionAuth};
 #[cfg(feature = "access-extauth-pubkey")]
 use wz_runtime_tokio::extauth_pubkey::PubKeyMethod;
 #[cfg(feature = "access-extauth-pubkey")]
-use wz_runtime_tokio::extauth_pubkey_store::{
-    keypair_from_config, PubKeyLoadError, PubKeyLookup, PubKeyPemConfig,
-};
+use wz_runtime_tokio::extauth_pubkey_store::PubKeyLookup;
 #[cfg(feature = "access-extauth-usrpwd")]
-use wz_runtime_tokio::extauth_usrpwd_store::{LoadError, UsrPwdStore};
+use wz_runtime_tokio::extauth_usrpwd_store::UsrPwdStore;
+#[cfg(feature = "access-extauth-pubkey")]
+use wz_runtime_tokio::rsa::pkcs1::DecodeRsaPrivateKey;
 #[cfg(feature = "access-extauth-pubkey")]
 use wz_runtime_tokio::rsa::RsaPrivateKey;
-#[cfg(feature = "access-extauth-usrpwd")]
-use wz_runtime_tokio::zenoh_config::SecretText;
 #[cfg(any(feature = "access-extauth-usrpwd", feature = "access-extauth-pubkey"))]
 use wz_session_core::auth_dispatch::{AuthDispatch, AuthMethod};
-
-/// Why a node's authentication could not be built from its config.
-#[cfg(any(feature = "access-extauth-usrpwd", feature = "access-extauth-pubkey"))]
-#[derive(Debug)]
-pub enum NodeAuthError {
-    /// The dictionary file could not be read or parsed.
-    #[cfg(feature = "access-extauth-usrpwd")]
-    Dictionary(LoadError),
-    /// The dictionary parsed and holds no user, so it would admit nobody and its node would be a
-    /// listener no peer can reach.
-    #[cfg(feature = "access-extauth-usrpwd")]
-    EmptyDictionary,
-    /// One of `user` and `password` is stated without the other.
-    #[cfg(feature = "access-extauth-usrpwd")]
-    IncompleteCredential,
-    /// The RSA identity the pubkey keys name could not be loaded.
-    #[cfg(feature = "access-extauth-pubkey")]
-    PubKey(PubKeyLoadError),
-}
-
-#[cfg(any(feature = "access-extauth-usrpwd", feature = "access-extauth-pubkey"))]
-impl core::fmt::Display for NodeAuthError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            #[cfg(feature = "access-extauth-usrpwd")]
-            Self::Dictionary(e) => write!(f, "the usrpwd dictionary cannot be loaded: {e}"),
-            #[cfg(feature = "access-extauth-usrpwd")]
-            Self::EmptyDictionary => f.write_str("the usrpwd dictionary holds no user"),
-            #[cfg(feature = "access-extauth-usrpwd")]
-            Self::IncompleteCredential => {
-                f.write_str("the usrpwd user and password must be stated together")
-            }
-            #[cfg(feature = "access-extauth-pubkey")]
-            Self::PubKey(e) => write!(f, "the pubkey identity cannot be loaded: {e}"),
-        }
-    }
-}
-
-#[cfg(any(feature = "access-extauth-usrpwd", feature = "access-extauth-pubkey"))]
-impl std::error::Error for NodeAuthError {}
 
 /// The RSA identity a node's pubkey keys name, and the set of peer keys it admits.
 #[cfg(feature = "access-extauth-pubkey")]
@@ -191,75 +138,30 @@ impl NodeAuth {
     }
 }
 
-#[cfg(feature = "access-extauth-usrpwd")]
 impl NodeAuth {
-    /// The authentication a node's `transport/auth/usrpwd/*` keys ask for, or `None` for a node
-    /// that states none of them.
-    pub fn from_usrpwd_config(
-        dictionary_file: Option<&str>,
-        user: Option<&str>,
-        password: Option<&SecretText>,
-    ) -> Result<Option<Self>, NodeAuthError> {
-        let initiator = match (user, password) {
-            (None, None) => None,
-            (Some(user), Some(password)) => Some((user.to_owned(), password.clone())),
-            _ => return Err(NodeAuthError::IncompleteCredential),
-        };
-        let responder = match dictionary_file {
-            None => None,
-            Some(path) => {
-                let store =
-                    UsrPwdStore::from_dictionary_file(path).map_err(NodeAuthError::Dictionary)?;
-                if store.is_empty() {
-                    return Err(NodeAuthError::EmptyDictionary);
-                }
-                Some(store)
-            }
-        };
-        if responder.is_none() && initiator.is_none() {
-            return Ok(None);
-        }
-        Ok(Some(Self {
-            responder,
-            initiator,
-            #[cfg(feature = "access-extauth-pubkey")]
-            pubkey: None,
-        }))
-    }
-}
-
-#[cfg(feature = "access-extauth-pubkey")]
-impl NodeAuth {
-    /// A node that asks nothing and presents nothing, for an identity to be added to.
-    fn nothing() -> Self {
+    /// The authentication the document stated, as this engine's methods. Refuses nothing: the
+    /// reader refused what could not be held when it read the document.
+    pub fn from_statement(statement: &AuthStatement) -> Self {
+        #[cfg(not(any(feature = "access-extauth-usrpwd", feature = "access-extauth-pubkey")))]
+        let _ = statement;
         Self {
             #[cfg(feature = "access-extauth-usrpwd")]
-            responder: None,
+            responder: statement
+                .dictionary()
+                .map(|table| UsrPwdStore::with_table(table.clone())),
             #[cfg(feature = "access-extauth-usrpwd")]
-            initiator: None,
-            pubkey: None,
+            initiator: statement
+                .credential()
+                .map(|(user, password)| (user.to_owned(), password.clone())),
+            #[cfg(feature = "access-extauth-pubkey")]
+            pubkey: statement.identity().map(|identity| PubKeyIdentity {
+                // The reader checked the key by rsa's own rules
+                // (`wz_open_plan::pubkey_identity`, whose tests pin the two verdicts equal).
+                key: RsaPrivateKey::from_pkcs1_der(identity.private_key_pkcs1_der())
+                    .expect("an identity the reader held is a key rsa decodes"),
+                lookup: PubKeyLookup::gated(Vec::new()),
+            }),
         }
-    }
-
-    /// `auth` with the RSA identity the four `transport/auth/pubkey` keys name added to it, or
-    /// `auth` unchanged for a node that states none of them.
-    ///
-    /// The identity is loaded by the runtime's loader, which applies upstream's precedence (the
-    /// inline PEM pair before the file pair) and its refusals; a pair that cannot be loaded is
-    /// an error and not a node without the identity.
-    pub fn with_pubkey_config(
-        auth: Option<Self>,
-        config: PubKeyPemConfig<'_>,
-    ) -> Result<Option<Self>, NodeAuthError> {
-        let Some(key) = keypair_from_config(config).map_err(NodeAuthError::PubKey)? else {
-            return Ok(auth);
-        };
-        let mut auth = auth.unwrap_or_else(Self::nothing);
-        auth.pubkey = Some(PubKeyIdentity {
-            key,
-            lookup: PubKeyLookup::gated(Vec::new()),
-        });
-        Ok(Some(auth))
     }
 }
 
@@ -278,67 +180,44 @@ mod tests {
         SecretText::new(text)
     }
 
-    #[test]
-    fn a_config_that_states_nothing_builds_nothing() {
-        assert!(NodeAuth::from_usrpwd_config(None, None, None)
-            .unwrap()
-            .is_none());
+    /// The node a usrpwd statement builds.
+    fn built(
+        dictionary: Option<&str>,
+        user: Option<&str>,
+        password: Option<&SecretText>,
+    ) -> NodeAuth {
+        let statement = AuthStatement::from_usrpwd_config(dictionary, user, password)
+            .expect("a statement the reader holds")
+            .expect("a statement that asks for authentication");
+        NodeAuth::from_statement(&statement)
     }
 
     #[test]
-    fn a_dictionary_with_a_user_builds_a_responder_and_no_initiator() {
+    fn a_statement_of_nothing_builds_nothing_on_either_side() {
+        let auth = NodeAuth::from_statement(&AuthStatement::default());
+        assert!(auth.accept_dispatch().is_none());
+        assert!(auth.dial_dispatch().is_none());
+    }
+
+    #[test]
+    fn a_dictionary_builds_a_responder_and_no_initiator() {
         let f = file("alice:s3cret\n");
-        let auth = NodeAuth::from_usrpwd_config(Some(f.path().to_str().unwrap()), None, None)
-            .unwrap()
-            .expect("a dictionary asks for authentication");
+        let auth = built(f.path().to_str(), None, None);
         assert!(auth.accept_dispatch().is_some());
         assert!(auth.dial_dispatch().is_none());
     }
 
     #[test]
     fn a_user_and_password_build_an_initiator_and_no_responder() {
-        let auth = NodeAuth::from_usrpwd_config(None, Some("alice"), Some(&secret("s3cret")))
-            .unwrap()
-            .expect("a credential asks for authentication");
+        let auth = built(None, Some("alice"), Some(&secret("s3cret")));
         assert!(auth.dial_dispatch().is_some());
         assert!(auth.accept_dispatch().is_none());
     }
 
     #[test]
-    fn half_a_credential_is_an_error_whichever_half_it_is() {
-        assert!(matches!(
-            NodeAuth::from_usrpwd_config(None, Some("alice"), None),
-            Err(NodeAuthError::IncompleteCredential)
-        ));
-        assert!(matches!(
-            NodeAuth::from_usrpwd_config(None, None, Some(&secret("s3cret"))),
-            Err(NodeAuthError::IncompleteCredential)
-        ));
-    }
-
-    #[test]
-    fn a_missing_dictionary_is_an_error_and_not_an_unprotected_node() {
-        let built = NodeAuth::from_usrpwd_config(Some("/nonexistent/wz-dictionary"), None, None);
-        assert!(matches!(built, Err(NodeAuthError::Dictionary(_))));
-    }
-
-    #[test]
-    fn a_dictionary_that_holds_nobody_is_an_error() {
-        let f = file("\n\n");
-        let built = NodeAuth::from_usrpwd_config(Some(f.path().to_str().unwrap()), None, None);
-        assert!(matches!(built, Err(NodeAuthError::EmptyDictionary)));
-    }
-
-    #[test]
     fn a_session_builds_by_the_side_it_is_opened_from() {
         let f = file("alice:s3cret\n");
-        let auth = NodeAuth::from_usrpwd_config(
-            Some(f.path().to_str().unwrap()),
-            Some("bob"),
-            Some(&secret("hunter2")),
-        )
-        .unwrap()
-        .expect("both halves");
+        let auth = built(f.path().to_str(), Some("bob"), Some(&secret("hunter2")));
         let build = auth.session_auth();
         let accepted = build(AuthRole::Accept).expect("an accepted session verifies");
         let dialled = build(AuthRole::Dial).expect("a dialled session presents");
@@ -350,12 +229,13 @@ mod tests {
 #[cfg(all(test, feature = "access-extauth-pubkey"))]
 mod pubkey_tests {
     use super::*;
+    use wz_open_plan::pubkey_pem::PubKeyPemConfig;
     use wz_runtime_tokio::extauth_pubkey::generate_keypair;
     use wz_runtime_tokio::rsa::pkcs1::{EncodeRsaPrivateKey, EncodeRsaPublicKey, LineEnding};
     use wz_runtime_tokio::rsa::RsaPublicKey;
 
-    /// A fresh identity as the two inline PEM texts the config carries, public first.
-    fn pem_pair() -> (String, String) {
+    /// The statement of a fresh identity stated as inline PEM text, on top of `auth`.
+    fn with_identity(auth: Option<AuthStatement>) -> AuthStatement {
         let private = generate_keypair(512).expect("a 512-bit test key");
         let public = RsaPublicKey::from(&private)
             .to_pkcs1_pem(LineEnding::LF)
@@ -364,33 +244,21 @@ mod pubkey_tests {
             .to_pkcs1_pem(LineEnding::LF)
             .expect("private PEM")
             .to_string();
-        (public, private)
-    }
-
-    /// The config of an identity stated as inline PEM text.
-    fn inline<'a>(public: Option<&'a String>, private: Option<&'a String>) -> PubKeyPemConfig<'a> {
-        PubKeyPemConfig {
-            public_key_pem: public.map(String::as_str),
-            private_key_pem: private.map(String::as_str),
-            ..PubKeyPemConfig::default()
-        }
-    }
-
-    #[test]
-    fn a_config_that_names_no_identity_leaves_the_node_as_it_was() {
-        assert!(
-            NodeAuth::with_pubkey_config(None, PubKeyPemConfig::default())
-                .unwrap()
-                .is_none()
-        );
+        AuthStatement::with_pubkey_config(
+            auth,
+            PubKeyPemConfig {
+                public_key_pem: Some(&public),
+                private_key_pem: Some(&private),
+                ..PubKeyPemConfig::default()
+            },
+        )
+        .expect("a loadable identity")
+        .expect("an identity")
     }
 
     #[test]
     fn an_identity_builds_a_method_on_both_sides() {
-        let (public, private) = pem_pair();
-        let auth = NodeAuth::with_pubkey_config(None, inline(Some(&public), Some(&private)))
-            .unwrap()
-            .expect("an identity asks for authentication");
+        let auth = NodeAuth::from_statement(&with_identity(None));
         let build = auth.session_auth();
         assert_eq!(
             build(AuthRole::Dial)
@@ -410,51 +278,22 @@ mod pubkey_tests {
     /// side that admits nobody, on the dialling side anybody.
     #[test]
     fn the_admitted_set_is_upstreams_empty_one() {
-        let (public, private) = pem_pair();
-        let auth = NodeAuth::with_pubkey_config(None, inline(Some(&public), Some(&private)))
-            .unwrap()
-            .expect("an identity");
+        let auth = NodeAuth::from_statement(&with_identity(None));
         let identity = auth.pubkey.as_ref().expect("the identity is held");
         assert!(!identity.lookup.is_disabled());
         assert_eq!(identity.lookup.len(), Some(0));
     }
 
-    #[test]
-    fn half_a_pair_is_an_error_and_not_a_node_without_the_identity() {
-        let (public, private) = pem_pair();
-        assert!(matches!(
-            NodeAuth::with_pubkey_config(None, inline(Some(&public), None)),
-            Err(NodeAuthError::PubKey(_))
-        ));
-        assert!(matches!(
-            NodeAuth::with_pubkey_config(None, inline(None, Some(&private))),
-            Err(NodeAuthError::PubKey(_))
-        ));
-    }
-
-    #[test]
-    fn a_key_file_that_cannot_be_read_is_an_error() {
-        let built = NodeAuth::with_pubkey_config(
-            None,
-            PubKeyPemConfig {
-                public_key_file: Some("/nonexistent/wz-pub.pem"),
-                private_key_file: Some("/nonexistent/wz-priv.pem"),
-                ..PubKeyPemConfig::default()
-            },
-        );
-        assert!(matches!(built, Err(NodeAuthError::PubKey(_))));
-    }
-
     #[cfg(feature = "access-extauth-usrpwd")]
     #[test]
     fn an_identity_joins_the_usrpwd_credentials_the_node_already_states() {
-        let (public, private) = pem_pair();
-        let usrpwd =
-            NodeAuth::from_usrpwd_config(None, Some("alice"), Some(&SecretText::new("s3cret")))
-                .unwrap();
-        let auth = NodeAuth::with_pubkey_config(usrpwd, inline(Some(&public), Some(&private)))
-            .unwrap()
-            .expect("both credentials");
+        let usrpwd = AuthStatement::from_usrpwd_config(
+            None,
+            Some("alice"),
+            Some(&SecretText::new("s3cret")),
+        )
+        .expect("whole");
+        let auth = NodeAuth::from_statement(&with_identity(usrpwd));
         assert_eq!(
             auth.dial_dispatch().expect("presents both").method_count(),
             2

@@ -288,14 +288,10 @@ pub enum ArenaPart {
     PendingGetPlaces,
     PendingLivelinessGetPlaceFlags,
     PendingLivelinessGetPlaces,
-    TransportEventsListenerPlaceFlags,
-    TransportEventsListenerPlaces,
     AdvancedPublisherPlaceFlags,
     AdvancedPublisherPlaces,
     AdvancedSubscriberPlaceFlags,
     AdvancedSubscriberPlaces,
-    LinkEventsListenerPlaceFlags,
-    LinkEventsListenerPlaces,
     AbiValueFlag,
     AbiValue,
     RuntimeState,
@@ -365,14 +361,6 @@ impl ArenaPart {
                 "pending liveliness get places",
                 "MAX_PENDING_LIVELINESS_GETS",
             ),
-            Self::TransportEventsListenerPlaceFlags => (
-                "transport events listener place flags",
-                "MAX_TRANSPORT_EVENTS_LISTENERS",
-            ),
-            Self::TransportEventsListenerPlaces => (
-                "transport events listener places",
-                "MAX_TRANSPORT_EVENTS_LISTENERS",
-            ),
             Self::AdvancedPublisherPlaceFlags => {
                 ("advanced publisher place flags", "MAX_ADVANCED_PUBLISHERS")
             }
@@ -385,13 +373,6 @@ impl ArenaPart {
             ),
             Self::AdvancedSubscriberPlaces => {
                 ("advanced subscriber places", "MAX_ADVANCED_SUBSCRIBERS")
-            }
-            Self::LinkEventsListenerPlaceFlags => (
-                "link events listener place flags",
-                "MAX_LINK_EVENTS_LISTENERS",
-            ),
-            Self::LinkEventsListenerPlaces => {
-                ("link events listener places", "MAX_LINK_EVENTS_LISTENERS")
             }
             Self::AbiValueFlag => ("ABI value flag", ""),
             Self::AbiValue => ("ABI value", ""),
@@ -591,15 +572,13 @@ const fn place_parts(kind: EntityKind) -> Option<[ArenaPart; 2]> {
         | EntityKind::LivelinessSubscriber
         | EntityKind::Querier
         | EntityKind::MatchingListener
-        | EntityKind::DeclWatch => return None,
+        | EntityKind::DeclWatch
+        | EntityKind::TransportEventsListener
+        | EntityKind::LinkEventsListener => return None,
         EntityKind::PendingGet => [ArenaPart::PendingGetPlaceFlags, ArenaPart::PendingGetPlaces],
         EntityKind::PendingLivelinessGet => [
             ArenaPart::PendingLivelinessGetPlaceFlags,
             ArenaPart::PendingLivelinessGetPlaces,
-        ],
-        EntityKind::TransportEventsListener => [
-            ArenaPart::TransportEventsListenerPlaceFlags,
-            ArenaPart::TransportEventsListenerPlaces,
         ],
         EntityKind::AdvancedPublisher => [
             ArenaPart::AdvancedPublisherPlaceFlags,
@@ -608,10 +587,6 @@ const fn place_parts(kind: EntityKind) -> Option<[ArenaPart; 2]> {
         EntityKind::AdvancedSubscriber => [
             ArenaPart::AdvancedSubscriberPlaceFlags,
             ArenaPart::AdvancedSubscriberPlaces,
-        ],
-        EntityKind::LinkEventsListener => [
-            ArenaPart::LinkEventsListenerPlaceFlags,
-            ArenaPart::LinkEventsListenerPlaces,
         ],
     })
 }
@@ -4550,14 +4525,15 @@ mod tests {
         );
     }
 
-    /// A kind's place lies at the kind's own index, the first kind's and the last's alike, in a
-    /// constant as at run time, and a kind that keeps no place is named none. Turned red by a place
-    /// laid at a neighbour's index, at none, or for a kind whose handle is its row.
+    /// A kind's place lies at the kind's own index, the first kind's and the last's that keeps one
+    /// alike, in a constant as at run time, and a kind that keeps no place is named none, the last
+    /// kind among them. Turned red by a place laid at a neighbour's index, at none, or for a kind
+    /// whose handle is its row.
     #[test]
     fn each_kinds_place_lies_at_its_own_index() {
         const PLACE: Layout = Layout::new::<[u64; 3]>();
         const LAST: HeldPlaces =
-            HeldPlaces::NONE.with_entity(EntityKind::LinkEventsListener, PLACE);
+            HeldPlaces::NONE.with_entity(EntityKind::AdvancedSubscriber, PLACE);
         for (at, kind) in EntityKind::ALL.into_iter().enumerate() {
             let held = HeldPlaces::NONE.with_entity(kind, PLACE);
             for (index, place) in held.entities.iter().enumerate() {
@@ -4575,8 +4551,14 @@ mod tests {
             "CONTROL: a publisher's and a querier's handles are their filter's row, a pending get \
              keeps a place"
         );
-        assert_eq!(LAST.entities[ENTITY_KINDS - 1], Some(PLACE));
-        assert_eq!(LAST.entities[..ENTITY_KINDS - 1], [None; ENTITY_KINDS - 1]);
+        assert_eq!(LAST.entities[ENTITY_KINDS - 2], Some(PLACE));
+        assert_eq!(LAST.entities[..ENTITY_KINDS - 2], [None; ENTITY_KINDS - 2]);
+        assert_eq!(LAST.entities[ENTITY_KINDS - 1], None);
+        assert_eq!(
+            HeldPlaces::NONE.with_entity(EntityKind::LinkEventsListener, PLACE),
+            HeldPlaces::NONE,
+            "a link events listener's handle names its row of its session's hub"
+        );
     }
 
     /// Each kind's places are laid out under the kind's own part, as many as the rows the session
@@ -4599,10 +4581,10 @@ mod tests {
             Some("pending liveliness get places"),
             None,
             None,
-            Some("transport events listener places"),
+            None,
             Some("advanced publisher places"),
             Some("advanced subscriber places"),
-            Some("link events listener places"),
+            None,
         ];
         let built = entity_rows(&SessionLimits::defaults()).expect("the build's limits");
         let mut plan = empty_plan();
@@ -4632,17 +4614,17 @@ mod tests {
     }
 
     /// The places are laid out and lent for each kind named and for no other, past a run of kinds
-    /// with none and up to the last kind, each table as many places as the rows the session keeps
-    /// of its kind; a layout past the arena's alignment is refused though kinds with none lie
-    /// before it. Turned red by a walk of the kinds that stops at the first kind with no places,
-    /// never reaches the last, or lends a kind's table at a neighbour's place.
+    /// with none and up to the last kind that keeps one, each table as many places as the rows the
+    /// session keeps of its kind; a layout past the arena's alignment is refused though kinds with
+    /// none lie before it. Turned red by a walk of the kinds that stops at the first kind with no
+    /// places, never reaches the last, or lends a kind's table at a neighbour's place.
     #[cfg(not(wz_on_use))]
     #[test]
     fn the_places_of_each_kind_named_are_laid_out_and_lent_past_the_kinds_with_none() {
         const NAMED: [EntityKind; 3] = [
             EntityKind::PendingGet,
             EntityKind::AdvancedPublisher,
-            EntityKind::LinkEventsListener,
+            EntityKind::AdvancedSubscriber,
         ];
         let place = Layout::new::<[u64; 2]>();
         let mut plan = empty_plan();
@@ -4659,8 +4641,8 @@ mod tests {
             "pending get places",
             "advanced publisher place flags",
             "advanced publisher places",
-            "link events listener place flags",
-            "link events listener places",
+            "advanced subscriber place flags",
+            "advanced subscriber places",
         ];
         assert_eq!(parts, named);
         let mut arena = SessionArena::reserve(&plan, &AllocatorMemory).expect("an arena");

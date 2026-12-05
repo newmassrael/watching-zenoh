@@ -1140,6 +1140,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-router-core"
+version = "0.1.0"
+
+[[package]]
 name = "wz-runtime-coop"
 version = "0.1.0"
 dependencies = [
@@ -1174,6 +1178,7 @@ dependencies = [
  "wz-ext-pubsub",
  "wz-link-cause",
  "wz-node-time",
+ "wz-router-core",
  "wz-runtime-core",
  "wz-session-core",
  "zeroize",

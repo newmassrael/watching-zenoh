@@ -4,10 +4,10 @@
 # wz-router-core -- the router's tables, sans-I/O, over the session core's types: the stores a
 # router keeps its faces' declarations and interests in, the indexes and persistent maps they are
 # built on, and the tables a routed query and a propagated interest are answered back through. An
-# engine calls them; none of them reads a socket or runs a task. docs/design/tokio-engine-exit.md,
-# step T1 (b) and decision 2: the tables leave the tokio engine's crate, so the cooperative engine
-# can hold the router role over the same tables. No `std` and no dependency without
-# `routing-peer`: the face ids alone.
+# engine calls them; none of them reads a socket, runs a task or reads a clock.
+# docs/design/tokio-engine-exit.md, step T1 (b) and decision 2: the tables leave the tokio engine's
+# crate, so the cooperative engine can hold the router role over the same tables. No `std`, with
+# an allocator under `routing-peer` and no dependency without it: the face ids alone.
 
 [package]
 name = "wz-router-core"
@@ -29,17 +29,21 @@ path = "src/lib.rs"
 # The tables of a routing node (a peer of the mesh or a router), as the tokio engine's
 # `routing-peer` names them: the stores keyed by face and by keyexpr, the link-state peers'
 # interest table over the topology graph's types, and the pending-query and pending-interest
-# return tables. They are written over `std`'s maps and clock today, so the feature brings `std`.
-# The tables hold owned keys and queryable infos and match keys with every wildcard.
+# return tables. They need an allocator and no `std`: their maps are `hashbrown`'s and the
+# persistent ones of the crate, and the caller hands them the time (`tick`). They read the session
+# core as its default features build it.
 routing-peer = [
     "dep:wz-routing-graph",
+    "dep:hashbrown",
+    "dep:foldhash",
+    "dep:siphasher",
     "dep:wz-session-core",
-    "wz-session-core/alloc",
+    "wz-session-core/default",
     "wz-session-core/codec-declare",
-    "wz-session-core/keyexpr-wildcard-single",
-    "wz-session-core/keyexpr-wildcard-double",
-    "wz-session-core/keyexpr-dollar-star",
-    "wz-session-core/keyexpr-includes",
+    # The types a face is read and sent through (`face_io`): the session bundle's refusals and
+    # the encoded Push.
+    "wz-session-core/session-unicast",
+    "wz-session-core/codec-push",
 ]
 # The gossip of a peer (`gossip`): the sans-I/O core that tells a new link the nodes this one
 # knows and names the nodes worth dialling, and the policy `scouting/gossip` resolves to. It
@@ -52,14 +56,31 @@ gossip = [
     "wz-session-core/alloc",
     "wz-session-core/codec-linkstate",
 ]
+# The features of the session core a method of `face_io::FaceIo` is under, so the engine that
+# turns one on asks the method of its face with it.
+resource-snapshot = ["wz-session-core?/resource-snapshot"]
+transport-stats = ["wz-session-core?/transport-stats"]
+transport-shm = ["wz-session-core?/transport-shm"]
+session-extshm = ["transport-shm", "wz-session-core?/session-extshm"]
+session-close-ingress = ["wz-session-core?/session-close-ingress"]
+# A face as an admin `sessions[]` row, which the admin space writes.
+adminspace-core = ["dep:wz-admin", "wz-admin/adminspace-core", "wz-admin/session-unicast"]
 
 [dependencies]
 # The node roles and the sets of them a policy names (`gossip`).
 wz-codecs = { path = "../wz-codecs", default-features = false, optional = true }
 # Why a topology list was not sent (`gossip`).
 log = { version = "0.4", optional = true }
+# The admin space's session row (`adminspace-core`).
+wz-admin = { path = "../wz-admin", default-features = false, optional = true }
 # The link-state peers' ids and the versioned table the interest table is kept in.
 wz-routing-graph = { path = "../wz-routing-graph", optional = true }
+# The maps of the tables without `std` (`hash`), with the hasher each kind of key is given.
+hashbrown = { version = "0.15", default-features = false, optional = true }
+# The fixed hasher of a key this node assigns.
+foldhash = { version = "0.1", default-features = false, optional = true }
+# std's SipHash-1-3 without `std`, keyed by the router, for a key a remote chooses.
+siphasher = { version = "1", default-features = false, optional = true }
 # The keyexpr matching, the queryable info and the request ids the tables hold. Without its
 # defaults: each feature above names what it reads of the session core, so an engine that takes
 # the gossip alone keeps the session core's features its own.
