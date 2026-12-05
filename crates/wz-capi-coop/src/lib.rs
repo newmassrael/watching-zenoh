@@ -315,8 +315,8 @@ pub use engine::HistoryShareRefused;
 pub use engine::ProgramTaskRefused;
 pub use engine::{
     ClockMovesWord, ComposedLinks, CoopConfig, CoopDrive, CoopEngine, CoopLinks, DialSet,
-    EndpointAt, EndpointRefusal, EngineHold, GossipAsk, KeyWireFormRefused, NodeClockAsk,
-    OpenError, OpenKeyIds, OpenPersistence, OpenRetry, OpenUntil, PaceRule, Refusal,
+    EndpointAt, EndpointRefusal, EngineHold, GossipAsk, KeyWireFormRefused, LivelinessToSelf,
+    NodeClockAsk, OpenError, OpenKeyIds, OpenPersistence, OpenRetry, OpenUntil, PaceRule, Refusal,
     SessionCompression, SessionNamespace, SessionTransport, SessionUsrPwd, StepReport,
 };
 /// The process's table of engines and the reach of an engine through it, in a build with a reader

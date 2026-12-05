@@ -3130,14 +3130,6 @@ pub(crate) struct OpenRequest {
 /// session answers a peer alike whichever engine the build opens it on.
 const ENDS_PEER_PUSH_WITH_INITIAL_FINAL: bool = true;
 
-/// Whether a session of this ABI tells its own liveliness subscribers of its own tokens, and
-/// answers its own liveliness gets with them: zenoh-pico does neither, its subscriber told of the
-/// tokens of its peers alone (`vendor/zenoh-pico/src/net/liveliness.c` @
-/// `_z_keyexpr_intmap_iterator_make(&zn->_remote_tokens)`) and its get asking its peers alone
-/// (`vendor/zenoh-pico/src/net/liveliness.c` @
-/// `_Z_INTEREST_FLAG_RESTRICTED | _Z_INTEREST_FLAG_CURRENT);`). One value for both engines.
-const LIVELINESS_TO_SELF: bool = false;
-
 /// Open `request` on the tokio engine and install the session in `zs`.
 ///
 /// # Safety
@@ -3275,7 +3267,10 @@ unsafe fn open_on_tokio(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRe
             local_delivery: wz_capi_core::runtime::session::LocalDeliveryDrain::DriveTask,
             #[cfg(any(feature = "local-subscriber", feature = "local-queryable"))]
             local_delivery: wz_capi_core::runtime::session::LocalDeliveryDrain::Caller,
-            liveliness_to_self: LIVELINESS_TO_SELF,
+            // zenoh-pico tells a liveliness subscriber only of the tokens of its peers
+            // (`vendor/zenoh-pico/src/net/liveliness.c` @
+            // `_z_keyexpr_intmap_iterator_make(&zn->_remote_tokens)`).
+            liveliness_to_self: false,
             // The plan is zenoh's scouting node, which keeps looking and answers Scouts.
             // pico's open looks once, before the open (`connect` above), and its session
             // answers no Scout.
@@ -5254,8 +5249,11 @@ unsafe fn open_on_coop(
                 // The pico ABI reads which reply keys a query accepts as zenoh-pico does: only a
                 // bare `_anyke`, and each token of a liveliness get judged against its key.
                 reply_keys: wz_session_core::reply_acceptance::ReplyKeyDialect::Pico,
-                // A snapshot asks the session's peers alone, as zenoh-pico's does.
-                liveliness_to_self: LIVELINESS_TO_SELF,
+                // A snapshot asks the session's peers alone, as zenoh-pico's get sends its
+                // Interest and reads no token of its own
+                // (`vendor/zenoh-pico/src/net/liveliness.c` @
+                // `_Z_INTEREST_FLAG_RESTRICTED | _Z_INTEREST_FLAG_CURRENT);`).
+                liveliness_to_self: None,
                 // zenoh-pico has no namespace.
                 namespace: None,
                 // How the session gossips, from its document's `scouting/gossip` keys.

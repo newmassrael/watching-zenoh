@@ -231,8 +231,15 @@ queryable = ["wz-capi-core?/queryable", "wz-capi-coop?/queryable"]
 # neither.
 liveliness = ["wz-capi-port/liveliness", "wz-capi-core?/liveliness", "wz-capi-coop?/liveliness"]
 # The snapshot get of the liveliness plane; it is a query, which both engines ask through the
-# port, so it selects neither.
-liveliness-get = ["liveliness", "query", "wz-capi-core?/liveliness-get", "wz-capi-coop?/liveliness-get"]
+# port, so it selects neither. zenoh's session answers it with its own tokens too, which the
+# cooperative engine carries as `liveliness-to-self`.
+liveliness-get = [
+    "liveliness",
+    "query",
+    "wz-capi-core?/liveliness-get",
+    "wz-capi-coop?/liveliness-get",
+    "wz-capi-coop?/liveliness-to-self",
+]
 # The advanced publisher and subscriber, with the plane they replay through.
 #
 # The publisher and the subscriber are the neutral `wz-ext-pubsub`'s: the publisher's composite

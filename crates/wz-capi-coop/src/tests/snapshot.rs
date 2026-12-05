@@ -165,12 +165,13 @@ fn a_pico_dialect_snapshot_drops_a_token_off_its_key() {
 /// The CONTROL is a session whose ABI does not, zenoh-pico's, handed the router's token alone from
 /// its one leg. Turned red by a snapshot that holds no leg on the session itself, or a walk of the
 /// session's tokens that reads past the asked key or hands a retracted token.
+#[cfg(feature = "liveliness-to-self")]
 #[test]
 fn a_session_that_answers_itself_hands_a_snapshot_its_own_tokens() {
     for to_self in [true, false] {
         let router = Router::start(CatchAll::None);
         let engine = super::open_with(CoopConfig {
-            liveliness_to_self: to_self,
+            liveliness_to_self: to_self.then_some(crate::LivelinessToSelf),
             ..super::config(&router)
         });
         let declare = |key: &str| {

@@ -321,7 +321,7 @@ pub(crate) use registry::set_peer_bytes;
 use registry::FacePeerRows;
 #[cfg(all(feature = "group", wz_face_spans))]
 pub(crate) use registry::FACE_PEER_ROW_BYTES;
-#[cfg(any(feature = "local-queryable", feature = "liveliness-get"))]
+#[cfg(any(feature = "local-queryable", feature = "liveliness-to-self"))]
 use registry::LOCAL_FACE;
 // The face table's trait: how a dispatch, a get's legs and a link's tables reach each face's row.
 use registry::FaceSets;
@@ -655,9 +655,10 @@ pub struct CoopConfig<E = Vec<String>> {
     /// `we don't exclude inbound tokens from the src face as the API includes`); zenoh-pico's asks
     /// its peers alone (`vendor/zenoh-pico/src/net/liveliness.c` @
     /// `_Z_INTEREST_FLAG_RESTRICTED | _Z_INTEREST_FLAG_CURRENT);`). The ABI states it, as it states
-    /// the tokio engine's `SessionResources::liveliness_to_self`; a build without
-    /// `liveliness-get` reads none.
-    pub liveliness_to_self: bool,
+    /// the tokio engine's `SessionResources::liveliness_to_self`. `None` for a session that asks
+    /// its peers alone, and always in a build without `liveliness-to-self`, whose
+    /// [`LivelinessToSelf`] has no value, so the leg on the session is not in the text.
+    pub liveliness_to_self: Option<LivelinessToSelf>,
     /// The routing namespace of the session (zenoh's `namespace`), which each of its links
     /// carries from its making: what the session originates goes out under it and what a peer
     /// sends outside it is dropped, the keys the program reads and writes left bare, as
@@ -905,6 +906,19 @@ pub struct NodeClockAsk {
 #[cfg(not(feature = "node-clock"))]
 #[derive(Debug, Clone, Copy)]
 pub enum NodeClockAsk {}
+
+/// What [`CoopConfig::liveliness_to_self`] holds: the session's own tokens answer its own
+/// liveliness gets (`liveliness-to-self`).
+#[cfg(feature = "liveliness-to-self")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LivelinessToSelf;
+
+/// What [`CoopConfig::liveliness_to_self`] holds in a build without `liveliness-to-self`: the
+/// session's gets ask its peers alone, so the type has no value and the field is `None`, as
+/// [`GossipAsk`] is without `gossip`.
+#[cfg(not(feature = "liveliness-to-self"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LivelinessToSelf {}
 
 /// What [`CoopConfig::gossip`] holds: the policy the session gossips under (`gossip`).
 #[cfg(feature = "gossip")]
@@ -15283,7 +15297,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut own: Option<query::OwnFinalHold<'_, Abi>> = None;
         // A snapshot's leg on the session's own tokens, held first where the ABI answers its own
         // gets (`CoopConfig::liveliness_to_self`), its tokens handed once the links were asked.
-        #[cfg(feature = "liveliness-get")]
+        #[cfg(feature = "liveliness-to-self")]
         let mut own_tokens: Option<PendingGetHandle> = None;
         // Whether the get was refused whole under its first hold, before its callback was made or
         // any leg asked: the tables hold no more queries, or the session's own queryables no more
@@ -15443,8 +15457,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // first, as a query holds its leg on the session's own queryables: never its last, it
             // keeps the get standing until its tokens were handed, and a session with no room for
             // the get refuses it before any is.
-            #[cfg(feature = "liveliness-get")]
-            if asked_for.opts.is_none() && core.engine.config.liveliness_to_self {
+            #[cfg(feature = "liveliness-to-self")]
+            if asked_for.opts.is_none() && core.engine.config.liveliness_to_self.is_some() {
                 let entry = LegEntry {
                     face: LOCAL_FACE,
                     rid: LegRid::Snapshot,
@@ -15770,7 +15784,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // snapshot's Interest to the peers before they answer it from the session's own tokens
         // (`zenoh/src/net/routing/dispatcher/interests.rs` @
         // `hats[region].send_current_tokens(`).
-        #[cfg(feature = "liveliness-get")]
+        #[cfg(feature = "liveliness-to-self")]
         if let Some(get) = own_tokens {
             issued = issued.saturating_add(1);
             self.hand_own_tokens(get, keyexpr, ended);
@@ -15804,7 +15818,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         any(
             feature = "group",
             feature = "local-queryable",
-            feature = "liveliness-get"
+            feature = "liveliness-to-self"
         ),
         inline(never)
     )]
@@ -16507,7 +16521,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// next is looked for above the id of the last, so a token declared or retracted meanwhile is
     /// handed or passed over in its turn; a snapshot that ended meanwhile admits none, and a
     /// session closed meanwhile hands no more, its close ending the get.
-    #[cfg(feature = "liveliness-get")]
+    #[cfg(feature = "liveliness-to-self")]
     fn hand_own_tokens(
         &self,
         get: PendingGetHandle,

@@ -257,8 +257,11 @@ fn open_config(cfg: Box<ConfigState>) -> Result<SessionHandle, NotOpened> {
         initial_interest: true,
         reply_keys: ReplyKeyDialect::Zenoh,
         // zenoh's session answers its own liveliness gets with its own tokens, as the tokio
-        // engine's open states it.
-        liveliness_to_self: true,
+        // engine's open states it; a build without the get has no snapshot to answer.
+        #[cfg(feature = "liveliness-get")]
+        liveliness_to_self: Some(wz_capi_coop::LivelinessToSelf),
+        #[cfg(not(feature = "liveliness-get"))]
+        liveliness_to_self: None,
         // The session runs on the host's clock, which no program moves.
         clock_moves: None,
     };

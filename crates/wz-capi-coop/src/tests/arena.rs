@@ -1132,7 +1132,7 @@ fn a_listener_lays_out_the_gets_of_each_face_it_admits() {
     // in every form.
     let own = usize::from(cfg!(any(
         feature = "local-queryable",
-        feature = "liveliness-get"
+        feature = "liveliness-to-self"
     )));
     if cfg!(feature = "query") {
         assert_eq!(listening.gets().tables, 3 + own);
@@ -1177,7 +1177,7 @@ fn the_dial_roles_link_and_face_are_laid_out_only_for_a_session_that_dials() {
     let (only, dialling) = (plan(&only), plan(&dialling));
     let own = usize::from(cfg!(any(
         feature = "local-queryable",
-        feature = "liveliness-get"
+        feature = "liveliness-to-self"
     )));
     assert_eq!(link_places(&only), 3 + handshakes);
     assert_eq!(link_places(&dialling), 1 + 3 + handshakes);
@@ -2476,7 +2476,7 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
 
     let own = usize::from(cfg!(any(
         feature = "local-queryable",
-        feature = "liveliness-get"
+        feature = "liveliness-to-self"
     )));
     assert_eq!(client.peers().tables, 1);
     assert_eq!(client.gets().tables, 1 + own);

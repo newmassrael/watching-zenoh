@@ -70,7 +70,7 @@ pub struct CoopChoices {
     pub reply_keys: ReplyKeyDialect,
     /// Whether the session's own tokens answer its own liveliness gets
     /// ([`CoopConfig::liveliness_to_self`]).
-    pub liveliness_to_self: bool,
+    pub liveliness_to_self: Option<crate::LivelinessToSelf>,
     /// The program's word that a clock it moves has moved on ([`CoopConfig::clock_moves`]).
     pub clock_moves: Option<ClockMovesWord>,
 }
@@ -300,7 +300,10 @@ mod tests {
             idle_wait_ms: 7,
             initial_interest: true,
             reply_keys: ReplyKeyDialect::Zenoh,
-            liveliness_to_self: true,
+            #[cfg(feature = "liveliness-to-self")]
+            liveliness_to_self: Some(crate::LivelinessToSelf),
+            #[cfg(not(feature = "liveliness-to-self"))]
+            liveliness_to_self: None,
             clock_moves: None,
         }
     }
@@ -352,7 +355,11 @@ mod tests {
         assert!(config.listen.is_empty());
         assert_eq!(config.idle_wait_ms, 7, "the ABI's choice");
         assert!(config.initial_interest, "the ABI's choice");
-        assert!(config.liveliness_to_self, "the ABI's choice");
+        assert_eq!(
+            config.liveliness_to_self,
+            choices().liveliness_to_self,
+            "the ABI's choice"
+        );
     }
 
     #[test]
