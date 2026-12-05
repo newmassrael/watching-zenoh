@@ -333,13 +333,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "group")]
         let groups: &dyn group::GroupEndpoints = &self.engine.groups;
         let rows = &self.session.faces;
-        let wires = &self.engine.wires;
         let faces = rows.placed().filter_map(|(at, place)| {
             let face = place.face;
             // What the link says beyond its row is read off it here, with the snapshot that
             // takes the heap anyway: kept in the facts, its names would take the heap when
             // the link comes up, after the open.
-            let link = match wires.link(at, &face.link).map(|wire| {
+            let link = match super::WIRES.link(at, &face.link).map(|wire| {
                 wire.try_session(|session| SnapshotFacts::of_actions(&*session.actions))
             }) {
                 Some(Lend::Lent(link)) => link,

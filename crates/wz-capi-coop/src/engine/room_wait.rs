@@ -79,7 +79,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .engine
                 .transport
                 .links
-                .owing_waits(&core.0.session.faces, &core.0.engine.wires);
+                .owing_waits(&core.0.session.faces, super::WIRES);
             drop(core);
             let left_us = deadline.saturating_sub(now_us);
             if left_us > 0 {
@@ -92,7 +92,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .engine
                 .transport
                 .links
-                .write_owed_now(&core.0.session.faces, &core.0.engine.wires);
+                .write_owed_now(&core.0.session.faces, super::WIRES);
             spent = core.0.now_us() >= deadline;
             drop(core);
             again = Some(no_room);

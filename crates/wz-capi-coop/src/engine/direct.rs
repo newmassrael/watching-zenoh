@@ -3567,7 +3567,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         core.engine.transport.links.read_dial_node(
             &core.session.faces,
-            &core.engine.wires,
+            super::WIRES,
             at,
             id,
             phase,
@@ -4496,7 +4496,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let why = self
             .half
             .transport
-            .end_handshake(&state.faces, &self.half.wires, at);
+            .end_handshake(&state.faces, super::WIRES, at);
         self.half
             .transport
             .links
@@ -6161,7 +6161,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         core.engine
             .transport
             .links
-            .seen(&core.session.faces, &core.engine.wires, wait);
+            .seen(&core.session.faces, super::WIRES, wait);
     }
 
     /// The session's bookkeeping under its lock `core` at `now_us`, where the ledger says it is
@@ -8712,7 +8712,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             core.engine
                 .transport
                 .links
-                .abort_link(&core.session.faces, &core.engine.wires, at);
+                .abort_link(&core.session.faces, super::WIRES, at);
         }
         // A paced replay's next turn is a look's, which no other event of the face makes: the
         // life's entry is armed at it, under the hold that turned the replay.
@@ -9546,7 +9546,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         core.engine
             .transport
             .links
-            .abort_link(&core.session.faces, &core.engine.wires, at);
+            .abort_link(&core.session.faces, super::WIRES, at);
         core.engine.ledger.owe();
         drop(live);
         self.wake_face(face);

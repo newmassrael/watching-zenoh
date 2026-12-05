@@ -5619,9 +5619,6 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// `None` for a session that does not gossip.
     #[cfg(feature = "gossip")]
     gossip: Option<gossip::SessionGossip>,
-    /// How the session reads a face's link: through the handle on the face's row its record keeps
-    /// (`direct::DirectPlaced`), the row lying apart from the session's state.
-    wires: PlacedRows,
 }
 
 /// The session's state under its one lock, in two owners: the engine's half ([`EngineHalf`]: the
@@ -6200,6 +6197,12 @@ type FaceLink<'w, C, L, Abi> = direct::DirectWire<'w, L, C, Abi>;
 /// What the session's record of a face keeps of the link placed in the face's row
 /// (`direct::DirectPlaced`).
 type FacePlaced<C, L, Abi> = direct::DirectPlaced<L, C, Abi>;
+
+/// How the session reads a face's link: through the handle on the face's row its record keeps
+/// (`direct::DirectPlaced`), the row lying apart from the session's state.
+// A constant, not a field the walks borrow: a closure that reads a link then holds no handle, so
+// an iterator handed to an out-of-line step carries none.
+const WIRES: &PlacedRows = &PlacedRows;
 
 /// A lend of a face's link that found it held. Never so where the caller holds what an operation
 /// holds and the build writes no plan (`CoopEngine::live_on_link`): the dial role's place where it
@@ -8216,7 +8219,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .session
                     .faces
                     .place(at)
-                    .and_then(|place| self.engine.wires.up(at, place.face, place.row))
+                    .and_then(|place| WIRES.up(at, place.face, place.row))
                 {
                     wire.abort();
                 }
@@ -8470,7 +8473,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .faces
             .placed()
             .find(|(_, place)| place.row.id == id)?;
-        self.engine.wires.up(at, place.face, place.row)
+        WIRES.up(at, place.face, place.row)
     }
 
     /// The head of the receive buffer `payload` lies in, for a subscriber that keeps the payload to
@@ -8499,7 +8502,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &'r self,
         reach: Reach<'r>,
     ) -> impl Iterator<Item = (usize, FaceLink<'r, C, L, Abi>)> + 'r {
-        let wires = &self.engine.wires;
         self.session
             .faces
             .placed()
@@ -8512,7 +8514,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             .and_then(|facts| facts.peer.as_ref())
                     })
             })
-            .filter_map(move |(at, place)| Some((at, wires.up(at, place.face, place.row)?)))
+            .filter_map(|(at, place)| Some((at, WIRES.up(at, place.face, place.row)?)))
     }
 
     /// The places of the groups `reach` takes a put or a get to (`Reach::groups`): `None` for
@@ -8534,9 +8536,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn answer_wire(&self, at: usize, generation: u64) -> Option<FaceLink<'_, C, L, Abi>> {
         let place = self.session.faces.place(at)?;
         match &place.face.up.facts {
-            Some(facts) if facts.generation == generation => {
-                self.engine.wires.up(at, place.face, place.row)
-            }
+            Some(facts) if facts.generation == generation => WIRES.up(at, place.face, place.row),
             _ => None,
         }
     }
@@ -9538,7 +9538,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.engine.transport.idle_wait(
             room,
             WaitedFaces::beside(&self.session.faces, lent),
-            &self.engine.wires,
+            WIRES,
             groups,
             most,
             &mut now_us,
@@ -9579,15 +9579,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             self.drop_groups();
         }
-        self.engine.transport.links.end_faces(
-            &mut self.session.faces,
-            &self.engine.wires,
-            |face| {
+        self.engine
+            .transport
+            .links
+            .end_faces(&mut self.session.faces, WIRES, |face| {
                 face.up.replay.discard();
                 // The link a dial made and no handshake took goes with the dial.
                 face.let_go_opened();
-            },
-        );
+            });
         // Every place but the dial role's went with its face's record, its row with it.
         for at in 1..self.session.faces.places() {
             self.session.faces.let_go(at);
@@ -9774,7 +9773,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let ending = if told.is_stated() {
                     told
                 } else {
-                    self.wires
+                    WIRES
                         .link(at, place.face.link())
                         .map_or(wz_session_core::link::LinkCause::UNSTATED, |wire| {
                             wire.end_cause()
@@ -10642,7 +10641,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // are read where they lie: the table of faces.
         unsafe {
             addr_of_mut!((*at).engine.local).write(local);
-            addr_of_mut!((*at).engine.wires).write(PlacedRows);
             addr_of_mut!((*at).engine.clock).write(clock);
             addr_of_mut!((*at).engine.rooms).write(rooms);
             let transport = addr_of_mut!((*at).engine.transport);
@@ -10860,7 +10858,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         session_time: _,
                         config: _,
                         policy: _,
-                        wires: _,
                         #[cfg(feature = "key-set-closed")]
                             key_set: _,
                         released: _,
@@ -11636,13 +11633,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(test, feature = "std", feature = "listen"))]
     pub(crate) fn links_owing(&self) -> usize {
         self.live().map_or(0, |core| {
-            let wires = &core.0.engine.wires;
             core.0
                 .session
                 .faces
                 .placed()
                 .filter(|(at, place)| {
-                    wires
+                    WIRES
                         .link(*at, place.face.link())
                         .is_some_and(|wire| wire.owes_write())
                 })
@@ -13978,7 +13974,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .engine
                 .transport
                 .links
-                .write_owed_now(&core.0.session.faces, &core.0.engine.wires);
+                .write_owed_now(&core.0.session.faces, WIRES);
             drop(core);
             again = Some(no_room);
         }

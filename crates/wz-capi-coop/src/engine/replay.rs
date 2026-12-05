@@ -678,7 +678,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .links
             .face_mut(&mut self.session.faces, at)
         {
-            if let Some(wire) = self.engine.wires.link(at, &face.link) {
+            if let Some(wire) = super::WIRES.link(at, &face.link) {
                 exclude_refusing(&mut face.up.replay, &wire);
             }
         }
@@ -778,7 +778,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .transport
                 .links
                 .places_mut(&mut self.session.faces),
-            &self.engine.wires,
             Place::Made(place, declared),
             delta.as_ref(),
             links,
@@ -823,7 +822,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(feature = "interest-answer")]
         let asks = self.engine.asks_faces();
-        let wires = &self.engine.wires;
         let faces = self
             .engine
             .transport
@@ -834,10 +832,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         return Ok(faces
             .placed()
             .filter(|(at, held)| {
-                wires.up(*at, held.face, held.row).is_some_and(|wire| {
-                    emits_now(held.face, held.row, place, links)
-                        && legs.tell(*at, &wire, Some(declared), &value, &mut entry) == Some(true)
-                })
+                super::WIRES
+                    .up(*at, held.face, held.row)
+                    .is_some_and(|wire| {
+                        emits_now(held.face, held.row, place, links)
+                            && legs.tell(*at, &wire, Some(declared), &value, &mut entry)
+                                == Some(true)
+                    })
             })
             .count());
         // A face whose peer is told only what its kept Interests ask is told it where they do.
@@ -846,7 +847,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Ok(faces
                 .placed_mut()
                 .map(|(at, held)| {
-                    let Some(wire) = wires
+                    let Some(wire) = super::WIRES
                         .up(at, held.face, held.row)
                         .filter(|_| emits_now(held.face, held.row, place, links))
                     else {
@@ -938,7 +939,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .places_mut(&mut self.session.faces);
         let _ = fan_out(
             faces,
-            &self.engine.wires,
             Place::Gone(place),
             gone.as_ref(),
             links,
@@ -1066,7 +1066,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let done = transfer_rows::<C, L, Abi>(
             tables,
             TransferTo {
-                wire: self.wires.link(at, &face.link),
+                wire: super::WIRES.link(at, &face.link),
                 at,
                 link,
                 #[cfg(feature = "interest-answer")]
@@ -2000,7 +2000,6 @@ fn transfer_rows<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCa
 #[inline(never)]
 fn fan_out<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>(
     faces: &mut impl FacePlaces<Face<C, L, Abi>, LinkCount>,
-    wires: &wz_runtime_coop::faces::PlacedRows,
     place: Place,
     delta: Option<&Delta<'_>>,
     links: RowLinks,
@@ -2031,7 +2030,7 @@ fn fan_out<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallback
         // The wire and the replay are fields apart: the replay's cursor moves while the wire is
         // held.
         let face = held.face;
-        let Some(wire) = wires.link(at, &face.link) else {
+        let Some(wire) = super::WIRES.link(at, &face.link) else {
             continue;
         };
         let synced = if ReplayPacing::REACHABLE {
