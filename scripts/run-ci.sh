@@ -3007,6 +3007,10 @@ layer_c0_test_discipline() {
     # crates and the libraries' features that reach them, read off the manifests, only falling.
     _runci_leg tokio_exit_ratchet.selftest -- python3 scripts/lib/tokio_exit_ratchet.py --selftest
     _runci_leg tokio_exit_ratchet --after tokio_exit_ratchet.selftest -- python3 scripts/lib/tokio_exit_ratchet.py --check
+    # Its performance rule (A5): a build's default moves to the cooperative engine only with every
+    # cell of its swap measured on both engines and held.
+    _runci_leg engine_swap_perf_gate.selftest --after tokio_exit_ratchet.selftest -- python3 scripts/lib/engine_swap_perf_gate.py --selftest
+    _runci_leg engine_swap_perf_gate --after engine_swap_perf_gate.selftest -- python3 scripts/lib/engine_swap_perf_gate.py --check
     # Open-debt item 938 — the leg ledger's rules held on the text, and the
     # census of lanes whose independent gates still stop at the first red; and
     # the ledger's runtime, driven through fixture legs.

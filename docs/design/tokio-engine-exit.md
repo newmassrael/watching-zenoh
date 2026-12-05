@@ -54,7 +54,9 @@ yet are built by step T0, before any engine code moves.
     fan-out of `docs/router-fanout-cost.md`, and the fan-in lane of `scripts/host-bench/fanin.py`.
   - They show the cooperative engine no worse within the matrix's tolerance on every cell. No losing
     cell is accepted (section 6, decision 5).
-  - That comparison is a new table, built by T0. `perf_matrix.py` already records the engine of arm W
+  - That comparison is a new table, built by T0: `deploy/engine_swap_perf.json`, held by
+    `scripts/lib/engine_swap_perf_gate.py`, which fails a build read on the cooperative engine whose
+    swap has a cell unmeasured or lost. `perf_matrix.py` already records the engine of arm W
     (`scripts/host-bench/perf_matrix.py:2057-2061`) and builds a tokio shape (`:2214-2217`).
 - **A6. The coverage ratchet reads 0.** No feature of `wz-capi-pico`, `wz-capi-c` or `wz-zenoh` reaches
   `wz-capi-core` or `wz-runtime-tokio` (T0's exit ratchet, counted from the manifests, only falls):
