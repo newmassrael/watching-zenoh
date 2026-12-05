@@ -192,59 +192,56 @@ fn a_put_the_egress_rules_deny_leaves_nothing_and_one_they_allow_is_heard() {
     });
 }
 
-/// The egress gate is the link's before the link sends anything: a key the client declared while
-/// it had no link is told the link by the replay when the link comes up, and the gate, which reads
-/// a key a put names by that declaration's id as the literal the link declared it for, admits the
-/// put on it. A gate installed after the replay would hold no literal for the id and refuse the
-/// put, which the listener would then never hear. The puts on a key the rules deny, by its literal
-/// and by the same declaration, are refused.
+/// The egress gate is the link's before the link sends anything: a key a listener declared while
+/// it held no link is told the client's link by the replay when the link comes up, and the gate,
+/// which reads a key a put names by that declaration's id as the literal the link declared it for,
+/// admits the put on it. A gate installed after the replay would hold no literal for the id and
+/// refuse every put on it, which the client would then never hear. The put on a key the rules
+/// deny, named by its own declaration and sent before each admitted one on the same link, is
+/// never heard.
 #[test]
 fn a_key_declared_before_the_link_is_read_by_the_gate_the_link_is_made_with() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (listener, endpoint) = super::transport_mode::listener(&sim, client_config());
-        let heard = hear(&listener, "lab/**");
-        let client = sim.hand(sim.open_ip_on(
-            std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 3)),
+        let (listener, endpoint) = super::transport_mode::listener(
+            &sim,
             CoopConfig {
-                endpoints: vec![endpoint.clone()],
-                zid: super::config_zid(CLIENT_ZID),
                 access_control: Some(denying_secret_puts(SubjectSelector::Any, AclFlow::Egress)),
                 ..client_config()
             },
-        ));
+        );
         assert_eq!(
-            client.faces_up(),
+            listener.faces_up(),
             0,
             "precondition: declared before the link is up"
         );
-        let open = client.acquire_keyexpr("lab/open").expect("a declaration");
-        let secret = client.acquire_keyexpr("lab/secret").expect("a declaration");
-        sim.turns_until("the listener to hold the client's face", || {
-            listener.faces_up() == 1
-        });
+        let open = listener.acquire_keyexpr("lab/open").expect("a declaration");
+        let secret = listener
+            .acquire_keyexpr("lab/secret")
+            .expect("a declaration");
+        let client = dialler(&sim, &listener, &endpoint, client_config());
+        let heard = hear(&client, "lab/**");
         let remote = PublishOptions::put().with_locality(Locality::Remote);
-        for (key, id) in [
-            ("lab/secret/b", secret.mapping_id()),
-            ("lab/open/b", open.mapping_id()),
-        ] {
-            client
-                .publish_on_wire_all(key, &WireKey::aliased_tail(id, "/b".len()), b"x", &remote)
-                .expect("a put the link carries");
-        }
-        sim.turns_until("the listener to hear the put on lab/open/b", || {
-            heard
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|(key, _)| key == "lab/open/b")
+        // The listener learns of the client's subscriber over the link: it puts until the client
+        // hears one.
+        sim.turns_until("the client to hear the put on lab/open/b", || {
+            for (key, id) in [
+                ("lab/secret/b", secret.mapping_id()),
+                ("lab/open/b", open.mapping_id()),
+            ] {
+                let _ = listener.publish_on_wire_all(
+                    key,
+                    &WireKey::aliased_tail(id, "/b".len()),
+                    b"x",
+                    &remote,
+                );
+            }
+            !heard.lock().unwrap().is_empty()
         });
-        let keys: Vec<String> = heard
+        assert!(heard
             .lock()
             .unwrap()
             .iter()
-            .map(|(key, _)| key.clone())
-            .collect();
-        assert_eq!(keys, ["lab/open/b"]);
+            .all(|(key, _)| key == "lab/open/b"));
     });
 }
