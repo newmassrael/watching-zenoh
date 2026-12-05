@@ -14,12 +14,10 @@
 
 #![cfg(all(feature = "listen", feature = "connectivity"))]
 
-use std::net::{IpAddr, Ipv4Addr};
-
-use super::sim::{each_seed, Sim};
-use super::transport_mode::{listener, two_sessions_exchange_puts};
-use super::{client_config, config_zid};
-use crate::{CoopConfig, OpenPersistence, SessionUsrPwd};
+use super::client_config;
+use super::sim::each_seed;
+use super::transport_mode::{dial_one_that_must_reach, two_sessions_exchange_puts};
+use crate::{CoopConfig, SessionUsrPwd};
 
 /// A peer's config that asks each peer it takes for the user `alice` and the password `secret`.
 fn asking() -> CoopConfig {
@@ -45,36 +43,6 @@ fn presenting(password: &[u8]) -> CoopConfig {
 #[test]
 fn a_client_that_presents_a_user_of_the_dictionary_exchanges_puts() {
     two_sessions_exchange_puts(asking, || presenting(b"secret"), false);
-}
-
-/// The open of a client of `config` that must reach a listener of `at_listener`, and whether the
-/// listener then holds the client's face: what a refused handshake leaves at both ends.
-fn dial_one_that_must_reach(
-    seed: u64,
-    at_listener: CoopConfig,
-    config: CoopConfig,
-) -> (bool, usize) {
-    let sim = Sim::new(seed);
-    let (listener, endpoint) = listener(&sim, at_listener);
-    let config = CoopConfig {
-        endpoints: vec![endpoint],
-        zid: config_zid(0xc1),
-        persistence: OpenPersistence {
-            connect_required: true,
-            ..OpenPersistence::default()
-        },
-        ..config
-    };
-    let policy = crate::engine::resolve_policy(&config);
-    let opened = sim
-        .open_ip_keyed(
-            IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)),
-            config,
-            policy,
-            crate::OpenKeyIds::none(),
-        )
-        .is_ok();
-    (opened, listener.faces_up())
 }
 
 /// A listener that asks for a user admits no client that presents a wrong password or none: the
