@@ -15988,7 +15988,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     fn send_owned_get(&self, parts: crate::query_parts::GetParts<'_>) -> Result<(), SendWireError> {
         #[cfg(feature = "alloc")]
         {
-            self.dispatch_request(parts.owned_request()?, /*reliable=*/ true)
+            let request = parts.owned_request()?;
+            // A request is dispatched below the egress arm, so the namespace decorates it here,
+            // as upstream's `Namespace` decorates every query its face sends
+            // (`zenoh/src/net/routing/namespace.rs` @ `fn send_request(&self, msg: &mut Request) {`).
+            #[cfg(feature = "routing-namespace")]
+            let request = {
+                let mut request = request;
+                self.fact_namespace_egress(|slot| match slot.as_ref() {
+                    Some(ns) => crate::namespace::apply_egress_request(ns, &mut request),
+                    None => Ok(()),
+                })?;
+                request
+            };
+            self.dispatch_request(request, /*reliable=*/ true)
         }
         #[cfg(not(feature = "alloc"))]
         {
@@ -16220,6 +16233,22 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         {
             false
         }
+    }
+
+    /// Apply this session's routing namespace to `msg`, a message it originates, before an
+    /// engine hands it to the owned send (`Self::send_network_message_qos`), which sits below
+    /// the egress arm and decorates nothing, since what a node relays was decorated where it was
+    /// made: the message as given where the session has none
+    /// (`crate::namespace::apply_egress`).
+    #[cfg(feature = "routing-namespace")]
+    pub fn namespace_egress(
+        &self,
+        msg: &mut crate::network_message::NetworkMessage,
+    ) -> Result<(), sce_forge_runtime::codec::CodecError> {
+        self.fact_namespace_egress(|slot| match slot.as_ref() {
+            Some(ns) => crate::namespace::apply_egress(ns, msg),
+            None => Ok(()),
+        })
     }
 
     /// Whether the installed [`ReplyEgressGate`] admits `message`: `true` with none installed.
