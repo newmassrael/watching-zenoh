@@ -1,0 +1,474 @@
+# The tokio engine's exit from every preset
+
+Status: design, 2026-12-05, on `origin/main` `10b9076680`. It is the plan the owner's decisions E1, E2
+and E5 of `docs/c-abi-engine-and-memory.md` (lines 54-85) ask for before the tokio engine path is
+deleted: one sans-I/O engine, the cooperative one (`wz-capi-coop` over `wz-session-core`,
+`wz-runtime-coop` and `wz-session-mcu`), under every preset, and tokio at most a thin driver of it.
+Section 0 fixes the acceptance before any code. The note extends phase P5 of that record (lines
+277-282), which names the C libraries only, to the Rust API and the router. It adds what P5 leaves
+out: the zenoh-c ABI's own P1 to P4, the Rust API's driver (C) and the router's intermediate form.
+
+Nothing here was built, run or measured by this lane. Every count is read from the tree at the base
+(the manifests, `grep`, `wc -l`). Every byte figure is a committed reading, cited where it lies. Every
+figure a step is expected to move is an estimate and is named one.
+
+## 0. Acceptance criteria, fixed before code
+
+The exit is complete when all of these hold. Each is judged by a gate. The gates that do not exist
+yet are built by step T0, before any engine code moves.
+
+- **A1. `wz-capi-core` is deleted.** No workspace member depends on it. Judged by T0's exit ratchet
+  (row "members on `wz-capi-core`" at 0, locked).
+- **A2. No workspace member depends on `wz-runtime-tokio`.** What survives is the driver crate of
+  section 2.5. Its manifest depends on `tokio` and on the crate that defines the engine's drive
+  interface and on nothing else, and the gate holds its dependency list as a table, so no protocol
+  rule can be written in it.
+- **A3. Every upstream suite is graded on the single engine, at its committed expectation or better,
+  before the step that deletes the tokio arm of that preset** (E5):
+  - zenoh-pico's API tests (Layer Z), already on the cooperative engine for the pico default;
+  - zenoh-c's own tests, Layer C1cc: `zenoh_c_upstream_api_tests_on_wz`, 24 programs
+    (`scripts/run-ci.sh:28392-28401`), and the drop-in legs `zenoh_c_examples_on_wz_capi_c_dropin`
+    (`scripts/run-ci.sh:28386`);
+  - upstream zenoh's tests and examples over the family, Layer Z8 (`scripts/run-ci.sh:13718-13760`):
+    no row of `docs/z8-expected.tsv` or `docs/z8-examples-expected.tsv` falls
+    (`z8_expectation_gate.py`);
+  - Layer E18 `zenoh_api_session`, 25 tests (`scripts/run-ci.sh:29858-29860`), and the legs beside it
+    that put a router in the path;
+  - wz's routing layers, carried to the cooperative router: C1w routing-accept
+    (`scripts/run-ci.sh:11109`), C1x routing-routes (`:11527`), C1y routing-peer (`:11594`), C1ax
+    routing-namespace (`:7911`);
+  - the zenoh-c ABI's own contract tests, among them the per-face contract
+    (`crates/wz-capi-c/tests/it/files/parallel_faces_roundtrip.rs`,
+    `docs/parallel-faces-design.md` section 6).
+- **A4. Size.** The pattern `TOKIO_ENGINE` (`scripts/lib/capability_cost_gate.py:664`) is in the forbid
+  list of every case and in the require list of none. Today `capic-client` requires it (`:1671`).
+  - A step that moves a case moves that case's budget by the reading, as the gate's notes already do.
+  - A step of this note that does not move a preset's engine leaves that preset's cases within the
+    gate's tolerance.
+- **A5. Performance.** No cell of D10 reads worse. D10 is `deploy/pico_perf_ceiling.json`: 84 rows,
+  arm W on the cooperative engine against zenoh-pico.
+  - Before the step that swaps a preset's default engine, that preset's cells are read on both
+    engines: arm W on the cooperative engine against arm W on the tokio engine.
+  - Those cells are the zenoh-c cells of `docs/parallel-faces-design.md` section 5, the router's
+    fan-out of `docs/router-fanout-cost.md`, and the fan-in lane of `scripts/host-bench/fanin.py`.
+  - They show the cooperative engine no worse within the matrix's tolerance, or the coordinator
+    accepts each losing cell by name.
+  - That comparison is a new table, built by T0. `perf_matrix.py` already records the engine of arm W
+    (`scripts/host-bench/perf_matrix.py:2057-2061`) and builds a tokio shape (`:2214-2217`).
+- **A6. The coverage ratchet reads 0.** No feature of `wz-capi-pico`, `wz-capi-c` or `wz-zenoh` reaches
+  `wz-capi-core` or `wz-runtime-tokio` (T0, counted from the manifests, only falls).
+- **A7. Windows.** The Windows legs of `wz-capi-c` (`.github/workflows/platform.yml:741`, the
+  shared-memory arm at `:792-809`) pass on the cooperative build.
+- **A8. No row of another lane is closed by porting a body onto the tokio engine.** A row whose work
+  left is the tokio engine's closes by the deletion step section 4 names.
+
+## 1. Inventory, read from the code
+
+### 1.1 Where the tokio engine is
+
+- **`wz-capi-core`** has 45,441 lines under `src` and 147 features (default at
+  `crates/wz-capi-core/Cargo.toml:55-177`). It is a session model over the runtime, not an ABI:
+  - `drive::open_blocking` (`crates/wz-capi-core/src/drive.rs:5000`);
+  - the drive forms `FaceDrive` (`drive.rs:537`): `Serial` for pico, `PerFace` for zenoh-c
+    (`drive.rs:3942`);
+  - the face registry `SharedSession` (`src/faces.rs:2982`) and its `impl SessionEngine`
+    (`src/engine_port.rs:299`), and `impl SessionDrive for SessionState` (`engine_port.rs:57`);
+  - the router node `RouterState` (`src/drive/router_node.rs:67`);
+  - the open plan `OpenPlan` (`src/open_plan.rs:914`).
+
+  It re-exports the runtime as `runtime` (`src/lib.rs:108`).
+- **`wz-runtime-tokio`** has 258,721 lines under `src` and 166 features. It holds the tokio engine:
+  `session/` (45,071 lines), `session_glue.rs`, `face_pump` (`src/lib.rs:169`), `accept_loop.rs`,
+  `writer_queue.rs` and the link pipelines. It also holds every plane only that engine runs: the router
+  data plane, storage, the admin space, the interceptors, plugins and the REST bridge.
+- **Who takes them.**
+  - `wz-capi-c` takes both unconditionally: the core at `crates/wz-capi-c/Cargo.toml:451`, the runtime
+    at `:502`.
+  - `wz-zenoh` takes them through `engine-tokio` (`crates/wz-zenoh/Cargo.toml:59`), which its default
+    names (`:58`): `wz-capi-core` at `:162` (`transport-qos`, `routing-namespace`, `router-node`) and the
+    runtime at `:172`.
+  - `wz-capi-pico` takes the core optionally (`crates/wz-capi-pico/Cargo.toml:1667`), through
+    `engine-tokio` (`:179`), which its default no longer names.
+  - `wz-runtime-tokio` is also a dependency of `wz` (`crates/wz/Cargo.toml:100`), `wz-rest` (`:51`),
+    `wz-mesh-client` (`:29`), `wz-ap-demo-app` (`:67`, the switchboard), `wz-integration-tests`
+    (`:327`), `wz-runtime-tokio-multicast-tests` (`:46`) and `wz-runtime-tokio-test-support` (`:59`).
+    Its test support is a dev-dependency of eleven crates.
+- **How much of the ABIs' source reaches it** (`grep -o` over `src`):
+
+  | crate | `wz_runtime_tokio::` | `wz_capi_core::` | `wz_capi_port::` | `wz_capi_coop::` |
+  |---|---:|---:|---:|---:|
+  | `wz-capi-c` | 281 | 172 | 51 | 0 |
+  | `wz-zenoh` | 23 | 67 | 36 | 0 |
+- **Size cases on it.** `capic-client` (budget 3,021,848, `capability_cost_gate.py:1663`), `-small`
+  (`:1678`), `capic-scout` (`:1728`), `capic-peer` (`:1735`), `capic-router-node` (6,404,412, `:1834`),
+  `capic-default` (11,336,200, `:1995`) and `capic-default-lean` (`:2075`). No pico case builds it:
+  `pico-default` forbids `TOKIO_ENGINE` (`:1596`). Its budget is still the tokio era's until a reading on
+  the cooperative engine moves it (`:1591-1593`).
+
+### 1.2 Capabilities only the tokio engine has (20)
+
+| # | capability | the tokio body | feature | who needs it | on the cooperative engine |
+|---|---|---|---|---|---|
+| 1 | the router node: forwarding between faces, the router and peer hats, token tables, the interest broker, link-state routes | `RouterForwarder` (`crates/wz-runtime-tokio/src/router_forward.rs:3075`; the file 35,231 lines, `router_forward/` 13,014 more), `RouterState` (`wz-capi-core/src/drive/router_node.rs:67`), modules at `wz-runtime-tokio/src/lib.rs:2578` (`routing_policy`), `:2622`, `:2674` (`linkstate_interest`), `:2699` (`route_cache`), `:2716` (`future_interest`), `:2740` (`interest_broker`) | `router-node` (`wz-capi-core/Cargo.toml:198`) over the runtime's `routing-peer` (`wz-runtime-tokio/Cargo.toml:1190`), `routing-router-hat` (`:1247`), `routing-token-tables` (`:1256`), `routing-interest-pending-gc` (`:1273`), `router-connect-reconcile` (`:1285`), `router-multicast-faces` (`:1307`) | `capic-router-node` and `capic-default` (`wz-capi-c/Cargo.toml:240`, in its default; `ROUTER_NODE`, `capability_cost_gate.py:682`, required by `capic-default` at `:1999`); `wz-zenoh`'s default (`wz-zenoh/Cargo.toml:162`) | none: `wz-capi-coop` has a listening role (`Cargo.toml:328`) and groups (`:587`), no forwarding role |
+| 2 | the namespace of a configuration | `wz-runtime-tokio/src/lib.rs:558` | `routing-namespace` (`wz-capi-core/Cargo.toml:616`, `wz-runtime-tokio/Cargo.toml:717`) | `wz-zenoh` (`:162`), Layer C1ax | not wired (`docs/zenoh-api-on-the-engine.md:203`); the decorator is the session core's (`wz-session-core/Cargo.toml:1134`) |
+| 3 | gossip | `GossipCore` (`src/gossip_plane.rs:213`), `GossipPlane` (`:462`) | `gossip` (`wz-capi-core/Cargo.toml:701`) over `routing-gossip` (`wz-runtime-tokio/Cargo.toml:1476`) | `capic-default` (`wz-capi-c/Cargo.toml:231`); pico's opt-in (`wz-capi-pico/Cargo.toml:1345`, which selects `engine-tokio`) | none (decision Q7: an opt-in the cooperative engine starts) |
+| 4 | the scouting responder (a peer answers a Scout with a Hello) | `ScoutingResponder` (`src/scouting_responder.rs:202`), `wz-capi-core/src/scouting_responder.rs` | `peer` (`wz-capi-core/Cargo.toml:184`) over `scouting-responder` (`wz-runtime-tokio/Cargo.toml:1956`) | `capic-peer`, `capic-default` (`RESPONDER` required, `capability_cost_gate.py:1999`) | no engine of it; the sans-I/O responder is the session core's (`wz-session-core/src/lib.rs:1059`) |
+| 5 | an open from a zenoh configuration document | `OpenPlan` (`wz-capi-core/src/open_plan.rs:914`, 3,970 lines) over the reader (`wz-runtime-tokio/src/zenoh_config.rs`, 16,130 lines, `lib.rs:1340`) | `open-plan` (`wz-capi-core/Cargo.toml:220`) | `wz-capi-c` (`Cargo.toml:451`), `wz-zenoh` (`open_plan`, `session_defaults`) | none: its `open` reads pico's configuration; `wz-zenoh/Cargo.toml:50-53` states the tokio engine is the only one that opens from a document |
+| 6 | storage (the manager, backends, replication, alignment) | `StorageService` (`src/storage_service.rs:124`, `lib.rs:2360`), `storage_manager_service` (`:2489`) | `storage-backend` (`wz-runtime-tokio/Cargo.toml:573`), `storage-replication` (`:636`) | `wz-ap-demo` through `wz` (`wz-ap-demo/Cargo.toml:826`) | none; the backend crate `wz-storage` names only `wz-session-core` |
+| 7 | interceptors: access control, downsampling, quota, QoS overwrite | `InterceptorChain` (`src/interceptor/mod.rs:490`; 5,221 lines), `lib.rs:2662` | `interceptors` (`wz-capi-core/Cargo.toml:580`) over `access-acl` (`wz-runtime-tokio/Cargo.toml:1349`), `:1384`, `:1405`, `:1421` | `capic-default` (`wz-capi-c/Cargo.toml:437`), `wz` (`wz/Cargo.toml:198`) | none; `wz-access-control` names only `wz-routing-graph` and `wz-session-core` |
+| 8 | shared memory | `ShmRelay` (`src/shm_relay.rs:99`), `lib.rs:2209-2227` | `transport-shm`, `session-extshm` (`wz-capi-core/Cargo.toml:621`, `:625`; `wz-runtime-tokio/Cargo.toml:865`, `:878`) | `wz-capi-c`'s `zenoh-c-shared-memory` (`Cargo.toml:394`; built and tested on Windows, `platform.yml:792-809`), `wz-zenoh`'s `shared-memory` (`Cargo.toml:114-117`) | none; the extension's codec is the session core's (`wz-session-core/Cargo.toml:562`, `:572`) |
+| 9 | multilink | `src/multilink.rs` (`lib.rs:1490`) | `transport-multilink` (`wz-capi-core/Cargo.toml:283`, `wz-runtime-tokio/Cargo.toml:1820`) | `capic-default` (`wz-capi-c/Cargo.toml:296`) | none; codec in the session core (`:1085`) |
+| 10 | compression | the runtime's `session-extcompression` (`wz-runtime-tokio/Cargo.toml:857`) | `transport_compression` (`wz-capi-core/Cargo.toml:561`) | `capic-default` (`wz-capi-c/Cargo.toml:429`) | none; codec in the session core (`:505`, `:552`) |
+| 11 | user-password and public-key authentication | `extauth_pubkey` (`src/lib.rs:1451`), `extauth_usrpwd_store` (`:1471`) | `auth_usrpwd`, `access-extauth-usrpwd` (`wz-capi-core/Cargo.toml:564`, `:569`), `auth_pubkey`, `access-extauth-pubkey` (`:303`, `:290`) | `capic-default` (`wz-capi-c/Cargo.toml:302`, `:432`) | none; `wz-auth` is runtime-neutral, the handshake's extension the session core's (`session-extauth`, `:1072`) |
+| 12 | QUIC, stream and datagram | `QuicLink` (`src/quic_pipeline.rs:287`, `lib.rs:2243`) | `transport-link-quic`, `-quic-datagram` (`wz-runtime-tokio/Cargo.toml:1121`, `:1132`) | `capic-default` (`wz-capi-c/Cargo.toml:287`, `:289`); pico's opt-in (`wz-capi-pico/Cargo.toml:1389`, selects `engine-tokio`) | none (decision Q6) |
+| 13 | the Unix-socket stream link | `lib.rs:2154` | `transport-link-unixsock` (`wz-runtime-tokio/Cargo.toml:1071`) | `capic-default` (`wz-capi-c/Cargo.toml:293`) | none |
+| 14 | the vsock link | `lib.rs:2177` | `transport-link-vsock` (`:1091`) | `wz-capi-c`'s opt-in (`Cargo.toml:307`) | none |
+| 15 | the reliable UDP link | `lib.rs:2273` | `transport-link-udp-reliable` (`:1144`) | `wz` only | none |
+| 16 | the low-latency transport | the runtime's `transport-lowlatency` (`:831`) | the same | `wz-capi-c` (`Cargo.toml:502` list), `wz-zenoh` (`:172` list), `wz-ap-demo` | none; codec in the session core (`:494`) |
+| 17 | a subscriber's callback run off the receive | the runtime's `DetachedOffload` (named at `wz-capi-core/Cargo.toml:381`) | `rx-callback-offload` (`:384`) | `wz-capi-c`'s opt-in (`Cargo.toml:267`) | none |
+| 18 | a tracing span carried onto the drive's threads and tasks | `wz-capi-core/src/caller_span.rs` | `tracing-instrument` (`wz-capi-core/Cargo.toml:812`, `wz-runtime-tokio/Cargo.toml:90`) | `wz-zenoh` (`Cargo.toml:137-138`) | none |
+| 19 | plugins, the REST bridge, configuration hot reload and mutation at run time | `plugin` (`lib.rs:161`), the bridge's arms (`lib.rs:765-868`) | `plugin-dynamic-loading` (`:109`), `rest-http-bridge` (`:322`), `adminspace-config-hotreload`, `config-mutate-runtime` (`:1439`) | `wz-ap-demo`, `wz-rest`, `wz` | none |
+| 20 | io_uring and the zero-copy receive | `uring` (`lib.rs:431`), `zero_copy` (`:277`) | `runtime-tokio-uring` (`:819`), `runtime-zero-copy` (`:799`) | `wz` only | none: I/O strategies of the tokio links, which the cooperative pump replaces |
+
+### 1.3 Capabilities the cooperative engine has in part (8)
+
+| # | capability | tokio | cooperative | what is missing |
+|---|---|---|---|---|
+| 1 | the QoS extension | `transport-qos`, `session-extqos` (`wz-runtime-tokio/Cargo.toml:835`, `:841`), named by `wz-capi-c` (`:451`) and `wz-zenoh` (`:162`) | `wz-runtime-coop/Cargo.toml:363` | `wz-capi-coop` names it nowhere; the negotiation and the priorities on a face row |
+| 2 | TLS | rustls (`src/lib.rs:2078`, `wz-runtime-tokio/Cargo.toml:1023`) and the certificate door (`tls-identity-make`, `:1030`; `wz-capi-c/Cargo.toml:252`) | Mbed TLS (`wz-capi-coop/Cargo.toml:633`, `wz-capi-pico/Cargo.toml:1414`) | zenoh-c's TLS keys on the cooperative channel, and the certificate door |
+| 3 | zenoh-c's per-face drive: callbacks of different faces run at once, and one blocked callback holds its own face only (`docs/parallel-faces-design.md:58-70`) | `FaceDrive::PerFace` (`wz-capi-core/src/drive.rs:3942`) | `concurrent-reads`, Leader/Followers on the reader's seat (`wz-capi-coop/Cargo.toml:201`, `docs/design/receive-one-reader.md:625-640`) | a follower free for every face a blocked callback may hold: the driver's thread count, and the contract test on that build |
+| 4 | the multicast group | `multicast_glue.rs` (7,141 lines, `lib.rs:1658`), `multicast-transport` (`wz-capi-core/Cargo.toml:258`) | `group` (`wz-capi-coop/Cargo.toml:587`), `group-host` (`:599`), `multicast-declarations` (`:621`) | U5-4 and U5-6 (`docs/design/u456-advanced-group-kinds.md:467`, `:469`) |
+| 5 | the admin space of a router and of the Rust API (`@/<zid>/...`, read and write) | `lib.rs:750`, `adminspace-core` (`wz-runtime-tokio/Cargo.toml:278`), `adminspace-write` (`:559`), named by `wz-zenoh` (`:172` list) and `wz-rest` | pico's admin space (`wz-capi-pico/Cargo.toml:801`) and the MCU's (`wz-session-mcu`'s `adminspace-core`, `adminspace-fixed`), both over the neutral `wz-admin` | the router's rows and the write half |
+| 6 | the advanced subscriber's Rust door | `src/advanced_subscriber.rs` (5,570 lines, `lib.rs:2428`) | `advanced` (`wz-capi-coop/Cargo.toml:245`), with `wz-ext-pubsub`'s engine host | the host bound to the core, U1 P2 (`docs/design/u1-one-session-core.md:538`) |
+| 7 | the WebSocket, serial, unixpipe and raw Ethernet links | the runtime's pipelines | drivers of the cooperative runtime (`wz-runtime-coop/Cargo.toml:271`, `:263`, `:277`, `:285`) that pico already selects (`wz-capi-pico/Cargo.toml:1421`, `:1428`, `:1379`) | `wz-capi-c` forwards `transport_ws`, `transport_serial`, `transport_unixpipe` to the tokio engine only (`Cargo.toml:291`, `:305`, `:306`) |
+| 8 | the application link and the switchboard | `transport-link-app` (`wz-runtime-tokio/Cargo.toml:1078`), `switchboard` (`:1760`) | `app-transport` (`wz-capi-coop/Cargo.toml:578`), `switchboard` (`wz-runtime-coop/Cargo.toml:391`) | `wz-ap-demo-app` runs on the tokio one (`Cargo.toml:67`) |
+
+### 1.4 What retires with the engine (5)
+
+- `rx-busy-poll` (`wz-capi-core/Cargo.toml:603`), read from `WZ_CAPI_RX_BUSY_POLL_US` at
+  `src/drive.rs:5247`. Named by `wz-capi-c` (`Cargo.toml:451`) and by pico's opt-in
+  (`wz-capi-pico/Cargo.toml:1370`).
+- `serial-drive-own-thread` (`wz-capi-core/Cargo.toml:593`; pico `:1369`).
+- `FaceDrive` as an engine's choice (`src/drive.rs:537`). Its two forms become driver forms: E2's B
+  with one reader for pico, and with `concurrent-reads` for zenoh-c.
+- The runtime pool (`wz-runtime-tokio/src/lib.rs:1528`) and `WZ_CAPI_WORKER_THREADS`
+  (`docs/parallel-faces-design.md:56`).
+- `wz-session-core`'s `fixed-by-engine-tokio`, the policies that engine runs one way. It is named by
+  pico's `engine-tokio` (`wz-capi-pico/Cargo.toml:179`).
+
+The decision record already retires the first two (`docs/c-abi-engine-and-memory.md:142-144`, and P3
+at `:241-256`).
+
+### 1.5 Features that carry only a name
+
+`wz-capi-core` declares 95 features that `wz-capi-coop` does not (names compared at the base). Most of
+them have no body in the core: they are `[]` there, and the body is the ABI crate's or a neutral
+crate's. Examples are `e2e-sender` (`wz-capi-core/Cargo.toml:308`), `config-verdict` (`:334`),
+`lifecycle-doors` (`:341`), `segment-sender` (`:346`), `switch-doors` (`:389`) and the behaviour
+carriers at `:428-558`.
+
+They move by pointing the zenoh-c ABI's forward (`wz-capi-c/Cargo.toml:256`, `:262`, `:285`, `:404`,
+`:410`) at the cooperative engine's or the pico ABI's feature of the same name; no body moves. The
+ratchet counts them (A6); the tables above do not.
+
+### 1.6 Counts
+
+- 20 capabilities with no cooperative form (1.2), 8 with a part of one (1.3), 5 knobs that retire (1.4).
+- Features that reach the tokio crates:
+  - `wz-capi-pico`: 7 of 122 (`engine-tokio`, `gossip`, `serial-drive-own-thread`, `rx-busy-poll`,
+    `transport-link-quic`, `transport-link-tls`, `pinning-lock`);
+  - `wz-capi-c`: 49 of 50 (all but `zenoh-c-no-unstable-api`), and the crate itself without any
+    feature;
+  - `wz-zenoh`: 14 of 17 (8 select `engine-tokio`, 6 forward to it weakly).
+- Members that depend on `wz-runtime-tokio`: 10. Members that depend on `wz-capi-core`: 3.
+
+### 1.7 What the reading changes about the cost
+
+The largest planes only the tokio engine runs are already written as code that is called, not as
+tasks. Read by `grep -c` at the base (lines, lines naming `tokio::`, lines with `.await`):
+
+| source | lines | `tokio::` | `.await` |
+|---|---:|---:|---:|
+| `router_forward.rs` | 35,231 | 3 | 0 |
+| `router_forward/` | 13,014 | 24 | 9 |
+| `interceptor/` | 5,221 | 0 | 0 |
+| `zenoh_config.rs` | 16,130 | 2 | 1 |
+| `route_cache.rs`, `future_interest.rs`, `linkstate_interest.rs`, `linkstate_routes.rs`, `interest_broker.rs` | | 0 | 0 |
+| `gossip_plane.rs` (an `mpsc` of dials, `:858`) | | 2 | 0 |
+| `storage_service.rs` | | 1 | 0 |
+| `accept_loop.rs` (async glue) | 9,593 | 153 | 178 |
+| `multicast_glue.rs` (async glue) | 7,141 | 98 | 102 |
+| `session/` (async glue) | 45,071 | 62 | 29 |
+
+What ties the router to tokio is its crate and its seams. `router_forward` names (`grep -o` over both):
+
+- `crate::session_glue` 36 times;
+- `crate::shm_relay` 13;
+- `crate::accept_loop` 12;
+- `crate::multicast_pipeline` 8;
+- `crate::writer_queue` 5.
+
+So the exit lifts the called planes out unchanged, behind a face seam (T1). It deletes the async glue
+rather than porting it, because the cooperative engine already has its own pump, listening role and
+group.
+
+## 2. The target
+
+### 2.1 One engine, three driver forms
+
+Every preset takes the layers of `docs/design/u1-one-session-core.md` 3.1 (lines 52-67):
+
+- L4, the doors: the pico ABI, the zenoh-c ABI and the Rust API;
+- L3, the session core;
+- L2, the per-face transport value;
+- L0, the cooperative pump over a host layer: `wz-runtime-posix` on Linux and Windows, Zephyr, the MCU
+  stacks.
+
+The drivers are E2's (`docs/c-abi-engine-and-memory.md:60-67`): (A) caller-driven, (B) a driver thread
+or threads over the host's readiness, (C) an async adapter. A driver holds no rule of the protocol. It
+calls the engine's read, step and due time and nothing else.
+
+### 2.2 `wz-capi-c`
+
+The zenoh-c ABI runs over `wz-capi-port` and the cooperative engine, as `wz-capi-pico` does: the
+`os-host` form (`wz-capi-pico/Cargo.toml:233`) over `wz-runtime-posix`, on Linux and on Windows. Its
+doors reach the session through the receiver pico's doors use. That is the port's traits today, and
+D3's `SessionApi` once D3-8 lands (`docs/design/d3-one-call-path.md:418`, row G1), so one change moves
+both ABIs.
+
+- **Contract differences from pico** are a driver form and the preset's policies, never a second rule.
+  zenoh-c's per-face drive is form B with `concurrent-reads`, with a follower free for each face up to
+  the session's face limit (1.3 row 3).
+- **It opens from a zenoh document** through the open plan's factory for the cooperative engine
+  (`docs/zenoh-api-on-the-engine.md` 5.2, layer 2: `open(plan)` is an operation of an engine).
+- **It takes the zenoh-c ABI's own P1 to P4** (`docs/c-abi-engine-and-memory.md:277-282`): first the
+  cooperative engine with `std` and the heap, then its own rows of the no-heap ratchet (E3). This note
+  moves the engine; the heap is P2's.
+
+### 2.3 `wz-zenoh`
+
+The Rust API runs over the same session. A driver steps the engine: one driver thread (form B, the
+cooperative engine's read task under `threads`, `wz-capi-coop/Cargo.toml:189`), or a task of the
+program's own executor (form C).
+
+Every future the API returns completes by a waker that L3 wakes when the row the future waits on
+changes: a get's row, a declaration's answer, the dial face's open, a close. The futures therefore
+need no executor of wz's: they are executor-agnostic. The driver holds no rule.
+
+D4 of `docs/zenoh-api-on-the-engine.md:111-121` requires that a blocking wait inside a callback does not
+deadlock. Form B with `concurrent-reads` meets it, because another follower takes the reader's seat. A
+build with one reader refuses that wait with a named error, as D4 already requires.
+
+tokio stays in the graph through the family crates whose upstream surface names tokio: `wz-zenoh-runtime`,
+`-task`, `-sync`, `-util`, `-core` and `-shm` each depend on `tokio`. That is the drop-in's API, not an
+engine.
+
+### 2.4 The router
+
+- **End state:** P7 and E2 (`docs/c-abi-engine-and-memory.md:289-291`, `:65-67`). One cooperative engine
+  per core, the faces partitioned among them, nothing shared but the rings between cores
+  (`docs/router-data-plane-scaling.md` 4.4).
+- **Intermediate, stated:** one cooperative engine holding the router role over every face.
+  - Its tables are the router tables T1 lifts out of `wz-runtime-tokio`, unchanged, behind the face
+    seam. There is no second router.
+  - Receive runs in parallel across faces by `concurrent-reads`.
+  - A table write is made under the session's lock.
+  - A face's frames are written under that face's own send lock, from a plan made under the session's
+    lock, with no writer task. This is the lock order of `docs/design/u1-one-session-core.md:188-197`.
+- **Its default:** the intermediate becomes the router preset's default only if its performance cells
+  hold (A5); otherwise the default waits for T8.
+
+### 2.5 What survives of `wz-runtime-tokio`
+
+At most one small crate survives: the driver form C over tokio, for a program that runs tokio and
+wants no driver thread. On Unix it registers the engine's wait handles with tokio's reactor
+(`AsyncFd`), calls the engine's step on readiness and at the engine's due time, and wakes nothing
+itself: the wakers are L3's. `AsyncFd` is Unix-only, so on Windows the driver is form B. Its proposed
+name is `wz-driver-tokio`.
+
+Everything else goes:
+
+- **Deleted:** the engine (`session/`, `session_glue.rs`, `face_pump`, `accept_loop.rs`, `writer_queue.rs`,
+  the link pipelines, `reconnect.rs`), the multicast glue, the runtime pool, `uring` and `zero_copy`.
+- **Moved first and kept (T1):** the router tables, the interceptors, the zenoh configuration reader,
+  the gossip core and the storage service. They are called code, so they survive in the crates they
+  move to.
+
+## 3. Steps
+
+Each step lands alone, keeps every lane green, and deletes what it replaces in the same commit series.
+The size columns are estimates unless a cell is 0 by construction; section 3.1 gives their basis.
+
+| step | moves | deletes | graded by | waits on | capic-default | capic-router-node | pico-default |
+|---|---|---|---|---|---:|---:|---:|
+| **T0** | the gates of section 0: the exit ratchet (A1, A2, A6) as a `scripts/lib` module with `--selftest` and `--check` and a committed table counted from the manifests; the engine-against-engine performance table (A5); the reading of the tokio share of the capic cases (3.1) | nothing | its own selftest | nothing | 0 | 0 | 0 |
+| **T1** | four lifts, each its own commit, out of `wz-runtime-tokio` and `wz-capi-core` into runtime-neutral crates, unchanged, behind seams: (a) the zenoh configuration reader with the open plan and `session_defaults.rs`; (b) the router tables (`router_forward` and its routing modules) behind a face I/O seam that replaces the 36 uses of `session_glue`; (c) the interceptors into `wz-access-control`; (d) `GossipCore`, `StorageService` and the admin rows | the old modules (a move) | the moved unit tests; C1cc, E18, Z8 and the routing layers, all still on the tokio engine and unchanged; `wz-capi-c/tests/open_refusals.rs` for (a) | none of U1, D3 or U5; (b) is not integrated beside U1 S1h, which edits `session_glue` (section 4) | 0 to +0.5% | 0 to +0.5% | 0 |
+| **T2** | pico's tokio path out: gossip (Q7) and QUIC (Q6) as cooperative opt-ins; `transport-link-tls` answered by `tls-mbedtls` (L6 of `docs/capi-pico-on-coop-engine.md`) | in `wz-capi-pico`: `engine-tokio`, `serial-drive-own-thread`, `rx-busy-poll`, the optional `wz-capi-core` dependency, pico's arm of the doors' engine type; `fixed-by-engine-tokio` in `wz-session-core` | Layer Z (`pico_c_examples_on_wz_capi_dropin` and the other pico legs); pico's TLS and QUIC legs on the cooperative build; new size cases for the two opt-ins | decision 1 of section 6 (E5 per library); Q6, Q7 | 0 | 0 | 0 |
+| **T3** | the zenoh-c ABI on the cooperative engine beside the tokio one, as D4 of `docs/capi-pico-on-coop-engine.md` grew pico's: features `os-host` and `engine-tokio` in `wz-capi-c`, tokio the default; door families (open, put and subscribe, get and query, liveliness, matching, advanced, scouting, configuration doors) moved from direct runtime calls onto the port, one family a commit; the open plan's cooperative factory | each family's direct `wz_runtime_tokio::` and `wz_capi_core::` uses (281 and 172 at the base) | C1cc on the tokio default, unchanged; the client legs of C1cc on the cooperative build as each family arrives; new `capic-client-coop` and `capic-peer-coop` cases | D3's receiver (D3-8, or the port's traits as pico's doors use them until then); U1 P2 for advanced | -1% to +1% | -1% to +1% | 0 to +0.3% |
+| **T4** | the cooperative engine gains what 1.2 and 1.3 list for zenoh-c's default, one capability a commit (T4a to T4p): the namespace; the QoS extension and the low-latency transport; compression; authentication; multilink; shared memory; interceptors; the scouting responder; QUIC from T2, the Unix-socket and vsock links, and zenoh-c's forwards to the existing WebSocket, serial and unixpipe drivers; TLS with zenoh-c's keys and the certificate door; the callback offload as a driver form; the span carried by the driver; the admin space's write half; the per-face drive as `concurrent-reads` with a follower per face | each capability's tokio-only row in the ratchet | for each: its zenoh-c test on the cooperative build (C1cc legs, the matching `wz-capi-c` test, `parallel_faces_roundtrip.rs` for the drive); Layer C1ax for the namespace | U1 S1 (multilink and the per-face drive are built on face rows); U5-4, U5-6 for the group; D1's `concurrent-reads` (`receive-one-reader.md` 8.4) | 0 | 0 | 0 |
+| **T5** | the router role on the cooperative engine, the intermediate of 2.4, over T1's router tables; a `capic-router-node-coop` case first, the swap of `capic-router-node` only when A5's router cells hold (else at T8) | the tokio router node (`wz-capi-core/src/drive/router_node.rs` and `router_node/`) at the swap | C1w, C1x, C1y, C1ax on the cooperative router; Z8's router-mode rows; the fan-in lane; the cells of `docs/router-fanout-cost.md`; `router_node/engine/port_tests.rs` carried to the new engine | T1b; U1 S1 and S2; U5-6 | 0 | 0 at landing; at the swap -25% to -50% | 0 |
+| **T6** | `wz-capi-c`'s default onto the cooperative engine, every capic case built there, C1cc graded there (A3) | `wz-capi-c`'s `engine-tokio` arm and its dependencies at `Cargo.toml:451` and `:502`; the tokio multicast form's remaining rows (section 4); `rx-callback-offload`'s tokio body; `TOKIO_ENGINE` leaves `capic-client`'s require list (`capability_cost_gate.py:1671`) and joins every capic case's forbid list | C1cc whole (24 programs and the drop-in legs); every `wz-capi-c` test; the Windows legs (A7); the zenoh-c performance cells (A5) | T3, T4, T5 | -10% to -30% | at the swap, if T5 did not make it | 0 |
+| **T7** | `wz-zenoh` onto the cooperative engine with driver C (2.3); its `engine-tokio` feature and the 13 others that reach the tokio crates move to the cooperative engine | `wz-zenoh`'s tokio arm; **`wz-capi-core`, whole**, since this was its last consumer (pico left at T2, zenoh-c at T6) | E18 `zenoh_api_session` (25) and the router-ordering legs; Z8 tests and examples (A3); the D4 rule's test (a blocking get inside a callback) | T4 (namespace, shared memory, QoS), T5; D3-8 helps but does not block | 0 | 0 | 0 |
+| **T8** | the router thread-per-core (P7): one cooperative engine per core, faces partitioned, rings between cores | the intermediate's single engine as the router default | the router's performance cells; the routing layers again | T5; U1 S1 to S3 | 0 to +2% | +1% to +5% | 0 |
+| **T9** | the rest of `wz-runtime-tokio`'s consumers onto the cooperative engine: storage, plugins, the REST bridge and configuration hot reload over the router preset (`wz-ap-demo`, `wz-rest`, `wz`), the switchboard (`wz-ap-demo-app`), `wz-mesh-client`; then the crate itself | **`wz-runtime-tokio`**, all but the driver of 2.5; `wz-runtime-tokio-multicast-tests`; the test support's tokio harness | `wz-integration-tests`' storage and REST targets; the demo's E-layer legs | T5, T1d | 0 | 0 | 0 |
+
+**`wz-capi-core` is deleted by T7.** `wz-runtime-tokio` is deleted by T9, down to the driver crate.
+
+### 3.1 The basis of the size ranges
+
+- **The measured pair.** One engine-against-engine reading exists on one feature set: the client's.
+  `pico-client-udp` on the tokio engine read 2,057,617 bytes of text against 1,030,646 for
+  `pico-client-coop`, in one run on one host (`docs/c-abi-engine-and-memory.md:14-20`). The tokio
+  engine and its runtime were 49.9% of that build.
+- **What does not leave with the engine.**
+  - The link libraries of zenoh-c's default (rustls on ring, quinn, tungstenite, rsa). They took
+    `capic-default` from about 5.1 MB to 8,866,359 when that reading was taken
+    (`scripts/lib/capability_cost_gate.py:2007-2008`), and they stay as long as T4 keeps them over the
+    cooperative engine.
+  - The router tables of T1b, about 48,000 lines that move unchanged.
+  - What T4's ports add back.
+- **Hence:** `capic-default` falls 10% to 30% at T6 (about 1.1 to 3.4 MB of the 11,336,200 budget), and
+  `capic-router-node` falls 25% to 50% at its swap.
+- **A move (T1) is 0 under fat LTO** (`crates/Cargo.toml:450-453`), except where a seam becomes a call
+  the compiler does not inline. The +0.5% bounds that, and is read at the step.
+- **`pico-default` is 0 at every step.** It links no tokio code: the gate forbids it (`:1596`). Every
+  capability T4 adds is behind a feature the pico preset leaves off. The +0.3% of T3 bounds a port
+  operation added to a body both ABIs share.
+- **T0 turns the estimates into a reading.** On the main session's lane it reads the share of the
+  `nm -C -S` text of `capic-default` and `capic-router-node` under the scope
+  `wz_runtime_tokio::|wz_capi_core::|tokio::` (the `footprint_attribution.py` scope form). That share
+  replaces the upper end of each range.
+
+### 3.2 The first step to start now
+
+T0. It changes no engine code and closes no lane, and it is the precondition of "fix the acceptance
+before any code". T1a (the configuration reader and the open plan) can start beside it, on a
+separate branch: no in-flight lane edits `zenoh_config.rs` or `open_plan.rs`, and T3, T4 and T7 all
+need the plan's cooperative factory.
+
+## 4. Interlocks: rows of other lanes that close by deletion
+
+| lane, row | the work left there | closes at |
+|---|---|---|
+| U1 S1h (`docs/design/u1-one-session-core.md:1619-1715`) | tokio's face pump onto `walk` | T6 and T7: not to be built |
+| U1 S3t (`:542`) | tokio's `FacePump` onto the walk | T6 and T7: not to be built |
+| U1 T1, residual (`:543`) | the observer engines answer tokens from the entity table | T6 and T7 for the tokio observer; the lwip observer is not this note's |
+| U5-1, left (`docs/design/u456-advanced-group-kinds.md:464`) | the tokio engine's member snapshot (`wz-capi-core/src/faces/multicast.rs`) | T6 |
+| U5-2, left (`:465`) | `GroupKeyexprAnswers`, kept for the tokio engine alone | T6 |
+| U5-3, left (`:466`) | `retraction_key` in `wz-capi-core/src/faces/multicast.rs` | T6 |
+| U5-5, left (`:468`) | the tokio beacon's own `encode_join` | T6, and T9 for `multicast_glue` |
+| U4-21 (`:454`) | the Rust door's `periodic_list` in `wz-runtime-tokio/src/advanced_subscriber.rs` | T7 |
+| D3 G1 and K7 (`docs/design/d3-one-call-path.md:418`, `:471`), D3-9 (`:493`) | a second engine behind the doors | T2 for pico, T6 for zenoh-c; `SessionApi` then has one instantiation |
+
+The steps the exit waits on:
+
+- **U1 S1:** face rows stepped by one look and walk. T4 and T5 build on it.
+- **U1 S2:** a group row. T5 builds on it.
+- **U1 P2:** the advanced host bound to the core. T3 and T4 need it for advanced.
+- **U1 P1** is closed with no bytes (`u1-one-session-core.md` 5.8) and blocks nothing.
+- **D3's receiver (D3-8)** moves pico's doors and zenoh-c's doors together, once both stand on it.
+- **U5-4 and U5-6:** the group's end state, which zenoh-c's multicast transport takes at T4.
+
+## 5. Risks
+
+### 5.1 Performance
+
+- **zenoh-c's receive parallelism.** These are the committed readings of
+  `docs/parallel-faces-design.md` at four publishers:
+
+  | callback work | tokio per-face drive | reference | one thread for every face |
+  |---|---:|---:|---:|
+  | none | 12.7 M messages/s | 2.88 M | |
+  | 1 microsecond | 3.29 M | 1.35 M | 0.88 M |
+
+  The one-thread reading is `:16`; the others are `:77-78`. The cooperative build must keep the
+  1-microsecond cell. With one reader it would fall to one core's figure, so T4's per-face drive comes
+  before T6.
+- **Round trip.** The per-face drive costs 38.0 to 38.6 us against the pool's 34.6 to 35.0 (`:84-95`).
+  The note gives most of the difference to the hand-off to a writer task. The cooperative engine
+  writes from the caller's thread under the face's send lock, with no writer task
+  (`u1-one-session-core.md:188-193`). That is expected to remove the hand-off; it is not measured.
+- **The router's fan-out and fan-in.**
+  - The tokio router routes a frame under one table read and writes no face's frames on the routing
+    thread (`docs/router-fanout-cost.md` rows 1, 2 and 4).
+  - The intermediate (2.4) writes every face's leg from the routing thread, under that face's lock.
+  - At many faces it is expected to lose throughput cells against the tokio router's several workers.
+  - A5 makes that a reading before the swap, and T8 is the remedy. The swap may therefore wait for T8,
+    and `capic-router-node` then stays on tokio until T8.
+- **D10.** The 84 cells are already on the cooperative engine. A step moves them only through a body
+  of the session core shared with pico: T3's port operations and T4's capabilities behind features.
+  Each such step reads the D10 cells of the families it touches.
+- **No engine-against-engine table exists today.** `perf_matrix.py` builds a tokio shape (`:2214-2217`),
+  but every committed table is W over zenoh-pico (`deploy/pico_perf_ceiling*.json`). T0 adds the table
+  A5 reads.
+
+### 5.2 Windows
+
+- **The host layer waits on Winsock with `WSAPoll`** (`docs/c-abi-engine-and-memory.md:264-267`). The
+  pico DLL ships on it. A wait is linear in the faces, where the tokio engine waits through mio on IOCP.
+  A router or a zenoh-c node with many faces on Windows is the cell most likely to lose, and only
+  pico's cells are measured on Windows today (`deploy/pico_perf_ceiling_windows.json`,
+  `deploy/pico_perf_ceiling_windows_x86.json`).
+- **zenoh-c's shared-memory arm is built and tested on Windows** (`platform.yml:792-809`). T4's shared
+  memory must map on Windows before T6.
+- **Links with no Windows form.** Unix sockets, vsock and unixpipe have none. Their zenoh-c features
+  stay inert there, as the tokio engine's are.
+- **Form C over tokio is Unix-only** (2.5). Windows programs get form B.
+
+### 5.3 Which upstream tests are expected to break first (read, not run)
+
+- **zenoh-c, at T3 and T4.**
+  - First, the C1cc programs that open a session from a document with a key only the tokio reader
+    honours: a namespace, access control, authentication, shared memory, multilink. Each fails at its
+    open with a named refusal until its T4 item lands.
+  - Then the programs that run several peers or threads, through the per-face contract.
+  - wz's own `parallel_faces_roundtrip.rs` breaks first of all if the driver has one reader: the first
+    callbacks of its two peers wait for each other.
+- **The Rust API, at T7.**
+  - Z8's router-mode tests: 15 of upstream's 31 open router sessions
+    (`docs/zenoh-api-on-the-engine.md:51-52`). They break if T5 is not the default.
+  - Tests that call `wait()` inside a callback (D4).
+  - The shared-memory files.
+  - E18 `zenoh_api_session`'s open and close orderings: the scouting delay a router's open waits, and
+    the race-free close.
+- **pico's Layer Z is not expected to move.** Its default is already on the cooperative engine.
+
+### 5.4 Drift while both engines stand
+
+Two engines keep two copies of each rule, and they disagree: the mutual-dial race
+(`docs/c-abi-engine-and-memory.md:29-36`). Until T6 and T7, a difference C1cc or Z8 finds on the
+cooperative build is fixed in L3, or recorded as a stated difference (D7 of
+`docs/zenoh-api-on-the-engine.md:159-163`). It is never kept as a per-engine switch.
+
+## 6. Decisions asked of the coordinator
+
+1. **E5 per library.** May pico's tokio path go at T2, once pico's suites are graded on the cooperative
+   engine, before zenoh-c's are? E5 and P5 name every suite before "the tokio engine path of the C
+   libraries is deleted" (`docs/c-abi-engine-and-memory.md:82-85`, `:277-282`). If not, T2's deletions
+   wait for T6 and T2 keeps only the ports.
+2. **T1's crates.** Where the router tables and the configuration reader go: new crates (proposed
+   `wz-router-core` and `wz-open-plan`) or the session core. The choice is held to
+   `scripts/lib/layer_direction_gate.py`.
+3. **TLS for zenoh-c.** On the cooperative engine, zenoh-c's TLS is either a rustls provider of the
+   cooperative channel (zenoh-c's own library, and the certificate door's) or Mbed TLS for every preset.
+4. **The per-face driver.** A follower for each face up to the face limit, or a bounded pool whose
+   bound the contract test decides.
+5. **The performance rule of a swap (A5).** The cooperative engine no worse than the tokio engine, or
+   named losses accepted until T8.
+
+## 7. What this note does not claim
+
+- Nothing was built, run or measured by this lane. The counts are `grep` and `wc` at `10b9076680`, and
+  they count comments and tests with code: a doc comment that names `tokio::` counts as a line naming
+  tokio.
+- The size ranges are estimates from one measured pair and two committed notes (3.1). The router's is
+  the widest, because the router tables' share of `capic-router-node` has not been read; T0 reads it.
+- That the intermediate router reaches the tokio router's throughput. Section 5.1 expects it not to at
+  many faces.
+- That quinn's and rustls's sans-I/O state machines fit the cooperative link driver's seam without
+  change. This lane did not read them.
+- That each T4 item is one commit, or that the inventory is complete below the level of a feature or a
+  module. A behaviour the tokio engine runs in every build, with no feature of its own, is found by
+  C1cc and Z8 on the cooperative build, not by this table.
+- That deleting the engine takes tokio out of the graph. The family crates keep it (2.3).
+- That the no-heap form of the zenoh-c ABI follows from this note. It is P2's work for that ABI.
