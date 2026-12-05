@@ -116,8 +116,8 @@ impl<T> Slot<T> {
         })
     }
 
-    /// A place for the object of one of `engine`'s entities of `kind`, let go with
-    /// [`release_entity`]. On the cooperative engine it is a place of the session's own arena,
+    /// A place for the object of one of `engine`'s entities of `kind`, given back by the object's
+    /// owner as it lets the object go. On the cooperative engine it is a place of the session's own arena,
     /// one of those its open laid out for the kind ([`held_places`]), as many as the limit the
     /// session opened under admits, so one session's entities never take another's: `None`
     /// when every one is held, or the kind or `T` is not one the open laid places out for. On the
@@ -155,7 +155,7 @@ impl<T> Slot<T> {
     }
 
     /// Put `value` in the place and hand back where it lies: the handle an owned struct holds,
-    /// which [`release`] lets go, or [`release_entity`] for one [`Self::take_entity`] placed.
+    /// which [`release`] lets go, or its owner for one [`Self::take_entity`] placed.
     pub(crate) fn fill(self, value: T) -> *mut T {
         let place = self.into_place();
         // SAFETY: the place is a live allocation sized and aligned for `T`, which nothing else
@@ -396,28 +396,13 @@ pub(crate) unsafe fn entity_engine<'a, T: SessionEntity + 'a>(
 /// ([`Slot::take_entity`]) read. `None` for a kind that is no entity.
 #[cfg(not(feature = "engine-tokio"))]
 const fn entity_place(kind: Kind) -> Option<(wz_capi_port::EntityKind, core::alloc::Layout)> {
-    #[cfg(any(
-        feature = "query",
-        feature = "liveliness-get",
-        feature = "connectivity",
-        feature = "advanced"
-    ))]
+    #[cfg(any(feature = "query", feature = "connectivity", feature = "advanced"))]
     use wz_capi_port::EntityKind;
     match kind {
         #[cfg(feature = "query")]
         Kind::Querier => Some((
             EntityKind::Querier,
             InSession::<Answering<crate::querier::QuerierState>>::LAYOUT,
-        )),
-        #[cfg(feature = "query")]
-        Kind::Get => Some((
-            EntityKind::PendingGet,
-            InSession::<crate::get_row::GetRecord>::LAYOUT,
-        )),
-        #[cfg(feature = "liveliness-get")]
-        Kind::LivelinessGet => Some((
-            EntityKind::PendingLivelinessGet,
-            InSession::<crate::get_row::GetRecord>::LAYOUT,
         )),
         #[cfg(feature = "connectivity")]
         Kind::TransportEventsListener => Some((
@@ -447,16 +432,6 @@ const fn entity_place(kind: Kind) -> Option<(wz_capi_port::EntityKind, core::all
 const QUERIER: Option<Kind> = Some(Kind::Querier);
 #[cfg(all(not(feature = "engine-tokio"), not(feature = "query")))]
 const QUERIER: Option<Kind> = None;
-// An advanced subscriber's gets keep nothing in a place: the engine's row of each holds its
-// callback, so a build with no get of the program's lays out none.
-#[cfg(all(not(feature = "engine-tokio"), feature = "query"))]
-const GET: Option<Kind> = Some(Kind::Get);
-#[cfg(all(not(feature = "engine-tokio"), not(feature = "query")))]
-const GET: Option<Kind> = None;
-#[cfg(all(not(feature = "engine-tokio"), feature = "liveliness-get"))]
-const LIVELINESS_GET: Option<Kind> = Some(Kind::LivelinessGet);
-#[cfg(all(not(feature = "engine-tokio"), not(feature = "liveliness-get")))]
-const LIVELINESS_GET: Option<Kind> = None;
 #[cfg(all(not(feature = "engine-tokio"), feature = "connectivity"))]
 const CONNECTIVITY: [Option<Kind>; 2] = [
     Some(Kind::TransportEventsListener),
@@ -476,7 +451,8 @@ const ADVANCED: [Option<Kind>; 2] = [None, None];
 /// the open's places ([`held_places`]) are laid out from. A publisher, a subscriber, a queryable,
 /// a liveliness token, a liveliness subscriber, a matching listener and a declaration watch keep
 /// none: their handles are their engine and their row
-/// ([`wz_capi_port::EntityKind::keeps_place`]).
+/// ([`wz_capi_port::EntityKind::keeps_place`]). Nor does a pending get, a program's or an advanced
+/// subscriber's: the engine's row of it holds its callback and how its end is told.
 #[cfg(not(feature = "engine-tokio"))]
 const BUILT_KINDS: [Option<Kind>; wz_capi_port::ENTITY_KINDS] = {
     let [advanced_publisher, advanced_subscriber] = ADVANCED;
@@ -488,8 +464,8 @@ const BUILT_KINDS: [Option<Kind>; wz_capi_port::ENTITY_KINDS] = {
         None,
         None,
         QUERIER,
-        GET,
-        LIVELINESS_GET,
+        None,
+        None,
         None,
         None,
         transport_events,
@@ -1034,9 +1010,14 @@ unsafe fn release_laid(object: *mut u8, drop_value: DropObject, layout: core::al
 /// # Safety
 /// `object` is a live handle [`Slot::take_entity`] placed and filled for a `T`, and is not used
 /// again.
-#[cfg(not(feature = "engine-tokio"))]
-// A pending get's place is the one entity place let go of here rather than through its owner.
-#[cfg(feature = "query")]
+// Every kind's owner gives its place back itself (`give_back_place`): the tests of a session's
+// places let go of one they took bare.
+#[cfg(all(
+    test,
+    not(feature = "engine-tokio"),
+    feature = "peer",
+    feature = "query"
+))]
 pub(crate) unsafe fn release_entity<T>(object: *mut T) {
     // SAFETY: the caller's: a live `T` in an `InSession<T>` whose lender lies `LENDER_AT` in.
     unsafe { release_lent(object.cast(), drop_of::<T>(), InSession::<T>::LENDER_AT) }
@@ -1048,9 +1029,13 @@ pub(crate) unsafe fn release_entity<T>(object: *mut T) {
 /// # Safety
 /// `object` is a live object of the type `drop_value` drops, in a place [`Lender::lend_into`]
 /// lent with its lender at `lender_at`; it is dropped and its place given back once, here.
-#[cfg(not(feature = "engine-tokio"))]
+#[cfg(all(
+    test,
+    not(feature = "engine-tokio"),
+    feature = "peer",
+    feature = "query"
+))]
 #[inline(never)]
-#[cfg(feature = "query")]
 unsafe fn release_lent(object: *mut u8, drop_value: DropObject, lender_at: usize) {
     // SAFETY: the caller's: the object is dropped once, then its place, which is not null and
     // holds no live object, goes back once.
@@ -1690,22 +1675,27 @@ mod tests {
         }
     }
 
-    /// A place of a pending get is laid out only where the program asks gets (`query`): an advanced
-    /// subscriber's gets keep nothing in a place, so a build of the advanced plane alone lays out
-    /// none. Its session still keeps rows of pending gets, which those gets take: the CONTROL of a
-    /// build with the advanced plane. Turned red by a get's place laid out without `query`, or by
-    /// a build whose rows of pending gets went with the places.
+    /// No pending get keeps a place, a program's, told its end or not, or an advanced subscriber's:
+    /// the engine's row of each holds its callback and how its end is told. Its session still
+    /// keeps rows of pending gets, which those gets take: the CONTROL of a build that asks gets.
+    /// Turned red by a get's place laid out again, or by a build whose rows of pending gets went
+    /// with the places.
     #[cfg(not(feature = "engine-tokio"))]
     #[test]
-    fn a_gets_place_is_laid_out_only_where_the_program_asks_gets() {
+    fn no_pending_get_is_laid_out_a_place() {
         use wz_capi_port::EntityKind;
         let placed = BUILT_KINDS
             .into_iter()
             .flatten()
             .filter_map(|kind| Some(entity_place(kind)?.0))
-            .any(|entity| entity == EntityKind::PendingGet);
-        assert_eq!(placed, cfg!(feature = "query"));
-        #[cfg(feature = "advanced")]
+            .any(|entity| {
+                matches!(
+                    entity,
+                    EntityKind::PendingGet | EntityKind::PendingLivelinessGet
+                )
+            });
+        assert!(!placed, "a pending get keeps no place");
+        #[cfg(any(feature = "query", feature = "advanced"))]
         {
             use crate::session::{opening_limits, pico_unicast_batch};
             use wz_capi_coop::arena::{ArenaPlan, PlanShape};
@@ -1720,7 +1710,7 @@ mod tests {
                 .entities();
             assert!(
                 rows.of_kind(EntityKind::PendingGet) >= 1,
-                "CONTROL: the advanced subscriber's gets have rows"
+                "CONTROL: the build's gets have rows"
             );
         }
     }

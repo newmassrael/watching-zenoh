@@ -582,8 +582,9 @@ pub mod get;
 // plane.
 #[cfg(feature = "query")]
 pub mod get_end;
-// The record a pending get of the program's keeps in its place.
-#[cfg(feature = "query")]
+// The record a told get of the program's keeps in its place on the tokio engine; the cooperative
+// engine's row of a get is all of it.
+#[cfg(all(feature = "query", feature = "engine-tokio"))]
 mod get_row;
 // The node a get is addressed to by its zenoh id (`zext_get`'s destination), refused while the
 // session's `targeted-query` policy is off.

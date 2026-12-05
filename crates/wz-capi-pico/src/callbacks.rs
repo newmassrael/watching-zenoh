@@ -474,18 +474,26 @@ unsafe impl Send for PicoLiveliness {}
 #[cfg(feature = "liveliness")]
 unsafe impl Sync for PicoLiveliness {}
 
-/// A get's callback as the engine's row holds it: a C program's closure, the get's own; a C
-/// program's get that holds its closure in a place of its kind, told its end when it asked to be;
-/// or, with `advanced`, the advanced subscriber's get of its part (`wz_capi_port::MadeReply`).
-/// Each form is matched where it lies, with no load of a marshal.
+/// A get's callback as the engine's row holds it: a C program's closure, the get's own; with
+/// `get-options`, that closure told its get's end; or, with `advanced`, the advanced subscriber's
+/// get of its part (`wz_capi_port::MadeReply`). The row is the whole of the get: no form keeps
+/// anything in a place of the session's. Each form is matched where it lies, with no load of a
+/// marshal.
 #[cfg(any(feature = "query", feature = "advanced"))]
 pub(crate) enum PicoReply {
     /// A C program's closure, the get's own.
     #[cfg(feature = "query")]
     C(CReply),
-    /// A C program's get whose record lies in a place of its kind.
-    #[cfg(feature = "query")]
-    Place(PlaceReply),
+    /// A C program's closure told its get's end: the closure, holding its own drop again, the
+    /// program's `ended`, told once as the callback is let go of and before that drop
+    /// (`PicoReply`'s drop), and what the engine made of the get so far. Its fields lie in the
+    /// variant, so the state's byte sits beside the tag and the row is no wider than the port's.
+    #[cfg(all(feature = "query", feature = "get-options"))]
+    Told {
+        reply: CReply,
+        ended: crate::get_end::zext_get_end_fn,
+        state: wz_capi_port::ToldState,
+    },
     /// A get of an owner, which the advanced subscriber's host asks for its part.
     #[cfg(feature = "advanced")]
     Owned(OwnedReply),
@@ -496,17 +504,6 @@ pub(crate) enum PicoReply {
 pub(crate) struct CReply {
     parts: CParts,
     owner: *const c_void,
-}
-
-/// A C program's get held in its place: the record, which holds the get's closure and its end,
-/// whom the get was asked for, null for none, and, for a get told its end, what the engine made of
-/// the get so far.
-#[cfg(feature = "query")]
-pub(crate) struct PlaceReply {
-    place: *mut crate::get_row::GetRecord,
-    owner: *const c_void,
-    #[cfg(feature = "get-options")]
-    state: wz_capi_port::ToldState,
 }
 
 /// A get of an owner the engine finds its gets by, with the tag its end hands back.
@@ -547,22 +544,29 @@ impl PicoReply {
         })
     }
 
-    /// The get whose record lies at `place`: each reply handed to the record's callback, its end
-    /// told as the callback is let go of when the program asked for it, and the record ended
-    /// (`crate::get::end_get`) after that.
-    ///
-    /// # Safety
-    /// `place` holds a filled record of the program's kind that nothing else gives back, standing
-    /// until this callback's drop; the record's callback may be called from any thread, at once
-    /// from several and from inside itself.
-    #[cfg(feature = "query")]
-    pub(crate) unsafe fn place(place: *mut crate::get_row::GetRecord) -> Self {
-        Self::Place(PlaceReply {
-            place,
-            owner: core::ptr::null(),
-            #[cfg(feature = "get-options")]
+    /// This C program's closure told its get's end through `door`: the door hands it `ended` and
+    /// the closure's drop it took off the closure, and tells nothing itself. Any other form is
+    /// handed back as it is, and the door tells its end after the call.
+    #[cfg(all(feature = "query", feature = "get-options"))]
+    pub(crate) fn told(self, door: &crate::get_end::DoorTold) -> Self {
+        // The callback's drop tells a told end, so the closure is moved out of it by hand.
+        let this = core::mem::ManuallyDrop::new(self);
+        let Self::C(closure) = &*this else {
+            return core::mem::ManuallyDrop::into_inner(this);
+        };
+        // SAFETY: `this` is never dropped, so the closure read out of it has this one owner.
+        let mut reply = unsafe { core::ptr::read(closure) };
+        let (ended, drop) = door.hand_end();
+        debug_assert!(
+            reply.parts.drop.is_none(),
+            "the door took the closure's drop before the closure was adopted"
+        );
+        reply.parts.drop = drop;
+        Self::Told {
+            reply,
+            ended,
             state: wz_capi_port::ToldState::new(),
-        })
+        }
     }
 
     /// The get asked for `owner`, which `wz_capi_port::SessionEngine::cancel_gets_of` finds it by,
@@ -572,7 +576,8 @@ impl PicoReply {
     pub(crate) fn asked_for(mut self, owner: *const c_void) -> Self {
         match &mut self {
             Self::C(c) => c.owner = owner,
-            Self::Place(place) => place.owner = owner,
+            #[cfg(feature = "get-options")]
+            Self::Told { reply, .. } => reply.owner = owner,
             #[cfg(feature = "advanced")]
             Self::Owned(_) => {}
         }
@@ -583,10 +588,7 @@ impl PicoReply {
     #[cfg(all(feature = "query", feature = "get-options"))]
     fn told_state(&self) -> Option<&wz_capi_port::ToldState> {
         match self {
-            // SAFETY: `Self::place`'s contract: the place stands while the callback holds it.
-            Self::Place(place) if unsafe { crate::get::told_of(place.place) }.is_some() => {
-                Some(&place.state)
-            }
+            Self::Told { state, .. } => Some(state),
             _ => None,
         }
     }
@@ -612,9 +614,13 @@ impl wz_session_core::callbacks::GetCallback for PicoReply {
                     unsafe { crate::get::marshal_reply(call, closure.parts.context, reply) }
                 }
             }
-            // SAFETY: `Self::place`'s contract: the place stands while the callback holds it.
-            #[cfg(feature = "query")]
-            Self::Place(place) => unsafe { crate::get::hand_place(place.place, reply) },
+            #[cfg(all(feature = "query", feature = "get-options"))]
+            Self::Told { reply: told, .. } => {
+                if let Some(call) = told.parts.call {
+                    // SAFETY: `Self::c`'s contract, which the told form keeps.
+                    unsafe { crate::get::marshal_reply(call, told.parts.context, reply) }
+                }
+            }
             // SAFETY: `MadeReply::of_owner`'s contract: the call may be made from here, now.
             #[cfg(feature = "advanced")]
             Self::Owned(owned) => unsafe { (owned.call)(owned.owner, reply) },
@@ -628,8 +634,8 @@ impl wz_capi_port::PortReply for PicoReply {
         match self {
             #[cfg(feature = "query")]
             Self::C(c) => (!c.owner.is_null()).then_some(c.owner),
-            #[cfg(feature = "query")]
-            Self::Place(place) => (!place.owner.is_null()).then_some(place.owner),
+            #[cfg(all(feature = "query", feature = "get-options"))]
+            Self::Told { reply, .. } => (!reply.owner.is_null()).then_some(reply.owner),
             #[cfg(feature = "advanced")]
             Self::Owned(owned) => Some(owned.owner.cast_const()),
         }
@@ -671,17 +677,20 @@ impl wz_capi_port::MadeReply for PicoReply {
     }
 }
 
-#[cfg(feature = "query")]
-impl Drop for PlaceReply {
+#[cfg(all(feature = "query", feature = "get-options"))]
+impl Drop for PicoReply {
     fn drop(&mut self) {
-        // SAFETY: `PicoReply::place`'s contract: this is the callback's one drop, after its last
-        // call; a told end is told once, here, before the record ends.
-        #[cfg(feature = "get-options")]
-        unsafe {
-            crate::get::tell_place(self.place, self.state.told())
-        };
-        // SAFETY: as above: the record is ended once, here, and not read after.
-        unsafe { crate::get::end_get(self.place.cast::<c_void>()) };
+        if let Self::Told {
+            reply,
+            ended,
+            state,
+        } = self
+        {
+            // SAFETY: the program's contract for `ended`, which its door read: called once with
+            // the closure's context, here, as the callback is let go of after its last call, and
+            // before the closure's drop, which its parts run as they are dropped after this.
+            unsafe { ended(crate::get_end::end_code(state.told()), reply.parts.context) };
+        }
     }
 }
 
@@ -693,8 +702,9 @@ impl Drop for OwnedReply {
     }
 }
 
-// SAFETY: a get's callback is made only by `PicoReply::c`, `PicoReply::place` or
-// `MadeReply::of_owner`, whose callers promise what the marker traits ask of it.
+// SAFETY: a get's callback is made only by `PicoReply::c`, `PicoReply::told` of one, or
+// `MadeReply::of_owner`, whose callers promise what the marker traits ask of it; `ended` is
+// called as the closure's drop is, on any thread.
 #[cfg(any(feature = "query", feature = "advanced"))]
 unsafe impl Send for PicoReply {}
 // SAFETY: as `Send`.
@@ -753,14 +763,27 @@ mod tests {
     }
 
     /// A get's C closure is held with no marshal: smaller than the port's get callback. Turned
-    /// red by a pico form that keeps a marshal.
-    #[cfg(feature = "query")]
+    /// red by a pico form that keeps a marshal. A build that tells a get's end holds that end in
+    /// the row instead of a place: read below.
+    #[cfg(all(feature = "query", not(feature = "get-options")))]
     #[test]
     fn a_c_reply_closures_row_is_smaller_than_the_ports_callback() {
         assert!(
             core::mem::size_of::<super::PicoReply>()
                 < core::mem::size_of::<wz_capi_port::ReplyCallback>(),
             "the pico get callback keeps no marshal"
+        );
+    }
+
+    /// A told get's row is no wider than the port's get callback, which the session region's
+    /// rows are laid out for. Turned red by a told form whose state byte is padded on its own.
+    #[cfg(all(feature = "query", feature = "get-options"))]
+    #[test]
+    fn a_told_reply_fits_the_row_of_the_ports_callback() {
+        assert!(
+            core::mem::size_of::<super::PicoReply>()
+                <= core::mem::size_of::<wz_capi_port::ReplyCallback>(),
+            "the told end lies in the row the region lays out"
         );
     }
 }
