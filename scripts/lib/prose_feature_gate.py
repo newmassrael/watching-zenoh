@@ -165,25 +165,29 @@ UNRESOLVED_DECLARED: dict[tuple[str, str], str] = {
     ("scripts/lib/lane_build_restore_gate.py", "q"): (
         "the same fixture, a build of `demo` stating another feature"
     ),
-    # The Rust ports keep the same fixtures in their own tests, so their sites are declared the
-    # same way, by the ported file's path.
-    ("tools/wz-verify/wz-verify/src/gates/lane_build_restore_gate.rs", "a"): (
-        "the Rust port of that gate keeps the same FIXTURE lane script in its selftest, "
-        "invented packages `demo` and `lib`"
+    # The six rows below are the same shape again: the `--selftest` of the lane shape reader reads
+    # a made-up lane script, and the shapes it expects are spelled as the reader shows them, each
+    # naming an invented package (`wz-a`, `wz-refused`); what it asserts is how a lane's calls
+    # are read, so a real package would couple the fixture to the workspace for nothing.
+    ("scripts/lib/preflight_shapes.py", "a"): (
+        "a FIXTURE lane script in that module's `--selftest` and the shapes it expects read from "
+        "it, invented package `wz-a`"
     ),
-    ("tools/wz-verify/wz-verify/src/gates/lane_build_restore_gate.rs", "b"): (
-        "the same fixture of the Rust port, the second invented feature"
+    ("scripts/lib/preflight_shapes.py", "b"): (
+        "the same fixture, the second invented feature of `wz-a`"
     ),
-    ("tools/wz-verify/wz-verify/src/gates/lane_build_restore_gate.rs", "nope"): (
-        "the same fixture's commented-out build in the Rust port, which its selftest "
-        "asserts is not read as one"
+    ("scripts/lib/preflight_shapes.py", "x"): (
+        "the same fixture, a set of two invented features of `wz-a` read as one shape"
     ),
-    ("tools/wz-verify/wz-verify/src/gates/lane_build_restore_gate.rs", "q"): (
-        "the same fixture of the Rust port, a build of `demo` stating another feature"
+    ("scripts/lib/preflight_shapes.py", "y"): (
+        "the same fixture, the second feature of that set"
     ),
-    ("tools/wz-verify/wz-plan/src/calls.rs", "x"): (
-        "a FIXTURE line in the Rust lane planner's test of its cargo-call reader, naming an "
-        "invented package (`a`) and feature, its own test input rather than a command anyone runs"
+    ("scripts/lib/preflight_shapes.py", "q"): (
+        "the same fixture, a build of `wz-a` with a test file stating another feature"
+    ),
+    ("scripts/lib/preflight_shapes.py", "both"): (
+        "the same fixture's build that its lane refuses to see succeed, of an invented package "
+        "`wz-refused`, which the selftest asserts is no shape"
     ),
     ("scripts/lib/unguarded_test_filter_lint.py", "a"): (
         "a FIXTURE lane script in that lint's `--selftest`, naming an invented package (`p`) "
