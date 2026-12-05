@@ -4971,8 +4971,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
 
     /// The open's handshake on the opening thread, as zenoh-pico's `_z_unicast_handshake_open`
     /// runs it: the dial role's row turned whole (`Self::row_turn`) at once, its first look just
-    /// made, then after each wait on the session's input bounded by the life's deadline
-    /// (`Self::open_wait`), until a turn brings the link up or its life rests (`Ok`) or the
+    /// made, then after each wait of its own on the session's input bounded by the life's
+    /// deadline, until a turn brings the link up or its life rests (`Ok`) or the
     /// session ends (`Err`, why the life ended it written in `turn`). `own` is what the reader's
     /// seat holds and `slot` the dial role's read slot, held across the open. No read's pass is
     /// made: nothing is handed out, taken or run before the link is up, and no other row is the
@@ -5022,37 +5022,33 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             if turn.opens() {
                 return Ok(());
             }
-            wait = Some(self.open_wait(&mut own.room)?);
+            // The open's wait, gathered in the reader's room over the session's input and bounded
+            // by the dial role's row's due: what it found is told by the next turn's look. It
+            // settles no count a step moved (`Self::link_wait`'s `looks`): the turn after it looks
+            // only where the life is due, so a wait bounded at nothing for an unsettled count would
+            // come back at once, again and again.
+            let rows = WaitedRows {
+                due_us: self.pass_wait_due(NoRowsLent),
+                lent: NoRowsLent,
+            };
+            let mut next = self
+                .link_wait(
+                    &mut own.room,
+                    rows,
+                    NO_STEP_BOUND_MS,
+                    false,
+                    None,
+                    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+                    &mut None,
+                )
+                .ok_or(SessionClosed)?;
+            #[cfg(test)]
+            self.takes.wait(&next);
+            #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
+            self.rest_groups_on_their_input();
+            next.wait(self.rooms.waits(), sleep_ms);
+            wait = Some(next);
         }
-    }
-
-    /// One wait of the open (`Self::open_turns`), gathered in `room` over the session's input
-    /// and bounded by the dial role's row's due: what it found, told by the next look. It settles
-    /// no count a step moved (`Self::link_wait`'s `looks`): the turn after it looks only where the
-    /// life is due, so a wait bounded at nothing for an unsettled count would come back at once,
-    /// again and again.
-    fn open_wait(&self, room: &mut WaitRoom) -> Result<IdleWait, SessionClosed> {
-        let rows = WaitedRows {
-            due_us: self.pass_wait_due(NoRowsLent),
-            lent: NoRowsLent,
-        };
-        let mut wait = self
-            .link_wait(
-                room,
-                rows,
-                NO_STEP_BOUND_MS,
-                false,
-                None,
-                #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-                &mut None,
-            )
-            .ok_or(SessionClosed)?;
-        #[cfg(test)]
-        self.takes.wait(&wait);
-        #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
-        self.rest_groups_on_their_input();
-        wait.wait(self.rooms.waits(), sleep_ms);
-        Ok(wait)
     }
 
     /// Dial the endpoints the dial role's face left once it came up (`DialSet::Every`), each as a
