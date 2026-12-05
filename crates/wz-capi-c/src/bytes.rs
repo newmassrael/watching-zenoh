@@ -743,10 +743,8 @@ pub(crate) fn publish_outbound(
     }
 }
 
-/// Publish a Del on `keyexpr` over every face, under the declared id when the key was declared
-/// (`mapping`): the port carries it, but for a declared key on the registry, which its own call
-/// still sends. A Del is never the plain lane, and off that lane the port's call sends a face
-/// whose link lacks the declaration the id it cannot read, where the registry's skips that face.
+/// Publish a Del on `keyexpr` over every face through the port, under the declared id when the
+/// key was declared (`mapping`), as a put is ([`publish_outbound`]).
 #[cfg(feature = "engine-tokio")]
 pub(crate) fn delete_outbound(
     via: Publishing<'_>,
@@ -754,15 +752,8 @@ pub(crate) fn delete_outbound(
     mapping: Option<wz_session_core::wire_id::ExprId>,
     opts: &wz_session_core::publish_options::PublishOptions,
 ) -> Result<usize, wz_capi_port::FanoutError> {
-    match (via, mapping) {
-        (Publishing::Registry(shared), Some(mapping)) => {
-            shared.publish_aliased_all(mapping, None, &[], opts)
-        }
-        _ => {
-            via.engine()
-                .publish_on_wire_all(keyexpr, &wz_capi_port::WireKey::literal(), &[], opts)
-        }
-    }
+    via.engine()
+        .publish_on_wire_all(keyexpr, &wire_key(mapping), &[], opts)
 }
 
 /// Build a payload from a NUL-terminated string (zenoh-c

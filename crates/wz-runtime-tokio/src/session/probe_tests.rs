@@ -196,7 +196,7 @@ fn an_aliased_probe_on_a_full_link_reports_no_room() {
         Ok(WireProbe::NoRoom)
     );
     assert_eq!(
-        session.publish_aliased_probe(7, None, b"x", remote()),
+        session.publish_aliased_probe(7, None, "home/temp", b"x", remote()),
         Ok(WireProbe::NoRoom)
     );
     assert_eq!(driver.sent(), declared, "nothing was written");

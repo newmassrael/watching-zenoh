@@ -672,6 +672,15 @@ impl Reserved<WireReservation> {
             Err(_) => Reserved::Absent,
         }
     }
+
+    /// [`Self::of_reserve`] for an id the face must hold: one it was never told takes no part,
+    /// as a face that cannot be written to does.
+    fn of_reserve_alias(result: Result<WireRoom, PublishAliasError>) -> Self {
+        match result {
+            Ok(room) => Self::of_reserve(Ok(room)),
+            Err(_) => Reserved::Absent,
+        }
+    }
 }
 
 #[cfg(feature = "multicast-transport")]
@@ -5813,11 +5822,15 @@ impl SharedSession {
             opts,
             key,
             payload,
+            // A declaration the link does not hold names the key whole there, as on a node
+            // without the ids (`Session::publish_aliased`).
             |session, leg| match on_link(session, keyexpr, wire).names_in(keyexpr) {
                 (0, _) => Leg::of_publish(session.publish(keyexpr, payload, leg)),
-                (mapping_id, suffix) => {
-                    Leg::of_alias(session.publish_aliased_auto(mapping_id, suffix, payload, leg))
-                }
+                (mapping_id, suffix) => Leg::of_alias(
+                    session
+                        .publish_aliased(mapping_id, suffix, keyexpr, payload, leg)
+                        .map_err(PublishAliasError::from),
+                ),
             },
             WireCalls {
                 probe: |session: &TokioSession, leg: PublishOptions| match on_link(
@@ -5826,8 +5839,8 @@ impl SharedSession {
                 .names_in(keyexpr)
                 {
                     (0, _) => Leg::of_probe(session.publish_probe(keyexpr, payload, leg)),
-                    (mapping_id, suffix) => Leg::of_probe_alias(
-                        session.publish_aliased_auto_probe(mapping_id, suffix, payload, leg),
+                    (mapping_id, suffix) => Leg::of_probe(
+                        session.publish_aliased_probe(mapping_id, suffix, keyexpr, payload, leg),
                     ),
                 },
                 reserve: |session: &TokioSession, leg: &PublishOptions| match on_link(
@@ -5838,16 +5851,9 @@ impl SharedSession {
                     (0, _) => {
                         Reserved::of_reserve(session.reserve_wire_chain(keyexpr, payload, leg))
                     }
-                    (mapping_id, _)
-                        if session
-                            .actions()
-                            .resolve_outbound_mapping(mapping_id)
-                            .is_none() =>
-                    {
-                        Reserved::Absent
-                    }
                     (mapping_id, suffix) => Reserved::of_reserve(
-                        session.reserve_wire_chain_aliased(mapping_id, suffix, payload, leg),
+                        session
+                            .reserve_wire_chain_aliased(mapping_id, suffix, keyexpr, payload, leg),
                     ),
                 },
                 reserved: |session: &TokioSession,
@@ -5859,11 +5865,12 @@ impl SharedSession {
                                 .publish_reserved(keyexpr, payload, leg, reservation)
                                 .map(|()| WireProbe::Queued),
                         ),
-                        (mapping_id, suffix) => Leg::of_probe_alias(
+                        (mapping_id, suffix) => Leg::of_probe(
                             session
-                                .publish_aliased_auto_reserved(
+                                .publish_aliased_reserved(
                                     mapping_id,
                                     suffix,
+                                    keyexpr,
                                     payload,
                                     leg,
                                     reservation,
@@ -5932,17 +5939,9 @@ impl SharedSession {
                 // An id the face was never told is not a face that lacks room: it takes no part,
                 // and is found out here and not by the send that follows.
                 reserve: |session: &TokioSession, leg: &PublishOptions| {
-                    if session
-                        .actions()
-                        .resolve_outbound_mapping(mapping_id)
-                        .is_none()
-                    {
-                        Reserved::Absent
-                    } else {
-                        Reserved::of_reserve(
-                            session.reserve_wire_chain_aliased(mapping_id, suffix, payload, leg),
-                        )
-                    }
+                    Reserved::of_reserve_alias(
+                        session.reserve_wire_chain_aliased_auto(mapping_id, suffix, payload, leg),
+                    )
                 },
                 reserved: |session: &TokioSession,
                            leg: PublishOptions,
@@ -6016,11 +6015,14 @@ impl SharedSession {
             },
             WireCalls {
                 probe: |session: &TokioSession, leg: PublishOptions| {
-                    Leg::of_probe(session.publish_aliased_probe(mapping_id, suffix, payload, leg))
+                    Leg::of_probe(
+                        session.publish_aliased_probe(mapping_id, suffix, keyexpr, payload, leg),
+                    )
                 },
                 reserve: |session: &TokioSession, leg: &PublishOptions| {
                     Reserved::of_reserve(
-                        session.reserve_wire_chain_aliased(mapping_id, suffix, payload, leg),
+                        session
+                            .reserve_wire_chain_aliased(mapping_id, suffix, keyexpr, payload, leg),
                     )
                 },
                 reserved: |session: &TokioSession,
@@ -6028,7 +6030,14 @@ impl SharedSession {
                            reservation: WireReservation| {
                     Leg::of_probe(
                         session
-                            .publish_aliased_reserved(mapping_id, suffix, payload, leg, reservation)
+                            .publish_aliased_reserved(
+                                mapping_id,
+                                suffix,
+                                keyexpr,
+                                payload,
+                                leg,
+                                reservation,
+                            )
                             .map(|()| WireProbe::Queued),
                     )
                 },

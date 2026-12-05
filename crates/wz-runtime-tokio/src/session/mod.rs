@@ -5767,22 +5767,15 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                 false
             };
             if !sent_plain {
-                let push = match opts.kind {
-                    SampleKind::Put => wz_session_core::push_build::build_push_aliased_with_meta(
+                // Named as the plain lane names it, by what the link holds.
+                let wire = self.named_on_link(
+                    loopback_keyexpr,
+                    GroupKey {
                         mapping_id,
-                        inline_suffix,
-                        payload,
-                        &meta,
-                    ),
-                    SampleKind::Del => {
-                        wz_session_core::push_build::build_push_del_aliased_with_meta(
-                            mapping_id,
-                            inline_suffix,
-                            &meta,
-                        )
-                    }
-                }
-                .map_err(SendWireError::Codec)?;
+                        suffix: inline_suffix,
+                    },
+                );
+                let push = build_publish_push(opts.kind, loopback_keyexpr, wire, payload, &meta)?;
                 // R311y-item3 — route through the QoS send seam with the band
                 // derived from the SINGLE `opts.qos` source, so an aliased publish
                 // rides the matching per-priority conduit exactly like the literal
@@ -5903,8 +5896,9 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         self.probe_wire(keyexpr, GroupKey::literal(keyexpr), payload, opts)
     }
 
-    /// [`Self::publish_probe`] on a key the far side holds a declaration for: `mapping_id` and
-    /// the rest of the key, `inline_suffix`, as [`Self::publish_aliased`] names it.
+    /// [`Self::publish_probe`] on a key named by the declaration `mapping_id` and the rest of the
+    /// key, `inline_suffix`, whose whole text is `keyexpr`, as [`Self::publish_aliased`] names it:
+    /// by the declaration while the link holds it, whole otherwise.
     ///
     /// # Panics
     ///
@@ -5915,6 +5909,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         &self,
         mapping_id: wz_session_core::wire_id::ExprId,
         inline_suffix: Option<&str>,
+        keyexpr: &str,
         payload: &[u8],
         opts: PublishOptions,
     ) -> Result<WireProbe, PublishError> {
@@ -5923,7 +5918,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             "publish_aliased_probe requires a non-zero mapping id; use publish_probe for a literal",
         );
         self.probe_wire(
-            "",
+            keyexpr,
             GroupKey {
                 mapping_id,
                 suffix: inline_suffix,
@@ -5951,7 +5946,17 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         {
             return Err(PublishAliasError::UnknownMapping(mapping_id));
         }
-        Ok(self.publish_aliased_probe(mapping_id, inline_suffix, payload, opts)?)
+        // The link holds the declaration, so the key goes as the caller names it and its text
+        // is not asked for.
+        Ok(self.probe_wire(
+            "",
+            GroupKey {
+                mapping_id,
+                suffix: inline_suffix,
+            },
+            payload,
+            opts,
+        )?)
     }
 
     /// The one body of the probing publishes: build the Push as the waiting publish does, put it
@@ -5991,6 +5996,23 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         }
     }
 
+    /// `wire`, a key whose whole text is `keyexpr`, as this session's link names it: by the
+    /// declaration while the link holds it (its own record of the session's declarations, or the
+    /// dictionary of shared key ids) and it begins the key, and whole otherwise, as zenoh names a
+    /// put on each face by the best declaration that face holds
+    /// (`zenoh/src/net/routing/dispatcher/resource.rs` @
+    /// `.unwrap_or_else(|| [&self.expr, suffix].concat().into())`). A caller with no text
+    /// (`keyexpr` empty) found the link holds the declaration, and `wire` is sent as it is.
+    #[cfg(feature = "codec-push")]
+    fn named_on_link<'k>(&self, keyexpr: &'k str, wire: GroupKey<'k>) -> GroupKey<'k> {
+        if wire.mapping_id == 0 {
+            return wire;
+        }
+        self.actions()
+            .named_by(keyexpr, wire.mapping_id)
+            .map_or(wire, |named| named.wire().into())
+    }
+
     /// The part of a publish's wire leg that comes before the link: the Push the options and the
     /// key name, put through the egress policy and the routing namespace. `None` when nothing is
     /// owed to the link, because the publish may not go remote or the policy consumed the message,
@@ -6014,6 +6036,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         let meta = opts.push_metadata();
         let express = meta.is_express();
         let priority = opts.priority_band();
+        let wire = self.named_on_link(keyexpr, wire);
         let push = build_publish_push(opts.kind, keyexpr, wire, payload, &meta)?;
         let Some((msg, express, priority)) = self.egress_stage(
             NetworkMessage::Push(Box::new(push)),
@@ -6085,7 +6108,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         self.reserve_staged(keyexpr, GroupKey::literal(keyexpr), payload, opts)
     }
 
-    /// [`Self::reserve_wire_chain`] on a key the far side holds a declaration for, named as
+    /// [`Self::reserve_wire_chain`] on a key named by a declaration, as
     /// [`Self::publish_aliased_reserved`] names it.
     ///
     /// # Panics
@@ -6096,6 +6119,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         &self,
         mapping_id: wz_session_core::wire_id::ExprId,
         inline_suffix: Option<&str>,
+        keyexpr: &str,
         payload: &[u8],
         opts: &PublishOptions,
     ) -> Result<WireRoom, PublishError> {
@@ -6104,7 +6128,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             "reserve_wire_chain_aliased requires a non-zero mapping id; use reserve_wire_chain for a literal",
         );
         self.reserve_staged(
-            "",
+            keyexpr,
             GroupKey {
                 mapping_id,
                 suffix: inline_suffix,
@@ -6112,6 +6136,36 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             payload,
             opts,
         )
+    }
+
+    /// [`Self::reserve_wire_chain_aliased`] on an id this session's outbound table must hold, as
+    /// [`Self::publish_aliased_auto`] requires: an id it does not know is
+    /// [`PublishAliasError::UnknownMapping`] and nothing is reserved.
+    #[cfg(all(feature = "transport-unicast", feature = "codec-push"))]
+    pub fn reserve_wire_chain_aliased_auto(
+        &self,
+        mapping_id: wz_session_core::wire_id::ExprId,
+        inline_suffix: Option<&str>,
+        payload: &[u8],
+        opts: &PublishOptions,
+    ) -> Result<WireRoom, PublishAliasError> {
+        if self
+            .actions()
+            .resolve_outbound_mapping(mapping_id)
+            .is_none()
+        {
+            return Err(PublishAliasError::UnknownMapping(mapping_id));
+        }
+        // The link holds the declaration: see `Self::publish_aliased_auto_probe`.
+        Ok(self.reserve_staged(
+            "",
+            GroupKey {
+                mapping_id,
+                suffix: inline_suffix,
+            },
+            payload,
+            opts,
+        )?)
     }
 
     /// The one body of the two chain reservations.
@@ -6178,8 +6232,9 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         )
     }
 
-    /// [`Self::publish_reserved`] on a key the far side holds a declaration for: `mapping_id` and
-    /// the rest of the key, `inline_suffix`, as [`Self::publish_aliased`] names it.
+    /// [`Self::publish_reserved`] on a key named by the declaration `mapping_id` and the rest of
+    /// the key, `inline_suffix`, whose whole text is `keyexpr`, as [`Self::publish_aliased`]
+    /// names it: by the declaration while the link holds it, whole otherwise.
     ///
     /// # Panics
     ///
@@ -6189,6 +6244,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         &self,
         mapping_id: wz_session_core::wire_id::ExprId,
         inline_suffix: Option<&str>,
+        keyexpr: &str,
         payload: &[u8],
         opts: PublishOptions,
         reservation: WireReservation,
@@ -6198,7 +6254,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             "publish_aliased_reserved requires a non-zero mapping id; use publish_reserved for a literal",
         );
         self.reserved_wire(
-            "",
+            keyexpr,
             GroupKey {
                 mapping_id,
                 suffix: inline_suffix,
@@ -6229,7 +6285,17 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         {
             return Err(PublishAliasError::UnknownMapping(mapping_id));
         }
-        Ok(self.publish_aliased_reserved(mapping_id, inline_suffix, payload, opts, reservation)?)
+        // The link holds the declaration: see `Self::publish_aliased_auto_probe`.
+        Ok(self.reserved_wire(
+            "",
+            GroupKey {
+                mapping_id,
+                suffix: inline_suffix,
+            },
+            payload,
+            opts,
+            reservation,
+        )?)
     }
 
     /// The one body of the reserved publishes: build the Push as the waiting and the probing

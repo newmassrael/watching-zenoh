@@ -106,6 +106,24 @@ impl<'a> GroupKey<'a> {
     }
 }
 
+/// A key as the wire names it, in the form a send of a key takes it.
+impl<'a> From<crate::wire_key::WireKey<'a>> for GroupKey<'a> {
+    fn from(wire: crate::wire_key::WireKey<'a>) -> Self {
+        use crate::wire_key::WireKey;
+        match wire {
+            WireKey::Literal(text) => Self::literal(text.as_str()),
+            WireKey::Id(id) => Self {
+                mapping_id: id.get(),
+                suffix: None,
+            },
+            WireKey::IdSuffix(id, rest) => Self {
+                mapping_id: id.get(),
+                suffix: Some(rest.as_str()),
+            },
+        }
+    }
+}
+
 /// R2962 — HOW a matching Interest names its key and what it asks of the peer, for a caller that
 /// is not an engine's own declared publisher or querier.
 ///
@@ -191,6 +209,34 @@ mod retraction_tests {
         assert_eq!(short.names("x"), (0, "x"));
         let cut = RetractionKey::declared(9, "b");
         assert_eq!(cut.names("aé"), (0, "aé"));
+    }
+}
+
+#[cfg(test)]
+mod group_key_tests {
+    use super::GroupKey;
+    use crate::wire_key::{KeyText, MappedId, WireKey};
+
+    /// Each wire form of a key is sent as the same key: the whole text under no declaration, the
+    /// declaration alone, and the declaration with the rest of the key.
+    #[test]
+    fn a_wire_key_is_sent_as_the_key_it_names() {
+        let id = MappedId::new(7).expect("not zero");
+        let text = KeyText::new("demo/example").expect("not empty");
+        let rest = KeyText::new("/tail").expect("not empty");
+        let cases = [
+            (WireKey::Literal(text), 0, Some("demo/example")),
+            (WireKey::Id(id), 7, None),
+            (WireKey::IdSuffix(id, rest), 7, Some("/tail")),
+        ];
+        for (wire, mapping_id, suffix) in cases {
+            let key = GroupKey::from(wire);
+            assert_eq!(
+                (key.mapping_id, key.suffix),
+                (mapping_id, suffix),
+                "{wire:?}"
+            );
+        }
     }
 }
 
