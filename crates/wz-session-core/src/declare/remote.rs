@@ -709,10 +709,10 @@ unsafe impl<D: DeclSink, U: UndeclSink, P: crate::bounded::ZeroSeqs, M: Matching
 {
 }
 
-impl<D: DeclSink, U: UndeclSink, P: crate::bounded::LaidOut, M: MatchingReport>
+impl<D: DeclSink, U: UndeclSink, P: crate::bounded::Described, M: MatchingReport>
     RemoteDeclTable<D, U, P, M>
 {
-    /// The description of a table at `at`: its watcher pair's lines, the lent policy's
+    /// The description of a table at `at`: its watcher pair's lines
     /// ([`DeclObserverPair::places`](crate::decl_sink::DeclObserverPair::places)).
     pub const fn places(at: usize) -> crate::bounded::RegionLines<REMOTE_DECL_TABLE_LINES> {
         crate::bounded::RegionLines::EMPTY.with(
@@ -721,22 +721,6 @@ impl<D: DeclSink, U: UndeclSink, P: crate::bounded::LaidOut, M: MatchingReport>
             ),
             0,
         )
-    }
-}
-
-impl<D: DeclSink, U: UndeclSink, M: MatchingReport>
-    RemoteDeclTable<D, U, crate::bounded::Region, M>
-{
-    /// Lend the table its watchers' rows at `rows` ([`DeclObserverPair::lend_rows`](crate::decl_sink::DeclObserverPair::lend_rows)).
-    ///
-    /// # Safety
-    /// As [`DeclObserverPair::lend_rows`](crate::decl_sink::DeclObserverPair::lend_rows)'s.
-    pub unsafe fn lend_rows(
-        &mut self,
-        rows: core::ptr::NonNull<crate::decl_sink::DeclObserverRows<D, U>>,
-    ) {
-        // SAFETY: the caller's contract.
-        unsafe { self.observers.lend_rows(rows) }
     }
 }
 

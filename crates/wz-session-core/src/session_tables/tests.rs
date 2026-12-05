@@ -2712,7 +2712,6 @@ pub(crate) const PLACED_KEY_BYTES: usize = 4096;
 /// own.
 struct Placed<F: RowCallbacks> {
     tables: SessionTables<F, Region>,
-    rows: SessionRows<F>,
     keys: crate::key_arena::KeyArena<PLACED_KEY_BYTES>,
 }
 
@@ -2740,16 +2739,20 @@ pub(crate) fn placed<F: RowCallbacks>(
             SessionLimits::defaults().max_keyexpr_bytes_held(),
         )
     };
-    // SAFETY: the tables' rows and keys lie beside them in the block, not in them, so the tables
-    // moved out reach them where they lie; the block's copy is never read or dropped again.
+    // SAFETY: the tables of the zeroed block, which hold no value; their rows are laid out apart
+    // and leaked with the block.
+    let laid = unsafe {
+        crate::bounded::TestRows::lend(
+            NonNull::new(session.cast::<u8>()).expect("allocated"),
+            SessionTables::<F, Region>::places(core::mem::offset_of!(Placed<F>, tables))
+                .seq_lines(),
+        )
+    };
+    // The rows are leaked with the block, so they never move.
+    core::mem::forget(laid);
+    // SAFETY: the tables' rows and keys lie apart from them, not in them, so the tables moved out
+    // reach them where they lie; the block's copy is never read or dropped again.
     let mut tables = unsafe { core::ptr::read(core::ptr::addr_of!((*session).tables)) };
-    // SAFETY: the rows are the block's, of zero bytes, apart from the tables moved out; the block is
-    // leaked, so they never move, and the pointer is the block's, made of no reference.
-    unsafe {
-        tables.lend_rows(NonNull::new_unchecked(core::ptr::addr_of_mut!(
-            (*session).rows
-        )));
-    }
     tables.keep_keys_in(crate::key_arena::LentKeys::from(space));
     tables.limit_to(rows);
     (tables, space)
@@ -7163,7 +7166,6 @@ fn plane_bounds_of_zero_bind_nothing_and_bounds_of_rows_bind_each_plane() {
 /// build's shape lays them out.
 struct OneSession {
     tables: SessionTables<Calls, Region>,
-    rows: SessionRows<Calls>,
     keys: crate::key_arena::KeyArena<4096>,
 }
 
@@ -7191,15 +7193,19 @@ fn region_tables_of_zero_bytes_lent_their_rows_and_keys_declare_and_undeclare() 
     // SAFETY: the tables field alone, projected from the block; the rows and the key arena are
     // reached only through the tables from here on, the key arena staying in the block until it is
     // given back below.
+    // SAFETY: the tables field alone, projected from the block, read before anything writes it.
+    let unlent = unsafe { &*core::ptr::addr_of!((*session).tables) };
+    assert!(unlent.subscribers().is_empty());
+    // SAFETY: the tables of the zeroed block, which hold no value; their rows are laid out apart
+    // and go back after the tables are dropped below.
+    let rows = unsafe {
+        crate::bounded::TestRows::lend(
+            NonNull::new(session.cast::<u8>()).expect("allocated"),
+            SessionTables::<Calls, Region>::places(core::mem::offset_of!(OneSession, tables))
+                .seq_lines(),
+        )
+    };
     let tables = unsafe { &mut *core::ptr::addr_of_mut!((*session).tables) };
-    assert!(tables.subscribers().is_empty());
-    // SAFETY: the rows field of the block, apart from the tables, of zero bytes; the block stays
-    // until the tables are dropped below, and the pointer is the block's, made of no reference.
-    unsafe {
-        tables.lend_rows(NonNull::new_unchecked(core::ptr::addr_of_mut!(
-            (*session).rows
-        )));
-    }
     tables.keep_keys_in(crate::key_arena::LentKeys::from(space));
     assert_eq!(tables.next_entity_id(), Some(1));
     // The one table of entities is laid out at the bound of every kind it holds; a subscriber's
@@ -7246,6 +7252,7 @@ fn region_tables_of_zero_bytes_lent_their_rows_and_keys_declare_and_undeclare() 
         core::ptr::drop_in_place(core::ptr::addr_of_mut!((*session).tables));
         std::alloc::dealloc(block, layout);
     }
+    drop(rows);
 }
 
 /// A row a call reads where it lies stays valid, and where it was, while its region tables are
@@ -7268,15 +7275,17 @@ fn a_region_row_read_in_place_stands_while_its_tables_change() {
         (*core::ptr::addr_of_mut!((*session).keys))
             .space(SessionLimits::defaults().max_keyexpr_bytes_held())
     };
+    // SAFETY: the tables of the zeroed block, which hold no value; their rows are laid out apart
+    // and go back after the tables are dropped below.
+    let rows = unsafe {
+        crate::bounded::TestRows::lend(
+            NonNull::new(session.cast::<u8>()).expect("allocated"),
+            SessionTables::<Calls, Region>::places(core::mem::offset_of!(OneSession, tables))
+                .seq_lines(),
+        )
+    };
     // SAFETY: the tables field alone, projected from the block.
     let tables = unsafe { &mut *core::ptr::addr_of_mut!((*session).tables) };
-    // SAFETY: the rows field of the block, apart from the tables, of zero bytes; the block stays
-    // until the tables are dropped below, and the pointer is the block's, made of no reference.
-    unsafe {
-        tables.lend_rows(NonNull::new_unchecked(core::ptr::addr_of_mut!(
-            (*session).rows
-        )));
-    }
     tables.keep_keys_in(crate::key_arena::LentKeys::from(space));
     let first = tables
         .declare_subscriber("a/b", Locality::Any, KeyForm::default(), 1)
@@ -7319,6 +7328,7 @@ fn a_region_row_read_in_place_stands_while_its_tables_change() {
         core::ptr::drop_in_place(core::ptr::addr_of_mut!((*session).tables));
         std::alloc::dealloc(block, layout);
     }
+    drop(rows);
 }
 
 /// Every row `fan` pins, each call ended at once: the number each row's closure was given.

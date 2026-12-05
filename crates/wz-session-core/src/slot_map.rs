@@ -30,8 +30,8 @@
 //! storage policy's ([`SlotColumns`]): sequences fixed on the static policy, lent on the lent one,
 //! growable on the heap one, where `N` is advisory as it is for every table of that policy and the
 //! bound is the one [`SlotMap::limit_to`] sets, or [`MAX_SLOTS`]; on the region policy the table
-//! keeps only its count and its set lends it its rows for each operation. A table at its bound
-//! refuses an insert and hands the value back; nothing grows past it (P3).
+//! keeps its count and its columns' spans, and its set lends it its rows for each operation. A
+//! table at its bound refuses an insert and hands the value back; nothing grows past it (P3).
 //!
 //! # Lends
 //!
@@ -55,9 +55,9 @@ use core::marker::PhantomData;
 use core::num::{NonZeroU16, NonZeroU32};
 
 use crate::bounded::{
-    drop_row, drop_rows_from, first_erased, push_erased, take_row_at, Arena, BoundedVec,
-    CapacityFull, LaidOut, LendRefused, Lent, LentSeq, Profile, SeqBacking, SeqGrow, SeqPlace,
-    SeqsGrow, SetRows, Storage, ZeroEmpty, ZeroSeqs, ARENA_ALIGN,
+    drop_row, drop_rows_from, first_erased, push_erased, set_column, take_row_at, Arena,
+    BoundedVec, CapacityFull, Described, LendRefused, Lent, LentSeq, Profile, SeqBacking, SeqGrow,
+    SeqPlace, SeqsGrow, SetHandle, Span, Storage, ZeroEmpty, ZeroSeqs, ARENA_ALIGN,
 };
 use core::mem::MaybeUninit;
 use core::ptr::NonNull;
@@ -1218,6 +1218,14 @@ pub trait SlotColumns<T> {
     /// What the table's set lends the columns their rows by ([`Storage::Lend`]).
     type Lend: Copy;
 
+    /// Where in the columns a description's lines of them name ([`SeqPlace::seq`]): the metadata
+    /// column's sequence or span, and the rows' ([`Described::SET_COLUMN`]).
+    ///
+    /// [`Described::SET_COLUMN`]: crate::bounded::Described::SET_COLUMN
+    const META_AT: usize;
+    /// See [`Self::META_AT`].
+    const ROWS_AT: usize;
+
     /// Columns of no slot.
     fn empty() -> Self;
 
@@ -1226,6 +1234,12 @@ pub trait SlotColumns<T> {
 
     /// Whether both columns have a place for one slot more.
     fn has_room(&self) -> bool;
+
+    /// The most slots the columns hold, `bound` the table's type's: that bound where the columns
+    /// keep their rows themselves, and what their set lent them where it lends them.
+    fn ceiling(&self, bound: usize) -> usize {
+        bound
+    }
 
     /// Where the columns lie, to read through, the set lending `lend`.
     fn at(&self, lend: Self::Lend) -> SlotsAt;
@@ -1264,6 +1278,8 @@ impl<T, const N: usize, P: SeqsGrow, R: RowColumn<Option<T>>> SlotColumns<T>
     for OwnSlots<T, N, P, R>
 {
     type Lend = ();
+    const META_AT: usize = core::mem::offset_of!(Self, meta);
+    const ROWS_AT: usize = core::mem::offset_of!(Self, rows);
 
     fn empty() -> Self {
         Self {
@@ -1326,49 +1342,41 @@ impl<T, const N: usize, P: SeqsGrow, R: RowColumn<Option<T>>> SlotColumns<T>
     }
 }
 
-/// The two columns of a slot map of the region policy: how many slots it has made, the rows of
-/// both lying in its set's [`SlotRows`], which the set lends it for each operation
-/// ([`SetRows`]). The table holds no pointer to them, so its open writes nothing and no reference
-/// to the table reaches a row; its set drops the rows it made ([`SlotMap::drop_lent_rows`]).
-pub struct RegionSlots<T, const N: usize> {
+/// The two columns of a slot map whose set lends it its rows (the region policy's): the spans its
+/// slots' metadata and its rows lie in from its set's handle ([`Span`]) and how many slots it has
+/// made. The table holds no pointer to them and no capacity of its type: its room is its spans',
+/// data its set's description wrote, so no reference to the table reaches a row and no code of it
+/// reads `N`. Its set drops the rows it made ([`SlotMap::drop_lent_rows`]).
+#[repr(C)]
+pub struct SpanSlots<T, const N: usize> {
+    meta: Span,
+    rows: Span,
     slots: u32,
-    kind: PhantomData<fn() -> T>,
+    kind: PhantomData<Option<T>>,
 }
 
-// SAFETY: a count of zero slots, and the marker is no bytes.
-unsafe impl<T, const N: usize> ZeroEmpty for RegionSlots<T, N> {}
+// SAFETY: two spans of no rows and a count of no slots, and the marker is no bytes.
+unsafe impl<T, const N: usize> ZeroEmpty for SpanSlots<T, N> {}
 
-impl<T, const N: usize> RegionSlots<T, N> {
-    /// The most slots the columns make: the rows the set lays out, under what a slot's index
-    /// names.
-    const ROOM: u32 = if N < MAX_SLOTS {
-        N as u32
-    } else {
-        MAX_SLOTS as u32
-    };
-
-    /// The first of the slots' metadata and of their rows in the rows `lend` names; `None` where
-    /// the set lent none.
-    fn columns(lend: SetRows<SlotRows<T, N>>) -> Option<(NonNull<Meta>, NonNull<u8>)> {
-        let base = lend.get()?.as_ptr().cast::<u8>();
-        // SAFETY: both columns are fields of the rows the set lent, inside them, so neither place
-        // is null; they keep the provenance of the set's pointer, the block's.
-        unsafe {
-            Some((
-                NonNull::new_unchecked(
-                    base.wrapping_add(core::mem::offset_of!(SlotRows<T, N>, meta))
-                        .cast::<Meta>(),
-                ),
-                NonNull::new_unchecked(
-                    base.wrapping_add(core::mem::offset_of!(SlotRows<T, N>, rows)),
-                ),
-            ))
-        }
+impl<T, const N: usize> SpanSlots<T, N> {
+    /// The most slots the columns make: the rows both spans hold, under what a slot's index names.
+    fn room(&self) -> u32 {
+        self.meta.room().min(self.rows.room()).min(MAX_SLOTS as u32)
     }
 
-    /// Where the columns lie in the rows `lend` names; none where the set lent none.
-    fn place(&self, lend: SetRows<SlotRows<T, N>>) -> SlotsAt {
-        let Some((meta, rows)) = Self::columns(lend) else {
+    /// The first of the slots' metadata and of their rows, from `lend`, the set's handle; `None`
+    /// where the set lent none.
+    fn columns(&self, lend: SetHandle) -> Option<(NonNull<Meta>, NonNull<u8>)> {
+        let base = lend.get();
+        Some((
+            self.meta.first(base)?.cast::<Meta>(),
+            self.rows.first(base)?,
+        ))
+    }
+
+    /// Where the columns lie from `lend`; none where the set lent none.
+    fn place(&self, lend: SetHandle) -> SlotsAt {
+        let Some((meta, rows)) = self.columns(lend) else {
             debug_assert_eq!(self.slots, 0, "a table lent no rows made a slot");
             return SlotsAt::none();
         };
@@ -1380,11 +1388,15 @@ impl<T, const N: usize> RegionSlots<T, N> {
     }
 }
 
-impl<T, const N: usize> SlotColumns<T> for RegionSlots<T, N> {
-    type Lend = SetRows<SlotRows<T, N>>;
+impl<T, const N: usize> SlotColumns<T> for SpanSlots<T, N> {
+    type Lend = SetHandle;
+    const META_AT: usize = core::mem::offset_of!(Self, meta);
+    const ROWS_AT: usize = core::mem::offset_of!(Self, rows);
 
     fn empty() -> Self {
         Self {
+            meta: Span::default(),
+            rows: Span::default(),
             slots: 0,
             kind: PhantomData,
         }
@@ -1395,22 +1407,27 @@ impl<T, const N: usize> SlotColumns<T> for RegionSlots<T, N> {
     }
 
     fn has_room(&self) -> bool {
-        self.slots < Self::ROOM
+        self.slots < self.room()
     }
 
-    fn at(&self, lend: Self::Lend) -> SlotsAt {
+    fn ceiling(&self, _bound: usize) -> usize {
+        self.room() as usize
+    }
+
+    fn at(&self, lend: SetHandle) -> SlotsAt {
         self.place(lend)
     }
 
-    fn at_mut(&mut self, lend: Self::Lend) -> SlotsAt {
+    fn at_mut(&mut self, lend: SetHandle) -> SlotsAt {
         self.place(lend)
     }
 
-    fn grow(&mut self, lend: Self::Lend) -> bool {
-        let Some((meta, rows)) = Self::columns(lend) else {
+    fn grow(&mut self, lend: SetHandle) -> bool {
+        let Some((meta, rows)) = self.columns(lend) else {
             return false;
         };
-        // SAFETY: the set's rows hold `ROOM` places in each column, those past the count holding
+        let room = self.room();
+        // SAFETY: the spans hold `room` places in each column, those past the count holding
         // nothing; the count is this table's, reached by nothing else while it is borrowed; and
         // `write_none::<T>` writes a `None` of the rows' type, whose size is the stride.
         unsafe {
@@ -1418,15 +1435,15 @@ impl<T, const N: usize> SlotColumns<T> for RegionSlots<T, N> {
                 meta,
                 rows,
                 NonNull::from(&mut self.slots),
-                Self::ROOM,
+                room,
                 core::mem::size_of::<Option<T>>(),
                 write_none::<T>,
             )
         }
     }
 
-    unsafe fn drop_lent_rows(&mut self, lend: Self::Lend) {
-        let Some((_, rows)) = Self::columns(lend) else {
+    unsafe fn drop_lent_rows(&mut self, lend: SetHandle) {
+        let Some((_, rows)) = self.columns(lend) else {
             return;
         };
         // SAFETY: each of the slots made holds an `Option<T>`, its row or the `None` of a free
@@ -1529,14 +1546,16 @@ impl<K, T, const N: usize, P: Storage> SlotMap<K, T, N, P> {
     pub fn new() -> Self {
         Self {
             cols: <P::SlotColumns<T, N> as SlotColumns<T>>::empty(),
-            core: Core::new(Self::ceiling()),
+            core: Core::new(Self::bound()),
             kind: PhantomData,
         }
     }
 
-    /// The most rows the policy lets the table hold: `N` where it enforces a capacity.
-    fn ceiling() -> usize {
-        if P::ENFORCES_CAPACITY {
+    /// The most rows the table's type lets it hold: `N` where the policy enforces a capacity on
+    /// rows its tables keep themselves. Where a set lends them, the room it lent bounds the table
+    /// ([`SlotColumns::ceiling`]), as data, so no code of such a table reads `N`.
+    fn bound() -> usize {
+        if P::ENFORCES_CAPACITY && !P::ROWS_LENT_BY_SET {
             N
         } else {
             MAX_SLOTS
@@ -1546,12 +1565,12 @@ impl<K, T, const N: usize, P: Storage> SlotMap<K, T, N, P> {
     /// build's `N` where the policy enforces it. A bound under the rows held now refuses every
     /// insert until enough leave.
     pub fn limit_to(&mut self, rows: usize) {
-        self.core.limit_to(rows.min(Self::ceiling()));
+        self.core.limit_to(rows.min(Self::bound()));
     }
 
     /// The most rows the table holds at once.
     pub fn capacity(&self) -> usize {
-        usize::from(self.core.limit()).min(Self::ceiling())
+        usize::from(self.core.limit()).min(self.cols.ceiling(Self::bound()))
     }
 
     /// How many slots hold a row, retired rows among them.
@@ -1630,7 +1649,7 @@ impl<K, T, const N: usize, P: Storage> SlotMap<K, T, N, P> {
     pub unsafe fn drop_lent_rows(&mut self, lend: SlotsLend<T, N, P>) {
         // SAFETY: the caller's contract.
         unsafe { self.cols.drop_lent_rows(lend) };
-        self.core = Core::new(Self::ceiling());
+        self.core = Core::new(Self::bound());
     }
 }
 
@@ -1684,8 +1703,9 @@ impl<K, T, const N: usize> SlotMap<K, T, N, crate::bounded::OnUse> {
 // the core of zero bytes holds nothing and is bound by its columns, and the marker is no bytes.
 unsafe impl<K, T, const N: usize, P: ZeroSeqs> ZeroEmpty for SlotMap<K, T, N, P> {}
 
-/// The rows of a [`SlotMap`] that a region lays out beside its set: its metadata column's and its
-/// rows' column's, `N` of each, lent to the table by its set ([`SetRows`]) on the region policy.
+/// The rows of a [`SlotMap`] whose set lends them: its metadata column's and its rows' column's,
+/// `N` of each, what names, as a type, the rows a set's handle lends a table
+/// ([`Storage::Lend`]).
 #[repr(C)]
 pub struct SlotRows<T, const N: usize> {
     meta: [MaybeUninit<Meta>; N],
@@ -1695,20 +1715,21 @@ pub struct SlotRows<T, const N: usize> {
 // SAFETY: both columns are `MaybeUninit`, valid as any bytes, and hold no value until written.
 unsafe impl<T, const N: usize> ZeroEmpty for SlotRows<T, N> {}
 
-impl<K, T, const N: usize, P: LaidOut> SlotMap<K, T, N, P> {
+impl<K, T, const N: usize, P: Described> SlotMap<K, T, N, P> {
     /// The lines of a description ([`lend_seqs`]) of this table's two columns, the table at `at`:
-    /// a plan lends each column its rows.
+    /// a plan lends each column its rows, `N` of each at the build's bound. The capacity is the
+    /// line's, data, and not the code's.
     ///
     /// [`lend_seqs`]: crate::bounded::lend_seqs
     pub const fn places(at: usize) -> [SeqPlace; 2] {
         let cols = at.wrapping_add(core::mem::offset_of!(Self, cols));
         [
-            SeqPlace::of::<Meta>(
-                cols.wrapping_add(core::mem::offset_of!(OwnSlots<T, N, P>, meta)),
+            set_column::<P, Meta>(
+                cols.wrapping_add(<P::SlotColumns<T, N> as SlotColumns<T>>::META_AT),
                 N,
             ),
-            SeqPlace::of::<Option<T>>(
-                cols.wrapping_add(core::mem::offset_of!(OwnSlots<T, N, P>, rows)),
+            set_column::<P, Option<T>>(
+                cols.wrapping_add(<P::SlotColumns<T, N> as SlotColumns<T>>::ROWS_AT),
                 N,
             ),
         ]

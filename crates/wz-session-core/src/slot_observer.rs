@@ -1521,22 +1521,6 @@ impl<K: ObserverSinks> SlotObserverOf<K> {
     }
 }
 
-/// The rows of a [`SlotObserverOf`] of the region policy apart from its application tables',
-/// which a region lays out beside it: the declaration watchers' lists, at the build's bound, lent
-/// to the observer ([`SlotObserverOf::lend_rows`]).
-pub struct ObserverRegionRows<K: ObserverSinks> {
-    #[cfg(feature = "declare-subscriber")]
-    remote_subscribers: crate::decl_sink::DeclObserverRows<K::Declared, K::Undeclared>,
-    #[cfg(feature = "declare-queryable")]
-    remote_queryables: crate::decl_sink::DeclObserverRows<K::Declared, K::Undeclared>,
-    #[cfg(feature = "liveliness-token")]
-    liveliness: crate::decl_sink::DeclObserverRows<K::Declared, K::Undeclared>,
-    _sinks: core::marker::PhantomData<K>,
-}
-
-// SAFETY: every field is rows of `MaybeUninit` (`ZeroEmpty`), holding no value until lent.
-unsafe impl<K: ObserverSinks> crate::bounded::ZeroEmpty for ObserverRegionRows<K> {}
-
 /// The lines a description holds for one [`SlotObserverOf`] apart from its application tables', at
 /// most: three watcher pairs'.
 pub const SLOT_OBSERVER_LINES: usize = 3 * crate::decl_sink::DECL_OBSERVER_LINES;
@@ -1553,10 +1537,11 @@ where
 {
 }
 
-impl<K: ObserverSinks, P: crate::bounded::LaidOut, M: MatchingReport> SlotObserverOf<K, P, M> {
+impl<K: ObserverSinks, P: crate::bounded::Described, M: MatchingReport> SlotObserverOf<K, P, M> {
     /// The description of an observer at `at`, apart from its application tables, which a
     /// description holds by their own type (`SessionTables::places` at the offset of
-    /// [`Self::tables`]): the lines of the watchers' lists the build keeps.
+    /// [`Self::tables`]): the lines of the watchers' lists the build keeps, each pair's handle
+    /// with them where its policy's sets lend by one.
     pub const fn places(at: usize) -> crate::bounded::RegionLines<SLOT_OBSERVER_LINES> {
         let lines = crate::bounded::RegionLines::EMPTY;
         #[cfg(feature = "declare-subscriber")]
@@ -1582,49 +1567,6 @@ impl<K: ObserverSinks, P: crate::bounded::LaidOut, M: MatchingReport> SlotObserv
         );
         let _ = at;
         lines
-    }
-}
-
-impl<K: ObserverSinks, M: MatchingReport> SlotObserverOf<K, crate::bounded::Region, M> {
-    /// Lend the observer's watchers the rows at `rows`, each watcher pair its own among them
-    /// ([`crate::decl_sink::DeclObserverPair::lend_rows`]), for each to reach its rows through
-    /// from here on. The application's tables are lent theirs by their own set
-    /// ([`SessionTables::lend_rows`]).
-    ///
-    /// # Safety
-    /// `rows` points at the observer's rows, all zero bytes or the rows it was lent before, which
-    /// lie apart from the observer and from every value made `&mut` of while it stands, never move
-    /// while it stands, and are reached by nothing but its watchers; its provenance is that of the
-    /// block the rows lie in, made of no reference to the observer nor to what holds it.
-    pub unsafe fn lend_rows(&mut self, rows: core::ptr::NonNull<ObserverRegionRows<K>>) {
-        // Each watcher pair's rows are a field of the observer's: a field of a place that is not null
-        // is not null either, and keeps the place's provenance.
-        let at = rows.as_ptr();
-        #[cfg(feature = "declare-subscriber")]
-        // SAFETY: the caller's contract, for the subscribers' watchers' rows.
-        unsafe {
-            self.remote_subscribers
-                .lend_rows(core::ptr::NonNull::new_unchecked(core::ptr::addr_of_mut!(
-                    (*at).remote_subscribers
-                )));
-        }
-        #[cfg(feature = "declare-queryable")]
-        // SAFETY: the caller's contract, for the queryables' watchers' rows.
-        unsafe {
-            self.remote_queryables
-                .lend_rows(core::ptr::NonNull::new_unchecked(core::ptr::addr_of_mut!(
-                    (*at).remote_queryables
-                )));
-        }
-        #[cfg(feature = "liveliness-token")]
-        // SAFETY: the caller's contract, for the tokens' watchers' rows.
-        unsafe {
-            self.liveliness
-                .lend_rows(core::ptr::NonNull::new_unchecked(core::ptr::addr_of_mut!(
-                    (*at).liveliness
-                )));
-        }
-        let _ = at;
     }
 }
 
@@ -4711,10 +4653,11 @@ mod placed_tests {
         assert!(matches!(refused.why, RegisterError::TableFull));
     }
 
-    /// An observer of the region policy lent its rows ([`SlotObserverOf::lend_rows`]) hands each
-    /// watcher pair its own rows among them: each table's observer lies in its own pair's rows,
-    /// read through the block's pointer, and the observer's drop takes each out. Turned red by an
-    /// observer that lends one pair another's rows, or lends a pair none, whose install is refused.
+    /// An observer of the region policy lent its rows by one walk of its description
+    /// ([`SlotObserverOf::places`]) hands each watcher pair its own rows among them: each table's
+    /// observer lies in its own pair's rows, read through the rows' pointer, and the observer's
+    /// drop takes each out. Turned red by a description that lends one pair another's rows, or
+    /// lends a pair none, whose install is refused.
     #[cfg(all(
         feature = "declare-subscriber",
         feature = "declare-queryable",
@@ -4723,7 +4666,7 @@ mod placed_tests {
     ))]
     #[test]
     fn a_region_observer_lends_each_watcher_pair_rows_of_its_own() {
-        use core::ptr::{addr_of, addr_of_mut};
+        use core::ptr::addr_of_mut;
 
         /// A watcher of declarations and undeclarations that does nothing.
         struct Watch;
@@ -4752,28 +4695,25 @@ mod placed_tests {
             type Undeclared = Watch;
         }
 
-        /// An observer and its rows, as a region lays them out.
+        /// An observer, its rows laid out apart by its description, as a region lays them out.
         #[repr(C)]
         struct Observed {
             observer: SlotObserverOf<WatchSinks, Region>,
-            rows: ObserverRegionRows<WatchSinks>,
         }
         fn zero_empty<T: crate::bounded::ZeroEmpty>() {}
         zero_empty::<SlotObserverOf<WatchSinks, Region>>();
-        zero_empty::<ObserverRegionRows<WatchSinks>>();
 
         let layout = std::alloc::Layout::new::<Observed>();
         // SAFETY: the layout is of a type of some bytes.
         let block = unsafe { std::alloc::alloc_zeroed(layout) }.cast::<Observed>();
         let at = NonNull::new(block).expect("the test allocator answers");
-        // SAFETY: the block is this test's alone and its observer is empty at zero bytes (`ZeroEmpty`,
-        // asserted above); the reference is to the observer alone, never to its rows, which are
-        // lent from the block's pointer.
-        let observer = unsafe {
-            let observer = &mut *addr_of_mut!((*at.as_ptr()).observer);
-            observer.lend_rows(NonNull::new_unchecked(addr_of_mut!((*at.as_ptr()).rows)));
-            observer
-        };
+        let lines =
+            SlotObserverOf::<WatchSinks, Region>::places(core::mem::offset_of!(Observed, observer));
+        // SAFETY: the block is this test's alone and its observer is empty at zero bytes
+        // (`ZeroEmpty`, asserted above); the rows go back after the observer is dropped below.
+        let rows = unsafe { crate::bounded::TestRows::lend(at.cast::<u8>(), lines.seq_lines()) };
+        // SAFETY: as above; the reference is to the observer alone, never to its rows.
+        let observer = unsafe { &mut *addr_of_mut!((*at.as_ptr()).observer) };
         observer.limit_to(&SessionLimits::BUILD);
         // Each table's declaration observer takes the id its pair's count has reached: an
         // undeclaration observer taken out before it moves the count by one.
@@ -4804,29 +4744,28 @@ mod placed_tests {
             .on_token_declared_sink(Watch)
             .expect("within the rows");
         assert_eq!((subscribers, queryables, tokens), (0, 1, 2));
+        // Each pair's lines are its handle, its declaration observers' and its undeclaration
+        // observers', in the order the description names the pairs.
+        let lines = lines.seq_lines();
+        assert_eq!(lines.len(), 3 * crate::decl_sink::DECL_OBSERVER_LINES);
         // SAFETY: the first declaration observer's row of each pair holds its observer, read
-        // through the block's pointer while nothing changes it.
-        let held = unsafe {
-            let rows = addr_of!((*at.as_ptr()).rows);
-            [
-                (*addr_of!((*rows).remote_subscribers.on_decl[0]))
-                    .assume_init_ref()
-                    .id,
-                (*addr_of!((*rows).remote_queryables.on_decl[0]))
-                    .assume_init_ref()
-                    .id,
-                (*addr_of!((*rows).liveliness.on_decl[0]))
-                    .assume_init_ref()
-                    .id,
-            ]
-        };
+        // through the rows' pointer while nothing changes it; each span the walk wrote is read
+        // through the block's.
+        let held = [1, 4, 7].map(|line| unsafe {
+            (*rows
+                .column(at.cast::<u8>(), &lines[line])
+                .as_ptr()
+                .cast::<crate::decl_sink::KeyedSink<Watch>>())
+            .id
+        });
         assert_eq!(held, [0, 1, 2], "each pair's observer lies in its own rows");
         // SAFETY: the observer is dropped once, in place, taking its observers out of its rows;
-        // then the block goes back with its layout.
+        // then the block goes back with its layout, and the rows after it.
         unsafe {
             core::ptr::drop_in_place(addr_of_mut!((*at.as_ptr()).observer));
             std::alloc::dealloc(block.cast::<u8>(), layout);
         }
+        drop(rows);
     }
 
     /// The own zid a peer's tables hold is inline whatever their policy: a side of the lent policy,

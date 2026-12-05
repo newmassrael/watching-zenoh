@@ -39,8 +39,8 @@
 //!   from its configuration document sizes its tables when a session opens, and allocates
 //!   nothing after (`docs/c-abi-no-heap-pools.md`, section 2).
 //! - [`Region`] -- a struct the build lays out, every table and row of it empty as the
-//!   allocator's zeroed bytes ([`ZeroEmpty`]), each table lent the rows beside it by its set for
-//!   each operation ([`SetRows`]); a [`BoundedVec`] of it holds no row ([`NoRows`]).
+//!   allocator's zeroed bytes ([`ZeroEmpty`]), each table lent its rows by its set's handle for
+//!   each operation ([`SetHandle`]); a [`BoundedVec`] of it holds no row ([`NoRows`]).
 //! - `OnUse` (needs `alloc`) -- [`Region`]'s shape,
 //!   each table's rows taken from the allocator at its first value, all of its count at once, and
 //!   never moved after (`FirstUse`); a key is an allocation of its own
@@ -206,8 +206,8 @@ pub trait Storage: 'static {
     /// rows of `T`, in which a row stays where it was put while it stands: the policy's own
     /// sequences ([`OwnSlots`](crate::slot_map::OwnSlots)), the rows' one in chunks that are only
     /// ever added on the growable policy (`Chunked`); on the region policy the count of slots
-    /// made alone ([`RegionSlots`](crate::slot_map::RegionSlots)), whose rows the table's set lends
-    /// it for each operation ([`Self::Lend`]).
+    /// made and the spans of its two columns ([`SpanSlots`](crate::slot_map::SpanSlots)), whose
+    /// rows the table's set lends it for each operation ([`Self::Lend`]).
     type SlotColumns<T, const N: usize>: crate::slot_map::SlotColumns<
         T,
         Lend = Self::Lend<crate::slot_map::SlotRows<T, N>>,
@@ -215,22 +215,24 @@ pub trait Storage: 'static {
 
     /// The column of a list of at most `N` rows of `T` that a set of tables holds
     /// ([`VecColumn`]): the policy's own sequence where the list keeps its rows itself, and on the
-    /// region policy the count of the rows that hold a value alone ([`RegionVec`]), whose rows the
-    /// list's set lends it for each operation ([`Self::Lend`]).
+    /// region policy the count of the rows that hold a value and the span of its rows
+    /// ([`SpanVec`]), whose rows the list's set lends it for each operation ([`Self::Lend`]).
     type VecColumn<T, const N: usize>: VecColumn<T, Lend = Self::Lend<VecRows<T, N>>>;
 
     /// What a table set of this policy lends a table of it its rows by for one operation, `R` the
     /// rows the set's tables are lent: nothing where each table keeps its rows itself, and on the
-    /// region policy the place of the set's rows in the session's block ([`SetRows`]), reached
-    /// from the block's base, so no pointer a table holds and no reference to the set reaches a row.
-    /// All zero bytes are a set lent no rows.
+    /// region policy the handle of the memory the set's rows lie in ([`SetHandle`]), so no pointer
+    /// a table holds and no reference to the set reaches a row. All zero bytes are a set lent no
+    /// rows.
     type Lend<R>: Copy + Default + ZeroEmpty;
 
     /// Whether a table set of this policy lends its tables their rows ([`Self::Lend`]) rather than
     /// each table keeping where its own lie: the region policy's, whose open writes no table.
     const ROWS_LENT_BY_SET: bool;
 
-    /// `at`, the place of a set's rows `R`, moved to the field `offset` bytes into them, a `S`.
+    /// What the set that lends `at` lends its table of rows `S`, the table `offset` bytes into the
+    /// set's rows `R`: on the region policy the same handle, each column holding where its own rows
+    /// lie from it ([`Span`]), so no code reads where a rows type lays a table out.
     fn lend_field<R, S>(at: Self::Lend<R>, offset: usize) -> Self::Lend<S>;
 
     /// The UTF-8 text of a [`BoundedString<N, Self>`].
@@ -993,7 +995,8 @@ impl Storage for Lent {
 /// layout puts them rather than an arena's walk. A session whose shape the build fixes is one
 /// struct of its layers' tables and their rows, zeroed by the allocator in one block
 /// ([`ZeroEmpty`]); each table set lends its tables the rows beside them for each operation
-/// ([`SetRows`]), and nothing is planned. A [`BoundedVec`] of the policy holds no row
+/// ([`SetHandle`]), written with each column's span by one walk of the session's description
+/// ([`lend_laid_out`]), at each table's bound. A [`BoundedVec`] of the policy holds no row
 /// ([`NoRows`]).
 ///
 /// The rows of a table lie outside the table, as [`Lent`]'s do, so a call that reads its row where
@@ -1011,12 +1014,12 @@ impl Storage for Region {
     const TAKEN: Taken = Taken::AtOpen;
     type Scratch = Static;
     type Seq<T, const N: usize> = NoRows<T>;
-    type SlotColumns<T, const N: usize> = crate::slot_map::RegionSlots<T, N>;
-    type VecColumn<T, const N: usize> = RegionVec<T, N>;
-    type Lend<R> = SetRows<R>;
+    type SlotColumns<T, const N: usize> = crate::slot_map::SpanSlots<T, N>;
+    type VecColumn<T, const N: usize> = SpanVec<T, N>;
+    type Lend<R> = SetHandle;
     const ROWS_LENT_BY_SET: bool = true;
-    fn lend_field<R, S>(at: SetRows<R>, offset: usize) -> SetRows<S> {
-        at.field(offset)
+    fn lend_field<R, S>(at: SetHandle, _offset: usize) -> SetHandle {
+        at
     }
     type Text<const N: usize> = PlacedText<N>;
     type Key = crate::key_arena::KeyRef;
@@ -1040,70 +1043,33 @@ impl Storage for Region {
     }
 }
 
-/// The place of a table set's rows in the session's block: what a set of the [`Region`] policy
-/// lends its tables their rows by ([`Storage::Lend`]). Made from a pointer to the block, never
+/// The handle a set of tables holds to the memory its tables' rows were lent in: what a set of the
+/// [`Region`] policy lends its tables their rows by ([`Storage::Lend`]). Its first byte, of that
+/// memory's provenance, written by the walk of the set's description ([`lend_seqs`]) and never made
 /// from a reference to the set or to anything that holds it, so a row it reaches lies apart from
 /// every `&mut` of a table: a call that reads its row where it lies, with the tables let go, is
-/// reached by none. A table holds no pointer to its rows; the set holds this one. All zero bytes
-/// are a set lent no rows, whose tables hold none and refuse every row.
-pub struct SetRows<R>(Option<NonNull<R>>);
+/// reached by none. Each column holds where its rows lie from it ([`Span`]). All zero bytes are a
+/// set lent nothing, whose tables hold no row and refuse every one.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SetHandle(Option<NonNull<u8>>);
 
-impl<R> SetRows<R> {
-    /// The set's rows at `rows`.
-    ///
-    /// # Safety
-    /// `rows` is derived from the pointer to the block the rows lie in, not from a reference to
-    /// the set or to anything that holds it; the rows are aligned, hold no value but what the set's
-    /// tables put there, are reached by nothing but those tables, and neither move nor are given
-    /// back while the set lives.
-    pub const unsafe fn at(rows: NonNull<R>) -> Self {
-        Self(Some(rows))
-    }
-
-    /// The rows, or none for a set lent none.
-    pub fn get(self) -> Option<NonNull<R>> {
+impl SetHandle {
+    /// The first byte of the memory the set's rows lie in, or none for a set lent nothing.
+    pub fn get(self) -> Option<NonNull<u8>> {
         self.0
     }
-
-    /// The place `offset` bytes into the rows, a `S`: one table's rows among the set's.
-    pub fn field<S>(self, offset: usize) -> SetRows<S> {
-        // The place keeps the rows' provenance, the block's: it is moved, never made again.
-        SetRows(self.0.map(|rows| {
-            let at = rows.as_ptr().cast::<u8>().wrapping_add(offset).cast::<S>();
-            // SAFETY: inside the set's rows, which are not at the end of the address space.
-            unsafe { NonNull::new_unchecked(at) }
-        }))
-    }
 }
 
-impl<R> Clone for SetRows<R> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
+// SAFETY: the handle reaches the rows its set's columns own, as a `Vec` owns its buffer; each
+// column carries the type of its rows, so a set moves to another thread, or is shared, as its rows
+// may be.
+unsafe impl Send for SetHandle {}
+// SAFETY: as `Send`.
+unsafe impl Sync for SetHandle {}
 
-impl<R> Copy for SetRows<R> {}
-
-impl<R> Default for SetRows<R> {
-    fn default() -> Self {
-        Self(None)
-    }
-}
-
-impl<R> fmt::Debug for SetRows<R> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("SetRows").field(&self.0).finish()
-    }
-}
-
-// SAFETY: the set owns the rows its tables put there, which nothing else reaches, as a `Vec` owns
-// its buffer: it may move to another thread when they may, and be shared when they may be.
-unsafe impl<R: Send> Send for SetRows<R> {}
-// SAFETY: as `Send`: a shared set hands out shared references to its rows only.
-unsafe impl<R: Sync> Sync for SetRows<R> {}
-
-// SAFETY: an `Option` of a `NonNull`, whose null is `None`: a set lent no rows.
-unsafe impl<R> ZeroEmpty for SetRows<R> {}
+// SAFETY: an `Option` of a `NonNull`, whose null is `None`: a set lent nothing.
+unsafe impl ZeroEmpty for SetHandle {}
 
 /// The policy of storage taken on use: [`Region`]'s shape, its memory taken from the allocator by
 /// each table at its first value rather than reserved when the session opens. A table is made with
@@ -1246,8 +1212,8 @@ impl SeqsGrow for OnUse {
 unsafe impl ZeroSeqs for Static {}
 // SAFETY: a `LentSeq` and a heapless 0.8 `String`, both `ZeroEmpty`.
 unsafe impl ZeroSeqs for Lent {}
-// SAFETY: a `NoRows`, of no bytes, a `PlacedText`, as `Lent`'s, and a `RegionVec`, a count of no
-// rows.
+// SAFETY: a `NoRows`, of no bytes, a `PlacedText`, as `Lent`'s, and a `SpanVec`, a span and a
+// count of no rows.
 unsafe impl ZeroSeqs for Region {}
 // SAFETY: a `FirstUse` column, whose zero bytes are an empty column of the build's bound, and a
 // `PlacedText`, both `ZeroEmpty`.
@@ -2219,7 +2185,7 @@ impl<T> LentSeq<T> {
     }
 
     /// The `room` rows at `base`, the first `len` of them holding values: a list's rows its set
-    /// lends it for one operation ([`RegionVec`]).
+    /// lends it for one operation ([`SpanVec`]).
     ///
     /// # Safety
     /// As [`Self::lent`], but for the first `len` rows, at most `room`, each holding a value of
@@ -2324,9 +2290,8 @@ pub(crate) unsafe fn drop_row<T>(row: *mut u8) {
 // `PhantomData`: all zero bytes are a table lent no rows and holding no value, which drops nothing.
 unsafe impl<T> ZeroEmpty for LentSeq<T> {}
 
-/// The rows of a list of at most `N` rows of `T` that a set of tables lends it on the region
-/// policy ([`RegionVec`]): a region lays them out beside the set, which reaches them from the
-/// session's block.
+/// The rows of a list of at most `N` rows of `T` that a set of tables lends it: what names, as a
+/// type, the rows a set's handle lends a list ([`Storage::Lend`]).
 pub type VecRows<T, const N: usize> = [core::mem::MaybeUninit<T>; N];
 
 /// The column of a list a set of tables holds ([`Storage::VecColumn`]), lent for one operation as
@@ -2345,6 +2310,10 @@ pub trait VecColumn<T> {
     type Lent<'a>: DerefMut<Target = Self::Seq>
     where
         Self: 'a;
+
+    /// Where in the column a description's line of it names ([`SeqPlace::seq`]): its sequence, or
+    /// its span ([`Described::SET_COLUMN`]).
+    const LINE_AT: usize;
 
     /// A column of no rows.
     fn empty() -> Self;
@@ -2384,6 +2353,7 @@ impl<T, const N: usize, P: SeqsGrow> VecColumn<T> for BoundedVec<T, N, P> {
         = &'a mut P::GrowSeq<T, N>
     where
         Self: 'a;
+    const LINE_AT: usize = core::mem::offset_of!(Self, inner);
 
     fn empty() -> Self {
         Self::default()
@@ -2406,37 +2376,45 @@ impl<T, const N: usize, P: SeqsGrow> VecColumn<T> for BoundedVec<T, N, P> {
     }
 }
 
-/// The column of a list of the region policy: how many of its rows hold a value, the rows lying in
-/// its set's rows, which the set lends it for each operation ([`SetRows`]). The list holds no
-/// pointer to them, so its open writes nothing and no reference to the list reaches a row; its set
-/// drops the values it holds ([`VecColumn::drop_lent_rows`]).
-pub struct RegionVec<T, const N: usize> {
+/// The column of a list whose set lends it its rows (the region policy's): the span its rows lie in
+/// from its set's handle ([`Span`]) and how many of them hold a value. The list holds no pointer to
+/// them and no capacity of its type: its room is its span's, data its set's description wrote, so
+/// no reference to the list reaches a row and no code of it reads `N`. Its set drops the values it
+/// holds ([`VecColumn::drop_lent_rows`]).
+#[repr(C)]
+pub struct SpanVec<T, const N: usize> {
+    span: Span,
     len: u32,
-    kind: PhantomData<fn() -> T>,
+    kind: PhantomData<T>,
 }
 
-// SAFETY: a count of no rows, and the marker is no bytes.
-unsafe impl<T, const N: usize> ZeroEmpty for RegionVec<T, N> {}
+// SAFETY: a span of no rows and a count of none, and the marker is no bytes.
+unsafe impl<T, const N: usize> ZeroEmpty for SpanVec<T, N> {}
 
-impl<T, const N: usize> RegionVec<T, N> {
-    /// The rows the set lays out, the most the list holds: `N`, under what the count holds.
-    const ROOM: u32 = if N < u32::MAX as usize {
-        N as u32
-    } else {
-        u32::MAX
-    };
+impl<T, const N: usize> SpanVec<T, N> {
+    /// The list's first row, from `lend`, its set's handle; none where the set was lent nothing.
+    fn first(&self, lend: SetHandle) -> Option<NonNull<T>> {
+        let first = self.span.first(lend.get());
+        debug_assert!(
+            first.is_some() || self.len == 0,
+            "a list lent no rows holds a value"
+        );
+        first.map(NonNull::cast::<T>)
+    }
 }
 
-impl<T, const N: usize> VecColumn<T> for RegionVec<T, N> {
-    type Lend = SetRows<VecRows<T, N>>;
+impl<T, const N: usize> VecColumn<T> for SpanVec<T, N> {
+    type Lend = SetHandle;
     type Seq = LentSeq<T>;
     type Lent<'a>
-        = RegionLent<'a, T>
+        = SpanLent<'a, T>
     where
         Self: 'a;
+    const LINE_AT: usize = core::mem::offset_of!(Self, span);
 
     fn empty() -> Self {
         Self {
+            span: Span::default(),
             len: 0,
             kind: PhantomData,
         }
@@ -2446,55 +2424,50 @@ impl<T, const N: usize> VecColumn<T> for RegionVec<T, N> {
         self.len as usize
     }
 
-    fn lent(&mut self, lend: Self::Lend) -> RegionLent<'_, T> {
-        let seq = match lend.get() {
-            // SAFETY: the set's rows are `N` places of `T` (`VecRows`), from `ROOM` on none of them
-            // reached, aligned, reached by this list alone, its first `len` holding its values and
-            // the others none; their pointer has the provenance of the session's block.
-            Some(rows) => unsafe { LentSeq::holding(rows.cast::<T>(), self.len, Self::ROOM) },
-            None => {
-                debug_assert_eq!(self.len, 0, "a list lent no rows holds a value");
-                LentSeq::empty()
-            }
+    fn lent(&mut self, lend: SetHandle) -> SpanLent<'_, T> {
+        let seq = match self.first(lend) {
+            // SAFETY: the span's rows are places of `T` its set's description lent this list
+            // alone, on `ARENA_ALIGN`, which is at least `T`'s alignment; its first `len` hold its
+            // values and the others none; their pointer has the provenance of the set's handle.
+            Some(rows) => unsafe { LentSeq::holding(rows, self.len, self.span.room()) },
+            None => LentSeq::empty(),
         };
-        RegionLent {
+        SpanLent {
             seq: core::mem::ManuallyDrop::new(seq),
             len: &mut self.len,
         }
     }
 
-    fn as_slice(&self, lend: Self::Lend) -> &[T] {
-        match lend.get() {
-            // SAFETY: as `lent`'s: the first `len` of the set's rows hold the list's values, and
+    fn as_slice(&self, lend: SetHandle) -> &[T] {
+        match self.first(lend) {
+            // SAFETY: as `lent`'s: the first `len` of the span's rows hold the list's values, and
             // the list borrowed shared lends no row to be changed meanwhile.
-            Some(rows) => unsafe {
-                core::slice::from_raw_parts(rows.as_ptr().cast::<T>(), self.len as usize)
-            },
+            Some(rows) => unsafe { core::slice::from_raw_parts(rows.as_ptr(), self.len as usize) },
             None => &[],
         }
     }
 
-    fn free_slots(&self, lend: Self::Lend) -> usize {
-        match lend.get() {
-            Some(_) => Self::ROOM.saturating_sub(self.len) as usize,
+    fn free_slots(&self, lend: SetHandle) -> usize {
+        match self.first(lend) {
+            Some(_) => self.span.room().saturating_sub(self.len) as usize,
             None => 0,
         }
     }
 
-    unsafe fn drop_lent_rows(&mut self, lend: Self::Lend) {
+    unsafe fn drop_lent_rows(&mut self, lend: SetHandle) {
         self.lent(lend).clear();
     }
 }
 
-/// A list of the region policy lent its rows for one operation ([`RegionVec`]): its rows as a
+/// A list whose set lends it its rows, lent them for one operation ([`SpanVec`]): its rows as a
 /// sequence, whose count is written back to the list when the lend ends, unwinding or not. The
 /// sequence owns no value: the list's set drops them, where they lie.
-pub struct RegionLent<'a, T> {
+pub struct SpanLent<'a, T> {
     seq: core::mem::ManuallyDrop<LentSeq<T>>,
     len: &'a mut u32,
 }
 
-impl<T> Deref for RegionLent<'_, T> {
+impl<T> Deref for SpanLent<'_, T> {
     type Target = LentSeq<T>;
 
     fn deref(&self) -> &LentSeq<T> {
@@ -2502,13 +2475,13 @@ impl<T> Deref for RegionLent<'_, T> {
     }
 }
 
-impl<T> DerefMut for RegionLent<'_, T> {
+impl<T> DerefMut for SpanLent<'_, T> {
     fn deref_mut(&mut self) -> &mut LentSeq<T> {
         &mut self.seq
     }
 }
 
-impl<T> Drop for RegionLent<'_, T> {
+impl<T> Drop for SpanLent<'_, T> {
     fn drop(&mut self) {
         *self.len = self.seq.len;
     }
@@ -2517,7 +2490,7 @@ impl<T> Drop for RegionLent<'_, T> {
 /// A list that keeps, beside its column, the place it is lent its rows by ([`Storage::Lend`]): a
 /// table that is a set of its own, as a staging of one peer's answers is. Every read and change
 /// reaches the rows through that place and never through the list, so on the region policy, whose
-/// place is the block's, no reference to the list reaches a row; on the others the place is
+/// place is its set's handle, no reference to the list reaches a row; on the others the place is
 /// nothing and the column keeps its rows itself. A list of the region policy lent no rows holds
 /// none and refuses every value.
 pub struct SetVec<T, const N: usize, P: Storage = Profile> {
@@ -2590,23 +2563,6 @@ impl<T: fmt::Debug, const N: usize, P: Storage> fmt::Debug for SetVec<T, N, P> {
 // of none (`Storage::Lend` is `ZeroEmpty`).
 unsafe impl<T, const N: usize, P: ZeroSeqs> ZeroEmpty for SetVec<T, N, P> {}
 
-impl<T, const N: usize> SetVec<T, N, Region> {
-    /// Lend the list its rows at `rows`, for good: what its set does once the list is where it
-    /// stays.
-    ///
-    /// # Safety
-    /// As [`SetRows::at`]'s, the list holding no value.
-    pub unsafe fn lend_rows(&mut self, rows: NonNull<VecRows<T, N>>) {
-        debug_assert_eq!(
-            self.column.len(),
-            0,
-            "a list lent its rows holds no value yet"
-        );
-        // SAFETY: the caller's contract.
-        self.rows = unsafe { SetRows::at(rows) };
-    }
-}
-
 impl<T, const N: usize> SetVec<T, N, Static> {
     /// An empty list of the static policy. `const`, as [`BoundedVec::new_static`] is.
     pub const fn new_static() -> Self {
@@ -2633,30 +2589,41 @@ impl<T, const N: usize> SetVec<T, N, OnUse> {
     }
 }
 
-impl<T, const N: usize, P: LaidOut> SetVec<T, N, P> {
-    /// The line of a description that lends the list at `at` its `N` rows.
-    pub const fn place(at: usize) -> SeqPlace {
-        SeqPlace::of_room::<T, N>(at.wrapping_add(core::mem::offset_of!(Self, column)))
+/// The lines a description holds for one [`SetVec`]: its handle's and its column's.
+pub const SET_VEC_LINES: usize = 2;
+
+impl<T, const N: usize, P: Described> SetVec<T, N, P> {
+    /// The description of the list at `at`, a set of its own: its handle, where its set lends its
+    /// rows by one, and the line that lends its column its `N` rows.
+    pub const fn places(at: usize) -> RegionLines<SET_VEC_LINES> {
+        let column = at
+            .wrapping_add(core::mem::offset_of!(Self, column))
+            .wrapping_add(<P::VecColumn<T, N> as VecColumn<T>>::LINE_AT);
+        RegionLines::EMPTY
+            .set_handle::<P>(at.wrapping_add(core::mem::offset_of!(Self, rows)))
+            .seq(set_column::<P, T>(column, N))
     }
 }
 
 /// A policy whose every sequence is a [`LentSeq`], so a description of a table's sequences, written
 /// once over this bound, is what a plan lends ([`lend_seqs`]): [`Lent`]'s. [`Region`] is not
-/// one: its tables keep no row of their own ([`NoRows`]) and its set lends them their rows
-/// ([`Storage::ROWS_LENT_BY_SET`]), so a description of a region's tables does not compile:
+/// one: its tables keep no row of their own ([`NoRows`]), so a description of a region's table of
+/// its own does not compile:
 ///
 /// ```compile_fail
 /// use wz_session_core::bounded::Region;
-/// use wz_session_core::slot_map::SlotMap;
-/// let _ = SlotMap::<u8, u32, 4, Region>::places(0);
+/// use wz_session_core::reply::ReplyRegistry;
+/// use wz_session_core::reply_sink::NoReplies;
+/// let _ = ReplyRegistry::<NoReplies, Region>::places(0);
 /// ```
 ///
 /// where a lent table's does:
 ///
 /// ```
 /// use wz_session_core::bounded::Lent;
-/// use wz_session_core::slot_map::SlotMap;
-/// assert_eq!(SlotMap::<u8, u32, 4, Lent>::places(0)[0].room, 4);
+/// use wz_session_core::reply::ReplyRegistry;
+/// use wz_session_core::reply_sink::NoReplies;
+/// assert_eq!(ReplyRegistry::<NoReplies, Lent>::places(0).seq_lines().len(), 1);
 /// ```
 ///
 /// # Safety
@@ -2665,6 +2632,152 @@ pub unsafe trait LaidOut: Storage {}
 
 // SAFETY: `Lent`'s `Storage` states its sequences as `LentSeq`.
 unsafe impl LaidOut for Lent {}
+
+/// A policy whose sets' columns a description lends ([`lend_seqs`]), each by its column's own line:
+/// [`Lent`]'s, whose columns are its sequences ([`Shape::Seq`]), and [`Region`]'s, whose columns
+/// are [`Span`]s its sets' handles reach ([`Shape::Column`]). A description of a region's sets
+/// is where the build's capacities live, as data: no code of a column reads one.
+///
+/// ```
+/// use wz_session_core::bounded::{Region, Shape};
+/// use wz_session_core::slot_map::SlotMap;
+/// let lines = SlotMap::<u8, u32, 4, Region>::places(0);
+/// assert_eq!((lines[0].shape, lines[0].room), (Shape::Column, 4));
+/// ```
+///
+/// # Safety
+/// For every `T` and `N`, what `Self::SET_COLUMN` names lies at `LINE_AT` of
+/// `Self::VecColumn<T, N>` and at `META_AT` and `ROWS_AT` of `Self::SlotColumns<T, N>`; and where
+/// `Self::ROWS_LENT_BY_SET`, `Self::Lend<R>` is a [`SetHandle`] for every `R`.
+pub unsafe trait Described: Storage {
+    /// What a line of a set's column writes.
+    const SET_COLUMN: Shape;
+}
+
+// SAFETY: `Lent`'s columns are its `BoundedVec`s and `OwnSlots`, each line at a `LentSeq`
+// (`LaidOut`); it lends by no set.
+unsafe impl Described for Lent {
+    const SET_COLUMN: Shape = Shape::Seq;
+}
+
+// SAFETY: `Region`'s columns are `SpanVec` and `SpanSlots`, each line at a `Span`; its `Lend` is a
+// `SetHandle`.
+unsafe impl Described for Region {
+    const SET_COLUMN: Shape = Shape::Column;
+}
+
+/// The line of a column of a set of the policy `P` at `at`, of rows of `T`, at most `room`.
+pub const fn set_column<P: Described, T>(at: usize, room: usize) -> SeqPlace {
+    SeqPlace {
+        shape: P::SET_COLUMN,
+        ..SeqPlace::of::<T>(at, room)
+    }
+}
+
+/// The bytes the walk of `lines` at each line's bound takes ([`lend_laid_out`]): what a build lays
+/// out for the rows of the sets `lines` describes. Past the address space it stops the build.
+pub const fn laid_out_bytes(lines: &[SeqPlace]) -> usize {
+    match seq_bytes(lines, &RowCounts::NONE) {
+        Some(bytes) => bytes,
+        None => panic!("a layout's rows lie within the address space"),
+    }
+}
+
+/// Lend each set `lines` describes at `base` its rows at each line's bound from the `bytes` at
+/// `rows`, in the lines' order, and its handle there: the walk a region's open makes over the
+/// rows its build laid out ([`laid_out_bytes`]). Refused where `bytes` are fewer than the lines
+/// take, the sets lent what fits before.
+///
+/// # Safety
+/// As [`lend_seqs`]'s for `lines` at `base`; the `bytes` at `rows` are zero, aligned to
+/// [`ARENA_ALIGN`], of the provenance of the memory they lie in, made of no reference to a set, and
+/// reached by nothing but the tables lent them, unmoved, while those stand.
+pub unsafe fn lend_laid_out(
+    base: NonNull<u8>,
+    lines: &[SeqPlace],
+    rows: NonNull<u8>,
+    bytes: usize,
+) -> Result<(), LendRefused> {
+    // SAFETY: the caller's contract: the bytes are zero, aligned and the tables' alone.
+    let mut arena = unsafe { Arena::over_zeroed(rows, bytes) };
+    let mut lend = TableLender::new(&mut arena);
+    // SAFETY: the caller's contract for the lines; the arena's spans are the caller's rows.
+    unsafe { lend_seqs(base, lines, &RowCounts::NONE, &mut lend) };
+    lend.finish()
+}
+
+/// `BYTES` bytes a build lays out for the rows of its sets ([`laid_out_bytes`]), aligned as an
+/// arena's spans are, zero as a zeroed block hands them: what a region holds its sets' rows in.
+#[repr(C, align(16))]
+pub struct LaidRows<const BYTES: usize>([core::mem::MaybeUninit<u8>; BYTES]);
+
+const _: () = assert!(core::mem::align_of::<LaidRows<0>>() == ARENA_ALIGN);
+
+// SAFETY: `MaybeUninit` bytes, which hold no value.
+unsafe impl<const BYTES: usize> ZeroEmpty for LaidRows<BYTES> {}
+
+impl<const BYTES: usize> LaidRows<BYTES> {
+    /// The first byte of the rows at `at`, of `at`'s provenance.
+    pub fn first(at: NonNull<Self>) -> NonNull<u8> {
+        at.cast::<u8>()
+    }
+}
+
+/// Rows a test lays out for the sets a description names, in a zeroed block of their own, as a
+/// region's build lays them out at each line's bound; given back when dropped, after the sets.
+#[cfg(test)]
+pub(crate) struct TestRows {
+    block: NonNull<u8>,
+    layout: std::alloc::Layout,
+}
+
+#[cfg(test)]
+impl TestRows {
+    /// Lend the sets `lines` describes at `base` their rows ([`lend_laid_out`]).
+    ///
+    /// # Safety
+    /// As [`lend_laid_out`]'s for `lines` at `base`; the sets are dropped before the rows.
+    pub(crate) unsafe fn lend(base: NonNull<u8>, lines: &[SeqPlace]) -> Self {
+        let bytes = laid_out_bytes(lines).max(1);
+        let layout = std::alloc::Layout::from_size_align(bytes, ARENA_ALIGN).expect("a layout");
+        // SAFETY: the layout is of some bytes.
+        let block = unsafe { std::alloc::alloc_zeroed(layout) };
+        let block = NonNull::new(block).expect("the test allocator answers");
+        // SAFETY: the caller's contract for the lines; the block is zeroed, aligned to
+        // `ARENA_ALIGN`, the allocator's, and reached by nothing but the sets until it goes back.
+        unsafe { lend_laid_out(base, lines, block, bytes) }.expect("the rows hold every line");
+        Self { block, layout }
+    }
+
+    /// The first byte of the rows: the first line's span.
+    pub(crate) fn first(&self) -> NonNull<u8> {
+        self.block
+    }
+
+    /// The first row of the column `line` describes at `base`, which these rows lent it: what a
+    /// test reads to hold a set's rows where its description lent them.
+    ///
+    /// # Safety
+    /// The `Span` the walk wrote lies at the line's `seq` from `base`, aligned, and nothing writes
+    /// it during the call.
+    pub(crate) unsafe fn column(&self, base: NonNull<u8>, line: &SeqPlace) -> NonNull<u8> {
+        // SAFETY: the caller's contract; the span is read through the raw pointer, so no
+        // reference to the set that holds it is made.
+        let span = unsafe { base.as_ptr().add(line.seq as usize).cast::<Span>().read() };
+        // A span of no rows starts at the arena's first byte too; the caller reads only rows the
+        // span holds.
+        self.block
+            .map_addr(|addr| addr.saturating_add(span.at as usize))
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestRows {
+    fn drop(&mut self) {
+        // SAFETY: allocated with this layout, and the sets lent from it are gone.
+        unsafe { std::alloc::dealloc(self.block.as_ptr(), self.layout) };
+    }
+}
 
 /// Which of a plan's counts sets the rows a line of a description is lent ([`RowCounts`]): the
 /// session's limit a table is held to, named once, so a region and a plan read one description and
@@ -3378,6 +3491,17 @@ impl<const MAX: usize> RegionLines<MAX> {
         );
         self.key_count = self.key_count.wrapping_add(1);
         self
+    }
+
+    /// This description and the line of a set's handle at `at` where the policy `P`'s sets lend
+    /// their tables their rows by one ([`Storage::ROWS_LENT_BY_SET`]); this description alone
+    /// elsewhere.
+    pub const fn set_handle<P: Storage>(self, at: usize) -> Self {
+        if P::ROWS_LENT_BY_SET {
+            self.seq(SeqPlace::handle(at))
+        } else {
+            self
+        }
     }
 
     /// This description and every line of `other`, each moved `by` bytes on: the description of
@@ -6318,6 +6442,96 @@ mod tests {
         assert_eq!(room.buffer(&mut ()).as_str(), "");
         assert!(room.buffer(&mut ()).push_str("demo/key").is_ok());
         assert_eq!(room.buffer(&mut ()).as_str(), "demo/key");
+    }
+
+    /// A set's column holds the span its description lent it, not a pointer nor its bound: a list's
+    /// is a span and a count, whatever its rows' type and bound. Turned red by a column that keeps
+    /// a pointer to its rows, or its build's bound, in its bytes.
+    #[test]
+    fn a_set_column_holds_its_span_not_a_pointer() {
+        assert_eq!(core::mem::size_of::<SpanVec<u64, 8>>(), 12);
+        assert_eq!(core::mem::size_of::<SpanVec<[u8; 3], 1000>>(), 12);
+        assert_eq!(
+            core::mem::size_of::<SetHandle>(),
+            core::mem::size_of::<usize>()
+        );
+    }
+
+    /// A list of the region policy takes its room from the span its description lent it, not
+    /// from its type's bound: lent two rows by a line narrowed from its bound of eight, it takes
+    /// two values and refuses the third; of zero bytes, lent nothing, it refuses every value.
+    /// Turned red by a list that reads its room from `N`, or takes a value with no rows lent.
+    #[test]
+    fn a_column_takes_its_room_from_its_span() {
+        let mut list = std::boxed::Box::new(zeroed::<SetVec<u32, 8, Region>>());
+        assert_eq!(list.free_slots(), 0);
+        assert!(list.rows().push(1).is_err(), "a list lent no rows refuses");
+        let lines = SetVec::<u32, 8, Region>::places(0);
+        let lines = lines.seq_lines();
+        assert_eq!(lines.len(), SET_VEC_LINES);
+        assert_eq!(
+            (lines[0].shape, lines[1].shape),
+            (Shape::Handle, Shape::Column)
+        );
+        assert_eq!(lines[1].room, 8, "the description holds the bound");
+        let narrowed = [
+            lines[0],
+            SeqPlace {
+                room: 2,
+                ..lines[1]
+            },
+        ];
+        let at = NonNull::from(&mut *list).cast::<u8>();
+        // SAFETY: the lines are the list's handle and its column, which holds no value; the list
+        // is dropped before the rows.
+        let rows = unsafe { TestRows::lend(at, &narrowed) };
+        assert_eq!(list.free_slots(), 2, "its room is its span's");
+        assert!(list.rows().push(1).is_ok());
+        assert!(list.rows().push(2).is_ok());
+        assert!(list.rows().push(3).is_err(), "two rows are all it was lent");
+        assert_eq!(list.as_slice(), &[1, 2]);
+        drop(list);
+        drop(rows);
+    }
+
+    /// A set lent a span but no handle reaches no row: its column refuses every value and reads
+    /// none. Turned red by a column that reads its span from anything but its set's handle.
+    #[test]
+    fn a_set_lent_no_rows_refuses_every_value() {
+        let mut list = zeroed::<SetVec<u32, 4, Region>>();
+        list.column.span = Span::new(0, 4).expect("small");
+        assert_eq!(list.free_slots(), 0);
+        assert!(list.rows().push(1).is_err());
+        assert!(list.as_slice().is_empty());
+    }
+
+    /// A set drops each value its rows hold, where they lie, once, as it goes, and none of the
+    /// rows it holds no value in. Turned red by a drop that leaves a value in the rows, drops
+    /// one twice, or reads past the count.
+    #[test]
+    fn a_set_drops_the_values_its_rows_hold() {
+        struct Counted(std::rc::Rc<core::cell::Cell<usize>>);
+        impl Drop for Counted {
+            fn drop(&mut self) {
+                self.0.set(self.0.get() + 1);
+            }
+        }
+        let dropped = std::rc::Rc::new(core::cell::Cell::new(0));
+        let mut list = std::boxed::Box::new(zeroed::<SetVec<Counted, 4, Region>>());
+        let at = NonNull::from(&mut *list).cast::<u8>();
+        // SAFETY: the lines are the list's, which holds no value; it is dropped before the rows.
+        let rows =
+            unsafe { TestRows::lend(at, SetVec::<Counted, 4, Region>::places(0).seq_lines()) };
+        for _ in 0..3 {
+            assert!(list
+                .rows()
+                .push(Counted(std::rc::Rc::clone(&dropped)))
+                .is_ok());
+        }
+        assert_eq!(dropped.get(), 0);
+        drop(list);
+        assert_eq!(dropped.get(), 3, "each value dropped once");
+        drop(rows);
     }
 }
 

@@ -66,7 +66,7 @@ use core::sync::atomic::AtomicU32;
 use portable_atomic::AtomicU32;
 
 use crate::bounded::{
-    ByteBacking, CapacityFull, KeyBacking, KeyLength, KeyMaker, KeyUnkept, LaidOut, Profile,
+    ByteBacking, CapacityFull, Described, KeyBacking, KeyLength, KeyMaker, KeyUnkept, Profile,
     Region, RegionLines, RowCount, RowCounts, SeqPlace, Storage, ZeroEmpty,
 };
 use crate::caps;
@@ -2880,9 +2880,9 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     #[cfg(feature = "storage-profile")]
     held: crate::reply_hold::HeldReplies<PendingGetHandle, P>,
     /// The one handle to the rows of every table, on a policy whose set lends its tables their
-    /// rows ([`Storage::ROWS_LENT_BY_SET`]): of the provenance of the block they lie in, so a row
-    /// read in place by a call made after the tables are let go is reached through no reference
-    /// to them. Nothing elsewhere.
+    /// rows ([`Storage::ROWS_LENT_BY_SET`]), which the walk of the tables' description writes: of
+    /// the provenance of the block they lie in, so a row read in place by a call made after the
+    /// tables are let go is reached through no reference to them. Nothing elsewhere.
     rows: P::Lend<SessionRows<F, P>>,
 }
 
@@ -3611,7 +3611,7 @@ impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
 impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// Tables of no rows, each holding at most the build's bound. On the region policy tables made
     /// so are lent no rows and refuse every declaration; the region a session holds lends its
-    /// tables theirs ([`SessionTables::lend_rows`]).
+    /// tables theirs by a walk of their description ([`SessionTables::places`]).
     pub fn new() -> Self {
         Self::of(
             Default::default(),
@@ -6583,22 +6583,6 @@ impl<F: RowCallbacks, P: Storage> Default for SessionTables<F, P> {
     }
 }
 
-impl<F: RowCallbacks> SessionTables<F, Region> {
-    /// Lend these tables the rows at `rows`, for each of their tables to reach its own through
-    /// from here on: the one handle of the set ([`Storage::ROWS_LENT_BY_SET`]).
-    ///
-    /// # Safety
-    /// `rows` points at rows of these tables' type, all zero bytes or the rows these tables were
-    /// lent before, which lie apart from the tables and from every value made `&mut` of while the
-    /// tables stand, never move while the tables stand, and are reached by nothing but these
-    /// tables; its provenance is that of the block the rows lie in, made of no reference to the
-    /// tables nor to what holds them.
-    pub unsafe fn lend_rows(&mut self, rows: core::ptr::NonNull<SessionRows<F, Region>>) {
-        // SAFETY: the caller's contract.
-        self.rows = unsafe { crate::bounded::SetRows::at(rows) };
-    }
-}
-
 // The rows a set lends its tables lie apart from every table, so no table's own drop reaches
 // them: the set drops them, where they lie, as it goes.
 impl<F: RowCallbacks, P: Storage> Drop for SessionTables<F, P> {
@@ -6729,15 +6713,14 @@ unsafe impl<F: RowCallbacks, P: crate::bounded::ZeroSeqs> ZeroEmpty for SessionT
 {
 }
 
-/// The lines a region's description holds for one [`SessionTables`] of a policy it places, at most:
-/// two for each of its five tables where the plan lends them (none on the region policy, whose
-/// tables the set lends their rows), one for its held replies; and its one key arena handle.
-pub const SESSION_TABLE_LINES: usize = 11;
+/// The lines a description holds for one [`SessionTables`], at most: the set's handle, where its
+/// policy's sets lend by one, two for each of its five tables, one for its held replies; and its
+/// one key arena handle.
+pub const SESSION_TABLE_LINES: usize = 12;
 
-/// The rows of a [`SessionTables`] of the region policy, which a region lays out beside the
-/// tables: each table's [`SlotRows`] at the build's bound of it, none of a kind the build keeps
-/// none of. The tables are lent them once ([`SessionTables::lend_rows`]) and lend each table its
-/// rows from them for each operation.
+/// The rows of a [`SessionTables`]: each table's [`SlotRows`] at the build's bound of it, none of a
+/// kind the build keeps none of, what names, as a type, the rows the set's handle lends the tables
+/// ([`Storage::Lend`]).
 pub struct SessionRows<F: RowCallbacks, P: Storage = Region> {
     keyexprs: SlotRows<
         KeyexprRow<<P as Storage>::Key, <P as Storage>::KeyLen>,
@@ -6781,11 +6764,13 @@ impl TableRows {
     }
 }
 
-impl<F: RowCallbacks, P: LaidOut> SessionTables<F, P> {
-    /// The description of tables at `at`: a line for each column of each table the build keeps and
-    /// one for the held replies, each lent the count of [`TableRows`] that holds it, and the
-    /// tables' handle to the key arena: what a plan walks to lend a session its tables
-    /// ([`lend_region`](crate::key_arena::lend_region)).
+impl<F: RowCallbacks, P: Described> SessionTables<F, P> {
+    /// The description of tables at `at`: the set's handle where its policy's sets lend by one, a
+    /// line for each column of each table the build keeps and one for the held replies, each lent
+    /// the count of [`TableRows`] that holds it, and the tables' handle to the key arena: what a
+    /// plan walks to lend a session its tables ([`lend_region`](crate::key_arena::lend_region)),
+    /// and a region's open at the build's bounds
+    /// ([`lend_laid_out`](crate::bounded::lend_laid_out)).
     pub const fn places(at: usize) -> RegionLines<SESSION_TABLE_LINES> {
         // The one table of entities is lent the rows of every kind the tables keep, and a
         // subscriber's alone where they keep no other kind.
@@ -6794,8 +6779,9 @@ impl<F: RowCallbacks, P: LaidOut> SessionTables<F, P> {
         } else {
             RowCount::Subscribers
         };
-        let mut lines =
-            RegionLines::EMPTY.keys_at(at.wrapping_add(core::mem::offset_of!(Self, keys)));
+        let mut lines = RegionLines::EMPTY
+            .keys_at(at.wrapping_add(core::mem::offset_of!(Self, keys)))
+            .set_handle::<P>(at.wrapping_add(core::mem::offset_of!(Self, rows)));
         lines = lines
             .seqs(&counted(
                 <Keyexprs<P>>::places(at.wrapping_add(core::mem::offset_of!(Self, keyexprs))),
