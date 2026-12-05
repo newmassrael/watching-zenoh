@@ -3,9 +3,10 @@
 
 //! The application's half of a session whose shape the build fixes, laid out as a field of the
 //! session's region (`crate::region::StateRegion`) instead of lent from an arena: the half, the
-//! rows of the application's tables and of the faces' sets. The application's tables are handed
-//! the region's key arena at the open (`RegistryRegion::keep_keys_in`) and lent their rows as the
-//! half is bound (`RegistryRegion::bind`); a face's set is written over its place and handed the
+//! rows of the application's tables and of the faces' sets. The application's half is lent its
+//! rows by one walk of its description and handed the region's key arena at the open
+//! (`RegistryRegion::open`), and held to the session's limits as it is bound
+//! (`RegistryRegion::bind`); a face's set is written over its place and handed the
 //! region's key arena as the face is made (`sets::SetSource::build`), the dial role's among them. A
 //! build of this form takes no face beside its dial role's (`listen` and `group` lay their arena
 //! out at the open), so the region holds one face's row.
@@ -19,28 +20,41 @@ use core::mem::size_of;
 use core::mem::MaybeUninit;
 use core::ptr::{addr_of_mut, NonNull};
 
-use wz_session_core::bounded::ZeroEmpty;
+use wz_session_core::bounded::{laid_out_bytes, lend_laid_out, LaidRows, RegionLines, ZeroEmpty};
 use wz_session_core::key_arena::{KeySpace, LentKeys};
 use wz_session_core::limits::SessionLimits;
-use wz_session_core::session_tables::{SessionRows, TableRows};
-use wz_session_core::slot_observer::ObserverRegionRows;
+use wz_session_core::session_tables::{TableRows, SESSION_TABLE_LINES};
+use wz_session_core::slot_observer::SLOT_OBSERVER_LINES;
 
 #[cfg(all(test, feature = "std", not(wz_face_spans)))]
 use super::FaceRow;
-use super::{AppHold, CoopSinks};
+use super::{App, AppHold};
 #[cfg(not(wz_face_spans))]
 use super::{FacePlace, FaceTable, FACE_SETS};
-use crate::engine::CoopRows;
+use crate::engine::CoopTables;
 use crate::region::RegionField;
 
-/// The rows of the registry: the application's watchers' and tables', and, for a session of its
-/// dial role's face alone, the place of the table of faces, holding the engine's record `Rec` of
-/// its face beside the face's row. Where faces come and go a
+/// The description of the application's half from its start: its watchers' lines and its
+/// tables', each set's handle among them. What the open walks over the half's rows
+/// ([`RegistryRegion::open`]), each column lent the rows of the build's bound of it.
+const APP_LINES: RegionLines<{ SLOT_OBSERVER_LINES + SESSION_TABLE_LINES }> = {
+    let app = core::mem::offset_of!(AppHold, app);
+    RegionLines::EMPTY.with(&App::places(app), 0).with(
+        &CoopTables::places(app.wrapping_add(core::mem::offset_of!(App, tables))),
+        0,
+    )
+};
+
+/// The bytes of the rows the application's half's description lays out ([`APP_LINES`]).
+const APP_ROW_BYTES: usize = laid_out_bytes(APP_LINES.seq_lines());
+
+/// The rows of the registry: the application's half's, as its description lays them out, and, for
+/// a session of its dial role's face alone, the place of the table of faces, holding the engine's
+/// record `Rec` of its face beside the face's row. Where faces come and go a
 /// face's place and its set's rows lie together in a block of the arena after the head
 /// (`wz_face_spans`, `super::Sets::face_table`), so the head keeps none of either.
 struct RegistryRows<Rec> {
-    app: ObserverRegionRows<CoopSinks>,
-    tables: SessionRows<CoopRows>,
+    app: LaidRows<APP_ROW_BYTES>,
     /// The places of the session's table of faces, each row's set columns written where it lies
     /// before the region is placed; the table writes the rest as a face takes the place
     /// (`Self::faces`).
@@ -64,24 +78,47 @@ pub(crate) struct RegistryRegion<Rec> {
 unsafe impl<Rec> ZeroEmpty for RegistryRegion<Rec> {}
 
 impl<Rec> RegistryRegion<Rec> {
-    /// Hand the application's tables of the zeroed registry region at `at` the region's key
-    /// arena `keys`, to keep the keys of their rows in: what the region's open does before the
-    /// half is bound.
+    /// Lend the application's half of the zeroed registry region at `at` its rows, by one walk of
+    /// its description over the rows the region keeps for it ([`APP_LINES`]), and hand its tables
+    /// the region's key arena `keys`, to keep the keys of their rows in: what the region's open
+    /// does before the half is bound.
     ///
     /// # Safety
-    /// `at` points at a `RegistryRegion` of all zero bytes, which nothing else reaches; `keys` is
-    /// the region's key arena's space, which outlives the half.
-    pub(crate) unsafe fn keep_keys_in(at: NonNull<Self>, keys: KeySpace) {
-        // SAFETY: the caller's contract: the half's tables are empty at their zero bytes, and are
+    /// `at` points at a `RegistryRegion` of all zero bytes, which nothing else reaches and which
+    /// neither moves nor is given back while the half stands; `keys` is the region's key arena's
+    /// space, which outlives the half.
+    pub(crate) unsafe fn open(at: NonNull<Self>, keys: KeySpace) {
+        // SAFETY: the caller's contract: fields of a region at a pointer that is not null.
+        let (half, rows) = unsafe {
+            (
+                addr_of_mut!((*at.as_ptr()).app).cast::<u8>(),
+                addr_of_mut!((*at.as_ptr()).rows.app),
+            )
+        };
+        // SAFETY: the caller's contract: the half is empty at its zero bytes, each line of its
+        // description is a column or a set's handle of it, and the rows are the region's, zero,
+        // aligned as a `LaidRows`, apart from the half and reached by nothing but its sets, all
+        // made of the region's pointer and of no reference.
+        let laid = unsafe {
+            lend_laid_out(
+                NonNull::new_unchecked(half),
+                APP_LINES.seq_lines(),
+                LaidRows::first(NonNull::new_unchecked(rows)),
+                APP_ROW_BYTES,
+            )
+        };
+        // The rows are the bytes the description takes, so the walk is refused no line.
+        debug_assert!(laid.is_ok(), "the half's rows hold its description");
+        // SAFETY: the caller's contract: the half's tables are empty, lent their rows, and are
         // referenced alone, their rows lying apart from them.
         unsafe {
-            let app = &mut *addr_of_mut!((*at.as_ptr()).app).cast::<AppHold>();
+            let app = &mut *half.cast::<AppHold>();
             app.tables.keep_keys_in(LentKeys::from(keys));
         }
     }
 
     /// Make the placed registry region at `at` the session's application's half and hand back its
-    /// handle: its watchers and its tables lent their rows where the region keeps them, the
+    /// handle: its watchers and its tables lent their rows at the open ([`Self::open`]), the
     /// tables held to `tables` and every table to `limits`.
     ///
     /// # Safety
@@ -94,16 +131,12 @@ impl<Rec> RegistryRegion<Rec> {
         tables: &TableRows,
     ) -> RegionField<AppHold> {
         // SAFETY: the caller's contract. Every field of the half holds its value already: the
-        // application's tables at zero bytes. Their rows are the region's, beside the half and
-        // apart from it, reached through the region's pointer and by nothing but the tables, and
-        // stay where they are while the handle stands.
+        // application's tables at zero bytes, lent their rows at the open. Their rows are the
+        // region's, apart from the half, reached through its sets' handles and by nothing but the
+        // tables, and stay where they are while the handle stands.
         unsafe {
             let app = addr_of_mut!((*at.as_ptr()).app).cast::<AppHold>();
-            let watchers = addr_of_mut!((*at.as_ptr()).rows.app);
-            let rows = addr_of_mut!((*at.as_ptr()).rows.tables);
             let mut app = RegionField::new(NonNull::new_unchecked(app));
-            app.lend_rows(NonNull::new_unchecked(watchers));
-            app.tables.lend_rows(NonNull::new_unchecked(rows));
             app.limit_to(limits);
             app.tables.limit_to(tables);
             app

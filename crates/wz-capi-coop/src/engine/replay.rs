@@ -2647,12 +2647,17 @@ mod tests {
         }
     }
 
+    /// The bytes of the rows a session's tables' description lays out.
+    #[cfg(not(wz_on_use))]
+    const ONE_TABLE_BYTES: usize =
+        wz_session_core::bounded::laid_out_bytes(super::super::CoopTables::places(0).seq_lines());
+
     /// A session's tables of the region policy, their rows and their key arena, laid out as a
     /// region of the build's shape lays them out: tables made rowless hold no row to declare in.
     #[cfg(not(wz_on_use))]
     struct OneTables {
         tables: super::super::CoopTables,
-        rows: wz_session_core::session_tables::SessionRows<super::super::CoopRows>,
+        rows: wz_session_core::bounded::LaidRows<ONE_TABLE_BYTES>,
         keys: wz_session_core::key_arena::KeyArena<4096>,
     }
 
@@ -2675,12 +2680,24 @@ mod tests {
             (*addr_of_mut!((*at).keys))
                 .space(wz_session_core::limits::SessionLimits::defaults().max_keyexpr_bytes_held())
         };
+        // SAFETY: the tables of the zeroed block, which hold nothing, lent the rows field of the
+        // block, apart from them, of zero bytes and aligned as a `LaidRows`; the block stays until
+        // the tables are dropped below, and every pointer is the block's, made of no reference.
+        let laid = unsafe {
+            wz_session_core::bounded::lend_laid_out(
+                NonNull::new_unchecked(block),
+                super::super::CoopTables::places(core::mem::offset_of!(OneTables, tables))
+                    .seq_lines(),
+                wz_session_core::bounded::LaidRows::first(NonNull::new_unchecked(addr_of_mut!(
+                    (*at).rows
+                ))),
+                ONE_TABLE_BYTES,
+            )
+        };
+        assert!(laid.is_ok(), "the rows hold the tables' description");
         // SAFETY: the tables field alone; the rows and the key arena are reached only through the
         // tables from here on.
         let tables = unsafe { &mut *addr_of_mut!((*at).tables) };
-        // SAFETY: the rows field of the block, apart from the tables, of zero bytes; the block stays
-        // until the tables are dropped below, and the pointer is the block's, made of no reference.
-        unsafe { tables.lend_rows(NonNull::new_unchecked(addr_of_mut!((*at).rows))) };
         tables.keep_keys_in(wz_session_core::key_arena::LentKeys::from(keys));
         test(tables);
         // SAFETY: the tables are dropped once, in place, while the key arena their keys lie in is
