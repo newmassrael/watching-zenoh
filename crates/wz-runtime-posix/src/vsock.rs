@@ -146,8 +146,9 @@ mod tests {
     }
 
     /// A dial to a listener on this machine reaches it: the dialled socket's peer is the
-    /// listener's address and the accepted one's peer the dialled socket's own, and the two carry
-    /// bytes both ways. Turned red by addresses read off the wrong end, or a dial that blocks.
+    /// listener's address, the accepted one's peer is this machine at the dialled socket's own
+    /// port, and the two carry bytes both ways. Turned red by addresses read off the wrong end, or
+    /// a dial that blocks.
     #[test]
     fn a_dial_reaches_a_listener_over_the_local_context() {
         let open = PosixVsockOpen;
@@ -165,7 +166,16 @@ mod tests {
             unsafe { libc::usleep(1_000) };
         };
         assert_eq!(open.peer_of(&dialled), Some(at));
-        assert_eq!(open.peer_of(&accepted), open.local_of(&dialled));
+        // The kernel binds a dial to any context and reports it so, while the listener sees the
+        // context the dial came from: the port is the one name both ends agree on.
+        let own = open.local_of(&dialled).expect("the dial's own address");
+        assert_eq!(
+            open.peer_of(&accepted),
+            Some(VsockLocator {
+                cid: VMADDR_CID_LOCAL,
+                port: own.port,
+            })
+        );
         assert_eq!(dialled.write(b"abc"), Ok(3));
         accepted.wait_readable(1_000);
         let mut got = [0u8; 8];
