@@ -6354,6 +6354,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// What the handshake told of the peer, every fact of it in one hold of the facts' lock.
+    // Out of line: the hold and the copy of every fact are one body for each reader of them,
+    // where inlined at each they cost more than the holds they replace.
+    #[inline(never)]
     pub fn peer_facts(&self) -> PeerFacts {
         self.with_facts(|facts| PeerFacts {
             zid: facts.handshake.remote_peer_zid,
