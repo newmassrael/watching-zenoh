@@ -941,7 +941,7 @@ pub unsafe extern "C" fn ze_internal_advanced_publisher_null(
 /// This advanced publisher's GLOBAL ENTITY ID (zenoh-c
 /// `ze_advanced_publisher_id`).
 ///
-/// Through the shared [`z_entity_global_id_t::for_entity`] constructor, like the
+/// Through the shared [`z_entity_global_id_t::for_entity_of`] constructor, like the
 /// four base-plane accessors.
 ///
 /// # Safety

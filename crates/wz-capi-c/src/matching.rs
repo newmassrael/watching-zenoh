@@ -707,14 +707,15 @@ pub unsafe extern "C" fn z_querier_declare_matching_listener(
             return Z_ENULL;
         };
         let target = match held {
-            crate::querier::QuerierHandle::Registry(state) => MatchTarget::Engine {
-                engine: state.shared.as_engine(),
-                id: state.shared.declare_querier_matching_listener(
-                    state.keyexpr.literal().to_owned(),
-                    registry_sink(matching_sink(closure)),
-                    state.matching_needs_complete(),
-                ),
-            },
+            crate::querier::QuerierHandle::Registry(state) => {
+                let Ok(id) = state.declare_matching_listener(matching_sink(closure)) else {
+                    return Z_EGENERIC;
+                };
+                MatchTarget::Engine {
+                    engine: Arc::clone(&state.engine),
+                    id,
+                }
+            }
             #[cfg(feature = "router-node")]
             crate::querier::QuerierHandle::Node(node) => MatchTarget::Node {
                 node: Arc::clone(node.node()),
@@ -805,8 +806,13 @@ pub unsafe extern "C" fn z_querier_get_matching_status(
         };
         let matching = match held {
             crate::querier::QuerierHandle::Registry(state) => state
-                .shared
-                .has_matching_queryable(state.keyexpr.literal(), state.matching_needs_complete()),
+                .engine
+                .matching_status(
+                    state.plane(),
+                    state.keyexpr.literal(),
+                    wz_session_core::locality::Locality::Any,
+                )
+                .unwrap_or(false),
             #[cfg(feature = "router-node")]
             crate::querier::QuerierHandle::Node(node) => node.node().matching_status(
                 node.plane(),

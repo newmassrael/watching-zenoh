@@ -43,23 +43,14 @@ impl z_entity_global_id_t {
         }
     }
 
-    /// The id for an entity of `shared` whose per-entity identity is the
-    /// address `handle`.
+    /// The id for an entity of the session whose identity is `zid`, whatever holds that session,
+    /// and whose per-entity identity is the address `handle`.
     ///
     /// The zid half is the SESSION's, which is what upstream reports too — a
     /// publisher or subscriber is not a separate node. The eid half is the
     /// handle's own address, narrowed: a per-entity value that is stable for the
     /// entity's life and distinct between live entities, which is the whole
     /// contract an entity id carries here.
-    pub(crate) fn for_entity(
-        shared: &wz_capi_core::faces::SharedSession,
-        handle: *const std::ffi::c_void,
-    ) -> Self {
-        Self::for_entity_of(shared.zid(), handle)
-    }
-
-    /// [`Self::for_entity`] for an entity of the session whose identity is `zid`, whatever
-    /// holds that session.
     pub(crate) fn for_entity_of(zid: [u8; 16], handle: *const std::ffi::c_void) -> Self {
         Self {
             zid: z_id_t { id: zid },

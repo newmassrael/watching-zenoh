@@ -1665,36 +1665,13 @@ mod engine_tests {
     use std::ffi::CString;
 
     use super::*;
-    use crate::abi::z_view_keyexpr_t;
-    use crate::abi::{z_moved_config_t, z_moved_session_t, z_owned_config_t, z_owned_session_t};
-    use crate::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
+    use crate::abi::{z_owned_session_t, z_view_keyexpr_t};
     use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
-    use crate::session::{z_close, z_open, z_session_drop, z_session_loan, z_session_loan_mut};
+    use crate::session::quiet_peer::{close, open};
+    use crate::session::{z_close, z_session_loan, z_session_loan_mut};
     use wz_capi_port::HoldRefused;
 
     const KEY: &str = "wz/publisher/engine";
-
-    /// A peer that scouts for nobody and connects to nobody.
-    unsafe fn open() -> z_owned_session_t {
-        let mut cfg: z_owned_config_t = std::mem::zeroed();
-        assert_eq!(z_config_default(&mut cfg), Z_OK);
-        let key = CString::new("scouting/multicast/enabled").unwrap();
-        let value = CString::new("false").unwrap();
-        assert_eq!(
-            zc_config_insert_json5(z_config_loan_mut(&mut cfg), key.as_ptr(), value.as_ptr()),
-            Z_OK
-        );
-        let mut session: z_owned_session_t = std::mem::zeroed();
-        assert_eq!(
-            z_open(
-                &mut session,
-                (&mut cfg as *mut z_owned_config_t).cast::<z_moved_config_t>(),
-                std::ptr::null()
-            ),
-            Z_OK
-        );
-        session
-    }
 
     /// Declare a publisher on [`KEY`] that sends to `destination`, answering the code.
     unsafe fn declare(
@@ -1714,11 +1691,6 @@ mod engine_tests {
             z_view_keyexpr_loan(&view),
             &mut options,
         )
-    }
-
-    unsafe fn close(mut session: z_owned_session_t) {
-        let _ = z_close(z_session_loan_mut(&mut session), std::ptr::null_mut());
-        z_session_drop((&mut session as *mut z_owned_session_t).cast::<z_moved_session_t>());
     }
 
     /// The publisher holds the session's own engine, takes its key's declaration and its question

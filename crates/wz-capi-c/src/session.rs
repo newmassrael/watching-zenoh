@@ -1466,3 +1466,49 @@ mod tests {
         );
     }
 }
+
+/// A peer that scouts for nobody and connects to nobody, for the tests of the doors that declare
+/// on a session.
+#[cfg(test)]
+pub(crate) mod quiet_peer {
+    use std::ffi::CString;
+
+    use super::{z_close, z_open, z_session_drop, z_session_loan_mut};
+    use crate::abi::{z_moved_config_t, z_moved_session_t, z_owned_config_t, z_owned_session_t};
+    use crate::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
+    use crate::result::Z_OK;
+
+    /// Open one.
+    ///
+    /// # Safety
+    /// None of the caller's: every handle it passes is a local of its own.
+    pub(crate) unsafe fn open() -> z_owned_session_t {
+        let mut cfg: z_owned_config_t = std::mem::zeroed();
+        assert_eq!(z_config_default(&mut cfg), Z_OK);
+        let key = CString::new("scouting/multicast/enabled").unwrap();
+        let value = CString::new("false").unwrap();
+        assert_eq!(
+            zc_config_insert_json5(z_config_loan_mut(&mut cfg), key.as_ptr(), value.as_ptr()),
+            Z_OK
+        );
+        let mut session: z_owned_session_t = std::mem::zeroed();
+        assert_eq!(
+            z_open(
+                &mut session,
+                (&mut cfg as *mut z_owned_config_t).cast::<z_moved_config_t>(),
+                std::ptr::null()
+            ),
+            Z_OK
+        );
+        session
+    }
+
+    /// Close `session`, whether or not it was closed already, and let it go.
+    ///
+    /// # Safety
+    /// `session` is one [`open`] answered.
+    pub(crate) unsafe fn close(mut session: z_owned_session_t) {
+        let _ = z_close(z_session_loan_mut(&mut session), std::ptr::null_mut());
+        z_session_drop((&mut session as *mut z_owned_session_t).cast::<z_moved_session_t>());
+    }
+}

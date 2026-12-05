@@ -31,11 +31,10 @@ use crate::matching::{
 };
 #[cfg(feature = "router-node")]
 use crate::result::Z_EUNAVAILABLE;
-use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_OK};
+use crate::result::{ZResult, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_OK};
 use crate::session::{session_handle, SessionHandle};
 use crate::statement::QueryStatement;
 
-use wz_capi_core::faces::SharedSession;
 use wz_capi_port::SessionEngine;
 
 /// zenoh-c `z_querier_options_t` (`zenoh_commons.h:702-728`) — 32 bytes on the
@@ -203,7 +202,9 @@ unsafe fn querier_get_source_info(
 }
 
 pub(crate) struct QuerierState {
-    pub(crate) shared: Arc<SharedSession>,
+    /// The session's engine, the registry's, held counted so that the querier can be used and
+    /// dropped after the session handle has been let go of.
+    pub(crate) engine: Arc<wz_capi_port::PortEngine>,
     /// R311y568 — the declared keyexpr AND the loaned view `z_querier_keyexpr`
     /// hands back, in one holder so the accessor and the wire cannot disagree.
     pub(crate) keyexpr: crate::keyexpr::DeclaredKeyexpr,
@@ -230,6 +231,28 @@ impl QuerierState {
     pub(crate) fn matching_needs_complete(&self) -> bool {
         self.base.effective_target()
             == Some(wz_runtime_tokio::session_glue::QueryTarget::AllComplete)
+    }
+
+    /// What the querier's matching counts: the queryables, only the complete ones when its
+    /// target is `ALL_COMPLETE`.
+    pub(crate) fn plane(&self) -> wz_capi_port::FilterPlane {
+        wz_capi_port::FilterPlane::Queryables {
+            complete_required: self.matching_needs_complete(),
+        }
+    }
+
+    /// A matching listener of the querier, declared through the session's engine: told whether a
+    /// queryable a peer declared matches the querier's key.
+    pub(crate) fn declare_matching_listener(
+        &self,
+        sink: Arc<dyn Fn(bool) + Send + Sync>,
+    ) -> Result<wz_capi_port::MatchId, wz_capi_port::Refusal> {
+        self.engine.declare_matching_listener(
+            self.plane(),
+            self.keyexpr.literal(),
+            crate::matching::registry_sink(sink),
+            false,
+        )
     }
 
     /// Attach a matching listener, replacing (and so undeclaring) any previous.
@@ -412,8 +435,8 @@ pub(crate) unsafe fn declare_querier_stated(
             allow(clippy::infallible_destructuring_match)
         )]
         let mut boxed = Box::new(match held {
-            SessionHandle::Registry(state) => QuerierHandle::Registry(QuerierState {
-                shared: state.shared.clone(),
+            SessionHandle::Registry(_) => QuerierHandle::Registry(QuerierState {
+                engine: held.engine(),
                 keyexpr: crate::keyexpr::DeclaredKeyexpr::new(ke),
                 base: stated.apply(base),
                 matching: Mutex::new(None),
@@ -539,8 +562,8 @@ pub unsafe extern "C" fn z_querier_id(
         // SAFETY: the caller's contract, delegated.
         match unsafe { querier_handle(querier) } {
             Some(QuerierHandle::Registry(state)) => {
-                crate::entity::z_entity_global_id_t::for_entity(
-                    &state.shared,
+                crate::entity::z_entity_global_id_t::for_entity_of(
+                    state.engine.zid(),
                     querier as *const std::ffi::c_void,
                 )
             }
@@ -723,7 +746,7 @@ unsafe fn querier_get_with_selector(
         ))]
         let (opts, value) = promoted_value(state.promotion.as_ref(), opts, value);
         issue_get(
-            &*state.shared,
+            &*state.engine,
             state.keyexpr.literal().to_owned(),
             params,
             opts,
@@ -800,12 +823,10 @@ pub unsafe extern "C" fn z_querier_declare_background_matching_listener(
         });
         match held {
             QuerierHandle::Registry(state) => {
-                let id = state.shared.declare_querier_matching_listener(
-                    state.keyexpr.literal().to_owned(),
-                    crate::matching::registry_sink(sink),
-                    state.matching_needs_complete(),
-                );
-                state.attach_matching(MatchingHold::new(state.shared.as_engine(), id));
+                let Ok(id) = state.declare_matching_listener(sink) else {
+                    return Z_EGENERIC;
+                };
+                state.attach_matching(MatchingHold::new(Arc::clone(&state.engine), id));
             }
             // A node's own face is told whether anything of the queryables matches the key.
             #[cfg(feature = "router-node")]
@@ -864,7 +885,7 @@ fn undeclare(held: &QuerierHandle) {
     let owner = owner_of(held);
     match held {
         QuerierHandle::Registry(state) => {
-            SessionEngine::cancel_gets_of(&*state.shared, owner, true)
+            SessionEngine::cancel_gets_of(&*state.engine, owner, true)
         }
         #[cfg(feature = "router-node")]
         QuerierHandle::Node(node) => SessionEngine::cancel_gets_of(&*node.node, owner, true),
@@ -1011,6 +1032,84 @@ mod tests {
             );
             assert_eq!(z_undeclare_querier(std::ptr::null_mut()), Z_OK);
             z_querier_drop(std::ptr::null_mut());
+        }
+    }
+}
+
+/// A querier of the registry asks through the session's engine.
+#[cfg(test)]
+mod engine_tests {
+    use std::ffi::CString;
+
+    use super::*;
+    use crate::abi::{z_moved_querier_t, z_owned_session_t, z_view_keyexpr_t};
+    use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+    use crate::publisher::zc_locality_t;
+    use crate::session::quiet_peer::{close, open};
+    use crate::session::z_session_loan;
+
+    const KEY: &str = "wz/querier/engine";
+
+    /// Declare a querier on [`KEY`] that asks `destination`, answering the code.
+    unsafe fn declare(
+        session: &z_owned_session_t,
+        querier: &mut z_owned_querier_t,
+        destination: zc_locality_t,
+    ) -> ZResult {
+        let key = CString::new(KEY).unwrap();
+        let mut view: z_view_keyexpr_t = std::mem::zeroed();
+        assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+        let mut options: z_querier_options_t = std::mem::zeroed();
+        z_querier_options_default(&mut options);
+        options.allowed_destination = destination;
+        z_declare_querier(
+            z_session_loan(session),
+            querier,
+            z_view_keyexpr_loan(&view),
+            &mut options,
+        )
+    }
+
+    unsafe fn undeclare(querier: &mut z_owned_querier_t) {
+        assert_eq!(
+            z_undeclare_querier((querier as *mut z_owned_querier_t).cast::<z_moved_querier_t>()),
+            Z_OK
+        );
+    }
+
+    /// The querier holds the session's own engine, and its id names the engine's zid.
+    #[test]
+    fn a_querier_holds_its_sessions_engine() {
+        // SAFETY: a session and a querier this test declares, loaned for each call.
+        unsafe {
+            let session = open();
+            let held = session_handle(z_session_loan(&session)).expect("an open session");
+            let mut querier: z_owned_querier_t = std::mem::zeroed();
+            assert_eq!(
+                declare(&session, &mut querier, crate::publisher::ZC_LOCALITY_ANY),
+                Z_OK
+            );
+            match querier_handle(z_querier_loan(&querier)).expect("a declared querier") {
+                QuerierHandle::Registry(state) => {
+                    assert!(
+                        std::ptr::addr_eq(Arc::as_ptr(&state.engine), Arc::as_ptr(&held.engine())),
+                        "the querier holds the session's engine"
+                    );
+                    assert_eq!(
+                        state.plane(),
+                        wz_capi_port::FilterPlane::Queryables {
+                            complete_required: false
+                        },
+                        "a querier of the default target counts every queryable"
+                    );
+                }
+                #[cfg(feature = "router-node")]
+                QuerierHandle::Node(_) => unreachable!("a peer's session is the registry"),
+            }
+            #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+            assert_eq!(z_querier_id(z_querier_loan(&querier)).zid.id, held.zid());
+            undeclare(&mut querier);
+            close(session);
         }
     }
 }

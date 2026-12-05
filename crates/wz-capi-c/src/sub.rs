@@ -521,7 +521,7 @@ pub unsafe extern "C" fn z_declare_background_subscriber(
 /// R311y568. UNSTABLE-gated as upstream gates it, and it has to be:
 /// `z_entity_global_id_t` lives in [`crate::advanced`], which is not compiled on
 /// the other arm. Built through the shared
-/// [`for_entity`](crate::entity::z_entity_global_id_t::for_entity)
+/// [`for_entity_of`](crate::entity::z_entity_global_id_t::for_entity_of)
 /// constructor, so the zid / eid convention is stated once for all five
 /// entity-id accessors.
 ///

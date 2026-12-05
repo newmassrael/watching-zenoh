@@ -53,7 +53,7 @@ use crate::statement::QueryStatement;
 use wz_capi_port::cancellation::CancellationToken;
 use wz_capi_port::cancellation::TokenRef;
 use wz_capi_port::lodge::Strong;
-use wz_capi_port::{Refusal, ReplyCallback, SessionEngine};
+use wz_capi_port::{Refusal, ReplyCallback};
 
 /// The Rust-side wrapper a get's per-face reply callbacks share.
 pub(crate) type CReplyClosure = FfiClosure<z_closure_reply_callback_t>;
@@ -1053,7 +1053,7 @@ pub unsafe extern "C" fn z_reply_drop(this_: *mut z_moved_reply_t) {
 /// within the call, so the C `drop(context)` still reports it over; one that reached nobody is
 /// over the same way, with `Z_OK`.
 pub(crate) fn issue_get(
-    engine: &impl SessionEngine,
+    engine: &wz_capi_port::PortEngine,
     keyexpr: String,
     parameters: Option<Vec<u8>>,
     opts: QueryOptions,
@@ -1124,7 +1124,7 @@ pub(crate) fn get_answer(issued: Result<usize, Refusal>) -> ZResult {
     not(feature = "zenoh-c-no-unstable-api")
 ))]
 fn issue_shm_get(
-    engine: &impl SessionEngine,
+    engine: &wz_capi_port::PortEngine,
     keyexpr: &str,
     opts: QueryOptions,
     value: wz_session_core::extshm::ShmSendHandle,
@@ -1430,35 +1430,12 @@ pub(crate) unsafe fn get_with_selector(
         if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
             return Z_EINVAL;
         }
-        // A build without `router-node` holds the registry alone, and the match has the one arm.
-        #[cfg_attr(
-            not(feature = "router-node"),
-            allow(clippy::infallible_destructuring_match)
-        )]
-        let state = match held {
-            SessionHandle::Registry(state) => state,
-            #[cfg(feature = "router-node")]
-            SessionHandle::Node(node) => {
-                // The node asks by its own tables and reads neither a set of links nor a node to
-                // address: it does not carry the call, and asks nothing.
-                if stated != QueryStatement::default() {
-                    return Z_EUNAVAILABLE;
-                }
-                #[cfg(all(
-                    feature = "zenoh-c-shared-memory",
-                    not(feature = "zenoh-c-no-unstable-api")
-                ))]
-                let (opts, value) = with_promoted_value(opts, value, |bytes| {
-                    crate::shm::promoted(
-                        held,
-                        wz_capi_core::session_defaults::PromotedMessage::Query,
-                        bytes,
-                    )
-                });
-                let callback = reply_callback(closure);
-                return issue_get(&**node, ke, params, opts, value, callback, token);
-            }
-        };
+        // The node asks by its own tables and reads neither a set of links nor a node to address:
+        // it does not carry the call, and asks nothing.
+        #[cfg(feature = "router-node")]
+        if matches!(held, SessionHandle::Node(_)) && stated != QueryStatement::default() {
+            return Z_EUNAVAILABLE;
+        }
         let opts = stated.apply(opts);
         // A large value the session copies into its provider, so that a peer that negotiated
         // shared memory is sent its descriptor.
@@ -1474,7 +1451,7 @@ pub(crate) unsafe fn get_with_selector(
             )
         });
         let callback = reply_callback(closure);
-        issue_get(&*state.shared, ke, params, opts, value, callback, token)
+        issue_get(held.engine_ref(), ke, params, opts, value, callback, token)
     })
 }
 
