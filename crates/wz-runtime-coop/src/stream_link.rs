@@ -126,6 +126,17 @@ pub trait StreamSocket: Sized {
     /// taken them all.
     fn write(&self, bytes: &[u8]) -> Result<usize, Self::Error>;
 
+    /// [`Self::write`] of a frame the session sends at the priority `lane`: a connection that
+    /// carries each priority apart (a QUIC link's stream per priority) writes it where that
+    /// priority goes. The link hands each frame over whole, its rest after a write that took part
+    /// of it, and the frames of one lane in the order the session sent them. The provided form is
+    /// the one stream's write.
+    #[cfg(feature = "quic")]
+    fn write_lane(&self, bytes: &[u8], lane: Priority) -> Result<usize, Self::Error> {
+        let _ = lane;
+        self.write(bytes)
+    }
+
     /// Write every byte of `bytes`, waiting for room whenever the stream takes none: for a writer
     /// that has nowhere to keep what a write leaves (a secure channel's records over the stream).
     /// A link keeps the rest of a frame itself and never waits here.
@@ -443,6 +454,16 @@ pub enum StreamEnds<'a> {
         /// The FIFO this end writes.
         peer: &'a str,
     },
+    /// A QUIC connection: this end's address and port, then the peer's. Its locators are written
+    /// under `quic/` with no keys, as upstream writes a QUIC link's ends: the streams a link offers
+    /// are its dial's and its listener's, not its ends'.
+    #[cfg(feature = "quic")]
+    Quic {
+        /// This end's address and port.
+        local: SocketAddr,
+        /// The other end's.
+        peer: SocketAddr,
+    },
     /// No value: it holds the lifetime of the branches a build without them does not carry.
     #[cfg(not(feature = "unixpipe"))]
     #[doc(hidden)]
@@ -458,6 +479,10 @@ impl<'a> StreamEnds<'a> {
             #[cfg(feature = "unixpipe")]
             Self::Unixpipe { local, peer } => {
                 LinkEnds::named(wz_session_core::link::LinkKind::Unixpipe, local, peer)
+            }
+            #[cfg(feature = "quic")]
+            Self::Quic { local, peer } => {
+                LinkEnds::ip(wz_session_core::link::LinkKind::Quic, local, peer)
             }
             #[cfg(not(feature = "unixpipe"))]
             Self::Never(never, _) => match never {},
@@ -478,6 +503,8 @@ impl<'a> StreamEnds<'a> {
                     .saturating_add(path.len())
                     <= wz_session_core::caps::MAX_LOCATOR_LEN
             }),
+            #[cfg(feature = "quic")]
+            Self::Quic { local, peer } => crate::session_drive::quic_ends_fit(local, peer),
             #[cfg(not(feature = "unixpipe"))]
             Self::Never(never, _) => match never {},
         }
@@ -490,6 +517,8 @@ impl<'a> StreamEnds<'a> {
             Self::Ip { local, peer, .. } => Some((local, peer)),
             #[cfg(feature = "unixpipe")]
             Self::Unixpipe { .. } => None,
+            #[cfg(feature = "quic")]
+            Self::Quic { local, peer } => Some((local, peer)),
             #[cfg(not(feature = "unixpipe"))]
             Self::Never(never, _) => match never {},
         }
@@ -502,6 +531,8 @@ impl<'a> StreamEnds<'a> {
             Self::Ip { local, peer, .. } => Self::Ip { proto, local, peer },
             #[cfg(feature = "unixpipe")]
             unixpipe @ Self::Unixpipe { .. } => unixpipe,
+            #[cfg(feature = "quic")]
+            quic @ Self::Quic { .. } => quic,
             #[cfg(not(feature = "unixpipe"))]
             Self::Never(never, _) => match never {},
         }
@@ -521,6 +552,15 @@ impl<'a> StreamEnds<'a> {
                     ..LinkSubject::UNKNOWN
                 };
                 &UNIXPIPE
+            }
+            #[cfg(feature = "quic")]
+            Self::Quic { .. } => {
+                use wz_session_core::link::{LinkKind, LinkSubject};
+                static QUIC: LinkSubject = LinkSubject {
+                    kind: Some(LinkKind::Quic),
+                    ..LinkSubject::UNKNOWN
+                };
+                &QUIC
             }
             #[cfg(not(feature = "unixpipe"))]
             Self::Never(never, _) => match never {},
@@ -875,6 +915,25 @@ struct Owed {
     slot: TxSlot,
     from: usize,
     end: usize,
+    /// The priority the session sent the frame at, which a stream that carries each apart writes
+    /// it by ([`StreamSocket::write_lane`]).
+    #[cfg(feature = "quic")]
+    lane: Priority,
+}
+
+impl Owed {
+    /// Bytes `from .. end` of `slot`, sent at the priority `lane`.
+    fn new(slot: TxSlot, from: usize, end: usize, lane: Priority) -> Self {
+        #[cfg(not(feature = "quic"))]
+        let _ = lane;
+        Self {
+            slot,
+            from,
+            end,
+            #[cfg(feature = "quic")]
+            lane,
+        }
+    }
 }
 
 /// The frames a stream link owes, oldest first, in a ring of [`OWED`] places. Only the `len`
@@ -1780,7 +1839,11 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
             // `drop_owed` gives it back, so nothing writes it.
             let rest = unsafe { tx.region().held(front.slot, front.from, front.end) };
             let want = rest.len();
-            match self.socket.write(rest) {
+            #[cfg(feature = "quic")]
+            let written = self.socket.write_lane(rest, front.lane);
+            #[cfg(not(feature = "quic"))]
+            let written = self.socket.write(rest);
+            match written {
                 Ok(taken) if taken < want => {
                     front.from = front.from.saturating_add(taken);
                     return false;
@@ -1826,7 +1889,14 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
     /// in part or not at all, the rest is owed in the slot for the next step that finds the
     /// stream room. So no frame is ever begun that the link has nowhere to keep, and frames leave
     /// in the order they were handed over. Nothing waits here.
-    fn send(&self, tx: &TxHold<'_, C>, slot: TxSlot, from: usize, end: usize) -> LinkSendOutcome {
+    fn send(
+        &self,
+        tx: &TxHold<'_, C>,
+        slot: TxSlot,
+        from: usize,
+        end: usize,
+        lane: Priority,
+    ) -> LinkSendOutcome {
         // What is owed before the frame goes first, the framing's own units included, which are
         // written only between frames: behind a debt the stream did not take the frame is owed
         // whole, and the stream is not asked again in this send.
@@ -1838,7 +1908,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         // A queue being written takes nothing more until the write ends: the frame is refused, as
         // one the link lends no slot for is, before anything of it was written.
         let owed = match tx.owed().try_borrow_mut() {
-            Ok(mut queue) => queue.push(Owed { slot, from, end }).is_ok(),
+            Ok(mut queue) => queue.push(Owed::new(slot, from, end, lane)).is_ok(),
             Err(_) => false,
         };
         if !owed {
@@ -1987,7 +2057,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         start: usize,
         len: usize,
         _reliability: Reliability,
-        _priority: Priority,
+        priority: Priority,
     ) -> LinkSendOutcome {
         // The framing seals the batch in the slot: its head written into the headroom and, for a
         // framing that masks, the batch masked where it lies.
@@ -1995,7 +2065,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         match tx.region().seal(slot, start, len, |bytes, at, end| {
             self.framing.seal(bytes, at, end)
         }) {
-            Some((from, end)) => self.send(&tx, slot, from, end),
+            Some((from, end)) => self.send(&tx, slot, from, end, priority),
             None => {
                 tx.region().release(slot);
                 LinkSendOutcome::Dropped(LinkDropCause::Oversize)
@@ -2257,6 +2327,27 @@ mod tests {
         );
     }
 
+    /// The ends of a QUIC connection are its two addresses under `quic/`, with no keys, and a link
+    /// over it reports itself a QUIC link. Turned red by ends written under another scheme, or a
+    /// subject of another kind.
+    #[cfg(feature = "quic")]
+    #[test]
+    fn a_quic_connection_reports_its_ends_under_quic() {
+        let local = SocketAddr::from(([10, 0, 0, 2], 40_000));
+        let peer = SocketAddr::from(([10, 0, 0, 1], 7447));
+        let ends = StreamEnds::Quic { local, peer };
+        assert_eq!(ends.ip(), Some((local, peer)));
+        assert!(ends.fit());
+        assert_eq!(ends.speaking(LinkProto::Tls), ends);
+        assert_eq!(
+            ends.subject().kind,
+            Some(wz_session_core::link::LinkKind::Quic)
+        );
+        let written = ends.link_ends().endpoints().expect("both ends written");
+        assert_eq!(written.src.as_str(), "quic/10.0.0.2:40000");
+        assert_eq!(written.dst.as_str(), "quic/10.0.0.1:7447");
+    }
+
     /// The ends of a link over named FIFOs are its two FIFOs, of no IP, kept as they are under a
     /// channel, and named in a row while `unixpipe/` and the path fit it. Turned red by a bound
     /// that counts the path alone, or ends reported as another kind.
@@ -2290,11 +2381,7 @@ mod tests {
     /// reads a place no push wrote, or loses the order once it wraps.
     #[test]
     fn the_owed_ring_keeps_its_frames_in_order_across_its_end() {
-        let owed = |n: u32| Owed {
-            slot: TxSlot(n),
-            from: 0,
-            end: 0,
-        };
+        let owed = |n: u32| Owed::new(TxSlot(n), 0, 0, Priority::DEFAULT);
         let slot_of = |owed: &Owed| Some(owed.slot.0);
         let mut ring = OwedQueue::new();
         assert!(ring.is_empty());

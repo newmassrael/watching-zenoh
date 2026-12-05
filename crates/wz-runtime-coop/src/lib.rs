@@ -179,6 +179,12 @@ pub mod ws_link;
 #[cfg(all(feature = "unixpipe", not(feature = "session-slot")))]
 pub mod unixpipe_link;
 
+// The session's link over a QUIC connection: the connections a host makes
+// ([`quic_link::QuicOpen`]) under the stream link's framing, each frame written where its priority
+// goes, and the stack that opens it beside another's ([`quic_link::QuicLinks`]).
+#[cfg(all(feature = "quic", not(feature = "session-slot")))]
+pub mod quic_link;
+
 // The multicast groups over raw Ethernet on this engine: the device a platform opens on an
 // interface ([`raweth_group::RawEthOpen`], [`raweth_group::RawEthDevice`]) under the session
 // core's raweth link, and the joiner that opens it beside another's
