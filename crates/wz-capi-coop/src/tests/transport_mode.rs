@@ -294,6 +294,115 @@ fn a_link_runs_the_qos_transport_only_when_both_ends_offer_it() {
     two_sessions_exchange_puts(Some(TransportMode::Qos), None, false);
 }
 
+/// The units of one direction of a stream a lean link's handshake leaves it: the first two behind a
+/// length of two bytes, the Init and the Open of that direction, every one after behind a length
+/// of four, little-endian, read to the stream's end. `None` when the bytes do not read so.
+#[cfg(all(
+    feature = "transport-lowlatency",
+    feature = "listen",
+    feature = "connectivity"
+))]
+fn units_after_a_lean_handshake(stream: &[u8]) -> Option<Vec<&[u8]>> {
+    let mut rest = stream;
+    let mut units = Vec::new();
+    while !rest.is_empty() {
+        let width = if units.len() < 2 { 2 } else { 4 };
+        let (head, tail) = rest.split_at_checked(width)?;
+        let len = head
+            .iter()
+            .rev()
+            .fold(0usize, |len, byte| len << 8 | usize::from(*byte));
+        let (unit, tail) = tail.split_at_checked(len)?;
+        units.push(unit);
+        rest = tail;
+    }
+    Some(units)
+}
+
+/// Whether `unit` holds `bytes`.
+#[cfg(all(
+    feature = "transport-lowlatency",
+    feature = "listen",
+    feature = "connectivity"
+))]
+fn holds(unit: &[u8], bytes: &[u8]) -> bool {
+    unit.windows(bytes.len()).any(|window| window == bytes)
+}
+
+/// What the stream between a listener and a client offering `mode` carried both ways, read where
+/// the listener is bound, once the client put a sample the listener hears and the listener one the
+/// client hears.
+#[cfg(all(
+    feature = "transport-lowlatency",
+    feature = "listen",
+    feature = "connectivity"
+))]
+fn tapped_exchange(mode: Option<SessionTransport>, seed: u64) -> super::sim::StreamTap {
+    let sim = Sim::new(seed);
+    let (listener, endpoint) = listener(&sim, mode);
+    let at: std::net::SocketAddr = endpoint
+        .strip_prefix("tcp/")
+        .and_then(|at| at.parse().ok())
+        .expect("the listener's address");
+    sim.tap_streams_at(at);
+    let at_lab = hear(&listener, "lab/**");
+    let client = dialler(&sim, &listener, &endpoint, mode);
+    let back = hear(&client, "back/**");
+    let remote = PublishOptions::put().with_locality(Locality::Remote);
+    client
+        .publish_on_wire_all("lab/rig", &WireKey::literal(), b"urgent", &remote)
+        .expect("a put the link carries");
+    sim.turns_until("the listener to hear the put", || {
+        !at_lab.lock().unwrap().is_empty()
+    });
+    sim.turns_until("the client to hear the listener's put", || {
+        let _ = listener.publish_on_wire_all("back/rig", &WireKey::literal(), b"reply", &remote);
+        !back.lock().unwrap().is_empty()
+    });
+    sim.tapped()
+}
+
+/// On a link both ends of which offered the lean transport, every unit each end writes after its
+/// handshake goes behind a length of four bytes: the stream the listener is bound at reads, both
+/// ways, as two units of the handshake behind two bytes and then units behind four, the puts among
+/// them. The CONTROL is the same exchange over the universal transport, whose stream does not read
+/// so: the reading tells the two framings apart. Turned red by a receive that does not tell its
+/// link the lean transport was established, after which both ends write the short length.
+#[cfg(all(
+    feature = "transport-lowlatency",
+    feature = "listen",
+    feature = "connectivity"
+))]
+#[test]
+fn a_lean_link_writes_each_unit_after_its_handshake_behind_a_length_of_four_bytes() {
+    each_seed(|seed| {
+        let lean = tapped_exchange(Some(TransportMode::LowLatency), seed);
+        let towards = units_after_a_lean_handshake(&lean.towards)
+            .expect("what the client wrote reads as the lean transport frames it");
+        assert!(
+            towards[2..].iter().any(|unit| holds(unit, b"urgent")),
+            "the client's put is a unit behind four bytes"
+        );
+        let from = units_after_a_lean_handshake(&lean.from)
+            .expect("what the listener wrote reads as the lean transport frames it");
+        assert!(
+            from[2..].iter().any(|unit| holds(unit, b"reply")),
+            "the listener's put is a unit behind four bytes"
+        );
+        let universal = tapped_exchange(None, seed);
+        assert_eq!(
+            units_after_a_lean_handshake(&universal.towards),
+            None,
+            "CONTROL: the universal transport's stream does not read as the lean one's"
+        );
+        assert_eq!(
+            units_after_a_lean_handshake(&universal.from),
+            None,
+            "CONTROL"
+        );
+    });
+}
+
 /// Two sessions that both offer the lean transport run it on their link: each end frames what it
 /// writes after the handshake as the lean transport does, from the unit that established it, and
 /// every put both ways reaches the other end. Turned red by an end that frames the lean
