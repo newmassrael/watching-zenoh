@@ -156,6 +156,9 @@ os-host = [
     "dep:wz-capi-coop",
     "wz-capi-coop/open-plan",
     "wz-capi-coop/runtime-plan",
+    # zenoh's keep-alives go from each link's transmit task, apart from the task that calls the
+    # callbacks, so a session's keep-alives are sent beside its read (`SessionHandle`'s lease task).
+    "wz-capi-coop/lease-beside-read",
     "dep:wz-runtime-posix",
     "wz-session-core/limits-zenoh",
     # A put's and a publisher's source info, which zenoh-c's options carry and the tokio engine's

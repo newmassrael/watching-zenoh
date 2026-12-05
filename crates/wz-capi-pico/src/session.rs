@@ -4547,6 +4547,10 @@ unsafe fn open_on_coop(
                 compression: None,
                 // zenoh-pico authenticates no peer.
                 usrpwd: None,
+                // zenoh-pico's read, lease and keep-alive are futures of one executor, so a
+                // callback that blocks stops its keep-alives too (`vendor/zenoh-pico/src/api/api.c`
+                // @ `z_result_t zp_start_lease_task(`, a no-op beside the read task's start).
+                lease_beside_read: None,
             },
             endpoints: unicast_endpoints(dial_texts, &listen_text, found),
             // What each link states apart from the session's, which the session holds and reads

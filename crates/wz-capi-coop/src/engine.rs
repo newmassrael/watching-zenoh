@@ -400,6 +400,12 @@ mod gossip;
 mod transport;
 use transport::TransportState;
 
+// The keep-alives of a session whose config sends them beside the read.
+#[cfg(feature = "lease-beside-read")]
+mod lease_turn;
+#[cfg(feature = "lease-beside-read")]
+pub use lease_turn::{LeaseTurn, LeaseTurnRefused};
+
 #[cfg(feature = "ticker")]
 mod ticker;
 #[cfg(feature = "ticker")]
@@ -685,6 +691,15 @@ pub struct CoopConfig<E = Vec<String>> {
     /// transport, so the config the engine keeps holds `None`. Always `None` in a build without
     /// `auth-usrpwd`, whose [`SessionUsrPwd`] has no value.
     pub usrpwd: Option<SessionUsrPwd>,
+    /// Whether the keep-alives the session owes its peers are sent beside the read, by a turn of
+    /// their own (`CoopEngine::lease_turn`, `lease-beside-read`) that a thread of the ABI's
+    /// runs, as upstream zenoh's transmit task writes a link's KeepAlive apart from the task that
+    /// hands its records to the callbacks: a callback that blocks past the lease then leaves the
+    /// peers hearing the session.
+    /// `None` is zenoh-pico's one executor, whose read sends them and whose blocked callback
+    /// stops them. Always `None` in a build without `lease-beside-read`, whose
+    /// [`LeaseBesideRead`] has no value.
+    pub lease_beside_read: Option<LeaseBesideRead>,
 }
 
 impl CoopConfig {
@@ -721,6 +736,7 @@ impl CoopConfig {
             transport_mode,
             compression,
             usrpwd,
+            lease_beside_read,
         } = self;
         let config = CoopConfig {
             endpoints: Counted::of(endpoints.iter().map(String::as_str)),
@@ -753,6 +769,7 @@ impl CoopConfig {
             transport_mode,
             compression,
             usrpwd,
+            lease_beside_read,
         };
         (config, endpoints, listen)
     }
@@ -945,6 +962,19 @@ pub type SessionUsrPwd = wz_runtime_coop::auth::UsrPwdAuth;
 #[cfg(not(feature = "auth-usrpwd"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionUsrPwd {}
+
+/// What [`CoopConfig::lease_beside_read`] holds: the session's keep-alives go by
+/// [`CoopEngine::lease_turn`], beside the read (`lease-beside-read`).
+#[cfg(feature = "lease-beside-read")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LeaseBesideRead;
+
+/// What [`CoopConfig::lease_beside_read`] holds in a build without `lease-beside-read`: the read
+/// sends the keep-alives, so the type has no value and the field is `None`, as
+/// [`SessionUsrPwd`] is without `auth-usrpwd`, and takes no room.
+#[cfg(not(feature = "lease-beside-read"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeaseBesideRead {}
 
 /// What a read of a session waits on beside its links, and the longest it then waits of `most`:
 /// the session's wake (`wake`, `Core::wake`), which the program's word that the clock moved on

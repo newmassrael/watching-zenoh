@@ -23,7 +23,9 @@ use wz_session_core::transport_mode::UnsupportedCapability;
 use wz_session_core::WhatAmI;
 
 use crate::arena::{admitted_faces, admitted_handshakes, ArenaRefused};
-use crate::{ClockMovesWord, CoopConfig, DialSet, OpenPersistence, OpenRetry, PaceRule};
+use crate::{
+    ClockMovesWord, CoopConfig, DialSet, LeaseBesideRead, OpenPersistence, OpenRetry, PaceRule,
+};
 
 /// This engine, as a plan is read for it: what its build carries, stated from its own features.
 pub enum CoopBuild {}
@@ -70,6 +72,9 @@ pub struct CoopChoices {
     pub reply_keys: ReplyKeyDialect,
     /// The program's word that a clock it moves has moved on ([`CoopConfig::clock_moves`]).
     pub clock_moves: Option<ClockMovesWord>,
+    /// Whether the session's keep-alives are sent beside the read
+    /// ([`CoopConfig::lease_beside_read`]): the ABI's contract, which no document states.
+    pub lease_beside_read: Option<LeaseBesideRead>,
 }
 
 /// A plan made into what this engine opens: the session's config, the policies its machines run
@@ -197,6 +202,7 @@ impl PlannedOpen {
             // A plan read for a build without it that stated one of its keys was refused by the key.
             #[cfg(not(feature = "auth-usrpwd"))]
             usrpwd: None,
+            lease_beside_read: choices.lease_beside_read,
         };
         Ok(Self {
             config,
@@ -297,6 +303,7 @@ mod tests {
             initial_interest: true,
             reply_keys: ReplyKeyDialect::Zenoh,
             clock_moves: None,
+            lease_beside_read: None,
         }
     }
 
@@ -347,6 +354,29 @@ mod tests {
         assert!(config.listen.is_empty());
         assert_eq!(config.idle_wait_ms, 7, "the ABI's choice");
         assert!(config.initial_interest, "the ABI's choice");
+    }
+
+    /// The ABI's choice of where the keep-alives go reaches the config as it was made, and no
+    /// document moves it: a choice of none leaves them to the read. Turned red by a factory that
+    /// drops the choice or states one of its own.
+    #[test]
+    fn the_abis_choice_of_the_keep_alives_reaches_the_config() {
+        let left = opened(r#"{ mode: "client" }"#, Some("client"), ROUTER);
+        assert_eq!(left.config.lease_beside_read, None);
+        #[cfg(feature = "lease-beside-read")]
+        {
+            let plan = plan(r#"{ mode: "client" }"#, Some("client"), ROUTER)
+                .expect("a document this engine reads");
+            let beside = PlannedOpen::of(
+                plan,
+                CoopChoices {
+                    lease_beside_read: Some(LeaseBesideRead),
+                    ..choices()
+                },
+            )
+            .expect("a plan this engine opens");
+            assert_eq!(beside.config.lease_beside_read, Some(LeaseBesideRead));
+        }
     }
 
     #[test]

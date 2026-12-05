@@ -1528,6 +1528,7 @@ fn client_config() -> CoopConfig {
         transport_mode: None,
         compression: None,
         usrpwd: None,
+        lease_beside_read: None,
     }
 }
 
@@ -5444,6 +5445,9 @@ mod decl_watch;
 mod dial_in_flight;
 // What the program lets go of on a session a step ended, before its close.
 mod ended_session;
+// The keep-alives of a session sent beside its read.
+#[cfg(feature = "lease-beside-read")]
+mod lease_turn;
 // How a session holds the endpoints it dials: each a peer of its own is a build that listens.
 #[cfg(feature = "listen")]
 mod dial_set;
