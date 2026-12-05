@@ -2689,10 +2689,10 @@ where
         full
     }
 
-    // The JOIN the stage states, which a JOIN it sends ahead of an answer states too: a batch
+    // The beacon is the JOIN the stage sends ahead of an answer, offered by the same body: a batch
     // window's open frames are handed to the driver first, so it advertises their numbers as well.
     // It leaves through the stage's driver, the send half the row's place owns, not the step's
-    // link.
+    // link; one the socket has no room for now waits for the next beacon.
     fn write_join<R: MulticastStatsRecorder + ?Sized>(
         &mut self,
         _link: &mut L,
@@ -2701,7 +2701,7 @@ where
     ) {
         // The stage counts the datagram where the socket takes it.
         let lent = self.0.lend(&mut |stage| {
-            stage.write_join(&mut |join| stage.send_unframed(join));
+            let _ = stage.join_at_once();
         });
         if !lent {
             self.0.owe_join();

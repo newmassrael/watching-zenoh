@@ -1561,4 +1561,65 @@ mod tests {
         }
         assert_eq!(compared, 3 * 2 * 2 * 2);
     }
+
+    /// A JOIN that carries the patch level is read to the same member by every reader of it: the
+    /// participant's (`read_join`, and the body and level off its view), the datagram's
+    /// projections, and the observer's owned decode (`parse_inbound_consuming`), whose level is
+    /// read off its owned chain; with the level the chain's only entry, behind the QoS SNs, and
+    /// behind an entry of another id. Turned red by a reader whose body, chain or length differs
+    /// from another's, as a decode with no chain hook or a patch reader that peeks one place did.
+    #[test]
+    #[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]
+    fn a_join_with_a_patch_is_read_to_the_same_member_by_every_reader() {
+        let zid = [0x01u8, 0x02, 0x03, 0x04];
+        let mut beacons = Vec::new();
+        for is_qos in [false, true] {
+            let dgram = join0(&MulticastParams {
+                is_qos,
+                ..params(&zid)
+            });
+            let silent = join_without_chain(&dgram);
+            let mut behind = silent.clone();
+            behind[0] |= wire_const::FLAG_T_Z;
+            behind.push(0x0f | crate::ext_header::EXT_FLAG_Z);
+            behind.extend_from_slice(&dgram[silent.len()..]);
+            beacons.push(dgram);
+            beacons.push(behind);
+        }
+        for beacon in &beacons {
+            let (view, len) =
+                crate::join_decode::read_join(beacon).expect("the participant reads it");
+            assert_eq!(len, beacon.len());
+            let (join, member) = crate::join_decode::named_body(&view).expect("it names a member");
+            assert_eq!(member.as_slice(), &zid[..]);
+            let patch = join_patch(&view);
+            assert_eq!(patch, crate::extpatch::CURRENT_PATCH);
+            assert_eq!(decode_join_patch(beacon), patch);
+            let (named, by_datagram) = decode_join_named(beacon).expect("the datagram names it");
+            assert!(by_datagram == member);
+            assert_eq!(named.lease, join.lease);
+            let entries = crate::ext_view::walked(view.extensions.as_option()).count();
+            match crate::inbound::parse_inbound_consuming(beacon).expect("the observer reads it") {
+                (
+                    crate::inbound::InboundFrame::Join {
+                        has_ext,
+                        body,
+                        extensions,
+                    },
+                    used,
+                ) => {
+                    assert_eq!(used, beacon.len());
+                    assert!(has_ext);
+                    assert_eq!(body.zid.as_ref(), &zid[..]);
+                    assert_eq!(body.lease, join.lease);
+                    assert_eq!(body.next_sn_reliable, join.next_sn_reliable);
+                    assert_eq!(body.next_sn_best_effort, join.next_sn_best_effort);
+                    assert_eq!(extensions.len(), entries);
+                    assert_eq!(crate::extpatch::peer_patch(&extensions), patch);
+                }
+                (other, _) => panic!("not a Join: {other:?}"),
+            }
+        }
+        assert_eq!(beacons.len(), 4);
+    }
 }

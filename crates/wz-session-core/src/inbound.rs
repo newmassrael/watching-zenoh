@@ -2157,7 +2157,7 @@ fn parse_unit(
         let mid = bytes.first().map(|header| header & 0x1F);
         #[cfg(feature = "codec-join")]
         if mid == Some(wire_const::T_MID_JOIN) {
-            return decode_join_message(bytes);
+            return decode_join_message(rules, bytes);
         }
         if mid == Some(wire_const::T_MID_OAM) {
             return decode_oam(bytes);
@@ -2867,7 +2867,10 @@ fn decode_keep_alive(
 }
 
 /// The JOIN (`T_MID_JOIN`, 0x07), read whole by its document
-/// (`sources/codecs/transport_join.scxml`) off its own cursor: the generated `Join` codec has
+/// (`sources/codecs/transport_join.scxml`) off its own cursor, by the crate's one read of a JOIN
+/// (`crate::join_decode::join_at`) with its chain shown to the hook `rules` make, as a
+/// participant's read shows it: the body and the chain kept here are the ones every other reader
+/// of the JOIN reads. The generated `Join` codec has
 /// no ext awareness, so the chain starts wherever the base body stopped. The lease is projected
 /// to milliseconds as every Join reader here projects it (`crate::join_decode` is the SSOT the
 /// multicast participant shares, which keeps the S bit's two optional fields and the T bit's
@@ -2876,9 +2879,18 @@ fn decode_keep_alive(
 /// participant refuses a JOIN whatever it says; a test holds the two readers to each other
 /// on every wire and every prefix of it.
 #[cfg(all(feature = "alloc", feature = "codec-join"))]
-fn decode_join_message(bytes: &[u8]) -> Result<(InboundFrame, usize), InboundParseError> {
+fn decode_join_message(
+    rules: crate::ext_admit::ChainRules,
+    bytes: &[u8],
+) -> Result<(InboundFrame, usize), InboundParseError> {
     let mut cursor = SceCursor::new(bytes);
-    let view = wz_codecs::transport_join::TransportJoinView::decode(&mut cursor)?;
+    let view = crate::join_decode::join_at(
+        &mut cursor,
+        Some(&mut crate::ext_admit::transport_read_hook(
+            rules,
+            wire_const::T_MID_JOIN,
+        )),
+    )?;
     let join_has_ext = (view.header & wire_const::FLAG_T_Z) != 0;
     let mut body = view.body.try_into_owned()?;
     body.lease =

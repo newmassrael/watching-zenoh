@@ -332,13 +332,9 @@ impl<R: SessionRuntime, D: GroupWire> GroupTxCore<R, D> {
     /// answers a member's interest (`vendor/zenoh-pico/src/session/interest.c` @
     /// `// Push a join in case it's a new node`): a member that has not admitted the session yet
     /// admits it from the JOIN, and so takes the answers behind it. One that did not leave is the
-    /// holder's to owe its next step.
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "liveliness-token"
-    ))]
+    /// holder's to owe its next step. It is also the beacon of a holder whose socket the state's
+    /// driver owns, so such a holder writes its JOIN by this one body and not by
+    /// [`Self::write_join`], whose send is the caller's.
     pub fn join_at_once(&self) -> bool {
         let left = self.with_place(|place, wire| {
             // What the batch holds leaves ahead of the JOIN, which states the numbers past it; a
