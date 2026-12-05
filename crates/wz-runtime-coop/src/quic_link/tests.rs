@@ -1,0 +1,404 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+extern crate std;
+
+use super::*;
+use alloc::collections::{BTreeMap, VecDeque};
+use alloc::rc::Rc;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::cell::{Cell, RefCell};
+use core::net::Ipv4Addr;
+
+use wz_session_core::link::{LinkEndsText, LinkSendOutcome};
+use wz_session_core::qos::Priority;
+use wz_session_core::reliability::Reliability;
+
+use crate::ip_stack::OwnedHeapLink;
+use crate::session_drive::{Dialled, NoWaits, SessionDatagramLink};
+use crate::stream_link::StreamEnds;
+
+/// The bytes one end wrote and the other has not read yet.
+type Queue = Rc<RefCell<VecDeque<u8>>>;
+
+/// Every frame one end wrote, with the priority it was written at.
+type Lanes = Rc<RefCell<Vec<(Priority, Vec<u8>)>>>;
+
+/// A connection of the test: what it reads, what its peer reads, the frames it wrote, and how many
+/// looks its handshake takes before it is done or refused.
+struct TestConnection {
+    inbound: Queue,
+    outbound: Queue,
+    written: Lanes,
+    handshake: Cell<u32>,
+    refused: bool,
+    local: SocketAddr,
+    peer: SocketAddr,
+}
+
+impl StreamSocket for TestConnection {
+    type Error = ();
+
+    const WRITES_NOW: bool = true;
+
+    fn ends(&self) -> StreamEnds<'_> {
+        StreamEnds::Quic {
+            local: self.local,
+            peer: self.peer,
+        }
+    }
+
+    fn write(&self, bytes: &[u8]) -> Result<usize, ()> {
+        self.write_lane(bytes, Priority::Control)
+    }
+
+    fn write_lane(&self, bytes: &[u8], lane: Priority) -> Result<usize, ()> {
+        self.outbound.borrow_mut().extend(bytes.iter().copied());
+        self.written.borrow_mut().push((lane, bytes.to_vec()));
+        Ok(bytes.len())
+    }
+
+    fn wait_readable(&self, _timeout_ms: c_int) {}
+
+    fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, ()> {
+        let mut queue = self.inbound.borrow_mut();
+        if queue.is_empty() {
+            return Ok(None);
+        }
+        let read = buf.len().min(queue.len());
+        for (slot, byte) in buf.iter_mut().zip(queue.drain(..read)) {
+            *slot = byte;
+        }
+        Ok(Some(read))
+    }
+
+    fn connected(&mut self) -> Result<bool, ()> {
+        match self.handshake.get() {
+            0 if self.refused => Err(()),
+            0 => Ok(true),
+            left => {
+                self.handshake.set(left - 1);
+                Ok(false)
+            }
+        }
+    }
+
+    fn shutdown(&self) {}
+}
+
+/// The connections waiting on a listener of the test.
+type Accepting = Rc<RefCell<VecDeque<TestConnection>>>;
+
+/// The host's QUIC stack, as the test keeps it: the listeners by address, the streams and the
+/// endpoint each dial and listen was asked for, the frames the dialled ends wrote, and whether the
+/// next handshake is refused.
+#[derive(Default)]
+struct Host {
+    listeners: RefCell<BTreeMap<SocketAddr, Accepting>>,
+    dialled: RefCell<Vec<(QuicStreams, String)>>,
+    listened: RefCell<Vec<QuicStreams>>,
+    written: Lanes,
+    refuse: Cell<bool>,
+}
+
+#[derive(Clone, Default)]
+struct TestOpen(Rc<Host>);
+
+struct TestListener {
+    at: SocketAddr,
+    accepting: Accepting,
+}
+
+impl StreamListen for TestListener {
+    type Stream = TestConnection;
+
+    fn local(&self) -> SocketAddr {
+        self.at
+    }
+
+    fn accept(&self) -> Result<Option<TestConnection>, LinkOpenError> {
+        Ok(self.accepting.borrow_mut().pop_front())
+    }
+}
+
+/// The address every dial of the test leaves from.
+const DIALLER: SocketAddr =
+    SocketAddr::new(core::net::IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2)), 40_000);
+
+impl QuicOpen for TestOpen {
+    type Connection = TestConnection;
+    type Listener = TestListener;
+
+    // The listener's end is made with the dial and queued at once, its handshake done; the dial's
+    // takes one look more, and is refused at its end when the host says so.
+    fn dial(
+        &self,
+        at: SocketAddr,
+        streams: QuicStreams,
+        peer: DialPeer<'_>,
+    ) -> Result<TestConnection, LinkOpenError> {
+        self.0
+            .dialled
+            .borrow_mut()
+            .push((streams, String::from(peer.endpoint())));
+        let accepting = Rc::clone(
+            self.0
+                .listeners
+                .borrow()
+                .get(&at)
+                .ok_or(LinkOpenError::Refused)?,
+        );
+        let (to_listener, to_dialler) = (Queue::default(), Queue::default());
+        let refused = self.0.refuse.get();
+        if !refused {
+            accepting.borrow_mut().push_back(TestConnection {
+                inbound: Rc::clone(&to_listener),
+                outbound: Rc::clone(&to_dialler),
+                written: Lanes::default(),
+                handshake: Cell::new(0),
+                refused: false,
+                local: at,
+                peer: DIALLER,
+            });
+        }
+        Ok(TestConnection {
+            inbound: to_dialler,
+            outbound: to_listener,
+            written: Rc::clone(&self.0.written),
+            handshake: Cell::new(1),
+            refused,
+            local: DIALLER,
+            peer: at,
+        })
+    }
+
+    fn listen(&self, at: SocketAddr, streams: QuicStreams) -> Result<TestListener, LinkOpenError> {
+        self.0.listened.borrow_mut().push(streams);
+        let mut listeners = self.0.listeners.borrow_mut();
+        if listeners.contains_key(&at) {
+            return Err(LinkOpenError::AddressInUse);
+        }
+        let accepting = Accepting::default();
+        listeners.insert(at, Rc::clone(&accepting));
+        Ok(TestListener { at, accepting })
+    }
+}
+
+/// A stack with no link of its own, which counts the dials it was asked for.
+#[derive(Default)]
+struct NoLinks {
+    dials: Cell<usize>,
+}
+
+impl SessionLinks for NoLinks {
+    type Pump = OwnedHeapLink;
+    type Dial = Dialled<OwnedHeapLink>;
+    type Group = crate::group_transport::NoGroup;
+    type Listener = crate::session_drive::NoListener<OwnedHeapLink>;
+    type Waits = NoWaits;
+
+    fn waits(&self) -> NoWaits {
+        NoWaits
+    }
+
+    fn open_acceptor(&self, _port: u16) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+        Err(LinkOpenError::Unsupported)
+    }
+
+    fn open_initiator(&self, _to: Locator) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+        self.dials.set(self.dials.get() + 1);
+        Err(LinkOpenError::Unsupported)
+    }
+}
+
+crate::ip_link::places_behind_tables!(NoLinks, TestConnection);
+
+/// The address the tests listen on.
+const AT: SocketAddr = SocketAddr::new(core::net::IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 7447);
+
+fn quic(streams: QuicStreams) -> Locator {
+    Locator::quic(AT, streams)
+}
+
+fn links(open: &TestOpen) -> QuicLinks<NoLinks, TestOpen> {
+    QuicLinks::new(NoLinks::default(), open.clone())
+}
+
+/// The text a link reports as the end it writes to.
+fn dst(link: &OpenedLink<OwnedHeapLink>) -> Option<String> {
+    link.sink()
+        .link_endpoints()
+        .map(|ends| String::from(ends.dst.as_str()))
+}
+
+/// A dial and a listener make a link over the connection the host made: the dial answers once its
+/// handshake is done, the listener takes the connection, each end names the other under `quic/`,
+/// and a batch one end sends is the batch the other reads. Turned red by a dial that makes its
+/// link before the handshake is done, or ends named under another scheme.
+#[test]
+fn a_dial_and_a_listener_make_a_link_once_the_handshake_is_done() {
+    let open = TestOpen::default();
+    let links = links(&open);
+    let listener = links
+        .open_listener(quic(QuicStreams::DEFAULT))
+        .expect("a listener");
+    assert_eq!(listener.local(), quic(QuicStreams::DEFAULT));
+    let mut dial = links
+        .begin_initiator(quic(QuicStreams::DEFAULT))
+        .expect("a dial");
+    assert!(dial.poll().is_none(), "the handshake is under way");
+    let dialled = match dial.poll() {
+        Some(Ok(link)) => link,
+        _ => panic!("the handshake done makes the dial's link"),
+    };
+    let accepted = listener
+        .accept()
+        .expect("a sound listener")
+        .expect("the listener's end of the connection");
+    assert!(listener.accept().expect("a sound listener").is_none());
+    assert_eq!(dst(&dialled).as_deref(), Some("quic/192.0.2.1:7447"));
+    assert_eq!(dst(&accepted).as_deref(), Some("quic/10.0.0.2:40000"));
+    assert_eq!(
+        dialled.sink().send_blocking(b"abc", Reliability::Reliable),
+        LinkSendOutcome::Sent
+    );
+    let mut got = Vec::new();
+    assert!(accepted
+        .pump()
+        .recv_with(&mut |batch| got.extend_from_slice(batch)));
+    assert_eq!(got, b"abc");
+}
+
+/// Each frame goes where the priority the session sent it at goes: the handshake's `Control` on
+/// the connection's control stream and data on its own, in the order sent. Turned red by a link
+/// that writes every frame as the one stream's (`StreamSocket::write`), or loses a frame's
+/// priority while it is owed.
+#[test]
+fn each_frame_is_written_at_the_priority_it_was_sent_at() {
+    let open = TestOpen::default();
+    let links = links(&open).with_tx_buffers(2, 64);
+    let _listener = links
+        .open_listener(quic(QuicStreams::DEFAULT))
+        .expect("a listener");
+    let dialled = links
+        .open_initiator(quic(QuicStreams::DEFAULT))
+        .expect("the dial waited out");
+    for (lane, byte) in [(Priority::Control, b'c'), (Priority::Data, b'd')] {
+        let grant = dialled.sink().tx_slot_acquire(4, lane).expect("a slot");
+        let (base, capacity) = dialled.sink().tx_slot_storage(grant.slot);
+        assert!(capacity > grant.headroom);
+        // SAFETY: the slot was granted to this test alone and is `capacity` bytes long.
+        let slot = unsafe { core::slice::from_raw_parts_mut(base, capacity) };
+        slot[grant.headroom] = byte;
+        assert_eq!(
+            dialled
+                .sink()
+                .tx_slot_send(grant.slot, grant.headroom, 1, Reliability::Reliable, lane),
+            LinkSendOutcome::Sent
+        );
+    }
+    let written = open.0.written.borrow();
+    let lanes: Vec<(Priority, u8)> = written
+        .iter()
+        .map(|(lane, frame)| (*lane, *frame.last().expect("a frame")))
+        .collect();
+    assert_eq!(lanes, [(Priority::Control, b'c'), (Priority::Data, b'd')]);
+}
+
+/// A dial whose handshake the peer refused is refused, and no link is made. Turned red by a dial
+/// that reads a failed handshake as one still under way.
+#[test]
+fn a_dial_whose_handshake_fails_is_refused() {
+    let open = TestOpen::default();
+    let links = links(&open);
+    let listener = links
+        .open_listener(quic(QuicStreams::DEFAULT))
+        .expect("a listener");
+    open.0.refuse.set(true);
+    let mut dial = links
+        .begin_initiator(quic(QuicStreams::DEFAULT))
+        .expect("a dial");
+    assert!(dial.poll().is_none());
+    assert!(matches!(dial.poll(), Some(Err(LinkOpenError::Refused))));
+    assert!(dial.poll().is_none(), "answered once");
+    assert!(listener.accept().expect("a sound listener").is_none());
+    assert!(matches!(
+        links.open_initiator(quic(QuicStreams::DEFAULT)),
+        Err(LinkOpenError::Refused)
+    ));
+}
+
+/// The streams a locator states reach the host as this engine carries them: `multistream` as
+/// written, `mixed_rel=auto` as off, and `mixed_rel=1` refused before the host is asked; the dial
+/// hands the host the endpoint it reaches, which names the server it checks. Turned red by a
+/// datagram companion offered that no link carries, or a dial that drops its endpoint.
+#[test]
+fn a_locator_s_streams_are_narrowed_to_those_the_link_carries() {
+    let open = TestOpen::default();
+    let links = links(&open);
+    let auto = QuicStreams {
+        multistream: QuicStreamChoice::Enabled,
+        mixed_rel: QuicStreamChoice::Auto,
+    };
+    let carried = QuicStreams {
+        multistream: QuicStreamChoice::Enabled,
+        mixed_rel: QuicStreamChoice::Disabled,
+    };
+    let listener = links.open_listener(quic(auto)).expect("a listener");
+    assert_eq!(listener.local(), quic(carried));
+    let _dial = links
+        .begin_initiator_for(quic(auto), DialPeer::of("quic/host.example:7447"))
+        .expect("a dial");
+    assert_eq!(open.0.listened.borrow().as_slice(), [carried]);
+    assert_eq!(
+        open.0.dialled.borrow().as_slice(),
+        [(carried, String::from("quic/host.example:7447"))]
+    );
+    let required = QuicStreams {
+        multistream: QuicStreamChoice::Auto,
+        mixed_rel: QuicStreamChoice::Enabled,
+    };
+    assert!(matches!(
+        links.begin_initiator(quic(required)),
+        Err(LinkOpenError::Unsupported)
+    ));
+    assert!(matches!(
+        links.open_listener(quic(required)),
+        Err(LinkOpenError::Unsupported)
+    ));
+    assert_eq!(open.0.dialled.borrow().len(), 1, "the host was not asked");
+    assert_eq!(open.0.listened.borrow().len(), 1, "the host was not asked");
+}
+
+/// A second listener on an address is the host's refusal, and a dial no listener answers is
+/// refused. Turned red by a refusal the links swallow.
+#[test]
+fn the_hosts_refusals_are_the_links() {
+    let open = TestOpen::default();
+    let links = links(&open);
+    assert!(matches!(
+        links.begin_initiator(quic(QuicStreams::DEFAULT)),
+        Err(LinkOpenError::Refused)
+    ));
+    let _first = links
+        .open_listener(quic(QuicStreams::DEFAULT))
+        .expect("a listener");
+    assert!(matches!(
+        links.open_listener(quic(QuicStreams::DEFAULT)),
+        Err(LinkOpenError::AddressInUse)
+    ));
+}
+
+/// A locator of another kind is the stack's to dial and listen on. Turned red by a combinator that
+/// takes every locator.
+#[test]
+fn a_locator_of_another_kind_is_the_stacks() {
+    let open = TestOpen::default();
+    let links = links(&open);
+    let udp = Locator::udp(AT);
+    assert!(links.begin_initiator(udp).is_err());
+    assert_eq!(links.links.dials.get(), 1);
+    assert!(links.open_listener(udp).is_err());
+    assert!(open.0.dialled.borrow().is_empty());
+}

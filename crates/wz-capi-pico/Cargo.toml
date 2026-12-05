@@ -1351,8 +1351,10 @@ publisher-settings = ["unstable-api", "encoding-parts", "wz-capi-core?/publisher
 # cooperative engine (`wz-capi-coop`'s `gossip`), under the policy the `scouting/gossip` keys of
 # the config's document resolve to (`src/gossip.rs`). Pico itself has no such plane, and the
 # preset leaves it off (decision Q7 of docs/c-abi-engine-and-memory.md); the tokio engine's library
-# is refused it, as that engine would link it and never start it.
-gossip = ["peer", "wz-capi-coop?/gossip", "dep:wz-router-core", "wz-router-core/gossip"]
+# is refused it, as that engine would link it and never start it. It forwards the capability to the
+# tokio engine's core weakly, as every capability both engines name does (wz_config rule 2): the
+# core carries code of that name, and a build that holds no core selects nothing by it.
+gossip = ["peer", "wz-capi-core?/gossip", "wz-capi-coop?/gossip", "dep:wz-router-core", "wz-router-core/gossip"]
 # `multi-thread` (`Z_FEATURE_MULTI_THREAD`, on as upstream's is): which of pico's two header arms
 # this library is the drop-in for. On: the read and lease task doors (`zp_start_read_task`, ...),
 # the host mutex, condvar and task (`z_mutex_*`, `z_condvar_*`, `z_task_*`), the three-field

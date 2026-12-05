@@ -1124,6 +1124,11 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # `unixpipe` joins: the locator of a link over a pair of named FIFOs (`Locator::Unixpipe`,
         # `UnixpipeLocator`, `UnixpipePath`, `UNIXPIPE_PATH_LEN` in `pub mod session_drive`), selected
         # by the pico ABI's `transport-link-unixpipe`; the shape `serial`'s have.
+        # `quic` joins the same way: the locator of a QUIC link (`Locator::Quic`, `QuicLocator`,
+        # `Locator::quic`, `Locator::as_quic`, `quic_ends_fit` and the two lengths in
+        # `pub mod session_drive`), selected by the pico ABI's `transport-link-quic`, and the link
+        # over a host's connections (`pub mod quic_link`: `QuicOpen`, `QuicLinks`, `QuicDial`,
+        # `QuicListener`), the shape `raweth`'s site has.
         # `raweth` joins: the groups over raw Ethernet (`pub mod raweth_group`: `RawEthDevice`,
         # `RawEthOpen`, `RawEthGroup`, `RawethJoiner`), selected by the crate that joins
         # `reth/` groups on this engine; the shape `app-link`'s site has.
@@ -1173,6 +1178,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "session-unicast-accept",
                 "shared-key-ids",
                 "switchboard",
+                "quic",
                 "udp-listen",
                 "unixpipe",
                 "ws",
@@ -1857,7 +1863,9 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
     # `PORT_PEER_BACKLOG`) sit inside `pub mod udp_link` behind `all(udp-listen,
     # not(session-slot))`, compound and nested, which the second clause reads off the sites.
     # `serial` joins with its OFF_AXIS row: its sites sit inside `pub mod session_drive`, nested,
-    # which the second clause reads off the sites. `ws` and `unixpipe` join the same way.
+    # which the second clause reads off the sites. `ws`, `unixpipe` and `quic` join the same way;
+    # `quic`'s `pub mod quic_link` sits at the crate root behind `all(quic, not(session-slot))`,
+    # the compound `raweth`'s site has.
     # `raweth` joins with its OFF_AXIS row: its one site, `pub mod raweth_group`, is at the crate
     # root behind `all(raweth, not(session-slot))`, the compound `app-link`'s site has.
     # `listen` and `resource-snapshot` join with their OFF_AXIS row: each has module-level sites
@@ -1893,6 +1901,7 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
             "session-unicast-accept",
             "shared-key-ids",
             "switchboard",
+            "quic",
             "udp-listen",
             "unixpipe",
             "ws",
