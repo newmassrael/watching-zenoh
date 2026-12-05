@@ -271,7 +271,7 @@ IMAGES = (
         pattern=r"(?m)^CONFIG_MAIN_STACK_SIZE=(\d+)\s*$",
         unit=1,
         entry="wz_app_main",
-        peak=11352,
+        peak=10304,
     ),
     # The same node over `tcp/` (`overlays/t2g_tcp.conf` after `overlays/t2g_fixed.conf`, the node of
     # `fixed_tcp.rs`): the stack is the fixed-memory overlay's, which the TCP overlay does not state
@@ -306,6 +306,13 @@ IMAGES = (
     # observer's install grew with the observer's tables lent at open and kept as rows of one table
     # (the commits since `c72460b30`, not bisected), and the canonizer fell with its walk in one
     # pass. The chain is still under the kit's reading of 2026-11-05, so `chain_misses` stays.
+    #
+    # 11,704 bytes over 7 frames on 2026-12-05 (Layer Qzb on a build host, main of 2026-12-05 with
+    # the fixed client given its dial): `wz_app_main` 2,728 (3,632), `fixed_tcp::start` 5,128,
+    # `install_observer` 3,336, the canonizer 376 and its walk (112, 16 and 8). The thread's entry
+    # gave back 904 bytes (the commits since `f0c4f4d77f`, not bisected). `zephyr-fixed` read
+    # 10,304 over 8 frames at the same tree (`wz_app_main` 4,640, the connect manager's 360, 240
+    # and 40, `dial_expecting` 208, `spawn_session` 4,720, the copy 16 and 80), from 11,352.
     Image(
         key="zephyr-fixed-tcp",
         elf=None,
@@ -313,7 +320,7 @@ IMAGES = (
         pattern=r"(?m)^CONFIG_MAIN_STACK_SIZE=(\d+)\s*$",
         unit=1,
         entry="wz_app_main",
-        peak=12520,
+        peak=11704,
     ),
     # The Zephyr CLIENT on the fixed-memory profile: the same rule, over the overlay of its own.
     # Its `run` is inlined into the board's `wz_app_main`, which is the thread's entry symbol.
