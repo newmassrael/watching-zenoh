@@ -14773,13 +14773,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ///
     /// Out of line: every send that names a key on a link asks it, so a build with the key ids
     /// holds the choice once rather than at each send path.
+    ///
+    /// The peer's role is read in the hold that reads the link's keys, as one fact of the row
+    /// among the others: it is written once, by the admission of the Init that names it, before
+    /// any send names a key on the link, so reading it apart, in a hold of its own just before,
+    /// read the same value at the cost of one more hold for every send.
     #[cfg(feature = "shared-key-ids")]
     #[inline(never)]
     pub fn key_wire_on_link<'k>(&self, keyexpr: &'k str) -> crate::shared_key_ids::KeyWire<'k> {
-        let to_router = self.peer_whatami_wire() == Some(0);
         self.with_facts(|facts| {
-            let keys = &mut facts.link_keys;
-            keys.key_wire(keyexpr, to_router)
+            let to_router = facts.handshake.peer_whatami == Some(0);
+            facts.link_keys.key_wire(keyexpr, to_router)
         })
     }
 
@@ -14787,18 +14791,25 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// reply on its key mirrors it (`try_send_response`): a Request the receive lends
     /// (`IterationEvent::InPlace`), read where its frame lies.
     ///
-    /// Out of line, as `mirror_reply_key` is: each read that hands a Request on calls it.
+    /// Out of line, as `mirror_reply_key` is: each read that hands a Request on calls it. The
+    /// peer's role is read in the hold that keeps the query, as `Self::key_wire_on_link` reads
+    /// it, and an event that lends no Request takes no hold.
     #[cfg(all(feature = "shared-key-ids", feature = "codec-request"))]
     #[inline(never)]
     pub fn note_requests(&self, event: &crate::driver_loop::IterationEvent<'_, '_>) {
-        let from_router = self.peer_whatami_wire() == Some(0);
         if let crate::driver_loop::IterationEvent::InPlace(record) = event {
             if let Some(request) = record.request() {
                 let (id, suffix, sender_mapping) =
                     crate::wireexpr_resolve::id_suffix_and_space_viewed(&request.keyexpr.body);
                 self.with_facts(|facts| {
-                    let keys = &mut facts.link_keys;
-                    keys.note_request(request.rid, id, suffix, sender_mapping, from_router)
+                    let from_router = facts.handshake.peer_whatami == Some(0);
+                    facts.link_keys.note_request(
+                        request.rid,
+                        id,
+                        suffix,
+                        sender_mapping,
+                        from_router,
+                    )
                 });
             }
         }
