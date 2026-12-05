@@ -263,8 +263,10 @@ impl Dialer {
 
     /// Dial `endpoint` and open a session over the link: a link that cannot be dialled is
     /// named as [`OpenError::of_endpoint`] names it, a link another node answers than the one
-    /// `expected` names is [`OpenError::LinkFailed`], and a handshake that does not complete is
-    /// [`OpenError::DriveFailed`]; a link the node refused in its handshake is [`DialFailure::Held`].
+    /// `expected` names is [`OpenError::LinkFailed`], a handshake the far end answered out of
+    /// step, lost or left unanswered is [`OpenError::HandshakeFailed`], and one that failed
+    /// otherwise is [`OpenError::DriveFailed`]; a link the node refused in its handshake is
+    /// [`DialFailure::Held`].
     async fn open_with(
         &self,
         endpoint: &str,
@@ -273,25 +275,31 @@ impl Dialer {
     ) -> Result<OpenedSession, DialFailure> {
         // The dial and the handshake are one open, bounded by `transport/unicast/open_timeout`
         // on the session's clock as `open_within_on` bounds the runtime's opens; one that runs
-        // out did not complete.
+        // out did not complete. Run out after the dial, it waited for an answer that did not
+        // come; run out in the dial, the link did not open.
+        let dialled = AtomicBool::new(false);
         match wz_runtime_tokio::runtime_impl::timeout_on(
             &self.clock,
             wz_runtime_tokio::runtime_impl::whole_ms(self.open_timeout),
-            self.open_unbounded(endpoint, dial_cfg, expected),
+            self.open_unbounded(endpoint, dial_cfg, expected, &dialled),
         )
         .await
         {
             Ok(opened) => opened,
-            Err(_) => Err(DialFailure::Failed(OpenError::DriveFailed)),
+            Err(_) if dialled.load(Ordering::Relaxed) => Err(DialFailure::Failed(
+                OpenError::HandshakeFailed(HandshakeFailure::TimedOut),
+            )),
+            Err(_) => Err(DialFailure::Failed(OpenError::LinkFailed)),
         }
     }
 
-    /// [`Self::open_with`] without its bound.
+    /// [`Self::open_with`] without its bound; `dialled` is set once the link is dialled.
     async fn open_unbounded(
         &self,
         endpoint: &str,
         dial_cfg: &DialConfig,
         expected: Option<[u8; wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES]>,
+        dialled: &AtomicBool,
     ) -> Result<OpenedSession, DialFailure> {
         // The endpoint's own QoS band rides the node's offer, as upstream's
         // opener reads it off the endpoint it dials.
@@ -299,6 +307,7 @@ impl Dialer {
         let dialed = dial_endpoint(endpoint, dial_cfg)
             .await
             .map_err(|e| OpenError::of_endpoint(endpoint, &e))?;
+        dialled.store(true, Ordering::Relaxed);
         // What the node presents is installed before any wire byte, so the InitSyn carries the
         // authentication offer. A node that states no credential installs nothing and dials as
         // it always did.
@@ -338,12 +347,25 @@ impl Dialer {
             SessionTimeouts::from_build().with_open_timeout(self.open_timeout),
         )
         .await
-        .map_err(|e| match e {
-            wz_runtime_tokio::session_open::OpenError::InitAckPeerMismatch => {
-                DialFailure::Failed(OpenError::LinkFailed)
+        .map_err(|e| {
+            use wz_runtime_tokio::session_open::OpenError as Handshake;
+            match e {
+                Handshake::InitAckPeerMismatch => DialFailure::Failed(OpenError::LinkFailed),
+                Handshake::LinkRefused => DialFailure::Held,
+                // An initiator's handshake that ends before Established, not on its own bound:
+                // the far end answered a step with another message, a Close among them, as a
+                // node does that refuses the link.
+                Handshake::Terminal => {
+                    DialFailure::Failed(OpenError::HandshakeFailed(HandshakeFailure::Unexpected))
+                }
+                Handshake::LinkLost(_) => {
+                    DialFailure::Failed(OpenError::HandshakeFailed(HandshakeFailure::LinkLost))
+                }
+                Handshake::HandshakeTimeout | Handshake::OpenTimeout(_) => {
+                    DialFailure::Failed(OpenError::HandshakeFailed(HandshakeFailure::TimedOut))
+                }
+                _ => DialFailure::Failed(OpenError::DriveFailed),
             }
-            wz_runtime_tokio::session_open::OpenError::LinkRefused => DialFailure::Held,
-            _ => DialFailure::Failed(OpenError::DriveFailed),
         })
     }
 }
@@ -391,6 +413,11 @@ pub enum OpenError {
     /// An endpoint names a scheme no link of this build serves: zenoh-pico's
     /// `_Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN` (`ret = _Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN;`).
     SchemeUnknown,
+    /// A dialled link's handshake did not reach a session, for the reason carried. zenoh-pico's
+    /// open answers each reason with a code of its own, which the far end's behaviour decides and
+    /// not the caller's (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+    /// `static z_result_t _z_unicast_handshake_open(`).
+    HandshakeFailed(HandshakeFailure),
     /// The node was to have a clock and its clock was refused: `UHLC_MAX_DELTA_MS` states a bound
     /// the clock does not honour, carried here as the clock's own reason. Upstream's node does not
     /// start on such a value, and a node opened without the clock it was asked for would stamp
@@ -413,6 +440,24 @@ impl OpenError {
             Self::LinkFailed
         }
     }
+}
+
+/// Why a dialled link's handshake did not reach a session ([`OpenError::HandshakeFailed`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandshakeFailure {
+    /// The far end answered a step of the handshake with another message, a Close among them, as
+    /// a node does that refuses the link: zenoh-pico's `_Z_ERR_MESSAGE_UNEXPECTED`
+    /// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+    /// `_Z_ERROR_RETURN(_Z_ERR_MESSAGE_UNEXPECTED);`).
+    Unexpected,
+    /// The link was lost before the far end answered: zenoh-pico's
+    /// `_Z_ERR_TRANSPORT_RX_FAILED` (`vendor/zenoh-pico/src/transport/common/rx.c` @
+    /// `return _Z_ERR_TRANSPORT_RX_FAILED;`).
+    LinkLost,
+    /// The far end did not answer within the open's bound: zenoh-pico's
+    /// `_Z_ERR_TRANSPORT_RX_DURATION_EXPIRED` (`vendor/zenoh-pico/src/transport/common/rx.c` @
+    /// `ret = _Z_ERR_TRANSPORT_RX_DURATION_EXPIRED;`).
+    TimedOut,
 }
 
 /// Where the drive role reports whether the session opened, and why not.
@@ -5956,6 +6001,176 @@ mod tests {
             next.first().map(|h| h & 0x1f),
             Some(T_MID_OPEN),
             "the frame after the InitAck is the OpenSyn: {next:02x?}"
+        );
+    }
+
+    /// What the far end of [`a_client_dials_a_far_end_that`] does once it has read the dialler's
+    /// InitSyn.
+    #[derive(Clone, Copy)]
+    enum FarEnd {
+        /// Answers the handshake: an InitAck, and an OpenAck to the OpenSyn.
+        Opens,
+        /// Closes the link with `MAX_LINKS` where its InitAck should come, as a node that refuses
+        /// the link at the dialler's zid does.
+        Refuses,
+        /// Lets the link go and answers nothing.
+        HangsUp,
+        /// Holds the link and answers nothing.
+        IsSilent,
+    }
+
+    /// A client's dial of a far end that does `far`, opened as a client's connect opens each
+    /// endpoint (`Dialer::open`), within `open_timeout`.
+    fn a_client_dials_a_far_end_that(far: FarEnd, open_timeout: Duration) -> Result<(), OpenError> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpStream;
+        use wz_session_wire_fixtures::{craft_initack_wire_with_caps, craft_openack_wire};
+
+        async fn send(stream: &mut TcpStream, message: &[u8]) {
+            let mut wire = (message.len() as u16).to_le_bytes().to_vec();
+            wire.extend_from_slice(message);
+            stream.write_all(&wire).await.expect("write a message");
+        }
+        async fn take(stream: &mut TcpStream) {
+            let mut len = [0u8; 2];
+            stream.read_exact(&mut len).await.expect("read a prefix");
+            let mut body = vec![0u8; u16::from_le_bytes(len) as usize];
+            stream.read_exact(&mut body).await.expect("read a message");
+        }
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        rt.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind");
+            let endpoint = format!("tcp/{}", listener.local_addr().expect("local_addr"));
+            let far_end = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.expect("accept");
+                take(&mut stream).await;
+                match far {
+                    FarEnd::Opens => {
+                        // The dialler's resolutions (2 and 2) and batch, answered unchanged.
+                        let init_ack =
+                            craft_initack_wire_with_caps(&[0xC0, 0x01], 2 | (2 << 2), 1024);
+                        send(&mut stream, &init_ack).await;
+                        take(&mut stream).await;
+                        send(&mut stream, &craft_openack_wire(0)).await;
+                    }
+                    FarEnd::Refuses => {
+                        let close = [
+                            wz_codecs::wire_const::T_MID_CLOSE,
+                            wz_session_core::close_reason::CloseReason::MaxLinks as u8,
+                        ];
+                        send(&mut stream, &close).await;
+                    }
+                    FarEnd::HangsUp => return,
+                    FarEnd::IsSilent => {}
+                }
+                // Held until the dialler lets it go, so the dialler reads what was said and no
+                // loss of the link.
+                let mut rest = Vec::new();
+                let _ = stream.read_to_end(&mut rest).await;
+            });
+            let dial_cfg = dial_config(&CapiTlsConfig::default(), &endpoint).expect("dial config");
+            let dialer = Dialer {
+                dial_cfgs: vec![(endpoint.clone(), dial_cfg)],
+                open_timeout,
+                params: init_params(
+                    WhatAmI::Client,
+                    [0xC1; 4].into(),
+                    LinkConf {
+                        tx: LinkTx {
+                            queue: TxQueueConf::of_snapshot(
+                                &SessionPolicy::defaults(),
+                                &wz_session_core::limits::SessionLimits::BUILD,
+                            ),
+                            batch_size: 1024,
+                            lease_ms: DEFAULT_LEASE_MS,
+                            keep_alive: KeepAliveConf::default(),
+                            sn_resolution: SnResolution::default(),
+                        },
+                        rx: LinkRxConf::default(),
+                        accept: AcceptBounds::default(),
+                        policy: SessionPolicy::of_original(
+                            wz_session_core::policy::Original::ZenohC,
+                        ),
+                        limits: SessionLimits::BUILD,
+                        key_gate: OutboundKeyGate::Canon,
+                    },
+                )
+                .expect("entropy"),
+                offer: SessionOffer::universal(),
+                clock: TokioTime::new(),
+                #[cfg(feature = "scout")]
+                tls: CapiTlsConfig::default(),
+                #[cfg(feature = "scout")]
+                app: NO_APP,
+                auth: None,
+                #[cfg(feature = "routing-namespace")]
+                namespace: None,
+                admission: None,
+            };
+            let opened = dialer.open(&endpoint).await.map(drop);
+            far_end.abort();
+            opened
+        })
+    }
+
+    /// A dial the far end refuses with a Close where its InitAck should come is a handshake
+    /// answered out of step, the reason zenoh-pico's open gives it, and not a session that could
+    /// not be started; the same far end answering the handshake opens. Turned red by the
+    /// handshake's end folded into `DriveFailed` again (`Dialer::open_unbounded`'s
+    /// `Handshake::Terminal` arm).
+    #[test]
+    fn a_dial_the_far_end_refuses_is_a_handshake_answered_out_of_step() {
+        let bound = wz_runtime_tokio::session_open::OPEN_TIMEOUT;
+        assert_eq!(
+            a_client_dials_a_far_end_that(FarEnd::Opens, bound),
+            Ok(()),
+            "a far end that answers the handshake opens"
+        );
+        assert_eq!(
+            a_client_dials_a_far_end_that(FarEnd::Refuses, bound),
+            Err(OpenError::HandshakeFailed(HandshakeFailure::Unexpected))
+        );
+    }
+
+    /// A dial whose far end lets the link go before it answers is a handshake whose link was
+    /// lost. Turned red by `Dialer::open_unbounded`'s `Handshake::LinkLost` arm folded into
+    /// `DriveFailed` again.
+    #[test]
+    fn a_dial_whose_far_end_lets_the_link_go_is_a_lost_handshake() {
+        let bound = wz_runtime_tokio::session_open::OPEN_TIMEOUT;
+        assert_eq!(
+            a_client_dials_a_far_end_that(FarEnd::Opens, bound),
+            Ok(()),
+            "a far end that answers the handshake opens"
+        );
+        assert_eq!(
+            a_client_dials_a_far_end_that(FarEnd::HangsUp, bound),
+            Err(OpenError::HandshakeFailed(HandshakeFailure::LinkLost))
+        );
+    }
+
+    /// A dial whose far end holds the link and answers nothing is a handshake out of time once
+    /// the open's bound runs out, the dial itself having opened. Turned red by the bound's end
+    /// after the dial read as `DriveFailed` or as a link that did not open
+    /// (`Dialer::open_with`), or by the handshake's own bound folded into `DriveFailed`.
+    #[test]
+    fn a_dial_the_far_end_leaves_unanswered_is_a_handshake_out_of_time() {
+        let bound = Duration::from_millis(300);
+        assert_eq!(
+            a_client_dials_a_far_end_that(FarEnd::Opens, bound),
+            Ok(()),
+            "a far end that answers the handshake opens within the same bound"
+        );
+        assert_eq!(
+            a_client_dials_a_far_end_that(FarEnd::IsSilent, bound),
+            Err(OpenError::HandshakeFailed(HandshakeFailure::TimedOut))
         );
     }
 
