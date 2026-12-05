@@ -10,7 +10,7 @@
 //! layout and has room for neither, so the facts are read beside it, through the session, and
 //! written into a struct the program sized (`crate::sized`).
 //!
-//! Each is read as it stands when it is asked (`SessionEngine::face_link_facts_at`); nothing is
+//! Each is read as it stands when it is asked (`wz_capi_port::SessionApi::face_link_facts_at`); nothing is
 //! sent and nothing waits.
 
 use crate::connectivity::{each_link_facts, facts_of_link, z_loaned_link_t};

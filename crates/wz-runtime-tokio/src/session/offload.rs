@@ -46,229 +46,38 @@
 //!   it is for a buffered subscriber, and no sample is lost. A sample longer than the whole lane
 //!   would wait for ever, so it is refused under either answer.
 
-use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::Notify;
-use wz_session_core::caps;
-use wz_session_core::delivery_lane::{DeliveryLane, Next, Overload, Refusal, Stats};
+pub use wz_session_core::delivery_lane::copied::CopiedStats as OffloadStats;
+use wz_session_core::delivery_lane::copied::{Admission, CopiedLane, LaneSample, SampleMeta};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::policy::SubscriberOverload;
-use wz_session_core::reliability::Reliability;
-use wz_session_core::sample::{QosLevel, SourceInfo, TimestampHint};
-use wz_session_core::sample_kind::SampleKind;
 use wz_session_core::sink::SampleRef;
 
 use super::buffered::{BufferedDrain, BufferedWork, RegisteredDrain};
 use super::*;
 use crate::sync::PlainMutex;
 
-/// The bookkeeping of one lane: as many event slots as the build sizes, of which it admits the
-/// `DELIVERY_LANE_EVENTS` the limits it is built with state.
-type Lane = DeliveryLane<{ caps::DELIVERY_LANE_EVENTS }>;
-
-/// What a lane keeps of a sample besides its bytes: the lengths that cut the bytes back into their
-/// four parts, and the fields of the view that are not bytes.
-struct Meta {
-    key: usize,
-    payload: usize,
-    attachment: Option<usize>,
-    schema: Option<usize>,
-    kind: SampleKind,
-    reliability: Reliability,
-    qos: Option<QosLevel>,
-    timestamp: Option<TimestampHint>,
-    encoding_id: Option<u32>,
-    source_info: Option<SourceInfo>,
-}
-
-/// A sample the lane had no room for under `block`: its four parts in one buffer, cut by the lengths
-/// in its record, waiting outside the lane for the drain to admit it.
-struct Held {
-    bytes: Vec<u8>,
-    meta: Meta,
-}
-
-struct State {
-    lane: Lane,
-    /// The bytes of the waiting samples, the lane's ring.
-    area: Vec<u8>,
-    /// The record of each waiting sample, at the event slot the lane gave it.
-    meta: Vec<Option<Meta>>,
-    /// Samples held for room under `block`, oldest first. Bounded by what one dispatch delivers:
-    /// while the drain awaits room the loop is not polling, so nothing more arrives.
-    held: VecDeque<Held>,
-    dropped_best_effort: usize,
-    dropped_reliable: usize,
-}
-
-/// The lane of one offloaded subscription and what wakes its consumer.
+/// The lane of one offloaded subscription and what wakes its consumer. What the lane admits,
+/// holds, refuses and takes out is the session core's ([`CopiedLane`]), as every engine's
+/// offloaded subscription runs it; this host holds it under its lock and wakes a task.
 pub struct OffloadLane {
-    state: PlainMutex<State>,
+    lane: PlainMutex<CopiedLane>,
     /// Wakes the consumer: a sample is published, or the lane is stopping.
     wake: Notify,
     /// Wakes the drain: the consumer finished a sample, so a held one may now fit.
     room: Notify,
 }
 
-/// A snapshot of an offloaded subscription's lane.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct OffloadStats {
-    /// What waits, against what bound, and what was refused by reason.
-    pub lane: Stats,
-    /// Samples held outside the lane under `block`, waiting for room: delayed and not lost.
-    pub held: usize,
-    /// Samples sent best-effort that a full lane refused: lost, as that reliability allows.
-    pub dropped_best_effort: usize,
-    /// Samples sent RELIABLY that a full lane refused: lost although the sender asked for more, so
-    /// an overload a deployment wants to see.
-    pub dropped_reliable: usize,
-}
-
-/// A view's parts and what is not bytes, taken once, so the direct path and the held one write the
-/// same thing.
-struct Captured<'a> {
-    slices: [Option<&'a [u8]>; 4],
-    total: usize,
-    meta: Meta,
-}
-
-impl<'a> Captured<'a> {
-    fn of(record: &SampleRef<'a>) -> Self {
-        let record = *record;
-        let key = record.keyexpr.as_bytes();
-        let schema = record.encoding.and_then(|(_, schema)| schema);
-        let slices = [Some(key), Some(record.payload), record.attachment, schema];
-        Self {
-            total: slices.iter().flatten().map(|part| part.len()).sum(),
-            meta: Meta {
-                key: key.len(),
-                payload: record.payload.len(),
-                attachment: record.attachment.map(<[u8]>::len),
-                schema: schema.map(<[u8]>::len),
-                kind: record.kind,
-                reliability: record.reliability,
-                qos: record.qos,
-                timestamp: record
-                    .timestamp
-                    .and_then(|(time, id)| TimestampHint::new(time, id)),
-                encoding_id: record.encoding.map(|(packed_id, _)| packed_id),
-                source_info: record.source_info.cloned(),
-            },
-            slices,
-        }
-    }
-
-    /// The sample in one buffer, to hold it outside the lane.
-    fn held(self) -> Held {
-        let mut bytes = Vec::with_capacity(self.total);
-        for part in self.slices.into_iter().flatten() {
-            bytes.extend_from_slice(part);
-        }
-        Held {
-            bytes,
-            meta: self.meta,
-        }
-    }
-}
-
-/// What the sink did with a sample.
-enum Admission {
-    Admitted,
-    Held,
-    Refused,
-}
-
-impl State {
-    /// Write a sample into the lane, or say it was refused. The parts are cut by `meta`.
-    fn write(
-        &mut self,
-        parts: [Option<&[u8]>; 4],
-        total: usize,
-        meta: Meta,
-    ) -> Result<(), Refusal> {
-        let reservation = self.lane.reserve(total)?;
-        let (index, mut at) = (reservation.index(), reservation.offset());
-        for part in parts.into_iter().flatten() {
-            self.area[at..at + part.len()].copy_from_slice(part);
-            at += part.len();
-        }
-        self.meta[index] = Some(meta);
-        // One callback: this sink is one subscription's. A refusal here can only be the callback
-        // budget, which is larger than the event bound on this host.
-        if let Err(why) = self.lane.publish(reservation, 1) {
-            self.meta[index] = None;
-            return Err(why);
-        }
-        Ok(())
-    }
-
-    /// Write a held sample, which `fits` said the lane has room for.
-    fn write_held(&mut self, held: Held) -> Result<(), Refusal> {
-        let Held { bytes, meta } = held;
-        let total = bytes.len();
-        let rest = bytes.as_slice();
-        let (key, rest) = rest.split_at(meta.key);
-        let (payload, rest) = rest.split_at(meta.payload);
-        let (attachment, rest) = match meta.attachment {
-            Some(len) => {
-                let (attachment, rest) = rest.split_at(len);
-                (Some(attachment), rest)
-            }
-            None => (None, rest),
-        };
-        let schema = meta.schema.map(|len| &rest[..len]);
-        self.write([Some(key), Some(payload), attachment, schema], total, meta)
-    }
-
-    /// Make room for a sample of `bytes` bytes by taking out the newest samples already queued,
-    /// as `keep-latest` does where `block` waits and `reject` refuses. Each one taken is lost to
-    /// the lane and counted by how it was sent, as a refusal is. It stops when the sample fits, or
-    /// when what is left is the head, which the consumer may be running. A sample that could never
-    /// fit takes nothing out: it is refused whatever the lane holds.
-    fn make_room(&mut self, bytes: usize) {
-        if !self.lane.can_ever_fit(bytes) {
-            return;
-        }
-        while matches!(
-            self.lane.fits(bytes),
-            Err(Refusal::EventsFull | Refusal::BytesFull)
-        ) {
-            let Some(index) = self.lane.evict_latest() else {
-                return;
-            };
-            if let Some(taken) = self.meta[index].take() {
-                self.lose(taken.reliability);
-            }
-        }
-    }
-
-    /// A sample was lost to the lane: count it by how it was sent.
-    fn lose(&mut self, reliability: Reliability) {
-        match Overload::of(reliability) {
-            Overload::Drop => self.dropped_best_effort += 1,
-            Overload::LocalResourceLimit => self.dropped_reliable += 1,
-        }
-    }
-}
-
 impl OffloadLane {
     /// A lane held to the delivery-lane limits of `limits`, the snapshot of the session (or of
     /// the sessions) that feed it.
     fn new(limits: &SessionLimits) -> Self {
-        let lane = Lane::with_limits(limits);
-        let bytes = lane.stats().byte_capacity;
         Self {
-            state: PlainMutex::new(State {
-                lane,
-                area: vec![0; bytes],
-                meta: (0..Lane::SLOTS).map(|_| None).collect(),
-                held: VecDeque::new(),
-                dropped_best_effort: 0,
-                dropped_reliable: 0,
-            }),
+            lane: PlainMutex::new(CopiedLane::new(limits)),
             wake: Notify::new(),
             room: Notify::new(),
         }
@@ -276,40 +85,11 @@ impl OffloadLane {
 
     /// Copy `view` in and wake the consumer, or count why it was refused. Runs on the drive loop,
     /// under the observer lock, so it takes the lane's lock for the length of one copy and nothing
-    /// else.
+    /// else. A sample held under `block` is admitted by the drain, which the loop awaits once it
+    /// has released the observer lock.
     fn admit(&self, view: &SampleRef<'_>, overload: SubscriberOverload) {
-        let captured = Captured::of(view);
-        let reliability = captured.meta.reliability;
-        let admission = self.state.with(|state| {
-            // Under `block`, a sample the lane has no room for waits outside it, and so does every
-            // sample behind it, so that nothing overtakes it. One that could never fit, however
-            // empty the lane, is refused: waiting for it would never end.
-            if overload == SubscriberOverload::Block && state.lane.can_ever_fit(captured.total) {
-                let no_room = matches!(
-                    state.lane.fits(captured.total),
-                    Err(Refusal::EventsFull | Refusal::BytesFull)
-                );
-                if no_room || !state.held.is_empty() {
-                    state.held.push_back(captured.held());
-                    return Admission::Held;
-                }
-            }
-            if overload == SubscriberOverload::KeepLatest {
-                state.make_room(captured.total);
-            }
-            // `write` reserves, and a reservation that is refused counts the reason.
-            match state.write(captured.slices, captured.total, captured.meta) {
-                Ok(()) => Admission::Admitted,
-                Err(_) => {
-                    state.lose(reliability);
-                    Admission::Refused
-                }
-            }
-        });
-        match admission {
-            Admission::Admitted => self.wake.notify_one(),
-            // The drain, which the loop awaits once it has released the observer lock, admits it.
-            Admission::Held | Admission::Refused => {}
+        if self.lane.with(|lane| lane.admit(view, overload)) == Admission::Admitted {
+            self.wake.notify_one();
         }
     }
 
@@ -322,132 +102,49 @@ impl OffloadLane {
     /// taken nothing.
     async fn drain_held(&self) {
         loop {
-            let (empty, stopping, admitted) = self.state.with(|state| {
-                let mut admitted = false;
-                while let Some(front) = state.held.front() {
-                    if state.lane.fits(front.bytes.len()).is_err() {
-                        break;
-                    }
-                    let held = state.held.pop_front().expect("front was there");
-                    let reliability = held.meta.reliability;
-                    match state.write_held(held) {
-                        Ok(()) => admitted = true,
-                        Err(_) => state.lose(reliability),
-                    }
-                }
-                (state.held.is_empty(), state.lane.is_stopping(), admitted)
-            });
+            let (admitted, holds, stopping) = self
+                .lane
+                .with(|lane| (lane.admit_held(), lane.holds(), lane.is_stopping()));
             if admitted {
                 self.wake.notify_one();
             }
-            if empty {
+            if !holds {
                 return;
             }
             if stopping {
-                self.state.with(|state| {
-                    while let Some(held) = state.held.pop_front() {
-                        state.lose(held.meta.reliability);
-                    }
-                });
+                self.lane.with(CopiedLane::lose_held);
                 return;
             }
             self.room.notified().await;
         }
     }
 
-    /// The sample at the head of the lane, copied out into `scratch` and its record: `None` when no
+    /// The sample at the head of the lane, copied out into `scratch`, and its record: `None` when no
     /// published sample is at the head.
-    fn take_head(&self, scratch: &mut Vec<u8>) -> Option<Meta> {
-        self.state.with(|state| {
-            let Next::Ready(head) = state.lane.front() else {
-                return None;
-            };
-            scratch.clear();
-            scratch.extend_from_slice(&state.area[head.offset..head.offset + head.bytes]);
-            state.meta[head.index].take()
-        })
+    fn take_head(&self, scratch: &mut Vec<u8>) -> Option<SampleMeta> {
+        self.lane.with(|lane| lane.take_head(scratch))
     }
 
     /// The callback for the head sample has run: its charges come back.
     fn complete(&self) {
-        self.state.with(|state| {
-            let _ = state.lane.complete();
-        });
+        self.lane.with(CopiedLane::complete);
         // A sample that was held for room may fit now.
         self.room.notify_one();
     }
 
     fn stop(&self) {
-        self.state.with(|state| state.lane.stop());
+        self.lane.with(CopiedLane::stop);
         self.wake.notify_one();
         self.room.notify_one();
     }
 
     fn is_stopped(&self) -> bool {
-        self.state.with(|state| state.lane.is_stopped())
+        self.lane.with(|lane| lane.is_stopped())
     }
 
     /// A snapshot of the lane.
     pub fn stats(&self) -> OffloadStats {
-        self.state.with(|state| OffloadStats {
-            lane: state.lane.stats(),
-            held: state.held.len(),
-            dropped_best_effort: state.dropped_best_effort,
-            dropped_reliable: state.dropped_reliable,
-        })
-    }
-}
-
-/// The sample a callback is handed: the copy the lane held, cut back into its parts.
-struct LaneSample<'a> {
-    key: &'a str,
-    payload: &'a [u8],
-    attachment: Option<&'a [u8]>,
-    meta: &'a Meta,
-    encoding: Option<(u32, Option<&'a [u8]>)>,
-}
-
-impl<'a> LaneSample<'a> {
-    fn of(bytes: &'a [u8], meta: &'a Meta) -> Self {
-        let (key, rest) = bytes.split_at(meta.key);
-        let (payload, rest) = rest.split_at(meta.payload);
-        let (attachment, rest) = match meta.attachment {
-            Some(len) => {
-                let (attachment, rest) = rest.split_at(len);
-                (Some(attachment), rest)
-            }
-            None => (None, rest),
-        };
-        let schema = meta.schema.map(|len| &rest[..len]);
-        Self {
-            // The bytes were a `&str` when they went in, so they are text.
-            key: std::str::from_utf8(key).unwrap_or(""),
-            payload,
-            attachment,
-            meta,
-            encoding: meta.encoding_id.map(|packed_id| (packed_id, schema)),
-        }
-    }
-
-    /// The sample as the record a callback is handed, every part read where the lane holds it.
-    fn record(&self) -> SampleRef<'_> {
-        SampleRef {
-            qos: self.meta.qos,
-            attachment: self.attachment,
-            timestamp: self
-                .meta
-                .timestamp
-                .as_ref()
-                .map(|hint| (hint.time, hint.zid.as_slice())),
-            encoding: self.encoding,
-            source_info: self.meta.source_info.as_ref(),
-            ..SampleRef::new(
-                self.key,
-                self.payload,
-                self.meta.kind,
-                self.meta.reliability,
-            )
-        }
+        self.lane.with(|lane| lane.stats())
     }
 }
 
@@ -736,100 +433,25 @@ mod detached_tests {
     use std::sync::mpsc;
     use std::thread::ThreadId;
     use std::time::{Duration, Instant};
+    use wz_session_core::caps;
     use wz_session_core::limit_binding::Quota;
-    use wz_session_core::sample::EncodingHint;
+    use wz_session_core::reliability::Reliability;
+    use wz_session_core::sample_kind::SampleKind;
 
     type Seen = Arc<Mutex<Vec<(u16, ThreadId)>>>;
 
     /// What a lane holds under the build's limits: a sample in each of its slots.
-    const EVENTS: usize = Lane::SLOTS;
+    const EVENTS: usize = caps::DELIVERY_LANE_EVENTS;
 
-    /// A reliable sample on key `k` whose payload is `n`, little-endian.
-    fn sample_bytes(n: u16) -> ([u8; 3], Meta) {
-        let [lo, hi] = n.to_le_bytes();
-        let meta = Meta {
-            key: 1,
-            payload: 2,
-            attachment: None,
-            schema: None,
-            kind: SampleKind::Put,
-            reliability: Reliability::Reliable,
-            qos: None,
-            timestamp: None,
-            encoding_id: None,
-            source_info: None,
-        };
-        ([b'k', lo, hi], meta)
-    }
-
-    /// A sample goes into the lane with every part it holds and comes out of it the same: the key,
-    /// the payload, the attachment, the encoding with its schema, the timestamp, the source and the
-    /// fixed parts.
-    #[test]
-    fn a_held_sample_comes_back_with_every_part_it_went_in_with() {
-        let source = SourceInfo::new(&[0x33; 4], 5, 6);
-        let sample = crate::sample::Sample::new_put("demo/k", b"value".to_vec())
-            .with_timestamp(TimestampHint::new(0x1234, &[0x11, 0x22]).expect("a short id"))
-            .with_encoding(EncodingHint {
-                packed_id: 7,
-                schema: Some(b"schema".to_vec()),
-            })
-            .with_attachment(b"meta".to_vec())
-            .with_source_info(source.clone())
-            .with_qos(QosLevel::DEFAULT);
-
-        let Held { bytes, meta } = Captured::of(&sample.record()).held();
-        let back = LaneSample::of(&bytes, &meta);
-
-        assert_eq!(back.record().keyexpr, "demo/k");
-        assert_eq!(back.record().payload, b"value");
-        assert_eq!(back.record().attachment, Some(&b"meta"[..]));
-        assert_eq!(back.record().encoding, Some((7, Some(&b"schema"[..]))));
-        assert_eq!(back.record().timestamp, Some((0x1234, &[0x11, 0x22][..])));
-        assert_eq!(back.record().source_info, Some(&source));
-        assert_eq!(back.record().kind, SampleKind::Put);
-        assert_eq!(back.record().reliability, Reliability::Reliable);
-        assert_eq!(back.record().qos, Some(QosLevel::DEFAULT));
-    }
-
-    /// A sample that holds its timestamp and its encoding only where they lie, with no hint built
-    /// over them, goes into the lane with both.
-    #[test]
-    fn a_held_sample_keeps_the_timestamp_and_encoding_it_holds_only_as_parts() {
-        let mut sample = SampleRef::new("demo/k", b"v", SampleKind::Put, Reliability::BestEffort);
-        sample.timestamp = Some((0x42, &[0x0a, 0x0b, 0x0c][..]));
-        sample.encoding = Some((9, None));
-
-        let Held { bytes, meta } = Captured::of(&sample).held();
-        let back = LaneSample::of(&bytes, &meta);
-
-        assert_eq!(
-            back.record().timestamp,
-            Some((0x42, &[0x0a, 0x0b, 0x0c][..]))
-        );
-        assert_eq!(back.record().encoding, Some((9, None)));
-        assert_eq!(back.record().reliability, Reliability::BestEffort);
-    }
-
-    /// A Del with nothing but its key goes in and comes out as one.
-    #[test]
-    fn a_held_del_carries_no_optional_part() {
-        let sample = crate::sample::Sample::new_del("demo/k");
-
-        let Held { bytes, meta } = Captured::of(&sample.record()).held();
-        let back = LaneSample::of(&bytes, &meta);
-
-        assert_eq!(back.record().kind, SampleKind::Del);
-        assert!(back.record().payload.is_empty());
-        assert_eq!(back.record().attachment, None);
-        assert_eq!(back.record().encoding, None);
-        assert_eq!(back.record().timestamp, None);
-        assert_eq!(back.record().source_info, None);
-    }
-
+    /// Admit a reliable sample on key `k` whose payload is `n`, little-endian.
     fn admit_n(feed: &OffloadFeed, n: u16) {
-        let (bytes, meta) = sample_bytes(n);
-        feed.admit(&LaneSample::of(&bytes, &meta).record());
+        let payload = n.to_le_bytes();
+        feed.admit(&SampleRef::new(
+            "k",
+            &payload,
+            SampleKind::Put,
+            Reliability::Reliable,
+        ));
     }
 
     fn runtime() -> tokio::runtime::Runtime {

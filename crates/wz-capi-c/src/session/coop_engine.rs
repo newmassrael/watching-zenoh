@@ -13,7 +13,7 @@
 use wz_capi_coop::arena::ArenaRefused;
 use wz_capi_coop::open_plan::{CoopBuild, CoopChoices, PlanNotOpened, PlannedOpen};
 use wz_capi_coop::{ComposedLinks, CoopDrive, CoopEngine, OpenError};
-use wz_capi_port::SessionEngine;
+use wz_capi_port::SessionApi;
 use wz_open_plan::open_plan::OpenRefusal;
 use wz_open_plan::session_defaults::SessionDefaults;
 use wz_session_core::publish_options::PublishOptions;
@@ -130,7 +130,7 @@ pub(crate) fn link_schemes() -> &'static [&'static str] {
 /// The links a session of this ABI reads, as the engine composes the host's.
 type Links = <host::Counted as ComposedLinks>::Closed;
 
-/// The engine a session's doors reach it through, as the port's `SessionEngine`: the cooperative
+/// The engine a session's doors reach it through, as the port's `SessionApi`: the cooperative
 /// engine itself, each call to it resolved when the build is made, so no table of its functions is
 /// made and the operations the build never calls are not linked.
 pub(crate) type Engine = CoopEngine<Links, SessionClock>;
@@ -163,8 +163,12 @@ pub(crate) struct SessionHandle {
     defaults: SessionDefaults,
     /// The policies the session runs under, as its open resolved them, which the engine was
     /// opened with and holds fixed: what a door admits a statement a policy governs by.
-    #[cfg(feature = "switch-doors")]
+    #[cfg(any(feature = "switch-doors", feature = "rx-callback-offload"))]
     policy: wz_session_core::policy::SessionPolicy,
+    /// The limits the session runs under, as its open resolved them: what an entity declared on
+    /// the session takes its own limits from.
+    #[cfg(feature = "rx-callback-offload")]
+    limits: wz_session_core::limits::SessionLimits,
 }
 
 impl SessionHandle {
@@ -192,9 +196,16 @@ impl SessionHandle {
 
     /// The policies the session runs under, as its open resolved them: what a door admits a
     /// statement a policy governs by, as the tokio engine's session answers it.
-    #[cfg(feature = "switch-doors")]
+    #[cfg(any(feature = "switch-doors", feature = "rx-callback-offload"))]
     pub(crate) fn session_policy(&self) -> &wz_session_core::policy::SessionPolicy {
         &self.policy
+    }
+
+    /// The limits the session runs under, as its open resolved them, as the tokio engine's session
+    /// answers them: an offloaded subscriber's lane is held to them.
+    #[cfg(feature = "rx-callback-offload")]
+    pub(crate) fn session_limits(&self) -> &wz_session_core::limits::SessionLimits {
+        &self.limits
     }
 
     /// The identity the session announces, as the 16 bytes of `z_id_t`.
@@ -215,13 +226,13 @@ impl SessionHandle {
     pub(crate) fn message_reading(
         &self,
     ) -> Option<wz_session_core::resource_snapshot::BuildMessageReading> {
-        SessionEngine::message_reading(self.engine_ref())
+        wz_capi_port::SessionApi::message_reading(self.engine_ref())
     }
 
     /// The next time off the session's node clock, read with no stamping policy applied: `None`
     /// where the session's role does not stamp.
     pub(crate) fn node_timestamp(&self) -> Option<wz_session_core::sample::TimestampHint> {
-        SessionEngine::node_timestamp(self.engine_ref())
+        wz_capi_port::SessionApi::node_timestamp(self.engine_ref())
     }
 
     /// The id and the announced role of every established peer, the role in its 2-bit wire form
@@ -342,6 +353,8 @@ fn open_config(cfg: Box<ConfigState>) -> Result<SessionHandle, NotOpened> {
     let time_base = cfg.time_base.clone();
     drop(cfg);
     plan.admit_process_limits().map_err(NotOpened::Read)?;
+    #[cfg(feature = "rx-callback-offload")]
+    let limits = plan.session_limits;
     // The program's word that its time moved on, which ends a read's wait beside the session's
     // links; none for a session on the host's clock, which moves by itself. Its room is set aside
     // here, so a heap that refuses it refuses the open.
@@ -376,7 +389,7 @@ fn open_config(cfg: Box<ConfigState>) -> Result<SessionHandle, NotOpened> {
     let key_ids = wz_capi_coop::OpenKeyIds::new(defaults.key_ids.clone());
     #[cfg(not(feature = "shared-key-ids"))]
     let key_ids = wz_capi_coop::OpenKeyIds::none();
-    #[cfg(feature = "switch-doors")]
+    #[cfg(any(feature = "switch-doors", feature = "rx-callback-offload"))]
     let opened_policy = policy;
     let engine = CoopEngine::open_with_key_ids(
         host::links(),
@@ -394,8 +407,10 @@ fn open_config(cfg: Box<ConfigState>) -> Result<SessionHandle, NotOpened> {
     Ok(SessionHandle {
         drive,
         defaults,
-        #[cfg(feature = "switch-doors")]
+        #[cfg(any(feature = "switch-doors", feature = "rx-callback-offload"))]
         policy: opened_policy,
+        #[cfg(feature = "rx-callback-offload")]
+        limits,
     })
 }
 
@@ -1165,6 +1180,175 @@ mod tests {
                 crate::sub::z_undeclare_subscriber(
                     (&mut at_peer as *mut crate::abi::z_owned_subscriber_t)
                         .cast::<z_moved_subscriber_t>()
+                ),
+                Z_OK
+            );
+            z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
+    /// What an offloaded subscriber's callback saw, the gate its first call waits at, and how many
+    /// times its C `drop(context)` ran.
+    #[cfg(feature = "rx-callback-offload")]
+    #[derive(Default)]
+    struct Blocking {
+        heard: Heard,
+        released: std::sync::atomic::AtomicBool,
+        drops: std::sync::atomic::AtomicUsize,
+    }
+
+    #[cfg(feature = "rx-callback-offload")]
+    unsafe extern "C" fn block_on_first(
+        sample: *const crate::abi::z_loaned_sample_t,
+        context: *mut std::ffi::c_void,
+    ) {
+        use std::sync::atomic::Ordering;
+        // SAFETY: the context is a leaked `Blocking` of the test's; the sample is the door's, live
+        // for this call.
+        unsafe {
+            let blocking = &*(context as *const Blocking);
+            hear(sample, (&blocking.heard as *const Heard).cast_mut().cast());
+            if blocking.heard.samples.load(Ordering::SeqCst) == 1 {
+                let stall = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                while !blocking.released.load(Ordering::SeqCst) && std::time::Instant::now() < stall
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "rx-callback-offload")]
+    unsafe extern "C" fn count_blocking_drop(context: *mut std::ffi::c_void) {
+        // SAFETY: the context is a leaked `Blocking` of the test's.
+        unsafe { &*(context as *const Blocking) }
+            .drops
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// An offloaded subscriber whose callback is busy holds up its own lane and nothing else: while
+    /// it blocks on its first sample, the session's read task goes on, and a plain subscriber of
+    /// the same session hears the client's puts on another key. Undeclaring the offloaded one waits
+    /// for its thread, so its C `drop(context)` has run when the undeclare returns. Turned red by an
+    /// offloaded callback run on the read task (the plain subscriber hears nothing while it blocks)
+    /// and by an undeclare that leaves the thread running.
+    #[cfg(feature = "rx-callback-offload")]
+    #[test]
+    fn an_offloaded_callback_that_blocks_holds_up_nothing_but_its_own_lane() {
+        use std::sync::atomic::Ordering;
+
+        use crate::abi::{
+            z_moved_bytes_t, z_moved_closure_sample_t, z_moved_session_t, z_moved_subscriber_t,
+            z_owned_closure_sample_t, z_owned_subscriber_t, z_view_keyexpr_t,
+        };
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use crate::offload::{
+            wz_capi_c_declare_subscriber_offloaded, wz_capi_c_offload_options_t,
+            WZ_CAPI_C_OVERLOAD_REJECT,
+        };
+
+        let endpoint = format!(
+            "[\"tcp/127.0.0.1:{}\"]",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        let blocking: &'static Blocking = Box::leak(Box::default());
+        let to_plain: &'static Heard = Box::leak(Box::default());
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint.clone()),
+            ]);
+            assert_eq!(code, Z_OK, "the peer listens");
+            let (code, mut client) = open_stating(&[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint),
+            ]);
+            assert_eq!(code, Z_OK, "the client reaches the peer");
+
+            let (slow_key, plain_key) = (
+                CString::new("wz/coop/offload/slow").unwrap(),
+                CString::new("wz/coop/offload/plain").unwrap(),
+            );
+            let mut slow_view: z_view_keyexpr_t = std::mem::zeroed();
+            let mut plain_view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(
+                z_view_keyexpr_from_str(&mut slow_view, slow_key.as_ptr()),
+                Z_OK
+            );
+            assert_eq!(
+                z_view_keyexpr_from_str(&mut plain_view, plain_key.as_ptr()),
+                Z_OK
+            );
+            let (slow, plain) = (
+                z_view_keyexpr_loan(&slow_view),
+                z_view_keyexpr_loan(&plain_view),
+            );
+
+            let mut closure: z_owned_closure_sample_t = std::mem::zeroed();
+            crate::sub::z_closure_sample(
+                &mut closure,
+                Some(block_on_first),
+                Some(count_blocking_drop),
+                (blocking as *const Blocking).cast_mut().cast(),
+            );
+            let mut offloaded: z_owned_subscriber_t = std::mem::zeroed();
+            let reject = wz_capi_c_offload_options_t {
+                overload: WZ_CAPI_C_OVERLOAD_REJECT,
+            };
+            assert_eq!(
+                wz_capi_c_declare_subscriber_offloaded(
+                    z_session_loan(&peer),
+                    &mut offloaded,
+                    slow,
+                    (&mut closure as *mut z_owned_closure_sample_t)
+                        .cast::<z_moved_closure_sample_t>(),
+                    std::ptr::null_mut(),
+                    &reject,
+                ),
+                Z_OK
+            );
+            let mut at_plain = subscribe(&peer, plain, to_plain);
+            let put = |key| {
+                let mut payload = payload_of(3);
+                crate::put::z_put(
+                    z_session_loan(&client),
+                    key,
+                    (&mut payload as *mut crate::abi::z_owned_bytes_t).cast::<z_moved_bytes_t>(),
+                    std::ptr::null_mut(),
+                )
+            };
+
+            assert!(
+                send_until_heard(&blocking.heard, || put(slow)),
+                "the offloaded callback took the client's put"
+            );
+            assert!(
+                send_until_heard(to_plain, || put(plain)),
+                "the plain subscriber heard while the offloaded callback blocked"
+            );
+            assert_eq!(
+                blocking.heard.samples.load(Ordering::SeqCst),
+                1,
+                "the offloaded callback is still on its first sample"
+            );
+
+            blocking.released.store(true, Ordering::SeqCst);
+            assert_eq!(
+                crate::sub::z_undeclare_subscriber(
+                    (&mut offloaded as *mut z_owned_subscriber_t).cast::<z_moved_subscriber_t>()
+                ),
+                Z_OK
+            );
+            assert_eq!(
+                blocking.drops.load(Ordering::SeqCst),
+                1,
+                "the undeclare waited for the thread, which dropped the callback"
+            );
+            assert_eq!(
+                crate::sub::z_undeclare_subscriber(
+                    (&mut at_plain as *mut z_owned_subscriber_t).cast::<z_moved_subscriber_t>()
                 ),
                 Z_OK
             );
@@ -2748,7 +2932,7 @@ mod tests {
             // SAFETY: a live session of the test's.
             let handle = unsafe { crate::session::session_handle(z_session_loan(session)) }
                 .expect("an open session");
-            SessionEngine::now_ms(handle.engine_ref())
+            SessionApi::now_ms(handle.engine_ref())
         };
         let peer_entries = || {
             [

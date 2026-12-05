@@ -109,7 +109,7 @@ pub(crate) struct Filtered {
 
 /// Declare an entity's key `keyexpr` (`existing` when the caller's key is that declaration
 /// already), its id and its write filter on `plane`, by one request to the engine
-/// ([`wz_capi_port::SessionEngine::declare_filtered`]), the filter's record keeping `schema`, the
+/// ([`wz_capi_port::SessionApi::declare_filtered`]), the filter's record keeping `schema`, the
 /// schema of the entity's encoding; then the loan of its key and its id written in the filter's
 /// row's own words, which are all its handle reads them by. An engine whose record lends no key,
 /// or whose row lends no words, refuses the entity, its filter undeclared, with `Z_ERR_GENERIC`;

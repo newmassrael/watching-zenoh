@@ -8,12 +8,13 @@
 
 use wz_router_core::router_engine::RouterEngine;
 
-use crate::accept_loop::{DialIntent, DialIntentOrigin, DialIntentSender};
+use crate::accept_loop::{DialIntent, DialIntentOrigin, DialIntentReceiver, DialIntentSender};
 use crate::sync::PlainLocks;
 
 impl RouterEngine for PlainLocks {
     type Wake = tokio::sync::Notify;
     type DialQueue = DialIntentSender;
+    type DialDrain = DialIntentReceiver;
     type OffloadRefused = std::io::Error;
     #[cfg(feature = "router-multicast-faces")]
     type GroupTx = crate::multicast_pipeline::MulticastTxProducer;
@@ -49,6 +50,12 @@ impl RouterEngine for PlainLocks {
         relay: &wz_router_core::shm_relay::ShmRelay<Self>,
     ) -> &dyn wz_session_core::extshm::ShmRelayHolds {
         relay
+    }
+
+    /// Unbounded: the router names a node off a flood it is ingesting and cannot wait for the
+    /// accept loop to drain.
+    fn dial_queue() -> (DialIntentSender, DialIntentReceiver) {
+        tokio::sync::mpsc::unbounded_channel()
     }
 
     fn wake_new() -> tokio::sync::Notify {

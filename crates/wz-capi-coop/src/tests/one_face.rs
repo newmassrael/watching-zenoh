@@ -14,7 +14,7 @@
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 
-use wz_capi_port::{Refusal, SessionEngine, SubscriberSink, WireKey};
+use wz_capi_port::{Refusal, SessionApi, SubscriberSink, WireKey};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
 use wz_session_core::locality::Locality;

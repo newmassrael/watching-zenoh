@@ -1087,7 +1087,7 @@ impl HeldPlaces {
     }
 
     /// These places, with a place of `layout` for the one value of the ABI's the engine keeps for
-    /// its life ([`wz_capi_port::SessionEngine::keep_abi_value`]). A `const fn`, as
+    /// its life ([`wz_capi_port::SessionApi::keep_abi_value`]). A `const fn`, as
     /// [`Self::with_entity`].
     pub const fn with_abi_value(mut self, layout: Layout) -> Self {
         self.abi_value = Some(layout);

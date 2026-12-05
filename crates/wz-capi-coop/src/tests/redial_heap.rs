@@ -325,7 +325,6 @@ enum Watching {
 /// dial after the loss is refused at once, so what is counted is the loss and its telling.
 #[cfg(feature = "connectivity")]
 fn a_loss_counted(seed: u64, watching: Watching) -> (u64, usize) {
-    use wz_capi_port::SessionEngine;
     use wz_session_core::face::{
         FaceEventKind, FaceEventSink, FaceRowSink, FaceSnapshot, NumberedRow,
     };
@@ -337,7 +336,7 @@ fn a_loss_counted(seed: u64, watching: Watching) -> (u64, usize) {
     let into = downs.clone();
     let watched = match watching {
         Watching::Nothing => Ok(0),
-        Watching::Rows => SessionEngine::watch_face_rows(
+        Watching::Rows => wz_capi_port::SessionApi::watch_face_rows(
             &*engine,
             FaceRowSink::of_arc(Arc::new(move |kind: FaceEventKind, _row: &NumberedRow| {
                 if kind == FaceEventKind::Down {
@@ -345,7 +344,7 @@ fn a_loss_counted(seed: u64, watching: Watching) -> (u64, usize) {
                 }
             })),
         ),
-        Watching::Snapshots => SessionEngine::watch_faces(
+        Watching::Snapshots => wz_capi_port::SessionApi::watch_faces(
             &*engine,
             FaceEventSink::of_arc(Arc::new(
                 move |kind: FaceEventKind, _face: &FaceSnapshot| {
@@ -358,14 +357,14 @@ fn a_loss_counted(seed: u64, watching: Watching) -> (u64, usize) {
     };
     assert!(watched.is_ok(), "an open session watches its faces");
     assert!(
-        SessionEngine::face_link_at(&*engine, 0).is_some(),
+        wz_capi_port::SessionApi::face_link_at(&*engine, 0).is_some(),
         "the session stands on a face"
     );
 
     lose(router, &dials);
     let allocations = counted(|| {
         sim.reads_until(&engine, "the face to be lost", || {
-            SessionEngine::face_link_at(&*engine, 0).is_none()
+            wz_capi_port::SessionApi::face_link_at(&*engine, 0).is_none()
         });
     });
     (allocations, downs.load(Ordering::SeqCst))
@@ -413,7 +412,6 @@ fn a_face_lost_is_told_to_a_watcher_of_its_rows_with_nothing_allocated() {
 #[cfg(feature = "connectivity")]
 #[test]
 fn a_change_of_a_session_watched_after_its_open_is_held_and_told_with_nothing_allocated() {
-    use wz_capi_port::SessionEngine;
     use wz_session_core::face::{
         FaceEventKind, FaceLinkRow, FaceRowSink, LentEnd, LinkTexts, NumberedRow, RowEnds,
     };
@@ -434,7 +432,7 @@ fn a_change_of_a_session_watched_after_its_open_is_held_and_told_with_nothing_al
         };
         let watching = counted(|| {
             assert!(
-                SessionEngine::watch_face_rows(&*engine, sink).is_ok(),
+                wz_capi_port::SessionApi::watch_face_rows(&*engine, sink).is_ok(),
                 "an open session watches its faces"
             );
         });
@@ -502,7 +500,7 @@ fn a_change_of_a_session_watched_after_its_open_is_held_and_told_with_nothing_al
 #[cfg(not(feature = "connectivity"))]
 #[test]
 fn a_watch_of_face_rows_without_the_plane_is_refused_with_nothing_allocated() {
-    use wz_capi_port::{Refusal, SessionEngine};
+    use wz_capi_port::Refusal;
     use wz_session_core::face::{FaceEventKind, FaceRowSink, NumberedRow};
 
     each_seed(|seed| {
@@ -513,7 +511,8 @@ fn a_watch_of_face_rows_without_the_plane_is_refused_with_nothing_allocated() {
         let held = Arc::downgrade(&watcher);
         let sink = FaceRowSink::of_arc(watcher);
         let mut answer = None;
-        let watching = counted(|| answer = Some(SessionEngine::watch_face_rows(&*engine, sink)));
+        let watching =
+            counted(|| answer = Some(wz_capi_port::SessionApi::watch_face_rows(&*engine, sink)));
         assert_eq!(answer, Some(Err(Refusal::NotBuilt)));
         assert_eq!(watching, 0, "a refused watch takes nothing of the heap");
         assert!(held.upgrade().is_none(), "the refused sink is let go of");

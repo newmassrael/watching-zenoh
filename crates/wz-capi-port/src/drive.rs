@@ -3,7 +3,7 @@
 
 //! What a C ABI's session handle asks of the engine that runs the session: [`SessionDrive`].
 //!
-//! [`SessionEngine`](crate::SessionEngine) is what declarations and publishes go through, and an
+//! [`SessionApi`](crate::SessionApi) is what declarations and publishes go through, and an
 //! entity keeps it for its life. This is the other half: the session as a C handle holds it —
 //! its identity, its close, and how it is driven. zenoh-pico has two arms here. In the
 //! multi-threaded one a read task drives the session, and the program starts and stops it. In

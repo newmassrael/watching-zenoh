@@ -18,7 +18,7 @@ use wz_capi_port::IdentifiedLoan;
 use wz_capi_port::{
     BatchStep, EntityOrder, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut,
     FilteredWrite, LivelinessSink, MatchId, MatchingSink, Refusal, ReplyCallback, SessionApi,
-    SessionEngine, SubId, SubscriberSink, Tick, TickerId, WireKey,
+    SubId, SubscriberSink, Tick, TickerId, WireKey,
 };
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
@@ -148,7 +148,7 @@ struct Script {
     stopped: Mutex<Vec<TickerId>>,
     /// The holds of the columns that own the jobs started, by job.
     job_holds: Mutex<Vec<(TickerId, Arc<ScriptColumn>)>>,
-    /// The listener rows of the script's subscribers ([`SessionEngine::ext_listeners`]).
+    /// The listener rows of the script's subscribers ([`wz_capi_port::SessionApi::ext_listeners`]).
     ext: ScriptRows,
     /// How many events were recorded each time the engine's let-goes were joined
     /// ([`wz_capi_port::SessionApi::join_let_gos`]), in order.
@@ -797,12 +797,11 @@ impl wz_capi_port::SessionApi for Script {
             }
         }
     }
-}
 
-impl SessionEngine for Script {
     fn session_zid(&self) -> SessionZid {
         ZID.into()
     }
+
     fn now_ms(&self) -> u64 {
         let pause = self.pause_now.lock().unwrap().take();
         if let Some(pause) = pause {
@@ -811,9 +810,11 @@ impl SessionEngine for Script {
         }
         self.now.load(Ordering::SeqCst)
     }
+
     fn next_peer(&self, _from: u64) -> Option<(u64, wz_capi_port::PeerIdentity)> {
         None
     }
+
     fn face_link_at(
         &self,
         _at: usize,
@@ -823,9 +824,15 @@ impl SessionEngine for Script {
     )> {
         None
     }
+
     fn has_router_peer(&self) -> bool {
         false
     }
+
+    fn ext_listeners(&self) -> Option<&wz_session_core::ext_listeners::ExtListenerRows> {
+        Some(&self.ext.0)
+    }
+
     fn admit_declared(
         &self,
         _keyexpr: &str,
@@ -833,6 +840,7 @@ impl SessionEngine for Script {
     ) -> Result<(), Refusal> {
         Ok(())
     }
+
     unsafe fn key_of_loan(
         &self,
         words: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
@@ -844,14 +852,13 @@ impl SessionEngine for Script {
             wz_capi_port::LoanOwner::Filter(_) => wz_capi_port::KeyView::ABSENT,
         }
     }
+
     fn longest_key(&self) -> wz_session_core::limit_binding::Quota {
         wz_session_core::limits::SessionLimits::defaults().max_keyexpr_bytes()
     }
+
     fn acquire_keyexpr(&self, _keyexpr: &str) -> Result<wz_capi_port::KeyHold, Refusal> {
         Err(Refusal::NotBuilt)
-    }
-    fn ext_listeners(&self) -> Option<&wz_session_core::ext_listeners::ExtListenerRows> {
-        Some(&self.ext.0)
     }
 }
 
