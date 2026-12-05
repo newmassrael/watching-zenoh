@@ -2394,7 +2394,9 @@ unsafe impl<T, const N: usize> ZeroEmpty for SpanVec<T, N> {}
 impl<T, const N: usize> SpanVec<T, N> {
     /// The list's first row, from `lend`, its set's handle; none where the set was lent nothing.
     fn first(&self, lend: SetHandle) -> Option<NonNull<T>> {
-        let first = self.span.first(lend.get());
+        // SAFETY: the list's span and its set's handle were written by one walk of the set's
+        // description, which lays the span inside the handle's block, or the handle is none.
+        let first = unsafe { self.span.first(lend.get()) };
         debug_assert!(
             first.is_some() || self.len == 0,
             "a list lent no rows holds a value"
@@ -3121,9 +3123,16 @@ impl Span {
     }
 
     /// The first row, from `handle`, the set's: `None` where the set was lent nothing. The place
-    /// keeps the handle's provenance: it is moved, never made again.
-    pub fn first(self, handle: Option<NonNull<u8>>) -> Option<NonNull<u8>> {
-        handle.and_then(|base| NonNull::new(base.as_ptr().wrapping_add(self.at as usize)))
+    /// keeps the handle's provenance: it is moved, never made again, and never tested for null, as
+    /// a place inside the block the handle starts is none.
+    ///
+    /// # Safety
+    /// Where `handle` is some, the span lies in the block it starts, at most one past its end: as
+    /// the walk that wrote both lays it ([`write_laid_out`], [`lend_seqs`]).
+    pub unsafe fn first(self, handle: Option<NonNull<u8>>) -> Option<NonNull<u8>> {
+        let base = handle?;
+        // SAFETY: the caller's contract: the offset stays inside the handle's block.
+        Some(unsafe { base.add(self.at as usize) })
     }
 }
 
@@ -6475,11 +6484,9 @@ mod tests {
         // goes back below.
         let mut arena = unsafe { Arena::over(base, bytes) };
         let mut set = zeroed::<SpannedSet>();
-        assert_eq!(
-            set.names.first(set.rows),
-            None,
-            "a set of zero bytes is lent nothing"
-        );
+        // SAFETY: the handle is none.
+        let unlent = unsafe { set.names.first(set.rows) };
+        assert_eq!(unlent, None, "a set of zero bytes is lent nothing");
         let at = NonNull::from(&mut set).cast::<u8>();
         let mut lend = TableLender::new(&mut arena);
         // SAFETY: the lines name the handle and the two spans of `set`, which hold no value.
@@ -6492,12 +6499,13 @@ mod tests {
         );
         assert_eq!(set.rows, Some(base), "the handle is the arena's first byte");
         assert_eq!(set.names, Span::new(0, 2).expect("small"));
-        assert_eq!(set.names.first(set.rows), Some(base));
+        // SAFETY: the walk wrote the spans and the handle, the spans inside the handle's block.
+        let (first_names, first_words) =
+            unsafe { (set.names.first(set.rows), set.words.first(set.rows)) };
+        assert_eq!(first_names, Some(base));
         assert_eq!(set.words, Span::new(names, 3).expect("small"));
         assert_eq!(
-            set.words
-                .first(set.rows)
-                .map(|rows| rows.as_ptr() as usize - block as usize),
+            first_words.map(|rows| rows.as_ptr() as usize - block as usize),
             Some(names),
             "the second column's rows follow the first's span"
         );
@@ -6592,7 +6600,8 @@ mod tests {
         if let Ok(past) = usize::try_from(u64::from(u32::MAX) + 1) {
             assert_eq!(Span::new(past, 1), None);
         }
-        assert_eq!(Span::default().first(None), None);
+        // SAFETY: the handle is none.
+        assert_eq!(unsafe { Span::default().first(None) }, None);
         assert_eq!(Span::default().room(), 0);
     }
 
