@@ -9,7 +9,8 @@
 //!   messages a reaped or drained query owes its querier, which are the router core's
 //!   ([`wz_router_core::linkstate_routes`], docs/design/t5-router-on-coop.md, step R2) and are
 //!   named here at the paths the forwarder reads them by;
-//! - the read-only handle to a graph (`NetHandle`, `LinkstateNetView`);
+//! - the read-only handles to a graph (`NetHandle`, `LinkstateNetView`), the router core's, and
+//!   the tokio locks' reading of one;
 //! - the helpers the forwarder reads per message: the interceptor drop charge, the interest
 //!   replies of a CURRENT dump, and the peer identity readers.
 //!
@@ -26,20 +27,6 @@
 //! users need.
 //!
 //! `routing-router-hat`-gated: the cores have no caller without the forwarder.
-
-// The graph handles' (`NetHandle`), gated as they are.
-#[cfg(any(
-    feature = "adminspace-router-linkstate",
-    all(
-        feature = "session-close-ingress",
-        feature = "routing-peer",
-        feature = "routing-accept",
-        feature = "router-connect-reconcile",
-        feature = "transport-link-tcp",
-        feature = "transport-unicast"
-    )
-))]
-use std::sync::Arc;
 
 use wz_session_core::network_message::NetworkMessage;
 
@@ -70,73 +57,24 @@ pub(crate) fn peer_zid_routing<F: FaceIo>(face: &F) -> Option<Zid> {
     crate::peer_identity::zid_of_wire(face.peer_zid())
 }
 
-/// A read-only, `Rc`-backed handle to a link-state graph, exposing ONLY the
-/// adminspace render seam (§5.23 `adminspace-router-linkstate`): the GraphViz
-/// DOT and the `route_successors` enumeration, each zid rendered to the zenoh
-/// `ZenohId` Display hex an admin client expects. Handed to an admin-queryable
-/// handler so it renders LIVE per GET (no per-tick snapshot buffer) WITHOUT
-/// leaking a `borrow_mut` handle that could mutate routing state.
-///
-/// Public as `router_forward::LinkstateNetView`, the one path a host names it by, beside the
-/// forwarder methods that hand it out (`routers_net_view`, `peers_net_view`); it is defined
-/// here, with the graph handle it reads through, and this module is crate-private.
-///
-/// Gated on `adminspace-router-linkstate` because that is what the seam IS —
-/// the render half of the admin linkstate legs, with no other consumer. Left
-/// ungated it goes dead in every build serving no adminspace, and
-/// `pub(crate) fn new` then trips `-D dead-code`; the diagnostic axis found
-/// exactly that while probing an unrelated feature. Making the constructor
-/// `pub` would also have silenced it — `pub` items draw no dead-code warning —
-/// and that is the wrong repair twice: it hides the fact, and it lets a
-/// consumer mint a view over a graph it obtained some other way.
+/// The graph handles are the router core's (`wz_router_core::net_handle`); the tokio locks are
+/// one more holder a graph is read through.
+#[cfg(any(
+    feature = "adminspace-router-linkstate",
+    all(
+        feature = "session-close-ingress",
+        feature = "routing-peer",
+        feature = "routing-accept",
+        feature = "router-connect-reconcile",
+        feature = "transport-link-tcp",
+        feature = "transport-unicast"
+    )
+))]
+pub use wz_router_core::net_handle::NetHandle;
+
+/// Public as `router_forward::LinkstateNetView`, the one path a host names it by.
 #[cfg(feature = "adminspace-router-linkstate")]
-pub struct LinkstateNetView<N = Arc<dyn NetHandle + Send + Sync>>(N);
-
-/// A topology graph, read through whatever holds it: a single-task `Rc<RefCell<_>>`, a
-/// lock, or the router's tables, where the graph is a field of a hat and a handle names the
-/// region. What a view or a node-locator reads a graph through, so that neither knows how it is
-/// held. The method takes a closure and not a guard because a guard would have to name the
-/// holder's lock type.
-///
-/// Declared `pub` in a crate-private module: it is in the signature of public items
-/// (`LinkstateNetView`'s default parameter, `session_lifecycle_open::LinkstateOpener::new`), and
-/// the private-interface check reads a trait's declared visibility. Nothing outside the crate
-/// names it.
-///
-/// Gated as `read_net` is, on the two readers of a graph through a handle: the admin graph view
-/// and the lifecycle open's node locators. A build with neither holds no handle.
-#[cfg(any(
-    feature = "adminspace-router-linkstate",
-    all(
-        feature = "session-close-ingress",
-        feature = "routing-peer",
-        feature = "routing-accept",
-        feature = "router-connect-reconcile",
-        feature = "transport-link-tcp",
-        feature = "transport-unicast"
-    )
-))]
-pub trait NetHandle {
-    /// Run `f` over the graph, holding it for as long as `f` runs.
-    fn with_net(&self, f: &mut dyn FnMut(&LinkstateNetwork));
-}
-
-#[cfg(any(
-    feature = "adminspace-router-linkstate",
-    all(
-        feature = "session-close-ingress",
-        feature = "routing-peer",
-        feature = "routing-accept",
-        feature = "router-connect-reconcile",
-        feature = "transport-link-tcp",
-        feature = "transport-unicast"
-    )
-))]
-impl NetHandle for std::cell::RefCell<LinkstateNetwork> {
-    fn with_net(&self, f: &mut dyn FnMut(&LinkstateNetwork)) {
-        f(&self.borrow())
-    }
-}
+pub use wz_router_core::net_handle::LinkstateNetView;
 
 #[cfg(any(
     feature = "adminspace-router-linkstate",
@@ -152,110 +90,6 @@ impl NetHandle for std::cell::RefCell<LinkstateNetwork> {
 impl NetHandle for crate::sync::PlainRwLock<LinkstateNetwork> {
     fn with_net(&self, f: &mut dyn FnMut(&LinkstateNetwork)) {
         f(&self.read())
-    }
-}
-
-#[cfg(any(
-    feature = "adminspace-router-linkstate",
-    all(
-        feature = "session-close-ingress",
-        feature = "routing-peer",
-        feature = "routing-accept",
-        feature = "router-connect-reconcile",
-        feature = "transport-link-tcp",
-        feature = "transport-unicast"
-    )
-))]
-impl<T: NetHandle + ?Sized> NetHandle for std::rc::Rc<T> {
-    fn with_net(&self, f: &mut dyn FnMut(&LinkstateNetwork)) {
-        (**self).with_net(f)
-    }
-}
-
-#[cfg(any(
-    feature = "adminspace-router-linkstate",
-    all(
-        feature = "session-close-ingress",
-        feature = "routing-peer",
-        feature = "routing-accept",
-        feature = "router-connect-reconcile",
-        feature = "transport-link-tcp",
-        feature = "transport-unicast"
-    )
-))]
-impl<T: NetHandle + ?Sized> NetHandle for Arc<T> {
-    fn with_net(&self, f: &mut dyn FnMut(&LinkstateNetwork)) {
-        (**self).with_net(f)
-    }
-}
-
-/// `f` over the graph `net` holds, answering what `f` answers.
-#[cfg(any(
-    feature = "adminspace-router-linkstate",
-    all(
-        feature = "session-close-ingress",
-        feature = "routing-peer",
-        feature = "routing-accept",
-        feature = "router-connect-reconcile",
-        feature = "transport-link-tcp",
-        feature = "transport-unicast"
-    )
-))]
-pub(crate) fn read_net<R>(
-    net: &(impl NetHandle + ?Sized),
-    f: impl FnOnce(&LinkstateNetwork) -> R,
-) -> R {
-    let mut f = Some(f);
-    let mut out = None;
-    net.with_net(&mut |graph| {
-        if let Some(f) = f.take() {
-            out = Some(f(graph));
-        }
-    });
-    out.expect("a graph handle runs the closure it is given")
-}
-
-#[cfg(feature = "adminspace-router-linkstate")]
-impl<N: NetHandle> LinkstateNetView<N> {
-    /// Wrap a shared graph in the render seam. `pub(crate)` rather than `pub`:
-    /// the handle is a VIEW a forwarder hands out, never something a consumer
-    /// mints over a graph it obtained some other way — which is the property
-    /// that keeps the write lock from escaping.
-    ///
-    /// How the graph is held is the forwarder's: the router's is a [`NetHandle`] over its tables
-    /// (the default).
-    pub(crate) fn new(net: N) -> Self {
-        Self(net)
-    }
-
-    /// The graph as GraphViz DOT with zenoh-hex node labels — the wz mirror of
-    /// zenoh `info(..)` = `net.dot()` (`net/runtime/adminspace.rs:753,773`). The
-    /// zid formatter is injected because `dot_with` (in the lower `wz-routing-
-    /// graph` crate) cannot reach the `zid_to_zenoh_hex` SSOT itself.
-    pub fn dot(&self) -> String {
-        read_net(&self.0, |net| {
-            net.dot_with(|z| wz_session_core::zid_hex::zid_to_zenoh_hex(z.as_slice()))
-        })
-    }
-
-    /// Every `(source, destination, successor)` triple, each zid in zenoh-hex —
-    /// the wz mirror of zenoh `route_successors()` (`net/protocol/network.rs:
-    /// 1187`). Rendered from THIS net (the router adminspace uses `routers_net`
-    /// for the `route/successor` legs, zenoh
-    /// `zenoh/src/net/routing/hat/router/mod.rs` @ `fn route_successors`).
-    pub fn route_successors_hex(&self) -> Vec<(String, String, String)> {
-        read_net(&self.0, |net| {
-            net.route_successors()
-                .into_iter()
-                .map(|(s, d, h)| {
-                    (
-                        wz_session_core::zid_hex::zid_to_zenoh_hex(s.as_slice()),
-                        wz_session_core::zid_hex::zid_to_zenoh_hex(d.as_slice()),
-                        wz_session_core::zid_hex::zid_to_zenoh_hex(h.as_slice()),
-                    )
-                })
-                .collect()
-        })
     }
 }
 
