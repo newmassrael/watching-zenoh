@@ -47,7 +47,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-CRATES = Path(__file__).resolve().parents[2] / "crates"
+# The workspace, named by its manifest: cargo reads the graph from it, and a reader of what this
+# program reads (`lane_digest.program_digest`) sees that manifest and not every file below it.
+# Cargo runs in the manifest's directory, where it finds the workspace's cargo configuration.
+MANIFEST = Path(__file__).resolve().parents[2] / "crates/Cargo.toml"
 TARGET = "sce-rust-runtime"
 FEATURE_NODE = f'{TARGET} feature "no_std"'
 # The second exclusive feature: the cooperative C library's lent-only receive, which the tokio
@@ -76,7 +79,7 @@ def excluded(member: str) -> bool:
 def workspace_members() -> list:
     out = subprocess.run(
         ["cargo", "metadata", "--no-deps", "--format-version", "1"],
-        cwd=CRATES,
+        cwd=MANIFEST.parent,
         check=True,
         capture_output=True,
         text=True,
@@ -92,7 +95,7 @@ def member_tree(member: str, target: str = TARGET) -> str:
             "cargo", "tree", "-p", member, "-e", "features", "-i", target,
             "--prefix", "depth",
         ],
-        cwd=CRATES,
+        cwd=MANIFEST.parent,
         capture_output=True,
         text=True,
     )
