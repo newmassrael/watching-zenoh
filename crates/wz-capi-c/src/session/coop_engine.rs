@@ -3114,6 +3114,191 @@ mod tests {
         }
     }
 
+    /// A query callback that counts the queries it is handed and answers none.
+    #[cfg(all(
+        feature = "advanced",
+        feature = "queryable",
+        not(feature = "zenoh-c-no-unstable-api")
+    ))]
+    unsafe extern "C" fn count_query(
+        _query: *mut crate::abi::z_loaned_query_t,
+        context: *mut std::ffi::c_void,
+    ) {
+        // SAFETY: the context is a leaked `Heard` of the test's.
+        unsafe {
+            (*(context as *const Heard))
+                .samples
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// An advanced subscriber given a period asks the source it met again each period on this
+    /// engine: once its live sample names the publisher, the gets on the publisher's recovery key
+    /// keep coming, which a queryable of the peer beside the publisher's cache counts. The build
+    /// chooses how the jobs are run (`advanced-periodic-at-declare`: one job from the declaration,
+    /// else one for each source), and either asks each period. Turned red by a job the engine does
+    /// not run, or a subscriber whose declaration starts none.
+    #[cfg(all(
+        feature = "advanced",
+        feature = "queryable",
+        not(feature = "zenoh-c-no-unstable-api")
+    ))]
+    #[test]
+    fn an_advanced_subscriber_asks_the_source_it_met_each_period() {
+        use crate::abi::{
+            z_moved_closure_query_t, z_moved_closure_sample_t, z_moved_queryable_t,
+            z_moved_session_t, z_owned_closure_query_t, z_owned_closure_sample_t,
+            z_owned_queryable_t, z_view_keyexpr_t,
+        };
+        use crate::advanced::{
+            ze_advanced_publisher_loan, ze_advanced_publisher_options_default,
+            ze_advanced_publisher_options_t, ze_advanced_publisher_put,
+            ze_advanced_subscriber_options_default, ze_advanced_subscriber_options_t,
+            ze_declare_advanced_publisher, ze_declare_advanced_subscriber,
+            ze_moved_advanced_publisher_t, ze_moved_advanced_subscriber_t,
+            ze_owned_advanced_publisher_t, ze_owned_advanced_subscriber_t,
+            ze_undeclare_advanced_publisher, ze_undeclare_advanced_subscriber,
+        };
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use std::sync::atomic::Ordering::SeqCst;
+
+        let endpoint = format!(
+            "[\"tcp/127.0.0.1:{}\"]",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        let live: &'static Lengths = Box::leak(Box::default());
+        let asked: &'static Heard = Box::leak(Box::default());
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint.clone()),
+            ]);
+            assert_eq!(code, Z_OK, "the peer listens");
+            let (code, mut client) = open_stating(&[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint),
+            ]);
+            assert_eq!(code, Z_OK, "the client reaches the peer");
+            let key = CString::new("wz/coop/periodic").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let ke = z_view_keyexpr_loan(&view);
+            let recovery = CString::new("wz/coop/periodic/@adv/**").unwrap();
+            let mut recovery_view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(
+                z_view_keyexpr_from_str(&mut recovery_view, recovery.as_ptr()),
+                Z_OK
+            );
+
+            let mut on_query: z_owned_closure_query_t = std::mem::zeroed();
+            crate::query::z_closure_query(
+                &mut on_query,
+                Some(count_query),
+                None,
+                (asked as *const Heard).cast_mut().cast(),
+            );
+            let mut queryable: z_owned_queryable_t = std::mem::zeroed();
+            assert_eq!(
+                crate::query::z_declare_queryable(
+                    z_session_loan(&peer),
+                    &mut queryable,
+                    z_view_keyexpr_loan(&recovery_view),
+                    (&mut on_query as *mut z_owned_closure_query_t)
+                        .cast::<z_moved_closure_query_t>(),
+                    std::ptr::null_mut(),
+                ),
+                Z_OK
+            );
+
+            let mut options: ze_advanced_publisher_options_t = std::mem::zeroed();
+            ze_advanced_publisher_options_default(&mut options);
+            options.cache.is_enabled = true;
+            options.cache.max_samples = 4;
+            options.sample_miss_detection.is_enabled = true;
+            let mut publisher: ze_owned_advanced_publisher_t = std::mem::zeroed();
+            assert_eq!(
+                ze_declare_advanced_publisher(
+                    z_session_loan(&peer),
+                    &mut publisher,
+                    ke,
+                    &mut options
+                ),
+                Z_OK
+            );
+
+            let mut sub_options: ze_advanced_subscriber_options_t = std::mem::zeroed();
+            ze_advanced_subscriber_options_default(&mut sub_options);
+            sub_options.recovery.is_enabled = true;
+            sub_options.recovery.last_sample_miss_detection.is_enabled = true;
+            sub_options
+                .recovery
+                .last_sample_miss_detection
+                .periodic_queries_period_ms = 50;
+            let mut closure = length_closure(live);
+            let mut subscriber: ze_owned_advanced_subscriber_t = std::mem::zeroed();
+            assert_eq!(
+                ze_declare_advanced_subscriber(
+                    z_session_loan(&client),
+                    &mut subscriber,
+                    ke,
+                    (&mut closure as *mut z_owned_closure_sample_t)
+                        .cast::<z_moved_closure_sample_t>(),
+                    &mut sub_options,
+                ),
+                Z_OK,
+                "a subscriber with periodic queries declares on this engine"
+            );
+
+            let loaned = ze_advanced_publisher_loan(&publisher);
+            assert!(
+                settle_until(|| {
+                    let mut payload = payload_of(2);
+                    assert_eq!(
+                        ze_advanced_publisher_put(
+                            loaned,
+                            (&mut payload as *mut crate::abi::z_owned_bytes_t)
+                                .cast::<crate::abi::z_moved_bytes_t>(),
+                            std::ptr::null_mut(),
+                        ),
+                        Z_OK
+                    );
+                    !live.0.lock().unwrap().is_empty()
+                }),
+                "a live sample names the publisher to the subscriber"
+            );
+            let met = asked.samples.load(SeqCst);
+            assert!(
+                settle_until(|| asked.samples.load(SeqCst) >= met + 3),
+                "the source it met is asked again each period: {} after {met}",
+                asked.samples.load(SeqCst)
+            );
+
+            assert_eq!(
+                ze_undeclare_advanced_subscriber(
+                    (&mut subscriber as *mut ze_owned_advanced_subscriber_t)
+                        .cast::<ze_moved_advanced_subscriber_t>()
+                ),
+                Z_OK
+            );
+            assert_eq!(
+                ze_undeclare_advanced_publisher(
+                    (&mut publisher as *mut ze_owned_advanced_publisher_t)
+                        .cast::<ze_moved_advanced_publisher_t>()
+                ),
+                Z_OK
+            );
+            assert_eq!(
+                crate::query::z_undeclare_queryable(
+                    (&mut queryable as *mut z_owned_queryable_t).cast::<z_moved_queryable_t>()
+                ),
+                Z_OK
+            );
+            z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
     /// The lengths of the payloads an advanced subscriber's closure was handed, in order.
     #[cfg(all(feature = "advanced", not(feature = "zenoh-c-no-unstable-api")))]
     #[derive(Default)]

@@ -92,7 +92,6 @@ tokio_only!(
     "scout-wildcard-ask",
     "interest-answer",
     "interest-future",
-    "advanced-periodic-at-declare",
     "group",
     "gossip",
     "multicast-transport",

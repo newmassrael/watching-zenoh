@@ -172,7 +172,6 @@
     },
     "wz-capi-c": {
       "activate": [
-        "advanced-periodic-at-declare",
         "auth_pubkey",
         "auth_usrpwd",
         "default",
@@ -204,6 +203,7 @@
       ],
       "forward": [
         "advanced",
+        "advanced-periodic-at-declare",
         "clock-source",
         "config-verdict",
         "e2e-sender",

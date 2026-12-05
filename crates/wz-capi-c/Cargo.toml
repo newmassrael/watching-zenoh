@@ -285,8 +285,7 @@ advanced = [
 # `fn spawn_periodic_queries(`), which a build without it runs, under zenoh's contract. The door
 # hands the choice to the one host as data (`wz-ext-pubsub`'s `PeriodicJobs`).
 advanced-periodic-at-declare = [
-    "engine-tokio",
-    "wz-capi-core/advanced-periodic-at-declare",
+    "wz-capi-core?/advanced-periodic-at-declare",
     "wz-ext-pubsub?/periodic-jobs-at-declare",
 ]
 # The group membership of zenoh-ext.
