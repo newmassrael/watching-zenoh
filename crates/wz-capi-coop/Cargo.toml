@@ -150,6 +150,8 @@ wz-host-sync = { path = "../wz-host-sync" }
 wz-node-time = { path = "../wz-node-time", optional = true, default-features = false }
 # The reader of a zenoh configuration document and the plan it makes of it (`open-plan` below).
 wz-open-plan = { path = "../wz-open-plan", optional = true, features = ["open-plan"] }
+# The public-key method's key types, which the session's identity is held as (`auth-pubkey` below).
+wz-auth = { path = "../wz-auth", optional = true }
 
 [features]
 # The host: `std`'s mutex, threads and sleep behind the port's `os`, and the runtime's critical
@@ -844,6 +846,25 @@ transport-compression = [
 # dictionary file and the credential with it. Off, the config's field holds no value, and a plan
 # that states one of the keys is refused by its key.
 auth-usrpwd = ["wz-runtime-coop/auth-usrpwd", "wz-open-plan?/access-extauth-usrpwd"]
+# The public-key authentication (zenoh's `transport/auth/pubkey`, `CoopConfig::pubkey`): each link
+# the session dials presents the session's RSA identity and each it takes asks its peer's, mutually,
+# and admits only the peer keys the session's set holds (the runtime's `auth-pubkey`, over
+# `wz-auth`'s method, which needs a host with `std`). The open plan reads the identity the
+# document names, and admits no peer key, as upstream reads none. Off, the config's field holds no
+# value, and a plan that states one of the keys is refused by its key.
+auth-pubkey = [
+    "wz-runtime-coop/auth-pubkey",
+    "dep:wz-auth",
+    "wz-auth/pubkey",
+    "wz-open-plan?/access-extauth-pubkey",
+]
+# The multilink extension (zenoh's `transport/unicast/max_links` above one, `CoopConfig::max_links`):
+# each link the session dials or takes presents an ephemeral RSA key the open makes for the session
+# and learns its peer's, so a later link to the same peer is known by its key (the runtime's
+# `transport-multilink`, over `wz-auth`'s method, which needs a host with `std`). The open plan
+# reads the count. Off, the config's field holds no value, and a plan that asks for more than one
+# link to a peer is refused.
+transport-multilink = ["wz-runtime-coop/transport-multilink"]
 # This engine's factory of the open plan (`open_plan`): what a zenoh configuration document means
 # for an open, read for what this engine carries (`open_plan::CoopBuild`) and made into the
 # config it opens a session from (`open_plan::PlannedOpen`), as the tokio engine's is

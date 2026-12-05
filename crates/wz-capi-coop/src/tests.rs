@@ -1528,6 +1528,8 @@ fn client_config() -> CoopConfig {
         transport_mode: None,
         compression: None,
         usrpwd: None,
+        pubkey: None,
+        max_links: None,
     }
 }
 
@@ -5486,6 +5488,12 @@ mod compression;
 // `usrpwd`: a store reason cites `wz-auth`'s method by that file name alone.
 #[cfg(feature = "auth-usrpwd")]
 mod user_password;
+// The public-key authentication a session's links run, and the peers it refuses.
+#[cfg(feature = "auth-pubkey")]
+mod rsa_identity;
+// The multilink extension a session's links run when it holds more than one link to a peer.
+#[cfg(feature = "transport-multilink")]
+mod multilink_offer;
 // Two ends over a stream of the simulated world, each handed to it.
 #[cfg(all(feature = "link-facts", feature = "listen"))]
 mod link_facts;
