@@ -103,6 +103,10 @@ pub trait LinkReadiness {
 
     /// [`SessionDatagramLink::write_owed_now`].
     fn fact_write_owed_now(&self);
+
+    /// [`SessionDatagramLink::step_due_ms`].
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    fn fact_step_due_ms(&self) -> Option<u64>;
 }
 
 impl<T: SessionDatagramLink> LinkReadiness for T {
@@ -125,6 +129,11 @@ impl<T: SessionDatagramLink> LinkReadiness for T {
 
     fn fact_write_owed_now(&self) {
         self.write_owed_now();
+    }
+
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    fn fact_step_due_ms(&self) -> Option<u64> {
+        self.step_due_ms()
     }
 }
 
@@ -274,6 +283,17 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// a link that does not keep ([`Self::keeps_input`]).
     fn keep(&self) {}
 
+    /// The link's session established the lean transport (`transport-lowlatency`, zenoh's
+    /// `TransportUnicastLowlatency`): every batch the link writes and reads from now on is framed
+    /// as that transport frames it, on a stream behind a length of four bytes
+    /// (`wz_session_core::stream_window::prefix_width`). Called from inside the `f` of
+    /// [`Self::recv_with`] that lent the unit which established it, before the link reads the
+    /// front of the next unit, so a unit the peer wrote behind it, read in the same read, is read in
+    /// the framing it was written in. The provided form does nothing: a datagram, and a framing
+    /// that frames its messages itself, carries a lean unit as it carries any.
+    #[cfg(feature = "transport-lowlatency")]
+    fn lean_framing(&self) {}
+
     /// Whether the bytes [`Self::recv_with`] lends stay where they lie, unwritten, after `f`
     /// returns, until the link is next asked to receive or to be serviced: what lets the link's
     /// owner hand what it read to a callback where the datagram lies, holding the link back from
@@ -303,6 +323,16 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// as [`Self::input_wait`] is.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     fn room_wait(&self) -> Option<WaitOn> {
+        None
+    }
+
+    /// How long, in milliseconds, until the link is to be stepped whatever input comes: when its
+    /// stack's own next timer falls due (a QUIC connection's acknowledgement, loss and idle
+    /// timers), `None` for a link with none. An owner that waits on the link's input
+    /// ([`Self::input_wait`]) bounds its wait by it, as the link's own loop bounds its wait by
+    /// the timer itself; the step that follows runs what came due.
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    fn step_due_ms(&self) -> Option<u64> {
         None
     }
 }
@@ -577,6 +607,11 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
         (**self).keep()
     }
 
+    #[cfg(feature = "transport-lowlatency")]
+    fn lean_framing(&self) {
+        (**self).lean_framing()
+    }
+
     fn lends_until_next_receive(&self) -> bool {
         (**self).lends_until_next_receive()
     }
@@ -589,6 +624,11 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
     #[cfg(feature = "alloc")]
     fn room_wait(&self) -> Option<WaitOn> {
         (**self).room_wait()
+    }
+
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    fn step_due_ms(&self) -> Option<u64> {
+        (**self).step_due_ms()
     }
 }
 
@@ -651,6 +691,11 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).keep()
     }
 
+    #[cfg(feature = "transport-lowlatency")]
+    fn lean_framing(&self) {
+        (**self).lean_framing()
+    }
+
     fn lends_until_next_receive(&self) -> bool {
         (**self).lends_until_next_receive()
     }
@@ -663,6 +708,11 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
     #[cfg(feature = "alloc")]
     fn room_wait(&self) -> Option<WaitOn> {
         (**self).room_wait()
+    }
+
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    fn step_due_ms(&self) -> Option<u64> {
+        (**self).step_due_ms()
     }
 }
 
@@ -725,6 +775,11 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).keep()
     }
 
+    #[cfg(feature = "transport-lowlatency")]
+    fn lean_framing(&self) {
+        (**self).lean_framing()
+    }
+
     fn lends_until_next_receive(&self) -> bool {
         (**self).lends_until_next_receive()
     }
@@ -737,6 +792,11 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
     #[cfg(feature = "alloc")]
     fn room_wait(&self) -> Option<WaitOn> {
         (**self).room_wait()
+    }
+
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    fn step_due_ms(&self) -> Option<u64> {
+        (**self).step_due_ms()
     }
 }
 
@@ -2932,6 +2992,12 @@ impl<
             let mut sink =
                 wz_session_core::driver_loop::ReadSink::new(link.keeps_input(), &mut *on_event);
             turn.datagram(unit, engine, actions, &mut sink);
+            // The unit that established the lean transport is the last one of the universal
+            // framing: the link reads the front of the next one after this returns.
+            #[cfg(feature = "transport-lowlatency")]
+            if actions.is_lowlatency() && actions.is_established() {
+                link.lean_framing();
+            }
             // The dispatch stopped where the session took no further record: the link keeps
             // the datagram, and a later step reads on from there, where the receive noted.
             #[cfg(feature = "alloc")]
@@ -3601,6 +3667,11 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
 
     fn keep(&self) {
         self.0.keep()
+    }
+
+    #[cfg(feature = "transport-lowlatency")]
+    fn lean_framing(&self) {
+        self.0.lean_framing()
     }
 
     fn lends_until_next_receive(&self) -> bool {

@@ -33,7 +33,7 @@
 //! "Back off or end": the session dials every endpoint again `redial_ms` after the dials ended,
 //! counted from the time of the input that ended them, once its link has been up and when it has
 //! a `redial_ms`. Before that it dials them again while its open's retry lasts
-//! ([`LinkTimes::open_retry`]), paced as zenoh-pico paces it ([`RetryPace`]), and past it ends, or,
+//! ([`LinkTimes::open_retry`]), paced by its rule ([`RetryPace`], [`PaceRule`]), and past it ends, or,
 //! for a link the session goes on without ([`UnicastLink::rest_when_unreached`]), rests. An established link that ends is dialled
 //! again from the first endpoint once the face's departure is told to the session's watchers of
 //! its faces (`Departing`): the face keeps its one place across its links, which holds one
@@ -62,6 +62,7 @@
 //! [`LinkRole::Added`]: crate::link_life::LinkRole::Added
 //! [`LinkTimes::open_retry`]: crate::link_life::LinkTimes::open_retry
 //! [`RetryPace`]: crate::link_life::RetryPace
+//! [`PaceRule`]: crate::link_life::PaceRule
 //! [`UnicastLink::rest_when_unreached`]: crate::link_life::UnicastLink::rest_when_unreached
 
 use core::mem::MaybeUninit;
@@ -149,6 +150,88 @@ pub struct LinkTimes {
     pub accept_timeout_ms: u64,
     /// How long the link dials its endpoints again, from its open, while none has answered yet.
     pub open_retry: OpenRetry,
+    /// How the waits between the open's tries grow, and, with `retry-schedule`, the waits
+    /// between the rounds of a session that dials again, from `redial_ms`.
+    pub pace: PaceRule,
+}
+
+/// How the waits between the tries of a retry grow ([`RetryPace`]): the first, the factor each
+/// next is the last one grown by, and the longest.
+///
+/// With `retry-schedule` it is a schedule a configuration states, zenoh's `connect/retry` and
+/// `listen/retry` (`commons/zenoh-config/src/connection_retry.rs` @
+/// `self.delay = (self.delay as f64 * self.conf.period_increase_factor) as i64;`), grown by the
+/// arithmetic of [`crate::retry_period`]; and the waits between the rounds of a session that dials
+/// its endpoints again grow by it too, from `redial_ms` until a link is up again, as zenoh's
+/// re-dial of a lost peer does. Without it it is zenoh-pico's shape and holds nothing
+/// ([`Self::PICO`]), and a session dials again at one wait.
+#[cfg(feature = "retry-schedule")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PaceRule {
+    /// The first wait, in milliseconds.
+    first_ms: u64,
+    /// The longest wait, in milliseconds; `0` for none, as upstream reads it.
+    most_ms: u64,
+    /// The bits of the `f64` each next wait is the last one multiplied by.
+    factor_bits: u64,
+}
+
+/// How the waits between the tries of a retry grow: zenoh-pico's shape, the only one a build
+/// without `retry-schedule` paces by, so the rule holds nothing ([`Self::PICO`]).
+#[cfg(not(feature = "retry-schedule"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PaceRule;
+
+/// A wait of a pace, in milliseconds: zenoh-pico's fit in 16 bits, a stated schedule's need not.
+#[cfg(feature = "retry-schedule")]
+type WaitMs = u64;
+#[cfg(not(feature = "retry-schedule"))]
+type WaitMs = u16;
+
+impl PaceRule {
+    /// zenoh-pico's: [`RetryPace::FIRST_MS`] first, each next twice the last, up to
+    /// [`RetryPace::MOST_MS`] (`vendor/zenoh-pico/include/zenoh-pico/utils/sleep.h` @
+    /// `*sleep_ms = (*sleep_ms * 2 <= _Z_SLEEP_BACKOFF_MAX_MS) ? (*sleep_ms * 2) : _Z_SLEEP_BACKOFF_MAX_MS;`).
+    #[cfg(feature = "retry-schedule")]
+    pub const PICO: Self = Self {
+        first_ms: RetryPace::FIRST_MS as u64,
+        most_ms: RetryPace::MOST_MS as u64,
+        factor_bits: 2.0f64.to_bits(),
+    };
+    /// zenoh-pico's: [`RetryPace::FIRST_MS`] first, each next twice the last, up to
+    /// [`RetryPace::MOST_MS`].
+    #[cfg(not(feature = "retry-schedule"))]
+    pub const PICO: Self = Self;
+
+    /// The rule of the schedule `policy` states.
+    #[cfg(feature = "retry-schedule")]
+    pub fn of(policy: crate::retry_period::RetryPolicy) -> Self {
+        Self {
+            first_ms: policy.period_init_ms,
+            most_ms: policy.period_max_ms,
+            factor_bits: policy.period_increase_factor.to_bits(),
+        }
+    }
+
+    /// The first wait.
+    #[cfg(feature = "retry-schedule")]
+    const fn first_ms(self) -> WaitMs {
+        self.first_ms
+    }
+    #[cfg(not(feature = "retry-schedule"))]
+    const fn first_ms(self) -> WaitMs {
+        RetryPace::FIRST_MS
+    }
+
+    /// The wait after `wait_ms`.
+    #[cfg(feature = "retry-schedule")]
+    fn after(self, wait_ms: WaitMs) -> WaitMs {
+        crate::retry_period::grown_within(wait_ms, self.factor_bits, self.most_ms)
+    }
+    #[cfg(not(feature = "retry-schedule"))]
+    fn after(self, wait_ms: WaitMs) -> WaitMs {
+        wait_ms.saturating_mul(2).min(RetryPace::MOST_MS)
+    }
 }
 
 /// How long a link whose endpoints none answered yet dials them again, counted from its open:
@@ -178,17 +261,18 @@ impl OpenRetry {
     }
 }
 
-/// The waits between the tries of a retry ([`OpenRetry`]) as zenoh-pico paces them: the first
-/// `FIRST_MS` after a try, each next twice the last up to `MOST_MS`, none once the bound has
-/// passed, and the last cut to what is left of it
-/// (`vendor/zenoh-pico/include/zenoh-pico/utils/sleep.h` @
+/// The waits between the tries of a retry ([`OpenRetry`]) as its rule grows them ([`PaceRule`]):
+/// none once the bound has passed, and the last cut to what is left of it, as zenoh-pico paces
+/// them (`vendor/zenoh-pico/include/zenoh-pico/utils/sleep.h` @
 /// `static inline bool _z_backoff_sleep(z_clock_t *start, int32_t timeout_ms, uint32_t *sleep_ms) {`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RetryPace {
     /// When the tries stop, in microseconds; `u64::MAX` for no end.
     until_us: u64,
     /// The next wait, in milliseconds.
-    wait_ms: u16,
+    wait_ms: WaitMs,
+    /// How the waits grow.
+    rule: PaceRule,
 }
 
 impl RetryPace {
@@ -199,8 +283,8 @@ impl RetryPace {
     /// `#define _Z_SLEEP_BACKOFF_MAX_MS 1000`).
     pub const MOST_MS: u16 = 1000;
 
-    /// The pace of `retry` counted from `start_us`.
-    pub const fn from(retry: OpenRetry, start_us: u64) -> Self {
+    /// The pace of `retry` under `rule`, counted from `start_us`.
+    pub const fn from(retry: OpenRetry, rule: PaceRule, start_us: u64) -> Self {
         let bound = retry.us();
         Self {
             until_us: if bound == u64::MAX {
@@ -208,7 +292,8 @@ impl RetryPace {
             } else {
                 start_us.saturating_add(bound)
             },
-            wait_ms: Self::FIRST_MS,
+            wait_ms: rule.first_ms(),
+            rule,
         }
     }
 
@@ -222,7 +307,7 @@ impl RetryPace {
             let left = self.until_us.checked_sub(now_us).filter(|left| *left > 0)?;
             wait_us.min(left)
         };
-        self.wait_ms = self.wait_ms.saturating_mul(2).min(Self::MOST_MS);
+        self.wait_ms = self.rule.after(self.wait_ms);
         Some(wait_us)
     }
 
@@ -500,9 +585,13 @@ enum DialStage {
 struct TimesUs {
     open_us: u64,
     redial_us: Option<u64>,
+    /// The first wait of a session that dials again, from which its waits grow.
+    #[cfg(feature = "retry-schedule")]
+    redial_ms: Option<u64>,
     dial_look_us: u64,
     accept_us: u64,
     retry: OpenRetry,
+    pace: PaceRule,
 }
 
 impl TimesUs {
@@ -512,9 +601,12 @@ impl TimesUs {
         Self {
             open_us: us(times.open_timeout_ms),
             redial_us: times.redial_ms.map(us),
+            #[cfg(feature = "retry-schedule")]
+            redial_ms: times.redial_ms,
             dial_look_us: us(times.dial_look_ms),
             accept_us: us(times.accept_timeout_ms),
             retry: times.open_retry,
+            pace: times.pace,
         }
     }
 }
@@ -538,6 +630,10 @@ struct LinkData {
     has_been_up: bool,
     /// The pace of the open's retry, counted from its open.
     pace: RetryPace,
+    /// The wait the next round of a session that dials again waits, grown from the first since
+    /// its link was last up; `None` for the first.
+    #[cfg(feature = "retry-schedule")]
+    redial_next_ms: Option<u64>,
     /// Whether the session goes on without the link when no endpoint answered its open
     /// ([`UnicastLink::rest_when_unreached`]).
     rests_unreached: bool,
@@ -552,6 +648,24 @@ impl LinkData {
     /// When a deadline set at `now_us` passes.
     fn deadline_from(&self, now_us: u64) -> u64 {
         now_us.saturating_add(self.times.open_us)
+    }
+
+    /// The wait of the next round of a session that dials again, whose first is `first_us`, the
+    /// round after it to wait that one grown by the rule.
+    #[cfg(feature = "retry-schedule")]
+    fn redial_wait_us(&mut self, first_us: u64) -> u64 {
+        let wait_us = self
+            .redial_next_ms
+            .map_or(first_us, |ms| ms.saturating_mul(1000));
+        let wait_ms = self.redial_next_ms.or(self.times.redial_ms).unwrap_or(0);
+        self.redial_next_ms = Some(self.times.pace.after(wait_ms));
+        wait_us
+    }
+
+    /// The wait of the next round of a session that dials again: always the first.
+    #[cfg(not(feature = "retry-schedule"))]
+    fn redial_wait_us(&mut self, first_us: u64) -> u64 {
+        first_us
     }
 }
 
@@ -613,7 +727,9 @@ impl UnicastLink {
                 deadline_us: 0,
                 until_us: 0,
                 has_been_up: false,
-                pace: RetryPace::from(OpenRetry::Once, 0),
+                pace: RetryPace::from(OpenRetry::Once, times.pace, 0),
+                #[cfg(feature = "retry-schedule")]
+                redial_next_ms: None,
                 rests_unreached: false,
             });
             let engine = &mut *addr_of_mut!((*at).engine)
@@ -826,6 +942,11 @@ impl UnicastLink {
                 UnicastLinkState::Handshaking => match input {
                     LinkInput::Established => {
                         self.data.has_been_up = true;
+                        // An outage's waits grow from the first again once a link is up.
+                        #[cfg(feature = "retry-schedule")]
+                        {
+                            self.data.redial_next_ms = None;
+                        }
                         Some(UnicastLinkEvent::HandshakeDone)
                     }
                     LinkInput::Ended => Some(self.walk_on(now_us, &FROM_HANDSHAKING)),
@@ -923,7 +1044,7 @@ impl UnicastLink {
         if self.data.endpoints == 0 {
             return Some(UnicastLinkEvent::DialEnded);
         }
-        self.data.pace = RetryPace::from(self.data.times.retry, now_us);
+        self.data.pace = RetryPace::from(self.data.times.retry, self.data.times.pace, now_us);
         self.dial_row(self.data.role.first_row());
         Some(UnicastLinkEvent::LinkOpen)
     }
@@ -956,7 +1077,7 @@ impl UnicastLink {
         }
         match self.data.times.redial_us {
             Some(us) if self.data.redials() => {
-                self.data.until_us = now_us.saturating_add(us);
+                self.data.until_us = now_us.saturating_add(self.data.redial_wait_us(us));
                 from.exhausted
             }
             _ => from.ended,
@@ -1397,6 +1518,7 @@ mod state_look_tests {
         dial_look_ms: 1,
         accept_timeout_ms: 2000,
         open_retry: OpenRetry::Once,
+        pace: PaceRule::PICO,
     };
 
     /// Rows that hold no callback, of no optional kind.
@@ -1746,6 +1868,7 @@ mod tests {
         dial_look_ms: 1,
         accept_timeout_ms: 2000,
         open_retry: OpenRetry::Once,
+        pace: PaceRule::PICO,
     };
 
     fn made(
@@ -1842,6 +1965,7 @@ mod tests {
             dial_look_ms: u64::MAX,
             accept_timeout_ms: u64::MAX,
             open_retry: OpenRetry::Endless,
+            pace: PaceRule::PICO,
         };
         let us = TimesUs::of(endless);
         assert_eq!(
@@ -2287,7 +2411,7 @@ mod tests {
     /// waits past the bound.
     #[test]
     fn a_retry_is_paced_as_pico_paces_it() {
-        let mut endless = RetryPace::from(OpenRetry::Endless, 0);
+        let mut endless = RetryPace::from(OpenRetry::Endless, PaceRule::PICO, 0);
         let waits: Vec<_> = (0..7)
             .map(|_| endless.next_wait_us(u64::MAX - 1).map(|us| us / MS))
             .collect();
@@ -2295,9 +2419,9 @@ mod tests {
             waits,
             [100, 200, 400, 800, 1000, 1000, 1000].map(Some).to_vec()
         );
-        let mut once = RetryPace::from(OpenRetry::Once, 50);
+        let mut once = RetryPace::from(OpenRetry::Once, PaceRule::PICO, 50);
         assert_eq!(once.next_wait_us(50), None);
-        let mut bounded = RetryPace::from(OpenRetry::For { ms: 250 }, 0);
+        let mut bounded = RetryPace::from(OpenRetry::For { ms: 250 }, PaceRule::PICO, 0);
         assert_eq!(bounded.next_wait_us(0), Some(100 * MS));
         assert_eq!(
             bounded.next_wait_us(100 * MS),
@@ -2308,6 +2432,99 @@ mod tests {
         assert_eq!(bounded.left(100 * MS), OpenRetry::For { ms: 150 });
         assert_eq!(bounded.left(250 * MS), OpenRetry::Once);
         assert_eq!(endless.left(7), OpenRetry::Endless);
+    }
+
+    /// A schedule a configuration states paces a retry by its own first wait, factor and longest
+    /// wait, and zenoh-pico's rule stated as one paces as zenoh-pico does. Turned red by a pace
+    /// that ignores the stated first wait, factor or ceiling.
+    #[cfg(feature = "retry-schedule")]
+    #[test]
+    fn a_stated_schedule_paces_a_retry_by_its_own_waits() {
+        let waits = |rule: PaceRule| {
+            let mut pace = RetryPace::from(OpenRetry::Endless, rule, 0);
+            (0..5)
+                .map(|_| pace.next_wait_us(u64::MAX - 1).map(|us| us / MS))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            waits(PaceRule::of(
+                crate::retry_period::RetryPolicy::ZENOH_DEFAULT
+            )),
+            [1000, 2000, 4000, 4000, 4000].map(Some).to_vec()
+        );
+        assert_eq!(
+            waits(PaceRule::of(crate::retry_period::RetryPolicy {
+                period_init_ms: 300,
+                period_max_ms: 0,
+                period_increase_factor: 1.5,
+            })),
+            [300, 450, 675, 1012, 1518].map(Some).to_vec(),
+            "no ceiling, a factor that is not a power of two"
+        );
+        assert_eq!(
+            waits(PaceRule::PICO),
+            [100, 200, 400, 800, 1000].map(Some).to_vec()
+        );
+    }
+
+    /// With a stated schedule a session that dials again waits `redial_ms` after the first
+    /// round that fails, each next round the last wait grown by the rule up to its longest, and
+    /// `redial_ms` again once a link was up, as zenoh's re-dial of a lost peer builds its period
+    /// on each outage. Turned red by a round that does not grow, grows past the ceiling, or keeps
+    /// its growth past a link that came up.
+    #[cfg(feature = "retry-schedule")]
+    #[test]
+    fn a_session_that_dials_again_waits_longer_each_round_until_a_link_is_up() {
+        let mut slot = MaybeUninit::uninit();
+        let times = LinkTimes {
+            redial_ms: Some(1000),
+            pace: PaceRule::of(crate::retry_period::RetryPolicy::ZENOH_DEFAULT),
+            ..TIMES
+        };
+        let link = made(&mut slot, times, 1);
+        bring_up(link, 0);
+        let lost = link.input(LinkInput::Ended, 10);
+        assert_eq!(redial_of(link, lost, 10).dial(), Some(0));
+        let mut now = 20;
+        for wait_ms in [1000, 2000, 4000, 4000] {
+            assert!(link.input(LinkInput::DialRefused, now).backs_off());
+            let until = now + wait_ms * MS;
+            assert_eq!(link.phase(), LinkPhase::Backoff { until_us: until });
+            assert_eq!(link.input(LinkInput::Tick, until).dial(), Some(0));
+            now = until;
+        }
+        link.input(LinkInput::DialMade, now);
+        link.input(LinkInput::HandshakeBegun, now);
+        link.input(LinkInput::Established, now);
+        let lost = link.input(LinkInput::Ended, now + 1);
+        assert_eq!(redial_of(link, lost, now + 1).dial(), Some(0));
+        assert!(link.input(LinkInput::DialRefused, now + 2).backs_off());
+        assert_eq!(
+            link.phase(),
+            LinkPhase::Backoff {
+                until_us: now + 2 + 1000 * MS
+            },
+            "a new outage waits the first period again"
+        );
+    }
+
+    /// Without a stated schedule a session that dials again waits `redial_ms` each round.
+    #[cfg(not(feature = "retry-schedule"))]
+    #[test]
+    fn a_session_that_dials_again_waits_the_same_each_round() {
+        let mut slot = MaybeUninit::uninit();
+        let link = made(&mut slot, TIMES, 1);
+        bring_up(link, 0);
+        let lost = link.input(LinkInput::Ended, 10);
+        assert_eq!(redial_of(link, lost, 10).dial(), Some(0));
+        let mut now = 20;
+        for _ in 0..3 {
+            assert!(link.input(LinkInput::DialRefused, now).backs_off());
+            let until = now + 5000 * MS;
+            assert_eq!(link.phase(), LinkPhase::Backoff { until_us: until });
+            assert_eq!(link.input(LinkInput::Tick, until).dial(), Some(0));
+            now = until;
+        }
     }
 
     /// Before its link was ever up the dial role dials its endpoints again while its open's

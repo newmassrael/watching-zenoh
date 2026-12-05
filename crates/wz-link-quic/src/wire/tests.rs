@@ -20,7 +20,7 @@ use wz_session_core::locator::{QuicStreamChoice, QuicStreams};
 use wz_tls_rustls::{Identity, Roots, RustlsTrust, WALL_CLOCK};
 
 use super::*;
-use crate::{QuicHost, QuicTls};
+use crate::{QuicHost, QuicTls, MIXED_RELIABILITY_MTU};
 
 /// A socket of this host's, read without waiting.
 struct Udp(UdpSocket);
@@ -132,16 +132,14 @@ fn until<T>(mut step: impl FnMut() -> Option<T>) -> T {
     }
 }
 
-/// The two ends of a connection `dialler` makes to a listener of `listener`, the dial offering
+/// The two ends of a connection `dialler` makes to a listener of `listener`, both offering
 /// `streams`.
 fn meet(
     dialler: &QuicHost<Udp>,
     listener: &QuicHost<Udp>,
     streams: QuicStreams,
 ) -> (QuicConnection<Udp>, QuicConnection<Udp>, QuicListener<Udp>) {
-    let listening = listener
-        .listen(LOOPBACK, QuicStreams::DEFAULT)
-        .expect("a listener");
+    let listening = listener.listen(LOOPBACK, streams).expect("a listener");
     let mut dial = dialler
         .dial(listening.local(), streams, DialPeer::NONE)
         .expect("a dial");
@@ -248,6 +246,60 @@ fn a_dial_of_one_stream_carries_every_priority_on_it() {
     assert_eq!(read(&accepted, &dial, data.len()), data);
     assert_eq!(streams_of(&dial), (false, 0));
     assert_eq!(streams_of(&accepted), (false, 0));
+    assert_eq!(dial.apart_mtu(), None, "no datagram companion");
+    assert_eq!(accepted.apart_mtu(), None);
+}
+
+/// Two ends that agree on the datagram companion carry a best-effort batch on a datagram of its
+/// own, and the reader gives it as a frame behind the length it came without; a batch past the
+/// companion's size is not taken. Turned red by a companion neither end reports, a datagram read
+/// without its length, or one sent past the size both ends batch to.
+#[test]
+fn a_best_effort_batch_crosses_on_a_datagram_and_is_read_behind_its_length() {
+    let pki = Pki::new();
+    let host = pki.host();
+    let mixed = QuicStreams {
+        multistream: QuicStreamChoice::Auto,
+        mixed_rel: QuicStreamChoice::Enabled,
+    };
+    let (dial, accepted, _listening) = meet(&host, &host, mixed);
+    assert_eq!(dial.apart_mtu(), Some(MIXED_RELIABILITY_MTU));
+    assert_eq!(accepted.apart_mtu(), Some(MIXED_RELIABILITY_MTU));
+    assert!(streams_of(&dial).0, "zenoh-ms-mr carries both");
+    assert_eq!(dial.ms_since_apart(), None);
+    let batch = b"a best-effort batch, longer than the reader's buffer";
+    assert_eq!(dial.send_apart(batch), Ok(true));
+    assert!(dial.ms_since_apart().is_some());
+    assert_eq!(read(&accepted, &dial, batch.len() + 2), frame(batch));
+    let past = vec![0u8; MIXED_RELIABILITY_MTU + 1];
+    assert_eq!(dial.send_apart(&past), Ok(false));
+    // And back, the listener's end sending apart as well.
+    assert_eq!(accepted.send_apart(b"back"), Ok(true));
+    assert_eq!(read(&dial, &accepted, 6), frame(b"back"));
+}
+
+/// A connection is due at once while the endpoint holds input for it that no read has taken,
+/// which a wait on the socket would not see, and otherwise at its next timer. Turned red by a
+/// connection whose owner sleeps past what a call over the shared socket drove in.
+#[test]
+fn a_connection_is_due_at_once_for_input_the_endpoint_holds() {
+    let pki = Pki::new();
+    let host = pki.host();
+    let (dial, accepted, listening) = meet(&host, &host, QuicStreams::DEFAULT);
+    assert_eq!(accepted.try_read(&mut [0u8; 8]), Ok(None));
+    assert_ne!(accepted.step_due_ms(), Some(0), "CONTROL: nothing held");
+    let sent = frame(b"driven in by a call that reads nothing");
+    write_all(&dial, &sent, Priority::Control);
+    // The listener's calls drive the endpoint the accepted end shares with it.
+    until(|| {
+        assert!(listening.accept().expect("a sound listener").is_none());
+        (accepted.step_due_ms() == Some(0)).then_some(())
+    });
+    assert_eq!(read(&accepted, &dial, sent.len()), sent);
+    let due = accepted
+        .step_due_ms()
+        .expect("an open connection keeps a timer");
+    assert!(due <= 30_000, "no later than the idle timeout: {due}");
 }
 
 /// An end that shuts its connection down is read by the other as the end of the stream. Turned

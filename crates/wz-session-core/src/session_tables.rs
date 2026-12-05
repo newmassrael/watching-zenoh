@@ -1867,8 +1867,7 @@ impl<F: RowCallbacks, P: Storage> OwnTokens<F, P> {
     /// The token `handle` names, while it stands.
     pub fn get(&self, handle: TokenHandle) -> Option<&Subscriber<F, P>> {
         self.0
-            .subscribers()
-            .get(handle.tag())
+            .subscriber(handle.tag())
             .filter(|row| row.callback.kind() == ListenerKind::Token)
     }
 
@@ -1911,8 +1910,7 @@ impl<F: RowCallbacks, P: Storage> OwnQueryables<F, P> {
             return None;
         }
         self.0
-            .subscribers()
-            .get(handle.tag())
+            .subscriber(handle.tag())
             .filter(|row| row.callback.queries().is_some())
     }
 
@@ -1956,7 +1954,7 @@ impl<F: RowCallbacks, P: Storage> LivelinessSubscribers<F, P> {
         &self,
         handle: LivelinessSubscriberHandle,
     ) -> Option<LivelinessSubscriberRow<'_, P::Key, F::LivelinessSubscriber>> {
-        self.0.subscribers().get(handle.tag())?.liveliness()
+        self.0.subscriber(handle.tag())?.liveliness()
     }
 
     /// Every liveliness subscriber standing, in the table's order.
@@ -3862,8 +3860,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// The subscriber `handle` names, a subscriber's row alone.
     fn sample_row(&self, handle: SubscriberHandle) -> Option<&Subscriber<F, P>> {
-        self.subscribers()
-            .get(handle)
+        self.subscriber(handle)
             .filter(|row| row.callback.samples().is_some())
     }
 
@@ -4018,8 +4015,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// with nothing on the wire: `false`, changing nothing, when it names no row now or the row
     /// holds as many as its count holds.
     pub fn retain_keyexpr(&self, handle: KeyexprHandle) -> bool {
-        self.keyexprs()
-            .get(handle)
+        self.keyexpr(handle)
             .is_some_and(|row| row.head.count.retain(handle).is_ok())
     }
 
@@ -4075,7 +4071,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             return None;
         }
         let kept = declared.row.and_then(|row| {
-            let kept = self.keyexprs().get(row)?;
+            let kept = self.keyexpr(row)?;
             (kept.id() == declared.id).then_some((row, kept))
         });
         kept.or_else(|| keyexpr_row_by_id::<P>(self.keyexprs(), declared.id))
@@ -4087,7 +4083,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// names `key` whole. Wire names concatenate, so a row whose key is a prefix of `key` names
     /// `key` with its id and the rest, whoever holds it.
     pub fn declared_prefix(&self, row: KeyexprHandle, key: &str) -> Option<(ExprId, usize)> {
-        let kept = self.keyexprs().get(row)?;
+        let kept = self.keyexpr(row)?;
         let declared = kept.key();
         key.starts_with(declared)
             .then_some((kept.id(), declared.len()))
@@ -4192,7 +4188,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let whole = text(&key.key);
         let declared = key
             .prefix
-            .and_then(|prefix| self.keyexprs().get(prefix))
+            .and_then(|prefix| self.keyexpr(prefix))
             .and_then(|row| Some(Prefix::of(MappedId::new(row.id())?, text(&row.key))));
         let named = NamedKey::under_or_whole(whole, declared)?;
         #[cfg(all(feature = "outbound-key-canon", feature = "storage-profile"))]
@@ -4551,7 +4547,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     pub fn links_of(&self, row: DeclaredRow) -> RowLinks {
         match row.table {
             DeclaredTable::Keyexprs => KeyexprHandle::from_bits(row.row)
-                .and_then(|handle| self.keyexprs().get(handle))
+                .and_then(|handle| self.keyexpr(handle))
                 .map_or(RowLinks::ANY, |found| found.links),
             DeclaredTable::Interests => row
                 .handle::<kind::WriteFilter>()
@@ -4617,7 +4613,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let handle = self
             .subscribers()
             .handle_over(words.as_ptr().cast_const().cast())?;
-        let found = self.subscribers().get(handle)?;
+        let found = self.subscriber(handle)?;
         (found.loan.words() == words).then_some((handle, found))
     }
 
@@ -4656,8 +4652,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if !Self::keeps(kind) {
             return None;
         }
-        self.subscribers()
-            .get(SubscriberHandle::from_bits(row.row)?)
+        self.subscriber(SubscriberHandle::from_bits(row.row)?)
             .filter(|found| found.callback.kind() == kind)
     }
 
@@ -6345,6 +6340,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.keyexprs.lend_ref(self.keyexprs_lend())
     }
 
+    /// The key expression declaration `handle` names, read in one call ([`SlotMap::get_in`]).
+    pub fn keyexpr(&self, handle: KeyexprHandle) -> Option<&KeyexprRow<P::Key, P::KeyLen>> {
+        self.keyexprs.get_in(self.keyexprs_lend(), handle)
+    }
+
     /// The key expression declarations, to change.
     fn keyexprs_mut(&mut self) -> KeyexprsMut<'_, P> {
         let lend = self.keyexprs_lend();
@@ -6370,6 +6370,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// The subscribers.
     pub fn subscribers(&self) -> SubscribersRef<'_, F, P> {
         self.subscribers.lend_ref(self.subscribers_lend())
+    }
+
+    /// The row of the one table of entities `handle` names, read in one call
+    /// ([`SlotMap::get_in`]).
+    pub fn subscriber(&self, handle: SubscriberHandle) -> Option<&Subscriber<F, P>> {
+        self.subscribers.get_in(self.subscribers_lend(), handle)
     }
 
     /// The subscribers, to change.
@@ -6529,10 +6535,20 @@ impl<F: RowCallbacks<FilterPresence = Present>, P: Storage> SessionTables<F, P> 
         self.write_filters.lend_ref(lend)
     }
 
+    /// The write filter `handle` names, read in one call ([`SlotMap::get_in`]).
+    pub fn write_filter(&self, handle: WriteFilterHandle) -> Option<&WriteFilterRow<P::Key>> {
+        self.write_filters.get_in(self.write_filters_lend(), handle)
+    }
+
     /// The matching listeners, on tables whose callbacks keep write filters.
     pub fn matching_listeners(&self) -> MatchingListenersRef<'_, F> {
         let lend = self.matching_lend();
         self.matching.lend_ref(lend)
+    }
+
+    /// The matching listener `handle` names, read in one call ([`SlotMap::get_in`]).
+    pub fn matching_listener(&self, handle: MatchingListenerHandle) -> Option<&Matching<F>> {
+        self.matching.get_in(self.matching_lend(), handle)
     }
 }
 

@@ -34,6 +34,7 @@ path = "src/lib.rs"
 # persistent ones of the crate, and the caller hands them the time (`tick`). They read the session
 # core as its default features build it.
 routing-peer = [
+    "routing-regions",
     "dep:wz-routing-graph",
     "dep:hashbrown",
     "dep:foldhash",
@@ -45,6 +46,16 @@ routing-peer = [
     # the encoded Push.
     "wz-session-core/session-unicast",
     "wz-session-core/codec-push",
+]
+# The regions a node serves, the hat kind of each and the filter between them
+# (`routing_region`): the structure every routing table is keyed by, which a node that only
+# accepts builds too, so it comes without the tables.
+routing-regions = [
+    "dep:wz-session-core",
+    "wz-session-core/alloc",
+    # A node's south partition may be its own list of subregions, not only the `auto` preset.
+    "wz-session-core/south-subregions",
+    "dep:log",
 ]
 # The gossip of a peer (`gossip`): the sans-I/O core that tells a new link the nodes this one
 # knows and names the nodes worth dialling, and the policy `scouting/gossip` resolves to. It
@@ -130,7 +141,8 @@ codec-response-final = ["wz-session-core?/codec-response-final"]
 # The node roles and the sets of them a policy names (`gossip`), and the wire expression a
 # declaration names (`interceptors`).
 wz-codecs = { path = "../wz-codecs", default-features = false, optional = true }
-# Why a topology list was not sent (`gossip`).
+# Why a topology list was not sent (`gossip`), and a message of unknown source at a region
+# boundary (`routing-regions`).
 log = { version = "0.4", optional = true }
 # The admin space's session row (`adminspace-core`).
 wz-admin = { path = "../wz-admin", default-features = false, optional = true }
