@@ -1,0 +1,689 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! One endpoint over one socket and the connections it holds ([`Shared`]), driven in the calls of
+//! the connections and the listener that share it.
+
+use std::collections::{HashMap, VecDeque};
+use std::ffi::c_int;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use bytes::{Bytes, BytesMut};
+use quinn_proto::crypto::rustls::HandshakeData;
+use quinn_proto::{
+    ClientConfig, ConnectError, Connection, ConnectionError, ConnectionHandle, DatagramEvent, Dir,
+    Endpoint, EndpointConfig, Event, ReadError, ServerConfig, Side, StreamId, Transmit, VarInt,
+    WriteError,
+};
+use wz_runtime_coop::stream_link::{StreamEnds, StreamListen, StreamSocket};
+use wz_runtime_coop::udp_link::DatagramSocket;
+use wz_session_core::link::{LostCause, STREAM_BATCH_LENGTH_BYTES};
+use wz_session_core::locator::QuicAlpn;
+use wz_session_core::qos::Priority;
+use wz_session_core::transport_refusal::LinkOpenError;
+
+use crate::UNI_STREAMS;
+
+/// The longest datagram a socket is read into: the most a UDP datagram can carry.
+const DATAGRAM_BYTES: usize = 65_535;
+
+/// Why a connection's call failed: the link over it ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuicError {
+    /// The peer closed the connection, or this end did.
+    Closed,
+    /// The peer went silent past the connection's idle timeout, or never answered the handshake.
+    TimedOut,
+    /// The connection failed otherwise: the handshake was refused (a certificate, a protocol
+    /// neither end offers), or the peer broke the protocol.
+    Failed,
+}
+
+impl QuicError {
+    fn of(error: &ConnectionError) -> Self {
+        match error {
+            ConnectionError::ApplicationClosed(_)
+            | ConnectionError::ConnectionClosed(_)
+            | ConnectionError::LocallyClosed
+            | ConnectionError::Reset => QuicError::Closed,
+            ConnectionError::TimedOut => QuicError::TimedOut,
+            _ => QuicError::Failed,
+        }
+    }
+}
+
+/// Where a connection stands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum State {
+    /// Its handshake is under way.
+    Handshaking,
+    /// Its handshake is done and it carries bytes.
+    Open,
+    /// It ended, and why.
+    Ended(QuicError),
+}
+
+/// Where a read of the connection's streams stands: between frames, giving the length of a frame
+/// whose length was read off a stream, or giving its body.
+#[derive(Clone, Copy)]
+enum Cursor {
+    Idle,
+    Head {
+        stream: StreamId,
+        head: [u8; STREAM_BATCH_LENGTH_BYTES],
+        given: usize,
+    },
+    Body {
+        stream: StreamId,
+        left: usize,
+    },
+}
+
+/// One connection of an endpoint and the streams it reads and writes.
+struct Conn {
+    conn: Connection,
+    state: State,
+    /// Whether the handshake negotiated a stream per priority.
+    multistream: bool,
+    /// The bidirectional stream: the dialer's, opened at its handshake's end; the listener's, once
+    /// the dialer has written on it.
+    bi: Option<StreamId>,
+    /// This end's unidirectional streams, the stream of priority `i + 1` at `i`.
+    uni: Vec<StreamId>,
+    /// The peer's unidirectional streams, in the order they were opened, which is their
+    /// priorities'.
+    peer_uni: Vec<StreamId>,
+    /// The bytes of a frame's length read off each stream before the rest of it came.
+    heads: HashMap<StreamId, ([u8; STREAM_BATCH_LENGTH_BYTES], usize)>,
+    cursor: Cursor,
+    /// Whether something came for the reader since its last read found nothing.
+    input: bool,
+    /// Whether a [`QuicConnection`] holds it.
+    held: bool,
+}
+
+impl Conn {
+    fn new(conn: Connection, held: bool) -> Self {
+        Self {
+            conn,
+            state: State::Handshaking,
+            multistream: false,
+            bi: None,
+            uni: Vec::new(),
+            peer_uni: Vec::new(),
+            heads: HashMap::new(),
+            cursor: Cursor::Idle,
+            input: false,
+            held,
+        }
+    }
+
+    /// The handshake is done: the streams the negotiated protocol carries are opened, the dialer's
+    /// bidirectional one, and one per priority above `Control`, each written ahead of the
+    /// priorities below it, as upstream sets them (quic's lower numbers go first, zenoh's higher).
+    fn opened(&mut self) {
+        self.state = State::Open;
+        let protocol = self
+            .conn
+            .crypto_session()
+            .handshake_data()
+            .and_then(|data| data.downcast::<HandshakeData>().ok())
+            .and_then(|data| data.protocol)
+            .and_then(|token| QuicAlpn::from_token(&token));
+        self.multistream = matches!(
+            protocol,
+            Some(QuicAlpn::MultiStream | QuicAlpn::MultiStreamMixedRel)
+        );
+        if self.conn.side() == Side::Client {
+            self.bi = self.conn.streams().open(Dir::Bi);
+        }
+        if self.multistream {
+            for priority in 1..=UNI_STREAMS {
+                let Some(id) = self.conn.streams().open(Dir::Uni) else {
+                    break;
+                };
+                let _ = self.conn.send_stream(id).set_priority(-i32::from(priority));
+                self.uni.push(id);
+            }
+        }
+    }
+
+    /// The streams the peer opened since the last look.
+    fn accept_streams(&mut self) {
+        if self.bi.is_none() {
+            self.bi = self.conn.streams().accept(Dir::Bi);
+        }
+        while let Some(id) = self.conn.streams().accept(Dir::Uni) {
+            self.peer_uni.push(id);
+        }
+    }
+
+    /// The streams read, in the order a frame is looked for on them: `Control` first, then each
+    /// priority from the highest.
+    fn read_order(&self) -> impl Iterator<Item = StreamId> + '_ {
+        self.bi.into_iter().chain(self.peer_uni.iter().copied())
+    }
+
+    /// Up to `out.len()` bytes of `stream` into `out`: how many, and whether the stream ended.
+    fn read_stream(&mut self, stream: StreamId, out: &mut [u8]) -> (usize, bool) {
+        let mut recv = self.conn.recv_stream(stream);
+        let Ok(mut chunks) = recv.read(true) else {
+            return (0, true);
+        };
+        let mut read = 0;
+        let mut ended = false;
+        while read < out.len() {
+            match chunks.next(out.len() - read) {
+                Ok(Some(chunk)) => {
+                    let len = chunk.bytes.len();
+                    out[read..read + len].copy_from_slice(&chunk.bytes);
+                    read += len;
+                }
+                Ok(None) | Err(ReadError::Reset(_)) => {
+                    ended = true;
+                    break;
+                }
+                Err(ReadError::Blocked) => break,
+            }
+        }
+        // The credit the read gave back goes with the next datagram the connection sends.
+        let _ = chunks.finalize();
+        (read, ended)
+    }
+
+    /// The next stream whose next frame's length has come whole, and that length: each stream
+    /// asked in [`Self::read_order`], what of its length came kept for the next look.
+    fn next_head(&mut self) -> Result<Option<(StreamId, [u8; STREAM_BATCH_LENGTH_BYTES])>, ()> {
+        let order: Vec<StreamId> = self.read_order().collect();
+        for stream in order {
+            let (mut head, mut have) = self.heads.remove(&stream).unwrap_or_default();
+            let (read, ended) = self.read_stream(stream, &mut head[have..]);
+            have += read;
+            if have == head.len() {
+                return Ok(Some((stream, head)));
+            }
+            if ended {
+                return Err(());
+            }
+            if have > 0 {
+                self.heads.insert(stream, (head, have));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Read into `buf` the frames the streams hold, each whole from one stream before another's:
+    /// how many bytes, and whether a stream ended, which ends the link's one stream.
+    fn read(&mut self, buf: &mut [u8]) -> (usize, bool) {
+        let mut given = 0;
+        while given < buf.len() {
+            match self.cursor {
+                Cursor::Idle => match self.next_head() {
+                    Ok(Some((stream, head))) => {
+                        self.cursor = Cursor::Head {
+                            stream,
+                            head,
+                            given: 0,
+                        };
+                    }
+                    Ok(None) => break,
+                    Err(()) => return (given, true),
+                },
+                Cursor::Head {
+                    stream,
+                    head,
+                    given: sent,
+                } => {
+                    let take = (head.len() - sent).min(buf.len() - given);
+                    buf[given..given + take].copy_from_slice(&head[sent..sent + take]);
+                    given += take;
+                    let sent = sent + take;
+                    self.cursor = if sent < head.len() {
+                        Cursor::Head {
+                            stream,
+                            head,
+                            given: sent,
+                        }
+                    } else {
+                        match usize::from(u16::from_le_bytes(head)) {
+                            0 => Cursor::Idle,
+                            left => Cursor::Body { stream, left },
+                        }
+                    };
+                }
+                Cursor::Body { stream, left } => {
+                    let room = left.min(buf.len() - given);
+                    let (read, ended) = self.read_stream(stream, &mut buf[given..given + room]);
+                    given += read;
+                    let left = left - read;
+                    self.cursor = if left == 0 {
+                        Cursor::Idle
+                    } else {
+                        Cursor::Body { stream, left }
+                    };
+                    if ended && left > 0 {
+                        return (given, true);
+                    }
+                    if read < room {
+                        break;
+                    }
+                }
+            }
+        }
+        (given, false)
+    }
+
+    /// Write what of `bytes` the stream of `lane` takes now: the stream of its priority when the
+    /// connection carries one per priority, the bidirectional one otherwise and for `Control`.
+    /// Nothing while the listener's end has not seen the dialer's stream yet.
+    fn write(&mut self, bytes: &[u8], lane: Priority) -> Result<usize, QuicError> {
+        if let State::Ended(error) = self.state {
+            return Err(error);
+        }
+        let stream = match (lane as usize).checked_sub(1) {
+            Some(index) if self.multistream => self.uni.get(index).copied(),
+            _ => self.bi,
+        };
+        let Some(stream) = stream else {
+            return Ok(0);
+        };
+        match self.conn.send_stream(stream).write(bytes) {
+            Ok(taken) => Ok(taken),
+            Err(WriteError::Blocked) => Ok(0),
+            Err(WriteError::Stopped(_) | WriteError::ClosedStream) => Err(QuicError::Closed),
+        }
+    }
+}
+
+/// An endpoint and its connections.
+struct Wire {
+    endpoint: Endpoint,
+    conns: HashMap<ConnectionHandle, Conn>,
+    /// The listener's connections whose handshake is done, not taken yet.
+    accepted: VecDeque<ConnectionHandle>,
+    /// Whether a listener takes the connections peers make: a dial's endpoint takes none.
+    listening: bool,
+    rx: Vec<u8>,
+    tx: Vec<u8>,
+}
+
+/// Send what `transmit` wrote at the front of `buf`: a datagram, or several of one size.
+fn send<U: DatagramSocket>(socket: &U, buf: &[u8], transmit: &Transmit) {
+    let bytes = &buf[..transmit.size.min(buf.len())];
+    let segment = transmit.segment_size.unwrap_or(bytes.len()).max(1);
+    // A datagram the socket did not take is a loss QUIC recovers from.
+    for datagram in bytes.chunks(segment) {
+        let _ = socket.send_to(transmit.destination, datagram);
+    }
+}
+
+impl Wire {
+    fn new(endpoint: Endpoint, listening: bool) -> Self {
+        Self {
+            endpoint,
+            conns: HashMap::new(),
+            accepted: VecDeque::new(),
+            listening,
+            rx: vec![0; DATAGRAM_BYTES],
+            tx: Vec::new(),
+        }
+    }
+
+    /// Hand quinn the datagrams `socket` holds, run what came due, and send what is owed.
+    fn drive<U: DatagramSocket>(&mut self, socket: &U, now: Instant) {
+        // A receive that fails says nothing of one connection: the next drive reads on.
+        while let Ok(Some((len, from))) = socket.try_recv(&mut self.rx) {
+            self.receive(socket, now, from, len);
+        }
+        let handles: Vec<ConnectionHandle> = self.conns.keys().copied().collect();
+        for handle in handles {
+            self.service(socket, now, handle);
+        }
+        self.conns
+            .retain(|_, conn| conn.held || !conn.conn.is_drained());
+    }
+
+    /// One datagram of `len` bytes from `from`, in `self.rx`.
+    fn receive<U: DatagramSocket>(
+        &mut self,
+        socket: &U,
+        now: Instant,
+        from: SocketAddr,
+        len: usize,
+    ) {
+        let data = BytesMut::from(&self.rx[..len]);
+        self.tx.clear();
+        match self
+            .endpoint
+            .handle(now, from, None, None, data, &mut self.tx)
+        {
+            Some(DatagramEvent::ConnectionEvent(handle, event)) => {
+                if let Some(conn) = self.conns.get_mut(&handle) {
+                    conn.conn.handle_event(event);
+                }
+            }
+            Some(DatagramEvent::NewConnection(incoming)) if self.listening => {
+                match self.endpoint.accept(incoming, now, &mut self.tx, None) {
+                    Ok((handle, conn)) => {
+                        self.conns.insert(handle, Conn::new(conn, false));
+                    }
+                    Err(refused) => {
+                        if let Some(transmit) = refused.response {
+                            send(socket, &self.tx, &transmit);
+                        }
+                    }
+                }
+            }
+            // A connection no listener takes is refused, so the dialer learns of it at once.
+            Some(DatagramEvent::NewConnection(incoming)) => {
+                let transmit = self.endpoint.refuse(incoming, &mut self.tx);
+                send(socket, &self.tx, &transmit);
+            }
+            Some(DatagramEvent::Response(transmit)) => send(socket, &self.tx, &transmit),
+            None => {}
+        }
+    }
+
+    /// The timers, the events and the datagrams of one connection.
+    fn service<U: DatagramSocket>(&mut self, socket: &U, now: Instant, handle: ConnectionHandle) {
+        let Some(conn) = self.conns.get_mut(&handle) else {
+            return;
+        };
+        if conn.conn.poll_timeout().is_some_and(|due| due <= now) {
+            conn.conn.handle_timeout(now);
+        }
+        while let Some(event) = conn.conn.poll_endpoint_events() {
+            if let Some(back) = self.endpoint.handle_event(handle, event) {
+                conn.conn.handle_event(back);
+            }
+        }
+        while let Some(event) = conn.conn.poll() {
+            match event {
+                Event::Connected => {
+                    conn.opened();
+                    if self.listening && conn.conn.side() == Side::Server {
+                        self.accepted.push_back(handle);
+                    }
+                }
+                Event::ConnectionLost { reason } => {
+                    conn.state = State::Ended(QuicError::of(&reason));
+                    conn.input = true;
+                }
+                Event::Stream(_) => conn.input = true,
+                _ => {}
+            }
+        }
+        if conn.state == State::Open {
+            conn.accept_streams();
+        }
+        loop {
+            self.tx.clear();
+            match conn.conn.poll_transmit(now, 1, &mut self.tx) {
+                Some(transmit) => send(socket, &self.tx, &transmit),
+                None => break,
+            }
+        }
+    }
+
+    /// The soonest a timer of a connection comes due.
+    fn next_timer(&mut self) -> Option<Instant> {
+        self.conns
+            .values_mut()
+            .filter_map(|conn| conn.conn.poll_timeout())
+            .min()
+    }
+}
+
+/// An endpoint over its socket, shared by the connections and the listener over it.
+struct Shared<U> {
+    socket: U,
+    wire: Mutex<Wire>,
+}
+
+impl<U: DatagramSocket> Shared<U> {
+    fn wire(&self) -> MutexGuard<'_, Wire> {
+        self.wire.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The endpoint, driven now.
+    fn driven(&self) -> MutexGuard<'_, Wire> {
+        let mut wire = self.wire();
+        wire.drive(&self.socket, Instant::now());
+        wire
+    }
+
+    /// Wait up to `timeout` for a datagram on the socket, and no longer than the endpoint's next
+    /// timer, which the drive after the wait runs.
+    fn wait(&self, timeout: Duration) {
+        let timer = self.wire().next_timer();
+        let wait = match timer {
+            Some(due) => timeout.min(due.saturating_duration_since(Instant::now())),
+            None => timeout,
+        };
+        let ms = wait.as_micros().div_ceil(1_000);
+        self.socket
+            .wait_readable(c_int::try_from(ms).unwrap_or(c_int::MAX));
+    }
+}
+
+/// A QUIC connection, read and written as the one stream a link reads: the dialler's end, or one a
+/// listener accepted.
+pub struct QuicConnection<U: DatagramSocket> {
+    shared: Arc<Shared<U>>,
+    handle: ConnectionHandle,
+    local: SocketAddr,
+    peer: SocketAddr,
+}
+
+impl<U: DatagramSocket> QuicConnection<U> {
+    /// Begin a connection to `at` over `socket`, its server checked by `name`: the first
+    /// datagram of the handshake sent.
+    pub(crate) fn dial(
+        socket: U,
+        config: ClientConfig,
+        at: SocketAddr,
+        name: &str,
+    ) -> Result<Self, LinkOpenError> {
+        let now = Instant::now();
+        let mut endpoint = Endpoint::new(Arc::new(EndpointConfig::default()), None, false, None);
+        let (handle, conn) =
+            endpoint
+                .connect(now, config, at, name)
+                .map_err(|error| match error {
+                    ConnectError::InvalidServerName(_)
+                    | ConnectError::InvalidRemoteAddress(_)
+                    | ConnectError::UnsupportedVersion => LinkOpenError::Unsupported,
+                    _ => LinkOpenError::Exhausted,
+                })?;
+        let mut wire = Wire::new(endpoint, false);
+        wire.conns.insert(handle, Conn::new(conn, true));
+        wire.drive(&socket, now);
+        let local = socket.local_toward(at);
+        Ok(Self {
+            shared: Arc::new(Shared {
+                socket,
+                wire: Mutex::new(wire),
+            }),
+            handle,
+            local,
+            peer: at,
+        })
+    }
+
+    /// `f` over the connection, its endpoint driven before and what it owes sent after.
+    fn with<R>(&self, f: impl FnOnce(&mut Conn) -> R) -> Option<R> {
+        let mut wire = self.shared.driven();
+        let answer = wire.conns.get_mut(&self.handle).map(f);
+        wire.service(&self.shared.socket, Instant::now(), self.handle);
+        answer
+    }
+}
+
+impl<U: DatagramSocket> StreamSocket for QuicConnection<U> {
+    type Error = QuicError;
+
+    const WRITES_NOW: bool = true;
+
+    fn lost_cause_of(error: &QuicError) -> LostCause {
+        match error {
+            QuicError::Closed => LostCause::PeerClosed,
+            QuicError::TimedOut => LostCause::Timeout,
+            QuicError::Failed => LostCause::OsError(0),
+        }
+    }
+
+    fn ends(&self) -> StreamEnds<'_> {
+        StreamEnds::Quic {
+            local: self.local,
+            peer: self.peer,
+        }
+    }
+
+    fn write(&self, bytes: &[u8]) -> Result<usize, QuicError> {
+        self.write_lane(bytes, Priority::Control)
+    }
+
+    fn write_lane(&self, bytes: &[u8], lane: Priority) -> Result<usize, QuicError> {
+        self.with(|conn| conn.write(bytes, lane))
+            .unwrap_or(Err(QuicError::Closed))
+    }
+
+    // Input already read off the socket into the connection's streams answers at once.
+    fn wait_readable(&self, timeout_ms: c_int) {
+        let ready = self
+            .with(|conn| conn.input || matches!(conn.state, State::Ended(_)))
+            .unwrap_or(true);
+        if !ready {
+            let timeout = Duration::from_millis(u64::try_from(timeout_ms).unwrap_or(0));
+            self.shared.wait(timeout);
+        }
+    }
+
+    // Room comes with what the peer sends back (its acknowledgements, its credit), so the wait for
+    // it is a wait for the socket's input.
+    fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
+        let began = Instant::now();
+        self.shared.wait(Duration::from_micros(timeout_us));
+        drop(self.shared.driven());
+        let took = u64::try_from(began.elapsed().as_micros()).unwrap_or(u64::MAX);
+        (true, took)
+    }
+
+    fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, QuicError> {
+        let Some((read, ended, state)) = self.with(|conn| {
+            let (read, ended) = conn.read(buf);
+            if read == 0 {
+                conn.input = false;
+            }
+            (read, ended, conn.state)
+        }) else {
+            return Ok(Some(0));
+        };
+        match (read, ended, state) {
+            (0, _, State::Ended(QuicError::Closed)) | (0, true, _) => Ok(Some(0)),
+            (0, _, State::Ended(error)) => Err(error),
+            (0, _, _) => Ok(None),
+            (read, _, _) => Ok(Some(read)),
+        }
+    }
+
+    fn connected(&mut self) -> Result<bool, QuicError> {
+        match self.with(|conn| conn.state) {
+            Some(State::Open) => Ok(true),
+            Some(State::Handshaking) => Ok(false),
+            Some(State::Ended(error)) => Err(error),
+            None => Err(QuicError::Closed),
+        }
+    }
+
+    // As upstream closes a link's connection (`io/zenoh-link-commons/src/quic/unicast.rs` @
+    // `self.conn.close(quinn::VarInt::from_u32(0), &[0]);`).
+    fn shutdown(&self) {
+        let now = Instant::now();
+        self.with(|conn| {
+            conn.conn
+                .close(now, VarInt::from_u32(0), Bytes::from_static(&[0]))
+        });
+    }
+}
+
+impl<U: DatagramSocket> Drop for QuicConnection<U> {
+    // A connection let go is closed, and the close sent, before the endpoint forgets it.
+    fn drop(&mut self) {
+        let now = Instant::now();
+        let mut wire = self.shared.wire();
+        if let Some(conn) = wire.conns.get_mut(&self.handle) {
+            conn.held = false;
+            conn.conn
+                .close(now, VarInt::from_u32(0), Bytes::from_static(&[0]));
+        }
+        wire.service(&self.shared.socket, now, self.handle);
+    }
+}
+
+/// The accepting end of a `quic/` address: an endpoint over the socket bound there, which takes
+/// every connection peers make to it and yields each once its handshake is done.
+pub struct QuicListener<U: DatagramSocket> {
+    shared: Arc<Shared<U>>,
+}
+
+impl<U: DatagramSocket> QuicListener<U> {
+    pub(crate) fn new(socket: U, config: Arc<ServerConfig>) -> Self {
+        let endpoint = Endpoint::new(
+            Arc::new(EndpointConfig::default()),
+            Some(config),
+            false,
+            None,
+        );
+        Self {
+            shared: Arc::new(Shared {
+                socket,
+                wire: Mutex::new(Wire::new(endpoint, true)),
+            }),
+        }
+    }
+}
+
+impl<U: DatagramSocket> StreamListen for QuicListener<U> {
+    type Stream = QuicConnection<U>;
+
+    fn local(&self) -> SocketAddr {
+        self.shared.socket.local()
+    }
+
+    // A connection that ended before it was taken is passed over.
+    fn accept(&self) -> Result<Option<QuicConnection<U>>, LinkOpenError> {
+        let mut wire = self.shared.driven();
+        while let Some(handle) = wire.accepted.pop_front() {
+            let Some(conn) = wire.conns.get_mut(&handle) else {
+                continue;
+            };
+            if conn.state != State::Open {
+                continue;
+            }
+            conn.held = true;
+            let peer = conn.conn.remote_address();
+            return Ok(Some(QuicConnection {
+                shared: Arc::clone(&self.shared),
+                handle,
+                local: self.shared.socket.local_toward(peer),
+                peer,
+            }));
+        }
+        Ok(None)
+    }
+}
+
+impl<U: DatagramSocket> Drop for QuicListener<U> {
+    // The connections taken stay; the endpoint takes no new one.
+    fn drop(&mut self) {
+        let mut wire = self.shared.wire();
+        wire.listening = false;
+        wire.endpoint.set_server_config(None);
+    }
+}
+
+#[cfg(test)]
+mod tests;

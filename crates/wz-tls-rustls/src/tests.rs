@@ -22,7 +22,8 @@ use wz_session_core::credential_identity::zid_from_spki_der;
 use wz_session_core::transport_refusal::LinkOpenError;
 
 use crate::{
-    Clock, Identity, Roots, RustlsChannel, RustlsError, RustlsPolicy, RustlsTrust, WALL_CLOCK,
+    Clock, Identity, QuicTls, Roots, RustlsChannel, RustlsError, RustlsPolicy, RustlsTrust,
+    WALL_CLOCK,
 };
 
 /// A certificate authority: a P-256 key and its self-signed root.
@@ -434,6 +435,39 @@ fn a_policy_opens_only_the_ends_its_material_makes() {
         Err(RustlsError::NoTrust)
     ));
     assert!(Roots::of(None).is_ok());
+}
+
+/// A QUIC connection's TLS makes the halves its trust holds, as a policy does: a dial's client
+/// config from roots, a listener's server config from an identity, neither under mutual TLS that
+/// misses a half, and nothing from a clock with no time. Each offers no application protocol of
+/// its own, for the link to state. Turned red by a half made from material it does not have, or a
+/// mutual trust that falls back to one-way TLS.
+#[test]
+fn a_quic_connections_tls_makes_the_halves_its_trust_holds() {
+    let ca = Authority::new();
+    let end = ca.server();
+    let trust = |identity, roots, mutual| RustlsTrust {
+        identity,
+        roots,
+        mutual,
+        verify_name: true,
+        clock: WALL_CLOCK,
+    };
+    let dial = QuicTls::chain(trust(None, Some(ca.roots()), false)).expect("a dial's TLS");
+    assert!(dial.client().is_some_and(|c| c.alpn_protocols.is_empty()));
+    assert!(dial.server().is_none());
+    let listen = QuicTls::chain(trust(Some(end.identity()), None, false)).expect("a listen's TLS");
+    assert!(listen.server().is_some_and(|c| c.alpn_protocols.is_empty()));
+    assert!(listen.client().is_none());
+    let half = QuicTls::chain(trust(Some(end.identity()), None, true)).expect("made");
+    assert!(half.client().is_none() && half.server().is_none());
+    let both = QuicTls::chain(trust(Some(end.identity()), Some(ca.roots()), true)).expect("made");
+    assert!(both.client().is_some() && both.server().is_some());
+    let stopped = RustlsTrust {
+        clock: Clock(|| None),
+        ..trust(None, Some(ca.roots()), false)
+    };
+    assert!(matches!(QuicTls::chain(stopped), Err(RustlsError::NoClock)));
 }
 
 /// The notice one end seals ends the other's reads; the stream below ending mid-handshake ends the
