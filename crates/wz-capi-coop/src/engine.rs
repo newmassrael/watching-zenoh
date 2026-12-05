@@ -397,6 +397,9 @@ use wz_session_core::session_init_params::OutboundKeyGate;
 
 #[cfg(feature = "listen")]
 mod faces_added;
+// A peer's gossip: the session's core under its lock, and what its answers are carried out by.
+#[cfg(feature = "gossip")]
+mod gossip;
 
 mod transport;
 use transport::TransportState;
@@ -652,6 +655,11 @@ pub struct CoopConfig<E = Vec<String>> {
     /// dictionary's id under the namespace. Always `None` in a build without
     /// `routing-namespace`, whose [`SessionNamespace`] has no value.
     pub namespace: Option<SessionNamespace>,
+    /// How the session gossips, as the ABI resolved its configuration's `scouting/gossip` keys
+    /// (`GossipPolicy::resolve`): `None` for a session that does not, and for a client, which
+    /// gossips with nobody whatever this says. Always `None` in a build without `gossip`,
+    /// whose [`GossipAsk`] has no value.
+    pub gossip: Option<GossipAsk>,
 }
 
 impl CoopConfig {
@@ -684,6 +692,7 @@ impl CoopConfig {
             initial_interest,
             reply_keys,
             namespace,
+            gossip,
         } = self;
         let config = CoopConfig {
             endpoints: Counted::of(endpoints.iter().map(String::as_str)),
@@ -712,6 +721,7 @@ impl CoopConfig {
             initial_interest,
             reply_keys,
             namespace,
+            gossip,
         };
         (config, endpoints, listen)
     }
@@ -851,6 +861,17 @@ pub struct NodeClockAsk {
 #[cfg(not(feature = "node-clock"))]
 #[derive(Debug, Clone, Copy)]
 pub enum NodeClockAsk {}
+
+/// What [`CoopConfig::gossip`] holds: the policy the session gossips under (`gossip`).
+#[cfg(feature = "gossip")]
+pub type GossipAsk = wz_router_core::gossip::GossipPolicy;
+
+/// What [`CoopConfig::gossip`] holds in a build without `gossip`: the session gossips with
+/// nobody, so the type has no value and the field is `None`, as [`NodeClockAsk`] is without
+/// `node-clock`.
+#[cfg(not(feature = "gossip"))]
+#[derive(Debug, Clone, Copy)]
+pub enum GossipAsk {}
 
 /// What a read of a session waits on beside its links, and the longest it then waits of `most`:
 /// the session's wake (`wake`, `Core::wake`), which the program's word that the clock moved on
@@ -5370,6 +5391,11 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
         not(feature = "reassembly-router")
     ))]
     face_chains: ChainSource,
+    /// The session's gossip (`gossip::SessionGossip`), told of each face as it comes up and goes
+    /// and of each OAM a face reads, and what it answered, carried out by the session's turn:
+    /// `None` for a session that does not gossip.
+    #[cfg(feature = "gossip")]
+    gossip: Option<gossip::SessionGossip>,
 }
 
 /// The session's state under its one lock, in two owners: the engine's half ([`EngineHalf`]: the
@@ -5616,6 +5642,10 @@ struct UpFacts {
     peer: Option<SessionZid>,
     /// The role the link's peer announced, as the wire numbers it.
     whatami: Option<u8>,
+    /// The region bound the link's peer announced on its Open, which places it for the gossip of
+    /// the session (`gossip`).
+    #[cfg(feature = "gossip")]
+    remote_bound: Option<wz_session_core::extbound::Bound>,
     /// Whether the link's peer and this session meet as the peer hat's two north-bound peers
     /// (`SessionLinkActions::meets_remote_as_peer_hat`), `None` for a peer whose role never
     /// arrived: what decides whether the link's replay is ended with the `DeclareFinal` of the
@@ -5657,6 +5687,8 @@ impl UpFacts {
         Self {
             peer: actions.peer_session_zid(),
             whatami: actions.peer_whatami_wire(),
+            #[cfg(feature = "gossip")]
+            remote_bound: actions.peer_remote_bound(),
             #[cfg(any(wz_initial_final, feature = "link-facts"))]
             peer_hat: actions.meets_remote_as_peer_hat(),
             #[cfg(all(feature = "link-facts", feature = "listen"))]
@@ -8921,6 +8953,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let owed = owed || self.besides_due().is_some();
         #[cfg(feature = "liveliness")]
         let owed = owed || self.session.faces.retracting();
+        // What the session's gossip answered is carried out where its own entry is served.
+        #[cfg(feature = "gossip")]
+        let owed = owed || self.engine.gossip_owes();
         if owed {
             return DUE_READ_ANEW;
         }
@@ -9510,6 +9545,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             face.up.facts = None;
         }
         self.rooms.forget(at);
+        #[cfg(feature = "gossip")]
+        self.gossip_face_down(id);
         self.lose_link(session, id);
     }
 
@@ -9544,6 +9581,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let told = facts.row.is_some() && session.faces_watched();
         #[cfg(wz_initial_final)]
         let peer_hat = facts.peer_hat;
+        // What the gossip of the session is told of the face, read before the facts are kept.
+        #[cfg(feature = "gossip")]
+        let gossip_identity = facts.gossip_identity();
         if let Some(place) = self.transport.links.place_mut(&mut session.faces, at) {
             // The names the row names are the face's from here on, kept with its place.
             #[cfg(feature = "connectivity")]
@@ -9556,6 +9596,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // What an open told to reach every endpoint it dials reads (`Core::besides_short`).
         #[cfg(feature = "listen")]
         self.note_besides_up(session, at);
+        #[cfg(feature = "gossip")]
+        if let Some(id) = session.faces.get(at).map(|place| place.row.id) {
+            self.gossip_face_up(id, &gossip_identity);
+        }
         #[cfg(wz_initial_final)]
         self.owe_link_initial_final(session, at, peer_hat);
         // The one link's first turn goes through its wire, which the read takes with the link's
@@ -10055,6 +10099,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })?;
         #[cfg(feature = "node-clock")]
         let node_clock = node_clock_of(&config, &wire, &policy)?;
+        #[cfg(feature = "gossip")]
+        let session_gossip = gossip::SessionGossip::of(&wire, config.whatami, config.gossip);
         // The read slots and send places of the faces, the dial role's first, each with a Router
         // of its own over the session's chain buffers, lent to its pump in a cell of its own.
         #[cfg(all(any(feature = "listen", feature = "group"), not(wz_on_use)))]
@@ -10377,6 +10423,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 config.dial_set,
                 config.endpoints.count,
             ));
+            #[cfg(feature = "gossip")]
+            addr_of_mut!((*at).engine.gossip).write(session_gossip);
             addr_of_mut!((*at).engine.config).write(config);
             addr_of_mut!((*at).engine.policy).write(policy);
             #[cfg(feature = "key-set-closed")]
@@ -10522,6 +10570,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             not(feature = "reassembly-router")
                         ))]
                             face_chains: _,
+                        #[cfg(feature = "gossip")]
+                            gossip: _,
                     },
                 session:
                     SessionState {
@@ -18939,6 +18989,8 @@ mod up_facts_tests {
         let facts = UpFacts {
             peer: None,
             whatami: None,
+            #[cfg(feature = "gossip")]
+            remote_bound: None,
             #[cfg(any(wz_initial_final, feature = "link-facts"))]
             peer_hat: None,
             #[cfg(all(feature = "link-facts", feature = "listen"))]

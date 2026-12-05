@@ -2,9 +2,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The four upstream `transport/auth/pubkey` keys that name an RSA identity, as the
-//! configuration's reader hands them to the runtime's loader
-//! (`wz_runtime_tokio::extauth_pubkey_store::keypair_from_config`), which reads the files and
-//! decodes the keys.
+//! configuration's reader hands them to the identity's loader
+//! (`crate::pubkey_identity::identity_from_config`, with `access-extauth-pubkey`), which reads
+//! the files and checks the keys.
 
 /// The four upstream `transport/auth/pubkey` config keys that name an RSA
 /// identity, borrowed rather than owned so a caller can pass a parsed config

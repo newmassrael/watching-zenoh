@@ -51,7 +51,6 @@
     "wz-capi-pico": {
       "activate": [
         "engine-tokio",
-        "gossip",
         "pinning-lock",
         "transport-link-quic"
       ],
@@ -93,6 +92,7 @@
         "face-send-places",
         "get-options",
         "get-to-peer",
+        "gossip",
         "handshake-regions",
         "instance-key",
         "interest-answer",
@@ -180,6 +180,7 @@
         "config-verdict",
         "default",
         "e2e-sender",
+        "engine-tokio",
         "event-ring",
         "gossip",
         "group",

@@ -32,7 +32,7 @@
 use std::ffi::c_void;
 use std::sync::Arc;
 
-use wz_runtime_tokio::sink::SampleRef;
+use wz_session_core::sink::SampleRef;
 
 use crate::abi::{
     z_closure_drop_callback_t, z_closure_sample_callback_t, z_loaned_keyexpr_t, z_loaned_session_t,
@@ -45,7 +45,7 @@ use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_EUNAVAILABLE, Z_OK};
 use crate::sample::MarshalCache;
 use crate::session::session_handle;
 
-use wz_capi_core::faces::WireKey;
+use wz_capi_port::WireKey;
 use wz_capi_port::{EntityOrder, EntityRow, Refusal, SubscriberSink};
 use wz_session_core::link_restriction::LinkRestriction;
 
@@ -216,9 +216,9 @@ pub struct z_subscriber_options_t {
 /// `options` must be null or a valid subscriber-options struct.
 unsafe fn subscriber_allowed_origin(
     options: *const z_subscriber_options_t,
-) -> wz_runtime_tokio::locality::Locality {
+) -> wz_session_core::locality::Locality {
     if options.is_null() {
-        return wz_runtime_tokio::locality::Locality::Any;
+        return wz_session_core::locality::Locality::Any;
     }
     // SAFETY: the caller's contract.
     crate::put::locality_from_c(unsafe { (*options).allowed_origin })
@@ -409,7 +409,7 @@ pub(crate) unsafe fn declare_subscriber_delivered(
         // hoisted so the verdict is uniform whether or not a peer is connected
         // yet — the registry declares best-effort per face, so a per-face reject
         // would otherwise be swallowed.
-        if wz_runtime_tokio::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
+        if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
             return Z_EINVAL;
         }
 
@@ -521,7 +521,7 @@ pub unsafe extern "C" fn z_declare_background_subscriber(
 /// R311y568. UNSTABLE-gated as upstream gates it, and it has to be:
 /// `z_entity_global_id_t` lives in [`crate::advanced`], which is not compiled on
 /// the other arm. Built through the shared
-/// [`for_entity`](crate::entity::z_entity_global_id_t::for_entity)
+/// [`for_entity_of`](crate::entity::z_entity_global_id_t::for_entity_of)
 /// constructor, so the zid / eid convention is stated once for all five
 /// entity-id accessors.
 ///
@@ -659,7 +659,7 @@ pub unsafe extern "C" fn z_internal_subscriber_null(this_: *mut z_owned_subscrib
 mod tests {
     use super::*;
     use wz_capi_core::faces::SharedSession;
-    use wz_runtime_tokio::locality::Locality;
+    use wz_session_core::locality::Locality;
 
     /// R311y554 — `z_subscriber_options_t`'s ONE field is read.
     ///

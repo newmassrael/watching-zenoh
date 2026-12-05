@@ -18,12 +18,14 @@ use wz_capi_core::drive::{FaceDrive, OpenError, SessionState};
 #[cfg(feature = "router-node")]
 use wz_capi_core::drive::{NodeRole, RouterState};
 use wz_capi_core::faces::{no_shm_clients, OpenShmClients};
-#[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-use wz_capi_core::faces::{FaceEventSink, FaceSnapshot};
-use wz_capi_core::open_plan::{dial_role, AbiChoices, OpenPlan, OpenRefusal, StatedEndpoints};
-use wz_runtime_tokio::policy::{Original, SessionPolicy};
+use wz_capi_core::open_plan::{
+    dial_role, AbiChoices, IntoArguments, OpenPlan, OpenRefusal, StatedEndpoints, TokioEngine,
+};
 use wz_runtime_tokio::session::LocalDeliveryDrain;
 use wz_runtime_tokio::session_glue::TxQueueConf;
+#[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+use wz_session_core::face::{FaceEventSink, FaceSnapshot};
+use wz_session_core::policy::{Original, SessionPolicy};
 
 use crate::abi::{
     z_loaned_session_t, z_moved_config_t, z_moved_session_t, z_owned_session_t, Handle,
@@ -79,6 +81,16 @@ impl SessionHandle {
         }
     }
 
+    /// The session as the port's engine, borrowed for the length of one call: what a put door
+    /// publishes through, with no count taken.
+    pub(crate) fn engine_ref(&self) -> &wz_capi_port::PortEngine {
+        match self {
+            Self::Registry(state) => state.shared.engine_ref(),
+            #[cfg(feature = "router-node")]
+            Self::Node(node) => &**node,
+        }
+    }
+
     /// The identity the session announces, as the 16 bytes of `z_id_t`.
     pub(crate) fn zid(&self) -> [u8; 16] {
         match self {
@@ -90,7 +102,7 @@ impl SessionHandle {
 
     /// The node's clock, the one the session stamps its data with: the registry's or the node's,
     /// shared and not copied. It holds no clock where the role does not timestamp.
-    pub(crate) fn node_hlc(&self) -> wz_runtime_tokio::node_clock::NodeHlc {
+    pub(crate) fn node_hlc(&self) -> wz_node_time::node_clock::NodeHlc {
         match self {
             Self::Registry(state) => state.shared.node_hlc().clone(),
             #[cfg(feature = "router-node")]
@@ -492,10 +504,10 @@ pub(crate) const STANDS_IN_FOR: Original = Original::ZenohC;
 /// mode-dependent upstream ([`ConfigState::with_default_mode`]). It goes through wz's one reader
 /// of a stock config, in the plan.
 fn plan_of(cfg: &ConfigState) -> Result<OpenPlan, OpenRefusal> {
-    let role = dial_role(cfg.first(MODE_KEY));
+    let role = dial_role::<TokioEngine>(cfg.first(MODE_KEY));
     let stated = stated_endpoints(cfg);
     let document = cfg.with_default_mode(role.to_str()).render_nested().ok();
-    let plan = OpenPlan::resolve(role, stated, document.as_deref(), STANDS_IN_FOR)?;
+    let plan = OpenPlan::resolve::<TokioEngine>(role, stated, document.as_deref(), STANDS_IN_FOR)?;
     // Subregions of `gateway/south` are placed by a node alone. A build with `router-node` opens
     // one where the plan fits it; a build without it has nothing here to place a remote by, and
     // the open says so and does not run without them.
@@ -1087,8 +1099,8 @@ mod policy_document_tests {
     use crate::config::{
         z_config_default, z_config_loan_mut, zc_config_from_str, zc_config_insert_json5,
     };
-    use wz_runtime_tokio::policy::SubscriberOverload;
     use wz_runtime_tokio_test_support::free_port;
+    use wz_session_core::policy::SubscriberOverload;
     use wz_session_core::policy_binding::PolicyValue;
 
     /// A node clock the open refused (the bound `UHLC_MAX_DELTA_MS` states is one it does not
@@ -1096,7 +1108,7 @@ mod policy_document_tests {
     /// `Z_EINVAL`, where a session that could not be established is `Z_ENETWORK`.
     #[test]
     fn a_refused_node_clock_fails_the_open_as_a_refused_setting() {
-        let refused = wz_runtime_tokio::node_clock::MaxDeltaRefused::NotMilliseconds {
+        let refused = wz_node_time::node_clock::MaxDeltaRefused::NotMilliseconds {
             stated: "soon".to_owned(),
         };
         assert_eq!(open_failure(OpenError::ClockRefused(refused)), Z_EINVAL);
@@ -1454,5 +1466,70 @@ mod tests {
             }),
             Z_EINVAL
         );
+    }
+}
+
+/// A session that scouts for nobody and connects to nobody, for the tests of the doors that declare
+/// on a session: a peer, the registry's, or a router, a node's.
+#[cfg(test)]
+pub(crate) mod quiet_peer {
+    use std::ffi::CString;
+
+    use super::{z_close, z_open, z_session_drop, z_session_loan_mut};
+    use crate::abi::{z_moved_config_t, z_moved_session_t, z_owned_config_t, z_owned_session_t};
+    use crate::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
+    use crate::result::Z_OK;
+
+    /// Open a peer.
+    ///
+    /// # Safety
+    /// None of the caller's: every handle it passes is a local of its own.
+    pub(crate) unsafe fn open() -> z_owned_session_t {
+        open_as("peer")
+    }
+
+    /// Open a session of `mode`, listening on a loopback port of its own.
+    ///
+    /// # Safety
+    /// As [`open`].
+    pub(crate) unsafe fn open_as(mode: &str) -> z_owned_session_t {
+        let mut cfg: z_owned_config_t = std::mem::zeroed();
+        assert_eq!(z_config_default(&mut cfg), Z_OK);
+        let listen = format!(
+            "[\"tcp/127.0.0.1:{}\"]",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        for (key, value) in [
+            ("scouting/multicast/enabled", "false".to_owned()),
+            ("mode", format!("\"{mode}\"")),
+            ("listen/endpoints", listen),
+        ] {
+            let key = CString::new(key).unwrap();
+            let value = CString::new(value).unwrap();
+            assert_eq!(
+                zc_config_insert_json5(z_config_loan_mut(&mut cfg), key.as_ptr(), value.as_ptr()),
+                Z_OK,
+                "{mode}"
+            );
+        }
+        let mut session: z_owned_session_t = std::mem::zeroed();
+        assert_eq!(
+            z_open(
+                &mut session,
+                (&mut cfg as *mut z_owned_config_t).cast::<z_moved_config_t>(),
+                std::ptr::null()
+            ),
+            Z_OK
+        );
+        session
+    }
+
+    /// Close `session`, whether or not it was closed already, and let it go.
+    ///
+    /// # Safety
+    /// `session` is one [`open`] answered.
+    pub(crate) unsafe fn close(mut session: z_owned_session_t) {
+        let _ = z_close(z_session_loan_mut(&mut session), std::ptr::null_mut());
+        z_session_drop((&mut session as *mut z_owned_session_t).cast::<z_moved_session_t>());
     }
 }

@@ -2665,6 +2665,16 @@ pub mod capacity_control;
 ))]
 pub mod interceptor;
 
+/// The time every interceptor context of this engine answers
+/// ([`interceptor::InterceptorContext::now`]): one monotonic origin for the whole
+/// process, so a chain called through a face, a held route, a group and a client
+/// session measures a rate on one clock. Built only with a context that reads it.
+#[cfg(any(feature = "routing-router-hat", feature = "access-acl"))]
+pub(crate) fn interceptor_now() -> core::time::Duration {
+    static ORIGIN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    ORIGIN.get_or_init(std::time::Instant::now).elapsed()
+}
+
 // P4 linkstate-peer routing (step c3c-3 atom2) — the peer interest table
 // `linkstate_interest::LinkstatepeerInterest`: which peers are interested in
 // which key expression. ONE generic type the forwarder instantiates per

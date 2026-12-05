@@ -73,7 +73,7 @@
 use std::ffi::c_void;
 use std::sync::Arc;
 
-use wz_capi_core::faces::{FaceEventKind, FaceEventSink, FaceSnapshot, LinkSnapshot};
+use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot, LinkSnapshot};
 
 use crate::abi::{
     z_closure_drop_callback_t, z_loaned_session_t, z_moved_string_t, z_owned_string_array_t,
@@ -2687,7 +2687,7 @@ mod tests {
     /// other dangling.
     #[test]
     fn a_link_answers_its_accessors_and_survives_its_original() {
-        use wz_capi_core::faces::LinkSnapshot;
+        use wz_session_core::face::LinkSnapshot;
         let snapshot = LinkSnapshot {
             cause: wz_session_core::link::LinkCause::UNSTATED,
             src: "tcp/127.0.0.1:7447".to_owned(),
@@ -2742,7 +2742,7 @@ mod tests {
     /// asserts; dropping the multicast half of the filter reds the last assert.
     #[test]
     fn a_group_members_link_reads_as_zenohs_multicast_link() {
-        use wz_capi_core::faces::{GroupLink, LinkSnapshot};
+        use wz_session_core::face::{GroupLink, LinkSnapshot};
         let snapshot = LinkSnapshot {
             cause: wz_session_core::link::LinkCause::UNSTATED,
             src: "udp/127.0.0.1:40000".to_owned(),
@@ -2797,8 +2797,8 @@ mod tests {
     /// protocol instead of the kind.
     #[test]
     fn the_datagram_link_reports_its_own_axes_to_c_not_its_rule_protocol() {
-        use wz_capi_core::faces::LinkSnapshot;
         use wz_runtime_tokio::session_glue::LinkKind;
+        use wz_session_core::face::LinkSnapshot;
         for (kind, streamed, want) in [
             (LinkKind::QuicDatagram, false, Z_RELIABILITY_BEST_EFFORT),
             (LinkKind::Quic, true, Z_RELIABILITY_RELIABLE),
@@ -2839,7 +2839,7 @@ mod tests {
     /// link with it.
     #[test]
     fn a_link_event_lends_its_link() {
-        use wz_capi_core::faces::LinkSnapshot;
+        use wz_session_core::face::LinkSnapshot;
         let snapshot = LinkSnapshot {
             cause: wz_session_core::link::LinkCause::UNSTATED,
             src: "tcp/a".to_owned(),

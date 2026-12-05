@@ -16,6 +16,7 @@ mod interceptors;
 mod interceptors_declare;
 mod interceptors_query;
 mod interceptors_subject;
+mod key_ids_put;
 mod link_kinds_roundtrip;
 mod listen_set;
 mod listener_auth;

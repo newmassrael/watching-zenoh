@@ -1661,7 +1661,9 @@ CASES: tuple[Case, ...] = (
     # one machine.
     # 2026-11-23 -- one session drive, dial and open for every caller, as pico-client's note of
     # this day says: +3,448 on one machine; the budget moves by it and keeps its headroom.
-    Case("capic-client","wz-capi-c", "libwz_capi_c.so", "", 3_021_848,
+    # The engine is named, as the base of the zenoh-c ABI names it (`deploy/wz-config.toml`): a
+    # build that names no capability names no engine otherwise, and is refused (`src/lib.rs`).
+    Case("capic-client","wz-capi-c", "libwz_capi_c.so", "engine-tokio", 3_021_848,
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, UDP, CLOCK, ADVANCED, MULTICAST,
                  ROUTER_NODE, ACCEPT_HANDSHAKE, CONFIG_VERDICT),
          # The tokio engine's own marks, which the pico client required while its default was that
@@ -1676,7 +1678,7 @@ CASES: tuple[Case, ...] = (
     # one machine.
     # 2026-11-23 -- one session drive, dial and open for every caller, as pico-client's note of
     # this day says: +2,828 on one machine; the budget moves by it and keeps its headroom.
-    Case("capic-client-small", "wz-capi-c", "libwz_capi_c.so", "", 2_009_228,
+    Case("capic-client-small", "wz-capi-c", "libwz_capi_c.so", "engine-tokio", 2_009_228,
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, UDP, CLOCK, ADVANCED, MULTICAST,
                  ROUTER_NODE, ACCEPT_HANDSHAKE, CONFIG_VERDICT),
          profile="capi-small",

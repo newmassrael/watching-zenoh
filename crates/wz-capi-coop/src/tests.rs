@@ -1524,6 +1524,7 @@ fn client_config() -> CoopConfig {
         initial_interest: false,
         reply_keys: Default::default(),
         namespace: None,
+        gossip: None,
     }
 }
 
@@ -5480,6 +5481,9 @@ mod link_facts_host;
 mod filter_scope;
 #[cfg(feature = "query")]
 mod get;
+// A peer's gossip: two peers that each dial a third come to hold a face to each other.
+#[cfg(feature = "gossip")]
+mod gossip;
 // A get addressed to one node, in the simulated world of the listener's tests.
 #[cfg(all(
     feature = "get-to-peer",

@@ -95,6 +95,7 @@ fn base_config() -> CoopConfig {
         initial_interest: false,
         reply_keys: Default::default(),
         namespace: None,
+        gossip: None,
     }
 }
 
