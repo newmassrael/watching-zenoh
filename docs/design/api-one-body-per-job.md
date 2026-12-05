@@ -396,8 +396,9 @@ its mid-lane commits do not build the twin (165, 178, 179, 394, 412, 431). The i
   `35dd3ffc5d`; `once_rows` +2,672, `64663b2bfd`; `multicast_dispatch` +4,440;
   `link_region` +3,052, `bcff4ea1ba`), then main's work arriving at its merges (doors +26,423:
   `admin_space` +8,365, `capi_pico::session` +3,795, `advanced_subscriber::state` +3,443,
-  `pico_time_range` +2,473). Whether the zenoh-pico preset should carry the admin space's bodies at
-  all is to be read: it is the largest single body set to enter the twin in the interval.
+  `pico_time_range` +2,473). The admin space is the contract's: `bc20fead8b` made the twin's
+  profile `host-peer-admin` (the owner's delegated ruling of 2026-12-03), and zenoh-pico's reference
+  moved with it, 281,808 to 302,040 (its `src/api/admin_space.c` 13,091 B against wz's 6,169 B).
 - 200 to 145, +19,088: codec +9,786 at the SCE pointer move `9a7fdf3507` (`1121462803` to
   `b0b4161823`; `sce_forge_runtime::table::layout` +4,027, new), and the session's
   `slot_map` +6,587, `session_tables` +3,775, `group_send` +3,153 (`bfb7399099`, new),
@@ -426,7 +427,8 @@ What the design takes from it:
   their landing; a table step lands with the bodies it replaces removed.
 - F3's codec jump is the SCE pointer move at `9a7fdf3507`; the table layout runtime it brought is a
   new body family in the twin and is SCE's to price.
-- `admin_space` entering the twin through a feature-list change of main is a candidate (b).
+- The admin space entered both sides by the twin's contract; against one reference, wz's own net
+  growth since 11-30 is about 26 KB of the 34.7 KB.
 
 ## 6. What this note does not claim
 
