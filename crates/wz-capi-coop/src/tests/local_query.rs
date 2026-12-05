@@ -17,7 +17,7 @@ use wz_capi_port::cancellation::{CancellationToken, TokenRef};
 use wz_capi_port::lodge::Strong;
 use wz_capi_port::{
     EntityRow, FilterPlane, MatchingSink, QueryRow, QueryableSink, Refusal, ReplyCallback,
-    SessionDrive, SessionEngine, WireKey,
+    SessionApi, SessionDrive, WireKey,
 };
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::limit_binding::Quota;
@@ -1017,5 +1017,85 @@ fn a_token_cancelled_inside_its_issue_is_ended_at_once() {
         leg.replies.is_empty(),
         "nothing after the cancel: {:?}",
         leg.replies
+    );
+}
+
+/// A get whose value is a buffer of shared memory hands the session's own queryable the buffer as
+/// its value: a queryable that keeps the value holds a share of it, which goes back with the
+/// queryable's drop, as the session's own subscriber is handed a put's buffer. The CONTROL is the
+/// buffer's bytes asked with as bytes, which the queryable keeps a copy of, the owner then holding
+/// the buffer alone. Turned red by a local leg that hands the buffer's bytes (the owner holds it
+/// alone while the queryable keeps them), or one whose share outlives the queryable's drop.
+#[cfg(feature = "transport-shm")]
+#[test]
+fn a_get_whose_value_is_a_buffer_hands_the_sessions_own_queryable_the_buffer() {
+    use wz_session_core::link::RxBytes;
+    use wz_shm_host::shm_buffer::IssuedBuffer;
+
+    let router = Router::start(CatchAll::Held);
+    let engine = open_delivering(&router);
+    let kept: Arc<Mutex<Vec<(Option<Vec<u8>>, Option<RxBytes>)>>> = Arc::default();
+    let into = kept.clone();
+    declare(
+        &engine,
+        "demo/shm/**",
+        Locality::SessionLocal,
+        move |_, query, _| {
+            into.lock().unwrap().push((
+                query.payload.map(<[u8]>::to_vec),
+                query.payload_shared.cloned(),
+            ));
+        },
+    );
+    let mut issued = IssuedBuffer::alloc(3).expect("the host gives a buffer");
+    issued.write(b"own");
+    let issued = Arc::new(issued);
+    let mut opts = QueryOptions::get();
+    opts.allowed_destination = Locality::SessionLocal;
+    opts.timeout_ms = 60_000;
+    let heard = |kept: &Mutex<Vec<(Option<Vec<u8>>, Option<RxBytes>)>>| -> Vec<Option<Vec<u8>>> {
+        kept.lock()
+            .unwrap()
+            .iter()
+            .map(|(value, _)| value.clone())
+            .collect()
+    };
+    let quiet = || ReplyCallback::shared(|_: &ReplyRef<'_>| {});
+
+    engine
+        .get_shm_on_wire(
+            "demo/shm/a",
+            &WireKey::literal(),
+            &opts,
+            issued.send_handle(),
+            None,
+            quiet(),
+        )
+        .expect("the get is issued");
+    assert_eq!(heard(&kept), [Some(b"own".to_vec())]);
+    assert!(
+        !issued.is_unique(),
+        "the queryable that keeps the value holds a share of the buffer"
+    );
+    kept.lock().unwrap().clear();
+    assert!(issued.is_unique(), "the share goes back with its drop");
+
+    let mut bytes: wz_session_core::query_options::QueryOptionsOf<'_> = opts.clone();
+    bytes.set_payload_lent(issued.bytes());
+    engine
+        .get(
+            wz_capi_port::GetAsk {
+                keyexpr: "demo/shm/a",
+                wire: &WireKey::literal(),
+                of: wz_capi_port::GetOf::Query(&bytes),
+            },
+            None,
+            quiet(),
+        )
+        .expect("the get is issued");
+    assert_eq!(heard(&kept), [Some(b"own".to_vec())]);
+    assert!(
+        issued.is_unique(),
+        "CONTROL: the bytes asked with as bytes are kept as a copy"
     );
 }

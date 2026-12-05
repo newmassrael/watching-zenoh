@@ -7,7 +7,7 @@
 
 use std::sync::{Arc, Mutex, OnceLock};
 
-use wz_capi_port::{SessionEngine, SubscriberSink, WireKey};
+use wz_capi_port::{SubscriberSink, WireKey};
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
 use wz_session_core::sink::SampleRef;

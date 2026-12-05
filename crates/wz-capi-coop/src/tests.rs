@@ -138,12 +138,10 @@ where
     let session = H::downgrade(engine);
     wz_capi_port::QueryableSink::shared(move |query, row| {
         if let Some(engine) = H::upgrade(&session) {
-            let answered = wz_capi_port::SessionEngine::answer_query(
-                &*engine,
-                row,
-                query.keyexpr,
-                &mut |out| answer(query, out),
-            );
+            let answered =
+                wz_capi_port::SessionApi::answer_query(&*engine, row, query.keyexpr, &mut |out| {
+                    answer(query, out)
+                });
             assert_eq!(
                 answered,
                 Ok(()),
@@ -1530,6 +1528,7 @@ fn client_config() -> CoopConfig {
         usrpwd: None,
         pubkey: None,
         max_links: None,
+        shared_memory: None,
     }
 }
 
@@ -4475,14 +4474,18 @@ fn a_session_redeclares_over_each_link_that_is_up_and_a_closed_one_refuses() {
     use wz_capi_port::RedeclareRefusal;
     let router = Router::start(CatchAll::None);
     let engine = open(&router);
-    assert_eq!(SessionEngine::redeclare(&*engine), Ok(1), "the dial link");
+    assert_eq!(
+        wz_capi_port::SessionApi::redeclare(&*engine),
+        Ok(1),
+        "the dial link"
+    );
     router.send(Command::Close);
     drop(router);
     until(&engine, "the session to end", || {
         SessionDrive::is_closed(&*engine)
     });
     assert_eq!(
-        SessionEngine::redeclare(&*engine),
+        wz_capi_port::SessionApi::redeclare(&*engine),
         Err(RedeclareRefusal::Closed)
     );
 }
@@ -4513,7 +4516,7 @@ fn a_subscriber_redeclared_alone_is_told_again_under_its_id() {
         router.seen(|s| s.subscribers.len() == before + 1)
     });
     assert_eq!(
-        SessionEngine::redeclare_entity(&*engine, declared.id),
+        wz_capi_port::SessionApi::redeclare_entity(&*engine, declared.id),
         Ok(1),
         "the dial link"
     );
@@ -4527,7 +4530,7 @@ fn a_subscriber_redeclared_alone_is_told_again_under_its_id() {
     );
     engine.undeclare_entity(declared.id);
     assert_eq!(
-        SessionEngine::redeclare_entity(&*engine, declared.id),
+        wz_capi_port::SessionApi::redeclare_entity(&*engine, declared.id),
         Err(RedeclareRefusal::Undeclared)
     );
     router.send(Command::Close);
@@ -4536,7 +4539,7 @@ fn a_subscriber_redeclared_alone_is_told_again_under_its_id() {
         SessionDrive::is_closed(&*engine)
     });
     assert_eq!(
-        SessionEngine::redeclare_entity(&*engine, declared.id),
+        wz_capi_port::SessionApi::redeclare_entity(&*engine, declared.id),
         Err(RedeclareRefusal::Closed)
     );
 }
@@ -5488,6 +5491,9 @@ mod rsa_identity;
 // The multilink extension a session's links run when it holds more than one link to a peer.
 #[cfg(feature = "transport-multilink")]
 mod multilink_offer;
+// The shared memory a session's links negotiate, and the stamp it leaves on each face's tables.
+#[cfg(feature = "transport-shm")]
+mod shared_memory;
 // Two ends over a stream of the simulated world, each handed to it.
 #[cfg(all(feature = "link-facts", feature = "listen"))]
 mod link_facts;

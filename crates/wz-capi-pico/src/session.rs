@@ -5258,6 +5258,7 @@ unsafe fn open_on_coop(
                 pubkey: None,
                 // zenoh-pico holds one link to a peer and runs no multilink extension.
                 max_links: None,
+                shared_memory: None,
             },
             endpoints: unicast_endpoints(dial_texts, &listen_text, found),
             // What each link states apart from the session's, which the session holds and reads
@@ -6305,7 +6306,7 @@ unsafe fn row_entity_id(loaned: *const c_void) -> crate::entity::z_entity_global
         // SAFETY: the caller's.
         unsafe { crate::entity_handle::entity_of(loaned) }.and_then(|handle| {
             let engine = handle.engine();
-            let eid = wz_capi_port::SessionEngine::entity_id_of(&**engine, handle.row())?;
+            let eid = wz_capi_port::SessionApi::entity_id_of(&**engine, handle.row())?;
             Some((engine.zid(), eid))
         }),
     )
