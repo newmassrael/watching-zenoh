@@ -193,7 +193,6 @@
         "transport_serial",
         "transport_tls",
         "transport_unixpipe",
-        "transport_unixsock-stream",
         "transport_vsock",
         "transport_ws",
         "zenoh-c-shared-memory"
@@ -223,7 +222,8 @@
         "supervision",
         "switch-doors",
         "time-base",
-        "timestamping"
+        "timestamping",
+        "transport_unixsock-stream"
       ]
     },
     "zenoh": {

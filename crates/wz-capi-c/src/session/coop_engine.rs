@@ -12,7 +12,7 @@
 
 use wz_capi_coop::arena::ArenaRefused;
 use wz_capi_coop::open_plan::{CoopBuild, CoopChoices, PlanNotOpened, PlannedOpen};
-use wz_capi_coop::{ComposedLinks, CoopDrive, CoopEngine, OpenError};
+use wz_capi_coop::{CoopDrive, CoopEngine, OpenError};
 use wz_capi_port::SessionEngine;
 use wz_open_plan::open_plan::{OpenPlan, OpenRefusal};
 #[cfg(feature = "scout")]
@@ -30,8 +30,9 @@ use crate::config::ConfigState;
 use crate::result::{ZResult, Z_EINVAL, Z_ENETWORK, Z_OK};
 
 /// What the host gives the engine: its sockets as the session's links, the clock that times them
-/// and the random source a zid is minted from. `tcp/` links, and `udp/` ones to dial where the
-/// build dials them (`link-udp`): the doors that would carry another link are the tokio engine's
+/// and the random source a zid is minted from. `tcp/` links, `udp/` ones to dial where the build
+/// dials them (`link-udp`), and on a POSIX host `unixsock-stream/` ones where the build has them
+/// (`transport_unixsock-stream`): the doors that would carry another link are the tokio engine's
 /// until they move onto the port.
 #[cfg(not(windows))]
 mod host {
@@ -54,16 +55,54 @@ mod host {
     #[cfg(not(feature = "link-udp"))]
     pub(super) type Counted = wz_runtime_posix::links::PosixStreamLinks<wz_capi_coop::LinkCount>;
 
+    /// The links a session reads: the host's sockets', each of the one type they are.
+    #[cfg(not(feature = "transport_unixsock-stream"))]
+    pub(super) type Links = <Counted as ComposedLinks>::Closed;
+    /// The links a session reads: the host's sockets', and links over its Unix-domain stream
+    /// sockets beside them, which `unixsock-stream/` locators are dialled and listened on with.
+    #[cfg(feature = "transport_unixsock-stream")]
+    pub(super) type Links =
+        wz_runtime_posix::unixsock::PosixUnixsockLinks<Placed, wz_capi_coop::LinkCount>;
+
+    /// The place every link holds its socket in: the host's sockets' and the Unix-domain stream
+    /// socket a `unixsock-stream/` link holds, so a link of either is one body.
+    #[cfg(feature = "transport_unixsock-stream")]
+    type Place = wz_capi_coop::OneOf<
+        <Counted as ComposedLinks>::Place,
+        wz_runtime_posix::unixsock::PosixUnixsockStream,
+    >;
+
+    /// The host's sockets' links, holding their sockets in [`Place`].
+    #[cfg(feature = "transport_unixsock-stream")]
+    type Placed = <<Counted as ComposedLinks>::Closed as ComposedLinks>::PlacedIn<Place>;
+
     /// Links bound on every IPv4 interface of the host; a dial to an IPv6 locator binds the
     /// unspecified IPv6 address, so both families are reached.
-    pub(super) fn links() -> <Counted as ComposedLinks>::Closed {
+    #[cfg(not(feature = "transport_unixsock-stream"))]
+    pub(super) fn links() -> Links {
+        sockets().closed().waited_by_owner()
+    }
+
+    /// [`sockets`] as above, and links over the host's Unix-domain stream sockets beside them,
+    /// waited for as those are, each listener holding its path as zenoh's holds it.
+    #[cfg(feature = "transport_unixsock-stream")]
+    pub(super) fn links() -> Links {
+        let placed: Placed = sockets().closed().placed_in::<Place>().waited_by_owner();
+        wz_runtime_posix::unixsock::PosixUnixsockLinks::<()>::new(
+            (),
+            wz_runtime_posix::unixsock::PosixUnixsockOpen,
+        )
+        .counted_by::<wz_capi_coop::LinkCount, Placed>(placed)
+        .waited_by_owner()
+    }
+
+    /// The host's sockets, counted as the engine's sessions count the parts of a link.
+    fn sockets() -> Counted {
         Made::new(
             core::net::Ipv4Addr::UNSPECIFIED,
             wz_runtime_posix::stream::PosixTcpDial,
         )
         .counted_by::<wz_capi_coop::LinkCount>()
-        .closed()
-        .waited_by_owner()
     }
 
     pub(super) fn clock() -> Clock {
@@ -98,9 +137,13 @@ mod host {
     pub(super) type Counted =
         wz_runtime_posix::windows::links::WindowsStreamLinks<wz_capi_coop::LinkCount>;
 
+    /// See the POSIX host's: Winsock opens no Unix-domain stream socket here, so a
+    /// `unixsock-stream/` locator is one these links do not carry.
+    pub(super) type Links = <Counted as ComposedLinks>::Closed;
+
     /// Links bound on every IPv4 interface of the host; a dial to an IPv6 locator binds the
     /// unspecified IPv6 address, so both families are reached.
-    pub(super) fn links() -> <Counted as ComposedLinks>::Closed {
+    pub(super) fn links() -> Links {
         Made::new(
             core::net::Ipv4Addr::UNSPECIFIED,
             wz_runtime_posix::windows::stream::WindowsTcpDial,
@@ -131,16 +174,19 @@ pub(crate) fn link_schemes() -> &'static [&'static str] {
     use wz_capi_coop::LinkProto;
     static SCHEMES: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
     SCHEMES.get_or_init(|| {
-        [LinkProto::Tcp, LinkProto::Udp, LinkProto::Tls]
+        let ip = [LinkProto::Tcp, LinkProto::Udp, LinkProto::Tls]
             .into_iter()
             .filter(|proto| host::Counted::carries(*proto))
-            .map(LinkProto::scheme)
-            .collect()
+            .map(LinkProto::scheme);
+        // The Unix-domain stream links stand beside the host's sockets where the build has them.
+        #[cfg(all(feature = "transport_unixsock-stream", not(windows)))]
+        let ip = ip.chain([wz_session_core::endpoint::Scheme::UnixsockStream.as_str()]);
+        ip.collect()
     })
 }
 
 /// The links a session of this ABI reads, as the engine composes the host's.
-type Links = <host::Counted as ComposedLinks>::Closed;
+type Links = host::Links;
 
 /// The engine a session's doors reach it through, as the port's `SessionEngine`: the cooperative
 /// engine itself, each call to it resolved when the build is made, so no table of its functions is
@@ -1609,6 +1655,109 @@ mod tests {
         }
     }
 
+    /// A socket path of this test process alone, short enough for every row's locator.
+    #[cfg(unix)]
+    fn unix_socket_path(tag: &str) -> String {
+        format!("/tmp/wz-cc-{}-{tag}.sock", std::process::id())
+    }
+
+    /// A client of the cooperative engine dials a `unixsock-stream/` endpoint where the build has
+    /// the link (`transport_unixsock-stream`), and a put it makes over that link reaches the
+    /// subscriber of the peer that listens there whole. Turned red by host links without the
+    /// Unix-domain stream links beside them, which refuse the endpoint by its scheme, or by a
+    /// listener the peer's open cannot bind.
+    #[cfg(all(feature = "transport_unixsock-stream", unix))]
+    #[test]
+    fn a_client_reaches_a_peer_over_a_unix_socket() {
+        use crate::abi::{
+            z_moved_bytes_t, z_moved_session_t, z_moved_subscriber_t, z_view_keyexpr_t,
+        };
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+
+        let path = unix_socket_path("put");
+        let endpoint = format!("[\"unixsock-stream/{path}\"]");
+        let heard: &'static Heard = Box::leak(Box::default());
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint.clone()),
+            ]);
+            assert_eq!(code, Z_OK, "the peer listens on unixsock-stream/");
+            let (code, mut client) = open_stating(&[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint),
+            ]);
+            assert_eq!(
+                code, Z_OK,
+                "the client reaches the peer over unixsock-stream/"
+            );
+
+            let key = CString::new("wz/coop/unixsock").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let ke = z_view_keyexpr_loan(&view);
+            let mut at_peer = subscribe(&peer, ke, heard);
+            assert!(
+                send_until_heard(heard, || {
+                    let mut payload = payload_of(9);
+                    crate::put::z_put(
+                        z_session_loan(&client),
+                        ke,
+                        (&mut payload as *mut crate::abi::z_owned_bytes_t)
+                            .cast::<z_moved_bytes_t>(),
+                        std::ptr::null_mut(),
+                    )
+                }),
+                "the client's put reached the peer's subscriber"
+            );
+            assert_eq!(heard.bytes.load(std::sync::atomic::Ordering::SeqCst), 9);
+            assert_eq!(
+                crate::sub::z_undeclare_subscriber(
+                    (&mut at_peer as *mut crate::abi::z_owned_subscriber_t)
+                        .cast::<z_moved_subscriber_t>()
+                ),
+                Z_OK
+            );
+            z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+        let _ = std::fs::remove_file(format!("{path}.lock"));
+    }
+
+    /// A build without the link (`transport_unixsock-stream` off) refuses a `unixsock-stream/`
+    /// endpoint at the open, to listen on and to dial alike, as a scheme its links do not carry.
+    /// The CONTROL is the build with it, which reaches a peer there
+    /// (`a_client_reaches_a_peer_over_a_unix_socket`).
+    #[cfg(all(not(feature = "transport_unixsock-stream"), unix))]
+    #[test]
+    fn a_build_without_unixsock_refuses_a_unixsock_endpoint() {
+        let path = unix_socket_path("refused");
+        let endpoint = format!("[\"unixsock-stream/{path}\"]");
+        for (mode, key) in [
+            ("peer", "listen/endpoints"),
+            ("client", "connect/endpoints"),
+        ] {
+            // SAFETY: the session is a local of the test's, dropped by move.
+            unsafe {
+                let (code, mut session) =
+                    open_stating(&[("mode", format!("\"{mode}\"")), (key, endpoint.clone())]);
+                assert_ne!(
+                    code, Z_OK,
+                    "the unixsock-stream/ endpoint is refused to {key}"
+                );
+                z_session_drop(
+                    (&mut session as *mut z_owned_session_t)
+                        .cast::<crate::abi::z_moved_session_t>(),
+                );
+            }
+        }
+        assert!(
+            std::fs::symlink_metadata(&path).is_err(),
+            "no listener bound the path"
+        );
+    }
+
     #[cfg(feature = "queryable")]
     unsafe extern "C" fn no_query(
         _query: *mut crate::abi::z_loaned_query_t,
@@ -3059,6 +3208,11 @@ mod tests {
                     .into_owned()
             })
             .collect();
+        assert_eq!(
+            listed.contains(&"unixsock-stream".to_owned()),
+            cfg!(all(feature = "transport_unixsock-stream", not(windows))),
+            "unixsock-stream in {listed:?}"
+        );
         for (scheme, opens) in [("tcp", true), ("udp", cfg!(feature = "link-udp"))] {
             assert_eq!(
                 listed.contains(&scheme.to_owned()),

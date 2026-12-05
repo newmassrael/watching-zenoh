@@ -99,7 +99,6 @@ tokio_only!(
     "transport_quic",
     "transport_quic_datagram",
     "transport_ws",
-    "transport_unixsock-stream",
     "transport_multilink",
     "auth_pubkey",
     "transport_serial",
