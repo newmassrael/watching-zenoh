@@ -12,7 +12,8 @@
 # the checks that refuse often; hosted CI judges the rest.
 #
 # Gates 0q (the queue's refs), 0p (one writer), 0/0b/0b2/0c (publication),
-# 1 (schema and tool pin), 1b (no pending ABI record on main) and 2 (SSOT):
+# 0m (a merge keeps its parents' work), 1 (schema and tool pin), 1b (no
+# pending ABI record on main) and 2 (SSOT):
 # owner decision 2026-12-05, local verification and a landing each within
 # five minutes and every other check on hosted CI, run on each push to main,
 # a red there paid as a round of its own. The hook has no opt-in sweep: a
@@ -326,6 +327,38 @@ for sha in "${push_shas[@]}"; do
         echo "          Rewrite the offending commits before pushing:" >&2
         echo "            git rebase -r --exec 'git commit --amend --no-edit --reset-author' <base>" >&2
         echo "          Bypass with \`git push --no-verify\` only for genuine hotfixes." >&2
+        exit 1
+    fi
+done
+
+# ─── gate 0m — a merge keeps what each of its parents brought ────────
+# grades: pushed-range
+# A merge is a tree and its parents, and nothing in git says the tree holds what the
+# parents brought: a merge of main into an integration branch once took the branch's
+# side of files only main had changed, and five landed commits of run-ci.sh and part
+# of about twenty-five crate commits left the tree the next landing carried, through
+# every gate. This reads each merge the push sends: a file that no other parent
+# changed since the merge base is, in the merge, what the one parent that changed it
+# holds (`merge_keeps_parents_gate.py`, which also reports, without refusing, a hunk
+# lost in a file both sides changed). The range is the one gate 0b2 reads; with no
+# base the gate says it did not run.
+for sha in "${push_shas[@]}"; do
+    mk_base=""
+    if [[ -n "$remote_sha" && "$remote_sha" != "$zero_sha" ]]; then
+        mk_base="$remote_sha"
+    elif git rev-parse --verify --quiet origin/main >/dev/null; then
+        mk_base="origin/main"
+    fi
+    if [[ -z "$mk_base" ]]; then
+        echo "pre-push: [gate 0m] no base (new ref, no origin/main);" >&2
+        echo "          the merges of the push were NOT read." >&2
+        continue
+    fi
+    if ! python3 -I -B scripts/lib/merge_keeps_parents_gate.py --range "${mk_base}..${sha}"; then
+        echo "" >&2
+        echo "pre-push: [gate 0m] a pushed merge drops a parent's change (above: the file," >&2
+        echo "          the parent and its commit). Merge again keeping both sides, or" >&2
+        echo "          restore each file from the parent named, and push the fix." >&2
         exit 1
     fi
 done
