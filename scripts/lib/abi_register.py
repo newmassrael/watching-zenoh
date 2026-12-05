@@ -12,9 +12,16 @@ into the register; every file that states a number is generated from the registe
     abi_register.py generate     write the generated files from the register and the pending
                                  records, each record numbered as a landing on this tree would
                                  number it: what a verification tree runs before its lanes
-    abi_register.py --check      the register, the pending records, the generated files, the
-                                 catalog and the tokens (section Check); reads no compiler
-    abi_register.py --selftest   every rule on fixture trees
+    abi_register.py file         file the pending records as a landing does (section Filing):
+                                 the bx action `abi-file` runs it through scripts/abi-file.sh
+    abi_register.py --check [S]  the register, the pending records, the generated files, the
+                                 catalog and the tokens (section Check), of the checkout, or of
+                                 the index (S ':', the pre-commit hook) or a commit (S '<rev>:');
+                                 reads no compiler
+    abi_register.py --landed S   refuse a commit (S '<rev>:') that holds a pending record: main
+                                 never does, because the landing filed them (pre-push gate 1b)
+    abi_register.py --selftest   every rule on fixture trees, and two landings on a temporary
+                                 git repository
 
 ## The register
 
@@ -57,6 +64,15 @@ breaks of an unreleased major leave it. Each added capability takes the largest 
 records in name order and ids in the order a record lists them. A retired row is marked with the
 new revision.
 
+## Filing
+
+A landing runs `file` on the candidate: it numbers the pending records (assign), writes the register
+and the generated files, puts the new revision where a header or a source holds the token
+@abi-revision, writes the baselines with `capi_abi_baseline_gate.py --write` from the headers as
+filed (the breaks' reasons are the baseline's reason), and deletes the records. The baselines need
+the pinned compiler, which bx places the action by; when the gate refuses, every file the filing
+wrote is put back as it was and the item is returned. A tree with no pending record writes nothing.
+
 ## Check
 
 1. the register reads by the rules above and is in the form render_register writes;
@@ -70,7 +86,10 @@ new revision.
    the base holds changes, but for the retired mark of a new revision, new revisions and ids
    follow the base's last ones, and the released majors start with the base's.
 
-The merge base is read with git by --check alone, so the selftest reads only its fixtures.
+7. (--landed) main holds no pending record: a filing deletes the ones it numbers.
+
+The index, a commit and the merge base are read with git by --check and --landed alone; the
+selftest reads its fixtures, and runs git only on the repository its landing arms make.
 """
 
 from __future__ import annotations
@@ -96,6 +115,8 @@ REVISION_H = Path("crates/wz-capi-core/include/zext/revision.h")
 REVISION_RS = Path("crates/wz-capi-pico/src/revision_generated.rs")
 CAPABILITIES_RS = Path("crates/wz-capi-pico/src/capabilities_generated.rs")
 GENERATED = (REVISION_H, REVISION_RS, CAPABILITIES_RS)
+# The baselines' directory, which a filing writes through capi_abi_baseline_gate.py --write.
+BASELINES = Path("docs/abi/capi-pico")
 TOKEN = "@abi-revision"
 TOKEN_DIRS = (Path("crates/wz-capi-core/include"), Path("crates/wz-capi-pico/src"))
 TOKEN_SUFFIXES = (".h", ".rs")
@@ -282,11 +303,15 @@ def read_record(text: str, name: str, register: dict, catalog: list[str]) -> dic
             "release": release}
 
 
-def pending_records(root: Path, register: dict, catalog: list[str]) -> list[dict]:
-    """The pending records of the tree at 'root', in name order."""
-    directory = root / PENDING
-    records = [read_record(path.read_text(encoding="utf-8"), path.stem, register, catalog)
-               for path in (sorted(directory.glob("*.toml")) if directory.is_dir() else [])]
+def pending_records(read, names: list[str], register: dict, catalog: list[str]) -> list[dict]:
+    """The pending records 'names' (each a file of PENDING without its suffix, in name order),
+    read with 'read', which answers a path's text or None."""
+    records = []
+    for name in sorted(names):
+        text = read(PENDING / f"{name}.toml")
+        if text is None:
+            raise Refusal(f"{(PENDING / name).as_posix()}.toml: cannot be read")
+        records.append(read_record(text, name, register, catalog))
     for key in ("adds", "retires"):
         seen: dict[str, str] = {}
         for record in records:
@@ -405,7 +430,25 @@ def generated(register: dict) -> dict[Path, str]:
             CAPABILITIES_RS: render_capabilities_rs(register)}
 
 
-def token_files(root: Path) -> list[str]:
+# The tree a check reads, as three functions: the text of a path (None when there is none), the
+# names of the pending records and the files that hold the token. The checkout's are below; the
+# index's and a commit's are read with git (`read_git`), by --check alone.
+
+def read_fs(root: Path):
+    def read_file(path: Path) -> str | None:
+        try:
+            return (root / path).read_text(encoding="utf-8")
+        except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
+            return None
+    return read_file
+
+
+def pending_fs(root: Path) -> list[str]:
+    directory = root / PENDING
+    return sorted(path.stem for path in directory.glob("*.toml")) if directory.is_dir() else []
+
+
+def tokens_fs(root: Path) -> list[str]:
     """The files of the token directories under 'root' that hold the token."""
     found = []
     for directory in TOKEN_DIRS:
@@ -449,24 +492,25 @@ def growth_findings(base: dict, now: dict) -> list[str]:
     return out
 
 
-def check(root: Path, base_text: str | None) -> list[str]:
-    """The findings of the tree at 'root' (section Check); 'base_text' is the merge base's register."""
+def check(read, names: list[str], tokens: list[str], base_text: str | None) -> list[str]:
+    """The findings of a tree (section Check), read with 'read', whose pending records are 'names'
+    and whose files holding the token are 'tokens'; 'base_text' is the merge base's register."""
     try:
-        text = (root / REGISTER).read_text(encoding="utf-8")
+        text = read(REGISTER)
+        if text is None:
+            raise Refusal(f"{REGISTER}: no register")
         register = read_register(text)
-        catalog = catalog_pico((root / CATALOG).read_text(encoding="utf-8"))
-        records = pending_records(root, register, catalog)
-    except (OSError, Refusal) as err:
+        catalog_text = read(CATALOG)
+        if catalog_text is None:
+            raise Refusal(f"{CATALOG}: no catalog")
+        catalog = catalog_pico(catalog_text)
+        records = pending_records(read, names, register, catalog)
+    except Refusal as err:
         return [str(err)]
     findings = []
     if text != render_register(register):
         findings.append(f"{REGISTER}: not in the form render_register writes")
-    have = {}
-    for path in GENERATED:
-        try:
-            have[path] = (root / path).read_text(encoding="utf-8")
-        except OSError:
-            have[path] = None
+    have = {path: read(path) for path in GENERATED}
     now = generated(register)
     preview = generated(assign(register, records))
     if have != now and have != preview:
@@ -484,7 +528,7 @@ def check(root: Path, base_text: str | None) -> list[str]:
         findings.append(f"{cap}: a pico capability of the catalog that no id numbers and no pending "
                         "record adds")
     if not records:
-        findings += [f"{path}: holds {TOKEN} and no pending record numbers it" for path in token_files(root)]
+        findings += [f"{path}: holds {TOKEN} and no pending record numbers it" for path in tokens]
     if base_text is not None:
         try:
             findings += growth_findings(read_register(base_text, "the merge base's register"), register)
@@ -495,31 +539,129 @@ def check(root: Path, base_text: str | None) -> list[str]:
 
 def generate(root: Path) -> list[str]:
     """Write the generated files from the register and the pending records; the ones written."""
-    register = read_register((root / REGISTER).read_text(encoding="utf-8"))
-    catalog = catalog_pico((root / CATALOG).read_text(encoding="utf-8"))
-    records = pending_records(root, register, catalog)
+    read = read_fs(root)
+    register, records = _tree(read, pending_fs(root))
     written = []
     for path, text in generated(assign(register, records)).items():
-        target = root / path
-        if not target.is_file() or target.read_text(encoding="utf-8") != text:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(text, encoding="utf-8")
+        if read(path) != text:
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            (root / path).write_text(text, encoding="utf-8")
             written.append(path.as_posix())
     return written
 
 
-def merge_base_register() -> tuple[str | None, str]:
-    """The register at the merge base with origin/main, and what was compared."""
-    done = subprocess.run(["git", "merge-base", "HEAD", "origin/main"], cwd=ROOT,
+def _tree(read, names: list[str]) -> tuple[dict, list[dict]]:
+    text = read(REGISTER)
+    catalog_text = read(CATALOG)
+    if text is None or catalog_text is None:
+        raise Refusal(f"{REGISTER} or {CATALOG} cannot be read")
+    register = read_register(text)
+    return register, pending_records(read, names, register, catalog_pico(catalog_text))
+
+
+def file_tree(root: Path, write_baselines) -> dict | None:
+    """File the pending records of the checkout at 'root', as a landing does (section Filing): the
+    revision row it filed, or None when there is no pending record and nothing is written.
+    'write_baselines(root, reason)' writes the baselines from the headers as they now stand and
+    raises Refusal when it cannot. On any refusal every file is put back as it was."""
+    read = read_fs(root)
+    register, records = _tree(read, pending_fs(root))
+    if not records:
+        return None
+    filed = assign(register, records)
+    row = filed["revisions"][-1]
+    writes = {REGISTER: render_register(filed), **generated(filed)}
+    for name in tokens_fs(root):
+        text = read(Path(name))
+        if text is not None:
+            writes[Path(name)] = text.replace(TOKEN, str(row["revision"]))
+    gone = [PENDING / f"{record['name']}.toml" for record in records]
+    held = sorted(set(writes) | set(gone) | {path.relative_to(root) for path in (root / BASELINES).glob("*")
+                                              if path.is_file()})
+    before = {path: (root / path).read_bytes() if (root / path).is_file() else None for path in held}
+    breaks = [f"{record['name']}: {record['reason']}" for record in records if record["change"] == "break"]
+    try:
+        for path, text in writes.items():
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            (root / path).write_text(text, encoding="utf-8")
+        write_baselines(root, "; ".join(breaks) or None)
+        for path in gone:
+            (root / path).unlink()
+    except BaseException:
+        for path in sorted((root / BASELINES).glob("*")):
+            if path.is_file() and path.relative_to(root) not in before:
+                path.unlink()
+        for path, data in before.items():
+            if data is None:
+                (root / path).unlink(missing_ok=True)
+            else:
+                (root / path).write_bytes(data)
+        raise
+    return row
+
+
+def write_baselines_with_the_gate(root: Path, reason: str | None) -> None:
+    """The baselines written by `capi_abi_baseline_gate.py --write`, judged against the ones the
+    tree holds; a refusal of the gate, or a compiler it lacks, is a Refusal."""
+    command = [sys.executable, "-I", "-B", str(root / "scripts/lib/capi_abi_baseline_gate.py"), "--write"]
+    if reason:
+        command += ["--reason", reason]
+    done = subprocess.run(command, cwd=root)
+    if done.returncode != 0:
+        raise Refusal(f"capi_abi_baseline_gate.py --write exited {done.returncode}: the baselines "
+                      "are not written, so nothing is filed")
+
+
+def merge_base_register(head: str = "HEAD") -> tuple[str | None, str]:
+    """The register at the merge base of 'head' with origin/main, and what was compared."""
+    done = subprocess.run(["git", "merge-base", head, "origin/main"], cwd=ROOT,
                           capture_output=True, text=True)
     if done.returncode != 0:
         return None, "no merge base with origin/main: the register's growth is not judged"
     base = done.stdout.strip()
     shown = subprocess.run(["git", "show", f"{base}:{REGISTER.as_posix()}"], cwd=ROOT,
-                           capture_output=True, text=True)
+                           capture_output=True, text=True, encoding="utf-8")
     if shown.returncode != 0:
         return None, f"the merge base {base[:10]} holds no register: nothing it grew from"
     return shown.stdout, f"the register grew from the merge base {base[:10]}"
+
+
+def read_git(spec: str):
+    """The reader of the index (spec ':') or of a commit ('<rev>:'), by `git show`."""
+    def read_blob(path: Path) -> str | None:
+        done = subprocess.run(["git", "show", f"{spec}{path.as_posix()}"], cwd=ROOT,
+                              capture_output=True, text=True, encoding="utf-8")
+        return done.stdout if done.returncode == 0 else None
+    return read_blob
+
+
+def pending_git(spec: str) -> list[str]:
+    if spec == ":":
+        command = ["git", "ls-files", "--", PENDING.as_posix()]
+    else:
+        command = ["git", "ls-tree", "-r", "--name-only", spec[:-1], "--", PENDING.as_posix()]
+    done = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
+    if done.returncode != 0:
+        raise Refusal(f"{' '.join(command)} exited {done.returncode}")
+    paths = [Path(line) for line in done.stdout.splitlines() if line]
+    return sorted(path.stem for path in paths if path.parent == PENDING and path.suffix == ".toml")
+
+
+def tokens_git(spec: str) -> list[str]:
+    index, rev = (["--cached"], []) if spec == ":" else ([], [spec[:-1]])
+    done = subprocess.run(["git", "grep", "-l", *index, "-F", "-e", TOKEN, *rev, "--",
+                           *(d.as_posix() for d in TOKEN_DIRS)],
+                          cwd=ROOT, capture_output=True, text=True)
+    if done.returncode not in (0, 1):
+        raise Refusal(f"git grep for {TOKEN} exited {done.returncode}")
+    found = [line.split(":", 1)[1] if spec != ":" else line for line in done.stdout.splitlines() if line]
+    return sorted(path for path in found if Path(path).suffix in TOKEN_SUFFIXES)
+
+
+def landed_findings(names: list[str]) -> list[str]:
+    """Check 7 of a commit to land on main, whose pending records are 'names'."""
+    return [f"{(PENDING / name).as_posix()}.toml: a pending record on main; the landing files it "
+            "(scripts/abi-file.sh) and deletes it" for name in names]
 
 
 # ---------------------------------------------------------------------------------------------
@@ -692,7 +834,7 @@ def selftest() -> int:
                 put(path, content)
 
         def findings() -> list[str]:
-            return check(root, None)
+            return check(read_fs(root), pending_fs(root), tokens_fs(root), None)
 
         clean()
         arm("check: a tree as generate writes it passes", findings() == [], findings())
@@ -759,8 +901,129 @@ def selftest() -> int:
         found = growth_findings(old, now)
         arm(f"growth: {name} is refused", any(needle in f for f in found), found)
 
+    arm("check 7: a commit holding no pending record may land on main", landed_findings([]) == [])
+    found = landed_findings(["lane"])
+    arm("check 7: a commit holding a pending record may not",
+        len(found) == 1 and "docs/abi/pending/lane.toml" in found[0], found)
+    filing_arms(arm, base, text)
+    landing_arms(arm, base, text)
+
     print(f"abi_register selftest: {total - failed}/{total} arm(s) pass")
     return 1 if failed else 0
+
+
+def filing_arms(arm, base: dict, text: str) -> None:
+    """The filer on a fixture checkout: what it writes, and that a refusal writes nothing."""
+    door = Path("crates/wz-capi-pico/src/door.rs")
+    baseline = BASELINES / "arm--target.json"
+    catalog_text = CATALOG_FIXTURE.replace('id = "epsilon"\nabis = ["pico", "c"]', 'id = "epsilon"\nabis = ["c"]')
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+
+        def lay(*pending: tuple[str, str]) -> None:
+            for path in sorted(root.rglob("*"), reverse=True):
+                path.unlink() if path.is_file() else path.rmdir()
+            files = {REGISTER: text, CATALOG: catalog_text, baseline: "{}\n",
+                     door: "/// Since revision " + TOKEN + ".\n", **generated(base)}
+            files.update({PENDING / f"{name}.toml": record for name, record in pending})
+            for path, content in files.items():
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_text(content, encoding="utf-8")
+
+        def tree() -> dict:
+            return {path.relative_to(root): path.read_bytes() for path in root.rglob("*") if path.is_file()}
+
+        reasons: list[str | None] = []
+
+        def writer(at: Path, reason: str | None) -> None:
+            reasons.append(reason)
+            (at / baseline).write_text('{"revision": 3}\n', encoding="utf-8")
+
+        lay(("lane", record_text(adds=["delta"])), ("fix", record_text("break", reason="why")))
+        row = file_tree(root, writer)
+        filed = read_register((root / REGISTER).read_text(encoding="utf-8"))
+        arm("file: the records are one revision, numbered on the tree",
+            row == filed["revisions"][-1] and row["revision"] == 3 and row["records"] == ["fix", "lane"]
+            and filed["capabilities"][-1] == {"id": 4, "name": "delta", "since": 3, "retired": None}, row)
+        arm("file: the generated files are the filed register's",
+            all((root / path).read_text(encoding="utf-8") == content
+                for path, content in generated(filed).items()))
+        arm("file: the token is replaced by the revision",
+            (root / door).read_text(encoding="utf-8") == "/// Since revision 3.\n")
+        arm("file: the pending records are gone", pending_fs(root) == [])
+        arm("file: the baselines are written once, with the breaks' reasons",
+            reasons == ["fix: why"] and (root / baseline).read_text(encoding="utf-8") == '{"revision": 3}\n',
+            reasons)
+        found = check(read_fs(root), pending_fs(root), tokens_fs(root), text)
+        arm("file: the filed tree passes the check and grew from the one before", found == [], found)
+        arm("file: a tree with no pending record files nothing",
+            file_tree(root, writer) is None and reasons == ["fix: why"])
+
+        lay(("lane", record_text(adds=["delta"])))
+        held = tree()
+
+        def refusing(at: Path, reason: str | None) -> None:
+            (at / baseline).write_text("half written\n", encoding="utf-8")
+            (at / BASELINES / "new--target.json").write_text("{}\n", encoding="utf-8")
+            raise Refusal("the baseline gate refused")
+
+        try:
+            file_tree(root, refusing)
+            refused = False
+        except Refusal:
+            refused = True
+        arm("file: a refused filing leaves every file as it was", refused and tree() == held)
+
+
+def landing_arms(arm, base: dict, text: str) -> None:
+    """Two lanes from one base, each adding a capability, merged by git onto the trunk in either
+    order and filed after each merge, as the queue lands them."""
+    catalog_text = (CATALOG_FIXTURE.replace('id = "delta"\nabis = ["pico"]', 'id = "delta"\nabis = []')
+                    .replace('id = "epsilon"\nabis = ["pico", "c"]', 'id = "epsilon"\nabis = ["c"]'))
+    lanes = {"lane-a": ("delta", 'id = "delta"\nabis = []', 'id = "delta"\nabis = ["pico"]'),
+             "lane-b": ("epsilon", 'id = "epsilon"\nabis = ["c"]', 'id = "epsilon"\nabis = ["pico", "c"]')}
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Path(tmp)
+
+        def git(*args: str) -> int:
+            return subprocess.run(["git", "-C", str(repo), "-c", "user.name=selftest",
+                                   "-c", "user.email=selftest@invalid", "-c", "commit.gpgsign=false",
+                                   "-c", "core.hooksPath=/dev/null", *args],
+                                  capture_output=True, text=True).returncode
+
+        def put(path: Path, content: str) -> None:
+            (repo / path).parent.mkdir(parents=True, exist_ok=True)
+            (repo / path).write_text(content, encoding="utf-8")
+
+        steps = [git("init", "-q"), git("checkout", "-q", "-b", "trunk")]
+        for path, content in {REGISTER: text, CATALOG: catalog_text, **generated(base)}.items():
+            put(path, content)
+        steps += [git("add", "-A"), git("commit", "-q", "-m", "trunk")]
+        for lane, (cap, was, now) in lanes.items():
+            steps.append(git("checkout", "-q", "-b", lane, "trunk"))
+            put(CATALOG, catalog_text.replace(was, now))
+            put(PENDING / f"{lane}.toml", record_text(adds=[cap]))
+            steps += [git("add", "-A"), git("commit", "-q", "-m", lane)]
+        arm("landing: the fixture repository is made", steps == [0] * len(steps), steps)
+
+        def land(order: list[str]) -> tuple[list[int], list[str], list[tuple[str, int, int]]]:
+            codes = [git("checkout", "-q", "-B", "landed-" + "-".join(order), "trunk")]
+            findings, filed = [], []
+            for lane in order:
+                codes.append(git("merge", "-q", "--no-edit", lane))
+                row = file_tree(repo, lambda at, reason: None)
+                codes += [git("add", "-A"), git("commit", "-q", "-m", f"filed {lane}")]
+                register = read_register((repo / REGISTER).read_text(encoding="utf-8"))
+                filed.append((lane, row and row["revision"], register["capabilities"][-1]["id"]))
+                findings += check(read_fs(repo), pending_fs(repo), tokens_fs(repo), text)
+            return codes, findings, filed
+
+        for order in (["lane-a", "lane-b"], ["lane-b", "lane-a"]):
+            codes, findings, filed = land(order)
+            arm(f"landing: {' then '.join(order)} merge without a conflict and pass the check",
+                codes == [0] * len(codes) and findings == [], (codes, findings))
+            arm(f"landing: {' then '.join(order)} take revisions 3 and 4 and ids 4 and 5 in queue order",
+                filed == [(order[0], 3, 4), (order[1], 4, 5)], filed)
 
 
 def main(argv: list[str]) -> int:
@@ -774,18 +1037,53 @@ def main(argv: list[str]) -> int:
             return 1
         print(f"abi_register: wrote {', '.join(written)}" if written else "abi_register: nothing to write")
         return 0
-    if argv == ["--check"]:
-        base_text, compared = merge_base_register()
-        findings = check(ROOT, base_text)
+    if argv == ["file"]:
+        try:
+            row = file_tree(ROOT, write_baselines_with_the_gate)
+        except (OSError, Refusal) as err:
+            print(f"abi_register: REFUSED {err}; every file is as it was", file=sys.stderr)
+            return 1
+        if row is None:
+            print("abi_register: no pending record; nothing to file")
+        else:
+            print(f"abi_register: filed {', '.join(row['records'])} as revision {row['revision']}, "
+                  f"major {row['major']}")
+        return 0
+    if argv[:1] == ["--check"] and len(argv) <= 2:
+        spec = argv[1] if len(argv) == 2 else None
+        if spec is not None and not spec.endswith(":"):
+            print("abi_register: --check takes ':' (the index) or '<rev>:' (a commit)", file=sys.stderr)
+            return 2
+        try:
+            if spec is None:
+                read, names, tokens = read_fs(ROOT), pending_fs(ROOT), tokens_fs(ROOT)
+            else:
+                read, names, tokens = read_git(spec), pending_git(spec), tokens_git(spec)
+        except Refusal as err:
+            print(f"abi_register: FAIL {err}", file=sys.stderr)
+            return 1
+        base_text, compared = merge_base_register("HEAD" if spec in (None, ":") else spec[:-1])
+        findings = check(read, names, tokens, base_text)
         print(f"abi_register: {compared}")
         for finding in findings:
             print(f"abi_register: FAIL {finding}", file=sys.stderr)
         if findings:
             return 1
-        register = read_register((ROOT / REGISTER).read_text(encoding="utf-8"))
+        register = read_register(read(REGISTER))
         last = register["revisions"][-1]
         print(f"abi_register: PASS revision {last['revision']}, major {last['major']}, "
-              f"{len(register['capabilities'])} id(s)")
+              f"{len(register['capabilities'])} id(s), {len(names)} pending record(s)")
+        return 0
+    if len(argv) == 2 and argv[0] == "--landed" and argv[1].endswith(":") and argv[1] != ":":
+        try:
+            findings = landed_findings(pending_git(argv[1]))
+        except Refusal as err:
+            findings = [str(err)]
+        for finding in findings:
+            print(f"abi_register: FAIL {finding}", file=sys.stderr)
+        if findings:
+            return 1
+        print(f"abi_register: PASS {argv[1][:12]} holds no pending record")
         return 0
     print(__doc__, file=sys.stderr)
     return 2

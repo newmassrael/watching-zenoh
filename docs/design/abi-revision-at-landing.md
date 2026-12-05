@@ -86,6 +86,9 @@ before `file-round`:
 derive = ["abi-file", "file-round"]
 ```
 
+The action runs `scripts/abi-file.sh`, which puts the pinned zig of `[tools.zig]` first on
+`PATH`, provisions kconfiglib in a scratch directory (with zig's caches, so nothing is written to
+the checkout or the home directory), arms the baseline gate (`WZ_C0_REQUIRE`) and runs the filer.
 The integrator runs it on each candidate after it merges the item onto the tip, as it runs
 `file-round`. A candidate with no pending record changes nothing. The numbers are a function of
 the candidate's tree (the register plus the pending records), so a candidate rebased onto a new
@@ -110,8 +113,8 @@ All the pending records of one candidate are one landing and make one revision:
 
 ### 4.3 What it writes
 
-1. the register: one `[[revision]]` row (revision, major, summaries and reasons of the records,
-   their names) and one `[[capability]]` row per added id, the retire marks, the released majors;
+1. the register: one `[[revision]]` row (revision, major, the summaries of the records, their
+   names) and one `[[capability]]` row per added id, the retire marks, the released majors;
 2. the generated files (section 5), from the register;
 3. every `@abi-revision` token in the files the action declares as outputs
    (`.h` and `.rs` files under `crates/wz-capi-core/include/` and `crates/wz-capi-pico/src/`),
@@ -121,8 +124,8 @@ All the pending records of one candidate are one landing and make one revision:
 5. deletes the pending records.
 
 A refusal of any step (a record that does not parse, an id the catalog lacks, a baseline write
-the gate refuses, a missing pinned compiler) returns the item with the filer's own sentence and
-writes nothing.
+the gate refuses, a missing pinned compiler) returns the item with the filer's own sentence; the
+files it wrote before the refusal are put back as they were, so the candidate's tree is unchanged.
 
 ## 5. What is generated
 
@@ -185,8 +188,8 @@ Main is at revision 19, last id 109. Lane A adds capability `a`, lane B adds `b`
 
 ## 7. What the gates check
 
-`abi_register.py --check`, compiler-free, in the pre-commit hook beside the store validation and
-as a lane:
+`abi_register.py --check`, compiler-free, in the pre-commit hook (Check 9, on the index) beside
+the store validation and as a leg of Layer C0:
 
 1. **records**: each pending record parses with exactly the keys of section 3, and its `adds`,
    `retires` and `reason` hold the rules there;
@@ -200,8 +203,8 @@ as a lane:
    register that are not retired, less the `retires` of the pending records, plus their `adds`;
 5. **tokens**: an `@abi-revision` token is present only where a pending record is; a tree with no
    pending record holds none;
-6. **main holds no pending record**: the pre-push gate refuses a push to `main` whose tree holds
-   a file under `docs/abi/pending/`.
+6. **main holds no pending record**: pre-push gate 1b (`abi_register.py --landed <sha>:`)
+   refuses a push to `main` whose commit holds a file under `docs/abi/pending/`.
 
 `capi_abi_baseline_gate.py` keeps every rule it has; it reads the revision, major and released
 majors from the generated file through the package script's readers, as today from `revision.rs`.

@@ -80,6 +80,7 @@ remote_sha=""
 has_work=0
 push_shas=()          # every non-delete local sha of a branch, for the per-ref schema gate
 pushes_main=0         # a non-delete ref lands on main: gate 0p's subject
+main_sha=""           # the commit that ref lands: gate 1b's subject
 queue_pushes=()       # "<kind> <remote sha> <local sha>" of each queue ref (push-refs.sh)
 # shellcheck disable=SC1091  # constant path, resolved at run time
 if ! source scripts/lib/push-refs.sh; then
@@ -103,6 +104,7 @@ while read -r _local_ref l_sha remote_ref r_sha; do
         push_shas+=("$l_sha")
         if [[ "$remote_ref" == "refs/heads/main" ]]; then
             pushes_main=1
+            main_sha="$l_sha"
         fi
     fi
 done
@@ -377,6 +379,22 @@ if ! wz_local_cli_pin_gate 'pre-push' "${push_shas[$((${#push_shas[@]} - 1))]}:"
     echo "pre-push: [gate 1] the mnemosyne-cli on PATH disagrees with the pin." >&2
     echo "pre-push: bypass with \`git push --no-verify\` only for genuine hotfixes." >&2
     exit 1
+fi
+
+# ─── gate 1b — main holds no pending ABI record (docs/abi/pending) ──
+# grades: pushed-range
+# A pending record of the pico C ABI is numbered and deleted on the candidate by the landing's
+# `abi-file` action (scripts/abi-file.sh, docs/design/abi-revision-at-landing.md), so the commit
+# that lands on main holds none. One that does reached main without the filing: its change would
+# carry no revision and no baseline of its own, and the next landing would number it as its own.
+# Read from the commit being pushed to main, not from the checkout.
+if [[ $pushes_main -eq 1 ]]; then
+    sha="$main_sha"
+    if ! python3 -I -B scripts/lib/abi_register.py --landed "${sha}:"; then
+        echo "pre-push: [gate 1b] the commit for main holds a pending ABI record (above)." >&2
+        echo "          It lands through the queue, whose abi-file action files it." >&2
+        exit 1
+    fi
 fi
 
 # ─── gate 2 — SSOT integrity (validate-workspace, seconds) ──────────
