@@ -882,6 +882,23 @@ pub fn is_invalidated(descriptor: &ShmDescriptor) -> Option<bool> {
     (state.generation == descriptor.generation).then_some(state.invalidated)
 }
 
+/// A chunk an advanced publisher puts is a buffer a provider of the process issued: its bytes for a
+/// peer that did not negotiate shared memory, and its handle for one that did.
+#[cfg(feature = "advanced-publisher")]
+impl wz_ext_pubsub::advanced_publisher::ShmChunk for IssuedBuffer {
+    fn bytes(&self) -> &[u8] {
+        IssuedBuffer::bytes(self)
+    }
+
+    fn send_handle(self: Arc<Self>) -> ShmSendHandle {
+        IssuedBuffer::send_handle(&self)
+    }
+
+    fn into_any(self: Arc<Self>) -> Arc<dyn Any + Send + Sync> {
+        self
+    }
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;

@@ -112,8 +112,9 @@ shared-memory = [
     # The engine's side of shared memory: the handshake offer and the buffers a message is sent
     # from and read into (`api::shm::transport`).
     "wz-capi-core?/session-extshm",
-    # The one reader of the process (`wz_runtime_tokio::shm_reader`), named by this crate's
-    # adapter, so its feature is stated here rather than reached through another crate's.
+    # The buffers and the one reader of the process (`wz_shm_host`), named by this crate's
+    # adapter; the engine's data path that sends and reads them is stated beside it.
+    "dep:wz-shm-host",
     "wz-runtime-tokio?/transport-shm",
     "dep:wz-session-core",
 ]
@@ -199,6 +200,9 @@ zenoh-protocol = { path = "../wz-zenoh-protocol", features = ["std"] }
 zenoh-result = { path = "../wz-zenoh-result", default-features = false }
 zenoh-runtime = { path = "../wz-zenoh-runtime" }
 zenoh-shm = { path = "../wz-zenoh-shm", optional = true }
+# The buffers and the reader of the process (`docs/shm-transport.md`, section 6), which this
+# crate's adapter holds a `ZBytes` slice and a received `ZShm` as. Behind `shared-memory`.
+wz-shm-host = { path = "../wz-shm-host", optional = true }
 # Upstream's `zenoh` takes it always: `zenoh::internal` re-exports its controller, and
 # `tracing-instrument` forwards to it whatever else depends on it.
 zenoh-task = { path = "../wz-zenoh-task" }

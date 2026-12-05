@@ -95,6 +95,7 @@ The `Where` column holds the slices that read the crate (`S1, S2`), or
 | `wz-session-lwip` | S9 | |
 | `wz-session-mcu` | S5, S10 | |
 | `wz-session-wire-fixtures` | excluded: test | Wire fixtures for the session tests. |
+| `wz-shm-host` | S5 | |
 | `wz-spi-scb` | S9 | |
 | `wz-statechart-bridge` | S9 | |
 | `wz-storage` | S6 | |

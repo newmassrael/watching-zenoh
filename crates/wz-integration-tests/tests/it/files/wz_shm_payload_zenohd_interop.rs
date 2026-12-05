@@ -83,19 +83,19 @@ use wz_runtime_tokio::session_open::{
     accept_and_open_session, accept_and_open_session_with_shm, connect_and_open_session_with_shm,
     DialConfig, DialedLink, DEFAULT_OPEN_TICK_MS,
 };
-use wz_runtime_tokio::shm_auth_segment::tx_handoff_holds;
-use wz_runtime_tokio::shm_buffer::{
-    chunk_position, is_invalidated, posix_pool, reference_state, IssuedBuffer, ReferenceState,
-};
-use wz_runtime_tokio::shm_reader::{
-    PosixShmClient, ProtocolID, SegmentID, ShmBufInner, ShmClient, ShmClientStorage,
-    ShmReaderResolver, ShmSegment, WithProtocolID, ZResult,
-};
 use wz_runtime_tokio_test_support::zenoh_interop_session_init_params;
 use wz_session_core::extshm::{ShmDescriptor, ShmResolver};
 use wz_session_core::link::RxBytes;
 use wz_session_core::locator::parse_any_locator;
 use wz_session_core::session_timeouts::SessionTimeouts;
+use wz_shm_host::shm_auth_segment::tx_handoff_holds;
+use wz_shm_host::shm_buffer::{
+    chunk_position, is_invalidated, posix_pool, reference_state, IssuedBuffer, ReferenceState,
+};
+use wz_shm_host::shm_reader::{
+    PosixShmClient, ProtocolID, SegmentID, ShmBufInner, ShmClient, ShmClientStorage,
+    ShmReaderResolver, ShmSegment, WithProtocolID, ZResult,
+};
 
 const ITER_CAP: usize = 4096;
 

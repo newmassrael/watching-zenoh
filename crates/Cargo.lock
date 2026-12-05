@@ -3948,6 +3948,7 @@ dependencies = [
  "wz-runtime-tokio",
  "wz-runtime-tokio-test-support",
  "wz-session-core",
+ "wz-shm-host",
  "zenoh-core",
  "zenoh-shm",
 ]
@@ -4000,6 +4001,7 @@ dependencies = [
  "wz-runtime-tokio-test-support",
  "wz-session-core",
  "wz-session-wire-fixtures",
+ "wz-shm-host",
 ]
 
 [[package]]
@@ -4330,6 +4332,7 @@ dependencies = [
  "wz-runtime-tokio-test-support",
  "wz-session-core",
  "wz-session-wire-fixtures",
+ "wz-shm-host",
  "wz-storage",
  "zenoh-pico-sys",
 ]
@@ -4649,15 +4652,13 @@ dependencies = [
  "wz-session-core",
  "wz-session-core-test-support",
  "wz-session-wire-fixtures",
+ "wz-shm-host",
  "wz-statechart-bridge",
  "wz-storage",
  "wz-switchboard-schema",
  "wz-tls-pem",
  "wz-volume-abi",
  "x509-parser",
- "zenoh-core",
- "zenoh-result",
- "zenoh-shm",
  "zeroize",
 ]
 
@@ -4768,6 +4769,18 @@ dependencies = [
 [[package]]
 name = "wz-session-wire-fixtures"
 version = "0.1.0"
+
+[[package]]
+name = "wz-shm-host"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.2.17",
+ "wz-ext-pubsub",
+ "wz-session-core",
+ "zenoh-core",
+ "zenoh-result",
+ "zenoh-shm",
+]
 
 [[package]]
 name = "wz-spi-scb"
@@ -4942,6 +4955,7 @@ dependencies = [
  "wz-runtime-tokio",
  "wz-runtime-tokio-test-support",
  "wz-session-core",
+ "wz-shm-host",
  "zenoh-buffers",
  "zenoh-codec",
  "zenoh-collections",

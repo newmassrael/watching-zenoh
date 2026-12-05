@@ -439,6 +439,7 @@ zenoh-c-shared-memory = [
     "engine-tokio",
     "wz-runtime-tokio/session-extshm",
     "wz-capi-core/session-extshm",
+    "dep:wz-shm-host",
     "dep:zenoh-shm",
     "dep:zenoh-core",
 ]
@@ -612,6 +613,10 @@ wz-app-frame = { path = "../wz-app-frame", optional = true }
 # `zenoh-core`'s `Wait`.
 zenoh-shm = { path = "../wz-zenoh-shm", optional = true }
 zenoh-core = { path = "../wz-zenoh-core", optional = true }
+# The buffers and the reader of the process (`docs/shm-transport.md`, section 6): a chunk this
+# library's provider issued is sent as their buffer, and a client storage is read through their
+# reader. Behind `zenoh-c-shared-memory`.
+wz-shm-host = { path = "../wz-shm-host", optional = true }
 
 [dev-dependencies]
 # The joiner the segment sender's integration test reads its pieces back with

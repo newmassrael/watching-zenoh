@@ -294,7 +294,7 @@ const BASELINES: &[(&str, usize, &str, &str)] = &[
     // wz DOES: `wz-session-core/src/drive.rs` @ `ShmChallengeRejected` is a
     // live driver arm running `shm_recv_init_syn` / `shm_recv_init_ack`, with
     // both roles deciding `is_shm` at the Open phase, and
-    // `wz-runtime-tokio/src/shm_auth_segment.rs` publishes a real POSIX auth
+    // `wz-shm-host/src/shm_auth_segment.rs` publishes a real POSIX auth
     // segment for it. What is inert is the PAYLOAD path, which
     // `wz-session-core/src/extshm.rs` says in its own banner (R3a landed the
     // codec and the trait; R3b never wired the RX resolver). Two sentences,
