@@ -4467,6 +4467,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-router-core"
+version = "0.1.0"
+dependencies = [
+ "wz-routing-graph",
+ "wz-session-core",
+]
+
+[[package]]
 name = "wz-routing-graph"
 version = "0.1.0"
 dependencies = [
@@ -4572,6 +4580,7 @@ dependencies = [
  "wz-node-time",
  "wz-packet-socket",
  "wz-plugin-abi",
+ "wz-router-core",
  "wz-routing-graph",
  "wz-runtime-core",
  "wz-runtime-tokio-test-support",

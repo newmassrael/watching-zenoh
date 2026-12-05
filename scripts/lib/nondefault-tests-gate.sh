@@ -892,6 +892,9 @@ files::decl_watch_doors::"
     # carries, and by its kind without one, the one test only that feature compiles. The whole
     # crate.
     "wz-link-cause|hook|std|"
+    # The router's tables (`wz-router-core`'s `routing-peer`): every table module and its unit
+    # tests, which a build without the feature compiles none of. The whole crate.
+    "wz-router-core|hook|routing-peer|"
     # The same four as the zenoh-c ABI's doors (`wz_capi_c_*`): the unit tests of each module, which
     # a build made as the reference is compiles none of.
     "wz-capi-c|hook|clock-source,event-ring,supervision,resource-snapshot,identity-make,lifecycle-doors,switch-doors,segment-sender,rx-callback-offload|"

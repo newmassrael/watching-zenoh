@@ -53,27 +53,27 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
-use crate::accept_loop::FaceId;
+use crate::face::FaceId;
 
 /// The DOWNSTREAM interest a set of propagated upstream interests unwinds to —
 /// zenoh's `CurrentInterest` (`dispatcher/interests.rs:45-49`), minus the `Arc`
 /// (see the module doc: the refcount is explicit here).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct CurrentInterest {
+pub struct CurrentInterest {
     /// The face the client's interest arrived on — zenoh's `src_face`. REMOTE,
     /// which is the whole point: the unwind crosses the wire.
-    pub(crate) src_face: FaceId,
+    pub src_face: FaceId,
     /// The interest id the CLIENT chose. Every reply relayed downstream, and the
     /// terminating `DeclareFinal`, must carry THIS id — not the id this node
     /// minted for the upstream copy (zenoh `token.rs:214`,
     /// `interest_id: Some(interest.src_interest_id)`).
-    pub(crate) src_interest_id: u64,
+    pub src_interest_id: u64,
     /// Whether the client asked `CurrentFuture` (vs `Current` alone). zenoh
     /// registers an upstream-relayed token locally only in the CurrentFuture case
     /// (`zenoh/src/net/routing/hat/peer/token.rs` @ `fn register_token`); carried
     /// here so the caller can make the
     /// same distinction without a second lookup.
-    pub(crate) current_future: bool,
+    pub current_future: bool,
 }
 
 /// One propagated upstream copy of a downstream client's CURRENT interest.
@@ -89,7 +89,7 @@ struct PendingEntry {
 /// how an inbound `Declare` on that face is matched back to the client that is
 /// waiting (zenoh keys it per-`FaceState`; one flat map is the same relation).
 #[derive(Default)]
-pub(crate) struct PendingCurrentInterests {
+pub struct PendingCurrentInterests {
     pending: HashMap<(FaceId, u64), PendingEntry>,
     /// DOWNSTREAM key -> how many `pending` entries still reference it. The
     /// explicit stand-in for zenoh's `Arc` strong count.
@@ -103,7 +103,7 @@ pub(crate) struct PendingCurrentInterests {
 }
 
 impl PendingCurrentInterests {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self::default()
     }
 
@@ -112,14 +112,14 @@ impl PendingCurrentInterests {
     /// theirs from as well (`RouterForwarder::mint_interest_id`); this one starts
     /// at 1 the same way.
     #[cfg(test)]
-    pub(crate) fn allocate_id(&mut self) -> u64 {
+    pub fn allocate_id(&mut self) -> u64 {
         self.next_id += 1;
         self.next_id
     }
 
     /// Record that `up_id` was propagated to `upstream` on behalf of the client
     /// interest `(src_face, src_interest_id)`.
-    pub(crate) fn insert(
+    pub fn insert(
         &mut self,
         upstream: FaceId,
         up_id: u64,
@@ -140,7 +140,7 @@ impl PendingCurrentInterests {
     /// (`zenoh/src/net/routing/hat/peer/token.rs` @ `interest_id`). A reply may
     /// arrive many times before
     /// the terminating final, so this must not consume.
-    pub(crate) fn lookup(&self, upstream: FaceId, up_id: u64) -> Option<&CurrentInterest> {
+    pub fn lookup(&self, upstream: FaceId, up_id: u64) -> Option<&CurrentInterest> {
         self.pending.get(&(upstream, up_id)).map(|e| &e.interest)
     }
 
@@ -150,7 +150,7 @@ impl PendingCurrentInterests {
     /// upstream, i.e. only when the caller now owes the client its single
     /// `DeclareFinal`. An unknown key is a no-op returning `None` (a duplicate or
     /// unsolicited final, which zenoh likewise ignores).
-    pub(crate) fn resolve(&mut self, upstream: FaceId, up_id: u64) -> Option<CurrentInterest> {
+    pub fn resolve(&mut self, upstream: FaceId, up_id: u64) -> Option<CurrentInterest> {
         let entry = self.pending.remove(&(upstream, up_id))?;
         self.release(entry.interest)
     }
@@ -163,7 +163,7 @@ impl PendingCurrentInterests {
     /// what stops a client waiting out a full timeout for a peer that is already
     /// gone. As the DOWNSTREAM: its entries are dropped with nobody to notify
     /// (the client IS the departed face), so they are never returned.
-    pub(crate) fn drain_face(&mut self, face: FaceId) -> Vec<CurrentInterest> {
+    pub fn drain_face(&mut self, face: FaceId) -> Vec<CurrentInterest> {
         let keys: Vec<(FaceId, u64)> = self
             .pending
             .keys()
@@ -202,7 +202,7 @@ impl PendingCurrentInterests {
     /// zenoh's `CurrentInterestCleanup::execute` (`dispatcher/interests.rs:166`)
     /// per entry; wz sweeps them from the forwarder tick, so one call covers the
     /// whole table. An empty table is a cheap no-op — the sweep sends nothing.
-    pub(crate) fn expired(&mut self, now: Instant) -> Vec<CurrentInterest> {
+    pub fn expired(&mut self, now: Instant) -> Vec<CurrentInterest> {
         let due: Vec<(FaceId, u64)> = self
             .pending
             .iter()
@@ -234,12 +234,12 @@ impl PendingCurrentInterests {
     }
 
     /// Number of propagated copies still awaiting an upstream answer.
-    pub(crate) fn len(&self) -> usize {
+    pub fn len(&self) -> usize {
         self.pending.len()
     }
 
     /// Entries the GC has abandoned since this node started.
-    pub(crate) fn timed_out(&self) -> usize {
+    pub fn timed_out(&self) -> usize {
         self.timed_out
     }
 }

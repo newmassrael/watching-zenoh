@@ -1160,6 +1160,13 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "this sentence",
         frozenset({"std"}),
     ),
+    "wz-router-core": (
+        "the router's tables, lifted out of the tokio engine: its one non-default feature gates "
+        "every table module at the crate root, which a consumer meets at the paths they had in "
+        "`wz-runtime-tokio`, re-exported there behind that crate's own `routing-peer`. Held to "
+        "`AXIS_REACHABLE` below rather than to this sentence",
+        frozenset({"routing-peer"}),
+    ),
     # `wz-runtime-tokio` used to sit here, carrying all 62 of its
     # public-gating features. R2194 put it ON the axis, so its features are
     # decided in `feature_gate_diagnostic`'s own tables now -- 44 probed from
@@ -1890,6 +1897,9 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
     # `std` gates one site, `LinkCause::of_io_error`, a method inside `impl LinkCause`: nested,
     # which the second clause reads off the site, as `wz-runtime-core`'s `alloc` method is.
     "wz-link-cause": frozenset({"std"}),
+    # `routing-peer` gates crate-root `pub mod`s under a simple cfg, the shape the derivation
+    # probes, so the row is excused only while the axis could take it for free.
+    "wz-router-core": frozenset({"routing-peer"}),
     "wz-runtime-zephyr": frozenset({"session-slot"}),
     # The host profile: `session-slot` gates one crate-root `pub mod slot`, and `host-multicast`
     # three crate-root modules, the simple shape the axis names, so the row is excused only while

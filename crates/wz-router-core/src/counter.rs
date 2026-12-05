@@ -21,33 +21,31 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// A count that rises, shared between threads without a lock.
 #[derive(Debug, Default)]
-pub(crate) struct Counter(AtomicUsize);
+pub struct Counter(AtomicUsize);
 
 impl Counter {
     /// A counter at zero.
-    pub(crate) const fn new() -> Self {
+    pub const fn new() -> Self {
         Self(AtomicUsize::new(0))
     }
 
     /// The count now.
-    pub(crate) fn get(&self) -> usize {
+    pub fn get(&self) -> usize {
         self.0.load(Ordering::Relaxed)
     }
 
     /// One more.
-    pub(crate) fn bump(&self) {
+    pub fn bump(&self) {
         self.0.fetch_add(1, Ordering::Relaxed);
     }
 
     /// `n` more.
-    #[cfg(any(test, feature = "routing-router-hat"))]
-    pub(crate) fn add(&self, n: usize) {
+    pub fn add(&self, n: usize) {
         self.0.fetch_add(n, Ordering::Relaxed);
     }
 
     /// At least `n`: a peak, which is the one reading that is not a sum.
-    #[cfg(any(test, feature = "router-multicast-faces"))]
-    pub(crate) fn raise_to(&self, n: usize) {
+    pub fn raise_to(&self, n: usize) {
         self.0.fetch_max(n, Ordering::Relaxed);
     }
 }
@@ -61,30 +59,28 @@ impl Counter {
 /// router's held messages and held bytes are read for a report and for a gate that is asserted again
 /// by every message that finds its budget reached, so a stale read costs one message.
 // Held by the router's egress queues alone.
-#[cfg(any(test, feature = "routing-router-hat"))]
 #[derive(Debug, Default)]
-pub(crate) struct Gauge(AtomicUsize);
+pub struct Gauge(AtomicUsize);
 
-#[cfg(any(test, feature = "routing-router-hat"))]
 impl Gauge {
     /// A gauge at zero.
-    pub(crate) const fn new() -> Self {
+    pub const fn new() -> Self {
         Self(AtomicUsize::new(0))
     }
 
     /// The value now.
-    pub(crate) fn get(&self) -> usize {
+    pub fn get(&self) -> usize {
         self.0.load(Ordering::Relaxed)
     }
 
     /// `n` more; the value it has now.
-    pub(crate) fn add(&self, n: usize) -> usize {
+    pub fn add(&self, n: usize) -> usize {
         self.0.fetch_add(n, Ordering::Relaxed).saturating_add(n)
     }
 
     /// `n` fewer; the value it has now. A gauge is never taken below what was put in, so going
     /// under zero is a bug in the caller and is stopped at zero in a release build.
-    pub(crate) fn sub(&self, n: usize) -> usize {
+    pub fn sub(&self, n: usize) -> usize {
         let (Ok(was) | Err(was)) =
             self.0
                 .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {

@@ -1189,6 +1189,8 @@ routing-routes = ["routing-peer"]
 # decodes inbound topology with.
 routing-peer = [
     "routing-accept",
+    # The tables the forwarder keeps, in their own crate.
+    "wz-router-core/routing-peer",
     # R2386 — a routing peer ANSWERS interests: `router_forward` closes a
     # CURRENT dump with
     # `build_declare_final_reply`, and that builder is now gated on the atom
@@ -2158,6 +2160,10 @@ futures-util = { version = "0.3", default-features = false, features = ["std", "
 # owns the petgraph dependency now). Optional — pulled only by
 # `routing-peer` (AP/full-node mesh routing; the MCU profile never sees it).
 wz-routing-graph = { path = "../wz-routing-graph", optional = true }
+# The router's tables, lifted out of this crate (docs/design/tokio-engine-exit.md, step T1 (b)):
+# the face ids every build keys its faces by, and with `routing-peer` the stores and return tables
+# the router forwarder holds.
+wz-router-core = { path = "../wz-router-core" }
 # R311tt — the §5.16 access-control ACL policy KERNEL (pure decision engine,
 # zenoh interceptor/authorization.rs mirror). Optional — pulled only by
 # `routing-peer`: the interceptor seam + enforcer adapter that match on

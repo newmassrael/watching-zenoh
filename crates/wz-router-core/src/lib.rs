@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The router's tables, sans-I/O: what a routing node keeps about its faces' declarations and
+//! interests, and the tables a routed query's replies and a propagated interest's answer are routed
+//! back through. An engine calls them and holds them under its own lock; none of them reads a
+//! socket, runs a task or waits.
+//!
+//! Without `routing-peer` the crate is `no_std` and holds the face ids alone ([`face`]). The
+//! tables come with `routing-peer`, which brings `std`: they are written over `std`'s hash maps
+//! and its monotonic clock.
+
+#![cfg_attr(not(any(test, feature = "routing-peer")), no_std)]
+
+pub mod face;
+
+// The router's witnesses and the route memo's: counts that rise and are read from any thread,
+// each an atomic with `Relaxed` ordering (`docs/router-task-per-face.md`, phase 1).
+#[cfg(feature = "routing-peer")]
+pub mod counter;
+
+// A persistent hash map (a hash array mapped trie with path copying), so that a copy of the
+// router's tables shares its stores and a write copies only the path it changes
+// (`docs/router-table-snapshots.md`, phase 6).
+#[cfg(feature = "routing-peer")]
+pub mod persistent_map;
+
+// A persistent index of members by keyexpr (a trie of chunks), so that a declaration finds the
+// interests it meets without trying every face's (`docs/router-table-snapshots.md`, section 7).
+#[cfg(feature = "routing-peer")]
+pub mod keyexpr_index;
+
+// The client faces' declarations on one plane (subscribers, queryables, liveliness tokens), indexed
+// by key and changed only through methods that record the key they moved, so a route cache can
+// leave out a route and not the whole cache.
+#[cfg(feature = "routing-peer")]
+pub mod client_store;
+
+// The peer interest table: which link-state peers are interested in which key expression, one
+// generic type the forwarder instantiates per interest plane (subscriptions, queryables).
+#[cfg(feature = "routing-peer")]
+pub mod linkstate_interest;
+
+// Which client faces declared a FUTURE interest, and which declarations were pushed back to them,
+// so a matching declaration learned later is pushed as well.
+#[cfg(feature = "routing-peer")]
+pub mod future_interest;
+
+// The pending-query return table: for each outbound face, the routed query's way back to the
+// querier's face and request id.
+#[cfg(feature = "routing-peer")]
+pub mod linkstate_pending;
+
+// The pending CURRENT interests a broker keeps while a client's interest is propagated upstream,
+// and the sweep that answers the client when an upstream stays silent.
+#[cfg(feature = "routing-peer")]
+pub mod interest_broker;

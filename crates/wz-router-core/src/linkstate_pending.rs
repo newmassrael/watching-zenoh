@@ -74,7 +74,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
-use crate::accept_loop::FaceId;
+use crate::face::FaceId;
 
 /// One logical query's shared RETURN TARGET — the querier's inbound face + the
 /// upstream rid every branch of the fan rewrites its replies back to. The wz
@@ -149,7 +149,7 @@ impl QueryFan {
 /// R2906 — where, and as what, anything owed to a query's asker goes back: the
 /// querier's face, the rid IT minted, and the QoS its Request arrived with.
 /// Upstream's `Query { src_face, src_qid, src_qos }`
-/// (`zenoh/src/net/routing/dispatcher/queries.rs` @ `pub(crate) struct Query {`)
+/// (`zenoh/src/net/routing/dispatcher/queries.rs` @ `pub struct Query {`)
 /// read whole.
 ///
 /// It is ONE type because the table has four exits — a relayed `Response`

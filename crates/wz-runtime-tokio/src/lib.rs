@@ -2671,25 +2671,29 @@ pub mod interceptor;
 // / query route by feeding the interested-peer set to `directions_toward`.
 // Gated on `routing-peer`.
 #[cfg(feature = "routing-peer")]
-pub mod linkstate_interest;
+// Lifted into `wz-router-core` (docs/design/tokio-engine-exit.md, step T1 (b)).
+pub use wz_router_core::linkstate_interest;
 
 // The client faces' declarations on one plane (subscribers, queryables, liveliness tokens), indexed
 // by key and changed only through methods that record the key they moved, so
 // [`route_cache::RouteCache::bring_to_retiring`] can leave out a route and not the whole cache.
 // Gated on `routing-router-hat`, with the forwarder that holds it.
 #[cfg(feature = "routing-router-hat")]
-pub(crate) mod client_store;
+// Lifted into `wz-router-core` (docs/design/tokio-engine-exit.md, step T1 (b)).
+pub(crate) use wz_router_core::client_store;
 // A persistent index of members by keyexpr (a trie of chunks), so that a declaration finds the
 // interests it meets without trying every face's (`docs/router-table-snapshots.md`, section 7).
 // Gated on `routing-peer`, with the stores that hold it.
 #[cfg(feature = "routing-peer")]
-pub(crate) mod keyexpr_index;
+// Lifted into `wz-router-core` (docs/design/tokio-engine-exit.md, step T1 (b)).
+pub(crate) use wz_router_core::keyexpr_index;
 // A persistent hash map (a hash array mapped trie with path copying), so that a copy of the
 // router's tables shares its stores and a write copies only the path it changes
 // (`docs/router-table-snapshots.md`, phase 6). Gated on `routing-peer`, with the stores that hold
 // it.
 #[cfg(feature = "routing-peer")]
-pub(crate) mod persistent_map;
+// Lifted into `wz-router-core` (docs/design/tokio-engine-exit.md, step T1 (b)).
+pub(crate) use wz_router_core::persistent_map;
 // R2908 — `route_cache::RouteCache`: the per-(source, keyexpr) route both
 // mesh forwarders compute once and reuse until a table it was read from
 // changes, upstream's `Routes<T>` on the routing `Resource`. Gated on
@@ -2702,7 +2706,8 @@ pub mod route_cache;
 // each an atomic with `Relaxed` ordering (`docs/router-task-per-face.md`, phase 1). Gated on
 // `routing-peer` with the tables whose work it counts.
 #[cfg(feature = "routing-peer")]
-mod counter;
+// Lifted into `wz-router-core` (docs/design/tokio-engine-exit.md, step T1 (b)).
+use wz_router_core::counter;
 
 // FUTURE-mode subscriber-interest store (R311y146) —
 // `future_interest::FutureInterestStore`: which CLIENT faces declared a FUTURE
@@ -2713,7 +2718,8 @@ mod counter;
 // zenoh's per-`FaceState` `remote_interests` + `face_hat.local_subs`, bundled per
 // face; both forwarders own one. Gated on `routing-peer`.
 #[cfg(feature = "routing-peer")]
-pub mod future_interest;
+// Lifted into `wz-router-core` (docs/design/tokio-engine-exit.md, step T1 (b)).
+pub use wz_router_core::future_interest;
 
 // P4 linkstate-peer routing (query-routing atom 3) — the pending-query return
 // table `linkstate_pending::PendingQueries`: the per-outbound-face `out qid
@@ -2723,7 +2729,8 @@ pub mod future_interest;
 // analogue of zenoh's per-`FaceState` `pending_queries`. Gated on
 // `routing-peer`.
 #[cfg(feature = "routing-peer")]
-pub mod linkstate_pending;
+// Lifted into `wz-router-core` (docs/design/tokio-engine-exit.md, step T1 (b)).
+pub use wz_router_core::linkstate_pending;
 
 // R311y512 — §5.21 `routing-interest-pending-gc`: the PENDING-CURRENT-INTEREST
 // table `interest_broker::PendingCurrentInterests` a p2p_peer-shaped broker
@@ -2737,7 +2744,8 @@ pub mod linkstate_pending;
 // `zenoh/src/net/routing/hat/peer/interests.rs` @ `fn route_interest`. Gated on
 // `routing-interest-pending-gc`, which pulls the forwarder that owns the table.
 #[cfg(feature = "routing-interest-pending-gc")]
-pub mod interest_broker;
+// Lifted into `wz-router-core` (docs/design/tokio-engine-exit.md, step T1 (b)).
+pub use wz_router_core::interest_broker;
 
 // A4b (session-reconnect) — the re-dial + re-handshake supervisor over
 // `session_open`: `open_session_with_reconnect` opens the actions bundle
