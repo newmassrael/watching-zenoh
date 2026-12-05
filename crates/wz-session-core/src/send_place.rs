@@ -50,6 +50,7 @@ use sce_forge_runtime::codec::CodecError;
     feature = "liveliness-token"
 ))]
 use crate::frame_encode::{frame_flags, write_frame_head};
+use crate::link::{LinkRoom, RoomAnswer, RoomWait};
 use crate::qos::Priority;
 use crate::runtime_cell::WordCell;
 #[cfg(any(
@@ -122,6 +123,16 @@ pub trait PlaceWire {
     /// transport's drop.
     fn gave_up(&self, bytes: usize) {
         let _ = bytes;
+    }
+
+    /// The link's room for a new frame of `reliable`'s channel on `priority`'s conduit, waited
+    /// for as `wait` allows: what was found, and how long the wait took. A link whose writer went
+    /// answers [`LinkRoom::Gone`] and closes its send gate as it does. A group's link has no room
+    /// of its own to ask (a datagram its socket refuses is the place's to keep), so the default
+    /// answers that there is room, at once.
+    fn frame_room(&self, priority: Priority, reliable: bool, wait: RoomWait) -> RoomAnswer {
+        let _ = (priority, reliable, wait);
+        RoomAnswer::at_once(LinkRoom::Free)
     }
 }
 
@@ -232,6 +243,17 @@ impl PlaceMessage {
             droppable: outbound.droppable(),
         }
     }
+}
+
+/// How a message rides the place, as its sender decides: whether it joins the open frame of its
+/// lane and leaves the batch open behind it (a batch window it belongs to is open), and whether
+/// the sender holds the link's room for it, so none is asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlaceRide {
+    /// Whether the message rides a batch window.
+    pub in_window: bool,
+    /// Whether the sender holds the link's room for the message.
+    pub reserved: bool,
 }
 
 /// The conduit and channel a frame rides.
@@ -534,7 +556,35 @@ impl<L: BatchLend> SendPlace<L> {
         body: &dyn WireWrite,
     ) -> Result<PushOutcome, SendWireError> {
         let deadline = PushDeadline::new(message.droppable, &self.limits.tx_queue);
-        self.push_within(wire, message, body, deadline)
+        let ride = self.own_ride();
+        self.push_within(wire, message, body, ride, deadline)
+    }
+
+    /// [`Self::push`] riding as its sender decides (`ride`), within the sender's `deadline`: a
+    /// transport whose batch windows are its sessions' and whose senders may hold the link's room.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::push`]'s, and a link whose writer went, before anything of the message is
+    /// written or numbered.
+    pub fn push_riding(
+        &mut self,
+        wire: &impl PlaceWire,
+        message: PlaceMessage,
+        body: &dyn WireWrite,
+        ride: PlaceRide,
+        deadline: PushDeadline,
+    ) -> Result<PushOutcome, SendWireError> {
+        self.push_within(wire, message, body, ride, deadline)
+    }
+
+    /// How a message the place's own window decides rides: in the window while it is open, and
+    /// with no room held.
+    fn own_ride(&self) -> PlaceRide {
+        PlaceRide {
+            in_window: self.windowed(),
+            reserved: false,
+        }
     }
 
     /// [`Self::push`] with no wait for room: what a group sends from inside the wait its senders
@@ -556,20 +606,23 @@ impl<L: BatchLend> SendPlace<L> {
             no_progress_us: None,
             ..self.limits.tx_queue
         };
+        let ride = self.own_ride();
         self.push_within(
             wire,
             message,
             body,
+            ride,
             PushDeadline::new(message.droppable, &at_once),
         )
     }
 
-    /// The one body of the two pushes: `message` written within `deadline`.
+    /// The one body of the pushes: `message` written as `ride` says, within `deadline`.
     fn push_within(
         &mut self,
         wire: &impl PlaceWire,
         message: PlaceMessage,
         body: &dyn WireWrite,
+        ride: PlaceRide,
         mut deadline: PushDeadline,
     ) -> Result<PushOutcome, SendWireError> {
         let lane = Lane {
@@ -580,12 +633,12 @@ impl<L: BatchLend> SendPlace<L> {
             return Ok(PushOutcome::Congested);
         }
         let may_wait = deadline.ask().wait_us() > 0;
-        if self.joins(lane) {
+        if self.joins(lane, ride.in_window) {
             let at = self.len;
             match self.write_at(at, |buf| body.write_body(&mut TxSink::new(buf))) {
                 Ok(((), written)) => {
                     self.len = at.saturating_add(written);
-                    return Ok(self.written(wire, message.express, may_wait));
+                    return Ok(self.written(wire, message.express, ride.in_window, may_wait));
                 }
                 // The open frame has no room for it: the frame leaves, and the message opens one
                 // of its own.
@@ -596,6 +649,15 @@ impl<L: BatchLend> SendPlace<L> {
         self.send_batch(wire, may_wait);
         if !self.room(wire, &mut deadline) {
             return Ok(PushOutcome::Congested);
+        }
+        // The frame's link is asked for its room before the frame is numbered, unless the sender
+        // holds it; a link whose writer went takes nothing more.
+        if !ride.reserved {
+            match frame_room(wire, lane, &mut deadline) {
+                LinkRoom::Free => {}
+                LinkRoom::Congested => return Ok(PushOutcome::Congested),
+                LinkRoom::Gone => return Err(writer_gone()),
+            }
         }
         if !self.claim(wire, lane.priority) {
             return Ok(PushOutcome::Congested);
@@ -618,7 +680,7 @@ impl<L: BatchLend> SendPlace<L> {
                 self.len = written;
                 self.head = Some(FrameHead { lane, sn });
                 self.open = true;
-                Ok(self.written(wire, message.express, may_wait))
+                Ok(self.written(wire, message.express, ride.in_window, may_wait))
             }
             Err(CodecError::BufferOverflow) => {
                 self.release(wire);
@@ -655,18 +717,22 @@ impl<L: BatchLend> SendPlace<L> {
         }
     }
 
-    /// Whether a message of `lane` joins the frame open at the end of the batch.
-    fn joins(&self, lane: Lane) -> bool {
-        self.open
-            && !self.held
-            && self.windowed()
-            && self.head.is_some_and(|head| head.lane == lane)
+    /// Whether a message of `lane` riding a window where `in_window` says so joins the frame open
+    /// at the end of the batch.
+    fn joins(&self, lane: Lane, in_window: bool) -> bool {
+        self.open && !self.held && in_window && self.head.is_some_and(|head| head.lane == lane)
     }
 
-    /// A message was written into the batch: the batch leaves now unless the window holds it
-    /// and the message is not express (@ `// Flush buffer or increase batch`).
-    fn written(&mut self, wire: &impl PlaceWire, express: bool, may_wait: bool) -> PushOutcome {
-        if express || !self.windowed() {
+    /// A message was written into the batch: the batch leaves now unless the window it rides
+    /// (`in_window`) holds it and the message is not express (@ `// Flush buffer or increase batch`).
+    fn written(
+        &mut self,
+        wire: &impl PlaceWire,
+        express: bool,
+        in_window: bool,
+        may_wait: bool,
+    ) -> PushOutcome {
+        if express || !in_window {
             self.send_batch(wire, may_wait);
         }
         PushOutcome::Pushed
@@ -766,17 +832,33 @@ impl<L: BatchLend> SendPlace<L> {
         );
         let mut first = true;
         while let Some(span) = plan.next_span() {
-            // A fragment after the first finds no room behind a kept datagram, or no bytes to be
-            // written into, and the chain is cut there; the first is the message's congestion.
-            if !first && !(self.room(wire, &mut deadline) && self.claim(wire, lane.priority)) {
-                #[cfg(feature = "tx-fragment-credit")]
-                if deadline.credits_fragments() {
-                    self.owe_stop(wire, lane, span.sn);
+            // A fragment after the first waits for room within the message's wait as a message
+            // does: behind a kept datagram, and on its link unless the sender holds that room (a
+            // covered wait). One that finds none, or no bytes to be written into, cuts the chain
+            // there; a link whose writer went takes no more of it. The first is the message's.
+            if first {
+                if !self.claim(wire, lane.priority) {
+                    return Ok(PushOutcome::Congested);
                 }
-                return Ok(PushOutcome::Congested);
-            }
-            if first && !self.claim(wire, lane.priority) {
-                return Ok(PushOutcome::Congested);
+            } else {
+                let room = if !self.room(wire, &mut deadline) {
+                    LinkRoom::Congested
+                } else if deadline.is_covered() {
+                    LinkRoom::Free
+                } else {
+                    frame_room(wire, lane, &mut deadline)
+                };
+                match room {
+                    LinkRoom::Free if self.claim(wire, lane.priority) => {}
+                    LinkRoom::Gone => return Err(writer_gone()),
+                    _ => {
+                        #[cfg(feature = "tx-fragment-credit")]
+                        if deadline.credits_fragments() {
+                            self.owe_stop(wire, lane, span.sn);
+                        }
+                        return Ok(PushOutcome::Congested);
+                    }
+                }
             }
             let written = self.write_at(0, |buf| {
                 write_fragment(buf, &span, message, lane.reliable, ext_qos)
@@ -883,6 +965,32 @@ impl<L: BatchLend> SendPlace<L> {
     }
 }
 
+/// The room `wire`'s link has for a new frame of `lane`, waited for within `deadline`, which
+/// the wait spends.
+#[cfg(any(
+    feature = "codec-push",
+    feature = "codec-response",
+    feature = "codec-response-final",
+    feature = "liveliness-token"
+))]
+fn frame_room(wire: &impl PlaceWire, lane: Lane, deadline: &mut PushDeadline) -> LinkRoom {
+    let answer = wire.frame_room(lane.priority, lane.reliable, deadline.ask());
+    deadline.spend(answer.waited_us);
+    answer.room
+}
+
+/// The answer of a push whose link's writer went: refused before anything of it is written or
+/// numbered.
+#[cfg(any(
+    feature = "codec-push",
+    feature = "codec-response",
+    feature = "codec-response-final",
+    feature = "liveliness-token"
+))]
+fn writer_gone() -> SendWireError {
+    SendWireError::TransportUnavailable
+}
+
 /// The QoS extension a frame of `priority` carries: none at the default priority, as a unicast
 /// frame carries none, and none in a build without per-priority conduits.
 #[cfg(any(
@@ -979,6 +1087,7 @@ unsafe impl<W: WordCell + Sync, B: Send> Sync for SendCell<W, B> {}
     )
 ))]
 mod tests {
+    use alloc::collections::VecDeque;
     use alloc::vec;
     use alloc::vec::Vec;
     use core::cell::{Cell, RefCell};
@@ -986,15 +1095,19 @@ mod tests {
     use sce_forge_runtime::codec::{CodecError, SceSink};
 
     use super::{
-        BatchLend, OwnBatch, PlaceMessage, PlaceOffer, PlaceWire, SendCell, SendPlace, Waited,
+        BatchLend, OwnBatch, PlaceMessage, PlaceOffer, PlaceRide, PlaceWire, SendCell, SendPlace,
+        Waited,
     };
     use crate::limits::SessionLimits;
+    use crate::link::{LinkRoom, RoomAnswer, RoomWait};
     use crate::policy::SessionPolicy;
     use crate::qos::Priority;
+    use crate::send_wire_error::SendWireError;
     use crate::session_init_params::TxQueueConf;
     use crate::sn::{mask_from_res, MulticastTxConduits};
     use crate::transport_tx::GroupTxLimits;
     use crate::tx_buf::{TxSink, WireWrite};
+    use crate::tx_deadline::PushDeadline;
     use crate::tx_deadline::PushOutcome;
     #[cfg(feature = "transport-fragmentation")]
     use crate::wire_const::T_MID_FRAGMENT;
@@ -1012,6 +1125,9 @@ mod tests {
         closed: Cell<bool>,
         ended: Cell<bool>,
         given_up: Cell<usize>,
+        /// What the link answers each ask for a frame's room, in turn; room once they run out.
+        rooms: RefCell<VecDeque<LinkRoom>>,
+        room_asks: Cell<usize>,
     }
 
     impl Socket {
@@ -1057,6 +1173,16 @@ mod tests {
 
         fn gave_up(&self, _bytes: usize) {
             self.given_up.set(self.given_up.get() + 1);
+        }
+
+        fn frame_room(&self, _priority: Priority, _reliable: bool, _wait: RoomWait) -> RoomAnswer {
+            self.room_asks.set(self.room_asks.get() + 1);
+            RoomAnswer::at_once(
+                self.rooms
+                    .borrow_mut()
+                    .pop_front()
+                    .unwrap_or(LinkRoom::Free),
+            )
         }
     }
 
@@ -1109,6 +1235,25 @@ mod tests {
             .push(socket, message, &body as &dyn WireWrite)
             .expect("no chain is refused")
     }
+
+    /// `bytes` pushed riding as `ride` says, within the wait its message's class has.
+    fn ride(
+        place: &mut Place,
+        socket: &Socket,
+        message: PlaceMessage,
+        bytes: &'static [u8],
+        ride: PlaceRide,
+    ) -> Result<PushOutcome, SendWireError> {
+        let body = body(bytes);
+        let deadline = PushDeadline::new(message.droppable, &place.limits.tx_queue);
+        place.push_riding(socket, message, &body as &dyn WireWrite, ride, deadline)
+    }
+
+    /// A ride outside any window, the link's room asked.
+    const ALONE: PlaceRide = PlaceRide {
+        in_window: false,
+        reserved: false,
+    };
 
     /// A frame of `reliable`'s channel at `sn` (one byte of VLE), carrying `bodies`.
     fn frame(reliable: bool, sn: u8, bodies: &[&[u8]]) -> Vec<u8> {
@@ -1674,6 +1819,146 @@ mod tests {
             (1, 1, false),
             "the datagram given up let the bytes go"
         );
+    }
+
+    /// A new frame asks its link for room before it is numbered: a link with no room leaves the
+    /// message congested and one whose writer went refuses it, nothing written or numbered either
+    /// way; a sender that holds the room asks none. The CONTROL: a link with room takes the frame
+    /// at the number the refused ones did not take. Turned red by a frame numbered before its
+    /// room is asked, a gone link answered as congested, or a reserved message that asks.
+    #[test]
+    fn a_new_frame_asks_its_link_for_room_before_it_is_numbered() {
+        let socket = Socket::with_room(8);
+        let mut place = place(64, false);
+        socket.rooms.borrow_mut().extend([
+            LinkRoom::Congested,
+            LinkRoom::Gone,
+            LinkRoom::Congested,
+        ]);
+        assert_eq!(
+            ride(&mut place, &socket, message(true, false), b"a", ALONE),
+            Ok(PushOutcome::Congested)
+        );
+        assert_eq!(
+            ride(&mut place, &socket, message(true, false), b"a", ALONE),
+            Err(SendWireError::TransportUnavailable)
+        );
+        assert!(socket.seen().is_empty());
+        assert_eq!(place.next_sn(Priority::DEFAULT, true), 0, "no number taken");
+        let reserved = PlaceRide {
+            reserved: true,
+            ..ALONE
+        };
+        assert_eq!(
+            ride(&mut place, &socket, message(true, false), b"a", reserved),
+            Ok(PushOutcome::Pushed)
+        );
+        assert_eq!(
+            socket.room_asks.get(),
+            2,
+            "the reserved message asked nothing"
+        );
+        socket.rooms.borrow_mut().clear();
+        assert_eq!(
+            ride(&mut place, &socket, message(true, false), b"b", ALONE),
+            Ok(PushOutcome::Pushed),
+            "CONTROL"
+        );
+        assert_eq!(
+            socket.seen(),
+            [frame(true, 0, &[b"a"]), frame(true, 1, &[b"b"])]
+        );
+    }
+
+    /// A message its sender says rides a window joins the open frame of its lane whatever the
+    /// place's own window, and asks no room for it; one that rides none sends the open frame
+    /// ahead of its own. Turned red by a join read off the place's own window, or a message that
+    /// overtakes the open frame.
+    #[test]
+    fn a_message_riding_its_senders_window_joins_the_open_frame() {
+        let socket = Socket::with_room(8);
+        let mut place = place(64, false);
+        let windowed = PlaceRide {
+            in_window: true,
+            ..ALONE
+        };
+        for bytes in [b"a", b"b"] {
+            assert_eq!(
+                ride(&mut place, &socket, message(true, false), bytes, windowed),
+                Ok(PushOutcome::Pushed)
+            );
+        }
+        assert!(socket.seen().is_empty(), "the window holds the frame");
+        assert_eq!(
+            ride(&mut place, &socket, message(true, false), b"c", ALONE),
+            Ok(PushOutcome::Pushed)
+        );
+        assert_eq!(
+            socket.seen(),
+            [frame(true, 0, &[b"a", b"b"]), frame(true, 1, &[b"c"])]
+        );
+        assert_eq!(socket.room_asks.get(), 2, "one ask for each frame opened");
+    }
+
+    /// Each fragment after a chain's first asks its link for room: one with none cuts the chain
+    /// there, the fragments before it gone and the number of the one cut not taken, and a link
+    /// whose writer went refuses the rest; a sender that holds every frame's room asks none. The
+    /// CONTROL is the chain the link has room for, which leaves whole. Turned red by a chain that
+    /// asks only for its first frame's room, or a covered chain that asks.
+    #[cfg(feature = "transport-fragmentation")]
+    #[test]
+    fn each_fragment_after_the_first_asks_its_link_for_room() {
+        const LONG: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJ";
+        let socket = Socket::with_room(64);
+        // A chain cut where it found no room, with no stop fragment after it.
+        let mut uncredited = limits(24, 0);
+        uncredited.tx_queue.fragment_credit = false;
+        let mut place = SendPlace::new(OwnBatch::new(vec![0; 256]), uncredited, false);
+        socket
+            .rooms
+            .borrow_mut()
+            .extend([LinkRoom::Free, LinkRoom::Free, LinkRoom::Congested]);
+        assert_eq!(
+            ride(&mut place, &socket, message(true, false), LONG, ALONE),
+            Ok(PushOutcome::Congested)
+        );
+        assert_eq!(socket.seen().len(), 2, "the fragments before the cut");
+        assert_eq!(place.next_sn(Priority::DEFAULT, true), 2);
+
+        socket
+            .rooms
+            .borrow_mut()
+            .extend([LinkRoom::Free, LinkRoom::Free, LinkRoom::Gone]);
+        assert_eq!(
+            ride(&mut place, &socket, message(true, false), LONG, ALONE),
+            Err(SendWireError::TransportUnavailable)
+        );
+        assert_eq!(
+            socket.seen().len(),
+            4,
+            "two fragments more, then the gone link"
+        );
+
+        let asks = socket.room_asks.get();
+        let body = body(LONG);
+        let covered = PushDeadline::covered(false, &place.limits.tx_queue);
+        let reserved = PlaceRide {
+            reserved: true,
+            ..ALONE
+        };
+        socket.rooms.borrow_mut().push_back(LinkRoom::Congested);
+        assert_eq!(
+            place.push_riding(
+                &socket,
+                message(true, false),
+                &body as &dyn WireWrite,
+                reserved,
+                covered
+            ),
+            Ok(PushOutcome::Pushed),
+            "CONTROL: a chain whose room is held leaves whole"
+        );
+        assert_eq!(socket.room_asks.get(), asks, "and asks nothing");
     }
 
     /// One sender at a time is inside the place: a second, here the same task from inside the
