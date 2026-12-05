@@ -91,7 +91,7 @@ use wz_session_core::driver_loop::DriverLoopOutcome;
 use wz_session_core::driver_loop::{InPlaceRecord, RecordKind};
 #[cfg(any(feature = "listen", feature = "group"))]
 use wz_session_core::face_read::{FaceMarks, RowKind};
-use wz_session_core::face_read::{FaceRead, FaceRx, ReadInput, RecordHand, Walked};
+use wz_session_core::face_read::{FaceRead, FaceRx, ReadInput, Walked};
 #[cfg(any(feature = "listen", feature = "group"))]
 use wz_session_core::link_life::LinkPhase;
 use wz_session_core::link_life::{FaceIo, LinkInput, Refused, SessionEndedBy};
@@ -1197,11 +1197,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "threads")]
         self.hold_again(held);
     }
-}
 
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> RecordHand
-    for DirectSink<'_, L, C, Abi>
-{
     /// A run of a link's units ends once a callback closed the session.
     fn reads_on(&self) -> bool {
         !self.engine.closed.load(Ordering::Acquire)
@@ -5134,9 +5130,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.end_wait(room, wait, false);
             return Err(SessionClosed);
         }
-        self.settle_timers(None);
-        #[cfg(wz_one_lock)]
-        self.send_handed_owed();
+        self.settle_pass(None);
         // What the wait found is told under the take that serves the session's own entry, which
         // is taken where the entry came or the wait is to be told.
         let back = wait.filter(|wait| matches!(wait, IdleWait::Input { .. }));
@@ -5467,7 +5461,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
         }
-        self.settle_timers(read_us);
+        self.settle_pass(read_us);
         if let Some(now_us) = read_us.filter(|_| read.is_ok()) {
             self.serve_stepped(now_us);
         }
@@ -6053,11 +6047,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // What the pass served of the timers' entries is read past only where their bound came
         // by the pass's reading.
         #[cfg(any(feature = "listen", feature = "group"))]
-        self.settle_timers(read_us.get());
-        // A publish dropped behind a send on one face and kept for the others leaves here where no
-        // publish held the session since to send it (`CoopEngine::hand_off`).
-        #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
-        self.send_handed_owed();
+        self.settle_pass(read_us.get());
         // The reader keeps the buffer while its pass stepped every face it turned with no look:
         // what a whole turn serves is served by the next read.
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
@@ -6168,7 +6158,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 kept.turned_whole = true;
             }
         }
-        self.settle_timers(Some(pass.now_us));
+        self.settle_pass(Some(pass.now_us));
         let steady =
             kept.steady(Some(pass.now_us), wait.as_ref()) && !self.closed.load(Ordering::Acquire);
         let again = task && steady && self.goes_on(kept);
@@ -8068,6 +8058,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.link_timers.0.lower(words_us);
         }
         self.link_timers.0.next_us()
+    }
+
+    /// The end of every pass's steps, the walk's (`Self::turn_rows`), the kept set's
+    /// (`Self::kept_turn`), a claimed face's (`Self::step_lent`) and a group session's
+    /// (`Self::group_pass`), at `now_us` as
+    /// [`Self::settle_timers`] reads it: the timers settled, then, in the one-lock form, a publish
+    /// dropped behind a send on one face and kept for the others sent where no publish held the
+    /// session since to send it (`CoopEngine::hand_off`). One body, so no pass leaves such a
+    /// publish to wait for the next publish.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    #[inline(always)]
+    fn settle_pass(&self, now_us: Option<u64>) {
+        self.settle_timers(now_us);
+        #[cfg(wz_one_lock)]
+        self.send_handed_owed();
     }
 
     /// The end of a pass that read the clock at `now_us` (`None`: a pass that turned no face):

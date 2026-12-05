@@ -1710,6 +1710,13 @@ pub trait EventSink {
     /// buffer until it drops. Defaults to dropping it, which gives the buffer back at once.
     fn end_rejoined(&mut self, _message: crate::byte_cells::KeptBytes) {}
 
+    /// Whether a walk of a face's read reads another unit of the link's input
+    /// (`face_read::FaceRead::walk`): a sink whose session closed reads none past the unit it was
+    /// handed. Asked only by a walk, between two units. Defaults to `true`.
+    fn reads_on(&self) -> bool {
+        true
+    }
+
     /// Walk the records of a payload lent where it lies (`walk`) into this sink, each handed
     /// before the next is decoded: how far the walk read, and whether it stopped before a record
     /// this sink took no further (`walk` allowing it). What every lent `Frame` and rejoined

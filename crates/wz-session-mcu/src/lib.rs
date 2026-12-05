@@ -145,6 +145,18 @@ pub mod get_mailbox;
 // `wz-session-lwip`'s and named lwIP's types for what it needs of a stack.
 #[cfg(feature = "transport-multicast")]
 pub mod group_drive;
+// A group's driver writes its batch on the heap or in a place the image declares; with neither
+// it has nowhere to write one. The runtime's own pool may come from another crate's features, so
+// its guard does not stand for this one.
+#[cfg(all(
+    feature = "transport-multicast",
+    not(feature = "alloc"),
+    not(feature = "session-slot")
+))]
+compile_error!(
+    "wz-session-mcu: `transport-multicast` writes a group's batch on the heap or in a place the \
+     image declares: `alloc` for the heap form, `session-slot` for the placed one"
+);
 // R2828 (§5.23 `adminspace-write`) — the node hosts upstream's
 // `connect/endpoints` config write on that application layer.
 #[cfg(feature = "adminspace-write")]

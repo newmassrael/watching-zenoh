@@ -52,6 +52,7 @@ wz-capi-core	wz-capi-core/src/scouting_node.rs	1	error: unresolved link to `crat
 wz-capi-pico	wz-capi-pico/src/cancellation.rs	1	error: unresolved link to `crate::sync`: no item named `sync` in module `wz_capi_pico`
 wz-capi-pico	wz-capi-pico/src/get.rs	1	error: unresolved link to `crate::query`: no item named `query` in module `wz_capi_pico`
 wz-capi-pico	wz-capi-pico/src/lib.rs	1	refused: wz-capi-pico: `advanced` needs a host's lock and wall clock: `os-host`, or `engine-tokio`
+wz-capi-pico	wz-capi-pico/src/lib.rs	1	refused: wz-capi-pico: `link-tls` is the tls/ link a secure channel provides, and this build names none: add `tls-mbedtls` (the cooperative engine) or `transport-link-tls` (the tokio engine), or drop `link-tls`
 wz-capi-pico	wz-capi-pico/src/lib.rs	1	refused: wz-capi-pico: a build needs an engine to run its sessions: `engine-tokio` for the session on its own thread and runtime, `os-host` for the one the program steps on a POSIX or a Windows host, `os-zephyr` for that one in a Zephyr image
 wz-capi-pico	wz-capi-pico/src/lib.rs	1	refused: wz-capi-pico: the doors of the additional features need a host's lock and threads: `os-host`, or `engine-tokio`
 wz-capi-pico	wz-capi-pico/src/lib.rs	1	refused: wz-capi-pico: the observation doors, `time-base`, `segment-sender` and `admin-space` need a host's lock and clock: `os-host`, or `engine-tokio`

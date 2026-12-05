@@ -1923,6 +1923,9 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         feature = "declare-interest",
         feature = "liveliness-token",
     ))]
+    // Out of line where a slot comes with the room: a frame's ask and each fragment's ask of a
+    // chain take their room through this one body.
+    #[cfg_attr(feature = "transport-tx-lend", inline(never))]
     pub(crate) fn room_lent_within(
         &self,
         reliability: crate::reliability::Reliability,
@@ -1964,6 +1967,41 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                     grant,
                 },
             )
+        }
+    }
+
+    /// The lease of the slot a frame written on `link` takes, through `driver`, the link's held
+    /// driver: the slot the link lent with the frame's room (`grant`, `RoomLent::take_on`), or one
+    /// of `want` bytes asked for now on the conduit of `priority` (`Self::lease_on`).
+    // Out of line: a frame's write and each fragment's write of a chain lease their slot through
+    // this one body.
+    #[cfg(all(
+        feature = "transport-tx-lend",
+        any(
+            feature = "codec-push",
+            feature = "codec-request",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "declare-keyexpr",
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token",
+            feature = "declare-interest",
+            feature = "liveliness-token",
+        )
+    ))]
+    #[inline(never)]
+    fn lease_with_room<'l>(
+        &self,
+        link: &LinkTx<R>,
+        driver: &'l R::Driver,
+        grant: Option<crate::link::TxSlotGrant>,
+        want: usize,
+        priority: crate::qos::Priority,
+    ) -> Option<crate::tx_lease::TxLease<'l, R::Driver>> {
+        match grant {
+            Some(grant) => crate::tx_lease::TxLease::lent(driver, grant),
+            None => self.lease_on(link, driver, want, priority),
         }
     }
 
@@ -2068,21 +2106,16 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             self.write(batch, on.held, on.priority, on.reserved, emit, body)
         };
         let conduits = &self.tx.conduits;
+        // A probe's one try is the first try of a take that tries until the lock is free, through
+        // the one body of the try: a try of its own would carry the write inlined once more.
         let held_drop = match take {
             ConduitTake::Wait => {
                 return Pushed::Written(conduits.with_conduit(on.priority, write));
             }
             #[cfg(all(feature = "alloc", feature = "session-unicast"))]
-            ConduitTake::Once => {
-                return match conduits.try_with_conduit(on.priority, write) {
-                    Some(pushed) => Pushed::Written(pushed),
-                    None => Pushed::NotTaken,
-                };
-            }
-            ConduitTake::Try(held_drop) => held_drop,
+            ConduitTake::Once => None,
+            ConduitTake::Try(held_drop) => Some(held_drop),
         };
-        #[cfg(not(all(feature = "alloc", feature = "tx-held-wait")))]
-        let _ = held_drop;
         let mut write = Some(write);
         loop {
             let taken = conduits
@@ -2093,6 +2126,12 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 Some(None) => return Pushed::Written(Ok(UnicastPush::Congested)),
                 None => {}
             }
+            // A probe waits for nothing: a held lane has no room for it.
+            let Some(held_drop) = held_drop else {
+                return Pushed::NotTaken;
+            };
+            #[cfg(not(all(feature = "alloc", feature = "tx-held-wait")))]
+            let _ = held_drop;
             #[cfg(all(feature = "alloc", feature = "tx-held-wait"))]
             if held_drop == crate::session_init_params::HeldDrop::WaitForRoom {
                 let mut spent = left.get();
@@ -2377,10 +2416,9 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             // answers that its writer went; the slot it lent with the room it gave back as it
             // went.
             let held = link.hold();
-            let mut lease = held.as_deref().and_then(|driver| match grant {
-                Some(grant) => crate::tx_lease::TxLease::lent(driver, grant),
-                None => self.lease_on(link, driver, want, lend_priority),
-            });
+            let mut lease = held
+                .as_deref()
+                .and_then(|driver| self.lease_with_room(link, driver, grant, want, lend_priority));
             let Some(slot) = lease.as_mut() else {
                 return FrameLend::Heap;
             };
@@ -2968,9 +3006,8 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             let grant = lent.take_on(link);
             // Lent from where `acquire` wrote it, as `write_n_msg` lends its slot.
             let held = link.hold();
-            let mut lease = held.as_deref().and_then(|driver| match grant {
-                Some(grant) => crate::tx_lease::TxLease::lent(driver, grant),
-                None => self.lease_on(link, driver, span.wire_bound(), priority),
+            let mut lease = held.as_deref().and_then(|driver| {
+                self.lease_with_room(link, driver, grant, span.wire_bound(), priority)
             });
             let Some(slot) = lease.as_mut() else {
                 return Err(None);

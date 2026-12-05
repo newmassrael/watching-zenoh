@@ -18,7 +18,7 @@
 //! `crate::face_row`'s, under the session's lock.
 //!
 //! The walk of the face's read (`FaceRead::walk`) is the one body every read of a face steps its
-//! receive through, each record it reads handed to the session by one hand (`RecordHand`).
+//! receive through, each record it reads handed to the session by its sink (`EventSink`).
 
 use core::sync::atomic::Ordering;
 
@@ -27,7 +27,7 @@ use crate::runtime_cell::WordCell;
 #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
 mod walk;
 #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
-pub use walk::{FaceRead, FaceRx, ReadInput, RecordHand, Walked};
+pub use walk::{FaceRead, FaceRx, ReadInput, Walked};
 
 /// What a row of a table of faces holds, as a walk of the rows reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
