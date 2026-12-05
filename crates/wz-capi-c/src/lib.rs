@@ -251,9 +251,8 @@ pub mod offload;
 #[cfg(feature = "identity-make")]
 pub mod identity;
 // What one message may weigh, asked before it is sent. A wz-own door like
-// `config_verdict`, so under no capability for the same reason: upstream reports no limit. It
-// reads the session's limits through the tokio engine.
-#[cfg(feature = "engine-tokio")]
+// `config_verdict`, so under no capability for the same reason: upstream reports no limit. Each
+// engine's session answers it.
 pub mod limits;
 #[cfg(feature = "liveliness")]
 pub mod liveliness;

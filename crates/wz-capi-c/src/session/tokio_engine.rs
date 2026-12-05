@@ -93,6 +93,12 @@ impl SessionHandle {
         }
     }
 
+    /// The most bytes of one message the session sends: the bound this library's reassembly
+    /// Router is built with, which the registry and a node share and the sender refuses by.
+    pub(crate) fn max_message_bytes(&self) -> usize {
+        wz_runtime_tokio::reassembly::REASSEMBLY_CHAIN_CAP
+    }
+
     /// The identity the session announces, as the 16 bytes of `z_id_t`.
     pub(crate) fn zid(&self) -> [u8; 16] {
         match self {

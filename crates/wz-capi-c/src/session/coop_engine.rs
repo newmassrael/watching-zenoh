@@ -146,6 +146,13 @@ impl SessionHandle {
         self.drive.zid()
     }
 
+    /// The most bytes of one message the session sends: none is refused for its size. The engine
+    /// declares no bound to its links' senders (`SessionLinkActions::set_max_reassembly_bytes`),
+    /// whose bound is then none, as upstream's sender refuses none.
+    pub(crate) fn max_message_bytes(&self) -> usize {
+        usize::MAX
+    }
+
     /// The next time off the session's node clock, read with no stamping policy applied: `None`
     /// where the session's role does not stamp.
     pub(crate) fn node_timestamp(&self) -> Option<wz_session_core::sample::TimestampHint> {
@@ -828,6 +835,92 @@ mod tests {
                     Z_OK
                 );
             }
+            z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
+    /// The session answers the bound its senders refuse by, which is none, and a put far past its
+    /// links' batch and past what the peer rejoins is answered as sent: the sender fragments it and
+    /// refuses nothing for its size, and the session carries the next put as before. Turned red by
+    /// a door that answers a bound the sender does not hold, or a sender that refuses a value for
+    /// its size.
+    #[test]
+    fn the_session_bounds_no_message_and_its_sender_refuses_none_for_size() {
+        use crate::abi::{
+            z_moved_bytes_t, z_moved_session_t, z_moved_subscriber_t, z_view_keyexpr_t,
+        };
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use crate::limits::wz_capi_c_session_max_message_bytes;
+
+        let endpoint = format!(
+            "[\"tcp/127.0.0.1:{}\"]",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        let heard: &'static Heard = Box::leak(Box::default());
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint.clone()),
+            ]);
+            assert_eq!(code, Z_OK, "the peer listens");
+            let (code, mut client) = open_stating(&[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint),
+            ]);
+            assert_eq!(code, Z_OK, "the client reaches the peer");
+
+            let mut bound = 7usize;
+            assert_eq!(
+                wz_capi_c_session_max_message_bytes(z_session_loan(&client), &mut bound),
+                Z_OK
+            );
+            assert_eq!(
+                bound,
+                usize::MAX,
+                "the session refuses no message for its size"
+            );
+
+            let key = CString::new("wz/coop/weight").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let ke = z_view_keyexpr_loan(&view);
+            let mut at_peer = subscribe(&peer, ke, heard);
+            let put = |len: usize| {
+                let mut payload = payload_of(len);
+                crate::put::z_put(
+                    z_session_loan(&client),
+                    ke,
+                    (&mut payload as *mut crate::abi::z_owned_bytes_t).cast::<z_moved_bytes_t>(),
+                    std::ptr::null_mut(),
+                )
+            };
+            assert!(
+                send_until_heard(heard, || put(3)),
+                "the client's put reached the peer"
+            );
+            let batch =
+                wz_session_core::limits::SessionLimits::defaults().pico_unicast_batch_bytes();
+            assert_eq!(
+                put(3 * batch),
+                Z_OK,
+                "a value past the batch is sent, not refused"
+            );
+            heard.samples.store(0, std::sync::atomic::Ordering::SeqCst);
+            assert!(
+                send_until_heard(heard, || put(5)),
+                "the session carries the next put"
+            );
+            assert_eq!(heard.bytes.load(std::sync::atomic::Ordering::SeqCst), 5);
+
+            assert_eq!(
+                crate::sub::z_undeclare_subscriber(
+                    (&mut at_peer as *mut crate::abi::z_owned_subscriber_t)
+                        .cast::<z_moved_subscriber_t>()
+                ),
+                Z_OK
+            );
             z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
             z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
         }
