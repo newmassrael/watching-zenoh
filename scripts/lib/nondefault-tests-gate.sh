@@ -1892,6 +1892,10 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # end it cannot reach; an acceptor whose full handshake table leaves the next connection on the
     # port, and lets go of a handshake that runs out of time. The slot row above with the feature.
     "wz-runtime-coop|hook|alloc,reassembly,session-slot,session-unicast,ws|ws_link::slot::"
+    # The QUIC locators of the cooperative engine (`quic`): a `quic/` text read with the streams its
+    # keys choose and written back, a text naming what the link does not carry refused, a host name
+    # handed on with its streams, and the widest text written whole.
+    "wz-runtime-coop|hook|quic|quic"
     # The links over a transport the program supplies (`app_link::`): a dial, a listener and its
     # accepted streams and sources, a datagram that goes whole or not at all, a group joined, read
     # by member and left, and a group's room answered from the table, inside the loop and out.
