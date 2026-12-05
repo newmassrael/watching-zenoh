@@ -464,7 +464,7 @@ mod get;
 pub(crate) use get::{GetCall, GetShown, ReplyRow};
 #[cfg(feature = "query")]
 use {
-    wz_capi_port::cancellation::{CancellableFan, FanCanceller, FanKey, TokenRef},
+    wz_capi_port::cancellation::{FanCanceller, FanKey, TokenRef},
     wz_capi_port::ReplyCallback,
     wz_session_core::query_options::QueryOptionsOf,
     wz_session_core::registry_error::RegisterError,
@@ -2264,6 +2264,11 @@ pub(crate) struct Takes {
     /// (`CoopEngine::hand_out_mid_issue`).
     #[cfg(feature = "query")]
     pub(crate) hands_out_mid_issue: core::sync::atomic::AtomicBool,
+    /// Set by a test: what a get's issue runs once, at the first of its steps that hands the ended
+    /// gets out (`CoopEngine::hand_out_mid_issue`), with no lock held, as another thread may
+    /// between two of the issue's holds.
+    #[cfg(all(feature = "query", feature = "std"))]
+    pub(crate) mid_issue: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// The steps of a group's session that owe its beacon, each of which waited for the group's
     /// row's send place for its own sends before it took the session (`direct`).
     #[cfg(feature = "group")]
@@ -6071,7 +6076,7 @@ impl<S, A, K> RowCall<S, A, K> {
 
 /// What a row's callback is shown, told as the row is retired, where it still lies: the tables
 /// move a retired row out of its slot to let it go, so what the shown part is listed by where it
-/// lies is taken off that list here (a get's fan, `get::GetShown`). Nothing, for the rest.
+/// lies is taken off that list here (a get's token link, `get::GetShown`). Nothing, for the rest.
 pub(crate) trait RowShown {
     /// The row is retired where it lies, under the session's lock, and leaves its slot after.
     #[inline]
@@ -6599,36 +6604,21 @@ struct LegAsk<'a> {
     /// The get's one callback, which the caller handed the engine, moved into the get's row when
     /// it is begun; a get that reached nobody drops it with its ask, with no lock held.
     callback: Option<ReplyCallback>,
-    /// The token the get is asked under, which the get's fan is registered on as its row is
-    /// begun, in the hold that begins it, before any leg is asked.
+    /// The token the get is asked under, which the link in the get's row is registered on as the
+    /// row is begun, in the hold that begins it, before any leg is asked: from there the token's
+    /// cancel ends the get through this engine, whenever it comes (`CoopEngine::cancel_get`).
     token: Option<TokenRef>,
-    /// The fan in the get's row, once registered (`LegAsk::row_fan`).
-    row_fan: Option<NonNull<CancellableFan>>,
     /// The token was cancelling as the row was begun: the get was cancelled in that hold and is
     /// refused (`Declined::Cancelled`), nothing asked.
     cancelled: bool,
-    /// The get's row, begun at its first leg with one leg of its own, the asker's. For a get no
-    /// token can cancel, the get's last leg takes it where the hold that holds it knows it is the
-    /// last (`CoopEngine::hold_leg`), or it ends in the hold that finds no leg left to issue
-    /// (`CoopEngine::end_asker_in`), naming none after either: written where the caller reads it
-    /// on every way out of the issue, to end the asker's leg the issue left standing
-    /// (`CoopEngine::get`).
+    /// The get's row, begun at its first leg with one leg of its own, the asker's: the get's last
+    /// leg takes it where the hold that holds it knows it is the last (`CoopEngine::hold_leg`), or
+    /// it ends in the hold that finds no leg left to issue (`CoopEngine::end_asker_in`), naming
+    /// none after either: written where the caller reads it on every way out of the issue, to end
+    /// the asker's leg the issue left standing (`CoopEngine::get`). A handle, not a place: a
+    /// cancel may end the get between two holds of the issue, and each hold looks at whether the
+    /// row still stands before it holds a leg on it.
     get: &'a mut Option<PendingGetHandle>,
-}
-
-#[cfg(feature = "query")]
-impl LegAsk<'_> {
-    /// The fan in the get's row, registered on the get's token; none for a get of no token, or
-    /// before its row is begun.
-    ///
-    /// # Safety
-    /// Read only while the get's row stands: no thread but the issuer ends the get until its fan
-    /// is attached, after the issue (`CoopEngine::attach_after_issue`), and the issue reads no fan
-    /// after it cut the get short.
-    unsafe fn row_fan<'f>(&self) -> Option<&'f CancellableFan> {
-        // SAFETY: the caller's; the row lies in the session's arena, which never moves a row.
-        self.row_fan.map(|fan| unsafe { &*fan.as_ptr() })
-    }
 }
 
 /// What the issue of a get keeps of it until it returns (`CoopEngine::get`): the asker's own leg,
@@ -6951,6 +6941,9 @@ enum LegHeld {
     },
     /// The table is no longer the session's, or the get's asker ended: the leg is asked of nobody.
     Gone,
+    /// The get's row no longer stands: a cancel or its deadline ended it since an earlier hold of
+    /// the issue, and no leg of it is asked from here.
+    Ended,
     /// A group past the groups the get's row counts the members' Finals of
     /// (`arena::GROUP_FACES`): the leg is asked of nobody, and the get is told so when no other
     /// leg goes out (`Declined::GroupsPastBound`).
@@ -14107,37 +14100,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         lock(&self.handed)
     }
 
-    /// Attach this engine to `fan` as what ends the get its row `get` is, naming the fan by that
-    /// row ([`row_id`]), once the issue is over and before the asker's own leg ends: from here a
-    /// cancel on any thread ends the get. Until then no thread but the issuer ends it
-    /// ([`Self::cut_short`]), so the get's row, its callback and its fan in it, stands for the
-    /// whole issue. A fan cancelled after the issuing last looked ends the get here, as
-    /// the issuing would have; a get none of whose legs was held has no row and nothing to end.
-    /// The last read of the fan by the issue.
-    #[cfg(feature = "query")]
-    fn attach_after_issue(&self, fan: Option<&CancellableFan>, get: Option<PendingGetHandle>) {
-        if let (Some(fan), Some(get)) = (fan, get) {
-            if !fan.attach(self.reach.canceller(), FanKey::of_row(row_id(get))) {
-                self.cancel_get(get);
-            }
-        }
-    }
-
-    /// Whether `fan` was cancelled while the legs of the get `get` names were being issued: none
-    /// further is issued, and the get is ended here, since the cancel ran before the engine was
-    /// attached to tell it.
-    #[cfg(feature = "query")]
-    fn cut_short(&self, fan: Option<&CancellableFan>, get: Option<PendingGetHandle>) -> bool {
-        if !fan.is_some_and(CancellableFan::is_cancelled) {
-            return false;
-        }
-        if let Some(get) = get {
-            self.cancel_get(get);
-        }
-        true
-    }
-
-    /// End the get `get` names, as its fan's cancellation does: marked cancelled and retired under
+    /// End the get `get` names, as its token's cancellation does: marked cancelled and retired under
     /// the session's lock, what it held back going with it and nothing of it handed out after, its
     /// legs forgotten on every face, and its row dropped with no lock held, or waited for while a
     /// call of it runs, so a token's `cancel` returns with no call of its callback running or to
@@ -14878,7 +14841,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
 
     /// The core's one get ([`SessionEngine::get`]), of either kind, its kind read as data: its legs
     /// by the one walk (`Self::ask_legs`); then the asker's own leg, where the walk left it
-    /// standing (its fan was cancelled meanwhile, or no leg was held), ended in a hold of its own,
+    /// standing (its token cancelled it meanwhile, or no leg was held), ended in a hold of its own,
     /// the last leg ending the get answered; and the ends written meanwhile handed out, with no lock
     /// held, as a step hands out the ends its read wrote. Out of line: every door of every kind
     /// issues its get through this one body.
@@ -14961,8 +14924,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         issue: &mut GetIssue,
     ) -> Result<usize, Declined> {
         let GetIssue { asker: get, ended } = issue;
-        // A get asked under a token keeps its fan in its row, registered as the row is begun.
-        let cancellable = token.is_some();
         let ended = &*ended;
         // One leg for each face whose link is up, when the destination admits a peer, and for a
         // query one to the session's own queryables, when it admits the session, the build has
@@ -15029,17 +14990,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             expose: false,
             callback: Some(callback),
             token,
-            row_fan: None,
             cancelled: false,
             get,
             deadline_ms: None,
             told: asked_for.told,
         };
-        // The asker's own leg ends in the hold of the get's last leg, so the issue takes no hold of
-        // its own to end it, but only for a get no token can cancel: the issue reads a fan after
-        // its last leg (`Self::cut_short`, `Self::attach_after_issue`), so the asker's leg of a get
-        // with one, whose row keeps the fan, ends after the issue (`Self::get`).
-        let ends_in_hold = !cancellable;
         // A get the tables refused to begin, its callback with it, dropped once no lock is held.
         let mut unbegun: Option<ReplyRow> = None;
         let remote = match asked_for.opts {
@@ -15157,7 +15112,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                         return;
                     }
                     // A row begun this hold takes its first leg: never refused here.
-                    LegHeld::Gone | LegHeld::NoRoom | LegHeld::PastGroups => {
+                    LegHeld::Gone | LegHeld::Ended | LegHeld::NoRoom | LegHeld::PastGroups => {
                         refused = true;
                         return;
                     }
@@ -15167,7 +15122,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // them then takes the asker's own leg as it is held, or the asker's own leg ends in this
             // hold where none is held, so the issue takes no hold of its own to end it. The session's
             // own queryables' leg was held first, and keeps the get standing until its Final.
-            let links_last = !asks_groups && ends_in_hold;
+            let links_last = !asks_groups;
             let mut asked = None;
             let mut entry = None;
             while let Some(face) = core.next_face_on(remote, asked, reach) {
@@ -15204,6 +15159,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 ) {
                     LegHeld::Held { rid, get, at } => (rid, get, at),
                     LegHeld::Gone => continue,
+                    // The row was begun in this hold, or before it by the session's own leg, and
+                    // a hold ends no get it holds a leg of: never here, and nothing asked if so.
+                    LegHeld::Ended => return,
                     LegHeld::NoRoom | LegHeld::PastGroups => {
                         unheld = unheld.saturating_add(1);
                         continue;
@@ -15321,11 +15279,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             #[cfg(test)]
             self.hand_out_mid_issue();
         }
-        // A fan cancelled while the legs are issued stops the issuing.
-        // SAFETY: the issue has not cut the get short, so its row stands.
-        if self.cut_short(unsafe { ask.row_fan() }, *ask.get) {
-            return Ok(issued);
-        }
         // Where the read steps each group itself, each group's row is walked in the order of the
         // face table, its send place held first and then the session, as every send on the row
         // takes them, and the leg written through the send part that place holds. A snapshot asks
@@ -15391,6 +15344,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 ) {
                     LegHeld::Held { rid, get, at } => (rid, get, at),
                     LegHeld::Gone => continue,
+                    // Cancelled, or past its deadline, since the links' legs went: no group is
+                    // asked, and the get was ended by what ended it.
+                    LegHeld::Ended => return Ok(issued),
                     LegHeld::NoRoom => {
                         unheld = unheld.saturating_add(1);
                         continue;
@@ -15418,10 +15374,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 drop(guard);
                 drop(place);
                 issued = issued.saturating_add(1);
-                // SAFETY: the issue has not cut the get short, so its row stands.
-                if self.cut_short(unsafe { ask.row_fan() }, *ask.get) {
-                    return Ok(issued);
-                }
             }
             // A group's leg that began the row found the token cancelling.
             if ask.cancelled {
@@ -15429,7 +15381,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             }
             // The groups' legs are the get's last: the asker's own leg ends in the hold that finds
             // no group left.
-            if unbegun.is_none() && ends_in_hold {
+            if unbegun.is_none() {
                 let Some(mut guard) = self.live() else {
                     return issued_so_far(issued);
                 };
@@ -15455,18 +15407,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             drop(guard);
             if let Some(asked) = asked {
                 issued = issued.saturating_add(1);
-                // SAFETY: the issue has not cut the get short, so its row stands.
-                let cut = self.cut_short(unsafe { ask.row_fan() }, *ask.get);
                 self.hand_own_get(asked, &query::OwnGet::of(keyexpr, opts, rid));
-                // A get cut short let go of its callback with its row, and of the fan its caller
-                // keeps with it: the issue reads the fan no more.
-                if cut {
-                    return Ok(issued);
-                }
             }
         }
-        // SAFETY: the issue has not cut the get short, so its row stands.
-        self.attach_after_issue(unsafe { ask.row_fan() }, *ask.get);
         drop(unbegun);
         let outcome = get_outcome(issued, unheld, unsent);
         // A get that reached nobody took no row: its callback, let go of with the issue, is told
@@ -15530,7 +15473,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 #[cfg(not(feature = "advanced"))]
                 let shown = GetShown::new(ask.expose);
                 let token = ask.token.take();
-                let row = ReplyRow::for_get(callback, shown.fanned(token.is_some()));
+                let row = ReplyRow::for_get(callback, shown.linked(token.is_some()));
                 let begun = tables_mut(&mut hand.state.app).begin_get(
                     PendingGetAsk {
                         kind: ask.kind,
@@ -15554,27 +15497,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                             // Registered where the row lies, before any leg is asked, as zenoh-pico
                             // registers a query's cancellation on its pending query before it
                             // sends the query (`vendor/zenoh-pico/src/net/primitives.c` @
-                            // `ret = _z_pending_query_register_cancellation(pq, opt_cancellation_token, session);`).
-                            let fan = tables(&hand.state.app)
+                            // `ret = _z_pending_query_register_cancellation(pq, opt_cancellation_token, session);`),
+                            // naming this engine and the row: from here the token's cancel ends
+                            // the get, whenever it comes (`Self::cancel_get`).
+                            let link = tables(&hand.state.app)
                                 .pending_get(begun.request)
-                                .and_then(|(_, row)| row.callback().shown.fan());
-                            // SAFETY: the fan lies in the row in the session's arena, which never
-                            // moves a row, and stays there until the row is let go of; it is
-                            // registered once, here, before anything else reads it.
-                            match fan.filter(|fan| unsafe { fan.register(token) }) {
-                                Some(fan) => ask.row_fan = Some(NonNull::from(fan)),
+                                .and_then(|(_, row)| row.callback().shown.link());
+                            let key = FanKey::of_row(row_id(begun.handle));
+                            // SAFETY: the link lies in the row in the session's arena, which never
+                            // moves a standing row, and stays there until the row is retired,
+                            // which takes it off its token first; it is registered once, here,
+                            // before anything else reads it.
+                            let registered = link.is_some_and(|link| unsafe {
+                                link.register(token, self.reach.canceller(), key)
+                            });
+                            if !registered {
                                 // A token already cancelling: the get is cancelled in this hold,
                                 // its callback told so, and nothing is asked.
-                                None => {
-                                    ask.cancelled = true;
-                                    return match cancel_get_in(hand, begun.handle, false) {
-                                        Some((Removal::Taken(row), _)) => LegHeld::Refused {
-                                            table_full: false,
-                                            row,
-                                        },
-                                        _ => LegHeld::Gone,
-                                    };
-                                }
+                                ask.cancelled = true;
+                                return match cancel_get_in(hand, begun.handle, false) {
+                                    Some((Removal::Taken(row), _)) => LegHeld::Refused {
+                                        table_full: false,
+                                        row,
+                                    },
+                                    _ => LegHeld::Gone,
+                                };
                             }
                         }
                         *ask.get = Some(begun.handle);
@@ -15589,18 +15536,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 }
             }
         };
-        // A get that ended while its legs were issued (cancelled, or timed out) takes no leg, and
-        // neither does a group past the groups its column counts (`arena::GROUP_FACES`, the
-        // groups a session joins at most), which the get is refused for as for want of a row. A
-        // refused leg changes nothing: the asker's own leg keeps the get standing.
+        // A get that ended while its legs were issued (cancelled, or timed out) takes no leg, nor
+        // any after it, and a group past the groups its column counts (`arena::GROUP_FACES`, the
+        // groups a session joins at most) takes none either, which the get is refused for as for
+        // want of a row. A refused leg changes nothing: the asker's own leg keeps the get standing.
         let tables = tables_mut(&mut hand.state.app);
         if !tables.owe_leg(get, at, owes, last) {
-            // A standing get that refuses a group's count has no group's count left.
             let stands = tables
                 .pending_get(wz_session_core::session_tables::request_of(get))
                 .is_some_and(|(_, row)| row.end() == GetEnd::Standing);
             return match owes {
-                wz_session_core::get_legs::LegOwes::Members(_) if stands => LegHeld::PastGroups,
+                _ if !stands => LegHeld::Ended,
+                // A standing get that refuses a group's count has no group's count left.
+                wz_session_core::get_legs::LegOwes::Members(_) => LegHeld::PastGroups,
                 _ => LegHeld::NoRoom,
             };
         }
@@ -15641,9 +15589,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     }
 
     /// [`Takes::hands_out_mid_issue`]: the ended gets handed out here, with no lock held, when a
-    /// test asks for it.
+    /// test asks for it, after what a test set to run here once ([`Takes::mid_issue`]).
     #[cfg(all(test, feature = "query"))]
     fn hand_out_mid_issue(&self) {
+        #[cfg(feature = "std")]
+        if let Some(run) = self
+            .takes
+            .mid_issue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            run();
+        }
         if self.takes.hands_out_mid_issue.load(Ordering::SeqCst) {
             self.hand_ended_gets();
         }
@@ -18249,9 +18207,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionDrive for 
     }
 }
 
-/// A cancelled fan names the one get it was attached for by its row
-/// (`CoopEngine::attach_after_issue`), which is ended as the issue would end it
-/// (`CoopEngine::cancel_get`): no walk of the gets, and no get names its fan.
+/// A cancelled token's link names the one get it was registered for by its row
+/// (`CoopEngine::hold_leg`), which is ended whenever the cancel comes (`CoopEngine::cancel_get`),
+/// nothing for a get its row's generation no longer names: no walk of the gets.
 #[cfg(feature = "query")]
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> FanCanceller for CoopEngine<L, C> {
     fn cancel_fan(&self, key: FanKey) {
