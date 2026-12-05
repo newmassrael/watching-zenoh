@@ -544,7 +544,12 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "`scout-survey` gates `scout::survey`, zenoh's scout that asks again each window and "
         "lends each Hello as it arrives, and `scout::AskSockets`, the interfaces, hop limit and "
         "loopback its sockets are opened with, which the C ABI crate's `scout` runs `z_scout` "
-        "and a client's lookup on and `scout::tests` runs against a responder on loopback",
+        "and a client's lookup on and `scout::tests` runs against a responder on loopback; "
+        "`scout-responder` gates `scout::responder`, the "
+        "answer a session gives a Scout for its role on the host, and `scout-autoconnect` "
+        "gates `scout::autoconnect`, the faces a peer opens to the nodes its scouting finds, "
+        "which the C ABI crate's `peer` runs and the crate's own `tests::scout_responder` "
+        "runs on loopback",
         frozenset(
             {
                 "advanced-cache",
@@ -570,7 +575,9 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "routing-namespace",
                 "runtime-plan",
                 "scout",
+                "scout-autoconnect",
                 "scout-datagram",
+                "scout-responder",
                 "scout-survey",
                 "serial-host",
                 "shared-key-ids",
@@ -1587,12 +1594,16 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "which this crate's own tests run; `scout-group-socket` gates the socket a scouting "
         "window reads the scouting group by (`multicast::bind_scout_group`, "
         "`scouting::ScoutMembers::listening_on_group`), a capability the zenoh-pico preset "
-        "leaves off, which the cooperative engine's `scout` opens and this crate's own tests run",
+        "leaves off, which the cooperative engine's `scout` opens and this crate's own tests run; "
+        "`scout-responder` gates the socket a node answers a Scout by "
+        "(`multicast::bind_responder_group`), which the cooperative engine's `scout-responder` "
+        "opens and this crate's own tests run",
         frozenset(
             {
                 "host-multicast",
                 "raweth",
                 "scout-group-socket",
+                "scout-responder",
                 "serial",
                 "session-slot",
                 "unixpipe",
@@ -2128,12 +2139,14 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
     # `all(raweth, not(session-slot))`, the compound `wz-runtime-coop`'s `app-link` site has.
     # `scout-group-socket` joins with its OFF_AXIS row: its column-zero site,
     # `multicast::bind_scout_group`, sits in the crate-root `pub mod multicast`, which the
-    # submodule derivation names with `host-multicast` as its extra.
+    # submodule derivation names with `host-multicast` as its extra; `scout-responder` joins on
+    # the same ground, its site in that module too.
     "wz-runtime-posix": frozenset(
         {
             "host-multicast",
             "raweth",
             "scout-group-socket",
+            "scout-responder",
             "serial",
             "session-slot",
             "unixpipe",
