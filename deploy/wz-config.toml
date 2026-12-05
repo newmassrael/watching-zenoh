@@ -111,6 +111,13 @@
 # counterpart is a comparison, not a second way to set the limit: a document sets a limit only under
 # `zext/limits`, and an upstream key keeps its own meaning.
 #
+# `zenoh_build = "default"` under `[limit.upstream]` makes that key's value in DEFAULT_CONFIG.json5
+# the limit's default in a session core built for a zenoh preset (its feature `limits-zenoh`, which
+# the zenoh-c ABI's cooperative engine turns on), so the preset opens upstream's own document; every
+# other build keeps `default`. The number is read from that file, never written here, and the
+# session core states the feature to the C ABI crates' build scripts, so a build's conformance
+# statement says which default it was built with.
+#
 # `[limit.pico_preset]` states a bound zenoh-pico itself has and no value switch of its own sets, a
 # constant or a structure of its build (ten peers of a listener, one accept at a time, one receive
 # and one write buffer): `value` is that bound in place of `default`, which sizes a host's
@@ -6292,6 +6299,7 @@ to the build's own: a session may lower it, never raise it.
 
 [limit.upstream]
 zenoh = "transport/link/tx/batch_size"
+zenoh_build = "default"
 cite = ["`commons/zenoh-config/src/lib.rs` @ `/// Zenoh's MTU equivalent (default: 2^16-1) (max: 2^16-1)`", "`io/zenoh-transport/src/manager.rs` @ `self = self.batch_size(*link.tx().batch_size());`", "`io/zenoh-transport/src/unicast/establishment/open.rs` @ `state.transport.batch_size = state.transport.batch_size.min(init_ack.batch_size);`"]
 
 [[limit]]

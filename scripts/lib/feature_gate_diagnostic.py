@@ -274,6 +274,9 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # an expired link go (`sources/session/session_fsm_unicast.scxml`): a transition and its
             # action in the generated module, none an item with a path of its own.
             "lease-expiry-close",
+            # `limits-zenoh` chooses the default a limit is compiled with (`caps_generated.rs`
+            # `zenoh_or`, a `cfg!` in a const fn): an expression, no item with a path of its own.
+            "limits-zenoh",
             # R2386 — `declare-final` LEFT this list. The claim was true when it
             # was written and the round that made it false is the one that
             # removed it: the feature now gates `declare_build::

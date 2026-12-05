@@ -1768,7 +1768,19 @@ LIMIT_READ_BUILD = "build"
 # configuration that states the same number, or `none`; `cite`, the upstream code that reads the
 # key; `reason`, why no key does. The zenoh-pico counterpart is the value switch whose
 # `[[upstream_switch]]` row anchors to the limit (`limit_rows`), so it is not stated a second time.
-LIMIT_UPSTREAM_KEYS = {"zenoh", "cite", "reason"}
+LIMIT_UPSTREAM_KEYS = {"zenoh", "cite", "reason", "zenoh_build"}
+# `zenoh_build = "default"`: the upstream key's value in zenoh's example configuration is the
+# limit's default in a session core built for a zenoh preset (its feature `ZENOH_LIMITS_FEATURE`),
+# so that preset opens upstream's own document. Every other build keeps the declared default. The
+# number is read from the file (`zenoh_build_defaults`), never written in the declaration.
+LIMIT_ZENOH_BUILD = "default"
+# The session core's feature that makes it a zenoh preset's build, and the name under which its
+# build script states the feature to a crate that depends on it directly (`links`), which the C
+# ABI crates' conformance statements read: Cargo unifies the core's features across a graph, so
+# the core's own statement, not the ABI crate's features, says which default was compiled.
+SESSION_CORE = "wz-session-core"
+ZENOH_LIMITS_FEATURE = "limits-zenoh"
+ZENOH_LIMITS_STATED_BY = "DEP_WZ_SESSION_CORE_LIMITS_ZENOH"
 LIMIT_UPSTREAM_NONE = "none"
 # The pico preset (`[limit.pico_preset]`) states only a bound zenoh-pico itself has, a constant or a
 # structure of its build that no value switch of its own sets: `value`, under the default, and
@@ -2172,7 +2184,14 @@ def json5_member_paths(text: str) -> frozenset[str]:
     keys: `a/b` is the member `b` of the object that is the top-level member `a`. A member of an
     object inside an array has no such path and is left out, as is anything inside a comment.
     Raises ValueError on a text that is not one JSON5 object."""
-    paths: set[str] = set()
+    return frozenset(json5_members(text))
+
+
+def json5_members(text: str) -> dict[str, str]:
+    """Each member's path (`json5_member_paths`) and the first token of its value: the value
+    itself where it is a bare word or a string, `{` or `[` where it is an object or an array.
+    Raises ValueError on a text that is not one JSON5 object."""
+    paths: dict[str, str] = {}
     # Each open container: its kind, the path its members extend (None inside an array), what it
     # expects next, and the key of the member being read.
     stack: list[list] = []
@@ -2219,7 +2238,7 @@ def json5_member_paths(text: str) -> frozenset[str]:
             raise ValueError(f"`{tok}` where a value belongs")
         path = None if prefix is None else f"{prefix}{key}"
         if path is not None:
-            paths.add(path)
+            paths[path] = tok
         top[2] = "next"
         if tok == "{":
             stack.append(["object", None if path is None else f"{path}/", "key", None])
@@ -2227,20 +2246,27 @@ def json5_member_paths(text: str) -> frozenset[str]:
             stack.append(["array", None, "value", None])
     if stack or not closed:
         raise ValueError("the document's object is never closed")
-    return frozenset(paths)
+    return paths
 
 
-@functools.lru_cache(maxsize=None)
 def upstream_config_paths() -> frozenset[str]:
     """The keys of zenoh's example configuration (`UPSTREAM_DEFAULT_CONFIG`). Raises ValueError
     when the file cannot be read as one JSON5 object."""
+    return frozenset(upstream_config_members())
+
+
+@functools.lru_cache(maxsize=None)
+def upstream_config_members() -> dict[str, str]:
+    """Each key of zenoh's example configuration (`UPSTREAM_DEFAULT_CONFIG`) and the first token
+    of its value (`json5_members`). Raises ValueError when the file cannot be read as one JSON5
+    object."""
     where = UPSTREAM_DEFAULT_CONFIG.relative_to(ROOT)
     try:
         text = UPSTREAM_DEFAULT_CONFIG.read_text(encoding="utf-8")
     except OSError as e:
         raise ValueError(f"{where} cannot be read ({e})") from e
     try:
-        return json5_member_paths(text)
+        return json5_members(text)
     except ValueError as e:
         raise ValueError(f"{where}: {e}") from e
 
@@ -2286,6 +2312,9 @@ def limit_upstream_problems(lid: str, lim: dict, config_paths: frozenset[str] | 
                    f"configuration as a path of its members (as transport/link/tx/lease), or "
                    f"'{LIMIT_UPSTREAM_NONE}'")
     elif zenoh == LIMIT_UPSTREAM_NONE:
+        if "zenoh_build" in up:
+            out.append(f"{where}: `upstream.zenoh_build` takes the default of the limit's upstream "
+                       f"key, and its upstream is '{LIMIT_UPSTREAM_NONE}'")
         if not isinstance(reason, str) or not reason.strip():
             out.append(f"{where}: its upstream is '{LIMIT_UPSTREAM_NONE}' and it says no reason; a "
                        f"limit upstream has no key for states why in `upstream.reason`")
@@ -2302,17 +2331,82 @@ def limit_upstream_problems(lid: str, lim: dict, config_paths: frozenset[str] | 
     return out
 
 
+def zenoh_build_value(lim: dict, members: dict[str, str]) -> int | None:
+    """zenoh's own value of a limit that states `zenoh_build`: its upstream key's in zenoh's example
+    configuration, `members` (`json5_members`); None for a limit that states none. Raises
+    ValueError where the configuration states the key as no decimal number."""
+    up = lim.get("upstream")
+    if not isinstance(up, dict) or "zenoh_build" not in up:
+        return None
+    key = up.get("zenoh")
+    token = members.get(key, "") if isinstance(key, str) else ""
+    if not (token.isascii() and token.isdigit()):
+        raise ValueError(f"limit `{lim.get('id', '?')}`: zenoh's configuration states `{key}` as "
+                         f"{token or 'nothing'}, not a decimal number a zenoh build could take")
+    return int(token)
+
+
+def limit_zenoh_build_problems(lid: str, lim: dict, members: dict[str, str] | None) -> list[str]:
+    """A limit that states `zenoh_build` states it as `LIMIT_ZENOH_BUILD`, on a key whose value
+    in zenoh's configuration (`members`; None leaves it unjudged) is a number the limit's range
+    holds, and is read by every build: a limit one capability alone reads (`read_by`) holds its
+    declared default in a build without it (`rust_unread_assert`)."""
+    up = lim.get("upstream")
+    if not isinstance(up, dict) or "zenoh_build" not in up:
+        return []
+    where = f"limit `{lid}`"
+    if up["zenoh_build"] != LIMIT_ZENOH_BUILD:
+        return [f"{where}: `upstream.zenoh_build` is {up['zenoh_build']!r}; it is "
+                f"'{LIMIT_ZENOH_BUILD}' or not stated"]
+    out: list[str] = []
+    if "read_by" in lim:
+        out.append(f"{where}: `upstream.zenoh_build` on a limit one capability alone reads "
+                   f"(`read_by`), whose build without it holds the declared default")
+    if members is None or up.get("zenoh") == LIMIT_UPSTREAM_NONE:
+        return out
+    try:
+        value = zenoh_build_value(lim, members)
+    except ValueError as e:
+        return out + [str(e)]
+    rng = lim.get("range")
+    if lim.get("kind") == "parameter" and isinstance(rng, list) and len(rng) == 2:
+        if not rng[0] <= value <= rng[1]:
+            out.append(f"{where}: zenoh's {value} is outside its range {rng}")
+    elif isinstance(lim.get("most"), int) and value > lim["most"]:
+        out.append(f"{where}: zenoh's {value} is over its most, {lim['most']}")
+    return out
+
+
+def zenoh_build_defaults(limits: list[dict]) -> dict[str, int]:
+    """Each limit that states `zenoh_build`, in declared order, to zenoh's own value of it, the
+    default of a session core built with `ZENOH_LIMITS_FEATURE`. zenoh's configuration is read
+    only where a limit states it. Raises ValueError where it cannot be read or states no number."""
+    if not any(isinstance(lim.get("upstream"), dict) and "zenoh_build" in lim["upstream"]
+               for lim in limits):
+        return {}
+    members = upstream_config_members()
+    out: dict[str, int] = {}
+    for lim in limits:
+        value = zenoh_build_value(lim, members)
+        if value is not None:
+            out[lim["id"]] = value
+    return out
+
+
 def validate_limits(limits: list[dict]) -> list[str]:
     out: list[str] = []
     ids = [l.get("id") for l in limits]
     if len(ids) != len(set(ids)):
         out.append("a limit id is declared twice")
     config_paths: frozenset[str] | None
+    members: dict[str, str] | None
     try:
-        config_paths = upstream_config_paths()
+        members = upstream_config_members()
+        config_paths = frozenset(members)
     except ValueError as e:
         out.append(f"the upstream keys of the limits cannot be judged: {e}")
         config_paths = None
+        members = None
     for lim in limits:
         lid = lim.get("id", "?")
         for key in sorted(set(lim) - LIMIT_KEYS):
@@ -2321,6 +2415,7 @@ def validate_limits(limits: list[dict]) -> list[str]:
         out += limit_read_problems(lid, lim)
         out += limit_kind_problems(lid, lim)
         out += limit_upstream_problems(lid, lim, config_paths)
+        out += limit_zenoh_build_problems(lid, lim, members)
         if not re.fullmatch(r"[A-Z][A-Z0-9_]*", str(lid)):
             out.append(f"limit `{lid}`: an id is a Rust constant name, SCREAMING_SNAKE_CASE")
         if lim.get("kconfig") != f"WZ_LIMIT_{lid}":
@@ -3112,8 +3207,10 @@ def engine_features(abi: str, base: list[str], feats: list[str], coop: bool,
     by name, and so is the cooperative choice for an ABI that has one engine."""
     if abi != "pico":
         if coop:
-            raise PresetError(f"{ENGINE_COOP_SYMBOL} chooses the cooperative engine, which the {abi} "
-                              "ABI does not have; only the pico ABI runs on it")
+            raise PresetError(f"{ENGINE_COOP_SYMBOL} chooses the cooperative engine, which no "
+                              f"configuration of the {abi} ABI resolves to until the tokio engine's "
+                              "exit opens its row (docs/design/tokio-engine-exit.md, T3); only the "
+                              "pico ABI's configuration runs on it")
         return feats
     if not coop:
         return tokio_features(feats, tokio_switches() if switches is None else switches)
@@ -3217,6 +3314,113 @@ def enabled_features(feats: dict, start: list[str]) -> set[str]:
             raise KeyError(f"`{feat}` is no feature of this package")
         out.add(feat)
         stack.extend(e for e in feats[feat] if "/" not in e and not e.startswith("dep:"))
+    return out
+
+
+# A dependency of a manifest's build graph as one line of a `[dependencies]` table (or a target's):
+# its key, the inline table after it.
+DEPENDENCY_LINE_RE = re.compile(r'^([A-Za-z0-9_-]+)\s*=\s*\{(.*)\}\s*(?:#.*)?$')
+DEPENDENCY_PATH_RE = re.compile(r'\bpath\s*=\s*"\.\./([A-Za-z0-9_-]+)"')
+DEPENDENCY_FEATURES_RE = re.compile(r'\bfeatures\s*=\s*\[([^\]]*)\]')
+
+
+def workspace_dependencies(crate: str) -> dict[str, tuple[str, bool, bool, list[str]]]:
+    """The workspace crates `crate`'s manifest depends on in its build graph (its
+    `[dependencies]` and each target's, not its dev- or build-dependencies), each by its key: the
+    crate's directory, whether it is optional, whether its default features are on, and the
+    features its line turns on. A dependency outside the workspace (no `path`) is left out."""
+    out: dict[str, tuple[str, bool, bool, list[str]]] = {}
+    section = ""
+    for line in (ROOT / "crates" / crate / "Cargo.toml").read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if stripped.startswith("["):
+            section = stripped
+            continue
+        if not (section == "[dependencies]"
+                or (section.startswith("[target.") and section.endswith(".dependencies]"))):
+            continue
+        m = DEPENDENCY_LINE_RE.match(stripped)
+        if m is None:
+            continue
+        spec = m.group(2)
+        path = DEPENDENCY_PATH_RE.search(spec)
+        if path is None:
+            continue
+        listed = DEPENDENCY_FEATURES_RE.search(spec)
+        feats = re.findall(r'"([^"]+)"', listed.group(1)) if listed else []
+        out[m.group(1)] = (path.group(1), "optional = true" in spec,
+                           "default-features = false" not in spec, feats)
+    return out
+
+
+def reached_features(crate: str, start: list[str]) -> set[tuple[str, str]]:
+    """Every (crate, feature) of the workspace a build of `crate` with `start` can turn on, read
+    from the manifests alone and over-read where Cargo would not go: a weak edge (`x?/f`) is
+    followed as if `x` were on. What it leaves out no build turns on, so a pair it does not hold is
+    off in every graph that builds `crate` with `start` alone."""
+    reached: set[tuple[str, str]] = set()
+    entered: set[str] = set()
+    stack = [(crate, f) for f in start]
+
+    def enter(of: str, deps: dict, key: str) -> None:
+        """The dependency `key` of `of` is on: its line's features and, unless refused, its
+        defaults."""
+        target, _optional, defaults, feats = deps[key]
+        stack.extend((target, f) for f in feats + (["default"] if defaults else []))
+        stack.append((target, ""))
+
+    while stack:
+        of, feat = stack.pop()
+        if (of, feat) in reached:
+            continue
+        reached.add((of, feat))
+        deps = workspace_dependencies(of)
+        if of not in entered:
+            entered.add(of)
+            for key, (_target, optional, _defaults, _feats) in deps.items():
+                if not optional:
+                    enter(of, deps, key)
+        if not feat:
+            continue
+        table = manifest_features(ROOT / "crates" / of / "Cargo.toml")
+        for edge in table.get(feat, []):
+            if edge.startswith("dep:"):
+                if edge[4:] in deps:
+                    enter(of, deps, edge[4:])
+            elif "/" in edge:
+                key, wanted = edge.split("/", 1)
+                key = key.rstrip("?")
+                if key in deps:
+                    enter(of, deps, key)
+                    stack.append((deps[key][0], wanted))
+            else:
+                stack.append((of, edge))
+    return {pair for pair in reached if pair[1]}
+
+
+#: The cases of the size lane (`capability_cost_gate.py`) whose pico images a session core built for
+#: a zenoh preset would move: the release client's form and the crate's default build.
+SIZE_LANE_PICO_CASES = ("pico-client-coop-nostd", "pico-default")
+
+
+def size_lane_zenoh_limits_findings() -> list[str]:
+    """Where a pico image of the size lane (`SIZE_LANE_PICO_CASES`), built from its row's features,
+    turns on the session core's `ZENOH_LIMITS_FEATURE`: Cargo unifies the core's features over a
+    graph, so such an image would hold zenoh's limits and not its own. The row's features are read
+    where that lane reads them (`capability_cost_gate.case_features`)."""
+    import capability_cost_gate as cost
+
+    by_id = {case.id: case for case in cost.CASES}
+    out: list[str] = []
+    for case_id in SIZE_LANE_PICO_CASES:
+        case = by_id.get(case_id)
+        if case is None:
+            out.append(f"the size lane has no case {case_id}")
+            continue
+        if (SESSION_CORE, ZENOH_LIMITS_FEATURE) in reached_features(
+                case.package, sorted(cost.case_features(case))):
+            out.append(f"the size lane's {case_id} build turns on {SESSION_CORE}'s "
+                       f"{ZENOH_LIMITS_FEATURE}, so its image holds zenoh's limits")
     return out
 
 
@@ -3790,7 +3994,38 @@ def rust_floor_asserts(lim: dict) -> list[str]:
     return out
 
 
+def rust_zenoh_or() -> list[str]:
+    """The default a limit that states `zenoh_build` is compiled with: zenoh's own value where the
+    session core is built with `ZENOH_LIMITS_FEATURE`, else the declared default."""
+    return [
+        "/// The default of a limit a zenoh preset opens upstream's own document at (`zenoh_build`):",
+        f"/// `zenoh` in a session core built with `{ZENOH_LIMITS_FEATURE}`, else the declared `own`.",
+        "const fn zenoh_or(zenoh: usize, own: usize) -> usize {",
+        f'    if cfg!(feature = "{ZENOH_LIMITS_FEATURE}") {{',
+        "        zenoh",
+        "    } else {",
+        "        own",
+        "    }",
+        "}",
+        "",
+    ]
+
+
+def rust_zenoh_build_note(lim: dict) -> list[str]:
+    """What a limit that states `zenoh_build` holds, beside its const: the feature, the key whose
+    value it takes, and what Cargo's unification of the core's features does to a graph that holds
+    the pico ABI beside the zenoh-c ABI's cooperative engine."""
+    return [
+        f"// A session core built with `{ZENOH_LIMITS_FEATURE}` (the zenoh-c ABI's `os-host`) takes "
+        "zenoh's own",
+        f"// `{lim['upstream']['zenoh']}`. Cargo unifies the core's features over one graph: a graph "
+        "that",
+        "// holds the pico ABI beside the zenoh-c ABI's `os-host` builds the pico ABI at that value too.",
+    ]
+
+
 def emit_rust_limits(decl: dict) -> str:
+    zenoh = zenoh_build_defaults(decl["limits"])
     out = generated_header("//", "rust-limits") + [
         "",
         "//! The value of each limit as the code reads it: the number the build's environment states",
@@ -3800,8 +4035,14 @@ def emit_rust_limits(decl: dict) -> str:
         "use super::limit;",
         "",
     ]
+    if zenoh:
+        out += rust_zenoh_or()
     for lim in decl["limits"]:
-        out += rust_limit_const(lim["id"], lim["kconfig"], lim["default"])
+        default: object = lim["default"]
+        if lim["id"] in zenoh:
+            out += rust_zenoh_build_note(lim)
+            default = f"zenoh_or({zenoh[lim['id']]}, {lim['default']})"
+        out += rust_limit_const(lim["id"], lim["kconfig"], default)
         if "read_by" in lim:
             out += rust_unread_assert(lim)
         if "derived" in lim:
@@ -4570,8 +4811,20 @@ def emit_rust_conformance_items(decl: dict) -> str:
     ]
     out += rust_tuple_rows([[rust_word(lim["id"]), rust_word(lim["kconfig"]), str(lim["default"])]
                             for lim in decl["limits"]])
+    by_id = {lim["id"]: lim for lim in decl["limits"]}
     out += [
         "];",
+        "",
+        "/// The name the session core states by whether it was built for a zenoh preset (`1`) or",
+        f"/// not (`0`): its feature `{ZENOH_LIMITS_FEATURE}`, as a crate that depends on it directly reads it.",
+        f"pub const ZENOH_LIMITS_STATED_BY: &str = {rust_word(ZENOH_LIMITS_STATED_BY)};",
+        "/// Each limit whose default is zenoh's own in a session core built for a zenoh preset: its",
+        "/// environment name and that value.",
+    ]
+    out += rust_const_rows("pub const ZENOH_LIMITS: &[(&str, u64)] =",
+                           [[rust_word(by_id[lid]["kconfig"]), str(value)]
+                            for lid, value in zenoh_build_defaults(decl["limits"]).items()])
+    out += [
         "",
         "/// Each policy, the environment name a build states it by, the values it may take (`off`",
         "/// and `on` for a bool), and upstream's value, which a build that states none runs.",
@@ -4705,6 +4958,18 @@ def statement_vectors(decl: dict) -> list[dict]:
     # sides (`statement_engine`, `statement_platform`).
     add("the cooperative engine", "pico", ["os-host"], {})
     add("the zephyr platform", "pico", ["os-zephyr"], {})
+    # The session core's statement that it was built for a zenoh preset, which the ABI crate's
+    # build script reads beside its own features: the zenoh-c ABI's cooperative engine, and the
+    # pico ABI in a graph that holds both; each limit stated over it keeps what is stated.
+    add("a session core built for a zenoh preset", "c", [], {ZENOH_LIMITS_STATED_BY: "1"})
+    add("a session core built for a zenoh preset, in a graph with the pico ABI", "pico",
+        ["os-host"], {ZENOH_LIMITS_STATED_BY: "1"})
+    by_id = {lim["id"]: lim for lim in decl["limits"]}
+    for lid, zenoh_value in zenoh_build_defaults(decl["limits"]).items():
+        add(f"{lid} stated under zenoh's in a zenoh preset's build", "c", [],
+            {ZENOH_LIMITS_STATED_BY: "1", by_id[lid]["kconfig"]: str(zenoh_value - 1)})
+    refuse("a session core's statement in no word of it", "c", [], {ZENOH_LIMITS_STATED_BY: "2"},
+           "neither `0` nor `1`")
     refuse("the tokio engine beside a cooperative feature", "pico", ["engine-tokio", "os-host"], {},
            "names one engine")
     for i, lim in enumerate(decl["limits"]):
@@ -6558,11 +6823,17 @@ def env_statement(decl: dict, abi: str, features: list[str], env: dict[str, str]
     a case built to state it would state nothing."""
     limits = {lim["kconfig"]: lim for lim in decl["limits"]}
     policies = {pol["kconfig"]: pol for pol in decl["policies"]}
-    unknown = sorted(set(env) - limits.keys() - policies.keys())
+    unknown = sorted(set(env) - limits.keys() - policies.keys() - {ZENOH_LIMITS_STATED_BY})
     if unknown:
         raise ValueError(f"{', '.join(unknown)}: not a limit or policy the declaration reads")
+    zenoh_core = env.get(ZENOH_LIMITS_STATED_BY, "0")
+    if zenoh_core not in ("0", "1"):
+        raise ValueError(f"{ZENOH_LIMITS_STATED_BY} is neither `0` nor `1` ({zenoh_core})")
+    zenoh = zenoh_build_defaults(decl["limits"]) if zenoh_core == "1" else {}
     engine = statement_engine(abi, set(features))
     for name, text in env.items():
+        if name == ZENOH_LIMITS_STATED_BY:
+            continue
         if name in limits and not (text.isascii() and text.isdigit() and int(text) < 1 << 64):
             raise ValueError(f"a WZ_LIMIT_* value is not a 64-bit decimal number ({name}={text})")
         if name in policies and text not in policy_values(policies[name]):
@@ -6580,7 +6851,8 @@ def env_statement(decl: dict, abi: str, features: list[str], env: dict[str, str]
                              "build does not have")
     return conformance_statement(
         decl, abi, features,
-        {lim["id"]: int(env.get(lim["kconfig"], lim["default"])) for lim in decl["limits"]},
+        {lim["id"]: int(env.get(lim["kconfig"], zenoh.get(lim["id"], lim["default"])))
+         for lim in decl["limits"]},
         {pol["id"]: env.get(pol["kconfig"], unstated_policy_value(pol, abi, features, env))
          for pol in decl["policies"]},
         derived_from)
@@ -9110,6 +9382,72 @@ Close early.
            == [])
     expect("a limit that names no upstream counterpart is refused",
            limit_refused(SAMPLE.replace(none_block, ""), "limit `MAX_A`: it states no upstream counterpart"))
+    # A zenoh preset's build takes the upstream key's own value as the limit's default, read from
+    # zenoh's example configuration and never written in the declaration.
+    zenoh_build = 'zenoh_build = "default"'
+    lease_text = upstream_text('zenoh = "transport/link/tx/lease"', zenoh_build, lease_cite)
+    zenoh_lease = upstream_config_members()["transport/link/tx/lease"]
+    expect("zenoh's example configuration states its lease as a number",
+           zenoh_lease.isdigit() and int(zenoh_lease) > 4)
+    expect("a limit a zenoh build takes its upstream key's value of validates",
+           validate_decl(read_decl_toml(lease_text)) == [])
+    expect("a zenoh build's value of a limit is its upstream key's in zenoh's configuration",
+           zenoh_build_defaults(read_decl_toml(lease_text)["limit"]) == {"MAX_A": int(zenoh_lease)}
+           and zenoh_build_defaults(read_decl_toml(SAMPLE)["limit"]) == {})
+    expect("`zenoh_build` in a word other than 'default' is refused",
+           limit_refused(upstream_text('zenoh = "transport/link/tx/lease"', 'zenoh_build = "zenoh"',
+                                       lease_cite), "`upstream.zenoh_build` is 'zenoh'"))
+    expect("`zenoh_build` on a limit upstream has no key for is refused",
+           limit_refused(upstream_text('zenoh = "none"', 'reason = "None."', zenoh_build),
+                         "and its upstream is 'none'"))
+    expect("a zenoh build's value outside the limit's range is refused",
+           limit_refused(parameter.replace(none_block, "[limit.upstream]\n"
+                                           'zenoh = "transport/link/tx/lease"\n'
+                                           f"{zenoh_build}\n{lease_cite}\n"),
+                         f"zenoh's {zenoh_lease} is outside its range [1, 8]"))
+    expect("a key zenoh's configuration states as no number is refused for a zenoh build",
+           limit_refused(upstream_text('zenoh = "transport/link/tx"', zenoh_build, lease_cite),
+                         "states `transport/link/tx` as {, not a decimal number"))
+    zdecl = decl_of(read_decl_toml(lease_text))
+    sdecl_plain = decl_of(read_decl_toml(SAMPLE))
+    zlimits = emit_rust_limits(zdecl)
+    expect("a limit a zenoh build takes is compiled with zenoh's value under the core's feature",
+           f'    if cfg!(feature = "{ZENOH_LIMITS_FEATURE}") {{\n        zenoh\n' in zlimits
+           and f"zenoh_or({zenoh_lease}, 4)" in zlimits
+           and "builds the pico ABI at that value too" in zlimits
+           and "zenoh_or" not in emit_rust_limits(sdecl_plain))
+    expect("the build script's questions name zenoh's limits and the core's statement of them",
+           f'pub const ZENOH_LIMITS: &[(&str, u64)] = &[("WZ_LIMIT_MAX_A", {zenoh_lease})];'
+           in emit_rust_conformance_items(zdecl)
+           and f'pub const ZENOH_LIMITS_STATED_BY: &str = "{ZENOH_LIMITS_STATED_BY}";'
+           in emit_rust_conformance_items(zdecl)
+           and "pub const ZENOH_LIMITS: &[(&str, u64)] = &[];" in emit_rust_conformance_items(sdecl_plain))
+
+    def limit_stated(env: dict[str, str]) -> int:
+        body = env_statement(zdecl, "pico", [], env, {})
+        return next(x["value"] for x in body["limits"] if x["id"] == "MAX_A")
+
+    expect("a build whose core states a zenoh preset takes zenoh's value, else the default",
+           limit_stated({ZENOH_LIMITS_STATED_BY: "1"}) == int(zenoh_lease)
+           and limit_stated({ZENOH_LIMITS_STATED_BY: "0"}) == 4 and limit_stated({}) == 4)
+    expect("a limit stated in a zenoh preset's build keeps what is stated",
+           limit_stated({ZENOH_LIMITS_STATED_BY: "1", "WZ_LIMIT_MAX_A": "5"}) == 5)
+    try:
+        limit_stated({ZENOH_LIMITS_STATED_BY: "2"})
+        core_word_refused = False
+    except ValueError as exc:
+        core_word_refused = "neither `0` nor `1`" in str(exc)
+    expect("a core's statement in no word of it is refused", core_word_refused)
+    expect("the declaration's zenoh preset opens upstream's own batch, read from its configuration",
+           zenoh_build_defaults(load_decl()["limits"]) == {"PICO_UNICAST_BATCH_BYTES": 65535})
+    expect("the zenoh-c ABI's cooperative engine builds the core for a zenoh preset (the control)",
+           (SESSION_CORE, ZENOH_LIMITS_FEATURE) in reached_features("wz-capi-c", ["os-host"])
+           and (SESSION_CORE, ZENOH_LIMITS_FEATURE) not in reached_features("wz-capi-c", ["default"]))
+    expect("no pico image of the size lane builds the core for a zenoh preset",
+           size_lane_zenoh_limits_findings() == [])
+    expect("the JSON5 reader keeps the first token of each member's value",
+           json5_members('{ a: { b: 1 }, c: "x", d: [1] }')
+           == {"a": "{", "a/b": "1", "c": '"x"', "d": "["})
     expect("an upstream key zenoh's configuration does not have is refused",
            limit_refused(upstream_text('zenoh = "transport/link/tx/leases"', lease_cite),
                          "its upstream key `transport/link/tx/leases` is no key of zenoh's configuration"))

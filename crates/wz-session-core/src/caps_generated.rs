@@ -10,6 +10,16 @@
 
 use super::limit;
 
+/// The default of a limit a zenoh preset opens upstream's own document at (`zenoh_build`):
+/// `zenoh` in a session core built with `limits-zenoh`, else the declared `own`.
+const fn zenoh_or(zenoh: usize, own: usize) -> usize {
+    if cfg!(feature = "limits-zenoh") {
+        zenoh
+    } else {
+        own
+    }
+}
+
 pub(super) const MAX_KEYEXPR_BYTES: usize = limit(option_env!("WZ_LIMIT_MAX_KEYEXPR_BYTES"), 256);
 pub(super) const KEY_ARENA_BYTES: usize = limit(option_env!("WZ_LIMIT_KEY_ARENA_BYTES"), 11984);
 pub(super) const MAX_SUBSCRIPTIONS: usize = limit(option_env!("WZ_LIMIT_MAX_SUBSCRIPTIONS"), 100);
@@ -217,8 +227,13 @@ pub(super) const DECLARATION_SYNC_TX_NO_PROGRESS_MS: usize = limit(
 );
 pub(super) const HANDED_LEG_BYTES: usize = limit(option_env!("WZ_LIMIT_HANDED_LEG_BYTES"), 4096);
 pub(super) const UDP_PORT_SLOTS: usize = limit(option_env!("WZ_LIMIT_UDP_PORT_SLOTS"), 64);
-pub(super) const PICO_UNICAST_BATCH_BYTES: usize =
-    limit(option_env!("WZ_LIMIT_PICO_UNICAST_BATCH_BYTES"), 2048);
+// A session core built with `limits-zenoh` (the zenoh-c ABI's `os-host`) takes zenoh's own
+// `transport/link/tx/batch_size`. Cargo unifies the core's features over one graph: a graph that
+// holds the pico ABI beside the zenoh-c ABI's `os-host` builds the pico ABI at that value too.
+pub(super) const PICO_UNICAST_BATCH_BYTES: usize = limit(
+    option_env!("WZ_LIMIT_PICO_UNICAST_BATCH_BYTES"),
+    zenoh_or(65535, 2048),
+);
 pub(super) const PICO_MULTICAST_BATCH_BYTES: usize =
     limit(option_env!("WZ_LIMIT_PICO_MULTICAST_BATCH_BYTES"), 2048);
 pub(super) const PICO_LEASE_MS: usize = limit(option_env!("WZ_LIMIT_PICO_LEASE_MS"), 10000);
