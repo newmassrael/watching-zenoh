@@ -86,9 +86,13 @@ before `file-round`:
 derive = ["abi-file", "file-round"]
 ```
 
-The action runs `scripts/abi-file.sh`, which puts the pinned zig of `[tools.zig]` first on
-`PATH`, provisions kconfiglib in a scratch directory (with zig's caches, so nothing is written to
-the checkout or the home directory), arms the baseline gate (`WZ_C0_REQUIRE`) and runs the filer.
+The action runs `scripts/abi-file.sh`. It asks the filer first (`abi_register.py --pending`)
+and exits with nothing written when the candidate holds no record, so such a landing runs no tool.
+Otherwise it puts the pinned zig of `[tools.zig]` first on `PATH`, arms the baseline gate
+(`WZ_C0_REQUIRE`) and runs the filer with the interpreter of `[tools.kconfiglib]`, the pinned
+kconfiglib's environment; both are bx tools that `bx-provision` installs and bx places the action
+by, so a landing installs nothing and reaches no network, and a missing tool refuses. zig's caches
+go to a scratch directory, so nothing is written to the home directory.
 The integrator runs it on each candidate after it merges the item onto the tip, as it runs
 `file-round`. A candidate with no pending record changes nothing. The numbers are a function of
 the candidate's tree (the register plus the pending records), so a candidate rebased onto a new
