@@ -60,8 +60,9 @@ run again there and never read as a pass, here or by the culprit search. What le
 a change of the lane's inputs (a fix moves the digest). Meanwhile the lane can be quarantined
 (`deploy/quarantine.json`, held by `scripts/lib/quarantine_gate.py`, RFC 0001, 8.3), an entry
 citing the flake record as its evidence: `close` reads the list from the tip's own tree, and a
-red or a flake of a lane an unexpired entry holds is `quarantined`, printed with its debt and
-keeping nothing from green. It still runs at every new digest, as an observation.
+red or a flake of a lane an unexpired entry holds is `quarantined`, printed with the entry's line
+(`gate_ledger.held_line`: its debt and expiry) and keeping nothing from green. It still runs at
+every new digest, as an observation.
 
 ## Finding the culprit
 
@@ -107,7 +108,6 @@ import hashlib
 import json
 import re
 import sys
-from datetime import date
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -142,32 +142,26 @@ NOT_GREEN = ("red", "unmeasured")
 # ---------------------------------------------------------------------------
 
 
-def verdicts_of(receipts: list[dict]) -> list[str]:
-    """The measured verdicts of one key's receipts, oldest first; an unmeasured run is none."""
-    return [str(r["verdict"]) for r in receipts if r.get("verdict") in ("pass", "fail")]
-
-
 def plan_state(cls: str, verdicts: list[str]) -> str:
-    """What a tip's run does with a lane, from its class and the verdicts its digest holds."""
+    """What a tip's run does with a lane, from its class and the verdicts its digest holds
+    (`gate_ledger.verdicts_of`): one fail is run once more, two are red."""
     if cls == "S":
         return "deferred"
-    if "pass" in verdicts and "fail" in verdicts:
+    stands = ledger.standing(verdicts)
+    if stands == "flaky":
         return "flaky"
-    if verdicts and all(v == "pass" for v in verdicts):
+    if stands == "pass":
         return "inherited"
-    if verdicts.count("fail") >= 2:
+    if stands == "fail" and len(verdicts) >= 2:
         return "red"
     return "run"
 
 
 def outcome(verdicts: list[str]) -> str:
-    """A lane's outcome at a tip, from the verdicts its digest holds after the tip's run: a pass
-    beside a fail at the same inputs is a flake, whichever came last."""
-    if not verdicts:
-        return "unmeasured"
-    if "pass" in verdicts and "fail" in verdicts:
-        return "flaky"
-    return "pass" if verdicts[-1] == "pass" else "red"
+    """A lane's outcome at a tip, from the verdicts its digest holds after the tip's run, as
+    `gate_ledger.standing` reads them, in the tip's words."""
+    words = {None: "unmeasured", "pass": "pass", "fail": "red", "flaky": "flaky"}
+    return words[ledger.standing(verdicts)]
 
 
 def same_host(receipts: list[dict]) -> bool:
@@ -255,8 +249,9 @@ def tip_lines(record: dict) -> list[str]:
         if lane.get("outcome") in ("pass", "deferred"):
             continue
         said_outcome = str(lane.get("outcome")) + (" (same host)" if lane.get("same_host") else "")
-        out.append(f"  {said_outcome:10} {lane_id}  digest {str(lane.get('digest'))[:12]}"
-                   + (f"  ({lane.get('observed')}; owned by {lane['debt']})" if lane.get("debt") else ""))
+        out.append(f"  {said_outcome:10} {lane_id}  digest {str(lane.get('digest'))[:12]}")
+        if lane.get("held"):
+            out.append(f"             {lane.get('observed')}: {lane['held']}")
     return out
 
 
@@ -335,7 +330,7 @@ def lane_facts(root: Path, provider, head_sha: str) -> list[tuple[dict, str, lis
 
 def plan(root: Path, provider, head: str, ids_out: Path | None) -> int:
     head_sha = ledger.resolve(root, head)
-    rows = [(lane["id"], plan_state(lane["class"], verdicts_of(recs)), digest, recs)
+    rows = [(lane["id"], plan_state(lane["class"], ledger.verdicts_of(recs)), digest, recs)
             for lane, digest, recs in lane_facts(root, provider, head_sha)]
     counts: dict[str, int] = {}
     for _, state, _, _ in rows:
@@ -446,7 +441,7 @@ def search_verdict(verdicts: list[str]) -> str | None:
 def lane_at(root: Path, digests: Digests, commit: str) -> tuple[str, str | None]:
     """D(L, commit) and what the receipts there say, as `search_verdict` reads them."""
     digest = digests(commit)
-    return digest, search_verdict(verdicts_of(ledger.receipts(root, digests.lane_id, digest)))
+    return digest, search_verdict(ledger.verdicts_of(ledger.receipts(root, digests.lane_id, digest)))
 
 
 def culprit(root: Path, provider, lane_id: str, tip: str, depth: int, next_out: Path | None) -> int:
@@ -545,7 +540,7 @@ def retry(root: Path, provider, head: str, ids: list[str], results: Path, out: P
                 row = json.loads(line)
                 rows[str(row.get("name"))] = row
     again = [lane["id"] for lane, _, recs in lane_facts(root, provider, head_sha)
-             if lane["id"] in wanted and retry_wanted(verdicts_of(recs))]
+             if lane["id"] in wanted and retry_wanted(ledger.verdicts_of(recs))]
     lines = []
     for lane_id in again:
         seen = observation(rows.get(lane_id, {}))
@@ -568,20 +563,10 @@ def quarantined(outcome_word: str, entry: dict | None) -> str:
     return "quarantined" if entry is not None and outcome_word in ("red", "flaky") else outcome_word
 
 
-def quarantine_at(root: Path, tip: str) -> list[dict]:
-    """The entries of the quarantine list as the tip's tree holds it; none when it holds no list.
-    An entry the gate would refuse quarantines nothing it does not name."""
-    text = ledger.git(root, "show", f"{tip}:{quarantine_gate.QUARANTINE}", check=False)
-    entries, problems = quarantine_gate.load(text or None)
-    for problem in problems:
-        print(f"postsubmit: {problem}; no lane is quarantined at {tip[:12]}", file=sys.stderr)
-    return entries
-
-
 def close(root: Path, provider, head: str, red_out: Path | None = None) -> int:
     head_sha = ledger.resolve(root, head)
-    entries = quarantine_at(root, head_sha)
-    today = date.today()
+    entries = ledger.quarantine_at(root, head_sha)
+    today = ledger.today_utc()
     lanes: dict[str, dict] = {}
     for lane, digest, recs in lane_facts(root, provider, head_sha):
         if lane["class"] == "S":
@@ -590,7 +575,7 @@ def close(root: Path, provider, head: str, red_out: Path | None = None) -> int:
         lanes[lane["id"]] = {
             "class": lane["class"],
             "digest": digest,
-            "outcome": outcome(verdicts_of(recs)),
+            "outcome": outcome(ledger.verdicts_of(recs)),
             "receipts": [receipt_id(r) for r in recs],
             "hosts": [r.get("host") for r in recs if r.get("verdict") in ("pass", "fail")],
         }
@@ -603,7 +588,7 @@ def close(root: Path, provider, head: str, red_out: Path | None = None) -> int:
         said = quarantined(lanes[lane["id"]]["outcome"], entry)
         if said != lanes[lane["id"]]["outcome"]:
             lanes[lane["id"]].update(outcome=said, observed=lanes[lane["id"]]["outcome"],
-                                     debt=entry.get("debt") if entry else None)
+                                     held=ledger.held_line(entry) if entry else None)
     rec = tip_record(head_sha, lanes, ledger.now(), ledger.recorded_ns())
     data = ledger.encode(rec)
     ledger.publish(tips_dir(root, head_sha) / (hashlib.sha256(data).hexdigest() + ".json"), data)
@@ -643,7 +628,7 @@ def selftest() -> int:
         return {"lane_id": "A", "verdict": verdict, "commit": commit, "ended": ended}
 
     # Red when an unmeasured run counts as a verdict: it would be inherited as a pass or a fail.
-    got = verdicts_of([receipt("pass"), receipt("unmeasured"), receipt("fail")])
+    got = ledger.verdicts_of([receipt("pass"), receipt("unmeasured"), receipt("fail")])
     expect("an unmeasured run is no verdict", got == ["pass", "fail"], got)
 
     # Red when a lane with a pass is run again, or one with a fail or nothing is inherited.
@@ -697,6 +682,12 @@ def selftest() -> int:
     expect("a red with no entry stays red", quarantined("red", None) == "red")
     held = tip_record("a" * 40, {"A": {"outcome": "pass"}, "Q": {"outcome": "quarantined"}}, "t", 1)
     expect("a quarantined lane keeps no tip from green", tip_code(held) == GREEN, held)
+    # Red when a quarantined lane's line stops saying what it observed and which entry holds it.
+    said = ledger.held_line({"lane": "Q", "scope": "lane", "debt": "D-1", "expires": "2026-12-31"})
+    shown = tip_lines(tip_record("a" * 40, {"Q": {"outcome": "quarantined", "observed": "red", "held": said,
+                                                  "digest": "d" * 64}}, "t", 1))
+    expect("a quarantined lane prints what it observed and the entry's line",
+           any(line.strip() == f"red: {said}" for line in shown) and "debt D-1" in said, shown)
 
     # Red when a flake record loses a run, its log or which verdict it was.
     flaky_recs = [dict(receipt("fail", "e" * 40, "t1"), log_ref="logs/1.log", mode="postsubmit"),
