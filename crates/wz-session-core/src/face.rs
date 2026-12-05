@@ -28,7 +28,8 @@ use crate::link::{LinkEnd, LinkEnds, LinkKind, LinkSubject};
 use crate::text_out::TextOut;
 #[cfg(feature = "session-unicast")]
 use {
-    crate::link::SessionRuntime, crate::session_actions::SessionLinkActions,
+    crate::link::SessionRuntime,
+    crate::session_actions::{PeerFacts, SessionLinkActions},
     wz_runtime_core::TimeSource,
 };
 
@@ -292,16 +293,17 @@ impl FaceSnapshot {
         actions: &SessionLinkActions<R, T>,
     ) -> Option<Self> {
         // Read in its fixed form: a copy of the heap would be made each time a face comes up or
-        // goes while something watches the faces.
-        let peer = actions.peer_session_zid()?;
-        let whatami = actions.peer_whatami_wire()?;
+        // goes while something watches the faces. Every fact of the peer in one hold.
+        let facts = actions.peer_facts();
+        let peer = facts.zid?;
+        let whatami = facts.whatami?;
         let mut zid = [0u8; 16];
         // The first sixteen bytes at most, as many as the peer's zid has.
         for (into, byte) in zid.iter_mut().zip(peer.as_slice()) {
             *into = *byte;
         }
         let subject = actions.with_link_subject(|subject| subject.cloned());
-        let mtu = u16::try_from(actions.negotiated_batch_mtu()).unwrap_or(u16::MAX);
+        let mtu = u16::try_from(actions.batch_mtu_of(&facts)).unwrap_or(u16::MAX);
         // What the handshake negotiated for the links of the transport: the band and the class the
         // QoS extension carried, which the links of the face share.
         let (priorities, reliable) = negotiated_band(actions);
@@ -916,12 +918,15 @@ impl FaceLinkRow {
     /// The first row of the face `actions` is the end of: its first link's, counting every link,
     /// the names of its ends kept in `names`, or the one row of the face alone when it has none;
     /// `None` for a half-open face. The links are walked once and no row is built for a link past
-    /// the first, so an engine whose face keeps one row reads it with nothing cloned.
+    /// the first, so an engine whose face keeps one row reads it with nothing cloned. What the
+    /// handshake told of the peer is `peer`, read by the caller ([`SessionLinkActions::peer_facts`])
+    /// in the one hold it reads the rest of the peer's facts in.
     pub fn first_of_actions<R: SessionRuntime, T: TimeSource>(
         actions: &SessionLinkActions<R, T>,
+        peer: &PeerFacts,
         names: &mut EndNames,
     ) -> Option<Self> {
-        let face = Self::face_of_actions(actions)?;
+        let face = Self::face_of_actions(actions, peer)?;
         let mut first = FirstLink::default();
         actions.visit_link_ends(|link| {
             first.see(link, names);
@@ -940,7 +945,7 @@ impl FaceLinkRow {
         at: usize,
         names: &mut EndNames,
     ) -> Option<Result<Self, usize>> {
-        let face = Self::face_of_actions(actions)?;
+        let face = Self::face_of_actions(actions, &actions.peer_facts())?;
         let mut ends = None;
         let mut links = 0usize;
         actions.visit_link_ends(|link| {
@@ -963,20 +968,22 @@ impl FaceLinkRow {
     }
 
     /// The facts of the face `actions` is the end of, with its transport's kind of link and MTU,
-    /// in a row of no link yet (`links` `0`, empty ends); `None` for a half-open face, whose
-    /// INIT has not populated the identity slots.
+    /// in a row of no link yet (`links` `0`, empty ends), what the handshake told of the peer
+    /// read as `peer`; `None` for a half-open face, whose INIT has not populated the identity
+    /// slots.
     fn face_of_actions<R: SessionRuntime, T: TimeSource>(
         actions: &SessionLinkActions<R, T>,
+        peer: &PeerFacts,
     ) -> Option<Self> {
-        let peer = actions.peer_session_zid()?;
-        let whatami = actions.peer_whatami_wire()?;
+        let peer_zid = peer.zid?;
+        let whatami = peer.whatami?;
         let mut zid = [0u8; 16];
         // The first sixteen bytes at most, as many as the peer's zid has.
-        for (into, byte) in zid.iter_mut().zip(peer.as_slice()) {
+        for (into, byte) in zid.iter_mut().zip(peer_zid.as_slice()) {
             *into = *byte;
         }
         let kind = actions.link_kind();
-        let mtu = u16::try_from(actions.negotiated_batch_mtu()).unwrap_or(u16::MAX);
+        let mtu = u16::try_from(actions.batch_mtu_of(peer)).unwrap_or(u16::MAX);
         #[cfg(feature = "transport-qos")]
         let is_qos = actions.is_qos();
         #[cfg(not(feature = "transport-qos"))]

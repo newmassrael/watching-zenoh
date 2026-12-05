@@ -152,6 +152,9 @@ wz-node-time = { path = "../wz-node-time", optional = true, default-features = f
 wz-open-plan = { path = "../wz-open-plan", optional = true, features = ["open-plan"] }
 # The public-key method's key types, which the session's identity is held as (`auth-pubkey` below).
 wz-auth = { path = "../wz-auth", optional = true }
+# The process's reader of the shared memory a peer names, and the session's auth segment
+# (`transport-shm` below).
+wz-shm-host = { path = "../wz-shm-host", optional = true }
 
 [features]
 # The host: `std`'s mutex, threads and sleep behind the port's `os`, and the runtime's critical
@@ -559,7 +562,7 @@ query-replies-with-final = [
 ]
 # `multicast-send-hold`: a group's send socket with no room for a datagram keeps it in the group's
 # send place and the send returns, the next send offering it first and waiting for the socket
-# within its own wait (`wz-session-core`'s `group_send`). A behaviour of a group's sends that
+# within its own wait (`wz-session-core`'s `send_place`). A behaviour of a group's sends that
 # zenoh-pico's does not have. Off, a send waits on the socket until it takes the datagram, as
 # zenoh-pico's group send blocks on its socket, and nothing is kept. A session's group keeps
 # only while its policy of the same name is on (`group_drive::ReadyDriver::over`), whose
@@ -870,6 +873,21 @@ auth-pubkey = [
 # reads the count. Off, the config's field holds no value, and a plan that asks for more than one
 # link to a peer is refused.
 transport-multilink = ["wz-runtime-coop/transport-multilink"]
+# The shared memory (zenoh's `transport/shared_memory/enabled`, `CoopConfig::shared_memory`): each
+# link the session dials or takes offers it and runs its challenge over an auth segment the open
+# makes for the session (the runtime's `transport-shm`), and a face whose link negotiated it reads
+# a payload its peer names in shared memory through the session's reader (`wz-shm-host`'s, over
+# the process's client storage), acknowledging each slice through the counters the peer named. The
+# segments are the operating system's, so it needs a host with `std`. The open plan reads the
+# key. Off, the config's field holds no value, and a document's keys of it are inert, as upstream
+# built without shared memory reads them.
+transport-shm = [
+    "wz-runtime-coop/transport-shm",
+    "wz-session-core/transport-shm",
+    "wz-session-core/session-extshm",
+    "wz-capi-port/transport-shm",
+    "dep:wz-shm-host",
+]
 # This engine's factory of the open plan (`open_plan`): what a zenoh configuration document means
 # for an open, read for what this engine carries (`open_plan::CoopBuild`) and made into the
 # config it opens a session from (`open_plan::PlannedOpen`), as the tokio engine's is

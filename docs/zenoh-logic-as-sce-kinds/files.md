@@ -271,6 +271,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/liveliness.rs` | S7 | |
 | `crates/wz-capi-coop/src/tests/local.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/local_query.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/multilink_offer.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/namespace.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/on_use.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/on_use_listen.rs` | excluded: test | Test-only file by its name. |
@@ -289,6 +290,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/region.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/replay.rs` | S7 | |
 | `crates/wz-capi-coop/src/tests/shared_key_ids.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/shared_memory.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/sim.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/snapshot.rs` | S7 | |
 | `crates/wz-capi-coop/src/tests/step.rs` | excluded: test | Test-only file by its name. |
@@ -656,8 +658,11 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-router-core/src/persistent_map.rs` | S5 | |
 | `crates/wz-router-core/src/route_cache.rs` | S4 | |
 | `crates/wz-router-core/src/router_engine.rs` | S4 | |
+| `crates/wz-router-core/src/router_inbound.rs` | S4 | |
 | `crates/wz-router-core/src/router_locks.rs` | S4 | |
 | `crates/wz-router-core/src/routing_region.rs` | S4 | |
+| `crates/wz-router-core/src/session_auth.rs` | S4 | |
+| `crates/wz-router-core/src/shm_relay.rs` | S5 | |
 | `crates/wz-router-core/src/tables_hold.rs` | S4 | |
 | `crates/wz-router-core/src/tick.rs` | S4 | |
 | `crates/wz-routing-graph/src/autoconnect.rs` | S4 | |
@@ -838,6 +843,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-tokio/src/router_forward/egress.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/router_forward/egress_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-runtime-tokio/src/router_forward/engine_face.rs` | S4 | |
+| `crates/wz-runtime-tokio/src/router_forward/face_forwarder.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/router_forward/face_runtime.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/router_forward/face_table.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/router_forward/face_watch_tests.rs` | excluded: test | Test-only file by its name. |
@@ -1045,7 +1051,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/get_legs/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-session-core/src/group_locator.rs` | S1 | |
 | `crates/wz-session-core/src/group_membership.rs` | S1 | |
-| `crates/wz-session-core/src/group_send.rs` | S1 | |
+| `crates/wz-session-core/src/send_place.rs` | S1 | |
 | `crates/wz-session-core/src/group_step.rs` | S1 | |
 | `crates/wz-session-core/src/group_view.rs` | S1 | |
 | `crates/wz-session-core/src/handed.rs` | S1 | |
@@ -1291,12 +1297,14 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/transport_refusal.rs` | S1 | |
 | `crates/wz-session-core/src/transport_timers.rs` | S1 | |
 | `crates/wz-session-core/src/transport_tx.rs` | S1 | |
+| `crates/wz-session-core/src/transport_tx/link_place.rs` | S1 | |
 | `crates/wz-session-core/src/ts_stack.rs` | S2 | |
 | `crates/wz-session-core/src/tx_buf.rs` | S1 | |
 | `crates/wz-session-core/src/tx_buf/encode.rs` | S1 | |
 | `crates/wz-session-core/src/tx_deadline.rs` | S1 | |
 | `crates/wz-session-core/src/tx_lease.rs` | S1 | |
 | `crates/wz-session-core/src/unicast_rx.rs` | S1 | |
+| `crates/wz-session-core/src/unit_walk.rs` | S1 | |
 | `crates/wz-session-core/src/unicast_transport.rs` | S1 | |
 | `crates/wz-session-core/src/unit_ext.rs` | S1 | |
 | `crates/wz-session-core/src/usrpwd_dictionary.rs` | S6 | |

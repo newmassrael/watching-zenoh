@@ -10,7 +10,7 @@
 //! to the first and dialling the second beside it; each router counts every Push, Interest and
 //! query it is sent, whatever it declared. The groups' tests run members of an in-memory group.
 
-use wz_capi_port::{FilterPlane, FilteredPut, SessionApi, SessionDrive, WireKey};
+use wz_capi_port::{FilterPlane, FilteredPut, SessionDrive, WireKey};
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::{SessionPolicy, WriteFilterScope};
@@ -292,7 +292,7 @@ fn under_fixed_keys_nothing_is_asked_and_a_peer_that_declares_nothing_gets_the_p
 #[cfg(all(feature = "query", feature = "key-matching-listener"))]
 #[test]
 fn under_link_a_queriers_get_is_asked_only_of_the_face_whose_peer_answers() {
-    use wz_capi_port::ReplyCallback;
+    use wz_capi_port::{ReplyCallback, SessionApi};
     use wz_session_core::reply_sink::ReplyRef;
 
     for (scope, legs) in [(WriteFilterScope::Link, 1), (WriteFilterScope::Session, 2)] {

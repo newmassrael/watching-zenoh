@@ -92,6 +92,7 @@ fn config() -> CoopConfig {
         lease_beside_read: None,
         pubkey: None,
         max_links: None,
+        shared_memory: None,
     }
 }
 

@@ -108,7 +108,8 @@ use wz_session_core::slot_map::Handle;
 #[cfg(any(
     feature = "transport-qos",
     feature = "transport-lowlatency",
-    feature = "transport-compression"
+    feature = "transport-compression",
+    feature = "transport-shm"
 ))]
 use wz_session_core::transport_mode::SessionOffer;
 #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
@@ -714,6 +715,14 @@ pub struct CoopConfig<E = Vec<String>> {
     /// it (`OpenError::MultiLinkKey`). Always `None` in a build without `transport-multilink`,
     /// whose [`SessionMaxLinks`] has no value.
     pub max_links: Option<SessionMaxLinks>,
+    /// The shared memory of the session's links (zenoh's `transport/shared_memory/enabled`),
+    /// `None` for none: each link the session dials or takes offers it in its handshake and
+    /// proves, through an auth segment the open makes for the session, that it reads this host's
+    /// memory, and a face whose peer did the same reads a payload the peer names in shared memory
+    /// through the reader this holds. A host on which the segment cannot be made refuses the open
+    /// (`OpenError::ShmSegment`). Always `None` in a build without `transport-shm`, whose
+    /// [`SessionShm`] has no value.
+    pub shared_memory: Option<SessionShm>,
 }
 
 impl CoopConfig {
@@ -753,6 +762,7 @@ impl CoopConfig {
             lease_beside_read,
             pubkey,
             max_links,
+            shared_memory,
         } = self;
         let config = CoopConfig {
             endpoints: Counted::of(endpoints.iter().map(String::as_str)),
@@ -788,6 +798,7 @@ impl CoopConfig {
             lease_beside_read,
             pubkey,
             max_links,
+            shared_memory,
         };
         (config, endpoints, listen)
     }
@@ -1019,6 +1030,44 @@ pub type SessionMaxLinks = wz_runtime_coop::peer_links::MaxLinks;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionMaxLinks {}
 
+/// What [`CoopConfig::shared_memory`] holds: the reader every face of the session reads a payload
+/// its peer names in shared memory through (`transport-shm`).
+#[cfg(feature = "transport-shm")]
+#[derive(Clone)]
+pub struct SessionShm {
+    reader: alloc::sync::Arc<dyn wz_session_core::extshm::ShmResolver + Send + Sync>,
+}
+
+#[cfg(feature = "transport-shm")]
+impl SessionShm {
+    /// The process's reader, over the client storage every session of the process shares, which
+    /// maps the POSIX segments upstream's sessions write (`ShmReaderResolver::global`).
+    pub fn of_process() -> Self {
+        Self {
+            reader: alloc::sync::Arc::new(wz_shm_host::shm_reader::ShmReaderResolver::global()),
+        }
+    }
+
+    /// The reader, one for every face of the session.
+    fn reader(&self) -> alloc::sync::Arc<dyn wz_session_core::extshm::ShmResolver + Send + Sync> {
+        alloc::sync::Arc::clone(&self.reader)
+    }
+}
+
+#[cfg(feature = "transport-shm")]
+impl core::fmt::Debug for SessionShm {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("SessionShm").finish_non_exhaustive()
+    }
+}
+
+/// What [`CoopConfig::shared_memory`] holds in a build without `transport-shm`: the session's
+/// links offer no shared memory, so the type has no value and the field is `None`, as
+/// [`SessionMaxLinks`] is without multilink, and takes no room.
+#[cfg(not(feature = "transport-shm"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionShm {}
+
 /// What a read of a session waits on beside its links, and the longest it then waits of `most`:
 /// the session's wake (`wake`, `Core::wake`), which the program's word that the clock moved on
 /// and a get that lowered the bookkeeping's due wake, for as long as the links' wait. Where the
@@ -1086,12 +1135,13 @@ fn admit_transport_mode(mode: Option<SessionTransport>) -> Result<(), OpenError>
     }
 }
 
-/// What every link of a session opened from `config` offers in its handshake: the transport mode
-/// and the compression the open admitted, the rest the universal transport's.
+/// What every link of a session opened from `config` offers in its handshake: the transport mode,
+/// the compression and the shared memory the open admitted, the rest the universal transport's.
 #[cfg(any(
     feature = "transport-qos",
     feature = "transport-lowlatency",
-    feature = "transport-compression"
+    feature = "transport-compression",
+    feature = "transport-shm"
 ))]
 fn session_offer<E>(config: &CoopConfig<E>) -> SessionOffer {
     SessionOffer {
@@ -1099,6 +1149,8 @@ fn session_offer<E>(config: &CoopConfig<E>) -> SessionOffer {
         mode: config.transport_mode.unwrap_or_default(),
         #[cfg(feature = "transport-compression")]
         compression: config.compression.is_some(),
+        #[cfg(feature = "transport-shm")]
+        shm: config.shared_memory.is_some(),
         ..SessionOffer::universal()
     }
 }
@@ -1226,6 +1278,10 @@ pub enum OpenError {
     /// gave no entropy for the key the multilink extension presents.
     #[cfg(feature = "transport-multilink")]
     MultiLinkKey,
+    /// The config asks for shared memory ([`CoopConfig::shared_memory`]) and the host could not
+    /// make the auth segment its links prove their reach through.
+    #[cfg(feature = "transport-shm")]
+    ShmSegment,
 }
 
 /// Why the `key-wire-form` a session was opened under cannot be honoured.
@@ -4113,6 +4169,8 @@ struct Publication<'a> {
     /// that names the key by the head's declaration, and no leg looks the filter's row up again
     /// for it. `None` for a publish no publisher made, or a way that keeps no head.
     head: Option<lent_push::PutHead>,
+    /// The buffer the payload lies in ([`PutOn::shm`]).
+    shm: InShm<'a>,
     /// The faces and groups the publish is sent to (`filter_scope`): those of its set of links,
     /// and under `write-filter-scope = link` those its write filter sends it to. Where each face's
     /// leg is sent apart, the take that decides a put marks those faces
@@ -4201,6 +4259,17 @@ impl PutWire<'_> {
     }
 }
 
+/// The buffer of shared memory a put's payload or a query's value lies in, which a link whose peer
+/// reads its protocol is sent as its descriptor and any other link as its bytes (`transport-shm`):
+/// `None` for one of bytes.
+#[cfg(feature = "transport-shm")]
+type InShm<'a> = Option<&'a wz_session_core::extshm::ShmSendHandle>;
+
+/// What a payload lies in beside its bytes in a build without `transport-shm`: nothing, in no
+/// byte.
+#[cfg(not(feature = "transport-shm"))]
+type InShm<'a> = core::marker::PhantomData<&'a ()>;
+
 /// One put of the session as its sender hands it (`CoopEngine::put_on_links`).
 #[derive(Clone, Copy)]
 struct PutOn<'a> {
@@ -4208,6 +4277,9 @@ struct PutOn<'a> {
     named: PutNamed<'a>,
     payload: &'a [u8],
     by: PutBy<'a>,
+    /// The buffer the payload lies in, which each link whose peer reads it is sent the descriptor
+    /// of.
+    shm: InShm<'a>,
 }
 
 impl<'a> PutOn<'a> {
@@ -4415,11 +4487,22 @@ struct LinkLeg<'a> {
     /// a put's plan found at the session's send epoch (`CoopEngine::put_leg`): no link is
     /// asked how it names the key, and each is sent the head.
     planned: bool,
+    /// The buffer the payload lies in ([`PutOn::shm`]).
+    shm: InShm<'a>,
     /// The faces and groups the put goes to (`filter_scope`): a face or a group it does not reach
     /// is not sent it. Where each face's leg is sent apart, the take that decides a put marks the
     /// faces it reaches (`CoopEngine::put_on_faces`), and no leg carries it.
     #[cfg(not(wz_face_places))]
     reach: Reach<'a>,
+}
+
+/// A message whose payload or value is the descriptor of a buffer of shared memory, beside the
+/// reference that descriptor carries for its peer, which the message's send keeps once its link
+/// took it (`LinkLeg::shm_push`).
+#[cfg(feature = "transport-shm")]
+struct ShmMessage {
+    msg: NetworkMessage,
+    reservation: Box<dyn wz_session_core::extshm::ShmReservation>,
 }
 
 /// What one link's send of a put came to ([`LinkLeg::send_to`]).
@@ -4521,6 +4604,10 @@ impl LinkLeg<'_> {
         &self,
         actions: &LinkActions<C, D>,
     ) -> (Result<usize, FanoutError>, Option<Offered>) {
+        #[cfg(feature = "transport-shm")]
+        if let Some(offered) = self.shm.and_then(|buffer| self.offer_shm(actions, buffer)) {
+            return offered;
+        }
         let (key, parts) = self.push_on(actions);
         match actions.offer_push_qos(key, parts, self.send) {
             Some(Ok(Probed::Sent)) => (Ok(0), Some(Offered::Took)),
@@ -4609,6 +4696,134 @@ impl LinkLeg<'_> {
         Ok(msg)
     }
 
+    /// The owned Push of the put on the link of `actions` as the descriptor of `buffer`, the buffer
+    /// its payload lies in, beside the reference the descriptor carries for the peer: `None` for a
+    /// deletion and a link whose peer does not read the buffer's protocol, which are sent the
+    /// bytes; refused for a Push that does not build. The reference is taken before the Push is
+    /// built and is the link's to keep (`ShmReservation::commit`) only once the link took the
+    /// Push: a reservation dropped any other way gives it back. The owned send carries it, inside
+    /// the link's shared-memory transaction, which the lent forms of a Push do not open, as
+    /// upstream maps every Push its transport schedules
+    /// (`io/zenoh-transport/src/unicast/universal/tx.rs` @
+    /// `crate::common::shm::interop::map_zmsg_to_partner(`).
+    #[cfg(feature = "transport-shm")]
+    fn shm_push<C: ClockSource + 'static, D: ?Sized + DynSink>(
+        &self,
+        actions: &LinkActions<C, D>,
+        buffer: &wz_session_core::extshm::ShmSendHandle,
+    ) -> Option<Result<ShmMessage, FanoutError>> {
+        if self.kind != SampleKind::Put || !actions.shm_admits(buffer.protocol()) {
+            return None;
+        }
+        let key = if self.planned {
+            self.named
+        } else {
+            key_on_link(actions, self.named)
+        };
+        let reservation = buffer.reserve_for_receiver();
+        let descriptor = reservation.descriptor();
+        let push = match key.wire().id() {
+            0 => push_build::build_push_shm_literal(key.text(), &descriptor, self.meta),
+            mapping_id => push_build::build_push_shm_aliased(
+                mapping_id,
+                key.wire().suffix(),
+                &descriptor,
+                self.meta,
+            ),
+        };
+        let Ok(push) = push else {
+            return Some(Err(FanoutError::ExceedsCapacity));
+        };
+        let msg = NetworkMessage::Push(Box::new(push));
+        // A key the namespace would take past the protocol's bound is a put no face could carry.
+        #[cfg(feature = "routing-namespace")]
+        let msg = {
+            let mut msg = msg;
+            if actions.namespace_egress(&mut msg).is_err() {
+                return Some(Err(FanoutError::ExceedsCapacity));
+            }
+            msg
+        };
+        Some(Ok(ShmMessage { msg, reservation }))
+    }
+
+    /// The put sent over the link of `actions` as the descriptor of `buffer` (`Self::shm_push`),
+    /// as `how` says it is sent: `None` where the link is sent the bytes.
+    #[cfg(feature = "transport-shm")]
+    fn send_shm_to<C: ClockSource + 'static, D: ?Sized + DynSink>(
+        &self,
+        actions: &LinkActions<C, D>,
+        how: FaceSend,
+        buffer: &wz_session_core::extshm::ShmSendHandle,
+    ) -> Option<LegSent> {
+        use wz_session_core::session_actions::Unsent;
+        let ShmMessage { msg, reservation } = match self.shm_push(actions, buffer)? {
+            Ok(message) => message,
+            Err(refused) => return Some(LegSent::of(Err(refused), false)),
+        };
+        let wz_session_core::session_actions::SendAs {
+            reliable,
+            express,
+            priority,
+        } = self.send;
+        // A send that may not wait passes a link with no room by, as the bytes' probe does, and
+        // sends a chain of fragments as the caller's own send.
+        let sent = if how == FaceSend::Probe {
+            match actions.try_send_network_message_qos(&msg, reliable, express, priority) {
+                Ok(()) => Ok(()),
+                Err(Unsent::NoRoom) => return Some(LegSent::of(Ok(0), true)),
+                Err(Unsent::Chain) => {
+                    actions.send_network_message_qos(msg, reliable, express, priority)
+                }
+                Err(Unsent::Failed(error)) => Err(error),
+            }
+        } else {
+            actions.send_network_message_qos(msg, reliable, express, priority)
+        };
+        if sent.is_ok() {
+            reservation.commit();
+        }
+        Some(LegSent::of(leg_outcome(sent), false))
+    }
+
+    /// [`Self::offer_to`] of the put as the descriptor of `buffer` (`Self::shm_push`), offered
+    /// without waiting for room as the bytes are: `None` where the link is offered the bytes. A
+    /// retried put is mapped as any other Push its transport schedules: upstream maps the
+    /// message, not the way it waits for room.
+    #[cfg(all(
+        feature = "transport-shm",
+        feature = "admission-retry",
+        wz_face_places,
+        feature = "listen"
+    ))]
+    fn offer_shm<C: ClockSource + 'static, D: ?Sized + DynSink>(
+        &self,
+        actions: &LinkActions<C, D>,
+        buffer: &wz_session_core::extshm::ShmSendHandle,
+    ) -> Option<(Result<usize, FanoutError>, Option<Offered>)> {
+        use wz_session_core::session_actions::Unsent;
+        let ShmMessage { msg, reservation } = match self.shm_push(actions, buffer)? {
+            Ok(message) => message,
+            Err(refused) => return Some((Err(refused), None)),
+        };
+        let wz_session_core::session_actions::SendAs {
+            reliable,
+            express,
+            priority,
+        } = self.send;
+        Some(
+            match actions.try_send_network_message_qos(&msg, reliable, express, priority) {
+                Ok(()) => {
+                    reservation.commit();
+                    (Ok(0), Some(Offered::Took))
+                }
+                Err(Unsent::NoRoom) => (Ok(0), Some(Offered::NoRoom)),
+                Err(Unsent::Chain) => (Err(FanoutError::RetriedChain), None),
+                Err(Unsent::Failed(error)) => (leg_outcome(Err(error)), None),
+            },
+        )
+    }
+
     /// Send the put over the link of `actions`, as `how` says it is sent
     /// ([`CoopEngine::send_on_links`]). A link that does not take the plain form (one that
     /// rewrites the keys the session originates) is sent the owned message in its place.
@@ -4625,9 +4840,16 @@ impl LinkLeg<'_> {
             send,
             head: _,
             planned: _,
+            shm,
             #[cfg(not(wz_face_places))]
                 reach: _,
         } = *self;
+        #[cfg(feature = "transport-shm")]
+        if let Some(sent) = shm.and_then(|buffer| self.send_shm_to(actions, how, buffer)) {
+            return sent;
+        }
+        #[cfg(not(feature = "transport-shm"))]
+        let _ = shm;
         let mut outcome = Ok(0);
         let (key, parts) = self.push_on(actions);
         // A send that may not wait is told apart from one whose link has room: one with none
@@ -5153,6 +5375,9 @@ enum GetsEnder {
     Owner(wz_capi_port::GetsOwner),
     /// The session's close, after it let go of the session: every get, each told it was closed.
     Close,
+    /// The cancellation of one get, as its token's: told it was cancelled, on a session that stands
+    /// or one a step ended, and none once the close let go of the session.
+    One(PendingGetHandle),
 }
 
 /// End the get `get` names under the hold `hand` is, as [`cancel_next_get`] ends each it reads:
@@ -5921,17 +6146,32 @@ impl UpFacts {
     fn of_actions<C: ClockSource + 'static, D: ?Sized + DynSink>(
         actions: &LinkActions<C, D>,
     ) -> Self {
+        // With the face's row the peer's facts are read several times over (the row reads them
+        // again): every one in one hold of the session's facts, which each read below shares.
+        #[cfg(feature = "connectivity")]
+        let peer = actions.peer_facts();
+        // Without it two or three are read, each by its own door, the one body the session's
+        // other readers share: a hold that copies every fact would be a body of its own, larger
+        // than the holds it saves.
+        #[cfg(not(feature = "connectivity"))]
+        let peer = wz_session_core::session_actions::PeerFacts {
+            zid: actions.peer_session_zid(),
+            whatami: actions.peer_whatami_wire(),
+            #[cfg(any(feature = "gossip", wz_initial_final))]
+            remote_bound: actions.peer_remote_bound(),
+            ..Default::default()
+        };
         #[cfg(feature = "connectivity")]
         let mut names = EndNames::default();
         #[cfg(feature = "connectivity")]
-        let row = FaceLinkRow::first_of_actions(actions, &mut names);
+        let row = FaceLinkRow::first_of_actions(actions, &peer, &mut names);
         Self {
-            peer: actions.peer_session_zid(),
-            whatami: actions.peer_whatami_wire(),
+            peer: peer.zid,
+            whatami: peer.whatami,
             #[cfg(feature = "gossip")]
-            remote_bound: actions.peer_remote_bound(),
+            remote_bound: peer.remote_bound,
             #[cfg(any(wz_initial_final, feature = "link-facts"))]
-            peer_hat: actions.meets_remote_as_peer_hat(),
+            peer_hat: actions.meets_as_peer_hat(&peer),
             #[cfg(all(feature = "link-facts", feature = "listen"))]
             accepted: actions.link_accepted(),
             #[cfg(feature = "queryable")]
@@ -6988,23 +7228,11 @@ struct LegAsk<'a, Abi: EngineCallbacks> {
     cancelled: bool,
     /// The get's row, begun at its first leg with one leg of its own, the asker's: the get's last
     /// leg takes it where the hold that holds it knows it is the last (`CoopEngine::hold_leg`), or
-    /// it ends in the hold that finds no leg left to issue (`CoopEngine::end_asker_in`), naming
-    /// none after either: written where the caller reads it on every way out of the issue, to end
-    /// the asker's leg the issue left standing (`CoopEngine::get`). A handle, not a place: a
+    /// it ends in the hold that finds no leg left to issue, or in the hold a way out of the walk
+    /// is decided in (`CoopEngine::end_asker_in`), naming none after either. A handle, not a place: a
     /// cancel may end the get between two holds of the issue, and each hold looks at whether the
     /// row still stands before it holds a leg on it.
     get: &'a mut Option<PendingGetHandle>,
-}
-
-/// What the issue of a get keeps of it until it returns (`CoopEngine::get`): the asker's own leg,
-/// while no hold has ended it (`LegAsk::get`), and whether a hold of the issue ended a get, the
-/// asked one where no leg went out among them, which the issue hands out with no lock held
-/// (`CoopEngine::end_gets`).
-#[cfg(feature = "query")]
-#[derive(Default)]
-struct GetIssue {
-    asker: Option<PendingGetHandle>,
-    ended: core::cell::Cell<bool>,
 }
 
 /// What one get asks of the faces it reaches, read once before its walk (`CoopEngine::ask_legs`):
@@ -7026,6 +7254,10 @@ struct GetAsked<'a, 'o> {
     /// (`filter_scope`): its get, on its filter's key, is asked only of the faces and groups
     /// whose peers declared it. `None` for any other get.
     filtered: Option<Plane>,
+    /// The buffer of shared memory a query's value lies in (`SessionApi::get_shm_on_wire`);
+    /// `None` for a value of bytes and for a snapshot.
+    #[cfg(feature = "transport-shm")]
+    shm: InShm<'a>,
 }
 
 #[cfg(feature = "query")]
@@ -7038,6 +7270,8 @@ impl<'a, 'o> GetAsked<'a, 'o> {
             told: opts.deadline_told(),
             links: link_sets::of_set(opts.links),
             filtered: None,
+            #[cfg(feature = "transport-shm")]
+            shm: InShm::default(),
         }
     }
 
@@ -7057,6 +7291,8 @@ impl<'a, 'o> GetAsked<'a, 'o> {
             told,
             links,
             filtered: None,
+            #[cfg(feature = "transport-shm")]
+            shm: InShm::default(),
         }
     }
 
@@ -7136,6 +7372,10 @@ struct GetSend<'a> {
     /// The places of the faces whose link ended under the send and which the session passes over:
     /// no refusal of theirs is the get's.
     ended: core::cell::RefCell<registry::GetColumn>,
+    /// The buffer the query's value lies in, which each link whose peer reads it is sent the
+    /// descriptor of.
+    #[cfg(feature = "transport-shm")]
+    shm: InShm<'a>,
 }
 
 #[cfg(feature = "query")]
@@ -7176,8 +7416,107 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for GetSend<'_>
     }
 }
 
+/// The owned request of `parts` whose value is the descriptor of `buffer`, the buffer the value
+/// lies in, under the encoding the parts state, beside the reference the descriptor carries for
+/// its receiver, taken before the request is built and given back unless the send that takes the
+/// request commits it. The value rides as the list of slices after the marker
+/// (`request_build::attach_query_value_shm`), so the parts' own value slot is left empty.
+#[cfg(all(feature = "query", feature = "transport-shm"))]
+fn shm_request(
+    parts: wz_session_core::query_parts::GetParts<'_>,
+    buffer: &wz_session_core::extshm::ShmSendHandle,
+) -> Result<
+    (
+        wz_session_core::wire::RequestOwned,
+        Box<dyn wz_session_core::extshm::ShmReservation>,
+    ),
+    sce_forge_runtime::codec::CodecError,
+> {
+    let encoding = parts
+        .query
+        .value
+        .map(|(encoding, _)| wz_session_core::sample::EncodingHint {
+            packed_id: encoding.packed_id,
+            schema: encoding.schema.map(<[u8]>::to_vec),
+        })
+        .unwrap_or_default();
+    let parts = wz_session_core::query_parts::GetParts {
+        query: wz_session_core::query_parts::QueryParts {
+            value: None,
+            ..parts.query
+        },
+        ..parts
+    };
+    let mut request = parts.owned_request()?;
+    // The owned builder makes a Query of every get's parts: a body of another kind is a request
+    // whose value has no slot to ride in.
+    let wz_session_core::wire::RequestOwnedVariant::CodecZenohQuery(query) = &mut request.body
+    else {
+        return Err(sce_forge_runtime::codec::CodecError::PresentIfMismatch);
+    };
+    let reservation = buffer.reserve_for_receiver();
+    wz_session_core::request_build::attach_query_value_shm(
+        query,
+        &encoding,
+        &reservation.descriptor(),
+    )?;
+    Ok((request, reservation))
+}
+
 #[cfg(feature = "query")]
 impl GetSend<'_> {
+    /// The request of `parts` sent to the link of `actions` with its value the descriptor of
+    /// `buffer`, the buffer the value lies in: `None` for a link whose peer does not read the
+    /// buffer's protocol, which is sent the bytes. Upstream maps the value of every Query its
+    /// transport schedules, as it maps a Push's payload
+    /// (`io/zenoh-transport/src/common/shm/interop.rs` @ `impl MapShm for Query {`). The
+    /// reference the descriptor carries for the peer is taken before the request is built and
+    /// kept only once the link took it, and the request is sent owned, inside the link's
+    /// shared-memory transaction, as a Push of a buffer is (`LinkLeg::shm_push`).
+    #[cfg(feature = "transport-shm")]
+    fn send_shm<C: ClockSource + 'static, D: ?Sized + DynSink>(
+        actions: &LinkActions<C, D>,
+        parts: wz_session_core::query_parts::GetParts<'_>,
+        buffer: &wz_session_core::extshm::ShmSendHandle,
+    ) -> Option<Result<(), SendWireError>> {
+        if !actions.shm_admits(buffer.protocol()) {
+            return None;
+        }
+        Some(
+            Self::shm_message(actions, parts, buffer).and_then(|message| {
+                let ShmMessage { msg, reservation } = message;
+                let qos = parts.query.qos;
+                // Reliable, as every query is (`SessionLinkActions::send_get_parts`).
+                actions.send_network_message_qos(msg, true, qos.is_express(), qos.priority())?;
+                reservation.commit();
+                Ok(())
+            }),
+        )
+    }
+
+    /// [`shm_request`] as the link of `actions` is sent it, decorated by the session's namespace
+    /// as the lent send decorates a query ([`Self::send_shm`]).
+    #[cfg(feature = "transport-shm")]
+    fn shm_message<C: ClockSource + 'static, D: ?Sized + DynSink>(
+        actions: &LinkActions<C, D>,
+        parts: wz_session_core::query_parts::GetParts<'_>,
+        buffer: &wz_session_core::extshm::ShmSendHandle,
+    ) -> Result<ShmMessage, SendWireError> {
+        let (request, reservation) = shm_request(parts, buffer).map_err(SendWireError::Codec)?;
+        let msg = NetworkMessage::Request(Box::new(request));
+        #[cfg(feature = "routing-namespace")]
+        let msg = {
+            let mut msg = msg;
+            actions
+                .namespace_egress(&mut msg)
+                .map_err(SendWireError::Codec)?;
+            msg
+        };
+        #[cfg(not(feature = "routing-namespace"))]
+        let _ = actions;
+        Ok(ShmMessage { msg, reservation })
+    }
+
     /// Send the request to the link of `actions`: whether it took it.
     fn send_now<C: ClockSource + 'static, D: ?Sized + DynSink>(
         &self,
@@ -7191,12 +7530,16 @@ impl GetSend<'_> {
             |mapping_id, suffix| match self.request {
                 Some(query) => wz_session_core::wire_key::WireKey::from_parts(mapping_id, suffix)
                     .is_some_and(|key| {
+                        let parts = wz_session_core::query_parts::GetParts { rid, key, query };
+                        #[cfg(feature = "transport-shm")]
+                        if let Some(sent) = self
+                            .shm
+                            .and_then(|buffer| Self::send_shm(actions, parts, buffer))
+                        {
+                            return sent.map_err(|why| self.refused.set(Some(why))).is_ok();
+                        }
                         actions
-                            .send_get_parts(wz_session_core::query_parts::GetParts {
-                                rid,
-                                key,
-                                query,
-                            })
+                            .send_get_parts(parts)
                             .map_err(|why| self.refused.set(Some(why)))
                             .is_ok()
                     }),
@@ -7229,6 +7572,8 @@ fn a_gets_message_notes_only_the_faces_whose_link_took_it() {
         passes_ended: core::cell::Cell::new(false),
         ended_now: core::cell::Cell::new(false),
         ended: core::cell::RefCell::new(registry::GetColumn::NONE),
+        #[cfg(feature = "transport-shm")]
+        shm: InShm::default(),
     };
     let told = |at, took| {
         <GetSend<'_> as SendTo<wz_runtime_posix::PosixClock, SinkOf<crate::tests::PosixLinks>>>::told(
@@ -7270,6 +7615,8 @@ fn a_gets_leg_written_on_no_link_is_passed_over_by_a_peer_alone() {
             passes_ended: core::cell::Cell::new(passes_ended),
             ended_now: core::cell::Cell::new(false),
             ended: core::cell::RefCell::new(registry::GetColumn::NONE),
+            #[cfg(feature = "transport-shm")]
+            shm: InShm::default(),
         };
         <GetSend<'_> as SendTo<PosixClock, SinkOf<PosixLinks>>>::told_no_link(&send, 2);
         assert_eq!(
@@ -7831,6 +8178,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Eng
         self.clock_reads.set(self.clock_reads.get() + 1);
         self.clock.now_us()
     }
+
+    /// The shared memory of the session where the group of the config's row `at` is one of shared
+    /// memory: the group's join says the session's transports on it are (`GroupJoin::is_shm`) and
+    /// the session holds shared memory to read and send through. `None` for any other group.
+    #[cfg(all(feature = "group", feature = "transport-shm"))]
+    fn group_shm(&self, at: usize) -> Option<&crate::SessionShm> {
+        self.config
+            .groups
+            .get(at)
+            .filter(|group| group.is_shm)
+            .and(self.config.shared_memory.as_ref())
+    }
 }
 
 /// Where the lives of the session's faces lie: in each place's row of its table of faces
@@ -8376,6 +8735,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "group")]
     fn make_group_face(&mut self, at: usize, face: HeldFace) -> Result<(), OpenError> {
         let at_place = face.at();
+        #[cfg(feature = "transport-shm")]
+        let reader = self.engine.group_shm(at).map(SessionShm::reader);
         let times = link_times(&self.engine.config);
         let reply_keys = self.engine.config.reply_keys;
         #[cfg(all(feature = "key-set-closed", feature = "query"))]
@@ -8412,6 +8773,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let set = &mut *place.row;
         set.answer_unresolved_with(policy.query_unanswerable_final());
         set.read_reply_keys_in(reply_keys);
+        // A group of shared memory negotiates nothing with its members: its face reads every
+        // descriptor a member sends, as upstream's multicast transport maps every message it
+        // receives once it holds a shared-memory context
+        // (`io/zenoh-transport/src/multicast/rx.rs` @ `if let Some(shm_context) = &self.shm_context {`),
+        // and holds no handoff, which an unreliable transport has none of.
+        #[cfg(feature = "transport-shm")]
+        if let Some(reader) = &reader {
+            registry::read_shm_with(set, reader);
+            registry::ShmStamp::UNHANDED.stamp(set);
+        }
         #[cfg(all(feature = "key-set-closed", feature = "query"))]
         set.replies.set_key_gate(gate);
         // Each member's keyexprs are its own, and the face holds them all.
@@ -9653,9 +10024,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let reply_keys = self.config.reply_keys;
         #[cfg(all(feature = "key-set-closed", feature = "query"))]
         let gate = self.key_gate();
+        #[cfg(feature = "transport-shm")]
+        let reader = self.config.shared_memory.as_ref().map(SessionShm::reader);
         if let Some(set) = session.faces.set_mut(face) {
             set.answer_unresolved_with(answer);
             set.read_reply_keys_in(reply_keys);
+            // The link begins with no shared memory negotiated, whatever an earlier link of the
+            // face had, and its handshake stamps what it negotiates (`direct::RecordsLent`).
+            #[cfg(feature = "transport-shm")]
+            {
+                if let Some(reader) = &reader {
+                    registry::read_shm_with(set, reader);
+                }
+                registry::ShmStamp::UNNEGOTIATED.stamp(set);
+            }
             #[cfg(all(feature = "key-set-closed", feature = "query"))]
             set.replies.set_key_gate(gate);
             #[cfg(feature = "shared-key-ids")]
@@ -10280,7 +10662,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(any(
             feature = "transport-qos",
             feature = "transport-lowlatency",
-            feature = "transport-compression"
+            feature = "transport-compression",
+            feature = "transport-shm"
         ))]
         let offer = session_offer(&config);
         #[cfg(feature = "link-settings")]
@@ -10309,6 +10692,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .map(wz_runtime_coop::peer_links::PeerLinks::new)
             .transpose()
             .map_err(|_| OpenError::MultiLinkKey)?;
+        // The session's auth segment of the shared memory, listing the protocols its reader maps,
+        // made after every refusal that costs nothing, as it costs a segment of the host's.
+        #[cfg(feature = "transport-shm")]
+        let shm = config
+            .shared_memory
+            .as_ref()
+            .map(|_| {
+                wz_shm_host::shm_auth_segment::PosixShmAuthenticator::with_protocols(
+                    offer.shm_protocols.as_slice(),
+                )
+            })
+            .transpose()
+            .map_err(|_| OpenError::ShmSegment)?;
         // The row the engine is reached through, taken before anything is reserved: an open that
         // finds no row, the fixed table full or the heap out of room, reserves nothing.
         #[cfg(any(feature = "engine-rows", test))]
@@ -10695,7 +11091,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(any(
                 feature = "transport-qos",
                 feature = "transport-lowlatency",
-                feature = "transport-compression"
+                feature = "transport-compression",
+                feature = "transport-shm"
             ))]
             addr_of_mut!((*transport).offer).write(offer);
             #[cfg(feature = "auth-usrpwd")]
@@ -10704,6 +11101,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*transport).pubkey).write(pubkey);
             #[cfg(feature = "transport-multilink")]
             addr_of_mut!((*transport).peer_links).write(peer_links);
+            #[cfg(feature = "transport-shm")]
+            addr_of_mut!((*transport).shm).write(shm);
             // The Router lies beside the one link the read steps itself, apart from the session's
             // state (`direct`).
             addr_of_mut!((*transport).router).write(());
@@ -10821,7 +11220,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                 #[cfg(any(
                                     feature = "transport-qos",
                                     feature = "transport-lowlatency",
-                                    feature = "transport-compression"
+                                    feature = "transport-compression",
+                                    feature = "transport-shm"
                                 ))]
                                     offer: _,
                                 #[cfg(feature = "auth-usrpwd")]
@@ -10830,6 +11230,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                     pubkey: _,
                                 #[cfg(feature = "transport-multilink")]
                                     peer_links: _,
+                                #[cfg(feature = "transport-shm")]
+                                    shm: _,
                                 router: _,
                             },
                         #[cfg(any(feature = "time-base", feature = "threads"))]
@@ -11603,6 +12005,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub fn faces_up(&self) -> usize {
         self.live()
             .map_or(0, |core| Self::faces_up_in(&core.0.session.faces))
+    }
+
+    /// What the tables of each face whose link is up read of the shared memory its peer names, in
+    /// the order of the faces' places: whether it was negotiated, and whether a handoff to
+    /// acknowledge the peer's slices through is held (`registry::ShmStamp`).
+    #[cfg(all(
+        test,
+        feature = "transport-shm",
+        feature = "listen",
+        feature = "connectivity"
+    ))]
+    pub(crate) fn faces_read_shm(&self) -> Vec<(bool, bool)> {
+        self.live().map_or_else(Vec::new, |core| {
+            core.0
+                .session
+                .faces
+                .placed()
+                .filter(|(_, place)| place.face.facts(place.row).is_some())
+                .map(|(_, place)| {
+                    let subscribers = place.row.peer.subscribers();
+                    (subscribers.shm_negotiated(), subscribers.has_shm_handoff())
+                })
+                .collect()
+        })
     }
 
     /// How many faces of `faces` have a link that is up, whose handshake has completed.
@@ -12843,20 +13269,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         next
     }
 
-    /// A matching listener declared on the write filter `filter`, the first the table holds;
-    /// `None` once it holds none, or the close let go of the session: one a step ended still holds
-    /// its listeners, which the filter's undeclaration lets go of ([`Self::unreleased`]).
-    fn listener_of(&self, filter: WriteFilterHandle) -> Option<MatchingListenerHandle> {
-        let guard = self.unreleased()?;
-        // Bound before the guard drops: the walk's temporaries borrow the state it holds.
-        let found = tables(&guard.0.session.app)
-            .matching_listeners()
-            .iter()
-            .find(|(_, row)| row.filter() == filter)
-            .map(|(handle, _)| handle);
-        found
-    }
-
     /// Undeclare the matching listener `handle`, then return once its callback is let go of: a
     /// row kept retired for a call of it that runs is let go of as that call returns, which this
     /// waits for, as an entity's undeclaration does. Answers whether the tables held it.
@@ -12865,15 +13277,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // that runs: that is its pin, so the join reads the row it keeps retired for the call
         // under the session's lock until the call that returns lets it go.
         let unwatched = self.unwatch(WatchedRow::Listener(handle));
-        if unwatched == Some(true) {
-            self.join(&mut || {
-                let guard = self.core.lock_called();
-                tables(&guard.0.session.app)
-                    .matching_listeners()
-                    .holds_slot(handle)
-            });
+        if let Some((Some(listener), true)) = unwatched {
+            self.join_listener(listener);
         }
         unwatched.is_some()
+    }
+
+    /// Return once the row of the matching listener `handle`, kept retired for a call of its
+    /// callback that ran as it was undeclared, was let go of by that call as it returned.
+    fn join_listener(&self, handle: MatchingListenerHandle) {
+        self.join(&mut || {
+            let guard = self.core.lock_called();
+            tables(&guard.0.session.app)
+                .matching_listeners()
+                .holds_slot(handle)
+        });
     }
 
     /// Undeclare the matching listener whose handle's word is `word` (`Handle::to_word`), as
@@ -13036,7 +13454,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "local-subscriber")]
         let sent = match put.by {
             PutBy::Options(opts) if opts.target_peer().is_none() => {
-                match self.publish_to_subscribers(keyexpr, put.payload, opts) {
+                match self.publish_to_subscribers(keyexpr, put.payload, opts, put.shm) {
                     Ok(more) => sent.saturating_add(more),
                     Err(error) => return FilteredPut::Sent(Err(error)),
                 }
@@ -13524,6 +13942,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     send,
                     head,
                     planned: true,
+                    shm: put.shm,
                     #[cfg(not(wz_face_places))]
                     reach: Reach::new(put.links(), None),
                 };
@@ -13553,6 +13972,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         meta,
                         send,
                         head,
+                        shm: put.shm,
                         reach: put.reach(
                             link_sets::of_put(put.links(), key.links),
                             key.matching,
@@ -13584,6 +14004,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             meta,
             send,
             head,
+            shm: put.shm,
             reach: put.reach(
                 link_sets::of_put(put.links(), key.links),
                 key.matching,
@@ -13775,6 +14196,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 meta,
                 reliable: send.reliable,
                 priority: send.priority,
+                shm: put.shm,
             }),
             _ => None,
         };
@@ -13810,6 +14232,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 send,
                 head,
                 planned: true,
+                shm: put.shm,
             },
             LegKey::Named(key) => {
                 let publication = Publication {
@@ -13820,6 +14243,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     meta,
                     send,
                     head,
+                    shm: put.shm,
                 };
                 let Some(leg) = Self::leg_of(&core.0, &publication) else {
                     return (
@@ -14174,6 +14598,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             meta,
             send,
             head,
+            shm,
             #[cfg(not(wz_face_places))]
             reach,
         } = *put;
@@ -14191,6 +14616,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             send,
             head,
             planned: false,
+            shm,
             #[cfg(not(wz_face_places))]
             reach,
         })
@@ -14208,6 +14634,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             payload,
             kind,
             meta,
+            shm,
             ..
         } = *put;
         GroupPut {
@@ -14218,6 +14645,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             meta,
             reliable: send.reliable,
             priority: send.priority,
+            shm,
         }
     }
 
@@ -14512,6 +14940,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             priority: opts.priority_band(),
                         },
                         head: None,
+                        shm: InShm::default(),
                         reach: Reach::new(
                             link_sets::of_put(
                                 link_sets::of_set(link_sets::of_publish(&opts)),
@@ -14545,49 +14974,50 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// callbacks. Nothing for a get that ended and went, whose row's generation no longer names
     /// it, nor once the close let go of the session, which retired it; a session a step ended
     /// holds its gets until then, and ends one here as a live one does ([`Self::ending_gets`]).
+    // The one retirement of the gets, of one get as of many (`Self::retire_gets_by`).
     #[cfg(feature = "query")]
+    #[inline(always)]
     fn cancel_get(&self, get: PendingGetHandle) {
-        let joins = self.joins();
-        let retired = self.ending_gets(|hand| cancel_get_in(hand, get, joins));
-        match retired {
-            Some((Removal::Taken(callback), _)) => drop(callback),
-            Some((Removal::AfterCalls, joined)) => self.let_go_when_joined(joined, |tables| {
-                tables.release_get(get).map(CoopGet::<Abi>::into_callback)
-            }),
-            None => {}
-        }
+        self.retire_gets_by(GetsEnder::One(get), self.joins());
     }
 
     /// End the gets `ender` picks, one walk of the tables carried across the holds of the
     /// session, each get ended one at a time: marked with `ender`'s end and retired under the
     /// session's lock, and its row dropped with no lock held, or, while a call of it runs, waited
     /// for where `joins` (as zenoh-pico's close waits for the callbacks in flight) or left to the
-    /// call that ends last. Out of line: an owner's cancellation and the close end their gets
-    /// through this one body.
+    /// call that ends last. Out of line: a token's cancellation of its one get, an owner's
+    /// cancellation and the close end their gets through this one body.
     #[cfg(feature = "query")]
     #[inline(never)]
     fn retire_gets_by(&self, ender: GetsEnder, joins: bool) {
         let end = match ender {
-            GetsEnder::Owner(_) => wz_capi_port::GetOutcome::Cancelled,
+            GetsEnder::Owner(_) | GetsEnder::One(_) => wz_capi_port::GetOutcome::Cancelled,
             GetsEnder::Close => wz_capi_port::GetOutcome::Closed,
         };
         let mut cursor = 0;
-        let mut next = |hand: Dispatch<'_, FaceRec<C, L, Abi>, Abi>| {
-            cancel_next_get(
+        let mut next = |hand: Dispatch<'_, FaceRec<C, L, Abi>, Abi>| match ender {
+            // One get, named by its handle: read once, with no walk of the table.
+            GetsEnder::One(get) => {
+                if core::mem::replace(&mut cursor, 1) != 0 {
+                    return None;
+                }
+                cancel_get_in(hand, get, joins).map(|(retired, joined)| (get, retired, joined))
+            }
+            GetsEnder::Owner(_) | GetsEnder::Close => cancel_next_get(
                 hand,
                 &mut cursor,
                 |row| match ender {
                     GetsEnder::Owner(owner) => row.owned_by(owner),
-                    GetsEnder::Close => true,
+                    GetsEnder::One(_) | GetsEnder::Close => true,
                 },
                 end,
                 joins,
-            )
+            ),
         };
         loop {
             // The close has let go of the session already, which no other hold reaches.
             let ended = match ender {
-                GetsEnder::Owner(_) => self.ending_gets(&mut next),
+                GetsEnder::Owner(_) | GetsEnder::One(_) => self.ending_gets(&mut next),
                 GetsEnder::Close => next(self.core.lock_called().0.hand()),
             };
             let Some((handle, retired, joined)) = ended else {
@@ -14689,12 +15119,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// leaves the tables, then the links are told the end of the Interest of the filter that went
     /// with it, at the place that filter held in the replay's order, and the declaration its key
     /// was named by is given back as a holder's is. The groups a filter asked are told the asking
-    /// ended. A listener's row is let go of after the lock, nothing it was owed handed. Answers
-    /// `None` when the tables held no such row, and otherwise whether the listener's row stays
-    /// retired until a call of its callback that runs returns, which lets it go.
+    /// ended. A listener's row is let go of after the lock, nothing it was owed handed; a filter a
+    /// listener is declared on loses that listener alone, and goes by the unwatch that finds none
+    /// left on it. Answers `None` when the tables held no such row, and otherwise the listener
+    /// that went, if one did, and whether its row stays retired until a call of its callback that
+    /// runs returns, which lets it go.
     // Out of line: the port's undeclarations of filters and listeners are this one call.
     #[inline(never)]
-    fn unwatch(&self, what: WatchedRow) -> Option<bool> {
+    fn unwatch(&self, what: WatchedRow) -> Option<(Option<MatchingListenerHandle>, bool)> {
         let gone = match self.planned(|core, legs| {
             // The place and the set its Interest was told through are read while the filter
             // stands.
@@ -14723,7 +15155,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if let Some(held) = unwatched.held {
                 core.let_go_of_keyexpr(held, legs);
             }
-            Some(unwatched.row)
+            Some((unwatched.listener, unwatched.row))
         }) {
             Some(gone) => gone,
             // On a session a step ended the row goes all the same, with nothing told, and the
@@ -14740,14 +15172,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if let Some(held) = unwatched.held {
                     let _ = tables.undeclare_keyexpr(held);
                 }
-                Some(unwatched.row)
+                Some((unwatched.listener, unwatched.row))
             }),
         };
-        // Unwatched with no row handed back: a listener whose callback is out for a call, whose
-        // row the call lets go of as it returns.
-        let deferred = gone.as_ref().map(Option::is_none);
-        drop(gone);
-        deferred
+        // A listener that went with no row handed back: its callback is out for a call, whose end
+        // lets the row go.
+        gone.map(|(listener, row)| {
+            let deferred = listener.is_some() && row.is_none();
+            drop(row);
+            (listener, deferred)
+        })
     }
 
     /// Declare the entity `order` names on `keyexpr`, of any kind, its key named on the wire as
@@ -15345,12 +15779,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.live_or_unreleased(|core| end(core.hand())).flatten()
     }
 
-    /// The core's one get ([`wz_capi_port::SessionApi::get`]), of either kind, its kind read as data: its legs
-    /// by the one walk (`Self::ask_legs`); then the asker's own leg, where the walk left it
-    /// standing (its token cancelled it meanwhile, or no leg was held), ended in a hold of its own,
-    /// the last leg ending the get answered; and the ends written meanwhile handed out, with no lock
-    /// held, as a step hands out the ends its read wrote. Out of line: every door of every kind
-    /// issues its get through this one body.
+    /// The core's one get ([`wz_capi_port::SessionApi::get`]), of either kind, its kind read as
+    /// data: its legs by the one walk (`Self::ask_legs`), whose holds end the asker's own leg as
+    /// well, the last leg ending the get answered; and the ends written meanwhile handed out, with
+    /// no lock held, as a step hands out the ends its read wrote. Out of line: every door of every
+    /// kind issues its get through this one body.
     #[cfg(feature = "query")]
     #[inline(never)]
     pub fn get(
@@ -15359,19 +15792,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         token: Option<TokenRef>,
         callback: Abi::Reply,
     ) -> Result<usize, Declined> {
-        self.get_on(ask, RowLinks::ANY, None, token, callback)
+        self.get_on(
+            ask,
+            RowLinks::ANY,
+            None,
+            #[cfg(feature = "transport-shm")]
+            None,
+            token,
+            callback,
+        )
     }
 
     /// [`Self::get`] of a liveliness snapshot asked on the links of `snapshot_links` alone; a
     /// query is asked on the links its options state, whatever this says, and, for a querier
     /// whose write filter counts `filtered` (`write-filter-scope = link`), of the faces and
-    /// groups whose peers declared what it counts alone.
+    /// groups whose peers declared what it counts alone. A query whose value lies in the buffer of
+    /// shared memory `shm` sends each link whose peer reads it the buffer's descriptor.
     #[cfg(feature = "query")]
     fn get_on(
         &self,
         ask: wz_capi_port::GetAsk<'_, '_>,
         snapshot_links: RowLinks,
         filtered: Option<Plane>,
+        #[cfg(feature = "transport-shm")] shm: InShm<'_>,
         token: Option<TokenRef>,
         callback: Abi::Reply,
     ) -> Result<usize, Declined> {
@@ -15383,6 +15826,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let asked_for = match ask.of {
             wz_capi_port::GetOf::Query(opts) => GetAsked {
                 filtered,
+                #[cfg(feature = "transport-shm")]
+                shm,
                 ..GetAsked::query(opts)
             },
             #[cfg(feature = "liveliness-get")]
@@ -15396,29 +15841,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return Err(Declined::NotBuilt);
             }
         };
-        let mut issue = GetIssue::default();
-        let issued = self.ask_legs(
-            ask.keyexpr,
-            ask.wire,
-            asked_for,
-            token,
-            callback,
-            &mut issue,
-        );
-        if issue.asker.is_some() {
-            if let Some(mut core) = self.live() {
-                let refused = refuses(&issued);
-                self.end_asker_in(&mut core.0, &mut issue.asker, &issue.ended, refused);
-            }
-        }
-        // What the issue ended it hands out itself, with no lock held.
-        self.end_gets(issue.ended.get());
+        // Whether a hold of the issue ended a get, the asked one where no leg went out among them:
+        // what the issue ended it hands out itself, with no lock held.
+        let ended = core::cell::Cell::new(false);
+        let issued = self.ask_legs(ask.keyexpr, ask.wire, asked_for, token, callback, &ended);
+        self.end_gets(ended.get());
         issued
     }
 
     /// The issue of a get's legs, of either kind ([`GetAsked`]): a query's Requests and a
-    /// liveliness snapshot's Interests are held and written by this one walk of the faces, the
-    /// get's asker held by its `LegAsk` until it returns ([`Self::get`]).
+    /// liveliness snapshot's Interests are held and written by this one walk of the faces. The
+    /// get's asker is held by its `LegAsk` and ended in the hold the walk ends in, whichever way
+    /// it ends while the session is live; a session gone under the issue ended every get with its
+    /// close. `ended` is set where a hold ended a get, for the caller to hand out.
     #[cfg(feature = "query")]
     fn ask_legs(
         &self,
@@ -15427,10 +15862,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         asked_for: GetAsked<'_, '_>,
         token: Option<TokenRef>,
         callback: Abi::Reply,
-        issue: &mut GetIssue,
+        ended: &core::cell::Cell<bool>,
     ) -> Result<usize, Declined> {
-        let GetIssue { asker: get, ended } = issue;
-        let ended = &*ended;
+        let mut asker = None;
+        let get = &mut asker;
         // One leg for each face whose link is up, when the destination admits a peer, and for a
         // query one to the session's own queryables, when it admits the session, the build has
         // them and the session's `local-queryable` policy is on (zenoh-pico's default build asks
@@ -15536,6 +15971,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             passes_ended: core::cell::Cell::new(false),
             ended_now: core::cell::Cell::new(false),
             ended: core::cell::RefCell::new(registry::GetColumn::NONE),
+            #[cfg(feature = "transport-shm")]
+            shm: asked_for.shm,
         };
         use wz_session_core::get_legs::LegColumn;
         let mut planned = registry::GetColumn::NONE;
@@ -15617,9 +16054,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         unbegun = Some(row);
                         return;
                     }
-                    // A row begun this hold takes its first leg: never refused here.
+                    // A row begun this hold takes its first leg: never refused here, and a row
+                    // that did stand would be refused with its asker's leg in this hold.
                     LegHeld::Gone | LegHeld::Ended | LegHeld::NoRoom | LegHeld::PastGroups => {
                         refused = true;
+                        self.end_asker_in(core, &mut *ask.get, ended, true);
                         return;
                     }
                 }
@@ -15666,8 +16105,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     LegHeld::Held { rid, get, at } => (rid, get, at),
                     LegHeld::Gone => continue,
                     // The row was begun in this hold, or before it by the session's own leg, and
-                    // a hold ends no get it holds a leg of: never here, and nothing asked if so.
-                    LegHeld::Ended => return,
+                    // a hold ends no get it holds a leg of: never here, and nothing asked if so,
+                    // the asker's own leg ended with the walk.
+                    LegHeld::Ended => {
+                        let refused = refuses(&get_outcome(0, unheld, unsent));
+                        self.end_asker_in(core, &mut *ask.get, ended, refused);
+                        return;
+                    }
                     LegHeld::NoRoom | LegHeld::PastGroups => {
                         unheld = unheld.saturating_add(1);
                         continue;
@@ -15851,8 +16295,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     LegHeld::Held { rid, get, at } => (rid, get, at),
                     LegHeld::Gone => continue,
                     // Cancelled, or past its deadline, since the links' legs went: no group is
-                    // asked, and the get was ended by what ended it.
-                    LegHeld::Ended => return Ok(issued),
+                    // asked, the get was ended by what ended it, and the asker's own leg ends in
+                    // this hold, the one that found it so.
+                    LegHeld::Ended => {
+                        self.end_asker_in(core, &mut *ask.get, ended, false);
+                        return Ok(issued);
+                    }
                     LegHeld::NoRoom => {
                         unheld = unheld.saturating_add(1);
                         continue;
@@ -15869,9 +16317,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         break;
                     }
                 };
-                let written = place
-                    .tx()
-                    .is_some_and(|tx| group.ask(tx, rid, keyexpr, wire, request));
+                let written = place.tx().is_some_and(|tx| {
+                    group.ask(
+                        tx,
+                        rid,
+                        keyexpr,
+                        wire,
+                        request,
+                        #[cfg(feature = "transport-shm")]
+                        asked_for.shm,
+                    )
+                });
                 if !written {
                     // Nothing was queued: the leg goes, and with it its count on the get's row.
                     let _ = tables_mut(&mut core.session.app).unsent_leg(get, at);
@@ -15916,7 +16372,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             drop(guard);
             if let Some(asked) = asked {
                 issued = issued.saturating_add(1);
-                self.hand_own_get(asked, get.as_ref());
+                self.hand_own_get(
+                    asked,
+                    get.as_ref(),
+                    #[cfg(feature = "transport-shm")]
+                    asked_for.shm,
+                );
             }
         }
         drop(unbegun);
@@ -16116,20 +16577,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// One reply to the query that came in under `generation`, as its queryable makes it: onto
-    /// the query's link, written into the link's transmit slot under the session's lock, or to the
-    /// session's own get. Refused, sending nothing, when its payload or its attachment is longer
+    /// One reply of `answer`, as its queryable makes it: to the place the answer's record says its
+    /// query's row came by, written into that place's transmit slot under the session's lock, or to
+    /// the session's own get. Refused, sending nothing, when its payload or its attachment is longer
     /// than the session's `MAX_REPLY_PAYLOAD_BYTES`; dropped, as a lost link drops it, when the
-    /// session is closed or the query's link is no longer the session's. A reply onto a link holds
-    /// the link's replies unless `raised` says this turn of the answer holds them already, and
-    /// sets it when this one raised the hold, which the turn's end lets go of ([`Self::answer`]).
+    /// session is closed or the place holds another session than the query came on. A reply onto
+    /// a link holds the link's replies unless the record's `raised` says this turn of the answer
+    /// holds them already, and sets it when this one raised the hold, which the turn's end lets go
+    /// of ([`Self::answer`]).
     #[cfg(feature = "queryable")]
     fn send_reply(
         &self,
-        generation: u64,
+        answer: &query::answering::Answer,
         parts: ReplyParts<'_>,
-        raised: &core::cell::Cell<bool>,
     ) -> Result<(), ReplyError> {
+        let (generation, raised) = (answer.generation, &answer.raised);
         let fits = |core: &Core<L, C, Abi>| {
             let (payload, attachment) = parts.bounded_lengths();
             let most = core.engine.config.limits.max_reply_payload_bytes();
@@ -16161,13 +16623,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             return Ok(());
         }
-        // The place the query came by, kept in its row as it arrived: a reply goes there while the
-        // place holds the session the query came on, and is dropped and counted once it holds
-        // another, whose peer never asked it.
-        let Some(at) = self
-            .plane
-            .with_holds(|holds| holds.place_of(generation, parts.rid))
-        else {
+        // The place the query came by, kept in its row as it arrived and read off it once for the
+        // answer: a reply goes there while the place holds the session the query came on, and is
+        // dropped and counted once it holds another, whose peer never asked it.
+        let Some(at) = answer.at else {
             self.plane.note_stale();
             return Ok(());
         };
@@ -16610,12 +17069,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `_z_session_deliver_query_locally` hands it to `_z_trigger_queryables`, which calls each
     /// callback where it stands (`vendor/zenoh-pico/src/session/queryable.c` @
     /// `qle_info->_callback(&query, qle_info->_arg);`): a callback is called through a shared
-    /// borrow, from inside itself too, so nothing of the query is kept or copied.
+    /// borrow, from inside itself too, so nothing of the query is kept or copied. A query whose
+    /// value lies in a buffer of shared memory (`shm`) hands it as the range of the page a
+    /// receiver of this session views, which a queryable that keeps the value takes a share of, as
+    /// the session's own subscriber is handed a put's buffer; a buffer that gives no view is handed
+    /// its bytes.
     #[cfg(feature = "local-queryable")]
-    fn hand_own_get(&self, asked: query::Asked<Abi>, get: Option<&OwnQuery<'_>>) {
+    fn hand_own_get(
+        &self,
+        asked: query::Asked<Abi>,
+        get: Option<&OwnQuery<'_>>,
+        #[cfg(feature = "transport-shm")] shm: InShm<'_>,
+    ) {
         // A callback that steps the session or asks a get from inside one of these hands out
         // nothing itself, as one inside a delivery does.
         let get = get.map(OwnQuery::record);
+        #[cfg(feature = "transport-shm")]
+        let view = shm.and_then(wz_session_core::extshm::ShmSendHandle::receiver_view);
+        #[cfg(feature = "transport-shm")]
+        let get = get.map(|record| QueryRef {
+            payload_shared: view.as_ref().or(record.payload_shared),
+            ..record
+        });
         self.deliveries.within(|_| {
             // A get whose Query the wire refuses asked none of them.
             let Some(get) = get else {
@@ -17438,6 +17913,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The session's [`SessionApi::write_filter_active`].
+    // Out of line: every door that reads a filter's matching status is this one call, which
+    // would carry the hold and the peers' answer inlined.
+    #[inline(never)]
     pub fn write_filter_active(&self, id: FilterId) -> bool {
         let Some(core) = self.live() else {
             return false;
@@ -17458,13 +17936,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     pub fn undeclare_write_filter(&self, id: FilterId) {
         if let Some(handle) = row_of(id) {
-            // Its listeners go first, each as its own undeclaration lets it go: its callback let
-            // go of after the lock and waited for, as zenoh-pico's filter takes its callbacks with
-            // it.
-            while let Some(listener) = self.listener_of(handle) {
-                self.undeclare_listener(listener);
+            // Its listeners go first, one an unwatch, each as its own undeclaration lets it go: its
+            // callback let go of after the lock and waited for, as zenoh-pico's filter takes its
+            // callbacks with it. The unwatch that finds none left takes the filter.
+            while let Some((Some(listener), deferred)) = self.unwatch(WatchedRow::Filter(handle)) {
+                if deferred {
+                    self.join_listener(listener);
+                }
             }
-            let _ = self.unwatch(WatchedRow::Filter(handle));
         }
     }
 
@@ -17664,6 +18143,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             named: PutNamed::Given { keyexpr, wire },
             payload,
             by: PutBy::Options(opts),
+            shm: InShm::default(),
         }) {
             FilteredPut::Sent(sent) => sent,
             // A publish no publisher made has no filter to hold it back, and is no plain put.
@@ -17687,6 +18167,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 given: Some(*params),
                 rides: wz_capi_port::BareWrite::of_plain(params),
             },
+            shm: InShm::default(),
         })
     }
 
@@ -17711,6 +18192,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             named: PutNamed::Row(filter),
             payload,
             by,
+            shm: InShm::default(),
         })
     }
 
@@ -18042,6 +18524,40 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         CoopEngine::publish_on_wire_all(self, keyexpr, wire, payload, opts)
     }
 
+    // The faces' tables are told at each step of a link's handshake whether it negotiated shared
+    // memory (`registry::ShmStamp`), so the answer needs no link's session lent.
+    #[cfg(feature = "transport-shm")]
+    fn has_shm_peer(&self) -> bool {
+        self.live().is_some_and(|core| {
+            core.0.session.faces.placed().any(|(_, place)| {
+                place.face.facts(place.row).is_some()
+                    && place.row.peer.subscribers().shm_negotiated()
+            })
+        })
+    }
+
+    // The put is decided once, as one of bytes is: each face's leg then sends the buffer's
+    // descriptor where its peer reads the buffer and its bytes elsewhere (`LinkLeg::send_shm_to`),
+    // and the session's own subscribers are handed the buffer.
+    #[cfg(feature = "transport-shm")]
+    fn publish_shm_on_wire_all(
+        &self,
+        keyexpr: &str,
+        wire: &WireKey,
+        payload: wz_session_core::extshm::ShmSendHandle,
+        opts: &PublishOptions,
+    ) -> Result<usize, FanoutError> {
+        match self.put_on_links(&PutOn {
+            named: PutNamed::Given { keyexpr, wire },
+            payload: payload.bytes(),
+            by: PutBy::Options(opts),
+            shm: Some(&payload),
+        }) {
+            FilteredPut::Sent(sent) => sent,
+            FilteredPut::Suppressed | FilteredPut::NotPlain => Ok(0),
+        }
+    }
+
     // Under `write-filter-scope = link` the querier's get is asked only of the faces and groups
     // whose peers declared a queryable its filter counts, on its filter's key, which is the key the
     // get is asked on; under the other scopes, and for a filter the tables hold no more, as `get`
@@ -18060,7 +18576,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             Self::filter_row(&core.0, Some(filter)).map(|row| row.plane())
         });
-        self.get_on(ask, RowLinks::ANY, filtered, token, callback)
+        self.get_on(
+            ask,
+            RowLinks::ANY,
+            filtered,
+            #[cfg(feature = "transport-shm")]
+            None,
+            token,
+            callback,
+        )
     }
 
     // A query states its set in its options, so one asked with a set here is refused as the
@@ -18083,7 +18607,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 wz_capi_port::StatementNotHonoured::Links,
             ));
         }
-        self.get_on(ask, link_sets::of_set(links), None, token, callback)
+        self.get_on(
+            ask,
+            link_sets::of_set(links),
+            None,
+            #[cfg(feature = "transport-shm")]
+            None,
+            token,
+            callback,
+        )
     }
 
     #[inline(always)]
@@ -18138,6 +18670,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         callback: Abi::Reply,
     ) -> Result<usize, Declined> {
         CoopEngine::get(self, ask, token, callback)
+    }
+
+    // The query's value is the buffer's bytes for every leg that cannot carry the buffer, and each
+    // link whose peer reads the buffer is sent its descriptor (`GetSend::send_shm`).
+    #[cfg(all(feature = "query", feature = "transport-shm"))]
+    fn get_shm_on_wire(
+        &self,
+        keyexpr: &str,
+        wire: &WireKey,
+        opts: &QueryOptionsOf<'_>,
+        value: wz_session_core::extshm::ShmSendHandle,
+        token: Option<TokenRef>,
+        callback: Abi::Reply,
+    ) -> Result<usize, Declined> {
+        let opts = opts.clone().with_payload_lent(value.bytes());
+        let ask = wz_capi_port::GetAsk {
+            keyexpr,
+            wire,
+            of: wz_capi_port::GetOf::Query(&opts),
+        };
+        self.get_on(ask, RowLinks::ANY, None, Some(&value), token, callback)
     }
 
     // The column is written into the subscriber's row under the session's lock, where the dispatch

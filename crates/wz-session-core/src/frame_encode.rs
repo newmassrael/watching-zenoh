@@ -444,11 +444,15 @@ pub(crate) fn write_frame_head<K: sce_forge_runtime::codec::SceSink>(
 /// only when the buffer is empty, then blind-appends); wz instead follows
 /// zenoh's per-(priority, reliability) frame boundary.
 ///
-/// cfg adds `session-unicast`: every consumer (the batch flush emits)
-/// lives in `session_actions`, which is gated `all(alloc,
-/// session-unicast)` — a batching-without-session subset must not carry
-/// the dead symbol (`-D warnings` C1h lanes).
-#[cfg(all(feature = "transport-batching", feature = "session-unicast"))]
+/// Gated as its consumers are: the batch flush and the open batch's
+/// close in `transport_tx`, which a unicast session and a multicast
+/// group both send through, so a batching build with neither session
+/// carries no dead symbol (`-D warnings` C1h lanes) and a group-only
+/// one still has it.
+#[cfg(all(
+    feature = "transport-batching",
+    any(feature = "session-unicast", feature = "session-multicast")
+))]
 pub(crate) fn frame_wire_reliability(bytes: &[u8]) -> crate::reliability::Reliability {
     let reliable = bytes
         .first()

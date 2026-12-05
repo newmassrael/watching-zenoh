@@ -23,7 +23,7 @@ use wz_routing_graph::Zid;
 use wz_session_core::extbound::Region;
 use wz_session_core::wire_id::RequestId;
 
-use crate::accept_loop::FaceId;
+use wz_router_core::face::FaceId;
 
 /// A span that is open until this drops: nothing without the feature, or where `tracing` wants
 /// no span of that level.
