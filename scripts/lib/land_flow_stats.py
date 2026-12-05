@@ -23,21 +23,30 @@ of the end of the integrator's previous attempt (the newest land or return befor
 newest submit of what it landed. That is the earliest the integrator could have started; a
 return inside a batch's attempt makes the next pick read earlier than it was.
 
-The integrator's own commits of a landing are the first-parent commits of its candidate that
-no item of the landing reaches: the merges, and a ledger round when the derive step filed one.
-The newest of them ends what is read here as merge+derive; a derive action that writes no
-commit ends unrecorded, and its time falls in judge+push. A candidate that is the item's own
-commit (a fast-forward) has no commit of the integrator, and only its whole attempt is read.
+A landing's phases are read from the integrator's account of each attempt (`bx-fleet land
+account read m<id>:<item>/attempt-<n>.log`; the id is the one a returned item's `report` names,
+the attempt the newest the integrator holds). It merges the batch's items one by one and runs
+the derive actions after each (`land: derive:`, a bx job whose id carries the second it started,
+ended by the `actions: ...; <secs>s` line), then the last item's account has the hook's judgement
+and the push. So per landing: derive, the sum of its items' derive runs; judge+push, the end of
+the last derive run to the land; merge, the rest of the attempt (the merges, the submodules, the
+derive's own placement before its job). Where an account cannot be read (the machine holding it
+unreachable, a landing older than the accounts, `--no-accounts`) the phases are inferred from
+the integrator's own commits: the first-parent commits of the candidate that no item of the
+landing reaches (the merges, and a ledger round when the derive filed one). The newest of them
+ends merge+derive; a derive that writes no commit ends unrecorded, and its time falls in
+judge+push. A candidate that is the item's own commit (a fast-forward) has no commit of the
+integrator, and only its whole attempt is read.
 
 Per item: (a) author latency, the item commit's committer time to its submit; (b) queue wait,
-submit to the derived pick; (e) total, submit to landed. Per landing (a batch): (c)
-merge+derive, the pick to the integrator's newest commit; (d) judge+push, that commit to the
-land; and the attempt, the pick to the land. (f) Returns by cause: conflict, derive
-(`derive-failed`), judge (`violated`: no prefix of the queue holding the item passed), other.
-(g) Re-submits per change: items whose own commits (submit base to item commit) share a
-`Change-Id` are one change submitted again. Each is given as count, p50, p90 and max (nearest
-rank). A landing, a return and an item belong to the window its land or return time falls in;
-the queue's length is replayed from the start of the log and weighted by time.
+submit to the derived pick; (e) total, submit to landed. Per landing (a batch): (c) merge and
+derive, (d) judge+push, as above, the attempt (the pick to the land), and the items it held.
+(f) Returns by cause: conflict, derive (`derive-failed`), judge (`violated`: no prefix of the
+queue holding the item passed), other. (g) Re-submits per change: items whose own commits
+(submit base to item commit) share a `Change-Id` are one change submitted again. Each is given
+as count, p50, p90 and max (nearest rank). A landing, a return and an item belong to the window
+its land or return time falls in; the queue's length is replayed from the start of the log and
+weighted by time.
 
 `--since`, `--until` and `--split` take a time (epoch seconds, or ISO 8601; no zone is UTC) or a
 commit, which stands for the time of the first landing whose candidate holds it: when it took
@@ -56,7 +65,7 @@ what is staged is the commit's change; HEAD is put back, and a branch checked ou
 however the hook ends.
 
 Usage:
-    land_flow_stats.py flow [--log REF] [--since T] [--until T] [--split T]...
+    land_flow_stats.py flow [--log REF] [--since T] [--until T] [--split T]... [--no-accounts]
     land_flow_stats.py hooks --commit C [--tree DIR] [--hook pre-commit|pre-push|both]
                              [--base REF]
     land_flow_stats.py --selftest
@@ -67,6 +76,7 @@ Exit: 0 printed; 1 the log, a commit or a hook could not be read or run, or a ho
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import math
 import os
 import re
@@ -84,6 +94,10 @@ CAUSES = {"conflict": "conflict", "derive-failed": "derive", "violated": "judge"
 CAUSE_ORDER = ("conflict", "derive", "judge", "other")
 SECTION = re.compile(r"^# ─── (.+?)\s*─*\s*$")
 TRACE = re.compile(r"^\++(\d+\.\d+)\|([^|]*)\|(\d+)\| ")
+ACCOUNT_LINE = "land: | "
+ACCOUNT_JOB = re.compile(r"\bbx: job (\d{8}T\d{6}Z)-")
+ACCOUNT_DERIVED = re.compile(r"^actions: \d+ unit\(s\): .*; exit \d+; (\d+(?:\.\d+)?)s$")
+REPORT_ID = re.compile(r"^(m[0-9a-f]+):")
 PS4 = "+${EPOCHREALTIME}|${BASH_SOURCE[0]}|${LINENO}| "
 
 
@@ -169,11 +183,13 @@ def nearest_rank(values: list[float], p: int) -> float:
     return ordered[max(0, math.ceil(p / 100 * len(ordered)) - 1)]
 
 
-def summary(values: list[float]) -> str:
+def summary(values: list[float], unit=None) -> str:
+    """count: p50/p90/max, each a span of seconds, or by `unit` (a count is `str`)."""
     if not values:
         return "0"
-    return (f"{len(values)}: {span(nearest_rank(values, 50))}/{span(nearest_rank(values, 90))}"
-            f"/{span(max(values))}")
+    show = unit or span
+    return (f"{len(values)}: {show(nearest_rank(values, 50))}/{show(nearest_rank(values, 90))}"
+            f"/{show(max(values))}")
 
 
 def span(secs: float) -> str:
@@ -237,6 +253,51 @@ def change_groups(changes: dict[int, set[str]]) -> dict[int, int]:
 
 
 @dataclass
+class Account:
+    """What an attempt's account says of its derive runs (start, seconds) and its judgement."""
+    derives: list[tuple[int, float]]
+    judged: bool
+
+
+def parse_account(text: str) -> Account:
+    derives: list[tuple[int, float]] = []
+    judged = False
+    start = None
+    deriving = False
+    for raw in text.split("\n"):
+        line = raw[len(ACCOUNT_LINE):] if raw.startswith(ACCOUNT_LINE) else raw
+        if line.startswith("land: derive:"):
+            deriving, start = True, None
+        elif line.startswith("land: judged by the pre-push hook"):
+            judged = True
+        elif deriving:
+            job = ACCOUNT_JOB.search(line)
+            if start is None and job:
+                start = int(datetime.strptime(job.group(1), "%Y%m%dT%H%M%SZ")
+                            .replace(tzinfo=timezone.utc).timestamp())
+            done = ACCOUNT_DERIVED.match(line)
+            if done and start is not None:
+                derives.append((start, float(done.group(1))))
+                deriving = False
+    return Account(derives, judged)
+
+
+def account_phases(at: int, pick: int, seqs: list[int],
+                   accounts: dict[int, Account]) -> tuple[float, float, float, list[float]] | None:
+    """(merge, derive, judge+push, each item's derive) of a landing from its items' accounts, or
+    None when one is missing or none ran a derive, so that the judgement's start is not known."""
+    if any(accounts.get(s) is None for s in seqs):
+        return None
+    runs = [d for s in seqs for d in accounts[s].derives]
+    if not runs or not accounts[seqs[-1]].judged:
+        return None
+    derive = sum(secs for _, secs in runs)
+    judge = at - max(start + secs for start, secs in runs)
+    per_item = [sum(secs for _, secs in accounts[s].derives) for s in seqs]
+    return at - pick - derive - judge, derive, judge, per_item
+
+
+@dataclass
 class Landing:
     at: int
     pick: int
@@ -272,8 +333,13 @@ class Window:
     author: list[float] = field(default_factory=list)
     wait: list[float] = field(default_factory=list)
     merge: list[float] = field(default_factory=list)
+    derive: list[float] = field(default_factory=list)
+    derive_item: list[float] = field(default_factory=list)
     judge: list[float] = field(default_factory=list)
+    merge_inferred: list[float] = field(default_factory=list)
+    judge_inferred: list[float] = field(default_factory=list)
     attempt: list[float] = field(default_factory=list)
+    batch_items: list[float] = field(default_factory=list)
     total: list[float] = field(default_factory=list)
     resubmits: list[float] = field(default_factory=list)
     returns: dict[str, int] = field(default_factory=lambda: {c: 0 for c in CAUSE_ORDER})
@@ -287,7 +353,8 @@ class Window:
 
 def tally(events: list[Event], items: dict[int, dict], committed: dict[int, int],
           integrator: dict[int, list[tuple[int, str]]], changes: dict[int, set[str]],
-          start: int, end: int, cuts: list[int]) -> list[Window]:
+          start: int, end: int, cuts: list[int],
+          accounts: dict[int, Account] | None = None) -> list[Window]:
     """The windows [start, cut1), [cut1, cut2), ..., [cutN, end) and what fell in each."""
     bounds = [start, *cuts, end]
     windows = [Window(bounds[i], bounds[i + 1]) for i in range(len(bounds) - 1)]
@@ -302,11 +369,20 @@ def tally(events: list[Event], items: dict[int, dict], committed: dict[int, int]
         w = windows[window_of(b.at, cuts)]
         w.landed_batches += 1
         w.landed_items += len(b.seqs)
+        w.batch_items.append(len(b.seqs))
         w.attempt.append(b.at - b.pick)
-        if b.integrator:
+        read = account_phases(b.at, b.pick, b.seqs, accounts or {})
+        if read:
+            merge, derive, judge, per_item = read
+            w.merge.append(merge)
+            w.derive.append(derive)
+            w.judge.append(judge)
+            w.derive_item.extend(per_item)
+        elif b.integrator:
             last = b.integrator[-1][0]
-            w.merge.append(last - b.pick)
-            w.judge.append(b.at - last)
+            w.merge_inferred.append(last - b.pick)
+            w.judge_inferred.append(b.at - last)
+        if b.integrator:
             w.derive_commits += sum(1 for _, s in b.integrator if not s.startswith("Merge "))
         else:
             w.fast_forwards += 1
@@ -339,11 +415,18 @@ def render(windows: list[Window], ref: str) -> list[str]:
         ("window (UTC)", [f"{stamp(w.start)} .. {stamp(w.end)}" for w in windows]),
         ("landings (batches/items)", [f"{w.landed_batches}/{w.landed_items}" for w in windows]),
         ("landings per hour", [f"{w.landed_batches / hours(w):.2f}" for w in windows]),
+        ("items per batch mean/max",
+         [f"{sum(w.batch_items) / len(w.batch_items):.2f}/{max(w.batch_items)}"
+          if w.batch_items else "-" for w in windows]),
         ("queue length max/mean", [f"{w.queue_max}/{w.queue_mean:.2f}" for w in windows]),
         ("(a) author latency", [summary(w.author) for w in windows]),
         ("(b) queue wait", [summary(w.wait) for w in windows]),
-        ("(c) merge+derive", [summary(w.merge) for w in windows]),
+        ("(c) merge", [summary(w.merge) for w in windows]),
+        ("(c) derive", [summary(w.derive) for w in windows]),
+        ("    derive per item", [summary(w.derive_item) for w in windows]),
         ("(d) judge+push", [summary(w.judge) for w in windows]),
+        ("(c) merge+derive, inferred", [summary(w.merge_inferred) for w in windows]),
+        ("(d) judge+push, inferred", [summary(w.judge_inferred) for w in windows]),
         ("    attempt (pick..land)", [summary(w.attempt) for w in windows]),
         ("(e) total (submit..land)", [summary(w.total) for w in windows]),
         ("(e) p90 within 5 minutes",
@@ -351,7 +434,7 @@ def render(windows: list[Window], ref: str) -> list[str]:
           for w in windows]),
         ("(f) returns", [str(sum(w.returns.values())) for w in windows]),
         *[(f"    {c}", [str(w.returns[c]) for w in windows]) for c in CAUSE_ORDER],
-        ("(g) re-submits per change", [summary(w.resubmits) for w in windows]),
+        ("(g) re-submits per change", [summary(w.resubmits, str) for w in windows]),
         ("derive commits/fast-forwards",
          [f"{w.derive_commits}/{w.fast_forwards}" for w in windows]),
     ]
@@ -511,6 +594,49 @@ def read_commits(root: Path, items: dict[int, dict]) -> tuple[
     return committed, changes, integrator
 
 
+def integrator_ids(items: dict[int, dict]) -> list[str]:
+    """The integrators' ids the returns' reports name, the newest first."""
+    seen: list[tuple[int, str]] = []
+    for item in items.values():
+        ret = item.get("return", {})
+        m = REPORT_ID.match(str(ret.get("report", "")))
+        if m:
+            seen.append((int(ret.get("at", 0)), m.group(1)))
+    out: list[str] = []
+    for _, mid in sorted(seen, reverse=True):
+        if mid not in out:
+            out.append(mid)
+    return out
+
+
+def read_accounts(root: Path, items: dict[int, dict], landed: list[int]) -> dict[int, Account]:
+    """The account of each landed item's last attempt, where the integrator's machine answers."""
+    ids = integrator_ids(items)
+
+    def read(report: str) -> str | None:
+        try:
+            r = subprocess.run(["bx-fleet", "land", "account", "read", "--repo", str(root),
+                                "--lines", "4000", report], capture_output=True, text=True,
+                               timeout=120)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        return r.stdout if r.returncode == 0 else None
+
+    def one(seq: int) -> tuple[int, Account | None]:
+        stem = f"{seq:010d}-{items[seq].get('id', '')}"
+        for mid in ids:
+            text, n = None, 1
+            while (found := read(f"{mid}:{stem}/attempt-{n}.log")) is not None:
+                text, n = found, n + 1
+            if text is not None:
+                return seq, parse_account(text)
+        return seq, None
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        got = dict(pool.map(one, landed))
+    return {s: a for s, a in got.items() if a is not None}
+
+
 def point(root: Path, text: str, items: dict[int, dict]) -> int:
     """A time, or the time of the first landing whose candidate holds the commit `text` names."""
     if re.fullmatch(r"\d{9,}", text):
@@ -550,8 +676,12 @@ def flow(root: Path, args) -> int:
     cuts = sorted(point(root, s, items) for s in args.split)
     if any(not start < c < end for c in cuts):
         raise ReadError("a --split falls outside --since .. --until")
+    landed = sorted(s for s, i in items.items() if start <= i.get("land", {}).get("at", -1) < end)
+    accounts = {} if args.no_accounts else read_accounts(root, items, landed)
     print("\n".join(render(tally(events, items, committed, integrator, changes, start, end,
-                                 cuts), args.log)))
+                                 cuts, accounts), args.log)))
+    print(f"  accounts read for {len(accounts)} of {len(landed)} landed item(s); a landing missing "
+          f"one is read from the integrator's commits (the inferred rows)")
     return 0
 
 
@@ -733,7 +863,8 @@ def selftest() -> int:
            (1, 1.0))
 
     a, b = tally(events, items, committed, integrator, changes, 900, 2101, [1650])
-    expect("a landing's batch phases", (a.merge, a.judge, a.attempt), ([450], [150], [600]))
+    expect("a landing's batch phases, inferred from the integrator's commits",
+           (a.merge_inferred, a.judge_inferred, a.attempt), ([450], [150], [600]))
     expect("a landing's item phases", (sorted(a.author), sorted(a.wait), sorted(a.total)),
            ([50, 60], [0, 100], [600, 700]))
     expect("a derive commit is counted", (a.derive_commits, a.fast_forwards), (1, 0))
@@ -759,6 +890,41 @@ def selftest() -> int:
     expect("another file's lines open no section",
            section_seconds("+1.0|other/pre-commit|4| x", "pre-push", table, 2.0), [])
 
+    account = "\n".join([
+        "land: the attempt's account, from pc4: m1:0000000008-aaaaaaaaaaaa/attempt-1.log",
+        "land: | Merge made by the 'ort' strategy.",
+        "land: | land: derive: bx --actions -- abi-file file-round",
+        "land: | bx: job 19700101T000700Z-worktree-e6cc91 (bx --wait follows it)",
+        "land: | bx: actions: hkl001: 1/1 unit(s) measured in 75.0s",
+        "land: | [pass 0] abi-file on hkl001, 58.8s",
+        "land: | actions: 2 unit(s): 2 pass, 0 fail, 0 not measured, 0 skipped; exit 0; 100.0s",
+        "land: | land: judged by the pre-push hook for the line k8 k8 refs/heads/main b0",
+    ])
+    read = parse_account(account)
+    expect("an account's derive run and judgement", (read.derives, read.judged),
+           ([(420, 100.0)], True))
+    expect("an account with no derive run", parse_account("land: | Merge made").derives, [])
+    first = Account([(1100, 50.0)], False)
+    phases = account_phases(1600, 1000, [7, 8], {7: first, 8: read})
+    # Derives of 50s and 100s, the later ending at 1150: judge+push 450s, merge 600 - 150 - 450.
+    expect("a landing's phases from its items' accounts", phases, (0.0, 150.0, 450.0,
+                                                                   [50.0, 100.0]))
+    expect("a landing missing an item's account is not read from accounts",
+           account_phases(1600, 1000, [7, 8], {8: read}), None)
+    expect("a landing whose last account holds no judgement is not read from accounts",
+           account_phases(1600, 1000, [8, 7], {7: first, 8: read}), None)
+    accounts = {7: Account([(1100, 50.0)], False), 8: Account([(1300, 100.0)], True)}
+    c, _ = tally(events, items, committed, integrator, changes, 900, 2101, [1650], accounts)
+    expect("an accounted landing's phases replace the inference",
+           (c.merge, c.derive, c.derive_item, c.judge, c.merge_inferred),
+           ([250.0], [150.0], [50.0, 100.0], [200.0], []))
+    expect("items per batch", (a.batch_items, b.batch_items), ([2], [1]))
+    expect("a count is printed as one", summary([0, 1, 10], str), "3: 1/10/10")
+    expect("the integrators, the newest first",
+           integrator_ids({1: {"return": {"report": "ma:1/attempt-1.log", "at": 5}},
+                           2: {"return": {"report": "mb:2/attempt-2.log", "at": 9}},
+                           3: {"return": {"report": "ma:3/attempt-1.log", "at": 2}}}), ["mb", "ma"])
+
     failed = arms.count(False)
     print(f"land-flow-stats selftest: {len(arms) - failed}/{len(arms)} arm(s) pass")
     return 1 if failed else 0
@@ -774,6 +940,7 @@ def main(argv: list[str]) -> int:
     f.add_argument("--since")
     f.add_argument("--until")
     f.add_argument("--split", action="append", default=[])
+    f.add_argument("--no-accounts", action="store_true")
     h = sub.add_parser("hooks")
     h.add_argument("--commit", required=True)
     h.add_argument("--tree")
