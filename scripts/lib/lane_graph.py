@@ -64,6 +64,8 @@ directory is the tracked manifest of that name the workspace's members, its path
     scan_of(tree, path) -> RustScan                `rust_scan` of a commit's blob, made once and
                                                    kept in the store
     scan_known(tree, path) -> bool                 whether `scan_of` would read it, not make it
+    reads_alike(old, new, path, viewed) -> bool    whether `test_free` reads a source of two
+                                                   trees alike
     know_scan(tree, path, scan)                    holds a scan another process made
     shape(tree) -> str                             a name for a commit's paths, which two commits
                                                    with the same paths share
@@ -1176,6 +1178,17 @@ def test_free(tree, spaces: dict[str, Workspace], builds: dict[str, set[str]],
                     views[p] = TEST_FREE + free
     return dropped, views
 
+def reads_alike(old, new, path: str, viewed: bool) -> bool:
+    """Whether `test_free` reads the Rust source `path` of two trees that are commits, with the
+    same paths and graph, alike: it reads a source only through its scan, and of `free` only
+    whether there is one, but for a source it lists with a view (`viewed`, at `old`), whose view
+    is `free` itself."""
+    was, now = _scan_of(old, path), _scan_of(new, path)
+    if was._replace(free=None) != now._replace(free=None):
+        return False
+    return was.free == now.free if viewed else (was.free is None) == (now.free is None)
+
+
 def owners(spaces: dict[str, Workspace], path: str) -> list[tuple[str, str]]:
     """The local packages a tracked path belongs to: the deepest package directory holding it, in
     every workspace that has that package; a path in a submodule belongs to the packages there."""
@@ -1427,6 +1440,24 @@ def selftest() -> int:
         # Red if a scan the store holds is not known, or one it does not hold is.
         expect("a scan in the store is known; one nowhere is not",
                scan_known(tree, "src/lib.rs") and not scan_known(tree, "src/none.rs"))
+        body = "mod kept;\n#[cfg(test)]\nmod t {\n    fn t() {}\n}\n"
+        alike = fx.commit({"src/a.rs": body, "src/b.rs": "fn f() {}\n"})
+        commits = {name: GitTree(fx.root, fx.commit(change, None)) for name, change in (
+            ("body", {"src/a.rs": body.replace("fn t() {}", "fn t() { f(); }")}),
+            ("kept line", {"src/a.rs": "fn g() {}\n" + body}),
+            ("mod", {"src/a.rs": "mod other;\n" + body}),
+            ("string", {"src/b.rs": 'fn f() { g("x"); }\n'}),
+            ("plain", {"src/b.rs": "fn f() { g(); }\n"}),
+            ("test item", {"src/b.rs": "fn f() {}\n#[cfg(test)]\nmod t {}\n"}))}
+        first = GitTree(fx.root, alike)
+        # Red if a test body or a kept line reads apart where no view lists the source, a kept line
+        # reads alike where a view does, or a new module, string or test item reads alike.
+        alikes = [reads_alike(first, commits[name], path, viewed) for name, path, viewed in (
+            ("body", "src/a.rs", False), ("body", "src/a.rs", True), ("kept line", "src/a.rs", False),
+            ("kept line", "src/a.rs", True), ("mod", "src/a.rs", False), ("string", "src/b.rs", False),
+            ("plain", "src/b.rs", True), ("test item", "src/b.rs", False))]
+        expect("a source reads alike where its scan does, and its free text where viewed",
+               alikes == [True, True, True, False, False, False, True, False], alikes)
         SCAN_STORE = None
         _SCANS.clear()
         other = rust_scan("mod elsewhere;\n")

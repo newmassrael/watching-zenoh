@@ -1992,7 +1992,7 @@ def _make_all(ctx: Ctx, wanted: list[tuple[str, str | None]], jobs: int | None =
     if jobs < 2 or "fork" not in multiprocessing.get_all_start_methods():
         started = time.monotonic()
         made = [_timed(ctx, lane, part, 0)[0] for lane, part in wanted]
-        SPENT["analysing"] += time.monotonic() - started
+        _spent_making(len(wanted), started)
         return made
     _prescan(ctx, jobs)
     started = time.monotonic()
@@ -2007,8 +2007,16 @@ def _make_all(ctx: Ctx, wanted: list[tuple[str, str | None]], jobs: int | None =
         out[i] = None if fields is None else Analysis(*fields)
         _note(wanted[i], seconds, pid)
     made = [out[i] if i in out else _timed(ctx, *wanted[i], 0)[0] for i in range(len(wanted))]
-    SPENT["analysing"] += time.monotonic() - started
+    _spent_making(len(wanted), started)
     return made
+
+
+def _spent_making(made: int, started: float) -> None:
+    if not made:
+        return
+    seconds = time.monotonic() - started
+    SPENT["analysing"] += seconds
+    MAKES.append((made, seconds))
 
 
 def _rust_sources(ctx: Ctx) -> list[str]:
@@ -2096,6 +2104,8 @@ MADE_BY: dict[int, int] = {}
 SLOWEST: list[tuple[float, str]] = []
 #: The workers of each pool `_forked` started, and the wall seconds of each phase of making.
 POOLS: list[int] = []
+#: Each `_make_all`'s analyses and wall seconds, in order.
+MAKES: list[tuple[int, float]] = []
 SPENT = dict.fromkeys(("listing", "scanning", "analysing"), 0.0)
 
 
@@ -2181,7 +2191,23 @@ def _carried(root: Path, then: str | None, now: str, a: Analysis) -> bool:
     if then == now:
         return True
     d = delta(root, then, now)
-    return d is not None and not d.wide and d.paths.isdisjoint(a.reads)
+    if d is None or d.wide:
+        return False
+    # A Rust source of a package the lane builds is read through its scan alone (`test_free`):
+    # one whose scan reads alike leaves the analysis as it was, as a line of a test body does.
+    return all(p.endswith(".rs") and p not in a.scripts
+               and lane_graph.reads_alike(_tree(root, then), _tree(root, now), p, p in a.views)
+               for p in d.paths & a.reads)
+
+
+_TREES: dict[tuple[str, str], GitTree] = {}
+
+
+def _tree(root: Path, commit: str) -> GitTree:
+    key = (str(root), commit)
+    if key not in _TREES:
+        _TREES[key] = GitTree(root, commit)
+    return _TREES[key]
 
 
 #: Where the reader's version is kept with the size and modification time of each file it was
@@ -2345,7 +2371,8 @@ def report() -> str:
                f"{' '.join(str(n) for n in POOLS) or '-'}; slowest "
                f"{', '.join(f'{name} {seconds:.1f} s' for seconds, name in SLOWEST)}; seconds listing parts "
                f"{SPENT['listing']:.1f}, scanning {COUNTS['scanned']} Rust source(s) {SPENT['scanning']:.1f}, "
-               f"analysing {SPENT['analysing']:.1f}" if MADE_BY else ""))
+               f"analysing {SPENT['analysing']:.1f} "
+               f"({', '.join(f'{n} in {seconds:.1f}' for n, seconds in MAKES)})" if MADE_BY else ""))
 
 
 def _analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
@@ -2734,6 +2761,26 @@ def lanes(root: Path, rev: str, *, tables: dict | None = None, decls_from: str |
     would run the whole lane. A tree only compared with it (a base) was planned by its own
     script, so a lane that script does not part (`own_parting`) is one unit there, the bare lane
     id, and every part of it at the judged tree differs from it."""
+    ctx, units = _planned(root, rev, tables=tables, decls_from=decls_from, judged=judged)
+    analyse_all(ctx, [_split_id(u["name"]) for u in units])
+    out: list[dict] = []
+    for u in units:
+        lane, part = _split_id(u["name"])
+        out.append({
+            "id": u["name"],
+            "lane": lane,
+            "part": part,
+            "class": ctx.decls[lane].cls,
+            "tier": ctx.decls[lane].tier,
+            "opaque": bool(analyse(ctx, lane, part).opaque),
+            "unit": u,
+        })
+    return out
+
+
+def _planned(root: Path, rev: str, *, tables: dict | None = None, decls_from: str | None = None,
+             judged: bool = True) -> tuple[Ctx, list[dict]]:
+    """The context of rev and the planner's units there, which `lanes` analyses (see it)."""
     ctx = context(root, rev, decls_from=decls_from)
     tables = tables if tables is not None else {}
     parted = tables.get("parted")
@@ -2776,21 +2823,7 @@ def lanes(root: Path, rev: str, *, tables: dict | None = None, decls_from: str |
         raise DigestError(f"lane(s) with no readable entry in {lane_decl.DECL_PATH}: {', '.join(undeclared)}")
     # Neither tree declares these, so the lane set of `decls_from` (whose own read refuses an
     # undeclared lane) holds none of them, and no comparison with it asks about them.
-    units = [u for u in units if _split_id(u["name"])[0] in ctx.decls]
-    analyse_all(ctx, [_split_id(u["name"]) for u in units])
-    out: list[dict] = []
-    for u in units:
-        lane, part = _split_id(u["name"])
-        out.append({
-            "id": u["name"],
-            "lane": lane,
-            "part": part,
-            "class": ctx.decls[lane].cls,
-            "tier": ctx.decls[lane].tier,
-            "opaque": bool(analyse(ctx, lane, part).opaque),
-            "unit": u,
-        })
-    return out
+    return ctx, [u for u in units if _split_id(u["name"])[0] in ctx.decls]
 
 
 #: Where the parts each lister of a parted lane printed at a tree are kept between runs; None
@@ -3962,6 +3995,19 @@ def selftest() -> int:
         expect("analyses made by workers are the ones made in this process, and a failing one is none",
                pooled == alone and pooled[-1] is None and any(a is not None for a in pooled),
                (pooled, alone))
+        # Red if an analysis is carried to a commit where it is not the analysis made there: each
+        # step of revs3 changes one Rust source, a test body, a test module or a kept line.
+        stood = []
+        for then, now in zip(revs3, revs3[1:]):
+            for lane in ("C", "W"):
+                was = _analyse(context(fx3.root, then), lane)
+                if _carried(fx3.root, then, now, was):
+                    stood.append((now, lane))
+                    expect(f"an analysis carried to {now[:8]} is the one made there ({lane})",
+                           _analyse(context(fx3.root, now), lane) == was)
+        # Red if no change of a Rust source leaves an analysis standing, so the case above holds
+        # nothing.
+        expect("a change of a test body carries the analyses of the lanes that build it", bool(stood), stood)
         sources3 = _rust_sources(ctx3)
         lane_graph._SCANS.clear()
         _prescan(ctx3, 2, floor=1)
@@ -4009,6 +4055,17 @@ def selftest() -> int:
         # Red if the commit a plan writes holds its time, so the next plan finds no stored analysis.
         expect("the same change on the same commit is the same commit",
                diff_commit(fx3.root, revs3[0], revs3[0], revs3[1]) == diff_commit(fx3.root, revs3[0], revs3[0], revs3[1]))
+        with tempfile.TemporaryDirectory(prefix="wz-lane-digest-refused-") as store:
+            refused = [subprocess.run([sys.executable, str(_SELF), "--root", str(fx3.root), "--rev", revs3[0],
+                                       "--plan-for-diff", change], capture_output=True, text=True, check=False,
+                                      env=dict(os.environ, WZ_ARTIFACT_ROOT=store))
+                       for change in (f"{revs3[1]}..{revs3[0]}", f"{revs3[0]}..{revs3[0]}")]
+        # Red if a change that does not apply, or no change, exits 0 or prints a unit: an empty plan
+        # reads as "nothing moved", which is the one answer a selector must never give by mistake.
+        expect("a plan of a change that does not apply, or of none, fails and says why",
+               [(done.returncode, done.stdout) for done in refused] == [(2, ""), (2, "")]
+               and "does not apply" in refused[0].stderr and "no change" in refused[1].stderr,
+               [(done.returncode, done.stdout, done.stderr[-400:]) for done in refused])
         # Red if the store is keyed by how the reader was started or by the process's hash seed,
         # or a plan run again in a new process analyses again: the second run loads this file
         # through `runpy`, as a profiler does, under another seed.
@@ -4104,7 +4161,14 @@ def check(root: Path) -> int:
         return 1
     failed = 0
     opaque: list[str] = []
-    analyse_all(ctx, [(lane, None) for lane in ctx.dispatch])
+    # The selection guard plans a change of HEAD, which reads HEAD's units: made with the lanes in
+    # one pool, the parts are there to carry to the changed tree, which then makes only the
+    # analyses that read what the change touched.
+    try:
+        units = [_split_id(u["name"]) for u in _planned(root, "HEAD")[1]]
+    except (DigestError, lane_graph.GraphError, GitError):
+        units = []  # the guard's own plan says why
+    analyse_all(ctx, [(lane, None) for lane in ctx.dispatch] + units)
     for lane in ctx.dispatch:
         try:
             rec = record(root, "HEAD", lane, env_reader=fixed)
