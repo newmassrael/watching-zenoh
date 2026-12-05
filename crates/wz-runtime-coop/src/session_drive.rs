@@ -1901,6 +1901,15 @@ pub trait PendingDial<
     /// The link, once its connection is made; the refusal, once the other end or the stack has
     /// refused it; `None` while it is still being made, and after it has answered.
     fn poll(&mut self) -> Option<Result<OpenedLink<P, N>, LinkOpenError>>;
+
+    /// Whether the dial's answer is handed in between the session's steps, on the thread that
+    /// steps it (a program's transport bound to its drive thread): the step after the answer is
+    /// the first that can read it, so each step asks the dial, as it asks a port whose open is
+    /// under way. `false`, the default, for a dial the stack gives no word of, which is asked
+    /// at the pace of a dial under way (`faces::DIAL_LOOK_MS`).
+    fn answered_between_steps(&self) -> bool {
+        false
+    }
 }
 
 /// A dial whose link was made by the time it was begun: what a stack whose dials do not wait

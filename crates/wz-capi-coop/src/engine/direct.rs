@@ -5161,7 +5161,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     half,
                 },
             );
-            self.after_look(face, looked)
+            let between = half
+                .transport
+                .links
+                .dial_answered_between_steps(&session.faces, face.at())
+                .then_some(now_us);
+            self.after_look(face, looked, between)
                 .map_err(|why| dial_refusal(why, partial))?;
             partial
         };
@@ -8119,7 +8124,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         half,
                     },
                 );
-                self.after_look(face, looked)
+                let between = half
+                    .transport
+                    .links
+                    .dial_answered_between_steps(&session.faces, face.at())
+                    .then_some(now_us);
+                self.after_look(face, looked, between)
             } else {
                 Ok(())
             };
@@ -8779,15 +8789,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// What a look at the face's life answered (`SessionState::look`): its next look armed at the
-    /// wake the answer named, or, where the look ended the session, `Err` with why the last
-    /// endpoint came to no link, the face's life due no more.
+    /// wake the answer named, or at `between` where a dial under way is answered between two
+    /// steps, or, where the look ended the session, `Err` with why the last endpoint came to no
+    /// link, the face's life due no more.
     fn after_look(
         &self,
         face: &DirectFace<L, C, Abi>,
         looked: Result<Option<u64>, SessionEndedBy>,
+        between: Option<u64>,
     ) -> Result<(), OpenError> {
         match looked {
             Ok(wake_us) => {
+                // A dial the program answers between two steps is asked again by the next step:
+                // the life's next look at a dial under way is paced for a stack that gives no
+                // word of it, and a step before that look would read the program's answer not
+                // at all.
+                let wake_us = between.or(wake_us);
                 self.arm_life(face, wake_us.unwrap_or(u64::MAX));
                 Ok(())
             }
