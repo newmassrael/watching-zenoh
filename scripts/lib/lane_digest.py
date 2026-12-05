@@ -590,6 +590,7 @@ def parse_shell(text: str) -> ShellDefs:
     return ShellDefs(funcs, runci_plan.DISPATCH.sub("", "".join(top)))
 
 
+@functools.lru_cache(maxsize=None)
 def executed(text: str) -> str:
     """The lines of a shell or python text that are not whole-line comments: a path or a call named
     only in a comment runs nothing. A continuation is joined first, as the shell joins it."""
@@ -597,11 +598,12 @@ def executed(text: str) -> str:
     return "\n".join(line for line in joined.splitlines() if not line.lstrip().startswith("#"))
 
 
-def spelled(text: str) -> set[str]:
+@functools.lru_cache(maxsize=None)
+def spelled(text: str) -> frozenset[str]:
     """The names a shell text spells: each identifier, and each word a function name may be
     (`_HEADER` takes `:`, `.` and `-` in one), so a call of `a-b` names `a-b` and not only `a`."""
     body = executed(text)
-    return set(_WORD.findall(body)) | set(_FUNCTION_WORD.findall(body))
+    return frozenset(_WORD.findall(body)) | frozenset(_FUNCTION_WORD.findall(body))
 
 
 def function_closure(funcs: dict[str, str], seeds: set[str]) -> list[str]:
@@ -839,6 +841,7 @@ def _is_main_guard(stmt: ast.stmt) -> bool:
 _INERT_BUILDERS = frozenset({"dict", "frozenset", "list", "set", "tuple"})
 
 
+@functools.lru_cache(maxsize=None)
 def _inert_bindings(module: ast.Module) -> dict[str, list[ast.stmt]]:
     """The module's top-level assignments of an inert value to plain names, by the names they bind.
 
@@ -968,6 +971,33 @@ def _lib_reached(module: ast.Module, used: frozenset[str], lines: list[str]) -> 
     return out
 
 
+class _PyText(NamedTuple):
+    """What `python_refs` reads of a python text whatever its call sites and importers reach."""
+
+    module: ast.Module
+    lines: list[str]
+    #: `_module_constants`
+    consts: dict[str, str]
+    #: the ids of the docstrings and bare string statements, which name nothing
+    bare: frozenset[int]
+    #: every node, in `ast.walk` order
+    nodes: list[ast.AST]
+
+
+@functools.lru_cache(maxsize=None)
+def _py_text(text: str) -> _PyText | None:
+    """The parse of a python text and what of it no call site changes, once per text; None when
+    it does not parse."""
+    try:
+        module = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return None
+    nodes = list(ast.walk(module))
+    bare = frozenset(id(n.value) for n in nodes if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)
+                     and isinstance(n.value.value, str))
+    return _PyText(module, text.splitlines(), _module_constants(module), bare, nodes)
+
+
 @functools.lru_cache(maxsize=None)
 def python_refs(text: str, given: frozenset[str] | None = None,
                 used: frozenset[str] | None = None) -> PyRefs | None:
@@ -978,19 +1008,16 @@ def python_refs(text: str, given: frozenset[str] | None = None,
     `used`, the text is a module imported and not run, and its importers use these of its
     top-level names: only the code importing it reaches (`_lib_reached`), or the whole text when
     that cannot be read off it (`given` is then not read)."""
-    try:
-        module = ast.parse(text)
-    except (SyntaxError, ValueError):
+    parsed = _py_text(text)
+    if parsed is None:
         return None
-    lines = text.splitlines()
+    module, lines, consts, bare = parsed.module, parsed.lines, parsed.consts, parsed.bare
     reached = None
     if used is not None:
         reached = _lib_reached(module, used, lines)
     elif given is not None:
         opts = py_options(text)
         reached = _py_reached(module, opts, given) if opts is not None else None
-    consts = _module_constants(module)
-    bare: set[int] = set()
     consumed: set[int] = set()
     imports: list[str] = []
     found: list[tuple[str, bool]] = []
@@ -999,9 +1026,6 @@ def python_refs(text: str, given: frozenset[str] | None = None,
     # The names an import binds to a module, and what of each module the code uses.
     bound: dict[str, set[str]] = {}
     uses: dict[str, set[str] | None] = {}
-    for node in ast.walk(module):
-        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
-            bare.add(id(node.value))
 
     def runs(node: ast.AST) -> bool:
         n = getattr(node, "lineno", 0)
@@ -1014,7 +1038,7 @@ def python_refs(text: str, given: frozenset[str] | None = None,
         else:
             before.update(names)
 
-    nodes = list(ast.walk(module)) if reached is None else reached
+    nodes = parsed.nodes if reached is None else reached
     for node in nodes:
         if isinstance(node, (ast.List, ast.Tuple)):
             words = [e.value for e in node.elts if isinstance(e, ast.Constant) and isinstance(e.value, str)]
@@ -1288,8 +1312,25 @@ def call_modes(text: str, path: str, opts: PyOptions | None) -> frozenset[str] |
     return frozenset(given) if found else None
 
 
+#: `names_in` of a tree that is a commit, by the tree, its directory set and the arguments.
+_NAMED: dict[tuple, Named] = {}
+
+
 def names_in(text: str, base: str, tree, dirs: set[str], kind: str,
              given: frozenset[str] | None = None, used: frozenset[str] | None = None) -> Named:
+    """What a text names, relative to the root or to `base`, the directory of its file (see
+    `_names_in`), once per tree that is a commit: the lanes of a tree read the same texts."""
+    commit = getattr(tree, "commit", None)
+    if commit is None:
+        return _names_in(text, base, tree, dirs, kind, given, used)
+    key = (commit, id(dirs), text, base, kind, given, used)
+    if key not in _NAMED:
+        _NAMED[key] = _names_in(text, base, tree, dirs, kind, given, used)
+    return _NAMED[key]
+
+
+def _names_in(text: str, base: str, tree, dirs: set[str], kind: str,
+              given: frozenset[str] | None = None, used: frozenset[str] | None = None) -> Named:
     """What a text names, relative to the root or to `base`, the directory of its file.
 
     `kind` "shell": every script it names runs (`bash x.sh`, `source x.sh`, `python3 x.py`) and every
@@ -1427,6 +1468,12 @@ def _constant_words(body: str) -> dict[str, list[str]]:
 
 
 def cargo_calls(text: str) -> list[Call]:
+    """Every cargo call of an executed shell text (see `_cargo_calls`)."""
+    return list(_cargo_calls(text))
+
+
+@functools.lru_cache(maxsize=None)
+def _cargo_calls(text: str) -> tuple[Call, ...]:
     """Every cargo call of an executed shell text (see `Call`). A selector that is the variable
     of a `for` over literal words (`for crate in a b; do ... -p "$crate"`) names every word of
     every such `for` since the variable was last bound another way (a `read`, a `local`, an
@@ -1502,7 +1549,7 @@ def cargo_calls(text: str) -> list[Call]:
             if quoted and not packages and manifest is None:
                 continue
             out.append(Call(m.group(1), tuple(packages), manifest, whole, cwd, bad))
-    return out
+    return tuple(out)
 
 
 # -- one tree's context --------------------------------------------------------------------------

@@ -195,10 +195,20 @@ class GitTree(_Tree):
             _BLOBS[entry.oid] = _cat_file(self.root).read(entry.oid)
         return _BLOBS[entry.oid]
 
+    def text(self, path: str) -> str | None:
+        entry = self.entries.get(path)
+        if entry is None or entry.kind != "blob":
+            return None
+        if entry.oid not in _TEXTS:
+            _TEXTS[entry.oid] = (self.read(path) or b"").decode("utf-8", "replace")
+        return _TEXTS[entry.oid]
+
 
 #: Blobs by object id. An id names its content, so two trees, or two repositories, that hold one
 #: id hold the same bytes, and one read serves both.
 _BLOBS: dict[str, bytes] = {}
+#: Their texts, decoded once: a reader that keys its own work by a text finds the same string.
+_TEXTS: dict[str, str] = {}
 
 
 class _CatFile:
