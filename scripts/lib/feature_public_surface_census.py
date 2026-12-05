@@ -491,7 +491,11 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "and `an_open_whose_clock_bound_is_refused_opens_nothing` run; `gossip` gates `GossipAsk`, "
         "the policy the session gossips under, which the pico ABI's open resolves from the "
         "config's document and hands the engine, and which the crate's own `tests::gossip` and "
-        "the pico ABI's `coop_gossip_mesh` run between peers that each dial a third",
+        "the pico ABI's `coop_gossip_mesh` run between peers that each dial a third; "
+        "`routing-namespace` gates `SessionNamespace`, the routing namespace "
+        "`CoopConfig::namespace` opens a session under (an empty enum of the same name without "
+        "it, so the config names the field in either build), which the crate's own "
+        "`tests::namespace` runs over the simulated world",
         frozenset(
             {
                 "advanced-cache",
@@ -507,6 +511,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "queryable",
                 "raweth",
                 "resource-snapshot",
+                "routing-namespace",
                 "runtime-plan",
                 "scout",
                 "scout-datagram",

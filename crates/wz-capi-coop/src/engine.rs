@@ -631,6 +631,16 @@ pub struct CoopConfig<E = Vec<String>> {
     /// snapshots and its queryables' replies alike: the dialect of the API the session is opened
     /// through, which the ABI states and no configuration moves.
     pub reply_keys: ReplyKeyDialect,
+    /// The routing namespace of the session (zenoh's `namespace`), which each of its links
+    /// carries from its making: what the session originates goes out under it and what a peer
+    /// sends outside it is dropped, the keys the program reads and writes left bare, as
+    /// upstream's `Namespace` and `ENamespace` decorate the session's face. `None` for a
+    /// session with none. A session that joins a group is refused one
+    /// ([`OpenError::GroupNamespace`]): a group's sends are not decorated. So is a session
+    /// handed key ids every node shares (`OpenError::NamespaceKeyIds`): no declaration puts a
+    /// dictionary's id under the namespace. Always `None` in a build without
+    /// `routing-namespace`, whose [`SessionNamespace`] has no value.
+    pub namespace: Option<SessionNamespace>,
     /// How the session gossips, as the ABI resolved its configuration's `scouting/gossip` keys
     /// (`GossipPolicy::resolve`): `None` for a session that does not, and for a client, which
     /// gossips with nobody whatever this says. Always `None` in a build without `gossip`,
@@ -667,6 +677,7 @@ impl CoopConfig {
             limits,
             initial_interest,
             reply_keys,
+            namespace,
             gossip,
         } = self;
         let config = CoopConfig {
@@ -695,6 +706,7 @@ impl CoopConfig {
             limits,
             initial_interest,
             reply_keys,
+            namespace,
             gossip,
         };
         (config, endpoints, listen)
@@ -800,6 +812,18 @@ pub type ClockMovesWord = Arc<dyn ClockMoves>;
 /// drop of a word, are not in the text.
 #[cfg(not(feature = "time-base"))]
 pub enum ClockMovesWord {}
+
+/// What [`CoopConfig::namespace`] holds: the prefix every key of the session goes out under
+/// (`routing-namespace`).
+#[cfg(feature = "routing-namespace")]
+pub type SessionNamespace = wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr;
+
+/// What [`CoopConfig::namespace`] holds in a build without `routing-namespace`: the session's
+/// keys go out as they are named, so the type has no value and the field is `None`, as
+/// [`ClockMovesWord`] is without `time-base`.
+#[cfg(not(feature = "routing-namespace"))]
+#[derive(Debug, Clone)]
+pub enum SessionNamespace {}
 
 /// What [`CoopConfig::node_clock`] holds: which roles of the node stamp, and the runtime limits
 /// its clock runs under (`node-clock`).
@@ -972,6 +996,18 @@ pub enum OpenError {
     /// was reserved, bound, joined or dialled.
     #[cfg(feature = "link-settings")]
     LinkSettings(wz_session_core::link_settings::LinkSettingsRefused),
+    /// A routing namespace on a session that joins a group ([`CoopConfig::namespace`]): the
+    /// engine decorates what its links send and not what its groups send, so it opens no session
+    /// whose group would carry its keys outside the namespace.
+    #[cfg(feature = "routing-namespace")]
+    GroupNamespace,
+    /// A routing namespace on a session handed key ids every node of the deployment shares
+    /// ([`OpenKeyIds`]). Upstream's decorator leaves a key named by an id as it is, since the
+    /// declaration that defined the id went out under the namespace; a dictionary's id is defined
+    /// by no declaration, so the session would send a key outside the namespace by its id and take
+    /// a peer's id of the dictionary for a key inside it.
+    #[cfg(all(feature = "routing-namespace", feature = "shared-key-ids"))]
+    NamespaceKeyIds,
 }
 
 /// Why the `key-wire-form` a session was opened under cannot be honoured.
@@ -1082,6 +1118,13 @@ impl OpenKeyIds {
             return Err(OpenError::KeyIdsOverLimit { stated, limit });
         }
         Ok(forms)
+    }
+
+    /// Whether the open hands the session a dictionary, which every link of it reads a peer's ids
+    /// in whatever the session's own key-wire form.
+    #[cfg(all(feature = "shared-key-ids", feature = "routing-namespace"))]
+    fn holds_dictionary(&self) -> bool {
+        self.at_open.ids.is_some()
     }
 
     /// Whether a session may open under `policy`'s key-wire form: only `declared`, which names a
@@ -4282,7 +4325,7 @@ impl LinkLeg<'_> {
         key: NamedKey<'_>,
     ) -> (Result<usize, FanoutError>, Option<Offered>) {
         use wz_session_core::session_actions::Unsent;
-        let msg = match self.owned_push(key) {
+        let msg = match self.owned_push(actions, key) {
             Ok(msg) => msg,
             Err(refused) => return (Err(refused), None),
         };
@@ -4299,10 +4342,16 @@ impl LinkLeg<'_> {
         }
     }
 
-    /// The owned Push of the put on `key`, the message a link that does not take the put from
-    /// its parts is sent. A build none of whose sends declines the parts links no owned builder,
-    /// and answers the refusal of a put no face could carry.
-    fn owned_push(&self, key: NamedKey<'_>) -> Result<NetworkMessage, FanoutError> {
+    /// The owned Push of the put on `key`, the message the link of `actions` is sent where it
+    /// does not take the put from its parts, under the session's routing namespace, which the
+    /// owned send does not apply (`SessionLinkActions::namespace_egress`). A build none of whose
+    /// sends declines the parts links no owned builder, and answers the refusal of a put no face
+    /// could carry.
+    fn owned_push<C: ClockSource + 'static, D: ?Sized + DynSink>(
+        &self,
+        actions: &LinkActions<C, D>,
+        key: NamedKey<'_>,
+    ) -> Result<NetworkMessage, FanoutError> {
         if !lent_push::LENT_PUBLICATION_MAY_DECLINE {
             return Err(FanoutError::ExceedsCapacity);
         }
@@ -4325,8 +4374,21 @@ impl LinkLeg<'_> {
                 push_build::build_push_del_aliased_with_meta(mapping_id, suffix, meta)
             }
         };
-        push.map(|push| NetworkMessage::Push(Box::new(push)))
-            .map_err(|_| FanoutError::ExceedsCapacity)
+        let msg = push
+            .map(|push| NetworkMessage::Push(Box::new(push)))
+            .map_err(|_| FanoutError::ExceedsCapacity)?;
+        // A key the namespace would take past the protocol's bound is a put no face could carry.
+        #[cfg(feature = "routing-namespace")]
+        let msg = {
+            let mut msg = msg;
+            actions
+                .namespace_egress(&mut msg)
+                .map_err(|_| FanoutError::ExceedsCapacity)?;
+            msg
+        };
+        #[cfg(not(feature = "routing-namespace"))]
+        let _ = actions;
+        Ok(msg)
     }
 
     /// Send the put over the link of `actions`, as `how` says it is sent
@@ -4389,7 +4451,7 @@ impl LinkLeg<'_> {
                 express,
                 priority,
             } = send;
-            self.owned_push(key).and_then(|push| {
+            self.owned_push(actions, key).and_then(|push| {
                 leg_outcome(actions.send_network_message_qos(push, reliable, express, priority))
             })
         };
@@ -7385,6 +7447,10 @@ struct LinkMaking<'a, Rec: 'static, Abi: EngineCallbacks> {
     /// is read gates nothing, so only its shared key ids read them.
     #[cfg(feature = "shared-key-ids")]
     limits: &'a SessionLimits,
+    /// The session's routing namespace, which each link's actions carry from its making
+    /// ([`CoopConfig::namespace`]).
+    #[cfg(feature = "routing-namespace")]
+    namespace: Option<&'a SessionNamespace>,
 }
 
 impl<Rec: 'static, Abi: EngineCallbacks> LinkMaking<'_, Rec, Abi> {
@@ -7401,6 +7467,12 @@ impl<Rec: 'static, Abi: EngineCallbacks> LinkMaking<'_, Rec, Abi> {
         // face's own set is told of the link (the answer to a query its tables cannot resolve, the
         // shared key ids) its maker's caller tells it, in the face's record (`Core::link_tables`).
         actions.keep_no_keyexprs();
+        // The namespace decorates the link's sends and filters its receive before the link
+        // carries anything, as upstream installs it on the session's face at its open.
+        #[cfg(feature = "routing-namespace")]
+        if let Some(namespace) = self.namespace {
+            actions.set_namespace(namespace.clone());
+        }
         // The key ids every node shares, on both sides of the link before it carries anything:
         // the link's actions, with the key-wire form stated for the endpoint it was dialled to or
         // taken on, so what is sent over it names its keys in that form, and the face's tables,
@@ -9628,7 +9700,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// cannot honour it dials and binds nothing: `shared` with no dictionary, or any form but
     /// `declared` in a build without the feature, is [`OpenError::KeyWireForm`], and a
     /// dictionary of more entries than the config's limits admit is
-    /// [`OpenError::KeyIdsOverLimit`].
+    /// [`OpenError::KeyIdsOverLimit`]. A dictionary on a session under a routing namespace is
+    /// refused too (`OpenError::NamespaceKeyIds`).
     ///
     /// The session's arena is the allocator's ([`AllocatorMemory`]); an ABI that reserves it
     /// elsewhere opens with [`Self::open_in`].
@@ -9930,6 +10003,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         link_settings
             .admit_under(config.sn_resolution)
             .map_err(|(_, refused)| OpenError::LinkSettings(refused))?;
+        #[cfg(feature = "routing-namespace")]
+        if config.namespace.is_some() && !config.groups.is_empty() {
+            return Err(OpenError::GroupNamespace);
+        }
+        #[cfg(all(feature = "routing-namespace", feature = "shared-key-ids"))]
+        if config.namespace.is_some() && key_ids.holds_dictionary() {
+            return Err(OpenError::NamespaceKeyIds);
+        }
         #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
         admit_carrier(&config)?;
         #[cfg(feature = "shared-key-ids")]

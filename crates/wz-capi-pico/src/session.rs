@@ -5210,6 +5210,8 @@ unsafe fn open_on_coop(
                 // The pico ABI reads which reply keys a query accepts as zenoh-pico does: only a
                 // bare `_anyke`, and each token of a liveliness get judged against its key.
                 reply_keys: wz_session_core::reply_acceptance::ReplyKeyDialect::Pico,
+                // zenoh-pico has no namespace.
+                namespace: None,
                 // How the session gossips, from its document's `scouting/gossip` keys.
                 #[cfg(feature = "gossip")]
                 gossip: request.gossip,

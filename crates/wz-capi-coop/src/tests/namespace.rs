@@ -1,0 +1,350 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! A session's routing namespace (`CoopConfig::namespace`): what the session originates on its
+//! links goes out under the namespace, what a peer sends outside it is dropped, and the keys the
+//! program names and reads stay bare, as upstream's `Namespace` and `ENamespace` decorate a
+//! session's face (`zenoh/src/net/routing/namespace.rs`). The world's stand-in holds no namespace,
+//! so what it records is the wire.
+//!
+//! Each test runs in the simulated world (`tests::sim`) under each seed of its list, and what a
+//! test finds absent it finds once the session rests (`Sim::rest`).
+
+use std::sync::{Arc, Mutex};
+
+use wz_capi_port::{SessionEngine, SubscriberSink, WireKey};
+use wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr;
+use wz_session_core::locality::Locality;
+use wz_session_core::publish_options::PublishOptions;
+use wz_session_core::sink::SampleRef;
+
+use super::sim::{each_seed, Sim, SimEngine};
+use super::{CatchAll, Command};
+use crate::{CoopConfig, EngineHold};
+
+/// The world's config of a session under the namespace `myns`.
+fn namespaced(sim: &Sim) -> CoopConfig {
+    CoopConfig {
+        namespace: Some(OwnedNonWildKeyExpr::new("myns").expect("a namespace")),
+        ..sim.config()
+    }
+}
+
+/// Declare a subscriber on `keyexpr` that records the key of each sample it is handed.
+fn subscribe(engine: &EngineHold<SimEngine>, keyexpr: &str) -> Arc<Mutex<Vec<String>>> {
+    let heard: Arc<Mutex<Vec<String>>> = Arc::default();
+    let into = heard.clone();
+    engine
+        .declare_entity_on_wire(
+            keyexpr,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    into.lock().unwrap().push(sample.keyexpr.to_owned());
+                }),
+            },
+        )
+        .expect("the session declares the subscriber");
+    heard
+}
+
+/// Put `payload` on `keyexpr` for the session's peers.
+fn put(engine: &EngineHold<SimEngine>, keyexpr: &str, payload: &[u8]) {
+    engine
+        .publish_on_wire_all(
+            keyexpr,
+            &WireKey::literal(),
+            payload,
+            &PublishOptions::put().with_locality(Locality::Remote),
+        )
+        .expect("a put the link carries");
+}
+
+/// The keys of the samples the stand-in's catch-all subscriber heard.
+fn heard_by(router: &super::sim::StandIn) -> Vec<String> {
+    router.seen(|s| s.samples.iter().map(|(key, _)| key.clone()).collect())
+}
+
+/// A session under a namespace declares its subscriber and puts under it, and hands its
+/// subscriber the samples under it with the namespace taken off; a sample outside the namespace,
+/// which the subscriber's bare key would match, is dropped. Turned red by a link whose actions
+/// carry no namespace (`LinkMaking::tell_made`), by a declaration or a put sent undecorated
+/// (`SessionLinkActions::send_owned_declaration`, `LinkLeg::owned_push`), or by an ingress that
+/// keeps what lies outside.
+#[test]
+fn a_namespaced_session_declares_and_puts_under_its_namespace_and_reads_its_keys_bare() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::Held);
+        let engine = sim.open(namespaced(&sim));
+        let heard = subscribe(&engine, "demo/**");
+        sim.rest(&engine);
+        assert_eq!(
+            router.seen(|s| s.subscriber_keys.clone()),
+            ["myns/demo/**"],
+            "the declaration names its key under the namespace"
+        );
+
+        router.send(Command::Push("demo/out", b"outside"));
+        router.send(Command::Push("myns/demo/in", b"inside"));
+        sim.reads_until(&engine, "the sample under the namespace", || {
+            !heard.lock().unwrap().is_empty()
+        });
+        sim.rest(&engine);
+        assert_eq!(
+            *heard.lock().unwrap(),
+            ["demo/in"],
+            "the key bare, and the sample outside the namespace dropped"
+        );
+
+        put(&engine, "demo/b", b"put");
+        sim.rest(&engine);
+        assert_eq!(
+            heard_by(&router),
+            ["myns/demo/b"],
+            "the put under the namespace"
+        );
+    });
+}
+
+/// The CONTROL of the namespace: a session with none declares, puts and reads its keys as it
+/// names them in the same build. Turned red by a decoration applied where no namespace is
+/// installed.
+#[test]
+fn a_session_with_no_namespace_sends_and_reads_its_keys_as_named() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::Held);
+        let engine = sim.open(sim.config());
+        let heard = subscribe(&engine, "demo/**");
+        sim.rest(&engine);
+        assert_eq!(router.seen(|s| s.subscriber_keys.clone()), ["demo/**"]);
+
+        router.send(Command::Push("demo/in", b"inside"));
+        sim.reads_until(&engine, "the sample", || !heard.lock().unwrap().is_empty());
+        assert_eq!(*heard.lock().unwrap(), ["demo/in"]);
+
+        put(&engine, "demo/b", b"put");
+        sim.rest(&engine);
+        assert_eq!(heard_by(&router), ["demo/b"]);
+    });
+}
+
+/// A get of a namespaced session asks under the namespace, and its reply, which the peer names
+/// under it, reaches the get with the namespace taken off. Turned red by the owned request sent
+/// undecorated (`SessionLinkActions::send_owned_get`): the stand-in's queryable, which answers
+/// only under the namespace, would answer nothing.
+#[cfg(feature = "query")]
+#[test]
+fn a_namespaced_get_asks_under_its_namespace_and_reads_its_reply_bare() {
+    use wz_session_core::reply_sink::ReplyKind;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(namespaced(&sim));
+        super::get::settle(
+            &sim,
+            &router,
+            &engine,
+            Command::Answer("myns/demo/g/**", b"r"),
+        );
+        let (issued, leg) = super::get::ask(&engine, "demo/g/a", &super::get::remote_get(), None);
+        assert!(matches!(issued, Ok(1)), "one leg: the link's peer");
+        sim.reads_until(&engine, "the leg to end", || leg.lock().unwrap().ended);
+        assert_eq!(
+            leg.lock().unwrap().replies,
+            [(ReplyKind::Put, "demo/g/a".to_owned(), b"r".to_vec())]
+        );
+        assert_eq!(router.seen(|s| s.request_keys.clone()), ["myns/demo/g/a"]);
+    });
+}
+
+/// A namespaced session's queryable is asked a query the peer names under the namespace with the
+/// namespace taken off, and its reply goes out under the namespace. Turned red by a reply sent
+/// undecorated, or an ingress that hands the queryable the key as the wire names it.
+#[cfg(feature = "queryable")]
+#[test]
+fn a_namespaced_queryable_reads_its_query_bare_and_replies_under_its_namespace() {
+    use wz_capi_port::QueryableSink;
+    use wz_session_core::query_sink::AnswerParts;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(namespaced(&sim));
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+        let into = asked.clone();
+        let session = EngineHold::downgrade(&engine);
+        engine
+            .declare_entity_on_wire(
+                "demo/q/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Queryable {
+                    history: false,
+                    complete: false,
+                    allowed_origin: Locality::Remote,
+                    sink: QueryableSink::shared(move |query, row| {
+                        let key = query.keyexpr;
+                        into.lock().unwrap().push(key.to_owned());
+                        let engine = session.upgrade().expect("the session answering its query");
+                        engine
+                            .reply_query(row, key, &AnswerParts::keyed(key, b"one").into())
+                            .expect("a reply on the query's own key");
+                    }),
+                },
+            )
+            .expect("the engine has queryables in this build");
+        sim.rest(&engine);
+        router.send(Command::Query(7, "myns/demo/q/a"));
+        sim.steps_until(&engine, 0, "the reply and the final", || {
+            router.seen(|s| s.answers.len()) >= 2
+        });
+        assert_eq!(*asked.lock().unwrap(), ["demo/q/a"], "the query's key bare");
+        assert_eq!(
+            router.seen(|s| s.response_keys.clone()),
+            ["myns/demo/q/a"],
+            "the reply under the namespace"
+        );
+    });
+}
+
+/// A namespaced session's liveliness token is announced under the namespace. Turned red by a
+/// token declaration sent undecorated.
+#[cfg(feature = "liveliness")]
+#[test]
+fn a_namespaced_token_is_announced_under_its_namespace() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(namespaced(&sim));
+        engine
+            .declare_entity_on_wire(
+                "demo/alive/a",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Token,
+            )
+            .expect("the engine has liveliness");
+        sim.rest(&engine);
+        assert_eq!(
+            router.seen(|s| s
+                .tokens
+                .iter()
+                .map(|(_, key)| key.clone())
+                .collect::<Vec<_>>()),
+            ["myns/demo/alive/a"]
+        );
+    });
+}
+
+/// A session that would join a group under a namespace is refused before anything is bound or
+/// joined: a group's sends are not decorated, so its keys would leave the namespace. The CONTROL,
+/// in a build without groups, is the same config with no namespace, refused for the group alone.
+/// Turned red by an open that admits the pair.
+#[test]
+fn a_namespace_on_a_session_that_joins_a_group_is_refused() {
+    use crate::OpenError;
+    use wz_capi_port::group::{GroupDeclarations, GroupJoin, GroupProfile};
+
+    let joining = |namespace: Option<OwnedNonWildKeyExpr>| CoopConfig {
+        groups: vec![GroupJoin {
+            endpoint: "udp/239.7.7.7:7447#iface=lan7".to_owned(),
+            profile: GroupProfile {
+                lease_ms: 10_000,
+                join_interval_ms: 2_500,
+                max_sessions: None,
+                seq_num_res: wz_session_core::policy::SnResolution::Bits32,
+                req_id_res: 0x02,
+                batch_size: 2_048,
+                is_qos: false,
+                compression: false,
+                join_rule: wz_session_core::multicast_params::GroupJoinRule::Pico,
+            },
+            is_shm: false,
+            declarations: GroupDeclarations::Entities,
+        }],
+        namespace,
+        ..super::client_config()
+    };
+    assert_eq!(
+        super::open_with_result(joining(Some(
+            OwnedNonWildKeyExpr::new("myns").expect("a namespace")
+        ))),
+        Some(OpenError::GroupNamespace)
+    );
+    #[cfg(not(feature = "group"))]
+    assert!(
+        matches!(
+            super::open_with_result(joining(None)),
+            Some(OpenError::Group(_))
+        ),
+        "CONTROL: with no namespace the group alone is refused"
+    );
+}
+
+/// A session under a namespace that is handed key ids every node shares is refused before
+/// anything is bound, whatever its key-wire form: the dictionary's ids are defined by no
+/// declaration of the session's, so neither what it would send by an id nor what it would read
+/// by one lies under the namespace. The CONTROL is the same open with the dictionary and no
+/// namespace, and with the namespace and no dictionary: each ends as the open with neither does
+/// (opened, or refused its listener in a build without `listen`). Turned red by an open that
+/// admits the pair (`OpenKeyIds::holds_dictionary` in `CoopEngine::assemble`).
+#[cfg(feature = "shared-key-ids")]
+#[test]
+fn a_namespace_on_a_session_handed_shared_key_ids_is_refused() {
+    use crate::{OpenError, OpenKeyIds};
+    use wz_runtime_posix::stream::PosixTcpDial;
+    use wz_runtime_posix::{PosixClock, PosixEntropy};
+    use wz_session_core::policy::{KeyWireForm, SessionPolicy};
+    use wz_session_core::shared_key_ids::KeyIds;
+
+    let open = |namespace: Option<OwnedNonWildKeyExpr>, form: KeyWireForm, ids: bool| {
+        let mut policy = SessionPolicy::defaults();
+        policy
+            .select_key_wire_form(form)
+            .expect("a host build allows every value of the key-wire form");
+        let key_ids = if ids {
+            OpenKeyIds::shared(Arc::new(
+                KeyIds::new([(40, "lab/rig")]).expect("a valid dictionary"),
+            ))
+        } else {
+            OpenKeyIds::none()
+        };
+        super::Engine::open_with_key_ids(
+            super::host_links(super::LOOPBACK, PosixTcpDial).waited_by_owner(),
+            PosixClock,
+            PosixEntropy,
+            CoopConfig {
+                listen: vec!["tcp/127.0.0.1:0".to_owned()],
+                namespace,
+                ..super::client_config()
+            },
+            policy,
+            key_ids,
+        )
+        .err()
+    };
+    let myns = || Some(OwnedNonWildKeyExpr::new("myns").expect("a namespace"));
+    let neither = open(None, KeyWireForm::Declared, false);
+    for form in [KeyWireForm::Declared, KeyWireForm::Shared] {
+        assert_eq!(
+            open(myns(), form, true),
+            Some(OpenError::NamespaceKeyIds),
+            "{form:?}"
+        );
+        assert_eq!(
+            open(None, form, true),
+            neither,
+            "CONTROL: {form:?}, the dictionary alone"
+        );
+    }
+    assert_eq!(
+        open(myns(), KeyWireForm::Declared, false),
+        neither,
+        "CONTROL: the namespace alone"
+    );
+}
