@@ -1353,7 +1353,7 @@ upstream_on = ["zenoh", "zenoh-c"]
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico", "c"]
 # Off in the pico preset (decision Q7 of docs/c-abi-engine-and-memory.md): zenoh-pico has no such
-# plane, and the pico ABI runs it on the tokio engine alone until the cooperative engine starts it.
+# plane, and the pico ABI runs it on the cooperative engine as an opt-in.
 default_off_abis = ["pico"]
 implies = ["peer"]
 help = "A session told of a node by one it holds a link to dials it."

@@ -18,6 +18,7 @@ mod closed_session_declarations;
 mod connect_group_roundtrip;
 mod connectivity_events;
 mod coop_accept_backlog;
+mod coop_gossip_mesh;
 mod coop_sends_overlap;
 mod coop_tcp_teardown;
 mod coop_threads_share_a_session;

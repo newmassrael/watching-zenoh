@@ -134,6 +134,11 @@ fn refused(why: OpenRefused) -> Refused {
              entity-link-restriction is off"
         }
         OpenRefused::UnpinnedGroup => "a group to listen on names no interface (#iface=)",
+        #[cfg(feature = "gossip")]
+        OpenRefused::GossipTarget => {
+            "the gossip target its document states for its role names \
+             client"
+        }
     };
     (why.code(), reason)
 }

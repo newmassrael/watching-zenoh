@@ -782,7 +782,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// the program, which the caller hands out with the session free ([`AfterRecord`]).
     fn on_record(&mut self, kind: RecordKind, record: &InPlaceRecord<'_, '_>) -> AfterRecord {
         match kind {
-            // A mesh's topology is the routing host's, which reads it beside the session.
+            // A mesh's topology is the routing host's, which reads it beside the session; a build
+            // that gossips reads it under the session's lock below.
+            #[cfg(not(feature = "gossip"))]
             RecordKind::Oam => return AfterRecord::NOTHING,
             // A group's member is answered from the session's tables whatever the face answers.
             #[cfg(feature = "group")]
@@ -866,7 +868,16 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             #[cfg(not(feature = "interest-answer"))]
             RecordKind::Interest => AfterRecord::NOTHING,
             // Returned before the session was taken.
+            #[cfg(not(feature = "gossip"))]
             RecordKind::Oam => AfterRecord::NOTHING,
+            // A topology list a peer's gossip sends, handed to the session's gossip; what it
+            // answers is carried out by the session's own turn.
+            #[cfg(feature = "gossip")]
+            RecordKind::Oam => {
+                let mut held = held;
+                held.0.engine.hear_gossip(face.id(), record);
+                AfterRecord::NOTHING
+            }
             #[cfg(not(feature = "queryable"))]
             RecordKind::Request => AfterRecord::NOTHING,
             #[cfg(not(feature = "query"))]
@@ -4353,6 +4364,10 @@ struct SessionServed {
     /// once the session's lock is let go of (`CoopEngine::dial_besides`).
     #[cfg(feature = "listen")]
     besides: bool,
+    /// Whether the session's gossip owes lists to send or nodes to dial
+    /// (`CoopEngine::carry_gossip`).
+    #[cfg(feature = "gossip")]
+    gossip: bool,
 }
 
 impl LinkTurn {
@@ -6182,6 +6197,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if served.besides && read.is_ok() {
             self.dial_besides();
         }
+        // The gossip's lists are sent and its nodes dialled with no face's slot held, each list
+        // under its face's place and each dial's row made as a taken link's is.
+        #[cfg(feature = "gossip")]
+        if served.gossip && read.is_ok() {
+            self.carry_gossip();
+        }
         if let (Some(started_ms), true) = (served.jobs_due_ms, read.is_ok()) {
             self.run_due_tickers(started_ms);
         }
@@ -6251,6 +6272,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 || core.engine.transport.links.port_due_again(now_us).is_some(),
             #[cfg(feature = "listen")]
             besides: core.besides_due().is_some(),
+            #[cfg(feature = "gossip")]
+            gossip: core.engine.gossip_owes(),
             #[cfg(feature = "liveliness")]
             retracts: core.session.faces.retracting(),
             gets_ended: self.ended_gets(&core.session),

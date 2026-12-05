@@ -118,6 +118,8 @@ portable-atomic = { version = "1", default-features = false, features = ["fallba
 # The queues of the delivery lane (`lane::SharedLane`), generated from their SCE document into
 # `out/wz-capi-coop/`, name the runtime's queue and codec types.
 sce-forge-runtime = { path = "../../vendor/sce/backends/rust/forge-runtime", default-features = false }
+# The gossip of a peer, sans-I/O (`gossip`): the same core the tokio engine runs.
+wz-router-core = { path = "../wz-router-core", optional = true }
 # The session shell's action bundle, its group session and the application layer's dispatch.
 wz-session-mcu = { path = "../wz-session-mcu", default-features = false, features = [
     "alloc",
@@ -342,6 +344,18 @@ listen = [
 # `static z_result_t _z_udp_posix_listen(`). The pico ABI's capability of the same name
 # (deploy/wz-config.toml) turns it on, which the zenoh-pico preset leaves off.
 udp-listen = ["listen", "wz-runtime-coop/udp-listen"]
+# `gossip`: a peer's gossip (`scouting/gossip`), `wz-router-core`'s core held under the session's
+# lock: each face that comes up is told the nodes the session knows, a topology list a face reads
+# is passed on, and a node the core names is dialled as a face of its own beside the dial role's,
+# so two nodes that each hold a link to a third come to hold one to each other. It needs the faces
+# beside the dial role's (`listen`) and the link-state OAM on the wire. The ABI resolves the policy
+# (`CoopConfig::gossip`); a build without it holds none.
+gossip = [
+    "listen",
+    "dep:wz-router-core",
+    "wz-router-core/gossip",
+    "wz-session-core/codec-linkstate",
+]
 # `link-admission`: one link to a remote node when both dial, or one dials twice. Each link is
 # given its place in the session's admission (the session core's `LinkRegistry`, laid out in the
 # session's arena) before its handshake runs, and a second link to a node the session holds is

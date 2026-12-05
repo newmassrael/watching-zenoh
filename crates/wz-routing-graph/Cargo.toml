@@ -8,10 +8,10 @@
 # forwarding. Kept in its own crate (NOT wz-runtime-tokio) so the
 # runtime-agnostic topology kernel mirrors the data-plane kernel split —
 # `RouteTable` lives in wz-session-core, its `RoutingForwarder` driver in
-# wz-runtime-tokio. This kernel cannot live in the `#![no_std]`
-# wz-session-core because `petgraph` is std-only; a std-allowed dedicated
-# crate satisfies both constraints. The tokio driver (`RouterForwarder`,
-# the `FaceForwarder`) stays in wz-runtime-tokio and depends on this.
+# wz-runtime-tokio. It is a crate of its own, kept out of wz-session-core, because a graph and its
+# algorithms are what only a routing node needs. It builds without `std` (an allocator only), so
+# a cooperative engine's gossip plane holds the same graph as the tokio driver
+# (`RouterForwarder`, the `FaceForwarder`), which stays in wz-runtime-tokio and depends on this.
 
 [package]
 name = "wz-routing-graph"
@@ -30,8 +30,16 @@ path = "src/lib.rs"
 
 [dependencies]
 # The undirected, stable-index topology graph + Bellman-Ford / reachability
-# algorithms. Pinned to 0.6 to match zenoh's own petgraph 0.6.5.
-petgraph = "0.6"
+# algorithms, without `std`. zenoh's own petgraph is 0.6.5; 0.8 is the first
+# whose `std` is optional, and its stable graph hands out and reuses node
+# indices as 0.6.5's does (the numbering a node's psid is, held by
+# `node_indices_are_reused_as_petgraph_0_6_5_reuses_them` in src/lib.rs).
+petgraph = { version = "0.8.3", default-features = false, features = ["stable_graph"] }
+# The maps of the graph without `std`, on the hasher petgraph's own maps use.
+hashbrown = { version = "0.15", default-features = false, features = ["default-hasher", "inline-more"] }
+# std's `DefaultHasher` without `std`: SipHash-1-3 under zero keys, which an
+# edge's tie-break jitter hashes the two zids with, as zenoh does.
+siphasher = { version = "1", default-features = false }
 # The `LinkstateListOwned` the graph ingests (c2b) AND builds for TX (c3b).
 # `default-features = false` + the explicit `codec-linkstate` / `alloc`
 # forwards keep the codec surface this crate pulls minimal and
