@@ -10431,21 +10431,24 @@ layer_c1an_cargo_test_adminspace_nodefault() {
     # +1 on each of the three, counted from the source: a client answered under its own role. The
     # other of C1AM's two (its queryable announced on the wire) needs `declare-queryable`, which
     # none of these builds selects.
+    # `local-queryable` puts `on` in the domain of its policy: without it a session the tests open as
+    # zenoh's asks none of its own queryables, the admin space's among them, as zenoh-pico's default
+    # build does, which no leg here is about.
     _runci_guarded_test "C1AN declare_adminspace 5" 5 \
-        cargo test -p wz-runtime-tokio --no-default-features --features adminspace-core,query-get --lib declare_adminspace --quiet || return 1
+        cargo test -p wz-runtime-tokio --no-default-features --features adminspace-core,query-get,local-queryable --lib declare_adminspace --quiet || return 1
     _runci_guarded_test "C1AN declare_adminspace 7" 7 \
-        cargo test -p wz-runtime-tokio --no-default-features --features adminspace-metrics,query-get --lib declare_adminspace --quiet || return 1
+        cargo test -p wz-runtime-tokio --no-default-features --features adminspace-metrics,query-get,local-queryable --lib declare_adminspace --quiet || return 1
     # 6 -> 7, the same live-permit witness C1AM pins — here on the slim build, so
     # the source-taking declare and its per-GET resolve compose without the default
     # feature set too.
     _runci_guarded_test "C1AN declare_adminspace 9" 9 \
-        cargo test -p wz-runtime-tokio --no-default-features --features adminspace-read,adminspace-metrics,query-get --lib declare_adminspace --quiet || return 1
+        cargo test -p wz-runtime-tokio --no-default-features --features adminspace-read,adminspace-metrics,query-get,local-queryable --lib declare_adminspace --quiet || return 1
     (cd crates \
         && cargo clippy -p wz-admin --no-default-features --features adminspace-core --all-targets --quiet -- -D warnings \
         && cargo clippy -p wz-admin --no-default-features --features adminspace-router-linkstate --all-targets --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --no-default-features --features adminspace-core,query-get --all-targets --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --no-default-features --features adminspace-metrics,query-get --all-targets --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --no-default-features --features adminspace-read,adminspace-metrics,query-get --all-targets --quiet -- -D warnings)
+        && cargo clippy -p wz-runtime-tokio --no-default-features --features adminspace-core,query-get,local-queryable --all-targets --quiet -- -D warnings \
+        && cargo clippy -p wz-runtime-tokio --no-default-features --features adminspace-metrics,query-get,local-queryable --all-targets --quiet -- -D warnings \
+        && cargo clippy -p wz-runtime-tokio --no-default-features --features adminspace-read,adminspace-metrics,query-get,local-queryable --all-targets --quiet -- -D warnings)
 }
 
 # ─── Layer C1ao — §5.23 config-mutate-runtime: typed WzConfig live reconfigure ─
@@ -12426,12 +12429,15 @@ layer_c1d_cargo_test_pubsub() {
 #     never builds the crate where `PublishOptions::with_qos` and the three
 #     per-field setters live, so the gate's API surface needs its own arm.
 layer_c1bi_cargo_test_pubsub_qos() {
+    # `local-subscriber` puts `on` in the domain of its policy: without it a session the tests open as
+    # zenoh's delivers none of its own puts to its own subscribers, as zenoh-pico's default build
+    # does, which no leg here is about.
     (cd crates \
         && cargo test -p wz-session-core --no-default-features --features alloc,codec-push,pubsub-qos --lib push_build::tests::build_push_outer_extensions --quiet \
         && test "$(cargo test -p wz-session-core --no-default-features --features alloc,codec-push --lib push_build::tests::build_push_outer_extensions -- --list 2>/dev/null | grep -c ': test')" = "1" \
         && cargo test -p wz-session-core --no-default-features --features alloc,codec-push,pubsub-express --lib push_build::tests::build_push_outer_extensions --quiet \
-        && cargo test -p wz-runtime-tokio --no-default-features --features transport-unicast,codec-push,pubsub-put,pubsub-allow-loop,pubsub-qos --lib --quiet \
-        && cargo clippy -p wz-runtime-tokio --all-targets --no-default-features --features transport-unicast,codec-push,pubsub-put,pubsub-allow-loop,pubsub-qos --quiet -- -D warnings \
+        && cargo test -p wz-runtime-tokio --no-default-features --features transport-unicast,codec-push,pubsub-put,pubsub-allow-loop,pubsub-qos,local-subscriber --lib --quiet \
+        && cargo clippy -p wz-runtime-tokio --all-targets --no-default-features --features transport-unicast,codec-push,pubsub-put,pubsub-allow-loop,pubsub-qos,local-subscriber --quiet -- -D warnings \
         && cargo clippy -p wz-runtime-tokio --all-targets --no-default-features --features transport-unicast,codec-push,pubsub-put,pubsub-allow-loop --quiet -- -D warnings)
 }
 
@@ -12479,7 +12485,10 @@ layer_c1bi_cargo_test_pubsub_qos() {
 # loopback fan occurs).
 layer_c1bk_cargo_test_query_pub_field_gates() {
     local base="transport-unicast,transport-link-tcp,session-unicast-open,session-unicast-accept,codec-frame,codec-keep-alive,codec-init-body,codec-open-body,codec-close,keyexpr-canon"
-    local feats="$base,codec-response,codec-response-final,query-get,query-reply,query-queryable"
+    # `local-queryable` puts `on` in the domain of its policy: without it a session the tests open as
+    # zenoh's asks none of its own queryables, as zenoh-pico's default build does, which no leg here
+    # is about; the consolidation leg below asks its own queryable too.
+    local feats="$base,codec-response,codec-response-final,query-get,query-reply,query-queryable,local-queryable"
     local expected="loopback_target_pub_field_cannot_bypass_the_query_target_gate
 query_consolidation_pub_field_cannot_bypass_the_gate
 query_target_pub_field_cannot_bypass_the_query_target_gate
@@ -12512,7 +12521,7 @@ query_timeout_pub_field_cannot_bypass_the_query_timeout_gate"
     # is about DELIVERY of two stamped replies, not about a frame.
     _runci_guarded_test "C1bk consolidation-resolution OFF" 1 \
         cargo test -p wz-runtime-tokio --no-default-features \
-        --features transport-unicast,codec-push,codec-request,codec-response,codec-response-final,query-get,query-queryable,query-reply,pubsub-put,pubsub-allow-loop,pubsub-timestamp \
+        --features transport-unicast,codec-push,codec-request,codec-response,codec-response-final,query-get,query-queryable,query-reply,pubsub-put,pubsub-allow-loop,pubsub-timestamp,local-queryable \
         --lib a_default_get_does_not_consolidate_without --quiet
 }
 
