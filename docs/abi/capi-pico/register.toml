@@ -246,6 +246,22 @@ and one built against 19 may ask whether its library rejoins in the Router. No r
 carries it: a release library rejoins as zenoh-pico does.
 '''
 
+[[revision]]
+revision = 20
+major = 1
+records = ["pico-open-codes"]
+summary = '''
+A `z_open` on the tokio engine came to answer a dialled handshake that did not complete with
+the code zenoh-pico's open gives the same end, where it answered `ZEXT_ERR_GENERIC`:
+`ZEXT_ERR_MESSAGE_UNEXPECTED` (-117) for a far end that answered out of step, a Close where its
+answer should come among them, `ZEXT_ERR_TRANSPORT_RX_FAILED` (-99) for a link lost before the
+answer and `ZEXT_ERR_TRANSPORT_RX_DURATION_EXPIRED` (-120) for no answer within the open's
+bound, each named in `zext/errors.h`. A bound that runs out in the dial is a link that did not
+open, `ZEXT_ERR_TRANSPORT_OPEN_FAILED`. The three names are additions; a program that tested a
+failed open for `ZEXT_ERR_GENERIC` sees another code, a change of meaning, and no library of
+major 1 has been released, so the major stays.
+'''
+
 [[capability]]
 id = 1
 name = "link-udp"

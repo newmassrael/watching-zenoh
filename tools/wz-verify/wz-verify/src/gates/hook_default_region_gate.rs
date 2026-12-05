@@ -78,8 +78,8 @@ const REQUIRED: &[Required] = &[
 
 /// The reason shared by the rows the owner's 2026-10-27 decision moved off the ordinary push.
 const SELDOM: &str = "owner decision 2026-10-27: the push hook keeps only the checks that refuse \
-                      often, and this one is named by at most five rows of \
-                      docs/hosted-red-acks.md; hosted CI runs it";
+                      often, and this one was named by at most five acknowledgements of a \
+                      red hosted run; hosted CI runs it";
 
 /// The reason shared by the rows the owner's 2026-12-05 decision moved off the ordinary push,
 /// which had stayed on it because they refused often.
@@ -115,14 +115,6 @@ const DEFERRED: &[Deferred] = &[
         why: HOSTED,
         lane: Some("A4"),
         runs: "audit-crossimpl-proof.sh",
-    },
-    Deferred {
-        needle: "scripts/lib/previous-run-gate.sh",
-        why: "it reads the verdict of the hosted run itself, so no hosted lane is owed; under the \
-              owner decision of 2026-12-05 a red is paid as a round of its own and holds no push \
-              back",
-        lane: None,
-        runs: "",
     },
     Deferred {
         needle: "scripts/wz-verify.sh store_reason_citation_gate",
@@ -968,9 +960,9 @@ mod tests {
             )
         );
         assert_eq!(
-            lines[16],
+            lines[1 + REQUIRED.len() + DEFERRED.len()],
             "hook-default-region: OK -- 2 check(s) run on every push through .githooks/pre-push, \
-             13 deferral(s) are still deferred, 13 check(s) left to hosted lanes run there"
+             12 deferral(s) are still deferred, 13 check(s) left to hosted lanes run there"
         );
         let refused = check(
             &fixture_hook(&every_required(), None),

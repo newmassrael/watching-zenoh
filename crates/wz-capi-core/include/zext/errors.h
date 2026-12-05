@@ -35,10 +35,19 @@
  * answers what that call answers, so every such code the library answers has
  * its name here. Z_OK, Z_CHANNEL_DISCONNECTED, Z_CHANNEL_NODATA, Z_EINVAL,
  * Z_ETIMEDOUT and Z_ERR_CANCELLED are zenoh-pico's public names and are used
- * as they are. */
+ * as they are. Since revision 20, a z_open on ZEXT_ENGINE_TOKIO
+ * answers a dialled handshake that did not complete as zenoh-pico's open
+ * does: ZEXT_ERR_MESSAGE_UNEXPECTED when the far end answered out of step (a
+ * Close where its answer should come, as a node answers that refuses the
+ * link), ZEXT_ERR_TRANSPORT_RX_FAILED when the link was lost first and
+ * ZEXT_ERR_TRANSPORT_RX_DURATION_EXPIRED when no answer came within the
+ * open's bound. */
 #define ZEXT_ERR_GENERIC (-128)                   /* _Z_ERR_GENERIC */
 #define ZEXT_ERR_NULL (-127)                      /* _Z_ERR_NULL */
 #define ZEXT_ERR_FAILED_TO_SPAWN_TASK (-121)      /* _Z_ERR_FAILED_TO_SPAWN_TASK */
+#define ZEXT_ERR_TRANSPORT_RX_DURATION_EXPIRED (-120)
+                                      /* _Z_ERR_TRANSPORT_RX_DURATION_EXPIRED */
+#define ZEXT_ERR_MESSAGE_UNEXPECTED (-117)        /* _Z_ERR_MESSAGE_UNEXPECTED */
 #define ZEXT_ERR_ENTITY_UNKNOWN (-110)            /* _Z_ERR_ENTITY_UNKNOWN */
 #define ZEXT_ERR_KEYEXPR_NOT_MATCH (-108)         /* _Z_ERR_KEYEXPR_NOT_MATCH */
 #define ZEXT_ERR_TRANSPORT_OPEN_PARTIAL_CONNECTIVITY (-104)
@@ -46,6 +55,7 @@
 #define ZEXT_ERR_TRANSPORT_NOT_AVAILABLE (-103)   /* _Z_ERR_TRANSPORT_NOT_AVAILABLE */
 #define ZEXT_ERR_TRANSPORT_OPEN_FAILED (-102)     /* _Z_ERR_TRANSPORT_OPEN_FAILED */
 #define ZEXT_ERR_TRANSPORT_TX_FAILED (-100)       /* _Z_ERR_TRANSPORT_TX_FAILED */
+#define ZEXT_ERR_TRANSPORT_RX_FAILED (-99)        /* _Z_ERR_TRANSPORT_RX_FAILED */
 #define ZEXT_ERR_CONFIG_FAILED_INSERT (-95)       /* _Z_ERR_CONFIG_FAILED_INSERT */
 #define ZEXT_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN (-92)
                                       /* _Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN */

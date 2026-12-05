@@ -26,6 +26,7 @@
 //! one no queryable answers as of one some did.
 
 use super::*;
+use wz_capi_port::EngineCallbacks;
 
 use wz_session_core::driver_loop::{InPlaceRecord, IterationEvent};
 use wz_session_core::query::pinned::{PinnedQuery, QueryRoom};
@@ -55,7 +56,7 @@ pub(super) trait QueryFace {
     fn release_answers(&self, raised: bool);
 }
 
-impl<X: RecordActions> QueryFace for RecordsLent<'_, X> {
+impl<X: RecordActions, Abi: EngineCallbacks> QueryFace for RecordsLent<'_, X, Abi> {
     fn face(&self) -> HeldFace {
         self.face
     }
@@ -85,13 +86,15 @@ impl<X: RecordActions> QueryFace for RecordsLent<'_, X> {
     }
 }
 
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> {
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    CoopEngine<L, C, Abi>
+{
     /// The hand-off of a lent Request (`DirectSink::request`) for one the lent form does not
     /// represent: its owned projection, read under `held`, handed as a lent one is. Out of line, so the lent walk's frame does not hold the projection's.
     #[inline(never)]
     pub(super) fn hand_projected_query(
         &self,
-        held: LiveCore<'_, L, C>,
+        held: LiveCore<'_, L, C, Abi>,
         records: &dyn QueryFace,
         record: &InPlaceRecord<'_, '_>,
     ) {
@@ -108,7 +111,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[inline(never)]
     pub(super) fn hand_owned_query(
         &self,
-        mut held: LiveCore<'_, L, C>,
+        mut held: LiveCore<'_, L, C, Abi>,
         records: &dyn QueryFace,
         request: &wz_session_core::wire::RequestOwned,
     ) {
@@ -142,7 +145,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// keeps the query, and what was held leaves with it.
     pub(super) fn hand_query(
         &self,
-        held: LiveCore<'_, L, C>,
+        held: LiveCore<'_, L, C, Abi>,
         records: &dyn QueryFace,
         query: &mut PinnedQuery<'_>,
     ) {
@@ -235,7 +238,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// for its Final, and one past the most calls its latch counts are passed.
     fn pin_queryables(
         &self,
-        held: &LiveCore<'_, L, C>,
+        held: &LiveCore<'_, L, C, Abi>,
         query: &mut PinnedQuery<'_>,
         generation: u64,
         calls: &mut PinnedQueryables,

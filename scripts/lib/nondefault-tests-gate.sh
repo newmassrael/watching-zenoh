@@ -967,6 +967,9 @@ files::decl_watch_doors::"
     # one feature set so they share one build; each filter is its module path.
     "wz-capi-core|hook|tracing-instrument,transport-shm|caller_span::"
     "wz-capi-core|hook|tracing-instrument,transport-shm|session_defaults::"
+    # A put of an shm chunk nobody in the node hears lets the chunk go without waiting on the local
+    # plane (`faces::shm_owner_release_tests::`, built with `transport-shm` on Linux). Same build.
+    "wz-capi-core|hook|tracing-instrument,transport-shm|faces::shm_owner_release_tests::"
     # The cooperative engine's two ends of a query, against a router stand-in on its own thread:
     # the queryable answers outside the session's lock and a kept query holds its Final; a get's
     # leg ends with its Final, its deadline, its cancelled token or its lost link. Their tests
@@ -1407,6 +1410,12 @@ tests::arena::"
     # What a connectivity reader is told of one link (`link-facts`): two ends over loopback, each
     # stepped by its read task (`tests::link_facts::`, which the listening end needs `listen` for).
     "wz-capi-coop|hook|link-facts,listen|tests::link_facts::"
+    # The same two ends over loopback, each stepped by its read task on a thread of its own
+    # (`tests::link_facts_host::`, which a default's `threads` compiles). Same build as above.
+    "wz-capi-coop|hook|link-facts,listen|tests::link_facts_host::"
+    # Where a liveliness token stands with its peers under link sets (`engine::replay::tests::`,
+    # whose told-places test needs `link-sets` and `liveliness`). The filter is the module path.
+    "wz-capi-coop|hook|link-sets,liveliness|engine::replay::tests::"
     # A get addressed to one node (`get-to-peer`): the get asked in the listener's simulated world
     # (`tests::get_target::`, with `local-queryable` so the test of the session's own queryable is
     # built), the reach of an addressed get (`engine::filter_scope::query_tests::`), and the
@@ -1521,8 +1530,13 @@ tests::arena::"
     # crate's, with no filter. The subscriber hosted on an engine's port and its tests (a scripted
     # engine) are compiled only with `engine-host`. MEASURED: 64 passed with all of them.
     # `advanced-retention` joins: the sweep of the sources that went away and its tests.
+    # `callback-outlet` joins: beside `engine-host` the machine links its callbacks only with it,
+    # so without it the file that counts what the machine allocates as it hands samples on
+    # (`advanced_delivery_allocations`, four tests) is compiled by no row; the census named all
+    # four unclaimed. The crate's unit tests compile the outlet in either way.
     "wz-ext-pubsub|hook|transport-shm,advanced-publisher,advanced-history,advanced-retention,\
-engine-host,pubsub-qos,pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|"
+callback-outlet,engine-host,pubsub-qos,pubsub-encoding,pubsub-attachment,\
+ext-pubsub-sample-miss-detection|"
     # The same crate without the sweep, as the zenoh-pico preset builds it (its
     # `advanced-source-retention` off): the hosted subscriber starts no retention job and keeps a
     # quiet source, and the host's tests read the events of that build. NOT YET MEASURED.
@@ -1615,6 +1629,10 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # it, which the session core's defaults hold and this crate takes the core without, so the
     # crate's tests over an acceptor run its stateless form as they did before it was a switch,
     # and the draw an acceptor asks of the session's source before its handshake is compiled.
+    #
+    # `posted-reads` joins: a read a socket posts into its link's buffer that completes there
+    # later, which no stack of the workspace makes yet, is compiled only with it, and so are the
+    # test sockets that post (`stream_link::tests`, `udp_link::tests`). NOT YET MEASURED.
     "wz-runtime-coop|hook|\
         accept-cookie,\
         alloc,\
@@ -1629,6 +1647,7 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         keyexpr-wildcard-double,\
         keyexpr-wildcard-single,\
         listen,\
+        posted-reads,\
         reassembly,\
         reassembly-slots,\
         resource-snapshot,\
@@ -2109,6 +2128,22 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         transport-keepalive,\
         tx-lend-only\
         |session_actions::bundle_tests::lent_handshake::"
+    # The same build's lent frame a link refuses (`session_actions::bundle_tests::lent_frame_refusal::`,
+    # built with `tx-lend-only` and `codec-push`): no SN is taken for a frame whose slot is not lent.
+    "wz-session-core|hook|\
+        codec-close,\
+        codec-frame,\
+        codec-init-body,\
+        codec-keep-alive,\
+        codec-open-body,\
+        codec-push,\
+        pubsub-put,\
+        session-fixed-storage,\
+        session-unicast,\
+        session-unicast-open,\
+        transport-keepalive,\
+        tx-lend-only\
+        |session_actions::bundle_tests::lent_frame_refusal::"
     # A group endpoint's keys zenoh-pico's multicast link does not read left out
     # (`multicast-locator-keys`, a default of the crate), as the zenoh-pico preset builds the session
     # core: the crate's defaults without it, spelled out. The filter is the endpoint reader's own

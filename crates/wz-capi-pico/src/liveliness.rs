@@ -482,16 +482,13 @@ pub unsafe extern "C" fn z_liveliness_get_options_default(
         if options.is_null() {
             return Z_ERR_NULL;
         }
-        (*options).timeout_ms = 0;
-        // R311y575 — upstream writes this too (`src/api/liveliness.c:114`), and
-        // not writing it was the OBSERVABLE half of the 8-vs-16 byte defect: a
-        // caller's 16-byte struct kept whatever its stack held in the tail, so
-        // the very next thing a drop-in program does with these options differs
-        // from upstream on uninitialised memory.
-        #[cfg(feature = "unstable-api")]
-        {
-            (*options).cancellation_token = core::ptr::null_mut();
-        }
+        // The whole struct, its token among it with `unstable-api` (upstream writes it too,
+        // `src/api/liveliness.c:114`): a caller's struct keeps nothing its stack held.
+        crate::get::write_get_defaults(
+            options.cast(),
+            core::mem::size_of::<z_liveliness_get_options_t>(),
+            None,
+        );
         Z_OK
     })
 }
