@@ -450,6 +450,9 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "which the pico ABI's `app_transport_doors` opens a session over; `group-host` gates "
         "`host_group::HostGroups`, the groups a session joins on the host's own sockets, which "
         "`host_group`'s unit tests run and Layer M runs over a real group; "
+        "`serial-host` gates `host_serial`'s `SerialStream`, `SerialPlace`, `WithSerial` and "
+        "`with_serial`, the `serial/` links every ABI composes over the host's ttys, which the "
+        "crate's own `tests::host_serial` runs between two sessions over two pty pairs; "
         "`transport-stats` gates `CoopEngine::transport_stats`, the session's transport "
         "counters, a Rust surface neither C ABI reports, which the crate's own "
         "`tests::congestion` reads; `time-base` gates `ClockMoves`, the word of a clock the "
@@ -543,6 +546,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "runtime-plan",
                 "scout",
                 "scout-datagram",
+                "serial-host",
                 "shared-key-ids",
                 "time-base",
                 "tls-mbedtls",
