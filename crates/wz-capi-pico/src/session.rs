@@ -640,6 +640,13 @@ pub(crate) type Queryable = <Callbacks as wz_session_core::callbacks::AbiCallbac
 #[cfg(feature = "query")]
 pub(crate) type Reply = <Callbacks as wz_session_core::callbacks::AbiCallbacks>::Reply;
 
+/// A declaration listener's callback as a row of the session holds it.
+#[cfg(any(
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+))]
+pub(crate) type DeclWatch = <Callbacks as wz_session_core::callbacks::AbiCallbacks>::DeclWatch;
+
 /// An order of an entity of the session's engine, its callbacks of the session's set.
 pub(crate) type Order = wz_capi_port::EntityOrder<Callbacks>;
 

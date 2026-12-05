@@ -52,7 +52,7 @@ impl AbiCallbacks for PicoCallbacks {
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
     ))]
-    type DeclWatch = wz_capi_port::DeclWatchSink;
+    type DeclWatch = PicoWatch;
     // A build that watches no peer's declarations keeps no watch's row.
     #[cfg(not(any(
         feature = "remote-declaration-watch",
@@ -269,6 +269,91 @@ impl MatchingCallback for PicoMatching {
 unsafe impl Send for PicoMatching {}
 // SAFETY: as `Send`.
 unsafe impl Sync for PicoMatching {}
+
+/// A declaration listener's callback as the engine's row holds it: a C program's closure, the one
+/// form this ABI hands, and the entity code of the kind it listens to, which the record it is
+/// handed names; called through the listener's marshal as a function item.
+#[cfg(any(
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+))]
+pub(crate) struct PicoWatch {
+    call: Option<CCall>,
+    context: *mut c_void,
+    drop: Option<CDrop>,
+    entity: crate::entity_kind::zext_entity_kind_t,
+}
+
+#[cfg(any(
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+))]
+impl PicoWatch {
+    /// A C program's declaration closure of a listener of `entity`: `call(event, context)`
+    /// through the listener's marshal for each event while `call` is given, and `drop(context)`
+    /// once when the engine lets it go.
+    ///
+    /// # Safety
+    /// `call` is a C declaration callback erased by its first argument's pointee alone, and may be
+    /// called with `context` from any thread the session hands its callbacks out on, one call at a
+    /// time, until `drop` is called; `drop`, when given, may be called with `context` once, on any
+    /// thread, after the last call has returned.
+    pub(crate) unsafe fn c(
+        call: Option<CCall>,
+        context: *mut c_void,
+        drop: Option<CDrop>,
+        entity: crate::entity_kind::zext_entity_kind_t,
+    ) -> Self {
+        Self {
+            call,
+            context,
+            drop,
+            entity,
+        }
+    }
+}
+
+// The closure is the program's alone, with nothing of the library's to let go of after its drop,
+// so the row keeps no `then` and the entity code takes no word of its own.
+#[cfg(any(
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+))]
+impl Drop for PicoWatch {
+    fn drop(&mut self) {
+        // SAFETY: `Self::c`'s contract: the row drops its callback once, after its last call.
+        unsafe { wz_capi_port::let_go_c(self.context, self.drop, None) };
+    }
+}
+
+#[cfg(any(
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+))]
+impl wz_session_core::callbacks::DeclWatchCallback for PicoWatch {
+    #[inline]
+    fn hand(&self, event: wz_session_core::decl_watch::DeclWatchEvent<'_>) {
+        if let Some(call) = self.call {
+            // SAFETY: `Self::c`'s contract: the closure's own C function with its own context,
+            // which may be called from here, now.
+            unsafe { crate::decl_watch::marshal_event(call, self.context, self.entity, &event) }
+        }
+    }
+}
+
+// SAFETY: as `PicoSample`'s: a declaration closure is made only by `PicoWatch::c`, whose caller
+// promises what the marker traits ask of it.
+#[cfg(any(
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+))]
+unsafe impl Send for PicoWatch {}
+// SAFETY: as `Send`.
+#[cfg(any(
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+))]
+unsafe impl Sync for PicoWatch {}
 
 /// A queryable's callback as the engine's row holds it: a C program's closure, held with its
 /// session for a query the callback keeps; with `advanced`, the publisher cache's own function over
@@ -746,6 +831,21 @@ mod tests {
             core::mem::size_of::<super::PicoMatching>()
                 < core::mem::size_of::<wz_capi_port::MatchingSink>(),
             "the pico matching callback keeps no marshal"
+        );
+    }
+
+    /// A declaration listener's C closure is held with its entity code and no marshal: smaller than
+    /// the port's watch sink. Turned red by a pico form that keeps a marshal.
+    #[cfg(any(
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    ))]
+    #[test]
+    fn a_c_watch_closures_row_is_smaller_than_the_ports_sink() {
+        assert!(
+            core::mem::size_of::<super::PicoWatch>()
+                < core::mem::size_of::<wz_capi_port::DeclWatchSink>(),
+            "the pico watch callback keeps no marshal"
         );
     }
 
