@@ -1117,6 +1117,14 @@ The commits still to write, in this order:
 | S1g | the pump: one wait over the rows (`FaceDue`, `FaceMarks`), `walk` until `Done`, the owed calls made with no lock, `look` where due; the read task runs it; the open: `look(dial, Open)`, then its own row turned by `row_turn` after each wait of its own, with no read's pass, until it is up (`receive-one-reader.md` 4.6, D1.7, the later and measured decision) | `open_turn`, `open_wait` (folded into `open_turns`, the open's one body), `life_turn` (into `look`), `read_faces`, `read_pass`, `face_turn`, `pump_turn` and `walk_pump` (into `walk`), `quiet_step`, `DirectFaces`, `DirectSlot`; the supervisor's `Face` record keeps the link and the dial only | L3P D1's hand-out (after `Walked::Owed`); MP5's blocking read; W1's read-once and W7's dequeue timed by the rows' due |
 | S1h | tokio's face pump on `walk` | `EventSink` and `walk_lent` where no group reads through them (the group's arms go with S2) | |
 
+S1g read against `f6abb95be7`: none of the bodies in its deletes column is left (`open_turn`,
+`open_wait`, `life_turn`, `read_faces`, `read_pass`, `face_turn`, `pump_turn`, `walk_pump`,
+`quiet_step`, `DirectFaces` and `DirectSlot` as types; `tests/open_turn.rs` keeps the name of the
+behaviour it pins, and `ArenaPart::DirectFaces` names the face table's rows in the arena's plan).
+`LinkSupervisor` holds no face record: each method is handed the session's table of them
+(`FacePlaces`). The engine's `Face` record keeps the link, the link a dial made with its owed
+handshake, and `FaceUp` (`replay`, `facts`), which moves with S3 (5.10, r3). S1g is closed.
+
 What changes for the lanes that wait on S1: L3P D1 writes its owed list against S1g's pump, and its
 `hand_out` is called where `Walked::Owed` returns; H1's `DirectSink::entry_of` is the body S1d
 moves into `RecordHand::record`, so `l3-parity-1130` merges before S1d is written. MP5 reads a
