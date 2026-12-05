@@ -129,7 +129,7 @@ type MemberPlace = wz_session_core::multicast_dispatch::TablePlace<GROUP_MEMBERS
 #[cfg(not(feature = "reassembly-router"))]
 type MemberRejoin = wz_runtime_coop::reassembly_rx::SessionMemberRejoin<
     GROUP_MEMBERS,
-    <crate::StatePolicy as wz_runtime_coop::reassembly_rx::ChainStore>::Chains,
+    <crate::ChainPolicy as wz_runtime_coop::reassembly_rx::ChainStore>::Chains,
 >;
 
 /// One group's row of the session's table of groups ([`GroupTable`]), made at the open for a group
@@ -207,7 +207,7 @@ impl<
             MemberRejoin::init_in(
                 &mut *core::ptr::addr_of_mut!((*at).rejoin)
                     .cast::<core::mem::MaybeUninit<MemberRejoin>>(),
-                <crate::StatePolicy as wz_runtime_coop::reassembly_rx::ChainStore>::chains(chains),
+                <crate::ChainPolicy as wz_runtime_coop::reassembly_rx::ChainStore>::chains(chains),
             );
         }
     }
@@ -5775,13 +5775,16 @@ mod place_tests {
             // leaked, so nothing else uses it and it outlives every table lent from it.
             let mut arena =
                 unsafe { Arena::over(core::ptr::NonNull::from(region).cast::<u8>(), bytes) };
-            #[cfg(not(feature = "reassembly-router"))]
+            #[cfg(all(not(feature = "reassembly-router"), not(feature = "growing-chains")))]
             let chains = wz_runtime_coop::reassembly_rx::LentChainTable::over(
                 arena
                     .lend_byte_cells(16, 1)
                     .expect("the arena holds the chain table"),
                 1,
             );
+            #[cfg(all(not(feature = "reassembly-router"), feature = "growing-chains"))]
+            let chains = wz_runtime_coop::reassembly_rx::HeapChains::try_sized(16, 1, 1)
+                .expect("the allocator has the chain table's count");
             Table::lent_in(
                 &mut arena,
                 2,

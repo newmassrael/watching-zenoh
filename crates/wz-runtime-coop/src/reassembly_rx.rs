@@ -182,14 +182,27 @@ impl crate::session_drive::MakeRouter<LentReassembly> for LentReassemblyMaker {
 /// and the session keeps the pair, reserved when it opens, for its links together.
 pub const SESSION_REASSEMBLY_SLOTS: usize = LENT_CHAINS;
 
+/// The longest chain a session's Routers and its faces' buffers stage, whatever the session's
+/// `transport/link/rx/max_message_size` lowers it to: the build's `PICO_FRAG_MAX_BYTES`, the
+/// buffer every chain is staged in, lent at the open or taken at its first fragment.
+#[cfg(not(feature = "growing-chains"))]
+pub const SESSION_CHAIN_CAP: usize = caps::PICO_FRAG_MAX_BYTES;
+
+/// The longest chain a session's Routers and its faces' buffers stage: no ceiling of the build's,
+/// each chain's buffer growing as it is written, so the session's
+/// `transport/link/rx/max_message_size` alone bounds it, as upstream's defragmentation buffer is
+/// bounded (`io/zenoh-transport/src/common/defragmentation.rs` @ `if new_len > self.capacity {`).
+#[cfg(feature = "growing-chains")]
+pub const SESSION_CHAIN_CAP: usize = usize::MAX;
+
 /// The staging of a session's one Router: the session's chain table.
-pub type SessionChains = LentStaging<SESSION_REASSEMBLY_SLOTS, { caps::PICO_FRAG_MAX_BYTES }>;
+pub type SessionChains = LentStaging<SESSION_REASSEMBLY_SLOTS, SESSION_CHAIN_CAP>;
 
 /// The staging of a Router of a session whose tables take their memory on use: each chain a
 /// buffer of the session's table of the allocator's buffers, taken at its first fragment and
 /// given back when it ends, or, kept by its delivery, when the delivery lets it go.
 #[cfg(feature = "alloc")]
-pub type OwnSessionChains = OwnStaging<SESSION_REASSEMBLY_SLOTS, { caps::PICO_FRAG_MAX_BYTES }>;
+pub type OwnSessionChains = OwnStaging<SESSION_REASSEMBLY_SLOTS, SESSION_CHAIN_CAP>;
 
 /// Where the chains of a session's Routers take their buffers, as the storage policy of the
 /// session's tables says: a table the open lent ([`Lent`]), whose buffers the session's Routers
@@ -201,7 +214,7 @@ pub trait ChainStore {
     /// each staging holds one of.
     type Source: 'static;
     /// A Router's staging.
-    type Chains: ChainStaging<SESSION_REASSEMBLY_SLOTS, { caps::PICO_FRAG_MAX_BYTES }> + 'static;
+    type Chains: ChainStaging<SESSION_REASSEMBLY_SLOTS, SESSION_CHAIN_CAP> + 'static;
     /// The staging of one Router, over `source`.
     fn chains(source: &Self::Source) -> Self::Chains;
 }
@@ -253,6 +266,18 @@ impl HeapChains {
         })
     }
 
+    /// A table of `buffers` buffers, each taken empty as its chain starts and grown as the chain
+    /// is written, with no bound of its own: the Router's, the session's
+    /// `transport/link/rx/max_message_size`, holds a chain. Each Router holds at most `chains`
+    /// chains open; `None` where the allocator refuses the table's count.
+    #[cfg(feature = "growing-chains")]
+    pub fn try_growing(buffers: usize, chains: usize) -> Option<Self> {
+        Some(Self {
+            cells: HeapByteCells::try_growing(usize::MAX, buffers)?,
+            chains,
+        })
+    }
+
     /// The length of each chain's buffer.
     pub fn bytes(&self) -> usize {
         self.cells.size()
@@ -293,18 +318,15 @@ const _: () =
 /// the one peer of the one link it serves, keyed by its channel alone. Which it is follows from how
 /// the engine composes its links, so the engine names it.
 pub type SessionReassembly<P, S = SessionChains> =
-    ReassemblyDispatcher<SESSION_REASSEMBLY_SLOTS, { caps::PICO_FRAG_MAX_BYTES }, S, P>;
+    ReassemblyDispatcher<SESSION_REASSEMBLY_SLOTS, SESSION_CHAIN_CAP, S, P>;
 
 /// A link's own buffers of a session, one for each reliability, claimed of the session's chain
 /// buffers `S` (the session's chain table, or each chain's own buffer, as its [`ChainStore`]
 /// says): what a link's receive rejoins its messages in where its engine names no Router, as
 /// zenoh-pico rejoins a peer's messages in a buffer for each reliability.
 #[cfg(any(feature = "alloc", feature = "session-slot"))]
-pub type SessionFaceRejoin<S = SessionChains> = wz_session_core::face_rejoin::FaceRejoin<
-    SESSION_REASSEMBLY_SLOTS,
-    { caps::PICO_FRAG_MAX_BYTES },
-    S,
->;
+pub type SessionFaceRejoin<S = SessionChains> =
+    wz_session_core::face_rejoin::FaceRejoin<SESSION_REASSEMBLY_SLOTS, SESSION_CHAIN_CAP, S>;
 
 /// The buffers of a group's members of a session, two for each of `MEMBERS` rows of the group's
 /// member table, claimed of the session's chain buffers `S`: what a group's read rejoins its
@@ -315,7 +337,7 @@ pub type SessionMemberRejoin<const MEMBERS: usize, S = SessionChains> =
     wz_session_core::face_rejoin::MemberRejoin<
         MEMBERS,
         SESSION_REASSEMBLY_SLOTS,
-        { caps::PICO_FRAG_MAX_BYTES },
+        SESSION_CHAIN_CAP,
         S,
     >;
 
@@ -325,9 +347,27 @@ pub type SessionMemberRejoin<const MEMBERS: usize, S = SessionChains> =
 pub fn session_reassembly<P, S>(policy: &SessionPolicy, chains: S) -> SessionReassembly<P, S>
 where
     P: ChainPeers,
-    S: ChainStaging<SESSION_REASSEMBLY_SLOTS, { caps::PICO_FRAG_MAX_BYTES }>,
+    S: ChainStaging<SESSION_REASSEMBLY_SLOTS, SESSION_CHAIN_CAP>,
 {
-    SessionReassembly::<P, S>::with_staging(mcu_reassembly_config(policy), chains)
+    SessionReassembly::<P, S>::with_staging(session_reassembly_config(policy), chains)
+}
+
+/// The config of a session's Router: the MCU pool's, a chain ended at its deadline.
+#[cfg(not(feature = "growing-chains"))]
+fn session_reassembly_config(policy: &SessionPolicy) -> ReassemblyConfig {
+    mcu_reassembly_config(policy)
+}
+
+/// The config of a session's Router where chains grow to the session's bound: the MCU pool's
+/// quota and overflow, and no deadline, as upstream's defragmentation buffer keeps a chain until
+/// its next fragment, a gap in its sequence or the link's end ends it
+/// (`io/zenoh-transport/src/common/defragmentation.rs` @ `if sn != self.sn.get() {`): a chain of a
+/// message of mebibytes is not ended for the time its fragments take to cross.
+#[cfg(feature = "growing-chains")]
+fn session_reassembly_config(policy: &SessionPolicy) -> ReassemblyConfig {
+    let mut config = mcu_reassembly_config(policy);
+    config.reassembly_timeout_ms = u64::MAX;
+    config
 }
 
 /// [`lent_reassembly`] built in `place` and lent back: the Router a session's pump holds, made in
@@ -1367,6 +1407,63 @@ mod tests {
         assert_eq!(router.active_chains(), LENT_CHAINS);
     }
 
+    /// A Router whose chains grow (`growing-chains`) rejoins a message past the build's
+    /// `PICO_FRAG_MAX_BYTES`, bounded by the session's message bound alone: a chain past the bound
+    /// ends as past a buffer, its buffer back for the next, and an open chain is not ended by time.
+    /// Turned red by a cap of the build's left on the session's chains (`SESSION_CHAIN_CAP`), a
+    /// table whose buffers do not grow (`HeapChains::try_growing`), or a deadline left on a chain
+    /// (`session_reassembly_config`).
+    #[cfg(feature = "growing-chains")]
+    #[test]
+    fn a_growing_router_rejoins_past_the_builds_ceiling_up_to_the_sessions_bound() {
+        use wz_session_core::bounded::OnUse;
+        use wz_session_core::reassembly_dispatch::AbortReason;
+
+        let piece = [9u8; caps::PICO_FRAG_MAX_BYTES];
+        let bound = piece.len() * 3;
+        let chains = HeapChains::try_growing(SESSION_CHAIN_BUFFERS, LENT_CHAINS)
+            .expect("the allocator has the table's count");
+        let mut router = session_reassembly::<OnePeer, _>(
+            &SessionPolicy::defaults(),
+            <OnUse as ChainStore>::chains(&chains),
+        );
+        router.set_max_message_bytes(bound);
+        assert_eq!(router.max_message_bytes(), bound);
+        assert_eq!(
+            router.ingest(frag(1, 1, &piece), MASK, 0, |_| {}),
+            IngestOutcome::Begun
+        );
+        router.ingest(frag(2, 1, &piece), MASK, 0, |_| {});
+        assert_eq!(router.sweep(u64::MAX - 1), 0, "no chain ends by time");
+        let mut rejoined = 0;
+        assert_eq!(
+            router.ingest(frag(3, 0, &piece), MASK, 0, |message| rejoined =
+                message.len()),
+            IngestOutcome::Reassembled
+        );
+        assert_eq!(rejoined, bound, "three buffers' worth, whole");
+        assert_eq!(
+            router.staging_available(),
+            LENT_CHAINS,
+            "the rejoined chain's place is free"
+        );
+
+        router.ingest(frag(4, 1, &piece), MASK, 0, |_| {});
+        router.ingest(frag(5, 1, &piece), MASK, 0, |_| {});
+        router.ingest(frag(6, 1, &piece), MASK, 0, |_| {});
+        assert_eq!(
+            router.ingest(frag(7, 0, b"x"), MASK, 0, |_| panic!(
+                "past the bound, no deliver"
+            )),
+            IngestOutcome::Aborted(AbortReason::CapacityOverflow)
+        );
+        assert_eq!(
+            router.staging_available(),
+            LENT_CHAINS,
+            "its buffer is back"
+        );
+    }
+
     /// The two forms admit the same chains, whatever memory their buffers lie in: a rejoined
     /// message kept by its reader holds a buffer of the session's table in both, so over a table
     /// of `LENT_CHAINS` buffers the chain that starts while it is kept is refused in both, and over
@@ -1390,7 +1487,7 @@ mod tests {
         /// message is let go of, B still open where it began.
         fn run<S>(chains: S) -> (IngestOutcome, usize, usize)
         where
-            S: ChainStaging<SESSION_REASSEMBLY_SLOTS, { caps::PICO_FRAG_MAX_BYTES }>,
+            S: ChainStaging<SESSION_REASSEMBLY_SLOTS, SESSION_CHAIN_CAP>,
         {
             let mut router = session_reassembly::<OnePeer, _>(&SessionPolicy::defaults(), chains);
             let best_effort = Fragment {

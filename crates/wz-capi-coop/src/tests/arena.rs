@@ -1567,7 +1567,7 @@ fn the_session_is_lent_one_table_of_reassembly_buffers_of_the_snapshots_count_an
 /// The arena's reassembly buffers are the pool's count times a buffer's bytes, and the pool's rows
 /// take the same span, for a session of no face beside its dial role's, of a few and of the
 /// build's `MAX_FACES`. Turned red by a pool laid out for each face (`ArenaPlan::lay_out`).
-#[cfg(not(wz_on_use))]
+#[cfg(all(not(wz_on_use), not(feature = "growing-chains")))]
 #[test]
 fn the_arenas_reassembly_bytes_are_the_pool_times_a_buffer_whatever_the_faces() {
     let spans = |max_faces: usize| {
@@ -1593,6 +1593,26 @@ fn the_arenas_reassembly_bytes_are_the_pool_times_a_buffer_whatever_the_faces() 
     for max_faces in [BESIDE_DIAL, most] {
         assert_eq!(spans(max_faces), alone, "{max_faces} faces");
     }
+}
+
+/// Where chains grow (`growing-chains`) the arena lays out no reassembly buffer and no flag of
+/// one: each chain takes its buffer of the allocator as it starts. Turned red by a plan that lays
+/// the build's buffers out beside the growing chains (`ArenaPlan::lay_out`'s reassembly table).
+#[cfg(all(not(wz_on_use), feature = "growing-chains"))]
+#[test]
+fn an_arena_of_growing_chains_lays_out_no_reassembly_buffer() {
+    let plan =
+        ArenaPlan::of(&client_config(), &SessionLimits::defaults()).expect("lays an arena out");
+    assert!(
+        plan.rows()
+            .all(|row| row.part() != "reassembly buffers" && row.part() != "reassembly flags"),
+        "no reassembly table in the arena"
+    );
+    assert_eq!(
+        plan.reassembly().1,
+        caps::REASSEMBLY_CHAINS,
+        "the count still bounds the chains"
+    );
 }
 
 /// A session whose config states one reassembly buffer rejoins one chain at a time: a chain of

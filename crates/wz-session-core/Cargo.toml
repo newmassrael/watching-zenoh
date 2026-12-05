@@ -463,6 +463,13 @@ ext-pubsub-group-membership = ["alloc", "wire-bincode"]
 # unaffected (the alloc-gated `inbound` module is simply not compiled there).
 reassembly = ["dep:sce-rust-runtime", "codec-frame", "wz-codecs/codec-fragment"]
 
+# `growing-chains`: a table of the allocator's chain buffers whose buffers start empty and grow as
+# their chain is written, up to the table's bound (`HeapByteCells::try_growing`), as upstream's
+# defragmentation buffer grows to its `max_message_size`
+# (`io/zenoh-transport/src/common/defragmentation.rs` @ `if new_len > self.capacity {`). For the
+# zenoh-c preset on a host; a build without it keeps every buffer at its claimed room.
+growing-chains = ["alloc", "reassembly"]
+
 # transport-fragmentation (R311jm) — TX-side fragmentation: the action
 # layer splits an oversize FRAME into a `T_MID_FRAGMENT` chain
 # (`frame_encode::fragment_body`, gated here). Pulls `codec-fragment` so

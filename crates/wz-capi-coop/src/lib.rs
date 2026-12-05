@@ -249,6 +249,14 @@ pub(crate) type StatePolicy = wz_session_core::bounded::Lent;
 /// See the form of a build whose tables take their memory at the open.
 #[cfg(wz_on_use)]
 pub(crate) type StatePolicy = wz_session_core::bounded::OnUse;
+/// Where the session's reassembly chains take their buffers
+/// (`wz_runtime_coop::reassembly_rx::ChainStore`): as the tables take their memory.
+#[cfg(not(feature = "growing-chains"))]
+pub(crate) type ChainPolicy = StatePolicy;
+/// Where the session's reassembly chains take their buffers: of the allocator, each as its chain
+/// starts and grown as it is written (`growing-chains`), whatever policy the tables are of.
+#[cfg(feature = "growing-chains")]
+pub(crate) type ChainPolicy = wz_session_core::bounded::OnUse;
 // How the engine's calls stand to its threads, and the locks that choice decides.
 mod form;
 

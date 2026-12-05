@@ -2352,7 +2352,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Lin
         &mut self,
         chains: &ChainSource,
     ) -> (&mut MaybeUninit<DirectPump<L, C, Abi>>, LinkStage) {
-        let stage = LinkStage::new(<crate::StatePolicy as ChainStore>::chains(chains));
+        let stage = LinkStage::new(<crate::ChainPolicy as ChainStore>::chains(chains));
         (self.column.link_place(), stage)
     }
 

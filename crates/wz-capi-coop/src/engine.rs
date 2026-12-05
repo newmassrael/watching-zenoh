@@ -1912,8 +1912,12 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: E
     // Held whole to the end, as the value handed back holds it; the state's tables, which the
     // open moves into what it makes one by one, are taken apart at once instead: a table held as
     // a field of a set partly moved out would need its own drop on each refusal below.
-    #[cfg(not(wz_on_use))]
+    #[cfg(all(not(wz_on_use), not(feature = "growing-chains")))]
     let transport = plan.transport().lent_from(&mut lend);
+    #[cfg(all(not(wz_on_use), feature = "growing-chains"))]
+    let transport = plan
+        .transport()
+        .lent_from(&mut lend, plan.transport().growing_chains()?);
     // The ports' rows and slots, lent apart from the transport's tables: handed back beside the
     // lend (`PortsLent`).
     #[cfg(all(feature = "udp-listen", not(wz_on_use)))]
@@ -5573,19 +5577,19 @@ const _: () = assert!(!<RouterPeers as ChainPeers>::LINK_KEYED);
 #[cfg(feature = "reassembly-router")]
 pub(crate) type SessionReassembly = wz_runtime_coop::reassembly_rx::SessionReassembly<
     RouterPeers,
-    <crate::StatePolicy as ChainStore>::Chains,
+    <crate::ChainPolicy as ChainStore>::Chains,
 >;
 
 /// What the session holds for its life to make each of its reassembly Routers' staging of: the
 /// table of chain buffers its open lent, or, where its tables take their memory on use, the
 /// length of the buffer each chain takes of the allocator at its first fragment. Either names the
 /// most chains one Router holds open at once.
-pub(crate) type ChainSource = <crate::StatePolicy as ChainStore>::Source;
+pub(crate) type ChainSource = <crate::ChainPolicy as ChainStore>::Source;
 
 /// A reassembly Router of the session under `policy`, its chains staged as `chains` says.
 #[cfg(feature = "reassembly-router")]
 fn chain_router(policy: &SessionPolicy, chains: &ChainSource) -> SessionReassembly {
-    session_reassembly(policy, <crate::StatePolicy as ChainStore>::chains(chains))
+    session_reassembly(policy, <crate::ChainPolicy as ChainStore>::chains(chains))
 }
 
 /// The handle on the cell a face's row lends its reassembly Router in to its link's receive for
@@ -5603,7 +5607,7 @@ type LinkStage = RouterLend<SessionReassembly, RouterPlace>;
 /// zenoh-pico rejoins a peer's messages in a buffer for each reliability.
 #[cfg(not(feature = "reassembly-router"))]
 type LinkStage =
-    wz_runtime_coop::reassembly_rx::SessionFaceRejoin<<crate::StatePolicy as ChainStore>::Chains>;
+    wz_runtime_coop::reassembly_rx::SessionFaceRejoin<<crate::ChainPolicy as ChainStore>::Chains>;
 
 /// The session's state, held: what [`CoopEngine::live`] hands a caller that may act on it.
 struct LiveCore<'a, L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {

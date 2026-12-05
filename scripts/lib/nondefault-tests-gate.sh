@@ -927,6 +927,8 @@ files::decl_watch_doors::"
     # which the tokio engine names): a stop that waits for a run in flight on another thread and
     # not for one it is inside of (`held_tick::tests::`).
     "wz-session-core|hook|held-tick|held_tick::tests::"
+    # A table of the allocator's buffers that grow as they are written (`growing-chains`).
+    "wz-session-core|hook|growing-chains|byte_cells::tests::"
     # The platform's `os` made of the host's own calls (`os-sys`, `wz-host-sync`), which a host
     # library without `std` runs its read task and holds its locks on: a test build with `std`
     # compiles the module beside `std`'s for its own tests (`os::sys::tests::`), a spawned thread's
@@ -1459,6 +1461,9 @@ engine::sending_on_tests::a_droppable_put_is_judged_on_each_group_row_alone"
     # Finals are counted none; once with the planes of a query and of the liveliness, whose counted
     # tables the registry and the session's own gets make. Not measured on a build host yet.
     "wz-capi-coop|hook|tables-on-use|"
+    # Chains that grow to the session's message bound (`growing-chains`): the arena lays out no
+    # reassembly table (`tests::arena::`).
+    "wz-capi-coop|hook|growing-chains|tests::arena::"
     "wz-capi-coop|hook|liveliness,liveliness-get,local-queryable,query,queryable,tables-on-use|"
     # A build that names both `tables-on-use` and `runtime-plan` takes its tables' memory on use,
     # their counts laid out from its config (the crate's build script, `TablePolicy`), whatever
@@ -2086,6 +2091,9 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     "wz-auth|hook|pubkey|pubkey::"
     # The multilink extension of a link's handshake (`transport-multilink`), at `peer_links::`.
     "wz-runtime-coop|hook|transport-multilink|peer_links::"
+    # A session's Router whose chains grow to its message bound (`growing-chains`, the zenoh-c
+    # preset's), at `reassembly_rx::tests::`.
+    "wz-runtime-coop|hook|growing-chains|reassembly_rx::tests::"
     # The fixed-memory profile's secure channel (decision D9): its tests run the channel, so they
     # link the Mbed TLS `vendored` builds from the pinned submodules, which is not a default.
     # `host-lock` serialises the library's calls for the tests that run two engines on two threads.

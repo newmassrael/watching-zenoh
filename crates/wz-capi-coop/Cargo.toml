@@ -229,6 +229,14 @@ concurrent-reads = ["threads"]
 # fragment that finds no buffer free closes the session. The pico ABI's capability of the same
 # name (deploy/wz-config.toml) turns it on, which the zenoh-pico preset leaves off.
 reassembly-router = []
+# `growing-chains`: the session's reassembly chains take their buffers of the allocator, each
+# grown as its chain is written up to the session's `transport/link/rx/max_message_size`, whatever
+# policy the tables are of, and no chain is ended by time: upstream's defragmentation
+# (`io/zenoh-transport/src/common/defragmentation.rs` @ `if new_len > self.capacity {`), which the
+# zenoh-c preset on a host keeps. Off, a chain is held to the build's `PICO_FRAG_MAX_BYTES` in a
+# buffer the open lent or a chain took whole, as zenoh-pico holds one (docs/c-abi-engine-and-memory.md
+# section 3).
+growing-chains = ["std", "wz-runtime-coop/growing-chains"]
 # The host without `std` (the pico C ABI's `os-host`, a POSIX host or Windows): the port's `os`
 # made of the host's own calls (`os-sys`; the runtime's locks are those calls on any host), and
 # the runtime's critical sections taking no lock (`single-context`), so a host library built
