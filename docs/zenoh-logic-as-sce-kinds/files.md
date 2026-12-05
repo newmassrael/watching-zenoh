@@ -326,6 +326,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/bytes.rs` | S7 | |
 | `crates/wz-capi-pico/src/c_enum.rs` | S7 | |
 | `crates/wz-capi-pico/src/cancellation.rs` | S7 | |
+| `crates/wz-capi-pico/src/capabilities_generated.rs` | excluded: generated | The ids of the capabilities, written by `scripts/lib/abi_register.py` from `docs/abi/capi-pico/register.toml`; read with `capability.rs`, which includes it. |
 | `crates/wz-capi-pico/src/capability.rs` | S7 | |
 | `crates/wz-capi-pico/src/clock_source.rs` | S7 | |
 | `crates/wz-capi-pico/src/closures.rs` | S7 | |
@@ -415,6 +416,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/reply_keyexpr.rs` | S7 | |
 | `crates/wz-capi-pico/src/result.rs` | S7 | |
 | `crates/wz-capi-pico/src/revision.rs` | S7 | |
+| `crates/wz-capi-pico/src/revision_generated.rs` | excluded: generated | The ABI major, released majors and revision, written by `scripts/lib/abi_register.py` from `docs/abi/capi-pico/register.toml`; read with `revision.rs`, which includes it. |
 | `crates/wz-capi-pico/src/scout.rs` | S7 | |
 | `crates/wz-capi-pico/src/segment_sender.rs` | S7 | |
 | `crates/wz-capi-pico/src/serde.rs` | S7 | |

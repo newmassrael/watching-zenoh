@@ -51,10 +51,11 @@ pub const PICO_LINK_SCRIPTS: &[&str] = &[
 /// The ABI crate's statement of its ABI major and contract revision
 /// (`WZ_CAPI_PICO_ABI_MAJOR`, `WZ_CAPI_PICO_ABI_REVISION`), by its path in the checkout this crate
 /// is compiled from, as [`PICO_LINK_SCRIPTS`] are: the library a pinning repository builds over
-/// the ABI crate is of the ABI crate's contract.
+/// the ABI crate is of the ABI crate's contract. The file is generated from the register of the
+/// ABI (`docs/abi/capi-pico/register.toml`), and the ABI crate's `revision.rs` includes it.
 pub const PICO_REVISION_SOURCE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../wz-capi-pico/src/revision.rs"
+    "/../wz-capi-pico/src/revision_generated.rs"
 );
 
 /// The build input that names the core library the additional library (`wz-capi-pico-ext`) imports
