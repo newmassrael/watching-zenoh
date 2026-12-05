@@ -92,7 +92,7 @@ impl Numbered {
 impl<
         T: std::ops::Deref<Target = Tables<F, L>>,
         F: FaceIo,
-        L: RouterLocks,
+        L: RouterEngine,
         C: TablesHold<Tables<F, L>>,
     > OnTables<'_, T, F, L, C>
 {

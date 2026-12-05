@@ -194,8 +194,6 @@
         "local-queryable",
         "multicast-transport",
         "peer",
-        "query",
-        "queryable",
         "resource-snapshot",
         "router-node",
         "rx-callback-offload",
@@ -223,6 +221,8 @@
         "lease-expiry-close",
         "liveliness",
         "local-subscriber",
+        "query",
+        "queryable",
         "timestamping"
       ]
     },
