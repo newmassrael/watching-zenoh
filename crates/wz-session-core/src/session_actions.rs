@@ -7302,6 +7302,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.fact_peer_auth_id(|slot| slot.clone())
     }
 
+    /// The name this session's peer authenticated as, for an ACL `usernames` subject: the one
+    /// reading of it every interceptor context and every router face goes through, so they
+    /// cannot drift. The bytes-to-name decision is
+    /// [`AuthIdentity::acl_username`](crate::auth_dispatch::AuthIdentity::acl_username)'s.
+    /// Without `session-extauth` no handshake can carry a name, and the answer is `None`.
+    pub fn peer_acl_username(&self) -> Option<String> {
+        #[cfg(feature = "session-extauth")]
+        {
+            self.peer_auth_id()
+                .and_then(|id| id.acl_username().map(String::from))
+        }
+        #[cfg(not(feature = "session-extauth"))]
+        {
+            None
+        }
+    }
+
     /// Whether the zid this session's peer CLAIMED is the zid the key it PROVED
     /// INSIDE A SECURE CHANNEL names (decisions D1 and D9 of
     /// `docs/session-lifecycle-intent.md`).

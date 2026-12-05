@@ -7686,3 +7686,31 @@ mod namespace_egress {
         );
     }
 }
+
+/// A session no handshake authenticated has no name for an ACL subject. Turned red by a reading
+/// that answers a name it was never given.
+#[test]
+fn a_session_no_one_authenticated_has_no_acl_username() {
+    let (actions, _link) = bundle();
+    assert_eq!(actions.peer_acl_username(), None);
+}
+
+/// The name an ACL subject reads is the authenticated principal's UTF-8 text, cleared with it,
+/// and none for bytes that are not text. Turned red by a reading that keeps a cleared name or
+/// takes the bytes lossily.
+#[cfg(feature = "session-extauth")]
+#[test]
+fn a_session_s_acl_username_is_the_text_its_peer_authenticated_as() {
+    use crate::auth_dispatch::AuthIdentity;
+    let (actions, _link) = bundle();
+    actions.set_peer_auth_id(Some(AuthIdentity(b"alice".to_vec())));
+    assert_eq!(actions.peer_acl_username().as_deref(), Some("alice"));
+    actions.set_peer_auth_id(Some(AuthIdentity(vec![0xff, 0xfe])));
+    assert_eq!(
+        actions.peer_acl_username(),
+        None,
+        "bytes that are not UTF-8 name no one"
+    );
+    actions.set_peer_auth_id(None);
+    assert_eq!(actions.peer_acl_username(), None, "a cleared principal");
+}
