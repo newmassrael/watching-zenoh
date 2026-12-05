@@ -153,39 +153,57 @@ undeclare of each are two rows of one body.
 
 ### 4.2 D1, the declare family, read to the line
 
-After E5 the kinds of the subscriber, the queryable and the liveliness subscriber are one sequence with
-different data: adopt the closure (three words, the same for every closure), the declaration's prologue
-(`OnClosed::Refuse`), take a place of `SubscriberState` by the kind's `object_slot::Kind`, hold the session for
-a background door, build the sink, fill the place, `DeclareRequest { own, held, announced_on,
-retracts_naming_key, order }`, `declare_entity`, `settle_subscriber`. D1 makes `door::DeclareRow`'s
-`declare: DeclareKind` a reference to `EntityFacts` and the kind's function one body:
+D1 has landed on doors-g's handle model (`docs/c-abi-migration/doors-g.md` section 10). Each kind whose
+handle is its row of the session's tables is declared by one body, `door::declare_entity` over
+`door::declare_by`, from its `EntityFacts` row. The row of each door is `DeclareRow { declare:
+Declare::Entity(&FACTS), .. }`, and `DeclareKind` is gone from these kinds. The body:
+1. read the set of links the door states;
+2. run the prologue (`OnClosed::Refuse`), which drops the moved closure on a refusal;
+3. let the facts' `order` adopt the closure and read the options where they lie;
+4. take the key the facts announce the entity on (`EntityFacts::announced_on`);
+5. make one `DeclareRequest { own, held, announced_on, retracts_naming_key, links, order }` and call
+   `declare_entity`;
+6. write the owned block as an `EntityHandle { engine, row }`, lending the key where the facts say so.
+
+A refusal writes nothing, and a background door writes no handle.
 
 | fact | subscriber | queryable | liveliness subscriber | token |
 |---|---|---|---|---|
-| closure | sample | query | sample | none |
-| place | `Kind::Subscriber` | `Kind::Queryable` | `Kind::LivelinessSubscriber` | `Kind::LivelinessToken` |
-| own | `NonWild` | `NonWild` | `Whole` | its kind's |
-| announced on the caller's key | yes | no | no | no |
-| retraction names the key | by the session's mode | by the session's mode | no | by the session's mode |
-| order from the options | `allowed_origin` | `complete`, `allowed_origin` | `history` | none |
+| `own` | `NonWild` | `NonWild` | `Whole` | `Whole` |
+| `on_callers_key` (announced on the caller's key) | yes | no | no | no |
+| `retraction` (names the key) | `ByRole` | `ByRole` | `ById` (never) | `NamingKey` (always) |
+| `lends_key` (`z_*_keyexpr`) | yes | yes | yes | no |
+| `door` (where a refusal is answered) | `Entity` | `Entity` | `Entity` | `Token` |
+| `order` (options to `EntityOrder`) | `allowed_origin` | `complete`, `allowed_origin` | `history` | none |
 
-The order builder is the one function pointer of the facts: it reads the options where they lie and makes
-the `EntityOrder` with the sink, the only typed move. The token's place holds a row and no closure; its row
-joins the table once `TokenState` is a `SubscriberState` place (E3's one store), or stays a second body until
-then. `declare_queryable_on`'s second caller, the advanced publisher's cache, keeps its entry and passes its
-own sink.
+The rows using these facts:
+- `z_declare_subscriber` and its background door share `SUBSCRIBER_FACTS`.
+- `z_declare_queryable` and its background door share `QUERYABLE_FACTS`.
+- A history cache's queryable has `HISTORY_QUERYABLE_FACTS`: the queryable's facts with a cache's order.
+- `z_liveliness_declare_subscriber` and its background door share `LIVELINESS_SUBSCRIBER_FACTS`.
+- `z_liveliness_declare_token` has `TOKEN_FACTS`.
+- The advanced subscriber declares its plain entities by `declare_by` with the same facts
+  (`advanced::facts_of`).
 
-**On doors-g's handle model** (`doors-g-1130` `d7bea9a038`, `docs/c-abi-migration/doors-g.md` section 10).
-D1 is written against its names and lands after doors-g's P1a, which deletes `fill_subscriber_place`,
-`settle_subscriber`, `SubscriberState` and `TokenState`. The owned block becomes `EntityHandle { engine, row }`,
-with word 0 still the handle word, so `TypeFacts` and `obj_check` stay as they are. The family body then is
-validate, adopt the closure, the prologue, `declare_entity(DeclareRequest)`, then
-`entity_handle::write_entity_handle(block, engine, declared.id)`. A refusal writes nothing and a background
-door writes no handle. `EntityFacts` loses its place column. The retire rows' releases become the one
-`entity_handle::release_entity_handle` as each kind moves: subscriber, liveliness subscriber, queryable and
-token in P1a, publisher in P1b, querier in P1c (after U6), the matching and connectivity listeners in P1d.
-The order builder stays the facts' one function pointer.
+Every kind is released by the one `entity_handle::release_entity_handle`. The place, `SubscriberState`,
+`fill_subscriber_place` and `settle_subscriber` are deleted. `token_state.rs` is the token's link-state
+door, not the old store.
 
+Tests (`door::tests`), each with the change that turns it red:
+- `one_body_declares_each_kind_with_its_own_facts`: a body that reads `own` from another kind's facts.
+- `each_declaring_door_reads_its_own_kinds_rules`: a door row naming another kind's facts, a rule
+  written as another kind's, or an announce rule read from a row other than the kind's own.
+- `each_kind_lends_its_key_by_its_own_facts`: a body that reads `lends_key` from another kind's facts
+  (the token would lend its key, or the others none).
+- `each_retraction_reads_the_role_only_where_its_kind_does`: a retraction rule that reads the role where
+  its kind does not.
+
+What D1 leaves to other steps:
+- The connectivity listeners' five rows still declare through `Declare::Place` and `DeclareKind`, which
+  doors-g P1d moves to the one handle.
+- The publisher and the querier write their own handle (`Declare::Written`), which is D2.
+- The doors' bytes this step moved are measured by `nm` when the lane lands, against the estimate in
+  section 4.
 
 ## 5. What stays hand-written, and why
 

@@ -652,6 +652,13 @@ where
             Self::Unixpipe(dial) => dial.poll(),
         }
     }
+
+    fn answered_between_steps(&self) -> bool {
+        match self {
+            Self::Links(dial) => dial.answered_between_steps(),
+            Self::Unixpipe(dial) => dial.answered_between_steps(),
+        }
+    }
 }
 
 /// A link made at once is the stack's: a unixpipe link is made by its handshake.

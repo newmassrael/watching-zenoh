@@ -74,6 +74,7 @@ computed no crates must not be handed a clean answer.
 
 import contextlib
 import io
+import os
 import pathlib
 import re
 import subprocess
@@ -105,24 +106,30 @@ def repo_root() -> pathlib.Path:
 
 
 def read_files(crates_dir: pathlib.Path):
-    """(source crate, lines) for every crate source file, target dirs excluded."""
-    for path in crates_dir.rglob("*.rs"):
-        parts = path.relative_to(crates_dir).parts
-        if not parts or "target" in parts:
-            continue
-        try:
-            yield parts[0], path.read_text(errors="ignore").splitlines()
-        except OSError:
-            continue
+    """(source crate, lines) for every crate source file, in path order. A `target` directory is
+    not walked at all: a build's output there holds far more files than the sources."""
+    for dirpath, dirnames, filenames in os.walk(crates_dir):
+        dirnames[:] = sorted(d for d in dirnames if d != "target")
+        here = pathlib.Path(dirpath)
+        for name in sorted(filenames):
+            if not name.endswith(".rs"):
+                continue
+            path = here / name
+            try:
+                yield path.relative_to(crates_dir).parts[0], path.read_text(errors="ignore").splitlines()
+            except OSError:
+                continue
 
 
-def reexports(crates_dir: pathlib.Path) -> dict:
-    """crate (module form) -> {ident: the wz crate it was re-exported FROM}."""
+def reexports(crates_dir: pathlib.Path, files=None) -> dict:
+    """crate (module form) -> {ident: the wz crate it was re-exported FROM}; `files` the
+    sources as `read_files` gives them, read here when None."""
     out: dict = {}
-    for source, lines in read_files(crates_dir):
+    for source, lines in read_files(crates_dir) if files is None else files:
         module = source.replace("-", "_")
         for line in lines:
-            m = PUB_USE.match(line)
+            # Each pattern below needs its keyword or bracket: a line without it is not matched.
+            m = PUB_USE.match(line) if "use" in line else None
             if m:
                 for ident in IDENT.findall(m.group(2)):
                     out.setdefault(module, {})[ident] = m.group(1)
@@ -150,15 +157,19 @@ def origin(module: str, ident: str, chain: dict) -> str:
 def edges(crates_dir: pathlib.Path) -> dict:
     """target crate name -> set of crate names whose docs link into it."""
     graph: dict = {}
-    chain = reexports(crates_dir)
+    # The sources are read once for both passes.
+    files = list(read_files(crates_dir))
+    chain = reexports(crates_dir, files)
 
     def add(target_module: str, source: str) -> None:
         graph.setdefault(target_module.replace("_", "-"), set()).add(source)
 
-    for source, lines in read_files(crates_dir):
+    for source, lines in files:
         imported = {}
         globs = set()
         for line in lines:
+            if "use" not in line:
+                continue
             m = USE.match(line)
             if m:
                 for ident in IDENT.findall(m.group(2)):
@@ -174,9 +185,11 @@ def edges(crates_dir: pathlib.Path) -> dict:
             add(target, source)
 
         for line in lines:
-            for target in QUAL.findall(line):
+            if "[" not in line:
+                continue
+            for target in QUAL.findall(line) if "wz_" in line else ():
                 add(target, source)
-            m = LINK.match(line)
+            m = LINK.match(line) if "//" in line else None
             if m and m.group(1) in imported:
                 direct = imported[m.group(1)]
                 add(direct, source)
@@ -245,6 +258,25 @@ def selftest() -> int:
             "doclink_dependents: selftest FAIL: a column-0 macro lost its own body",
             file=sys.stderr,
         )
+        return 1
+    # The edges of a synthetic workspace: an unqualified link through an import and the crate it
+    # re-exports, a qualified link, and a build's output under target/, which is not read.
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        sources = {
+            "wz-a/src/lib.rs": "use wz_b::Thing;\n/// see [`Thing`]\npub fn f() {}\n",
+            "wz-b/src/lib.rs": "pub use wz_c::Thing;\n",
+            "wz-c/src/lib.rs": "pub struct Thing;\n",
+            "wz-d/src/lib.rs": "/// [`wz_c::Thing`]\npub fn g() {}\n",
+            "wz-e/target/debug/out.rs": "/// [`wz_c::Thing`]\n",
+        }
+        for rel, text in sources.items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text(text)
+        got = {k: sorted(v) for k, v in edges(root).items()}
+    want = {"wz-b": ["wz-a"], "wz-c": ["wz-a", "wz-d"]}
+    if got != want:
+        print(f"doclink_dependents: selftest FAIL: edges {got}, wanted {want}", file=sys.stderr)
         return 1
     return _selftest_blind_spots()
 

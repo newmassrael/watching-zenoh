@@ -55,6 +55,7 @@ use crate::matching::{
 };
 // A build of one engine calls the engine through its own type, so the port's trait is in scope.
 use crate::object_slot::{entity_engine, Answering};
+use crate::option_defaults::{write_defaults, Defaults};
 use crate::option_fields::field_at;
 #[cfg(not(feature = "engine-tokio"))]
 use crate::prelude::*;
@@ -161,27 +162,29 @@ const _: () = {
     assert!(core::mem::offset_of!(z_querier_get_options_t, source_info) == 4 * WORD);
 };
 
+/// The defaults [`z_querier_options_default`] writes: a get's shape at pico's defaults, as
+/// [`z_get_options_default`](crate::get::z_get_options_default) writes it, the encoding null.
+pub(crate) static QUERIER_DEFAULTS: Defaults =
+    Defaults::of::<z_querier_options_t>(&crate::get::shape_defaults!(z_querier_options_t));
+
 /// Default querier options (pico `z_querier_options_default`,
 /// `src/api/api.c`). Mirrors `z_get_options_default` field for field — the two
 /// describe the same query, so a divergence between them would make
 /// `z_querier_get` and `z_get` behave differently for the same program.
 #[no_mangle]
 pub unsafe extern "C" fn z_querier_options_default(options: *mut z_querier_options_t) {
-    crate::get::write_get_defaults(
-        options.cast(),
-        core::mem::size_of::<z_querier_options_t>(),
-        Some(&QUERIER_SHAPE),
-    );
+    // SAFETY: the caller's.
+    unsafe { write_defaults(options.cast(), &QUERIER_DEFAULTS) };
 }
+
+/// The defaults [`z_querier_get_options_default`] writes: every moved field null.
+pub(crate) static QUERIER_GET_DEFAULTS: Defaults = Defaults::of::<z_querier_get_options_t>(&[]);
 
 /// Default per-get options (pico `z_querier_get_options_default`).
 #[no_mangle]
 pub unsafe extern "C" fn z_querier_get_options_default(options: *mut z_querier_get_options_t) {
-    crate::get::write_get_defaults(
-        options.cast(),
-        core::mem::size_of::<z_querier_get_options_t>(),
-        None,
-    );
+    // SAFETY: the caller's.
+    unsafe { write_defaults(options.cast(), &QUERIER_GET_DEFAULTS) };
 }
 
 /// Where `z_querier_options_t` holds the shape every get of the querier is asked with, which

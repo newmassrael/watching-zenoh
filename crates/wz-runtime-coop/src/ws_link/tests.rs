@@ -23,6 +23,8 @@ use crate::stream_link::{StreamFlow, StreamFraming, StreamSocket};
 struct Wire {
     pieces: RefCell<VecDeque<Vec<u8>>>,
     writes: RefCell<Vec<Vec<u8>>>,
+    /// How many bytes the writes take before the stream would block; `None` takes them all.
+    takes: core::cell::Cell<Option<usize>>,
 }
 
 impl Wire {
@@ -45,8 +47,16 @@ impl StreamSocket for Pipe {
     }
 
     fn write(&self, bytes: &[u8]) -> Result<usize, Self::Error> {
-        self.0.writes.borrow_mut().push(bytes.to_vec());
-        Ok(bytes.len())
+        let taken = self
+            .0
+            .takes
+            .get()
+            .map_or(bytes.len(), |left| left.min(bytes.len()));
+        if let Some(left) = self.0.takes.get() {
+            self.0.takes.set(Some(left - taken));
+        }
+        self.0.writes.borrow_mut().push(bytes[..taken].to_vec());
+        Ok(taken)
     }
 
     fn wait_readable(&self, _timeout_ms: c_int) {}
@@ -149,6 +159,41 @@ fn a_fragmented_message_is_one_batch_and_a_ping_is_answered() {
     link.service();
     assert_eq!(wire.written(), [0x8A, 0x02, b'h', b'i']);
     assert!(!link.owes_write());
+}
+
+/// A Pong the stream took part of is finished before a frame handed over after it starts: the
+/// frame waits whole behind the rest of the Pong, and the stream carries the Pong and then the
+/// frame, each whole. Turned red by a write of what is owed that writes its frames before the
+/// framing's unit it began (`control_begun` not asked), which puts the frame inside the Pong.
+#[test]
+fn a_frame_handed_over_behind_a_pong_begun_waits_for_its_rest() {
+    let (link, wire) = open(WsFraming::server());
+    let mut bytes = frame(true, OP_PING, b"hi", Some([9, 8, 7, 6]));
+    bytes.extend(frame(true, OP_BINARY, b"in", Some(KEY)));
+    wire.pieces.borrow_mut().push_back(bytes);
+    assert_eq!(received(&link).as_deref(), Some(&b"in"[..]));
+    assert!(link.owes_write(), "the Pong is owed");
+    wire.takes.set(Some(2));
+    link.service();
+    assert_eq!(wire.written(), [0x8A, 0x02], "half the Pong");
+    assert_eq!(
+        link.send_blocking(b"out", Reliability::Reliable),
+        wz_session_core::link::LinkSendOutcome::Sent
+    );
+    assert_eq!(
+        wire.written(),
+        [0x8A, 0x02],
+        "the frame waits behind the Pong"
+    );
+    wire.takes.set(None);
+    link.service();
+    assert_eq!(
+        wire.written(),
+        [0x8A, 0x02, b'h', b'i', 0x82, 0x03, b'o', b'u', b't'],
+        "the Pong whole, then the frame"
+    );
+    assert!(!link.owes_write());
+    assert_eq!(link.lost(), None);
 }
 
 /// A batch the session keeps is lent again as it was: its bytes were unmasked once, and the second
