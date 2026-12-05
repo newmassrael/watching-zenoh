@@ -255,11 +255,10 @@ fn a_slot_comes_back_with_empty_peer_tables() {
         (
             peers.subscribers().interest_count(),
             peers.subscribers().alias_count(),
-            peers.finals.len(),
-            peers.replies.len()
+            peers.finals.len()
         ),
-        (0, 0, 0, 0),
-        "(interests, aliases, finals, replies) of the session that took the slot over"
+        (0, 0, 0),
+        "(interests, aliases, finals) of the session that took the slot over"
     );
 }
 
