@@ -22,8 +22,10 @@ landing that moved three lanes costs three runs.
 
     plan     the lanes of G(tip) and, for each, what the store holds at D(L, tip): inherited (a
              pass and no fail), run (no verdict, or one fail), red (two fails and no pass) or
-             flaky (both; below). An S lane is deferred to its sample, as `verify-once.sh`
-             defers it.
+             flaky (both; below). An S lane's verdicts there are its samples (below); one that
+             passed at another tip is not reused (RFC 0001, 5.5), and the lane is deferred.
+    units    the `bx --checks ci` units of the lanes to run: a D or E lane's unit, an S lane's
+             unit once per run of its sample.
     retry    the lanes of a run that failed once at their digest, to run again (below).
     record   a receipt per unit bx ran (`gate_ledger.record`), with the log of the bx call kept
              in the store by its SHA-256 (`logs/<sha256>.log`) and named by every receipt of the
@@ -64,6 +66,17 @@ red or a flake of a lane an unexpired entry holds is `quarantined`, printed with
 (`gate_ledger.held_line`: its debt and expiry) and keeping nothing from green. It still runs at
 every new digest, as an observation.
 
+## Samples
+
+An S lane is a statistic (RFC 0001, 5.5): its entry in `scripts/lib/lanes.toml` declares a sample,
+`runs` runs at one tree of which at least `passes` must pass (`lane_decl.sample_rule`, every run by
+default). Its runs are units of their own names (`<lane>.run<i>`) in the one bx call, so they run
+side by side, and one receipt holds the sample: its verdict, the rule, and each run as bx reported
+it. A sample is a fail when too few runs can have passed, and unmeasured while enough runs bx did
+not measure could still make it a pass. From there it is judged as a D or E lane's run is: a failed
+sample is confirmed by a second one, two are red, a fail and a pass are flaky, and a red lane's
+culprit is searched for with a sample at each step.
+
 ## Finding the culprit
 
 A lane red at tip T is walked back along main's first parents, one landing a step (the queue
@@ -92,6 +105,7 @@ It moves no branch and reverts nothing: a red on main is a debt paid in a round 
 
 Usage:
     python3 scripts/lib/postsubmit.py plan --head <tip> [--ids-out <file>]
+    python3 scripts/lib/postsubmit.py units --head <commit> --ids <ids>
     python3 scripts/lib/postsubmit.py record --head <commit> --mode postsubmit|confirm|bisect \\
         --results <results.jsonl> --ids <ids> [--log <file>] [--started <time>]
     python3 scripts/lib/postsubmit.py retry --head <tip> --ids <ids> --results <file> --out <file>
@@ -112,6 +126,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gate_ledger as ledger  # noqa: E402
+import lane_decl  # noqa: E402
 import quarantine_gate  # noqa: E402
 
 REPO_ROOT = ledger.REPO_ROOT
@@ -135,6 +150,8 @@ DIGESTS_DIR = "digests"
 DEPTH = 40
 #: The outcomes that make a tip red.
 NOT_GREEN = ("red", "unmeasured")
+#: Between an S lane's id and the number of one run of its sample, in the run's unit name.
+SAMPLE_RUN = ".run"
 
 
 # ---------------------------------------------------------------------------
@@ -142,26 +159,54 @@ NOT_GREEN = ("red", "unmeasured")
 # ---------------------------------------------------------------------------
 
 
-def plan_state(cls: str, verdicts: list[str]) -> str:
+def plan_state(cls: str, verdicts: list[str], sampled_here: bool = False) -> str:
     """What a tip's run does with a lane, from its class and the verdicts its digest holds
-    (`gate_ledger.verdicts_of`): one fail is run once more, two are red."""
-    if cls == "S":
-        return "deferred"
+    (`gate_ledger.verdicts_of`): one fail is run once more, two are red. An S lane's verdicts
+    are its samples (`sample_verdict`), and a passing sample is never reused (RFC 0001, 5.5):
+    taken at another tip, it is no pass here, and the lane is deferred to the next tip that
+    moves its inputs; `sampled_here` says it was taken at this tip."""
     stands = ledger.standing(verdicts)
     if stands == "flaky":
         return "flaky"
     if stands == "pass":
-        return "inherited"
+        return "inherited" if cls != "S" or sampled_here else "deferred"
     if stands == "fail" and len(verdicts) >= 2:
         return "red"
     return "run"
 
 
-def outcome(verdicts: list[str]) -> str:
+def outcome(verdicts: list[str], cls: str = "D", sampled_here: bool = False) -> str:
     """A lane's outcome at a tip, from the verdicts its digest holds after the tip's run, as
-    `gate_ledger.standing` reads them, in the tip's words."""
+    `gate_ledger.standing` reads them, in the tip's words. An S lane's passing sample taken at
+    another tip is no pass here (`plan_state`): the lane is deferred."""
     words = {None: "unmeasured", "pass": "pass", "fail": "red", "flaky": "flaky"}
-    return words[ledger.standing(verdicts)]
+    said = words[ledger.standing(verdicts)]
+    return "deferred" if said == "pass" and cls == "S" and not sampled_here else said
+
+
+def sampled_here(receipts: list[dict], commit: str) -> bool:
+    """Whether a passing sample of the lane was taken at `commit`."""
+    return any(r.get("verdict") == "pass" and r.get("commit") == commit for r in receipts)
+
+
+def run_names(lane_id: str, runs: int) -> list[str]:
+    """The units of one sample of an S lane: the lane's unit `runs` times, each under a name of
+    its own, so one `bx --checks ci` call runs them side by side and reports each."""
+    return [f"{lane_id}{SAMPLE_RUN}{i}" for i in range(1, runs + 1)]
+
+
+def sample_verdict(run_verdicts: list[str], rule: tuple[int, int]) -> tuple[str, str | None]:
+    """A sample's verdict from its runs' (`gate_ledger.run_verdict`, one per run, "unmeasured"
+    for a run bx reported nothing of): a pass when at least `passes` of the runs passed, a fail
+    when too few can have, else unmeasured, with why."""
+    runs, passes = rule
+    passed = run_verdicts.count("pass")
+    open_ = runs - passed - run_verdicts.count("fail")
+    if passed >= passes:
+        return "pass", None
+    if passed + open_ >= passes:
+        return "unmeasured", f"{open_} of {runs} runs not measured; {passed} passed, {passes} needed"
+    return "fail", None
 
 
 def same_host(receipts: list[dict]) -> bool:
@@ -201,7 +246,9 @@ def flake_record(lane_id: str, digest: str, receipts: list[dict], ids: list[str]
 def describe(lane_id: str, state: str, digest: str, receipts: list[dict]) -> str:
     """One line of the plan."""
     if state == "deferred":
-        return f"  deferred   {lane_id}  class S: judged by its sample, not here"
+        took = next((r for r in reversed(receipts) if r.get("verdict") == "pass"), {})
+        return (f"  deferred   {lane_id}  class S: its sample passed on {str(took.get('commit'))[:12]} "
+                f"(digest {digest[:12]}); a sample is not reused at another tip")
     if state == "flaky":
         return f"  flaky      {lane_id}  passed and failed at digest {digest[:12]}; not run again here"
     if state == "red":
@@ -317,12 +364,10 @@ def receipt_id(receipt: dict) -> str:
 
 
 def lane_facts(root: Path, provider, head_sha: str) -> list[tuple[dict, str, list[dict]]]:
-    """(lane, D(L, head), its receipts) for every lane of G(head); an S lane has no digest here."""
+    """(lane, D(L, head), its receipts) for every lane of G(head); an S lane's receipts are its
+    samples."""
     out = []
     for lane_id, lane in sorted(ledger.lane_table(provider, head_sha).items()):
-        if lane["class"] == "S":
-            out.append((lane, "", []))
-            continue
         digest = provider.digest(head_sha, lane_id)
         out.append((lane, digest, ledger.receipts(root, lane_id, digest)))
     return out
@@ -330,7 +375,8 @@ def lane_facts(root: Path, provider, head_sha: str) -> list[tuple[dict, str, lis
 
 def plan(root: Path, provider, head: str, ids_out: Path | None) -> int:
     head_sha = ledger.resolve(root, head)
-    rows = [(lane["id"], plan_state(lane["class"], ledger.verdicts_of(recs)), digest, recs)
+    rows = [(lane["id"], plan_state(lane["class"], ledger.verdicts_of(recs), sampled_here(recs, head_sha)),
+             digest, recs)
             for lane, digest, recs in lane_facts(root, provider, head_sha)]
     counts: dict[str, int] = {}
     for _, state, _, _ in rows:
@@ -357,12 +403,114 @@ def keep_log(root: Path, log: Path) -> dict | None:
     return {"sha256": sha, "ref": ref}
 
 
+def sample_rules(root: Path, rev: str) -> dict[str, tuple[int, int]]:
+    """Each S lane's sample as the tree of `rev` declares it (`lane_decl.sample_rule`); a lane
+    whose entry does not read is given none here, and `units` refuses it."""
+    text = ledger.git(root, "show", f"{rev}:{lane_decl.DECL_PATH}", check=False)
+    entries, _ = lane_decl.parse(text or "")
+    return {e.id: rule for e in entries if (rule := lane_decl.sample_rule(e)) is not None}
+
+
+def units(root: Path, provider, head: str, ids: list[str]) -> list[dict]:
+    """The `bx --checks ci` units of `ids` at `head`: a D or E lane's unit
+    (`gate_ledger.units_for_root`), and for an S lane one unit per run of its sample
+    (`run_names`)."""
+    head_sha = ledger.resolve(root, head)
+    lanes = ledger.lane_table(provider, head_sha)
+    rules = sample_rules(root, head_sha)
+    sampled = [i for i in ids if i in lanes and lanes[i]["class"] == "S"]
+    single = [i for i in ids if i not in sampled]
+    out = ledger.units_for_root(root, provider, head_sha, single) if single else []
+    for lane_id in sampled:
+        lane = lanes[lane_id]
+        if lane_id not in rules:
+            raise ledger.LedgerError(f"lane {lane_id} is class S and {lane_decl.DECL_PATH} at "
+                                     f"{head_sha[:12]} gives it no sample to run")
+        out += [dict(lane["unit"], name=name) for name in run_names(lane_id, rules[lane_id][0])]
+    return out
+
+
+def sample_receipt(lane: dict, digest: str, rule: tuple[int, int], rows: dict[str, dict]) -> dict:
+    """The fields of one sample's receipt that are its own: the verdict of the sample, the rule it
+    was judged by, and each run as bx reported it (`gate_ledger.run_verdict`)."""
+    runs = []
+    for name in run_names(lane["id"], rule[0]):
+        row = rows.get(name)
+        verdict, exit_status, why = ledger.run_verdict(row) if row is not None else (
+            "unmeasured", None, "bx reported no unit of it")
+        host = row.get("host") if row is not None else None
+        runs.append({"name": name, "verdict": verdict, "exit": exit_status, "unmeasured_why": why,
+                     "host": host if isinstance(host, str) else None})
+    verdict, why = sample_verdict([r["verdict"] for r in runs], rule)
+    return {"verdict": verdict, "unmeasured_why": why, "digest": digest,
+            "sample": {"runs": rule[0], "passes": rule[1], "taken": runs}}
+
+
+def record_samples(root: Path, provider, mode: str, head_sha: str, results: Path, ids: list[str],
+                   log: dict | None, started: str) -> int:
+    """A receipt per sample of the S lanes `ids`, as `gate_ledger.record` writes one per run of a
+    D or E lane (its fields, and the sample's of `sample_receipt`). A sample that is not a pass
+    fails the call unless the tip's quarantine list holds the lane."""
+    rows: dict[str, dict] = {}
+    if results.is_file():
+        for line in results.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                row = json.loads(line)
+                rows[str(row.get("name"))] = row
+    lanes = ledger.lane_table(provider, head_sha)
+    rules = sample_rules(root, head_sha)
+    entries = ledger.quarantine_at(root, head_sha)
+    today = ledger.today_utc()
+    failed = 0
+    for lane_id in ids:
+        lane, rule = lanes.get(lane_id), rules.get(lane_id)
+        if lane is None or rule is None:
+            print(f"  NO RESULT  {lane_id}: {'not in the lane set' if lane is None else 'no sample rule'}")
+            failed += 1
+            continue
+        own = sample_receipt(lane, provider.digest(head_sha, lane_id), rule, rows)
+        receipt = {
+            "schema": ledger.SCHEMA, "lane": lane_id, "lane_id": lane_id, "part_or_leg": None,
+            "class": "S", "digest": own["digest"], "manifest": lane.get("manifest"),
+            "argv": list(lane["unit"].get("argv", [])), "verdict": own["verdict"], "exit": None,
+            "unmeasured_why": own["unmeasured_why"], "ran": None,
+            "log_sha256": log["sha256"] if log else None, "log_ref": log["ref"] if log else None,
+            "host": None, "retried": None,
+            "executor": {"kind": "author", "clone": ledger.clone_id(root)},
+            "tools": lane.get("tools"), "started": started, "ended": ledger.now(), "commit": head_sha,
+            "recorded_ns": ledger.recorded_ns(), "mode": mode, "reason": None, "sample": own["sample"],
+        }
+        ledger.write_receipt(root, receipt)
+        passed = sum(1 for r in own["sample"]["taken"] if r["verdict"] == "pass")
+        print(f"  {own['verdict']:10} {lane_id}  sample: {passed} of {rule[0]} runs passed, {rule[1]} needed"
+              + (f" ({own['unmeasured_why']})" if own["unmeasured_why"] else ""))
+        if own["verdict"] != "pass":
+            entry = quarantine_gate.active(entries, lane_id, own["digest"], today)
+            if entry is not None:
+                print(f"  quarantined {lane_id}  {ledger.held_line(entry)}")
+            else:
+                failed += 1
+    return 1 if failed else 0
+
+
 def record(root: Path, provider, mode: str, head: str, results: Path, ids: list[str],
            log: Path | None, started: str) -> int:
+    """`gate_ledger.record` for the D and E lanes of `ids`, `record_samples` for the S lanes."""
     kept = keep_log(root, log) if log is not None else None
     if log is not None and kept is None:
         print(f"postsubmit: no log at {log}; the receipts name none", file=sys.stderr)
-    return ledger.record(root, provider, mode, head, results, ids, None, started, log=kept)
+    head_sha = ledger.resolve(root, head)
+    classes = {i: lane["class"] for i, lane in ledger.lane_table(provider, head_sha).items()}
+    sampled = [i for i in ids if classes.get(i) == "S"]
+    single = [i for i in ids if i not in sampled]
+    rc = ledger.record(root, provider, mode, head, results, single, None, started, log=kept) if single else 0
+    if sampled:
+        if ledger.resolve(root, "HEAD") != head_sha or not ledger.tree_is_clean(root):
+            print("postsubmit: the checkout changed while the lanes ran (dirty, untracked or HEAD "
+                  "moved); no sample is recorded for bytes that were not the ones judged", file=sys.stderr)
+            return 1
+        rc = max(rc, record_samples(root, provider, mode, head_sha, results, sampled, kept, started))
+    return rc
 
 
 def tips_dir(root: Path, tip: str) -> Path:
@@ -529,8 +677,11 @@ def keep_flake(root: Path, lane_id: str, digest: str, recs: list[dict]) -> Path:
 
 def retry(root: Path, provider, head: str, ids: list[str], results: Path, out: Path) -> int:
     """Write to `out` one line per lane of `ids` whose one verdict at its digest is a fail, those
-    to confirm: the lane id, a tab, and the file of its first run's observation (empty when bx
-    observed none), written beside `out`."""
+    to confirm: the lane id, a tab, `unit` or `sample`, a tab, and the file of its first run's
+    observation (empty when bx observed none), written beside `out`. The possibly empty field is
+    last, since `read` joins adjacent tabs. A D or E lane is confirmed as one unit
+    (`bx --unit --confirm`); an S lane by a second sample, whose runs are units of their own, so
+    there is no one observation to confirm."""
     head_sha = ledger.resolve(root, head)
     wanted = set(ids)
     rows: dict[str, dict] = {}
@@ -539,22 +690,27 @@ def retry(root: Path, provider, head: str, ids: list[str], results: Path, out: P
             if line.strip():
                 row = json.loads(line)
                 rows[str(row.get("name"))] = row
-    again = [lane["id"] for lane, _, recs in lane_facts(root, provider, head_sha)
+    again = [(lane["id"], lane["class"]) for lane, _, recs in lane_facts(root, provider, head_sha)
              if lane["id"] in wanted and retry_wanted(ledger.verdicts_of(recs))]
     lines = []
-    for lane_id in again:
-        seen = observation(rows.get(lane_id, {}))
+    for lane_id, cls in again:
+        seen = observation(rows.get(lane_id, {})) if cls != "S" else None
         path = ""
         if seen is not None:
             obs = out.with_name(f"{out.name}.{ledger.safe(lane_id)}.observed")
             obs.write_text(json.dumps(seen, sort_keys=True), encoding="utf-8")
             path = str(obs)
-        lines.append(f"{lane_id}\t{path}")
+        lines.append(again_line(lane_id, cls, path))
     out.write_text("".join(line + "\n" for line in lines), encoding="utf-8")
     if again:
-        print(f"postsubmit: {', '.join(again)} failed once at {head_sha[:12]}; run once more to "
-              f"tell a red from a flake")
+        print(f"postsubmit: {', '.join(i for i, _ in again)} failed once at {head_sha[:12]}; run once "
+              f"more to tell a red from a flake")
     return 0
+
+
+def again_line(lane_id: str, cls: str, observed: str) -> str:
+    """One line of `retry`'s file (its docstring says the fields)."""
+    return f"{lane_id}\t{'sample' if cls == 'S' else 'unit'}\t{observed}"
 
 
 def quarantined(outcome_word: str, entry: dict | None) -> str:
@@ -569,13 +725,10 @@ def close(root: Path, provider, head: str, red_out: Path | None = None) -> int:
     today = ledger.today_utc()
     lanes: dict[str, dict] = {}
     for lane, digest, recs in lane_facts(root, provider, head_sha):
-        if lane["class"] == "S":
-            lanes[lane["id"]] = {"class": "S", "outcome": "deferred"}
-            continue
         lanes[lane["id"]] = {
             "class": lane["class"],
             "digest": digest,
-            "outcome": outcome(ledger.verdicts_of(recs)),
+            "outcome": outcome(ledger.verdicts_of(recs), lane["class"], sampled_here(recs, head_sha)),
             "receipts": [receipt_id(r) for r in recs],
             "hosts": [r.get("host") for r in recs if r.get("verdict") in ("pass", "fail")],
         }
@@ -634,10 +787,42 @@ def selftest() -> int:
     # Red when a lane with a pass is run again, or one with a fail or nothing is inherited.
     cases = [("D", [], "run"), ("E", ["pass"], "inherited"), ("D", ["pass", "pass"], "inherited"),
              ("D", ["fail"], "run"), ("E", ["pass", "fail"], "flaky"), ("D", ["fail", "pass"], "flaky"),
-             ("D", ["fail", "fail"], "red"), ("S", [], "deferred"), ("S", ["pass"], "deferred")]
+             ("D", ["fail", "fail"], "red"), ("S", [], "run"), ("S", ["fail"], "run"),
+             ("S", ["fail", "fail"], "red"), ("S", ["fail", "pass"], "flaky"), ("S", ["pass"], "deferred")]
     for cls, verdicts, want in cases:
         got = plan_state(cls, verdicts)
         expect(f"plan of class {cls} over {verdicts} is {want}", got == want, got)
+    # Red when a passing sample taken at another tip is reused as a pass here, or one taken at this
+    # tip is run again.
+    expect("an S lane sampled at this tip is not run again", plan_state("S", ["pass"], True) == "inherited")
+    expect("a D lane's pass is inherited wherever it was judged", plan_state("D", ["pass"], False) == "inherited")
+    for verdicts, here, want in ((["pass"], False, "deferred"), (["pass"], True, "pass"), (["fail", "fail"], False, "red"),
+                                 (["pass", "fail"], False, "flaky"), ([], False, "unmeasured")):
+        got = outcome(verdicts, "S", here)
+        expect(f"an S lane over {verdicts} sampled here {here} reads {want}", got == want, got)
+    expect("only a pass at the tip's commit is a sample taken here",
+           sampled_here([receipt("pass", "a" * 40), receipt("fail", "b" * 40)], "a" * 40)
+           and not sampled_here([receipt("fail", "a" * 40), receipt("pass", "b" * 40)], "a" * 40))
+
+    # Red when a sample is judged by anything but at least `passes` of its runs passing, or a run
+    # bx reported nothing of counts as a pass or a fail.
+    for runs, rule, want in ((["pass"] * 5, (5, 5), "pass"), (["pass"] * 4 + ["fail"], (5, 5), "fail"),
+                             (["pass"] * 4 + ["fail"], (5, 4), "pass"), (["pass"] * 4 + ["unmeasured"], (5, 5), "unmeasured"),
+                             (["pass"] * 4, (5, 5), "unmeasured"), (["pass", "fail", "fail"], (3, 2), "fail"),
+                             (["pass", "unmeasured", "fail"], (3, 2), "unmeasured")):
+        got = sample_verdict(runs, rule)
+        expect(f"a sample of {runs} under {rule} is {want}", got[0] == want and (got[1] is None) == (want != "unmeasured"), got)
+    expect("a sample's runs are units of their own names", run_names("M", 3) == ["M.run1", "M.run2", "M.run3"])
+    lane_m = {"id": "M", "class": "S", "unit": {"name": "M", "argv": ["run", "M"]}}
+    rows_m = {"M.run1": {"name": "M.run1", "exit": 0, "state": "pass", "host": "h1"},
+              "M.run2": {"name": "M.run2", "exit": 1, "state": "fail", "host": "h2"}}
+    own = sample_receipt(lane_m, "d" * 64, (3, 2), rows_m)
+    # Red when a run bx did not report is dropped from the sample instead of kept as unmeasured.
+    expect("a sample receipt keeps every run, a missing one unmeasured, and the rule",
+           [r["verdict"] for r in own["sample"]["taken"]] == ["pass", "fail", "unmeasured"]
+           and own["sample"]["taken"][2]["unmeasured_why"] == "bx reported no unit of it"
+           and own["sample"]["taken"][0]["host"] == "h1" and (own["sample"]["runs"], own["sample"]["passes"]) == (3, 2)
+           and own["verdict"] == "unmeasured", own)
 
     # Red when the outcome reads the first verdict instead of the newest, calls none a pass, or
     # lets a pass after a fail at the same inputs hide the fail.
@@ -668,6 +853,11 @@ def selftest() -> int:
     red_rec = tip_record("a" * 40, {"R": {"outcome": "red", "same_host": True, "digest": "d" * 64}}, "t", 1)
     expect("a red on one machine twice is said as such", "red (same host) R" in " ".join(tip_lines(red_rec)),
            tip_lines(red_rec))
+
+    # Red when the field that may be empty is not last: `read` joins adjacent tabs, and the shell
+    # would read an S lane's kind as its observation.
+    expect("a confirmation line ends on the observation, its kind before it",
+           again_line("M", "S", "") == "M\tsample\t" and again_line("A", "D", "/o") == "A\tunit\t/o")
 
     # Red when a confirmation is given an observation bx did not make, or loses its key.
     expect("no observation when bx observed no run", observation({"name": "A", "observed": None}) is None)
@@ -794,6 +984,9 @@ def main() -> int:
     p = sub.add_parser("plan")
     p.add_argument("--head", default="HEAD")
     p.add_argument("--ids-out", type=Path, help="write the ids of the lanes to run here, comma-separated")
+    p = sub.add_parser("units")
+    p.add_argument("--head", default="HEAD")
+    p.add_argument("--ids", required=True)
     p = sub.add_parser("record")
     p.add_argument("--head", default="HEAD")
     p.add_argument("--mode", choices=RECORD_MODES, required=True)
@@ -828,6 +1021,10 @@ def main() -> int:
         provider = ledger.LaneDigest(REPO_ROOT)
         if args.cmd == "plan":
             return plan(REPO_ROOT, provider, args.head, args.ids_out)
+        if args.cmd == "units":
+            for unit in units(REPO_ROOT, provider, args.head, [i for i in args.ids.split(",") if i]):
+                print(json.dumps(unit, separators=(",", ":")))
+            return 0
         if args.cmd == "record":
             ids = [i for i in args.ids.split(",") if i]
             return record(REPO_ROOT, provider, args.mode, args.head, args.results, ids, args.log,

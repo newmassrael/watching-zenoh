@@ -242,5 +242,8 @@ does not yet hold it:
   pass of the lane, keeps only the landings that moved D(L), and bisects them when more than one
   did, the lane alone run at each step. It writes the repay round's decision, verification and
   carry files in the store and prints the `scripts/land.sh` line that files them with the fix.
-- **Not yet held.** The samples of the class S lanes: a tip's run defers an S lane, as a presubmit
-  plan does, and nothing runs its sample yet.
+- **Samples.** A class S lane runs as the sample its entry declares (`sample = { runs, passes }`
+  in `lanes.toml`, every run by default): its runs are units of their own in the tip's bx call,
+  one receipt holds the sample, and from there it is judged as a D or E lane's run is (confirmed,
+  red, flaky, culprit). A passing sample is not reused at another tip (RFC 0001, 5.5): there the
+  lane is deferred until a landing moves its inputs. A presubmit plan still defers every S lane.
