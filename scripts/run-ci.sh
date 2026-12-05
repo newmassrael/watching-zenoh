@@ -14848,7 +14848,10 @@ layer_c1q_multicast_glue() {
     # which landed while C1p, the step before this one, was red, so no hosted run reached this
     # guard; the build host printed `16 passed` at 5f5342ae1.
     # 16 -> 18 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
-    _runci_guarded_test C1q 18 cargo test -p wz-runtime-tokio --features transport-multicast,transport-link-udp,locator-iface --lib udp_multicast_config --quiet \
+    # 18 -> 17: `an_extra_join_makes_a_second_group_readable_on_one_socket` left this filter for
+    # the opt-in `multicast_host_roundtrip` target, whose guard counts it (2 -> 3); the command
+    # printed `17 passed`.
+    _runci_guarded_test C1q 17 cargo test -p wz-runtime-tokio --features transport-multicast,transport-link-udp,locator-iface --lib udp_multicast_config --quiet \
         || return 1
     # Debt 873 side finding -- a scouting socket goes on past a refused IPv4 membership and
     # a multicast link does not. Its own leg because the one above builds no scouting
