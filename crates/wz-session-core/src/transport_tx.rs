@@ -1095,7 +1095,21 @@ impl<W: crate::runtime_cell::WordCell> LentRecord<W> {
         Self { slot: W::new(0) }
     }
 
-    /// The word that names `slot` as held.
+    /// The word that names `slot` as held: read where a slot is recorded (`Self::hold`) or
+    /// compared (`Self::holds`).
+    #[cfg(any(
+        feature = "transport-batching",
+        feature = "codec-push",
+        feature = "codec-request",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "declare-interest",
+        feature = "liveliness-token",
+    ))]
     fn word_of(slot: crate::link::TxSlot) -> u64 {
         u64::from(slot.0) + 1
     }
@@ -3520,7 +3534,19 @@ pub struct FragmentLendCounts {
 #[cfg(all(
     feature = "transport-fragmentation",
     feature = "transport-tx-lend",
-    feature = "session-unicast"
+    feature = "session-unicast",
+    any(
+        feature = "codec-push",
+        feature = "codec-request",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "declare-interest",
+        feature = "liveliness-token",
+    )
 ))]
 impl FragmentLendCounts {
     fn add(&mut self, other: &Self) {
@@ -3550,7 +3576,22 @@ pub struct FrameLendCounts {
     pub heap_frames: u32,
 }
 
-#[cfg(all(feature = "transport-tx-lend", feature = "session-unicast"))]
+#[cfg(all(
+    feature = "transport-tx-lend",
+    feature = "session-unicast",
+    any(
+        feature = "codec-push",
+        feature = "codec-request",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "declare-interest",
+        feature = "liveliness-token",
+    )
+))]
 impl FrameLendCounts {
     fn add(&mut self, other: &Self) {
         self.slot_frames = self.slot_frames.wrapping_add(other.slot_frames);
@@ -3867,7 +3908,19 @@ impl<R: SessionRuntime> Drop for RoomLent<'_, R> {
 #[cfg(all(
     feature = "transport-batching",
     feature = "transport-tx-lend",
-    feature = "session-unicast"
+    feature = "session-unicast",
+    any(
+        feature = "codec-push",
+        feature = "codec-request",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "declare-interest",
+        feature = "liveliness-token",
+    )
 ))]
 impl BatchLendCounts {
     fn add(&mut self, other: &Self) {
@@ -4533,35 +4586,39 @@ impl<R: SessionRuntime> TxConduits<R> {
         feature = "session-unicast"
     ))]
     pub(crate) fn batch_lend_counts(&self) -> BatchLendCounts {
-        let mut sum = BatchLendCounts::default();
-        for conduit in &self.conduits {
-            #[cfg(any(
-                feature = "codec-push",
-                feature = "codec-request",
-                feature = "codec-response",
-                feature = "codec-response-final",
-                feature = "declare-keyexpr",
-                feature = "declare-subscriber",
-                feature = "declare-queryable",
-                feature = "declare-token",
-                feature = "declare-interest",
-                feature = "liveliness-token",
-            ))]
-            R::with_own_lock(conduit, |batch| sum.add(&batch.place.lend().batch_counts()));
-            #[cfg(not(any(
-                feature = "codec-push",
-                feature = "codec-request",
-                feature = "codec-response",
-                feature = "codec-response-final",
-                feature = "declare-keyexpr",
-                feature = "declare-subscriber",
-                feature = "declare-queryable",
-                feature = "declare-token",
-                feature = "declare-interest",
-                feature = "liveliness-token",
-            )))]
-            let _ = conduit;
-        }
+        // A build that sends no network message has no place, and lends nothing.
+        #[cfg(not(any(
+            feature = "codec-push",
+            feature = "codec-request",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "declare-keyexpr",
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token",
+            feature = "declare-interest",
+            feature = "liveliness-token",
+        )))]
+        let sum = BatchLendCounts::default();
+        #[cfg(any(
+            feature = "codec-push",
+            feature = "codec-request",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "declare-keyexpr",
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token",
+            feature = "declare-interest",
+            feature = "liveliness-token",
+        ))]
+        let sum = self
+            .conduits
+            .iter()
+            .fold(BatchLendCounts::default(), |mut sum, conduit| {
+                R::with_own_lock(conduit, |batch| sum.add(&batch.place.lend().batch_counts()));
+                sum
+            });
         sum
     }
 
@@ -4573,37 +4630,41 @@ impl<R: SessionRuntime> TxConduits<R> {
         feature = "session-unicast"
     ))]
     pub(crate) fn fragment_lend_counts(&self) -> FragmentLendCounts {
-        let mut sum = FragmentLendCounts::default();
-        for conduit in &self.conduits {
-            #[cfg(any(
-                feature = "codec-push",
-                feature = "codec-request",
-                feature = "codec-response",
-                feature = "codec-response-final",
-                feature = "declare-keyexpr",
-                feature = "declare-subscriber",
-                feature = "declare-queryable",
-                feature = "declare-token",
-                feature = "declare-interest",
-                feature = "liveliness-token",
-            ))]
-            R::with_own_lock(conduit, |batch| {
-                sum.add(&batch.place.lend().fragment_counts())
+        // A build that sends no network message has no place, and lends nothing.
+        #[cfg(not(any(
+            feature = "codec-push",
+            feature = "codec-request",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "declare-keyexpr",
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token",
+            feature = "declare-interest",
+            feature = "liveliness-token",
+        )))]
+        let sum = FragmentLendCounts::default();
+        #[cfg(any(
+            feature = "codec-push",
+            feature = "codec-request",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "declare-keyexpr",
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token",
+            feature = "declare-interest",
+            feature = "liveliness-token",
+        ))]
+        let sum = self
+            .conduits
+            .iter()
+            .fold(FragmentLendCounts::default(), |mut sum, conduit| {
+                R::with_own_lock(conduit, |batch| {
+                    sum.add(&batch.place.lend().fragment_counts())
+                });
+                sum
             });
-            #[cfg(not(any(
-                feature = "codec-push",
-                feature = "codec-request",
-                feature = "codec-response",
-                feature = "codec-response-final",
-                feature = "declare-keyexpr",
-                feature = "declare-subscriber",
-                feature = "declare-queryable",
-                feature = "declare-token",
-                feature = "declare-interest",
-                feature = "liveliness-token",
-            )))]
-            let _ = conduit;
-        }
         sum
     }
 
@@ -4611,35 +4672,39 @@ impl<R: SessionRuntime> TxConduits<R> {
     /// them: in a lent slot, or on the heap.
     #[cfg(all(feature = "transport-tx-lend", feature = "session-unicast"))]
     pub(crate) fn frame_lend_counts(&self) -> FrameLendCounts {
-        let mut sum = FrameLendCounts::default();
-        for conduit in &self.conduits {
-            #[cfg(any(
-                feature = "codec-push",
-                feature = "codec-request",
-                feature = "codec-response",
-                feature = "codec-response-final",
-                feature = "declare-keyexpr",
-                feature = "declare-subscriber",
-                feature = "declare-queryable",
-                feature = "declare-token",
-                feature = "declare-interest",
-                feature = "liveliness-token",
-            ))]
-            R::with_own_lock(conduit, |batch| sum.add(&batch.place.lend().frame_counts()));
-            #[cfg(not(any(
-                feature = "codec-push",
-                feature = "codec-request",
-                feature = "codec-response",
-                feature = "codec-response-final",
-                feature = "declare-keyexpr",
-                feature = "declare-subscriber",
-                feature = "declare-queryable",
-                feature = "declare-token",
-                feature = "declare-interest",
-                feature = "liveliness-token",
-            )))]
-            let _ = conduit;
-        }
+        // A build that sends no network message has no place, and lends nothing.
+        #[cfg(not(any(
+            feature = "codec-push",
+            feature = "codec-request",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "declare-keyexpr",
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token",
+            feature = "declare-interest",
+            feature = "liveliness-token",
+        )))]
+        let sum = FrameLendCounts::default();
+        #[cfg(any(
+            feature = "codec-push",
+            feature = "codec-request",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "declare-keyexpr",
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token",
+            feature = "declare-interest",
+            feature = "liveliness-token",
+        ))]
+        let sum = self
+            .conduits
+            .iter()
+            .fold(FrameLendCounts::default(), |mut sum, conduit| {
+                R::with_own_lock(conduit, |batch| sum.add(&batch.place.lend().frame_counts()));
+                sum
+            });
         sum
     }
 }
