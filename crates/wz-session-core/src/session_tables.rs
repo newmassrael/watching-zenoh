@@ -2699,6 +2699,8 @@ pub struct Unwatched<R> {
     /// The row, for the caller to drop where it holds no lock; `None` while a call of its
     /// callback runs, whose last unpin hands it back.
     pub row: Option<R>,
+    /// The matching listener that went; `None` where a write filter went, none being left on it.
+    pub listener: Option<MatchingListenerHandle>,
     /// The id of the Interest it held last, whose Final goes on the wire.
     pub interest_final: Option<EntityId>,
     /// The id the filter that went spent, which the session's groups were asked by
@@ -4913,14 +4915,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         handle: WriteFilterHandle,
         mut each: impl FnMut(MatchingListenerHandle, Removal<Matching<F>>),
     ) -> Option<FilterUnwatched> {
-        let (interest_final, spent, own) = {
-            let row = self.kept_write_filter(handle)?;
-            let interest_final = match row.named {
-                FilterName::Asks(held) => Some(held.id),
-                FilterName::Spent(_) | FilterName::Quiet => None,
-            };
-            (interest_final, row.named.spent(), row.own)
-        };
+        self.kept_write_filter(handle)?;
         let mut cursor = 0usize;
         while let Some((listener, owned)) = self
             .kept_matching()
@@ -4933,6 +4928,21 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 }
             }
         }
+        self.discard_write_filter(handle)
+    }
+
+    /// Undeclare the write filter `handle` names, of whose listeners none is left: its row
+    /// dropped where it lies, and the row's hold of the declaration its key is named by handed to
+    /// the caller ([`FilterUnwatched::held`]).
+    fn discard_write_filter(&mut self, handle: WriteFilterHandle) -> Option<FilterUnwatched> {
+        let (interest_final, spent, own) = {
+            let row = self.kept_write_filter(handle)?;
+            let interest_final = match row.named {
+                FilterName::Asks(held) => Some(held.id),
+                FilterName::Spent(_) | FilterName::Quiet => None,
+            };
+            (interest_final, row.named.spent(), row.own)
+        };
         // Its key is the arena's and its drop no program's, so it goes where it lies, with no copy
         // of the row moved out to be dropped by the caller under the same lock.
         self.kept_write_filters_mut()?.discard(handle)?;
@@ -5030,7 +5040,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 interest: filter.interest,
             }),
             Err(refused) => {
-                let _ = self.undeclare_write_filter_quietly(filter.handle);
+                let _ = self.discard_write_filter(filter.handle);
                 Err(refused)
             }
         }
@@ -5059,7 +5069,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// filter, which ends none, and for a row that stands no more.
     pub fn ending_filter(&self, what: WatchedRow) -> Option<WriteFilterHandle> {
         match what {
-            WatchedRow::Filter(handle) => self.kept_write_filter(handle).map(|_| handle),
+            // A filter a listener is declared on stands while the unwatch takes the listener.
+            WatchedRow::Filter(handle) => (self.kept_write_filter(handle).is_some()
+                && self.listener_on(handle).is_none())
+            .then_some(handle),
             WatchedRow::Listener(handle) => {
                 let row = self.kept_matching_listener(handle)?;
                 row.owns_filter().then_some(row.filter)
@@ -5068,22 +5081,40 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// Undeclare the write filter or the matching listener `what` names, as its own undeclaration
-    /// does ([`Self::undeclare_write_filter_quietly`], [`Self::undeclare_matching_listener`]):
-    /// one answer for both, so one body ends either. A filter hands back no row of its own, its
+    /// does ([`Self::undeclare_write_filter`], [`Self::undeclare_matching_listener`]): one answer
+    /// for both, so one body ends either. A filter's unwatch takes the listeners declared on it
+    /// first, one a call, each handed back as its own unwatch hands it, so its callback is let go
+    /// of by the caller, and the filter once none is left, which hands back no row of its own, its
     /// row dropped where it lies; a listener's filter holds no declaration of its key.
     pub fn unwatch(&mut self, what: WatchedRow) -> Option<Unwatched<Matching<F>>> {
-        match what {
-            WatchedRow::Filter(handle) => {
-                self.undeclare_write_filter_quietly(handle)
-                    .map(|gone| Unwatched {
+        let listener = match what {
+            WatchedRow::Listener(handle) => handle,
+            WatchedRow::Filter(handle) => match self.listener_on(handle) {
+                Some(listener) => listener,
+                None => {
+                    return self.discard_write_filter(handle).map(|gone| Unwatched {
                         row: None,
+                        listener: None,
                         interest_final: gone.interest_final,
                         spent: gone.spent,
                         held: gone.held,
-                    })
-            }
-            WatchedRow::Listener(handle) => self.undeclare_matching_listener(handle),
+                    });
+                }
+            },
+        };
+        self.undeclare_matching_listener(listener)
+    }
+
+    /// A matching listener declared on the write filter `filter`, the first its table holds;
+    /// none for a filter whose row counts none, or that the tables do not hold.
+    fn listener_on(&self, filter: WriteFilterHandle) -> Option<MatchingListenerHandle> {
+        if self.kept_write_filter(filter)?.listeners == 0 {
+            return None;
         }
+        self.kept_matching()?
+            .iter()
+            .find(|(_, row)| row.filter == filter)
+            .map(|(handle, _)| handle)
     }
 
     /// Undeclare the matching listener `handle` names: its row when no call of it runs, else none,
@@ -5099,14 +5130,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             (row.filter, row.owns_filter())
         };
         let removal = self.retire_matching_listener(handle)?;
+        // The filter it owns counts no other listener.
         let gone = if owns_filter {
-            self.undeclare_write_filter_quietly(filter)
+            self.discard_write_filter(filter)
         } else {
             None
         };
         // A filter declared on a key holds no declaration of it.
         Some(Unwatched {
             row: removal.taken(),
+            listener: Some(handle),
             interest_final: gone.and_then(|gone| gone.interest_final),
             spent: gone.and_then(|gone| gone.spent),
             held: None,
