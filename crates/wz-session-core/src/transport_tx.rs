@@ -2370,7 +2370,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         #[cfg(feature = "transport-tx-lend")]
         let lent = self.with_conduit_link(reliability, lend_priority, |link| {
             use sce_forge_runtime::codec::CodecError;
-            // The slot lent with the room, when this link lent it, and asked for now otherwise.
+            // The slot lent with the room, when this link lent it, and asked for here otherwise.
             let grant = room_lent.take_on(link);
             // Lent from where `acquire` wrote it: bound out of its `Option` it would be copied
             // first. A link retired under the half lends nothing, and the heap frame's send
