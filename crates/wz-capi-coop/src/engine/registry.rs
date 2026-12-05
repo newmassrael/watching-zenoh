@@ -88,7 +88,7 @@ use super::{RoundDelivery, SubscriberRow};
 use crate::arena::FacePeers;
 use wz_session_core::session_state::{MatchingRead, SessionState};
 #[cfg(feature = "query")]
-use wz_session_core::session_tables::{GetKind, PendingGetHandle};
+use wz_session_core::session_tables::{Answering, PendingGetHandle};
 
 use wz_session_core::declare::matching::MatchingSink;
 use wz_session_core::link_life::{LinkRole, LinkTimes};
@@ -379,8 +379,9 @@ impl Departed {
     }
 }
 
-/// Admit `reply`, come from the face at place `at`, to the get `get` names under its standing,
-/// that face's leg, its gate and its consolidation (`SessionTables::admit_reply`): the call begun
+/// Admit `reply`, come from the face at place `at`, to the get `get` names under the key gate
+/// `answers` carries, its standing, that face's leg, its gate and its consolidation
+/// (`SessionTables::admit_reply`, the one admission): the call begun
 /// on its row for a reply let through, to make once the session is let go of; none for one held
 /// back or dropped.
 /// Out of line: a peer's Response, the session's own reply and a snapshot's token are admitted by
@@ -390,7 +391,7 @@ impl Departed {
 fn admit_to<Abi: EngineCallbacks>(
     tables: &mut super::CoopTables<Abi>,
     get: PendingGetHandle,
-    answers: GetKind,
+    answers: Answering<'_>,
     at: usize,
     reply: &wz_session_core::reply_sink::ReplyRef<'_>,
 ) -> Option<GetCall<Abi::Reply>> {
@@ -467,6 +468,77 @@ pub(super) type Replies = ();
 /// its link and the columns of what its peer wrote and what the session asked of it. Written where
 /// its record holds it and never moved: a row can be many kilobytes.
 pub(super) type FaceRow = wz_session_core::face_row::FaceRow<crate::FacePolicy, Replies>;
+
+/// What a face's tables read of the shared memory its peer names, as its link's session holds it:
+/// whether the two negotiated it, and the change in the means of acknowledging the peer's slices
+/// since it was last read (`SessionLinkActions::shm_take_handoff_update`), `None` for none, `Some`
+/// of the handoff opened or of none for the one withdrawn. Read off the link's session after each
+/// message of its handshake and written into the face's tables before the next record, as the
+/// tokio engine restamps its registries before each dispatch: the capability only goes down when a
+/// link comes up again, so a stamp kept from an earlier link would read a peer's segment it no
+/// longer has the right to name.
+#[cfg(feature = "transport-shm")]
+pub(crate) struct ShmStamp {
+    pub(crate) negotiated: bool,
+    pub(crate) handoff: Option<Option<alloc::sync::Arc<dyn wz_session_core::extshm::ShmHandoff>>>,
+}
+
+#[cfg(feature = "transport-shm")]
+impl ShmStamp {
+    /// What a face's tables read before its link's handshake: nothing negotiated and no handoff,
+    /// whatever an earlier link of the face had.
+    pub(crate) const UNNEGOTIATED: Self = Self {
+        negotiated: false,
+        handoff: Some(None),
+    };
+
+    /// What a group's face reads where the group is one of shared memory: every descriptor a
+    /// member names, and no handoff, which nothing negotiates with a group's members.
+    #[cfg(feature = "group")]
+    pub(crate) const UNHANDED: Self = Self {
+        negotiated: true,
+        handoff: Some(None),
+    };
+
+    /// Write it into each table of `set` that reads a payload: its subscribers', its peer's
+    /// queries' and, where the session asks gets, its replies'.
+    pub(crate) fn stamp(self, set: &mut FaceRow) {
+        let Self {
+            negotiated,
+            handoff,
+        } = self;
+        set.peer.subscribers_mut().set_shm_negotiated(negotiated);
+        set.peer.queries.set_shm_negotiated(negotiated);
+        #[cfg(feature = "query")]
+        set.replies.set_shm_negotiated(negotiated);
+        if let Some(handoff) = handoff {
+            set.peer
+                .subscribers_mut()
+                .set_shm_handoff_shared(handoff.clone());
+            #[cfg(feature = "query")]
+            set.replies.set_shm_handoff_shared(handoff.clone());
+            set.peer.queries.set_shm_handoff_shared(handoff);
+        }
+    }
+}
+
+/// Have each table of `set` that reads a payload read the shared memory its peer names through
+/// `reader`, the session's one.
+#[cfg(feature = "transport-shm")]
+pub(super) fn read_shm_with(
+    set: &mut FaceRow,
+    reader: &alloc::sync::Arc<dyn wz_session_core::extshm::ShmResolver + Send + Sync>,
+) {
+    set.peer
+        .subscribers_mut()
+        .set_shm_resolver_shared(alloc::sync::Arc::clone(reader));
+    #[cfg(feature = "query")]
+    set.replies
+        .set_shm_resolver_shared(alloc::sync::Arc::clone(reader));
+    set.peer
+        .queries
+        .set_shm_resolver_shared(alloc::sync::Arc::clone(reader));
+}
 
 /// A face's row as its place of the face table holds it ([`FacePlace`]): the row itself, its set
 /// columns written where the place lies as the face is made ([`Sets::make_set`]), its number and life after ([`FaceRow::write_face`]), and released where it lies as
@@ -1520,6 +1592,15 @@ impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
         self.state.departed.lose_tokens(&mut self.state.faces, id);
     }
 
+    /// Write `stamp` into the tables of face `face` (`ShmStamp::stamp`); a face the face table
+    /// no longer holds is stamped nothing.
+    #[cfg(feature = "transport-shm")]
+    pub(super) fn stamp_shm(&mut self, face: HeldFace, stamp: ShmStamp) {
+        if let Some(set) = self.state.faces.set_mut(face) {
+            stamp.stamp(set);
+        }
+    }
+
     /// One iteration's event of face `face` that is no record: no plane reads one, since every
     /// record is lent and handed by its kind (`Self::dispatch_record`), so the declaration
     /// watches are told what the face's last records declared and nothing else is done.
@@ -2002,18 +2083,13 @@ impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
             face,
             false,
         )?;
-        // The face's key gate, then the get the id names in the tables: every leg to a peer
-        // carries its get's one id, and the row says whether this face's leg still owes it.
-        if !set.replies.admits_key(reply) {
-            return None;
-        }
-        // The handle is read off the id, the row and the face's leg looked at by the admission
-        // alone.
+        // Every leg to a peer carries its get's one id: the handle is read off it, and the face's
+        // key gate, the row and the face's leg are read by the one admission.
         let get = wz_session_core::session_tables::get_of_request(reply.rid)?;
         admit_to(
             &mut self.state.app.tables,
             get,
-            GetKind::Query,
+            Answering::Reply(&mut set.replies),
             face.at(),
             reply,
         )
@@ -2026,14 +2102,11 @@ impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
         &mut self,
         reply: &wz_session_core::reply_sink::ReplyRef<'_>,
     ) -> Option<GetCall<Abi::Reply>> {
-        if !self.state.gets.admits_key(reply) {
-            return None;
-        }
         let get = wz_session_core::session_tables::get_of_request(reply.rid)?;
         admit_to(
             &mut self.state.app.tables,
             get,
-            GetKind::Query,
+            Answering::Reply(&mut self.state.gets),
             LOCAL_PLACE,
             reply,
         )
@@ -2177,7 +2250,7 @@ impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
         admit_to(
             &mut self.state.app.tables,
             get,
-            GetKind::Snapshot,
+            Answering::Token,
             face.at(),
             reply,
         )

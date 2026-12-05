@@ -136,7 +136,7 @@ transport-multicast = [
     "wz-session-core/codec-close",
 ]
 # The group's send place keeps the datagram the socket had no room for and the send returns, the
-# next send offering it first (`wz-session-core`'s `group_send`): a behaviour. Off, the send
+# next send offering it first (`wz-session-core`'s `send_place`): a behaviour. Off, the send
 # waits on the socket until it takes the datagram, as zenoh-pico's group send blocks. The holder
 # of a shared stage keeps by the session's policy (`group_drive::ReadyDriver::over`) and a lent
 # transmit state always, so an image selects the hold by its build and a session by its policy.
