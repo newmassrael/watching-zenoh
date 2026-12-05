@@ -6725,6 +6725,27 @@ mod group_tx_tests {
         assert!(socket.sent().is_empty());
     }
 
+    /// A message its body refuses is answered refused, as the group's send place answered it:
+    /// nothing leaves and no number is taken, so the next message leaves as the group's first.
+    /// Turned red by a send that answers the place's refusal as another outcome (an error of the
+    /// transport, or a message sent).
+    #[test]
+    fn a_message_its_body_refuses_is_answered_as_the_place_refused_it() {
+        let (group, socket) = group();
+        let refuses = |_: &mut TxSink<'_>| Err(CodecError::InvalidUtf8);
+        assert!(matches!(
+            group.send(PUT, &refuses),
+            Ok(PushOutcome::Refused(CodecError::InvalidUtf8))
+        ));
+        assert!(socket.sent().is_empty(), "nothing of it left");
+        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
+        assert_eq!(
+            socket.sent(),
+            [vec![0x25, 0x07, 0xAA, 0xBB]],
+            "the next message takes the number the refused one did not"
+        );
+    }
+
     /// A link whose queue stays full: each ask for room is answered congested, the wait it was
     /// made with noted.
     #[derive(Default)]

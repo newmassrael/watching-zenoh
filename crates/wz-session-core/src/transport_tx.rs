@@ -2072,9 +2072,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         // A probe's one try is the first try of a take that tries until the lock is free, through
         // the one body of the try: a try of its own would carry the write inlined once more.
         let held_drop = match take {
-            ConduitTake::Wait => {
-                return Pushed::Written(conduits.with_conduit(on.priority, write));
-            }
+            ConduitTake::Wait => return conduits.with_conduit(on.priority, write),
             #[cfg(all(feature = "alloc", feature = "session-unicast"))]
             ConduitTake::Once => None,
             ConduitTake::Try(held_drop) => Some(held_drop),
@@ -2084,9 +2082,11 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             let taken = conduits
                 .try_with_conduit(on.priority, |batch| write.take().map(|write| write(batch)));
             match taken {
-                Some(Some(pushed)) => return Pushed::Written(pushed),
+                Some(Some(pushed)) => return pushed,
                 // The write runs in the one call that takes the lock.
-                Some(None) => return Pushed::Written(Ok(UnicastPush::Congested)),
+                Some(None) => {
+                    return Pushed::Written(Ok(crate::tx_deadline::PushOutcome::Congested))
+                }
                 None => {}
             }
             // A probe waits for nothing: a held lane has no room for it.
@@ -2105,7 +2105,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 match room {
                     crate::link::LinkRoom::Free => {}
                     crate::link::LinkRoom::Congested => {
-                        return Pushed::Written(Ok(UnicastPush::Congested));
+                        return Pushed::Written(Ok(crate::tx_deadline::PushOutcome::Congested));
                     }
                     crate::link::LinkRoom::Gone => {
                         return Pushed::Written(Err(self.writer_gone(reliability, on.priority)));
@@ -2137,6 +2137,8 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     /// once it is written, keeps it open for the messages after it in the window or sends it at
     /// once, and cuts a message past the budget into a chain. An express message leaves with what
     /// its sender drains after it, the more urgent conduits first, so the place keeps it as any.
+    /// The place's answer is the sender's, but for a chain the wire put down for a sender that may
+    /// not wait ([`Pushed::ChainPutDown`]), which the place answers congested.
     #[cfg(any(
         feature = "codec-push",
         feature = "codec-request",
@@ -2158,9 +2160,8 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         reserved: bool,
         emit: FrameEmit,
         encode_body: &dyn crate::tx_buf::WireWrite,
-    ) -> Result<UnicastPush, crate::send_wire_error::SendWireError> {
+    ) -> Pushed {
         use crate::send_place::{PlaceMessage, PlaceRide};
-        use crate::tx_deadline::PushOutcome;
         let _sender = SenderInside::mark(self.tx.conduits.sender_flag(priority));
         #[cfg(feature = "transport-batching")]
         let windows = self.tx.conduits.windows();
@@ -2207,20 +2208,18 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             batch.count = match open_after {
                 None => 0,
                 Some(_) if open_after != open_before => 1,
-                Some(_) if pushed == Ok(PushOutcome::Pushed) => batch.count.saturating_add(1),
+                Some(_) if pushed == Ok(crate::tx_deadline::PushOutcome::Pushed) => {
+                    batch.count.saturating_add(1)
+                }
                 Some(_) => batch.count,
             };
         }
         match pushed {
-            Ok(PushOutcome::Pushed) => Ok(UnicastPush::Pushed),
             #[cfg(all(feature = "transport-fragmentation", feature = "alloc"))]
-            Ok(PushOutcome::Congested) if wire.put_chain_down() => Ok(UnicastPush::Chain),
-            // A link takes or loses each datagram it is handed, so the place keeps none.
-            Ok(PushOutcome::Congested | PushOutcome::Held) => Ok(UnicastPush::Congested),
-            Ok(PushOutcome::Refused(refused)) => {
-                Err(crate::send_wire_error::SendWireError::Codec(refused))
+            Ok(crate::tx_deadline::PushOutcome::Congested) if wire.put_chain_down() => {
+                Pushed::ChainPutDown
             }
-            Err(error) => Err(error),
+            pushed => Pushed::Written(pushed),
         }
     }
 }
@@ -3105,6 +3104,9 @@ impl<R: SessionRuntime> GroupTx<R> {
             body,
         ) {
             Pushed::Written(pushed) => pushed,
+            // A chain is put down so only for a probe, which a group's sender is not.
+            #[cfg(all(feature = "transport-fragmentation", feature = "alloc"))]
+            Pushed::ChainPutDown => Ok(PushOutcome::Congested),
             Pushed::NotTaken => return Ok(PushOutcome::Held),
         };
         // An express message takes what its conduit and the more urgent ones hold open with it.
@@ -3113,17 +3115,7 @@ impl<R: SessionRuntime> GroupTx<R> {
             let band = TxConduits::<R>::conduit_index(priority);
             route.drain_conduits(&|idx| idx <= band, true);
         }
-        match pushed {
-            Ok(UnicastPush::Pushed) => Ok(PushOutcome::Pushed),
-            Ok(UnicastPush::Congested) => Ok(PushOutcome::Congested),
-            // A chain is refused so only to a probe, which a group's sender is not.
-            #[cfg(all(feature = "transport-fragmentation", feature = "alloc"))]
-            Ok(UnicastPush::Chain) => Ok(PushOutcome::Congested),
-            Err(crate::send_wire_error::SendWireError::Codec(error)) => {
-                Ok(PushOutcome::Refused(error))
-            }
-            Err(error) => Err(error),
-        }
+        pushed
     }
 
     /// Whether a sender holds one of the group's conduits now: staging its message, writing its
@@ -4757,48 +4749,6 @@ impl crate::sn::TxNumbers for ConduitTxSn {
     }
 }
 
-/// R2923 / R2926 — what the unicast dispatch found when it put a message on its conduit's link:
-/// the message is on the link's queue, or no room was found within its deadline (a congestion
-/// drop), or it is a chain of fragments that the sender asked not to wait for.
-///
-/// The multicast queue's own [`crate::tx_deadline::PushOutcome`] has the first two and cannot
-/// meet the third, which is why the third is not there: a result a caller of the multicast
-/// queue could be handed and never is would be an arm each of them has to write.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
-pub(crate) enum UnicastPush {
-    /// The message is on the link's queue.
-    Pushed,
-    /// No room was found within the message's deadline.
-    Congested,
-    /// The message is a chain of fragments and the sender asked not to wait
-    /// (`PushDeadline::probe`): nothing was sent, and the sequence number the message took was
-    /// given back.
-    ///
-    /// A chain is wire-atomic, so it cannot be put down half way and picked up again: the peer is
-    /// told to drop what it staged. A sender that may not wait for room between two fragments
-    /// would send the first of them, find the lane full at the next, abandon the chain and begin
-    /// it again at the next notice, for ever, if the lane cannot hold the chain whole, since
-    /// every try gets as far as the lane is deep and no further. Such a message is the caller's
-    /// to send with a wait; a chain the lane can hold whole is probed like a frame.
-    ///
-    /// Only a build that fragments has a chain to refuse, and only one with its heap (`alloc`) has
-    /// a sender that may not wait (`PushDeadline::probe`).
-    #[cfg(all(feature = "transport-fragmentation", feature = "alloc"))]
-    Chain,
-}
-
 /// How a sender takes the lock of the conduit its message rides ([`TxRoute::push`]).
 #[cfg(any(
     feature = "codec-push",
@@ -4864,8 +4814,25 @@ pub(crate) struct PushOn {
     feature = "liveliness-token",
 ))]
 pub(crate) enum Pushed {
-    /// The conduit's lock was taken and the message's write ran under it.
-    Written(Result<UnicastPush, crate::send_wire_error::SendWireError>),
+    /// The conduit's lock was taken and the message's write ran under it: the place's answer.
+    /// A link takes or loses each datagram it is handed, so the place answers none held.
+    Written(Result<crate::tx_deadline::PushOutcome, crate::send_wire_error::SendWireError>),
+    /// The message is a chain of fragments and the sender asked not to wait
+    /// (`PushDeadline::probe`): nothing was sent, and the sequence number the message took was
+    /// given back.
+    ///
+    /// A chain is wire-atomic, so it cannot be put down half way and picked up again: the peer is
+    /// told to drop what it staged. A sender that may not wait for room between two fragments
+    /// would send the first of them, find the lane full at the next, abandon the chain and begin
+    /// it again at the next notice, for ever, if the lane cannot hold the chain whole, since
+    /// every try gets as far as the lane is deep and no further. Such a message is the caller's
+    /// to send with a wait; a chain the lane can hold whole is probed like a frame.
+    ///
+    /// Only a build that fragments has a chain to refuse, and only one with its heap (`alloc`) has
+    /// a sender that may not wait (`PushDeadline::probe`). The place answers it congested; the
+    /// wire tells it apart (`LinkWire::put_chain_down`).
+    #[cfg(all(feature = "transport-fragmentation", feature = "alloc"))]
+    ChainPutDown,
     /// The lock was not taken and nothing was written: another sender held it, or, for a probe,
     /// anyone did.
     NotTaken,

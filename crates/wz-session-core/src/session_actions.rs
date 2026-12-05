@@ -2827,7 +2827,8 @@ enum Dispatched {
     #[cfg(feature = "alloc")]
     NoRoom,
     /// A probe met a message that is a chain of fragments the lane cannot hold, and sent
-    /// nothing: a sender that may not wait cannot send one (`UnicastPush::Chain`).
+    /// nothing: a sender that may not wait cannot send one
+    /// (`crate::transport_tx::Pushed::ChainPutDown`).
     #[cfg(all(feature = "transport-fragmentation", feature = "alloc"))]
     Chain,
 }
@@ -11153,6 +11154,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         };
         #[cfg(not(feature = "alloc"))]
         let take = crate::transport_tx::ConduitTake::Wait;
+        use crate::transport_tx::Pushed;
+        use crate::tx_deadline::PushOutcome;
         let pushed = self.route().push(
             take,
             crate::transport_tx::PushOn {
@@ -11172,15 +11175,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             encode_body,
         );
         #[cfg(feature = "alloc")]
-        let held_dropped = matches!(pushed, crate::transport_tx::Pushed::NotTaken);
-        let push = match pushed {
-            crate::transport_tx::Pushed::Written(push) => push,
-            #[cfg(feature = "alloc")]
-            crate::transport_tx::Pushed::NotTaken if probing => return Ok(Dispatched::NoRoom),
-            crate::transport_tx::Pushed::NotTaken => {
-                Ok(crate::transport_tx::UnicastPush::Congested)
-            }
-        };
+        let held_dropped = matches!(pushed, Pushed::NotTaken);
+        #[cfg(feature = "alloc")]
+        if probing && held_dropped {
+            return Ok(Dispatched::NoRoom);
+        }
         // The window is the link's (`set_auto_batching`): a frame may now be open in
         // a conduit, and the link's writer flushes it when it has nothing else to
         // write. Told here, once the conduit's lock is released, because the writer's
@@ -11194,7 +11193,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // mark raised over an empty conduit, which costs the next sender an empty drain.
             #[cfg(feature = "transport-qos")]
             if priority == Priority::Control
-                && matches!(push, Ok(crate::transport_tx::UnicastPush::Pushed))
+                && matches!(pushed, Pushed::Written(Ok(PushOutcome::Pushed)))
             {
                 self.tx.conduits.leave_control_open();
             }
@@ -11219,7 +11218,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 }
             }
         }
-        match push {
+        match pushed {
             // R2923 — upstream's `handle_push_result`
             // (`io/zenoh-transport/src/unicast/universal/tx.rs` @ `if !pushed && !msg.is_droppable() {`):
             // a message that found no room is a congestion drop; a blocking one
@@ -11232,7 +11231,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // A probe is not that decision: it asked once and without waiting, so it did not
             // give up on a deadline. Nothing is counted and nothing is closed, and the message
             // is the caller's to send again when the link has room.
-            Ok(crate::transport_tx::UnicastPush::Congested) => {
+            // A lane held by another sender is a congestion drop, as no room is.
+            Pushed::NotTaken | Pushed::Written(Ok(PushOutcome::Congested | PushOutcome::Held)) => {
                 #[cfg(feature = "alloc")]
                 if probing {
                     return Ok(Dispatched::NoRoom);
@@ -11248,18 +11248,22 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 }
                 Ok(Dispatched::Sent)
             }
-            // A probe met a chain of fragments and sent nothing (see `UnicastPush::Chain`): not
-            // counted as a message sent and not a congestion drop, the message is the caller's.
+            // A probe met a chain of fragments and sent nothing (see `Pushed::ChainPutDown`):
+            // not counted as a message sent and not a congestion drop, the message is the caller's.
             #[cfg(all(feature = "transport-fragmentation", feature = "alloc"))]
-            Ok(crate::transport_tx::UnicastPush::Chain) => Ok(Dispatched::Chain),
+            Pushed::ChainPutDown => Ok(Dispatched::Chain),
             // Fixed-memory step S4 — a send the link lent no slot for was never
             // pushed: it is not an `n_msgs` message, as a congestion drop is not,
             // and the refusal was counted where it was raised (`TransportTx::refuse`).
             #[cfg(feature = "tx-lend-only")]
-            Err(refused @ SendWireError::LinkRefused(_)) => Err(refused),
-            // A typed refusal past the room check (the reassembly cap) keeps
-            // the count it had before R2923: only a congestion drop leaves it.
-            pushed => {
+            Pushed::Written(Err(refused @ SendWireError::LinkRefused(_))) => Err(refused),
+            // A typed refusal past the room check (the reassembly cap, or the message's body)
+            // keeps the count it had before R2923: only a congestion drop leaves it.
+            Pushed::Written(Ok(PushOutcome::Refused(refused))) => {
+                count_pushed();
+                Err(SendWireError::Codec(refused))
+            }
+            Pushed::Written(pushed) => {
                 count_pushed();
                 pushed.map(|_| Dispatched::Sent)
             }
