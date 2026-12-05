@@ -14963,6 +14963,11 @@
       "source": "open-debt register",
       "reason": "OPEN: the hosted CI run 45334898820 of main 271f5cd09 (the int12 landing after ledger round 4622) fails on session-core builds: Layer C1 and Vcov cannot compile the wz-session-core lib test (cannot find value NoEntropy), Layer C1bn fails on an unused import crate::declare_form::GroupDeclaration, the reduced builds fail on an unused resolve_plain_parts_over and a dead FLAG_PUSH_M, the stack-bound contract (Layer C0) says the rule entropy-draw anchors on src.try_next_u64().ok(), which no line of session_actions.rs holds any more, the analyzer docs (C1bz) count 84 broken links in wz-session-core where the earlier heads counted 36, and the reduced-configuration docs (C1bzr) find new unresolved links in session_actions.rs, session_slot.rs, sink.rs, slot_observer.rs and declare/queryable.rs. Read from the job logs on 2026-11-24, not reproduced locally. Closes when a run of main is green on those jobs, or each red is acknowledged in docs/hosted-red-acks.md with its own debt."
     },
+    "debt-mbed-host-webpki-roots": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN: on the cooperative engine's Mbed TLS host arm the client trusts only the CA the configuration names; upstream zenoh 1.10.2 adds the webpki root store to it (io/zenoh-links/zenoh-link-tls/src/utils.rs:352). The rustls arm landed with T2d follows upstream (webpki roots plus the configured CA), so only the Mbed arm differs. Closes when the Mbed host arm loads the same root set as upstream, or the preset states the narrower trust as its contract with an owner ruling."
+    },
     "debt-memory-document-values-door": {
       "status": "deprecated",
       "source": "carry of Round 4385",
@@ -15072,6 +15077,11 @@
       "status": "deprecated",
       "source": "open-debt register",
       "reason": "CLOSED (fixed, 2026-11-27): every member of gate 2z of .githooks/pre-push (round_fed_gates) passes on the tree that closes this. The cause the earlier text left unread: the hook runs gate 2z only in the extended sweep, exiting 0 before it unless WZ_PREPUSH_EXTENDED=1 (`.githooks/pre-push` @ `if [[ \"${WZ_PREPUSH_EXTENDED:-0}\" != \"1\" ]]; then`), so the queue integrator never reaches it and hosted Layer C0 alone grades its members, whose red an ack row lets a push past. That is a choice of the owner's (pre-push defers to hosted CI), so a member another landing breaks stays red until a round reads Layer C0. At 568c90f50 eighteen members failed; sixteen were repaid at their causes (gate readers, pins, citations, witnesses, an entity id read as upstream reads it), nondefault_feature_legs by the fix-legs branch, and silent_skip at its cause: the test build keeps every policy value (`policy-selection`, the crate's dev-dependency) and grows its tables, so the five wz-capi-pico refusal tests returned early in every lane. Each now asserts what such a build does instead (the resolution admits the statement, or the build bounds no table), and Layer C1pc runs the five over a build whose policies keep their defaults alone and whose tables are fixed, where each reads its refusal."
+    },
+    "debt-quic-std-only-link": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN: QUIC on the cooperative engine (T2c of docs/design/tokio-engine-exit.md) is std-only: quinn-proto 0.11.15 reads std::time Instant/SystemTime and seeds StdRng from the OS, and rustls 0.23.46 offers its quic module only under feature std. The owner record docs/c-abi-engine-and-memory.md line 79 has std leave the C libraries, so transport-link-quic is an opt-in std build named by no release profile until this closes. Closes when a no_std QUIC (a sans-I/O implementation with the port's clock and entropy) carries the link, before T4 puts QUIC in zenoh-c's default."
     },
     "debt-reliable-gap-reconnect-without-a-door": {
       "status": "deprecated",
