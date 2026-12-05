@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The walk of a datagram's transport messages, one after the other where the datagram lies, and
-//! the read of each message's head, whichever receive reads them: a link's (`drive`) and a group
-//! member's (`multicast_rx`). What each receive does with a message it has read the head of is its
-//! own arm; the cursor, the questions asked of the host between messages and the head's decode
-//! with its own extension chain judged are this module's, one body for both.
+//! The walk of a group member's datagram, its transport messages one after the other where the
+//! datagram lies, and the read of each message's head (`multicast_rx`): the walk and the head read
+//! a link's receive makes (`drive`), whose own copy stays in its dispatch, where a call out of it
+//! cost more than the copy.
 
 use wz_codecs::wire_const;
 
@@ -13,57 +12,37 @@ use crate::driver_loop::EventSink;
 use crate::ext_admit::ExtAdmission;
 use crate::inbound::{FrameHead, InPlaceExtChain};
 
-/// Why a receive refused a `Frame` or a `Fragment` whole: what its head said, before any of its
-/// payload was read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Refused {
-    /// A `Frame` whose head does not decode: the error its decode gave is reported.
-    FrameHead,
-    /// A `Frame` whose own extension chain a participant must refuse.
-    FrameExt,
-    /// A `Fragment` whose head does not decode: the error its decode gave is reported.
-    FragmentHead,
-    /// A `Fragment` whose own extension chain a participant must refuse.
-    FragmentExt,
-}
-
 /// The head of the transport message at the front of a unit ([`read_head`]).
 pub(crate) enum Head {
     /// An admissible `Frame`: its head, and where in the unit its payload starts.
     Frame(FrameHead<InPlaceExtChain>, usize),
     /// An admissible `Fragment`: its head, and where in the unit its payload starts.
-    #[cfg(feature = "reassembly")]
     Fragment(crate::inbound::FragmentHead<InPlaceExtChain>, usize),
-    /// Any other message, which carries no data: the receive's control arm reads it. A build that
-    /// reassembles none reads a `Fragment` here too.
+    /// Any other message, which carries no data: the receive's control arm reads it.
     Control,
-    /// A `Frame` or a `Fragment` refused whole, and the error its head's decode gave where it
-    /// did not decode. One answer with the others and not a `Result` beside them: the receive
-    /// matches the four in one place.
-    Refused(Refused, Option<crate::parse_error::InboundParseError>),
+    /// A `Frame` or a `Fragment` refused whole: its head does not decode, or its own extension
+    /// chain must be refused. A member has no session to tell which.
+    Refused,
 }
 
 /// The head of the message at `unit`'s front, by the id its header names, read once where the
-/// unit lies: a `Frame`'s, and a `Fragment`'s in a build that reassembles, judged by its own
+/// unit lies: a `Frame`'s or a `Fragment`'s, judged by its own
 /// extension chain under `rules`, as zenoh's decode of either refuses a chain with a mandatory
 /// entry it does not know; every other id is the control arm's.
 pub(crate) fn read_head(rules: crate::ext_admit::ChainRules, unit: &[u8]) -> Head {
     match unit.first().map(|header| header & 0x1F) {
         Some(wire_const::T_MID_FRAME) => match crate::inbound::frame_head_in_place(rules, unit) {
-            Err(error) => Head::Refused(Refused::FrameHead, Some(error)),
-            Ok((head, payload_at)) => match head.ext_admission() {
-                ExtAdmission::Admissible => Head::Frame(head, payload_at),
-                _ => Head::Refused(Refused::FrameExt, None),
-            },
+            Ok((head, payload_at)) if head.ext_admission() == ExtAdmission::Admissible => {
+                Head::Frame(head, payload_at)
+            }
+            _ => Head::Refused,
         },
-        #[cfg(feature = "reassembly")]
         Some(wire_const::T_MID_FRAGMENT) => {
             match crate::inbound::fragment_head_in_place(rules, unit) {
-                Err(error) => Head::Refused(Refused::FragmentHead, Some(error)),
-                Ok((head, payload_at)) => match head.ext_admission() {
-                    ExtAdmission::Admissible => Head::Fragment(head, payload_at),
-                    _ => Head::Refused(Refused::FragmentExt, None),
-                },
+                Ok((head, payload_at)) if head.ext_admission() == ExtAdmission::Admissible => {
+                    Head::Fragment(head, payload_at)
+                }
+                _ => Head::Refused,
             }
         }
         _ => Head::Control,

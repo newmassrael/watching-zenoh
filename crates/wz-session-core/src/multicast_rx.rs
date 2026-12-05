@@ -1739,7 +1739,7 @@ where
                         _ => read.step(msg).unwrap_or(msg.len()),
                     }
                 }
-                Head::Refused(..) => msg.len(),
+                Head::Refused => msg.len(),
             };
             ((), used, false)
         });
