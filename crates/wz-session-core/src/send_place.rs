@@ -224,7 +224,14 @@ pub trait PlaceWire {
     }
 
     /// The answer of a push past the batch in a build that cuts no chain: refused as its codec
-    /// refuses a message past a buffer.
+    /// refuses a message past a buffer, and never sent whole. The batch is the one both ends
+    /// negotiated, the smaller of the two announced
+    /// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+    /// `if (iam._body._init._batch_size <= param->_batch_size) {`), and the peer reads each frame
+    /// into a buffer of that size (same file @ `size_t zbuf_size = param->_batch_size;`), so a
+    /// frame past it is a wire the peer cannot take. zenoh-pico built without fragmentation sends
+    /// nothing of such a message (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `"Sending the message required fragmentation feature that is deactivated."`).
     #[cfg(all(
         not(all(
             feature = "transport-fragmentation",
