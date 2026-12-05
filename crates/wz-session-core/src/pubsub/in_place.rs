@@ -213,7 +213,8 @@ impl<'v, Q: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<Q>> {
         record: &InPlaceRecord<'a, '_>,
         room: &'v mut LentRoom<Q>,
     ) -> LentPush<'v> {
-        let (table, keys) = self.into_parts();
+        let (table, lent) = self.into_lent();
+        let keys = lent.keys();
         table.lend_in_place(keys, subs, record, room)
     }
 
