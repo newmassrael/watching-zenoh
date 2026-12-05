@@ -1678,7 +1678,7 @@ where
                 now_ms,
             };
             let used = match crate::unit_walk::read_head(rules, msg) {
-                Ok(Head::Frame(head, payload_at)) => {
+                Head::Frame(head, payload_at) => {
                     let read = member_frame_in_place::<_, _, _, _, MAX_PEERS, true, _>(
                         dispatcher,
                         message,
@@ -1705,7 +1705,7 @@ where
                         MulticastRxNext::Close | MulticastRxNext::Fragment => msg.len(),
                     }
                 }
-                Ok(Head::Fragment(head, payload_at)) => {
+                Head::Fragment(head, payload_at) => {
                     stats.transport_message_received();
                     stage_member_fragment::<_, MAX_PEERS, _, _, _, true, _>(
                         dispatcher,
@@ -1718,7 +1718,7 @@ where
                     );
                     msg.len()
                 }
-                Ok(Head::Control) => {
+                Head::Control => {
                     // A member the message drops takes its chains with it, as in the walk of a
                     // whole datagram; a Close ends the walk with its member gone.
                     let read = group_control::<_, _, _, _, MAX_PEERS, true, _>(
@@ -1739,7 +1739,7 @@ where
                         _ => read.step(msg).unwrap_or(msg.len()),
                     }
                 }
-                Err(_) => msg.len(),
+                Head::Refused(..) => msg.len(),
             };
             ((), used, false)
         });

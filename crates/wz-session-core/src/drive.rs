@@ -1478,14 +1478,14 @@ fn dispatch_unit<
     }
     #[cfg(feature = "transport-lowlatency")]
     let head = if lean {
-        Ok(Head::Control)
+        Head::Control
     } else {
         crate::unit_walk::read_head(actions.chain_rules(), unit)
     };
     #[cfg(not(feature = "transport-lowlatency"))]
     let head = crate::unit_walk::read_head(actions.chain_rules(), unit);
     match head {
-        Ok(Head::Frame(head, payload_at)) => {
+        Head::Frame(head, payload_at) => {
             let (priority, reliable) = (head.priority(), head.reliable);
             let (admitted, used, stopped) = frame_in_place(
                 unit,
@@ -1502,15 +1502,15 @@ fn dispatch_unit<
             (DatagramPath::InPlace, used, stopped)
         }
         #[cfg(feature = "reassembly")]
-        Ok(Head::Fragment(head, payload_at)) => {
+        Head::Fragment(head, payload_at) => {
             stage.fragment(unit, (head, payload_at), step, actions, engine, on_event)
         }
-        Ok(Head::Control) => (
+        Head::Control => (
             DatagramPath::Control,
             control_unit(unit, actions, engine, on_event),
             false,
         ),
-        Err((refused, error)) => {
+        Head::Refused(refused, error) => {
             refused_unit(error, actions, engine, on_event);
             (DatagramPath::Refused(refused), unit.len(), false)
         }

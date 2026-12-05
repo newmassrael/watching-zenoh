@@ -27,9 +27,6 @@ pub enum Refused {
     FragmentExt,
 }
 
-/// What [`read_head`] refused, and the error the head's decode gave where it did not decode.
-pub(crate) type HeadRefused = (Refused, Option<crate::parse_error::InboundParseError>);
-
 /// The head of the transport message at the front of a unit ([`read_head`]).
 pub(crate) enum Head {
     /// An admissible `Frame`: its head, and where in the unit its payload starts.
@@ -40,35 +37,36 @@ pub(crate) enum Head {
     /// Any other message, which carries no data: the receive's control arm reads it. A build that
     /// reassembles none reads a `Fragment` here too.
     Control,
+    /// A `Frame` or a `Fragment` refused whole, and the error its head's decode gave where it
+    /// did not decode. One answer with the others and not a `Result` beside them: the receive
+    /// matches the four in one place.
+    Refused(Refused, Option<crate::parse_error::InboundParseError>),
 }
 
 /// The head of the message at `unit`'s front, by the id its header names, read once where the
 /// unit lies: a `Frame`'s, and a `Fragment`'s in a build that reassembles, judged by its own
 /// extension chain under `rules`, as zenoh's decode of either refuses a chain with a mandatory
 /// entry it does not know; every other id is the control arm's.
-pub(crate) fn read_head(
-    rules: crate::ext_admit::ChainRules,
-    unit: &[u8],
-) -> Result<Head, HeadRefused> {
+pub(crate) fn read_head(rules: crate::ext_admit::ChainRules, unit: &[u8]) -> Head {
     match unit.first().map(|header| header & 0x1F) {
         Some(wire_const::T_MID_FRAME) => match crate::inbound::frame_head_in_place(rules, unit) {
-            Err(error) => Err((Refused::FrameHead, Some(error))),
+            Err(error) => Head::Refused(Refused::FrameHead, Some(error)),
             Ok((head, payload_at)) => match head.ext_admission() {
-                ExtAdmission::Admissible => Ok(Head::Frame(head, payload_at)),
-                _ => Err((Refused::FrameExt, None)),
+                ExtAdmission::Admissible => Head::Frame(head, payload_at),
+                _ => Head::Refused(Refused::FrameExt, None),
             },
         },
         #[cfg(feature = "reassembly")]
         Some(wire_const::T_MID_FRAGMENT) => {
             match crate::inbound::fragment_head_in_place(rules, unit) {
-                Err(error) => Err((Refused::FragmentHead, Some(error))),
+                Err(error) => Head::Refused(Refused::FragmentHead, Some(error)),
                 Ok((head, payload_at)) => match head.ext_admission() {
-                    ExtAdmission::Admissible => Ok(Head::Fragment(head, payload_at)),
-                    _ => Err((Refused::FragmentExt, None)),
+                    ExtAdmission::Admissible => Head::Fragment(head, payload_at),
+                    _ => Head::Refused(Refused::FragmentExt, None),
                 },
             }
         }
-        _ => Ok(Head::Control),
+        _ => Head::Control,
     }
 }
 
