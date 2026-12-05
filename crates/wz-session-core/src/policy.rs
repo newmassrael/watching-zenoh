@@ -553,10 +553,8 @@ mod tests {
         carried!(ScoutRxVerdicts, "carries-scout-rx-verdicts");
         carried!(ScoutWildcardAsk, "carries-scout-wildcard-ask");
         carried!(ScoutingExtReadPast, "carries-scouting-ext-read-past");
-        carried!(TxProbe, "carries-tx-probe");
         carried!(TxFragmentCredit, "carries-tx-fragment-credit");
         carried!(TxHeldWait, "carries-tx-held-wait");
-        carried!(TxStreamOwed, "carries-tx-stream-owed");
         carried!(DialInFlight, "carries-dial-in-flight");
         carried!(DialAddressReader, "carries-dial-address-reader");
         carried!(InterestFuture, "carries-interest-future");
@@ -598,8 +596,6 @@ mod tests {
                 }
             }};
         }
-        fixed!(TxProbe, On, Off);
-        fixed!(TxStreamOwed, On, Off);
         fixed!(DialInFlight, On, Off);
         fixed!(DialAddressReader, On, Off);
         fixed!(QueryRepliesWithFinal, Off, On);
@@ -621,6 +617,14 @@ mod tests {
         assert_eq!(original_default("handshake-cookie", Original::Zenoh), None);
         assert_eq!(original_default("handshake-cookie", Original::ZenohC), None);
         assert_eq!(
+            original_default("tx-expiry-keeps-session", Original::ZenohPico),
+            Some("on")
+        );
+        assert_eq!(
+            original_default("tx-expiry-keeps-session", Original::Zenoh),
+            None
+        );
+        assert_eq!(
             original_default("no-such-policy", Original::ZenohPico),
             None
         );
@@ -641,9 +645,26 @@ mod tests {
                 HandshakeCookie::DEFAULT
             };
             assert_eq!(opened.handshake_cookie(), value, "{}", original.id());
+            let keeps = if original == Original::ZenohPico
+                && !TxExpiryKeepsSession::STATED
+                && TxExpiryKeepsSession::DOMAIN.contains(TxExpiryKeepsSession::On)
+            {
+                TxExpiryKeepsSession::On
+            } else {
+                TxExpiryKeepsSession::DEFAULT
+            };
+            assert_eq!(
+                TxExpiryKeepsSession::from(opened.tx_expiry_keeps_session()),
+                keeps,
+                "{}: an expiry keeps the session as the original's does",
+                original.id()
+            );
             let mut build = SessionPolicy::defaults();
             build
                 .select_handshake_cookie(value)
+                .expect("inside the domain");
+            build
+                .select_tx_expiry_keeps_session(keeps)
                 .expect("inside the domain");
             assert_eq!(
                 opened,

@@ -73,11 +73,14 @@ use wz_capi_port::{FanoutError, FilterPlane, FilteredPut, FilteredWrite, Subscri
 /// than the link's queue), and any other refusal the generic error. A blocking publication its
 /// link took nothing of within the deadline, the session kept by `tx-expiry-keeps-session`, is
 /// pico's failed send too, the code pico's stream write answers when the stream did not take the
-/// whole frame (`vendor/zenoh-pico/src/link/link.c` @ `if (link_is_streamed && wb != n) {`).
+/// whole frame (`vendor/zenoh-pico/src/link/link.c` @ `if (link_is_streamed && wb != n) {`), and
+/// so is one a callback made that its link had no room for, which the reader may not wait for.
 fn publish_code(sent: Result<usize, FanoutError>) -> ZResult {
     match sent {
         Ok(_) => Z_OK,
-        Err(FanoutError::HeldConduit | FanoutError::Expired) => Z_ERR_TRANSPORT_TX_FAILED,
+        Err(FanoutError::HeldConduit | FanoutError::Expired | FanoutError::NoRoom) => {
+            Z_ERR_TRANSPORT_TX_FAILED
+        }
         Err(FanoutError::NotHonoured(_) | FanoutError::RetriedChain) => {
             crate::result::ZEXT_ERR_UNSUPPORTED
         }
@@ -125,6 +128,17 @@ mod publish_code_tests {
     fn a_publication_expired_on_its_link_answers_picos_failed_send() {
         assert_eq!(
             publish_code(Err(FanoutError::Expired)),
+            Z_ERR_TRANSPORT_TX_FAILED
+        );
+    }
+
+    /// A blocking publication a callback made that its link had no room for answers pico's failed
+    /// send, never `Z_OK` nor the generic error. Turned red by `FanoutError::NoRoom` left out of
+    /// `publish_code`'s failed-send arm.
+    #[test]
+    fn a_publication_refused_for_room_answers_picos_failed_send() {
+        assert_eq!(
+            publish_code(Err(FanoutError::NoRoom)),
             Z_ERR_TRANSPORT_TX_FAILED
         );
     }

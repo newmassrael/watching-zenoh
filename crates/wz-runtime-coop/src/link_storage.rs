@@ -767,8 +767,15 @@ pub(crate) mod tests {
     /// receive buffer of 16, lent from an arena of their own.
     #[cfg(feature = "session-unicast-accept")]
     fn pooled(places: usize, slots: usize, slot_len: usize) -> LinkTables {
+        pooled_places(places, slots, slot_len, 0)
+    }
+
+    /// [`pooled`] with places of `place_len` bytes: a place a slot long is where each link
+    /// keeps its reserved slot.
+    #[cfg(feature = "session-unicast-accept")]
+    fn pooled_places(places: usize, slots: usize, slot_len: usize, place_len: usize) -> LinkTables {
         let bytes = Arena::counted_cells_bytes(16, 1).expect("fits")
-            + [(slot_len, slots), (0, places)]
+            + [(slot_len, slots), (place_len, places)]
                 .iter()
                 .map(|&(size, count)| Arena::byte_cells_bytes(size, count).expect("fits"))
                 .sum::<usize>();
@@ -779,7 +786,9 @@ pub(crate) mod tests {
         let tx = arena
             .lend_byte_cells(slot_len, slots)
             .expect("the slot pool");
-        let at = arena.lend_byte_cells(0, places).expect("the places");
+        let at = arena
+            .lend_byte_cells(place_len, places)
+            .expect("the places");
         LinkTables::pooled(rx, tx, at)
     }
 
@@ -819,6 +828,55 @@ pub(crate) mod tests {
             only.spare() && other.spare(),
             "a slot for every link: each keeps its own"
         );
+    }
+
+    /// A link of a pool whose place is a slot long keeps that slot for its own frames: a send at
+    /// the control priority, or one its owner lets take it, is lent it once every slot of the pool
+    /// is out, and no other send is; the pool counts it nowhere, and it is lent again once given
+    /// back. The CONTROL is the data send refused while every slot of the pool is out. Turned red
+    /// by a reserved slot lent to any send, by one the pool counts, or by one never lent.
+    #[cfg(feature = "session-unicast-accept")]
+    #[test]
+    fn a_pooled_links_reserved_slot_is_lent_only_to_its_own_frames() {
+        let tables = pooled_places(2, 1, 8, 8);
+        let a = tables.claim().expect("a place").1;
+        let b = tables.claim().expect("a place").1;
+        assert_eq!(
+            (
+                a.shared_slots(),
+                a.slots_for(Priority::Control),
+                a.slots_for(Priority::Data)
+            ),
+            (1, 2, 1)
+        );
+        let held = b.acquire(2).expect("the pool's one slot");
+        assert!(
+            a.acquire_for(2, Priority::Data).is_none(),
+            "CONTROL: every slot of the pool is out"
+        );
+        assert!(!a.claimable_for(Priority::Data));
+        assert!(a.claimable_for(Priority::Control));
+        let control = a
+            .acquire_for(2, Priority::Control)
+            .expect("the reserved slot");
+        assert_eq!(tables.tx_in_use(), 1, "the pool counts the one it lent");
+        assert!(
+            a.acquire_for(2, Priority::Control).is_none(),
+            "the reserved slot is out"
+        );
+        assert!(!a.claimable_for(Priority::Control));
+        a.release(control.slot);
+        assert!(!a.set_reserve(true));
+        assert!(
+            a.claimable_for(Priority::Data),
+            "a send its owner lets take it"
+        );
+        let owned = a.acquire_for(2, Priority::Data).expect("the reserved slot");
+        assert_eq!(owned.slot, control.slot);
+        a.release(owned.slot);
+        assert!(a.set_reserve(false));
+        b.release(held.slot);
+        assert_eq!(tables.tx_in_use(), 0);
     }
 
     /// A link whose slots its session's tables lend refuses a slot once every one is out, which is
@@ -1048,9 +1106,14 @@ pub(crate) mod tests {
         };
         let (first, second) = (open(), open());
         assert_eq!(
-            (first.slots(), first.slot_len()),
+            (first.shared_slots(), first.slot_len()),
             (1, 32),
-            "one slot of its own"
+            "one slot of its own under the count"
+        );
+        assert_eq!(
+            first.slots(),
+            2,
+            "and its reserved slot behind it, which the count does not bound"
         );
         let held = first.acquire(2).expect("the count's one slot");
         assert!(!first.spare(), "no other slot for the other links");

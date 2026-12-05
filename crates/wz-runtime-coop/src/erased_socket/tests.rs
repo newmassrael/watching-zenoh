@@ -272,14 +272,14 @@ fn a_failure_carries_the_cause_its_socket_names_and_the_other_flow_is_refused() 
         stream.write(b""),
         Err(SocketFault {
             lost: Some(LostCause::OsError(7)),
-            no_room: false,
+            lost_datagram: None,
         })
     );
     assert_eq!(
         datagram.send_to(at(1), b""),
         Err(SocketFault {
             lost: None,
-            no_room: false,
+            lost_datagram: None,
         })
     );
     journal.borrow_mut().clear();
@@ -376,7 +376,7 @@ fn a_serial_line_is_held_as_a_stream_with_no_connection() {
         line.write(b""),
         Err(SocketFault {
             lost: Some(LostCause::OsError(0)),
-            no_room: false,
+            lost_datagram: None,
         })
     );
     assert_eq!(line.send_to(at(1), b"x"), Err(SocketFault::WRONG_FLOW));

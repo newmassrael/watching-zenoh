@@ -240,6 +240,15 @@ unsafe extern "C" fn pooled_recv_thunk<P: RxSlots, const Q: usize>(
     // SAFETY: the callback owns `p` per the lwIP contract.
     let len = unsafe { (*p).tot_len as usize };
 
+    // A datagram longer than a slot is dropped whole and counted: cut to a slot, it would
+    // reach the reader as a frame the reader cannot read.
+    if len > P::SLOT_SIZE {
+        inner.rx_drops = inner.rx_drops.saturating_add(1);
+        // SAFETY: caller-owned pbuf, freed exactly once on this path.
+        unsafe { pbuf_free(p) };
+        return;
+    }
+
     // Reserve BEFORE copying. A pool with nothing free is back-pressure, and
     // the datagram is dropped with a count rather than partially staged.
     let Some(mut slot) = inner.pool.reserve() else {
@@ -249,13 +258,12 @@ unsafe extern "C" fn pooled_recv_thunk<P: RxSlots, const Q: usize>(
         return;
     };
 
-    let copy_len = core::cmp::min(len, P::SLOT_SIZE);
     {
         let buf = inner.pool.buf(&mut slot);
-        // SAFETY: `buf` is SLOT_SIZE bytes and `copy_len <= SLOT_SIZE`;
-        // pbuf_copy_partial writes exactly `copy_len`.
+        // SAFETY: `buf` is SLOT_SIZE bytes and `len <= SLOT_SIZE`;
+        // pbuf_copy_partial writes exactly `len`.
         unsafe {
-            pbuf_copy_partial(p, buf.as_mut_ptr() as *mut c_void, copy_len as u16, 0);
+            pbuf_copy_partial(p, buf.as_mut_ptr() as *mut c_void, len as u16, 0);
         }
     }
     // SAFETY: caller-owned pbuf, freed exactly once.
@@ -265,7 +273,7 @@ unsafe extern "C" fn pooled_recv_thunk<P: RxSlots, const Q: usize>(
 
     let received = Received {
         slot,
-        len: copy_len,
+        len,
         src_addr,
         src_port: port,
     };
@@ -385,17 +393,22 @@ impl<P: RxSlots, const Q: usize> PooledUdpRx<P, Q> {
     }
 
     /// Send to `dst_addr:dst_port`; `dst_addr` is lwIP-native network byte
-    /// order. Payload longer than the pool's slot width is truncated, mirroring
-    /// the receive side's cap so a socket cannot send what it could not receive.
+    /// order. A payload longer than the pool's slot width is refused whole
+    /// ([`LinkError::TooLong`]): a socket does not send what a socket of its
+    /// shape could not receive, and the receive side drops such a datagram whole,
+    /// since a datagram cut to the slot reaches its reader as a frame the reader
+    /// cannot read.
     pub fn send_to(
         &mut self,
         dst_addr: u32,
         dst_port: u16,
         payload: &[u8],
     ) -> Result<(), LinkError> {
-        let len = payload.len().min(P::SLOT_SIZE);
+        if payload.len() > P::SLOT_SIZE {
+            return Err(LinkError::TooLong);
+        }
         // SAFETY: pcb valid for the socket's life (Inner owns it).
-        unsafe { send_datagram(self.inner.pcb.as_ptr(), dst_addr, dst_port, &payload[..len]) }
+        unsafe { send_datagram(self.inner.pcb.as_ptr(), dst_addr, dst_port, payload) }
     }
 
     /// Slots currently on the freelist — the accounting gate, exposed so a
@@ -404,9 +417,10 @@ impl<P: RxSlots, const Q: usize> PooledUdpRx<P, Q> {
         self.inner.pool.free_count()
     }
 
-    /// Datagrams dropped because the pool was drained or the queue was full.
-    /// Both are back-pressure and both count here; they are distinguishable by
-    /// reading [`free_slots`](Self::free_slots) alongside.
+    /// Datagrams dropped on receipt: the pool was drained, the queue was full,
+    /// or the datagram was longer than a slot. The first two are back-pressure,
+    /// told apart from the third by reading [`free_slots`](Self::free_slots)
+    /// alongside; all three count here.
     pub fn rx_drop_count(&self) -> u32 {
         self.inner.rx_drops
     }
@@ -465,8 +479,8 @@ mod tests {
     /// [`crate::rx_sockets`]' constants rather than against literals, because
     /// those two are the pool's only consumers and the whole hazard is them
     /// disagreeing: `rx_sockets` sizes the socket, this seam sizes the slots,
-    /// and a pool whose two readers picked different numbers would truncate
-    /// silently.
+    /// and a pool whose two readers picked different numbers would drop every
+    /// datagram past the smaller of them.
     #[test]
     fn the_trait_carries_the_same_dims_the_socket_tier_reads() {
         std::assert_eq!(
@@ -614,6 +628,46 @@ mod tests {
         std::assert_eq!(sock.free_slots(), full);
         std::assert_eq!(sock.rx_drop_count(), 0);
         std::assert!(sock.recv_with(|_, _, _| ()).is_none());
+    }
+
+    /// A datagram longer than a slot is refused whole on the way out, and dropped whole and
+    /// counted on the way in, holding no slot; one of exactly a slot leaves and arrives whole (the
+    /// CONTROL). Turned red by a send that cuts the datagram to a slot, or a receive copy that
+    /// queues the first slot's worth of a longer one.
+    #[test]
+    fn a_datagram_past_a_slot_is_refused_and_dropped_whole_never_cut() {
+        let (_serial, link) = crate::lwip_test_link();
+        let (port, wide_port): (u16, u16) = (47_613, 47_614);
+        let mut sock: PooledUdpRx<ActiveSessionPool, 4> =
+            bind_pooled(&link, port).expect("bind pooled rx");
+        let wide: crate::LwipUdpSocket<2048, 2> =
+            crate::test_bind::bind(&link, wide_port).expect("bind the wide socket");
+        let slot = <ActiveSessionPool as RxSlots>::SLOT_SIZE;
+        let full = <ActiveSessionPool as RxSlots>::SLOT_COUNT;
+        let to = crate::ipv4_addr_loopback();
+        let past = std::vec![0x5Au8; slot + 1];
+
+        std::assert_eq!(sock.send_to(to, port, &past), Err(LinkError::TooLong));
+        wide.send_to(to, port, &past)
+            .expect("a datagram past the slot leaves a wider socket");
+        link.poll_loopback();
+        link.check_timeouts();
+        std::assert!(
+            sock.recv_with(|_, _, _| ()).is_none(),
+            "a cut datagram was queued"
+        );
+        std::assert_eq!(sock.rx_drop_count(), 1);
+        std::assert_eq!(sock.free_slots(), full, "a dropped datagram holds no slot");
+
+        sock.send_to(to, port, &past[..slot])
+            .expect("CONTROL: exactly a slot leaves");
+        link.poll_loopback();
+        link.check_timeouts();
+        let got = sock
+            .recv_with(|bytes, _, _| bytes.len())
+            .expect("CONTROL: exactly a slot arrives");
+        std::assert_eq!(got, slot);
+        std::assert_eq!(sock.rx_drop_count(), 1);
     }
 
     /// THE LEAK GUARD. Overflow the receive queue and require every slot back

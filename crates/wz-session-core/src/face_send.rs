@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The sending side of a session's faces as a value: whether a publish may be dropped, what one
-//! that finds the session held does, the order of a publish's sends and where its fan-out goes on after a wait for a slot,
-//! and what each face of a fan-out is sent, with no I/O in any of it.
+//! that finds the session held does, and how each face of a fan-out is sent, with no I/O in any of
+//! it.
 //!
 //! The transport's half of a face's sending (layer L2 of `docs/c-abi-architecture.md`): the
 //! driver holds the session's lock, the rooms of its faces and the mark of who holds the session,
@@ -20,11 +20,10 @@
 //! | `Congested(set)` | `Dropped` on the set, the caller not told |
 //! | `Held(face)` | `Dropped` on that face, the caller told |
 //!
-//! A publish that holds the session runs as [`PublishRun`] says: what was handed to the session
-//! before it is sent first, then the publish to each face from the first on ([`Pass`]), then what
-//! was handed meanwhile. When a face's link found no outbound slot, the session is let go and a
-//! slot waited for, within the publish's `wait_before_close`, and the fan-out goes on from that
-//! face, each time with what was handed meanwhile sent after it.
+//! A publish that may not be dropped sends each face by a send that waits for no room
+//! ([`FaceSend::Probe`]); a face that had none is waited for with nothing of the session held and
+//! offered the publish again, by a send that has spent its wait once the wait is over
+//! ([`FaceSend::Spent`]).
 
 use crate::qos::CongestionControl;
 use crate::session_tables::FaceId;
@@ -197,42 +196,9 @@ impl Holder {
     }
 }
 
-/// Where a fan-out stands a face: the dial role's face first, then the others by number, as each
-/// takes the next number when it comes. A fan-out that stopped at a face goes on from it by this,
-/// whatever faces went meanwhile.
-pub fn order_key(face: FaceId, dial_face: FaceId) -> u64 {
-    if face == dial_face {
-        FIRST_FACE
-    } else {
-        face
-    }
-}
-
-/// The order of the first of a session's faces ([`order_key`]): a fan-out from it reaches every
-/// face.
-pub const FIRST_FACE: u64 = 0;
-
-/// Where a fan-out begins, and whether its sends wait for no slot: a session whose links share
-/// fewer outbound slots than they are may find every slot held by another link's frame, and a
-/// publish that may not be dropped then waits for one with nothing of the session held and goes on
-/// where it stopped.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Pass {
-    /// The order of the first face sent to ([`order_key`]).
-    pub from: u64,
-    /// Whether a send that finds no slot is left unsent and the fan-out stops there.
-    pub probe: bool,
-    /// Whether the publish's wait was spent with nothing of the session held, so each send asks
-    /// its link for room without waiting and one that finds none is past its wait
-    /// ([`FaceSend::Spent`]).
-    pub spent: bool,
-}
-
 /// How one face of a fan-out is sent the publish.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FaceSend {
-    /// Not at all: the publish was dropped on it, or the pass begins after it.
-    Skip,
     /// By a send that does not wait for a slot ([`after_probe`]).
     Probe,
     /// By the caller's own send.
@@ -259,193 +225,26 @@ pub enum ProbeAnswer {
 /// What follows a send that does not wait for a slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AfterProbe {
-    /// The fan-out stops at this face, which is sent nothing, nor are the faces after it.
-    StopHere,
+    /// The face is sent nothing on this pass, and the pass's wait is for its room.
+    WaitForRoom,
     /// On to the next face.
     Next,
     /// Send the face the publish as the caller's own send.
     SendAsOwn,
 }
 
-impl Pass {
-    /// A pass from the first face on.
-    pub const fn first(probe: bool) -> Self {
-        Self {
-            from: FIRST_FACE,
-            probe,
-            spent: false,
-        }
-    }
-
-    /// A pass to every face, each send as the caller's own: what a publish handed to the session is
-    /// sent by.
-    pub const EVERY_FACE: Self = Self::first(false);
-
-    /// How the face at `order` ([`order_key`]) is sent the publish, `dropped_on` when the
-    /// publish was dropped on it.
-    pub const fn face_send(&self, order: u64, dropped_on: bool) -> FaceSend {
-        if dropped_on || order < self.from {
-            FaceSend::Skip
-        } else if self.probe {
-            FaceSend::Probe
-        } else if self.spent {
-            FaceSend::Spent
-        } else {
-            FaceSend::Send
-        }
-    }
-}
-
 /// What follows a send that did not wait for a slot and found `answer`.
 pub const fn after_probe(answer: ProbeAnswer) -> AfterProbe {
     match answer {
-        ProbeAnswer::NoRoom => AfterProbe::StopHere,
+        ProbeAnswer::NoRoom => AfterProbe::WaitForRoom,
         ProbeAnswer::Sent | ProbeAnswer::Failed => AfterProbe::Next,
         ProbeAnswer::Chain => AfterProbe::SendAsOwn,
-    }
-}
-
-/// How a publish that holds the session begins: what was handed to the session before it is sent
-/// first when `hand_before`, then the fan-out by `pass`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Begin {
-    /// Send what was handed before this publish, ahead of it.
-    pub hand_before: bool,
-    /// The fan-out.
-    pub pass: Pass,
-}
-
-/// What follows a fan-out of a publish.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Then {
-    /// The publish is done.
-    Done,
-    /// Let go of the session and wait for an outbound slot, `left_us` at most, then go on from
-    /// `stuck` ([`PublishRun::waited`]).
-    WaitForSlots {
-        /// The face whose link found no slot.
-        stuck: FaceId,
-        /// What is left of the publish's wait.
-        left_us: u64,
-    },
-}
-
-/// What follows a fan-out: what was handed meanwhile is sent after it when `hand_after`, then
-/// `then`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Fanned {
-    /// Send what was handed while the publish held the session, after it.
-    pub hand_after: bool,
-    /// What follows.
-    pub then: Then,
-}
-
-/// One publish that holds the session, from its first fan-out to its last.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PublishRun {
-    /// Whether the session keeps publishes for other faces, whose sends go around the fan-out.
-    hands: bool,
-    /// Whether the first fan-out's sends wait for no slot.
-    probe: bool,
-    /// The publish's `wait_before_close`.
-    wait_us: u64,
-    /// The dial role's face ([`order_key`]).
-    dial_face: FaceId,
-    /// When the wait for a slot ends, from the first face that found none.
-    deadline_us: Option<u64>,
-    /// The face the last fan-out stopped at.
-    stuck: Option<FaceId>,
-    /// Whether the wait for a slot or for room is made with nothing of the session held, so a
-    /// send after it has no wait left to make ([`Self::spending_its_wait`]).
-    spends: bool,
-}
-
-impl PublishRun {
-    /// A publish on a session that keeps publishes for other faces when `hands`, whose first
-    /// fan-out's sends wait for no slot when `probe` (a publish that may not be dropped, on a
-    /// session whose links share fewer outbound slots than they are), waiting `wait_us` in all for
-    /// a slot; `dial_face` is the dial role's face, which a fan-out reaches first.
-    pub const fn new(hands: bool, probe: bool, wait_us: u64, dial_face: FaceId) -> Self {
-        Self {
-            hands,
-            probe,
-            wait_us,
-            dial_face,
-            deadline_us: None,
-            stuck: None,
-            spends: false,
-        }
-    }
-
-    /// This run, where a face that found no room is waited on for it with nothing of the session
-    /// held, as a face that found no slot is: a send past that wait has spent it, and asks its link
-    /// for room without waiting again ([`FaceSend::Spent`]), where a send that waited for no
-    /// room of its own would wait the publish's whole wait over again under the session.
-    pub const fn spending_its_wait(self) -> Self {
-        Self {
-            spends: true,
-            ..self
-        }
-    }
-
-    /// How the publish begins.
-    pub const fn begin(&self) -> Begin {
-        Begin {
-            hand_before: self.hands,
-            pass: Pass::first(self.probe),
-        }
-    }
-
-    /// What follows a fan-out that stopped at `stuck` (`None` when it reached every face).
-    /// `now_us` reads the clock, which only a fan-out that stopped asks. The wait for a slot is
-    /// the publish's `wait_before_close` from the first face that found none, as a blocking
-    /// send's is.
-    pub fn fanned(&mut self, stuck: Option<FaceId>, now_us: impl FnOnce() -> u64) -> Fanned {
-        self.stuck = stuck;
-        let then = match stuck {
-            None => Then::Done,
-            Some(stuck) => {
-                let now_us = now_us();
-                let wait_us = self.wait_us;
-                let deadline_us = *self
-                    .deadline_us
-                    .get_or_insert_with(|| now_us.saturating_add(wait_us));
-                Then::WaitForSlots {
-                    stuck,
-                    left_us: deadline_us.saturating_sub(now_us),
-                }
-            }
-        };
-        Fanned {
-            hand_after: self.hands,
-            then,
-        }
-    }
-
-    /// The fan-out that goes on after a wait for a slot, the clock reading `now_us` as the session
-    /// is taken again: from the face it stopped at, the faces before it being sent the publish
-    /// already. Its sends wait for no slot while a link was waited on (`waited`) and the wait has
-    /// time left; otherwise each is the caller's own, as any blocking send past its wait is. The
-    /// executor has every link write what it owes before it.
-    pub fn waited(&self, waited: bool, now_us: u64) -> Pass {
-        let in_time = self
-            .deadline_us
-            .is_some_and(|deadline_us| now_us < deadline_us);
-        Pass {
-            from: self
-                .stuck
-                .map_or(FIRST_FACE, |stuck| order_key(stuck, self.dial_face)),
-            probe: waited && in_time,
-            spent: self.spends && waited && !in_time,
-        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const DIAL: FaceId = 1 << 62;
 
     /// A best-effort publish and one whose congestion control is `Drop` may be dropped; a reliable
     /// one that blocks, or blocks for its first, may not.
@@ -531,214 +330,13 @@ mod tests {
         assert!(!Holder::Waiting.asks_room(HeldDrop::DropAtOnce));
     }
 
-    /// The dial role's face comes first, the others by number.
+    /// No room passes the face by for the pass's wait; a send that went or was refused goes on; a
+    /// chain is sent as the caller's own.
     #[test]
-    fn the_dial_face_is_first_in_a_fan_out() {
-        assert_eq!(order_key(DIAL, DIAL), FIRST_FACE);
-        assert_eq!(order_key(3, DIAL), 3);
-        assert!(order_key(DIAL, DIAL) < order_key(1, DIAL));
-    }
-
-    /// A face the publish was dropped on is skipped, as is one before the pass's first; the others
-    /// are probed on a probing pass and sent otherwise.
-    #[test]
-    fn each_face_of_a_pass_is_skipped_probed_or_sent() {
-        let every = Pass::EVERY_FACE;
-        assert_eq!(every.face_send(FIRST_FACE, false), FaceSend::Send);
-        assert_eq!(every.face_send(5, false), FaceSend::Send);
-        assert_eq!(every.face_send(5, true), FaceSend::Skip);
-        let probing = Pass {
-            from: 4,
-            probe: true,
-            spent: false,
-        };
-        assert_eq!(probing.face_send(3, false), FaceSend::Skip);
-        assert_eq!(probing.face_send(4, false), FaceSend::Probe);
-        assert_eq!(probing.face_send(9, true), FaceSend::Skip);
-        assert_eq!(
-            Pass::first(true).face_send(FIRST_FACE, false),
-            FaceSend::Probe
-        );
-        let spent = Pass {
-            from: 4,
-            probe: false,
-            spent: true,
-        };
-        assert_eq!(spent.face_send(3, false), FaceSend::Skip);
-        assert_eq!(spent.face_send(4, false), FaceSend::Spent);
-        assert_eq!(spent.face_send(9, true), FaceSend::Skip);
-    }
-
-    /// No slot stops the fan-out at the face; a send that went or was refused goes on; a chain is
-    /// sent as the caller's own.
-    #[test]
-    fn a_probe_stops_goes_on_or_sends_as_own() {
-        assert_eq!(after_probe(ProbeAnswer::NoRoom), AfterProbe::StopHere);
+    fn a_probe_waits_goes_on_or_sends_as_own() {
+        assert_eq!(after_probe(ProbeAnswer::NoRoom), AfterProbe::WaitForRoom);
         assert_eq!(after_probe(ProbeAnswer::Sent), AfterProbe::Next);
         assert_eq!(after_probe(ProbeAnswer::Failed), AfterProbe::Next);
         assert_eq!(after_probe(ProbeAnswer::Chain), AfterProbe::SendAsOwn);
-    }
-
-    /// A publish that reaches every face is done after one fan-out, with what was handed sent
-    /// before and after it on a session that keeps publishes, and around nothing on one that does
-    /// not.
-    #[test]
-    fn a_publish_that_reaches_every_face_is_done() {
-        let mut run = PublishRun::new(true, false, 5_000, DIAL);
-        assert_eq!(
-            run.begin(),
-            Begin {
-                hand_before: true,
-                pass: Pass::first(false)
-            }
-        );
-        assert_eq!(
-            run.fanned(None, || 100),
-            Fanned {
-                hand_after: true,
-                then: Then::Done
-            }
-        );
-        let mut bare = PublishRun::new(false, false, 5_000, DIAL);
-        assert!(!bare.begin().hand_before);
-        assert_eq!(
-            bare.fanned(None, || 100),
-            Fanned {
-                hand_after: false,
-                then: Then::Done
-            }
-        );
-    }
-
-    /// A fan-out that reached every face does not read the clock.
-    #[test]
-    fn a_fan_out_that_reached_every_face_reads_no_clock() {
-        let mut run = PublishRun::new(true, true, 5_000, DIAL);
-        let fanned = run.fanned(None, || {
-            panic!("the clock is read only when a face found no slot")
-        });
-        assert_eq!(fanned.then, Then::Done);
-    }
-
-    /// A fan-out that stops at a face waits out the publish's whole wait from then, and goes on
-    /// from that face: probing while a link was waited on and the wait has time left, as the
-    /// caller's own sends once it has none or there was no link to wait on. The deadline is the
-    /// first stop's, whatever stops follow.
-    #[test]
-    fn a_stopped_fan_out_waits_then_goes_on_from_its_face() {
-        let mut run = PublishRun::new(true, true, 5_000, DIAL);
-        assert_eq!(run.begin().pass, Pass::first(true));
-        assert_eq!(
-            run.fanned(Some(7), || 1_000).then,
-            Then::WaitForSlots {
-                stuck: 7,
-                left_us: 5_000
-            }
-        );
-        assert_eq!(
-            run.waited(true, 2_000),
-            Pass {
-                from: 7,
-                probe: true,
-                spent: false
-            }
-        );
-        assert_eq!(
-            run.waited(false, 2_000),
-            Pass {
-                from: 7,
-                probe: false,
-                spent: false
-            },
-            "no link was waited on"
-        );
-        assert_eq!(
-            run.fanned(Some(9), || 2_000).then,
-            Then::WaitForSlots {
-                stuck: 9,
-                left_us: 4_000
-            },
-            "the deadline is the first stop's"
-        );
-        assert_eq!(
-            run.waited(true, 6_000),
-            Pass {
-                from: 9,
-                probe: false,
-                spent: false
-            },
-            "past the deadline every send is the caller's own"
-        );
-        assert_eq!(
-            run.fanned(Some(9), || 6_500).then,
-            Then::WaitForSlots {
-                stuck: 9,
-                left_us: 0
-            }
-        );
-        assert_eq!(run.fanned(None, || 6_500).then, Then::Done);
-    }
-
-    /// A run whose waits are made with nothing of the session held goes on past its deadline with
-    /// sends whose wait is spent, and with the caller's own sends where no link was waited on,
-    /// which had no wait to spend. Red if a send past such a wait is the caller's own, which would
-    /// wait the publish's whole wait again, or one with no wait made is taken for spent.
-    #[test]
-    fn a_run_that_waits_with_nothing_held_spends_its_wait() {
-        let mut run = PublishRun::new(true, true, 5_000, DIAL).spending_its_wait();
-        assert_eq!(
-            run.begin().pass,
-            Pass::first(true),
-            "CONTROL: it begins probing"
-        );
-        let _ = run.fanned(Some(7), || 1_000);
-        assert_eq!(
-            run.waited(true, 2_000),
-            Pass {
-                from: 7,
-                probe: true,
-                spent: false
-            },
-            "within the deadline it probes again"
-        );
-        assert_eq!(
-            run.waited(true, 6_000),
-            Pass {
-                from: 7,
-                probe: false,
-                spent: true
-            },
-            "past the deadline its wait is spent"
-        );
-        assert_eq!(
-            run.waited(false, 6_000),
-            Pass {
-                from: 7,
-                probe: false,
-                spent: false
-            },
-            "no link was waited on"
-        );
-        assert!(
-            !PublishRun::new(true, true, 5_000, DIAL)
-                .waited(true, 6_000)
-                .spent,
-            "a run that waits under the session spends nothing"
-        );
-    }
-
-    /// A fan-out that stopped at the dial role's face goes on from the first face, which it is.
-    #[test]
-    fn a_fan_out_stopped_at_the_dial_face_goes_on_from_the_first() {
-        let mut run = PublishRun::new(false, true, 1_000, DIAL);
-        let _ = run.fanned(Some(DIAL), || 0);
-        assert_eq!(
-            run.waited(true, 10),
-            Pass {
-                from: FIRST_FACE,
-                probe: true,
-                spent: false
-            }
-        );
     }
 }

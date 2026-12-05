@@ -191,14 +191,22 @@ pub const WZ_CAPI_PICO_RELEASED_MAJORS: &[u32] = &[];
 /// Every pico arm carries it by default, so a library built as before behaves as before; a build
 /// without it ends an expired link with nothing on the wire, as zenoh does.
 ///
-/// It moved to 18 when a link's rejoining of its fragments took a capability of its own
+/// It moved to 18 when two capabilities every build came to have were retired: `tx-probe` (79),
+/// a blocking send that probes its links and waits for room with nothing of the session held, and
+/// `tx-stream-owed` (83), a stream link that keeps what its stream did not take. Neither is a
+/// switch any more: their `ZEXT_CAP_*` constants and `ZEXT_FEATURE_*` macros are gone, their ids
+/// are never given again (`zext/version.h` lists them retired), and `zext_capability_present`
+/// answers false for them. A program whose `#if` tests either sees it absent and is rebuilt; no
+/// library of major 1 has been released, so the major stays.
+///
+/// It moved to 19 when a link's rejoining of its fragments took a capability of its own
 /// (`reassembly-router`: the session's pool of chain buffers shared by its faces, a quota of
 /// chains a face and a deadline a chain; off, a link rejoins in one buffer for each reliability, as
 /// zenoh-pico does): the stamp names `ZEXT_FEATURE_REASSEMBLY_ROUTER` and `zext/version.h` names
-/// `ZEXT_CAP_REASSEMBLY_ROUTER` (109), both additions, so a program built against 17 keeps working
-/// and one built against 18 may ask whether its library rejoins in the Router. No release arm
+/// `ZEXT_CAP_REASSEMBLY_ROUTER` (109), both additions, so a program built against 18 keeps working
+/// and one built against 19 may ask whether its library rejoins in the Router. No release arm
 /// carries it: a release library rejoins as zenoh-pico does.
-pub const WZ_CAPI_PICO_ABI_REVISION: u32 = 18;
+pub const WZ_CAPI_PICO_ABI_REVISION: u32 = 19;
 
 /// The layout switches of the stamp, by its key for each and whether this build has it: the
 /// switches that change the size of a struct a pico program allocates. The bit of the switch at
