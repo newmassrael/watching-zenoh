@@ -121,6 +121,9 @@ impl<J, H, M: DueMoves> PeriodicJobs<J, H, M> {
     /// engine with no periodic jobs refuses one: the job and its hold are handed back for the
     /// taker to let go of with no lock held, as a stopped one is ([`Stopped::Taken`]), since
     /// what the job holds may take the session's lock as it goes.
+    // Inline: a body of another crate reaches its engine's one call of it before code generation
+    // only by the attribute, as the engine's own body did.
+    #[inline]
     pub fn start(
         &mut self,
         id: JobId,
@@ -157,6 +160,8 @@ impl<J, H, M: DueMoves> PeriodicJobs<J, H, M> {
     /// let go of with no lock held, as what it holds may take the session's lock as it goes. A job
     /// that runs now is marked stopped and keeps its row until its runner has let it go
     /// ([`Self::rearm`], [`Self::let_go`]).
+    // Inline: as `Self::start`.
+    #[inline]
     pub fn stop(&mut self, id: JobId) -> Stopped<J, H> {
         self.moves.moved();
         let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id) else {
