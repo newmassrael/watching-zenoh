@@ -5419,16 +5419,8 @@ impl<Rec: 'static> SessionParts for CoopSession<Rec> {
 /// lies in the session's table of faces at the same place (`registry::FaceTable`).
 struct Face<C: ClockSource + 'static, L: CoopLinks + 'static> {
     link: Link<FaceLink<C, L>, L::Dial>,
-    replay: Replay,
-    /// What the link said of its peer when it came up, while it is up (`bring_up`).
-    facts: Option<UpFacts>,
-    /// Why the last endpoint the face's life tried came to no link, the endpoint named by its row:
-    /// what the session ends with when the life ends it. Kept with the life, under the session's
-    /// lock.
-    refusal: Option<TransportRefusal>,
-    /// Whether the life brought the link up since the read last told it the replay's first turn
-    /// (`CoopEngine::turn_replay`).
-    brought_up: bool,
+    /// What the face's life and its telling keep of the face beside its link (`FaceUp`).
+    up: FaceUp,
     /// The link the face's last dial made until its handshake is begun, with what the dial named
     /// of the endpoint it reached beside its life's row: nothing in a build without `listen`,
     /// whose endpoint is the life's row alone. Let go of with the face's links
@@ -5439,11 +5431,42 @@ struct Face<C: ClockSource + 'static, L: CoopLinks + 'static> {
     /// and the look after the place is paid begins it (`CoopEngine::look_input`).
     #[cfg(feature = "threads")]
     handshake_owed: bool,
+}
+
+/// What a face's place keeps of the face beside its link: the telling of the session's
+/// declarations to the link's peer, what the link said of its peer, why its last endpoint came to
+/// no link and whether its life brought it up, all under the session's lock. None of it is the
+/// link's send place or its dial.
+struct FaceUp {
+    replay: Replay,
+    /// What the link said of its peer when it came up, while it is up (`bring_up`).
+    facts: Option<UpFacts>,
+    /// Why the last endpoint the face's life tried came to no link, the endpoint named by its row:
+    /// what the session ends with when the life ends it. Kept with the life, under the session's
+    /// lock.
+    refusal: Option<TransportRefusal>,
+    /// Whether the life brought the link up since the read last told it the replay's first turn
+    /// (`CoopEngine::turn_replay`).
+    brought_up: bool,
     /// The names of the ends of the face's link its rows name, the face's table of texts: taken
     /// from its facts as its link comes up, and kept with the face's place, so a departure untold
     /// is told with the names its row names (`told`).
     #[cfg(feature = "connectivity")]
     names: EndNames,
+}
+
+impl FaceUp {
+    /// What a face keeps beside a link nothing has told yet.
+    fn new() -> Self {
+        Self {
+            replay: Replay::idle(),
+            facts: None,
+            refusal: None,
+            brought_up: false,
+            #[cfg(feature = "connectivity")]
+            names: EndNames::default(),
+        }
+    }
 }
 
 impl<C: ClockSource + 'static, L: CoopLinks + 'static> Face<C, L> {
@@ -5464,15 +5487,10 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Face<C, L> {
         let _every_field_is_written = |face: &Self| {
             let Self {
                 link: _,
-                replay: _,
-                facts: _,
-                refusal: _,
-                brought_up: _,
+                up: _,
                 opened: _,
                 #[cfg(feature = "threads")]
                     handshake_owed: _,
-                #[cfg(feature = "connectivity")]
-                    names: _,
             } = face;
         };
         // SAFETY: `at` is valid for writes of a `Self`, and each field is written once through a
@@ -5480,15 +5498,10 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Face<C, L> {
         // for as long as `place` is.
         unsafe {
             core::ptr::addr_of_mut!((*at).link).write(link);
-            core::ptr::addr_of_mut!((*at).replay).write(Replay::idle());
-            core::ptr::addr_of_mut!((*at).facts).write(None);
-            core::ptr::addr_of_mut!((*at).refusal).write(None);
-            core::ptr::addr_of_mut!((*at).brought_up).write(false);
+            core::ptr::addr_of_mut!((*at).up).write(FaceUp::new());
             core::ptr::addr_of_mut!((*at).opened).write(None);
             #[cfg(feature = "threads")]
             core::ptr::addr_of_mut!((*at).handshake_owed).write(false);
-            #[cfg(feature = "connectivity")]
-            core::ptr::addr_of_mut!((*at).names).write(EndNames::default());
             &mut *at
         }
     }
@@ -5507,7 +5520,8 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Face<C, L> {
     /// itself marks a session it saw end as it looks (`Core::end_closed_facts`), as the session
     /// lies in a place that read may hold.
     fn facts(&self, row: &registry::RowHold) -> Option<&UpFacts> {
-        self.facts
+        self.up
+            .facts
             .as_ref()
             .filter(|_| self.up(row).is_some())
             .and_then(UpFacts::standing)
@@ -7801,7 +7815,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             .transport
             .links
             .face_mut(&mut self.session.faces, at)
-            .and_then(|face| face.facts.as_mut())
+            .and_then(|face| face.up.facts.as_mut())
         {
             facts.ended = true;
             // The face's departure tells why: what the session was told its link ended for.
@@ -8295,7 +8309,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     #[cfg(feature = "queryable")]
     fn answer_wire(&self, at: usize, generation: u64) -> Option<&FaceLink<C, L>> {
         let place = self.session.faces.place(at)?;
-        match (place.face.up(place.row), &place.face.facts) {
+        match (place.face.up(place.row), &place.face.up.facts) {
             (Some(wire), Some(facts)) if facts.generation == generation => Some(wire),
             _ => None,
         }
@@ -8309,7 +8323,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             return false;
         };
         matches!(
-            (place.face.up(place.row), &place.face.facts),
+            (place.face.up(place.row), &place.face.up.facts),
             (Some(_), Some(facts)) if unsent.is_of(facts.generation)
         )
     }
@@ -8852,7 +8866,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 // A link in its handshake names no peer yet: its facts come with it up.
                 let up = face.up(place.row).is_some();
                 let peer = decl_watch::named(|| {
-                    face.facts
+                    face.up
+                        .facts
                         .as_ref()
                         .filter(|_| up)
                         .and_then(|facts| facts.peer)
@@ -9089,7 +9104,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             self.session
                 .faces
                 .faces()
-                .filter_map(|face| face.replay.next_turn_ms())
+                .filter_map(|face| face.up.replay.next_turn_ms())
                 .min(),
             #[cfg(feature = "ticker")]
             self.engine.tickers.next_due_ms(),
@@ -9306,7 +9321,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             .transport
             .links
             .end_faces(&mut self.session.faces, |face| {
-                face.replay.discard();
+                face.up.replay.discard();
                 // The link a dial made and no handshake took goes with the dial.
                 face.let_go_opened();
             });
@@ -9446,7 +9461,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EngineHalf<L, C> 
             session
                 .faces
                 .faces()
-                .filter_map(|face| face.replay.next_turn_ms())
+                .filter_map(|face| face.up.replay.next_turn_ms())
                 .min()
                 .map_or(u64::MAX, |turn_ms| turn_ms.saturating_mul(1000)),
             false,
@@ -9499,7 +9514,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EngineHalf<L, C> 
                         FaceSession::end_cause,
                     )
                 };
-                if let Some(mut row) = place.face.facts.as_mut().and_then(|facts| facts.row.take())
+                if let Some(mut row) = place
+                    .face
+                    .up
+                    .facts
+                    .as_mut()
+                    .and_then(|facts| facts.row.take())
                 {
                     if told.is_stated() || !row.cause.is_stated() {
                         row.cause = ending;
@@ -9508,7 +9528,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EngineHalf<L, C> 
                 }
             }
         }
-        let facts = session.faces.face(at).and_then(|face| face.facts.as_ref());
+        let facts = session
+            .faces
+            .face(at)
+            .and_then(|face| face.up.facts.as_ref());
         // The lost peer's chains end with its link: the next link's fragments would be spliced
         // onto them.
         if let Some(zid) = facts.and_then(|facts| facts.peer) {
@@ -9519,8 +9542,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EngineHalf<L, C> 
             .put_link(&mut session.faces, at, Link::Idle);
         // What the lost link's peer was told went with it: the next link's peer holds nothing.
         if let Some(face) = self.transport.links.face_mut(&mut session.faces, at) {
-            face.replay.discard();
-            face.facts = None;
+            face.up.replay.discard();
+            face.up.facts = None;
         }
         self.rooms.forget(at);
         self.lose_link(session, id);
@@ -9560,8 +9583,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EngineHalf<L, C> 
         if let Some(face) = self.transport.links.face_mut(&mut session.faces, at) {
             // The names the row names are the face's from here on, kept with its place.
             #[cfg(feature = "connectivity")]
-            let facts = facts.names_into(&mut face.names);
-            face.facts = Some(facts);
+            let facts = facts.names_into(&mut face.up.names);
+            face.up.facts = Some(facts);
         }
         // The link is now one the session's sends go through: what was planned over the links
         // before it no longer holds (`LinkSupervisor::generation`).
@@ -11720,7 +11743,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 .session
                 .faces
                 .faces()
-                .all(|face| face.replay.finished())
+                .all(|face| face.up.replay.finished())
         })
     }
 
@@ -16212,11 +16235,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             if at.face.up(at.row).is_none() || !links.admits(link) {
                 continue;
             }
-            if at.face.replay.has_told(place) {
+            if at.face.up.replay.has_told(place) {
                 state.note_told(link.slot());
             } else {
                 state.owed = true;
-                state.held_back |= at.face.replay.held_back();
+                state.held_back |= at.face.up.replay.held_back();
             }
         }
         #[cfg(feature = "group")]

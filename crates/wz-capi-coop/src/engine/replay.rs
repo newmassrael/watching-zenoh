@@ -599,7 +599,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             .links
             .face_mut(&mut self.session.faces, at)
             .map_or(TurnEnd::Kept, |face| {
-                face.replay
+                face.up
+                    .replay
                     .refused_at_write(place, told, owes_final, now_ms, pacing)
             })
     }
@@ -618,7 +619,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             .links
             .face_mut(&mut self.session.faces, at)
         {
-            face.replay.excluded = true;
+            face.up.replay.excluded = true;
             return true;
         }
         #[cfg(not(feature = "declaration-refusal-excludes"))]
@@ -642,7 +643,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             .face_mut(&mut self.session.faces, at)
         {
             if let Some(wire) = face.link.wire() {
-                exclude_refusing(&mut face.replay, wire);
+                exclude_refusing(&mut face.up.replay, wire);
             }
         }
         #[cfg(not(feature = "declaration-refusal-excludes"))]
@@ -663,7 +664,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             .filter(|(_, held)| {
                 held.row.life.phase() == LinkPhase::Up && held.face.link.wire().is_some()
             })
-            .map(|(_, held)| held.face.replay.cursor.total())
+            .map(|(_, held)| held.face.up.replay.cursor.total())
             .collect();
         (totals, held)
     }
@@ -682,7 +683,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             .links
             .places_mut(&mut self.session.faces)
             .placed_mut()
-            .filter(|(_, held)| !held.face.replay.admits_changes())
+            .filter(|(_, held)| !held.face.up.replay.admits_changes())
             .count()
     }
 
@@ -811,7 +812,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                     else {
                         return false;
                     };
-                    let asked = asked_by(asks, held.face.facts.as_ref(), held.row);
+                    let asked = asked_by(asks, held.face.up.facts.as_ref(), held.row);
                     tell_face(
                         legs,
                         at,
@@ -964,13 +965,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EngineHalf<L, C> 
     ) {
         if !ReplayPacing::REACHABLE {
             if let Some(face) = self.transport.links.face_mut(&mut session.faces, at) {
-                face.replay.lap_owed = true;
+                face.up.replay.lap_owed = true;
             }
             return;
         }
         let owed = self.sequence_len(session);
         if let Some(face) = self.transport.links.face_mut(&mut session.faces, at) {
-            face.replay.begin(owed, now_ms);
+            face.up.replay.begin(owed, now_ms);
         }
     }
 
@@ -1005,7 +1006,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EngineHalf<L, C> 
             return TurnEnd::Kept;
         };
         let face = held.face;
-        let Some(turn) = face.replay.plan(now_ms, pacing, legs.turn_room()) else {
+        let Some(turn) = face.up.replay.plan(now_ms, pacing, legs.turn_room()) else {
             return TurnEnd::Kept;
         };
         let link = link_sets::face_link(&*held.row);
@@ -1016,13 +1017,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EngineHalf<L, C> 
                 at,
                 link,
                 #[cfg(feature = "interest-answer")]
-                asked: asked_by(asks, face.facts.as_ref(), held.row),
+                asked: asked_by(asks, face.up.facts.as_ref(), held.row),
             },
             turn.places.clone(),
             turn.end,
             legs,
         );
-        face.replay
+        face.up
+            .replay
             .end_turn(turn, done, legs.written(), now_ms, pacing)
     }
 
@@ -1041,7 +1043,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EngineHalf<L, C> 
     ) {
         let owed = self.config.initial_interest && peer_hat == Some(true);
         if let Some(face) = self.transport.links.face_mut(&mut session.faces, at) {
-            face.replay.owe_initial_final(owed);
+            face.up.replay.owe_initial_final(owed);
         }
     }
 }
@@ -1775,15 +1777,15 @@ fn fan_out<C: ClockSource + 'static, L: CoopLinks + 'static>(
         let synced = if ReplayPacing::REACHABLE {
             match place {
                 Place::Made(made_at, _) => {
-                    face.replay.cursor.inserted(made_at) == Insertion::EmitNow
+                    face.up.replay.cursor.inserted(made_at) == Insertion::EmitNow
                 }
-                Place::Gone(gone_at) => face.replay.cursor.removed(gone_at) == Removal::Retract,
+                Place::Gone(gone_at) => face.up.replay.cursor.removed(gone_at) == Removal::Retract,
             }
         } else {
-            !face.replay.lap_owed
+            !face.up.replay.lap_owed
         };
         let admitted =
-            face.replay.admits_changes() && links.admits(link_sets::face_link(&*held.row));
+            face.up.replay.admits_changes() && links.admits(link_sets::face_link(&*held.row));
         let Some(delta) = delta.filter(|_| synced && admitted) else {
             continue;
         };
@@ -1795,7 +1797,9 @@ fn fan_out<C: ClockSource + 'static, L: CoopLinks + 'static>(
             row,
             delta,
             &mut entry,
-            asked.and_then(|tables| Some((asked_by(true, face.facts.as_ref(), held.row)?, tables))),
+            asked.and_then(|tables| {
+                Some((asked_by(true, face.up.facts.as_ref(), held.row)?, tables))
+            }),
         )
         .took();
         #[cfg(not(feature = "interest-answer"))]
@@ -1804,11 +1808,11 @@ fn fan_out<C: ClockSource + 'static, L: CoopLinks + 'static>(
             refused = true;
             #[cfg(feature = "declaration-refusal-excludes")]
             if !refusal_fails_whole {
-                exclude_refusing(&mut face.replay, wire);
+                exclude_refusing(&mut face.up.replay, wire);
             }
         }
         if let Some(made) = made.filter(|_| ReplayPacing::REACHABLE && took != Some(true)) {
-            face.replay.cursor.refused(made);
+            face.up.replay.cursor.refused(made);
         }
     }
     refused
@@ -2397,9 +2401,9 @@ fn emits_now<C: ClockSource + 'static, L: CoopLinks + 'static>(
         return false;
     }
     if !ReplayPacing::REACHABLE {
-        return !face.replay.lap_owed;
+        return !face.up.replay.lap_owed;
     }
-    let mut cursor = face.replay.cursor;
+    let mut cursor = face.up.replay.cursor;
     cursor.inserted(place) == Insertion::EmitNow
 }
 

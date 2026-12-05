@@ -3723,7 +3723,7 @@ fn keep_refusal<L: CoopLinks + 'static, C: ClockSource + 'static>(
     why: Refusal,
 ) {
     if let Some(record) = half.transport.links.face_mut(&mut session.faces, at) {
-        record.refusal = Some(TransportRefusal::unreachable(endpoint, why));
+        record.up.refusal = Some(TransportRefusal::unreachable(endpoint, why));
     }
 }
 
@@ -4752,7 +4752,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> FaceIo<CoopSessio
                 .bring_up_with(state, at, now_us, records.up_facts());
         }
         if let Some(record) = self.half.transport.links.face_mut(&mut state.faces, at) {
-            record.brought_up = true;
+            record.up.brought_up = true;
         }
     }
 
@@ -7879,10 +7879,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                         .links
                         .face_mut(&mut core.session.faces, face.at());
                     replays = record.as_ref().is_some_and(|record| {
-                        record.brought_up || record.replay.turn_due(now_us / 1000)
+                        record.up.brought_up || record.up.replay.turn_due(now_us / 1000)
                     });
                     brought_up =
-                        record.is_some_and(|record| core::mem::take(&mut record.brought_up));
+                        record.is_some_and(|record| core::mem::take(&mut record.up.brought_up));
                 }
                 Err(why) => {
                     self.end_with_links();
@@ -8555,7 +8555,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     .transport
                     .links
                     .face_mut(&mut session.faces, at)
-                    .and_then(|record| record.refusal.take());
+                    .and_then(|record| record.up.refusal.take());
                 Err(walk_ended(refusal))
             }
         }
@@ -8745,7 +8745,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     _ => Refused::Endpoint,
                 };
                 if let Some(record) = half.transport.links.face_mut(&mut session.faces, face.at()) {
-                    record.refusal = Some(refused);
+                    record.up.refusal = Some(refused);
                 }
                 LinkInput::HandshakeRefused(why)
             }
@@ -8947,7 +8947,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             core.session
                 .faces
                 .face(at)
-                .and_then(|record| record.replay.next_turn_ms()),
+                .and_then(|record| record.up.replay.next_turn_ms()),
         ) {
             self.arm_life(
                 face,

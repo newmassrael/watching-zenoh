@@ -113,12 +113,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 let face = &*place.face;
                 let change = match place.told.untold.take_first()? {
                     UntoldChange::Came(went) => went
-                        .or_else(|| face.facts.as_ref()?.row)
+                        .or_else(|| face.up.facts.as_ref()?.row)
                         .map(|row| (FaceEventKind::Up, row)),
                     UntoldChange::Went(row) => Some((FaceEventKind::Down, row)),
                 };
                 let texts = FaceTexts {
-                    names: Some(&face.names),
+                    names: Some(&face.up.names),
                     #[cfg(feature = "group")]
                     groups,
                 };
@@ -179,7 +179,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             |face, row, facts| wz_capi_port::LinkFacts {
                 role: facts.role(),
                 declarations_synced: wz_capi_port::LinkFacts::synced(
-                    face.replay.finished(),
+                    face.up.replay.finished(),
                     facts.peer_hat,
                     row.peer.remote_subscribers().initial_declarations_final(),
                 ),
@@ -216,7 +216,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 Some(rest) => at = rest,
                 None => {
                     let texts = FaceTexts {
-                        names: Some(&face.names),
+                        names: Some(&face.up.names),
                         #[cfg(feature = "group")]
                         groups,
                     };
@@ -283,7 +283,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 Some(rest) => at = rest,
                 None => {
                     let texts = FaceTexts {
-                        names: Some(&face.names),
+                        names: Some(&face.up.names),
                         #[cfg(feature = "group")]
                         groups,
                     };
@@ -335,7 +335,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 _ => SnapshotFacts::default(),
             };
             let texts = FaceTexts {
-                names: Some(&face.names),
+                names: Some(&face.up.names),
                 #[cfg(feature = "group")]
                 groups,
             };
