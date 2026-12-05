@@ -2483,19 +2483,19 @@ pub(crate) struct Takes {
     /// lets go of the session's lock (`direct`).
     #[cfg(feature = "std")]
     pub(crate) after_bring_up: AfterBringUp,
-    /// The handshakes a placement owed its made link, the last link's actions still placed in the
-    /// face's row (`direct`).
+    /// The handshakes a placement owed its made link, its try having found the face's send place
+    /// held by a send (`direct`).
     #[cfg(feature = "threads")]
     pub(crate) handshakes_owed: core::sync::atomic::AtomicUsize,
-    /// Of the handshakes owed, those a look begun once the last link's actions went (`direct`).
+    /// Of the handshakes owed, those a look begun under the place it took first (`direct`).
     #[cfg(feature = "threads")]
     pub(crate) owed_handshakes_begun: core::sync::atomic::AtomicUsize,
-    /// What a test runs once, on the read's thread, before a turn of a face pays a change of the
-    /// face's send place its look owed it, a pay that waits for a send holding the place: where a
-    /// test that holds the place learns, with no clock, that the read reached that wait
-    /// (`direct`).
+    /// What a test runs once, on the read's thread, before it takes a face's send place for a
+    /// placing (a look's that its last look owed, or a taken link's), a take that waits for a send
+    /// holding the place: where a test that holds the place learns, with no clock, that the read
+    /// reached that wait (`direct`).
     #[cfg(all(feature = "std", feature = "threads"))]
-    pub(crate) before_owed_pay: AfterBringUp,
+    pub(crate) before_placing_wait: AfterBringUp,
     /// Why a face's link session ended, as each read saw it: a verdict of its lease that was not
     /// `WithinLease`, an outcome of its loop other than a side effect, a pump whose bookkeeping
     /// ended it. What a test that loses a link names in its failure, the first few kept.
@@ -2736,12 +2736,12 @@ impl Takes {
         }
     }
 
-    /// Run, once, what a test set to run before a turn pays an owed change of a face's send place
-    /// (`before_owed_pay`), taken out before it runs, as [`Self::brought_up`] does.
+    /// Run, once, what a test set to run before a look takes a face's send place for an owed
+    /// placing (`before_placing_wait`), taken out before it runs, as [`Self::brought_up`] does.
     #[cfg(all(feature = "std", feature = "threads"))]
-    fn before_owed_pay(&self) {
+    fn before_placing_wait(&self) {
         let hook = self
-            .before_owed_pay
+            .before_placing_wait
             .lock()
             .ok()
             .and_then(|mut hook| hook.take());
@@ -5391,9 +5391,9 @@ struct Face<C: ClockSource + 'static, L: CoopLinks + 'static> {
     /// whose endpoint is the life's row alone. Let go of with the face's links
     /// (`Core::end_links`) or with the record.
     opened: Option<(OpenedLink<L::Pump, LinkCount>, DialNamed)>,
-    /// Whether the link in `opened` is owed its handshake: its placing found the last link's
-    /// actions still placed in the row, held by parts the face's send place is owed a change of,
-    /// and the look after the place is paid begins it (`CoopEngine::look_input`).
+    /// Whether the link in `opened` is owed its handshake: its placing found the face's send place
+    /// held by a send, and the read's next look, which takes the place before the session's lock,
+    /// begins it (`CoopEngine::look_input`).
     #[cfg(feature = "threads")]
     handshake_owed: bool,
 }
