@@ -1253,6 +1253,27 @@ fn a_region_table_of_zero_bytes_lent_its_rows_holds_n_rows() {
     assert!(map.insert(15).is_err(), "the freed slot was the only one");
 }
 
+/// A table reached before its set's region is opened makes no slot and reads no row, even holding
+/// spans: each insert and read stops at its set's handle, which only the open writes, with the
+/// spans, before any span is made a place (`Span::first`). Turned red by a table that makes a
+/// slot's place from its spans while its handle is none (`SpanCols::columns`).
+#[test]
+fn a_table_reached_before_its_region_opens_stops_at_its_handle() {
+    let mut map = unlent::<u32, 4>();
+    // Spans no open wrote, far past the block: a place made from them is outside it.
+    let far = Span::new(u32::MAX as usize - 1, 4).expect("in 32 bits");
+    map.table_mut().cols.cols = SpanCols {
+        meta: far,
+        rows: far,
+        slots: 0,
+    };
+    assert_eq!(map.lend().get(), None, "no open wrote the handle");
+    assert!(map.insert(9).is_err(), "no slot is made without the handle");
+    assert!(map.vacant().is_none());
+    assert_eq!((map.slots(), map.len()), (0, 0));
+    assert!(map.iter().next().is_none());
+}
+
 /// A table keyed by a peer's ids, of all zero bytes, holds no id and takes one.
 #[test]
 fn a_fixed_id_map_of_zero_bytes_is_empty() {

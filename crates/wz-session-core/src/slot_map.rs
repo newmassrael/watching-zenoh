@@ -1372,10 +1372,10 @@ impl SpanCols {
     /// The first of the slots' metadata and of their rows, from `lend`, the set's handle; `None`
     /// where the set lent none.
     fn columns(&self, lend: SetHandle) -> Option<(NonNull<Meta>, NonNull<u8>)> {
-        let base = lend.get();
-        // SAFETY: both spans and the set's handle were written by one walk of the set's
-        // description, which lays each span inside the handle's block, or the handle is none.
-        let (meta, rows) = unsafe { (self.meta.first(base)?, self.rows.first(base)?) };
+        let base = lend.get()?;
+        // SAFETY: `base` is the set's handle, written by the open that wrote both spans with it,
+        // each inside the block it starts.
+        let (meta, rows) = unsafe { (self.meta.first(base), self.rows.first(base)) };
         Some((meta.cast::<Meta>(), rows))
     }
 
