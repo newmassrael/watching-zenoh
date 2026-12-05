@@ -75,8 +75,9 @@ that ran below the policy boundary went with them, as a second copy of hosted CI
 so the whole hook is what a push runs and a switch that brings a sweep back is
 red. The count gate's
 build-free modes stay held (`FORBIDDEN_UNLESS`) for the day a row brings it back.
-A third required row came the same day: gate 0m, which refuses a pushed merge whose
-tree drops what one parent alone changed (`merge_keeps_parents_gate.py`).
+A third required row came the same day: gate 0m, which refuses a pushed merge that
+differs from git's re-merge of its parents outside the conflict regions
+(`merge_keeps_parents_gate.py`).
 
 Each deferred row, and each check the pre-commit hook gave up on that date,
 names the `run-ci.sh` lane hosted CI runs it in and a token of the check: the
@@ -157,11 +158,12 @@ REQUIRED: tuple[Required, ...] = (
     ),
     Required(
         ("merge_keeps_parents_gate.py",),
-        "not yet measured on a real push; its selftest judges six fixture merges in 0.9",
-        "a merge of main into an integration branch took the branch's side of files "
-        "only main had changed, and five landed commits of run-ci.sh and part of about "
+        "0.0 to 0.3 a clean merge (the last 20 of main), 1 to 7 one it refuses",
+        "a merge of main into an integration branch took the branch's side of regions "
+        "git had merged, and five landed commits of run-ci.sh and part of about "
         "twenty-five crate commits left the next landing's tree through every gate; "
-        "this refuses a pushed merge whose tree drops what one parent alone changed",
+        "this refuses a pushed merge that differs from git's re-merge of its parents "
+        "outside the conflict regions",
         judges=True,
     ),
     Required(

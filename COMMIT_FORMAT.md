@@ -68,6 +68,17 @@ Change-Id: I<40 hex digits>
 - Work nobody wants is abandoned on the record (`bx-wt abandon <name>
   --reason "..." --apply`), not left as a branch.
 
+### 3b. A merge carries its conflict resolution and nothing else
+
+A merge commit's tree is git's own merge of its parents (`git merge-tree --write-tree
+P1 P2`, what `git show --remerge-diff` compares with), except inside the regions git
+left in conflict, whose replacement is the resolution. A region git merged cleanly is
+kept as git merged it, on both sides; a fix the merged tree needs (a generic parameter
+one side's new caller lacks, an import, a renamed call) is a commit of its own after
+the merge, with its own subject. Pre-push gate 0m (`scripts/lib/merge_keeps_parents_gate.py`)
+refuses a pushed merge that differs from the re-merge outside its conflict regions, and
+names the file, the lines and the commits that brought them.
+
 ### 4. Style
 - **English only** — subject and body must be written in English so the
   log stays accessible to every collaborator. ASCII printable (U+0020 to

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R4392 (no register item) -- a merge keeps the work of each of its parents (pre-push gate 0m).
+"""R4392 (no register item) -- a merge carries its parents' work and its conflict resolution, and
+nothing else (pre-push gate 0m).
 
 The citation is the round that moved every landing onto the queue (`bx --land`), whose
 integrator merges each item onto main; the register item of this gate lives in the operator's
@@ -9,50 +10,54 @@ notes, which have no store id.
 
 ## The defect
 
-A merge of main into an integration branch was resolved by taking the branch's side of files main
-alone had changed: five landed commits of `scripts/run-ci.sh` and part of about twenty-five crate
-commits were gone from the tree the next landing carried, and no gate saw it. git records a merge
-as a tree and its parents, and nothing in it says the tree holds what the parents brought: a
+A merge of main into an integration branch was resolved by taking the branch's side of regions
+git had merged cleanly: five landed commits of `scripts/run-ci.sh` and part of about twenty-five
+crate commits were gone from the tree the next landing carried, and no gate saw it. git records a
+merge as a tree and its parents, and nothing in it says the tree holds what the parents brought: a
 resolution that drops a side's change is a commit like any other (an "evil merge").
 
-## The rule, exact half (refuses)
+## The rule
 
-For a merge M of parents P1..Pn with merge base(s) B: a file that no other parent changed since B
-is, in M, what Pk holds. A file Pk changed and the others did not has no conflict to resolve, so
-any other content in M is a change no parent made, and the usual one is Pk's change dropped.
-Both directions are read: work of the first parent (main, for an integrator's merge) and work of
-the item (the second parent) are each held. "Changed" is by path, mode and blob against every
-merge base (a file changed against any of them counts as changed, so a criss-cross history is
-judged no more strictly than one base), with a rename followed: a file Pk renamed whose old path
-another parent changed is that parent's change too, as git's rename-aware merge places it there.
+A merge M of parents P1 and P2 is compared with git's own merge of the same parents, made again
+(`git merge-tree --write-tree P1 P2`, the tree `git show --remerge-diff` compares with): the
+re-merge R holds every change either side made that git could merge, and conflict markers where it
+could not. Then:
 
-Not refused, reported: a file in M that neither the bases nor any parent holds (a directory
-rename moves an added file there), and a file Pk holds whose blob M keeps under another path.
+  * a file git merged cleanly is, in M, what it is in R; any other content dropped, changed or
+    added something no conflict asked for;
+  * in a file with conflict markers, M differs from R only inside the marked regions, whose
+    replacement is the resolution;
+  * a file whose conflict is not of lines (modified on one side and removed on the other, a
+    rename against a rename, a binary) is the resolution as a whole.
 
-## The rule, other half (reports)
+Both parents are held at once: a dropped hunk of either side is a difference from R. The policy
+that follows (`COMMIT_FORMAT.md`, 3b): a merge carries no change but its conflict resolution, and
+a fix the merged tree needs (a generic one side's new caller lacks) is a commit of its own after
+the merge.
 
-For a file both parents changed, each hunk Pk made since B must survive in M where the other parent
-did not change the same lines of B: a hunk of the `git diff -U0 Pk M` that meets a hunk of
-`git diff -U0 B Pk` (Pk's lines), where no hunk of `git diff -U0 B other` meets the same lines of B
-(widened by one line), is reported as that parent's hunk lost. It is a warning, not a refusal,
-until it has been seen on real merges: a resolution that rewrites both sides' lines by hand is
-legitimate and reads the same.
+A refusal names the file, the lines of R the merge does not keep, and the commits of each parent
+since the merge base that brought those lines. A merge of more than two parents is not judged,
+and says so.
 
 ## Interface
 
-    judge(root, merge) -> Verdict                    one merge: its drops and its warnings
+    judge(root, merge) -> Verdict                    one merge, against its re-merge
     merges(root, rev_range) -> [sha]                 the merges of a range, oldest first
 
   python3 scripts/lib/merge_keeps_parents_gate.py --range <base>..<tip>
+  python3 scripts/lib/merge_keeps_parents_gate.py --check      the last CHECKED merges of
+                                                               origin/main, each judged and timed
   python3 scripts/lib/merge_keeps_parents_gate.py --selftest
 
-Exit codes: 0 no merge of the range drops a parent's change; 1 one does; 2 usage or git failed.
+Exit codes: 0 no merge carries a change outside its resolution; 1 one does; 2 usage or git
+failed.
 """
 
 from __future__ import annotations
 
 import re
 import sys
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -61,23 +66,33 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from git_tree import Fixture, GitError, git  # noqa: E402
 
 EXIT_OK, EXIT_FAIL, EXIT_USAGE = 0, 1, 2
-#: How many commits a refusal names for one file, newest first.
-COMMITS_SHOWN = 5
-HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.M)
-
-Entry = tuple[str, str]  # (mode, oid)
+REPO_ROOT = Path(__file__).resolve().parents[2]
+#: How many commits a finding names for one parent, and how many it reads to find them.
+COMMITS_SHOWN = 8
+COMMITS_READ = 200
+#: How many lines of a finding are shown.
+LINES_SHOWN = 6
+#: How many of origin/main's merges `--check` judges.
+CHECKED = 20
+HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+OPEN = re.compile(r"^<{7,}( |$)")
+CLOSE = re.compile(r"^>{7,}( |$)")
+POLICY = ("A merge carries its conflict resolution and nothing else: merge again keeping what git "
+          "merged, and put a fix the merged tree needs in a commit of its own after the merge.")
 
 
 @dataclass
-class Drop:
-    """A file in which a merge dropped what one parent changed and no other did."""
+class Finding:
+    """A file whose content in the merge is not the re-merge's outside a conflict region."""
 
     path: str
-    parent: int
-    #: what the parent holds and what the merge holds (None: no such path)
-    held: Entry | None
-    merged: Entry | None
-    #: "<sha> <subject> [Change-Id]" of the parent's commits since the base that changed the path
+    #: what it is: "clean" (git merged it), "conflicted" (outside the marked regions), "added" or
+    #: "removed" (the path itself)
+    kind: str
+    #: lines of the re-merge the merge does not keep, and lines the merge holds the re-merge lacks
+    dropped: list[str] = field(default_factory=list)
+    added: list[str] = field(default_factory=list)
+    #: "parent N: <sha> <subject> [Change-Id]" of the commits that brought the dropped lines
     commits: list[str] = field(default_factory=list)
 
 
@@ -85,183 +100,269 @@ class Drop:
 class Verdict:
     merge: str
     parents: list[str]
-    bases: list[str]
-    drops: list[Drop] = field(default_factory=list)
-    warnings: list[str] = field(default_factory=list)
+    remerge: str | None = None
+    findings: list[Finding] = field(default_factory=list)
+    #: why the merge was not judged, when it was not
+    unjudged: str | None = None
+    seconds: float = 0.0
 
 
 def _out(root: Path, *args: str) -> str:
     return git(root, *args).decode("utf-8", "replace")
 
 
-def tree_of(root: Path, rev: str) -> dict[str, Entry]:
-    """Every path of `rev`'s tree, recursively, with its mode and object id."""
-    out: dict[str, Entry] = {}
-    for rec in _out(root, "ls-tree", "-r", "-z", "--full-tree", rev).split("\0"):
-        if not rec:
+def remerge(root: Path, p1: str, p2: str) -> tuple[str, set[str]]:
+    """git's merge of `p1` and `p2` made again: its tree, and the paths it left in conflict."""
+    import subprocess
+
+    from git_tree import clean_env
+
+    done = subprocess.run(["git", "-C", str(root), "merge-tree", "--write-tree", "--name-only", "-z",
+                           p1, p2], capture_output=True, env=clean_env(), check=False)
+    if done.returncode not in (0, 1):
+        raise GitError(f"git merge-tree {p1} {p2} failed (rc={done.returncode}): "
+                       f"{done.stderr.decode('utf-8', 'replace').strip()}")
+    words = done.stdout.decode("utf-8", "surrogateescape").split("\0")
+    conflicted: set[str] = set()
+    for word in words[1:]:
+        if not word:
+            break
+        conflicted.add(word)
+    return words[0].strip(), conflicted if done.returncode == 1 else set()
+
+
+def regions(text: str) -> list[tuple[int, int]]:
+    """The 1-based line spans, markers included, of the outermost conflict regions of `text`."""
+    out: list[tuple[int, int]] = []
+    depth, start = 0, 0
+    for n, line in enumerate(text.split("\n"), 1):
+        if OPEN.match(line):
+            if depth == 0:
+                start = n
+            depth += 1
+        elif CLOSE.match(line) and depth:
+            depth -= 1
+            if depth == 0:
+                out.append((start, n))
+    return out
+
+
+def lost_blocks(remerged: str, merged: str) -> tuple[list[str], list[str]]:
+    """What a resolution in a file with conflict markers changed outside them: the file the
+    re-merge wrote is its clean blocks with a conflict region between each two, and the merge must
+    hold every clean block, whole and in order, with anything at all where each region was. The
+    blocks are matched first to last, each at its earliest place after the one before (the first at
+    the start, the last at the end), which finds a match whenever there is one. Returns the lines
+    of the blocks not held, and the lines of the merge around them that are neither theirs nor a
+    side's line of a region."""
+    lines, held = remerged.split("\n"), merged.split("\n")
+    blocks: list[list[str]] = []
+    inside: set[str] = set()
+    last = 0
+    for start, end in regions(remerged):
+        blocks.append(lines[last:start - 1])
+        inside.update(lines[start - 1:end])
+        last = end
+    blocks.append(lines[last:])
+    places: dict[str, list[int]] = {}
+    for i, line in enumerate(held):
+        places.setdefault(line, []).append(i)
+
+    def find(block: list[str], at: int) -> int | None:
+        if not block:
+            return at
+        for i in places.get(block[0], ()):
+            if i >= at and held[i:i + len(block)] == block:
+                return i
+        return None
+
+    dropped: list[str] = []
+    added: list[str] = []
+    at = 0
+    for n, block in enumerate(blocks):
+        first, final = n == 0, n == len(blocks) - 1
+        if first:
+            found = 0 if held[:len(block)] == block else None
+        elif final:
+            tail = len(held) - len(block)
+            found = tail if tail >= at and held[tail:] == block else None
+        else:
+            found = find(block, at)
+        if found is None:
+            # The block is not held whole: the lines of it the rest of the merge lacks are lost,
+            # and the search goes on after the place a later block is found, or at the end.
+            later = len(held)
+            for nxt in blocks[n + 1:]:
+                spot = find(nxt, at) if nxt else None
+                if spot is not None:
+                    later = spot
+                    break
+            span = held[at:later]
+            dropped += [ln for ln in block if ln not in span]
+            added += [ln for ln in span if ln not in block and ln not in inside]
+            at = later
             continue
-        meta, path = rec.split("\t", 1)
-        mode, _kind, oid = meta.split()
-        out[path] = (mode, oid)
+        at = found + len(block)
+    return dropped, added
+
+
+def hunks(root: Path, a: str, b: str, path: str) -> list[tuple[int, int, list[str], list[str]]]:
+    """(start, length on `a`'s side, lines removed, lines added) of each hunk of `git diff -U0`."""
+    text = _out(root, "diff", "-U0", "--no-color", "--no-ext-diff", "--no-renames", "--minimal",
+                a, b, "--", path)
+    out: list[tuple[int, int, list[str], list[str]]] = []
+    for line in text.split("\n"):
+        m = HUNK.match(line)
+        if m:
+            out.append((int(m[1]), 1 if m[2] is None else int(m[2]), [], []))
+        elif out and line.startswith("-") and not line.startswith("--- "):
+            out[-1][2].append(line[1:])
+        elif out and line.startswith("+") and not line.startswith("+++ "):
+            out[-1][3].append(line[1:])
     return out
 
 
-def renames(root: Path, base: str, side: str) -> dict[str, str]:
-    """{new path: old path} of each rename git finds from `base` to `side`."""
-    words = _out(root, "diff", "--name-status", "-z", "-M", "--diff-filter=R", base, side).split("\0")
-    out: dict[str, str] = {}
-    i = 0
-    while i + 2 < len(words) and words[i]:
-        out[words[i + 2]] = words[i + 1]
-        i += 3
-    return out
+def _blob(root: Path, rev: str, path: str) -> str | None:
+    try:
+        return _out(root, "cat-file", "blob", f"{rev}:{path}")
+    except GitError:
+        return None
 
 
-def changed(base: dict[str, Entry], side: dict[str, Entry]) -> set[str]:
-    return {p for p in base.keys() | side.keys() if base.get(p) != side.get(p)}
-
-
-def _commits(root: Path, bases: list[str], parent: str, path: str) -> list[str]:
-    fmt = "%h %s%x09%(trailers:key=Change-Id,valueonly,separator=%x20)"
-    lines = _out(root, "log", f"--max-count={COMMITS_SHOWN}", f"--format={fmt}", parent,
-                 *[f"^{b}" for b in bases], "--", path).splitlines()
-    out = []
-    for line in lines:
-        head, _, cid = line.partition("\t")
-        out.append(f"{head} [{cid.strip()}]" if cid.strip() else head)
-    return out
-
-
-def _hunks(root: Path, a: str, b: str, path: str) -> list[tuple[int, int, int, int]]:
-    """(start, length) on each side of each hunk of `git diff -U0 a b -- path`; none for a binary
-    file."""
-    text = _out(root, "diff", "-U0", "--no-color", "--no-ext-diff", "--no-renames", a, b, "--", path)
-    return [(int(m[1]), 1 if m[2] is None else int(m[2]), int(m[3]), 1 if m[4] is None else int(m[4]))
-            for m in HUNK.finditer(text)]
-
-
-def _span(start: int, length: int, widen: int = 0) -> tuple[float, float]:
-    # An empty side of a hunk is the gap after line `start`.
-    lo, hi = (start + 0.5, start + 0.5) if length == 0 else (float(start), float(start + length - 1))
-    return lo - widen, hi + widen
-
-
-def _meet(a: tuple[float, float], b: tuple[float, float]) -> bool:
-    return a[0] <= b[1] and b[0] <= a[1]
-
-
-def lost_hunks(root: Path, base: str, mine: str, other: str, merge: str, path: str) -> list[str]:
-    """The lines of `mine` (as "start-end") its change since `base` made that `merge` does not
-    keep, where `other` did not change the same lines of the base."""
-    ours = _hunks(root, base, mine, path)
-    theirs = [_span(a, b, 1) for a, b, _, _ in _hunks(root, base, other, path)]
-    kept = [_span(a, b) for a, b, _, _ in _hunks(root, mine, merge, path)]
-    out = []
-    for a, b, c, d in ours:
-        if any(_meet(_span(a, b), t) for t in theirs):
-            continue
-        if any(_meet(_span(c, d), k) for k in kept):
-            out.append(f"{c}-{c + max(d, 1) - 1}")
+def _bringers(root: Path, parents: list[str], bases: list[str], path: str, lines: set[str]) -> list[str]:
+    """The commits of each parent since the bases whose own change to `path` added one of
+    `lines`, newest first."""
+    out: list[str] = []
+    wanted = {ln for ln in lines if ln.strip()}
+    fmt = "%H%x09%h %s%x09%(trailers:key=Change-Id,valueonly,separator=%x20)"
+    for k, parent in enumerate(parents):
+        found = 0
+        log = _out(root, "log", f"--max-count={COMMITS_READ}", "--no-merges", f"--format={fmt}", parent,
+                   *[f"^{b}" for b in bases], "--", path)
+        for row in log.splitlines():
+            sha, head, cid = (row.split("\t") + ["", ""])[:3]
+            added = {ln[1:] for ln in _out(root, "show", "-U0", "--format=", "--no-color", sha, "--", path).split("\n")
+                     if ln.startswith("+") and not ln.startswith("+++ ")}
+            if wanted & added:
+                out.append(f"parent {k + 1}: {head}" + (f" [{cid.strip()}]" if cid.strip() else ""))
+                found += 1
+                if found == COMMITS_SHOWN:
+                    break
     return out
 
 
 def judge(root: Path, merge: str) -> Verdict:
+    started = time.monotonic()
     parents = _out(root, "rev-list", "--parents", "-n", "1", merge).split()[1:]
-    if len(parents) < 2:
-        return Verdict(merge, parents, [])
-    args = ["merge-base", "--all", *parents] if len(parents) == 2 else ["merge-base", "--octopus", *parents]
-    done = git_soft(root, *args)
-    bases = done.split() if done else []
-    verdict = Verdict(merge, parents, bases)
-    if not bases:
-        verdict.warnings.append(f"{merge[:12]}: its parents share no history, so nothing is judged")
+    verdict = Verdict(merge, parents)
+    if len(parents) != 2:
+        verdict.unjudged = (f"a merge of {len(parents)} parents; git re-merges two"
+                            if len(parents) > 2 else "not a merge")
         return verdict
-    merged = tree_of(root, merge)
-    sides = [tree_of(root, p) for p in parents]
-    base_trees = [tree_of(root, b) for b in bases]
-    touched = [set().union(*(changed(bt, s) for bt in base_trees)) for s in sides]
-    moved = [{dst: src for b in bases for dst, src in renames(root, b, p).items()} for p in parents]
-    blobs = {e[1] for e in merged.values()}
-    nowhere = sorted(p for p in merged if all(p not in t for t in sides + base_trees))
-    for path in nowhere:
-        verdict.warnings.append(f"{merge[:12]}: {path} is in the merge and in neither parent nor the "
-                                "base (a directory rename moves an added file there)")
-    for k, side in enumerate(sides):
-        others = set().union(*(touched[j] for j in range(len(sides)) if j != k))
-        for path in sorted(changed(side, merged)):
-            if path in others or moved[k].get(path) in others or path in nowhere:
+    bases = _out(root, "merge-base", "--all", *parents).split()
+    tree, conflicted = remerge(root, *parents)
+    verdict.remerge = tree
+    paths = [p for p in _out(root, "diff", "--name-only", "-z", "--no-renames", tree, merge).split("\0") if p]
+    for path in paths:
+        theirs, ours = _blob(root, tree, path), _blob(root, merge, path)
+        if path in conflicted:
+            if theirs is None or ours is None or not regions(theirs):
                 continue
-            held, got = side.get(path), merged.get(path)
-            if held is not None and got is None and held[1] in blobs:
-                verdict.warnings.append(f"{merge[:12]}: {path} of parent {k + 1} is kept under another "
-                                        "path of the merge")
+            dropped, added = lost_blocks(theirs, ours)
+            if not dropped and not added:
                 continue
-            verdict.drops.append(Drop(path, k, held, got, _commits(root, bases, parents[k], path)))
-        if len(parents) != 2:
-            continue
-        other = parents[1 - k]
-        for path in sorted(touched[k] & others):
-            if path not in side or path not in merged or side[path] == merged[path]:
-                continue
-            lines = lost_hunks(root, bases[0], parents[k], other, merge, path)
-            if lines:
-                verdict.warnings.append(
-                    f"{merge[:12]}: {path}: lines {', '.join(lines)} of parent {k + 1} "
-                    f"({parents[k][:12]}) changed since the base where parent {2 - k} did not, and "
-                    "the merge does not keep them")
+            finding = Finding(path, "conflicted")
+            outside = [(0, 0, dropped, added)]
+        elif theirs is None or ours is None:
+            kind = "added" if theirs is None else "removed"
+            finding = Finding(path, kind)
+            outside = [(1, 0, (theirs or "").split("\n"), [])] if theirs is not None else []
+        else:
+            finding = Finding(path, "clean")
+            outside = hunks(root, tree, merge, path)
+            if not outside:
+                # A mode, not the lines.
+                finding.added.append("(the file's mode)")
+        for _, _, minus, plus in outside:
+            finding.dropped += minus
+            finding.added += plus
+        if finding.dropped:
+            finding.commits = _bringers(root, parents, bases, path, set(finding.dropped))
+        verdict.findings.append(finding)
+    verdict.seconds = time.monotonic() - started
     return verdict
-
-
-def git_soft(root: Path, *args: str) -> str | None:
-    try:
-        return _out(root, *args)
-    except GitError:
-        return None
 
 
 def merges(root: Path, rev_range: str) -> list[str]:
     return _out(root, "rev-list", "--merges", "--reverse", rev_range).split()
 
 
-def _shown(e: Entry | None) -> str:
-    return "no file" if e is None else f"{e[1][:12]}" + ("" if e[0] == "100644" else f" (mode {e[0]})")
+def _shown(lines: list[str]) -> str:
+    head = "; ".join(ln.strip()[:60] for ln in lines[:LINES_SHOWN])
+    return head + (f"; and {len(lines) - LINES_SHOWN} more" if len(lines) > LINES_SHOWN else "")
 
 
 def refusal_lines(v: Verdict) -> list[str]:
-    out = []
-    for d in v.drops:
-        others = ", ".join(str(j + 1) for j in range(len(v.parents)) if j != d.parent)
-        out.append(f"merge {v.merge[:12]} drops the change of parent {d.parent + 1} "
-                   f"({v.parents[d.parent][:12]}) to {d.path}: the parent holds {_shown(d.held)}, the "
-                   f"merge holds {_shown(d.merged)}, and parent(s) {others} did not change it since "
-                   f"{', '.join(b[:12] for b in v.bases)}")
-        for c in d.commits:
-            out.append(f"    dropped: {c}")
+    out: list[str] = []
+    for f in v.findings:
+        where = {"clean": "a file git merged without conflict",
+                 "conflicted": "outside the conflict regions of the file",
+                 "added": "a file git's merge does not have",
+                 "removed": "a file git's merge keeps"}[f.kind]
+        out.append(f"merge {v.merge[:12]} of {v.parents[0][:12]} and {v.parents[1][:12]}: {f.path}: "
+                   f"{where}: it drops {len(f.dropped)} and adds {len(f.added)} line(s) against the "
+                   f"re-merge {str(v.remerge)[:12]}")
+        if f.dropped:
+            out.append(f"    dropped: {_shown(f.dropped)}")
+        if f.added:
+            out.append(f"    added:   {_shown(f.added)}")
+        for c in f.commits:
+            out.append(f"    brought by {c}")
     return out
 
 
 def run_range(root: Path, rev_range: str) -> int:
+    started = time.monotonic()
     try:
-        found = merges(root, rev_range)
-        verdicts = [judge(root, m) for m in found]
+        verdicts = [judge(root, m) for m in merges(root, rev_range)]
     except GitError as err:
         print(f"merge gate: {err}", file=sys.stderr)
         return EXIT_USAGE
-    dropped = 0
+    refused = [v for v in verdicts if v.findings]
     for v in verdicts:
-        for w in v.warnings:
-            print(f"  merge gate warning: {w}", file=sys.stderr)
-        lines = refusal_lines(v)
-        dropped += len(v.drops)
-        for line in lines:
+        if v.unjudged:
+            print(f"  merge gate: {v.merge[:12]} not judged: {v.unjudged}", file=sys.stderr)
+        for line in refusal_lines(v):
             print(f"  {line}", file=sys.stderr)
-    if dropped:
-        print(f"merge gate FAIL: {dropped} file(s) lost a parent's change in a merge of {rev_range}. "
-              "Merge again and keep both sides, or restore each file from the parent named.",
-              file=sys.stderr)
+    took = time.monotonic() - started
+    if refused:
+        print(f"merge gate FAIL: {len(refused)} of {len(verdicts)} merge(s) of {rev_range} carry a change "
+              f"outside their conflict resolution ({took:.1f} s). {POLICY}", file=sys.stderr)
         return EXIT_FAIL
-    print(f"  merge gate: {len(found)} merge(s) of {rev_range}, each keeps what its parents brought")
+    print(f"  merge gate: {len(verdicts)} merge(s) of {rev_range}, each its parents' re-merge and its "
+          f"resolution ({took:.1f} s)")
     return EXIT_OK
+
+
+def run_check(root: Path) -> int:
+    """The last CHECKED merges of origin/main, each judged and timed: a survey of what the rule
+    says of the history the gate came after."""
+    try:
+        found = _out(root, "rev-list", "--merges", f"--max-count={CHECKED}", "origin/main").split()
+    except GitError as err:
+        print(f"merge gate: {err}", file=sys.stderr)
+        return EXIT_USAGE
+    refused = 0
+    for m in found:
+        v = judge(root, m)
+        subject = _out(root, "log", "-1", "--format=%s", m).strip()[:60]
+        state = "unjudged" if v.unjudged else ("REFUSED" if v.findings else "ok")
+        print(f"  {m[:12]} {state:8} {v.seconds:5.1f} s  {subject}")
+        for line in refusal_lines(v):
+            print(f"      {line}")
+        refused += bool(v.findings)
+    print(f"merge gate check: {len(found)} merge(s) of origin/main, {refused} refused")
+    return EXIT_FAIL if refused else EXIT_OK
 
 
 def selftest() -> int:
@@ -273,6 +374,12 @@ def selftest() -> int:
             failures.append(name)
 
     body = "".join(f"line {n}\n" for n in range(1, 21))
+
+    def edit(text: str, n: int, new: str) -> str:
+        lines = text.splitlines(keepends=True)
+        lines[n - 1] = new + "\n"
+        return "".join(lines)
+
     with Fixture() as fx:
         root = fx.root
 
@@ -285,76 +392,98 @@ def selftest() -> int:
                 args += ["-p", p]
             return git(root, "-c", "user.name=fixture", "-c", "user.email=fixture@invalid", *args).decode().strip()
 
-        def edit(text: str, n: int, new: str) -> str:
-            lines = text.splitlines(keepends=True)
-            lines[n - 1] = new + "\n"
-            return "".join(lines)
-
         base = fx.commit({"a.txt": body, "b.txt": body, "c.txt": body, "d.txt": body, "f.txt": body})
-        # The first parent changes a, c at line 3, renames d to e and removes f; the item changes b,
-        # c at line 15 and d.
         mine = fx.commit({"a.txt": edit(body, 2, "main"), "c.txt": edit(body, 3, "main"),
-                          "d.txt": None, "e.txt": body, "f.txt": None})
+                          "d.txt": None, "e.txt": body, "f.txt": edit(body, 4, "main")})
         at(base)
         item = fx.commit({"b.txt": edit(body, 2, "item"), "c.txt": edit(body, 15, "item"),
-                          "d.txt": edit(body, 9, "item")})
+                          "d.txt": edit(body, 9, "item"), "f.txt": None})
         both_c = edit(edit(body, 3, "main"), 15, "item")
         at(mine)
-        clean_tree = fx.commit({"b.txt": edit(body, 2, "item"), "c.txt": both_c, "e.txt": edit(body, 9, "item")})
+        clean_tree = fx.commit({"b.txt": edit(body, 2, "item"), "c.txt": both_c,
+                                "e.txt": edit(body, 9, "item"), "f.txt": None})
         clean = merge_of(clean_tree, mine, item)
         v = judge(root, clean)
-        expect("a merge that keeps both sides, a rename followed, is clean",
-               v.drops == [] and v.warnings == [], (refusal_lines(v), v.warnings))
+        expect("a merge that is git's own, a rename and a removal resolved, is clean",
+               v.findings == [] and v.unjudged is None, refusal_lines(v))
 
-        # Red when a side's change to a file only it changed is dropped and not refused.
-        dropped = merge_of(item, mine, item)
-        v = judge(root, dropped)
-        got = sorted((d.parent, d.path) for d in v.drops)
-        expect("taking the item's tree drops the first parent's files",
-               got == [(0, "a.txt"), (0, "f.txt")], got)
-        expect("the refusal names the file and the first parent's commit that changed it",
-               any("a.txt" in line and "parent 1" in line for line in refusal_lines(v))
-               and any(line.strip().startswith("dropped: " + mine[:7]) for line in refusal_lines(v)),
-               refusal_lines(v))
+        # Red when a side's change git merged cleanly is dropped and not refused, in either direction.
+        v = judge(root, merge_of(item, mine, item))
+        got = sorted(f.path for f in v.findings)
+        expect("taking the item's tree drops the first parent's changes", "a.txt" in got and "c.txt" in got, got)
+        lines = refusal_lines(v)
+        expect("the refusal names the file, the lines and the first parent's commit that brought them",
+               any("a.txt" in ln and "drops 1" in ln for ln in lines)
+               and any(ln.strip() == f"brought by parent 1: {mine[:7]} fixture" for ln in lines), lines)
         v = judge(root, merge_of(mine, mine, item))
-        got = sorted((d.parent, d.path) for d in v.drops)
-        expect("taking the first parent's tree drops the item's file", got == [(1, "b.txt")], got)
-        expect("a removal brought back is a drop of the removal",
-               any(d.path == "f.txt" and d.held is None for d in judge(root, dropped).drops))
+        expect("taking the first parent's tree drops the item's changes",
+               {"b.txt", "c.txt"} <= {f.path for f in v.findings}, refusal_lines(v))
 
-        # Red when a resolution of a true conflict is refused.
+        # Red when a merge that carries a change of its own passes.
+        at(clean_tree)
+        v = judge(root, merge_of(fx.commit({"b.txt": edit(edit(body, 2, "item"), 7, "a fix")}), mine, item))
+        expect("a change of the merge's own in a clean file is refused",
+               [(f.path, f.kind, f.added) for f in v.findings] == [("b.txt", "clean", ["a fix"])],
+               refusal_lines(v))
+
+        # Red when the resolution of a true conflict is refused, or a change beside it is not.
         at(base)
         p2 = fx.commit({"c.txt": edit(body, 3, "main")})
         at(base)
-        i2 = fx.commit({"c.txt": edit(body, 3, "item")})
+        i2 = fx.commit({"c.txt": edit(edit(body, 3, "item"), 18, "item too")})
         at(p2)
-        resolved = merge_of(fx.commit({"c.txt": edit(body, 3, "main and item")}), p2, i2)
-        v = judge(root, resolved)
-        expect("a true conflict resolved by hand is no drop and no warning", v.drops == [] and v.warnings == [],
-               (refusal_lines(v), v.warnings))
+        resolved = fx.commit({"c.txt": edit(edit(body, 3, "main and item"), 18, "item too")})
+        v = judge(root, merge_of(resolved, p2, i2))
+        expect("a true conflict resolved by hand passes", v.findings == [], refusal_lines(v))
+        at(p2)
+        lossy = fx.commit({"c.txt": edit(body, 3, "main and item")})
+        v = judge(root, merge_of(lossy, p2, i2))
+        expect("a resolution that also drops a clean hunk of the same file is refused",
+               [(f.path, f.kind, f.dropped) for f in v.findings] == [("c.txt", "conflicted", ["item too"])],
+               refusal_lines(v))
 
-        # Red when a hunk of one side lost in a file both changed is not reported, or is refused.
-        at(mine)
-        lossy = merge_of(fx.commit({"b.txt": edit(body, 2, "item"), "c.txt": edit(body, 15, "item"),
-                                    "e.txt": edit(body, 9, "item")}), mine, item)
-        v = judge(root, lossy)
-        expect("a hunk of the first parent lost in a file both changed is a warning, not a refusal",
-               v.drops == [] and any("c.txt: lines 3-3 of parent 1" in w for w in v.warnings), (v.drops, v.warnings))
-
-        # Red when a file the merge adds from nowhere is refused.
-        at(clean_tree)
-        extra = merge_of(fx.commit({"new.txt": body}), mine, item)
-        v = judge(root, extra)
-        expect("a file in neither parent is a warning", v.drops == [] and len(v.warnings) == 1, (v.drops, v.warnings))
+        # Red when a conflict that is not of lines is not left to its resolution.
+        at(base)
+        p3 = fx.commit({"a.txt": edit(body, 5, "main")})
+        at(base)
+        i3 = fx.commit({"a.txt": None})
+        for kept in (p3, i3):
+            v = judge(root, merge_of(kept, p3, i3))
+            expect(f"a modify/remove conflict resolved by {'keeping' if kept == p3 else 'removing'} passes",
+                   v.findings == [], refusal_lines(v))
 
         # Red when a range is not read for its merges, or a clean range is refused.
-        git(root, "update-ref", "refs/heads/lands", dropped)
-        rc = run_range(root, f"{mine}..{dropped}")
+        rc = run_range(root, f"{mine}..{merge_of(item, mine, item)}")
         expect("a range holding a dropping merge is refused", rc == EXIT_FAIL, rc)
-        rc = run_range(root, f"{mine}..{clean}")
-        expect("a range of clean merges passes", rc == EXIT_OK, rc)
+        expect("a range of clean merges passes", run_range(root, f"{mine}..{clean}") == EXIT_OK)
         expect("a range without merges passes", run_range(root, f"{base}..{mine}") == EXIT_OK)
         expect("a range git cannot read is usage", run_range(root, "nosuch..alsonot") == EXIT_USAGE)
+        v = judge(root, mine)
+        expect("a commit that is no merge is not judged", v.unjudged == "not a merge" and v.findings == [])
+
+    # The repository's own history, where this clone holds it: the merge the gate was written for,
+    # and two merges that resolved true conflicts and also gave lines git had merged cleanly the
+    # generic parameter one side's new code needed, a fix that belongs in a commit after the merge.
+    history = {"d9332d5d5028c76446e81d08df55428c4448c60d": "dropped", "efd3c1b0c5": "carried",
+               "cf51aede9a": "carried"}
+    for rev, want in history.items():
+        try:
+            git(REPO_ROOT, "cat-file", "-e", f"{rev}^{{commit}}")
+        except GitError:
+            print(f"  selftest -- {rev[:10]} is not in this clone; its case is not judged here")
+            continue
+        v = judge(REPO_ROOT, rev)
+        got = "refused" if v.findings else "ok"
+        detail = f"{got} in {v.seconds:.1f} s"
+        if want == "carried":
+            expect(f"{rev[:10]}, a resolution that carries a fix outside its conflicts, is refused "
+                   f"({detail})", got == "refused" and all("Abi" in " ".join(f.added) for f in v.findings),
+                   refusal_lines(v))
+            continue
+        lines = refusal_lines(v)
+        expect(f"{rev[:10]} is refused for scripts/run-ci.sh, naming the dropped landed commit ({detail})",
+               any(f.path == "scripts/run-ci.sh" for f in v.findings)
+               and any("5b0c7f4ed5" in ln for ln in lines), lines)
 
     print(f"merge gate selftest: {'OK' if not failures else 'FAILED: ' + ', '.join(failures)}")
     return 1 if failures else 0
@@ -363,9 +492,11 @@ def selftest() -> int:
 def main(argv: list[str]) -> int:
     if argv == ["--selftest"]:
         return selftest()
+    if argv == ["--check"]:
+        return run_check(REPO_ROOT)
     if len(argv) == 2 and argv[0] == "--range" and ".." in argv[1]:
         return run_range(Path.cwd(), argv[1])
-    print("usage: merge_keeps_parents_gate.py --range <base>..<tip> | --selftest", file=sys.stderr)
+    print("usage: merge_keeps_parents_gate.py --range <base>..<tip> | --check | --selftest", file=sys.stderr)
     return EXIT_USAGE
 
 

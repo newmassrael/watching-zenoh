@@ -337,11 +337,11 @@ done
 # parents brought: a merge of main into an integration branch once took the branch's
 # side of files only main had changed, and five landed commits of run-ci.sh and part
 # of about twenty-five crate commits left the tree the next landing carried, through
-# every gate. This reads each merge the push sends: a file that no other parent
-# changed since the merge base is, in the merge, what the one parent that changed it
-# holds (`merge_keeps_parents_gate.py`, which also reports, without refusing, a hunk
-# lost in a file both sides changed). The range is the one gate 0b2 reads; with no
-# base the gate says it did not run.
+# every gate. This reads each merge the push sends against git's own merge of its
+# parents made again (`git merge-tree`, what `git show --remerge-diff` compares
+# with): outside the conflict regions the two are the same, so a merge carries its
+# resolution and nothing else (`merge_keeps_parents_gate.py`, COMMIT_FORMAT.md 3b).
+# The range is the one gate 0b2 reads; with no base the gate says it did not run.
 for sha in "${push_shas[@]}"; do
     mk_base=""
     if [[ -n "$remote_sha" && "$remote_sha" != "$zero_sha" ]]; then
@@ -356,9 +356,10 @@ for sha in "${push_shas[@]}"; do
     fi
     if ! python3 -I -B scripts/lib/merge_keeps_parents_gate.py --range "${mk_base}..${sha}"; then
         echo "" >&2
-        echo "pre-push: [gate 0m] a pushed merge drops a parent's change (above: the file," >&2
-        echo "          the parent and its commit). Merge again keeping both sides, or" >&2
-        echo "          restore each file from the parent named, and push the fix." >&2
+        echo "pre-push: [gate 0m] a pushed merge changes what git merged (above: the file," >&2
+        echo "          the lines and the commits that brought them). A merge carries its" >&2
+        echo "          conflict resolution and nothing else: merge again, and put a fix" >&2
+        echo "          the merged tree needs in a commit of its own after the merge." >&2
         exit 1
     fi
 done

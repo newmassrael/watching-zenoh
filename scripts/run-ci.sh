@@ -3325,8 +3325,9 @@ layer_c0_test_discipline() {
     # the hook keeps the publication, pin and SSOT gates and has no opt-in sweep).
     _runci_leg hook_default_region_gate.selftest -- python3 scripts/lib/hook_default_region_gate.py --selftest
     _runci_leg hook_default_region_gate --after hook_default_region_gate.selftest -- python3 scripts/lib/hook_default_region_gate.py
-    # Pre-push gate 0m: a merge keeps what each parent alone changed. The selftest judges
-    # fixture merges (one that drops, one that is clean, one that resolves a true conflict).
+    # Pre-push gate 0m: a merge is git's re-merge of its parents outside its conflict regions.
+    # The selftest judges fixture merges (one that drops, one that is clean, one that resolves a
+    # true conflict), and the history's own where the clone holds it.
     _runci_leg merge_keeps_parents_gate.selftest -- python3 scripts/lib/merge_keeps_parents_gate.py --selftest
     # R3353 -- the receipt store and the plans of scripts/verify-once.sh, which runs
     # the lanes a change moved, after a landing. The selftest builds a throwaway repository with a
