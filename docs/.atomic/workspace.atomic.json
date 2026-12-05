@@ -13979,6 +13979,25 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 4969": {
+      "decision_summary": "Land the two-tier verification structure on its own, ahead of the batch whose lanes it judges. presubmit becomes verify-once's default: only the lanes a change's declared inputs move, with their cargo build shapes compiled first by one bx --checks preflight call, so a compile red shows in minutes rather than after the lane runs. postsubmit judges every lane once per new tip of main by digest, confirms a red with a second run, names the landing that turned it red by bisection, and a dated quarantine entry held by a gate lets a flaky lane run without blocking a landing. Layer C0 is parted by its leg ledger and Z8 into shards, each tier's units are counted, and pre-commit parses every staged shell script and holds every workspace's Rust sources to rustfmt.",
+      "changes_bullets": [
+        "verify-once: presubmit tier by lane digest, preflight shapes first",
+        "postsubmit: per-tip judgement, flaky confirm, culprit, quarantine",
+        "lanes.toml tiers; C0 parted by legs, Z8 sharded",
+        "pre-commit Check 8 bash -n; Check 2 rustfmt over every workspace"
+      ],
+      "verification_bullets": [
+        "The selftests of runci_plan (31), gate_ledger, preflight_shapes (60), quarantine_gate, postsubmit, lane_digest (113), unit_times (19) and lanes_gate (14) passed, and runci_plan --check planned 444 units: presubmit 152 lanes (156 units), postsubmit 44 lanes (288 units). wz-plan's cargo tests ran through bx. The first full preflight on the batch tree compiled 1414 shapes and found 378 real or harness failures, which the batch and ad100cc63b repaid."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
