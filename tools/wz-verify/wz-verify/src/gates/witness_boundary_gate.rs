@@ -145,6 +145,25 @@ fn stem(path: &str) -> &str {
     }
 }
 
+/// Whether `rel` is module `leaf`: its stem, or a file that declares `mod <leaf>` in its body.
+fn holds_module(corpus: &Corpus, rel: &str, leaf: &str) -> Result<bool, wz_corpus::Error> {
+    if stem(rel) == leaf {
+        return Ok(true);
+    }
+    let text = match corpus.file(rel) {
+        Some(file) => file.text()?,
+        None => "",
+    };
+    Ok(Re::new(
+        &format!(
+            r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+{}\b",
+            pyre::escape(leaf)
+        ),
+        pyre::M,
+    )
+    .is_match(&lines_of(text).join("\n")))
+}
+
 /// `(problems, resolved)` for every witness the footprint script declares.
 fn findings(corpus: &Corpus) -> Result<(Vec<String>, Vec<String>), wz_corpus::Error> {
     let mut problems = Vec::new();
@@ -205,6 +224,31 @@ fn findings(corpus: &Corpus) -> Result<(Vec<String>, Vec<String>), wz_corpus::Er
             ));
             continue;
         }
+        // The definitions in the module the path names are the witness's: the runtime gate reads
+        // nm by the whole path, so a function of the same name in another module (a trait's
+        // method, a seam's world call) is another symbol and is not graded here.
+        let hits = match mods.last() {
+            Some(leaf) => {
+                let mut in_module = Vec::new();
+                for (rel, idx) in &hits {
+                    if holds_module(corpus, rel, leaf)? {
+                        in_module.push((rel.clone(), *idx));
+                    }
+                }
+                if in_module.is_empty() {
+                    let at: Vec<&str> = hits.iter().map(|(p, _)| p.as_str()).collect();
+                    problems.push(format!(
+                        "{codec}: witness `{path_str}` puts `{fn_name}` in module `{leaf}`, but it \
+                         is defined in {}, whose stem is not `{leaf}` and which declares no `mod \
+                         {leaf}`",
+                        at.join(", ")
+                    ));
+                    continue;
+                }
+                in_module
+            }
+            None => hits,
+        };
         if hits.len() > 1 {
             let at: Vec<String> = hits.iter().map(|(p, i)| format!("{p}:{}", i + 1)).collect();
             problems.push(format!(
@@ -223,25 +267,6 @@ fn findings(corpus: &Corpus) -> Result<(Vec<String>, Vec<String>), wz_corpus::Er
             None => "",
         };
         let lines = lines_of(text);
-
-        if let Some(leaf) = mods.last() {
-            let declares = Re::new(
-                &format!(
-                    r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+{}\b",
-                    pyre::escape(leaf)
-                ),
-                pyre::M,
-            )
-            .is_match(&lines.join("\n"));
-            if stem(rel) != *leaf && !declares {
-                problems.push(format!(
-                    "{codec}: witness `{path_str}` puts `{fn_name}` in module `{leaf}`, but it is \
-                     defined in {rel}, whose stem is not `{leaf}` and which declares no `mod \
-                     {leaf}`"
-                ));
-                continue;
-            }
-        }
 
         if !has_boundary(&lines, *idx) {
             problems.push(format!(
@@ -342,15 +367,25 @@ fn cases() -> Vec<Case> {
             &[("crates/wz-x/src/m.rs", GOOD)],
             false,
         ),
-        // Ambiguous: nm reports one name, so two definitions cannot be graded.
+        // Ambiguous: two definitions in the module the path names cannot be graded.
         case(
             "ambiguous name",
             "  [c]=\"wz_x::m::w\"\n",
             &[
                 ("crates/wz-x/src/m.rs", GOOD),
-                ("crates/wz-x/src/n.rs", GOOD),
+                ("crates/wz-x/src/a/m.rs", GOOD),
             ],
             false,
+        ),
+        // The same name in another module, a trait's method declared there, is another symbol.
+        case(
+            "same name in another module",
+            "  [c]=\"wz_x::m::w\"\n",
+            &[
+                ("crates/wz-x/src/m.rs", GOOD),
+                ("crates/wz-x/src/n.rs", "    fn w(&mut self) -> u8;\n"),
+            ],
+            true,
         ),
         // An absent crate is a FAIL, not a skip.
         case(
@@ -519,6 +554,11 @@ mod tests {
     }
 
     #[test]
+    fn same_name_in_another_module() {
+        holds("same name in another module");
+    }
+
+    #[test]
     fn crate_absent() {
         holds("crate absent");
     }
@@ -554,7 +594,7 @@ mod tests {
         assert_eq!(report.code, 0, "{}", report.stderr);
         assert_eq!(
             report.stdout,
-            "  witness-boundary-gate: selftest 11 case(s) OK\n"
+            "  witness-boundary-gate: selftest 12 case(s) OK\n"
         );
     }
 
@@ -583,6 +623,7 @@ mod tests {
                 "crates/wz-x/src/m.rs",
                 "pub fn w() {}\n#[inline(never)]\nfn v() {}\n",
             ),
+            ("crates/wz-x/src/x/m.rs", "fn v() {}\n"),
             ("crates/wz-x/src/n.rs", "fn v() {}\n"),
         ]);
         let report = check(&bare);
@@ -594,7 +635,7 @@ mod tests {
              optimizer decision, which an unrelated edit flips -- that is the R2450 red, and \
              R311y878/R311y802 are the two precedents. Add the attribute with its reason; do not \
              drop the witness.\n    - b: witness `wz_x::m::v` names `fn v`, which is defined 2 \
-             times (crates/wz-x/src/m.rs:3, crates/wz-x/src/n.rs:1). The witness must identify \
+             times (crates/wz-x/src/m.rs:3, crates/wz-x/src/x/m.rs:1). The witness must identify \
              ONE function; nm reports one name and this gate must not guess.\n"
         );
 

@@ -11,12 +11,12 @@
 //! it makes is the chosen stack's, carried in an enum of the same two sides, and a call on it is
 //! one match, resolved when the build is made.
 //!
-//! With `link-settings` the value may be both at once ([`EitherLinks::Both`]): a session whose
+//! With `link-settings` the value may be both at once (`EitherLinks::Both`): a session whose
 //! endpoints state the system's sockets for some links and the program's transport for others
 //! holds the two stacks side by side, as zenoh's transport manager holds a manager of each kind of
 //! link, and opens each link over the one its endpoint states. Each link is still one stack's,
 //! carried in the same enum, placed in the session's cells and given the session's buffers as a
-//! link of either stack alone is, and one wait parks for the links of both ([`BothWaits`]).
+//! link of either stack alone is, and one wait parks for the links of both (`BothWaits`).
 
 #[cfg(feature = "link-settings")]
 use core::task::Waker;
@@ -113,7 +113,7 @@ pub enum EitherDial<D, E, M> {
 }
 
 /// The waits of [`EitherLinks`]: the chosen stack's, which every handle its links name is one of,
-/// or both stacks' ([`BothWaits`]).
+/// or both stacks' (`BothWaits`).
 #[derive(Clone)]
 pub enum EitherWaits<V, W> {
     /// The first stack's waits.

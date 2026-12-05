@@ -2962,9 +2962,9 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
 
     /// Whether a port is to be asked at the next step: one that listens and is asked at every
     /// step or that a wait found ready (`accept_at`), unless the ports are held
-    /// ([`Self::hold_ports`]); one whose open is under way; and one whose refusal the session
+    /// (`Self::hold_ports`); one whose open is under way; and one whose refusal the session
     /// has not judged yet. A port to be listened on again is due at its time instead
-    /// ([`Self::ports_again_us`]), so a session that waits for it is not stepped before. Never
+    /// (`Self::ports_again_us`), so a session that waits for it is not stepped before. Never
     /// in a build without `listen`, which holds no port.
     pub fn ports_to_ask(&self) -> bool {
         #[cfg(feature = "listen")]

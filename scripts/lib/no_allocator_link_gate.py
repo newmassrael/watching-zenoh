@@ -1845,24 +1845,34 @@ PRINT_CARGO_ARGV = "--print-cargo-argv"
 UNKNOWN_WORD = "@UNKNOWN@"
 
 
-def replace_ns(ns: argparse.Namespace, **changes: object) -> argparse.Namespace:
-    return argparse.Namespace(**{**vars(ns), **changes})
+@dataclass(frozen=True)
+class Run:
+    """What a run that judges builds is given: one image (at one target) or the census, read off
+    the command line once by `main`. A record of its own, not the parser's namespace: a namespace
+    made in code would hold a mode no command line spells, and the planner reads a run's modes off
+    its command line (`lane_digest.py`)."""
+    image: str | None = None
+    target: str | None = None
+    expect: str | None = None
+    elf: str | None = None
+    units: str | None = None
+    lines: bool = False
+    report: str | None = None
+    census: str | None = None
 
 
-def cargo_commands(args: argparse.Namespace, cwd: str) -> list[dict]:
-    """The cargo commands a run with `args` makes (`main` takes its modes in this order), each
-    as {cwd, env, argv}: `env` what the build adds to the caller's environment. A mode that
-    prints, reads a units file or judges nothing builds nothing."""
-    if (args.selftest or args.zephyr_build_values or args.build_values or args.nm or args.list
-            or args.population or args.units):
+def cargo_commands(run: Run, cwd: str) -> list[dict]:
+    """The cargo commands `run` makes, each as {cwd, env, argv}: `env` what the build adds to
+    the caller's environment. A run that reads a units file, or names no image, builds nothing."""
+    if run.units:
         return []
-    if args.census:
+    if run.census:
         chosen = [(IMAGES[n], b) for n in IMAGES for b in IMAGES[n].builds]
         lines = True
-    elif args.image in IMAGES:
-        chosen = [(IMAGES[args.image], b) for b in IMAGES[args.image].builds
-                  if not args.target or b.target == args.target]
-        lines = bool(args.lines)
+    elif run.image in IMAGES:
+        chosen = [(IMAGES[run.image], b) for b in IMAGES[run.image].builds
+                  if not run.target or b.target == run.target]
+        lines = run.lines
     else:
         return []
     out = []
@@ -2035,7 +2045,7 @@ def render(report: Report, verbose: bool = True) -> str:
 
 
 def judge_build(
-    name: str, image: Image, build: Build, args: argparse.Namespace
+    name: str, image: Image, build: Build, run: Run
 ) -> Report:
     nm, nm_reason = resolve_nm()
     objdump = find_tool("OBJDUMP", ("arm-none-eabi-objdump", "llvm-objdump"))
@@ -2045,10 +2055,10 @@ def judge_build(
         raise SystemExit(f"no_allocator_link_gate: {nm_reason} (cannot judge)")
 
     refused = ""
-    if args.units:
-        stdout = Path(args.units).read_text()
+    if run.units:
+        stdout = Path(run.units).read_text()
     else:
-        cmd, env = build_command(image, build, bool(args.lines))
+        cmd, env = build_command(image, build, run.lines)
         proc = subprocess.run(cmd, env=env, capture_output=True, text=True)
         if proc.returncode != 0:
             if REFUSAL in proc.stderr + proc.stdout:
@@ -2067,11 +2077,11 @@ def judge_build(
         return Report(name, build.label, build.target, image.status, None, allocs, [], warnings, scan_problems, refused)
     if not units:
         problems.append("cargo reported no unit built for the target (a gate that sees no subject must not pass)")
-    elf_path = args.elf or executable
+    elf_path = run.elf or executable
     artifact: str | None = elf_path
     if image.kind == "staticlib":
         libs = [u.filename for u in units if u.filename.endswith(".a")]
-        artifact = args.elf or (libs[-1] if libs else None)
+        artifact = run.elf or (libs[-1] if libs else None)
     if not artifact or not Path(artifact).exists():
         raise SystemExit(f"no_allocator_link_gate: no linked artifact for {name} [{build.label}]")
 
@@ -2092,7 +2102,7 @@ def judge_build(
 
     sites: list[CallSite] = []
     frees = 0
-    if elf is not None and not elf.clean and image.kind == "bin" and objdump and addr2line and args.lines:
+    if elf is not None and not elf.clean and image.kind == "bin" and objdump and addr2line and run.lines:
         branches = list(parse_branches(run(objdump, "-d", "--no-show-raw-insn", artifact)))
         hits, kinds, frees = call_sites(syms, branches)
         callers_of: dict[int, list[int]] = defaultdict(list)
@@ -2629,26 +2639,36 @@ def _selftest() -> int:
             "a target cfg does not clear an `extern crate alloc`",
         )
 
-    printing = argparse.Namespace(selftest=False, zephyr_build_values=False, build_values=False, nm=False,
-                                  list=False, population=False, units=None, census=None, image=None,
-                                  target=None, lines=False)
     some = next(iter(IMAGES))
     first = IMAGES[some].builds[0]
-    printed = cargo_commands(replace_ns(printing, image=some, target=first.target), ".")
+    printed = cargo_commands(Run(image=some, target=first.target), ".")
     check(
         bool(printed) and all(c["argv"][:2] == ["cargo", "build"] and first.target in c["argv"] for c in printed)
         and printed[0]["argv"] == build_argv(IMAGES[some], first, False)[0],
         "--print-cargo-argv of one image at one target is that build's command",
     )
     check(
-        len(cargo_commands(replace_ns(printing, census="x"), ".")) == sum(len(i.builds) for i in IMAGES.values()),
+        len(cargo_commands(Run(census="x"), ".")) == sum(len(i.builds) for i in IMAGES.values()),
         "--print-cargo-argv of the census is every build of every image",
     )
     check(
-        cargo_commands(replace_ns(printing, selftest=True), ".") == []
-        and cargo_commands(replace_ns(printing, image=some, units="u.json"), ".") == []
-        and cargo_commands(replace_ns(printing, image="no-such-image"), ".") == [],
-        "a mode that builds nothing prints no cargo command",
+        cargo_commands(Run(), ".") == []
+        and cargo_commands(Run(image=some, units="u.json"), ".") == []
+        and cargo_commands(Run(image="no-such-image"), ".") == [],
+        "a run that builds nothing prints no cargo command",
+    )
+
+    def mode(*words: str) -> tuple[int, str]:
+        done = subprocess.run([sys.executable, str(Path(__file__).resolve()), *words], capture_output=True,
+                              text=True, check=False)
+        return done.returncode, done.stdout
+
+    values = "".join(f"{k}={v}\n" for k, v in ZEPHYR_BUILD_VALUES)
+    check(
+        mode("--zephyr-build-values") == (0, values)
+        and mode("--zephyr-build-values", PRINT_CARGO_ARGV) == (0, "")
+        and mode("--list", PRINT_CARGO_ARGV) == (0, ""),
+        "a mode that prints builds nothing, and --zephyr-build-values prints the stand-ins",
     )
 
     if failures:
@@ -2744,27 +2764,27 @@ def census_index(reports: list[Report]) -> str:
     return "\n".join(out)
 
 
-def run_image(name: str, args: argparse.Namespace, collect: list[Report] | None = None) -> int:
+def run_image(name: str, run: Run, collect: list[Report] | None = None) -> int:
     image = IMAGES[name]
-    if args.expect:
+    if run.expect:
         # Judge the image against a state its row does not claim: `--expect
         # gated` on a pending image is how the report of what stands in its
         # way is shown as a failure, the red a promoted row would give.
-        image = replace(image, status=args.expect)
-    builds = [b for b in image.builds if not args.target or b.target == args.target]
+        image = replace(image, status=run.expect)
+    builds = [b for b in image.builds if not run.target or b.target == run.target]
     if not builds:
-        raise SystemExit(f"no_allocator_link_gate: {name} has no build for {args.target}")
+        raise SystemExit(f"no_allocator_link_gate: {name} has no build for {run.target}")
     rc = 0
     for build in builds:
-        report = judge_build(name, image, build, args)
+        report = judge_build(name, image, build, run)
         if collect is not None:
             collect.append(report)
         text = render(report)
         code, why = verdict(report)
         print(text)
         print(f"no-allocator-gate {name} [{build.label}] {build.target}: {'OK' if code == 0 else 'FAIL'} ({why})")
-        if args.report:
-            with open(args.report, "a", encoding="utf-8") as fh:
+        if run.report:
+            with open(run.report, "a", encoding="utf-8") as fh:
                 fh.write(text + "\n\n")
         rc = max(rc, code)
     return rc
@@ -2801,21 +2821,29 @@ def main() -> int:
         help="print the cargo commands the run would make, one JSON object a line, and run none",
     )
     args = parser.parse_args()
+    run = Run(image=args.image, target=args.target, expect=args.expect, elf=args.elf, units=args.units,
+              lines=args.lines, report=args.report, census=args.census)
     if args.print_cargo_argv:
         if UNKNOWN_WORD in (args.image, args.target):
             print("no-allocator-gate: the builds of this run depend on a word the lane computes", file=sys.stderr)
             return 2
+        # A mode that prints or reads a table builds nothing (`main` takes them before the run).
+        if (args.selftest or args.zephyr_build_values or args.build_values or args.nm or args.list
+                or args.population):
+            return 0
         here = os.path.relpath(Path.cwd(), REPO_ROOT)
-        for command in cargo_commands(args, str(Path.cwd()) if here.startswith("..") else here):
+        for command in cargo_commands(run, str(Path.cwd()) if here.startswith("..") else here):
             print(json.dumps(command, separators=(",", ":")))
         return 0
+    # One chain: a run given one mode reaches that mode's branch alone, as the planner reads it
+    # (`lane_digest.py`), and the image or census of the last two only when no mode is given.
     if args.selftest:
         return _selftest()
-    if args.zephyr_build_values:
+    elif args.zephyr_build_values:
         for name, value in ZEPHYR_BUILD_VALUES:
             print(f"{name}={value}")
         return 0
-    if args.build_values:
+    elif args.build_values:
         values, problem = build_values(args.image, args.target)
         if problem:
             print(f"no-allocator-gate: {problem}", file=sys.stderr)
@@ -2823,7 +2851,7 @@ def main() -> int:
         for name, value in values:
             print(f"{name}={value}")
         return 0
-    if args.nm:
+    elif args.nm:
         # Exit 3 when the machine has no nm the gate can judge with, so a lane
         # can tell "not provisioned" (skip, or fail when required) from a verdict.
         nm, reason = resolve_nm()
@@ -2832,38 +2860,37 @@ def main() -> int:
             return 3
         print(nm)
         return 0
-    if args.list:
+    elif args.list:
         # The builds a lane runs the gate on: one `<image> <target>` row each.
         for name, image in IMAGES.items():
             for build in image.builds if image.ci else ():
                 print(name, build.target)
         return 0
-    if args.population:
+    elif args.population:
         problems = population_problems(REPO_ROOT, IMAGES)
         for p in problems:
             print(f"no-allocator-gate FAIL: {p}", file=sys.stderr)
         if not problems:
             print(f"no-allocator-gate population OK ({len(IMAGES)} images classified)")
         return 1 if problems else 0
-    if args.census:
+    elif args.census:
         out = Path(args.census)
         out.mkdir(parents=True, exist_ok=True)
-        args.lines = True
         collected: list[Report] = []
         for name in IMAGES:
-            args.report = str(out / f"{name}.txt")
-            Path(args.report).write_text("")
+            report = out / f"{name}.txt"
+            report.write_text("")
             try:
-                run_image(name, args, collected)
+                run_image(name, replace(run, lines=True, report=str(report)), collected)
             except SystemExit as exc:
                 print(f"census: {name}: {exc}", file=sys.stderr)
         (out / "index.txt").write_text(census_index(collected) + "\n", encoding="utf-8")
         return 0
-    if args.image:
+    elif args.image:
         if args.image not in IMAGES:
             print(f"no-allocator-gate: unknown image {args.image}; known: {', '.join(IMAGES)}", file=sys.stderr)
             return 2
-        return run_image(args.image, args)
+        return run_image(args.image, run)
     parser.print_usage(sys.stderr)
     return 2
 

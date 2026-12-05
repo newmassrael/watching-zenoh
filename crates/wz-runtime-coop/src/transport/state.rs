@@ -788,7 +788,7 @@ impl<T: TransportFaces> TransportState<T> {
     /// one: a link that is up, a port it listens on (a peer's unicast transport stands before any
     /// peer comes; a port whose open is still under way does not listen yet), or a group it
     /// joined (a group whose join is still under way is not joined yet,
-    /// [`GroupRecord::joined`]). A client whose router went away holds none until a dial of it
+    /// `GroupRecord::joined`). A client whose router went away holds none until a dial of it
     /// succeeds again.
     pub fn holds_transport<#[cfg(feature = "group")] 'g>(
         &self,
