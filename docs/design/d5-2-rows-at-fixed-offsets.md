@@ -263,3 +263,30 @@ column is work per owner, not part of D5.3.
    of the lent policy, the drops, their descriptions' lines.
 4. D5.3d: `Lent`'s slot map columns (`SlotColumns`): `SessionTables<F, Lent>`'s slot maps.
 5. D5.3e: delete what 8.3 names, `LaidOut`'s contract restated for the column lines.
+
+### 8.6 Where the application's half's rows lie
+
+The rule: a size the build knows lies in the image's static layout; the arena's plan holds only
+what the open's config sizes.
+
+The application's half lays its rows out from its callback set's own description
+(`app_row_bytes::<Abi>()`, a constant of the set's types). A field of the region cannot hold them:
+an array sized by a generic constant needs `generic_const_exprs`, and the earlier field
+(`LaidRows<APP_ROW_BYTES>`) needed one global size and the fixed point of the port's set
+(`LaidCallbacks`) to compute it. So the rows lie after the image's head, on a span's alignment,
+ahead of the arena (`image::take_with_arena`, which takes their bytes as a constant of its caller).
+The block's layout folds to a constant, the rows' address is the block's base and a constant, and
+`StateRegion::place` hands them to the half.
+
+They are not a row of the arena's plan. A first form laid them out as one (`ArenaPart::AppRows`)
+and lent them through the open's lender. That cost each build's open a lend call and the pointer
+held across the rest of the lend, about 50 B of text in `lend_session` against rows at a fixed
+place. It also had a plan row whose size no config can change. The image's layout keeps what that
+form was for: each set's rows are its own size, as a constant, with no fixed point.
+
+Costs that remain:
+
+- The block a session asks its memory for still counts the rows: the image's head, then the
+  rows, then the arena, each on a span's alignment. The plan's `reserved_bytes` does not.
+- Where the memory does not give its blocks zero, the take zeroes the rows with the head. That
+  costs time at the open only; a column writes each row before it reads it, so zero is not needed.
