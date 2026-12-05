@@ -2833,9 +2833,9 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
     /// (`wz_one_lock`): a send reaches the dial role's face by a try of its place under that lock.
     #[cfg(all(not(any(feature = "listen", feature = "group")), wz_one_lock))]
     #[inline(always)]
-    pub(super) fn held_wire<L: CoopLinks + 'static>(
+    pub(super) fn held_wire<L: CoopLinks + 'static, Abi: EngineCallbacks>(
         &self,
-        _link: &DirectWire<'_, L, C>,
+        _link: &DirectWire<'_, L, C, Abi>,
     ) -> Option<Option<&'a Wire<C, D>>> {
         None
     }
@@ -10112,7 +10112,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// closed.
     #[cfg(all(not(any(feature = "listen", feature = "group")), wz_one_lock))]
     #[inline(never)]
-    fn hold_dial(&self) -> Option<DialHeld<'_, L, C>> {
+    fn hold_dial(&self) -> Option<DialHeld<'_, L, C, Abi>> {
         let core = self.live()?;
         Some(DialHeld {
             core: ManuallyDrop::new(core),
