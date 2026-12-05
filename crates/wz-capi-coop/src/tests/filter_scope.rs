@@ -10,7 +10,7 @@
 //! to the first and dialling the second beside it; each router counts every Push, Interest and
 //! query it is sent, whatever it declared. The groups' tests run members of an in-memory group.
 
-use wz_capi_port::{FilterPlane, FilteredPut, SessionDrive, SessionEngine, WireKey};
+use wz_capi_port::{FilterPlane, FilteredPut, SessionApi, SessionDrive, WireKey};
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::{SessionPolicy, WriteFilterScope};
@@ -344,7 +344,7 @@ mod groups {
     use std::time::{Duration, Instant};
 
     use wz_capi_port::group::GroupDeclarations;
-    use wz_capi_port::{FilterPlane, FilteredPut, SessionDrive, SessionEngine, WireKey};
+    use wz_capi_port::{FilterPlane, FilteredPut, SessionDrive, WireKey};
     use wz_session_core::locality::Locality;
     use wz_session_core::policy::WriteFilterScope;
     use wz_session_core::publish_options::PublishOptions;

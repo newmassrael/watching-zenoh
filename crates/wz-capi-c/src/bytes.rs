@@ -16,10 +16,6 @@ use crate::abi::{z_loaned_bytes_t, z_moved_bytes_t, z_owned_bytes_t, z_owned_str
 use crate::ffi::guarded;
 use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_EPARSE, Z_OK};
 use crate::string::owned_string_from;
-// The cooperative engine is its own type and answers the port's calls by the trait; the tokio
-// engine is reached as the trait's object, whose calls need no import.
-#[cfg(feature = "os-host")]
-use wz_capi_port::SessionEngine;
 
 /// The owned payload behind a bytes handle.
 ///

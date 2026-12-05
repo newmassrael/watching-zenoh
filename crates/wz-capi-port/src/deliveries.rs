@@ -4,10 +4,10 @@
 //! What an engine lets go of once its deliveries are done: whether a thread delivers for an
 //! engine now is the session core's question (`wz_session_core::callbacks::EngineDeliveries`),
 //! which an undeclaration asks before it waits
-//! ([`crate::SessionEngine::undeclare_entity`]).
+//! ([`crate::SessionApi::undeclare_entity`]).
 
 /// A let-go an engine runs once no delivery of it in flight can still reach what it lets go of
-/// ([`crate::SessionEngine::defer_let_go`]): a function and the one pointer it is called with, as
+/// ([`crate::SessionApi::defer_let_go`]): a function and the one pointer it is called with, as
 /// [`crate::LetGo`] is, and the link that keeps it in the engine's list until then. It lies in the
 /// memory it lets go of, so the list takes nothing of its own.
 pub struct DeferredLetGo {

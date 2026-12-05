@@ -22,7 +22,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use wz_session_core::query_sink::AnswerParts;
 
-use wz_capi_port::{BatchStep, FilterPlane, SessionDrive, SessionEngine, SubscriberSink, WireKey};
+use wz_capi_port::{BatchStep, FilterPlane, SessionDrive, SubscriberSink, WireKey};
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
