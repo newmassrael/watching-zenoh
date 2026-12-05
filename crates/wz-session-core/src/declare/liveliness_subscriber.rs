@@ -640,9 +640,8 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteTokens<P>> {
     /// loss is a live event, so the news is not historical. `false` once none is left.
     #[cfg(feature = "storage-profile")]
     pub fn take_lost(&mut self, news: &mut TokenNews) -> bool {
-        let face = self.face();
-        let (table, keys) = self.parts();
-        table.take_lost(keys, face, news)
+        let (table, lent) = self.lent_parts();
+        table.take_lost(lent, news)
     }
 
     /// `dispatch_declare_view_historical` for a caller that hands the token to the
@@ -658,9 +657,8 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteTokens<P>> {
         historical: bool,
         news: &mut TokenNews,
     ) -> bool {
-        let face = self.face();
-        let (table, keys) = self.parts();
-        table.take_token_view(keys, face, body, peer_keyexpr_table, historical, news)
+        let (table, lent) = self.lent_parts();
+        table.take_token_view(lent, body, peer_keyexpr_table, historical, news)
     }
 
     /// [`LivelinessSubscriberTable::dispatch_declare`], told whether the declaration is a
@@ -707,17 +705,8 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteTokens<P>> {
     ) where
         L::Sink: LivelinessDelivered<X, L::RowId>,
     {
-        let face = self.face();
-        let (table, keys) = self.parts();
-        table.dispatch_declare_historical(
-            keys,
-            face,
-            subs,
-            cx,
-            body,
-            peer_keyexpr_table,
-            historical,
-        )
+        let (table, lent) = self.lent_parts();
+        table.dispatch_declare_historical(lent, subs, cx, body, peer_keyexpr_table, historical)
     }
 }
 
@@ -1453,17 +1442,8 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberTable<C, P> {
         body: &DeclareOwnedVariant,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
     ) {
-        let face = peer.face();
-        let (peer, keys) = peer.into_parts();
-        peer.dispatch_declare_historical(
-            keys,
-            face,
-            self,
-            &mut (),
-            body,
-            peer_keyexpr_table,
-            false,
-        );
+        let (peer, lent) = peer.into_lent();
+        peer.dispatch_declare_historical(lent, self, &mut (), body, peer_keyexpr_table, false);
     }
 
     /// `RemoteTokens::dispatch_declare_historical` with the slots' own sinks.
@@ -1475,17 +1455,8 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberTable<C, P> {
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         historical: bool,
     ) {
-        let face = peer.face();
-        let (peer, keys) = peer.into_parts();
-        peer.dispatch_declare_historical(
-            keys,
-            face,
-            self,
-            &mut (),
-            body,
-            peer_keyexpr_table,
-            historical,
-        );
+        let (peer, lent) = peer.into_lent();
+        peer.dispatch_declare_historical(lent, self, &mut (), body, peer_keyexpr_table, historical);
     }
 
     /// `RemoteTokens::dispatch_declare_view_historical` with the slots' own sinks.
@@ -1497,11 +1468,9 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberTable<C, P> {
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         historical: bool,
     ) {
-        let face = peer.face();
-        let (peer, keys) = peer.into_parts();
+        let (peer, lent) = peer.into_lent();
         peer.dispatch_declare_view_historical(
-            keys,
-            face,
+            lent,
             self,
             &mut (),
             body,
@@ -1573,9 +1542,8 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberTable<C, P> {
         peer: crate::table_view::TableViewMut<'_, RemoteTokens<Q>>,
         room: &mut dyn FnMut() -> bool,
     ) -> (usize, bool) {
-        let face = peer.face();
-        let (peer, keys) = peer.into_parts();
-        peer.flush_on_link_loss_while(keys, face, self, &mut (), room)
+        let (peer, lent) = peer.into_lent();
+        peer.flush_on_link_loss_while(lent, self, &mut (), room)
     }
 
     /// `RemoteTokens::replay_known_tokens` with the slots' own sinks.
@@ -1584,9 +1552,8 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberTable<C, P> {
         peer: crate::table_view::TableView<'_, RemoteTokens<Q>>,
         interest_id: u64,
     ) -> usize {
-        let face = peer.face();
-        let (peer, keys) = peer.parts();
-        peer.replay_known_tokens(keys, face, self, &mut (), interest_id)
+        peer.table()
+            .replay_known_tokens(peer.lent(), self, &mut (), interest_id)
     }
 
     /// `RemoteTokens::next_known_token` for subscriber `interest_id` of these slots.
@@ -1634,11 +1601,9 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberTable<C, P> {
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         claimed: &dyn Fn(u64) -> bool,
     ) {
-        let face = peer.face();
-        let (peer, keys) = peer.into_parts();
+        let (peer, lent) = peer.into_lent();
         peer.dispatch_messages_unclaimed(
-            keys,
-            face,
+            lent,
             self,
             &mut (),
             messages,
@@ -1767,9 +1732,8 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteTokens<P>> {
     where
         L::Sink: LivelinessDelivered<X, L::RowId>,
     {
-        let face = self.face();
-        let (table, keys) = self.parts();
-        table.replay_known_tokens(keys, face, subs, cx, interest_id)
+        self.table()
+            .replay_known_tokens(self.lent(), subs, cx, interest_id)
     }
 
     /// The token of this peer subscriber `interest_id` of `subs` is owed next by its history: the one of the
@@ -1814,17 +1778,8 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteTokens<P>> {
     ) where
         L::Sink: LivelinessDelivered<X, L::RowId>,
     {
-        let face = self.face();
-        let (table, keys) = self.parts();
-        table.dispatch_declare_view_historical(
-            keys,
-            face,
-            subs,
-            cx,
-            body,
-            peer_keyexpr_table,
-            historical,
-        )
+        let (table, lent) = self.lent_parts();
+        table.dispatch_declare_view_historical(lent, subs, cx, body, peer_keyexpr_table, historical)
     }
 
     /// `Self::take_token_view` for a declaration the copying receive decoded.
@@ -1840,9 +1795,8 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteTokens<P>> {
         historical: bool,
         news: &mut TokenNews,
     ) -> bool {
-        let face = self.face();
-        let (table, keys) = self.parts();
-        table.take_token(keys, face, body, peer_keyexpr_table, historical, news)
+        let (table, lent) = self.lent_parts();
+        table.take_token(lent, body, peer_keyexpr_table, historical, news)
     }
 
     /// [`LivelinessSubscriberTable::flush_peer_tokens_on_link_loss`] for a caller whose subscribers take a bounded
@@ -1858,9 +1812,8 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteTokens<P>> {
     where
         L::Sink: LivelinessDelivered<X, L::RowId>,
     {
-        let face = self.face();
-        let (table, keys) = self.parts();
-        table.flush_on_link_loss_while(keys, face, subs, cx, room)
+        let (table, lent) = self.lent_parts();
+        table.flush_on_link_loss_while(lent, subs, cx, room)
     }
 
     /// [`LivelinessSubscriberTable::dispatch_messages`], skipping any `Declare` whose outer
@@ -1899,17 +1852,8 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteTokens<P>> {
     ) where
         L::Sink: LivelinessDelivered<X, L::RowId>,
     {
-        let face = self.face();
-        let (table, keys) = self.parts();
-        table.dispatch_messages_unclaimed(
-            keys,
-            face,
-            subs,
-            cx,
-            messages,
-            peer_keyexpr_table,
-            claimed,
-        )
+        let (table, lent) = self.lent_parts();
+        table.dispatch_messages_unclaimed(lent, subs, cx, messages, peer_keyexpr_table, claimed)
     }
 
     #[inline(never)]
@@ -1930,9 +1874,8 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteTokens<P>> {
     ) where
         L::Sink: LivelinessDelivered<X, L::RowId>,
     {
-        let face = self.face();
-        let (table, keys) = self.parts();
-        table.dispatch_record_unclaimed(keys, face, subs, cx, record, peer_keyexpr_table, claimed)
+        let (table, lent) = self.lent_parts();
+        table.dispatch_record_unclaimed(lent, subs, cx, record, peer_keyexpr_table, claimed)
     }
 }
 
@@ -1977,8 +1920,7 @@ impl<P: Storage> RemoteTokens<P> {
         OS: Storage,
     >(
         &mut self,
-        keys: &P::Keys,
-        face: FaceLink,
+        lent: crate::table_view::SetLent<'_, P::Keys>,
         subs: &mut L,
         cx: &mut X,
         body: &DeclareOwnedVariant,
@@ -1988,6 +1930,7 @@ impl<P: Storage> RemoteTokens<P> {
         L::Sink: LivelinessDelivered<X, L::RowId>,
     {
         let peer_keyexpr_table = peer_keyexpr_table.into();
+        let (keys, face) = lent.parts();
         let from = NewsFrom { historical, face };
         self.read_token(
             keys,
@@ -2014,8 +1957,7 @@ impl<P: Storage> RemoteTokens<P> {
         OS: Storage,
     >(
         &mut self,
-        keys: &P::Keys,
-        face: FaceLink,
+        lent: crate::table_view::SetLent<'_, P::Keys>,
         subs: &mut L,
         cx: &mut X,
         body: &DeclareVariant<'f>,
@@ -2024,6 +1966,7 @@ impl<P: Storage> RemoteTokens<P> {
     ) where
         L::Sink: LivelinessDelivered<X, L::RowId>,
     {
+        let (keys, face) = lent.parts();
         let from = NewsFrom { historical, face };
         self.read_token_view(
             keys,
@@ -2172,14 +2115,13 @@ impl<P: Storage> RemoteTokens<P> {
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub(crate) fn take_token_view<'a, PS: Storage, OS: Storage>(
         &mut self,
-        keys: &P::Keys,
-        face: FaceLink,
+        lent: crate::table_view::SetLent<'_, P::Keys>,
         body: &DeclareVariant<'_>,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         historical: bool,
         news: &mut TokenNews,
     ) -> bool {
-        let link = face;
+        let (keys, link) = lent.parts();
         self.read_token_view(
             keys,
             body,
@@ -2196,14 +2138,13 @@ impl<P: Storage> RemoteTokens<P> {
     ))]
     pub(crate) fn take_token<'a, PS: Storage, OS: Storage>(
         &mut self,
-        keys: &P::Keys,
-        face: FaceLink,
+        lent: crate::table_view::SetLent<'_, P::Keys>,
         body: &DeclareOwnedVariant,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         historical: bool,
         news: &mut TokenNews,
     ) -> bool {
-        let link = face;
+        let (keys, link) = lent.parts();
         self.read_token(
             keys,
             body,
@@ -2356,11 +2297,10 @@ impl<P: Storage> RemoteTokens<P> {
     #[cfg(feature = "storage-profile")]
     pub(crate) fn take_lost(
         &mut self,
-        keys: &P::Keys,
-        face: FaceLink,
+        lent: crate::table_view::SetLent<'_, P::Keys>,
         news: &mut TokenNews,
     ) -> bool {
-        let link = face;
+        let (keys, link) = lent.parts();
         while let Some((id, keyexpr)) = self.unbind_lowest(keys) {
             if news.write(Holding::Lost, keyexpr.as_ref(), id, false, link) {
                 return true;
@@ -2384,8 +2324,7 @@ impl<P: Storage> RemoteTokens<P> {
     /// same order. How many were flushed, and whether none is left.
     pub(crate) fn flush_on_link_loss_while<L: LocalLivelinessSubscribers, X>(
         &mut self,
-        keys: &P::Keys,
-        face: FaceLink,
+        lent: crate::table_view::SetLent<'_, P::Keys>,
         subs: &mut L,
         cx: &mut X,
         room: &mut dyn FnMut() -> bool,
@@ -2395,6 +2334,7 @@ impl<P: Storage> RemoteTokens<P> {
     {
         #[cfg(feature = "storage-profile")]
         {
+            let (keys, face) = lent.parts();
             let from = NewsFrom {
                 historical: false,
                 face,
@@ -2425,7 +2365,7 @@ impl<P: Storage> RemoteTokens<P> {
         }
         #[cfg(not(feature = "storage-profile"))]
         {
-            let _ = (keys, face, subs, cx, room);
+            let _ = (lent, subs, cx, room);
             (0, true)
         }
     }
@@ -2496,8 +2436,7 @@ impl<P: Storage> RemoteTokens<P> {
     /// `0` is the honest answer there — nothing is known to replay.
     pub(crate) fn replay_known_tokens<L: LocalLivelinessSubscribers, X>(
         &self,
-        keys: &P::Keys,
-        face: FaceLink,
+        lent: crate::table_view::SetLent<'_, P::Keys>,
         subs: &mut L,
         cx: &mut X,
         interest_id: u64,
@@ -2505,6 +2444,7 @@ impl<P: Storage> RemoteTokens<P> {
     where
         L::Sink: LivelinessDelivered<X, L::RowId>,
     {
+        let (keys, face) = lent.parts();
         // A row is replayed only the tokens of a face its links admit.
         if !subs.links_of(interest_id).admits(face) {
             return 0;
@@ -2613,8 +2553,7 @@ impl<P: Storage> RemoteTokens<P> {
         OS: Storage,
     >(
         &mut self,
-        keys: &P::Keys,
-        face: FaceLink,
+        lent: crate::table_view::SetLent<'_, P::Keys>,
         subs: &mut L,
         cx: &mut X,
         messages: &[NetworkMessage],
@@ -2626,7 +2565,7 @@ impl<P: Storage> RemoteTokens<P> {
         let peer_keyexpr_table = peer_keyexpr_table.into();
         // As the table and `claimed` below: consumed only by the `Declare` arm.
         #[cfg(not(feature = "codec-declare"))]
-        let _ = (keys, face, &subs, &cx);
+        let _ = (lent, &subs, &cx);
         // R311q — `peer_keyexpr_table` is only consumed inside the
         // cfg-gated `NetworkMessage::Declare` arm below; the
         // explicit `let _ = ...` on the codec-declare-OFF build
@@ -2683,8 +2622,7 @@ impl<P: Storage> RemoteTokens<P> {
                     // pending GET owns, so what survives to here and carries an
                     // id is a SUBSCRIBER's own CURRENT replay.
                     self.dispatch_declare_historical(
-                        keys,
-                        face,
+                        lent,
                         subs,
                         cx,
                         &decl.body,
@@ -2731,8 +2669,7 @@ impl<P: Storage> RemoteTokens<P> {
         OS: Storage,
     >(
         &mut self,
-        keys: &P::Keys,
-        face: FaceLink,
+        lent: crate::table_view::SetLent<'_, P::Keys>,
         subs: &mut L,
         cx: &mut X,
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
@@ -2748,8 +2685,7 @@ impl<P: Storage> RemoteTokens<P> {
             return;
         }
         self.dispatch_declare_view_historical(
-            keys,
-            face,
+            lent,
             subs,
             cx,
             &decl.body,
@@ -3655,8 +3591,7 @@ mod tests {
             DeclareOwnedVariant::CodecZenohDeclToken(decl_token(id, 0, Some(key)))
         };
         assert!(peer.take_token(
-            &keys,
-            FaceLink::UNNAMED,
+            crate::table_view::SetLent::new(&keys, FaceLink::UNNAMED),
             &declare(7, "t/a"),
             &HashMap::new(),
             true,
@@ -3668,8 +3603,7 @@ mod tests {
         );
         assert!(
             !peer.take_token(
-                &keys,
-                FaceLink::UNNAMED,
+                crate::table_view::SetLent::new(&keys, FaceLink::UNNAMED),
                 &declare(7, "t/other"),
                 &HashMap::new(),
                 false,
@@ -3679,8 +3613,7 @@ mod tests {
         );
         assert!(
             !peer.take_token(
-                &keys,
-                FaceLink::UNNAMED,
+                crate::table_view::SetLent::new(&keys, FaceLink::UNNAMED),
                 &DeclareOwnedVariant::CodecZenohUndeclToken(undecl_token(9)),
                 &HashMap::new(),
                 false,
@@ -3689,8 +3622,7 @@ mod tests {
             "CONTROL: a retraction of an id never held, naming no key, writes none"
         );
         assert!(peer.take_token(
-            &keys,
-            FaceLink::UNNAMED,
+            crate::table_view::SetLent::new(&keys, FaceLink::UNNAMED),
             &DeclareOwnedVariant::CodecZenohUndeclToken(undecl_token(7)),
             &HashMap::new(),
             false,
@@ -3703,26 +3635,34 @@ mod tests {
         assert_eq!(peer.count(&keys,), 0, "the retraction unbound it");
         for (id, key) in [(4, "t/four"), (2, "t/two")] {
             assert!(peer.take_token(
-                &keys,
-                FaceLink::UNNAMED,
+                crate::table_view::SetLent::new(&keys, FaceLink::UNNAMED),
                 &declare(id, key),
                 &HashMap::new(),
                 false,
                 &mut news
             ));
         }
-        assert!(peer.take_lost(&keys, FaceLink::UNNAMED, &mut news));
+        assert!(peer.take_lost(
+            crate::table_view::SetLent::new(&keys, FaceLink::UNNAMED),
+            &mut news
+        ));
         assert_eq!(
             told(&news),
             (LivelinessSampleKind::Delete, "t/two".to_string(), 2, false)
         );
-        assert!(peer.take_lost(&keys, FaceLink::UNNAMED, &mut news));
+        assert!(peer.take_lost(
+            crate::table_view::SetLent::new(&keys, FaceLink::UNNAMED),
+            &mut news
+        ));
         assert_eq!(
             told(&news),
             (LivelinessSampleKind::Delete, "t/four".to_string(), 4, false)
         );
         assert!(
-            !peer.take_lost(&keys, FaceLink::UNNAMED, &mut news),
+            !peer.take_lost(
+                crate::table_view::SetLent::new(&keys, FaceLink::UNNAMED),
+                &mut news
+            ),
             "none left"
         );
         assert_eq!(peer.count(&keys,), 0);
@@ -3755,8 +3695,7 @@ mod tests {
             DeclareOwnedVariant::CodecZenohDeclToken(decl_token(id, 0, Some(key)))
         };
         assert!(peer.take_token(
-            &keys,
-            FaceLink::UNNAMED,
+            crate::table_view::SetLent::new(&keys, FaceLink::UNNAMED),
             &declare(7, "t/a"),
             &HashMap::new(),
             false,
@@ -3772,8 +3711,7 @@ mod tests {
             "CONTROL: a declaration gains its key"
         );
         assert!(peer.take_token(
-            &keys,
-            FaceLink::UNNAMED,
+            crate::table_view::SetLent::new(&keys, FaceLink::UNNAMED),
             &DeclareOwnedVariant::CodecZenohUndeclToken(undecl_token(7)),
             &HashMap::new(),
             false,
@@ -3791,8 +3729,7 @@ mod tests {
             .expect("build sourced undeclare")
             .body;
         assert!(peer.take_token(
-            &keys,
-            FaceLink::UNNAMED,
+            crate::table_view::SetLent::new(&keys, FaceLink::UNNAMED),
             &unheld,
             &HashMap::new(),
             false,
@@ -3808,14 +3745,16 @@ mod tests {
             "a retraction of a token no table held changes no holder"
         );
         assert!(peer.take_token(
-            &keys,
-            FaceLink::UNNAMED,
+            crate::table_view::SetLent::new(&keys, FaceLink::UNNAMED),
             &declare(4, "t/c"),
             &HashMap::new(),
             false,
             &mut news
         ));
-        assert!(peer.take_lost(&keys, FaceLink::UNNAMED, &mut news));
+        assert!(peer.take_lost(
+            crate::table_view::SetLent::new(&keys, FaceLink::UNNAMED),
+            &mut news
+        ));
         assert_eq!(
             told(&news),
             (
@@ -3825,7 +3764,10 @@ mod tests {
             )
         );
         assert!(
-            !peer.take_lost(&keys, FaceLink::UNNAMED, &mut news),
+            !peer.take_lost(
+                crate::table_view::SetLent::new(&keys, FaceLink::UNNAMED),
+                &mut news
+            ),
             "none left"
         );
     }
@@ -4540,7 +4482,7 @@ mod tests {
                 decls.kind_mut::<super::super::remote::kinds::Token>(),
                 crate::table_view::SetLent::new(&keys, face),
             );
-            assert_eq!(peer.face(), face);
+            assert_eq!(peer.lent_parts().1.parts().1, face);
             peer.dispatch_declare_historical(
                 &mut table,
                 &mut (),

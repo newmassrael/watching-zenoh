@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-#![cfg(feature = "tls-mbedtls")]
+#![cfg(any(
+    feature = "tls-mbedtls",
+    all(feature = "transport-link-tls", not(feature = "engine-tokio"))
+))]
 
 //! The `tls/` link on the cooperative engine, reached through the exported `z_*` symbols as a C
 //! program would reach it (step T4 of L6, `docs/capi-pico-on-coop-engine.md`): a session listens
@@ -8,7 +11,10 @@
 //! second dials it with the roots `Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY` names, and what
 //! each puts reaches the other. The keys are the inline base64 forms, which the stock examples use
 //! and which leave no file to clean up, and the path forms, whose files the library reads through
-//! its own host layer (a library without `std`, as zenoh-pico's Mbed TLS reads them).
+//! its own host layer (a library without `std`, as zenoh-pico's Mbed TLS reads them). The same
+//! holds of either secure channel the cooperative engine is built with: Mbed TLS (`tls-mbedtls`)
+//! and rustls (`transport-link-tls`), whose dial with no roots of its config's trusts only the
+//! public authorities, which vouch for none of these certificates.
 //!
 //! What is held: a dial that trusts the listener's certificate opens a session that carries a put
 //! each way, by either form of the keys; a dial that trusts another certificate does not open; a

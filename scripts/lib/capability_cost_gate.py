@@ -233,6 +233,7 @@ import census_shard_plan  # noqa: E402  (the one cost planner of the sharded hos
 import build_normalization  # noqa: E402  (the one rule that keeps paths and time out of bytes)
 import elf_facts  # noqa: E402  (the one reader of an ELF's version needs)
 from artifact_root import artifact  # noqa: E402  (a sibling: where products are)
+import capi_library_build  # noqa: E402  (how a C library's build names its target)
 import pico_windows_package  # noqa: E402  (the Windows lane, whose cases share the ceiling table)
 import wz_package  # noqa: E402  (the shipping entry: how a release file is made from its build)
 from pico_host_ceiling import (  # noqa: E402  (the one rule of the ceiling table's rows)
@@ -2735,6 +2736,9 @@ class CaseBuild:
     env: Mapping[str, str]
     lib: pathlib.Path
     link_args: tuple[str, ...]
+    #: the ship rule the library is built by, and that rule read back for the line-table readers
+    ship: ShipRule
+    names: build_normalization.ShipNames
     limits: tuple[str, ...] = ()
 
 
@@ -2776,64 +2780,78 @@ def case_target(case: Case) -> pathlib.Path:
     return CASE_TARGETS / case.id
 
 
-def case_lib(case: Case, triple: str | None,
-             target_dir: pathlib.Path | None = None) -> pathlib.Path:
+def case_lib(case: Case, triple: str, target_dir: pathlib.Path | None = None) -> pathlib.Path:
     """The library cargo leaves for `case` in `target_dir` (its own, `case_target`, when not
-    given), with its symbols: under the host's `triple` where the case names configuration files
-    and is built for that target named (`case_build`)."""
+    given), with its symbols: under `triple`, the target it is built for, named as a shipped C
+    library's build names it (`case_build`)."""
     target = case_target(case) if target_dir is None else target_dir
-    if case.cargo_configs and triple:
-        return target / triple / case.profile / case.lib
-    return target / case.profile / case.lib
+    return target / triple / case.profile / case.lib
 
 
 def case_build(case: Case, env: Mapping[str, str], triple: str | None = None,
                cfg: set[str] | None = None, limits: Mapping[str, str] | None = None,
                prefixes: build_normalization.Prefixes | None = None,
-               target_dir: pathlib.Path | None = None) -> CaseBuild:
+               target_dir: pathlib.Path | None = None, ship: ShipRule | None = None) -> CaseBuild:
     """The build of `case` in `env` (the gate's, `build_env`), under `limits` (`case_limits` when
     not given) and none of the limits and policies `env` states (`limit_env`), with its line
     tables as the shipping entry builds a release (`wz_package.ship_debug_env` of the case's
-    profile). A case that names configuration files is built for the host's own target, `triple`
-    (this host's when not given), whose `rustc --print cfg` lines are `cfg` (rustc's when not
-    given), so their flags reach the library's crates and not the build scripts. A linker they
-    name for that target goes in the variable cargo reads that key from (`target_linker_env`),
-    which outranks every configuration file, the caller's among them, as the key named with
-    `--config` would, and reaches the build scripts as the key does. The build is made in
+    profile). Every case is built for the target `triple` (this host's when not given), named as a
+    shipped C library's build names it (`capi_library_build.target_args`). A case that names
+    configuration files takes their flags for that target, whose `rustc --print cfg` lines are
+    `cfg` (rustc's when not given), so they reach the library's crates and not the build scripts.
+    A linker they name for that target goes in the variable cargo reads that key from
+    (`target_linker_env`), which outranks every configuration file, the caller's among them, as
+    the key named with `--config` would, and reaches the build scripts as the key does. The build is made in
     `target_dir`, the case's own target directory (`case_target`) when not given, whose paths read
     as `TARGET`'s under `prefixes` (the gate's, `build_env`; this host's when not given). A
     directory is given where builds run one after another and would otherwise each build every
-    dependency again (the size ledger's `--per-feature` steps)."""
+    dependency again (the size ledger's `--per-feature` steps). The library is the one that ships:
+    the compiler reads the ship rule's argument file last (`ship`, `case_ship_rule` when not
+    given), and the plan carries that rule read back (`names`), for a reader of its line tables."""
     stated = case_limits(case) if limits is None else dict(limits)
     target = case_target(case) if target_dir is None else target_dir
     cmd = ["cargo", "build", "--profile", case.profile, "-p", artifact_package(case.package), "--quiet",
            "--target-dir", str(target)]
     flags = list(GATE_RUSTFLAGS)
     linker: dict[str, str] = {}
+    # Named for every case, the host's own target too, as a shipped C library's build names it, so
+    # the library's paths are the shipped library's.
+    triple = triple or host_triple()
     if case.cargo_configs:
-        triple = triple or host_triple()
         config_flags, config_link = case_config(case, triple,
                                                 target_cfg(triple) if cfg is None else cfg)
         flags += config_flags
         if config_link is not None:
             linker[target_linker_env(triple)] = config_link
-        cmd += ["--target", triple]
         # The files themselves, for the profile they define: their flags reach the build in the
         # encoded variable below, which replaces every configured `rustflags` table.
         for path in case.cargo_configs:
             cmd += ["--config", str(CRATES / path)]
+    cmd += capi_library_build.target_args(triple)
     features = feature_list(case)
     if features is not None:
         cmd += ["--no-default-features"]
         if features:
             cmd += ["--features", artifact_features(case.package, features)]
-    placed = build_normalization.relocated_env(
-        limit_env(env, stated), str(target), str(TARGET),
-        build_normalization.resolve_prefixes() if prefixes is None else prefixes)
-    return CaseBuild(tuple(cmd), {**with_rustflags(placed, flags),
+    gate = build_normalization.resolve_prefixes() if prefixes is None else prefixes
+    placed = build_normalization.relocated_env(limit_env(env, stated), str(target), str(TARGET), gate)
+    rule = case_ship_rule(case, triple, target) if ship is None else ship
+    # After the gate's own maps, so each source file's entry is the one that applies.
+    return CaseBuild(tuple(cmd), {**with_rustflags(placed, [*flags, ship_flag(rule)]),
                                   **wz_package.ship_debug_env(case.profile), **linker},
-                     case_lib(case, triple, target), tuple(link_args(flags)),
+                     case_lib(case, triple, target), tuple(link_args(flags)), rule,
+                     build_normalization.ShipNames(list(rule.maps), gate, (str(target), str(TARGET))),
                      tuple(f"{k}={v}" for k, v in stated.items()))
+
+
+def refuse_unshipped(plan: CaseBuild) -> None:
+    """Nothing when the compiler of `plan` reads its ship rule's argument file last, as
+    `case_build` plans it; a RuntimeError otherwise: the library such a build leaves is not the
+    one that ships, so no figure read from it is the shipped library's."""
+    flags = plan.env.get(build_normalization.ENCODED_RUSTFLAGS, "").split("\x1f")
+    if flags[-1:] != [ship_flag(plan.ship)]:
+        raise RuntimeError(f"the build of {plan.lib} does not read the ship rule's argument file "
+                           f"{plan.ship.args} last, so the library it leaves is not the one that ships")
 
 
 def strip_tool() -> pathlib.Path:
@@ -2860,26 +2878,46 @@ def run_held(cmd: list[str], env: Mapping[str, str], held: list[tuple[str, str]]
 
 
 # THE SHIP RULE AND THE MEASUREMENT. A shipped C library is built by the ship rule
-# (`build_normalization.ship_remap`: every source file mapped to a neutral name), and every reading of
-# this gate, the size ledger and the inline-copies gate is of the build WITHOUT it: they place each
-# byte by the source path its line table names, which the rule takes away. One fact keeps the two the
-# same library: a case of `SHIP_EQUIVALENCE_CASES` is built a second time by the rule, in a target
-# directory of its own, and its executable sections must be the bytes of the measured build's
-# (`ship_section_findings`); the other loaded sections that differ are named, with their sizes.
-SHIP_EQUIVALENCE_CASES = ("pico-client-coop-nostd",)
-
-# The ship rule's argument file of each C library, made once a run (`ship_args`).
-_SHIP_ARGS: dict[str, pathlib.Path] = {}
+# (`build_normalization.ship_remap`: every source file mapped to a neutral name), and so is every
+# case this gate, the size ledger and the inline-copies gate measure (`case_build`): one build, the
+# one that ships. The readers that place a byte by the source path its line table names read the
+# names back through the rule's own inverse (`build_normalization.ShipNames`, `CaseBuild.names`),
+# which refuses a name it did not give rather than place the byte nowhere.
 
 
-def ship_args(package: str) -> pathlib.Path:
-    """The argument file of the ship rule (`build_normalization.ship_remap`) for the C library
-    built by `package`, made once a run, for the build of a case of `SHIP_EQUIVALENCE_CASES` by it."""
-    if package not in _SHIP_ARGS:
-        _, maps, metadata = build_normalization.ship_remap(CRATES / "Cargo.toml", package, host_triple())
-        _SHIP_ARGS[package] = build_normalization.write_ship_args(
-            maps, pathlib.Path(metadata["target_directory"]) / "wz-ship")
-    return _SHIP_ARGS[package]
+@dataclass(frozen=True)
+class ShipRule:
+    """The ship rule a case's library is built by: the argument file its compiler reads and the
+    maps the file holds (`build_normalization.ship_mappings`)."""
+
+    args: pathlib.Path
+    maps: tuple[tuple[str, str], ...]
+
+
+#: Where the argument files of the ship rule are written, each named by its text's digest.
+SHIP_ARGS_DIR = TARGET / "wz-ship"
+# The ship rule of each C library, target and target directory, read once a run.
+_SHIP_RULES: dict[tuple[str, str, str], ShipRule] = {}
+
+
+def case_ship_rule(case: Case, triple: str | None, target: pathlib.Path) -> ShipRule:
+    """The ship rule (`build_normalization.ship_remap`) of the C library `case` builds, for
+    `triple` (this host's when not given) in the target directory `target`, whose paths it maps
+    as the target directory's: a case built in a directory of its own leaves the bytes a build in
+    the workspace's leaves."""
+    package = artifact_package(case.package)
+    platform = triple or host_triple()
+    key = (package, platform, str(target))
+    if key not in _SHIP_RULES:
+        _, maps, _ = build_normalization.ship_remap(CRATES / "Cargo.toml", package, platform,
+                                                    SHIP_ARGS_DIR, target_dir=target)
+        _SHIP_RULES[key] = ShipRule(build_normalization.write_ship_args(maps, SHIP_ARGS_DIR), tuple(maps))
+    return _SHIP_RULES[key]
+
+
+def ship_flag(rule: ShipRule) -> str:
+    """The compiler flag that reads `rule`'s argument file."""
+    return f"@{rule.args}"
 
 
 def build(case: Case, env: Mapping[str, str], prefixes: build_normalization.Prefixes,
@@ -2891,6 +2929,7 @@ def build(case: Case, env: Mapping[str, str], prefixes: build_normalization.Pref
     `SHIPPED_TARGET`/<case>/; cargo's own file keeps its line tables. What cargo prints is kept in
     `held` when one is given (`run_held`)."""
     plan = case_build(case, env, limits=limits, prefixes=prefixes, target_dir=target_dir)
+    refuse_unshipped(plan)
     run_held(list(plan.cmd), plan.env, held)
     lib = SHIPPED_TARGET / case.id / plan.lib.name
     lib.parent.mkdir(parents=True, exist_ok=True)
@@ -3306,9 +3345,6 @@ class SizeRun:
     ref: Reference | None
     seconds: int
     held: tuple[tuple[str, str], ...]
-    # The findings and notes of the case built by the ship rule (`ship_equivalence`), when it is.
-    ship_findings: tuple[str, ...] = ()
-    ship_notes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -3321,69 +3357,16 @@ class StatementRun:
     held: tuple[tuple[str, str], ...]
 
 
-def loaded_sections(data: bytes) -> dict[str, tuple[bool, int, str]]:
-    """Each section of an ELF file a loader maps (SHF_ALLOC), by name: whether it is code
-    (SHF_EXECINSTR), its size and the SHA-256 of its bytes."""
-    return {s.name: (bool(s.flags & elf_facts.SHF_EXECINSTR), s.size,
-                     hashlib.sha256(elf_facts.section_bytes(data, s)).hexdigest())
-            for s in elf_facts.sections(data) if s.flags & elf_facts.SHF_ALLOC}
-
-
-def ship_section_findings(case_id: str, measured: Mapping[str, tuple[bool, int, str]],
-                          shipped: Mapping[str, tuple[bool, int, str]]) -> tuple[list[str], list[str]]:
-    """The findings and notes of a case built without the ship rule (`measured`, what the gates
-    read) and with it (`shipped`), each `loaded_sections`: a code section that is not the same
-    bytes in both, or is in one alone, is a finding, since the measured library would not be the one
-    that ships; another loaded section that differs is a note, naming its sizes."""
-    findings: list[str] = []
-    notes: list[str] = []
-    for name in sorted(set(measured) | set(shipped)):
-        was, now = measured.get(name), shipped.get(name)
-        if was == now:
-            continue
-        code = (was or now)[0]
-        if code:
-            findings.append(f"{case_id}: the code section {name} built by the ship rule is not the measured "
-                            f"build's ({was[1] if was else 'absent'} -> {now[1] if now else 'absent'} bytes): "
-                            "the library the gates read is not the one that ships")
-        else:
-            notes.append(f"{case_id}: by the ship rule {name} is {now[1] if now else 'absent'} bytes, "
-                         f"{was[1] if was else 'absent'} measured"
-                         + (" (same size, other bytes)" if was and now and was[1] == now[1] else ""))
-    return findings, notes
-
-
-def ship_equivalence(case: Case, env: Mapping[str, str], prefixes: build_normalization.Prefixes,
-                     limits: Mapping[str, str], held: list[tuple[str, str]]) -> tuple[list[str], list[str]]:
-    """Build `case` a second time by the ship rule, in a target directory of its own, take its debug
-    information off as the measured build's is, and compare the two (`ship_section_findings`)."""
-    target = CASE_TARGETS / f"{case.id}-ship"
-    plan = case_build(case, env, limits=limits, prefixes=prefixes, target_dir=target)
-    # After the gate's own maps, so each source file's entry is the one that applies.
-    run_env = with_rustflags(dict(plan.env), [f"@{ship_args(artifact_package(case.package))}"])
-    run_held(list(plan.cmd), run_env, held)
-    shipped = SHIPPED_TARGET / f"{case.id}-ship" / plan.lib.name
-    shipped.parent.mkdir(parents=True, exist_ok=True)
-    wz_package.strip_debug(plan.lib, shipped, None, strip_tool())
-    measured = SHIPPED_TARGET / case.id / case.lib
-    return ship_section_findings(case.id, loaded_sections(measured.read_bytes()),
-                                 loaded_sections(shipped.read_bytes()))
-
-
 def run_case(case: Case, env: Mapping[str, str], prefixes: build_normalization.Prefixes,
              limits: Mapping[str, str], jobs: int) -> SizeRun:
     """Build a size case and its zenoh-pico reference with `jobs` compilers at once each, their
-    output held, and, for a case of `SHIP_EQUIVALENCE_CASES`, the case by the ship rule. Its seconds
-    are read while the run's other builds run beside it."""
+    output held. Its seconds are read while the run's other builds run beside it."""
     started = time.monotonic()
     held: list[tuple[str, str]] = []
     jobs_env = {**env, "CARGO_BUILD_JOBS": str(jobs)}
     got = build(case, jobs_env, prefixes, limits, held)
     ref = case_reference(case, got, env, prefixes, jobs)
-    ship = (ship_equivalence(case, jobs_env, prefixes, limits, held)
-            if case.id in SHIP_EQUIVALENCE_CASES else ([], []))
-    return SizeRun(got, ref, round(time.monotonic() - started), tuple(held),
-                   tuple(ship[0]), tuple(ship[1]))
+    return SizeRun(got, ref, round(time.monotonic() - started), tuple(held))
 
 
 def run_statement(case: StatementCase, env: Mapping[str, str], jobs: int) -> StatementRun:
@@ -3533,9 +3516,7 @@ def cmd_check(measure_only: bool, only: list[str], shard: tuple[int, int] | None
             print(f"  capability-cost: {case.id}: {run.seconds}s")
             # In either mode: a figure read from a library that holds a path is no figure, so it is
             # neither graded against a ceiling row nor printed as one.
-            own = purity_findings(case.id, got.leaked) + link_findings(case.id, got) + list(run.ship_findings)
-            for note in run.ship_notes:
-                print(f"  capability-cost: {note}")
+            own = purity_findings(case.id, got.leaked) + link_findings(case.id, got)
             for finding in own + ref_findings:
                 print(f"  capability-cost FAIL: {finding}", file=sys.stderr)
                 rc = 1
@@ -3887,20 +3868,6 @@ def cmd_selftest() -> int:
         unknown_key = str(e)
     expect("a key this gate does not pass on is refused by its name and its table's",
            "`runner`" in unknown_key and win in unknown_key)
-    same = {".text": (True, 100, "a"), ".rodata": (False, 40, "b"), ".data": (False, 8, "c")}
-    expect("a case built by the ship rule with the measured build's sections is no finding and no note",
-           ship_section_findings("t", same, dict(same)) == ([], []))
-    moved_data = {**same, ".rodata": (False, 36, "d"), ".data": (False, 8, "e")}
-    found, noted = ship_section_findings("t", same, moved_data)
-    expect("other bytes in a loaded section that is no code are notes naming the sizes, no finding",
-           found == [] and len(noted) == 2 and ".rodata is 36 bytes, 40 measured" in noted[1]
-           and "same size, other bytes" in noted[0])
-    found, _ = ship_section_findings("t", same, {**same, ".text": (True, 100, "z"), ".init": (True, 4, "i")})
-    expect("a code section of other bytes, or in one build alone, is a finding each",
-           len(found) == 2 and any(".init" in f and "absent -> 4" in f for f in found)
-           and any(".text" in f for f in found))
-    expect("the case built a second time by the ship rule is a case of the table, of a C library",
-           set(SHIP_EQUIVALENCE_CASES) <= {case.id for case in CASES if case.package in ARTIFACT_OF_PACKAGE})
     expect("a profile a configuration defines is read past, as cargo reads it from the file named",
            read_config_tables('[profile.p]\ninherits = "release"\n[profile.p.package.x]\nopt-level = "s"\n'
                               f'[target.{win}]\nlinker = "rust-lld"\n')
@@ -4046,32 +4013,68 @@ def cmd_selftest() -> int:
            link_args(GATE_RUSTFLAGS) == [GNU_LD] and "linker=cc" in GATE_RUSTFLAGS)
     # The plan of a case's build, which the performance matrix builds its arm W by.
     here = build_normalization.Prefixes(str(ROOT), str(TARGET.parents[1]), "/opt/cargo")
-    plain = case_build(Case("t", "wz-capi-pico", "libt.so", "a,b", 1), {}, limits={},
-                       prefixes=here)
+    lib_rs = build_normalization.ship_name("wz-capi-pico-lib:src/lib.rs")
+    selftest_ship = ShipRule(SHIP_ARGS_DIR / "selftest.args",
+                             ((str(CASE_TARGETS / "t"), build_normalization.ship_role_token("target")),
+                              (str(CRATES), build_normalization.ship_role_token("workspace")),
+                              (str(CRATES / "wz-capi-pico-lib" / "src" / "lib.rs"), lib_rs)))
+    # The plan of a run, with a ship rule of its own: reading a real one runs cargo metadata.
+    built = functools.partial(case_build, ship=selftest_ship)
+
+    plain = built(Case("t", "wz-capi-pico", "libt.so", "a,b", 1), {}, "x86_64-unknown-linux-gnu",
+                  limits={}, prefixes=here)
     stands = f"{CASE_TARGETS / 't'}={build_normalization.WORKSPACE_TO}/crates/target"
-    expect("a case of no configuration file is built for the default target, by the gate's linker, "
+    expect("a case of no configuration file is built for the target named, by the gate's linker, "
            "in its own target directory read as the shared one",
            plain.cmd[:6] == ("cargo", "build", "--profile", SHIP_PROFILE, "-p", "wz-capi-pico-lib")
            and plain.cmd[-3:] == ("--no-default-features", "--features", "abi/a,abi/b")
            and plain.cmd[plain.cmd.index("--target-dir") + 1] == str(CASE_TARGETS / "t")
-           and "--target" not in plain.cmd
-           and plain.lib == CASE_TARGETS / "t" / SHIP_PROFILE / "libt.so"
+           and plain.lib == CASE_TARGETS / "t" / "x86_64-unknown-linux-gnu" / SHIP_PROFILE / "libt.so"
            and plain.link_args == (GNU_LD,)
            and plain.env == {build_normalization.ENCODED_RUSTFLAGS:
-                             "\x1f".join([f"--remap-path-prefix={stands}", *GATE_RUSTFLAGS]),
+                             "\x1f".join([f"--remap-path-prefix={stands}", *GATE_RUSTFLAGS,
+                                         f"@{selftest_ship.args}"]),
                              "CFLAGS": f"-ffile-prefix-map={stands}",
                              "CXXFLAGS": f"-ffile-prefix-map={stands}",
                              **wz_package.ship_debug_env(SHIP_PROFILE)})
+    shipped_cmd = capi_library_build.cargo_command(CRATES / "Cargo.toml", "wz-capi-pico-lib",
+                                                   "x86_64-unknown-linux-gnu", [], [])
+    expect("a case names its target as the shipped library's build names it, the host's own too, "
+           "so its library is under the target's directory as the shipped one is",
+           [plain.cmd[i:i + 2] for i, word in enumerate(plain.cmd) if word == "--target"]
+           == [tuple(capi_library_build.target_args("x86_64-unknown-linux-gnu"))]
+           == [tuple(shipped_cmd[i:i + 2]) for i, word in enumerate(shipped_cmd) if word == "--target"]
+           and plain.lib.parent.parent.name == "x86_64-unknown-linux-gnu")
+    expect("a case is built by the ship rule, its argument file read after every other flag",
+           plain.ship == selftest_ship
+           and plain.env[build_normalization.ENCODED_RUSTFLAGS].split("\x1f")[-1] == f"@{selftest_ship.args}"
+           and not any("@" in arg for arg in plain.link_args))
+    unshipped = CaseBuild(plain.cmd, {**plain.env, build_normalization.ENCODED_RUSTFLAGS: "\x1f".join(
+        plain.env[build_normalization.ENCODED_RUSTFLAGS].split("\x1f")[:-1])}, plain.lib, plain.link_args,
+        plain.ship, plain.names)
+    try:
+        refuse_unshipped(plain)
+        refuse_unshipped(unshipped)
+        expect("a build whose compiler does not read the ship rule last is refused", False)
+    except RuntimeError as e:
+        expect("a build whose compiler does not read the ship rule last is refused, naming the rule's file",
+               str(selftest_ship.args) in str(e))
+    expect("a case's line tables read back through its ship rule as its build's paths under the gate's "
+           "rule, its own target directory as the shared one",
+           plain.names.source(lib_rs)
+           == f"{build_normalization.WORKSPACE_TO}/crates/wz-capi-pico-lib/src/lib.rs"
+           and plain.names.source("_target/ship/build/x/out/g.rs")
+           == f"{build_normalization.WORKSPACE_TO}/crates/target/ship/build/x/out/g.rs")
     # A case that reads its features from a profile is planned only where the profile resolves
     # (the pinned Kconfig interpreter); its directory is its own all the same.
     planned_here = [c for c in CASES
                     if c.features_from is None or wz_config.kconfiglib_module() is not None]
     expect("two cases build in two target directories, and their libraries are apart",
            len({case_target(c) for c in CASES}) == len(CASES)
-           and len({case_build(c, {}, "x86_64-unknown-linux-gnu", linux_gnu, limits={},
+           and len({built(c, {}, "x86_64-unknown-linux-gnu", linux_gnu, limits={},
                                prefixes=here).lib for c in planned_here}) == len(planned_here))
-    stepped = case_build(Case("t+c", "wz-capi-pico", "libt.so", "a,b,c", 1), {}, limits={},
-                         prefixes=here, target_dir=CASE_TARGETS / "t")
+    stepped = built(Case("t+c", "wz-capi-pico", "libt.so", "a,b,c", 1), {}, "x86_64-unknown-linux-gnu",
+                    limits={}, prefixes=here, target_dir=CASE_TARGETS / "t")
     expect("a build given another case's directory is made there and read as that case's build is",
            stepped.cmd[stepped.cmd.index("--target-dir") + 1] == str(CASE_TARGETS / "t")
            and stepped.cmd[-1] == "abi/a,abi/b,abi/c"
@@ -4097,10 +4100,11 @@ def cmd_selftest() -> int:
            == [["--target-dir", str(STATEMENT_TARGET / s.id)] for s in STATEMENT_CASES]
            and len({statement_target(s) for s in STATEMENT_CASES}) == len(STATEMENT_CASES))
     expect("a case of the crate's default features names none",
-           "--features" not in case_build(Case("t", "p", "l", None, 1), {}).cmd
-           and "--no-default-features" not in case_build(Case("t", "p", "l", None, 1), {}).cmd)
+           "--features" not in built(Case("t", "p", "l", None, 1), {}, "x86_64-unknown-linux-gnu").cmd
+           and "--no-default-features"
+           not in built(Case("t", "p", "l", None, 1), {}, "x86_64-unknown-linux-gnu").cmd)
     shell = {"WZ_LIMIT_MAX_KEYEXPR_BYTES": "999", "WZ_POLICY_SN_RESOLUTION": "bits-8", "PATH": "/p"}
-    under = case_build(Case("t", "wz-capi-pico", "libt.so", "a", 1), shell,
+    under = built(Case("t", "wz-capi-pico", "libt.so", "a", 1), shell, "x86_64-unknown-linux-gnu",
                        limits={"WZ_LIMIT_MAX_SUBSCRIPTIONS": "4"})
     expect("a case is built under the limits of its build and none the shell exported, and its "
            "plan names them",
@@ -4111,10 +4115,11 @@ def cmd_selftest() -> int:
     expect("a package that is no ABI's library has no preset, and a statement case's limits are "
            "its own",
            case_limits(Case("t", "p", "l", None, 1)) == {}
-           and case_build(Case("t", "p", "l", None, 1), shell).limits == ()
-           and "WZ_LIMIT_MAX_KEYEXPR_BYTES" not in case_build(Case("t", "p", "l", None, 1), shell).env
+           and built(Case("t", "p", "l", None, 1), shell, "x86_64-unknown-linux-gnu").limits == ()
+           and "WZ_LIMIT_MAX_KEYEXPR_BYTES"
+           not in built(Case("t", "p", "l", None, 1), shell, "x86_64-unknown-linux-gnu").env
            and all(case_limits(s) == dict(s.env) for s in STATEMENT_CASES))
-    bare_build = case_build(by_case["pico-client-coop-nostd"], {}, "x86_64-unknown-linux-gnu",
+    bare_build = built(by_case["pico-client-coop-nostd"], {}, "x86_64-unknown-linux-gnu",
                             linux_gnu, limits={})
     expect("a case of configuration files is built for the target named, their flags the library's",
            bare_build.cmd[bare_build.cmd.index("--target") + 1] == "x86_64-unknown-linux-gnu"
@@ -4133,7 +4138,7 @@ def cmd_selftest() -> int:
            and RUN_TEXT_LINK in bare_build.link_args
            and not any(RUN_TEXT_SCRIPT in arg for arg in reference_build(bare_build.link_args)[0])
            and discards_unwind_tables(reference_build(bare_build.link_args)[0]))
-    win_build = case_build(by_case["pico-client-coop-nostd"],
+    win_build = built(by_case["pico-client-coop-nostd"],
                            {target_linker_env(win): "link.exe"}, win, windows_msvc, limits={})
     expect("a case built for a target its file names a linker for is linked by it, over the caller's",
            win_build.env[target_linker_env(win)] == "rust-lld"
@@ -4145,7 +4150,7 @@ def cmd_selftest() -> int:
            not in win_build.env[build_normalization.ENCODED_RUSTFLAGS].split("\x1f"))
     gnu_linker = target_linker_env("x86_64-unknown-linux-gnu")
     expect("a caller's linker for a target no file names one for is left as cargo would leave it",
-           case_build(by_case["pico-client-coop-nostd"], {gnu_linker: "clang"},
+           built(by_case["pico-client-coop-nostd"], {gnu_linker: "clang"},
                       "x86_64-unknown-linux-gnu", linux_gnu, limits={}).env[gnu_linker] == "clang")
     expect("a case is built with its line tables by its own profile's variable, and no flag",
            bare_build.env["CARGO_PROFILE_CAPI_NOSTD_DEBUG"] == wz_package.SHIP_DEBUG
@@ -4426,9 +4431,9 @@ def cmd_selftest() -> int:
             pico_windows_package.resolve_profile(
                 wz_config.load_decl(), pico_windows_package.LIKE_PROFILE)["features"],
             wz_config.manifest_features(wz_config.MANIFESTS["pico"]))
-        twin_build = case_build(twin, {}, "x86_64-unknown-linux-gnu", linux_gnu, limits={},
+        twin_build = built(twin, {}, "x86_64-unknown-linux-gnu", linux_gnu, limits={},
                                 prefixes=here)
-        release_build = case_build(release, {}, "x86_64-unknown-linux-gnu", linux_gnu, limits={},
+        release_build = built(release, {}, "x86_64-unknown-linux-gnu", linux_gnu, limits={},
                                    prefixes=here)
         expect("the twin is built with the features the Windows lane builds its library with, "
                "and linked as the release client is, in a directory of its own",
@@ -4496,7 +4501,7 @@ def cmd_selftest() -> int:
         expect("a pico size case is built under its ABI's own preset, the pico bounds among them",
                preset_limits == dict(line.partition("=")[::2] for line in shipped)
                and any(name.startswith("WZ_LIMIT_") for name in preset_limits)
-               and all(case_build(nostd_case, {}, "x86_64-unknown-linux-gnu", linux_gnu).env.get(k) == v
+               and all(built(nostd_case, {}, "x86_64-unknown-linux-gnu", linux_gnu).env.get(k) == v
                        for k, v in preset_limits.items()))
     # The statement cases: each states something the defaults do not, through names the build
     # script reads, and the grader tells their pass from each way of failing.
@@ -4903,7 +4908,7 @@ def cmd_selftest() -> int:
            bool(committed_one_body) and set(committed_one_body) <= set(by_case))
     expect("the one-body table reads each case's library where its build leaves it",
            all(case_lib(c, "x86_64-unknown-linux-gnu")
-               == case_build(c, {}, "x86_64-unknown-linux-gnu", linux_gnu, limits={},
+               == built(c, {}, "x86_64-unknown-linux-gnu", linux_gnu, limits={},
                              prefixes=here).lib for c in planned_here))
     print(f"  capability-cost selftest: {ok}/{ok + bad} arm(s) pass")
     return 0 if bad == 0 else 1

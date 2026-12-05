@@ -202,6 +202,7 @@ def build_text(case: cost.Case, env: Mapping[str, str], prefixes: object, vector
     """Build `case` under `limits` in its own directory for `vector` and read its text by key."""
     target = cost.case_target(case).parent / f"{case.id}-capacity-{vector}"
     plan = cost.case_build(case, env, limits=limits, prefixes=prefixes, target_dir=target)
+    cost.refuse_unshipped(plan)
     cost.run_held(list(plan.cmd), plan.env, None)
     out = subprocess.run(["nm", "-S", "-C", "--defined-only", str(plan.lib)],
                          capture_output=True, text=True, check=True).stdout

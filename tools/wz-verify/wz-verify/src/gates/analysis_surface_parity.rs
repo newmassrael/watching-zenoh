@@ -1231,7 +1231,9 @@ pub const NO_REACH_PATH: &[(u32, &str)] = &[
         concat!(
             "OUT OF SURFACE, and reached elsewhere in this tree rather than nowhere. What ",
             "feeds it is configuration EMISSION -- ",
-            "`crates/wz-runtime-tokio/src/zenoh_config.rs` -- which neither of these two ",
+            "`",
+            crate::pylib::config_reader_source::zenoh_config_rs!(),
+            "` -- which neither of these two ",
             "surfaces reads or writes; they take capture bytes and hand back documents. Its ",
             "own instrument is `scripts/lib/deepenable_audit.py`, and answering for it here ",
             "would put one fact under two labels. R2210 (item 564) made the clause after the ",
@@ -2101,7 +2103,7 @@ mod tests {
         assert!(claims.contains(&(
             "NO_REACH_PATH",
             "2".to_string(),
-            "crates/wz-runtime-tokio/src/zenoh_config.rs".to_string()
+            crate::pylib::config_reader_source::ZENOH_CONFIG_RS.to_string()
         )));
         assert!(claims.iter().all(|(table, _, _)| [
             "NO_REACH_PATH",

@@ -55,7 +55,7 @@ use crate::persistent_map::{PersistentMap, PersistentSet};
 const ANY_CHUNKS: &str = "**";
 
 /// A persistent index of members of type `M` by keyexpr. See the module documentation.
-pub(crate) struct KeyexprIndex<M> {
+pub struct KeyexprIndex<M> {
     root: IndexNode<M>,
     len: usize,
     /// The nodes a removal left with no member and no child, kept for a member that comes back
@@ -178,7 +178,7 @@ impl<M: Hash + Eq + Clone> IndexNode<M> {
 
 impl<M> KeyexprIndex<M> {
     /// An empty index.
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             root: IndexNode::default(),
             len: 0,
@@ -187,21 +187,20 @@ impl<M> KeyexprIndex<M> {
     }
 
     /// How many members the index holds: what the tests compare with the stores that index.
-    #[cfg(test)]
-    pub(crate) fn len(&self) -> usize {
+    pub fn len(&self) -> usize {
         self.len
     }
 
     /// Whether the index holds no member: one read, which is how a store that holds no future
     /// interest answers a declaration without walking anything.
-    pub(crate) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.len == 0
     }
 
     /// Every member stored under a keyexpr that may intersect `keyexpr`, each once, and possibly
     /// some whose keyexpr does not: the caller refines each with the exact matcher (see the module
     /// documentation).
-    pub(crate) fn intersecting(&self, keyexpr: &str) -> Vec<&M> {
+    pub fn intersecting(&self, keyexpr: &str) -> Vec<&M> {
         // An empty index answers without splitting the query or walking a node.
         if self.len == 0 {
             return Vec::new();
@@ -213,7 +212,7 @@ impl<M> KeyexprIndex<M> {
     /// walk stopped, once it has found more: for a caller that has a cheaper way to the answer
     /// past that many, a scan of every member it holds elsewhere. A walk visits states, a set of
     /// them kept, and costs more a member found than a scan costs a member tried.
-    pub(crate) fn intersecting_within(&self, keyexpr: &str, most: usize) -> Option<Vec<&M>> {
+    pub fn intersecting_within(&self, keyexpr: &str, most: usize) -> Option<Vec<&M>> {
         if self.len == 0 {
             return Some(Vec::new());
         }
@@ -242,8 +241,7 @@ impl<M> KeyexprIndex<M> {
 impl<M: Hash + Eq> KeyexprIndex<M> {
     /// Whether `member` is stored under `keyexpr`. The tests' view of the index: since an
     /// insertion walks its path once and a removal reads through `holds_at`, no write asks it.
-    #[cfg(test)]
-    pub(crate) fn contains(&self, keyexpr: &str, member: &M) -> bool {
+    pub fn contains(&self, keyexpr: &str, member: &M) -> bool {
         self.holds_at(keyexpr.split('/'), member)
     }
 
@@ -263,7 +261,7 @@ impl<M: Hash + Eq> KeyexprIndex<M> {
 impl<M: Hash + Eq + Clone> KeyexprIndex<M> {
     /// Store `member` under `keyexpr`, saying whether it was not there: one walk of the chunks
     /// finds or makes the path (see the module documentation).
-    pub(crate) fn insert(&mut self, keyexpr: &str, member: M) -> bool {
+    pub fn insert(&mut self, keyexpr: &str, member: M) -> bool {
         let mut node = &mut self.root;
         // An empty leaf the path passes through or ends at takes a child or the member, and is
         // empty no more. A path holds at most one, as an empty leaf has no child to go on to.
@@ -301,7 +299,7 @@ impl<M: Hash + Eq + Clone> KeyexprIndex<M> {
     /// writes nothing. The keyexpr is split once, for the read and the removal. The node it leaves
     /// empty is kept, and swept with the others past [`dead_bound`] (see the module
     /// documentation).
-    pub(crate) fn remove(&mut self, keyexpr: &str, member: &M) -> bool {
+    pub fn remove(&mut self, keyexpr: &str, member: &M) -> bool {
         let chunks: Vec<&str> = keyexpr.split('/').collect();
         if !self.holds_at(chunks.iter().copied(), member) {
             return false;

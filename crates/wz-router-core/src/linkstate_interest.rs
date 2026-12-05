@@ -194,8 +194,8 @@ impl<V> LinkstatepeerInterest<V> {
     /// The total number of `(keyexpr, source-peer)` registrations across every
     /// key — the cardinality of [`entries`](Self::entries) WITHOUT its owned
     /// clone. The router forwarder's readiness witnesses
-    /// ([`mesh_subs_seen`](crate::router_forward::RouterForwarder::mesh_subs_seen)
-    /// / [`queryables_seen`](crate::router_forward::RouterForwarder::queryables_seen))
+    /// (`RouterForwarder::mesh_subs_seen` / `RouterForwarder::queryables_seen` of the tokio
+    /// engine's router)
     /// need only "how many declarations do I hold", not the declarations
     /// themselves, so they sum the per-key source counts directly instead of
     /// materialising (and immediately discarding via `.len()`) an owned
@@ -243,12 +243,7 @@ impl<V> LinkstatepeerInterest<V> {
     /// select consumes them under the same table borrow.
     ///
     /// Read by the region-hat forwarder only, so it exists with `routing-router-hat`.
-    #[cfg(feature = "routing-router-hat")]
-    pub(crate) fn matching_entries(
-        &self,
-        target: &str,
-        exclude: Option<&Zid>,
-    ) -> Vec<(&str, Zid, &V)> {
+    pub fn matching_entries(&self, target: &str, exclude: Option<&Zid>) -> Vec<(&str, Zid, &V)> {
         self.entries_matching(Some(target), exclude)
     }
 
@@ -271,8 +266,7 @@ impl<V> LinkstatepeerInterest<V> {
     /// at both of its liveliness sites), so this is reachable only from a peer
     /// that builds the message itself -- but wz is a drop-in for the node that
     /// ANSWERS, and upstream answers it.
-    #[cfg(feature = "routing-router-hat")]
-    pub(crate) fn unrestricted_entries(&self, exclude: Option<&Zid>) -> Vec<(&str, Zid, &V)> {
+    pub fn unrestricted_entries(&self, exclude: Option<&Zid>) -> Vec<(&str, Zid, &V)> {
         self.entries_matching(None, exclude)
     }
 
@@ -281,7 +275,6 @@ impl<V> LinkstatepeerInterest<V> {
     /// MATCHES-EVERYTHING, not a matches-nothing, and keeping the two arms in one
     /// function is what stops the unrestricted case drifting into a second,
     /// disagreeing definition of what a match is.
-    #[cfg(feature = "routing-router-hat")]
     fn entries_matching(
         &self,
         target: Option<&str>,
@@ -467,7 +460,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "routing-router-hat")]
     #[test]
     fn matching_entries_yields_the_per_peer_value_for_best_matching() {
         // The value-bearing accessor BestMatching reads (atom 3): each matching

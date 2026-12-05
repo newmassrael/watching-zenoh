@@ -204,7 +204,15 @@ fn joins_an_end_handed_out_on_another_thread(join: fn(&super::Engine, *const cor
         .cast_mut()
         .cast::<core::ffi::c_void>();
     // SAFETY: the owner stands for the process, and neither function holds a lock the engine does.
-    let callback = unsafe { ReplyCallback::of_owner(owner_reply, owner, 1, slow_end) };
+    let callback = unsafe {
+        ReplyCallback::of_owner(
+            owner_reply,
+            owner,
+            wz_capi_port::GetsOwner::of_place(owner),
+            1,
+            slow_end,
+        )
+    };
     let mut opts = remote_get();
     opts.timeout_ms = 20;
     let issued = engine.get(
@@ -263,7 +271,7 @@ fn joins_an_end_handed_out_on_another_thread(join: fn(&super::Engine, *const cor
 #[test]
 fn a_cancellation_of_an_owners_gets_waits_for_an_end_handed_out_on_another_thread() {
     joins_an_end_handed_out_on_another_thread(|engine, owner| {
-        SessionEngine::cancel_gets_of(engine, owner, true)
+        SessionEngine::cancel_gets_of(engine, wz_capi_port::GetsOwner::of_place(owner), true)
     });
 }
 
@@ -292,7 +300,7 @@ unsafe fn joins_inside(owner: *mut core::ffi::c_void, _tag: u64) {
     // SAFETY: as above.
     let engine = unsafe { &*inside.engine.load(Ordering::SeqCst) };
     engine.join_let_gos();
-    SessionEngine::cancel_gets_of(engine, owner.cast_const(), true);
+    SessionEngine::cancel_gets_of(engine, wz_capi_port::GetsOwner::of_place(owner), true);
     inside.joined.store(true, Ordering::SeqCst);
 }
 
@@ -319,7 +327,15 @@ fn a_join_made_inside_a_gets_end_returns_at_once() {
         .cast_mut()
         .cast::<core::ffi::c_void>();
     // SAFETY: the owner stands for the process, and the end reaches the engine, which outlives it.
-    let callback = unsafe { ReplyCallback::of_owner(owner_reply, owner, 1, joins_inside) };
+    let callback = unsafe {
+        ReplyCallback::of_owner(
+            owner_reply,
+            owner,
+            wz_capi_port::GetsOwner::of_place(owner),
+            1,
+            joins_inside,
+        )
+    };
     let mut opts = remote_get();
     opts.timeout_ms = 20;
     let issued = engine.get(

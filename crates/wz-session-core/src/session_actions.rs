@@ -5481,7 +5481,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         sends.after_queued(
             |deferred| self.send_deferred(deferred),
             || {
-                self.dispatch_network_message_in::<true>(
+                self.dispatch_network_message_in(
+                    false,
                     DispatchStage::Fresh,
                     conduit,
                     qos,
@@ -5533,7 +5534,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             count,
             body,
         } = deferred;
-        let _ = self.dispatch_network_message_in::<true>(
+        let _ = self.dispatch_network_message_in(
+            false,
             DispatchStage::Fresh,
             conduit,
             qos,
@@ -10517,11 +10519,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
-    /// [`Self::dispatch_network_message_in`] for a send at `stage`. Inlined, so a caller that
-    /// names its stage, as every caller does, links only the body for that stage: a send of its
-    /// own (`Fresh`) is the body with every other stage's question answered when it is
-    /// compiled, and a build none of whose senders probes, reserves or schedules carries no code
-    /// for those stages.
+    /// [`Self::dispatch_network_message_in`] for a send at `stage`, a send of the caller's own
+    /// (`Fresh`) the one that may be deferred. Every stage is sent by the one body, handed
+    /// whether the send may be deferred as a value: a body for each answer differed in nothing
+    /// else, and a build that sends at every stage carried both.
     #[cfg(any(
         feature = "codec-push",
         feature = "codec-request",
@@ -10564,25 +10565,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 );
             }
         }
-        if stage == DispatchStage::Fresh {
-            self.dispatch_network_message_in::<false>(
-                stage,
-                conduit,
-                qos,
-                worst_case_payload,
-                count,
-                encode_body,
-            )
-        } else {
-            self.dispatch_network_message_in::<true>(
-                stage,
-                conduit,
-                qos,
-                worst_case_payload,
-                count,
-                encode_body,
-            )
-        }
+        self.dispatch_network_message_in(
+            stage == DispatchStage::Fresh,
+            stage,
+            conduit,
+            qos,
+            worst_case_payload,
+            count,
+            encode_body,
+        )
     }
 
     /// [`Self::dispatch_network_message_at`] for a send of the caller's own on a session whose
@@ -10618,7 +10609,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         } else {
             DispatchStage::Spent
         };
-        match self.dispatch_network_message_in::<true>(
+        match self.dispatch_network_message_in(
+            false,
             stage,
             conduit,
             qos,
@@ -10631,7 +10623,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 Err(SendWireError::NoRoom)
             }
             #[cfg(feature = "transport-fragmentation")]
-            Ok(Dispatched::Chain) => self.dispatch_network_message_in::<false>(
+            Ok(Dispatched::Chain) => self.dispatch_network_message_in(
+                true,
                 DispatchStage::Fresh,
                 conduit,
                 qos,
@@ -10696,8 +10689,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     // host build, eight copies; 1.3 KB on the slot profile, three), differing in nothing but the
     // call that writes the message. The stack bound follows the call through the pointer by the
     // rule of `stack_call_contracts.json` that claims its site.
-    fn dispatch_network_message_in<const STAGED: bool>(
+    fn dispatch_network_message_in(
         &self,
+        // Whether a send of the caller's own may still be deferred (`Self::dispatch_deferrable`):
+        // never at a stage that continues a send which passed here already, nor for the send a
+        // deferral let through. Only a `Fresh` send is handed `true`.
+        deferrable: bool,
         stage: DispatchStage,
         conduit: Conduit,
         // R2923 — the message's congestion control, off its own ext_qos:
@@ -10717,17 +10714,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // send that passed here already (a block-first job, a send under room its sender
         // reserved) or is a probe, which waits for nothing.
         #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
-        if !STAGED && self.deferred_sends.engaged() {
+        if deferrable && self.deferred_sends.engaged() {
             return self.dispatch_deferrable(conduit, qos, worst_case_payload, _count, encode_body);
         }
+        #[cfg(not(all(feature = "alloc", not(feature = "tx-lend-only"))))]
+        let _ = deferrable;
         // Nothing of a lend-only build reads it: every frame asks for the batch budget.
         #[cfg(feature = "tx-lend-only")]
         let SizeHint = worst_case_payload;
         let Conduit {
             priority, reliable, ..
         } = conduit;
-        // A send of its caller's own: every other stage's question is answered here.
-        let stage = if STAGED { stage } else { DispatchStage::Fresh };
         // R2371 (`transport-stats`) — the NETWORK-message counters. Charged in
         // this function and not at `emit_on_link` because one wire write
         // carries a whole batch of these: the wire seam counts transport

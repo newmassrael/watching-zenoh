@@ -2727,14 +2727,14 @@ fn a_matching_listener_keeps_no_place_beside_its_row() {
     assert_eq!(plan.tables().matching_listeners, rows);
 }
 
-/// The ABI's places of declaration watches are as many as `MAX_DECL_WATCHES` admits in a build
-/// with the watch, and none without it. Turned red by places counted by another limit, or laid
-/// out in a build that has no watch to hold.
-// The places are laid out where the arena holds them; on use each is counted by
-// `EntityPlaces::counted` (`arena::tests`).
+/// A declaration watch keeps no place of the ABI's, its handle being its engine and its row,
+/// which holds its callback: an ABI that names a place for the kind is laid out none, while the
+/// build with the watch keeps as many rows of the kind as `MAX_DECL_WATCHES` admits, and a build
+/// without it none. Turned red by places laid out for the kind, or rows no longer counted by its
+/// limit.
 #[cfg(not(wz_on_use))]
 #[test]
-fn the_places_of_declaration_watches_are_counted_by_their_limit() {
+fn a_declaration_watch_keeps_no_place_beside_its_row() {
     use crate::arena::{EntityKind, HeldPlaces};
     let place = core::alloc::Layout::new::<u64>();
     let held = HeldPlaces::default().with_entity(EntityKind::DeclWatch, place);
@@ -2743,20 +2743,44 @@ fn the_places_of_declaration_watches_are_counted_by_their_limit() {
     plan.holding(&held)
         .expect("the build's limits lay the places out");
     let rows = plan.entities().of_kind(EntityKind::DeclWatch);
-    let laid = plan
-        .rows()
-        .find(|row| row.part() == "declaration watch places")
-        .map(|row| (row.basis(), row.count));
+    assert!(
+        plan.rows()
+            .all(|row| row.basis() != "MAX_DECL_WATCHES" || !row.part().contains("place")),
+        "no place is laid out for a declaration watch"
+    );
     if cfg!(any(
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
     )) {
         assert!(rows > 0, "the build's limits admit declaration watches");
-        assert_eq!(laid, Some(("MAX_DECL_WATCHES", rows)));
     } else {
         assert_eq!(rows, 0, "a build without the watch holds none");
-        assert_eq!(laid, None, "and lays no place out for one");
     }
+}
+
+/// A querier keeps no place of the ABI's, its handle being its engine and its write filter, whose
+/// row keeps its key and its loan: an ABI that names a place for the kind is laid out none, while
+/// the session keeps as many rows of queriers as `MAX_QUERIERS` admits, each a write filter's.
+/// Turned red by places laid out for the kind (`EntityKind::keeps_place` or `place_parts`
+/// naming parts for it), or rows no longer counted by its limit.
+#[cfg(not(wz_on_use))]
+#[test]
+fn a_querier_keeps_no_place_beside_its_filters_row() {
+    use crate::arena::{EntityKind, HeldPlaces};
+    let place = core::alloc::Layout::new::<u64>();
+    let held = HeldPlaces::default().with_entity(EntityKind::Querier, place);
+    assert_eq!(held, HeldPlaces::default(), "the ABI names no place for it");
+    let mut plan = ArenaPlan::of(&client_config(), &SessionLimits::defaults())
+        .expect("the build's limits lay an arena out");
+    plan.holding(&held)
+        .expect("the build's limits lay the places out");
+    let rows = plan.entities().of_kind(EntityKind::Querier);
+    assert!(rows > 0, "the build's limits admit queriers");
+    assert!(
+        plan.rows()
+            .all(|row| row.basis() != "MAX_QUERIERS" || !row.part().contains("place")),
+        "no place is laid out for a querier"
+    );
 }
 
 /// The ABI's places of transport events listeners are as many as
@@ -3880,15 +3904,16 @@ fn a_groups_face_counts_every_members_aliases_in_the_pool() {
     );
 }
 
-/// The planes the session's state owns lie in the session's own memory, reached by its engine and
-/// its tasks through handles that count nothing: each in the place its plan laid out for it in the
+/// The planes the session's state owns (the queryables', the faces' watchers' and the declaration
+/// watches) lie in the session's own memory, reached by its engine and its tasks through handles
+/// that count nothing: each in the place its plan laid out for it in the
 /// arena where the open lays the plan out, and in its field of the state (`StatePlaces`) where it
 /// does not: the region, the head of the block the arena is the tail of, where the build fixes the
 /// session's shape, or the session's own state where its tables take their memory on use. Turned
 /// red by a plane made on the heap apart from that state, or by one placed anywhere but where its
 /// build puts it.
 #[test]
-#[cfg(any(feature = "queryable", feature = "connectivity"))]
+#[cfg(wz_state_planes)]
 fn a_sessions_planes_lie_in_its_own_arena() {
     each_seed(|seed| {
         let sim = Sim::new(seed);

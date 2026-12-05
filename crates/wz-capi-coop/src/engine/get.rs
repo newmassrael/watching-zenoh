@@ -38,7 +38,7 @@ pub(crate) struct GetShown {
     /// it is made, with no lock held.
     cancelled: AtomicBool,
     /// The engine's hold of the place of the column that owns the get
-    /// ([`ReplyCallback::owner`]), let go of with the row, after the callback, whose drop is the
+    /// ([`ReplyCallback::owned_context`]), let go of with the row, after the callback, whose drop is the
     /// get's end.
     #[cfg(feature = "advanced")]
     _hold: Option<wz_capi_port::column::ColumnHold>,
@@ -140,7 +140,7 @@ impl ReplyRow {
 
     /// Whether the get was asked for `owner` ([`ReplyCallback::of_owner`]): what a cancellation of
     /// that owner's gets retires.
-    pub(crate) fn owned_by(&self, owner: *const core::ffi::c_void) -> bool {
+    pub(crate) fn owned_by(&self, owner: wz_capi_port::GetsOwner) -> bool {
         self.sink.owner() == Some(owner)
     }
 }

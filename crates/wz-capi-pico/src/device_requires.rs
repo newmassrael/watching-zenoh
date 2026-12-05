@@ -84,7 +84,11 @@ fn refused(why: OpenRefused) -> Refused {
             "its document asks for the program's transport, and the \
              config is handed none"
         }
-        #[cfg(any(feature = "engine-tokio", feature = "tls-mbedtls"))]
+        #[cfg(any(
+            feature = "engine-tokio",
+            feature = "tls-mbedtls",
+            feature = "transport-link-tls"
+        ))]
         OpenRefused::TlsMaterial(_) => "a TLS key's material cannot be read",
         OpenRefused::Resolution(_) => "the build refuses a policy or limit it states",
         OpenRefused::NoOwnedAddress => crate::session::NO_OWNED_ADDRESS,

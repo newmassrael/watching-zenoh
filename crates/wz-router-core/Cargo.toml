@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# wz-router-core -- the router's tables, sans-I/O, over the session core's types: the stores a
+# router keeps its faces' declarations and interests in, the indexes and persistent maps they are
+# built on, and the tables a routed query and a propagated interest are answered back through. An
+# engine calls them; none of them reads a socket or runs a task. docs/design/tokio-engine-exit.md,
+# step T1 (b) and decision 2: the tables leave the tokio engine's crate, so the cooperative engine
+# can hold the router role over the same tables. No `std` and no dependency without
+# `routing-peer`: the face ids alone.
+
+[package]
+name = "wz-router-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "The router's tables, sans-I/O: the declaration and interest stores, their indexes and the return tables of routed queries and interests."
+publish = false
+
+[lib]
+name = "wz_router_core"
+path = "src/lib.rs"
+
+[features]
+# The tables of a routing node (a peer of the mesh or a router), as the tokio engine's
+# `routing-peer` names them: the stores keyed by face and by keyexpr, the link-state peers'
+# interest table over the topology graph's types, and the pending-query and pending-interest
+# return tables. They are written over `std`'s maps and clock today, so the feature brings `std`.
+routing-peer = ["dep:wz-routing-graph", "dep:wz-session-core", "wz-session-core/codec-declare"]
+
+[dependencies]
+# The link-state peers' ids and the versioned table the interest table is kept in.
+wz-routing-graph = { path = "../wz-routing-graph", optional = true }
+# The keyexpr matching, the queryable info and the request ids the tables hold.
+wz-session-core = { path = "../wz-session-core", optional = true }
+
+[lints]
+workspace = true

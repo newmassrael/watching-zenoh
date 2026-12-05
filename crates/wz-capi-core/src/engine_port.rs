@@ -515,16 +515,8 @@ impl SessionEngine for SharedSession {
         plane: wz_capi_port::DeclPlane,
         key: wz_capi_port::DeclWatchKey<'_>,
         sink: wz_capi_port::DeclWatchSink,
-    ) -> Result<wz_capi_port::DeclWatchId, Refusal> {
-        SharedSession::declare_decl_watch(self, plane, key, sink)
-    }
-
-    #[cfg(any(
-        feature = "remote-declaration-watch",
-        feature = "declarations-synced-event"
-    ))]
-    fn undeclare_decl_watch(&self, id: wz_capi_port::DeclWatchId) -> bool {
-        SharedSession::undeclare_decl_watch(self, id)
+    ) -> Result<EntityRow, Refusal> {
+        SharedSession::declare_decl_watch(self, plane, key, sink).map(EntityRow::of_decl_watch)
     }
 
     fn linkstate_regions(&self) -> Vec<(String, String)> {
@@ -611,6 +603,18 @@ impl SessionEngine for SharedSession {
     // The registry names its entities by their ids, which the rows it answers are. An entity no
     // list holds is one a close let go of, on a closed session.
     fn undeclare_entity(&self, row: EntityRow) -> wz_capi_port::Retraction {
+        if let Some(listener) = row.as_matching() {
+            let held = SharedSession::retract_matching_listener(self, listener, true);
+            return wz_capi_port::Retraction::found(held, || SharedSession::is_closed(self));
+        }
+        #[cfg(any(
+            feature = "remote-declaration-watch",
+            feature = "declarations-synced-event"
+        ))]
+        if let Some(watch) = row.as_decl_watch() {
+            let held = SharedSession::undeclare_decl_watch(self, watch, true);
+            return wz_capi_port::Retraction::found(held, || SharedSession::is_closed(self));
+        }
         let held = row
             .as_id()
             .is_some_and(|id| SharedSession::undeclare_entity(self, id));
@@ -621,6 +625,18 @@ impl SessionEngine for SharedSession {
     }
 
     fn undeclare_entity_detached(&self, row: EntityRow) {
+        if let Some(listener) = row.as_matching() {
+            SharedSession::retract_matching_listener(self, listener, false);
+            return;
+        }
+        #[cfg(any(
+            feature = "remote-declaration-watch",
+            feature = "declarations-synced-event"
+        ))]
+        if let Some(watch) = row.as_decl_watch() {
+            SharedSession::undeclare_decl_watch(self, watch, false);
+            return;
+        }
         if let Some(id) = row.as_id() {
             SharedSession::undeclare_entity_detached(self, id);
         }
@@ -711,8 +727,9 @@ impl SessionEngine for SharedSession {
         &self,
         filter: FilterId,
         sink: MatchingSink,
-    ) -> Result<MatchId, Refusal> {
+    ) -> Result<EntityRow, Refusal> {
         SharedSession::declare_filter_matching_listener(self, filter, sink)
+            .map(EntityRow::of_matching)
     }
 
     fn undeclare_matching_listener(&self, id: MatchId) {
@@ -982,7 +999,7 @@ impl SessionEngine for SharedSession {
 
     // The fans the owner's gets were given ([`crate::fan_undo::owned_get`]), cancelled.
     #[cfg(feature = "query")]
-    fn cancel_gets_of(&self, owner: *const core::ffi::c_void, wait: bool) {
+    fn cancel_gets_of(&self, owner: wz_capi_port::GetsOwner, wait: bool) {
         crate::fan_undo::cancel_owned(owner, wait, self);
     }
 
