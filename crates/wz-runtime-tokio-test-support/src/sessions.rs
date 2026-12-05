@@ -19,9 +19,9 @@ use wz_runtime_tokio::session_fsm_unicast::{
     SessionFsmUnicastEvent as FsmEvent, SessionFsmUnicastMachine,
 };
 use wz_runtime_tokio::session_glue::{
-    new_session_actions, new_session_engine, poll_and_dispatch, poll_and_dispatch_one,
+    drive_session_until_terminal, new_session_actions, new_session_engine, poll_and_dispatch_one,
     BoxedLinkDriver, IterationEvent, LinkSendOutcome, SessionActionsBinding, SessionInitParams,
-    SessionLinkActions, SessionZid, SigningKey, WhatAmI,
+    SessionLinkActions, SessionTimeouts, SessionZid, SigningKey, WhatAmI,
 };
 use wz_runtime_tokio::{LinkDriver, LinkEvent, LostCause, Reliability, RxFrame, TxFrame};
 
@@ -687,9 +687,10 @@ pub async fn establish_pair_through_with(
 
 /// What the responding session's drive reads of what the initiating session sends in `send`:
 /// each frame the initiator writes meanwhile, handed to the responder through `engine` (the
-/// responder's, from [`establish_pair_with_responder_engine`]) in the order written, every
-/// transport message of a unit read where the unit lies and handed to `on_event`, each record
-/// lent, as the responder's drive hands its events to whatever dispatches them.
+/// responder's, from [`establish_pair_with_responder_engine`]) in the order written, read by the
+/// session's drive loop one frame a turn, every transport message of a unit read where the unit
+/// lies and handed to `on_event`, each record lent, as the responder's drive hands its events to
+/// whatever dispatches them.
 pub async fn hand_responder(
     pair: &EstablishedPair,
     engine: &mut SessionFsmEngine,
@@ -708,9 +709,16 @@ pub async fn hand_responder(
         .collect();
     let written = frames.len();
     let mut link = QueueDriver::with(frames);
-    for _ in 0..written {
-        poll_and_dispatch(&mut link, &pair.resp_actions, engine, &mut *on_event).await;
-    }
+    drive_session_until_terminal(
+        &mut link,
+        &pair.resp_actions,
+        engine,
+        Some(written),
+        &TokioTime::new(),
+        &SessionTimeouts::spec_defaults(),
+        on_event,
+    )
+    .await;
 }
 
 /// [`hand_responder`] of the initiator declaring a subscriber on `keyexpr`, named whole on the
