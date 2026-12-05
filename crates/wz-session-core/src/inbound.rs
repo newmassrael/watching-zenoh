@@ -1268,8 +1268,8 @@ fn qos_priority_of_entry<E: crate::ext_view::ExtEntryView>(
 ))]
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct InPlaceExtChain {
-    /// The admission verdict, which only the unicast receive path asks for.
-    #[cfg(feature = "session-unicast")]
+    /// The admission verdict: a link's receive and a group member's refuse a message whose own
+    /// chain a participant must refuse.
     admission: crate::ext_admit::ExtAdmission,
     #[cfg(feature = "reassembly")]
     markers: crate::extfragment::FragmentMarkers,
@@ -1296,7 +1296,6 @@ impl InPlaceExtChain {
 
     /// Whether a participant may act on the message this chain was kept for:
     /// the rule [`InboundFrame::ext_admission`] applies to the decoded message.
-    #[cfg(feature = "session-unicast")]
     pub(crate) fn admission(&self) -> crate::ext_admit::ExtAdmission {
         self.admission
     }
@@ -1547,14 +1546,9 @@ impl InPlaceExtChain {
         mid: u8,
         present: bool,
     ) -> Result<Self, InboundParseError> {
-        #[cfg(feature = "session-unicast")]
         let carrier = crate::ext_admit::ExtCarrier::Transport(mid);
-        // A group's frame keeps no verdict of its own chain: its records are judged.
-        #[cfg(not(feature = "session-unicast"))]
-        let _ = (rules, mid);
         // The rule answers with the first entry it refuses, so that entry's header
         // is all of the chain its verdict needs.
-        #[cfg(feature = "session-unicast")]
         let mut refused: Option<u8> = None;
         #[cfg(feature = "reassembly")]
         let mut markers = crate::extfragment::FragmentMarkers::NONE;
@@ -1563,7 +1557,6 @@ impl InPlaceExtChain {
         while more {
             let entry = wz_codecs::ext_entry::ExtEntryView::decode(cursor)?;
             more = entry.z();
-            #[cfg(feature = "session-unicast")]
             if refused.is_none()
                 && crate::ext_admit::judge_ext_chain(rules, carrier, [entry.header]).is_refusal()
             {
@@ -1584,7 +1577,6 @@ impl InPlaceExtChain {
             }
         }
         Ok(Self {
-            #[cfg(feature = "session-unicast")]
             admission: crate::ext_admit::judge_ext_chain(rules, carrier, refused),
             #[cfg(feature = "reassembly")]
             markers,
@@ -1627,9 +1619,8 @@ pub(crate) struct FrameHead<C> {
 ))]
 impl FrameHead<InPlaceExtChain> {
     /// Whether a participant may act on this frame's own extension chain: the
-    /// rule [`InboundFrame::ext_admission`] applies to a decoded `Frame`. The unicast
-    /// receive path's rule, as for a fragment.
-    #[cfg(feature = "session-unicast")]
+    /// rule [`InboundFrame::ext_admission`] applies to a decoded `Frame`, a link's and a
+    /// group member's alike, as for a fragment.
     pub(crate) fn ext_admission(&self) -> crate::ext_admit::ExtAdmission {
         self.chain.admission()
     }
@@ -1807,10 +1798,8 @@ impl FragmentHead<InPlaceExtChain> {
         self.chain.markers()
     }
 
-    /// Whether a participant may act on the fragment's own extension chain.
-    /// The unicast receive path's rule; a group member's fragment is read as the
-    /// owned decode reads it, which leaves its own chain to the records.
-    #[cfg(feature = "session-unicast")]
+    /// Whether a participant may act on the fragment's own extension chain, a link's and a
+    /// group member's alike.
     pub(crate) fn ext_admission(&self) -> crate::ext_admit::ExtAdmission {
         self.chain.admission()
     }
