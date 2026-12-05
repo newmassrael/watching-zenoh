@@ -862,8 +862,8 @@ mod tests {
         assert_eq!(done, Consolidated::Held);
         // The first row's place, its provenance the rows' block's: no reference to the hold or to
         // its rows is made of it.
-        let row = rows
-            .first()
+        // SAFETY: the span the walk wrote in the block, which nothing writes during the read.
+        let row = unsafe { rows.column(NonNull::new_unchecked(block.cast::<u8>()), &lines[1]) }
             .as_ptr()
             .cast_const()
             .cast::<HeldReply<u32, crate::bounded::Region>>();

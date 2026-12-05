@@ -2749,11 +2749,6 @@ impl TestRows {
         Self { block, layout }
     }
 
-    /// The first byte of the rows: the first line's span.
-    pub(crate) fn first(&self) -> NonNull<u8> {
-        self.block
-    }
-
     /// The first row of the column `line` describes at `base`, which these rows lent it: what a
     /// test reads to hold a set's rows where its description lent them.
     ///
