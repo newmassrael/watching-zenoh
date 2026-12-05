@@ -2859,6 +2859,28 @@ def release_test_door_findings(decl: dict, profiles: dict[str, str]) -> list[str
     return out
 
 
+#: The pico features of a library with `std`: `host-std`, the opt-in that makes the host's library
+#: one, and what is built only beside it (the `quic/` link, whose connections are quinn's over the
+#: host's sockets in `wz-link-quic`). No library a release ships carries one, as the cooperative
+#: library of a release is one without `std` (docs/win-budget/std-heap.md, S1).
+STD_ONLY_PICO_FEATURES = ("host-std", "transport-link-quic")
+
+
+def release_std_only_findings(features: dict[str, list[str]], table: dict) -> list[str]:
+    """What would put a feature of `STD_ONLY_PICO_FEATURES` into a release: one the crate's feature
+    table (`table`) does not have, so the guard names nothing, and a release profile (`features`,
+    its name to the pico features its configuration resolves to) whose build turns one on, named
+    or reached through another feature (`enabled_features`)."""
+    out = [f"`{feat}` is no feature of wz-capi-pico: the guard of the release libraries names a "
+           "feature the crate does not have" for feat in STD_ONLY_PICO_FEATURES if feat not in table]
+    for name, feats in sorted(features.items()):
+        on = enabled_features(table, feats)
+        out += [f"release profile {name} builds the pico library with `{feat}`, whose code links "
+                "`std`: a release library has none, so the feature is a host build's opt-in"
+                for feat in STD_ONLY_PICO_FEATURES if feat in on]
+    return out
+
+
 def pico_flag_states(text: str) -> tuple[set[str], set[str]]:
     """The pico switches a header turns on, and those it states off (`0`, or `#cmakedefine`'s
     `/* #undef */`). A switch it does not mention is in neither."""
@@ -6821,6 +6843,8 @@ def cmd_check_presets() -> int:
         return 1
     decl = load_decl()
     bad = 0
+    # The pico features each release profile resolves to, for the guard of what a release carries.
+    released: dict[str, list[str]] = {}
     for profile in profiles:
         try:
             kconf = resolve([profile])
@@ -6830,12 +6854,17 @@ def cmd_check_presets() -> int:
             continue
         abi = BASE_ABI[preset_header(profile.read_text(encoding="utf-8"))["base"]]
         try:
-            args = cargo_args_of(resolved_features(decl, abi, kconf))
+            feats = resolved_features(decl, abi, kconf)
         except PresetError as exc:
             print(f"  wz-config presets FAIL: {profile.name}: {exc}", file=sys.stderr)
             bad += 1
             continue
-        print(f"  wz-config presets: {profile.name} -> {abi}: {args}")
+        if abi == "pico" and profile.stem in RELEASE_PICO_PROFILES:
+            released[profile.stem] = feats
+        print(f"  wz-config presets: {profile.name} -> {abi}: {cargo_args_of(feats)}")
+    for finding in release_std_only_findings(released, manifest_features(MANIFESTS["pico"])):
+        print(f"  wz-config presets FAIL: {finding}", file=sys.stderr)
+        bad += 1
     for original in BASE_ABI:
         try:
             kconf = resolve([], original=original)
@@ -7508,6 +7537,19 @@ def cmd_selftest() -> int:
     expect("a declaration without the test doors is refused",
            "not declared" in " ".join(release_test_door_findings(
                dict(decl, caps={k: v for k, v in decl["caps"].items() if k != TEST_DOORS}), {})))
+    # The links whose code links `std` stay out of every release: a release profile that names one,
+    # or a feature that reaches one, is refused, as is a guard naming a feature the crate lost.
+    std_table = {"default": ["a"], "a": [], "b": ["transport-link-quic"], "host-std": [],
+                 "transport-link-quic": ["dep:wz-link-quic"]}
+    expect("a release profile of no std-only feature passes, and the guard names the crate's own",
+           release_std_only_findings({"r": ["a"]}, std_table) == []
+           and release_std_only_findings({}, manifest_features(MANIFESTS["pico"])) == [])
+    expect("a release profile that names a std-only feature, or reaches one, is refused",
+           len(release_std_only_findings({"r": ["a", "transport-link-quic"]}, std_table)) == 1
+           and len(release_std_only_findings({"r": ["host-std"]}, std_table)) == 1
+           and "release profile r" in " ".join(release_std_only_findings({"r": ["b"]}, std_table)))
+    expect("a guard naming a feature the crate does not have is refused",
+           "no feature" in " ".join(release_std_only_findings({}, {"default": []})))
     # A switch the port of a platform has not: the header rendered for that platform states it 0,
     # as zenoh-pico's own header there does (at 1 a program compiles the port's absent plane, as the
     # Windows release's header once did with the TLS stream's Mbed TLS includes), states the

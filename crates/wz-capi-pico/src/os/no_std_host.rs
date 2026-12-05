@@ -603,7 +603,13 @@ fn to_debugger(line: &core::ffi::CStr) {
 // unwind, which is the build whose last crate expands `c_library_runtime!` below: loading it here
 // links it into that library through this crate, and a build with `std` (every test and Rust
 // program of this rlib, which unwind) never loads it beside `std`'s own C runtime.
-#[cfg(all(windows, target_env = "msvc", panic = "abort", feature = "os-host"))]
+#[cfg(all(
+    windows,
+    target_env = "msvc",
+    panic = "abort",
+    feature = "os-host",
+    not(feature = "host-std")
+))]
 extern crate wz_msvc_runtime;
 
 /// The items a program without `std` needs from its last Rust crate: the global allocator over the
@@ -621,12 +627,13 @@ extern crate wz_msvc_runtime;
 ///
 /// Empty in a build without `os-host`: the tokio engine's library links `std`, which defines every
 /// one of these (a second panic handler or C runtime beside its own is refused at the link), and a
-/// Zephyr image's C seams and board define them.
+/// Zephyr image's C seams and board define them. Empty too in a host build with `std` (`host-std`),
+/// whose runtime is `std`'s (`src/lib.rs`'s macro of that build).
 ///
 /// Defined beside the heap it names: the allocator's entry points the compiler makes from the
 /// `#[global_allocator]` static are code of this file, so what each allocation site keeps of them
 /// is the host's heap's, not the C ABI's.
-#[cfg(feature = "os-host")]
+#[cfg(all(feature = "os-host", not(feature = "host-std")))]
 #[macro_export]
 macro_rules! c_library_runtime {
     () => {
