@@ -12801,20 +12801,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         next
     }
 
-    /// A matching listener declared on the write filter `filter`, the first the table holds;
-    /// `None` once it holds none, or the close let go of the session: one a step ended still holds
-    /// its listeners, which the filter's undeclaration lets go of ([`Self::unreleased`]).
-    fn listener_of(&self, filter: WriteFilterHandle) -> Option<MatchingListenerHandle> {
-        let guard = self.unreleased()?;
-        // Bound before the guard drops: the walk's temporaries borrow the state it holds.
-        let found = tables(&guard.0.session.app)
-            .matching_listeners()
-            .iter()
-            .find(|(_, row)| row.filter() == filter)
-            .map(|(handle, _)| handle);
-        found
-    }
-
     /// Undeclare the matching listener `handle`, then return once its callback is let go of: a
     /// row kept retired for a call of it that runs is let go of as that call returns, which this
     /// waits for, as an entity's undeclaration does. Answers whether the tables held it.
@@ -12823,15 +12809,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // that runs: that is its pin, so the join reads the row it keeps retired for the call
         // under the session's lock until the call that returns lets it go.
         let unwatched = self.unwatch(WatchedRow::Listener(handle));
-        if unwatched == Some(true) {
-            self.join(&mut || {
-                let guard = self.core.lock_called();
-                tables(&guard.0.session.app)
-                    .matching_listeners()
-                    .holds_slot(handle)
-            });
+        if let Some((Some(listener), true)) = unwatched {
+            self.join_listener(listener);
         }
         unwatched.is_some()
+    }
+
+    /// Return once the row of the matching listener `handle`, kept retired for a call of its
+    /// callback that ran as it was undeclared, was let go of by that call as it returned.
+    fn join_listener(&self, handle: MatchingListenerHandle) {
+        self.join(&mut || {
+            let guard = self.core.lock_called();
+            tables(&guard.0.session.app)
+                .matching_listeners()
+                .holds_slot(handle)
+        });
     }
 
     /// Undeclare the matching listener whose handle's word is `word` (`Handle::to_word`), as
@@ -14610,19 +14602,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) {
         match end {
             CallEnd::Running => {}
-            CallEnd::LetGo(at) => {
-                // Counted as under way until it is dropped, for an undeclaration after the close
-                // that waits for the row (`Self::undeclare_row`).
-                let row = {
-                    let mut guard = self.core.lock();
-                    take(tables_mut(&mut guard.0.session.app), at)
-                        .map(|row| (row, self.releases().releasing()))
-                };
-                // The program's drop runs with no lock held.
-                drop(row);
-                #[cfg(feature = "threads")]
-                self.deliveries.tell_let_go();
-            }
+            CallEnd::LetGo(at) => self.let_go_over(at, take),
             // Read after the call's end, with no lock held: the undeclaration that waits reads no
             // call running once told. With one thread no undeclaration waits on a call.
             CallEnd::Joined => {
@@ -14632,16 +14612,41 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// Let go of the row that lies at `at`, its last call ended ([`CallEnd::LetGo`]), by `take`
+    /// under the session's lock, and drop it after the lock.
+    // One body per kind: each place a call of a row ends would carry the lock, the take and the
+    // drop of that kind's row, where the call that ends is rarely the last. Not held out of line:
+    // a build where one place ends a kind's calls keeps that body in line at it, as its only use.
+    fn let_go_over<R>(
+        &self,
+        at: NonNull<u8>,
+        take: impl FnOnce(&mut CoopTables<Abi>, NonNull<u8>) -> Option<R>,
+    ) {
+        // Counted as under way until it is dropped, for an undeclaration after the close that
+        // waits for the row (`Self::undeclare_row`).
+        let row = {
+            let mut guard = self.core.lock();
+            take(tables_mut(&mut guard.0.session.app), at)
+                .map(|row| (row, self.releases().releasing()))
+        };
+        // The program's drop runs with no lock held.
+        drop(row);
+        #[cfg(feature = "threads")]
+        self.deliveries.tell_let_go();
+    }
+
     /// Undeclare the write filter or the matching listener `what` names, by one body: its row
     /// leaves the tables, then the links are told the end of the Interest of the filter that went
     /// with it, at the place that filter held in the replay's order, and the declaration its key
     /// was named by is given back as a holder's is. The groups a filter asked are told the asking
-    /// ended. A listener's row is let go of after the lock, nothing it was owed handed. Answers
-    /// `None` when the tables held no such row, and otherwise whether the listener's row stays
-    /// retired until a call of its callback that runs returns, which lets it go.
+    /// ended. A listener's row is let go of after the lock, nothing it was owed handed; a filter a
+    /// listener is declared on loses that listener alone, and goes by the unwatch that finds none
+    /// left on it. Answers `None` when the tables held no such row, and otherwise the listener
+    /// that went, if one did, and whether its row stays retired until a call of its callback that
+    /// runs returns, which lets it go.
     // Out of line: the port's undeclarations of filters and listeners are this one call.
     #[inline(never)]
-    fn unwatch(&self, what: WatchedRow) -> Option<bool> {
+    fn unwatch(&self, what: WatchedRow) -> Option<(Option<MatchingListenerHandle>, bool)> {
         let gone = match self.planned(|core, legs| {
             // The place and the set its Interest was told through are read while the filter
             // stands.
@@ -14670,7 +14675,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if let Some(held) = unwatched.held {
                 core.let_go_of_keyexpr(held, legs);
             }
-            Some(unwatched.row)
+            Some((unwatched.listener, unwatched.row))
         }) {
             Some(gone) => gone,
             // On a session a step ended the row goes all the same, with nothing told, and the
@@ -14687,14 +14692,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if let Some(held) = unwatched.held {
                     let _ = tables.undeclare_keyexpr(held);
                 }
-                Some(unwatched.row)
+                Some((unwatched.listener, unwatched.row))
             }),
         };
-        // Unwatched with no row handed back: a listener whose callback is out for a call, whose
-        // row the call lets go of as it returns.
-        let deferred = gone.as_ref().map(Option::is_none);
-        drop(gone);
-        deferred
+        // A listener that went with no row handed back: its callback is out for a call, whose end
+        // lets the row go.
+        gone.map(|(listener, row)| {
+            let deferred = listener.is_some() && row.is_none();
+            drop(row);
+            (listener, deferred)
+        })
     }
 
     /// Declare the entity `order` names on `keyexpr`, of any kind, its key named on the wire as
@@ -17383,6 +17390,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The session's [`SessionApi::write_filter_active`].
+    // Out of line: every door that reads a filter's matching status is this one call, which
+    // would carry the hold and the peers' answer inlined.
+    #[inline(never)]
     pub fn write_filter_active(&self, id: FilterId) -> bool {
         let Some(core) = self.live() else {
             return false;
@@ -17403,13 +17413,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     pub fn undeclare_write_filter(&self, id: FilterId) {
         if let Some(handle) = row_of(id) {
-            // Its listeners go first, each as its own undeclaration lets it go: its callback let
-            // go of after the lock and waited for, as zenoh-pico's filter takes its callbacks with
-            // it.
-            while let Some(listener) = self.listener_of(handle) {
-                self.undeclare_listener(listener);
+            // Its listeners go first, one an unwatch, each as its own undeclaration lets it go: its
+            // callback let go of after the lock and waited for, as zenoh-pico's filter takes its
+            // callbacks with it. The unwatch that finds none left takes the filter.
+            while let Some((Some(listener), deferred)) = self.unwatch(WatchedRow::Filter(handle)) {
+                if deferred {
+                    self.join_listener(listener);
+                }
             }
-            let _ = self.unwatch(WatchedRow::Filter(handle));
         }
     }
 
