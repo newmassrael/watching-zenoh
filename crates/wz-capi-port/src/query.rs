@@ -27,7 +27,7 @@ pub type QblId = wz_session_core::wire_id::EntityId;
 /// ([`crate::SessionEngine::reply_query`]), and so does a program that keeps the query past the
 /// callback ([`crate::SessionEngine::keep_query`]), by the row the keep answers. The session's
 /// tables name it, so a callback set types its queryable's callback by it.
-pub use wz_session_core::query_sink::QueryRow;
+pub use wz_session_core::query_sink::{QueryRow, CALL_ROWS};
 
 /// A queryable's callback, as an ABI hands it to an engine: one for the declaration, kept in the
 /// queryable's row and called through a shared borrow with the query and its row, by which the

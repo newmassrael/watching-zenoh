@@ -520,6 +520,11 @@ pub mod ext_listeners;
 #[cfg(feature = "listener-sets")]
 pub mod listener_set;
 
+// The queries an engine whose runtime holds a kept query as a value of its own keeps past their
+// callbacks, each under a row of its own whose turn moves as it is let go of.
+#[cfg(feature = "held-slab")]
+pub mod held_slab;
+
 // R311y442 — the zenoh SELECTOR-PARAMETER dialect (`;` list separator, `=`
 // field separator, the bare `_anyke` reply-keyexpr flag) as ONE definition for
 // every wz crate that reads or writes a selector. It lives here rather than

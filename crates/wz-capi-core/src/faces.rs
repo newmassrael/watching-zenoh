@@ -3122,7 +3122,8 @@ pub struct SharedSession {
     /// ([`wz_capi_port::SessionEngine::keep_query`]), each under the row its keep answers. The
     /// faces' holders hold it weakly, so a keep the program never releases goes with the session.
     #[cfg(feature = "queryable")]
-    pub(crate) kept_queries: Arc<wz_capi_port::HeldSlab<crate::engine_port::FaceKept>>,
+    pub(crate) kept_queries:
+        Arc<wz_session_core::held_slab::HeldSlab<crate::engine_port::FaceKept>>,
     /// The gets the session asked for itself that still hold their callback, which its close ends and joins
     /// ([`SharedSession::end_live_gets`]).
     pub(crate) live_gets: Arc<crate::live_gets::LiveGets>,
@@ -3729,7 +3730,7 @@ impl SharedSession {
             closed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             face_record: Arc::new(wz_capi_port::face_record::FaceRecord::new()),
             #[cfg(feature = "queryable")]
-            kept_queries: Arc::new(wz_capi_port::HeldSlab::new()),
+            kept_queries: Arc::new(wz_session_core::held_slab::HeldSlab::new()),
             live_gets: Arc::default(),
             #[cfg(feature = "query")]
             pending_queries: crate::pending_gets::PendingGets::new(pending_gets.queries),

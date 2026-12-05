@@ -880,6 +880,10 @@ files::decl_watch_doors::"
     # zenoh-c ABI's engine names): listeners that stand side by side and leave one at a time
     # (`listener_set::tests::`).
     "wz-session-core|hook|listener-sets|listener_set::tests::"
+    # The queries an engine keeps past their callbacks (`held-slab`, which the tokio engine's
+    # faces and router node name): a keep read until its one release, a row's turn that never
+    # reaches the bit of a callback's row (`held_slab::tests::`).
+    "wz-session-core|hook|held-slab|held_slab::tests::"
     # The platform's `os` made of the host's own calls (`os-sys`, `wz-host-sync`), which a host
     # library without `std` runs its read task and holds its locks on: a test build with `std`
     # compiles the module beside `std`'s for its own tests (`os::sys::tests::`), a spawned thread's

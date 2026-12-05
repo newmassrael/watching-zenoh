@@ -101,7 +101,6 @@ pub mod group;
 // The calls of a host engine's queryable callbacks, found through a thread-local head.
 #[cfg(feature = "std")]
 pub mod answering;
-mod held_slab;
 mod held_tick;
 // What an engine says of each link beside its row: which end opened it, whether the two ends
 // have told each other their declarations.
@@ -126,7 +125,6 @@ pub use engine::{
     RedeclareRefusal, Retraction, SessionEngine, Tickers, TokenState,
 };
 pub use entity_place::{CacheBytes, EntityKind, EntityPlace, PlaceLender, ENTITY_KINDS};
-pub use held_slab::{HeldSlab, CALL_ROWS};
 pub use held_tick::HeldTick;
 pub use link_facts::{LinkFacts, LinkRole};
 pub use peers::{
@@ -135,7 +133,7 @@ pub use peers::{
 pub use query::{
     CQueryCallback, CQueryMarshal, CReplyCallback, CReplyMarshal, GetOutcome, MadeReply, PortReply,
     QblId, QueryRow, QueryableSink, RawQueryCallback, RawQueryFn, ReplyCallback, SessionWord,
-    SharedQueryFn, ToldState,
+    SharedQueryFn, ToldState, CALL_ROWS,
 };
 pub use refusal::Refusal;
 pub use wz_session_core::held_key::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};

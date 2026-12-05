@@ -1315,7 +1315,7 @@ impl SharedSession {
 struct FaceHolder {
     face: wz_runtime_tokio::session::TokioQueryHolder,
     closed: Arc<std::sync::atomic::AtomicBool>,
-    kept: std::sync::Weak<wz_capi_port::HeldSlab<FaceKept>>,
+    kept: std::sync::Weak<wz_session_core::held_slab::HeldSlab<FaceKept>>,
 }
 
 /// What the registry keeps of a query a program keeps past its handler: the runtime's hold of it,
@@ -1351,6 +1351,7 @@ impl FaceHolder {
             },
         )
         .map(Some)
+        .map_err(|_full| Refusal::TableFull)
     }
 }
 

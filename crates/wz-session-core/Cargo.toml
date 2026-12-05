@@ -1713,6 +1713,12 @@ ext-listeners-reentrant = ["ext-listeners"]
 # listeners; a build without it has no set.
 listener-sets = ["alloc", "dep:wz-platform"]
 
+# The queries an engine keeps on the heap past their callbacks (`held_slab`), for an engine whose
+# runtime holds a kept query as a value of its own (the tokio registry's faces, a router node),
+# under the platform's lock (`wz-platform`). The cooperative engine keeps a kept query in the row
+# of its Final and names none of it.
+held-slab = ["alloc", "dep:wz-platform"]
+
 # R311y22b — no [build-dependencies]: the statechart codegen moved to the
 # committed out/wz-session-core/*_sm.rs via the `xtask` codegen SSOT, so its
 # build script (build.rs, which states the cfgs its features decide) generates

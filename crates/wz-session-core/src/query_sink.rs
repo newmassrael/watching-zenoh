@@ -53,6 +53,10 @@ pub struct QueryRow {
     pub rid: crate::wire_id::RequestId,
 }
 
+/// The generations no kept query's row has: an engine names the queries its callbacks answer with
+/// them, so a row a callback was handed is never read as a keep's (`held_slab`).
+pub const CALL_ROWS: u64 = 1 << 63;
+
 /// A query a queryable is handed, as one value: zenoh-pico's `_z_query_t`
 /// (`vendor/zenoh-pico/include/zenoh-pico/net/query.h` @ `typedef struct _z_query_t {`).
 ///
