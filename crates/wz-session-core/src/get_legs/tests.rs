@@ -46,3 +46,33 @@ fn a_place_of_the_last_word_is_owed_and_the_first_past_it_is_refused() {
         "nothing owed once the last word's leg is taken"
     );
 }
+
+/// The walk of the places that owe finds each owed place from where it starts, across the words,
+/// and none past the last; an empty column owes none. Turned red by a walk that misses the bits of
+/// a later word, returns a place before where it starts, or names a place that owes nothing.
+#[test]
+fn the_walk_of_the_owing_places_finds_each_from_where_it_starts() {
+    let empty = OwedLegs::<2, 1>::NONE;
+    assert_eq!(
+        empty.next_owed(0),
+        None,
+        "CONTROL: an empty column owes nothing"
+    );
+    let mut owed = OwedLegs::<2, 1>::NONE;
+    for at in [3, 64, 127] {
+        assert_eq!(owed.owe(at, LegOwes::Final), Some(1));
+    }
+    assert_eq!(owed.next_owed(0), Some(3));
+    assert_eq!(owed.next_owed(3), Some(3));
+    assert_eq!(owed.next_owed(4), Some(64), "the next word's first bit");
+    assert_eq!(owed.next_owed(65), Some(127));
+    assert_eq!(owed.next_owed(128), None, "past the words");
+    let mut walked = [0usize; 3];
+    let (mut from, mut seen) = (0, 0);
+    while let Some(at) = owed.next_owed(from) {
+        walked[seen] = at;
+        seen += 1;
+        from = at + 1;
+    }
+    assert_eq!((seen, walked), (3, [3, 64, 127]));
+}

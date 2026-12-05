@@ -108,6 +108,24 @@ fn set_bit(owed: &mut [u64], at: usize) -> bool {
     }
 }
 
+/// The first place from `from` on whose bit `owed` sets, `None` past its words.
+fn first_bit_from(owed: &[u64], from: usize) -> Option<usize> {
+    let (mut word, bit) = owed_bit(from)?;
+    // The bits of the first word from `from`'s on, every bit of each word after it.
+    let mut from_bit = !bit.wrapping_sub(1);
+    while let Some(held) = owed.get(word) {
+        let left = held & from_bit;
+        if left != 0 {
+            return word
+                .checked_mul(u64::BITS as usize)?
+                .checked_add(left.trailing_zeros() as usize);
+        }
+        word = word.checked_add(1)?;
+        from_bit = u64::MAX;
+    }
+    None
+}
+
 /// Clear the bit of place `at` in `owed`: whether it was set.
 fn clear_bit(owed: &mut [u64], at: usize) -> bool {
     match owed_bit(at).and_then(|(word, bit)| Some((owed.get_mut(word)?, bit))) {
@@ -127,6 +145,10 @@ pub trait LegColumn: Copy + Default + core::fmt::Debug {
 
     /// Whether no face owes the get anything.
     fn is_empty(&self) -> bool;
+
+    /// The first place from `from` on whose face owes the get a Final, `None` past the last: a
+    /// walk of the places that owe, which reads the column's words and none of its width.
+    fn next_owed(&self, from: usize) -> Option<usize>;
 
     /// The Finals the members of the group at place `at` still owe the get, `0` for a place that
     /// is no group's the get was asked of.
@@ -156,6 +178,10 @@ impl<const WORDS: usize, const GROUPS: usize> LegColumn for OwedLegs<WORDS, GROU
 
     fn is_empty(&self) -> bool {
         rows_of(&self.owed).iter().all(|word| *word == 0)
+    }
+
+    fn next_owed(&self, from: usize) -> Option<usize> {
+        first_bit_from(rows_of(&self.owed), from)
     }
 
     fn group_finals(&self, at: usize) -> u16 {
