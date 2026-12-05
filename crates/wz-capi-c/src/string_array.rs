@@ -7,10 +7,6 @@
 //! Its own module, not part of [`crate::scout`], because the array is not scouting's alone: the
 //! link event plane returns one, and a build without `z_scout` keeps the type it returns.
 
-// What the doors still on the tokio engine alone use is idle in the cooperative build until
-// their family moves onto the port (docs/design/tokio-engine-exit.md, T3).
-#![cfg_attr(not(feature = "engine-tokio"), allow(dead_code))]
-
 use crate::abi::{
     z_loaned_string_array_t, z_loaned_string_t, z_moved_string_array_t, z_owned_string_array_t,
     z_owned_string_t, Handle,
@@ -60,17 +56,21 @@ pub(crate) struct StringArrayState {
 /// this crate minted, dropped exactly once by `StringArrayState::drop` — is one
 /// this function establishes and a caller cannot break.
 ///
-/// Gated on its one consumer, `z_link_interfaces`, which the no-unstable arms do
-/// not compile — an ungated definition is dead code there, and `-D warnings` is
-/// right about that.
-#[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+/// Gated on its one consumer, `z_link_interfaces`, which the no-unstable arms and the
+/// cooperative engine do not compile — an ungated definition is dead code there, and
+/// `-D warnings` is right about that.
+#[cfg(all(feature = "engine-tokio", not(feature = "zenoh-c-no-unstable-api")))]
 pub(crate) fn owned_string_array_from(values: &[String]) -> z_owned_string_array_t {
     let handle = Box::into_raw(Box::new(StringArrayState::from_strings(values))) as Handle;
     z_owned_string_array_t::from_handle(handle)
 }
 
 impl StringArrayState {
-    #[cfg(any(test, feature = "scout", not(feature = "zenoh-c-no-unstable-api")))]
+    #[cfg(any(
+        test,
+        feature = "scout",
+        all(feature = "engine-tokio", not(feature = "zenoh-c-no-unstable-api"))
+    ))]
     pub(crate) fn from_strings(values: &[String]) -> Self {
         Self {
             entries: values

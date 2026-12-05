@@ -13,10 +13,6 @@
 //! put a value in a C program's error handling that upstream's vocabulary does
 //! not contain.
 
-// What the doors still on the tokio engine alone use is idle in the cooperative build until
-// their family moves onto the port (docs/design/tokio-engine-exit.md, T3).
-#![cfg_attr(not(feature = "engine-tokio"), allow(dead_code))]
-
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use crate::result::{ZResult, Z_EINVAL};
@@ -25,7 +21,7 @@ use crate::result::{ZResult, Z_EINVAL};
 /// handler queue's items and a task's argument, which the C side hands over for
 /// another thread to use. The safety obligation stays with the C caller; this is
 /// the FFI trust boundary, not a claim wz can check. A closure's context is held
-/// by [`CClosure`], whose type states zenoh-c's contract itself.
+/// by `CClosure`, whose type states zenoh-c's contract itself.
 #[derive(Clone, Copy)]
 pub(crate) struct SendPtr(pub(crate) *mut std::ffi::c_void);
 
@@ -52,6 +48,7 @@ unsafe impl Send for SendPtr {}
 /// value and so captures it whole, owning the `drop(context)`, rather than
 /// copying out a raw pointer that is neither `Send` nor `Sync` and leaving
 /// the value to drop where the Rust closure was made.
+#[cfg(feature = "engine-tokio")]
 pub(crate) struct CClosure<C> {
     context: *mut std::ffi::c_void,
     call: C,
@@ -61,12 +58,15 @@ pub(crate) struct CClosure<C> {
 // SAFETY: zenoh-c's closure contract (the type's doc): the C side makes its
 // context usable from any thread, and `drop` runs only from this value's own
 // `Drop`, which no call can overlap because a call borrows the value.
+#[cfg(feature = "engine-tokio")]
 unsafe impl<C: Send> Send for CClosure<C> {}
 
 // SAFETY: as for `Send`: zenoh-c's closures may be called concurrently, and
 // this wrapper only reads its parts.
+#[cfg(feature = "engine-tokio")]
 unsafe impl<C: Sync> Sync for CClosure<C> {}
 
+#[cfg(feature = "engine-tokio")]
 impl<C> CClosure<C> {
     /// Adopt a moved C closure's fields. The caller nulls the source, so from
     /// here this value owns the responsibility to run `drop(context)`.
@@ -88,6 +88,7 @@ impl<C> CClosure<C> {
     }
 }
 
+#[cfg(feature = "engine-tokio")]
 impl<C: Copy> CClosure<C> {
     /// The C callback, `None` for a closure made without one.
     pub(crate) fn callback(&self) -> C {
@@ -95,6 +96,7 @@ impl<C: Copy> CClosure<C> {
     }
 }
 
+#[cfg(feature = "engine-tokio")]
 impl<C> Drop for CClosure<C> {
     fn drop(&mut self) {
         if let Some(dropfn) = self.drop.take() {

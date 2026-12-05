@@ -21,10 +21,6 @@
 //! view sees the change. A call that KEEPS the keyexpr (a declaration, a
 //! subscription) copies it itself, as it did before.
 
-// What the doors still on the tokio engine alone use is idle in the cooperative build until
-// their family moves onto the port (docs/design/tokio-engine-exit.md, T3).
-#![cfg_attr(not(feature = "engine-tokio"), allow(dead_code))]
-
 use std::ffi::{c_char, CStr};
 
 use crate::abi::{
@@ -47,6 +43,7 @@ pub(crate) struct KeyexprState {
     ///
     /// The publish path consults it to choose between an aliased Push — the
     /// bandwidth saving a declaration exists to enable — and a literal one.
+    #[cfg(feature = "engine-tokio")]
     pub(crate) mapping: Option<wz_session_core::wire_id::ExprId>,
 }
 
@@ -55,6 +52,7 @@ impl KeyexprState {
     pub(crate) fn new(keyexpr: String) -> Self {
         Self {
             keyexpr,
+            #[cfg(feature = "engine-tokio")]
             mapping: None,
         }
     }
@@ -75,11 +73,13 @@ impl KeyexprState {
 /// lives exactly as long as the declaration — which is upstream's contract for
 /// these accessors (the borrow is valid while the subscriber / queryable /
 /// querier is).
+#[cfg(feature = "engine-tokio")]
 pub(crate) struct DeclaredKeyexpr {
     state: KeyexprState,
     loaned: z_loaned_keyexpr_t,
 }
 
+#[cfg(feature = "engine-tokio")]
 impl DeclaredKeyexpr {
     /// Build it UNBOUND. [`Self::bind`] must run once the owner is boxed.
     pub(crate) fn new(keyexpr: String) -> Self {
@@ -997,6 +997,7 @@ pub unsafe extern "C" fn z_view_keyexpr_from_substr_unchecked(
 ///
 /// # Safety
 /// `ke` must be null or a valid loaned keyexpr whose handle is live.
+#[cfg(feature = "engine-tokio")]
 pub(crate) unsafe fn keyexpr_mapping(
     ke: *const z_loaned_keyexpr_t,
 ) -> Option<wz_session_core::wire_id::ExprId> {

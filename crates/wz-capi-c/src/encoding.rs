@@ -35,10 +35,6 @@
 //! `take_moved_encoding` — all read it, so a constant is still never freed
 //! and a caller's string is still never leaked.
 
-// What the doors still on the tokio engine alone use is idle in the cooperative build until
-// their family moves onto the port (docs/design/tokio-engine-exit.md, T3).
-#![cfg_attr(not(feature = "engine-tokio"), allow(dead_code))]
-
 use std::borrow::Cow;
 use std::ffi::{c_char, c_void};
 
@@ -87,12 +83,14 @@ impl EncodingState {
     /// owns. Freeing it would be a double free — which is exactly why the flag
     /// is a separate discriminant from the `Cow` variant, as this type's own doc
     /// comment says.
+    #[cfg(feature = "engine-tokio")]
     pub(crate) fn from_hint(hint: &EncodingHint) -> Self {
         Self::from_parts(hint.packed_id, hint.schema.as_deref())
     }
 
     /// [`Self::from_hint`] of an encoding read where it lies, its packed id and its schema's
     /// bytes, with no hint made for them.
+    #[cfg(feature = "engine-tokio")]
     pub(crate) fn from_parts(packed_id: u32, schema: Option<&[u8]>) -> Self {
         let rendered = wz_session_core::encoding_hint::parts_to_bytes_in(
             packed_id,
@@ -111,12 +109,14 @@ impl EncodingState {
     /// R311y568 — the DEFAULT encoding, which is what an absent wire E-flag
     /// means. `zenoh/bytes`, table index
     /// [`ENCODING_ID_DEFAULT`](wz_codecs::encoding_ids::ENCODING_ID_DEFAULT).
+    #[cfg(feature = "engine-tokio")]
     pub(crate) fn default_encoding() -> Self {
         Self::constant(wz_codecs::encoding_ids::ENCODING_ID_DEFAULT as usize)
     }
 
     /// Whether this is the state [`Self::default_encoding`] makes: the table's own `'static`
     /// label, not a heap state and not a label that merely reads the same.
+    #[cfg(feature = "engine-tokio")]
     pub(crate) fn is_default(&self) -> bool {
         match &self.label {
             Cow::Borrowed(label) => {
@@ -135,6 +135,7 @@ impl EncodingState {
     ///
     /// Never `heap`, for the same reason [`Self::from_hint`] is not: the copy is
     /// a field of the cloned marshal, not a leaked box.
+    #[cfg(feature = "engine-tokio")]
     pub(crate) fn deep_copy(&self) -> Self {
         Self {
             label: Cow::Owned(self.label.to_string()),
