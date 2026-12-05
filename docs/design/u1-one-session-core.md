@@ -1427,9 +1427,18 @@ what changes is who may write it.
   `FaceRead`. It is written in place when a link is placed and dropped where it lies when the
   link is let go of; nothing is moved in or lent out. The engine's `Face` record
   (`engine.rs` @ `struct Face<C: ClockSource + 'static, L: CoopLinks + 'static> {`) keeps only
-  L0's column: the link's send place and the dial under way. `replay` (the tell's cursor),
-  `facts` (`UpFacts`), `opened` and `brought_up` become columns of the core's face place,
-  under the session's lock, beside `told`.
+  L0's column: the link's send place, the dial under way, and the link a dial made until its
+  handshake begins (`opened`, with `handshake_owed`): the made link is the link's own state, so
+  it stays in the link place. `replay` (the tell's cursor), `facts` (`UpFacts`), `brought_up`,
+  the refusal and the ends' names become columns of the core's face place, under the session's
+  lock, beside `told`.
+- Done at r3b: the place's `up` column (`wz-session-core/src/face_table.rs` @
+  `pub struct FaceUp {`) holds `brought_up`, `refusal` and `names`. `SessionState::look`
+  notes a link brought up and keeps the refusal each effect leaves (a dial given up, a
+  handshake's end, the last link lost), and hands the kept refusal out with the session's end
+  (`SessionEndedBy`); a dial's or a placing's refusal is kept by the engine in the same column.
+  `drive_link` is deleted: the open and the read call `SessionState::look` and arm the life
+  from its answer (`CoopEngine::after_look`). `replay` and `facts` move with r3c.
 - Deleted with the step that moves each: `DirectSlot` as a type, with its `pump`, `records`,
   `router`, `lend` and `RouterCell`; `place_link_session`'s slot half; for S1h,
   `EventSink` and `walk_lent` wherever no group reads through them.
