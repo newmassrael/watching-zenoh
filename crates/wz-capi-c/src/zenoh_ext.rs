@@ -453,7 +453,7 @@ unsafe extern "C" fn cache_on_query(query: *mut z_loaned_query_t, context: *mut 
         let matches = if exact {
             key == &query_ke
         } else {
-            wz_runtime_tokio::keyexpr_match::keyexpr_intersects(&query_ke, key)
+            wz_session_core::keyexpr_match::keyexpr_intersects(&query_ke, key)
         };
         if !matches {
             continue;
@@ -600,7 +600,7 @@ pub unsafe extern "C" fn ze_declare_publication_cache(
             Some(s) => format!("{ke}/{s}"),
             None => ke.clone(),
         };
-        if wz_runtime_tokio::keyexpr_canon::check_outbound_keyexpr_pico_safe(&queryable_ke).is_err()
+        if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(&queryable_ke).is_err()
         {
             return Z_EINVAL;
         }
