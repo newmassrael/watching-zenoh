@@ -1961,6 +1961,67 @@ fn a_callback_on_any_thread_of_the_team_is_refused_the_read_tasks_doors() {
     assert!(SessionDrive::read_task_is_running(&*listener));
 }
 
+/// In the one-lock form `read-team` keeps the read correct and gives no parallel step: the
+/// session's lock is held across each step of a link, so the team's second thread waits for the
+/// reader's seat for the whole run of the first, and two peers' callbacks are handed out one
+/// after the other. Each callback waits a short while for the other's to begin, and both puts
+/// arrive. CONTROL: both puts heard. Turned red by a step of the one-lock form on a second thread
+/// beside the first, or by a team whose second thread takes a face from the first and loses its
+/// input.
+#[cfg(all(wz_one_lock, feature = "read-team"))]
+#[test]
+fn in_the_one_lock_form_a_read_team_hands_two_peers_callbacks_out_in_turn() {
+    let (listener, endpoint) = listening(|config| {
+        config.max_faces = 2;
+        config.lease_ms = 60_000;
+    });
+    let inside = Arc::new(AtomicUsize::new(0));
+    let (most, heard) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (calls, highest, count) = (inside.clone(), most.clone(), heard.clone());
+    listener
+        .declare_entity_on_wire(
+            QUIET,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                        let now = calls.fetch_add(1, Ordering::SeqCst) + 1;
+                        highest.fetch_max(now, Ordering::SeqCst);
+                        let waited = Instant::now() + Duration::from_millis(300);
+                        while highest.load(Ordering::SeqCst) < 2 && Instant::now() < waited {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                        calls.fetch_sub(1, Ordering::SeqCst);
+                        count.fetch_add(1, Ordering::SeqCst);
+                    })
+                },
+            },
+        )
+        .expect("the listener declares the subscriber");
+    let peers = [client(&endpoint, 0xc1), client(&endpoint, 0xc2)];
+    for peer in &peers {
+        until_known(peer);
+    }
+    put(&peers[0]);
+    put(&peers[1]);
+    until("both puts heard", || heard.load(Ordering::SeqCst) == 2);
+    drop(peers);
+    assert_eq!(heard.load(Ordering::SeqCst), 2, "CONTROL: both puts heard");
+    assert_eq!(
+        most.load(Ordering::SeqCst),
+        1,
+        "the one-lock form hands the two callbacks out one after the other"
+    );
+    let stopping = Instant::now();
+    SessionDrive::stop_read_task(&*listener).expect("the read task stops");
+    assert!(
+        stopping.elapsed() < Duration::from_secs(5),
+        "the team's thread that waits for the seat gives the wait up at the stop"
+    );
+}
+
 /// A peer's write filter on `key`, which holds the peer's writes back until a subscriber of the
 /// other side's on the key is told to it: whether it was told.
 #[cfg(all(wz_plans, debug_assertions, feature = "std"))]

@@ -1471,6 +1471,9 @@ engine::sending_on_tests::a_droppable_put_is_judged_on_each_group_row_alone"
     # the readers waiting for it.
     "wz-capi-coop|hook|listen,query,queryable,read-team|team"
     "wz-capi-coop|hook|listen,query,queryable,read-team|engine::seat::tests::"
+    # The same team in the one-lock form, which keeps the read correct and steps no face in
+    # parallel: two peers' callbacks in turn, both heard.
+    "wz-capi-coop|hook|@env:WZ_COOP_VALUE_LOCKS=off,listen,query,queryable,read-team|in_the_one_lock_form_a_read_team"
     "wz-capi-coop|hook|liveliness,liveliness-get,local-queryable,query,queryable,tables-on-use|"
     # A build that names both `tables-on-use` and `runtime-plan` takes its tables' memory on use,
     # their counts laid out from its config (the crate's build script, `TablePolicy`), whatever
