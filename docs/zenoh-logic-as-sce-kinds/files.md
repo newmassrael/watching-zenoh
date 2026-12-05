@@ -225,6 +225,9 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/app_listen.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/admission_heap.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/arena.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/compression.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/rsa_identity.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/user_password.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/arena_host.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/arena_links.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/closure_drops.rs` | excluded: test | Test-only file by its name. |
@@ -660,6 +663,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-routing-graph/src/versioned.rs` | S4 | |
 | `crates/wz-runtime-coop/src/app_link.rs` | S12 | |
 | `crates/wz-runtime-coop/src/atomic.rs` | S5 | |
+| `crates/wz-runtime-coop/src/auth.rs` | S5 | |
 | `crates/wz-runtime-coop/src/const_layout.rs` | S5 | |
 | `crates/wz-runtime-coop/src/cs.rs` | S5 | |
 | `crates/wz-runtime-coop/src/datagram_loss.rs` | S5 | |

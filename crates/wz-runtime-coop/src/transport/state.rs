@@ -356,6 +356,17 @@ pub struct TransportState<T: TransportFaces> {
     /// sends or reads anything (`auth-usrpwd`).
     #[cfg(feature = "auth-usrpwd")]
     pub usrpwd: Option<crate::auth::UsrPwdAuth>,
+    /// The public-key authentication every link the session dials or takes runs with its peer,
+    /// `None` for none, a fresh method on each link's actions before it sends or reads anything
+    /// (`auth-pubkey`).
+    #[cfg(feature = "auth-pubkey")]
+    pub pubkey: Option<crate::auth::PubKeyAuth>,
+    /// The multilink extension every link the session dials or takes runs with its peer, `None`
+    /// for a session that holds one link to a peer, upstream's default, whose links run none: a
+    /// fresh dispatch on each link's actions before it sends or reads anything
+    /// (`transport-multilink`).
+    #[cfg(feature = "transport-multilink")]
+    pub peer_links: Option<crate::peer_links::PeerLinks>,
     /// The one reassembly Router of the session, which its links share: its chains are keyed by
     /// their peers where its links are several peers' (`TransportFaces::Peers`), and staged in
     /// the session's buffers for them, each claimed by a chain while it is open, lent from the
@@ -1074,11 +1085,29 @@ impl<T: TransportFaces> TransportState<T> {
                 "the open admits only an offer its build carries: {staged:?}"
             );
         }
-        // The authentication of the link's side, its own dispatch so no two handshakes share a
-        // challenge, installed before its InitSyn is sent or read.
-        #[cfg(feature = "auth-usrpwd")]
-        if let Some(dispatch) = self.usrpwd.as_ref().and_then(|auth| auth.dispatch(role)) {
-            actions.install_auth_dispatch(dispatch);
+        // The authentication of the link's side, one dispatch of every method the session states
+        // for it, its own so no two handshakes share a challenge, installed before its InitSyn is
+        // sent or read. The methods are in the order the tokio engine's node lists them.
+        #[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
+        {
+            let mut methods: alloc::vec::Vec<
+                alloc::boxed::Box<dyn wz_session_core::auth_dispatch::AuthMethod>,
+            > = alloc::vec::Vec::new();
+            #[cfg(feature = "auth-pubkey")]
+            methods.extend(self.pubkey.as_ref().map(|auth| auth.method(role)));
+            #[cfg(feature = "auth-usrpwd")]
+            methods.extend(self.usrpwd.as_ref().and_then(|auth| auth.method(role)));
+            if !methods.is_empty() {
+                actions.install_auth_dispatch(wz_session_core::auth_dispatch::AuthDispatch::new(
+                    methods,
+                ));
+            }
+        }
+        // The multilink extension, on its own envelope beside the authentication, its own dispatch
+        // so no two handshakes share a challenge.
+        #[cfg(feature = "transport-multilink")]
+        if let Some(links) = self.peer_links.as_ref() {
+            actions.install_multilink_dispatch(links.dispatch(role));
         }
         // One reference on the link, which its gates hold (`SharedPump::share`), read as the type
         // the stack's links are.

@@ -815,6 +815,467 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "queryable")]
+    unsafe extern "C" fn no_query(
+        _query: *mut crate::abi::z_loaned_query_t,
+        _context: *mut std::ffi::c_void,
+    ) {
+    }
+
+    /// A query closure of `no_query` whose `drop` counts into `dropped`.
+    #[cfg(feature = "queryable")]
+    fn query_closure(
+        dropped: &std::sync::atomic::AtomicUsize,
+    ) -> crate::abi::z_owned_closure_query_t {
+        // SAFETY: the closure is a local handed on by move; the context outlives the test.
+        unsafe {
+            let mut closure: crate::abi::z_owned_closure_query_t = std::mem::zeroed();
+            crate::query::z_closure_query(
+                &mut closure,
+                Some(no_query),
+                Some(count_drop),
+                (dropped as *const std::sync::atomic::AtomicUsize)
+                    .cast_mut()
+                    .cast(),
+            );
+            closure
+        }
+    }
+
+    /// The queryable doors answer a session that is not there with `Z_ENULL`, the owned and the
+    /// background form alike, each letting go of the closure it was moved once and leaving the
+    /// queryable in its gravestone state. Turned red by a door the cooperative build does not
+    /// hold, one that reads the slot of a session that is not there, or one that keeps a moved
+    /// closure.
+    #[cfg(feature = "queryable")]
+    #[test]
+    fn the_queryable_doors_answer_a_session_that_is_not_there() {
+        use crate::abi::{z_moved_closure_query_t, z_owned_queryable_t, z_view_keyexpr_t};
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use crate::query::{
+            z_declare_background_queryable, z_declare_queryable, z_internal_queryable_check,
+        };
+
+        let dropped = std::sync::atomic::AtomicUsize::new(0);
+        // SAFETY: the pointers are null or locals of the test's, live for every call.
+        unsafe {
+            let session: z_owned_session_t = std::mem::zeroed();
+            let loaned = z_session_loan(&session);
+            let key = CString::new("wz/coop/queryable").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let ke = z_view_keyexpr_loan(&view);
+
+            let mut closure = query_closure(&dropped);
+            let mut queryable: z_owned_queryable_t = std::mem::zeroed();
+            assert_eq!(
+                z_declare_queryable(
+                    loaned,
+                    &mut queryable,
+                    ke,
+                    (&mut closure as *mut crate::abi::z_owned_closure_query_t)
+                        .cast::<z_moved_closure_query_t>(),
+                    std::ptr::null_mut(),
+                ),
+                Z_ENULL
+            );
+            assert!(!z_internal_queryable_check(&queryable), "a gravestone");
+
+            let mut closure = query_closure(&dropped);
+            assert_eq!(
+                z_declare_background_queryable(
+                    loaned,
+                    ke,
+                    (&mut closure as *mut crate::abi::z_owned_closure_query_t)
+                        .cast::<z_moved_closure_query_t>(),
+                    std::ptr::null_mut(),
+                ),
+                Z_ENULL
+            );
+            assert_eq!(
+                dropped.load(std::sync::atomic::Ordering::SeqCst),
+                2,
+                "each closure was let go of once"
+            );
+        }
+    }
+
+    /// A queryable is declared on a session of the cooperative engine through the port: the
+    /// declaration answers `Z_OK` with a queryable that names its key, and its undeclaration
+    /// `Z_OK` with the handle left in its gravestone state. Turned red by a declaration that
+    /// does not reach the engine's rows (a refusal) or a queryable that keeps no key.
+    #[cfg(feature = "queryable")]
+    #[test]
+    fn a_queryable_is_declared_and_undeclared_on_a_session_of_the_engine() {
+        use crate::abi::{
+            z_moved_closure_query_t, z_moved_queryable_t, z_moved_session_t, z_owned_queryable_t,
+            z_view_keyexpr_t,
+        };
+        use crate::keyexpr::{keyexpr_str, z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use crate::query::{
+            z_declare_queryable, z_internal_queryable_check, z_queryable_keyexpr, z_queryable_loan,
+            z_undeclare_queryable,
+        };
+
+        let endpoint = format!(
+            "[\"tcp/127.0.0.1:{}\"]",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        let dropped: &'static std::sync::atomic::AtomicUsize = Box::leak(Box::default());
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint),
+            ]);
+            assert_eq!(code, Z_OK, "the peer listens");
+            let key = CString::new("wz/coop/answers").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+
+            let mut closure = query_closure(dropped);
+            let mut queryable: z_owned_queryable_t = std::mem::zeroed();
+            assert_eq!(
+                z_declare_queryable(
+                    z_session_loan(&peer),
+                    &mut queryable,
+                    z_view_keyexpr_loan(&view),
+                    (&mut closure as *mut crate::abi::z_owned_closure_query_t)
+                        .cast::<z_moved_closure_query_t>(),
+                    std::ptr::null_mut(),
+                ),
+                Z_OK
+            );
+            assert!(z_internal_queryable_check(&queryable));
+            assert_eq!(
+                keyexpr_str(z_queryable_keyexpr(z_queryable_loan(&queryable))),
+                Some("wz/coop/answers")
+            );
+            assert_eq!(
+                z_undeclare_queryable(
+                    (&mut queryable as *mut z_owned_queryable_t).cast::<z_moved_queryable_t>()
+                ),
+                Z_OK
+            );
+            assert!(!z_internal_queryable_check(&queryable), "a gravestone");
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
+    /// What a get's reply closure was handed: how many replies were ok, the bytes the last one
+    /// carried, and how many of its gets ended (its `drop`).
+    #[cfg(feature = "query")]
+    #[derive(Default)]
+    struct Answered {
+        replies: std::sync::atomic::AtomicUsize,
+        bytes: std::sync::atomic::AtomicUsize,
+        ended: std::sync::atomic::AtomicUsize,
+    }
+
+    #[cfg(feature = "query")]
+    unsafe extern "C" fn take_reply(
+        reply: *mut crate::abi::z_loaned_reply_t,
+        context: *mut std::ffi::c_void,
+    ) {
+        // SAFETY: the context is a leaked `Answered` of the test's; the reply is the door's, live
+        // for this call.
+        unsafe {
+            let answered = &*(context as *const Answered);
+            if crate::get::z_reply_is_ok(reply) {
+                let sample = crate::get::z_reply_ok(reply);
+                let len = crate::bytes::z_bytes_len(crate::sample::z_sample_payload(sample));
+                answered
+                    .bytes
+                    .store(len, std::sync::atomic::Ordering::SeqCst);
+                answered
+                    .replies
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+    }
+
+    #[cfg(feature = "query")]
+    unsafe extern "C" fn end_get(context: *mut std::ffi::c_void) {
+        // SAFETY: the context is a leaked `Answered` of the test's.
+        unsafe { &*(context as *const Answered) }
+            .ended
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// A reply closure whose replies and end `answered` counts.
+    #[cfg(feature = "query")]
+    fn reply_closure(answered: &Answered) -> crate::abi::z_owned_closure_reply_t {
+        // SAFETY: the closure is a local handed on by move; the context outlives every call.
+        unsafe {
+            let mut closure: crate::abi::z_owned_closure_reply_t = std::mem::zeroed();
+            crate::get::z_closure_reply(
+                &mut closure,
+                Some(take_reply),
+                Some(end_get),
+                (answered as *const Answered).cast_mut().cast(),
+            );
+            closure
+        }
+    }
+
+    /// The get doors answer a session that is not there as zenoh-c does: `z_get` with `Z_ENULL`,
+    /// its closure let go of once, and `z_declare_querier` with `Z_ENULL` and the querier left in
+    /// its gravestone state. Turned red by a door the cooperative build does not hold, one that
+    /// reads the slot of a session that is not there, or one that keeps the closure it was moved.
+    #[cfg(feature = "query")]
+    #[test]
+    fn the_get_doors_answer_a_session_that_is_not_there() {
+        use crate::abi::{z_moved_closure_reply_t, z_owned_querier_t, z_view_keyexpr_t};
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use crate::querier::{z_declare_querier, z_internal_querier_check};
+
+        let answered = Answered::default();
+        // SAFETY: the pointers are null or locals of the test's, live for every call.
+        unsafe {
+            let session: z_owned_session_t = std::mem::zeroed();
+            let loaned = z_session_loan(&session);
+            let key = CString::new("wz/coop/asking").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let ke = z_view_keyexpr_loan(&view);
+
+            let mut closure = reply_closure(&answered);
+            assert_eq!(
+                crate::get::z_get(
+                    loaned,
+                    ke,
+                    std::ptr::null(),
+                    (&mut closure as *mut crate::abi::z_owned_closure_reply_t)
+                        .cast::<z_moved_closure_reply_t>(),
+                    std::ptr::null_mut(),
+                ),
+                Z_ENULL
+            );
+            assert_eq!(
+                answered.ended.load(std::sync::atomic::Ordering::SeqCst),
+                1,
+                "the get's closure was let go of once"
+            );
+            assert_eq!(
+                answered.replies.load(std::sync::atomic::Ordering::SeqCst),
+                0
+            );
+
+            let mut querier: z_owned_querier_t = std::mem::zeroed();
+            assert_eq!(
+                z_declare_querier(loaned, &mut querier, ke, std::ptr::null_mut()),
+                Z_ENULL
+            );
+            assert!(!z_internal_querier_check(&querier), "a gravestone");
+        }
+    }
+
+    /// A queryable's call that answers each query on the query's key with a payload of
+    /// `*context` bytes.
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    unsafe extern "C" fn answer_with(
+        query: *mut crate::abi::z_loaned_query_t,
+        context: *mut std::ffi::c_void,
+    ) {
+        // SAFETY: the context is a `'static usize` of the test's; the query is the door's, live
+        // for this call.
+        unsafe {
+            let mut payload = payload_of(*(context as *const usize));
+            // A reply refused is no reply, which the asking side's count reads.
+            let _ = crate::query::z_query_reply(
+                query,
+                crate::query::z_query_keyexpr(query),
+                (&mut payload as *mut crate::abi::z_owned_bytes_t)
+                    .cast::<crate::abi::z_moved_bytes_t>(),
+                std::ptr::null_mut(),
+            );
+        }
+    }
+
+    /// A queryable of `key` on `session` that answers each query with `len` bytes.
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    unsafe fn answer_on(
+        session: &z_owned_session_t,
+        key: *const crate::abi::z_loaned_keyexpr_t,
+        len: &'static usize,
+    ) -> crate::abi::z_owned_queryable_t {
+        use crate::abi::{z_moved_closure_query_t, z_owned_closure_query_t};
+        // SAFETY: the closure and the queryable are locals handed on; the context is 'static.
+        unsafe {
+            let mut closure: z_owned_closure_query_t = std::mem::zeroed();
+            crate::query::z_closure_query(
+                &mut closure,
+                Some(answer_with),
+                None,
+                (len as *const usize).cast_mut().cast(),
+            );
+            let mut queryable: crate::abi::z_owned_queryable_t = std::mem::zeroed();
+            assert_eq!(
+                crate::query::z_declare_queryable(
+                    z_session_loan(session),
+                    &mut queryable,
+                    key,
+                    (&mut closure as *mut z_owned_closure_query_t)
+                        .cast::<z_moved_closure_query_t>(),
+                    std::ptr::null_mut(),
+                ),
+                Z_OK
+            );
+            queryable
+        }
+    }
+
+    /// The bound of each get of the round trips, short so that one asked before what answers it
+    /// arrived ends soon.
+    #[cfg(any(
+        all(feature = "query", feature = "queryable"),
+        feature = "liveliness-get"
+    ))]
+    const GET_TIMEOUT_MS: u64 = 1000;
+
+    /// Ask by `ask`, each get waited for to its end, until `answered` counts a reply, within a
+    /// bound that only names a stall: a queryable's declaration reaches the asking session after
+    /// the declaring call returns, and a get asked before it may be answered by no one.
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    fn ask_until_answered(answered: &Answered, mut ask: impl FnMut() -> ZResult) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        let stall = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while std::time::Instant::now() < stall {
+            let ended = answered.ended.load(SeqCst);
+            assert_eq!(ask(), Z_OK);
+            while answered.ended.load(SeqCst) == ended && std::time::Instant::now() < stall {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            if answered.replies.load(SeqCst) > 0 {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Two sessions of the cooperative engine, a peer that listens and a client that dials it,
+    /// carry a query each way through the doors: the client's `z_get` reaches the peer's
+    /// queryable, and a querier the peer declares reaches the client's, each answered with its
+    /// payload whole and each get ended by its closure's `drop`. Each way asks its own key, so a
+    /// session's own queryable answers none of its gets. Turned red by a door that asks or answers
+    /// beside the port (a get that reaches no face, a reply that is not sent back).
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    #[test]
+    fn a_query_crosses_two_sessions_of_the_engine_each_way() {
+        use crate::abi::{
+            z_moved_closure_reply_t, z_moved_querier_t, z_moved_queryable_t, z_moved_session_t,
+            z_owned_closure_reply_t, z_owned_querier_t, z_owned_queryable_t, z_view_keyexpr_t,
+        };
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use crate::querier::{
+            z_declare_querier, z_querier_get, z_querier_loan, z_querier_options_default,
+            z_querier_options_t, z_undeclare_querier,
+        };
+        use std::sync::atomic::Ordering::SeqCst;
+
+        static PEER_ANSWERS: usize = 6;
+        static CLIENT_ANSWERS: usize = 11;
+        let endpoint = format!(
+            "[\"tcp/127.0.0.1:{}\"]",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        let to_client: &'static Answered = Box::leak(Box::default());
+        let to_peer: &'static Answered = Box::leak(Box::default());
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint.clone()),
+            ]);
+            assert_eq!(code, Z_OK, "the peer listens");
+            let (code, mut client) = open_stating(&[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint),
+            ]);
+            assert_eq!(code, Z_OK, "the client reaches the peer");
+
+            let peer_key = CString::new("wz/coop/asking/peer").unwrap();
+            let mut peer_view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(
+                z_view_keyexpr_from_str(&mut peer_view, peer_key.as_ptr()),
+                Z_OK
+            );
+            let client_key = CString::new("wz/coop/asking/client").unwrap();
+            let mut client_view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(
+                z_view_keyexpr_from_str(&mut client_view, client_key.as_ptr()),
+                Z_OK
+            );
+
+            let mut at_peer = answer_on(&peer, z_view_keyexpr_loan(&peer_view), &PEER_ANSWERS);
+            assert!(
+                ask_until_answered(to_client, || {
+                    let mut closure = reply_closure(to_client);
+                    let mut options: crate::get::z_get_options_t = std::mem::zeroed();
+                    crate::get::z_get_options_default(&mut options);
+                    options.timeout_ms = GET_TIMEOUT_MS;
+                    crate::get::z_get(
+                        z_session_loan(&client),
+                        z_view_keyexpr_loan(&peer_view),
+                        std::ptr::null(),
+                        (&mut closure as *mut z_owned_closure_reply_t)
+                            .cast::<z_moved_closure_reply_t>(),
+                        &mut options,
+                    )
+                }),
+                "the client's get reached the peer's queryable"
+            );
+            assert_eq!(to_client.bytes.load(SeqCst), PEER_ANSWERS);
+
+            let mut at_client =
+                answer_on(&client, z_view_keyexpr_loan(&client_view), &CLIENT_ANSWERS);
+            let mut options: z_querier_options_t = std::mem::zeroed();
+            z_querier_options_default(&mut options);
+            options.timeout_ms = GET_TIMEOUT_MS;
+            let mut querier: z_owned_querier_t = std::mem::zeroed();
+            assert_eq!(
+                z_declare_querier(
+                    z_session_loan(&peer),
+                    &mut querier,
+                    z_view_keyexpr_loan(&client_view),
+                    &mut options,
+                ),
+                Z_OK
+            );
+            assert!(
+                ask_until_answered(to_peer, || {
+                    let mut closure = reply_closure(to_peer);
+                    z_querier_get(
+                        z_querier_loan(&querier),
+                        std::ptr::null(),
+                        (&mut closure as *mut z_owned_closure_reply_t)
+                            .cast::<z_moved_closure_reply_t>(),
+                        std::ptr::null_mut(),
+                    )
+                }),
+                "the peer's querier reached the client's queryable"
+            );
+            assert_eq!(to_peer.bytes.load(SeqCst), CLIENT_ANSWERS);
+
+            assert_eq!(
+                z_undeclare_querier(
+                    (&mut querier as *mut z_owned_querier_t).cast::<z_moved_querier_t>()
+                ),
+                Z_OK
+            );
+            for queryable in [&mut at_client, &mut at_peer] {
+                assert_eq!(
+                    crate::query::z_undeclare_queryable(
+                        (queryable as *mut z_owned_queryable_t).cast::<z_moved_queryable_t>()
+                    ),
+                    Z_OK
+                );
+            }
+            z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
     /// A key declared on the client is published by its id and reaches the peer's subscriber,
     /// and its undeclaration answers as zenoh-c's: `Z_OK` on the session that declared it and on
     /// a key that holds no declaration, `Z_EGENERIC` on another session, `Z_ENULL` with no key or
@@ -1145,6 +1606,103 @@ mod tests {
                 ),
                 Z_OK
             );
+            z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
+    /// A liveliness get of `key` on `session` that `answered` counts, bounded by
+    /// [`GET_TIMEOUT_MS`], and the code it answered.
+    #[cfg(feature = "liveliness-get")]
+    unsafe fn get_tokens(
+        session: &z_owned_session_t,
+        key: *const crate::abi::z_loaned_keyexpr_t,
+        answered: &Answered,
+    ) -> ZResult {
+        use crate::abi::{z_moved_closure_reply_t, z_owned_closure_reply_t};
+        use crate::liveliness::{
+            z_liveliness_get, z_liveliness_get_options_default, z_liveliness_get_options_t,
+        };
+        // SAFETY: the closure and the options are locals handed on; the context outlives the get.
+        unsafe {
+            let mut closure = reply_closure(answered);
+            let mut options: z_liveliness_get_options_t = std::mem::zeroed();
+            z_liveliness_get_options_default(&mut options);
+            options.timeout_ms = GET_TIMEOUT_MS;
+            z_liveliness_get(
+                z_session_loan(session),
+                key,
+                (&mut closure as *mut z_owned_closure_reply_t).cast::<z_moved_closure_reply_t>(),
+                &mut options,
+            )
+        }
+    }
+
+    /// The liveliness get answers a session that is not there with `Z_ENULL`, letting go of its
+    /// closure once and replying nothing. Turned red by a get the cooperative build does not hold,
+    /// one that reads the slot of a session that is not there, or one that keeps its closure.
+    #[cfg(feature = "liveliness-get")]
+    #[test]
+    fn the_liveliness_get_answers_a_session_that_is_not_there() {
+        use crate::abi::z_view_keyexpr_t;
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use std::sync::atomic::Ordering::SeqCst;
+
+        let answered = Answered::default();
+        // SAFETY: the session is a zeroed local, the key a view of a local string.
+        unsafe {
+            let session: z_owned_session_t = std::mem::zeroed();
+            let key = CString::new("wz/coop/alive").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            assert_eq!(
+                get_tokens(&session, z_view_keyexpr_loan(&view), &answered),
+                Z_ENULL
+            );
+        }
+        assert_eq!(answered.ended.load(SeqCst), 1, "let go of within the call");
+        assert_eq!(answered.replies.load(SeqCst), 0);
+    }
+
+    /// A client's liveliness get through the doors is asked of the peer its link reaches and ends:
+    /// the call answers `Z_OK` and the get's closure is let go of once, within the get's deadline
+    /// and a bound that only names a stall. Whether the peer answers with its tokens is the
+    /// answering end's (`interest-answer`), which this build's peer does not carry, so no count of
+    /// replies is read. Turned red by a get the engine refuses, or one whose end never comes.
+    #[cfg(feature = "liveliness-get")]
+    #[test]
+    fn a_clients_liveliness_get_is_asked_of_its_peer_and_ends() {
+        use crate::abi::{z_moved_session_t, z_view_keyexpr_t};
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use std::sync::atomic::Ordering::SeqCst;
+
+        let endpoint = format!(
+            "[\"tcp/127.0.0.1:{}\"]",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        let asked: &'static Answered = Box::leak(Box::default());
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint.clone()),
+            ]);
+            assert_eq!(code, Z_OK, "the peer listens");
+            let (code, mut client) = open_stating(&[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint),
+            ]);
+            assert_eq!(code, Z_OK, "the client reaches the peer");
+            let key = CString::new("wz/coop/alive").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+
+            assert_eq!(get_tokens(&client, z_view_keyexpr_loan(&view), asked), Z_OK);
+            let stall = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while asked.ended.load(SeqCst) == 0 && std::time::Instant::now() < stall {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert_eq!(asked.ended.load(SeqCst), 1, "the get ended once");
             z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
             z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
         }

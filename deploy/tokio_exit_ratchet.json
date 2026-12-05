@@ -190,12 +190,9 @@
         "interest-future",
         "lifecycle-doors",
         "link-udp",
-        "liveliness-get",
         "local-queryable",
         "multicast-transport",
         "peer",
-        "query",
-        "queryable",
         "resource-snapshot",
         "router-node",
         "rx-callback-offload",
@@ -223,7 +220,10 @@
       "forward": [
         "lease-expiry-close",
         "liveliness",
-        "local-subscriber"
+        "liveliness-get",
+        "local-subscriber",
+        "query",
+        "queryable"
       ]
     },
     "zenoh": {
