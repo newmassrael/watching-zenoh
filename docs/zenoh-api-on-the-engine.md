@@ -148,7 +148,7 @@ and the engine begins, what each side owns, which engine, and in what order the 
   reader): `qos/publication`, `transport/shared_memory/mode` and the promotion's
   `message_size_threshold` and `messages`. Upstream applies each in its session or its runtime,
   above the transport. The reader reads them once, the open plan compiles them once into the
-  session's `SessionDefaults` (`wz-capi-core/src/session_defaults.rs`), the open carries that
+  session's `SessionDefaults` (`wz-open-plan/src/session_defaults.rs`), the open carries that
   value into the registry or the node, and the C ABI and this crate apply it from there: the
   QoS of a put, a delete and a publisher by `PublicationQos`, the subsystem made at the end of
   the open by `init_shared_memory`, and the copy of a large payload decided by

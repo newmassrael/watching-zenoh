@@ -59,3 +59,11 @@ pub fn scout_multicast_socket(stated: Option<&str>) -> Result<std::net::SocketAd
         Some(text) => text.parse().map_err(|_| text),
     }
 }
+
+/// The batch size a session advertises when its config states none: zenoh's own default
+/// (`transport/link/tx/batch_size`, 65535).
+pub const DEFAULT_BATCH_SIZE: u16 = 65535;
+
+/// The lease a session advertises when nothing states another: zenoh's own default
+/// (`transport/link/tx/lease`, 10000 ms), which is also zenoh-pico's `Z_TRANSPORT_LEASE`.
+pub const DEFAULT_LEASE_MS: u64 = 10_000;

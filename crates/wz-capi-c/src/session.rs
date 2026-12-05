@@ -612,7 +612,7 @@ pub(crate) unsafe fn open_session(
     // (`router_refusal`, `Z_EINVAL` below).
     #[cfg(feature = "time-base")]
     {
-        arguments.stance.session_defaults.time_base = time_base;
+        arguments.stance.time_base = time_base;
     }
     // R3065 -- a session opened over a client storage advertises the protocols of THAT
     // reader: the stance takes both from the one set, so the list a peer's sender reads is

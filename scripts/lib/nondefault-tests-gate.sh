@@ -173,8 +173,9 @@ LEGS=(
     # configuration's mapping onto the document, the key loader) stay beside that runtime.
     "wz-runtime-tokio|hook|zenoh-config|zenoh_config_runtime_tests::"
     # The configuration reader's crate at every feature it has: the reader's tests that a capability
-    # gates (the access-control compile, the interceptor and QoS sections, the link keys) are built by
-    # those features alone, and no other crate's leg runs a dependency's tests.
+    # gates (the access-control compile, the interceptor and QoS sections, the link keys, the
+    # session defaults, the gossip and scouting plans) are built by those features alone, and no
+    # other crate's leg runs a dependency's tests.
     "wz-open-plan|lane|\
         zenoh-config,\
         access-acl,\
@@ -188,6 +189,7 @@ LEGS=(
         plugin-dynamic-loading,\
         routing-router-hat,\
         runtime-zero-copy,\
+        session-defaults,\
         shared-key-ids,\
         transport-link-tcp,\
         transport-link-quic,\
