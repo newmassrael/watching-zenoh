@@ -7,8 +7,9 @@
 //! The rules (what a new link is told, what a received list changes and passes on, which nodes
 //! are worth dialling, and the policy `scouting/gossip` resolves to) are the core's, so the
 //! cooperative engine runs the same ones. This module is what is the tokio engine's: the lock, the
-//! dial channel, the identity a session's handshake gives a face, and the keys zenoh's document
-//! states ([`GossipKeys`] for [`ZenohNodeConfig`]).
+//! dial channel and the identity a session's handshake gives a face. The keys zenoh's document
+//! states are read into the core's policy by the configuration's reader
+//! (`wz_open_plan::gossip_policy`).
 //!
 //! The peer node's `RouterForwarder` runs the same graph in its north region with the whole
 //! routing mesh around it. This is the part of that which a session that routes nothing needs, so a
@@ -16,7 +17,6 @@
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use wz_codecs::whatami::WhatAmIMatcher;
 use wz_routing_graph::WhatAmI;
 use wz_runtime_core::TimeSource;
 use wz_session_core::link::SessionRuntime;
@@ -38,29 +38,6 @@ pub fn face_identity<R: SessionRuntime, T: TimeSource>(
         zid: actions.peer_zid(),
         whatami_wire: actions.peer_whatami_wire(),
         remote_bound: actions.peer_remote_bound(),
-    }
-}
-
-/// zenoh's document states the keys of `scouting/gossip` as the reader read them.
-impl GossipKeys for ZenohNodeConfig {
-    fn gossip_enabled(&self) -> Option<bool> {
-        self.scout_gossip_enabled
-    }
-
-    fn gossip_target(&self) -> Option<WhatAmIMatcher> {
-        self.scout_gossip_target
-    }
-
-    fn gossip_autoconnect(&self) -> Option<WhatAmIMatcher> {
-        self.scout_gossip_autoconnect
-    }
-
-    fn gossip_autoconnect_strategy(&self) -> Option<AutoConnectStrategies> {
-        self.scout_gossip_autoconnect_strategy
-    }
-
-    fn gossip_multihop(&self) -> Option<bool> {
-        self.scout_gossip_multihop
     }
 }
 
@@ -150,7 +127,6 @@ impl GossipPlane {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wz_routing_graph::AutoConnectStrategies;
 
     const WIRE_PEER: u8 = 1;
 
@@ -220,72 +196,6 @@ mod tests {
         assert_eq!(
             (dial.zid, dial.locators, dial.origin),
             (named.zid, named.locators, DialIntentOrigin::Gossip)
-        );
-    }
-
-    /// A config that turns gossip off resolves to no policy, whatever else it states; one that
-    /// states nothing resolves to the shipped policy; one that states a key replaces that key
-    /// alone, a stated empty set staying the instruction "nobody".
-    #[test]
-    fn a_config_resolves_to_the_policy_it_states_key_by_key() {
-        let mut config = ZenohNodeConfig::default();
-        assert_eq!(
-            GossipPolicy::resolve(&config, WhatAmI::Peer),
-            Ok(Some(GossipPolicy::shipped(WhatAmI::Peer))),
-            "an unstated config is zenoh's defaults"
-        );
-
-        config.scout_gossip_autoconnect = Some(WhatAmIMatcher::empty());
-        config.scout_gossip_autoconnect_strategy = Some(AutoConnectStrategies::Unique(
-            wz_routing_graph::AutoConnectStrategy::GreaterZid,
-        ));
-        let policy = GossipPolicy::resolve(&config, WhatAmI::Peer)
-            .expect("no client in the target")
-            .expect("gossip is on");
-        assert_eq!(
-            policy.autoconnect,
-            WhatAmIMatcher::empty(),
-            "stated empty is nobody"
-        );
-        assert_eq!(
-            policy.strategies,
-            AutoConnectStrategies::Unique(wz_routing_graph::AutoConnectStrategy::GreaterZid)
-        );
-        assert_eq!(
-            policy.target,
-            GossipPolicy::shipped(WhatAmI::Peer).target,
-            "the key not stated keeps its shipped value"
-        );
-
-        config.scout_gossip_enabled = Some(false);
-        assert_eq!(
-            GossipPolicy::resolve(&config, WhatAmI::Peer),
-            Ok(None),
-            "off is off, whatever else is stated"
-        );
-        config.scout_gossip_enabled = Some(true);
-        assert!(GossipPolicy::resolve(&config, WhatAmI::Peer).is_ok_and(|p| p.is_some()));
-    }
-
-    /// A target that names `client` is refused, as the real library refuses to open one; a
-    /// target that names no client, however narrow, is not.
-    #[test]
-    fn a_target_that_names_clients_is_refused() {
-        let resolved = |target: WhatAmIMatcher| {
-            let config = ZenohNodeConfig {
-                scout_gossip_target: Some(target),
-                ..ZenohNodeConfig::default()
-            };
-            GossipPolicy::resolve(&config, WhatAmI::Peer)
-        };
-        assert_eq!(
-            resolved(WhatAmIMatcher::empty().peer().client()),
-            Err(GossipTargetNamesClient)
-        );
-        assert!(resolved(WhatAmIMatcher::empty().router()).is_ok());
-        assert!(
-            resolved(WhatAmIMatcher::empty()).is_ok(),
-            "tell nobody is an instruction a node may be given"
         );
     }
 }

@@ -4420,6 +4420,7 @@ dependencies = [
  "wz-access-control",
  "wz-codecs",
  "wz-node-time",
+ "wz-router-core",
  "wz-routing-graph",
  "wz-session-core",
 ]

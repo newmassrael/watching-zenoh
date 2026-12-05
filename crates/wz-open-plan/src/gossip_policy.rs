@@ -2,107 +2,45 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! How a node gossips, as its document states it: `scouting/gossip/{enabled,target,autoconnect,
-//! autoconnect_strategy,multihop}` resolved for the node's role. The plane that runs the gossip
-//! is an engine's (`wz_runtime_tokio::gossip_plane`); what the document asks of it is read here.
+//! autoconnect_strategy,multihop}` resolved for the node's role. The policy and its one resolver
+//! are the gossip core's (`wz_router_core::gossip`), which every engine runs and every reader of
+//! a configuration resolves through; what this module adds is the document's keys as the keys the
+//! resolver reads ([`GossipKeys`] for [`ZenohNodeConfig`]).
 
-use wz_codecs::whatami::{WhatAmI, WhatAmIMatcher};
-use wz_routing_graph::AutoConnectStrategies;
+pub use wz_router_core::gossip::{
+    default_autoconnect, default_target, GossipKeys, GossipPolicy, GossipTargetNamesClient,
+};
+use wz_router_core::gossip::{AutoConnectStrategies, WhatAmIMatcher};
 
 use crate::zenoh_config::ZenohNodeConfig;
 
-/// The roles a node of role `whatami` gossips to: `scouting/gossip/target`'s shipped default
-/// (`commons/zenoh-config/src/defaults.rs` @ `pub mod gossip {`), a router or a peer for a
-/// router or a peer and nobody for a client.
-pub const fn default_target(whatami: WhatAmI) -> WhatAmIMatcher {
-    match whatami {
-        WhatAmI::Router | WhatAmI::Peer => WhatAmIMatcher::empty().router().peer(),
-        WhatAmI::Client => WhatAmIMatcher::empty(),
-    }
-}
-
-/// The roles a node of role `whatami` dials when gossip names them:
-/// `scouting/gossip/autoconnect`'s shipped default, which is nobody for a router and every
-/// role for a peer or a client. The tie-break under it is `always`.
-pub const fn default_autoconnect(whatami: WhatAmI) -> WhatAmIMatcher {
-    match whatami {
-        WhatAmI::Router => WhatAmIMatcher::empty(),
-        WhatAmI::Peer | WhatAmI::Client => WhatAmIMatcher::empty().router().peer().client(),
-    }
-}
-
-/// How a node gossips: whom it sends topology to, whom it dials when gossip names a node, and the
-/// tie-break applied to that dial. The three values `scouting/gossip/{target,autoconnect,
-/// autoconnect_strategy}` give a node of one role; whether the node gossips at all is the
-/// caller's (`scouting/gossip/enabled`), and is answered by holding a plane or not.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct GossipPolicy {
-    /// The roles a face may be sent topology as. A face of another role is held and told
-    /// nothing, though what it sends is still taken in.
-    pub target: WhatAmIMatcher,
-    /// The roles dialled when gossip names them.
-    pub autoconnect: WhatAmIMatcher,
-    /// The tie-break per role dialled.
-    pub strategies: AutoConnectStrategies,
-    /// Whether the graph floods the nodes it learns of past the next hop (`scouting/gossip/
-    /// multihop`): a node then hears of the peers two links away, with the locators to dial them,
-    /// and not only of its neighbours.
-    pub multihop: bool,
-}
-
-/// A config's gossip target names `client`, which upstream refuses when the node opens
-/// (`"client" is not allowed as gossip target`): a client is a leaf and is never sent topology.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct GossipTargetNamesClient;
-
-impl core::fmt::Display for GossipTargetNamesClient {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str("\"client\" is not allowed as gossip target")
-    }
-}
-
-impl GossipPolicy {
-    /// zenoh's shipped policy for a node of role `whatami`: the three defaults above.
-    pub fn shipped(whatami: WhatAmI) -> Self {
-        Self {
-            target: default_target(whatami),
-            autoconnect: default_autoconnect(whatami),
-            strategies: AutoConnectStrategies::default(),
-            multihop: false,
-        }
+/// zenoh's document states the keys of `scouting/gossip` as the reader read them.
+impl GossipKeys for ZenohNodeConfig {
+    fn gossip_enabled(&self) -> Option<bool> {
+        self.scout_gossip_enabled
     }
 
-    /// The policy `config` states for a node of role `whatami`, or `None` when it says gossip is
-    /// off. A key the document does not state takes its shipped value, and a stated empty set
-    /// is kept as the instruction it is. A target that names `client` is refused, as the real
-    /// library refuses to open a session with one.
-    pub fn resolve(
-        config: &ZenohNodeConfig,
-        whatami: WhatAmI,
-    ) -> Result<Option<Self>, GossipTargetNamesClient> {
-        if config.scout_gossip_enabled == Some(false) {
-            return Ok(None);
-        }
-        let shipped = Self::shipped(whatami);
-        let policy = Self {
-            target: config.scout_gossip_target.unwrap_or(shipped.target),
-            autoconnect: config
-                .scout_gossip_autoconnect
-                .unwrap_or(shipped.autoconnect),
-            strategies: config
-                .scout_gossip_autoconnect_strategy
-                .unwrap_or(shipped.strategies),
-            multihop: config.scout_gossip_multihop.unwrap_or(shipped.multihop),
-        };
-        if policy.target.matches(WhatAmI::Client) {
-            return Err(GossipTargetNamesClient);
-        }
-        Ok(Some(policy))
+    fn gossip_target(&self) -> Option<WhatAmIMatcher> {
+        self.scout_gossip_target
+    }
+
+    fn gossip_autoconnect(&self) -> Option<WhatAmIMatcher> {
+        self.scout_gossip_autoconnect
+    }
+
+    fn gossip_autoconnect_strategy(&self) -> Option<AutoConnectStrategies> {
+        self.scout_gossip_autoconnect_strategy
+    }
+
+    fn gossip_multihop(&self) -> Option<bool> {
+        self.scout_gossip_multihop
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wz_codecs::whatami::WhatAmI;
 
     /// The shipped policy is zenoh's, per role: a router or a peer gossips to routers and peers
     /// and a client to nobody; a router dials nobody and a peer or a client every role.
