@@ -8,8 +8,7 @@
 //! - the pure ROUTE CORES over one link-state net and its interest tables and the SYNTHESIS of the
 //!   messages a reaped or drained query owes its querier, which are the router core's
 //!   ([`wz_router_core::linkstate_routes`], docs/design/t5-router-on-coop.md, step R2) and are
-//!   named here at the paths the forwarder reads them by, their route memos over this engine's
-//!   locks ([`PlainLocks`]);
+//!   named here at the paths the forwarder reads them by;
 //! - the read-only handle to a graph (`NetHandle`, `LinkstateNetView`);
 //! - the helpers the forwarder reads per message: the interceptor drop charge, the interest
 //!   replies of a CURRENT dump, and the peer identity readers.
@@ -62,26 +61,10 @@ use wz_session_core::transport_profile::owned::DeclareOwned;
 use wz_routing_graph::LinkstateNetwork;
 use wz_routing_graph::{WhatAmI, Zid};
 
-use crate::accept_loop::FaceId;
 use crate::interceptor::{InterceptorFlow, InterceptorKind};
-use crate::sync::PlainLocks;
 use wz_router_core::face_io::FaceIo;
 
 pub(crate) use wz_router_core::linkstate_routes::*;
-
-/// The data-route memo of one (graph, subscription table) pair, over this engine's locks.
-pub(crate) type DataRoutes = wz_router_core::linkstate_routes::DataRoutes<PlainLocks>;
-
-/// The client-leg route memo of one client subscription store, naming each face as `F`, over this
-/// engine's locks.
-pub(crate) type ClientRoutes<F = FaceId> =
-    wz_router_core::linkstate_routes::ClientRoutes<F, PlainLocks>;
-
-/// The client-leg query-route memo of one client queryable store, over this engine's locks.
-pub(crate) type ClientQueryRoutes = wz_router_core::linkstate_routes::ClientQueryRoutes<PlainLocks>;
-
-/// The query-route memo of one (graph, queryable table) pair, over this engine's locks.
-pub(crate) type QueryRoutes = wz_router_core::linkstate_routes::QueryRoutes<PlainLocks>;
 
 /// A read-only, `Rc`-backed handle to a link-state graph, exposing ONLY the
 /// adminspace render seam (§5.23 `adminspace-router-linkstate`): the GraphViz

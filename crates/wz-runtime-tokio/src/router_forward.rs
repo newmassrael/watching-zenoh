@@ -421,8 +421,8 @@ use crate::linkstate_routes::{
     is_tree_forward_target, peer_acl_username, peer_whatami_routing, peer_zid_routing,
     query_candidates, re_advertise_interest_into, resolve_governed_keyexpr, resolve_source_in,
     resolve_source_zid_in, select_best_matching, stamped, synthesize_drained_fan_finals,
-    synthesize_expired_query_returns, Cached, ClientQablStore, ClientQueryRoutes, ClientQueryable,
-    ClientRoutes, ClientSubStore, DataRoutes, QueryCandidate, QueryRoutes,
+    synthesize_expired_query_returns, Cached, ClientQablStore, ClientQueryable, ClientSubStore,
+    QueryCandidate,
 };
 use crate::node_clock::ForwardStamp;
 #[cfg(feature = "routing-token-tables")]
@@ -491,7 +491,7 @@ use held_route::{AliasRoutes, HeldFace, HeldFaceContext, LiteralPush, SharedCarr
 
 /// The client leg's routes of a broker hat, each naming its faces as the router holds them while
 /// they are up.
-type HeldClientRoutes<F> = ClientRoutes<HeldFace<F>>;
+type HeldClientRoutes<F, L = Locks> = ClientRoutes<HeldFace<F, L>, L>;
 #[cfg(all(test, feature = "transport-multilink"))]
 mod joined_link_tests;
 mod local_publish;
@@ -514,6 +514,7 @@ use crate::counter::Counter;
 use crate::sync::PlainMutex;
 #[cfg(test)]
 use crate::sync::{PlainCell, PlainRwLock};
+use wz_router_core::linkstate_routes::{ClientQueryRoutes, ClientRoutes, DataRoutes, QueryRoutes};
 use wz_router_core::router_locks::{LockCell, RouterLocks};
 use wz_session_core::plane_lock::{LockFamily, RwLockFamily};
 /// The engine's locks the forwarder is written over ([`RouterLocks`]): what a part of the
@@ -670,7 +671,7 @@ fn hold_face_link<F: FaceIo>(node_mode: WhatAmI, actions: &F) {
 /// those gives its version memos of its own before it publishes ([`Self::bring_route_memos`]):
 /// a route is derived data of the version it was computed from (sections 3 (c) and 6.8).
 #[derive(Clone)]
-struct MeshHat {
+struct MeshHat<L: RouterLocks = Locks> {
     /// The region's link-state graph.
     net: Arc<LinkstateNetwork>,
     ///A spanning-tree recompute of `net` is pending (the D2c coalescing flag).
@@ -687,15 +688,15 @@ struct MeshHat {
     subs: Arc<LinkstatepeerInterest<()>>,
     /// R2908 — the data routes computed over `net` and `subs`, per keyexpr and
     /// source, served until either changes: the pin keeps them per hat on the
-    /// `Resource` (`zenoh/src/net/routing/dispatcher/resource.rs` @ `pub(crate) data_routes: RwLock<DataRoutes>,`).
-    data_routes: Arc<DataRoutes>,
+    /// `Resource` (`zenoh/src/net/routing/dispatcher/resource.rs` @ `pub(crate) data_routes: RwLock<DataRoutes<L>>,`).
+    data_routes: Arc<DataRoutes<L>>,
     /// The region's queryable interest, the query-plane twin of `subs`: native
     /// sources keyed by zid, VALUE = their declared `QueryableInfo`. The
     /// cross-region self-bubble (a MERGED info in zenoh) is DERIVED at compute.
     qabls: Arc<LinkstatepeerInterest<QueryableInfo>>,
     /// R2910 — the query routes computed over `net` and `qabls`, per keyexpr
     /// and source: the pin's per-hat `query_routes` on the `Resource`.
-    query_routes: Arc<QueryRoutes>,
+    query_routes: Arc<QueryRoutes<L>>,
     /// R2870 (step 3c) — the region's liveliness-TOKEN interest (zenoh's
     /// per-hat `router_tokens` / `linkstatepeer_tokens`), the token twin of
     /// `subs`: a source-zid set with NO value payload, so `V = ()` exactly like
@@ -708,7 +709,7 @@ struct MeshHat {
     keeps_draft_routes: bool,
 }
 
-impl MeshHat {
+impl<L: RouterLocks> MeshHat<L> {
     /// The region's graph, for writing: copied first if another version of the tables shares it.
     /// Both memos are read from it.
     fn net_mut(&mut self) -> &mut LinkstateNetwork {
@@ -1007,7 +1008,7 @@ type ClientTokens = ClientTokenStore;
 /// [`deregister`](FaceForwarder::deregister) MUST purge the departing face from
 /// its region's hat BEFORE its linkless early-return (OBLIGATION 1).
 #[derive(Clone)]
-struct BrokerHat<F: FaceIo> {
+struct BrokerHat<F: FaceIo, L: RouterLocks = Locks> {
     /// The per-client-face subscription store (C2), zenoh's per-`Resource`
     /// `session_ctxs` leaf input (a client routes no topology, so its interest
     /// cannot live in a zid-keyed mesh table). It is the SSOT contributor to
@@ -1023,7 +1024,7 @@ struct BrokerHat<F: FaceIo> {
     subs: Arc<ClientSubs>,
     /// R2909 — the client leg of the data route over `subs`, per keyexpr. Each route holds its
     /// faces ([`HeldFace`]), so a delivery finds none of them in the face table.
-    client_routes: Arc<HeldClientRoutes<F>>,
+    client_routes: Arc<HeldClientRoutes<F, L>>,
     /// The per-client-face QUERYABLE store (C5b), the query-plane twin of
     /// `subs`: per hosted keyexpr, the declared [`QueryableInfo`] (`complete` /
     /// `distance`) the query route reads.
@@ -1039,7 +1040,7 @@ struct BrokerHat<F: FaceIo> {
     /// held beside each id, so each of those reads asks the index by key.
     qabls: Arc<ClientQabls>,
     /// R2911 — the client leg of the query route over `qabls`, per keyexpr.
-    client_query_routes: Arc<ClientQueryRoutes>,
+    client_query_routes: Arc<ClientQueryRoutes<L>>,
     /// The per-client-face liveliness-TOKEN store (slice-3), keyed the way
     /// zenoh's `face_hat.remote_tokens: HashMap<TokenId, Arc<Resource>>` is: the
     /// client's DECL ID -> the resolved keyexpr, not a lossy keyexpr set. A
@@ -1059,7 +1060,7 @@ struct BrokerHat<F: FaceIo> {
     keeps_draft_routes: bool,
 }
 
-impl<F: FaceIo> BrokerHat<F> {
+impl<F: FaceIo, L: RouterLocks> BrokerHat<F, L> {
     /// The client legs' memos are indexed: their writer leaves out only the routes a changed key
     /// reaches, and finds those by the index (`docs/router-table-snapshots.md`, section 6.9).
     fn new(keeps_draft_routes: bool, keys: RemoteKeyHasher) -> Self {
@@ -1137,12 +1138,12 @@ fn client_tokens_name<F: FaceIo>(_hat: &BrokerHat<F>, _keyexpr: &str) -> bool {
 ///
 /// A clone shares every table and memo of the hat it copies (see [`MeshHat`]).
 #[derive(Clone)]
-enum Hat<F: FaceIo> {
-    Mesh(MeshHat),
-    Broker(BrokerHat<F>),
+enum Hat<F: FaceIo, L: RouterLocks = Locks> {
+    Mesh(MeshHat<L>),
+    Broker(BrokerHat<F, L>),
 }
 
-impl<F: FaceIo> Hat<F> {
+impl<F: FaceIo, L: RouterLocks> Hat<F, L> {
     fn for_region(
         region: Region,
         self_zid: Zid,
@@ -1172,28 +1173,28 @@ impl<F: FaceIo> Hat<F> {
         }
     }
 
-    fn mesh(&self) -> Option<&MeshHat> {
+    fn mesh(&self) -> Option<&MeshHat<L>> {
         match self {
             Hat::Mesh(hat) => Some(hat),
             Hat::Broker(_) => None,
         }
     }
 
-    fn broker(&self) -> Option<&BrokerHat<F>> {
+    fn broker(&self) -> Option<&BrokerHat<F, L>> {
         match self {
             Hat::Broker(hat) => Some(hat),
             Hat::Mesh(_) => None,
         }
     }
 
-    fn mesh_mut(&mut self) -> Option<&mut MeshHat> {
+    fn mesh_mut(&mut self) -> Option<&mut MeshHat<L>> {
         match self {
             Hat::Mesh(hat) => Some(hat),
             Hat::Broker(_) => None,
         }
     }
 
-    fn broker_mut(&mut self) -> Option<&mut BrokerHat<F>> {
+    fn broker_mut(&mut self) -> Option<&mut BrokerHat<F, L>> {
         match self {
             Hat::Broker(hat) => Some(hat),
             Hat::Mesh(_) => None,
@@ -1988,10 +1989,10 @@ impl GroupMember {
 /// A clone shares the runtime and copies the routing facts, which is what a version of the
 /// tables that writes this face needs ([`Tables::face_mut`]).
 #[derive(Clone)]
-struct RouterFaceState<F: FaceIo> {
+struct RouterFaceState<F: FaceIo, L: RouterLocks = Locks> {
     /// What the face is at run time, shared by every version of the tables that holds it (see
     /// [`FaceRuntime`](face_runtime::FaceRuntime)).
-    runtime: Arc<face_runtime::FaceRuntime<F>>,
+    runtime: Arc<face_runtime::FaceRuntime<F, L>>,
     tier: Region,
     /// R2685 — the peer's routing zid, kept for EVERY face that has one,
     /// independently of whether the face joined a graph.
@@ -2039,12 +2040,12 @@ struct RouterFaceState<F: FaceIo> {
     /// The client legs of the routes of this face's Puts that named one of its aliases with no
     /// suffix, by the alias ([`AliasRoutes`]). Shared by every version of the tables that holds
     /// these aliases, and given anew when they change ([`OnTables::absorb_keyexpr_declaration`]).
-    alias_routes: Arc<AliasRoutes<F>>,
+    alias_routes: Arc<AliasRoutes<F, L>>,
 }
 
-impl<F: FaceIo> RouterFaceState<F> {
+impl<F: FaceIo, L: RouterLocks> RouterFaceState<F, L> {
     /// What a send to this face reads of it (see `face_runtime::SendFace`).
-    fn send_face(&self) -> face_runtime::SendFace<'_, F> {
+    fn send_face(&self) -> face_runtime::SendFace<'_, F, L> {
         face_runtime::SendFace {
             runtime: &self.runtime,
             peer_zid: self.peer_zid,
@@ -2849,7 +2850,7 @@ impl<F: FaceIo> FaceRouter<F> {
 /// entry, a Push fills a cache, every message counts), so under a read lock each needs a lock or an
 /// atomic of its own, which is a later phase's decision and not a grouping's.
 #[derive(Clone)]
-pub(crate) struct Tables<F: FaceIo> {
+pub(crate) struct Tables<F: FaceIo, L: RouterLocks = Locks> {
     /// R2867 (open-debt item 751, step 3a) — one hat per region, keyed as the
     /// pin keys its hats
     /// (`zenoh/src/net/routing/dispatcher/tables.rs` @ `pub hats: RegionMap<Box<dyn HatTrait + Send + Sync>>,`).
@@ -2860,7 +2861,7 @@ pub(crate) struct Tables<F: FaceIo> {
     /// (step 3d) adds the LEAF regions' broker hats to the same map —
     /// `South { 0, Client }` and `Local` — reached through
     /// [`broker_hat`](RouterForwarder::broker_hat).
-    hats: RegionMap<Hat<F>>,
+    hats: RegionMap<Hat<F, L>>,
     /// The mode this node runs as, which decides what each region's hat is
     /// ([`hat_kind`]) and so which regions are leaves, which are peers' and
     /// which are routers'. It is fixed at construction: the hats are built from
@@ -2893,7 +2894,7 @@ pub(crate) struct Tables<F: FaceIo> {
     /// [`face_mut`](Self::face_mut). Held by id and by tier in a [`FaceTable`], persistent, so a
     /// fan-out into one tier visits that tier's faces and a write of one face under `snapshot`
     /// copies the path to it (`router_forward/face_table.rs`).
-    faces: FaceTable<F>,
+    faces: FaceTable<F, L>,
     /// `resource-snapshot` — what the receive paths of the faces that have gone had counted when
     /// they went, retired in the step that removes the face, so the router's reading
     /// ([`RouterMessagesView::reading`]) never falls when a link does and a reader may take
@@ -3585,6 +3586,11 @@ thread_local! {
     /// published into its own pattern), with the handler to give each to once it is out (item 751,
     /// step 6). Per thread because the refusal is: only a call from inside the handler is refused,
     /// and that call is on the handler's own thread.
+    ///
+    /// A thread-local's type is fixed, so the handlers it holds cannot be over the router's lock
+    /// family: [`Hosted`] keeps its handler under this engine's own mutex for that reason alone,
+    /// and takes the family once this queue is kept where the family can be named
+    /// (`docs/design/t5-router-on-coop.md`, step R5).
     static HOSTED_ECHO: RefCell<VecDeque<(Arc<Hosted<HostedSubscriberHandler>>, Sample)>> =
         const { RefCell::new(VecDeque::new()) };
 
@@ -3867,7 +3873,7 @@ impl HostedSubscriber {
     }
 }
 
-impl<F: FaceIo> Tables<F> {
+impl<F: FaceIo, L: RouterLocks> Tables<F, L> {
     /// The graph of a region, or `None` for a region with
     /// no mesh hat — every leaf region, the clients' included (a client is in no
     /// mesh). The single classifier `register` / `deregister` / `forward` route
@@ -3922,7 +3928,7 @@ impl<F: FaceIo> Tables<F> {
 
     /// The routing facts of face `id`, for writing: copied first if another version of the
     /// tables shares them. The face's runtime stays shared either way.
-    fn face_mut(&mut self, id: FaceId) -> Option<&mut RouterFaceState<F>> {
+    fn face_mut(&mut self, id: FaceId) -> Option<&mut RouterFaceState<F, L>> {
         self.faces.get_mut(&id).map(Arc::make_mut)
     }
 
@@ -3972,13 +3978,13 @@ impl<F: FaceIo> Tables<F> {
     /// region: the callers name [`NORTH_REGION`] / [`PEERS_REGION`], which
     /// `the_mesh_regions_are_the_non_leaf_regions_the_pins_router_builds` pins
     /// as exactly the hats the constructor creates.
-    fn mesh(&self, region: Region) -> &MeshHat {
+    fn mesh(&self, region: Region) -> &MeshHat<L> {
         self.mesh_hat(region)
             .unwrap_or_else(|| unreachable!("{region} is not a mesh region of a router"))
     }
 
     /// [`mesh`](Self::mesh) for writing.
-    fn mesh_mut(&mut self, region: Region) -> &mut MeshHat {
+    fn mesh_mut(&mut self, region: Region) -> &mut MeshHat<L> {
         self.hats
             .get_mut(&region)
             .and_then(Hat::mesh_mut)
@@ -3987,12 +3993,12 @@ impl<F: FaceIo> Tables<F> {
 
     /// R2873 (step 3d) — the hat of `region` when it is a MESH hat, `None` for a
     /// leaf region (a broker hat) or a region this router builds no hat for.
-    fn mesh_hat(&self, region: Region) -> Option<&MeshHat> {
+    fn mesh_hat(&self, region: Region) -> Option<&MeshHat<L>> {
         self.hats.get(&region).and_then(Hat::mesh)
     }
 
     /// Every mesh hat, in the pin's region order.
-    fn mesh_hats(&self) -> impl Iterator<Item = &MeshHat> {
+    fn mesh_hats(&self) -> impl Iterator<Item = &MeshHat<L>> {
         self.hats.values().filter_map(Hat::mesh)
     }
 
@@ -4004,7 +4010,7 @@ impl<F: FaceIo> Tables<F> {
     /// A client node's north hat fills it too when the node it is attached to is a router
     /// ([`client_hat_fills`](Self::client_hat_fills)).
     #[cfg(feature = "adminspace-introspection-handlers")]
-    fn router_mesh_hats(&self) -> impl Iterator<Item = (Region, &MeshHat)> {
+    fn router_mesh_hats(&self) -> impl Iterator<Item = (Region, &MeshHat<L>)> {
         self.hats
             .iter()
             .filter(|(region, _)| {
@@ -4018,7 +4024,7 @@ impl<F: FaceIo> Tables<F> {
     /// preset, one per subregion on a custom partition. A client node's north hat fills the
     /// `peers` bucket when the node it is attached to is a peer.
     #[cfg(feature = "adminspace-introspection-handlers")]
-    fn peer_mesh_hats(&self) -> impl Iterator<Item = (Region, &MeshHat)> {
+    fn peer_mesh_hats(&self) -> impl Iterator<Item = (Region, &MeshHat<L>)> {
         self.hats
             .iter()
             .filter(|(region, _)| {
@@ -4044,24 +4050,24 @@ impl<F: FaceIo> Tables<F> {
     /// The hat of `region` when it is a leaf region's BROKER hat, `None`
     /// otherwise. A face whose region is a leaf is owned by this hat, and its
     /// declarations are held here.
-    fn broker_hat(&self, region: Region) -> Option<&BrokerHat<F>> {
+    fn broker_hat(&self, region: Region) -> Option<&BrokerHat<F, L>> {
         self.hats.get(&region).and_then(Hat::broker)
     }
 
     /// Every broker hat, in the pin's region order. A fold over "every client
     /// declaration" is a fold over these.
-    fn broker_hats(&self) -> impl Iterator<Item = &BrokerHat<F>> {
+    fn broker_hats(&self) -> impl Iterator<Item = &BrokerHat<F, L>> {
         self.broker_regions().map(|(_, hat)| hat)
     }
 
     /// The hats of [`client_regions`](Self::client_regions).
-    fn client_hats(&self) -> impl Iterator<Item = &BrokerHat<F>> {
+    fn client_hats(&self) -> impl Iterator<Item = &BrokerHat<F, L>> {
         self.client_regions().map(|(_, hat)| hat)
     }
 
     /// Every broker hat with the region it serves, for a fan-out that has to
     /// scope its sends to the faces that hat owns.
-    fn broker_regions(&self) -> impl Iterator<Item = (Region, &BrokerHat<F>)> {
+    fn broker_regions(&self) -> impl Iterator<Item = (Region, &BrokerHat<F, L>)> {
         self.hats
             .iter()
             .filter_map(|(region, hat)| hat.broker().map(|hat| (region, hat)))
@@ -4073,7 +4079,7 @@ impl<F: FaceIo> Tables<F> {
     /// that asks what the node and its clients declare is a fold over
     /// [`broker_regions`](Self::broker_regions), the node's own face included, as the pin's
     /// is.
-    fn client_regions(&self) -> impl Iterator<Item = (Region, &BrokerHat<F>)> {
+    fn client_regions(&self) -> impl Iterator<Item = (Region, &BrokerHat<F, L>)> {
         self.broker_regions()
             .filter(|(region, _)| *region != Region::Local)
     }
@@ -4085,13 +4091,13 @@ impl<F: FaceIo> Tables<F> {
     /// region the pin's router builds (pinned by
     /// `the_mesh_regions_are_the_non_leaf_regions_the_pins_router_builds`), and
     /// [`face_region`] places no face anywhere else, so it never panics.
-    fn owner_broker(&self, region: Region) -> &BrokerHat<F> {
+    fn owner_broker(&self, region: Region) -> &BrokerHat<F, L> {
         self.broker_hat(region)
             .unwrap_or_else(|| unreachable!("{region} is not a leaf region of a router"))
     }
 
     /// [`owner_broker`](Self::owner_broker) for writing.
-    fn owner_broker_mut(&mut self, region: Region) -> &mut BrokerHat<F> {
+    fn owner_broker_mut(&mut self, region: Region) -> &mut BrokerHat<F, L> {
         self.hats
             .get_mut(&region)
             .and_then(Hat::broker_mut)

@@ -31,16 +31,16 @@ use wz_session_core::wireexpr_resolve::id_and_suffix;
 
 /// One face of a client leg's route: what the router holds of it that is fixed while it is up.
 #[derive(Clone)]
-pub(super) struct HeldFace<F: FaceIo> {
+pub(super) struct HeldFace<F: FaceIo, L: RouterLocks = Locks> {
     pub(super) id: FaceId,
     pub(super) tier: Region,
     peer_zid: Option<Zid>,
-    runtime: Arc<FaceRuntime<F>>,
+    runtime: Arc<FaceRuntime<F, L>>,
 }
 
-impl<F: FaceIo> HeldFace<F> {
+impl<F: FaceIo, L: RouterLocks> HeldFace<F, L> {
     /// Face `id` as `state` holds it in the version a route is computed from.
-    pub(super) fn of(id: FaceId, state: &RouterFaceState<F>) -> Self {
+    pub(super) fn of(id: FaceId, state: &RouterFaceState<F, L>) -> Self {
         Self {
             id,
             tier: state.tier,
@@ -50,7 +50,7 @@ impl<F: FaceIo> HeldFace<F> {
     }
 
     /// What a send to the face reads of it.
-    pub(super) fn send_face(&self) -> SendFace<'_, F> {
+    pub(super) fn send_face(&self) -> SendFace<'_, F, L> {
         SendFace {
             runtime: &self.runtime,
             peer_zid: self.peer_zid,
@@ -230,7 +230,7 @@ impl<'a> SharedCarrier<'a> {
 ///
 /// Only the face's own thread routes its Puts, so the lock is not contended.
 pub(super) struct AliasRoutes<F: FaceIo, L: RouterLocks = Locks> {
-    legs: L::Lock<hashbrown::HashMap<u64, Vec<AliasLeg<F>>>>,
+    legs: L::Lock<hashbrown::HashMap<u64, Vec<AliasLeg<F, L>>>>,
 }
 
 impl<F: FaceIo, L: RouterLocks> Default for AliasRoutes<F, L> {
@@ -242,10 +242,10 @@ impl<F: FaceIo, L: RouterLocks> Default for AliasRoutes<F, L> {
 }
 
 /// The leg of one client region kept for an alias ([`AliasRoutes`]).
-struct AliasLeg<F: FaceIo> {
+struct AliasLeg<F: FaceIo, L: RouterLocks = Locks> {
     region: Region,
-    memo: Weak<HeldClientRoutes<F>>,
-    route: Arc<[HeldFace<F>]>,
+    memo: Weak<HeldClientRoutes<F, L>>,
+    route: Arc<[HeldFace<F, L>]>,
 }
 
 impl<F: FaceIo, L: RouterLocks> AliasRoutes<F, L> {
@@ -254,8 +254,8 @@ impl<F: FaceIo, L: RouterLocks> AliasRoutes<F, L> {
         &self,
         id: u64,
         region: Region,
-        memo: &Arc<HeldClientRoutes<F>>,
-    ) -> Option<Arc<[HeldFace<F>]>> {
+        memo: &Arc<HeldClientRoutes<F, L>>,
+    ) -> Option<Arc<[HeldFace<F, L>]>> {
         L::with(&self.legs, |legs| {
             legs.get(&id)?
                 .iter()
@@ -272,8 +272,8 @@ impl<F: FaceIo, L: RouterLocks> AliasRoutes<F, L> {
         &self,
         id: u64,
         region: Region,
-        memo: &Arc<HeldClientRoutes<F>>,
-        route: &Arc<[HeldFace<F>]>,
+        memo: &Arc<HeldClientRoutes<F, L>>,
+        route: &Arc<[HeldFace<F, L>]>,
     ) {
         let leg = AliasLeg {
             region,
