@@ -38,7 +38,7 @@ use crate::result::{ZResult, Z_EGENERIC, Z_ENULL, Z_OK};
 // The cooperative engine is its own type and answers the port's calls by the trait; the tokio
 // engine is reached as the trait's object, whose calls need no import.
 #[cfg(feature = "os-host")]
-use wz_capi_port::SessionEngine;
+use wz_capi_port::SessionApi;
 
 /// zenoh-c `z_matching_status_t` (`zenoh_commons.h:511-516`) — one `bool`.
 ///

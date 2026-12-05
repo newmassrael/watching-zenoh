@@ -35,6 +35,10 @@ use crate::result::{ZResult, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_OK};
 use crate::session::session_handle;
 use crate::statement::QueryStatement;
 
+use wz_capi_port::SessionApi;
+// The cooperative engine is its own type and answers the port's calls by the trait; the tokio
+// engine is reached as the trait's object, whose calls need no import.
+#[cfg(feature = "os-host")]
 use wz_capi_port::SessionEngine;
 
 /// zenoh-c `z_querier_options_t` (`zenoh_commons.h:702-728`) — 32 bytes on the
@@ -939,15 +943,13 @@ fn owner_of(held: &QuerierHandle) -> wz_capi_port::GetsOwner {
 /// (`zenoh/src/api/session.rs` @ `// Remove all pending queries from this querier.`). Returns
 /// once no call of them runs and their closures were let go of, unless it is made from inside a
 /// callback of the session, which ends them as it ends
-/// ([`wz_capi_port::SessionEngine::cancel_gets_of`]).
+/// ([`SessionApi::cancel_gets_of`]).
 fn undeclare(held: &QuerierHandle) {
     let owner = owner_of(held);
     match held {
-        QuerierHandle::Registry(state) => {
-            SessionEngine::cancel_gets_of(&*state.engine, owner, true)
-        }
+        QuerierHandle::Registry(state) => SessionApi::cancel_gets_of(&*state.engine, owner, true),
         #[cfg(feature = "router-node")]
-        QuerierHandle::Node(node) => SessionEngine::cancel_gets_of(&*node.node, owner, true),
+        QuerierHandle::Node(node) => SessionApi::cancel_gets_of(&*node.node, owner, true),
     }
 }
 

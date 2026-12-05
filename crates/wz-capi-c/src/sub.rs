@@ -15,7 +15,7 @@
 //! than re-derived here.
 //!
 //! The subscriber is declared through the port as every preset declares one
-//! ([`SessionEngine::declare_entity_on_link_set`]): its one callback lies in the
+//! ([`wz_capi_port::SessionApi::declare_entity_on_link_set`]): its one callback lies in the
 //! engine's row and every face calls it through a shared borrow, and the C
 //! `drop(context)` runs when the engine lets the row's callback go, after its last
 //! call.
@@ -48,10 +48,6 @@ use crate::session::session_handle;
 use wz_capi_port::WireKey;
 use wz_capi_port::{EntityOrder, EntityRow, Refusal, SubscriberSink};
 use wz_session_core::link_restriction::LinkRestriction;
-// The cooperative engine is its own type and answers the port's calls by the trait; the tokio
-// engine is reached as the trait's object, whose calls need no import.
-#[cfg(feature = "os-host")]
-use wz_capi_port::SessionEngine;
 
 /// The Rust-side wrapper a subscription's per-face callbacks share.
 pub(crate) type CClosure = FfiClosure<z_closure_sample_callback_t>;

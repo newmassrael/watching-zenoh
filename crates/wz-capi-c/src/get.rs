@@ -53,7 +53,7 @@ use crate::statement::QueryStatement;
 use wz_capi_port::cancellation::CancellationToken;
 use wz_capi_port::cancellation::TokenRef;
 use wz_capi_port::lodge::Strong;
-use wz_capi_port::SessionEngine;
+use wz_capi_port::SessionApi;
 use wz_capi_port::{Refusal, ReplyCallback};
 
 /// The Rust-side wrapper a get's per-face reply callbacks share.
@@ -1039,7 +1039,7 @@ pub unsafe extern "C" fn z_reply_drop(this_: *mut z_moved_reply_t) {
 
 // --- z_get ------------------------------------------------------------------
 
-/// Issue one get through the engine's one get ([`wz_capi_port::SessionEngine::get`]), a
+/// Issue one get through the engine's one get ([`SessionApi::get`]), a
 /// registry's or a node's: the registry fans it across every face and, where its destination
 /// admits it, the session's own queryables; a node asks it by its own face, which routes it. Each
 /// leg holds a count of the get's one callback.
@@ -1086,7 +1086,7 @@ pub(crate) fn issue_get(
         of: wz_capi_port::GetOf::Query(&opts),
     };
     // Named by the trait: the cooperative engine has a get of its own beside the port's.
-    let issued = SessionEngine::get(engine, ask, token.map(TokenRef::shared), callback);
+    let issued = SessionApi::get(engine, ask, token.map(TokenRef::shared), callback);
     get_answer(issued)
 }
 
@@ -1118,7 +1118,7 @@ pub(crate) fn get_answer(issued: Result<usize, Refusal>) -> ZResult {
 }
 
 /// The get of a query whose value is a chunk of shared memory, through the engine's get of one
-/// ([`wz_capi_port::SessionEngine::get_shm_on_wire`]): a face that negotiated shared memory is
+/// ([`SessionApi::get_shm_on_wire`]): a face that negotiated shared memory is
 /// sent the chunk's descriptor and every other leg its bytes, the local leg included, the token
 /// and the answer as [`issue_get`]'s.
 #[cfg(all(
