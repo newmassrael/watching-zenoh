@@ -1039,7 +1039,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/get_legs/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-session-core/src/group_locator.rs` | S1 | |
 | `crates/wz-session-core/src/group_membership.rs` | S1 | |
-| `crates/wz-session-core/src/group_send.rs` | S1 | |
+| `crates/wz-session-core/src/send_place.rs` | S1 | |
 | `crates/wz-session-core/src/group_step.rs` | S1 | |
 | `crates/wz-session-core/src/group_view.rs` | S1 | |
 | `crates/wz-session-core/src/handed.rs` | S1 | |

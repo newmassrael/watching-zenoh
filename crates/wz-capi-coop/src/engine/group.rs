@@ -43,7 +43,6 @@ use wz_session_core::bounded::{Arena, LendRefused, Lent};
 use wz_session_core::bounded::{BoundedVec, KeyBacking};
 use wz_session_core::caps;
 use wz_session_core::driver_loop::IterationEvent;
-use wz_session_core::group_send::GroupWire;
 use wz_session_core::interest_build::InterestKinds;
 use wz_session_core::lent_control::{declare_kexpr, interest_exact, interest_final};
 use wz_session_core::link::SessionRuntime;
@@ -63,6 +62,7 @@ use wz_session_core::qos::Priority;
 #[cfg(feature = "queryable")]
 use wz_session_core::response_sink::ResponseSink;
 use wz_session_core::sample::SampleKind;
+use wz_session_core::send_place::PlaceWire;
 use wz_session_core::session_tables::{Retracting, WireForm};
 use wz_session_core::transport_tx::OutboundMessage;
 use wz_session_core::tx_deadline::PushOutcome;
@@ -2464,7 +2464,7 @@ trait StepSends {
     /// The runtime the stage's transmit state is made in.
     type Runtime: SessionRuntime + 'static;
     /// The driver the stage sends through.
-    type Driver: GroupWire + 'static;
+    type Driver: PlaceWire + 'static;
 
     /// Lend `f` the group's stage, as the holder reaches it now: whether it was lent.
     fn lend(&mut self, f: &mut dyn FnMut(&StageOf<Self>)) -> bool;

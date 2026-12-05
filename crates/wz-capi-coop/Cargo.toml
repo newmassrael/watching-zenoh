@@ -552,7 +552,7 @@ query-replies-with-final = [
 ]
 # `multicast-send-hold`: a group's send socket with no room for a datagram keeps it in the group's
 # send place and the send returns, the next send offering it first and waiting for the socket
-# within its own wait (`wz-session-core`'s `group_send`). A behaviour of a group's sends that
+# within its own wait (`wz-session-core`'s `send_place`). A behaviour of a group's sends that
 # zenoh-pico's does not have. Off, a send waits on the socket until it takes the datagram, as
 # zenoh-pico's group send blocks on its socket, and nothing is kept. A session's group keeps
 # only while its policy of the same name is on (`group_drive::ReadyDriver::over`), whose

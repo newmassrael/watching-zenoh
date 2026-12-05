@@ -3055,7 +3055,7 @@ pub mod multicast_tx;
     feature = "codec-frame",
     feature = "storage-profile"
 ))]
-pub mod group_send;
+pub mod send_place;
 
 // R311md — the shared observer-drain reply sink SSOT
 // (`multicast_reply_sink::MulticastReplySink<Q>` +

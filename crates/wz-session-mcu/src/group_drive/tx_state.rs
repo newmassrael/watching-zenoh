@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! A multicast group's transmit state with what a group adds to it: the group's send place
-//! (`wz_session_core::group_send`, one batch buffer, each conduit's next number and the datagram
+//! (`wz_session_core::send_place`, one batch buffer, each conduit's next number and the datagram
 //! the socket refused) over the group's driver, the quota its replies are admitted by, the drops it
 //! counts, and the JOIN that advertises its numbers. One body in every profile: a host that steps its group itself places it where it
 //! keeps the group's row and sends through it from its producers, and the group's pump holds it by
@@ -18,14 +18,6 @@
 
 use core::sync::atomic::Ordering;
 
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "liveliness-token"
-))]
-use wz_session_core::group_send::{conduit_of, GroupMessage};
-use wz_session_core::group_send::{GroupOffer, GroupSendCell, GroupSendPlace, GroupWire, Waited};
 use wz_session_core::limits::{MaxMulticastRepliesHeld, SessionLimits};
 use wz_session_core::link::SessionRuntime;
 use wz_session_core::multicast_join::{encode_join_into_slice, JOIN_WRITTEN_MAX_BYTES};
@@ -34,6 +26,14 @@ use wz_session_core::multicast_params::MulticastParams;
 use wz_session_core::multicast_stats::MulticastStatsRecorder;
 use wz_session_core::qos::Priority;
 use wz_session_core::runtime_cell::{CountCell, FlagCell};
+#[cfg(any(
+    feature = "codec-push",
+    feature = "codec-response",
+    feature = "codec-response-final",
+    feature = "liveliness-token"
+))]
+use wz_session_core::send_place::{conduit_of, PlaceMessage};
+use wz_session_core::send_place::{PlaceOffer, PlaceWire, SendCell, SendPlace, Waited};
 use wz_session_core::sn::{mask_from_res, MulticastTxConduits};
 #[cfg(feature = "transport-stats")]
 use wz_session_core::stats::{StatDrop, TransportStats};
@@ -76,7 +76,7 @@ pub trait GroupTxPace {
 /// driver it sends through.
 pub struct GroupTxCore<R: SessionRuntime, D> {
     /// The group's send place, one sender inside at a time.
-    place: GroupSendCell<R::Word, GroupBatch>,
+    place: SendCell<R::Word, GroupBatch>,
     pub(super) driver: D,
     /// The group's own parameters, as its JOIN states them. A message's framing reads nothing of
     /// the batch, which the transport's datagram may cut (`Self::new`'s `framing`).
@@ -219,7 +219,7 @@ impl<R: SessionRuntime> GroupTxCounts<R> {
     }
 }
 
-impl<R: SessionRuntime, D: GroupWire> GroupTxCore<R, D> {
+impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
     /// The state of the group `params` describes, sending through `driver`, its batch written
     /// into `batch`: its conduits numbered from 0, its frames cut by the frame budget of `framing`
     /// (the group's parameters cut to the transport's datagram, `params` itself where the
@@ -237,9 +237,9 @@ impl<R: SessionRuntime, D: GroupWire> GroupTxCore<R, D> {
         limits: &SessionLimits,
     ) -> Self {
         let holds = holds && cfg!(feature = "multicast-send-hold");
-        let place = GroupSendPlace::new(batch, GroupTxLimits::of_group(framing), holds);
+        let place = SendPlace::new(batch, GroupTxLimits::of_group(framing), holds);
         Self {
-            place: GroupSendCell::new(place),
+            place: SendCell::new(place),
             driver,
             params: params.clone(),
             quota: limits.max_multicast_replies_held(),
@@ -254,7 +254,7 @@ impl<R: SessionRuntime, D: GroupWire> GroupTxCore<R, D> {
     /// whether the place keeps a refused datagram.
     pub(super) fn with_place<U>(
         &self,
-        f: impl FnOnce(&mut GroupSendPlace<GroupBatch>, &TxWire<'_, R, D>) -> U,
+        f: impl FnOnce(&mut SendPlace<GroupBatch>, &TxWire<'_, R, D>) -> U,
     ) -> Option<U> {
         let wire = TxWire {
             wire: &self.driver,
@@ -371,7 +371,7 @@ impl<R: SessionRuntime, D: GroupWire> GroupTxCore<R, D> {
     /// it does not encode.
     fn encode_join<'b>(
         &self,
-        place: &GroupSendPlace<GroupBatch>,
+        place: &SendPlace<GroupBatch>,
         beacon: &'b mut [u8; JOIN_WRITTEN_MAX_BYTES],
     ) -> Option<&'b [u8]> {
         let mut written = MulticastTxConduits::new(mask_from_res(self.params.seq_num_res));
@@ -433,7 +433,7 @@ impl<R: SessionRuntime, D: GroupWire> GroupTxCore<R, D> {
         }
         let conduit = conduit_of(self.params.is_qos, message.conduit.priority);
         let sent = self
-            .with_place(|place, wire| place.push_at_once(wire, GroupMessage::of(&message), body));
+            .with_place(|place, wire| place.push_at_once(wire, PlaceMessage::of(&message), body));
         match sent {
             Some(Ok(PushOutcome::Pushed)) => {
                 self.count_sent(conduit, &count);
@@ -445,7 +445,7 @@ impl<R: SessionRuntime, D: GroupWire> GroupTxCore<R, D> {
     }
 }
 
-impl<R: SessionRuntime, D: GroupWire> GroupTxCore<R, D> {
+impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
     /// Offer the datagram the send place keeps to the socket again, without waiting: whether it is
     /// still refused. A build without `multicast-send-hold` keeps none, and so offers none.
     pub fn offer_held(&self) -> bool {
@@ -554,14 +554,14 @@ pub(super) struct TxWire<'a, R: SessionRuntime, W> {
     stats: &'a TransportStats,
 }
 
-impl<R: SessionRuntime, W: GroupWire> GroupWire for TxWire<'_, R, W> {
-    fn offer(&self, datagram: &[u8]) -> GroupOffer {
+impl<R: SessionRuntime, W: PlaceWire> PlaceWire for TxWire<'_, R, W> {
+    fn offer(&self, datagram: &[u8]) -> PlaceOffer {
         let offered = self.wire.offer(datagram);
         #[cfg(feature = "transport-stats")]
-        if offered == GroupOffer::Sent {
+        if offered == PlaceOffer::Sent {
             self.stats.datagram_sent(datagram.len(), 1);
         }
-        if offered == GroupOffer::Failed {
+        if offered == PlaceOffer::Failed {
             self.counts.lost.add_one(Ordering::Relaxed);
         }
         offered
