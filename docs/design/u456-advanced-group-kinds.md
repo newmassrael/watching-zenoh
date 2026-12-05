@@ -321,7 +321,7 @@ that plus D3's kept scope.
 | **U5-4** | the group's link opened from one plan: the locator parsed once at the config, the interfaces and the two sockets (bound to the group, bound to the interface) laid by the plan, as U3 TL3 opens a link | `TransportState::open_group` 11,091 (driver 6,850, sessions 3,491 of locator parsing), `Plan::fill_unspecified` 847, `unicast_addresses_of_multicast_interfaces` 509, `set_multicast_interface` 184, `ipv6_groups` 454, `parse_multicast_locator` 166 (13,251) | -3,000 to -5,500 (driver -2,500 to -4,500) | U3 G1, G2, TL3; group-face G5 | `a_group_the_stack_does_not_join_fails_the_open_by_name`, `a_group_endpoint_read_as_no_group_is_refused_by_its_reason`, `a_group_endpoint_past_its_row_is_refused_before_the_stack_is_asked`, `the_hosts_group_is_held_as_its_own_type`; new: the plan of an endpoint with no interface joins on each interface the host names and sends on one (red if the plan's interface list differs from the host's) |
 | **U5-5** | the JOIN read by one reader and written by one writer, the four `write_join` bodies one | `GroupTxCore as GroupTxAnswers::write_join` 1,407, `JoinIn::read_into` 531, `TransportJoinView::decode` 381, `decode_join_patch` 282 (2,601) | -300 to -700 (codec) | codec-forge F1 | the JOIN's codec round trips; `a_join_asked_between_two_beacons_is_sent_at_once`; new: a JOIN with a patch is read to the same member by every arm (red if the patch reader and the decoder disagree) |
 | **U5-6** | a member's datagram walked by the face row's one walk: its frame and fragment arms are the link's, the member resolved by address as the row's peer lookup, the JOIN arm the only group arm | what A and U1 S2 leave of `GroupStep::{closure#3}` 11,836, `GroupPlace::step` 4,376, `MulticastDispatcher::session_duties` 1,437, `perform_link_duties` 336 (17,985 today); the step's adapters in `engine/group.rs` that carry `group_step.rs`'s three trait parameters (`StepLink`, `SendsHost`, `RowSends`, `GroupSide`, `RoundReceive`, `DriverPace`, `RowDue`, `GroupNotes`, `GroupLent`, `GroupReads`, `GroupSink`; `group-face.md` 5.2) | -5,500 to -8,500 (the adapters' share set by their count, not read per symbol) | group-face G4, G6; U1 S1, S2 | `a_quiet_read_reads_a_face_and_a_group_in_one_run` (`tests/host_group.rs`), the member-scope tests of `multicast_member_scope`; the receive Ir of a member's Frame not above G6's |
-| **U5-7** (U5c) | the member's and the group's machines rows of the one transport chart: the table-engine instances compiled out | `Engine::process_event` of `MulticastPeerPolicy` 175 and `SessionFsmMulticastPolicy` 175, their owners' lines 146 (496) | -200 to -400 | SCE ADR 0168 stage 1; transport-l2 TR6 | `a_member_whose_group_link_is_lost_joins_the_group_again`; the lease and Close tests of `tests::group` |
+| **U5-7** (U5c) | the member's and the group's machines rows of the one transport chart: the table-engine instances compiled out | `Engine::process_event` of `MulticastPeerPolicy` 175 and `SessionFsmMulticastPolicy` 175, their owners' lines 146 (496) | -200 to -400 | transport-l2 TR6 (SCE ADR 0168 stages 1 to 3 and ADR 0172 are in the pinned SCE); D5 | `a_member_whose_group_link_is_lost_joins_the_group_again`; the lease and Close tests of `tests::group` |
 
 Sum U5-1 to U5-7: **-10,300 to -18,700**, sessions about -7,000 to -12,000, driver -2,500 to -4,500,
 codec -300 to -700, the rest in transport. U5-7 reads smaller than group-face 5.1's -3,000 to -5,000: the two instances are
@@ -329,7 +329,7 @@ codec -300 to -700, the rest in transport. U5-7 reads smaller than group-face 5.
 residue of `GroupStep::{closure#3}` at G6's tip before it is written.
 
 Order: U5-1 and U5-3 after G1; U5-2 after G3; U5-4 after G5 and U3's group steps; U5-5 with codec-forge
-F1; U5-6 after U1 S2 and G6; U5-7 at the SCE pin that compiles the chart.
+F1; U5-6 after U1 S2 and G6; U5-7 after D5, in the commit that generates the chart (TR6).
 
 ## 3. U6: gets, queryables and tokens as rows at zenoh-pico's shape
 
@@ -416,12 +416,12 @@ all in sessions.
 | U4-21 | not priced | none | done, (a) and (b) |
 | U4-22 to U4-29, U4-28b | not priced | U4-20 | done |
 | U5-1 | -3,000 to -5,000 | group-face G1, U1 K3 | done on the twin |
-| U5-2 | -1,500 to -2,500 | group-face G3, entity-machine E1 | partly |
+| U5-2 | -1,500 to -2,500 | group-face G3, entity-machine E1 | done; the rest leaves with T9 |
 | U5-3 | -300 to -600 | group-face G1, G3 | done on the twin |
 | U5-4 | -3,000 to -5,500 | U3 G1, G2, TL3; group-face G5 | open |
 | U5-5 | -300 to -700 | codec-forge F1 | done |
-| U5-6 | -5,500 to -8,500 | group-face G4, G6; U1 S1, S2 | open |
-| U5-7 | -200 to -400 | SCE ADR 0168 stage 1, transport-l2 TR6 | open |
+| U5-6 | -5,500 to -8,500 | group-face G4, G6; U1 S1, S2 | the walk done; the rest with D5 |
+| U5-7 | -200 to -400 | transport-l2 TR6, after D5 | open |
 | U6-1 | -3,000 to -5,000 | U1 K2, P1 | 3.3 |
 | U6-2 | -2,000 to -3,500 | U6-1, U1 K2, one-receive-walk S2 | 3.3 |
 | U6-3 | -2,500 to -4,500 | U1 K1, U2 A1 | 3.3 |
@@ -462,12 +462,12 @@ cooperative engine's form; what another engine still holds is named under "left"
 | U4-28b | done | `71d706fcdd` | `a_machine_without_an_engine_hands_its_job_starts_and_stops_to_its_callback` | nothing |
 | U4-29 | done | `b510c23ca4` | `a_zenoh_pico_get_writes_anyke_first_and_the_age_as_printf_does` | nothing |
 | U5-1 | done on the twin | `dc5e1c3cfe`, `84d58374f7` | `every_reader_reads_the_members_in_the_order_they_came`, `each_members_departure_is_told_once`, `walking_a_groups_members_a_row_at_a_time_allocates_nothing` (`crates/wz-capi-coop/src/tests/group.rs`) | every reader of the twin walks the group face's peer rows (`next_group_member` over `peers_of`, the told changes, the history); `members_in_arrival` and the member table's own watch are gone. `FaceLinkRow::of_group_member` is gone, its tests read the peer rows (`of_group_peer`). Left: `MulticastDispatcher::depart` stays as the member table's release of a member's machine; `FaceSnapshot::of_group_member`, which the tokio engine's member snapshot reads (`crates/wz-capi-core/src/faces/multicast.rs` @ `fn member_snapshot(`), outside the twin |
-| U5-2 | partly | `bba8940932`, `1e14d6953f` | `a_members_interest_is_answered_from_the_tables_behind_a_join`, `a_members_interest_is_answered_with_nothing_in_zenohs_dialects`, `an_aggregate_interest_is_answered_entity_by_entity`, `keys_are_answered_ahead_of_the_entities_only_where_the_group_is_told_them` | the stage's answer (`answer_asks`) and `GroupFace::ask_liveliness` are gone; a member's Interest is answered by the transfer's one scan of the tables. A link's answer and a member's are one body over that scan (`replay::answer_interest`, each reach an `InterestAnswer`; `a_link_and_a_group_asked_the_same_interest_are_answered_the_same_rows_in_order`). Left: `GroupKeyexprAnswers`, kept for the tokio engine alone, whose only user (`GroupKeyexprs`, `crates/wz-runtime-tokio/src/session/mod.rs`) the tokio engine's exit (T9) deletes with it: nothing of U5-2 is left for the cooperative engine |
+| U5-2 | done; the rest leaves with T9 | `bba8940932`, `1e14d6953f` | `a_members_interest_is_answered_from_the_tables_behind_a_join`, `a_members_interest_is_answered_with_nothing_in_zenohs_dialects`, `an_aggregate_interest_is_answered_entity_by_entity`, `keys_are_answered_ahead_of_the_entities_only_where_the_group_is_told_them` | the stage's answer (`answer_asks`) and `GroupFace::ask_liveliness` are gone; a member's Interest is answered by the transfer's one scan of the tables. A link's answer and a member's are one body over that scan (`replay::answer_interest`, each reach an `InterestAnswer`; `a_link_and_a_group_asked_the_same_interest_are_answered_the_same_rows_in_order`). Left: `GroupKeyexprAnswers`, kept for the tokio engine alone, whose only user (`GroupKeyexprs`, `crates/wz-runtime-tokio/src/session/mod.rs`) the tokio engine's exit (T9) deletes with it: nothing of U5-2 is left for the cooperative engine |
 | U5-3 | done on the twin | `d94a77ce53`, `a88d4db33e` | `a_key_held_and_let_go_is_declared_and_retracted_on_the_group_by_the_faces_walks`, `a_retraction_reaches_the_group_under_the_key_a_links_retraction_names`, `an_entity_is_retracted_from_the_group_from_its_row_as_it_goes` | a group is told a row's declaration and retraction as a link is, through `replay::told`; `GroupDeclarations::key` and `::retraction_key` are gone, and `GroupDeclarations` stays as the dialect a group reads (`names`, `announced_id`, `retracts`). Left: `retraction_key` in `crates/wz-capi-core/src/faces/multicast.rs`, which the tokio engine's retraction reads (`fn retract_on(`), outside the twin |
 | U5-4 | open | | | every body the row names is on main: `open_group` (`crates/wz-runtime-coop/src/transport/state.rs`), `fill_unspecified` (now `crates/wz-host-net/src/multicast.rs`), `unicast_addresses_of_multicast_interfaces`, `set_multicast_interface`, `ipv6_groups`, `parse_multicast_locator`. Waits on group-face G5 (partly, below) |
 | U5-5 | done | `eba13e707e` | `a_join_with_a_patch_is_read_to_the_same_member_by_every_reader` (`multicast_join.rs`) | the twin's and the MCU seed's hosts write the JOIN through the transmit state (`GroupTxCore::join_at_once`, `::write_join`) over the one encoder (`encode_join_into`, `encode_join` its `Vec` form); every reader goes through `join_decode::join_at`; `JoinIn::read_into` is gone. `decode_join_patch` is built for the tests alone (the receive reads the level off the view, `join_patch`). Left: the tokio engine's beacon writes `encode_join` into its own control queue |
-| U5-6 | open | | | `GroupStep` (`engine/group.rs`, `group_step.rs`), `GroupPlace::step`, `MulticastDispatcher::session_duties` and `perform_link_duties` are on main; the adapter traits group-face 5.2 names are not found under those names, which this reading does not settle. Waits on U1 S1 (not closed, `u1-one-session-core.md` 5.7) and G6 (below) |
-| U5-7 | open | | | the table-engine instances of `MulticastPeerPolicy` and `SessionFsmMulticastPolicy` are on main (`multicast_dispatch.rs`). Waits on SCE ADR 0168 stage 1 and TR6 |
+| U5-6 | the walk done; the rest with D5 | `26b8b07eca` | `a_members_frame_whose_own_chain_must_be_refused_is_lent_nothing`, `a_members_two_frames_in_one_datagram_are_both_lent` | a member's datagram is walked by the link's unit walk and head read (`unit_walk::walk_units`, `read_head`): a Frame or Fragment whose own chain holds a refused mandatory entry is dropped whole, and a Frame's records end where its batch says, so the next message is read. Left for D5, with the MCU seed's move onto the cooperative engine's types: `GroupStep` (`engine/group.rs`, `group_step.rs`), `GroupPlace::step`, `MulticastDispatcher::session_duties` and `perform_link_duties` are on main; the member's step loses its three trait parameters when members become transport peers |
+| U5-7 | open | | | the table-engine instances of `MulticastPeerPolicy` and `SessionFsmMulticastPolicy` are on main (`multicast_dispatch.rs`). The pinned SCE compiles the chart's class (ADR 0168 stages 1 to 3) and reads host words as inputs (ADR 0172), so nothing waits on SCE: `transport.scxml` takes `heard_ms` and `sent_ms` as inputs and one lease superstate (transport-l2 6.10), and moves up after D5 |
 
 The prerequisites, read the same way: group-face G1 done (`group-face.md` 5.4;
 `a_joined_group_is_the_face_row_at_its_place_and_holds_no_link`), G2 and G4 done (5.5); G3 partly
@@ -480,8 +480,8 @@ and `ingest_fragment_by_src_qos` are gone, and no test of its acceptance was fou
 partly (`step_group_row`, `poll_groups`, `read_groups` are gone; `GroupHold`, `AwaitedGroup` stand).
 
 So U4 is done but for U4-12 and U4-13, which wait on other lanes. U5-1, U5-3 and U5-5 are done on
-the twin, each with the small rest named; U5-2 is partly done; U5-4, U5-6 and U5-7 wait on G5, on
-U1 S1 and G6, and on TR6.
+the twin, each with the small rest named; U5-2 is done but for what T9 deletes; U5-6's walk is done and its rest goes with D5; U5-4 waits
+on G5, and U5-7 on D5 and TR6.
 
 ## 5. Interlocks
 
