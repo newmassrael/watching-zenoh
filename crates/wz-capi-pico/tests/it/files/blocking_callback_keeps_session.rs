@@ -1,33 +1,36 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
-//! A subscriber callback that blocks for longer than the session lease must not
-//! cost the C application its session.
+//! A subscriber callback that blocks holds the session's read, and with it what the
+//! session sends on the read's executor, as zenoh-pico's does.
 //!
 //! ## What this pins
 //!
 //! A pico program's callbacks run on the thread that reads its session's links:
-//! the read task, here as in zenoh-pico. A callback that blocks therefore stops
-//! that thread, and with it whatever the session would have done on it. zenoh-pico
-//! keeps its lease on a task of its own, so its peer still hears from it while a
-//! callback blocks; a measured run of stock pico `z_pub` into a subscriber whose
-//! callback slept 15 s and 35 s showed the session standing on the pico library.
+//! the read task, here as in zenoh-pico. zenoh-pico 1.10.2 runs its read, its lease
+//! and its keep-alive as futures of the session's one executor
+//! (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
+//! `_z_fut_fn_result_t _zp_unicast_keep_alive_task_fn(`), started by the read task's
+//! door, and its lease task's door starts nothing
+//! (`vendor/zenoh-pico/src/api/api.c` @ `z_result_t zp_start_lease_task(`). A
+//! callback that blocks therefore stops the keep-alives too: one that blocks for
+//! less than the lease leaves the session standing, and one that blocks past it
+//! leaves the peers hearing nothing, so they expire the session while it blocks.
+//! The ABI of upstream zenoh sends its keep-alives beside the read; that contract
+//! is pinned on its own ABI (`wz-capi-c`, `session::coop_engine`).
 //!
 //! The far end is a second session of this library on threads of its own: it
 //! dials the listener, publishes every 200 ms and keeps running while the
 //! listener's callback is blocked, so it reads the listener's lease the way any
-//! peer does. The listener advertises a 10 s lease, the callback blocks for
-//! longer than that, and the dialer must still hold its link afterwards, and the
-//! listener must still deliver a sample that arrives after the block.
+//! peer does. The listener advertises a 10 s lease.
 //!
 //! ## What keeps it non-vacuous
 //!
-//! The callback proves it entered and proves how long it blocked, and the block
-//! is asserted to exceed the lease. Without those two a pass could be a callback
-//! that never ran, or one that returned before a lease could have expired. The
-//! dialer's link is read by the peers it lists (`z_info_peers_zid`), and its
-//! first reading must be the listener, or a later count of none would measure
-//! nothing.
+//! The callback proves it entered and proves how long it blocked, and the long
+//! block is asserted to exceed the lease. The dialer's link is read by the peers
+//! it lists (`z_info_peers_zid`), and its first reading must be the listener, or
+//! a later count of none would measure nothing. The short block is the control of
+//! the long one: the same harness, whose dialer keeps its link.
 
 #![cfg(all(feature = "peer", feature = "multi-thread"))]
 
@@ -343,32 +346,18 @@ fn a_callback_that_blocks_briefly_keeps_the_session_and_its_delivery() {
     );
 }
 
+/// zenoh-pico's contract: a callback that blocks past the lease stops the
+/// keep-alives with the read, so the dialer's lease of the listener runs out
+/// before the callback returns. Turned red by a pico session that sends its
+/// keep-alives beside its read, which zenoh-pico's one executor does not.
 #[test]
-fn a_callback_that_blocks_past_the_lease_keeps_the_session_and_its_delivery() {
+fn a_callback_that_blocks_past_the_lease_stops_the_keep_alives_with_the_read() {
     let _program = crate::programs::admit();
     assert!(
         LONG_BLOCK > LEASE + Duration::from_secs(2),
         "the block must outlast the lease or the test proves nothing"
     );
-    // A race the read loop could lose in some runs passes a single run on a build that has it.
-    // `WZ_BLOCKING_REPEAT` runs the case that many times in one process (default 1), which is
-    // how a change to the read loop is checked against it; the hosted lanes run it once.
-    let repeats = std::env::var("WZ_BLOCKING_REPEAT")
-        .ok()
-        .and_then(|text| text.parse::<usize>().ok())
-        .filter(|n| *n >= 1)
-        .unwrap_or(1);
-    for attempt in 1..=repeats {
-        long_block_run(attempt, repeats);
-    }
-}
-
-fn long_block_run(attempt: usize, repeats: usize) {
     let run = run_with_block(LONG_BLOCK);
-    eprintln!(
-        "long block {attempt}/{repeats}: ended_ms_after_release {:?}",
-        run.ended_ms_after_release
-    );
     assert!(run.released_in_time, "the blocked callback never returned");
     assert!(
         run.blocked_for >= LEASE,
@@ -376,18 +365,9 @@ fn long_block_run(attempt: usize, repeats: usize) {
          could not have been caught"
     );
     assert!(
-        !run.ended_while_blocked,
-        "the dialer lost its link {:?} ms after the callback returned (negative: during \
-         the block, the listener fell silent and the dialer's lease of it expired)",
+        run.ended_while_blocked,
+        "the dialer kept its link to a listener whose read was blocked past the lease \
+         (ended {:?} ms after the release; negative is during the block)",
         run.ended_ms_after_release
-    );
-    assert!(
-        run.delivered_after && !run.ended_after_release,
-        "the session did not keep delivering after the callback returned: the link ended {:?} \
-         ms after the release (positive: the listener closed it on resuming, judging a peer \
-         silent whose frames were waiting unread), received at release {}, now {}",
-        run.ended_ms_after_release,
-        run.received_at_release,
-        run.received_now
     );
 }
