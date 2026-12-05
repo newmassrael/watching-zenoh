@@ -198,9 +198,13 @@ pub(super) fn admission<
     if !rules.rate_admits(core, face, &context, facts) {
         return Admission::Drop;
     }
-    if rules.session.admit(&context, facts).is_admitted() {
-        Admission::Deliver
-    } else {
-        Admission::Drop
+    if !rules.session.admit(&context, facts).is_admitted() {
+        return Admission::Drop;
     }
+    // Handed with the QoS the overwrite rules give it, which its dispatch delivers it with.
+    #[cfg(feature = "access-qos-overwrite")]
+    if let Some(qos) = rules.session.overwritten_qos(&context, facts) {
+        return Admission::DeliverWith(qos);
+    }
+    Admission::Deliver
 }

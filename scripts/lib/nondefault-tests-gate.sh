@@ -1192,8 +1192,10 @@ files::decl_watch_doors::"
     # The open plan with the interceptors carried (`interceptors`): a document's access control is
     # the session's, and a kind of traffic policy the engine does not run is refused by its key.
     "wz-capi-coop|hook|interceptors,open-plan|open_plan::tests::"
-    # The open plan with the rate and size limits carried: a document's limits are the session's.
-    "wz-capi-coop|hook|access-downsampling,access-quota,open-plan|open_plan::tests::"
+    # The open plan with the rate and size limits and the QoS overwrite carried: a document's
+    # limits and overwrite are the session's.
+    "wz-capi-coop|hook|access-downsampling,access-qos-overwrite,access-quota,open-plan|\
+open_plan::tests::"
     # The keys a session names by a dictionary it shares with its peers (`tests::shared_key_ids::`,
     # 19), compiled with `shared-key-ids` beside `listen`, `query` and `queryable`, the four the
     # module's `cfg` names; the rest of the crate's tests are the leg above's. `liveliness` and
@@ -1546,10 +1548,12 @@ tests::arena::"
     # handed nowhere, a rule naming a peer governs that peer's face alone, a put the egress rules
     # deny leaves nothing on the link, and a key declared before the link is up is read by its gate.
     "wz-capi-coop|hook|connectivity,interceptors,listen|tests::access_rules::"
-    # The rate and size limits of a session's traffic policy (`access-downsampling`,
-    # `access-quota`): each face and each link limited on its own, a limit naming another link
-    # protocol leaving the face unlimited, and a put above a size limit refused both ways.
-    "wz-capi-coop|hook|access-downsampling,access-quota,connectivity,listen|tests::traffic_rules::"
+    # The rate and size limits and the QoS overwrite of a session's traffic policy
+    # (`access-downsampling`, `access-quota`, `access-qos-overwrite`): each face and each link
+    # limited on its own, a limit naming another link protocol leaving the face unlimited, a put
+    # above a size limit refused both ways, and a put the overwrite governs heard on its band.
+    "wz-capi-coop|hook|access-downsampling,access-qos-overwrite,access-quota,connectivity,listen|\
+tests::traffic_rules::"
     # Links that negotiate shared memory (`transport-shm`) with a peer that does or not, a buffer
     # put to such a peer or another, the session's own subscriber handed the buffer, and the
     # document's key that turns it on.
@@ -3485,6 +3489,11 @@ session_actions::bundle_tests::reply_egress_gate::"
     "wz-session-core|hook|session-unicast,codec-push,codec-request,codec-response,\
 declare-subscriber,declare-keyexpr,declare-undeclare,declare-interest,reply-egress-gate|\
 session_actions::bundle_tests::egress_gate::"
+    # The QoS a link's egress gate gives what it admits (`egress-qos-overwrite`): each send of a
+    # message it gives one writes what the same send of a message carrying it writes.
+    "wz-session-core|hook|session-unicast,codec-push,codec-request,codec-response,\
+declare-subscriber,declare-keyexpr,declare-undeclare,declare-interest,reply-egress-gate,\
+egress-qos-overwrite|session_actions::bundle_tests::egress_gate::overwrite::"
     # The group session's core with the three declaration planes and no Put body op
     # (`session-multicast` and the peer-declare registries, without `pubsub-put` or
     # `pubsub-delete`). Every other row that compiles the observer's cross-talk tests has a Put

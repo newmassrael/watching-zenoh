@@ -26,7 +26,7 @@ use core::time::Duration;
 use wz_router_core::interceptor::{InterceptorChain, InterceptorFlow, JudgedFacts};
 use wz_runtime_core::TimeSource;
 use wz_session_core::judged::JudgedKey;
-use wz_session_core::session_actions::EgressGate;
+use wz_session_core::session_actions::{EgressAsk, EgressGate, EgressVerdict};
 
 /// The gate a link of a session whose policy is `policy` is given when it is made: a chain of
 /// the policy's egress rules of its own, which the link's sends ask; none where no rule judges
@@ -39,19 +39,24 @@ pub(super) fn gate<C: ClockSource + 'static, D: ?Sized + DynSink>(
         return None;
     }
     Some(Box::new(
-        move |facts: &JudgedFacts<'_>, actions: &LinkActions<C, D>| admits(&chain, facts, actions),
+        move |facts: &JudgedFacts<'_>, actions: &LinkActions<C, D>, ask: EgressAsk| {
+            verdict(&chain, facts, actions, ask)
+        },
     ))
 }
 
-/// Whether the rules `chain` admit the message of `facts`, which the link of `actions` sends.
-/// The link hands the key as the literal its own declarations name (`SessionLinkActions`'s gate
-/// resolves it before it asks); a key it could not resolve is handed as none, which the access
-/// control denies as upstream's egress denies a key its face's mappings do not hold.
-fn admits<C: ClockSource + 'static, D: ?Sized + DynSink>(
+/// What the rules `chain` answer of the message of `facts`, which the link of `actions` sends,
+/// asked as `ask` says: refused where a rule refuses it, asked whole; else admitted, with the QoS
+/// the overwrite rules give it where they change it (`access-qos-overwrite`). The link hands the
+/// key as the literal its own declarations name (`SessionLinkActions`'s gate resolves it before
+/// it asks); a key it could not resolve is handed as none, which the access control denies as
+/// upstream's egress denies a key its face's mappings do not hold.
+fn verdict<C: ClockSource + 'static, D: ?Sized + DynSink>(
     chain: &InterceptorChain,
     facts: &JudgedFacts<'_>,
     actions: &LinkActions<C, D>,
-) -> bool {
+    ask: EgressAsk,
+) -> EgressVerdict {
     let keyexpr = match facts.key() {
         Some(JudgedKey::Wire {
             id: 0,
@@ -66,5 +71,12 @@ fn admits<C: ClockSource + 'static, D: ?Sized + DynSink>(
         keyexpr,
         now,
     };
-    chain.admit(&context, facts).is_admitted()
+    if ask == EgressAsk::Admission && !chain.admit(&context, facts).is_admitted() {
+        return EgressVerdict::Refuse;
+    }
+    #[cfg(feature = "access-qos-overwrite")]
+    if let Some(qos) = chain.overwritten_qos(&context, facts) {
+        return EgressVerdict::AdmitWith(qos);
+    }
+    EgressVerdict::Admit
 }

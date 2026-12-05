@@ -902,6 +902,16 @@ access-quota = [
     "wz-router-core/access-quota",
     "wz-open-plan?/access-quota",
 ]
+# The QoS overwrite of the traffic policy (zenoh's `qos/network`): a record the ingress rules
+# rewrite is handed with the QoS they give it, and a publication or a query a link's gate rewrites
+# is written with the QoS it gives and sent on the band it names (`wz-session-core`'s
+# `egress-qos-overwrite`). Off, a plan that states one is refused.
+access-qos-overwrite = [
+    "interceptors",
+    "wz-router-core/access-qos-overwrite",
+    "wz-open-plan?/access-qos-overwrite",
+    "wz-session-core/egress-qos-overwrite",
+]
 # The shared memory (zenoh's `transport/shared_memory/enabled`, `CoopConfig::shared_memory`): each
 # link the session dials or takes offers it and runs its challenge over an auth segment the open
 # makes for the session (the runtime's `transport-shm`), and a face whose link negotiated it reads

@@ -1636,7 +1636,8 @@ mod egress_gate {
     use crate::qos::Priority;
     use crate::query_parts::{GetParts, QueryParts};
     use crate::session_actions::{
-        DeclaredKind, EgressGate, ReplyEgressGate, SendAs, SessionLinkActions,
+        DeclaredKind, EgressAsk, EgressGate, EgressVerdict, ReplyEgressGate, SendAs,
+        SessionLinkActions,
     };
     use crate::wire_key::WireKey;
 
@@ -1651,24 +1652,30 @@ mod egress_gate {
     /// literal, as such a policy refuses a key it cannot resolve. It records what it is asked.
     fn gate(asked: &Asked) -> EgressGate<PlainRuntime, StillClock> {
         let asked = Arc::clone(asked);
-        Box::new(move |facts: &JudgedFacts<'_>, _link: &Actions| {
-            let literal = match facts.key() {
-                Some(JudgedKey::Wire {
-                    id: 0,
-                    suffix: Some(literal),
-                    ..
-                }) => Some(String::from(literal)),
-                _ => None,
-            };
-            let admits = literal
-                .as_deref()
-                .is_some_and(|key| !key.starts_with("lab/secret/"));
-            asked
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push((facts.kind(), literal));
-            admits
-        })
+        Box::new(
+            move |facts: &JudgedFacts<'_>, _link: &Actions, _ask: EgressAsk| {
+                let literal = match facts.key() {
+                    Some(JudgedKey::Wire {
+                        id: 0,
+                        suffix: Some(literal),
+                        ..
+                    }) => Some(String::from(literal)),
+                    _ => None,
+                };
+                let admits = literal
+                    .as_deref()
+                    .is_some_and(|key| !key.starts_with("lab/secret/"));
+                asked
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push((facts.kind(), literal));
+                if admits {
+                    EgressVerdict::Admit
+                } else {
+                    EgressVerdict::Refuse
+                }
+            },
+        )
     }
 
     fn asked_of(asked: &Asked) -> Vec<(JudgedKind, Option<String>)> {
@@ -1988,6 +1995,157 @@ mod egress_gate {
             "the link's own gate is asked a reply once"
         );
         assert_eq!(replies.load(Ordering::SeqCst), 1);
+    }
+    /// A gate that gives what it admits a QoS of its own (`EgressVerdict::AdmitWith`) has each
+    /// send write the message as the same send of a message that carried that QoS would.
+    #[cfg(wz_egress_qos)]
+    mod overwrite {
+        use alloc::boxed::Box;
+        use alloc::vec::Vec;
+
+        use super::{established_bundle, Actions, SEND};
+        use crate::judged::JudgedFacts;
+        use crate::metadata::PushMetadata;
+        use crate::named_key::NamedKey;
+        use crate::network_message::NetworkMessage;
+        use crate::qos::Priority;
+        use crate::query_parts::{GetParts, QueryParts};
+        use crate::sample::QosLevel;
+        use crate::session_actions::{EgressAsk, EgressVerdict, SendAs};
+        use crate::wire_key::WireKey;
+
+        /// The QoS the gate gives: a band and a flag no send below names of itself.
+        const GIVEN: QosLevel = QosLevel::DEFAULT
+            .with_priority(Priority::RealTime)
+            .with_express(true);
+
+        /// One send of each kind a QoS overwrite governs, of a message that carries `qos` where
+        /// it is `Some`, and of one that carries none of its own where it is `None`.
+        type Sending = fn(&Actions, Option<QosLevel>);
+
+        fn sent_as(qos: Option<QosLevel>) -> SendAs {
+            qos.map_or(SEND, |qos| SendAs {
+                express: qos.is_express(),
+                priority: qos.priority(),
+                ..SEND
+            })
+        }
+
+        fn owned(qos: Option<QosLevel>) -> NetworkMessage {
+            let mut push =
+                crate::push_build::build_push_literal("lab/a", b"value").expect("a push");
+            if let Some(qos) = qos {
+                crate::declare_ext_qos::set_push_qos(&mut push, qos).expect("the QoS is set");
+            }
+            NetworkMessage::Push(Box::new(push))
+        }
+
+        fn put(actions: &Actions, qos: Option<QosLevel>) {
+            let key = NamedKey::literal("lab/a").expect("a key");
+            assert_eq!(
+                actions.send_plain_put_qos(key, b"value", qos, sent_as(qos)),
+                Some(Ok(()))
+            );
+        }
+
+        fn owned_put(actions: &Actions, qos: Option<QosLevel>) {
+            let send = sent_as(qos);
+            assert_eq!(
+                actions.send_network_message_qos(owned(qos), true, true, send.priority),
+                Ok(())
+            );
+        }
+
+        fn offered_put(actions: &Actions, qos: Option<QosLevel>) {
+            let send = sent_as(qos);
+            assert!(actions
+                .try_send_network_message_qos(&owned(qos), true, true, send.priority)
+                .is_ok());
+        }
+
+        fn literal_put(actions: &Actions, qos: Option<QosLevel>) {
+            match qos {
+                None => assert_eq!(actions.send_push_literal("lab/a", b"value", true), Ok(())),
+                Some(_) => owned_put(actions, qos),
+            }
+        }
+
+        fn put_with_meta(actions: &Actions, qos: Option<QosLevel>) {
+            let meta = PushMetadata {
+                qos,
+                ..PushMetadata::default()
+            };
+            assert_eq!(
+                actions.send_push_with_meta_literal("lab/a", b"value", true, &meta),
+                Ok(())
+            );
+        }
+
+        fn get(actions: &Actions, qos: Option<QosLevel>) {
+            assert_eq!(
+                actions.send_get_parts(GetParts {
+                    rid: 3,
+                    key: WireKey::literal("lab/a").expect("a key"),
+                    query: QueryParts {
+                        qos: qos.unwrap_or(QosLevel::DEFAULT),
+                        ..QueryParts::PLAIN
+                    },
+                }),
+                Ok(())
+            );
+        }
+
+        const SENDS: [(Sending, &str); 6] = [
+            (put, "put"),
+            (owned_put, "owned put"),
+            (offered_put, "offered put"),
+            (literal_put, "literal put"),
+            (put_with_meta, "put with metadata"),
+            (get, "get"),
+        ];
+
+        /// The frames a new established link is handed by `send` of a message carrying `qos`,
+        /// under a gate that answers `verdict` where one is given.
+        fn frames(
+            verdict: Option<EgressVerdict>,
+            send: Sending,
+            qos: Option<QosLevel>,
+        ) -> Vec<Vec<u8>> {
+            let (actions, link) = established_bundle();
+            let before = link.frames.lock().expect("no write panicked").len();
+            if let Some(verdict) = verdict {
+                actions.set_egress_gate(Some(Box::new(
+                    move |_: &JudgedFacts<'_>, _: &Actions, _: EgressAsk| verdict,
+                )));
+            }
+            send(&actions, qos);
+            let frames = link.frames.lock().expect("no write panicked");
+            frames[before..].to_vec()
+        }
+
+        /// Each send of a message the gate gives `GIVEN` writes the frames the same send of a
+        /// message carrying `GIVEN` writes under no gate. The CONTROL is the send under a gate
+        /// that admits it as it is, which writes other frames. Turned red by a send that admits
+        /// the message without writing the QoS the gate gives (`send_plain_put_qos`,
+        /// `send_network_message_qos`, `try_send_network_message_qos`, `dispatch_own_push`,
+        /// `send_get_parts`), or that sends or drains it on its own band and flag.
+        #[test]
+        fn a_message_the_gate_gives_a_qos_is_written_as_one_that_carried_it() {
+            for (send, name) in SENDS {
+                let given = frames(Some(EgressVerdict::AdmitWith(GIVEN)), send, None);
+                assert!(!given.is_empty(), "{name}: the message is written");
+                assert_eq!(
+                    given,
+                    frames(None, send, Some(GIVEN)),
+                    "{name}: as one that carried the QoS"
+                );
+                assert_ne!(
+                    given,
+                    frames(Some(EgressVerdict::Admit), send, None),
+                    "CONTROL {name}: one admitted as it is is written otherwise"
+                );
+            }
+        }
     }
 }
 

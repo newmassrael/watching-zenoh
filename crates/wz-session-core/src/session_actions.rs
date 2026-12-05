@@ -3058,6 +3058,26 @@ pub enum WireRoom {
     feature = "liveliness-token",
 ))]
 #[inline(always)]
+/// `msg` with `qos` in place of its own QoS: a publication's or a query's, the two kinds a QoS
+/// overwrite sets one of; any other message as it came.
+#[cfg(wz_egress_qos)]
+fn with_qos(
+    mut msg: crate::network_message::NetworkMessage,
+    qos: crate::sample::QosLevel,
+) -> Result<crate::network_message::NetworkMessage, SendWireError> {
+    match &mut msg {
+        crate::network_message::NetworkMessage::Push(push) => {
+            crate::declare_ext_qos::set_push_qos(push, qos).map_err(SendWireError::Codec)?;
+        }
+        #[cfg(feature = "codec-request")]
+        crate::network_message::NetworkMessage::Request(request) => {
+            crate::declare_ext_qos::set_request_qos(request, qos).map_err(SendWireError::Codec)?;
+        }
+        _ => {}
+    }
+    Ok(msg)
+}
+
 fn as_encoder<P>(encode_body: &P) -> &dyn crate::tx_buf::WireWrite
 where
     P: Fn(&mut crate::tx_buf::TxSink<'_>) -> Result<(), sce_forge_runtime::codec::CodecError>,
@@ -3230,14 +3250,45 @@ pub type ReplyEgressGate =
     alloc::boxed::Box<dyn Fn(&crate::judged::JudgedFacts<'_>) -> bool + Send + Sync>;
 
 /// The egress gate of everything one link sends ([`SessionLinkActions::set_egress_gate`]):
-/// whether it admits the message whose facts it is handed, which the link it is handed sends.
-/// The link is handed so the gate reads what it governs by (the link's peer and its subject) as
-/// they stand when the message leaves, a gate being installed before the link's handshake names
-/// its peer. A `Box` for the reason a [`ReplyEgressGate`] is one.
+/// what it answers of the message whose facts it is handed, which the link it is handed sends,
+/// asked as the send says. The link is handed so the gate reads what it governs by (the link's
+/// peer and its subject) as they stand when the message leaves, a gate being installed before the
+/// link's handshake names its peer. A `Box` for the reason a [`ReplyEgressGate`] is one.
 #[cfg(wz_egress_gate)]
 pub type EgressGate<R, T> = alloc::boxed::Box<
-    dyn Fn(&crate::judged::JudgedFacts<'_>, &SessionLinkActions<R, T>) -> bool + Send + Sync,
+    dyn Fn(&crate::judged::JudgedFacts<'_>, &SessionLinkActions<R, T>, EgressAsk) -> EgressVerdict
+        + Send
+        + Sync,
 >;
+
+/// What a link's egress gate answers of one message ([`EgressGate`]).
+#[cfg(wz_egress_gate)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EgressVerdict {
+    /// The message is sent nowhere, and the send answers as one that was.
+    Refuse,
+    /// The message is sent as it is.
+    Admit,
+    /// The message is sent with this QoS in place of its own, on the band and with the express
+    /// flag it names, as upstream's QoS overwrite rewrites a message before its face schedules it
+    /// (`zenoh/src/net/primitives/mux.rs` @ `if self.interceptor.load().intercept(&mut msg, &mut ctx) {`).
+    #[cfg(wz_egress_qos)]
+    AdmitWith(crate::sample::QosLevel),
+}
+
+/// What a send asks of a link's egress gate ([`EgressGate`]).
+#[cfg(wz_egress_gate)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EgressAsk {
+    /// Whether the message leaves, and with what QoS: asked once of each message, since a rule
+    /// that keeps what it admitted (a rate limit) answers a second ask of the same message as a
+    /// second message.
+    Admission,
+    /// The QoS alone of a message an earlier ask admitted, which a send that offers it again
+    /// after a want of room asks: no rule that keeps anything is asked, and the gate refuses
+    /// nothing.
+    Qos,
+}
 
 // R2928 — the outcome and the deadline moved to `crate::tx_deadline`, which
 // the multicast transmission pipeline shares.
@@ -11642,8 +11693,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// [`Self::dispatch_push`] for the sends that build the Push they name themselves
-    /// ([`Self::send_push_literal`] and its kin): a Push the link's egress gate refuses is not
-    /// sent, and answers as one that was, as [`Self::send_network_message_qos`] answers it.
+    /// ([`Self::send_push_literal`] and its kin), then the drain of an `express` one
+    /// ([`Self::flush_if_express`]): a Push the link's egress gate refuses is not sent, and
+    /// answers as one that was, as [`Self::send_network_message_qos`] answers it; one it gives a
+    /// QoS of its own is sent on that QoS's band and drained as its express flag says.
     #[cfg(feature = "codec-push")]
     #[cfg(feature = "alloc")]
     fn dispatch_own_push(
@@ -11651,14 +11704,28 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         priority: Priority,
         push: crate::wire::PushOwned,
         reliable: bool,
+        express: bool,
     ) -> Result<(), SendWireError> {
+        #[cfg(wz_egress_qos)]
+        let (mut push, mut priority, mut express) = (push, priority, express);
         #[cfg(wz_egress_gate)]
-        if self.judges_egress()
-            && !self.egress_gate_admits(&crate::judged::JudgedFacts::of_push(&push, reliable))
-        {
-            return Ok(());
+        if self.judges_egress() {
+            let facts = crate::judged::JudgedFacts::of_push(&push, reliable);
+            match self.egress_verdict(&facts, EgressAsk::Admission) {
+                EgressVerdict::Refuse => return Ok(()),
+                EgressVerdict::Admit => {}
+                #[cfg(wz_egress_qos)]
+                EgressVerdict::AdmitWith(qos) => {
+                    crate::declare_ext_qos::set_push_qos(&mut push, qos)
+                        .map_err(SendWireError::Codec)?;
+                    priority = qos.priority();
+                    express = qos.is_express();
+                }
+            }
         }
-        self.dispatch_push(priority, push, reliable)
+        self.dispatch_push(priority, push, reliable)?;
+        self.flush_if_express(priority, express);
+        Ok(())
     }
 
     /// [`Self::dispatch_push`] at a given stage, borrowing the message: a probe that finds no
@@ -11788,7 +11855,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ///
     /// B5b-2 inhabits the Push arm (the publish data plane): `dispatch_push`
     /// mints the SN, frames, and batch-absorbs; then `express` drains the open
-    /// batch window (the `Self::flush_batch_if_express` parity, lifted here
+    /// batch window (the `Self::flush_if_express` parity, lifted here
     /// so a publish that routes through the seam stays transport-agnostic — it
     /// no longer reaches into the unicast action bundle for the flush). R311mu
     /// (B5b-2b-2) added the Request arm (the z_get initiator path; a Query
@@ -11860,13 +11927,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         express: bool,
         priority: Priority,
     ) -> Result<(), SendWireError> {
-        // A message the link's egress gate refuses is consumed, as one the link sent.
+        // A message the link's egress gate refuses is consumed, as one the link sent; one it
+        // gives a QoS of its own leaves with it.
         #[cfg(wz_egress_gate)]
-        if self.judges_egress()
-            && !self.egress_gate_admits(&crate::judged::JudgedFacts::of_message(&msg, reliable))
-        {
+        let Some((msg, express, priority)) =
+            self.egress_judged_message(msg, reliable, express, priority)?
+        else {
             return Ok(());
-        }
+        };
         // The same gate as `open_shm_tx`: a build with no codec that can carry a buffer of
         // shared memory has no message to open a transaction for.
         #[cfg(all(
@@ -11939,12 +12007,26 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         priority: Priority,
     ) -> Result<(), Unsent> {
         // Asked each time the message is offered: one with no room is the caller's again, and
-        // is offered as a message the link has not taken.
+        // is offered as a message the link has not taken. One the gate gives a QoS of its own
+        // leaves as a copy with it.
+        #[cfg(wz_egress_qos)]
+        let rewritten;
+        #[cfg(wz_egress_qos)]
+        let (mut msg, mut express, mut priority) = (msg, express, priority);
         #[cfg(wz_egress_gate)]
-        if self.judges_egress()
-            && !self.egress_gate_admits(&crate::judged::JudgedFacts::of_message(msg, reliable))
-        {
-            return Ok(());
+        if self.judges_egress() {
+            let facts = crate::judged::JudgedFacts::of_message(msg, reliable);
+            match self.egress_verdict(&facts, EgressAsk::Admission) {
+                EgressVerdict::Refuse => return Ok(()),
+                EgressVerdict::Admit => {}
+                #[cfg(wz_egress_qos)]
+                EgressVerdict::AdmitWith(qos) => {
+                    rewritten = with_qos(msg.clone(), qos).map_err(Unsent::Failed)?;
+                    msg = &rewritten;
+                    express = qos.is_express();
+                    priority = qos.priority();
+                }
+            }
         }
         #[cfg(feature = "codec-push")]
         if let crate::network_message::NetworkMessage::Push(push) = msg {
@@ -12589,7 +12671,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         match msg {
             // Push data-plane arm (B5b-2): mint SN + frame + batch-absorb,
             // then `express` drains the open batch window (the
-            // flush_batch_if_express parity).
+            // flush_if_express parity).
             #[cfg(feature = "codec-push")]
             crate::network_message::NetworkMessage::Push(push) => {
                 self.dispatch_push(priority, *push, reliable)?;
@@ -13052,23 +13134,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// express-flagged message is encoded into the open batch like any
     /// other, then the whole frame is flushed immediately (`tx.c`
     /// `_z_transport_tx_get_express_status` arm calls
-    /// `_z_transport_tx_flush_buffer` right after the encode). The
-    /// `send_push_*_with_meta_*` senders call this after their dispatch;
-    /// the express bit is only derivable where QoS metadata exists, which
-    /// today is the Push metadata path. `priority` is the band the sender
+    /// `_z_transport_tx_flush_buffer` right after the encode).
+    /// [`Self::dispatch_own_push`] calls this after its dispatch, with the
+    /// flag of the QoS the Push left with. `priority` is the band the sender
     /// dispatched on; the drain is `Self::flush_express`'s.
     #[cfg(all(feature = "alloc", feature = "codec-push"))]
-    fn flush_batch_if_express(&self, priority: Priority, meta: &PushMetadata) {
+    fn flush_if_express(&self, priority: Priority, express: bool) {
         #[cfg(feature = "transport-batching")]
-        if meta
-            .qos
-            .as_ref()
-            .is_some_and(crate::sample::QosLevel::is_express)
-        {
+        if express {
             self.flush_express(priority);
         }
         #[cfg(not(feature = "transport-batching"))]
-        let _ = (priority, meta);
+        let _ = (priority, express);
     }
 
     /// R239 — outbound `Request.request_id` generator. Returns the
@@ -13383,39 +13460,84 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         send: SendAs,
     ) -> Option<Result<(), SendWireError>> {
         #[cfg(wz_egress_gate)]
-        if self.push_refused(
+        let meta = crate::metadata::PushMetadata {
+            qos,
+            ..Default::default()
+        };
+        #[cfg(wz_egress_gate)]
+        let mut overwritten = None;
+        #[cfg(wz_egress_gate)]
+        let Some((parts, send)) = self.egress_judged_push(
             key,
-            &PushParts {
+            PushParts {
                 kind: crate::sample::SampleKind::Put,
                 value,
-                meta: &crate::metadata::PushMetadata {
-                    qos,
-                    ..Default::default()
-                },
+                meta: &meta,
                 head: None,
             },
             send,
-        ) {
+            EgressAsk::Admission,
+            &mut overwritten,
+        ) else {
             return Some(Ok(()));
-        }
+        };
+        #[cfg(wz_egress_gate)]
+        let qos = parts.meta.qos;
         self.send_push_at(DispatchStage::Fresh, key, value, qos, PushForm::Plain, send)
             .map(|sent| sent.map(|_| ()))
     }
 
-    /// Whether the link's egress gate refuses the publication `parts` hold on `key`, sent as
-    /// `send` says: asked by each send that offers it to the link, but the one that follows its
-    /// probe (`Self::spent_push_qos`), and never of one this link's sends leave to the owned
-    /// message (a key the link rewrites), which the owned send asks. A link with no gate refuses
-    /// nothing.
+    /// `parts` and `send` as the link's egress gate leaves the publication they hold on `key`,
+    /// asked as `ask` says: as they came where it admits it; with the QoS it gives in place of
+    /// the publisher's, the metadata that carries it written into `overwritten`, and that QoS's
+    /// express flag and band; none where it refuses it.
     #[cfg(all(wz_egress_gate, feature = "codec-push", feature = "alloc"))]
-    fn push_refused(
+    fn egress_judged_push<'p>(
+        &self,
+        key: crate::named_key::NamedKey<'_>,
+        parts: PushParts<'p>,
+        send: SendAs,
+        ask: EgressAsk,
+        #[cfg_attr(not(wz_egress_qos), allow(unused_variables))] overwritten: &'p mut Option<
+            crate::metadata::PushMetadata<'p>,
+        >,
+    ) -> Option<(PushParts<'p>, SendAs)> {
+        match self.push_verdict(key, &parts, send, ask) {
+            EgressVerdict::Refuse => None,
+            EgressVerdict::Admit => Some((parts, send)),
+            #[cfg(wz_egress_qos)]
+            EgressVerdict::AdmitWith(qos) => {
+                let meta = overwritten.insert(crate::metadata::PushMetadata {
+                    qos: Some(qos),
+                    ..parts.meta.clone()
+                });
+                Some((
+                    PushParts { meta, ..parts },
+                    SendAs {
+                        express: qos.is_express(),
+                        priority: qos.priority(),
+                        ..send
+                    },
+                ))
+            }
+        }
+    }
+
+    /// What the link's egress gate answers of the publication `parts` hold on `key`, sent as
+    /// `send` says, asked as `ask` says: asked whole by each send that offers it to the link but
+    /// the one that follows its probe (`Self::spent_push_qos`), which asks its QoS alone, and
+    /// never of one this link's sends leave to the owned message (a key the link rewrites), which
+    /// the owned send asks. A link with no gate admits it.
+    #[cfg(all(wz_egress_gate, feature = "codec-push", feature = "alloc"))]
+    fn push_verdict(
         &self,
         key: crate::named_key::NamedKey<'_>,
         parts: &PushParts<'_>,
         send: SendAs,
-    ) -> bool {
+        ask: EgressAsk,
+    ) -> EgressVerdict {
         if !self.judges_egress() || self.rewrites_originated_keys() {
-            return false;
+            return EgressVerdict::Admit;
         }
         let arm = match parts.kind {
             crate::sample::SampleKind::Put => crate::judged::DataArm::Put,
@@ -13436,7 +13558,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             parts.value.len(),
             parts.meta.attachment.unwrap_or_default(),
         );
-        !self.egress_gate_admits(&facts)
+        self.egress_verdict(&facts, ask)
     }
 
     /// The caller's own send of the Put or the Del `parts` hold, on `key`, in the one form its
@@ -13451,11 +13573,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         parts: PushParts<'_>,
         send: SendAs,
     ) -> Option<Result<(), SendWireError>> {
-        let form = parts.form(key)?;
         #[cfg(wz_egress_gate)]
-        if self.push_refused(key, &parts, send) {
+        parts.form(key)?;
+        #[cfg(wz_egress_gate)]
+        let mut overwritten = None;
+        #[cfg(wz_egress_gate)]
+        let Some((parts, send)) =
+            self.egress_judged_push(key, parts, send, EgressAsk::Admission, &mut overwritten)
+        else {
             return Some(Ok(()));
-        }
+        };
+        let form = parts.form(key)?;
         self.send_push_at(
             DispatchStage::Fresh,
             key,
@@ -13478,11 +13606,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         parts: PushParts<'_>,
         send: SendAs,
     ) -> Option<Result<Probed, SendWireError>> {
-        let form = parts.form(key)?;
         #[cfg(wz_egress_gate)]
-        if self.push_refused(key, &parts, send) {
+        parts.form(key)?;
+        #[cfg(wz_egress_gate)]
+        let mut overwritten = None;
+        #[cfg(wz_egress_gate)]
+        let Some((parts, send)) =
+            self.egress_judged_push(key, parts, send, EgressAsk::Admission, &mut overwritten)
+        else {
             return Some(Ok(Probed::Sent));
-        }
+        };
+        let form = parts.form(key)?;
         let probed = self.send_push_at(
             DispatchStage::Probe,
             key,
@@ -13524,11 +13658,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         parts: PushParts<'_>,
         send: SendAs,
     ) -> Option<Result<Probed, SendWireError>> {
-        let form = parts.form(key)?;
         #[cfg(wz_egress_gate)]
-        if self.push_refused(key, &parts, send) {
+        parts.form(key)?;
+        #[cfg(wz_egress_gate)]
+        let mut overwritten = None;
+        #[cfg(wz_egress_gate)]
+        let Some((parts, send)) =
+            self.egress_judged_push(key, parts, send, EgressAsk::Admission, &mut overwritten)
+        else {
             return Some(Ok(Probed::Sent));
-        }
+        };
+        let form = parts.form(key)?;
         self.send_push_at(
             DispatchStage::Probe,
             key,
@@ -13552,7 +13692,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         parts: PushParts<'_>,
         send: SendAs,
     ) -> Option<Result<(), SendWireError>> {
-        // No gate is asked: the probe that offered it first asked (`Self::probe_push_qos`).
+        // The gate is asked the QoS alone: the probe that offered it first asked whether it leaves
+        // (`Self::probe_push_qos`), and a rule that keeps what it admitted would refuse it here.
+        #[cfg(wz_egress_qos)]
+        parts.form(key)?;
+        #[cfg(wz_egress_qos)]
+        let mut overwritten = None;
+        #[cfg(wz_egress_qos)]
+        let Some((parts, send)) =
+            self.egress_judged_push(key, parts, send, EgressAsk::Qos, &mut overwritten)
+        else {
+            return Some(Ok(()));
+        };
         let form = parts.form(key)?;
         self.send_push_at(
             DispatchStage::Spent,
@@ -13579,11 +13730,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         parts: PushParts<'_>,
         send: SendAs,
     ) -> Option<Result<Probed, SendWireError>> {
-        let form = parts.form(key)?;
         #[cfg(wz_egress_gate)]
-        if self.push_refused(key, &parts, send) {
+        parts.form(key)?;
+        #[cfg(wz_egress_gate)]
+        let mut overwritten = None;
+        #[cfg(wz_egress_gate)]
+        let Some((parts, send)) =
+            self.egress_judged_push(key, parts, send, EgressAsk::Admission, &mut overwritten)
+        else {
             return Some(Ok(Probed::Sent));
-        }
+        };
+        let form = parts.form(key)?;
         self.send_push_at(
             DispatchStage::Probe,
             key,
@@ -13635,8 +13792,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     reliable,
                 )
                 .carrying(crate::sample::QosLevel::DEFAULT, value.len(), &[]);
-                if !self.egress_gate_admits(&facts) {
-                    return Ok(());
+                match self.egress_verdict(&facts, EgressAsk::Admission) {
+                    EgressVerdict::Refuse => return Ok(()),
+                    EgressVerdict::Admit => {}
+                    // The borrowed Put carries no QoS, so one the gate gives goes as the owned
+                    // Put, written with it.
+                    #[cfg(wz_egress_qos)]
+                    EgressVerdict::AdmitWith(qos) => {
+                        let mut push = build_push_literal(keyexpr_suffix, value)?;
+                        crate::declare_ext_qos::set_push_qos(&mut push, qos)
+                            .map_err(SendWireError::Codec)?;
+                        self.dispatch_push(qos.priority(), push, reliable)?;
+                        self.flush_if_express(qos.priority(), qos.is_express());
+                        return Ok(());
+                    }
                 }
             }
             #[cfg(feature = "transport-stats")]
@@ -13670,7 +13839,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(all(feature = "codec-push", not(feature = "tx-lend-only")))]
         {
             let push = build_push_literal(keyexpr_suffix, value)?;
-            self.dispatch_own_push(priority, push, reliable)?;
+            self.dispatch_own_push(priority, push, reliable, false)?;
             Ok(())
         }
         #[cfg(not(feature = "codec-push"))]
@@ -13858,7 +14027,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(all(feature = "codec-push", feature = "alloc"))]
         {
             let push = build_push_aliased(mapping_id, suffix, value)?;
-            self.dispatch_own_push(Priority::DEFAULT, push, reliable)?;
+            self.dispatch_own_push(Priority::DEFAULT, push, reliable, false)?;
             Ok(())
         }
         #[cfg(not(all(feature = "codec-push", feature = "alloc")))]
@@ -13905,7 +14074,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(all(feature = "codec-push", feature = "alloc"))]
         {
             let push = build_push_del_literal(keyexpr_suffix)?;
-            self.dispatch_own_push(Priority::DEFAULT, push, reliable)?;
+            self.dispatch_own_push(Priority::DEFAULT, push, reliable, false)?;
             Ok(())
         }
         #[cfg(not(feature = "codec-push"))]
@@ -13932,7 +14101,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(all(feature = "codec-push", feature = "alloc"))]
         {
             let push = build_push_del_aliased(mapping_id, suffix)?;
-            self.dispatch_own_push(Priority::DEFAULT, push, reliable)?;
+            self.dispatch_own_push(Priority::DEFAULT, push, reliable, false)?;
             Ok(())
         }
         #[cfg(not(all(feature = "codec-push", feature = "alloc")))]
@@ -13960,8 +14129,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(feature = "codec-push")]
         {
             let push = build_push_literal_with_meta(keyexpr_suffix, value, meta)?;
-            self.dispatch_own_push(Priority::DEFAULT, push, reliable)?;
-            self.flush_batch_if_express(Priority::DEFAULT, meta);
+            self.dispatch_own_push(Priority::DEFAULT, push, reliable, meta.is_express())?;
             Ok(())
         }
         #[cfg(not(feature = "codec-push"))]
@@ -13984,8 +14152,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(feature = "codec-push")]
         {
             let push = build_push_aliased_with_meta(mapping_id, suffix, value, meta)?;
-            self.dispatch_own_push(Priority::DEFAULT, push, reliable)?;
-            self.flush_batch_if_express(Priority::DEFAULT, meta);
+            self.dispatch_own_push(Priority::DEFAULT, push, reliable, meta.is_express())?;
             Ok(())
         }
         #[cfg(not(feature = "codec-push"))]
@@ -14010,8 +14177,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(feature = "codec-push")]
         {
             let push = build_push_del_literal_with_meta(keyexpr_suffix, meta)?;
-            self.dispatch_own_push(Priority::DEFAULT, push, reliable)?;
-            self.flush_batch_if_express(Priority::DEFAULT, meta);
+            self.dispatch_own_push(Priority::DEFAULT, push, reliable, meta.is_express())?;
             Ok(())
         }
         #[cfg(not(feature = "codec-push"))]
@@ -14034,8 +14200,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(feature = "codec-push")]
         {
             let push = build_push_del_aliased_with_meta(mapping_id, suffix, meta)?;
-            self.dispatch_own_push(Priority::DEFAULT, push, reliable)?;
-            self.flush_batch_if_express(Priority::DEFAULT, meta);
+            self.dispatch_own_push(Priority::DEFAULT, push, reliable, meta.is_express())?;
             Ok(())
         }
         #[cfg(not(feature = "codec-push"))]
@@ -16237,7 +16402,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         parts: crate::query_parts::GetParts<'_>,
     ) -> Result<(), SendWireError> {
         // A query the link's egress gate refuses is consumed: no reply comes, as for one no
-        // queryable answers.
+        // queryable answers. One it gives a QoS of its own is written with it, and routed by it.
+        #[cfg(wz_egress_qos)]
+        let mut parts = parts;
         #[cfg(wz_egress_gate)]
         if self.judges_egress() {
             let facts = crate::judged::JudgedFacts::of_sent(
@@ -16250,8 +16417,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 parts.query.value.map_or(0, |(_, value)| value.len()),
                 parts.query.attachment,
             );
-            if !self.egress_gate_admits(&facts) {
-                return Ok(());
+            match self.egress_verdict(&facts, EgressAsk::Admission) {
+                EgressVerdict::Refuse => return Ok(()),
+                EgressVerdict::Admit => {}
+                #[cfg(wz_egress_qos)]
+                EgressVerdict::AdmitWith(qos) => parts.query.qos = qos,
             }
         }
         if self.rewrites_originated_keys() {
@@ -16585,16 +16755,29 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             .load(core::sync::atomic::Ordering::Acquire)
     }
 
-    /// Whether the installed [`EgressGate`] admits the message of `facts`: `true` with none
-    /// installed. A key named by an id this link declared while the gate judged it, or by an id of
-    /// the shared dictionary, is handed as the literal the id names; one no such id names is
-    /// handed as it is sent, which an access policy denies as a key it cannot resolve, as
-    /// upstream's egress denies one its face's mappings do not hold.
+    /// Whether the installed [`EgressGate`] admits the message of `facts`, asked whole
+    /// ([`EgressAsk::Admission`]): `true` with none installed. For a message no gate gives a
+    /// QoS of its own (a declaration, an Interest, a reply).
+    #[cfg(wz_egress_gate)]
+    fn egress_gate_admits(&self, facts: &crate::judged::JudgedFacts<'_>) -> bool {
+        self.egress_verdict(facts, EgressAsk::Admission) != EgressVerdict::Refuse
+    }
+
+    /// What the installed [`EgressGate`] answers of the message of `facts`, asked as `ask`
+    /// says: [`EgressVerdict::Admit`] with none installed. A key named by an id this link
+    /// declared while the gate judged it, or by an id of the shared dictionary, is handed as the
+    /// literal the id names; one no such id names is handed as it is sent, which an access policy
+    /// denies as a key it cannot resolve, as upstream's egress denies one its face's mappings do
+    /// not hold.
     ///
     /// The link's facts are read and let go of before the gate's slot is taken, and the gate
     /// reads the link's peer and subject, never its slot, so it cannot meet itself here.
     #[cfg(wz_egress_gate)]
-    fn egress_gate_admits(&self, facts: &crate::judged::JudgedFacts<'_>) -> bool {
+    fn egress_verdict(
+        &self,
+        facts: &crate::judged::JudgedFacts<'_>,
+        ask: EgressAsk,
+    ) -> EgressVerdict {
         let literal = match facts.key() {
             None | Some(crate::judged::JudgedKey::Wire { id: 0, .. }) => None,
             Some(key) => self.with_facts(|held| {
@@ -16615,8 +16798,38 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             .map(|literal| facts.with_literal_key(literal));
         let facts = named.as_ref().unwrap_or(facts);
         R::with_mutex_mut(&self.egress_gate, |slot| {
-            slot.as_ref().is_none_or(|gate| gate(facts, self))
+            slot.as_ref()
+                .map_or(EgressVerdict::Admit, |gate| gate(facts, self, ask))
         })
+    }
+
+    /// `msg` as the link's egress gate leaves it, asked whole, with the express flag and the band
+    /// it then leaves with: as it came where the gate admits it, with the QoS the gate gives it in
+    /// place of its own and that QoS's flag and band, and none where the gate refuses it.
+    #[cfg(wz_egress_gate)]
+    #[cfg(feature = "alloc")]
+    fn egress_judged_message(
+        &self,
+        msg: crate::network_message::NetworkMessage,
+        reliable: bool,
+        express: bool,
+        priority: Priority,
+    ) -> Result<Option<(crate::network_message::NetworkMessage, bool, Priority)>, SendWireError>
+    {
+        if !self.judges_egress() {
+            return Ok(Some((msg, express, priority)));
+        }
+        let facts = crate::judged::JudgedFacts::of_message(&msg, reliable);
+        match self.egress_verdict(&facts, EgressAsk::Admission) {
+            EgressVerdict::Refuse => Ok(None),
+            EgressVerdict::Admit => Ok(Some((msg, express, priority))),
+            #[cfg(wz_egress_qos)]
+            EgressVerdict::AdmitWith(qos) => Ok(Some((
+                with_qos(msg, qos)?,
+                qos.is_express(),
+                qos.priority(),
+            ))),
+        }
     }
 
     /// Whether the link's egress gate refuses the declaration of an entity of `kind` on `key`:

@@ -51,7 +51,8 @@ impl EngineBuild for CoopBuild {
         auth_pubkey: cfg!(feature = "auth-pubkey"),
         // The traffic policy the document states becomes the config's (`PlannedOpen::of`), whose
         // rules the session's faces judge in both directions: the access control, and the rate and
-        // size limits where the build runs them; a kind it does not run is refused there.
+        // size limits and the QoS overwrite where the build runs them; a kind it does not run is
+        // refused there.
         interceptors: cfg!(feature = "interceptors"),
         // The shared memory `transport/shared_memory/enabled` asks for becomes the session's
         // (`PlannedOpen::of`), whose open makes its auth segment, as the tokio engine's does.
@@ -263,8 +264,8 @@ impl PlannedOpen {
 }
 
 /// The traffic policy `policy` states of the kinds this build runs, `None` for none; refused as
-/// security when it states a kind the build does not run (a QoS overwrite, or a rate or size limit
-/// without its feature), since a node told to enforce one that opens and enforces nothing is worse
+/// security when it states a kind the build does not run (a rate limit, a size limit or a QoS
+/// overwrite without its feature), since a node told to enforce one that opens and enforces nothing is worse
 /// than one that does not open, as an engine without the interceptors refuses every kind. The
 /// reader refuses the key of a kind it was built without; this refuses one the reader of another
 /// engine in the same build reads.
@@ -282,6 +283,10 @@ fn traffic_policy_of(
     #[cfg(feature = "access-quota")]
     {
         runs.low_pass = core::mem::take(&mut stated.low_pass);
+    }
+    #[cfg(feature = "access-qos-overwrite")]
+    {
+        runs.qos_overwrite = core::mem::take(&mut stated.qos_overwrite);
     }
     if !stated.is_inert() {
         return Err(OpenRefusal::Security);
@@ -873,7 +878,14 @@ mod tests {
 
     /// Why `document` opens no session of this build: by the reader where the graph built it
     /// without a kind the document states, and by this factory where it reads it.
-    #[cfg(feature = "interceptors")]
+    #[cfg(all(
+        feature = "interceptors",
+        not(all(
+            feature = "access-downsampling",
+            feature = "access-quota",
+            feature = "access-qos-overwrite"
+        ))
+    ))]
     fn refusal_of(document: &str) -> OpenRefusal {
         match plan(document, Some("client"), ROUTER) {
             Err(refusal) => refusal,
@@ -885,13 +897,13 @@ mod tests {
         }
     }
 
-    /// A document that states a kind of traffic policy this engine does not run, a QoS overwrite,
-    /// is refused as security, beside an access control or alone, and opens nothing. Turned red, in
-    /// a graph whose reader reads the kind, by a factory that keeps the kinds it runs and drops
-    /// the rest (`traffic_policy_of`).
-    #[cfg(feature = "interceptors")]
+    /// A build without `access-qos-overwrite` refuses a document that states a QoS overwrite, as
+    /// security, beside an access control or alone, and opens nothing. Turned red, in a graph whose
+    /// reader reads the kind, by a factory that keeps the kinds it runs and drops the rest
+    /// (`traffic_policy_of`).
+    #[cfg(all(feature = "interceptors", not(feature = "access-qos-overwrite")))]
     #[test]
-    fn a_policy_kind_the_engine_does_not_run_is_refused() {
+    fn a_build_without_the_qos_overwrite_refuses_a_document_that_states_one() {
         for document in [
             r#"{ mode: "client",
                  qos: { network: [ { messages: ["put"], overwrite: { express: true } } ] } }"#,
@@ -937,6 +949,26 @@ mod tests {
         .expect("the policy is the session's");
         assert!(beside.acl.is_some());
         assert_eq!(beside.downsampling.len(), 1);
+    }
+
+    /// The QoS overwrite a document states is the session's, each item a rule. Turned red by a
+    /// factory that leaves the overwrite out (`traffic_policy_of`).
+    #[cfg(feature = "access-qos-overwrite")]
+    #[test]
+    fn the_documents_qos_overwrite_is_the_sessions() {
+        let stated = opened(
+            r#"{ mode: "client",
+                 qos: { network: [ { messages: ["put"], key_exprs: ["a/**"],
+                                     overwrite: { priority: "real_time", express: true } } ] } }"#,
+            Some("client"),
+            ROUTER,
+        )
+        .config
+        .traffic_policy
+        .expect("the overwrite is the session's");
+        assert_eq!(stated.qos_overwrite.len(), 1);
+        assert_eq!(stated.qos_overwrite[0].key_exprs, ["a/**"]);
+        assert_eq!(stated.qos_overwrite[0].overwrite.express, Some(true));
     }
 
     /// A build without `access-downsampling` refuses a document that states a rate limit, as

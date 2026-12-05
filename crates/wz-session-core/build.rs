@@ -164,4 +164,10 @@ fn main() {
     if egress_gate {
         println!("cargo:rustc-cfg=wz_egress_gate");
     }
+    // Whether that gate may give a message a QoS of its own (`egress-qos-overwrite`): the
+    // condition of the verdict that carries one and of each send that writes the message with it.
+    println!("cargo:rustc-check-cfg=cfg(wz_egress_qos)");
+    if egress_gate && on("CARGO_FEATURE_EGRESS_QOS_OVERWRITE") {
+        println!("cargo:rustc-cfg=wz_egress_qos");
+    }
 }

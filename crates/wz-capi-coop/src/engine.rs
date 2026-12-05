@@ -706,8 +706,8 @@ pub struct CoopConfig<E = Vec<String>> {
     /// it (`OpenError::MultiLinkKey`). Always `None` in a build without `transport-multilink`,
     /// whose [`SessionMaxLinks`] has no value.
     pub max_links: Option<SessionMaxLinks>,
-    /// The traffic policy of the session's faces (zenoh's `access_control`, `downsampling` and
-    /// `low_pass_filter`), `None` for none: each record a face's peer sends is judged by the
+    /// The traffic policy of the session's faces (zenoh's `access_control`, `downsampling`,
+    /// `low_pass_filter` and `qos/network`), `None` for none: each record a face's peer sends is judged by the
     /// policy's ingress rules before it is handed out, and one they refuse is handed nowhere; each
     /// message a link sends is judged by its egress rules before it leaves, and one they refuse is
     /// sent nowhere, the send answering as one that was. The open builds the session's ingress
@@ -1019,7 +1019,8 @@ pub enum SessionMaxLinks {}
 
 /// What [`CoopConfig::traffic_policy`] holds: the compiled rules of each kind the build runs
 /// (`interceptors` the access control, `access-downsampling` the rate limits, `access-quota`
-/// the size limits), which judge what each face's peer sends and what each link sends.
+/// the size limits, `access-qos-overwrite` the QoS overwrite), which judge what each face's peer
+/// sends and what each link sends.
 #[cfg(feature = "interceptors")]
 pub type SessionTrafficPolicy = wz_router_core::interceptor::InterceptorConfig;
 

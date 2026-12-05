@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The rate and size limits of a session's traffic policy (`CoopConfig::traffic_policy`): a
+//! The rate and size limits and the QoS overwrite of a session's traffic policy (`CoopConfig::traffic_policy`): a
 //! rate limit admits one message of the keys it governs per interval on each face, its last
 //! admitted instant the face's own, as upstream makes a downsampler for each transport
 //! (`zenoh/src/net/routing/interceptor/downsampling.rs` @
 //! `Box::new(DownsamplingInterceptor::new(`); a size limit refuses a message whose payload is
 //! above it and passes one at it, in either direction
-//! (`zenoh/src/net/routing/interceptor/low_pass.rs` @ `impl InterceptorTrait for LowPassFilterInterceptor {`).
+//! (`zenoh/src/net/routing/interceptor/low_pass.rs` @ `impl InterceptorTrait for LowPassFilterInterceptor {`);
+//! a QoS overwrite gives a message the QoS it names, received or sent
+//! (`zenoh/src/net/routing/interceptor/qos_overwrite.rs` @ `if let Some(e) = self.overwrite.express {`).
 //!
 //! The links are the world's streams (`tests::sim`): a listener and the clients that dial it,
 //! under each seed of its list.
@@ -317,6 +319,133 @@ mod size {
                 [b"1234".to_vec()],
                 "on the way out"
             );
+        });
+    }
+}
+
+#[cfg(feature = "access-qos-overwrite")]
+mod qos {
+    use super::*;
+    use wz_capi_port::SubscriberSink;
+    use wz_router_core::interceptor_rules::qos_overwrite::{
+        PriorityUpdate, QosFilter, QosOverwriteMessage, QosOverwriteRule, QosOverwrites,
+    };
+    use wz_session_core::qos::Priority;
+    use wz_session_core::sink::SampleRef;
+
+    /// What a subscriber heard: each sample's key and the priority its QoS names, `None` for a
+    /// sample that carried no QoS.
+    type HeardBands = Arc<Mutex<Vec<(String, Option<Priority>)>>>;
+
+    /// A policy that gives a put on a key under `lab/qos/`, in the direction `flow`, the
+    /// real-time band.
+    fn real_time(flow: InterceptorFlow) -> InterceptorConfig {
+        InterceptorConfig::default().with_qos_overwrite(vec![QosOverwriteRule {
+            zids: Vec::new(),
+            interfaces: Vec::new(),
+            link_protocols: Vec::new(),
+            messages: vec![QosOverwriteMessage::Put],
+            key_exprs: vec!["lab/qos/**".to_owned()],
+            overwrite: QosOverwrites {
+                priority: Some(PriorityUpdate::Set(Priority::RealTime)),
+                ..QosOverwrites::default()
+            },
+            flows: vec![flow],
+            filter: QosFilter::default(),
+            payload_size: None,
+        }])
+    }
+
+    /// The band of each sample a listener stating `at_listener` hears of a put on `lab/qos/a`
+    /// and then one on `lab/open/a` from a client stating `at_client`, once it heard the second.
+    fn bands_heard(
+        seed: u64,
+        at_listener: Option<InterceptorConfig>,
+        at_client: Option<InterceptorConfig>,
+    ) -> Vec<(String, Option<Priority>)> {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = listener(
+            &sim,
+            CoopConfig {
+                traffic_policy: at_listener,
+                ..client_config()
+            },
+        );
+        let heard: HeardBands = Arc::default();
+        let into = heard.clone();
+        listener
+            .declare_entity_on_wire(
+                "lab/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        into.lock().unwrap().push((
+                            sample.keyexpr.to_owned(),
+                            sample.qos.map(|qos| qos.priority()),
+                        ));
+                    }),
+                },
+            )
+            .expect("the session declares");
+        let client = client(&sim, &listener, &endpoint, (0xc1, 3), at_client, 1);
+        put(&client, "lab/qos/a", b"q");
+        put(&client, "lab/open/a", b"o");
+        sim.turns_until(
+            "the listener to hear the put after the one overwritten",
+            || {
+                heard
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(key, _)| key == "lab/open/a")
+            },
+        );
+        let bands = heard.lock().unwrap().clone();
+        bands
+    }
+
+    /// A put the overwrite rules govern is heard on the real-time band, whether the listener's
+    /// ingress rules or the client's egress rules give it, and the put beside it on a key no rule
+    /// names is heard on the band it was sent on. The CONTROL is the same puts under no policy,
+    /// neither of which is heard on the real-time band. Turned red by an ingress that hands a
+    /// record it rewrites with its own QoS (`ingress::admission`), or by a gate that admits a
+    /// put without the QoS it gives (`egress::verdict`), or a send that does not write it.
+    #[test]
+    fn a_put_the_overwrite_rules_govern_is_heard_on_the_band_they_give_both_ways() {
+        each_seed(|seed| {
+            let control = bands_heard(seed, None, None);
+            let plain = control
+                .iter()
+                .find(|(key, _)| key == "lab/open/a")
+                .expect("CONTROL: the put on lab/open/a is heard")
+                .1;
+            assert!(
+                control
+                    .iter()
+                    .all(|(_, band)| *band != Some(Priority::RealTime)),
+                "CONTROL: no policy, {control:?}"
+            );
+            for (bands, way) in [
+                (
+                    bands_heard(seed, Some(real_time(InterceptorFlow::Ingress)), None),
+                    "on the way in",
+                ),
+                (
+                    bands_heard(seed, None, Some(real_time(InterceptorFlow::Egress))),
+                    "on the way out",
+                ),
+            ] {
+                assert_eq!(
+                    bands,
+                    [
+                        ("lab/qos/a".to_owned(), Some(Priority::RealTime)),
+                        ("lab/open/a".to_owned(), plain),
+                    ],
+                    "{way}"
+                );
+            }
         });
     }
 }
