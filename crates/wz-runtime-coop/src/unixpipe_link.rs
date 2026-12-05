@@ -34,16 +34,13 @@ use core::marker::PhantomData;
 use wz_session_core::group_locator::GroupLocator;
 
 use crate::erased_socket::HoldsSocket;
-use crate::ip_link::PlacesStream;
-use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
-use crate::link_storage::BufferSource;
+use crate::ip_link::{PlacesStream, WrappedShape};
+use crate::link_cells::{CellRc, CountKind, OneTask};
 use crate::session_drive::{
     LinkListener, ListenerBeside, Locator, OpenedLink, PendingDial, SessionLinks, UnixpipeLocator,
     WaitOn,
 };
-use crate::stream_link::{
-    link_over_in, stream_ends_fit, StreamEnds, StreamFlow, StreamSocket, STREAM_RX_CAPACITY,
-};
+use crate::stream_link::{StreamEnds, StreamFlow, StreamSocket};
 use wz_session_core::transport_refusal::LinkOpenError;
 
 /// The mode a link's FIFOs are created with when its locator names none: owner only.
@@ -283,64 +280,6 @@ impl Reading {
 /// `P` that stack states for every socket of its links ([`crate::erased_socket`]).
 pub type PipeDriver<P, N> = StreamFlow<P, <N as CountKind>::Flag>;
 
-/// What every unixpipe link of a [`UnixpipeLinks`] is given besides its FIFOs: the session's
-/// tables and cells when it lent them, the slots its frames are encoded into, and whether its
-/// owner waits.
-struct PipeShape<N: CountKind> {
-    lent: N::Buffers,
-    cells: N::Cells,
-    owner_waits: bool,
-    tx_slots: usize,
-    tx_capacity: usize,
-}
-
-// Not derived: a derive would ask `N: Clone` and `N: Default` of a kind of count.
-impl<N: CountKind> Clone for PipeShape<N> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<N: CountKind> Copy for PipeShape<N> {}
-
-impl<N: CountKind> Default for PipeShape<N> {
-    fn default() -> Self {
-        Self {
-            lent: Default::default(),
-            cells: Default::default(),
-            owner_waits: false,
-            tx_slots: 0,
-            tx_capacity: 0,
-        }
-    }
-}
-
-impl<N: CountKind> PipeShape<N> {
-    /// The stream link over `pipe`, its handshake made: buffers claimed as every link's of the
-    /// stack are, refused when the rows of the build do not name both its FIFOs, made in a cell
-    /// when the stack was lent some.
-    /// The link is placed by the stack `T` as one of its own.
-    fn link<F, T>(&self, pipe: PipeStream<F>) -> Result<OpenedLink<T::Pump, N>, LinkOpenError>
-    where
-        F: Fifo + 'static,
-        N::Flag: HoldsSocket<PipeStream<F>>,
-        T: PlacesStream<N>,
-    {
-        let (rx, tx) = self
-            .lent
-            .buffers(STREAM_RX_CAPACITY, self.tx_slots, self.tx_capacity)?;
-        let fits = stream_ends_fit(&pipe);
-        let placed = T::place(&self.cells, fits, |place| {
-            let link = link_over_in(place, pipe, rx, tx);
-            if self.owner_waits {
-                link.wait_by_owner();
-            }
-            link
-        })?;
-        Ok(T::opened(placed))
-    }
-}
-
 /// Where a dial stands.
 enum DialStep<F> {
     /// The invitation is written once the request FIFO has room.
@@ -357,7 +296,7 @@ enum DialStep<F> {
 /// unixpipe links wrap.
 pub struct UnixpipeDial<O: FifoOpen, T, N: CountKind = OneTask> {
     opener: O,
-    shape: PipeShape<N>,
+    shape: WrappedShape<N>,
     base: UnixpipeLocator,
     suffix: u32,
     request: Option<O::Fifo>,
@@ -376,7 +315,11 @@ where
     /// (`io/zenoh-links/zenoh-link-unixpipe/src/unix/unicast.rs` @ `async fn connect_to(endpoint: EndPoint)`).
     /// No listener is [`LinkOpenError::Refused`]; no free pair in [`DEDICATE_TRIES`] draws is
     /// [`LinkOpenError::Exhausted`].
-    fn begin(opener: O, shape: PipeShape<N>, at: UnixpipeLocator) -> Result<Self, LinkOpenError> {
+    fn begin(
+        opener: O,
+        shape: WrappedShape<N>,
+        at: UnixpipeLocator,
+    ) -> Result<Self, LinkOpenError> {
         let base = at.path.as_str();
         let mode = at.file_mask.unwrap_or(UNIXPIPE_DEFAULT_FILE_MASK);
         let request = opener.request(&request_path(base))?;
@@ -427,7 +370,7 @@ where
                             read_node: downlink_path(base, self.suffix),
                             write_node: uplink_path(base, self.suffix),
                         };
-                        return Some(self.shape.link::<O::Fifo, T>(pipe));
+                        return Some(self.shape.link::<_, T>(pipe));
                     }
                     Ok(false) => (DialStep::Answering(uplink), false),
                     Err(refused) => return Some(Err(refused)),
@@ -512,7 +455,7 @@ struct Answering<F> {
 pub struct UnixpipeListener<O: FifoOpen, T, N: CountKind> {
     opener: O,
     at: UnixpipeLocator,
-    shape: PipeShape<N>,
+    shape: WrappedShape<N>,
     request: O::Fifo,
     invitation: RefCell<Reading>,
     answering: RefCell<Option<Answering<O::Fifo>>>,
@@ -572,7 +515,7 @@ where
                     read_node: uplink_path(base, suffix),
                     write_node: downlink_path(base, suffix),
                 };
-                self.shape.link::<O::Fifo, T>(pipe).map(Some)
+                self.shape.link::<_, T>(pipe).map(Some)
             }
             Ok(Read::Partial)
                 if self.opener.now_us().saturating_sub(answering.since_us)
@@ -682,7 +625,7 @@ where
 pub struct UnixpipeLinks<S, O, N: CountKind = OneTask> {
     links: S,
     opener: O,
-    shape: PipeShape<N>,
+    shape: WrappedShape<N>,
 }
 
 impl<S, O: FifoOpen> UnixpipeLinks<S, O> {
@@ -691,7 +634,7 @@ impl<S, O: FifoOpen> UnixpipeLinks<S, O> {
         Self {
             links,
             opener,
-            shape: PipeShape::default(),
+            shape: WrappedShape::default(),
         }
     }
 }
@@ -701,20 +644,10 @@ impl<S, O: FifoOpen, N: CountKind> UnixpipeLinks<S, O, N> {
     /// the stack's links counted so: asked before a session is opened over them, which is when it
     /// lends them its cells.
     pub fn counted_by<M: CountKind, T>(self, links: T) -> UnixpipeLinks<T, O, M> {
-        debug_assert!(
-            self.shape.cells.table().is_none() && self.shape.lent.tables().is_none(),
-            "cells and buffers are lent after the links are made"
-        );
         UnixpipeLinks {
             links,
             opener: self.opener,
-            shape: PipeShape {
-                lent: Default::default(),
-                cells: Default::default(),
-                owner_waits: self.shape.owner_waits,
-                tx_slots: self.shape.tx_slots,
-                tx_capacity: self.shape.tx_capacity,
-            },
+            shape: self.shape.counted_by(),
         }
     }
 
