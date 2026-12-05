@@ -6,7 +6,7 @@
 //! ## Nothing below the ABI is new
 //!
 //! A token and a liveliness subscription are declared through the port
-//! ([`SessionEngine::declare_entity_on_link_set`]), as every preset declares them: the
+//! ([`wz_capi_port::SessionApi::declare_entity_on_link_set`]), as every preset declares them: the
 //! session's engine, the registry of faces or a node, keeps the SSOT and replays both onto
 //! every face as it comes up. This module is the zenoh-c
 //! SPELLING of that plane: different type footprints, different options structs,

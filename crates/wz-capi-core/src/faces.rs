@@ -6279,7 +6279,7 @@ impl SharedSession {
     /// Record a C liveliness TOKEN in the SSOT and declare it on every live face, announced as
     /// `wire` and retracted the way `options` says (the declaring ABI's two choices), returning
     /// its id. Every ABI's token is declared here, through the port
-    /// ([`wz_capi_port::SessionEngine::declare_entity_on_link_set`]) or by the Rust API's engine,
+    /// ([`wz_capi_port::SessionApi::declare_entity_on_link_set`]) or by the Rust API's engine,
     /// which holds the registry itself.
     ///
     /// Declare-before-peer, like every other declaration here: with no face
@@ -6423,7 +6423,7 @@ impl SharedSession {
     /// Record a C liveliness SUBSCRIPTION in the SSOT and declare it on every live face, its
     /// interest announced as `wire`, returning its id. Every ABI's liveliness subscriber is
     /// declared here, through the port
-    /// ([`wz_capi_port::SessionEngine::declare_entity_on_link_set`]) or by the Rust API's engine,
+    /// ([`wz_capi_port::SessionApi::declare_entity_on_link_set`]) or by the Rust API's engine,
     /// which holds the registry itself.
     ///
     /// Shares [`SubId`] space with `Self::declare_subscriber_on_links` on purpose: C
@@ -7542,7 +7542,7 @@ impl SharedSession {
     /// Record a C subscription in the SSOT and declare it on every live face of `links`, announced
     /// to every peer as `wire` and retracted naming `retraction` when the declaring ABI's
     /// reference library does (`None` retracts by id alone): the registry's half of the port's
-    /// one declaration of a subscriber ([`wz_capi_port::SessionEngine::declare_entity_on_wire`]).
+    /// one declaration of a subscriber ([`wz_capi_port::SessionApi::declare_entity_on_wire`]).
     ///
     /// The SSOT entry is the LOCAL registration and is recorded whenever the
     /// node's half takes its row, mirroring pico: `_z_register_subscriber` records the
@@ -8866,7 +8866,7 @@ impl SharedSession {
     /// `entity-link-restriction`; see `Self::declare_subscriber_on_links`), announced to every
     /// peer as `wire` and retracted naming `retraction` when the declaring ABI's reference
     /// library does (`None` retracts by id alone): the registry's half of the port's one
-    /// declaration of a queryable ([`wz_capi_port::SessionEngine::declare_entity_on_wire`]), with
+    /// declaration of a queryable ([`wz_capi_port::SessionApi::declare_entity_on_wire`]), with
     /// the same declare-before-peer semantics as a subscriber's (no face yet → the entry is still
     /// recorded and every future face replays it).
     ///
@@ -9314,7 +9314,7 @@ impl SharedSession {
         sink: SubscriberSink,
     ) -> Result<wz_capi_port::Declared<SubId>, wz_capi_port::Refusal> {
         let callback = sink();
-        let declared = wz_capi_port::SessionEngine::declare_entity_on_link_set(
+        let declared = wz_capi_port::SessionApi::declare_entity_on_link_set(
             self,
             &keyexpr,
             wire,
@@ -9349,7 +9349,7 @@ impl SharedSession {
         keyexpr: &str,
         links: LinkRestriction,
     ) -> Result<TokenId, wz_capi_port::Refusal> {
-        wz_capi_port::SessionEngine::declare_entity_on_link_set(
+        wz_capi_port::SessionApi::declare_entity_on_link_set(
             self,
             keyexpr,
             WireKey::literal(),
@@ -9376,7 +9376,7 @@ impl SharedSession {
         links: LinkRestriction,
         call: impl for<'a> Fn(LivelinessSample<'a>) + Send + Sync + 'static,
     ) -> Result<SubId, wz_capi_port::Refusal> {
-        wz_capi_port::SessionEngine::declare_entity_on_link_set(
+        wz_capi_port::SessionApi::declare_entity_on_link_set(
             self,
             keyexpr,
             WireKey::literal(),
@@ -9646,7 +9646,7 @@ mod matching_aggregate_tests {
         )
         .expect("test host entropy");
         let declare = |shared: &SharedSession| {
-            SessionEngine::declare_entity_on_wire(
+            wz_capi_port::SessionApi::declare_entity_on_wire(
                 shared,
                 "wz/decl/port",
                 WireKey::literal(),
@@ -9754,7 +9754,7 @@ mod matching_aggregate_tests {
         let wz_capi_port::Declared {
             id: entity,
             key: lent,
-        } = wz_capi_port::SessionEngine::declare_entity_on_wire(
+        } = wz_capi_port::SessionApi::declare_entity_on_wire(
             &shared,
             key,
             WireKey::aliased_tail(hold.mapping_id(), 0).at_row(Some(row)),
@@ -9814,7 +9814,7 @@ mod matching_aggregate_tests {
         let id = holds[0].mapping_id();
         let row = holds[0].row().expect("a hold names its row");
         let declare = |shared: &SharedSession| {
-            SessionEngine::declare_entity_on_wire(
+            wz_capi_port::SessionApi::declare_entity_on_wire(
                 shared,
                 "wz/full/x",
                 WireKey::aliased_tail(id, "/x".len()),
@@ -9948,7 +9948,7 @@ mod matching_aggregate_tests {
         );
         #[cfg(feature = "queryable")]
         assert!(
-            wz_capi_port::SessionEngine::declare_entity_on_wire(
+            wz_capi_port::SessionApi::declare_entity_on_wire(
                 &shared,
                 "wz/ids/past",
                 WireKey::literal(),
@@ -11392,7 +11392,7 @@ mod matching_aggregate_tests {
                 },
             )
         };
-        wz_capi_port::SessionEngine::declare_entity_on_link_set(
+        wz_capi_port::SessionApi::declare_entity_on_link_set(
             &shared,
             "wz/legs/**",
             WireKey::literal(),
@@ -13491,7 +13491,7 @@ mod face_up_order_tests {
         );
 
         let sink = wz_capi_port::SubscriberSink::shared(|_sample: &SampleRef<'_>| {});
-        let limited = SessionEngine::declare_entity_on_link_set(
+        let limited = wz_capi_port::SessionApi::declare_entity_on_link_set(
             engine,
             "wz/link/sub",
             WireKey::literal(),
@@ -14133,7 +14133,7 @@ mod sink_release_tests {
         )
         .expect("test host entropy");
         let flag = Arc::new(AtomicBool::new(false));
-        let id = SessionEngine::declare_entity_on_wire(
+        let id = wz_capi_port::SessionApi::declare_entity_on_wire(
             &shared,
             "wz/release/port",
             WireKey::literal(),
@@ -14172,7 +14172,7 @@ mod sink_release_tests {
         )
         .expect("test host entropy");
         let flag = Arc::new(AtomicBool::new(false));
-        let id = SessionEngine::declare_entity_on_wire(
+        let id = wz_capi_port::SessionApi::declare_entity_on_wire(
             &shared,
             "wz/release/detached",
             WireKey::literal(),
@@ -14203,7 +14203,7 @@ mod sink_release_tests {
 
         let shared = session(0x14);
         let flag = Arc::new(AtomicBool::new(false));
-        let subscriber = SessionEngine::declare_entity_on_wire(
+        let subscriber = wz_capi_port::SessionApi::declare_entity_on_wire(
             &*shared,
             "wz/one/sub",
             WireKey::literal(),
@@ -14217,7 +14217,7 @@ mod sink_release_tests {
         .id;
         #[cfg(feature = "liveliness")]
         {
-            let token = SessionEngine::declare_entity_on_wire(
+            let token = wz_capi_port::SessionApi::declare_entity_on_wire(
                 &*shared,
                 "wz/one/token",
                 WireKey::literal(),
@@ -14240,7 +14240,7 @@ mod sink_release_tests {
         }
         #[cfg(feature = "queryable")]
         {
-            let queryable = SessionEngine::declare_entity_on_wire(
+            let queryable = wz_capi_port::SessionApi::declare_entity_on_wire(
                 &*shared,
                 "wz/one/qbl",
                 WireKey::literal(),
@@ -14305,11 +14305,9 @@ mod sink_release_tests {
         go: &Arc<AtomicBool>,
         dropped: &Arc<AtomicBool>,
     ) -> wz_capi_port::EntityRow {
-        use wz_capi_port::SessionEngine;
-
         let held = Dropped(Arc::clone(dropped));
         let (entered, go) = (Arc::clone(entered), Arc::clone(go));
-        SessionEngine::declare_entity_on_wire(
+        wz_capi_port::SessionApi::declare_entity_on_wire(
             shared,
             key,
             WireKey::literal(),
@@ -14374,7 +14372,7 @@ mod sink_release_tests {
             Arc::clone(&undeclared),
             Arc::clone(&dropped),
         );
-        SessionEngine::declare_entity_on_wire(
+        wz_capi_port::SessionApi::declare_entity_on_wire(
             &*shared,
             "wz/inside/qbl",
             WireKey::literal(),
@@ -14453,7 +14451,7 @@ mod sink_release_tests {
             Arc::clone(&go),
             Arc::clone(&dropped),
         );
-        SessionEngine::declare_entity_on_wire(
+        wz_capi_port::SessionApi::declare_entity_on_wire(
             &*other,
             "wz/across/other",
             WireKey::literal(),
@@ -15446,7 +15444,7 @@ mod plane_half_tests {
                 .read_app(|app_half| app_half.queryables.len())
         };
         let before = rows();
-        let id = wz_capi_port::SessionEngine::declare_entity_on_wire(
+        let id = wz_capi_port::SessionApi::declare_entity_on_wire(
             &shared,
             "wz/plane/qbl",
             WireKey::literal(),

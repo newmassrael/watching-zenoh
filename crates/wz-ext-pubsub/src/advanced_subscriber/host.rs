@@ -66,7 +66,7 @@ use wz_capi_port::column::{
 };
 use wz_capi_port::{
     EngineHolder, EntityOrder, EntityRow, MadeLiveliness, MadeReply, MadeSample, Refusal,
-    Retraction, SessionEngine, Tick, TickerId, Tickers, WireKey,
+    Retraction, SessionApi, SessionEngine, Tick, TickerId, Tickers, WireKey,
 };
 use wz_session_core::callbacks::AbiCallbacks;
 use wz_session_core::caps;
@@ -899,22 +899,22 @@ impl<A: AbiCallbacks<Sample: MadeSample, Liveliness: MadeLiveliness, Reply: Made
 
 /// The subscriber callback of the engine `E` holds.
 type SampleOf<E> =
-    <<<E as core::ops::Deref>::Target as SessionEngine>::Callbacks as AbiCallbacks>::Sample;
+    <<<E as core::ops::Deref>::Target as SessionApi>::Callbacks as AbiCallbacks>::Sample;
 
 /// The liveliness subscriber callback of the engine `E` holds.
 type LivelinessOf<E> =
-    <<<E as core::ops::Deref>::Target as SessionEngine>::Callbacks as AbiCallbacks>::Liveliness;
+    <<<E as core::ops::Deref>::Target as SessionApi>::Callbacks as AbiCallbacks>::Liveliness;
 
 /// The get callback of the engine `E` holds.
 type ReplyOf<E> =
-    <<<E as core::ops::Deref>::Target as SessionEngine>::Callbacks as AbiCallbacks>::Reply;
+    <<<E as core::ops::Deref>::Target as SessionApi>::Callbacks as AbiCallbacks>::Reply;
 
 /// An order of an entity on the engine `E` holds, its callbacks of that engine's set.
-pub type OrderOf<E> = EntityOrder<<<E as core::ops::Deref>::Target as SessionEngine>::Callbacks>;
+pub type OrderOf<E> = EntityOrder<<<E as core::ops::Deref>::Target as SessionApi>::Callbacks>;
 
 /// How a host declares the four entities an advanced subscriber is made of on its engine, by one
 /// entry with the entity's role and order as data, as the engine declares every kind by one entry
-/// ([`SessionEngine::declare_entity_on_wire`]): the subscription on the subscriber's key, the
+/// ([`wz_capi_port::SessionApi::declare_entity_on_wire`]): the subscription on the subscriber's key, the
 /// late-publisher liveliness subscription and the heartbeat subscription on the publishers' `@adv`
 /// key, and the detection token. An ABI declares them by its own plain declarations, so each entity
 /// names its key on the wire as that ABI's plain entry point does and the session's record of the

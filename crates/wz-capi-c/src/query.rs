@@ -32,7 +32,7 @@
 //! same query into two channels keeps it open until both copies are dropped.
 //!
 //! The queryable is declared through the port as every preset declares one
-//! ([`SessionEngine::declare_entity_on_link_set`]): the registry's engine or a node's, the C
+//! ([`wz_capi_port::SessionApi::declare_entity_on_link_set`]): the registry's engine or a node's, the C
 //! closure held in the row as the port's [`QueryableSink`].
 
 use std::cell::UnsafeCell;

@@ -196,6 +196,63 @@ pub enum GetOf<'a, 'o> {
     },
 }
 
+/// The operations of one session that every ABI calls in the session core's terms, whatever engine
+/// runs it: the one trait the doors are to call (`docs/design/d3-one-call-path.md` 11.11), which
+/// [`SessionEngine`] keeps as a supertrait while its families of operations move here one at a
+/// time. It states signatures alone: an engine that is its own session forwards each to its
+/// inherent body, so the trait leaves no body of its own in an image.
+pub trait SessionApi: Send + Sync + 'static {
+    /// The callbacks an ABI hands this engine, typed by the ABI the engine is built for: the
+    /// port's own ([`crate::PortCallbacks`]) for an engine every ABI shares, and an ABI's own for
+    /// an engine one ABI instantiates, whose rows then call the ABI's callback as a function item.
+    type Callbacks: crate::EngineCallbacks;
+
+    /// Declare an entity of the kind `order` names on `keyexpr`, announced as `wire`, its row
+    /// keeping what the order hands it: one entry for every kind, whose engine reads the kind as
+    /// data. `retraction` is the key its undeclaration names beside its id, when the declaring
+    /// ABI's reference library names one: a token's names the key it was announced on whenever
+    /// one is given, and a liveliness subscriber's Interest ends by its id alone whatever is given.
+    ///
+    /// Refused, with what the order handed let go of, nothing declared and nothing sent:
+    /// [`Refusal::NoEntityId`] once the session has handed out every declaration id it can put
+    /// on the wire, rather than an id a live declaration may still hold being handed out again; a
+    /// full table, a key the session cannot hold, or a closed session; [`Refusal::NotBuilt`] for
+    /// a kind the engine keeps no row of in this build.
+    ///
+    /// Declared, it answers its row ([`EntityRow`]) with its key as the engine keeps it
+    /// ([`Declared::key`]): its text where the engine's record of the entity holds it, and the
+    /// declaration the record holds that the key begins with, when it holds one; valid until the
+    /// entity is retracted. A token answers no key ([`KeyView::ABSENT`](crate::KeyView::ABSENT)):
+    /// no door lends a token's key. The record holds the declarations `wire` and `retraction`
+    /// name until the entity is retracted, so the entity keeps none of its own. A callback the
+    /// order hands is let go of by the engine once it is done with it, after its last call has
+    /// returned; a queryable's is called with the holder of the face each query came in on, and
+    /// a liveliness subscriber with `history` is handed the tokens already alive first.
+    fn declare_entity_on_wire(
+        &self,
+        keyexpr: &str,
+        wire: WireKey,
+        retraction: Option<RetractionKey>,
+        order: EntityOrder<Self::Callbacks>,
+    ) -> Result<Declared<EntityRow>, Refusal>;
+
+    /// [`Self::declare_entity_on_wire`] limited to the links of `links`: declared to the nodes
+    /// behind those links only, a liveliness subscriber's Interest asked of them only. A set the
+    /// engine cannot honour is refused as that statement ([`Refusal::NotHonoured`]), and nothing
+    /// is declared.
+    fn declare_entity_on_link_set(
+        &self,
+        keyexpr: &str,
+        wire: WireKey,
+        links: LinkRestriction,
+        retraction: Option<RetractionKey>,
+        order: EntityOrder<Self::Callbacks>,
+    ) -> Result<Declared<EntityRow>, Refusal> {
+        LinksNotHonoured::unless_unrestricted(links)?;
+        self.declare_entity_on_wire(keyexpr, wire, retraction, order)
+    }
+}
+
 /// The operations a C ABI's client surface makes on one session, whatever engine runs it.
 ///
 /// Every method takes `&self`: an engine is shared between the C session handle and every entity
@@ -207,13 +264,8 @@ pub enum GetOf<'a, 'o> {
 /// ([`crate::EngineDeliveries`]), for every wait a door makes on the session's own calls: a
 /// callback of another session is no delivery of this one, so a wait made inside it waits.
 pub trait SessionEngine:
-    KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync + 'static
+    SessionApi + KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync + 'static
 {
-    /// The callbacks an ABI hands this engine, typed by the ABI the engine is built for: the
-    /// port's own ([`crate::PortCallbacks`]) for an engine every ABI shares, and an ABI's own for
-    /// an engine one ABI instantiates, whose rows then call the ABI's callback as a function item.
-    type Callbacks: crate::EngineCallbacks;
-
     /// Whether the session has been closed. Every operation after that answers as a closed
     /// session does: nothing is sent and nothing is declared.
     fn is_closed(&self) -> bool;
@@ -503,14 +555,14 @@ pub trait SessionEngine:
     /// Declare the entity `request` names on its own key, in one body for every kind: the key's
     /// own declaration first, whole or up to its non-wild prefix as the request states (none for
     /// an empty prefix, and the caller's own when its key is that declaration already), then the
-    /// entity, announced and recorded by [`Self::declare_entity_on_wire`], its row taking over the
+    /// entity, announced and recorded by [`SessionApi::declare_entity_on_wire`], its row taking over the
     /// hold the key's declaration took, so no hold is taken twice and none is given back while the
     /// entity stands.
     ///
     /// Refused with nothing held and nothing left declared, the request's callback let go of: at
     /// the key ([`DeclareRefusal::Key`]) for a key longer than a row of the session holds, checked
     /// before anything is sent, or a declaration the session refuses; at the entity
-    /// ([`DeclareRefusal::Entity`]) as [`Self::declare_entity_on_wire`] refuses it, the key's
+    /// ([`DeclareRefusal::Entity`]) as [`SessionApi::declare_entity_on_wire`] refuses it, the key's
     /// declaration given back. Every engine carries it out with its own declaration of entities and
     /// its own count of a declaration's holders, so none overrides it.
     ///
@@ -554,35 +606,6 @@ pub trait SessionEngine:
     /// Asked only in a build with the closed key set compiled in
     /// (`wz_session_core::key_gate::CLOSED_BUILT`), where an open gate admits every key.
     fn admit_declared(&self, keyexpr: &str, kind: EntityKind) -> Result<(), Refusal>;
-
-    /// Declare an entity of the kind `order` names on `keyexpr`, announced as `wire`, its row
-    /// keeping what the order hands it: one entry for every kind, whose engine reads the kind as
-    /// data. `retraction` is the key its undeclaration names beside its id, when the declaring
-    /// ABI's reference library names one: a token's names the key it was announced on whenever
-    /// one is given, and a liveliness subscriber's Interest ends by its id alone whatever is given.
-    ///
-    /// Refused, with what the order handed let go of, nothing declared and nothing sent:
-    /// [`Refusal::NoEntityId`] once the session has handed out every declaration id it can put
-    /// on the wire, rather than an id a live declaration may still hold being handed out again; a
-    /// full table, a key the session cannot hold, or a closed session; [`Refusal::NotBuilt`] for
-    /// a kind the engine keeps no row of in this build.
-    ///
-    /// Declared, it answers its row ([`EntityRow`]) with its key as the engine keeps it
-    /// ([`Declared::key`]): its text where the engine's record of the entity holds it, and the
-    /// declaration the record holds that the key begins with, when it holds one; valid until the
-    /// entity is retracted. A token answers no key ([`KeyView::ABSENT`](crate::KeyView::ABSENT)):
-    /// no door lends a token's key. The record holds the declarations `wire` and `retraction`
-    /// name until the entity is retracted, so the entity keeps none of its own. A callback the
-    /// order hands is let go of by the engine once it is done with it, after its last call has
-    /// returned; a queryable's is called with the holder of the face each query came in on, and
-    /// a liveliness subscriber with `history` is handed the tokens already alive first.
-    fn declare_entity_on_wire(
-        &self,
-        keyexpr: &str,
-        wire: WireKey,
-        retraction: Option<RetractionKey>,
-        order: EntityOrder<Self::Callbacks>,
-    ) -> Result<Declared<EntityRow>, Refusal>;
 
     /// Retract the entity `row` names, of whichever kind, which the engine reads off its own
     /// record of the row. Returns once the callback the declaration was given has been let go of,
@@ -1129,25 +1152,10 @@ pub trait SessionEngine:
     // to apply, by the session's snapshot (`LinkRestriction::admit_by`), before a set reaches an
     // engine.
 
-    /// [`Self::declare_entity_on_wire`] limited to the links of `links`: declared to the nodes
-    /// behind those links only, a liveliness subscriber's Interest asked of them only. A set the
-    /// engine cannot honour is refused as that statement ([`Refusal::NotHonoured`]), and nothing
-    /// is declared.
-    fn declare_entity_on_link_set(
-        &self,
-        keyexpr: &str,
-        wire: WireKey,
-        links: LinkRestriction,
-        retraction: Option<RetractionKey>,
-        order: EntityOrder<Self::Callbacks>,
-    ) -> Result<Declared<EntityRow>, Refusal> {
-        LinksNotHonoured::unless_unrestricted(links)?;
-        self.declare_entity_on_wire(keyexpr, wire, retraction, order)
-    }
     /// Limit every write of the entity holding write filter `filter` (a publisher) to the links of
     /// `links`: the filter's record keeps the set, and each write of the entity that states no set
     /// of its own is sent on those links only, as an entity declared on a set is declared to them
-    /// ([`Self::declare_entity_on_link_set`]). A set the engine cannot honour is refused as that
+    /// ([`SessionApi::declare_entity_on_link_set`]). A set the engine cannot honour is refused as that
     /// statement ([`Refusal::NotHonoured`]) and the record is left as it was; no set is never
     /// refused.
     fn limit_write_filter_links(
@@ -1178,7 +1186,7 @@ pub trait SessionEngine:
     /// that asks a filter's Interest of a set ([`Self::asks_write_filters_on_link_set`]): its
     /// record keeps the set from the declaration, as [`Self::limit_write_filter_links`] keeps it,
     /// and its Interest is asked of the nodes behind those links only, as an entity declared on a
-    /// set is declared to them ([`Self::declare_entity_on_link_set`]). A set the engine cannot
+    /// set is declared to them ([`SessionApi::declare_entity_on_link_set`]). A set the engine cannot
     /// honour is refused as that statement ([`Refusal::NotHonoured`]), and nothing is declared,
     /// which is the provided answer; no set is the call of [`Self::declare_write_filter`].
     fn declare_write_filter_on_link_set(
@@ -1219,7 +1227,7 @@ pub trait SessionEngine:
     }
 
     /// The set of links the entity `row` names was declared on
-    /// ([`Self::declare_entity_on_link_set`]), read off the engine's record of it:
+    /// ([`SessionApi::declare_entity_on_link_set`]), read off the engine's record of it:
     /// [`LinkRestriction::Any`] for one declared on none. `None` from an engine that keeps no set
     /// in this build, which is the provided answer, for an entity retracted and for one of a closed
     /// session.

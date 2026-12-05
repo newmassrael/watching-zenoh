@@ -82,7 +82,7 @@ pub struct HeldDeclaration {
 
 /// The kind of entity a declaration makes, as data every engine reads the row it keeps by, with
 /// the facts only that kind states: what a door states of the entity past its key
-/// ([`DeclareRequest::order`]) and what an engine records ([`SessionEngine::declare_entity_on_wire`]).
+/// ([`DeclareRequest::order`]) and what an engine records ([`crate::SessionApi::declare_entity_on_wire`]).
 ///
 /// A kind beside the subscriber is a variant only in a build with its capability (`queryable`,
 /// `liveliness`), so an order no engine of the build serves cannot be made. A crate that matches
@@ -201,7 +201,7 @@ pub struct DeclareRequest<'a, A: EngineCallbacks = PortCallbacks> {
     pub retracts_naming_key: bool,
     /// The links the entity may use (policy `entity-link-restriction`), which the door admitted by
     /// the session's policy: `Any` for a door that states none. A set the engine cannot honour
-    /// refuses the declaration ([`SessionEngine::declare_entity_on_link_set`]).
+    /// refuses the declaration ([`crate::SessionApi::declare_entity_on_link_set`]).
     pub links: LinkRestriction,
     /// The kind of entity, and what it alone states; its callback goes with its row, or with the
     /// refusal.
@@ -442,8 +442,8 @@ impl<'k> OwnDeclaration<'k> {
 }
 
 /// [`SessionEngine::declare_entity`]'s body, one for every kind. An entity limited to a set of
-/// links is declared by [`SessionEngine::declare_entity_on_link_set`], and every other one by
-/// [`SessionEngine::declare_entity_on_wire`].
+/// links is declared by [`crate::SessionApi::declare_entity_on_link_set`], and every other one by
+/// [`crate::SessionApi::declare_entity_on_wire`].
 pub(crate) fn declare<E: SessionEngine + ?Sized>(
     engine: &E,
     request: DeclareRequest<'_, E::Callbacks>,

@@ -7161,7 +7161,7 @@ mod tests {
                 *keeping.lock().unwrap() = Some(row);
             }
         });
-        wz_capi_port::SessionEngine::declare_entity_on_wire(
+        wz_capi_port::SessionApi::declare_entity_on_wire(
             &*state.shared,
             "demo/close/kept",
             wz_capi_port::WireKey::literal(),
@@ -7299,7 +7299,7 @@ mod tests {
                 *keeping.lock().unwrap() = Some(row);
             }
         });
-        wz_capi_port::SessionEngine::declare_entity_on_wire(
+        wz_capi_port::SessionApi::declare_entity_on_wire(
             &*state.shared,
             "demo/bound/kept",
             wz_capi_port::WireKey::literal(),
@@ -8035,7 +8035,7 @@ mod multicast_face_tests {
                 let b_task = join(&bus, 2, &b, GroupDeclarations::None, stop_rx, up_tx);
                 assert_eq!(up_rx.recv().await, Some(true), "the first face joined");
                 assert_eq!(up_rx.recv().await, Some(true), "the second face joined");
-                let _qbl = wz_capi_port::SessionEngine::declare_entity_on_wire(
+                let _qbl = wz_capi_port::SessionApi::declare_entity_on_wire(
                     &*b,
                     "demo/mc/q",
                     crate::faces::WireKey::literal(),

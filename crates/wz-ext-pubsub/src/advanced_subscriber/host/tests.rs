@@ -358,57 +358,9 @@ impl wz_capi_port::EngineDeliveries for Script {
     }
 }
 
-impl SessionEngine for Script {
+impl wz_capi_port::SessionApi for Script {
     type Callbacks = wz_capi_port::PortCallbacks;
 
-    fn is_closed(&self) -> bool {
-        self.closed.load(Ordering::SeqCst)
-    }
-    fn session_zid(&self) -> SessionZid {
-        ZID.into()
-    }
-    fn now_ms(&self) -> u64 {
-        let pause = self.pause_now.lock().unwrap().take();
-        if let Some(pause) = pause {
-            pause.wait();
-            pause.wait();
-        }
-        self.now.load(Ordering::SeqCst)
-    }
-    fn next_entity_id(&self) -> Option<u32> {
-        u32::try_from(self.take_id()).ok()
-    }
-    fn next_peer(&self, _from: u64) -> Option<(u64, wz_capi_port::PeerIdentity)> {
-        None
-    }
-    fn face_link_at(
-        &self,
-        _at: usize,
-    ) -> Option<(
-        wz_session_core::face::FaceLinkRow,
-        wz_session_core::face::LinkTexts,
-    )> {
-        None
-    }
-    fn has_router_peer(&self) -> bool {
-        false
-    }
-    fn admit_declared(
-        &self,
-        _keyexpr: &str,
-        _kind: wz_session_core::key_gate::EntityKind,
-    ) -> Result<(), Refusal> {
-        Ok(())
-    }
-    fn publish_on_wire_all(
-        &self,
-        _keyexpr: &str,
-        _wire: &WireKey,
-        _payload: &[u8],
-        _opts: &PublishOptions,
-    ) -> Result<usize, FanoutError> {
-        Ok(0)
-    }
     fn declare_entity_on_wire(
         &self,
         keyexpr: &str,
@@ -465,6 +417,57 @@ impl SessionEngine for Script {
             // The script hosts no queryable, nor any kind another crate of the build adds.
             _ => Err(Refusal::NotBuilt),
         }
+    }
+}
+
+impl SessionEngine for Script {
+    fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
+    }
+    fn session_zid(&self) -> SessionZid {
+        ZID.into()
+    }
+    fn now_ms(&self) -> u64 {
+        let pause = self.pause_now.lock().unwrap().take();
+        if let Some(pause) = pause {
+            pause.wait();
+            pause.wait();
+        }
+        self.now.load(Ordering::SeqCst)
+    }
+    fn next_entity_id(&self) -> Option<u32> {
+        u32::try_from(self.take_id()).ok()
+    }
+    fn next_peer(&self, _from: u64) -> Option<(u64, wz_capi_port::PeerIdentity)> {
+        None
+    }
+    fn face_link_at(
+        &self,
+        _at: usize,
+    ) -> Option<(
+        wz_session_core::face::FaceLinkRow,
+        wz_session_core::face::LinkTexts,
+    )> {
+        None
+    }
+    fn has_router_peer(&self) -> bool {
+        false
+    }
+    fn admit_declared(
+        &self,
+        _keyexpr: &str,
+        _kind: wz_session_core::key_gate::EntityKind,
+    ) -> Result<(), Refusal> {
+        Ok(())
+    }
+    fn publish_on_wire_all(
+        &self,
+        _keyexpr: &str,
+        _wire: &WireKey,
+        _payload: &[u8],
+        _opts: &PublishOptions,
+    ) -> Result<usize, FanoutError> {
+        Ok(0)
     }
     // The script ends every row it is asked to: none of its sessions closes.
     fn undeclare_entity(&self, row: EntityRow) -> wz_capi_port::Retraction {

@@ -121,7 +121,7 @@ pub use drive::{
 };
 pub use engine::{
     EngineHolder, FilterLinks, FilterWords, GetAsk, GetOf, IdentifiedLoan, KeyHolds, LoanOwner,
-    RedeclareRefusal, Retraction, SessionEngine, Tickers, TokenState,
+    RedeclareRefusal, Retraction, SessionApi, SessionEngine, Tickers, TokenState,
 };
 pub use entity_place::{CacheBytes, EntityKind, EntityPlace, PlaceLender, ENTITY_KINDS};
 pub use link_facts::{LinkFacts, LinkRole};

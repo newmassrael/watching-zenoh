@@ -100,7 +100,7 @@ enum Held {
 }
 
 /// A subscription of the program's: what the node holds for it, and the key it was declared on,
-/// which the program is lent back ([`SessionEngine::declare_entity_on_wire`]). The key is a buffer of
+/// which the program is lent back ([`wz_capi_port::SessionApi::declare_entity_on_wire`]). The key is a buffer of
 /// its own, so it stays where it is when the map moves the entry.
 struct Subscribed {
     held: Held,
@@ -113,7 +113,7 @@ struct Subscribed {
 }
 
 /// A queryable of the program's: the id the node's data plane holds it under, and the key it was
-/// declared on, which the program is lent back ([`SessionEngine::declare_entity_on_wire`]). The key is
+/// declared on, which the program is lent back ([`wz_capi_port::SessionApi::declare_entity_on_wire`]). The key is
 /// a buffer of its own, so it stays where it is when the map moves the entry.
 struct Hosted {
     host: u64,
@@ -426,9 +426,41 @@ impl wz_capi_port::EngineDeliveries for RouterState {
     }
 }
 
-impl SessionEngine for RouterState {
+impl wz_capi_port::SessionApi for RouterState {
     type Callbacks = wz_capi_port::PortCallbacks;
 
+    // A node names every key whole, so neither the key's wire name nor its retraction is read.
+    fn declare_entity_on_wire(
+        &self,
+        keyexpr: &str,
+        _wire: WireKey,
+        _retraction: Option<RetractionKey>,
+        order: EntityOrder,
+    ) -> Result<wz_capi_port::Declared<EntityRow>, Refusal> {
+        match order {
+            EntityOrder::Subscriber {
+                allowed_origin,
+                sink,
+            } => self.declare_subscription(keyexpr, allowed_origin, sink),
+            // The router keeps no rows for history caches: a cache's queryable is any queryable.
+            EntityOrder::Queryable {
+                history: _,
+                complete,
+                allowed_origin,
+                sink,
+            } => self.declare_hosted_queryable(keyexpr, complete, allowed_origin, sink),
+            EntityOrder::Token => self.declare_hosted_token(keyexpr),
+            EntityOrder::LivelinessSubscriber { history, sink } => {
+                self.declare_liveliness_subscription(keyexpr, history, sink)
+            }
+            // The node states every kind the port has (`router-node`); one the port gains later is
+            // refused until the node hosts it, its callback let go of with the refusal.
+            _ => Err(Refusal::NotBuilt),
+        }
+    }
+}
+
+impl SessionEngine for RouterState {
     fn is_closed(&self) -> bool {
         RouterState::is_closed(self)
     }
@@ -561,36 +593,6 @@ impl SessionEngine for RouterState {
         self.publish_shm(keyexpr, payload, opts)
             .map(|()| size)
             .map_err(|_| FanoutError::ExceedsCapacity)
-    }
-
-    // A node names every key whole, so neither the key's wire name nor its retraction is read.
-    fn declare_entity_on_wire(
-        &self,
-        keyexpr: &str,
-        _wire: WireKey,
-        _retraction: Option<RetractionKey>,
-        order: EntityOrder,
-    ) -> Result<wz_capi_port::Declared<EntityRow>, Refusal> {
-        match order {
-            EntityOrder::Subscriber {
-                allowed_origin,
-                sink,
-            } => self.declare_subscription(keyexpr, allowed_origin, sink),
-            // The router keeps no rows for history caches: a cache's queryable is any queryable.
-            EntityOrder::Queryable {
-                history: _,
-                complete,
-                allowed_origin,
-                sink,
-            } => self.declare_hosted_queryable(keyexpr, complete, allowed_origin, sink),
-            EntityOrder::Token => self.declare_hosted_token(keyexpr),
-            EntityOrder::LivelinessSubscriber { history, sink } => {
-                self.declare_liveliness_subscription(keyexpr, history, sink)
-            }
-            // The node states every kind the port has (`router-node`); one the port gains later is
-            // refused until the node hosts it, its callback let go of with the refusal.
-            _ => Err(Refusal::NotBuilt),
-        }
     }
 
     // A subscription's and a queryable's key is the text their entry keeps, which the node lends
@@ -1215,7 +1217,7 @@ impl RouterState {
 }
 
 /// The program's entities on the node, one body for each kind, which the port's one declaration
-/// ([`SessionEngine::declare_entity_on_wire`]) picks by the kind its order names.
+/// ([`wz_capi_port::SessionApi::declare_entity_on_wire`]) picks by the kind its order names.
 impl RouterState {
     /// How the node walks a side subscription's deliveries through the column its route names.
     #[cfg(feature = "advanced")]

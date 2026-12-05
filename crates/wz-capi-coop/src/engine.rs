@@ -118,8 +118,8 @@ use wz_capi_port::EntityRow;
 use wz_capi_port::{
     BatchStep, CalledFromReadTask, Declared, EngineDeliveries, FanoutError, FilterId, FilterPlane,
     FilteredPut, FilteredWrite, HoldRefused, KeyAnchor, KeyHold, KeyView, MatchId, PeerIdentity,
-    PlaceLender, ReadTaskStartRefused, SessionClosed, SessionDrive, SessionEngine, StepRefused,
-    TransmitHoldRefused, WireKey,
+    PlaceLender, ReadTaskStartRefused, SessionApi, SessionClosed, SessionDrive, SessionEngine,
+    StepRefused, TransmitHoldRefused, WireKey,
 };
 use wz_capi_port::{EngineCallbacks, PortSample};
 use wz_capi_port::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};
@@ -16816,7 +16816,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Declare the entity `order` names on `keyexpr`, limited to the links of `links`: the port's
-    /// declaration of every kind, on every link or on a set (`SessionEngine::declare_entity_on_wire`
+    /// declaration of every kind, on every link or on a set (`wz_capi_port::SessionApi::declare_entity_on_wire`
     /// and its twin on a set), each kind's arm handing the one out-of-line declaration its order.
     /// The caller has admitted the set (`Self::refuses_links`).
     // Left to inline into the key step's one body (`SessionEngine::declare_entity`), whose own
@@ -16893,7 +16893,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Declare a liveliness subscriber on `keyexpr`, asking for the tokens as `wire` names them
     /// on the links of `links`: the port's declaration of the kind
-    /// ([`SessionEngine::declare_entity_on_wire`]), which hands it the tokens the session knows
+    /// ([`wz_capi_port::SessionApi::declare_entity_on_wire`]), which hands it the tokens the session knows
     /// first with `history`.
     #[cfg(feature = "liveliness")]
     fn declare_liveliness_subscriber(
@@ -17094,11 +17094,76 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 // The operations a door of a C ABI calls on the session's tables are out of line: the engine is
 // one type per build, so each is one body the doors call, counted as the engine's, and not a
 // copy inside each door.
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> SessionEngine
+// The declarations' operations of the session, which the engine's inherent methods of the same
+// names carry, so a door that names the engine's type calls them without the trait.
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    CoopEngine<L, C, Abi>
+{
+    /// Declare an entity on every link ([`SessionApi::declare_entity_on_wire`]).
+    // Left to inline into the key step's one body (`SessionEngine::declare_entity`).
+    #[inline]
+    pub fn declare_entity_on_wire(
+        &self,
+        keyexpr: &str,
+        wire: WireKey,
+        retraction: Option<RetractionKey>,
+        order: wz_capi_port::EntityOrder<Abi>,
+    ) -> Result<Declared<EntityRow>, Declined> {
+        self.declare_on(keyexpr, wire, LinkRestriction::Any, retraction, order)
+    }
+
+    /// Declare an entity on a set of links ([`SessionApi::declare_entity_on_link_set`]).
+    // A set is honoured where the build keeps sets and the session's policy admits one, and
+    // refused by name otherwise, with nothing declared.
+    pub fn declare_entity_on_link_set(
+        &self,
+        keyexpr: &str,
+        wire: WireKey,
+        links: LinkRestriction,
+        retraction: Option<RetractionKey>,
+        order: wz_capi_port::EntityOrder<Abi>,
+    ) -> Result<Declared<EntityRow>, Declined> {
+        if links.is_restricted() && self.refuses_links() {
+            return Err(Declined::NotHonoured(
+                wz_capi_port::StatementNotHonoured::Links,
+            ));
+        }
+        self.declare_on(keyexpr, wire, links, retraction, order)
+    }
+}
+
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> SessionApi
     for CoopEngine<L, C, Abi>
 {
     type Callbacks = Abi;
 
+    #[inline(always)]
+    fn declare_entity_on_wire(
+        &self,
+        keyexpr: &str,
+        wire: WireKey,
+        retraction: Option<RetractionKey>,
+        order: wz_capi_port::EntityOrder<Abi>,
+    ) -> Result<Declared<EntityRow>, Declined> {
+        CoopEngine::declare_entity_on_wire(self, keyexpr, wire, retraction, order)
+    }
+
+    #[inline(always)]
+    fn declare_entity_on_link_set(
+        &self,
+        keyexpr: &str,
+        wire: WireKey,
+        links: LinkRestriction,
+        retraction: Option<RetractionKey>,
+        order: wz_capi_port::EntityOrder<Abi>,
+    ) -> Result<Declared<EntityRow>, Declined> {
+        CoopEngine::declare_entity_on_link_set(self, keyexpr, wire, links, retraction, order)
+    }
+}
+
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> SessionEngine
+    for CoopEngine<L, C, Abi>
+{
     fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
     }
@@ -17396,36 +17461,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // A publish no publisher made has no filter to hold it back, and is no plain put.
             FilteredPut::Suppressed | FilteredPut::NotPlain => Ok(0),
         }
-    }
-
-    // Left to inline into the key step's one body (`SessionEngine::declare_entity`).
-    #[inline]
-    fn declare_entity_on_wire(
-        &self,
-        keyexpr: &str,
-        wire: WireKey,
-        retraction: Option<RetractionKey>,
-        order: wz_capi_port::EntityOrder<Abi>,
-    ) -> Result<Declared<EntityRow>, Declined> {
-        self.declare_on(keyexpr, wire, LinkRestriction::Any, retraction, order)
-    }
-
-    // A set is honoured where the build keeps sets and the session's policy admits one, and
-    // refused by name otherwise, with nothing declared.
-    fn declare_entity_on_link_set(
-        &self,
-        keyexpr: &str,
-        wire: WireKey,
-        links: LinkRestriction,
-        retraction: Option<RetractionKey>,
-        order: wz_capi_port::EntityOrder<Abi>,
-    ) -> Result<Declared<EntityRow>, Declined> {
-        if links.is_restricted() && self.refuses_links() {
-            return Err(Declined::NotHonoured(
-                wz_capi_port::StatementNotHonoured::Links,
-            ));
-        }
-        self.declare_on(keyexpr, wire, links, retraction, order)
     }
 
     // Under `write-filter-scope = link` the querier's get is asked only of the faces and groups
