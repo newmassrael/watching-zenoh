@@ -465,11 +465,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-port/src/lib.rs` | S7 | |
 | `crates/wz-capi-port/src/link_facts.rs` | S7 | |
 | `crates/wz-capi-port/src/lodge.rs` | S7 | |
-| `crates/wz-capi-port/src/observation/clock.rs` | S7 | |
-| `crates/wz-capi-port/src/observation/events.rs` | S7 | |
-| `crates/wz-capi-port/src/observation/mod.rs` | S7 | |
-| `crates/wz-capi-port/src/observation/snapshot.rs` | S7 | |
-| `crates/wz-capi-port/src/observation/supervision.rs` | S7 | |
 | `crates/wz-capi-port/src/peers.rs` | S7 | |
 | `crates/wz-capi-port/src/query.rs` | S7 | |
 | `crates/wz-capi-port/src/refusal.rs` | S7 | |
@@ -562,6 +557,11 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-node-time/src/lib.rs` | S9 | |
 | `crates/wz-node-time/src/node_clock.rs` | S9 | |
 | `crates/wz-node-time/src/node_clock/tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-node-time/src/observation/clock.rs` | S7 | |
+| `crates/wz-node-time/src/observation/events.rs` | S7 | |
+| `crates/wz-node-time/src/observation/mod.rs` | S7 | |
+| `crates/wz-node-time/src/observation/snapshot.rs` | S7 | |
+| `crates/wz-node-time/src/observation/supervision.rs` | S7 | |
 | `crates/wz-node-time/src/standing_cell.rs` | S9 | |
 | `crates/wz-node-time/src/time_base.rs` | S9 | |
 | `crates/wz-node-time/src/time_base/program_calls.rs` | S9 | |

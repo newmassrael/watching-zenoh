@@ -841,9 +841,9 @@ files::decl_watch_doors::"
     "wz-capi-pico|hook|session-memory,config-document,object-pool|session_memory_door::a_document"
     # The rows of the process's machines in the report, which follow what its runtime lends them.
     "wz-capi-pico|hook|session-memory,supervision,e2e-supervision,message-catalog|session_memory::tests::the_process_rows"
-    # What those doors do, once, in the port both C ABIs and both engines share
-    # (`wz-capi-port`'s `observation`): the unit tests of the clock callback and of the refusals.
-    "wz-capi-port|hook|clock-source,event-ring,supervision,resource-snapshot|"
+    # What those doors do, once, in the node's time both C ABIs and both engines share
+    # (`wz-node-time`'s `observation`): the unit tests of the clock callback and of the refusals.
+    "wz-node-time|hook|clock-source,event-ring,supervision,resource-snapshot|observation::"
     # How an Interest names its key on a link of each key-wire form, the rule both engines take
     # from the port (`interest_on_link`): its unit tests compile only with `shared-key-ids`.
     "wz-capi-port|hook|shared-key-ids|link_form_tests::"

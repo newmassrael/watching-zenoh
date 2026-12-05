@@ -10,11 +10,12 @@
 //! function here and turns the answer into its ABI's result code; what the instrument does is
 //! written once, so the ABIs cannot come to disagree about it.
 //!
-//! It is here, in the port, and not in an engine's crate, because an instrument is the node's and
-//! not a session's: the cooperative engine, which has no `wz-capi-core`, hosts the same four.
+//! It is here, in the node's time, and not in an engine's crate or the session core, because an
+//! instrument is the node's and not a session's: the clock registry and the event log it acts on
+//! are this crate's, and the cooperative engine, which has no `wz-capi-core`, hosts the same four.
 //!
-//! This module has no `z_` name, no `#[no_mangle]` and no result code, for the reason the rest of
-//! this crate has none: both ABIs typedef their result to `int8_t` and then disagree about the
+//! This module has no `z_` name, no `#[no_mangle]` and no result code, for the reason the engine
+//! port has none: both ABIs typedef their result to `int8_t` and then disagree about the
 //! values, so returning one ABI's constant from shared code would be a wrong-code bug in the
 //! other. A refusal is a [`Refusal`], and each ABI maps it.
 //!

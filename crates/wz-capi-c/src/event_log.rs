@@ -17,10 +17,10 @@
 //! `drop-newest` nothing is freed by reading; the program says how far it is done with
 //! (`wz_capi_c_event_release`), and that is what makes room.
 //!
-//! What the log does is [`wz_capi_port::observation::events`]'s, which the pico ABI's
+//! What the log does is [`wz_node_time::observation::events`]'s, which the pico ABI's
 //! `zext_event_*` doors act on too; this file is this ABI's names and result codes for it.
 
-use wz_capi_port::observation::events::{self, Read};
+use wz_node_time::observation::events::{self, Read};
 
 use crate::ffi::guarded;
 use crate::result::{ZResult, WZ_CAPI_C_E_FULL, Z_ENULL, Z_OK};

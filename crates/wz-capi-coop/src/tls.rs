@@ -618,7 +618,7 @@ impl<S: StreamSocket + 'static, C> Timed<S, C> {
     /// reports a full store as its generic handshake failure).
     #[cfg(feature = "event-ring")]
     fn tell_the_log(&self) {
-        use wz_capi_port::observation::events::{
+        use wz_node_time::observation::events::{
             emit_tls_handshake_dropped, TLS_DROP_NO_ROOM, TLS_DROP_OTHER, TLS_DROP_STALLED,
         };
 

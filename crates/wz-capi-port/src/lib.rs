@@ -108,32 +108,6 @@ mod held_tick;
 // have told each other their declarations.
 mod link_facts;
 pub mod lodge;
-// The instruments of the observation plane keep process-wide state under the host's lock and read
-// its clocks (`wz-host-sync`): a host's, with `std` or its own calls (`os-sys`). An image's kernel
-// answers neither, so a build of one without a host is refused here by name.
-#[cfg(all(
-    any(
-        feature = "clock-source",
-        feature = "event-ring",
-        feature = "supervision",
-        feature = "resource-snapshot"
-    ),
-    not(any(feature = "std", feature = "os-sys"))
-))]
-compile_error!(
-    "wz-capi-port: the observation plane needs a host's lock and clock: `std`, or `os-sys` for a \
-     host library without it"
-);
-
-// What the doors of the observation plane do, for every C ABI: one behaviour, named by each ABI
-// for itself. Only the features of the instruments compile it.
-#[cfg(any(
-    feature = "clock-source",
-    feature = "event-ring",
-    feature = "supervision",
-    feature = "resource-snapshot"
-))]
-pub mod observation;
 mod peers;
 mod query;
 mod refusal;

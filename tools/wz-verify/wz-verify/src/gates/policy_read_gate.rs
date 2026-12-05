@@ -70,7 +70,7 @@ pub const ALLOWED: &[Site] = &[
         "creator: a reception supervisor the program makes with no session resolves its snapshot (build defaults until a run-time document is read)",
     ),
     Site::new(
-        "crates/wz-capi-port/src/observation/supervision.rs",
+        "crates/wz-node-time/src/observation/supervision.rs",
         "resolve_policy",
         "creator: resolves the snapshot (build defaults until a run-time document is read)",
     ),
