@@ -437,6 +437,8 @@ mod pairs {
 }
 
 /// `CLOCK_REALTIME`: the seconds and nanoseconds since the Unix epoch, `None` before it.
+// Out of line, as the clocks below: a reader of the clock carries a call, not the read's checks.
+#[inline(never)]
 pub(crate) fn wall_clock() -> Option<(u64, u32)> {
     let mut now = libc::timespec {
         tv_sec: 0,
@@ -454,6 +456,7 @@ pub(crate) fn wall_clock() -> Option<(u64, u32)> {
 }
 
 /// `CLOCK_MONOTONIC` in nanoseconds.
+#[inline(never)]
 pub(crate) fn monotonic_ns() -> u64 {
     let mut now = libc::timespec {
         tv_sec: 0,
@@ -538,6 +541,8 @@ pub(crate) fn sleep_us(us: u64) {
 
 /// `bytes` bytes of an anonymous private mapping, which the system hands zero and makes resident a
 /// page at a time as each is first touched; `None` when it has none to map.
+// One body for every table that reserves its pages.
+#[inline(never)]
 pub(crate) fn map_pages(bytes: usize) -> Option<core::ptr::NonNull<u8>> {
     // SAFETY: an anonymous mapping names no file and no address, so it overlays nothing this
     // process holds; the system picks where it lies.

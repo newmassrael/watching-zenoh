@@ -78,7 +78,7 @@ impl OneThreadDeliveries {
     }
 
     /// Let go of what `node` names once the delivery in flight has returned, or now with none in
-    /// flight ([`wz_capi_port::SessionEngine::defer_let_go`]).
+    /// flight ([`wz_capi_port::SessionApi::defer_let_go`]).
     ///
     /// # Safety
     /// As that method's.
@@ -307,24 +307,31 @@ impl Deliveries {
     /// Whether the thread of `word` delivers for the engine now.
     fn delivers(&self, word: usize) -> bool {
         self.owner.load(Ordering::Acquire) == word
-            || (self.beside.load(Ordering::Acquire) > 0
-                && self.with_others(|others| {
-                    let mut at = others.0;
-                    while !at.is_null() {
-                        // SAFETY: a link in the list stands until its own thread takes it out,
-                        // under this lock (`Others`).
-                        let link = unsafe { &*at };
-                        if link.word == word {
-                            return true;
-                        }
-                        at = link.next.get();
-                    }
-                    false
-                }))
+            || (self.beside.load(Ordering::Acquire) > 0 && self.is_beside(word))
+    }
+
+    /// Whether the thread of `word` is linked in the list of those delivering beside the owner.
+    // Out of line, as the list's link and its unlink are: each delivery site and each read of
+    // whether this thread delivers inlined the list's lock and its walk.
+    #[inline(never)]
+    fn is_beside(&self, word: usize) -> bool {
+        self.with_others(|others| {
+            let mut at = others.0;
+            while !at.is_null() {
+                // SAFETY: a link in the list stands until its own thread takes it out, under this
+                // lock (`Others`).
+                let link = unsafe { &*at };
+                if link.word == word {
+                    return true;
+                }
+                at = link.next.get();
+            }
+            false
+        })
     }
 
     /// Let go of what `node` names once every delivery in flight has returned, or now with none
-    /// in flight ([`wz_capi_port::SessionEngine::defer_let_go`]). Read under the list's lock, a
+    /// in flight ([`wz_capi_port::SessionApi::defer_let_go`]). Read under the list's lock, a
     /// count of none in flight means none can still reach the node: a delivery that begins after
     /// it reaches only what its tables still hold.
     ///
@@ -395,6 +402,8 @@ impl Deliveries {
     }
 
     /// Something a wait may be waiting on has been let go of, with no lock of the session held.
+    // Out of line: each place a row or a job is let go of inlined the gate's lock and the wake.
+    #[inline(never)]
     pub(super) fn tell_let_go(&self) {
         let _gate = self.let_go.gate.lock();
         self.let_go.told.notify_all();
@@ -492,6 +501,7 @@ struct Linked<'a> {
 #[cfg(feature = "threads")]
 impl<'a> Linked<'a> {
     /// Put `link` first in `set`'s list, and count it in.
+    #[inline(never)]
     fn link(set: &'a Deliveries, link: &'a Beside) -> Self {
         set.with_others(|others| {
             link.next.set(others.0);
@@ -504,6 +514,7 @@ impl<'a> Linked<'a> {
 
 #[cfg(feature = "threads")]
 impl Drop for Linked<'_> {
+    #[inline(never)]
     fn drop(&mut self) {
         self.set.beside.fetch_sub(1, Ordering::AcqRel);
         let gone = core::ptr::from_ref(self.link);
@@ -540,7 +551,7 @@ mod both_forms {
         fn enter(&self, f: &mut dyn FnMut(bool));
         fn here(&self) -> bool;
         /// # Safety
-        /// As [`wz_capi_port::SessionEngine::defer_let_go`]'s.
+        /// As [`wz_capi_port::SessionApi::defer_let_go`]'s.
         unsafe fn defer_node(&self, node: core::ptr::NonNull<DeferredLetGo>);
     }
 

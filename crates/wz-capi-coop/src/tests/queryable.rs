@@ -11,7 +11,7 @@
 use std::sync::{Arc, Mutex};
 use wz_session_core::query_sink::AnswerParts;
 
-use wz_capi_port::{QueryRow, QueryableSink, SessionDrive, SessionEngine, WireKey};
+use wz_capi_port::{QueryRow, QueryableSink, SessionApi, SessionDrive, WireKey};
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
 use wz_session_core::query_sink::{QueryRef, ReplyError};
@@ -550,7 +550,7 @@ fn a_query_kept_past_its_session_holds_none_of_it() {
         });
         let held = kept.lock().unwrap().take().expect("the kept query");
         assert!(
-            !SessionEngine::is_closed(&*engine),
+            !wz_capi_port::SessionApi::is_closed(&*engine),
             "CONTROL: the session stands while its handle is held"
         );
 
@@ -683,6 +683,65 @@ fn a_reply_in_the_callback_and_one_after_a_keep_are_one_call() {
         assert_eq!(
             router.seen(|s| s.answers.clone()),
             vec!["reply", "reply", "final"]
+        );
+    });
+}
+
+/// A reply goes by the place its query's row came by while the row lives, read off the row once
+/// for the answer: one made inside the callback and one made by the kept row both reach the router
+/// that asked, none dropped as stale. Once the keep is released the row is retired, and a reply by
+/// it is written nowhere. The CONTROL is the two replies of the live row, which leave. Turned red
+/// by an answer whose record does not carry the row's place (`answering::Answer::at`): its
+/// replies are dropped and counted as stale.
+#[cfg(feature = "std")]
+#[test]
+fn a_reply_goes_by_its_rows_place_while_the_row_lives_and_not_after() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
+        let slot = kept.clone();
+        declare(&engine, "demo/route/**", move |engine, query, row| {
+            let held = engine
+                .keep_query(row)
+                .expect("room to keep the query")
+                .expect("the query this callback answers");
+            reply_own(engine, query, row, b"now").expect("a reply inside the callback");
+            *slot.lock().unwrap() = Some(held);
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        router.send(Command::Query(34, "demo/route/a"));
+        sim.steps_until(&engine, 0, "the callback's reply", || {
+            router.seen(|s| s.answers.len()) >= 1
+        });
+        let held = kept.lock().unwrap().take().expect("the kept query");
+        reply_kept(&engine, held, "demo/route/a", b"later").expect("a reply by the kept row");
+        sim.steps_until(&engine, 0, "the kept row's reply", || {
+            router.seen(|s| s.answers.len()) >= 2
+        });
+        assert_eq!(
+            router.seen(|s| s.answers.clone()),
+            vec!["reply", "reply"],
+            "CONTROL: both replies of the live row left"
+        );
+        assert_eq!(engine.queries_stale(), 0, "no reply was dropped as stale");
+        engine.release_query(held);
+        sim.steps_until(&engine, 0, "the final", || {
+            router.seen(|s| s.answers.len()) >= 3
+        });
+        assert_eq!(
+            reply_kept(&engine, held, "demo/route/a", b"after"),
+            Err(ReplyError::NoQuery),
+            "a retired row's reply is refused"
+        );
+        sim.rest(&engine);
+        assert_eq!(
+            router.seen(|s| s.answers.clone()),
+            vec!["reply", "reply", "final"],
+            "nothing was written after the row was retired"
         );
     });
 }

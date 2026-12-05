@@ -29,7 +29,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::accept_loop::FaceId;
+use wz_router_core::face::FaceId;
 use wz_router_core::face_io::FaceIo;
 use wz_router_core::router_engine::RouterEngine;
 
