@@ -6,7 +6,6 @@
 # not debt: it moves with a guard or a feature set, in the commit that moves either.
 wz	wz-runtime-coop/src/lib.rs	1	refused: wz-runtime-coop: `runtime` (and `session-unicast`, which implies it) needs a form of the task pool: `alloc` for the heap form, `session-slot` for the static one
 wz	wz-session-mcu/src/admin_node.rs	1	error[E0432]: unresolved import `crate::app_layer::dispatch_to`: no `dispatch_to` in `app_layer`
-wz	wz-session-mcu/src/lib.rs	1	refused: wz-session-mcu: `transport-multicast` writes a group's batch on the heap or in a place the image declares: `alloc` for the heap form, `session-slot` for the placed one
 wz-ap-demo	wz-ap-demo/src/args.rs	1	error: unresolved link to `bind_volume_configs`: no item named `bind_volume_configs` in scope
 wz-ap-demo	wz-ap-demo/src/args.rs	1	error: unresolved link to `config_keys_the_demo_drops`: no item named `config_keys_the_demo_drops` in scope
 wz-ap-demo	wz-ap-demo/src/main.rs	1	error: unresolved link to `run_router_hat_mode`: no item named `run_router_hat_mode` in scope
