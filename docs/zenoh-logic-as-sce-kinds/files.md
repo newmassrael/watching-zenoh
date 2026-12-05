@@ -723,6 +723,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-coop/src/udp_lanes/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-runtime-coop/src/udp_link.rs` | S5 | |
 | `crates/wz-runtime-coop/src/unixpipe_link.rs` | S5 | |
+| `crates/wz-runtime-coop/src/unixsock_link.rs` | S5 | |
 | `crates/wz-runtime-coop/src/ws_link.rs` | S5 | |
 | `crates/wz-runtime-coop/src/ws_link/handshake.rs` | S5 | |
 | `crates/wz-runtime-coop/src/ws_link/links.rs` | S5 | |
@@ -761,6 +762,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-posix/src/windows/group.rs` | S9 | |
 | `crates/wz-runtime-posix/src/stream.rs` | S9 | |
 | `crates/wz-runtime-posix/src/unixpipe.rs` | S9 | |
+| `crates/wz-runtime-posix/src/unixsock.rs` | S9 | |
 | `crates/wz-runtime-posix/src/windows/links.rs` | S9 | |
 | `crates/wz-runtime-posix/src/windows/mod.rs` | S9 | |
 | `crates/wz-runtime-posix/src/windows/net.rs` | S9 | |
