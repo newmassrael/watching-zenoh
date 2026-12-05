@@ -15147,7 +15147,8 @@ layer_c1m_session_lwip() {
     _runci_guarded_test "C1m mcu querier" 10 \
         cargo test -p wz-session-mcu --features client-slot,query-get --lib slot_querier::tests --quiet || return 1
     # Every leg below and in this lane that runs wz-session-lwip's lib without
-    # `session-slot` moved by -4, counted from the source: the lwIP driver left
+    # `session-slot` moved by -4, counted from the source and then PRINTED by each
+    # leg's lib on 196b26eac0 (filter `::`, none filtered out): the lwIP driver left
     # with its nine tests (`driver.rs`, and under `rx-hold` its tenth), and the
     # heap form of `datagram` brought five (its three socket tests, the heap
     # link's and the acceptor's send before its peer; under `rx-hold` a sixth).
@@ -21490,8 +21491,8 @@ _layer_g_target() {
         fail=1
     fi
     # G.11 (Stage 4b) wz-session-lwip + facade session-lwip cross-real.
-    # The tier-clean MCU session shell — run_session sync drive loop +
-    # LwipUdpDriver (BoxedLinkDriver over LwipUdpSocket) — over the real
+    # The tier-clean MCU session shell — lwIP's UDP socket as the cooperative
+    # engine's datagram socket, its links the engine's own — over the real
     # lwIP build. Like wz-link-lwip the crate is #![cfg(lwip_real_build)]
     # (empty without WZ_LWIP_PORT), so this mirrors G.6's cross-real
     # setup: builds the crate with `reassembly` on (exercises the
@@ -22282,7 +22283,7 @@ install qemu-system-arm" || fail=1
     # mps2 machines (M3/M4/M7): the acceptor half of the unicast handshake
     # (InitSyn -> InitAck -> OpenSyn with the real round-tripped cookie ->
     # OpenAck -> Established) + a post-handshake Frame dispatch, over a live
-    # lwIP loopback, driven by the Stage 4b run_session sync loop. SYS_EXIT=0
+    # lwIP loopback, driven by the cooperative drive loop. SYS_EXIT=0
     # => the on-target handshake reached Established AND dispatched the Frame
     # (the host mirror of this exact scenario is Layer C1n). The mps2 lanes
     # (M3/M4/M7, native-atomic, MB-scale SRAM, default full-rate pool) run
