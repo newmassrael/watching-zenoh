@@ -24,6 +24,12 @@ use crate::ffi::{guard_val, guarded};
 use crate::result::{ZResult, Z_EINVAL, Z_ENETWORK, Z_ENULL, Z_OK};
 
 // The engine's half of the session: one per build (`lib.rs` refuses a build with none or two).
+#[cfg(feature = "os-host")]
+mod coop_engine;
+#[cfg(feature = "os-host")]
+use coop_engine as engine;
+#[cfg(feature = "os-host")]
+pub(crate) use coop_engine::SessionHandle;
 #[cfg(feature = "engine-tokio")]
 mod tokio_engine;
 #[cfg(feature = "engine-tokio")]
