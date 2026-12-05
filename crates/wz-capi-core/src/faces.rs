@@ -5726,9 +5726,11 @@ impl SharedSession {
                 opts,
                 key,
                 payload,
+                // A face whose link lacks the declaration is sent the key whole, as the bytes are
+                // (`Self::publish_declared_to`).
                 |session, leg, payload| {
-                    Leg::of_alias(
-                        session.publish_shm_aliased_auto(mapping_id, suffix, payload, leg),
+                    Leg::of_publish(
+                        session.publish_shm_aliased(mapping_id, suffix, keyexpr, payload, leg),
                     )
                 },
                 None,
@@ -13604,13 +13606,29 @@ mod declared_key_put_tests {
     }
 
     /// What the two links of a node were sent by a put through the port on the wire key of
-    /// `KEY`'s declaration, `opts` stated: `near`, face `near_face`, let the declaration go,
-    /// as a link whose declare failed never held it, and `far`, face `far_face`, holds it.
+    /// `KEY`'s declaration, `opts` stated: see [`ids_after_a_declared_send`].
     async fn ids_after_a_declared_put(
         resources: SessionResources,
         near_face: u64,
         far_face: u64,
         opts: &PublishOptions<'_>,
+    ) -> (ExprId, Vec<ExprId>, Vec<ExprId>) {
+        ids_after_a_declared_send(resources, near_face, far_face, |engine, id| {
+            engine
+                .publish_on_wire_all(KEY, &wz_capi_port::WireKey::aliased_whole(id), b"x", opts)
+                .expect("the put is taken");
+        })
+        .await
+    }
+
+    /// What the two links of a node were sent by `send`, given the port and the id of `KEY`'s
+    /// declaration: `near`, face `near_face`, let the declaration go, as a link whose declare
+    /// failed never held it, and `far`, face `far_face`, holds it.
+    async fn ids_after_a_declared_send(
+        resources: SessionResources,
+        near_face: u64,
+        far_face: u64,
+        send: impl FnOnce(&wz_capi_port::PortEngine, ExprId),
     ) -> (ExprId, Vec<ExprId>, Vec<ExprId>) {
         let near = establish_capability_pair_between(0x01, 0x02, false, false, |_| {}).await;
         let far = establish_capability_pair_between(0x03, 0x04, false, false, |_| {}).await;
@@ -13627,10 +13645,7 @@ mod declared_key_put_tests {
             near.resp_driver.snapshot().sends.len(),
             far.resp_driver.snapshot().sends.len(),
         );
-        shared
-            .engine_ref()
-            .publish_on_wire_all(KEY, &wz_capi_port::WireKey::aliased_whole(id), b"x", opts)
-            .expect("the put is taken");
+        send(shared.engine_ref(), id);
         (
             id,
             pushed_key_ids_since(&near, near_before),
@@ -13700,6 +13715,40 @@ mod declared_key_put_tests {
             &PublishOptions::del(),
         )
         .await;
+        assert_eq!(
+            near,
+            [0],
+            "named whole where the link lacks the declaration"
+        );
+        assert_eq!(
+            far,
+            [id],
+            "named by the declaration where the link holds it"
+        );
+    }
+
+    /// A put of a buffer of shared memory through the port, which a face that negotiated none is
+    /// sent as its bytes: named as the plain put is on each link. Turned red by a fan-out that
+    /// asks the face for the declaration it lacks and skips it
+    /// (`Session::publish_shm_aliased_auto` in `SharedSession::publish_shm_handle_on_wire_all`).
+    #[cfg(all(feature = "transport-shm", target_os = "linux"))]
+    #[tokio::test]
+    async fn a_declared_shm_put_names_the_key_whole_to_a_face_whose_link_lacks_the_declaration() {
+        use wz_runtime_tokio::shm_buffer::IssuedBuffer;
+        let (id, near, far) =
+            ids_after_a_declared_send(zenoh_c(), 1, LISTENER_FACE_STRIDE + 1, |engine, id| {
+                let mut chunk = IssuedBuffer::alloc(1).expect("a POSIX segment");
+                chunk.write(b"x");
+                engine
+                    .publish_shm_on_wire_all(
+                        KEY,
+                        &wz_capi_port::WireKey::aliased_whole(id),
+                        IssuedBuffer::into_send_handle(Arc::new(chunk)),
+                        &PublishOptions::put(),
+                    )
+                    .expect("the put is taken");
+            })
+            .await;
         assert_eq!(
             near,
             [0],
