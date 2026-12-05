@@ -267,6 +267,8 @@ pub mod host_group;
 #[cfg(feature = "open-plan")]
 pub mod open_plan;
 pub mod open_source;
+#[cfg(feature = "quic")]
+pub mod quic;
 #[cfg(feature = "scout")]
 pub mod scout;
 #[cfg(feature = "scout-datagram")]
@@ -315,7 +317,7 @@ pub use engine::{
     ClockMovesWord, ComposedLinks, CoopConfig, CoopDrive, CoopEngine, CoopLinks, DialSet,
     EndpointAt, EndpointRefusal, EngineHold, GossipAsk, KeyWireFormRefused, NodeClockAsk,
     OpenError, OpenKeyIds, OpenPersistence, OpenRetry, OpenUntil, PaceRule, Refusal,
-    SessionNamespace, SessionTransport, StepReport,
+    SessionCompression, SessionNamespace, SessionTransport, StepReport,
 };
 /// The process's table of engines and the reach of an engine through it, in a build with a reader
 /// of it (`engine-rows`, which the requesting end, the answering end and the connectivity plane

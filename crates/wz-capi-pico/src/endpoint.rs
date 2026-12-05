@@ -84,8 +84,9 @@ pub(crate) fn checked_endpoint(endpoint: &str) -> Result<(), crate::result::ZRes
 /// pico's unicast UDP link (`link-udp`, `Z_FEATURE_LINK_UDP_UNICAST`), `tls/` with its secure
 /// channel (`tls-mbedtls`), `serial/` with the host's ttys (`transport-link-serial`),
 /// `unixpipe/`, which pico has no link for, with the host's named FIFOs
-/// (`transport-link-unixpipe`, on Linux and Android; inert on a host with none), and `ws/` with WebSocket links over the host's TCP
-/// (`transport-link-ws`). A group is no unicast endpoint and is not judged here.
+/// (`transport-link-unixpipe`, on Linux and Android; inert on a host with none), `ws/` with WebSocket links over the host's TCP
+/// (`transport-link-ws`), and `quic/`, which pico has no link for either, with the host's QUIC
+/// connections (`transport-link-quic`). A group is no unicast endpoint and is not judged here.
 #[cfg(not(feature = "engine-tokio"))]
 fn link_built(scheme: Scheme) -> bool {
     match scheme {
@@ -94,16 +95,14 @@ fn link_built(scheme: Scheme) -> bool {
         Scheme::Tls => cfg!(any(feature = "tls-mbedtls", feature = "transport-link-tls")),
         Scheme::Serial => cfg!(feature = "transport-link-serial"),
         Scheme::Ws => cfg!(feature = "transport-link-ws"),
+        Scheme::Quic => cfg!(feature = "transport-link-quic"),
         Scheme::Unixpipe => cfg!(all(
             feature = "transport-link-unixpipe",
             any(target_os = "linux", target_os = "android")
         )),
-        Scheme::Unnamed
-        | Scheme::Other
-        | Scheme::Quic
-        | Scheme::UnixsockStream
-        | Scheme::Vsock
-        | Scheme::Reth => false,
+        Scheme::Unnamed | Scheme::Other | Scheme::UnixsockStream | Scheme::Vsock | Scheme::Reth => {
+            false
+        }
     }
 }
 
@@ -426,7 +425,7 @@ mod tests {
     /// build opens, or by a built one refused.
     #[test]
     fn a_scheme_without_a_link_in_this_build_is_unknown() {
-        for unknown in ["quic/127.0.0.1:7447", "reth/eth0", "tlsx/127.0.0.1:7447"] {
+        for unknown in ["vsock/2:7447", "reth/eth0", "tlsx/127.0.0.1:7447"] {
             assert_eq!(
                 checked_endpoint(unknown),
                 Err(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
@@ -444,6 +443,7 @@ mod tests {
                 cfg!(feature = "transport-link-serial"),
             ),
             ("ws/127.0.0.1:7447", cfg!(feature = "transport-link-ws")),
+            ("quic/127.0.0.1:7447", cfg!(feature = "transport-link-quic")),
             (
                 "unixpipe//tmp/wz-pipe#file_mask=384",
                 cfg!(all(

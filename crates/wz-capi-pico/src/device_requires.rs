@@ -87,7 +87,8 @@ fn refused(why: OpenRefused) -> Refused {
         #[cfg(any(
             feature = "engine-tokio",
             feature = "tls-mbedtls",
-            feature = "transport-link-tls"
+            feature = "transport-link-tls",
+            feature = "transport-link-quic"
         ))]
         OpenRefused::TlsMaterial(_) => "a TLS key's material cannot be read",
         OpenRefused::Resolution(_) => "the build refuses a policy or limit it states",
@@ -370,6 +371,18 @@ mod tests {
             "{\"requires\": [\"entropy\", \"sockets-tcp\", \"threads\"], \
              \"may_require\": [\"interface-list\"], \"unknown\": []}"
         );
+    }
+
+    /// A `quic/` dial of a build with a QUIC link asks for UDP sockets and may ask for the calendar
+    /// its peer's certificate is checked against, on either engine. Turned red by a `quic/`
+    /// scheme the build's reading refuses, or one read as another link.
+    #[cfg(feature = "transport-link-quic")]
+    #[test]
+    fn a_quic_dial_requires_udp_sockets_and_the_calendar() {
+        let got =
+            requirement_of(&config(&[(Z_CONFIG_CONNECT_KEY, "quic/192.0.2.1:7447")])).unwrap();
+        assert!(got.contains("\"sockets-udp\""), "{got}");
+        assert!(got.contains("\"wall-clock\""), "{got}");
     }
 
     /// A host's network resolves a host name, on either engine, so the door asks for the
@@ -720,11 +733,7 @@ mod against_the_open {
     #[cfg(not(feature = "engine-tokio"))]
     #[test]
     fn a_dial_the_open_refuses_is_refused_with_its_code() {
-        for endpoint in [
-            "quic/127.0.0.1:7447",
-            "udp/127.0.0.1:0",
-            "tcp/127.0.0.1:7447#tout",
-        ] {
+        for endpoint in ["vsock/2:7447", "udp/127.0.0.1:0", "tcp/127.0.0.1:7447#tout"] {
             let entries = [(Z_CONFIG_CONNECT_KEY, endpoint)];
             let opened = open(&entries);
             assert_ne!(opened, Z_OK, "z_open of {endpoint} is refused");
@@ -783,7 +792,7 @@ mod against_the_open {
 
         // SAFETY: the config is made here and let go of here; the string is read while it lives.
         let reason = unsafe {
-            let mut config = config(&[(Z_CONFIG_CONNECT_KEY, "quic/127.0.0.1:7447")]);
+            let mut config = config(&[(Z_CONFIG_CONNECT_KEY, "vsock/2:7447")]);
             let mut out = z_owned_string_t::null_value();
             let code = zext_config_get_device_requires(z_config_loan(&config), &mut out);
             assert_ne!(code, Z_OK, "CONTROL: the open refuses the config");
@@ -812,16 +821,16 @@ mod against_the_open {
     fn a_dial_the_open_refuses_beside_one_it_takes_is_passed_over() {
         let beside = [
             (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447"),
-            (Z_CONFIG_CONNECT_KEY, "quic/127.0.0.1:7447"),
+            (Z_CONFIG_CONNECT_KEY, "vsock/2:7447"),
         ];
         assert_eq!(door(&beside), Z_OK);
         let refused = [
-            (Z_CONFIG_CONNECT_KEY, "quic/127.0.0.1:7447"),
+            (Z_CONFIG_CONNECT_KEY, "vsock/2:7447"),
             (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447#tout"),
         ];
         assert_eq!(
             door(&refused),
-            crate::endpoint::checked_endpoint("quic/127.0.0.1:7447").unwrap_err()
+            crate::endpoint::checked_endpoint("vsock/2:7447").unwrap_err()
         );
     }
 
@@ -851,7 +860,7 @@ mod against_the_open {
         let taken = [(Z_CONFIG_LISTEN_KEY, "tcp/127.0.0.1:0")];
         assert_eq!(open(&taken), Z_OK);
         assert_eq!(door(&taken), Z_OK);
-        let refused = [(Z_CONFIG_LISTEN_KEY, "quic/127.0.0.1:0")];
+        let refused = [(Z_CONFIG_LISTEN_KEY, "vsock/2:0")];
         let opened = open(&refused);
         assert_ne!(opened, Z_OK);
         assert_eq!(door(&refused), opened);
