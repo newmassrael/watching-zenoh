@@ -24,6 +24,9 @@
     select(root, base, head, *, env_reader=None, tables=None) -> list[str]
         Sel (RFC 0001 5.1, the base form): the unit ids of G(head) whose digest at head differs
         from their digest at base, or that base does not have.
+    plan_for_paths(root, rev, paths, source=None, *, env_reader=None, tables=None) -> (list[str], int)
+        `select` from `rev` to `rev` with `paths` alone changed (to their content at `source`,
+        or each with a line added), with no commit a ref names; and the number of units.
     parse_shell(text) -> ShellDefs
         a shell text's top-level function definitions and the code outside them, each without
         comments; ShellParseError where the text cannot be split (see "The dispatch script").
@@ -36,6 +39,9 @@
     python3 scripts/lib/lane_digest.py --record ID  [--rev R]             the record as JSON
     python3 scripts/lib/lane_digest.py --explain ID --base B [--head H]
     python3 scripts/lib/lane_digest.py --select --base B [--head H]       one unit id a line
+    python3 scripts/lib/lane_digest.py --plan-for-paths PATH... [--rev R] [--from F]
+                                       the units a change to those paths alone moves, one a
+                                       line, and how many of how many on stderr (`plan_for_paths`)
     python3 scripts/lib/lane_digest.py --check      every declared lane of HEAD has a digest, and
                                                     no presubmit lane is opaque
     python3 scripts/lib/lane_digest.py --selftest
@@ -192,7 +198,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lane_decl  # noqa: E402
 import lane_graph  # noqa: E402
 import runci_plan  # noqa: E402
-from git_tree import Fixture, GitError, GitTree, git  # noqa: E402
+from git_tree import Fixture, GitError, GitTree, clean_env, git  # noqa: E402
 
 SCHEMA = "wz-lane-digest/3"
 RUNCI = "scripts/run-ci.sh"
@@ -2184,8 +2190,14 @@ def explain(root: Path, base: str, head: str, lane_id: str, *, env_reader: EnvRe
 
 def select(root: Path, base: str, head: str, *, env_reader: EnvReader | None = None,
            tables: dict | None = None) -> list[str]:
+    return _moved(root, base, head, lanes(root, head, tables=tables), env_reader)
+
+
+def _moved(root: Path, base: str, head: str, units: list[dict], env_reader: EnvReader | None) -> list[str]:
+    """The ids of `units` (head's) whose digest at head differs from theirs at base, or that base
+    does not have."""
     out: list[str] = []
-    for u in lanes(root, head, tables=tables):
+    for u in units:
         try:
             before = digest(root, base, u["id"], env_reader=env_reader, decls_from=head)
         except DigestError:
@@ -2194,6 +2206,51 @@ def select(root: Path, base: str, head: str, *, env_reader: EnvReader | None = N
         if before != digest(root, head, u["id"], env_reader=env_reader):
             out.append(u["id"])
     return out
+
+
+def plan_for_paths(root: Path, rev: str, paths: list[str], source: str | None = None, *,
+                   env_reader: EnvReader | None = None, tables: dict | None = None) -> tuple[list[str], int]:
+    """Sel between the tree of `rev` and that tree with `paths` changed and nothing else: each
+    path holding its content at `source`, or no file where `source` has none; without `source`,
+    its content with a line added (a path `rev` does not have is added holding one). The changed
+    tree is written as git objects no ref names, so neither the checkout nor a branch moves.
+    (the unit ids it selects, the number of units of the changed tree)."""
+    base = git(root, "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}").decode().strip()
+    tree = GitTree(root, base)
+    origin = GitTree(root, source) if source is not None else None
+    with tempfile.TemporaryDirectory(prefix="wz-plan-for-paths-") as tmp:
+        env = dict(clean_env(), GIT_INDEX_FILE=str(Path(tmp) / "index"),
+                   GIT_AUTHOR_NAME="lane_digest", GIT_AUTHOR_EMAIL="lane_digest@invalid",
+                   GIT_COMMITTER_NAME="lane_digest", GIT_COMMITTER_EMAIL="lane_digest@invalid")
+
+        def run(*args: str, data: bytes | None = None) -> str:
+            done = subprocess.run(["git", "-C", str(root), *args], input=data, capture_output=True, env=env,
+                                  check=False)
+            if done.returncode != 0:
+                raise GitError(f"git {' '.join(args)} in {root}: {done.stderr.decode(errors='replace').strip()}")
+            return done.stdout.decode().strip()
+
+        run("read-tree", base)
+        for path in paths:
+            now = tree.entries.get(path)
+            if origin is not None:
+                then = origin.entries.get(path)
+                if then is None:
+                    run("update-index", "--force-remove", "--", path)
+                    continue
+                if then.kind == "commit":
+                    run("update-index", "--add", "--cacheinfo", f"160000,{then.oid},{path}")
+                    continue
+                content, mode = origin.read(path) or b"", then.mode
+            else:
+                if now is not None and now.kind == "commit":
+                    raise DigestError(f"{path} is a submodule: give --from to say what its pin moves to")
+                content, mode = (tree.read(path) or b"") + b"\n", (now.mode if now is not None else "100644")
+            oid = run("hash-object", "-w", "--stdin", data=content)
+            run("update-index", "--add", "--cacheinfo", f"{mode},{oid},{path}")
+        changed = run("commit-tree", run("write-tree"), "-p", base, "-m", "lane_digest --plan-for-paths")
+    units = lanes(root, changed, tables=tables)
+    return _moved(root, base, changed, units, env_reader), len(units)
 
 
 # -- the selftest ---------------------------------------------------------------------------------
@@ -2922,6 +2979,19 @@ def selftest() -> int:
         expect("a package whose tests the lane builds is read whole",
                not whole3.get("crates/core/src/lib.rs", lane_graph.TEST_FREE).startswith(lane_graph.TEST_FREE)
                and "crates/core/src/unit.rs" in whole3, sorted(whole3))
+        where = (git(fx3.root, "for-each-ref").decode(), git(fx3.root, "rev-parse", "HEAD").decode())
+        synthetic, total = plan_for_paths(fx3.root, revs3[0], ["crates/core/tests/it.rs"], env_reader=reader,
+                                          tables=tables)
+        given, _ = plan_for_paths(fx3.root, revs3[0], ["crates/core/src/lib.rs"], revs3[1], env_reader=reader,
+                                  tables=tables)
+        # Red if `plan_for_paths` changes more than its paths, or none of them.
+        expect("a line added to a dependency's test file moves the lane that builds its tests, not its dependent",
+               "W" in synthetic and "C" not in synthetic and total == len(lanes(fx3.root, revs3[0], tables=tables)),
+               (synthetic, total))
+        expect("a path given its content at another commit moves what that change moves",
+               "W" in given and "C" not in given, given)
+        expect("a plan for paths moves no ref and no checkout",
+               (git(fx3.root, "for-each-ref").decode(), git(fx3.root, "rev-parse", "HEAD").decode()) == where)
     # Red if `tier_findings` lets an opaque lane gate a landing, or refuses an opaque postsubmit
     # lane or a presubmit lane whose inputs are declared.
     tiered = {lane: lane_decl.LaneDecl(lane, "layer_x", "D", "", (), (), (), "", tier)
@@ -2981,6 +3051,7 @@ def main() -> int:
     ap.add_argument("--rev", default="HEAD")
     ap.add_argument("--base")
     ap.add_argument("--head", default="HEAD")
+    ap.add_argument("--from", dest="source", metavar="REV")
     group = ap.add_mutually_exclusive_group(required=True)
     group.add_argument("--selftest", action="store_true")
     group.add_argument("--check", action="store_true")
@@ -2989,6 +3060,7 @@ def main() -> int:
     group.add_argument("--record", metavar="ID")
     group.add_argument("--explain", metavar="ID")
     group.add_argument("--select", action="store_true")
+    group.add_argument("--plan-for-paths", nargs="+", metavar="PATH")
     args = ap.parse_args()
     if args.selftest:
         return selftest()
@@ -2996,6 +3068,8 @@ def main() -> int:
         return check(args.root)
     if (args.explain or args.select) and not args.base:
         ap.error("--explain and --select compare two trees: give --base")
+    if args.source and not args.plan_for_paths:
+        ap.error("--from says what --plan-for-paths changes its paths to")
     try:
         if args.lanes:
             for u in lanes(args.root, args.rev):
@@ -3006,6 +3080,12 @@ def main() -> int:
             print(json.dumps(record(args.root, args.rev, args.record), sort_keys=True, indent=1))
         elif args.explain:
             print(explain(args.root, args.base, args.head, args.explain))
+        elif args.plan_for_paths:
+            moved, total = plan_for_paths(args.root, args.rev, args.plan_for_paths, args.source)
+            for lane_id in moved:
+                print(lane_id)
+            print(f"lane_digest: a change to {len(args.plan_for_paths)} path(s) moves {len(moved)} of {total} "
+                  f"unit(s)", file=sys.stderr)
         else:
             for lane_id in select(args.root, args.base, args.head):
                 print(lane_id)
