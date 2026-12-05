@@ -70,8 +70,10 @@ A struct read through a FACTS TABLE is read where the table names its fields: a
 `static` whose type is a `*Facts` table (`static GET_SHAPE: ShapeFacts = ShapeFacts {
 .. }`) holds the offset of each field one body reads where it lies, written
 `field_at!(z_get_options_t, target: z_query_target_t)` or `offset_of!(T, f)`, and
-each field so named in the static's initializer is read. An `offset_of!` anywhere
-else, a layout pin's `const _: () = assert!(..)` among them, reads nothing.
+each field so named in the static's initializer is read. A field named under the
+table's `ignored:` key is one the row holds for its default alone (a reply's levels,
+which pico ignores too), and reads nothing. An `offset_of!` anywhere else, a layout
+pin's `const _: () = assert!(..)` among them, reads nothing.
 
 A struct read through a TRAIT is read where the trait's methods are called on it:
 
@@ -654,6 +656,35 @@ FACTS_STATIC_RE = re.compile(r"\bstatic\s+\w+\s*:\s*(?:\w+\s*::\s*)*\w*Facts\s*=
 FACTS_FIELD_RE = re.compile(
     r"\b(?:field_at|offset_of)\s*!\s*\(\s*(?:\w+\s*::\s*)*(\w+_options_t)\s*,\s*(\w+)"
 )
+# The key under which a facts table names the fields its default writes and no door reads.
+FACTS_IGNORED_RE = re.compile(r"\bignored\s*:")
+
+
+def without_ignored(body):
+    """`body`, a facts static's initializer, with the value of each `ignored:` key cut out: the
+    value runs to the first comma at its own depth, or to the bracket that closes its table."""
+    out = []
+    pos = 0
+    for m in FACTS_IGNORED_RE.finditer(body):
+        if m.start() < pos:
+            continue
+        depth = 0
+        i = m.end()
+        while i < len(body):
+            c = body[i]
+            if c in "([{":
+                depth += 1
+            elif c in ")]}":
+                if depth == 0:
+                    break
+                depth -= 1
+            elif c == "," and depth == 0:
+                break
+            i += 1
+        out.append(body[pos:m.start()])
+        pos = i
+    out.append(body[pos:])
+    return "".join(out)
 
 
 def analyse(sources):
@@ -804,11 +835,12 @@ def analyse(sources):
                             fields = by_trait.get((trait, typ), {}).get(method, ())
                             read.update(f"{typ}.{f}" for f in fields)
     # A facts table reads a field where it lies, by its offset: each field a `*Facts` static's
-    # initializer names in `field_at!` or `offset_of!` is read. A layout pin's `offset_of!` in a
-    # const assertion is no static's, and reads nothing.
+    # initializer names in `field_at!` or `offset_of!` is read, but under its `ignored:` key,
+    # which names a field for its default alone. A layout pin's `offset_of!` in a const
+    # assertion is no static's, and reads nothing.
     for m in FACTS_STATIC_RE.finditer(code):
         end = statement_end(code, m.end())
-        for fm in FACTS_FIELD_RE.finditer(code[m.end():end]):
+        for fm in FACTS_FIELD_RE.finditer(without_ignored(code[m.end():end])):
             typ, fld = fm.group(1), fm.group(2)
             if typ in structs and any(f == fld for f, _ in structs[typ]):
                 read.add(f"{typ}.{fld}")
@@ -1208,6 +1240,16 @@ def selftest():
     """
     _, _, unread = analyse({"f.rs": facts})
     assert unread == {"a_options_t.z"}, f"a facts static reads what it names, a pin nothing: {unread}"
+    ignored = facts.replace(
+        "y: Some(core::mem::offset_of!(a_options_t, y)),",
+        "ignored: Some(Levels { p: field_at!(a_options_t, y: i32), q: 0 }), w: None,",
+    )
+    _, _, unread = analyse({"f.rs": ignored})
+    assert unread == {"a_options_t.y", "a_options_t.z"}, (
+        f"a field a facts static names under `ignored:` alone is not read: {unread}"
+    )
+    _, _, unread = analyse({"f.rs": ignored + "static B: GetFacts = GetFacts { y: field_at!(a_options_t, y: i32) };"})
+    assert unread == {"a_options_t.z"}, f"the same field named outside `ignored:` is read: {unread}"
     _, _, unread = analyse({"f.rs": facts.replace("static A: GetFacts", "static A: Table")})
     assert unread == {"a_options_t.x", "a_options_t.c", "a_options_t.y", "a_options_t.z"}, (
         f"a static of no facts type reads nothing: {unread}"

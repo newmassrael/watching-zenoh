@@ -15,8 +15,8 @@
 //!
 //! A family of doors whose options structs differ in layout but not in what one body reads of them
 //! reads them through a facts table instead: a `static` of the field offsets each struct holds
-//! (`field_at!`), read where they lie ([`field`]), so the family's one body reads every struct
-//! the same way and no door holds a reader of its own.
+//! (`field_at!`), read where they lie ([`field`]) and written there by a default ([`set_field`]),
+//! so the family's one body reads every struct the same way and no door holds a reader of its own.
 
 /// Give `$ty` a method per unstable-API field: the field itself with `unstable-api`,
 /// `$absent` without it.
@@ -62,4 +62,15 @@ pub(crate) use field_at;
 pub(crate) unsafe fn field<T: Copy>(options: *const core::ffi::c_void, offset: usize) -> T {
     // SAFETY: the caller's: the offset is a field of type `T` in the struct `options` points at.
     unsafe { options.cast::<u8>().add(offset).cast::<T>().read() }
+}
+
+/// Write `value` into the field at `offset` of the options `options` points at.
+///
+/// # Safety
+/// `options` points at a live, writable options struct whose field at `offset` is a `T`, as a
+/// facts table's [`field_at`] states it.
+#[inline]
+pub(crate) unsafe fn set_field<T: Copy>(options: *mut core::ffi::c_void, offset: usize, value: T) {
+    // SAFETY: the caller's: the offset is a writable field of type `T` in the struct at `options`.
+    unsafe { options.cast::<u8>().add(offset).cast::<T>().write(value) }
 }
