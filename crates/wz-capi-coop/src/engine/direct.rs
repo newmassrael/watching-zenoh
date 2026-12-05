@@ -7802,10 +7802,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 && pass.now_us >= face.word_due_us(self.epoch_us))
     }
 
-    /// A look at `face`'s life where it is due (`Self::life_turn`), written in `turn`, and what
-    /// it came to carried out (`Self::carry_look`). `None` once the session closed. Out of line:
-    /// a turn looks twice where its step moved the link, and the quiet step of a face looks too,
-    /// each by a call to this one body rather than a copy of it.
+    /// A look at the link's life under the session's lock, what the read's `wait` found told first
+    /// when this look is the one to tell it: what the link brings is told to the life and its
+    /// effects carried out when the link brings something or the life is due. Where the dial
+    /// role's face is the only face, its look serves the session's bookkeeping too when the ledger
+    /// is due; elsewhere that is the session's own entry's (`Self::serve_session`). What it came to
+    /// is written in `turn`, and the change of the face's send place it owes is paid once the lock is
+    /// let go of, with the rest of what the look came to (`Self::carry_look`). `None` once the session closed. Out of line: a turn looks twice where
+    /// its step moved the link, and the quiet step of a face looks too, each by a call to this one
+    /// body rather than a copy of it.
     #[inline(never)]
     fn look(
         &self,
@@ -7814,7 +7819,139 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         wait: Option<&IdleWait>,
         turn: &mut LinkTurn,
     ) -> Option<()> {
-        let debt = self.life_turn(face, slot, wait, turn)?;
+        let mut held = self.live()?;
+        let core = &mut held.0;
+        // The read's last step of the link, made with nothing of the session held, may have ended
+        // its session: the face no longer stands from here on. Read off the read's own handle on
+        // the link's actions, so the look lends nothing of the face's send place.
+        core.end_closed_facts(face.at(), established_of(slot), end_cause_of(slot));
+        if let Some(wait) = wait {
+            self.tell_found(core, wait);
+        }
+        let now_us = core.now_us();
+        let now_ms = core.engine.session_time.ms_at(now_us);
+        // A cell word, the confined form's, is walked under the session's lock alone, where its
+        // bound came by the look's reading.
+        #[cfg(any(feature = "listen", feature = "group"))]
+        if !<LinkWord as RowWordRead>::UNLOCKED {
+            self.settle_link_timers(Some(now_us));
+        }
+        // What the look changes of the face's send place and finds held by a send.
+        let mut debt = SiteDebt::NONE;
+        let input = self.look_input(
+            face,
+            core,
+            #[cfg(feature = "threads")]
+            slot,
+            now_us,
+            #[cfg(feature = "threads")]
+            &mut debt,
+        );
+        // The life moves on only by what the link brings or at its own time: a link that is up
+        // and brings nothing is not looked at for the rest of the bookkeeping.
+        let moves_link = input != LinkInput::Tick || now_us >= face.read.due.life_us();
+        // Why the session ended at this look, where it did.
+        let mut end = None;
+        let mut replays = false;
+        // Whether this look brought the link up, which owes its peer the replay's first turn.
+        let mut brought_up = false;
+        // Whether the look's bookkeeping moved a matching listener's verdict.
+        #[cfg(not(any(feature = "listen", feature = "group")))]
+        let mut matching = false;
+        #[cfg(not(any(feature = "listen", feature = "group")))]
+        let books = core
+            .engine
+            .ledger
+            .owes(now_us, core.engine.seen(&core.session));
+        #[cfg(any(feature = "listen", feature = "group"))]
+        let books = false;
+        if moves_link || books {
+            #[cfg(not(any(feature = "listen", feature = "group")))]
+            {
+                #[cfg(test)]
+                core.engine.services.set(core.engine.services.get() + 1);
+                // A get the sweep timed out is read as the look's hold ends (`LinkTurn`).
+                core.sweep_gets(now_us);
+            }
+            let moved = if moves_link {
+                #[cfg(test)]
+                core.engine.link_polls.set(core.engine.link_polls.get() + 1);
+                self.drive_link(face, core, slot, input, now_us, &mut debt)
+            } else {
+                Ok(())
+            };
+            match moved {
+                // A link the look brought up is owed the replay's first turn, and a paced
+                // replay the turn that is due, on the replay's own clock (`Self::turn_replay`).
+                // A look that owes neither holds no face's send place: a droppable publish on
+                // another thread would find it held and be dropped.
+                Ok(()) => {
+                    let record = core
+                        .engine
+                        .transport
+                        .links
+                        .face_mut(&mut core.session.faces, face.at());
+                    replays = record.as_ref().is_some_and(|record| {
+                        record.brought_up || record.replay.turn_due(now_us / 1000)
+                    });
+                    brought_up =
+                        record.is_some_and(|record| core::mem::take(&mut record.brought_up));
+                }
+                Err(why) => {
+                    self.end_with_links();
+                    end = Some(why);
+                }
+            }
+            // What the peers declared moved only where a face's tables were written since the
+            // listeners were last read.
+            #[cfg(not(any(feature = "listen", feature = "group")))]
+            {
+                let written = core.session.matching.written();
+                if core.session.matching.moved(written) {
+                    matching = self.read_matching(core);
+                }
+            }
+            // A life standing by is not at rest: it dials again once no other face holds its
+            // node, which only a look at it reads.
+            #[cfg(any(feature = "listen", feature = "group"))]
+            let record = core.session.faces.face(face.at());
+            #[cfg(any(feature = "listen", feature = "group"))]
+            let place = core.session.faces.get(face.at());
+            #[cfg(any(feature = "listen", feature = "group"))]
+            self.direct.set_rests(
+                face,
+                face.read.due.life_us() == u64::MAX
+                    && records_of(slot).is_none()
+                    && record.is_none_or(|row| row.opened.is_none())
+                    && slot.rx().chains_due_ms() == u64::MAX
+                    && place.is_none_or(|place| {
+                        matches!(place.row.life.phase(), LinkPhase::Idle | LinkPhase::Closed)
+                    })
+                    && record.is_none_or(|row| !matches!(row.link, Link::Dialing(_))),
+            );
+            #[cfg(not(any(feature = "listen", feature = "group")))]
+            core.engine.settle_ledger(&mut core.session);
+        }
+        *turn = LinkTurn {
+            #[cfg(feature = "liveliness")]
+            retracts: core.session.faces.retracting(),
+            gets_ended: self.ended_gets(&core.session),
+            #[cfg(not(any(feature = "listen", feature = "group")))]
+            matching,
+            now_us,
+            now_ms,
+            #[cfg(not(any(feature = "listen", feature = "group")))]
+            jobs_due_ms: core.jobs_due_at(now_us),
+            replays,
+            brought_up,
+            end,
+            #[cfg(feature = "listen")]
+            rested: core.session.faces.get(face.at()).is_some_and(|place| {
+                let life = &place.row.life;
+                life.open_settled() && !matches!(life.phase(), LinkPhase::Up | LinkPhase::Held)
+            }),
+        };
+        drop(held);
         self.carry_look(face, turn, debt);
         Some(())
     }
@@ -8068,7 +8205,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// `looks`: whether the read looks at the session after the wait, the look that settles a
     /// count a step with no look moved (`Ledger::counts_moved`); such a read's wait is bounded at
     /// nothing while one has moved. The open's wait is followed by a face's turn, whose look is
-    /// made only where the life or the ledger is due (`Self::life_turn`): bounded at nothing, it
+    /// made only where the life or the ledger is due (`Self::look`): bounded at nothing, it
     /// could come back at once, the world unturned, while the counts stand unsettled.
     ///
     /// A face whose row is lent to another read's step (`rows`' `lent`) is passed over
@@ -8219,155 +8356,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         {
             self.direct.dial().site.facts().owes_write()
         }
-    }
-
-    /// A look at the link's life under the session's lock, what the read's `wait` found told first
-    /// when this look is the one to tell it: what the link brings is told to the life and its
-    /// effects carried out when the link brings something or the life is due. Where the dial
-    /// role's face is the only face, its look serves the session's bookkeeping too when the ledger
-    /// is due; elsewhere that is the session's own entry's (`Self::serve_session`). What it came to
-    /// is written in `turn`, and the change of the face's send place it owes is handed back, for
-    /// the caller to pay once the lock is let go of. `None` once the session closed.
-    fn life_turn(
-        &self,
-        face: &DirectFace<L, C>,
-        slot: &mut RowRead<L, C>,
-        wait: Option<&IdleWait>,
-        turn: &mut LinkTurn,
-    ) -> Option<SiteDebt<L, C>> {
-        let mut held = self.live()?;
-        let core = &mut held.0;
-        // The read's last step of the link, made with nothing of the session held, may have ended
-        // its session: the face no longer stands from here on. Read off the read's own handle on
-        // the link's actions, so the look lends nothing of the face's send place.
-        core.end_closed_facts(face.at(), established_of(slot), end_cause_of(slot));
-        if let Some(wait) = wait {
-            self.tell_found(core, wait);
-        }
-        let now_us = core.now_us();
-        let now_ms = core.engine.session_time.ms_at(now_us);
-        // A cell word, the confined form's, is walked under the session's lock alone, where its
-        // bound came by the look's reading.
-        #[cfg(any(feature = "listen", feature = "group"))]
-        if !<LinkWord as RowWordRead>::UNLOCKED {
-            self.settle_link_timers(Some(now_us));
-        }
-        // What the look changes of the face's send place and finds held by a send.
-        let mut debt = SiteDebt::NONE;
-        let input = self.look_input(
-            face,
-            core,
-            #[cfg(feature = "threads")]
-            slot,
-            now_us,
-            #[cfg(feature = "threads")]
-            &mut debt,
-        );
-        // The life moves on only by what the link brings or at its own time: a link that is up
-        // and brings nothing is not looked at for the rest of the bookkeeping.
-        let moves_link = input != LinkInput::Tick || now_us >= face.read.due.life_us();
-        // Why the session ended at this look, where it did.
-        let mut end = None;
-        let mut replays = false;
-        // Whether this look brought the link up, which owes its peer the replay's first turn.
-        let mut brought_up = false;
-        // Whether the look's bookkeeping moved a matching listener's verdict.
-        #[cfg(not(any(feature = "listen", feature = "group")))]
-        let mut matching = false;
-        #[cfg(not(any(feature = "listen", feature = "group")))]
-        let books = core
-            .engine
-            .ledger
-            .owes(now_us, core.engine.seen(&core.session));
-        #[cfg(any(feature = "listen", feature = "group"))]
-        let books = false;
-        if moves_link || books {
-            #[cfg(not(any(feature = "listen", feature = "group")))]
-            {
-                #[cfg(test)]
-                core.engine.services.set(core.engine.services.get() + 1);
-                // A get the sweep timed out is read as the look's hold ends (`LinkTurn`).
-                core.sweep_gets(now_us);
-            }
-            let moved = if moves_link {
-                #[cfg(test)]
-                core.engine.link_polls.set(core.engine.link_polls.get() + 1);
-                self.drive_link(face, core, slot, input, now_us, &mut debt)
-            } else {
-                Ok(())
-            };
-            match moved {
-                // A link the look brought up is owed the replay's first turn, and a paced
-                // replay the turn that is due, on the replay's own clock (`Self::turn_replay`).
-                // A look that owes neither holds no face's send place: a droppable publish on
-                // another thread would find it held and be dropped.
-                Ok(()) => {
-                    let record = core
-                        .engine
-                        .transport
-                        .links
-                        .face_mut(&mut core.session.faces, face.at());
-                    replays = record.as_ref().is_some_and(|record| {
-                        record.brought_up || record.replay.turn_due(now_us / 1000)
-                    });
-                    brought_up =
-                        record.is_some_and(|record| core::mem::take(&mut record.brought_up));
-                }
-                Err(why) => {
-                    self.end_with_links();
-                    end = Some(why);
-                }
-            }
-            // What the peers declared moved only where a face's tables were written since the
-            // listeners were last read.
-            #[cfg(not(any(feature = "listen", feature = "group")))]
-            {
-                let written = core.session.matching.written();
-                if core.session.matching.moved(written) {
-                    matching = self.read_matching(core);
-                }
-            }
-            // A life standing by is not at rest: it dials again once no other face holds its
-            // node, which only a look at it reads.
-            #[cfg(any(feature = "listen", feature = "group"))]
-            let record = core.session.faces.face(face.at());
-            #[cfg(any(feature = "listen", feature = "group"))]
-            let place = core.session.faces.get(face.at());
-            #[cfg(any(feature = "listen", feature = "group"))]
-            self.direct.set_rests(
-                face,
-                face.read.due.life_us() == u64::MAX
-                    && records_of(slot).is_none()
-                    && record.is_none_or(|row| row.opened.is_none())
-                    && slot.rx().chains_due_ms() == u64::MAX
-                    && place.is_none_or(|place| {
-                        matches!(place.row.life.phase(), LinkPhase::Idle | LinkPhase::Closed)
-                    })
-                    && record.is_none_or(|row| !matches!(row.link, Link::Dialing(_))),
-            );
-            #[cfg(not(any(feature = "listen", feature = "group")))]
-            core.engine.settle_ledger(&mut core.session);
-        }
-        *turn = LinkTurn {
-            #[cfg(feature = "liveliness")]
-            retracts: core.session.faces.retracting(),
-            gets_ended: self.ended_gets(&core.session),
-            #[cfg(not(any(feature = "listen", feature = "group")))]
-            matching,
-            now_us,
-            now_ms,
-            #[cfg(not(any(feature = "listen", feature = "group")))]
-            jobs_due_ms: core.jobs_due_at(now_us),
-            replays,
-            brought_up,
-            end,
-            #[cfg(feature = "listen")]
-            rested: core.session.faces.get(face.at()).is_some_and(|place| {
-                let life = &place.row.life;
-                life.open_settled() && !matches!(life.phase(), LinkPhase::Up | LinkPhase::Held)
-            }),
-        };
-        Some(debt)
     }
 
     /// Step the pump with nothing of the session held: the units of input its link holds, the

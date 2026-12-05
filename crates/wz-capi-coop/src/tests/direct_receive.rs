@@ -1479,7 +1479,7 @@ fn a_keep_alive_runs_no_bookkeeping() {
 /// whole, owes the link no turn of the replay, and holds no face's send place for one: a droppable
 /// publish on another thread would find that place held and be dropped. CONTROL: the look ran the
 /// bookkeeping. Turned red by a look that holds every face's send place for a replay turn that is
-/// not due (`replays` in `CoopEngine::life_turn`).
+/// not due (`replays` in `CoopEngine::look`).
 #[test]
 fn a_look_with_no_replay_turn_due_holds_no_send_place_for_one() {
     each_seed(|seed| {
