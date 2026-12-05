@@ -343,7 +343,7 @@ impl<S> Drop for Released<S> {
 
 /// What tells when a subscriber's callback has been let go of, its drop run: the engine's half of
 /// the port's contract that an undeclare returns after it
-/// ([`wz_capi_port::SessionEngine::undeclare_entity`]).
+/// ([`wz_capi_port::SessionApi::undeclare_entity`]).
 pub struct SinkRelease {
     state: Arc<ReleaseState>,
     /// The deliveries of the session the callback was declared on.
@@ -1047,7 +1047,7 @@ trait LegBytes {
         not(feature = "multicast-transport"),
         expect(dead_code, reason = "only a group leg sends the chunk of a payload")
     )]
-    fn shm_chunk(&self) -> Option<&dyn wz_runtime_tokio::shm_buffer::ShmPublishable> {
+    fn shm_chunk(&self) -> Option<&dyn wz_shm_host::shm_buffer::ShmPublishable> {
         None
     }
 }
@@ -1059,12 +1059,12 @@ impl LegBytes for &[u8] {
 }
 
 #[cfg(feature = "transport-shm")]
-impl LegBytes for Arc<wz_runtime_tokio::shm_buffer::IssuedBuffer> {
+impl LegBytes for Arc<wz_shm_host::shm_buffer::IssuedBuffer> {
     fn leg_bytes(&self) -> &[u8] {
         self.bytes()
     }
 
-    fn shm_chunk(&self) -> Option<&dyn wz_runtime_tokio::shm_buffer::ShmPublishable> {
+    fn shm_chunk(&self) -> Option<&dyn wz_shm_host::shm_buffer::ShmPublishable> {
         Some(self)
     }
 }
@@ -1075,7 +1075,7 @@ impl LegBytes for wz_session_core::extshm::ShmSendHandle {
         self.bytes()
     }
 
-    fn shm_chunk(&self) -> Option<&dyn wz_runtime_tokio::shm_buffer::ShmPublishable> {
+    fn shm_chunk(&self) -> Option<&dyn wz_shm_host::shm_buffer::ShmPublishable> {
         Some(self)
     }
 }
@@ -3128,7 +3128,7 @@ pub struct SharedSession {
     /// ([`wz_capi_port::face_record`]).
     pub(crate) face_record: Arc<wz_capi_port::face_record::FaceRecord>,
     /// The queries a program keeps past their handlers on this node's faces
-    /// ([`wz_capi_port::SessionEngine::keep_query`]), each under the row its keep answers. The
+    /// ([`wz_capi_port::SessionApi::keep_query`]), each under the row its keep answers. The
     /// faces' holders hold it weakly, so a keep the program never releases goes with the session.
     #[cfg(feature = "queryable")]
     pub(crate) kept_queries:
@@ -3182,7 +3182,7 @@ pub type OpenShmClients = Option<ShmReader>;
 
 /// How a session reads a shared-memory descriptor it was sent, when its host chose.
 ///
-/// The reader is the process's one (`wz_runtime_tokio::shm_reader`): `zenoh-shm`'s, over a
+/// The reader is the process's one (`wz_shm_host::shm_reader`): `zenoh-shm`'s, over a
 /// client storage, which maps a chunk through the client of its protocol and hands the
 /// application a view of the page that is the buffer itself. A host may still make the resolver
 /// of each session itself, when what it hands its sessions is not the storage the session
@@ -3191,7 +3191,7 @@ pub type OpenShmClients = Option<ShmReader>;
 #[derive(Clone)]
 pub enum ShmReader {
     /// The reader is the process's, over this storage of clients.
-    Clients(Arc<wz_runtime_tokio::shm_reader::ShmClientStorage>),
+    Clients(Arc<wz_shm_host::shm_reader::ShmClientStorage>),
     /// The reader is the host's: this makes one for each session. The protocols the session
     /// offers are the default (POSIX alone), so a resolver of this kind reads POSIX chunks.
     Host(
@@ -3448,7 +3448,7 @@ fn shm_resolver_of(
 ) -> Option<Box<dyn wz_session_core::extshm::ShmResolver + Send + Sync>> {
     match clients {
         Some(ShmReader::Clients(storage)) => Some(Box::new(
-            wz_runtime_tokio::shm_reader::ShmReaderResolver::new(Arc::clone(storage)),
+            wz_shm_host::shm_reader::ShmReaderResolver::new(Arc::clone(storage)),
         )),
         Some(ShmReader::Host(make)) => Some(make()),
         None => None,
@@ -3468,7 +3468,7 @@ pub(crate) fn node_shm_resolver(
     clients: &OpenShmClients,
 ) -> Box<dyn wz_session_core::extshm::ShmResolver + Send + Sync> {
     shm_resolver_of(clients)
-        .unwrap_or_else(|| Box::new(wz_runtime_tokio::shm_reader::ShmReaderResolver::global()))
+        .unwrap_or_else(|| Box::new(wz_shm_host::shm_reader::ShmReaderResolver::global()))
 }
 
 impl SharedSession {
@@ -5161,7 +5161,7 @@ impl SharedSession {
     pub fn publish_shm_all(
         &self,
         keyexpr: &str,
-        payload: Arc<wz_runtime_tokio::shm_buffer::IssuedBuffer>,
+        payload: Arc<wz_shm_host::shm_buffer::IssuedBuffer>,
         opts: &PublishOptions,
     ) -> Result<usize, FanoutError> {
         let key = PutKey::Literal(keyexpr);
@@ -6279,7 +6279,7 @@ impl SharedSession {
     /// Record a C liveliness TOKEN in the SSOT and declare it on every live face, announced as
     /// `wire` and retracted the way `options` says (the declaring ABI's two choices), returning
     /// its id. Every ABI's token is declared here, through the port
-    /// ([`wz_capi_port::SessionEngine::declare_entity_on_link_set`]) or by the Rust API's engine,
+    /// ([`wz_capi_port::SessionApi::declare_entity_on_link_set`]) or by the Rust API's engine,
     /// which holds the registry itself.
     ///
     /// Declare-before-peer, like every other declaration here: with no face
@@ -6423,7 +6423,7 @@ impl SharedSession {
     /// Record a C liveliness SUBSCRIPTION in the SSOT and declare it on every live face, its
     /// interest announced as `wire`, returning its id. Every ABI's liveliness subscriber is
     /// declared here, through the port
-    /// ([`wz_capi_port::SessionEngine::declare_entity_on_link_set`]) or by the Rust API's engine,
+    /// ([`wz_capi_port::SessionApi::declare_entity_on_link_set`]) or by the Rust API's engine,
     /// which holds the registry itself.
     ///
     /// Shares [`SubId`] space with `Self::declare_subscriber_on_links` on purpose: C
@@ -7542,7 +7542,7 @@ impl SharedSession {
     /// Record a C subscription in the SSOT and declare it on every live face of `links`, announced
     /// to every peer as `wire` and retracted naming `retraction` when the declaring ABI's
     /// reference library does (`None` retracts by id alone): the registry's half of the port's
-    /// one declaration of a subscriber ([`wz_capi_port::SessionEngine::declare_entity_on_wire`]).
+    /// one declaration of a subscriber ([`wz_capi_port::SessionApi::declare_entity_on_wire`]).
     ///
     /// The SSOT entry is the LOCAL registration and is recorded whenever the
     /// node's half takes its row, mirroring pico: `_z_register_subscriber` records the
@@ -8187,7 +8187,7 @@ impl SharedSession {
             && self.write_filter_active(id)
     }
 
-    /// What write filter `id` answers link by link (`SessionEngine::write_filter_links`): each
+    /// What write filter `id` answers link by link (`wz_capi_port::SessionApi::write_filter_links`): each
     /// face, by its slot, whose peer declared what the filter counts, and to which a write of its
     /// entity goes now, as `fan_out_with` sends it: to none while the filter holds the write back
     /// ([`Self::write_filter_holds_back`]), else to the faces its set names, under
@@ -8342,7 +8342,7 @@ impl SharedSession {
     /// [`Self::undeclare_matching_listener`], answering whether a listener `id` stood; with
     /// `wait` false it returns at once, a call running on another thread keeping the closure until
     /// it returns, as an entity's undeclaration that does not wait
-    /// ([`wz_capi_port::SessionEngine::undeclare_entity_detached`]).
+    /// ([`wz_capi_port::SessionApi::undeclare_entity_detached`]).
     pub(crate) fn retract_matching_listener(&self, id: MatchId, wait: bool) -> bool {
         let mut removed = Vec::new();
         let mut entry = None;
@@ -8427,7 +8427,7 @@ impl SharedSession {
     /// ran, unless this thread delivers for the session now ([`SinkRelease::wait`]), as
     /// zenoh-pico's undeclaration waits for its closure's dropper; with `wait` false it returns at
     /// once, as an entity's undeclaration that does not wait
-    /// ([`wz_capi_port::SessionEngine::undeclare_entity_detached`]). `false` when no watch was
+    /// ([`wz_capi_port::SessionApi::undeclare_entity_detached`]). `false` when no watch was
     /// declared under `id`.
     #[cfg(any(
         feature = "remote-declaration-watch",
@@ -8691,7 +8691,7 @@ impl SharedSession {
 
     /// Retract the entity `id` names, of whichever kind, and return once its callback has been let
     /// go of, unless this thread delivers for this session: the port's contract
-    /// ([`wz_capi_port::SessionEngine::undeclare_entity`]). An id no list holds does nothing.
+    /// ([`wz_capi_port::SessionApi::undeclare_entity`]). An id no list holds does nothing.
     /// Whether a list held it.
     pub fn undeclare_entity(&self, id: EntityId) -> bool {
         let Some(retracted) = self.retract_entity(id) else {
@@ -8705,7 +8705,7 @@ impl SharedSession {
 
     /// [`Self::undeclare_entity`], returning at once: a call of the callback in flight runs to
     /// its end, and the callback is let go of as it ends
-    /// ([`wz_capi_port::SessionEngine::undeclare_entity_detached`]).
+    /// ([`wz_capi_port::SessionApi::undeclare_entity_detached`]).
     pub(crate) fn undeclare_entity_detached(&self, id: EntityId) {
         // Nothing waits on it: the callback goes with the last call that holds it.
         let _released = self.retract_entity(id);
@@ -8866,7 +8866,7 @@ impl SharedSession {
     /// `entity-link-restriction`; see `Self::declare_subscriber_on_links`), announced to every
     /// peer as `wire` and retracted naming `retraction` when the declaring ABI's reference
     /// library does (`None` retracts by id alone): the registry's half of the port's one
-    /// declaration of a queryable ([`wz_capi_port::SessionEngine::declare_entity_on_wire`]), with
+    /// declaration of a queryable ([`wz_capi_port::SessionApi::declare_entity_on_wire`]), with
     /// the same declare-before-peer semantics as a subscriber's (no face yet → the entry is still
     /// recorded and every future face replays it).
     ///
@@ -9314,7 +9314,7 @@ impl SharedSession {
         sink: SubscriberSink,
     ) -> Result<wz_capi_port::Declared<SubId>, wz_capi_port::Refusal> {
         let callback = sink();
-        let declared = wz_capi_port::SessionEngine::declare_entity_on_link_set(
+        let declared = wz_capi_port::SessionApi::declare_entity_on_link_set(
             self,
             &keyexpr,
             wire,
@@ -9338,7 +9338,7 @@ impl SharedSession {
 
     /// Retract the entity `id` through the port, of whichever kind.
     pub(crate) fn port_retract(&self, id: EntityId) {
-        wz_capi_port::SessionEngine::undeclare_entity(self, wz_capi_port::EntityRow::by_id(id));
+        wz_capi_port::SessionApi::undeclare_entity(self, wz_capi_port::EntityRow::by_id(id));
     }
 
     /// A liveliness token on `keyexpr` declared through the port, limited to the links of
@@ -9349,7 +9349,7 @@ impl SharedSession {
         keyexpr: &str,
         links: LinkRestriction,
     ) -> Result<TokenId, wz_capi_port::Refusal> {
-        wz_capi_port::SessionEngine::declare_entity_on_link_set(
+        wz_capi_port::SessionApi::declare_entity_on_link_set(
             self,
             keyexpr,
             WireKey::literal(),
@@ -9376,7 +9376,7 @@ impl SharedSession {
         links: LinkRestriction,
         call: impl for<'a> Fn(LivelinessSample<'a>) + Send + Sync + 'static,
     ) -> Result<SubId, wz_capi_port::Refusal> {
-        wz_capi_port::SessionEngine::declare_entity_on_link_set(
+        wz_capi_port::SessionApi::declare_entity_on_link_set(
             self,
             keyexpr,
             WireKey::literal(),
@@ -9547,7 +9547,7 @@ mod matching_aggregate_tests {
         .expect("test host entropy");
         let schema = [0xff_u8, 0x00, 0xc3, 0x28];
         let declare = |key: &str, schema: Option<&[u8]>| {
-            SessionEngine::declare_write_filter(
+            wz_capi_port::SessionApi::declare_write_filter(
                 &shared,
                 FilterPlane::Subscribers,
                 key,
@@ -9562,15 +9562,17 @@ mod matching_aggregate_tests {
         let filter = declare("wz/wf/schema", Some(&schema));
         let plain = declare("wz/wf/plain", None);
         // SAFETY: the filter stands while its schema is read.
-        let kept = SessionEngine::filter_schema(&shared, filter)
+        let kept = wz_capi_port::SessionApi::filter_schema(&shared, filter)
             .map(|view| unsafe { view.bytes() }.to_vec());
         assert_eq!(kept.as_deref(), Some(&schema[..]), "schema");
         assert!(
-            SessionEngine::filter_schema(&shared, plain).is_none(),
+            wz_capi_port::SessionApi::filter_schema(&shared, plain).is_none(),
             "CONTROL"
         );
-        let loan = SessionEngine::filter_key_loan(&shared, filter).expect("the filter's words");
-        let facts = SessionEngine::filter_facts(&shared, filter).expect("the filter's facts");
+        let loan =
+            wz_capi_port::SessionApi::filter_key_loan(&shared, filter).expect("the filter's words");
+        let facts =
+            wz_capi_port::SessionApi::filter_facts(&shared, filter).expect("the filter's facts");
         // SAFETY: the words lie in the entry's box, which stands, and nothing else reads them.
         unsafe {
             assert_eq!(*loan.as_ptr(), [0; KEY_LOAN_WORDS], "zero when declared");
@@ -9585,15 +9587,19 @@ mod matching_aggregate_tests {
         // SAFETY: the view names the entry's text, which stands while the entry does.
         let text = unsafe { core::slice::from_raw_parts(key.start, key.len) };
         assert_eq!(text, b"wz/wf/schema", "loan");
-        SessionEngine::undeclare_write_filter(&shared, filter);
+        wz_capi_port::SessionApi::undeclare_write_filter(&shared, filter);
         assert_eq!(
-            SessionEngine::filter_key_loan(&shared, filter),
+            wz_capi_port::SessionApi::filter_key_loan(&shared, filter),
             None,
             "gone"
         );
-        assert_eq!(SessionEngine::filter_facts(&shared, filter), None, "gone");
+        assert_eq!(
+            wz_capi_port::SessionApi::filter_facts(&shared, filter),
+            None,
+            "gone"
+        );
         assert!(
-            SessionEngine::filter_schema(&shared, filter).is_none(),
+            wz_capi_port::SessionApi::filter_schema(&shared, filter).is_none(),
             "gone"
         );
     }
@@ -9602,7 +9608,7 @@ mod matching_aggregate_tests {
     /// and on a closed session, which the registry alone would still number a filter on.
     #[test]
     fn the_port_refuses_a_write_filter_by_its_cause() {
-        use wz_capi_port::{Refusal, SessionEngine};
+        use wz_capi_port::Refusal;
 
         let shared = SharedSession::new(
             TokioTime::new(),
@@ -9611,7 +9617,7 @@ mod matching_aggregate_tests {
         )
         .expect("test host entropy");
         let declare = |shared: &SharedSession| {
-            SessionEngine::declare_write_filter(
+            wz_capi_port::SessionApi::declare_write_filter(
                 shared,
                 FilterPlane::Subscribers,
                 "wz/wf/port",
@@ -9646,7 +9652,7 @@ mod matching_aggregate_tests {
         )
         .expect("test host entropy");
         let declare = |shared: &SharedSession| {
-            SessionEngine::declare_entity_on_wire(
+            wz_capi_port::SessionApi::declare_entity_on_wire(
                 shared,
                 "wz/decl/port",
                 WireKey::literal(),
@@ -9754,7 +9760,7 @@ mod matching_aggregate_tests {
         let wz_capi_port::Declared {
             id: entity,
             key: lent,
-        } = wz_capi_port::SessionEngine::declare_entity_on_wire(
+        } = wz_capi_port::SessionApi::declare_entity_on_wire(
             &shared,
             key,
             WireKey::aliased_tail(hold.mapping_id(), 0).at_row(Some(row)),
@@ -9781,7 +9787,7 @@ mod matching_aggregate_tests {
             (own.row, own.mapping, own.prefix_len),
             (row, hold.mapping_id(), key.len())
         );
-        wz_capi_port::SessionEngine::undeclare_entity(&shared, entity);
+        wz_capi_port::SessionApi::undeclare_entity(&shared, entity);
         assert!(!kept(&shared), "gone with its entry");
         assert_eq!(holds(&shared), Some(1), "the entry gave its hold back");
         hold.release(&shared);
@@ -9794,7 +9800,7 @@ mod matching_aggregate_tests {
     /// (holding nothing, or past the count).
     #[test]
     fn a_declaration_whose_key_declaration_is_full_is_refused() {
-        use wz_capi_port::{Refusal, SessionEngine};
+        use wz_capi_port::Refusal;
 
         let shared = SharedSession::new(
             TokioTime::new(),
@@ -9814,7 +9820,7 @@ mod matching_aggregate_tests {
         let id = holds[0].mapping_id();
         let row = holds[0].row().expect("a hold names its row");
         let declare = |shared: &SharedSession| {
-            SessionEngine::declare_entity_on_wire(
+            wz_capi_port::SessionApi::declare_entity_on_wire(
                 shared,
                 "wz/full/x",
                 WireKey::aliased_tail(id, "/x".len()),
@@ -9859,7 +9865,7 @@ mod matching_aggregate_tests {
             shared.lock().tables.keyexpr(row).map(|row| row.holds()),
             Some(KeyexprHolds::MAX)
         );
-        SessionEngine::undeclare_entity(&shared, sub);
+        wz_capi_port::SessionApi::undeclare_entity(&shared, sub);
         for hold in holds {
             hold.release(&shared);
         }
@@ -9877,7 +9883,7 @@ mod matching_aggregate_tests {
     #[cfg(feature = "query")]
     #[test]
     fn the_port_refuses_a_get_on_a_closed_session() {
-        use wz_capi_port::{Refusal, SessionEngine};
+        use wz_capi_port::Refusal;
         use wz_session_core::query_options::QueryOptions;
 
         let shared = SharedSession::new(
@@ -9896,7 +9902,7 @@ mod matching_aggregate_tests {
         let dropped = Arc::new(AtomicUsize::new(0));
         let ask = |shared: &SharedSession| {
             let gone = Dropped(Arc::clone(&dropped));
-            SessionEngine::get(
+            wz_capi_port::SessionApi::get(
                 shared,
                 wz_capi_port::GetAsk {
                     keyexpr: "wz/get/port",
@@ -9948,7 +9954,7 @@ mod matching_aggregate_tests {
         );
         #[cfg(feature = "queryable")]
         assert!(
-            wz_capi_port::SessionEngine::declare_entity_on_wire(
+            wz_capi_port::SessionApi::declare_entity_on_wire(
                 &shared,
                 "wz/ids/past",
                 WireKey::literal(),
@@ -10557,8 +10563,6 @@ mod matching_aggregate_tests {
     /// (`put_filtered_plain`).
     #[test]
     fn the_port_keeps_a_publishers_set_in_its_filters_entry() {
-        use wz_capi_port::SessionEngine;
-
         let shared = SharedSession::new(
             TokioTime::new(),
             test_zid(),
@@ -10566,7 +10570,7 @@ mod matching_aggregate_tests {
         )
         .expect("test host entropy");
         let declare = |key: &str| {
-            SessionEngine::declare_write_filter(
+            wz_capi_port::SessionApi::declare_write_filter(
                 &shared,
                 FilterPlane::Subscribers,
                 key,
@@ -10582,11 +10586,15 @@ mod matching_aggregate_tests {
         let every = declare("wz/wf/every");
         let one = LinkRestriction::only([0]).expect("one slot");
         assert_eq!(
-            SessionEngine::limit_write_filter_links(&shared, limited, one),
+            wz_capi_port::SessionApi::limit_write_filter_links(&shared, limited, one),
             Ok(())
         );
         assert_eq!(
-            SessionEngine::limit_write_filter_links(&shared, every, LinkRestriction::Any),
+            wz_capi_port::SessionApi::limit_write_filter_links(
+                &shared,
+                every,
+                LinkRestriction::Any
+            ),
             Ok(()),
             "no set is never refused"
         );
@@ -10605,9 +10613,9 @@ mod matching_aggregate_tests {
             FilteredPut::Suppressed,
             "CONTROL"
         );
-        SessionEngine::undeclare_write_filter(&shared, limited);
+        wz_capi_port::SessionApi::undeclare_write_filter(&shared, limited);
         assert_eq!(
-            SessionEngine::limit_write_filter_links(&shared, limited, one),
+            wz_capi_port::SessionApi::limit_write_filter_links(&shared, limited, one),
             Err(wz_capi_port::Refusal::Closed),
             "a filter gone keeps nothing"
         );
@@ -11392,7 +11400,7 @@ mod matching_aggregate_tests {
                 },
             )
         };
-        wz_capi_port::SessionEngine::declare_entity_on_link_set(
+        wz_capi_port::SessionApi::declare_entity_on_link_set(
             &shared,
             "wz/legs/**",
             WireKey::literal(),
@@ -13443,7 +13451,6 @@ mod face_up_order_tests {
     #[cfg(feature = "liveliness-get")]
     #[tokio::test]
     async fn the_registry_as_the_ports_engine_honours_a_set_of_links() {
-        use wz_capi_port::SessionEngine;
         use wz_runtime_tokio_test_support::establish_capability_pair_between;
         let near = establish_capability_pair_between(0x01, 0x02, false, false, |_| {}).await;
         let far = establish_capability_pair_between(0x03, 0x04, false, false, |_| {}).await;
@@ -13464,7 +13471,7 @@ mod face_up_order_tests {
 
         let asked = |links: LinkRestriction| {
             let callback = wz_capi_port::ReplyCallback::shared(|_view: &ReplyRef<'_>| {});
-            SessionEngine::get_on_link_set(
+            wz_capi_port::SessionApi::get_on_link_set(
                 engine,
                 wz_capi_port::GetAsk {
                     keyexpr: "wz/link/live",
@@ -13491,7 +13498,7 @@ mod face_up_order_tests {
         );
 
         let sink = wz_capi_port::SubscriberSink::shared(|_sample: &SampleRef<'_>| {});
-        let limited = SessionEngine::declare_entity_on_link_set(
+        let limited = wz_capi_port::SessionApi::declare_entity_on_link_set(
             engine,
             "wz/link/sub",
             WireKey::literal(),
@@ -13748,7 +13755,7 @@ mod declared_key_put_tests {
     #[cfg(all(feature = "transport-shm", target_os = "linux"))]
     #[tokio::test]
     async fn a_declared_shm_put_names_the_key_whole_to_a_face_whose_link_lacks_the_declaration() {
-        use wz_runtime_tokio::shm_buffer::IssuedBuffer;
+        use wz_shm_host::shm_buffer::IssuedBuffer;
         let (id, near, far) =
             ids_after_a_declared_send(zenoh_c(), 1, LISTENER_FACE_STRIDE + 1, |engine, id| {
                 let mut chunk = IssuedBuffer::alloc(1).expect("a POSIX segment");
@@ -14124,8 +14131,6 @@ mod sink_release_tests {
     /// declaration that keeps no release, or an undeclare that returns while the callback is held.
     #[test]
     fn the_ports_undeclare_returns_with_the_callback_let_go_of() {
-        use wz_capi_port::SessionEngine;
-
         let shared = SharedSession::new(
             TokioTime::new(),
             [0x12; 16].into(),
@@ -14133,7 +14138,7 @@ mod sink_release_tests {
         )
         .expect("test host entropy");
         let flag = Arc::new(AtomicBool::new(false));
-        let id = SessionEngine::declare_entity_on_wire(
+        let id = wz_capi_port::SessionApi::declare_entity_on_wire(
             &shared,
             "wz/release/port",
             WireKey::literal(),
@@ -14146,7 +14151,7 @@ mod sink_release_tests {
         .expect("an open session declares")
         .id;
         assert!(!flag.load(Ordering::SeqCst), "held while declared");
-        SessionEngine::undeclare_entity(&shared, id);
+        wz_capi_port::SessionApi::undeclare_entity(&shared, id);
         assert!(
             flag.load(Ordering::SeqCst),
             "let go of when the undeclare returns"
@@ -14163,8 +14168,6 @@ mod sink_release_tests {
     /// release behind for a later undeclare to wait on.
     #[test]
     fn the_ports_detached_undeclare_retracts_the_subscriber() {
-        use wz_capi_port::SessionEngine;
-
         let shared = SharedSession::new(
             TokioTime::new(),
             [0x13; 16].into(),
@@ -14172,7 +14175,7 @@ mod sink_release_tests {
         )
         .expect("test host entropy");
         let flag = Arc::new(AtomicBool::new(false));
-        let id = SessionEngine::declare_entity_on_wire(
+        let id = wz_capi_port::SessionApi::declare_entity_on_wire(
             &shared,
             "wz/release/detached",
             WireKey::literal(),
@@ -14185,7 +14188,7 @@ mod sink_release_tests {
         .expect("an open session declares")
         .id;
         assert!(!flag.load(Ordering::SeqCst), "CONTROL: held while declared");
-        SessionEngine::undeclare_entity_detached(&shared, id);
+        wz_capi_port::SessionApi::undeclare_entity_detached(&shared, id);
         assert!(flag.load(Ordering::SeqCst), "no call held it: let go of");
         let guard = shared.lock();
         assert!(guard.subs.is_empty(), "the entry is taken");
@@ -14199,11 +14202,11 @@ mod sink_release_tests {
     /// retracts by the id from a list of another kind.
     #[test]
     fn the_ports_one_undeclare_takes_the_entity_of_the_kind_its_id_names() {
-        use wz_capi_port::{EntityOrder, SessionEngine};
+        use wz_capi_port::EntityOrder;
 
         let shared = session(0x14);
         let flag = Arc::new(AtomicBool::new(false));
-        let subscriber = SessionEngine::declare_entity_on_wire(
+        let subscriber = wz_capi_port::SessionApi::declare_entity_on_wire(
             &*shared,
             "wz/one/sub",
             WireKey::literal(),
@@ -14217,7 +14220,7 @@ mod sink_release_tests {
         .id;
         #[cfg(feature = "liveliness")]
         {
-            let token = SessionEngine::declare_entity_on_wire(
+            let token = wz_capi_port::SessionApi::declare_entity_on_wire(
                 &*shared,
                 "wz/one/token",
                 WireKey::literal(),
@@ -14227,7 +14230,7 @@ mod sink_release_tests {
             .expect("an open session declares")
             .id;
             assert_eq!(shared.lock().tokens.len(), 1, "CONTROL: the token stands");
-            SessionEngine::undeclare_entity(&*shared, token);
+            wz_capi_port::SessionApi::undeclare_entity(&*shared, token);
             assert!(
                 shared.lock().tokens.is_empty(),
                 "the token's row takes the token"
@@ -14236,11 +14239,11 @@ mod sink_release_tests {
                 !flag.load(Ordering::SeqCst),
                 "and leaves the subscriber standing"
             );
-            SessionEngine::undeclare_entity(&*shared, token);
+            wz_capi_port::SessionApi::undeclare_entity(&*shared, token);
         }
         #[cfg(feature = "queryable")]
         {
-            let queryable = SessionEngine::declare_entity_on_wire(
+            let queryable = wz_capi_port::SessionApi::declare_entity_on_wire(
                 &*shared,
                 "wz/one/qbl",
                 WireKey::literal(),
@@ -14255,7 +14258,7 @@ mod sink_release_tests {
             .expect("an open session declares")
             .id;
             assert_eq!(shared.lock().qbls.len(), 1, "CONTROL: the queryable stands");
-            SessionEngine::undeclare_entity(&*shared, queryable);
+            wz_capi_port::SessionApi::undeclare_entity(&*shared, queryable);
             assert!(
                 shared.lock().qbls.is_empty(),
                 "the queryable's row takes the queryable"
@@ -14266,7 +14269,7 @@ mod sink_release_tests {
             );
         }
         assert_eq!(shared.lock().subs.len(), 1, "the subscriber stands");
-        SessionEngine::undeclare_entity(&*shared, subscriber);
+        wz_capi_port::SessionApi::undeclare_entity(&*shared, subscriber);
         assert!(flag.load(Ordering::SeqCst), "the subscriber's row takes it");
         assert!(shared.lock().subs.is_empty(), "its entry went with it");
     }
@@ -14305,11 +14308,9 @@ mod sink_release_tests {
         go: &Arc<AtomicBool>,
         dropped: &Arc<AtomicBool>,
     ) -> wz_capi_port::EntityRow {
-        use wz_capi_port::SessionEngine;
-
         let held = Dropped(Arc::clone(dropped));
         let (entered, go) = (Arc::clone(entered), Arc::clone(go));
-        SessionEngine::declare_entity_on_wire(
+        wz_capi_port::SessionApi::declare_entity_on_wire(
             shared,
             key,
             WireKey::literal(),
@@ -14356,8 +14357,6 @@ mod sink_release_tests {
     #[cfg(all(feature = "query", feature = "queryable"))]
     #[test]
     fn an_undeclare_inside_a_queryable_callback_of_the_session_returns_at_once() {
-        use wz_capi_port::SessionEngine;
-
         let shared = session(0x12);
         let (entered, go, dropped) = (
             Arc::new(AtomicBool::new(false)),
@@ -14374,7 +14373,7 @@ mod sink_release_tests {
             Arc::clone(&undeclared),
             Arc::clone(&dropped),
         );
-        SessionEngine::declare_entity_on_wire(
+        wz_capi_port::SessionApi::declare_entity_on_wire(
             &*shared,
             "wz/inside/qbl",
             WireKey::literal(),
@@ -14386,7 +14385,7 @@ mod sink_release_tests {
                 sink: wz_capi_port::QueryableSink::shared(move |_, _| {
                     if let Some(engine) = weak.upgrade() {
                         let start = std::time::Instant::now();
-                        SessionEngine::undeclare_entity(&*engine, id);
+                        wz_capi_port::SessionApi::undeclare_entity(&*engine, id);
                         let at_return = seen_dropped.load(Ordering::SeqCst);
                         *into.lock().unwrap_or_else(|held| held.into_inner()) =
                             Some((start.elapsed(), at_return));
@@ -14397,7 +14396,7 @@ mod sink_release_tests {
         .expect("an open session declares");
         let opts = wz_session_core::query_options::QueryOptions::get()
             .with_allowed_destination(Locality::SessionLocal);
-        SessionEngine::get(
+        wz_capi_port::SessionApi::get(
             &*shared,
             wz_capi_port::GetAsk {
                 keyexpr: "wz/inside/qbl",
@@ -14434,8 +14433,6 @@ mod sink_release_tests {
     /// an undeclare that skips its wait inside any callback.
     #[test]
     fn an_undeclare_inside_another_sessions_callback_waits_for_the_call() {
-        use wz_capi_port::SessionEngine;
-
         let (one, other) = (session(0x12), session(0x13));
         let (entered, go, dropped) = (
             Arc::new(AtomicBool::new(false)),
@@ -14453,7 +14450,7 @@ mod sink_release_tests {
             Arc::clone(&go),
             Arc::clone(&dropped),
         );
-        SessionEngine::declare_entity_on_wire(
+        wz_capi_port::SessionApi::declare_entity_on_wire(
             &*other,
             "wz/across/other",
             WireKey::literal(),
@@ -14462,7 +14459,7 @@ mod sink_release_tests {
                 allowed_origin: Locality::Any,
                 sink: wz_capi_port::SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     if let Some(engine) = weak.upgrade() {
-                        SessionEngine::undeclare_entity(&*engine, id);
+                        wz_capi_port::SessionApi::undeclare_entity(&*engine, id);
                         let at_return = (
                             seen_go.load(Ordering::SeqCst),
                             seen_dropped.load(Ordering::SeqCst),
@@ -15446,7 +15443,7 @@ mod plane_half_tests {
                 .read_app(|app_half| app_half.queryables.len())
         };
         let before = rows();
-        let id = wz_capi_port::SessionEngine::declare_entity_on_wire(
+        let id = wz_capi_port::SessionApi::declare_entity_on_wire(
             &shared,
             "wz/plane/qbl",
             WireKey::literal(),
@@ -15461,7 +15458,7 @@ mod plane_half_tests {
         .expect("the id space has room")
         .id;
         assert_eq!(rows(), before + 1, "one row for the one queryable");
-        wz_capi_port::SessionEngine::undeclare_entity(&shared, id);
+        wz_capi_port::SessionApi::undeclare_entity(&shared, id);
         assert_eq!(rows(), before, "the undeclaration took the entry's row out");
     }
 
@@ -16929,7 +16926,7 @@ mod face_reception_tests {
 #[cfg(test)]
 mod link_set_read_tests {
     use super::*;
-    use wz_capi_port::{EntityRow, SessionEngine};
+    use wz_capi_port::EntityRow;
 
     /// Each entity reads back the set it was declared on and `Any` for one declared on none, each
     /// off its own entry; a write filter reads the set its entity was limited to; an entity
@@ -16960,7 +16957,7 @@ mod link_set_read_tests {
                 .id
         };
         let (limited, every) = (subscriber(two), subscriber(LinkRestriction::Any));
-        let read = |id| SessionEngine::entity_link_set(&shared, EntityRow::by_id(id));
+        let read = |id| wz_capi_port::SessionApi::entity_link_set(&shared, EntityRow::by_id(id));
         assert_eq!(read(limited), Some(two));
         assert_eq!(read(every), Some(LinkRestriction::Any));
         #[cfg(feature = "liveliness")]
@@ -16993,11 +16990,11 @@ mod link_set_read_tests {
             )
             .expect("a session with ids left declares")
             .id;
-        let filtered = || SessionEngine::write_filter_link_set(&shared, filter);
+        let filtered = || wz_capi_port::SessionApi::write_filter_link_set(&shared, filter);
         assert_eq!(filtered(), Some(LinkRestriction::Any));
         assert!(shared.limit_write_filter_links(filter, two));
         assert_eq!(filtered(), Some(two));
-        SessionEngine::undeclare_write_filter(&shared, filter);
+        wz_capi_port::SessionApi::undeclare_write_filter(&shared, filter);
         assert_eq!(filtered(), None, "an undeclared filter reads none");
     }
 
@@ -17024,7 +17021,7 @@ mod link_set_read_tests {
         let every = shared
             .port_token("wz/state/every", LinkRestriction::Any)
             .expect("the id space has room");
-        let read = |id| SessionEngine::token_state(&shared, EntityRow::by_id(id));
+        let read = |id| wz_capi_port::SessionApi::token_state(&shared, EntityRow::by_id(id));
         assert_eq!(
             read(limited),
             Some(wz_capi_port::TokenState::default()),

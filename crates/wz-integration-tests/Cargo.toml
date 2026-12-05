@@ -523,6 +523,9 @@ wz-runtime-tokio = { path = "../wz-runtime-tokio", features = [
     # the provider's unit tests additionally run there.
     "session-extshm",
 ] }
+# The buffers, the reader and the auth segment those SHM interop witnesses publish and read
+# through (`docs/shm-transport.md`, section 6), with the handshake's half (`session-extshm`).
+wz-shm-host = { path = "../wz-shm-host", features = ["session-extshm"] }
 # R71 — `fixture_session_init_params` / `install_session_actions_for_test`
 # / `dispatch_script` live in this sibling crate. Replaces the
 # `_test_support` Cargo feature used through R70.

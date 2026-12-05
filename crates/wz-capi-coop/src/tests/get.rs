@@ -954,7 +954,11 @@ fn cancel_gets_of_ends_that_owners_gets_and_no_other() {
         ] {
             assert_eq!(ask_of(&engine, key, owner, tag), Ok(1));
         }
-        SessionEngine::cancel_gets_of(&*engine, wz_capi_port::GetsOwner::of_place(first), true);
+        wz_capi_port::SessionApi::cancel_gets_of(
+            &*engine,
+            wz_capi_port::GetsOwner::of_place(first),
+            true,
+        );
         let mut ended = first.ended.lock().unwrap().clone();
         ended.sort_unstable();
         assert_eq!(ended, [1, 2], "each of the owner's gets ended once");
@@ -962,7 +966,11 @@ fn cancel_gets_of_ends_that_owners_gets_and_no_other() {
             second.ended.lock().unwrap().is_empty(),
             "CONTROL: the other owner's get stands"
         );
-        SessionEngine::cancel_gets_of(&*engine, wz_capi_port::GetsOwner::of_place(second), true);
+        wz_capi_port::SessionApi::cancel_gets_of(
+            &*engine,
+            wz_capi_port::GetsOwner::of_place(second),
+            true,
+        );
         assert_eq!(
             *second.ended.lock().unwrap(),
             [3],
@@ -996,7 +1004,11 @@ fn the_close_ends_every_owners_gets_once() {
         SessionDrive::close(&*engine);
         assert_eq!(*first.ended.lock().unwrap(), [1], "the close ends it once");
         assert_eq!(*second.ended.lock().unwrap(), [2], "and the other owner's");
-        SessionEngine::cancel_gets_of(&*engine, wz_capi_port::GetsOwner::of_place(first), true);
+        wz_capi_port::SessionApi::cancel_gets_of(
+            &*engine,
+            wz_capi_port::GetsOwner::of_place(first),
+            true,
+        );
         assert_eq!(
             *first.ended.lock().unwrap(),
             [1],
@@ -1500,6 +1512,7 @@ fn a_get_under_a_token_whose_leg_is_refused_is_told_refused() {
         assert_eq!(refused, Err(Refusal::Unavailable), "the get is told why");
         assert!(told.dropped(), "the get ended before it returned");
         assert_eq!(told.end(), Some(GetOutcome::Refused));
+        assert_eq!(told.ends(), 1, "told its end once");
         assert_eq!(
             told.after_drop.load(Ordering::SeqCst),
             0,
@@ -1717,7 +1730,7 @@ fn a_get_is_told_how_it_ended_before_its_callback_is_dropped() {
         use wz_capi_port::GetOutcome;
         let sim = Sim::new(seed);
         let (router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/a", b"r"));
-        assert!(SessionEngine::tells_get_ends(&*engine));
+        assert!(wz_capi_port::SessionApi::tells_get_ends(&*engine));
 
         let (issued, answered) = ask_told(&engine, "demo/g/a", &remote_get(), None);
         assert_eq!(issued, Ok(1));

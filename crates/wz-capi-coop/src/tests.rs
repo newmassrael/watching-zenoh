@@ -138,12 +138,10 @@ where
     let session = H::downgrade(engine);
     wz_capi_port::QueryableSink::shared(move |query, row| {
         if let Some(engine) = H::upgrade(&session) {
-            let answered = wz_capi_port::SessionEngine::answer_query(
-                &*engine,
-                row,
-                query.keyexpr,
-                &mut |out| answer(query, out),
-            );
+            let answered =
+                wz_capi_port::SessionApi::answer_query(&*engine, row, query.keyexpr, &mut |out| {
+                    answer(query, out)
+                });
             assert_eq!(
                 answered,
                 Ok(()),
@@ -1528,6 +1526,8 @@ fn client_config() -> CoopConfig {
         transport_mode: None,
         compression: None,
         usrpwd: None,
+        pubkey: None,
+        max_links: None,
     }
 }
 
@@ -1976,13 +1976,11 @@ fn a_link_that_answers_no_interest_leaves_a_peers_unanswered() {
 #[cfg(feature = "node-clock")]
 #[test]
 fn the_open_builds_the_node_clock_its_config_asks_for_over_the_sessions_zid() {
-    static LIMITS: wz_session_core::limits::RuntimeLimits =
-        wz_session_core::limits::RuntimeLimits::BUILD;
     let router = Router::start(CatchAll::None);
     let asked = open_with(CoopConfig {
         node_clock: Some(crate::NodeClockAsk {
             enabled: wz_node_time::node_clock::TimestampingEnabled::all(true),
-            limits: &LIMITS,
+            limits: wz_node_time::node_clock::NodeClockLimits::BUILD,
             max_delta_ms: None,
         }),
         ..config(&router)
@@ -2011,13 +2009,13 @@ fn the_open_builds_the_node_clock_its_config_asks_for_over_the_sessions_zid() {
 #[test]
 fn an_open_whose_clock_bound_is_refused_opens_nothing() {
     use crate::OpenError;
-    use wz_node_time::node_clock::{MaxDeltaRefused, TimestampingEnabled};
+    use wz_node_time::node_clock::{MaxDeltaRefused, NodeClockLimits, TimestampingEnabled};
     use wz_session_core::limits::RuntimeLimits;
-    static LIMITS: RuntimeLimits = RuntimeLimits::BUILD;
+    const LIMITS: RuntimeLimits = RuntimeLimits::BUILD;
     let ask = |max_delta_ms| {
         Some(crate::NodeClockAsk {
             enabled: TimestampingEnabled::all(true),
-            limits: &LIMITS,
+            limits: NodeClockLimits::of(&LIMITS),
             max_delta_ms: Some(max_delta_ms),
         })
     };
@@ -4475,14 +4473,18 @@ fn a_session_redeclares_over_each_link_that_is_up_and_a_closed_one_refuses() {
     use wz_capi_port::RedeclareRefusal;
     let router = Router::start(CatchAll::None);
     let engine = open(&router);
-    assert_eq!(SessionEngine::redeclare(&*engine), Ok(1), "the dial link");
+    assert_eq!(
+        wz_capi_port::SessionApi::redeclare(&*engine),
+        Ok(1),
+        "the dial link"
+    );
     router.send(Command::Close);
     drop(router);
     until(&engine, "the session to end", || {
         SessionDrive::is_closed(&*engine)
     });
     assert_eq!(
-        SessionEngine::redeclare(&*engine),
+        wz_capi_port::SessionApi::redeclare(&*engine),
         Err(RedeclareRefusal::Closed)
     );
 }
@@ -4513,7 +4515,7 @@ fn a_subscriber_redeclared_alone_is_told_again_under_its_id() {
         router.seen(|s| s.subscribers.len() == before + 1)
     });
     assert_eq!(
-        SessionEngine::redeclare_entity(&*engine, declared.id),
+        wz_capi_port::SessionApi::redeclare_entity(&*engine, declared.id),
         Ok(1),
         "the dial link"
     );
@@ -4527,7 +4529,7 @@ fn a_subscriber_redeclared_alone_is_told_again_under_its_id() {
     );
     engine.undeclare_entity(declared.id);
     assert_eq!(
-        SessionEngine::redeclare_entity(&*engine, declared.id),
+        wz_capi_port::SessionApi::redeclare_entity(&*engine, declared.id),
         Err(RedeclareRefusal::Undeclared)
     );
     router.send(Command::Close);
@@ -4536,7 +4538,7 @@ fn a_subscriber_redeclared_alone_is_told_again_under_its_id() {
         SessionDrive::is_closed(&*engine)
     });
     assert_eq!(
-        SessionEngine::redeclare_entity(&*engine, declared.id),
+        wz_capi_port::SessionApi::redeclare_entity(&*engine, declared.id),
         Err(RedeclareRefusal::Closed)
     );
 }
@@ -5482,6 +5484,12 @@ mod compression;
 // `usrpwd`: a store reason cites `wz-auth`'s method by that file name alone.
 #[cfg(feature = "auth-usrpwd")]
 mod user_password;
+// The public-key authentication a session's links run, and the peers it refuses.
+#[cfg(feature = "auth-pubkey")]
+mod rsa_identity;
+// The multilink extension a session's links run when it holds more than one link to a peer.
+#[cfg(feature = "transport-multilink")]
+mod multilink_offer;
 // Two ends over a stream of the simulated world, each handed to it.
 #[cfg(all(feature = "link-facts", feature = "listen"))]
 mod link_facts;

@@ -78,7 +78,7 @@ impl OneThreadDeliveries {
     }
 
     /// Let go of what `node` names once the delivery in flight has returned, or now with none in
-    /// flight ([`wz_capi_port::SessionEngine::defer_let_go`]).
+    /// flight ([`wz_capi_port::SessionApi::defer_let_go`]).
     ///
     /// # Safety
     /// As that method's.
@@ -324,7 +324,7 @@ impl Deliveries {
     }
 
     /// Let go of what `node` names once every delivery in flight has returned, or now with none
-    /// in flight ([`wz_capi_port::SessionEngine::defer_let_go`]). Read under the list's lock, a
+    /// in flight ([`wz_capi_port::SessionApi::defer_let_go`]). Read under the list's lock, a
     /// count of none in flight means none can still reach the node: a delivery that begins after
     /// it reaches only what its tables still hold.
     ///
@@ -540,7 +540,7 @@ mod both_forms {
         fn enter(&self, f: &mut dyn FnMut(bool));
         fn here(&self) -> bool;
         /// # Safety
-        /// As [`wz_capi_port::SessionEngine::defer_let_go`]'s.
+        /// As [`wz_capi_port::SessionApi::defer_let_go`]'s.
         unsafe fn defer_node(&self, node: core::ptr::NonNull<DeferredLetGo>);
     }
 

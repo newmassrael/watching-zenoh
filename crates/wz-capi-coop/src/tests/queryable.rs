@@ -11,7 +11,7 @@
 use std::sync::{Arc, Mutex};
 use wz_session_core::query_sink::AnswerParts;
 
-use wz_capi_port::{QueryRow, QueryableSink, SessionDrive, SessionEngine, WireKey};
+use wz_capi_port::{QueryRow, QueryableSink, SessionApi, SessionDrive, WireKey};
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
 use wz_session_core::query_sink::{QueryRef, ReplyError};
@@ -550,7 +550,7 @@ fn a_query_kept_past_its_session_holds_none_of_it() {
         });
         let held = kept.lock().unwrap().take().expect("the kept query");
         assert!(
-            !SessionEngine::is_closed(&*engine),
+            !wz_capi_port::SessionApi::is_closed(&*engine),
             "CONTROL: the session stands while its handle is held"
         );
 

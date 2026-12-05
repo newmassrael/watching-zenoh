@@ -14,9 +14,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use wz_capi_port::{
-    FilterPlane, GetOutcome, Refusal, SessionDrive, SessionEngine, SubscriberSink, WireKey,
-};
+use wz_capi_port::{FilterPlane, GetOutcome, Refusal, SessionDrive, SubscriberSink, WireKey};
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;

@@ -782,6 +782,14 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
         if !FacePlace::<K, FaceHeld<P>>::WAITS {
             return;
         }
+        self.look_after_let_go();
+    }
+
+    /// The look of [`Self::after_let_go`] of a kind whose values other threads reach. Out of line:
+    /// every hold of a site makes it as it lets go, and the fence it begins with outweighs the
+    /// call, which keeps one body rather than one in each lend.
+    #[inline(never)]
+    fn look_after_let_go(&self) {
         // Orders the holder's let go before its look, and the leaver's change before its try: one
         // of the two sees the other's write, so a change is never left with neither to make it.
         fence(Ordering::SeqCst);
@@ -3262,7 +3270,9 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     }
 
     /// When the first port to be listened on again is, on the session's clock.
+    // One body: the session's due and its wait each inlined the scan of the ports.
     #[cfg(feature = "listen")]
+    #[inline(never)]
     pub fn ports_again_us(&self) -> Option<u64> {
         self.listeners
             .iter()
@@ -3558,25 +3568,6 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
                         .is_some_and(|wire| wire.reaches(zid))
             })
         }
-    }
-
-    /// Whether a face of `faces` holds input its link has already taken from its stack, a face
-    /// whose row is lent passed over.
-    pub fn holds_input<P: FacePlaces<F, N>, R: RowsLent>(
-        &self,
-        faces: WaitedFaces<'_, P, R>,
-    ) -> bool {
-        let WaitedFaces { table, lent } = faces;
-        table.placed().any(|(at, place)| {
-            !lent.holds(at) && place.face.link().wire().is_some_and(FaceWire::holds_input)
-        })
-    }
-
-    /// Whether a face's link owes its stack the rest of a frame it was handed.
-    pub fn owes_write<P: FacePlaces<F, N>>(&self, faces: &P) -> bool {
-        faces
-            .placed()
-            .any(|(_, place)| place.face.link().wire().is_some_and(FaceWire::owes_write))
     }
 
     /// What the face at `at`, numbered `id`, holds: its role, and what its link came to since it
@@ -4487,12 +4478,18 @@ mod tests {
             self.links.node_is_held(&self.table, zid, id)
         }
 
+        /// Whether a face's link holds input, as its handle reads it.
         fn holds_input(&self) -> bool {
-            self.links.holds_input(WaitedFaces::every(&self.table))
+            self.table
+                .placed()
+                .any(|(_, place)| place.face.link().wire().is_some_and(FaceWire::holds_input))
         }
 
+        /// Whether a face's link owes its stack a write, as its handle reads it.
         fn owes_write(&self) -> bool {
-            self.links.owes_write(&self.table)
+            self.table
+                .placed()
+                .any(|(_, place)| place.face.link().wire().is_some_and(FaceWire::owes_write))
         }
 
         fn read_face(
@@ -8380,10 +8377,10 @@ mod tests {
     }
 
     /// A face whose row is lent to a step on another thread is passed over by a read's wait and by
-    /// the look at held input: its input and what its link holds are that step's. What is waited on
+    /// its look at held input: its input and what its link holds are that step's. What is waited on
     /// beside the links (a group's input) is waited on still. CONTROL: the same face, not lent, is
-    /// waited on and found holding input. Turned red by a wait or a look that reads a lent row
-    /// (`RowsLent::holds` unread in `LinkSupervisor::idle_wait` or `holds_input`).
+    /// waited on, and its held input makes no wait. Turned red by a wait that reads a lent row
+    /// (`RowsLent::holds` unread in `LinkSupervisor::idle_wait`).
     #[test]
     fn a_lent_face_is_passed_over_by_the_wait_and_the_look_at_held_input() {
         let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
@@ -8420,13 +8417,6 @@ mod tests {
             0,
             Link::Wire(wire(&local, session(true, None), true, false)),
         );
-        let holds = |faces: &Supervised<Net>, rows: &[u64]| {
-            faces
-                .links
-                .holds_input(WaitedFaces::beside(&faces.table, LentRows::of(rows)))
-        };
-        assert!(holds(&faces, &none), "CONTROL: the face holds input");
-        assert!(!holds(&faces, &lent), "a lent face's input is its step's");
         let wait = wait_with(&mut faces, &none);
         assert!(
             matches!(wait, IdleWait::None),

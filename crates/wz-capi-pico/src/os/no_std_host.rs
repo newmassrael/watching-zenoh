@@ -28,8 +28,8 @@
 //!
 //! A panic ends the process, as a failed assertion in zenoh-pico does: a library without `std`
 //! does not unwind (docs/c-abi-engine-and-memory.md, section 3), and what is left to panic is a
-//! defect, since memory and the wire are refused by code. The panic's message and place are
-//! written to standard error first, and on Windows to a debugger, from a buffer on the stack. The
+//! defect, since memory and the wire are refused by code. The place the panic was raised, and in
+//! the build that formats a report its message, are written to standard error first, and on Windows to a debugger, from a buffer on the stack. The
 //! personality routine the toolchain's prebuilt `core` names on a POSIX host is answered here too,
 //! and it aborts.
 
@@ -338,14 +338,10 @@ const PANIC_REPORT_CUT: &[u8] = b"...";
 /// What ends every report: a line's end, and the NUL a call that reads a C string stops at.
 const PANIC_REPORT_END: &[u8] = b"\n\0";
 
-/// What a report writes for a message formatted from arguments, which only the build that formats
-/// a report (`panic-report-formatted`) writes out: the place it was raised still locates it.
-#[cfg(any(test, not(feature = "panic-report-formatted")))]
-const PANIC_REPORT_FORMATTED: &str = "formatted panic";
-
 /// A panic's report, written into a buffer of its own and never the heap: the place the panic was
-/// raised and its message, as `std`'s handler writes them, as far as the buffer holds them, cut at
-/// a character's start and marked when cut, then a line's end and a NUL.
+/// raised and, in the build that formats it (`panic-report-formatted`), its message, as `std`'s
+/// handler writes them, as far as the buffer holds them, cut at a character's start and marked when
+/// cut, then a line's end and a NUL.
 pub(crate) struct PanicReport {
     bytes: [u8; PANIC_REPORT_BYTES],
     /// The bytes written, the end included once the report is whole.
@@ -355,15 +351,13 @@ pub(crate) struct PanicReport {
 }
 
 impl PanicReport {
-    /// The report of a panic raised at `place` whose message is `message` where it is a literal
-    /// (`PanicMessage::as_str`) and a marker where it is formatted from arguments. The shipped
-    /// library is held to no panic reachable from its input, so a report only locates a defect,
-    /// which the place and a literal do, and nothing of `core::fmt` is linked for it.
+    /// The report of a panic raised at `place`: the place alone. The shipped library is held to no
+    /// panic reachable from its input, so a report only locates a defect, which the place does.
+    /// No message is read, not even a literal one: a handler that reads none leaves the arguments of
+    /// every panic of the image unread, so the code that would format them is not linked.
     #[cfg(any(test, not(feature = "panic-report-formatted")))]
-    pub(crate) fn of(place: Option<&core::panic::Location<'_>>, message: Option<&str>) -> Self {
-        let mut report = Self::at(place);
-        report.text(message.unwrap_or(PANIC_REPORT_FORMATTED));
-        report.ended()
+    pub(crate) fn of(place: Option<&core::panic::Location<'_>>) -> Self {
+        Self::at(place).ended()
     }
 
     /// The report of a panic raised at `place` with `message` formatted whole by `core::fmt`,
@@ -374,12 +368,13 @@ impl PanicReport {
         message: &dyn core::fmt::Display,
     ) -> Self {
         let mut report = Self::at(place);
+        report.text(":\n");
         // An error is the text cut short, which `cut` marks.
         let _ = core::fmt::write(&mut report, format_args!("{message}"));
         report.ended()
     }
 
-    /// A report begun with the place a panic was raised and the line's end before its message.
+    /// A report begun with the place a panic was raised.
     fn at(place: Option<&core::panic::Location<'_>>) -> Self {
         let mut report = Self {
             bytes: [0; PANIC_REPORT_BYTES],
@@ -395,7 +390,6 @@ impl PanicReport {
             report.text(":");
             report.number(place.column());
         }
-        report.text(":\n");
         report
     }
 
@@ -507,15 +501,47 @@ impl core::fmt::Write for PanicReport {
 static PANIC_REPORTED: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
 
 /// End the process for a panic of the C library (`c_library_runtime!`), its report written
-/// first: to the process's standard error, and on Windows to a debugger as well
-/// (`OutputDebugStringA`), where a program without a console still shows it. The report is
-/// formatted on the stack. A panic raised while a report is written, on another thread or by the
-/// report's own formatting, writes none: it waits a bounded while for the first to be written,
-/// then ends the process.
+/// first (`end_reported`). In line in the handler, so the report's body is handed the place
+/// alone: the panic's information, which holds its arguments, reaches no call, and no panic of the
+/// image keeps the code that would format them. The build that formats a report
+/// (`panic-report-formatted`) hands its message on as well.
 #[cfg(feature = "os-host")]
+#[inline(always)]
+pub fn panicked(info: &core::panic::PanicInfo<'_>) -> ! {
+    #[cfg(not(feature = "panic-report-formatted"))]
+    {
+        reported_at(info.location())
+    }
+    #[cfg(feature = "panic-report-formatted")]
+    {
+        reported_formatted(info)
+    }
+}
+
+/// The report of a panic raised at `place` written, then the process ended.
+#[cfg(all(feature = "os-host", not(feature = "panic-report-formatted")))]
 #[cold]
 #[inline(never)]
-pub fn panicked(info: &core::panic::PanicInfo<'_>) -> ! {
+fn reported_at(place: Option<&core::panic::Location<'_>>) -> ! {
+    end_reported(|| PanicReport::of(place))
+}
+
+/// The report of a panic written with its message after its place, then the process ended.
+#[cfg(all(feature = "os-host", feature = "panic-report-formatted"))]
+#[cold]
+#[inline(never)]
+fn reported_formatted(info: &core::panic::PanicInfo<'_>) -> ! {
+    end_reported(|| PanicReport::formatted(info.location(), &info.message()))
+}
+
+/// End the process for a panic, the report `report` makes written first: to the process's
+/// standard error, and on Windows to a debugger as well (`OutputDebugStringA`), where a program
+/// without a console still shows it. The report is made on the stack. A panic raised while a
+/// report is written, on another thread or by the report's own formatting, writes none: it waits a
+/// bounded while for the first to be written, then ends the process.
+#[cfg(feature = "os-host")]
+#[inline(always)]
+fn end_reported(report: impl FnOnce() -> PanicReport) -> ! {
     use core::sync::atomic::Ordering;
 
     const IDLE: u8 = 0;
@@ -529,10 +555,7 @@ pub fn panicked(info: &core::panic::PanicInfo<'_>) -> ! {
         .compare_exchange(IDLE, WRITING, Ordering::AcqRel, Ordering::Acquire)
         .is_ok()
     {
-        #[cfg(not(feature = "panic-report-formatted"))]
-        let report = PanicReport::of(info.location(), info.message().as_str());
-        #[cfg(feature = "panic-report-formatted")]
-        let report = PanicReport::formatted(info.location(), &info.message());
+        let report = report();
         to_stderr(report.line());
         #[cfg(windows)]
         to_debugger(report.c_line());
@@ -846,17 +869,25 @@ mod panic_report_tests {
         (text, len)
     }
 
-    /// The report of a panic with a literal message is the place it was raised, its file, line
-    /// and column each whole, then the message, then a line's end, and as a C string the same
-    /// line, the shape `std`'s handler writes. Turned red by a report that drops or reorders the
-    /// place's parts, writes a number short or in the wrong base, drops the message, or ends
-    /// without its line end.
+    /// A report written as far as its buffer holds `message` after the line of no place.
+    fn with_text(message: &str) -> PanicReport {
+        let mut report = PanicReport::at(None);
+        report.text(":\n");
+        report.text(message);
+        report.ended()
+    }
+
+    /// The report of a panic is the place it was raised, its file, line and column each whole,
+    /// then a line's end, and as a C string the same line: `std`'s first line without the colon
+    /// that leads to a message, since none is read. Turned red by a report that drops or reorders
+    /// the place's parts, writes a number short or in the wrong base, writes anything after the
+    /// place, or ends without its line end.
     #[test]
-    fn a_report_carries_the_file_line_and_column_and_the_message() {
+    fn a_report_carries_the_file_line_and_column() {
         let place = here();
-        let report = PanicReport::of(Some(place), Some("a send on a face's link found it held"));
+        let report = PanicReport::of(Some(place));
         let expected = format!(
-            "panicked at {}:{}:{}:\na send on a face's link found it held\n",
+            "panicked at {}:{}:{}\n",
             place.file(),
             place.line(),
             place.column()
@@ -872,21 +903,13 @@ mod panic_report_tests {
         );
     }
 
-    /// A message formatted from arguments, which `PanicMessage::as_str` does not give, is
-    /// written as the marker that says so, after the place, which still locates the panic.
-    /// Turned red by a report that drops the place when the message is formatted, or writes
-    /// nothing in the message's stead.
+    /// A panic whose place is not given is reported as a panic and nothing more. Turned red by a
+    /// report that writes a place it was not given or drops the line's end.
     #[test]
-    fn a_formatted_message_is_marked_after_its_place() {
-        let place = here();
-        let report = PanicReport::of(Some(place), None);
-        let expected = format!(
-            "panicked at {}:{}:{}:\nformatted panic\n",
-            place.file(),
-            place.line(),
-            place.column()
-        );
-        assert_eq!(report.line(), expected.as_bytes());
+    fn a_report_without_a_place_says_only_that_it_panicked() {
+        let report = PanicReport::of(None);
+        assert_eq!(report.line(), b"panicked\n");
+        assert_eq!(report.c_line().to_bytes(), b"panicked\n");
     }
 
     /// The digit writer writes every number of a place whole, the smallest, each change of
@@ -895,6 +918,7 @@ mod panic_report_tests {
     #[test]
     fn a_number_is_written_whole_in_decimal() {
         let mut report = PanicReport::at(None);
+        report.text(":\n");
         for value in [0, 9, 10, 99, 100, 4_000_000_000, u32::MAX] {
             report.number(value);
             report.text(" ");
@@ -914,7 +938,7 @@ mod panic_report_tests {
     fn a_report_past_its_buffer_is_cut_and_marked() {
         let (text, len) = repeated::<{ PANIC_REPORT_BYTES * 2 }>("x", PANIC_REPORT_BYTES * 2);
         let message = core::str::from_utf8(&text[..len]).expect("ASCII");
-        let report = PanicReport::of(None, Some(message));
+        let report = with_text(message);
         let line = report.line();
         assert_eq!(
             line.len(),
@@ -940,7 +964,7 @@ mod panic_report_tests {
     fn a_report_is_cut_at_a_characters_start() {
         let (text, len) = repeated::<{ PANIC_REPORT_BYTES * 2 }>("\u{e9}", PANIC_REPORT_BYTES);
         let message = core::str::from_utf8(&text[..len]).expect("UTF-8");
-        let report = PanicReport::of(None, Some(message));
+        let report = with_text(message);
         let line = core::str::from_utf8(report.line()).expect("the report is UTF-8");
         let text = line
             .strip_prefix("panicked:\n")

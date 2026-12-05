@@ -4733,11 +4733,11 @@ impl OpenStance {
     /// names more protocols than an auth segment has slots for.
     pub fn with_shm_clients(
         mut self,
-        storage: Arc<wz_runtime_tokio::shm_reader::ShmClientStorage>,
-    ) -> Result<Self, wz_runtime_tokio::shm_reader::TooManyShmProtocols> {
+        storage: Arc<wz_shm_host::shm_reader::ShmClientStorage>,
+    ) -> Result<Self, wz_shm_host::shm_reader::TooManyShmProtocols> {
         self.offer = self
             .offer
-            .with_shm_protocols(wz_runtime_tokio::shm_reader::advertised(&storage)?);
+            .with_shm_protocols(wz_shm_host::shm_reader::advertised(&storage)?);
         self.shm_clients = Some(crate::faces::ShmReader::Clients(storage));
         Ok(self)
     }
@@ -7157,11 +7157,11 @@ mod tests {
             let Some(session) = session.upgrade() else {
                 return;
             };
-            if let Ok(Some(row)) = wz_capi_port::SessionEngine::keep_query(&*session, row) {
+            if let Ok(Some(row)) = wz_capi_port::SessionApi::keep_query(&*session, row) {
                 *keeping.lock().unwrap() = Some(row);
             }
         });
-        wz_capi_port::SessionEngine::declare_entity_on_wire(
+        wz_capi_port::SessionApi::declare_entity_on_wire(
             &*state.shared,
             "demo/close/kept",
             wz_capi_port::WireKey::literal(),
@@ -7181,7 +7181,7 @@ mod tests {
         });
         let mut opts = wz_session_core::query_options::QueryOptions::get();
         opts.allowed_destination = wz_session_core::locality::Locality::Any;
-        let asked = wz_capi_port::SessionEngine::get(
+        let asked = wz_capi_port::SessionApi::get(
             &*state.shared,
             wz_capi_port::GetAsk {
                 keyexpr: "demo/close/kept",
@@ -7222,7 +7222,7 @@ mod tests {
         );
         closing.join().expect("the close returns");
         let row = kept.lock().unwrap().take().expect("the kept query");
-        wz_capi_port::SessionEngine::release_query(&*state.shared, row);
+        wz_capi_port::SessionApi::release_query(&*state.shared, row);
         assert_eq!(ends.load(Ordering::SeqCst), 1, "once");
     }
 
@@ -7262,7 +7262,7 @@ mod tests {
             });
             let mut opts = wz_session_core::query_options::QueryOptions::get();
             opts.allowed_destination = wz_session_core::locality::Locality::Any;
-            wz_capi_port::SessionEngine::get(
+            wz_capi_port::SessionApi::get(
                 &*state.shared,
                 wz_capi_port::GetAsk {
                     keyexpr: "demo/bound/kept",
@@ -7295,11 +7295,11 @@ mod tests {
             let Some(session) = session.upgrade() else {
                 return;
             };
-            if let Ok(Some(row)) = wz_capi_port::SessionEngine::keep_query(&*session, row) {
+            if let Ok(Some(row)) = wz_capi_port::SessionApi::keep_query(&*session, row) {
                 *keeping.lock().unwrap() = Some(row);
             }
         });
-        wz_capi_port::SessionEngine::declare_entity_on_wire(
+        wz_capi_port::SessionApi::declare_entity_on_wire(
             &*state.shared,
             "demo/bound/kept",
             wz_capi_port::WireKey::literal(),
@@ -7338,7 +7338,7 @@ mod tests {
         );
 
         let row = kept.lock().unwrap().take().expect("the kept query");
-        wz_capi_port::SessionEngine::release_query(&*state.shared, row);
+        wz_capi_port::SessionApi::release_query(&*state.shared, row);
         while first.load(Ordering::SeqCst) == 0 {
             assert!(Instant::now() < deadline, "the release ends the first get");
             std::thread::sleep(Duration::from_millis(1));
@@ -7366,7 +7366,7 @@ mod tests {
         let ask = |state: &SessionState| {
             let mut opts = wz_session_core::query_options::QueryOptions::get();
             opts.allowed_destination = wz_session_core::locality::Locality::Remote;
-            wz_capi_port::SessionEngine::get(
+            wz_capi_port::SessionApi::get(
                 &*state.shared,
                 wz_capi_port::GetAsk {
                     keyexpr: "demo/unbound",
@@ -7472,7 +7472,7 @@ mod tests {
         let (state, opts) = (&state, &opts);
         std::thread::scope(|scope| {
             let asking = scope.spawn(move || {
-                wz_capi_port::SessionEngine::get(
+                wz_capi_port::SessionApi::get(
                     &*state.shared,
                     wz_capi_port::GetAsk {
                         keyexpr: "demo/close/g",
@@ -7951,7 +7951,7 @@ mod multicast_face_tests {
                 let session = session
                     .upgrade()
                     .expect("the session outlives the calls of its queryables");
-                wz_capi_port::SessionEngine::answer_query(
+                wz_capi_port::SessionApi::answer_query(
                     &*session,
                     row,
                     query.keyexpr,
@@ -8035,7 +8035,7 @@ mod multicast_face_tests {
                 let b_task = join(&bus, 2, &b, GroupDeclarations::None, stop_rx, up_tx);
                 assert_eq!(up_rx.recv().await, Some(true), "the first face joined");
                 assert_eq!(up_rx.recv().await, Some(true), "the second face joined");
-                let _qbl = wz_capi_port::SessionEngine::declare_entity_on_wire(
+                let _qbl = wz_capi_port::SessionApi::declare_entity_on_wire(
                     &*b,
                     "demo/mc/q",
                     crate::faces::WireKey::literal(),

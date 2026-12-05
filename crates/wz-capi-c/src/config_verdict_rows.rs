@@ -240,7 +240,7 @@ unsafe fn validate_rows_into(
         // SAFETY: the caller's contract.
         match unsafe { node_config(config) } {
             Ok(node) => {
-                let schemes = for_this_build.then(wz_runtime_tokio::compiled_in_link_schemes);
+                let schemes = for_this_build.then(crate::session::link_schemes);
                 let findings = node
                     .validate_for_build(schemes)
                     .iter()
