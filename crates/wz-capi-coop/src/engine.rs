@@ -1955,15 +1955,6 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     /// The bound of the rows' link due words, lent with each word (`direct`'s `LinkTimers`).
     #[cfg(any(feature = "listen", feature = "group"))]
     link_timers: direct::LinkTimers,
-    /// The last mark an operation's hold of the faces was given (`direct`'s `next_mark`).
-    #[cfg(all(wz_face_places, any(not(wz_plans), all(test, feature = "std"))))]
-    hold_marks: core::sync::atomic::AtomicUsize,
-    /// How many times a face's link came up, counted under the session's lock as the life brings
-    /// it up (`direct`'s `bring_up`): an operation's hold reads it before it walks the faces and
-    /// again under the session's lock, and walks them again when a face came up between
-    /// (`direct`'s `hold_faces`).
-    #[cfg(wz_face_places)]
-    faces_brought_up: AtomicU64,
     /// The word of the thread that keeps the faces' send places across its calls (`direct`'s
     /// `keep_transmit`), `0` while none does: claimed before a place is tried, so two takes
     /// never interleave.
@@ -2478,18 +2469,6 @@ pub(crate) struct Takes {
     /// lock (`direct`, `CoopEngine::pass_on_kept`).
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     pub(crate) kept_waits: core::sync::atomic::AtomicUsize,
-    /// The faces' send places an operation's hold tried (`direct`, `CoopEngine::hold_faces`).
-    #[cfg(all(feature = "std", wz_face_places))]
-    pub(crate) place_keeps: core::sync::atomic::AtomicUsize,
-    /// The walks of the faces an operation's hold made again, a face having come up between its
-    /// walk and its take of the session's lock (`direct`, `CoopEngine::hold_faces`).
-    #[cfg(all(feature = "std", wz_face_places))]
-    pub(crate) faces_walked_again: core::sync::atomic::AtomicUsize,
-    /// What a test runs once, on the operation's thread, after an operation's hold walked the
-    /// faces and before it takes the session's lock: where a face that comes up falls between the
-    /// two (`direct`, `CoopEngine::hold_faces`).
-    #[cfg(all(feature = "std", wz_face_places))]
-    pub(crate) after_faces_walked: AfterBringUp,
     /// The waits a pass of the pump gathered under the session's lock (`direct`,
     /// `CoopEngine::pump_wait`).
     pub(crate) pass_gathers: core::sync::atomic::AtomicUsize,
@@ -2749,20 +2728,6 @@ impl Takes {
     fn brought_up(&self) {
         let hook = self
             .after_bring_up
-            .lock()
-            .ok()
-            .and_then(|mut hook| hook.take());
-        if let Some(hook) = hook {
-            hook();
-        }
-    }
-
-    /// Run, once, what a test set to run after an operation's hold walked the faces
-    /// (`after_faces_walked`), taken out before it runs, as [`Self::brought_up`] does.
-    #[cfg(all(feature = "std", wz_face_places))]
-    fn faces_walked(&self) {
-        let hook = self
-            .after_faces_walked
             .lock()
             .ok()
             .and_then(|mut hook| hook.take());
@@ -5841,14 +5806,13 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> HeldLink<C> for L {
 /// The link a face of a session over `L` holds (`HeldLink`).
 type FaceLink<C, L> = <L as HeldLink<C>>::Wire;
 
-/// A lend of a face's link that found it held. Never so where the read steps the faces itself and
-/// the caller holds what an operation holds: the place of every face that is up before the
-/// session's lock, the faces walked again when one came up between its walk and its take of the
-/// lock (`CoopEngine::live_on_link`), and no face comes up while it holds the lock, so it sends on
-/// no face it tries; where the faces share the session's lock as their one place
-/// (`wz_one_send_place`), it tries every face's place on the one thread of the form, which holds
-/// none of them while it holds the session. A debug build of either fails on it; a release build
-/// owes the send's debt, as any other form does. The take that decides a publish holds no face's
+/// A lend of a face's link that found it held. Never so where the caller holds what an operation
+/// holds and the build writes no plan (`CoopEngine::live_on_link`): the dial role's place where it
+/// is the only face, or, on the one thread of a build that takes more faces, the session's lock
+/// alone, under which it tries each face's place as it sends to it, whether the faces share that
+/// lock as their one place (`wz_one_send_place`) or each keeps its own, and that thread holds none
+/// of them while it holds the session. A debug build fails on it; a release build owes the send's
+/// debt, as any other form does. The take that decides a publish holds no face's
 /// place, so a publish's leg or an operation that waits for the lock may hold the one it tries: it
 /// reads a held place as a link not lent ([`send_through`]). A question that take asks of the
 /// faces' links is no send and may find one held as well (`ask_through`).
@@ -10732,13 +10696,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             addr_of_mut!((*at).timers).write(direct::RowsTimers::new());
             #[cfg(any(feature = "listen", feature = "group"))]
             addr_of_mut!((*at).link_timers).write(direct::LinkTimers::new());
-            #[cfg(all(wz_face_places, any(not(wz_plans), all(test, feature = "std"))))]
-            addr_of_mut!((*at).hold_marks).write(core::sync::atomic::AtomicUsize::new(0));
             #[cfg(wz_face_places)]
-            {
-                addr_of_mut!((*at).faces_brought_up).write(AtomicU64::new(0));
-                addr_of_mut!((*at).put_takes).write(AtomicU64::new(0));
-            }
+            addr_of_mut!((*at).put_takes).write(AtomicU64::new(0));
             #[cfg(wz_transmit_hold)]
             addr_of_mut!((*at).transmit_holder).write(core::sync::atomic::AtomicUsize::new(0));
             #[cfg(all(
@@ -10841,10 +10800,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     timers: _,
                 #[cfg(any(feature = "listen", feature = "group"))]
                     link_timers: _,
-                #[cfg(all(wz_face_places, any(not(wz_plans), all(test, feature = "std"))))]
-                    hold_marks: _,
-                #[cfg(wz_face_places)]
-                    faces_brought_up: _,
                 #[cfg(wz_face_places)]
                     put_takes: _,
                 #[cfg(wz_transmit_hold)]
@@ -14655,7 +14610,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// link ([`lends_no_link`]); `None` once the session is closed.
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn hold_lends_no_link(&self) -> Option<bool> {
-        self.live_on_link(|_, tx| lends_no_link(tx))
+        self.as_an_operation(|_, tx| lends_no_link(tx))
     }
 
     /// The row of the liveliness subscriber the wire numbers `id`, for a test whose callback

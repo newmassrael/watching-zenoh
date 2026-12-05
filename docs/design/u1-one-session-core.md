@@ -302,6 +302,17 @@ faces it is owed by, written by the get rows' lane): the K2 relation chained by 
   of their decisions. A writer with several faces writes whichever of its faces is at its turn and
   comes back to the others, so no face of one operation waits on another face's earlier writer. This
   is an order among writers of one face, not a send owed for another holder to make.
+- One form of the writes for each form of the locks (`wz_plans` in `crates/wz-capi-coop/build.rs`,
+  owner's ruling of 2026-12-05). The plan is built where a writer can stand behind the session's
+  lock: `threads`, with each face's place a lock of its own. Where none can, an operation writes
+  each face's leg under the session's lock, by a try of that face's own place, one face at a time,
+  no place held across faces (`Held::Each`, `CoopEngine::live_on_link`): a build of one thread with
+  `face-send-places` has no one behind the lock, so a plan buys nothing there and would cost its
+  room (`PLAN_SLOTS` plans of `PLAN_ENTRIES` entries and twice the key limit of text) in every
+  session of an image without a heap. Without `face-send-places` the session's lock is the one
+  place (`wz_one_send_place`), and the one-lock form writes under that lock. The hold of every
+  face's place across an operation (`hold_faces`, `FacesMark`, `FacesHeld`, `KeptSend`,
+  `Held::Every`) is gone from every form.
 
 Tests:
 - (a) Two program threads reading a session of two links: each record is handed out once, in its

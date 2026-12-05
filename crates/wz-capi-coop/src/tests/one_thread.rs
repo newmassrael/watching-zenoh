@@ -357,6 +357,40 @@ mod listen {
         });
     }
 
+    /// An operation of a listener of one thread holds no face's send place across its sends,
+    /// whether the faces share the session's lock as their one place or each keeps its own
+    /// (`face-send-places`): inside it, each face of the two clients it took is reached by a try
+    /// of that face's own place, which finds the place free. CONTROL: the listener holds both
+    /// faces. Turned red by an operation that takes the faces' places before the session's lock
+    /// (`CoopEngine::live_on_link` holding every face), which a send then reaches through a held
+    /// wire and a try finds held. Twin of
+    /// `listen::an_operation_holds_no_face_place_and_tries_each_as_it_sends`.
+    #[test]
+    fn an_operation_of_a_listener_of_one_thread_holds_no_face_place() {
+        let (listener, endpoint) = listening(0xa1, |_| {});
+        let _first = client(&endpoint, 0xc1);
+        let _second = client(&endpoint, 0xc2);
+        eventually("the listener to hold both faces", || {
+            faces_up(&listener) == 2
+        });
+        let (reached, held) = listener.call(|engine| {
+            (
+                engine.faces_reached_by_an_operation(),
+                engine.places_held_by_an_operation(),
+            )
+        });
+        assert_eq!(
+            reached,
+            (0, 2),
+            "each face is reached by a try of its own place, through no held wire"
+        );
+        assert_eq!(
+            held,
+            (0, 2),
+            "each face whose place holds a link is free inside the operation"
+        );
+    }
+
     /// A node of one thread dialled twice by one peer of one thread holds the first link and
     /// refuses the second: each end holds one face, and keeps it, and the link carries a put. Twin
     /// of `one_face::a_second_dial_to_a_node_the_session_holds_is_refused`. The refusal is the
