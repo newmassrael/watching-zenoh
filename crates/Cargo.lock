@@ -4497,8 +4497,12 @@ version = "0.1.0"
 dependencies = [
  "foldhash 0.1.5",
  "hashbrown 0.15.5",
+ "sce-forge-runtime",
  "siphasher",
+ "wz-access-control",
  "wz-admin",
+ "wz-codecs",
+ "wz-open-plan",
  "wz-routing-graph",
  "wz-session-core",
 ]

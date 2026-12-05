@@ -10,10 +10,14 @@
 //! tables come with `routing-peer` and need an allocator: their maps hash a key a remote chooses
 //! under keys the router holds and a key this node assigns with a fixed hasher ([`hash`]), and the
 //! caller tells them the time as a reading of its own monotonic clock ([`tick`]).
+//!
+//! The interceptors a router runs at its faces' boundary come with `interceptors`: the chain a
+//! message passes only when every enforcer admits it, each enforcer with its own `access-*`
+//! feature, read through a context the engine answers for each face, the time included.
 
 #![cfg_attr(not(test), no_std)]
 
-#[cfg(feature = "routing-peer")]
+#[cfg(any(feature = "routing-peer", feature = "interceptors"))]
 extern crate alloc;
 
 pub mod face;
@@ -72,3 +76,7 @@ pub mod linkstate_pending;
 // and the sweep that answers the client when an upstream stays silent.
 #[cfg(feature = "routing-peer")]
 pub mod interest_broker;
+
+// The interceptor chain, its contexts and its enforcers, which no engine owns.
+#[cfg(feature = "interceptors")]
+pub mod interceptor;

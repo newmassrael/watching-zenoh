@@ -54,7 +54,7 @@
 //! atom's last recorded residual and are now real
 //! ([`link_protocols`](LowPassRule::link_protocols) /
 //! [`interfaces`](LowPassRule::interfaces)), resolved once at link open by
-//! [`crate::link_interfaces`] and matched through the shared
+//! the tokio runtime's `link_interfaces` and matched through the shared
 //! [`LinkSubject`] predicates the downsampler
 //! and the ACL rule use — one policy, three interceptors, so they cannot drift.
 //! The three ways this is deliberately better than upstream (no process-lifetime
@@ -75,6 +75,8 @@
 //! - **Per-flow drop STATS** (zenoh `:417-428`, behind zenoh's `stats` feature).
 //!   wz witnesses drops with the flow-agnostic
 //!   `RouterForwarder::interceptor_dropped` counter.
+
+use alloc::vec::Vec;
 
 use wz_session_core::judged::{DataArm, JudgedFacts, JudgedKind, ReplyArm, RequestArm};
 use wz_session_core::keyexpr_match::keyexpr_includes;

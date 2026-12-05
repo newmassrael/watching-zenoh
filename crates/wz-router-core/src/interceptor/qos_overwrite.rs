@@ -41,6 +41,9 @@
 //! `new_peer_multicast` answer none), and neither does this: a group's traffic is not rewritten
 //! whatever `govern_multicast` says.
 
+use alloc::string::String;
+use alloc::vec::Vec;
+
 use sce_forge_runtime::codec::CodecError;
 use wz_session_core::declare_ext_qos::{set_push_qos, set_request_qos};
 use wz_session_core::judged::{DataArm, JudgedFacts, JudgedKind, RequestArm};

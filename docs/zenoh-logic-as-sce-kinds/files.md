@@ -618,6 +618,12 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-router-core/src/counter.rs` | S5 | |
 | `crates/wz-router-core/src/face.rs` | S4 | |
 | `crates/wz-router-core/src/future_interest.rs` | S4 | |
+| `crates/wz-router-core/src/interceptor/access_control.rs` | S4 | |
+| `crates/wz-router-core/src/interceptor/downsampling.rs` | S4 | |
+| `crates/wz-router-core/src/interceptor/keyexpr.rs` | S4 | |
+| `crates/wz-router-core/src/interceptor/low_pass.rs` | S4 | |
+| `crates/wz-router-core/src/interceptor/mod.rs` | S4 | |
+| `crates/wz-router-core/src/interceptor/qos_overwrite.rs` | S4 | |
 | `crates/wz-router-core/src/interest_broker.rs` | S4 | |
 | `crates/wz-router-core/src/keyexpr_index.rs` | S4 | |
 | `crates/wz-router-core/src/lib.rs` | S4 | |
@@ -748,13 +754,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-tokio/src/frame_arena.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/gossip_plane.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/group.rs` | S4 | |
-| `crates/wz-runtime-tokio/src/interceptor/access_control.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/interceptor/document.rs` | S4 | |
-| `crates/wz-runtime-tokio/src/interceptor/downsampling.rs` | S4 | |
-| `crates/wz-runtime-tokio/src/interceptor/keyexpr.rs` | S4 | |
-| `crates/wz-runtime-tokio/src/interceptor/low_pass.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/interceptor/mod.rs` | S4 | |
-| `crates/wz-runtime-tokio/src/interceptor/qos_overwrite.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/keepalive_pacer.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/lib.rs` | S4, S5, S10, S12 | |
 | `crates/wz-runtime-tokio/src/lifecycle_seal.rs` | S4 | |

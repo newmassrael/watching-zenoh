@@ -55,7 +55,7 @@
 //! link protocol of the face a message arrived on
 //! ([`link_protocols`](DownsamplingRule::link_protocols) /
 //! [`interfaces`](DownsamplingRule::interfaces)), resolved once at link open by
-//! [`crate::link_interfaces`]. Three things are deliberately BETTER than upstream,
+//! the tokio runtime's `link_interfaces`. Three things are deliberately BETTER than upstream,
 //! and each is a divergence rather than a port:
 //!
 //! 1. zenoh caches the host's interface table in a process-lifetime
@@ -94,6 +94,7 @@
 //! multicast ingress path (`route_mcast_ingress`) never reaches `admit`. The two
 //! agree, so this is not a gap.
 
+use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
 

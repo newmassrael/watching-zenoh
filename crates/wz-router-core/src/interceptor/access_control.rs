@@ -22,6 +22,8 @@
 //! explicitly-unfiltered arms. Because the per-kind dispatch is a `match`,
 //! adding an action is a new arm, not a new check site.
 
+use alloc::boxed::Box;
+use alloc::string::String;
 use core::any::Any;
 
 use wz_access_control::{AclFlow, AclMessage, AclPolicy, Permission};

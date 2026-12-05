@@ -5,13 +5,13 @@
 //!
 //! The compile is `wz_open_plan::policy_statement`'s, which reads the document with no engine:
 //! this module re-exports its rule compilers at the paths the runtime's config has always called
-//! them by, and builds this runtime's [`InterceptorConfig`] from a node's whole document through
-//! the statement, so the two consumers of the compile cannot compile the same key two ways:
+//! them by, and builds an [`InterceptorConfig`] from a node's whole document through the
+//! statement, so the two consumers of the compile cannot compile the same key two ways:
 //!
 //!   * `WzConfig::apply_one_key`, which compiles a key at a time for the router and the admin
 //!     write plane, and
-//!   * [`InterceptorConfig::from_node_config`], which compiles a node's whole document for a
-//!     session that is not a router.
+//!   * [`config_of`], which compiles a node's whole document for a session that is not a
+//!     router.
 
 #[cfg(feature = "access-downsampling")]
 pub use wz_open_plan::policy_statement::downsampling_rules;
@@ -31,13 +31,12 @@ use wz_open_plan::policy_statement::PolicyStatement;
 use super::InterceptorConfig;
 use crate::zenoh_config::ZenohNodeConfig;
 
-impl InterceptorConfig {
-    /// The interceptors a node's whole document asks for, or an error naming the key that could
-    /// not be compiled. An empty config (no key stated, or `access_control` disabled) is the
-    /// answer for a node that wants none: [`InterceptorConfig::is_inert`] says so.
-    pub fn from_node_config(node: &ZenohNodeConfig) -> Result<Self, InterceptorCompileError> {
-        PolicyStatement::from_node_config(node).map(|statement| Self::from_statement(&statement))
-    }
+/// The interceptors a node's whole document asks for, or an error naming the key that could not
+/// be compiled. An empty config (no key stated, or `access_control` disabled) is the answer for a
+/// node that wants none: [`InterceptorConfig::is_inert`] says so.
+pub fn config_of(node: &ZenohNodeConfig) -> Result<InterceptorConfig, InterceptorCompileError> {
+    PolicyStatement::from_node_config(node)
+        .map(|statement| InterceptorConfig::from_statement(&statement))
 }
 
 #[cfg(test)]
@@ -52,7 +51,7 @@ mod tests {
 
     #[test]
     fn a_document_that_states_no_interceptor_is_inert() {
-        let config = InterceptorConfig::from_node_config(&node(r#"{ mode: "peer" }"#)).unwrap();
+        let config = config_of(&node(r#"{ mode: "peer" }"#)).unwrap();
         assert!(config.is_inert());
     }
 
@@ -61,7 +60,7 @@ mod tests {
     #[cfg(feature = "access-quota")]
     #[test]
     fn a_stated_size_cap_reaches_the_config_and_nothing_else_does() {
-        let config = InterceptorConfig::from_node_config(&node(
+        let config = config_of(&node(
             r#"{ low_pass_filter: [ { messages: ["put"], key_exprs: ["demo/**"],
                                       size_limit: 8192 } ] }"#,
         ))
@@ -80,7 +79,7 @@ mod tests {
     #[cfg(feature = "access-acl")]
     #[test]
     fn a_stated_access_control_becomes_the_config_policy() {
-        let config = InterceptorConfig::from_node_config(&node(
+        let config = config_of(&node(
             r#"{ access_control: { enabled: true, default_permission: "deny" } }"#,
         ))
         .unwrap();
@@ -91,7 +90,7 @@ mod tests {
     #[cfg(feature = "access-acl")]
     #[test]
     fn a_refused_access_control_is_the_config_refusal() {
-        let refused = InterceptorConfig::from_node_config(&node(
+        let refused = config_of(&node(
             r#"{ access_control: { enabled: true,
                  rules: [ { id: "r1", key_exprs: ["x"], messages: ["put"],
                             permission: "deny" } ],
@@ -105,7 +104,7 @@ mod tests {
     #[cfg(feature = "access-acl-multicast")]
     #[test]
     fn a_statement_governs_no_multicast_group() {
-        let config = InterceptorConfig::from_node_config(&node(
+        let config = config_of(&node(
             r#"{ access_control: { enabled: true, default_permission: "deny" } }"#,
         ))
         .unwrap();
