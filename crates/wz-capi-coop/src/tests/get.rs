@@ -985,11 +985,12 @@ fn a_get_ends_with_its_link_where_the_session_dials_again() {
     });
 }
 
-/// A get cancelled before its deadline bounds a read's wait no longer, with no step between: the
-/// index of the gets' deadlines reads the table its earliest key names when a read asks, so the
-/// end it was not told of is read then. The CONTROL is the wait while the sooner get is open,
-/// which its deadline bounds. Turned red by a wait read off a bound that an end does not raise
-/// (the read wakes at a deadline no get holds), or by a root answered without its table read.
+/// A get cancelled before its deadline bounds a read's wait no longer once that deadline passes:
+/// the gets' due time is a lower bound an end leaves where it was, so the read may wake once at the
+/// deadline no get holds, and the sweep that wake runs finds no get expired and settles the due
+/// time on the later get. The CONTROL is the wait while the sooner get is open, which its deadline
+/// bounds. Turned red by a sweep whose miss settles nothing (the wait stays at the passed
+/// deadline), or by an end that drops the due time below the later get's (the read waits past it).
 #[test]
 fn a_get_cancelled_before_its_deadline_bounds_the_wait_no_longer() {
     each_seed(|seed| {
@@ -1011,11 +1012,22 @@ fn a_get_cancelled_before_its_deadline_bounds_the_wait_no_longer() {
         );
         token.cancel();
         assert!(ended(&leg), "cancel returns once the leg is over");
+        let early = engine
+            .get_wait_ms()
+            .expect("the later get still bounds a read's wait");
+        assert!(
+            early <= 4_001,
+            "the wait left is past the later get's deadline: {early} ms"
+        );
+        sim.advance_ms(200);
+        for _ in 0..8 {
+            let _ = SessionDrive::read(&*engine, false);
+        }
         let left = engine
             .get_wait_ms()
             .expect("the later get still bounds a read's wait");
         assert!(
-            left > 1_000 && left <= 4_001,
+            left > 1_000 && left <= 3_801,
             "the cancelled get's deadline still bounds the wait: {left} ms"
         );
         assert!(!ended(&later_leg), "the later get is open");

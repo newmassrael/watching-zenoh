@@ -1877,8 +1877,14 @@ fn a_get_is_found_by_its_request_and_ended_by_its_last_leg_or_its_deadline() {
     );
     assert_eq!(
         tables.next_get_deadline(),
+        Some(50),
+        "a get that stopped standing leaves the due time a lower bound"
+    );
+    assert_eq!(tables.next_expired_get(60, &mut 0), None);
+    assert_eq!(
+        tables.next_get_deadline(),
         Some(100),
-        "the due time moves past a get that stopped standing"
+        "the walk that finds the due passed moves it past the get that stopped standing"
     );
     assert_eq!(
         tables.next_expired_get(200, &mut 0),
@@ -1887,6 +1893,7 @@ fn a_get_is_found_by_its_request_and_ended_by_its_last_leg_or_its_deadline() {
     );
     assert_eq!(tables.end_leg(first.handle), Some(LegEnded::Owed(1)));
     assert_eq!(tables.end_leg(first.handle), Some(LegEnded::Over));
+    assert_eq!(tables.next_expired_get(200, &mut 0), None);
     assert_eq!(tables.next_get_deadline(), None, "no get stands");
     assert_eq!(
         tables.end_leg(first.handle),
@@ -1960,6 +1967,55 @@ fn a_get_its_deadline_ended_is_handed_a_timeout_reply_only_when_told_by_reply() 
         tables.timeout_reply_of(answered.handle).is_none(),
         "a get its answer ended is handed none"
     );
+}
+
+/// Retiring the earliest get never loses the next one's due: the due it leaves is a lower bound,
+/// at or before the next get's deadline, and the walk that finds it passed with no get expired
+/// moves it to that deadline. The CONTROL is the due before the retirement. Turned red by a miss
+/// that settles nothing (the due stays at the retired get's) or by a retirement that drops the
+/// due (none is left for the standing get).
+#[test]
+fn retiring_the_earliest_get_never_loses_the_next_due() {
+    let mut tables = Tables::new();
+    let mut begin = |deadline, callback| {
+        tables
+            .begin_get(
+                PendingGetAsk {
+                    kind: GetKind::Query,
+                    accept: ReplyAcceptance::Any,
+                    mode: ConsolidationMode::None,
+                    legs: 1,
+                    deadline,
+                    told: DeadlineTold::Reply,
+                },
+                callback,
+            )
+            .unwrap()
+            .handle
+    };
+    let earliest = begin(50, 1);
+    let next = begin(100, 2);
+    assert_eq!(
+        tables.next_get_deadline(),
+        Some(50),
+        "CONTROL: the earliest get is due"
+    );
+    assert!(tables.retire_get(earliest).is_some());
+    assert!(
+        tables.next_get_deadline().is_some_and(|due| due <= 100),
+        "the due left is never past the standing get's deadline"
+    );
+    assert_eq!(
+        tables.next_expired_get(60, &mut 0),
+        None,
+        "no get is expired at 60"
+    );
+    assert_eq!(
+        tables.next_get_deadline(),
+        Some(100),
+        "the miss settles the due on the standing get"
+    );
+    assert_eq!(tables.next_expired_get(100, &mut 0), Some(next));
 }
 
 /// A get issued a leg at a time counts each leg its asker adds beside its own, and ends answered
