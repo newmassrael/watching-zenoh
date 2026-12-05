@@ -11,7 +11,8 @@ use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 use core::net::Ipv4Addr;
 
-use wz_session_core::link::{LinkEndsText, LinkSendOutcome};
+use wz_session_core::link::{LinkDropCause, LinkEndsText, LinkRoom, LinkSendOutcome, RoomWait};
+use wz_session_core::locator::QuicStreamChoice;
 use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
 
@@ -25,6 +26,13 @@ type Queue = Rc<RefCell<VecDeque<u8>>>;
 /// Every frame one end wrote, with the priority it was written at.
 type Lanes = Rc<RefCell<Vec<(Priority, Vec<u8>)>>>;
 
+/// Every frame one end sent apart from its streams.
+type Apart = Rc<RefCell<Vec<Vec<u8>>>>;
+
+/// The batch size of the datagram companion a connection of the test carries when its dial asked
+/// for one (`mixed_rel=1`).
+const APART_MTU: usize = 8;
+
 /// A connection of the test: what it reads, what its peer reads, the frames it wrote, and how many
 /// looks its handshake takes before it is done or refused.
 struct TestConnection {
@@ -35,6 +43,12 @@ struct TestConnection {
     refused: bool,
     local: SocketAddr,
     peer: SocketAddr,
+    /// The companion's batch size, when the connection carries one.
+    apart: Option<usize>,
+    sent_apart: Apart,
+    /// Whether the stream takes nothing now, and whether a send apart fails.
+    full: Rc<Cell<bool>>,
+    apart_fails: Rc<Cell<bool>>,
 }
 
 impl StreamSocket for TestConnection {
@@ -54,9 +68,31 @@ impl StreamSocket for TestConnection {
     }
 
     fn write_lane(&self, bytes: &[u8], lane: Priority) -> Result<usize, ()> {
+        if self.full.get() {
+            return Ok(0);
+        }
         self.outbound.borrow_mut().extend(bytes.iter().copied());
         self.written.borrow_mut().push((lane, bytes.to_vec()));
         Ok(bytes.len())
+    }
+
+    fn apart_mtu(&self) -> Option<usize> {
+        self.apart
+    }
+
+    fn send_apart(&self, frame: &[u8]) -> Result<bool, ()> {
+        if self.apart_fails.get() {
+            return Err(());
+        }
+        if frame.len() > APART_MTU {
+            return Ok(false);
+        }
+        self.sent_apart.borrow_mut().push(frame.to_vec());
+        Ok(true)
+    }
+
+    fn ms_since_apart(&self) -> Option<u64> {
+        (!self.sent_apart.borrow().is_empty()).then_some(0)
     }
 
     fn wait_readable(&self, _timeout_ms: c_int) {}
@@ -99,6 +135,9 @@ struct Host {
     dialled: RefCell<Vec<(QuicStreams, String)>>,
     listened: RefCell<Vec<QuicStreams>>,
     written: Lanes,
+    sent_apart: Apart,
+    full: Rc<Cell<bool>>,
+    apart_fails: Rc<Cell<bool>>,
     refuse: Cell<bool>,
 }
 
@@ -151,6 +190,7 @@ impl QuicOpen for TestOpen {
         );
         let (to_listener, to_dialler) = (Queue::default(), Queue::default());
         let refused = self.0.refuse.get();
+        let apart = (streams.mixed_rel == QuicStreamChoice::Enabled).then_some(APART_MTU);
         if !refused {
             accepting.borrow_mut().push_back(TestConnection {
                 inbound: Rc::clone(&to_listener),
@@ -160,6 +200,10 @@ impl QuicOpen for TestOpen {
                 refused: false,
                 local: at,
                 peer: DIALLER,
+                apart,
+                sent_apart: Apart::default(),
+                full: Rc::default(),
+                apart_fails: Rc::default(),
             });
         }
         Ok(TestConnection {
@@ -170,6 +214,10 @@ impl QuicOpen for TestOpen {
             refused,
             local: DIALLER,
             peer: at,
+            apart,
+            sent_apart: Rc::clone(&self.0.sent_apart),
+            full: Rc::clone(&self.0.full),
+            apart_fails: Rc::clone(&self.0.apart_fails),
         })
     }
 
@@ -329,46 +377,194 @@ fn a_dial_whose_handshake_fails_is_refused() {
     ));
 }
 
-/// The streams a locator states reach the host as this engine carries them: `multistream` as
-/// written, `mixed_rel=auto` as off, and `mixed_rel=1` refused before the host is asked; the dial
-/// hands the host the endpoint it reaches, which names the server it checks. Turned red by a
-/// datagram companion offered that no link carries, or a dial that drops its endpoint.
+/// The streams a locator states reach the host as written, the datagram companion among them, and
+/// the dial hands the host the endpoint it reaches, which names the server it checks. Turned red by
+/// a link that narrows the protocols a locator offers, or a dial that drops its endpoint.
 #[test]
-fn a_locator_s_streams_are_narrowed_to_those_the_link_carries() {
+fn a_locator_s_streams_reach_the_host_as_written() {
     let open = TestOpen::default();
     let links = links(&open);
-    let auto = QuicStreams {
+    let asked = QuicStreams {
         multistream: QuicStreamChoice::Enabled,
         mixed_rel: QuicStreamChoice::Auto,
     };
-    let carried = QuicStreams {
-        multistream: QuicStreamChoice::Enabled,
-        mixed_rel: QuicStreamChoice::Disabled,
-    };
-    let listener = links.open_listener(quic(auto)).expect("a listener");
-    assert_eq!(listener.local(), quic(carried));
+    let listener = links.open_listener(quic(asked)).expect("a listener");
+    assert_eq!(listener.local(), quic(asked));
     let _dial = links
-        .begin_initiator_for(quic(auto), DialPeer::of("quic/host.example:7447"))
+        .begin_initiator_for(quic(asked), DialPeer::of("quic/host.example:7447"))
         .expect("a dial");
-    assert_eq!(open.0.listened.borrow().as_slice(), [carried]);
-    assert_eq!(
-        open.0.dialled.borrow().as_slice(),
-        [(carried, String::from("quic/host.example:7447"))]
-    );
     let required = QuicStreams {
         multistream: QuicStreamChoice::Auto,
         mixed_rel: QuicStreamChoice::Enabled,
     };
-    assert!(matches!(
-        links.begin_initiator(quic(required)),
-        Err(LinkOpenError::Unsupported)
-    ));
-    assert!(matches!(
-        links.open_listener(quic(required)),
-        Err(LinkOpenError::Unsupported)
-    ));
-    assert_eq!(open.0.dialled.borrow().len(), 1, "the host was not asked");
-    assert_eq!(open.0.listened.borrow().len(), 1, "the host was not asked");
+    let _required = links.begin_initiator(quic(required)).expect("a dial");
+    assert_eq!(open.0.listened.borrow().as_slice(), [asked]);
+    assert_eq!(
+        open.0.dialled.borrow().as_slice(),
+        [
+            (asked, String::from("quic/host.example:7447")),
+            (required, String::new()),
+        ]
+    );
+}
+
+/// Send `frame` over `link` from a slot it lends, at `lane` and of `class`.
+fn send_frame(
+    link: &OpenedLink<OwnedHeapLink>,
+    lane: Priority,
+    class: Reliability,
+    frame: &[u8],
+) -> LinkSendOutcome {
+    let grant = link
+        .sink()
+        .tx_slot_acquire(frame.len(), lane)
+        .expect("a slot");
+    let (base, capacity) = link.sink().tx_slot_storage(grant.slot);
+    assert!(capacity >= grant.headroom + frame.len());
+    // SAFETY: the slot was granted to this test alone and is `capacity` bytes long.
+    let slot = unsafe { core::slice::from_raw_parts_mut(base, capacity) };
+    slot[grant.headroom..grant.headroom + frame.len()].copy_from_slice(frame);
+    link.sink()
+        .tx_slot_send(grant.slot, grant.headroom, frame.len(), class, lane)
+}
+
+/// The dialled end of a link whose locator states `mixed_rel`, over two slots of 64 bytes.
+fn dialled_with(open: &TestOpen, mixed_rel: QuicStreamChoice) -> OpenedLink<OwnedHeapLink> {
+    let streams = QuicStreams {
+        multistream: QuicStreamChoice::Auto,
+        mixed_rel,
+    };
+    let links = links(open).with_tx_buffers(2, 64);
+    let _listener = links.open_listener(quic(streams)).expect("a listener");
+    links
+        .open_initiator(quic(streams))
+        .expect("the dial waited out")
+}
+
+/// On a connection that carries the datagram companion, a best-effort frame leaves apart, whole and
+/// with no length before it, and a reliable one on the streams behind its length; the link reports
+/// the companion's bound, its bare batches and its last word for the best-effort class alone, and a
+/// frame longer than the connection carries apart is lost while the link goes on. Turned red by a
+/// best-effort frame written on the streams, a companion batch sized or prefixed as a stream's, or
+/// a class the link reports apart that it writes on the streams.
+#[test]
+fn a_best_effort_frame_leaves_apart_on_a_connection_that_carries_it() {
+    let open = TestOpen::default();
+    let dialled = dialled_with(&open, QuicStreamChoice::Enabled);
+    let sink = dialled.sink();
+    assert!(sink.carries_apart(Reliability::BestEffort));
+    assert!(!sink.carries_apart(Reliability::Reliable));
+    assert_eq!(sink.link_mtu_for(Reliability::BestEffort), APART_MTU);
+    assert_eq!(sink.link_mtu_for(Reliability::Reliable), sink.link_mtu());
+    assert!(!sink.batch_length_prefixed_for(Reliability::BestEffort));
+    assert!(sink.batch_length_prefixed_for(Reliability::Reliable));
+    assert_eq!(sink.ms_since_wire_write_for(Reliability::BestEffort), None);
+    assert_eq!(
+        send_frame(&dialled, Priority::Data, Reliability::BestEffort, b"be"),
+        LinkSendOutcome::Sent
+    );
+    assert_eq!(
+        send_frame(&dialled, Priority::Data, Reliability::Reliable, b"rel"),
+        LinkSendOutcome::Sent
+    );
+    assert_eq!(open.0.sent_apart.borrow().as_slice(), [b"be".to_vec()]);
+    let written = open.0.written.borrow().clone();
+    assert_eq!(written, [(Priority::Data, b"\x03\x00rel".to_vec())]);
+    assert_eq!(
+        sink.ms_since_wire_write_for(Reliability::BestEffort),
+        Some(0)
+    );
+    assert_eq!(sink.ms_since_wire_write_for(Reliability::Reliable), None);
+    assert_eq!(
+        send_frame(
+            &dialled,
+            Priority::Data,
+            Reliability::BestEffort,
+            b"too long"
+        ),
+        LinkSendOutcome::Sent,
+        "as long as the companion's bound"
+    );
+    assert_eq!(
+        send_frame(
+            &dialled,
+            Priority::Data,
+            Reliability::BestEffort,
+            b"too long!"
+        ),
+        LinkSendOutcome::Dropped(LinkDropCause::Oversize)
+    );
+    assert_eq!(
+        send_frame(&dialled, Priority::Data, Reliability::Reliable, b"on"),
+        LinkSendOutcome::Sent
+    );
+}
+
+/// A connection without the companion carries both classes on its streams, each behind its
+/// length, and the link reports no class apart. Turned red by a link that sends a best-effort frame
+/// apart on a connection that agreed on no companion.
+#[test]
+fn a_connection_without_the_companion_carries_both_classes_on_its_streams() {
+    let open = TestOpen::default();
+    let dialled = dialled_with(&open, QuicStreamChoice::Disabled);
+    let sink = dialled.sink();
+    for class in [Reliability::BestEffort, Reliability::Reliable] {
+        assert!(!sink.carries_apart(class));
+        assert_eq!(sink.link_mtu_for(class), sink.link_mtu());
+        assert!(sink.batch_length_prefixed_for(class));
+    }
+    assert_eq!(
+        send_frame(&dialled, Priority::Data, Reliability::BestEffort, b"be"),
+        LinkSendOutcome::Sent
+    );
+    assert!(open.0.sent_apart.borrow().is_empty());
+    assert_eq!(
+        open.0.written.borrow().as_slice(),
+        [(Priority::Data, b"\x02\x00be".to_vec())]
+    );
+}
+
+/// A best-effort frame carried apart finds room while the streams owe a frame they did not take,
+/// and a droppable frame of the streams does not. Turned red by a companion frame held behind the
+/// streams' debt, or a streams' frame that overtakes it.
+#[test]
+fn a_frame_carried_apart_finds_room_behind_the_streams_debt() {
+    let open = TestOpen::default();
+    let dialled = dialled_with(&open, QuicStreamChoice::Enabled);
+    let sink = dialled.sink();
+    open.0.full.set(true);
+    assert_eq!(
+        send_frame(&dialled, Priority::Data, Reliability::Reliable, b"owed"),
+        LinkSendOutcome::Sent
+    );
+    assert!(open.0.written.borrow().is_empty(), "the stream took none");
+    let wait = RoomWait::Drop { wait_us: 0 };
+    let apart = sink.wait_for_room_for(Reliability::BestEffort, Priority::Data, wait);
+    assert!(matches!(apart.room, LinkRoom::Free));
+    let streams = sink.wait_for_room_for(Reliability::Reliable, Priority::Data, wait);
+    assert!(matches!(streams.room, LinkRoom::Congested));
+    let (room, grant) = sink.wait_for_room_lent(Reliability::BestEffort, Priority::Data, wait);
+    assert!(matches!(room.room, LinkRoom::Free));
+    let grant = grant.expect("the slot the frame apart is written in");
+    sink.tx_slot_abort(grant.slot);
+}
+
+/// A send apart the connection fails ends the link, as the failed write of a stream does. Turned
+/// red by a failure the link swallows.
+#[test]
+fn a_failed_send_apart_ends_the_link() {
+    let open = TestOpen::default();
+    let dialled = dialled_with(&open, QuicStreamChoice::Enabled);
+    open.0.apart_fails.set(true);
+    assert_eq!(
+        send_frame(&dialled, Priority::Data, Reliability::BestEffort, b"be"),
+        LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
+    );
+    assert!(dialled.pump().lost().is_some());
+    assert_eq!(
+        send_frame(&dialled, Priority::Data, Reliability::Reliable, b"rel"),
+        LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
+    );
 }
 
 /// A second listener on an address is the host's refusal, and a dial no listener answers is
