@@ -442,15 +442,20 @@ impl Corpus {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             Arc::clone(memo.entry(key.clone()).or_default())
         };
-        cell.get_or_init(|| {
-            let corpus = if is_checkout_top(&key) {
-                Corpus::work_tree(&key)?
-            } else {
-                Corpus::walk(&key)?
-            };
-            Ok(Arc::new(corpus))
-        })
-        .clone()
+        cell.get_or_init(|| Ok(Arc::new(Corpus::directory(&key)?)))
+            .clone()
+    }
+
+    /// The tree at `root`, whatever holds it: [`Corpus::work_tree`] when `root` is the top level
+    /// of a git checkout, else every file under it by a walk of the disk ([`Corpus::external`]).
+    /// An archive of a commit unpacked into a directory holds exactly that commit's tracked files,
+    /// so the walk reads the population the checkout of the commit would give.
+    pub fn directory(root: &Path) -> Result<Corpus> {
+        if is_checkout_top(root) {
+            Corpus::work_tree(root)
+        } else {
+            Corpus::walk(root)
+        }
     }
 
     /// Every file under `root`, by a walk of the disk ([`Corpus::external`]).

@@ -13962,6 +13962,23 @@
       "carry_forward_bullets": [
         "W05 and W04 are measured again on the Windows host once this lands; their deploy rows are filled from that reading"
       ]
+    },
+    "Round 4968": {
+      "decision_summary": "Let wz-verify read and build a tree that is not a checkout. verify-once --plan extracts the base tree with git archive when the tree is not HEAD, and the parted lanes list their parts there; wz-verify.sh found its root with git rev-parse and built under the checkout, so both failed in the extract. The script now names its own tree with --root and the corpus reads a directory from disk; a copy builds under the planner's checkout, in a target keyed by the sha256 of its sources, which the planner names with WZ_VERIFY_BUILD_CHECKOUT, and a copy with no such name is refused rather than built in a place that is not a build directory. This lands before the branch that wires the lanes to wz-verify, because the plan applies a branch's lane tables to the base tree and so the base tree's tooling must already take the new form.",
+      "changes_bullets": [
+        "scripts/wz-verify.sh: --root of its own tree; a copy builds by WZ_VERIFY_BUILD_CHECKOUT",
+        "tools/wz-verify: Corpus::directory; gate Context reads it; the planner passes build_checkout",
+        "scripts/lib/lane_digest.py: the extract names its build checkout"
+      ],
+      "verification_bullets": [
+        "wz-verify.sh on the checkout and on a git-archive copy lists the same parts for the five parted lanes, a second copy run reuses its build, and a copy with WZ_VERIFY_BUILD_CHECKOUT unset is refused with 2; main moved none of the files this item changes while it waited."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {

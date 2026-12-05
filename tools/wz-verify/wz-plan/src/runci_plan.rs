@@ -678,14 +678,29 @@ pub fn hosted_runs(workflows: &[Y]) -> IndexMap<String, Hosted> {
     out
 }
 
-/// `read_parts`: the parts `argv` lists, run from `cwd`.
-pub fn read_parts(lane: &str, argv: &[String], cwd: &Path) -> Result<Vec<String>, PlanError> {
+/// The variable that names, to a copy of the tree with no checkout of its own, the checkout whose
+/// artifact directory holds the copy's build of its gates (`scripts/wz-verify.sh`).
+pub const BUILD_CHECKOUT: &str = "WZ_VERIFY_BUILD_CHECKOUT";
+
+/// `read_parts`: the parts `argv` lists, run from `cwd`; `build_checkout`, when `cwd` is a copy of
+/// the tree, is the checkout named to it as [`BUILD_CHECKOUT`].
+pub fn read_parts(
+    lane: &str,
+    argv: &[String],
+    cwd: &Path,
+    build_checkout: Option<&Path>,
+) -> Result<Vec<String>, PlanError> {
     use PlanError::Refused;
     let shown = argv.join(" ");
-    let done = Command::new(&argv[0])
+    let mut command = Command::new(&argv[0]);
+    command
         .args(&argv[1..])
         .current_dir(cwd)
-        .stdin(Stdio::null())
+        .stdin(Stdio::null());
+    if let Some(checkout) = build_checkout {
+        command.env(BUILD_CHECKOUT, checkout);
+    }
+    let done = command
         .output()
         .map_err(|e| PlanError::Uncaught(format!("{}: {e}", argv[0])))?;
     let stdout = py::universal_newlines(&String::from_utf8_lossy(&done.stdout));
@@ -779,7 +794,8 @@ pub enum PlanError {
     Uncaught(String),
 }
 
-/// `plan(text, None, hosted, commands, packages, parted)`, the parts listed from `cwd`.
+/// `plan(text, None, hosted, commands, packages, parted)`, the parts listed from `cwd` (and
+/// `build_checkout`, as [`read_parts`] takes it).
 pub fn plan(
     text: &str,
     hosted: &IndexMap<String, Hosted>,
@@ -787,6 +803,7 @@ pub fn plan(
     packages_by_lane: &Table,
     parted: &Parted,
     cwd: &Path,
+    build_checkout: Option<&Path>,
 ) -> Result<Vec<J>, PlanError> {
     use PlanError::Refused;
     let ids = lanes(text).map_err(Refused)?;
@@ -827,7 +844,7 @@ pub fn plan(
     let mut units = vec![];
     for i in &ids {
         if let Some((_, argv)) = parted.get(i) {
-            for part in read_parts(i, argv, cwd)? {
+            for part in read_parts(i, argv, cwd, build_checkout)? {
                 units.push(unit(i, &asks[i], Some(&part)));
             }
         } else {
@@ -839,7 +856,8 @@ pub fn plan(
 
 #[cfg(test)]
 mod tests {
-    use super::{leg_parts, leg_slice, parse_runci};
+    use super::{leg_parts, leg_slice, parse_runci, read_parts};
+    use std::path::Path;
 
     const LEDGER: &str = concat!(
         "    _runci_legs_open C9 \"${WZ_C9_PART:-}\" || return 1\n",
@@ -887,5 +905,21 @@ mod tests {
         let defs = parse_runci(text).unwrap();
         assert_eq!(defs.funcs.keys().collect::<Vec<_>>(), ["f"]);
         assert_eq!(defs.top, "A=1\n\necho done\n");
+    }
+
+    #[test]
+    fn a_lister_in_a_copy_is_told_the_checkout_its_gates_build_in() {
+        let argv: Vec<String> = [
+            "sh",
+            "-c",
+            "printf 'x%s\\n' \"${WZ_VERIFY_BUILD_CHECKOUT##*/}\"",
+        ]
+        .map(String::from)
+        .to_vec();
+        let cwd = std::env::temp_dir();
+        let told = read_parts("L", &argv, &cwd, Some(Path::new("/srv/builder"))).unwrap();
+        assert_eq!(told, ["xbuilder"]);
+        let untold = read_parts("L", &argv, &cwd, None).unwrap();
+        assert_eq!(untold, ["x"]);
     }
 }

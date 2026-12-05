@@ -201,10 +201,12 @@ impl Context {
         &self.root
     }
 
-    /// The tree's work tree, read once for every gate of the process.
+    /// The tree, read once for every gate of the process: the work tree when the root is a
+    /// checkout's top level, else the files on the disk under it, as an unpacked archive of a
+    /// commit holds them ([`Corpus::directory`]).
     pub fn corpus(&self) -> Result<&Corpus, Error> {
         self.corpus
-            .get_or_init(|| Corpus::work_tree(&self.root))
+            .get_or_init(|| Corpus::directory(&self.root))
             .as_ref()
             .map_err(Clone::clone)
     }
@@ -420,5 +422,21 @@ mod tests {
                 "the allowed site p :: a is listed twice"
             ]
         );
+    }
+
+    #[test]
+    fn a_context_over_a_plain_directory_reads_its_files() {
+        let dir = wz_corpus::scratch::TempDir::new("wz-verify-context-").expect("a directory");
+        std::fs::create_dir_all(dir.path.join("scripts")).expect("mkdir");
+        std::fs::write(dir.path.join("scripts/run-ci.sh"), "echo\n").expect("write");
+        std::fs::write(dir.path.join("README"), "r\n").expect("write");
+        let cx = Context::new(dir.path.clone());
+        let corpus = cx
+            .corpus()
+            .expect("a directory git does not hold is read from the disk");
+        let paths: Vec<&str> = corpus.files().iter().map(|f| f.path()).collect();
+        assert_eq!(paths, ["README", "scripts/run-ci.sh"]);
+        assert_eq!(corpus.text("scripts/run-ci.sh").unwrap(), Some("echo\n"));
+        assert!(Context::new(dir.path.join("absent")).corpus().is_err());
     }
 }

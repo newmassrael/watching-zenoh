@@ -1396,8 +1396,10 @@ impl Digester {
             parted = own_parting(&b.text, &parted);
         }
         // The parted lanes' listers run in a checkout of the tree: the root itself when its HEAD
-        // is that tree and nothing tracked is modified.
+        // is that tree and nothing tracked is modified, else the tree unpacked, whose gates build
+        // in the root's artifact directory (`runci_plan::BUILD_CHECKOUT`).
         let mut unpacked: Option<TempDir> = None;
+        let mut build_checkout: Option<PathBuf> = None;
         let cwd: PathBuf = if parted.is_empty() {
             std::env::current_dir().map_err(|e| Error::Uncaught(format!("OSError: {e}")))?
         } else {
@@ -1412,16 +1414,28 @@ impl Digester {
                 let tmp = unpack(&self.root, commit_of(&b.tree))?;
                 let path = tmp.path.clone();
                 unpacked = Some(tmp);
+                build_checkout = Some(
+                    std::fs::canonicalize(&self.root)
+                        .map_err(|e| Error::Uncaught(format!("OSError: {e}")))?,
+                );
                 path
             }
         };
-        let units = runci_plan::plan(&b.text, &b.hosted, &commands, &packages, &parted, &cwd)
-            .map_err(|err| match err {
-                PlanError::Refused(m) => {
-                    digest_error(format!("the planner refuses the tree of {rev}: {m}"))
-                }
-                PlanError::Uncaught(m) => Error::Uncaught(m),
-            })?;
+        let units = runci_plan::plan(
+            &b.text,
+            &b.hosted,
+            &commands,
+            &packages,
+            &parted,
+            &cwd,
+            build_checkout.as_deref(),
+        )
+        .map_err(|err| match err {
+            PlanError::Refused(m) => {
+                digest_error(format!("the planner refuses the tree of {rev}: {m}"))
+            }
+            PlanError::Uncaught(m) => Error::Uncaught(m),
+        })?;
         drop(unpacked);
         let name = |u: &J| u.get("name").and_then(J::as_str).unwrap_or("").to_string();
         let undeclared: BTreeSet<String> = units
