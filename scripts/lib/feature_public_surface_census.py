@@ -498,10 +498,11 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "`tests::namespace` runs over the simulated world; `open-plan` gates `open_plan`, this "
         "engine's factory of the open plan (`CoopBuild`, `CoopChoices`, `PlannedOpen`), which "
         "makes a zenoh document's plan into the config the engine opens a session from and which "
-        "the module's own tests run on documents of each role; `transport-qos` gates "
-        "`SessionTransport`, the unicast transport `CoopConfig::transport_mode` offers on each "
-        "link (an empty enum of the same name without it), which the crate's own "
-        "`tests::transport_mode` runs between two sessions of the simulated world",
+        "the module's own tests run on documents of each role; `transport-qos` and "
+        "`transport-lowlatency` each gate `SessionTransport`, the unicast transport "
+        "`CoopConfig::transport_mode` offers on each link (an empty enum of the same name with "
+        "neither), which the crate's own `tests::transport_mode` runs between two sessions of "
+        "the simulated world",
         frozenset(
             {
                 "advanced-cache",
@@ -526,6 +527,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "time-base",
                 "tls-mbedtls",
                 "tls-rustls",
+                "transport-lowlatency",
                 "transport-qos",
                 "transport-stats",
                 "udp-listen",
@@ -1228,10 +1230,13 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "interceptor_rules`, which the tokio engine's `interceptor` and the open plan's "
         "`interceptor_rules` re-export; the five `access-*` features each gate their enforcer and "
         "rule modules inside those two, as the tokio engine's features of the same names forward "
-        "here. Held to `AXIS_REACHABLE` below rather than to this sentence",
+        "here. `routing-regions` gates the crate-root `pub mod routing_region`, the regions and "
+        "hats every routing node builds, which the tokio engine re-exports behind its "
+        "`routing-accept`. Held to `AXIS_REACHABLE` below rather than to this sentence",
         frozenset(
             {
                 "routing-peer",
+                "routing-regions",
                 "gossip",
                 "interceptors",
                 "interceptor-rules",
@@ -1976,13 +1981,14 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
     # `std` gates one site, `LinkCause::of_io_error`, a method inside `impl LinkCause`: nested,
     # which the second clause reads off the site, as `wz-runtime-core`'s `alloc` method is.
     "wz-link-cause": frozenset({"std"}),
-    # `routing-peer`, `gossip`, `interceptors` and `interceptor-rules` gate crate-root `pub mod`s
-    # under a simple cfg, the shape the derivation probes, and each `access-*` gates modules and
-    # items inside those public modules, which the submodule walk reads, so the row is excused only
-    # while the axis could take it for free.
+    # `routing-peer`, `routing-regions`, `gossip`, `interceptors` and `interceptor-rules` gate
+    # crate-root `pub mod`s under a simple cfg, the shape the derivation probes, and each `access-*`
+    # gates modules and items inside those public modules, which the submodule walk reads, so the
+    # row is excused only while the axis could take it for free.
     "wz-router-core": frozenset(
         {
             "routing-peer",
+            "routing-regions",
             "gossip",
             "interceptors",
             "interceptor-rules",

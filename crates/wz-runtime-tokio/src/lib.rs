@@ -2550,9 +2550,10 @@ pub mod peer_board;
 // R2864 (open-debt item 751) — the pin's region-keyed routing structure
 // (`RegionMap`, the `Auto` region set, the hat per region), ported before any
 // forwarder routes on it. Gated on `routing-accept`, the lowest routing atom,
-// because every node kind builds regions in the pin.
+// because every node kind builds regions in the pin. The router core's
+// (docs/design/t5-router-on-coop.md, step R1), named here at its old path.
 #[cfg(feature = "routing-accept")]
-pub mod routing_region;
+pub use wz_router_core::routing_region;
 
 // R2844 — the stats registry of a node, recorded by whatever drives its
 // sessions (the face loop, the storage host) where a transport opens and

@@ -1254,6 +1254,38 @@ pub trait SlotColumns<T> {
     /// Where the columns lie, to read and change through, the set lending `lend`.
     fn at_mut(&mut self, lend: Self::Lend) -> SlotsAt;
 
+    /// The place of the row at `place` taken at `generation` while its slot holds it live, or
+    /// with `retired_too` retired, the set lending `lend`; `stride` the bytes of a row's place.
+    fn find(
+        &self,
+        lend: Self::Lend,
+        stride: usize,
+        place: usize,
+        generation: u16,
+        retired_too: bool,
+    ) -> Option<NonNull<u8>> {
+        let at = self.at(lend);
+        // SAFETY: the metadata of the slots made, which the columns' borrow keeps from change.
+        let meta = unsafe { core::slice::from_raw_parts(at.meta.as_ptr(), at.slots) };
+        find_row(meta, at.rows, stride, place, generation, retired_too)
+    }
+
+    /// [`Self::find`], the row reached to change, through the columns' mutable borrow.
+    fn find_mut(
+        &mut self,
+        lend: Self::Lend,
+        stride: usize,
+        place: usize,
+        generation: u16,
+        retired_too: bool,
+    ) -> Option<NonNull<u8>> {
+        let at = self.at_mut(lend);
+        // SAFETY: the metadata of the slots made, which the columns' mutable borrow keeps from
+        // change by anything else.
+        let meta = unsafe { core::slice::from_raw_parts(at.meta.as_ptr(), at.slots) };
+        find_row(meta, at.rows, stride, place, generation, retired_too)
+    }
+
     /// Add a slot after every slot made to both columns, its row `None` and its metadata a free
     /// slot's: `false`, nothing added, when either column has no place for it.
     fn grow(&mut self, lend: Self::Lend) -> bool;
@@ -1383,6 +1415,24 @@ impl SpanCols {
             rows: RowsAt::flat(rows),
         }
     }
+
+    /// [`SlotColumns::find`] of every table whose set lends it its rows, whatever their type: one
+    /// body, which takes the columns from the set's handle and finds the row in one call, so a
+    /// lookup of such a table inlined in its caller is that call alone.
+    #[inline(never)]
+    fn find(
+        &self,
+        lend: SetHandle,
+        stride: usize,
+        place: usize,
+        generation: u16,
+        retired_too: bool,
+    ) -> Option<NonNull<u8>> {
+        let at = self.place(lend);
+        // SAFETY: the metadata of the slots made, which the columns' borrow keeps from change.
+        let meta = unsafe { core::slice::from_raw_parts(at.meta.as_ptr(), at.slots) };
+        find_in(meta, at.rows, stride, place, generation, retired_too)
+    }
 }
 
 /// The columns of a slot map whose set lends it its rows, of rows `T` ([`SpanCols`]). The table
@@ -1430,6 +1480,30 @@ impl<T, const N: usize> SlotColumns<T> for SpanSlots<T, N> {
 
     fn at_mut(&mut self, lend: SetHandle) -> SlotsAt {
         self.cols.place(lend)
+    }
+
+    fn find(
+        &self,
+        lend: SetHandle,
+        stride: usize,
+        place: usize,
+        generation: u16,
+        retired_too: bool,
+    ) -> Option<NonNull<u8>> {
+        self.cols.find(lend, stride, place, generation, retired_too)
+    }
+
+    fn find_mut(
+        &mut self,
+        lend: SetHandle,
+        stride: usize,
+        place: usize,
+        generation: u16,
+        retired_too: bool,
+    ) -> Option<NonNull<u8>> {
+        // The rows lie in the set's block, reached from its handle and not through the table, so
+        // the one body that reads them reaches them to change as well.
+        self.cols.find(lend, stride, place, generation, retired_too)
     }
 
     fn grow(&mut self, lend: SetHandle) -> bool {
@@ -1659,6 +1733,37 @@ impl<K, T, const N: usize, P: Storage> SlotMap<K, T, N, P> {
             rows: at.rows,
             kind: PhantomData,
         }
+    }
+
+    /// The live row `handle` names, `lend` what the table's set lends it: [`SlotsRef::get`] of
+    /// [`Self::lend_ref`] in one call, whose body is one for every table of the lent and the
+    /// region policies.
+    pub fn get_in(&self, lend: SlotsLend<T, N, P>, handle: Handle<K>) -> Option<&T> {
+        let row = self.cols.find(
+            lend,
+            core::mem::size_of::<Option<T>>(),
+            handle.place(),
+            handle.generation,
+            false,
+        )?;
+        // SAFETY: the place of a live row of this table, whose `Option<T>` the table's borrow
+        // keeps from change.
+        unsafe { row.cast::<Option<T>>().as_ref() }.as_ref()
+    }
+
+    /// The live row `handle` names, to change, `lend` what the table's set lends it:
+    /// [`SlotsMut::into_mut`] of [`Self::lend`] in one call, through the body [`Self::get_in`]
+    /// reads by.
+    pub fn get_mut_in(&mut self, lend: SlotsLend<T, N, P>, handle: Handle<K>) -> Option<&mut T> {
+        let row = self.cols.find_mut(
+            lend,
+            core::mem::size_of::<Option<T>>(),
+            handle.place(),
+            handle.generation,
+            false,
+        )?;
+        // SAFETY: the place of a live row of this table, reached through its mutable borrow.
+        unsafe { row.cast::<Option<T>>().as_mut() }.as_mut()
     }
 
     /// The table's slots and rows to read and change, `lend` what its set lends it
