@@ -267,6 +267,8 @@ pub mod host_group;
 #[cfg(feature = "open-plan")]
 pub mod open_plan;
 pub mod open_source;
+#[cfg(feature = "quic")]
+pub mod quic;
 #[cfg(feature = "scout")]
 pub mod scout;
 #[cfg(feature = "scout-datagram")]

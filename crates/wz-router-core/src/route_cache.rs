@@ -45,16 +45,21 @@
 //!   input ([`RouteCache::open_draft`]); what that memo keeps at the inputs the draft is published
 //!   at becomes part of the published version's memo (section 6.9).
 
-use std::hash::Hash;
-use std::sync::Arc;
+use alloc::borrow::ToOwned;
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+use core::fmt;
+use core::hash::Hash;
+use core::ptr::{addr_of_mut, NonNull};
 
-use wz_routing_graph::Zid;
+use wz_session_core::plane_lock::RwLockFamily;
 
 use crate::counter::Counter;
+use crate::hash::RemoteKeyHasher;
 use crate::keyexpr_index::KeyexprIndex;
 use crate::persistent_map::PersistentMap;
-use crate::sync::{PlainMutex, PlainRwLock};
-use wz_router_core::hash::RemoteKeyHasher;
 
 /// The versions of the tables a route is read from: what a cached route is
 /// fresh against. A route computed at one value is stale at any other.
@@ -112,14 +117,14 @@ impl<S> RouteKeyParts<S> for (&str, &S) {
     }
 }
 
-impl<'a, S: 'a> std::borrow::Borrow<dyn RouteKeyParts<S> + 'a> for RouteKey<S> {
+impl<'a, S: 'a> core::borrow::Borrow<dyn RouteKeyParts<S> + 'a> for RouteKey<S> {
     fn borrow(&self) -> &(dyn RouteKeyParts<S> + 'a) {
         self
     }
 }
 
 impl<S: Hash> Hash for dyn RouteKeyParts<S> + '_ {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
         let (keyexpr, source) = self.parts();
         keyexpr.hash(state);
         source.hash(state);
@@ -136,7 +141,7 @@ impl<S: Eq> Eq for dyn RouteKeyParts<S> + '_ {}
 
 /// Hashed as its borrowed form is, which a map that finds an owned key by a borrowed one needs.
 impl<S: Hash> Hash for RouteKey<S> {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
         (self as &dyn RouteKeyParts<S>).hash(state);
     }
 }
@@ -168,30 +173,62 @@ impl<S: Hash> Hash for RouteKey<S> {
 /// Two threads that miss the same key at the same inputs compute the same route, since a route is
 /// a function of its inputs alone, and the second store replaces the first with an equal value.
 /// Neither runs `compute` while it holds anything, so a route that is slow to compute holds no one.
-#[derive(Debug)]
-pub struct RouteCache<T, S = Zid> {
+///
+/// The locks are the engine's (`L`): a family's lock may have to stay where it was made, so a
+/// memo is made in the `Arc` it is held in, and every constructor answers one.
+pub struct RouteCache<T, S, L: RwLockFamily> {
     /// The inputs the routes are fresh at: those of the versions of the tables that hold this memo.
     /// `None` until a writer first brings the memo to a version, and for a draft's memo, whose
     /// inputs are the draft's own: such a memo keeps nothing of its own.
     inputs: Option<RouteInputs>,
-    kept: PlainRwLock<Kept<T, S>>,
+    kept: L::RwLock<Kept<T, S>>,
+    /// What this memo shares with the memo it was brought from and every memo brought from it.
+    lineage: Lineage,
+    /// Set on the memo of a write's draft ([`open_draft`](Self::open_draft)), and never on a
+    /// published version's.
+    draft: Option<Box<Draft<T, S, L>>>,
+}
+
+impl<T, S, L: RwLockFamily> fmt::Debug for RouteCache<T, S, L> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RouteCache")
+            .field("inputs", &self.inputs)
+            .field("computes", &self.lineage.computes.get())
+            .field("draft", &self.draft.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a memo carries to every memo brought from it.
+#[derive(Debug, Clone)]
+struct Lineage {
     /// How many routes were COMPUTED rather than served, by this memo and every memo it was
     /// brought from. The witness that separates "the cache is consulted and invalidated" from "the
     /// cache exists": a delivery assertion alone passes with the cache bypassed.
     computes: Arc<Counter>,
     /// The routes asked at inputs no version's memo was brought to, and computed then, by this memo
     /// and every memo it was brought from: how often a writer routes through its own draft. Counted
-    /// in test builds only, where the instruments read it, so that a reader pays nothing for it.
-    #[cfg(test)]
+    /// with the instruments only, which read it, so that a reader pays nothing for it.
+    #[cfg(any(test, feature = "route-instruments"))]
     off_version: Arc<OffVersion>,
     /// How a change leaves out the routes it reaches, when not as the router does
-    /// ([`RetireForm::ROUTER`]): one of the forms before, kept in test builds and carried to every
-    /// memo brought from this one, for the instrument that measures the forms against each other.
-    #[cfg(test)]
+    /// ([`RetireForm::ROUTER`]): one of the forms before, kept with the instruments, for the one
+    /// that measures the forms against each other.
+    #[cfg(any(test, feature = "route-instruments"))]
     retire_form: RetireForm,
-    /// Set on the memo of a write's draft ([`open_draft`](Self::open_draft)), and never on a
-    /// published version's.
-    draft: Option<Box<Draft<T, S>>>,
+}
+
+impl Lineage {
+    /// The lineage of a memo brought from no other.
+    fn new() -> Self {
+        Self {
+            computes: Arc::new(Counter::new()),
+            #[cfg(any(test, feature = "route-instruments"))]
+            off_version: Arc::default(),
+            #[cfg(any(test, feature = "route-instruments"))]
+            retire_form: RetireForm::ROUTER,
+        }
+    }
 }
 
 /// How a change leaves out of a memo the routes it reaches ([`Kept::retiring`]).
@@ -422,11 +459,10 @@ impl<T: Clone, S: Clone + Eq + Hash> Kept<T, S> {
 }
 
 /// The memo of a write's draft, while the write moves the inputs of the memo it was opened over.
-#[derive(Debug)]
-struct Draft<T, S> {
+struct Draft<T, S, L: RwLockFamily> {
     /// The memo of the version the draft was copied from. A route asked at its inputs (the draft
     /// before the write moved them) is served from it and added to it, as a reader's is.
-    base: Arc<RouteCache<T, S>>,
+    base: Arc<RouteCache<T, S, L>>,
     /// Whether `base` is indexed, so that what the draft keeps is indexed as `base` is.
     indexed: bool,
     /// The keys `base` hashes under, which what the draft keeps hashes under too.
@@ -434,10 +470,10 @@ struct Draft<T, S> {
     /// The routes computed at the inputs the draft was last asked at, and those inputs. One set:
     /// the draft's inputs only move forward, so the routes of the inputs it left are never asked
     /// for again.
-    at: PlainMutex<Option<(RouteInputs, Kept<T, S>)>>,
+    at: L::Lock<Option<(RouteInputs, Kept<T, S>)>>,
 }
 
-impl<T: Clone, S: Clone + Eq + Hash> Draft<T, S> {
+impl<T: Clone, S: Clone + Eq + Hash, L: RwLockFamily> Draft<T, S, L> {
     /// [`RouteCache::get_or_compute`] for the memo of a draft.
     fn get_or_compute(
         &self,
@@ -452,35 +488,36 @@ impl<T: Clone, S: Clone + Eq + Hash> Draft<T, S> {
                 .base
                 .get_or_compute(inputs, source, keyexpr, resource, compute);
         }
-        #[cfg(test)]
-        self.base.off_version.asked.bump();
+        #[cfg(any(test, feature = "route-instruments"))]
+        self.base.lineage.off_version.asked.bump();
         let key: &dyn RouteKeyParts<S> = &(keyexpr, source);
-        let served = match &*self.at.guard() {
+        let served = L::with(&self.at, |at| match at {
             Some((at, kept)) if *at == inputs => kept.routes.get(key).cloned(),
             _ => None,
-        };
+        });
         if let Some(route) = served {
             return route;
         }
         let route = compute();
-        self.base.computes.bump();
-        #[cfg(test)]
-        self.base.off_version.computed.bump();
+        self.base.lineage.computes.bump();
+        #[cfg(any(test, feature = "route-instruments"))]
+        self.base.lineage.off_version.computed.bump();
         if resource() {
-            let mut at = self.at.guard();
-            if !matches!(&*at, Some((was, _)) if *was == inputs) {
-                *at = Some((inputs, Kept::empty(self.indexed, self.hasher)));
-            }
-            if let Some((_, kept)) = &mut *at {
-                kept.insert(keyexpr, source, route.clone());
-            }
+            L::with(&self.at, |at| {
+                if !matches!(at, Some((was, _)) if *was == inputs) {
+                    *at = Some((inputs, Kept::empty(self.indexed, self.hasher)));
+                }
+                if let Some((_, kept)) = at {
+                    kept.insert(keyexpr, source, route.clone());
+                }
+            });
         }
         route
     }
 }
 
 /// The asks a memo answered at inputs no version's memo was brought to.
-#[cfg(test)]
+#[cfg(any(test, feature = "route-instruments"))]
 #[derive(Debug, Default)]
 struct OffVersion {
     /// Routes asked.
@@ -489,44 +526,83 @@ struct OffVersion {
     computed: Counter,
 }
 
-impl<T, S> RouteCache<T, S> {
+impl<T, S, L: RwLockFamily> RouteCache<T, S, L> {
     /// Whether this memo is at `inputs`, so that a route it serves there is one of the tables at
     /// those inputs. A memo no writer has brought to a version, a draft's among them, is at none.
     pub fn is_at(&self, inputs: RouteInputs) -> bool {
         self.inputs == Some(inputs)
     }
 
-    /// A memo brought to no version yet, keeping `kept`.
-    fn starting(kept: Kept<T, S>) -> Self {
-        Self {
-            inputs: None,
-            kept: PlainRwLock::new(kept),
-            computes: Arc::new(Counter::new()),
-            #[cfg(test)]
-            off_version: Arc::default(),
-            #[cfg(test)]
-            retire_form: RetireForm::ROUTER,
-            draft: None,
+    /// A memo made in an `Arc` of its own, where it stays: its lock is made where it is kept.
+    #[cfg_attr(debug_assertions, track_caller)]
+    fn made(
+        inputs: Option<RouteInputs>,
+        kept: Kept<T, S>,
+        lineage: Lineage,
+        draft: Option<Box<Draft<T, S, L>>>,
+    ) -> Arc<Self> {
+        let mut memo = Arc::<Self>::new_uninit();
+        let at = Arc::get_mut(&mut memo)
+            .expect("an Arc just made is held by no one else")
+            .as_mut_ptr();
+        // SAFETY: `at` is the place of the `Arc`'s value, valid for writes of a `Self` and
+        // aligned for it, and the value stays there for as long as the `Arc` lives. Each field is
+        // written once, so the whole value is written when it is taken as made.
+        unsafe {
+            addr_of_mut!((*at).inputs).write(inputs);
+            L::init_rw_at(NonNull::new_unchecked(addr_of_mut!((*at).kept)), |place| {
+                place.write(kept)
+            });
+            addr_of_mut!((*at).lineage).write(lineage);
+            addr_of_mut!((*at).draft).write(draft);
+            memo.assume_init()
         }
     }
 
-    /// How a change leaves out this memo's routes: the router's form, or in a test build the form
-    /// the memo was made with.
+    /// A memo brought to no version yet, keeping `kept`.
+    fn starting(kept: Kept<T, S>) -> Arc<Self> {
+        Self::made(None, kept, Lineage::new(), None)
+    }
+
+    /// How a change leaves out this memo's routes: the router's form, or with the instruments the
+    /// form the memo was made with.
     fn retire_form(&self) -> RetireForm {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "route-instruments"))]
         {
-            self.retire_form
+            self.lineage.retire_form
         }
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "route-instruments")))]
         {
             RetireForm::ROUTER
         }
     }
 }
 
-impl<T: Clone, S: Clone + Eq + Hash> RouteCache<T, S> {
+impl<T, S, L: RwLockFamily> Draft<T, S, L> {
+    /// The draft of a write over `base`, made in a `Box` of its own, where it stays: its lock is
+    /// made where it is kept.
+    #[cfg_attr(debug_assertions, track_caller)]
+    fn made(base: Arc<RouteCache<T, S, L>>, indexed: bool, hasher: RemoteKeyHasher) -> Box<Self> {
+        let mut draft = Box::<Self>::new_uninit();
+        let at = draft.as_mut_ptr();
+        // SAFETY: `at` is the place of the `Box`'s value, valid for writes of a `Self` and aligned
+        // for it, and the value stays there for as long as the `Box` lives. Each field is written
+        // once, so the whole value is written when it is taken as made.
+        unsafe {
+            addr_of_mut!((*at).base).write(base);
+            addr_of_mut!((*at).indexed).write(indexed);
+            addr_of_mut!((*at).hasher).write(hasher);
+            L::init_at(NonNull::new_unchecked(addr_of_mut!((*at).at)), |place| {
+                place.write(None)
+            });
+            draft.assume_init()
+        }
+    }
+}
+
+impl<T: Clone, S: Clone + Eq + Hash, L: RwLockFamily> RouteCache<T, S, L> {
     /// An empty cache, brought to no version yet, of the router whose keys are `hasher`.
-    pub fn new(hasher: RemoteKeyHasher) -> Self {
+    pub fn new(hasher: RemoteKeyHasher) -> Arc<Self> {
         Self::starting(Kept::empty(false, hasher))
     }
 
@@ -535,7 +611,7 @@ impl<T: Clone, S: Clone + Eq + Hash> RouteCache<T, S> {
     /// ([`bring_to_retiring`](Self::bring_to_retiring)). Every route a reader adds is also added to
     /// the index, and the writer then finds the routes a changed key reaches by a walk of the
     /// index. The memos brought from it are indexed too.
-    pub fn indexed(hasher: RemoteKeyHasher) -> Self {
+    pub fn indexed(hasher: RemoteKeyHasher) -> Arc<Self> {
         Self::starting(Kept::empty(true, hasher))
     }
 
@@ -543,24 +619,32 @@ impl<T: Clone, S: Clone + Eq + Hash> RouteCache<T, S> {
     /// reaches, its index walked to the end, as every memo brought from it does: the form before
     /// a change that reaches most routes started the memo from those that stay, which the
     /// instrument of `docs/router-table-snapshots.md` section 6.9 measures the router's against.
-    #[cfg(test)]
-    pub(crate) fn retiring_by_route(mut self) -> Self {
-        self.retire_form = RetireForm {
+    #[cfg(any(test, feature = "route-instruments"))]
+    pub fn retiring_by_route(self: Arc<Self>) -> Arc<Self> {
+        self.retiring_as(RetireForm {
             drops_whole: false,
             bounds_walk: false,
-        };
-        self
+        })
     }
 
     /// This memo, made to start from the routes that stay as the router's does, its index walked
     /// to the end however many routes a changed key reaches, as every memo brought from it does:
     /// the form before the walk was bounded, which the same instrument measures.
-    #[cfg(test)]
-    pub(crate) fn retiring_wholesale_unbounded(mut self) -> Self {
-        self.retire_form = RetireForm {
+    #[cfg(any(test, feature = "route-instruments"))]
+    pub fn retiring_wholesale_unbounded(self: Arc<Self>) -> Arc<Self> {
+        self.retiring_as(RetireForm {
             drops_whole: true,
             bounds_walk: false,
-        };
+        })
+    }
+
+    /// This memo, made to leave out routes in `form`, as every memo brought from it does.
+    #[cfg(any(test, feature = "route-instruments"))]
+    fn retiring_as(mut self: Arc<Self>, form: RetireForm) -> Arc<Self> {
+        Arc::get_mut(&mut self)
+            .expect("a memo is given its form before any table shares it")
+            .lineage
+            .retire_form = form;
         self
     }
 
@@ -590,13 +674,15 @@ impl<T: Clone, S: Clone + Eq + Hash> RouteCache<T, S> {
             };
         }
         let key: &dyn RouteKeyParts<S> = &(keyexpr, source);
-        if let Some(route) = self.kept.read().routes.get(key) {
-            return route.clone();
+        if let Some(route) = L::read(&self.kept, |kept| kept.routes.get(key).cloned()) {
+            return route;
         }
         let route = compute();
-        self.computes.bump();
+        self.lineage.computes.bump();
         if resource() {
-            self.kept.write().insert(keyexpr, source, route.clone());
+            L::write(&self.kept, |kept| {
+                kept.insert(keyexpr, source, route.clone())
+            });
         }
         route
     }
@@ -604,12 +690,12 @@ impl<T: Clone, S: Clone + Eq + Hash> RouteCache<T, S> {
     /// The route asked of a published version's memo at inputs other than its own: computed, and
     /// not kept.
     fn compute_off_version(&self, compute: impl FnOnce() -> T) -> T {
-        #[cfg(test)]
-        self.off_version.asked.bump();
+        #[cfg(any(test, feature = "route-instruments"))]
+        self.lineage.off_version.asked.bump();
         let route = compute();
-        self.computes.bump();
-        #[cfg(test)]
-        self.off_version.computed.bump();
+        self.lineage.computes.bump();
+        #[cfg(any(test, feature = "route-instruments"))]
+        self.lineage.off_version.computed.bump();
         route
     }
 
@@ -628,25 +714,14 @@ impl<T: Clone, S: Clone + Eq + Hash> RouteCache<T, S> {
             return;
         }
         let base = Arc::clone(memo);
-        let (indexed, hasher) = {
-            let kept = base.kept.read();
-            (kept.is_indexed(), kept.hasher())
-        };
-        *memo = Arc::new(Self {
-            inputs: None,
-            kept: PlainRwLock::new(Kept::empty(false, hasher)),
-            computes: Arc::clone(&base.computes),
-            #[cfg(test)]
-            off_version: Arc::clone(&base.off_version),
-            #[cfg(test)]
-            retire_form: base.retire_form,
-            draft: Some(Box::new(Draft {
-                base,
-                indexed,
-                hasher,
-                at: PlainMutex::new(None),
-            })),
-        });
+        let (indexed, hasher) = L::read(&base.kept, |kept| (kept.is_indexed(), kept.hasher()));
+        let lineage = base.lineage.clone();
+        *memo = Self::made(
+            None,
+            Kept::empty(false, hasher),
+            lineage,
+            Some(Draft::made(base, indexed, hasher)),
+        );
     }
 
     /// `memo` as the memo it was opened over, and what its draft kept at the draft's inputs. A
@@ -654,10 +729,7 @@ impl<T: Clone, S: Clone + Eq + Hash> RouteCache<T, S> {
     fn close_draft(memo: &mut Arc<Self>) -> Option<(RouteInputs, Kept<T, S>)> {
         let (base, drafted) = {
             let draft = memo.draft.as_ref()?;
-            (
-                Arc::clone(&draft.base),
-                std::mem::take(&mut *draft.at.guard()),
-            )
+            (Arc::clone(&draft.base), L::with(&draft.at, Option::take))
         };
         *memo = base;
         drafted
@@ -711,42 +783,34 @@ impl<T: Clone, S: Clone + Eq + Hash> RouteCache<T, S> {
         }
         let mut kept = match memo.inputs {
             Some(was) if was.net == inputs.net => {
-                let kept = Kept::clone(&memo.kept.read());
+                let kept = L::read(&memo.kept, Kept::clone);
                 let (indexed, hasher) = (kept.is_indexed(), kept.hasher());
                 kept.retiring(was.table, changes, reaches, memo.retire_form())
                     .unwrap_or_else(|| Kept::empty(indexed, hasher))
             }
-            _ => memo.kept.read().emptied(),
+            _ => L::read(&memo.kept, Kept::emptied),
         };
         if let Some((_, routes)) = drafted.filter(|(at, _)| *at == inputs) {
             for (key, route) in &routes.routes {
                 kept.put(key.clone(), route.clone());
             }
         }
-        *memo = Arc::new(Self {
-            inputs: Some(inputs),
-            kept: PlainRwLock::new(kept),
-            computes: Arc::clone(&memo.computes),
-            #[cfg(test)]
-            off_version: Arc::clone(&memo.off_version),
-            #[cfg(test)]
-            retire_form: memo.retire_form,
-            draft: None,
-        });
+        let lineage = memo.lineage.clone();
+        *memo = Self::made(Some(inputs), kept, lineage, None);
     }
 
     /// How many routes this memo, and every memo it was brought from, computed rather than served.
     pub fn computes(&self) -> usize {
-        self.computes.get()
+        self.lineage.computes.get()
     }
 
     /// The routes asked of this memo, and of every memo it was brought from, at inputs no
     /// version's memo was brought to, and how many of those were computed.
-    #[cfg(test)]
-    pub(crate) fn asks_off_version(&self) -> (usize, usize) {
+    #[cfg(any(test, feature = "route-instruments"))]
+    pub fn asks_off_version(&self) -> (usize, usize) {
         (
-            self.off_version.asked.get(),
-            self.off_version.computed.get(),
+            self.lineage.off_version.asked.get(),
+            self.lineage.off_version.computed.get(),
         )
     }
 
@@ -755,13 +819,12 @@ impl<T: Clone, S: Clone + Eq + Hash> RouteCache<T, S> {
     pub fn len(&self) -> usize {
         match &self.draft {
             Some(draft) => {
-                let drafted = match &*draft.at.guard() {
-                    Some((_, kept)) => kept.routes.len(),
-                    None => 0,
-                };
+                let drafted = L::with(&draft.at, |at| {
+                    at.as_ref().map_or(0, |(_, kept)| kept.routes.len())
+                });
                 draft.base.len() + drafted
             }
-            None => self.kept.read().routes.len(),
+            None => L::read(&self.kept, |kept| kept.routes.len()),
         }
     }
 
@@ -772,13 +835,59 @@ impl<T: Clone, S: Clone + Eq + Hash> RouteCache<T, S> {
 }
 
 /// The keys of a router of the tests of the tables' memos and of the router.
-#[cfg(test)]
-pub(crate) const TEST_KEYS: RemoteKeyHasher = RemoteKeyHasher::new(0x7e57_0001, 0x7e57_0002);
+#[cfg(any(test, feature = "route-instruments"))]
+pub const TEST_KEYS: RemoteKeyHasher = RemoteKeyHasher::new(0x7e57_0001, 0x7e57_0002);
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::mem::MaybeUninit;
     use std::collections::BTreeSet;
+    use std::sync::{Mutex, RwLock};
+    use wz_routing_graph::Zid;
+    use wz_session_core::plane_lock::{made_value, LockFamily};
+
+    /// The host's locks as a family: what an engine's are, as the tests read them.
+    enum StdLocks {}
+
+    impl LockFamily for StdLocks {
+        type Lock<T> = Mutex<T>;
+
+        unsafe fn init_at<T>(
+            place: NonNull<Mutex<T>>,
+            make: impl FnOnce(&mut MaybeUninit<T>) -> &mut T,
+        ) {
+            // SAFETY: `place` is valid for writes of the lock (the caller's contract).
+            unsafe { place.as_ptr().write(Mutex::new(made_value(make))) }
+        }
+
+        fn with<T, R>(lock: &Mutex<T>, f: impl FnOnce(&mut T) -> R) -> R {
+            f(&mut lock.lock().unwrap())
+        }
+    }
+
+    impl RwLockFamily for StdLocks {
+        type RwLock<T> = RwLock<T>;
+
+        unsafe fn init_rw_at<T>(
+            place: NonNull<RwLock<T>>,
+            make: impl FnOnce(&mut MaybeUninit<T>) -> &mut T,
+        ) {
+            // SAFETY: `place` is valid for writes of the lock (the caller's contract).
+            unsafe { place.as_ptr().write(RwLock::new(made_value(make))) }
+        }
+
+        fn read<T, R>(lock: &RwLock<T>, f: impl FnOnce(&T) -> R) -> R {
+            f(&lock.read().unwrap())
+        }
+
+        fn write<T, R>(lock: &RwLock<T>, f: impl FnOnce(&mut T) -> R) -> R {
+            f(&mut lock.write().unwrap())
+        }
+    }
+
+    /// The memo the tests make, over the host's locks.
+    type RouteCache<T, S = Zid> = super::RouteCache<T, S, StdLocks>;
     use wz_session_core::keyexpr_match::{keyexpr_intersects, keyexpr_intersects_text};
 
     fn zid(b: u8) -> Zid {
@@ -789,7 +898,7 @@ mod tests {
 
     /// A memo brought to `inputs`, as the writer of the first version leaves it.
     fn at<T: Clone, S: Clone + Eq + Hash>(inputs: RouteInputs) -> Arc<RouteCache<T, S>> {
-        let mut memo = Arc::new(RouteCache::new(TEST_KEYS));
+        let mut memo = RouteCache::new(TEST_KEYS);
         RouteCache::bring_to(&mut memo, inputs);
         memo
     }
@@ -802,33 +911,33 @@ mod tests {
         use std::hash::BuildHasher;
         let want = TEST_KEYS.hash_one("demo/a");
         let keys = |kept: &Kept<u64, ()>| kept.hasher().hash_one("demo/a");
-        let mut memo = Arc::new(RouteCache::<u64, ()>::indexed(TEST_KEYS));
-        assert_eq!(keys(&memo.kept.read()), want, "the memo made");
+        let mut memo = RouteCache::<u64, ()>::indexed(TEST_KEYS);
+        assert_eq!(keys(&memo.kept.read().unwrap()), want, "the memo made");
         RouteCache::bring_to(&mut memo, AT);
         assert_eq!(
-            keys(&memo.kept.read()),
+            keys(&memo.kept.read().unwrap()),
             want,
             "the memo brought to a version"
         );
         RouteCache::open_draft(&mut memo);
-        assert_eq!(keys(&memo.kept.read()), want, "the draft's memo");
+        assert_eq!(keys(&memo.kept.read().unwrap()), want, "the draft's memo");
         let drafted = RouteInputs { net: 1, table: 2 };
         memo.get_or_compute(drafted, &(), "demo/a", || true, || 7);
         {
             let draft = memo.draft.as_ref().expect("a draft's memo");
-            let at = draft.at.guard();
+            let at = draft.at.lock().unwrap();
             let (_, kept) = at.as_ref().expect("the draft kept the route asked");
             assert_eq!(keys(kept), want, "what the draft keeps");
         }
         RouteCache::bring_to(&mut memo, drafted);
         assert_eq!(
-            keys(&memo.kept.read()),
+            keys(&memo.kept.read().unwrap()),
             want,
             "the memo the draft is published into"
         );
         RouteCache::bring_to(&mut memo, RouteInputs { net: 2, table: 2 });
         assert_eq!(
-            keys(&memo.kept.read()),
+            keys(&memo.kept.read().unwrap()),
             want,
             "the memo past a topology move"
         );
@@ -902,7 +1011,7 @@ mod tests {
     /// A memo no writer has brought to a version keeps nothing: it is fresh at no inputs.
     #[test]
     fn a_memo_brought_to_no_version_computes_every_time_and_keeps_nothing() {
-        let cache: RouteCache<Vec<Zid>> = RouteCache::new(TEST_KEYS);
+        let cache: Arc<RouteCache<Vec<Zid>>> = RouteCache::new(TEST_KEYS);
         cache.get_or_compute(AT, &zid(1), "demo/a", || true, || vec![zid(9)]);
         cache.get_or_compute(AT, &zid(1), "demo/a", || true, || vec![zid(9)]);
         assert_eq!(cache.computes(), 2);
@@ -1089,7 +1198,7 @@ mod tests {
 
     /// An indexed memo brought to `inputs`, as the writer of the first version leaves it.
     fn indexed_at(inputs: RouteInputs) -> Arc<RouteCache<u64, ()>> {
-        let mut memo = Arc::new(RouteCache::indexed(TEST_KEYS));
+        let mut memo = RouteCache::indexed(TEST_KEYS);
         RouteCache::bring_to(&mut memo, inputs);
         memo
     }
@@ -1097,7 +1206,7 @@ mod tests {
     /// The keyexprs a memo of one source keeps. For an indexed memo, also requires that the index
     /// holds every route's key under its keyexpr and nothing else.
     fn kept_keys(memo: &RouteCache<u64, ()>) -> BTreeSet<String> {
-        let kept = memo.kept.read();
+        let kept = memo.kept.read().unwrap();
         if let Some(index) = &kept.by_keyexpr {
             assert_eq!(
                 index.len(),
@@ -1157,8 +1266,7 @@ mod tests {
             let mut draw = Draw(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
             let mut scanned: Arc<RouteCache<u64, ()>> = at(AT);
             let mut indexed = indexed_at(AT);
-            let brought = |memo: RouteCache<u64, ()>| {
-                let mut memo = Arc::new(memo);
+            let brought = |mut memo: Arc<RouteCache<u64, ()>>| {
                 RouteCache::bring_to(&mut memo, AT);
                 memo
             };
@@ -1241,11 +1349,11 @@ mod tests {
         by_route: bool,
     ) -> (Arc<RouteCache<u64, ()>>, RouteInputs) {
         let memo = RouteCache::<u64, ()>::indexed(TEST_KEYS);
-        let mut memo = Arc::new(if by_route {
+        let mut memo = if by_route {
             memo.retiring_by_route()
         } else {
             memo
-        });
+        };
         RouteCache::bring_to(&mut memo, AT);
         for (route, keyexpr) in (0u64..).zip(["demo/a", "demo/b", "demo/c", "other/x"]) {
             memo.get_or_compute(AT, &(), keyexpr, || true, || route);

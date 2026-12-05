@@ -444,6 +444,16 @@ pub trait StreamListen {
     fn input_wait(&self) -> Option<WaitOn> {
         None
     }
+
+    /// How long, in milliseconds and rounded up, until the listener is to be asked for a
+    /// connection whatever comes in: a listener over a protocol with timers of its own (a QUIC
+    /// endpoint, which sends a handshake's lost flight again when its timer comes due) runs them
+    /// in its calls, so an owner that waits on its input ([`Self::input_wait`]) ends its wait by
+    /// then. `None`, the provided form, for a listener that input alone wakes.
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    fn step_due_ms(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// A boxed listener is a listener, so a provider that wraps the one a [`StreamDial::listen`] hands
@@ -463,6 +473,11 @@ impl<L: StreamListen + ?Sized> StreamListen for alloc::boxed::Box<L> {
 
     fn input_wait(&self) -> Option<WaitOn> {
         (**self).input_wait()
+    }
+
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    fn step_due_ms(&self) -> Option<u64> {
+        (**self).step_due_ms()
     }
 }
 

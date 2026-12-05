@@ -2855,6 +2855,28 @@ def release_test_door_findings(decl: dict, profiles: dict[str, str]) -> list[str
     return out
 
 
+#: The pico features of a library with `std`: `host-std`, the opt-in that makes the host's library
+#: one, and what is built only beside it (the `quic/` link, whose connections are quinn's over the
+#: host's sockets in `wz-link-quic`). No library a release ships carries one, as the cooperative
+#: library of a release is one without `std` (docs/win-budget/std-heap.md, S1).
+STD_ONLY_PICO_FEATURES = ("host-std", "transport-link-quic")
+
+
+def release_std_only_findings(features: dict[str, list[str]], table: dict) -> list[str]:
+    """What would put a feature of `STD_ONLY_PICO_FEATURES` into a release: one the crate's feature
+    table (`table`) does not have, so the guard names nothing, and a release profile (`features`,
+    its name to the pico features its configuration resolves to) whose build turns one on, named
+    or reached through another feature (`enabled_features`)."""
+    out = [f"`{feat}` is no feature of wz-capi-pico: the guard of the release libraries names a "
+           "feature the crate does not have" for feat in STD_ONLY_PICO_FEATURES if feat not in table]
+    for name, feats in sorted(features.items()):
+        on = enabled_features(table, feats)
+        out += [f"release profile {name} builds the pico library with `{feat}`, whose code links "
+                "`std`: a release library has none, so the feature is a host build's opt-in"
+                for feat in STD_ONLY_PICO_FEATURES if feat in on]
+    return out
+
+
 def pico_flag_states(text: str) -> tuple[set[str], set[str]]:
     """The pico switches a header turns on, and those it states off (`0`, or `#cmakedefine`'s
     `/* #undef */`). A switch it does not mention is in neither."""
@@ -6686,6 +6708,8 @@ def cmd_check_presets() -> int:
         return 1
     decl = load_decl()
     bad = 0
+    # The pico features each release profile resolves to, for the guard of what a release carries.
+    released: dict[str, list[str]] = {}
     for profile in profiles:
         try:
             kconf = resolve([profile])
@@ -6695,12 +6719,17 @@ def cmd_check_presets() -> int:
             continue
         abi = BASE_ABI[preset_header(profile.read_text(encoding="utf-8"))["base"]]
         try:
-            args = cargo_args_of(resolved_features(decl, abi, kconf))
+            feats = resolved_features(decl, abi, kconf)
         except PresetError as exc:
             print(f"  wz-config presets FAIL: {profile.name}: {exc}", file=sys.stderr)
             bad += 1
             continue
-        print(f"  wz-config presets: {profile.name} -> {abi}: {args}")
+        if abi == "pico" and profile.stem in RELEASE_PICO_PROFILES:
+            released[profile.stem] = feats
+        print(f"  wz-config presets: {profile.name} -> {abi}: {cargo_args_of(feats)}")
+    for finding in release_std_only_findings(released, manifest_features(MANIFESTS["pico"])):
+        print(f"  wz-config presets FAIL: {finding}", file=sys.stderr)
+        bad += 1
     for original in BASE_ABI:
         try:
             kconf = resolve([], original=original)
@@ -7373,6 +7402,19 @@ def cmd_selftest() -> int:
     expect("a declaration without the test doors is refused",
            "not declared" in " ".join(release_test_door_findings(
                dict(decl, caps={k: v for k, v in decl["caps"].items() if k != TEST_DOORS}), {})))
+    # The links whose code links `std` stay out of every release: a release profile that names one,
+    # or a feature that reaches one, is refused, as is a guard naming a feature the crate lost.
+    std_table = {"default": ["a"], "a": [], "b": ["transport-link-quic"], "host-std": [],
+                 "transport-link-quic": ["dep:wz-link-quic"]}
+    expect("a release profile of no std-only feature passes, and the guard names the crate's own",
+           release_std_only_findings({"r": ["a"]}, std_table) == []
+           and release_std_only_findings({}, manifest_features(MANIFESTS["pico"])) == [])
+    expect("a release profile that names a std-only feature, or reaches one, is refused",
+           len(release_std_only_findings({"r": ["a", "transport-link-quic"]}, std_table)) == 1
+           and len(release_std_only_findings({"r": ["host-std"]}, std_table)) == 1
+           and "release profile r" in " ".join(release_std_only_findings({"r": ["b"]}, std_table)))
+    expect("a guard naming a feature the crate does not have is refused",
+           "no feature" in " ".join(release_std_only_findings({}, {"default": []})))
     # A switch the port of a platform has not: the header rendered for that platform states it 0,
     # as zenoh-pico's own header there does (at 1 a program compiles the port's absent plane, as the
     # Windows release's header once did with the TLS stream's Mbed TLS includes), states the
@@ -7485,7 +7527,9 @@ def cmd_selftest() -> int:
         expect("a feature the pico crate lacks is refused", False)
     except KeyError:
         pass
-    expect("cargo args of nothing", cargo_args(decl, "c", set()) == "--no-default-features")
+    # A build of no capability names its ABI's base alone: the zenoh-c ABI's is its engine.
+    expect("cargo args of nothing name the ABI's base alone",
+           cargo_args(decl, "c", set()) == "--no-default-features --features engine-tokio")
     expect("cargo args name the base then the closure",
            cargo_args(decl, "pico", {"peer"}).endswith("os-host,link-udp,scout,peer"))
     # The tokio engine is the base's list with its engine feature replaced where it stands.
@@ -7545,16 +7589,15 @@ def cmd_selftest() -> int:
                            {"crates/k/src/x.rs": '#[cfg(feature = "c")]'}) == {"a", "d"})
     expect("the core carries code of query and none of the formatted panic report",
            "query" not in names_only and "panic-report-formatted" in names_only)
-    # The cooperative list is the arm's with the engine changed: the base's tokio features and a
-    # capability that selects the tokio engine (gossip) are out, what the engines share stays
-    # (the raw Ethernet group and the multicast group it implies among them), and the engine is
-    # named first.
+    # The cooperative list is the arm's with the engine changed: the base's tokio features are out,
+    # what the engines share stays (the raw Ethernet group and the multicast group it implies among
+    # them) and so does gossip, which the cooperative engine runs, and the engine is named first.
     arm = features_for(decl, "pico", {"peer", "query", "raweth-transport", "gossip"})
     coop = coop_features(arm, good)
     expect("the cooperative list names its engine first and not the tokio one",
            coop[0] == "os-host" and "engine-tokio" not in coop)
-    expect("the cooperative list drops what selects the tokio engine",
-           not {"serial-drive-own-thread", "rx-busy-poll", "gossip"} & set(coop))
+    expect("the cooperative list drops the tokio engine's drive and keeps gossip, which it runs",
+           not {"serial-drive-own-thread", "rx-busy-poll"} & set(coop) and "gossip" in coop)
     expect("the cooperative list keeps what the engines share",
            {"link-udp", "scout", "peer", "query", "multicast-transport", "raweth-transport"}
            <= set(coop))
@@ -7576,15 +7619,19 @@ def cmd_selftest() -> int:
            engine_features("pico", base, shared, True, good) == coop_features(shared, good)
            and "rx-busy-poll" not in engine_features("pico", base, shared, True, good))
 
-    def refusal(abi: str, feats: list[str]) -> str:
+    def refusal(abi: str, feats: list[str], table: dict = good) -> str:
         try:
-            engine_features(abi, decl["base"][abi], feats, True, good)
+            engine_features(abi, decl["base"][abi], feats, True, table)
         except PresetError as exc:
             return str(exc)
         return ""
 
+    # No capability of the shipped table selects the tokio engine, so the refusal is read on the
+    # table where one does (query), and the shipped one refuses none of the arm.
     expect("a capability only the tokio engine runs is refused by name on the cooperative one",
-           "gossip" in refusal("pico", arm) and "raweth-transport" not in refusal("pico", arm))
+           "query" in refusal("pico", arm, tokio_selecting)
+           and "raweth-transport" not in refusal("pico", arm, tokio_selecting)
+           and refusal("pico", arm) == "")
     expect("the cooperative engine is refused for the zenoh-c ABI",
            ENGINE_COOP_SYMBOL in refusal("c", features_for(decl, "c", set())))
     expect("the cargo arguments of a list are the list's",
@@ -7625,7 +7672,9 @@ def cmd_selftest() -> int:
                "--no-default-features --features abi/os-host,"))
     expect("a capability asked of the cooperative engine's default build that only the tokio engine "
            "runs is refused by name",
-           "gossip" in refusal_text(lambda: build_named_features("coop", ["gossip"], good))
+           "transport-link-quic"
+           in refusal_text(lambda: build_named_features("coop", ["transport-link-quic"], good))
+           and "gossip" in build_named_features("coop", ["gossip"], good)
            and "fast" in refusal_text(lambda: build_named_features("fast", [], good)))
     expect("the pico C library takes the ABI crate by the dependency its features are named through",
            f'{PICO_ARTIFACT_DEP} = {{ package = "wz-capi-pico"'
@@ -7669,8 +7718,9 @@ def cmd_selftest() -> int:
         expect("a capability asked over the preset is built, and one the cooperative engine lacks refused",
                preset_named_features("coop", ["app-transport"], good, None, decl, preset)[-1] == "app-transport"
                and "unstable-api" in preset_features("coop", ["app-transport"], good, None, decl, preset)
-               and "gossip" in refusal_text(
-                   lambda: preset_named_features("coop", ["gossip"], good, None, decl, preset))
+               and "transport-link-quic" in refusal_text(lambda: preset_named_features(
+                   "coop", ["transport-link-quic"], good, None, decl, preset))
+               and preset_named_features("coop", ["gossip"], good, None, decl, preset)[-1] == "gossip"
                and "cooperative" in refusal_text(
                    lambda: preset_named_features("tokio", [], good, "nostd", decl, preset)))
         expect("the reference of the preset is pico's default build on the switches wz answers",
@@ -7737,9 +7787,9 @@ def cmd_selftest() -> int:
                                     "lacks": ["a/c @ m"], "help": "h"}]))
     expect("a statement of the cooperative build states what that build has, not what was asked",
            {c["id"]: c["supported"] for c in conformance_statement(
-               decl, "pico", coop, defaults, upstream, {"kind": "test"})["capabilities"]}
-           ["gossip"] is False
-           and {c["id"]: c["supported"] for c in stated["capabilities"]}["gossip"])
+               decl, "pico", coop_features(arm, tokio_selecting), defaults, upstream,
+               {"kind": "test"})["capabilities"]}["query"] is False
+           and {c["id"]: c["supported"] for c in stated["capabilities"]}["query"])
     expect("the digest does not depend on where the values were read from",
            conformance_statement(decl, "pico", arm, defaults, upstream, {"kind": "other"})["digest"]
            == stated["digest"] and stated["digest"].startswith("sha256:"))
@@ -10096,7 +10146,7 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
             comparison = PROFILES / "host-client-tcp-query.conf"
             expect("the host comparison preset resolves to the build it was measured with",
                    cargo_args(decl, "c", resolved_caps(decl, resolve([comparison])))
-                   == "--no-default-features --features query")
+                   == "--no-default-features --features engine-tokio,query")
             expect("a symbol the tree does not have is refused",
                    refused([preset(d, "unknown.conf", "CONFIG_WZ_CAP_NO_SUCH=y\n")], "NO_SUCH"))
             expect("an assignment a select overrides is refused",

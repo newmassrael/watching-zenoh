@@ -805,9 +805,9 @@ impl MeshHat {
             net: Arc::new(net),
             trees_dirty: false,
             subs: Arc::new(LinkstatepeerInterest::new(keys)),
-            data_routes: Arc::new(DataRoutes::new(keys)),
+            data_routes: DataRoutes::new(keys),
             qabls: Arc::new(LinkstatepeerInterest::new(keys)),
-            query_routes: Arc::new(QueryRoutes::new(keys)),
+            query_routes: QueryRoutes::new(keys),
             #[cfg(feature = "routing-token-tables")]
             tokens: Arc::new(LinkstatepeerInterest::new(keys)),
             keeps_draft_routes,
@@ -1058,9 +1058,9 @@ impl<F: FaceIo> BrokerHat<F> {
     fn new(keeps_draft_routes: bool, keys: RemoteKeyHasher) -> Self {
         Self {
             subs: Arc::new(ClientSubStore::new(keys)),
-            client_routes: Arc::new(HeldClientRoutes::indexed(keys)),
+            client_routes: HeldClientRoutes::indexed(keys),
             qabls: Arc::new(ClientQablStore::new(keys)),
-            client_query_routes: Arc::new(ClientQueryRoutes::indexed(keys)),
+            client_query_routes: ClientQueryRoutes::indexed(keys),
             #[cfg(feature = "routing-token-tables")]
             tokens: Arc::new(ClientTokenStore::new(keys)),
             keeps_draft_routes,

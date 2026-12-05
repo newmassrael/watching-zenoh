@@ -177,6 +177,13 @@ where
     fn input_wait(&self) -> Option<WaitOn> {
         self.listener.input_wait()
     }
+
+    // The endpoint's timers of the handshakes under way on the port send their lost flights
+    // again, which no input on the port wakes the node for.
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    fn step_due_ms(&self) -> Option<u64> {
+        self.listener.step_due_ms()
+    }
 }
 
 /// A dial of [`QuicLinks`]: the stack's, or a QUIC one.

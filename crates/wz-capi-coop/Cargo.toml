@@ -139,6 +139,8 @@ wz-runtime-posix = { path = "../wz-runtime-posix", optional = true, features = [
 wz-tls-mbedtls = { path = "../wz-tls-mbedtls", optional = true }
 # The secure channel (`tls-rustls` below): rustls on upstream zenoh's provider, without `std`.
 wz-tls-rustls = { path = "../wz-tls-rustls", optional = true }
+# The host's QUIC connections (`quic` below): quinn-proto over its UDP sockets, with `std`.
+wz-link-quic = { path = "../wz-link-quic", optional = true }
 # The flag a build of one thread holds its session's state behind (`in_place::Mutex<T, Flag>`),
 # made of `core` on a target with no host; and the host's own calls the secure channel's host glue
 # takes without `std` (`tls-mbedtls`): its one start (`OnceLock`) and the wall clock a chain's
@@ -655,6 +657,11 @@ tls-mbedtls = ["host-sys", "dep:wz-tls-mbedtls", "wz-tls-mbedtls/vendored", "wz-
 # `std`: rustls runs through its unbuffered API, and its lock and wall clock are `wz-host-sync`'s.
 # Beside `tls-mbedtls` the two are built and Mbed TLS is the one `tls::HostTls` names unless told.
 tls-rustls = ["host-sys", "dep:wz-tls-rustls"]
+# The `quic/` link on a host (`quic`): the host's QUIC connections (`wz-link-quic`, quinn-proto
+# over its UDP sockets) under the TLS a C ABI's config states for its `tls/` links, made by rustls
+# as `tls-rustls`'s channel is. The connections link `std`, so a library built with it is a
+# library with `std`: an opt-in of a host's build, in no release profile.
+quic = ["tls-rustls", "dep:wz-link-quic", "wz-runtime-coop/quic"]
 # The node's event log (`wz-node-time`'s `event-ring`), so that a `tls/` listener tells it when it
 # ended a connection without a stream (`tls::HostTls`): a handshake the arena or the key store had
 # no room for is otherwise a closed connection to the peer and nothing to the program. Without

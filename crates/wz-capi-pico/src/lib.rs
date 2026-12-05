@@ -125,12 +125,19 @@ pub mod c_runtime {
 }
 
 /// The items a program without `std` needs from its last Rust crate: none in a build without
-/// `os-host` (the macro of that build is `src/os/no_std_host.rs`'s, beside the heap it names).
-#[cfg(not(feature = "os-host"))]
+/// `os-host` (the macro of that build is `src/os/no_std_host.rs`'s, beside the heap it names),
+/// nor in a host build with `std` (`host-std`), whose allocator, panic handler and C runtime are
+/// `std`'s.
+#[cfg(any(not(feature = "os-host"), feature = "host-std"))]
 #[macro_export]
 macro_rules! c_library_runtime {
     () => {};
 }
+
+// A host library with `std` links it whatever else it links, so its runtime is there for the
+// macro above to leave out.
+#[cfg(feature = "host-std")]
+extern crate std;
 
 // A session runs on an engine (`docs/capi-pico-on-coop-engine.md`, decision D4), so a build
 // that names neither has no `z_open` to give; it is refused here, by name, rather than by the
@@ -175,14 +182,25 @@ compile_error!(
      socket in src/coop_host.rs: drop the feature from this library, or give that file the \
      target's sockets"
 );
+// The cooperative engine's QUIC connections are the host's (`wz-link-quic` over its UDP sockets,
+// linking `std`), so a Zephyr image is refused them by name rather than by the missing opener of
+// `src/coop_host.rs`, and a host's library takes them only where it says it is one with `std`:
+// without that a build that pulls `std` in would meet the library's own runtime at the link.
+#[cfg(all(feature = "transport-link-quic", feature = "os-zephyr"))]
+compile_error!(
+    "wz-capi-pico: `transport-link-quic` on the cooperative engine runs the host's QUIC \
+     connections, which link `std`, and a Zephyr image has none in src/coop_host.rs: drop the \
+     feature from this library"
+);
 #[cfg(all(
     feature = "transport-link-quic",
-    any(feature = "os-host", feature = "os-zephyr")
+    feature = "os-host",
+    not(feature = "host-std")
 ))]
 compile_error!(
-    "wz-capi-pico: `transport-link-quic` runs only on the tokio engine, \
-     and this build names a cooperative one (`os-host` or `os-zephyr`): drop it from the cooperative library, or build the tokio engine's without the \
-     cooperative feature"
+    "wz-capi-pico: `transport-link-quic` on the cooperative engine links `std`, and this host \
+     library is one without it, which no release library may become: name `host-std` beside it \
+     to build a library with `std`, or drop the feature"
 );
 // The cooperative engine's serial lines are the host's ttys (`wz-runtime-posix`'s `serial`), which
 // it opens on Linux and Android; a host without them, and a Zephyr image, whose UARTs no module
@@ -273,8 +291,7 @@ compile_error!(
 );
 #[cfg(all(
     feature = "engine-tokio",
-    any(feature = "os-host", feature = "os-zephyr"),
-    not(feature = "transport-link-quic")
+    any(feature = "os-host", feature = "os-zephyr")
 ))]
 compile_error!(
     "wz-capi-pico: a library has one engine, and this build names `engine-tokio` beside a \

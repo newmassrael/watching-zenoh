@@ -53,7 +53,7 @@ description = "zenoh-pico-compatible C ABI (cdylib) over the wz cooperative sess
 [package.metadata.wz-docs]
 refused = ["pinning-lock"]
 feature-sets = [
-    { name = "tokio", except = ["os-host", "os-zephyr", "single-thread"] },
+    { name = "tokio", except = ["os-host", "os-zephyr", "single-thread", "host-std"] },
     { name = "host", except = ["engine-tokio", "os-zephyr", "single-thread"] },
     { name = "host-single-thread", except = ["engine-tokio", "os-zephyr", "multi-thread"] },
     { name = "zephyr", except = [
@@ -80,6 +80,8 @@ feature-sets = [
         "transfer-receiver",
         "transfer-sender",
         "transport-link-serial",
+        "host-std",
+        "transport-link-quic",
         "transport-link-unixpipe",
         "transport-link-ws",
     ], clippy-targets = ["--lib"] },
@@ -1385,15 +1387,24 @@ single-thread = ["wz-host-sync?/one-thread"]
 # fails.
 transport-link-unixpipe = ["wz-capi-core?/transport-link-unixpipe", "wz-runtime-posix?/unixpipe"]
 
-# Off-default `quic/` transport, forwarding wz-runtime-tokio's
-# `transport-link-quic`. Like unixpipe, quic is no zenoh-pico link: zenoh-pico has
-# no quic scheme to dial or accept, so both sides are wz's. The listener takes its
-# server cert from the native `Z_CONFIG_TLS_LISTEN_{CERTIFICATE,
-# PRIVATE_KEY}_KEY` config values (zenoh feeds ONE tls block to both tls + quic).
-# With it, `z_open(listen="quic/..")` + those cert keys binds a mesh quic listener
-# (the --peer/--router/--router-hat demo twin, R311y405/y406); without it the
-# `quic/` scheme still parses but `bind_locator` returns `Unsupported` at bind.
-transport-link-quic = ["engine-tokio", "dep:wz-tls-pem", "wz-capi-core/transport-link-quic"]
+# The `quic/` link, dial and accept, off by default. Like unixpipe, quic is no zenoh-pico link:
+# zenoh-pico has no quic scheme to dial or accept, so both sides are wz's. Its TLS is the twelve
+# `Z_CONFIG_TLS_*` keys a `tls/` link reads (zenoh feeds one TLS block to both its TLS and its QUIC
+# link): a dial verifies with the roots and presents the `connect_*` pair under mutual TLS, a
+# listener presents the `listen_*` pair. It selects no engine: on the cooperative one (`os-host`)
+# the stack is given `wz-capi-coop`'s `quic` links, the host's QUIC connections over its UDP
+# sockets (`wz-link-quic`, quinn-proto under rustls); on the tokio one the runtime's quic link.
+# The connections link `std`, so on the cooperative engine it is built only beside `host-std`, the
+# opt-in that says the library is a `std` one, and refused by name without it (`src/lib.rs`); a
+# Zephyr image is refused it by name too. Without it a `quic/` endpoint is a scheme the build has
+# no link for.
+transport-link-quic = ["dep:wz-tls-pem", "wz-capi-core?/transport-link-quic", "wz-capi-coop?/quic"]
+# The cooperative library on a host as a library with `std`: its allocator, panic handler and C
+# runtime are `std`'s (`c_library_runtime!` names none), so a link whose code links `std`
+# (`transport-link-quic`) can be built into it. The library a release ships has no `std`
+# (docs/win-budget/std-heap.md, S1), so no release profile names this or what needs it
+# (`wz_config.py`, the release libraries' guard): it is a host build's explicit opt-in.
+host-std = ["os-host"]
 # R311y534 — the `tls/` link, dial AND accept, sealed by rustls as zenoh's own TLS link is. Unlike
 # unixpipe this is zenoh-pico-native on BOTH sides (its `z_pub_tls.c` / `z_sub_tls.c` each take
 # `-e tls/...` and `-l tls/...`), and it is what the §5.27 api-compat-pico drop-in legs for those
@@ -1556,6 +1567,7 @@ pinning-lock = [
     "single-thread",
     "transport-link-unixpipe",
     "transport-link-quic",
+    "host-std",
     "transport-link-tls",
     "link-tls",
     "tls-mbedtls",

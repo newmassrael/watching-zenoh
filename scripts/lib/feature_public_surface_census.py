@@ -502,10 +502,15 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "`transport-lowlatency` each gate `SessionTransport`, the unicast transport "
         "`CoopConfig::transport_mode` offers on each link (an empty enum of the same name with "
         "neither), which the crate's own `tests::transport_mode` runs between two sessions of "
-        "the simulated world; `transport-compression` gates `SessionCompression`, the batch "
-        "compression `CoopConfig::compression` offers on each link (an empty enum of the same "
-        "name without it), which the crate's own `tests::compression` runs between two sessions "
-        "of the simulated world and reads off the stream they write",
+        "the simulated world; `quic` gates `quic`, the host's `quic/` link (`quic_tls`, the "
+        "TLS of the dial and the listener made from a config's material, and the re-exports of "
+        "`wz-link-quic`'s host and connection and the runtime's `QuicLinks`), which the pico "
+        "ABI's `transport-link-quic` builds the session's links from and the module's own "
+        "`quic::tests` run over loopback sockets; `transport-compression` gates "
+        "`SessionCompression`, the batch compression `CoopConfig::compression` offers on each "
+        "link (an empty enum of the same name without it), which the crate's own "
+        "`tests::compression` runs between two sessions of the simulated world and reads off "
+        "the stream they write",
         frozenset(
             {
                 "advanced-cache",
@@ -519,6 +524,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "node-clock",
                 "open-plan",
                 "query",
+                "quic",
                 "queryable",
                 "raweth",
                 "resource-snapshot",
@@ -1236,11 +1242,14 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "rule modules inside those two, as the tokio engine's features of the same names forward "
         "here. `routing-regions` gates the crate-root `pub mod routing_region`, the regions and "
         "hats every routing node builds, which the tokio engine re-exports behind its "
-        "`routing-accept`. Held to `AXIS_REACHABLE` below rather than to this sentence",
+        "`routing-accept`, and `route-instruments` the route memo's instruments inside "
+        "`route_cache`, which the tokio engine's tests turn on. Held to `AXIS_REACHABLE` below "
+        "rather than to this sentence",
         frozenset(
             {
                 "routing-peer",
                 "routing-regions",
+                "route-instruments",
                 "gossip",
                 "interceptors",
                 "interceptor-rules",
@@ -1988,11 +1997,13 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
     # `routing-peer`, `routing-regions`, `gossip`, `interceptors` and `interceptor-rules` gate
     # crate-root `pub mod`s under a simple cfg, the shape the derivation probes, and each `access-*`
     # gates modules and items inside those public modules, which the submodule walk reads, so the
-    # row is excused only while the axis could take it for free.
+    # row is excused only while the axis could take it for free; `route-instruments` gates methods
+    # inside the public `route_cache`, nested, as the `access-*` items are.
     "wz-router-core": frozenset(
         {
             "routing-peer",
             "routing-regions",
+            "route-instruments",
             "gossip",
             "interceptors",
             "interceptor-rules",

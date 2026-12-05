@@ -314,13 +314,7 @@ macro_rules! define_opaque_owned {
     };
 }
 
-define_opaque!(
-    #[cfg(feature = "engine-tokio")]
-    z_owned_session_t,
-    z_loaned_session_t,
-    z_moved_session_t,
-    8
-);
+define_opaque!(z_owned_session_t, z_loaned_session_t, z_moved_session_t, 8);
 // `z_owned_bytes_t` moves with SHARED-MEMORY, not with unstable — 32 without,
 // 40 with, on both unstable arms. The 40 the two-arm split here used to
 // attribute to `Z_FEATURE_UNSTABLE_API` was real; it was the SHM number. A `//`

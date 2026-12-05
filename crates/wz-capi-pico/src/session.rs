@@ -72,7 +72,8 @@ use wz_capi_port::ReadTaskStartRefused;
 #[cfg(any(
     feature = "engine-tokio",
     feature = "tls-mbedtls",
-    feature = "transport-link-tls"
+    feature = "transport-link-tls",
+    feature = "transport-link-quic"
 ))]
 use wz_platform::tls_material::SessionTls;
 use wz_session_core::limits::SessionLimits;
@@ -725,13 +726,13 @@ type TtyPlace = wz_capi_coop::OneOf<
 type TtyPlace = <SocketLinks as wz_capi_coop::ComposedLinks>::Place;
 
 /// [`TtyPlace`], and the two FIFOs a `unixpipe/` link holds beside it where the build opens
-/// them ([`HostLinks`]): every stream the stacks wrapping the host's sockets place.
+/// them ([`PipeLinks`]).
 #[cfg(all(
     not(feature = "engine-tokio"),
     feature = "transport-link-unixpipe",
     any(target_os = "linux", target_os = "android")
 ))]
-type WrappedPlace = wz_capi_coop::OneOf<TtyPlace, crate::coop_host::PipeStream>;
+type PipePlace = wz_capi_coop::OneOf<TtyPlace, crate::coop_host::PipeStream>;
 #[cfg(all(
     not(feature = "engine-tokio"),
     not(all(
@@ -739,7 +740,14 @@ type WrappedPlace = wz_capi_coop::OneOf<TtyPlace, crate::coop_host::PipeStream>;
         any(target_os = "linux", target_os = "android")
     ))
 ))]
-type WrappedPlace = TtyPlace;
+type PipePlace = TtyPlace;
+
+/// [`PipePlace`], and the connection a `quic/` link holds beside it where the build has QUIC
+/// links ([`HostLinks`]): every stream the stacks wrapping the host's sockets place.
+#[cfg(all(not(feature = "engine-tokio"), feature = "transport-link-quic"))]
+type WrappedPlace = wz_capi_coop::OneOf<PipePlace, crate::coop_host::QuicStream>;
+#[cfg(all(not(feature = "engine-tokio"), not(feature = "transport-link-quic")))]
+type WrappedPlace = PipePlace;
 
 /// The links a cooperative session opens over the host's network: its sockets', and WebSocket
 /// links over its TCP beside them where the build has them (`transport-link-ws`).
@@ -755,16 +763,17 @@ type TtyLinks = crate::coop_host::WithSerial<NetLinks>;
 #[cfg(all(not(feature = "engine-tokio"), not(feature = "transport-link-serial")))]
 type TtyLinks = NetLinks;
 
-/// The links a cooperative session opens over the host: its sockets' and ttys', and its named
-/// FIFOs' beside them where the build has unixpipe links (`transport-link-unixpipe`) on a host
-/// that opens them (`coop_host::WithUnixpipe`). On a host with no named FIFO (Windows) the
-/// feature is inert, so the fallback is negated with the feature AND its hosts together.
+/// The links a cooperative session opens over the host's sockets, ttys and FIFOs: its sockets'
+/// and ttys', and its named FIFOs' beside them where the build has unixpipe links
+/// (`transport-link-unixpipe`) on a host that opens them (`coop_host::WithUnixpipe`). On a host
+/// with no named FIFO (Windows) the feature is inert, so the fallback is negated with the feature
+/// AND its hosts together.
 #[cfg(all(
     not(feature = "engine-tokio"),
     feature = "transport-link-unixpipe",
     any(target_os = "linux", target_os = "android")
 ))]
-pub(crate) type HostLinks = crate::coop_host::WithUnixpipe<TtyLinks>;
+type PipeLinks = crate::coop_host::WithUnixpipe<TtyLinks>;
 #[cfg(all(
     not(feature = "engine-tokio"),
     not(all(
@@ -772,7 +781,15 @@ pub(crate) type HostLinks = crate::coop_host::WithUnixpipe<TtyLinks>;
         any(target_os = "linux", target_os = "android")
     ))
 ))]
-pub(crate) type HostLinks = TtyLinks;
+type PipeLinks = TtyLinks;
+
+/// The links a cooperative session opens over the host: [`PipeLinks`], and its QUIC connections
+/// over its UDP sockets beside them where the build has QUIC links (`transport-link-quic`,
+/// `coop_host::WithQuic`).
+#[cfg(all(not(feature = "engine-tokio"), feature = "transport-link-quic"))]
+pub(crate) type HostLinks = crate::coop_host::WithQuic<PipeLinks>;
+#[cfg(all(not(feature = "engine-tokio"), not(feature = "transport-link-quic")))]
+pub(crate) type HostLinks = PipeLinks;
 
 /// The links a cooperative session opens over: the host's, or with `app-transport` whichever of
 /// the host's and the program's transport the config chose. One type either way, so the engine
@@ -1304,7 +1321,8 @@ pub(crate) struct OpenReading<'cfg> {
     #[cfg(any(
         feature = "engine-tokio",
         feature = "tls-mbedtls",
-        feature = "transport-link-tls"
+        feature = "transport-link-tls",
+        feature = "transport-link-quic"
     ))]
     tls: SessionTls,
     /// The policies the session runs under ([`resolve_open`]).
@@ -1344,7 +1362,8 @@ pub(crate) enum OpenRefused {
     #[cfg(any(
         feature = "engine-tokio",
         feature = "tls-mbedtls",
-        feature = "transport-link-tls"
+        feature = "transport-link-tls",
+        feature = "transport-link-quic"
     ))]
     TlsMaterial(ZResult),
     /// A policy or a limit the build refuses ([`resolve_open`]).
@@ -1416,7 +1435,8 @@ impl OpenRefused {
             #[cfg(any(
                 feature = "engine-tokio",
                 feature = "tls-mbedtls",
-                feature = "transport-link-tls"
+                feature = "transport-link-tls",
+                feature = "transport-link-quic"
             ))]
             Self::TlsMaterial(code) => code,
             Self::NoOwnedAddress => crate::result::ZEXT_ERR_NO_OWNED_ADDRESS,
@@ -1508,7 +1528,8 @@ pub(crate) fn read_open<'cfg>(
     #[cfg(any(
         feature = "engine-tokio",
         feature = "tls-mbedtls",
-        feature = "transport-link-tls"
+        feature = "transport-link-tls",
+        feature = "transport-link-quic"
     ))]
     let tls =
         crate::tls_config::resolve_session_tls(cfg, &open).map_err(OpenRefused::TlsMaterial)?;
@@ -1600,7 +1621,8 @@ pub(crate) fn read_open<'cfg>(
         #[cfg(any(
             feature = "engine-tokio",
             feature = "tls-mbedtls",
-            feature = "transport-link-tls"
+            feature = "transport-link-tls",
+            feature = "transport-link-quic"
         ))]
         tls,
         policy,
@@ -1657,7 +1679,8 @@ unsafe fn open_request(
         #[cfg(any(
             feature = "engine-tokio",
             feature = "tls-mbedtls",
-            feature = "transport-link-tls"
+            feature = "transport-link-tls",
+            feature = "transport-link-quic"
         ))]
         tls,
         policy,
@@ -1789,7 +1812,8 @@ unsafe fn open_request(
         #[cfg(any(
             feature = "engine-tokio",
             feature = "tls-mbedtls",
-            feature = "transport-link-tls"
+            feature = "transport-link-tls",
+            feature = "transport-link-quic"
         ))]
         tls,
         snapshots: OpenSnapshots::resolved(policy, stated.limits),
@@ -2239,7 +2263,7 @@ mod open_persistence_tests {
     const GOOD: &str = "tcp/127.0.0.1:7447";
     const ALSO_GOOD: &str = "tcp/127.0.0.1:7448";
     /// A scheme no build has a link for.
-    const UNKNOWN: &str = "quic/127.0.0.1:7447";
+    const UNKNOWN: &str = "vsock/2:7447";
     /// A config pair pico's reading refuses.
     const UNREAD: &str = "tcp/127.0.0.1:7447#tout";
     const GROUP: &str = "udp/224.0.0.224:7447#iface=lo";
@@ -3048,7 +3072,8 @@ pub(crate) struct OpenRequest {
     #[cfg(any(
         feature = "engine-tokio",
         feature = "tls-mbedtls",
-        feature = "transport-link-tls"
+        feature = "transport-link-tls",
+        feature = "transport-link-quic"
     ))]
     tls: SessionTls,
     /// The policies and the session limits the session runs under ([`resolve_open`]), handed to
@@ -3735,7 +3760,7 @@ mod dialled_found_tests {
 
     const GOOD: &str = "tcp/127.0.0.1:7447";
     const ALSO_GOOD: &str = "tcp/127.0.0.1:7448";
-    const UNKNOWN: &str = "quic/127.0.0.1:7447";
+    const UNKNOWN: &str = "vsock/2:7447";
     const UNREAD: &str = "tcp/127.0.0.1:7447#tout";
 
     /// The scout's locators the reading takes are dialled in their order, the others passed over,
@@ -5053,6 +5078,15 @@ unsafe fn open_on_coop(
         any(target_os = "linux", target_os = "android")
     ))]
     let links = crate::coop_host::with_unixpipe(links).waited_by_owner();
+    // The host's QUIC connections are links beside those, over its UDP sockets and waited for the
+    // same way, under the TLS the config's keys name for its `tls/` links: a `quic/` locator is
+    // dialled and listened on over them. Material that cannot make the TLS fails the open, as a
+    // `tls/` link's does.
+    #[cfg(feature = "transport-link-quic")]
+    let links = match wz_capi_coop::quic::quic_tls(&request.tls.session) {
+        Ok(tls) => crate::coop_host::with_quic(links, tls).waited_by_owner(),
+        Err(_) => return crate::result::Z_EINVAL,
+    };
     // A session the application drives binds the program's transport to the opening thread, its
     // drive thread, before anything is dialled; one the library drives is refused a transport an
     // application-driven session holds bound, whose read task would call it from its own thread.
