@@ -360,12 +360,14 @@ fn dial_set(role: WhatAmI) -> DialSet {
 }
 
 /// The faces a session of `plan` holds besides its dial role's (`CoopConfig::max_faces`): for
-/// one that listens, every face its limits admit, less the one its dial holds when it dials; for
-/// one that listens on nothing and holds each endpoint it dials as a peer of its own, one for
-/// each endpoint besides the first, within those its limits admit; none for any other.
+/// one that listens, or that connects to the nodes its scouting finds (a peer's or a router's
+/// autoconnect, whose faces are opened beside the dial role's), every face its limits admit, less
+/// the one its dial holds when it dials; for one that listens on nothing and holds each endpoint
+/// it dials as a peer of its own, one for each endpoint besides the first, within those its limits
+/// admit; none for any other.
 fn faces_beside_dial_role(plan: &OpenPlan, dial_set: DialSet) -> Result<usize, ArenaRefused> {
     let dials = !plan.connect.is_empty();
-    if !plan.listen.is_empty() {
+    if !plan.listen.is_empty() || autoconnects(plan) {
         let admitted = admitted_faces(&plan.session_limits)?;
         return Ok(if dials {
             admitted.saturating_sub(1)
@@ -381,6 +383,20 @@ fn faces_beside_dial_role(plan: &OpenPlan, dial_set: DialSet) -> Result<usize, A
     #[cfg(not(feature = "listen"))]
     let _ = dial_set;
     Ok(0)
+}
+
+/// Whether a session of `plan` connects to the nodes its scouting finds: a peer or a router whose
+/// scouting looks for anyone, as zenoh's runtime autoconnects one
+/// (`zenoh/src/net/runtime/orchestrator.rs` @ `match (listen, autoconnect.is_enabled()) {`); a
+/// client only looks for the first node to open to. Never, in a build without the faces beside the
+/// dial role's.
+fn autoconnects(plan: &OpenPlan) -> bool {
+    cfg!(feature = "listen")
+        && plan.role != WhatAmI::Client
+        && plan
+            .scouting
+            .as_ref()
+            .is_some_and(wz_open_plan::scouting_plan::ScoutingPlan::scouts)
 }
 
 /// How long the engine dials or listens again under `budget`: once for upstream's `0`, without
@@ -839,7 +855,7 @@ mod tests {
         let admitted = admitted_faces(&wz_session_core::limits::SessionLimits::defaults())
             .expect("the build's limits");
         let dialling = opened(
-            r#"{ mode: "peer", listen: { endpoints: [] } }"#,
+            r#"{ mode: "peer", listen: { endpoints: [] }, scouting: { multicast: { enabled: false } } }"#,
             Some("peer"),
             &[
                 "tcp/127.0.0.1:7447",
@@ -862,6 +878,31 @@ mod tests {
             admitted.saturating_sub(1),
             "the dialled peer is one of the faces the limits admit"
         );
+    }
+
+    /// A peer that listens on nothing and connects to the nodes its scouting finds holds every
+    /// face its limits admit, less its dial's, for the nodes it will find; one whose autoconnect
+    /// names nobody, and a client, which only looks for its first node, hold none. Turned red by a
+    /// peer that autoconnects with no face to open.
+    #[cfg(all(feature = "listen", feature = "scout-survey"))]
+    #[test]
+    fn a_peer_that_connects_to_what_it_finds_holds_the_faces_for_them() {
+        let admitted = admitted_faces(&wz_session_core::limits::SessionLimits::defaults())
+            .expect("the build's limits");
+        let finding = opened(
+            r#"{ mode: "peer", listen: { endpoints: [] } }"#,
+            Some("peer"),
+            ROUTER,
+        );
+        assert_eq!(finding.config.max_faces, admitted.saturating_sub(1));
+        let nobody = opened(
+            r#"{ mode: "peer", listen: { endpoints: [] }, scouting: { multicast: { autoconnect: { peer: [] } } } }"#,
+            Some("peer"),
+            ROUTER,
+        );
+        assert_eq!(nobody.config.max_faces, 0);
+        let client = opened(r#"{ mode: "client" }"#, Some("client"), ROUTER);
+        assert_eq!(client.config.max_faces, 0);
     }
 
     #[cfg(not(feature = "listen"))]

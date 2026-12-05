@@ -84,3 +84,89 @@ fn a_listening_peer_answers_a_scout_with_where_it_is_bound_until_it_closes() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
 }
+
+/// A peer that autoconnects scouts the group, finds the peer that answers it and opens a face to
+/// it at the port the Hello names, which then counts among its peers; once dropped the scouting
+/// ends. The CONTROL is that neither peer reaches the other before. Turned red by a Hello's node
+/// not dialled, dialled at a locator it did not name, or a scouting thread that goes on after its
+/// drop.
+#[cfg(all(feature = "scout-autoconnect", feature = "threads"))]
+#[test]
+fn an_autoconnecting_peer_opens_a_face_to_the_peer_that_answers_it() {
+    use std::time::{Duration, Instant};
+
+    use wz_capi_port::ScoutAsk;
+    use wz_runtime_posix::PosixClock;
+    use wz_session_core::ext_admit::{ChainRules, ScoutingExtRule};
+    use wz_session_core::policy::MulticastLoopback;
+
+    use crate::scout::autoconnect::{AutoconnectSockets, Connecting};
+
+    /// Whether `engine` holds an established peer of zid `zid`.
+    fn reaches(engine: &super::Engine, zid: &[u8]) -> bool {
+        let mut found = false;
+        wz_capi_port::each_peer(engine, |peer| found |= peer.zid.as_slice() == zid);
+        found
+    }
+
+    let peer = |zid: u8| {
+        let engine = open_with(CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(zid),
+            listen: vec!["tcp/127.0.0.1:0".to_owned()],
+            ..client_config()
+        });
+        SessionDrive::start_read_task(&*engine).expect("the read task starts");
+        engine
+    };
+    let found = peer(0xa2);
+    let finding = peer(0xa3);
+    assert!(
+        !reaches(&finding, &[0xa2; 4]) && !reaches(&found, &[0xa3; 4]),
+        "CONTROL: the two peers reach each other before any scout"
+    );
+    let sockets = ResponderSockets::<PosixUdpSocket>::open(
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        0,
+        Some("127.0.0.1"),
+    )
+    .expect("the group socket binds")
+    .expect("a reply socket by the loopback");
+    let heard_at = sockets.heard_at();
+    let answering =
+        Answering::start(sockets, WhatAmI::Peer, found.clone()).expect("a thread to answer on");
+    let connecting = Connecting::start::<PosixUdpSocket, _, _, _, _>(
+        PosixClock,
+        ScoutAsk {
+            group: heard_at.ip(),
+            port: heard_at.port(),
+            what: WhatAmI::Peer.to_api(),
+            zid: None,
+            budget_ms: u64::MAX,
+            on_group: false,
+            rx_verdicts: false,
+            chains: ScoutingExtRule::Refuse,
+            chain_rules: ChainRules::Pico,
+            wildcard: false,
+        },
+        AutoconnectSockets {
+            interface: Some("127.0.0.1".to_owned()),
+            ttl: None,
+            loopback: MulticastLoopback::OsDefault,
+        },
+        |hello| hello.zid.as_slice() != [0xa3u8; 4],
+        Duration::from_secs(5),
+        finding.clone(),
+    )
+    .expect("a thread to scout on");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !reaches(&finding, &[0xa2; 4]) {
+        assert!(Instant::now() < deadline, "the found peer was not reached");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    drop(connecting);
+    drop(answering);
+    SessionDrive::close(&*finding);
+    SessionDrive::close(&*found);
+}
