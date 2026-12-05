@@ -14614,19 +14614,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) {
         match end {
             CallEnd::Running => {}
-            CallEnd::LetGo(at) => {
-                // Counted as under way until it is dropped, for an undeclaration after the close
-                // that waits for the row (`Self::undeclare_row`).
-                let row = {
-                    let mut guard = self.core.lock();
-                    take(tables_mut(&mut guard.0.session.app), at)
-                        .map(|row| (row, self.releases().releasing()))
-                };
-                // The program's drop runs with no lock held.
-                drop(row);
-                #[cfg(feature = "threads")]
-                self.deliveries.tell_let_go();
-            }
+            CallEnd::LetGo(at) => self.let_go_over(at, take),
             // Read after the call's end, with no lock held: the undeclaration that waits reads no
             // call running once told. With one thread no undeclaration waits on a call.
             CallEnd::Joined => {
@@ -14634,6 +14622,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.deliveries.tell_let_go();
             }
         }
+    }
+
+    /// Let go of the row that lies at `at`, its last call ended ([`CallEnd::LetGo`]), by `take`
+    /// under the session's lock, and drop it after the lock.
+    // One body per kind: each place a call of a row ends would carry the lock, the take and the
+    // drop of that kind's row, where the call that ends is rarely the last. Not held out of line:
+    // a build where one place ends a kind's calls keeps that body in line at it, as its only use.
+    fn let_go_over<R>(
+        &self,
+        at: NonNull<u8>,
+        take: impl FnOnce(&mut CoopTables<Abi>, NonNull<u8>) -> Option<R>,
+    ) {
+        // Counted as under way until it is dropped, for an undeclaration after the close that
+        // waits for the row (`Self::undeclare_row`).
+        let row = {
+            let mut guard = self.core.lock();
+            take(tables_mut(&mut guard.0.session.app), at)
+                .map(|row| (row, self.releases().releasing()))
+        };
+        // The program's drop runs with no lock held.
+        drop(row);
+        #[cfg(feature = "threads")]
+        self.deliveries.tell_let_go();
     }
 
     /// Undeclare the write filter or the matching listener `what` names, by one body: its row

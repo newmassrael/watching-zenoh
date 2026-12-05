@@ -104,7 +104,7 @@ pub struct Tables<F: FaceIo, L: RouterEngine> {
     /// excluded from the routing targets). Always compiled (like `client_qabls`);
     /// the `adminspace-router-linkstate` cfg gates only the demo registration + the
     /// session-core answerer, so an unused registry is a harmless empty no-op.
-    pub(super) local_queryables: Arc<Vec<HostedQueryable>>,
+    pub(super) local_queryables: Arc<Vec<HostedQueryable<L>>>,
     /// R2393 (§5.21 `router-connect-reconcile`) — subscribers HOSTED BY THIS ROUTER,
     /// the Push-plane twin of [`local_queryables`](Self#structfield.local_queryables).
     ///
@@ -125,7 +125,7 @@ pub struct Tables<F: FaceIo, L: RouterEngine> {
     /// subs, group subs and opposite-mesh natives — so it advertises by the SAME
     /// derive every other contributor uses rather than through a parallel path, and
     /// self is still never stored in either mesh's table.
-    pub(super) local_subscribers: Arc<Vec<HostedSubscriber>>,
+    pub(super) local_subscribers: Arc<Vec<HostedSubscriber<L>>>,
     /// The id the next declaration of the node's own face gets in the `Local` hat's stores, which
     /// is keyed by declaration id as a client's is. Counts from 1; only the node's own face uses
     /// it, so it cannot meet the id a client chose.
