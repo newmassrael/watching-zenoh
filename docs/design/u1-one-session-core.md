@@ -1556,6 +1556,20 @@ same order.
   `wz-session-mcu` (the pump's `step`, unchanged in its signature); `wz-capi-coop` in the direct
   form, with and without `multicast-beside-unicast`.
 
+**Closed at the walk (2026-12-05).** S2 is the walk above, landed with `StepReads`,
+`StepReader::walk` and their tests; nothing of S2 is left to delete. The four names the step's
+first row listed stay, each for its reason:
+
+- `DirectSink`'s `EventSink` impl: since `1705d10579` a `RecordHand` is the receive's one sink,
+  an `EventSink` that says whether reads go on (`HandSink` went with it), so the impl is the
+  hand's body, not an adapter onto it;
+- `GroupHold`: a group's step holds the session's lock across its records, as now; no plan moves
+  it to a take of the lock a record;
+- `AwaitedGroup` and `read_awaited`: the reads in a group's receive, a datagram a step, are each
+  a step of the walk, and keep the one receive a datagram of a group that is the read's one input;
+- `walk_lent`: the group's reads walk through it (the default walk and `Unread`'s pass-over), so
+  S1h deletes only the uses no group reads through.
+
 
 ### 5.12 S1h read against `5a8b7dead0`, and its acceptance
 

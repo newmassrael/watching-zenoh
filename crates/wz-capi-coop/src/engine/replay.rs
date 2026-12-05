@@ -197,6 +197,12 @@ pub(super) trait SendTo<C: ClockSource + 'static, D: ?Sized + DynSink> {
     fn told_no_link(&self, at: usize) {
         self.told(at, false);
     }
+
+    /// Answer the query a group's member asked through `sink`, the group's answer sink: what the
+    /// operation's own message is where its query came in on a group (`Legs::own_group`). Nothing
+    /// by default: only an answer is told a group as an operation's own message.
+    #[cfg(all(feature = "group", feature = "queryable"))]
+    fn answer_group(&self, _sink: &dyn wz_session_core::response_sink::ResponseSink) {}
 }
 
 impl<C: ClockSource + 'static, D: ?Sized + DynSink, F: Fn(&LinkActions<C, D>) -> bool> SendTo<C, D>
@@ -204,6 +210,32 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink, F: Fn(&LinkActions<C, D>) ->
 {
     fn send_to(&self, actions: &LinkActions<C, D>) -> bool {
         self(actions)
+    }
+}
+
+/// An answer to a query as the operation's own message, which reaches the query's link or the
+/// group it came in on: `link` sends it over the link's actions, `group` through the group's
+/// answer sink.
+#[cfg(all(feature = "group", feature = "queryable"))]
+pub(super) struct Answer<F, G> {
+    pub(super) link: F,
+    pub(super) group: G,
+}
+
+#[cfg(all(feature = "group", feature = "queryable"))]
+impl<
+        C: ClockSource + 'static,
+        D: ?Sized + DynSink,
+        F: Fn(&LinkActions<C, D>) -> bool,
+        G: Fn(&dyn wz_session_core::response_sink::ResponseSink),
+    > SendTo<C, D> for Answer<F, G>
+{
+    fn send_to(&self, actions: &LinkActions<C, D>) -> bool {
+        (self.link)(actions)
+    }
+
+    fn answer_group(&self, sink: &dyn wz_session_core::response_sink::ResponseSink) {
+        (self.group)(sink)
     }
 }
 
@@ -735,6 +767,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         let delta = declared_value(tables, declared, ask);
         #[cfg(feature = "interest-answer")]
         let asked = self.engine.asks_faces().then_some(tables);
+        // The change's entry in a plan, made once for every face and group it is told to.
+        let mut entry = None;
         let refused = fan_out(
             self.engine
                 .transport
@@ -747,12 +781,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             #[cfg(feature = "interest-answer")]
             asked,
             legs,
+            &mut entry,
         );
         let failed = fails_whole(refused, whatami);
         // The groups are told the same change, unless the declaration failed.
         #[cfg(feature = "group")]
         if let Some(delta) = delta.as_ref().filter(|_| !failed) {
-            self.tell_groups(delta, links, legs);
+            self.tell_groups(delta, Some(declared), links, legs, &mut entry);
         }
         failed
     }
@@ -880,9 +915,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         links: RowLinks,
         legs: &mut Legs<'_, C, L>,
     ) {
+        // The change's entry in a plan, made once for every group and face it is told to.
+        let mut entry = None;
         #[cfg(feature = "group")]
         if let Some(gone) = &gone {
-            self.tell_groups(gone, links, legs);
+            self.tell_groups(gone, None, links, legs, &mut entry);
         }
         #[cfg(feature = "interest-answer")]
         let asked = self
@@ -903,19 +940,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             #[cfg(feature = "interest-answer")]
             asked,
             legs,
+            &mut entry,
         );
     }
 
-    /// Tell `change` to each group `links` reach, in the group's own words (`GroupFace::tell`),
-    /// through what `legs` hold of the groups' rows: the one walk of the groups for every change,
-    /// as [`fan_out`] is of the faces.
+    /// Tell `change`, of the declaration `row` where it is one, to each group `links` reach, in the
+    /// group's own words, through `legs` (`Legs::tell_group`): the one walk of the groups for every
+    /// change, as [`fan_out`] is of the faces, sharing the change's `entry` in a plan with it.
     // Out of line: each change a group is told inlined the walk of the groups and their words.
     #[cfg(feature = "group")]
     #[inline(never)]
-    fn tell_groups(&self, change: &Delta<'_>, links: RowLinks, legs: &Legs<'_, C, L>) {
+    fn tell_groups(
+        &self,
+        change: &Delta<'_>,
+        row: Option<DeclaredRow>,
+        links: RowLinks,
+        legs: &mut Legs<'_, C, L>,
+        entry: &mut EntryAt,
+    ) {
         let groups = self.engine.groups.joins();
         for group in groups.filter(|group| link_sets::reaches_group(links, group.row())) {
-            super::through_group::<L, C>(group, legs.tx(), |push| group.tell(push, change));
+            legs.tell_group(group, row, change, entry);
         }
     }
 }
@@ -1258,6 +1303,23 @@ impl Delta<'_> {
         match *self {
             Self::Filter { links, .. } => links.is_some(),
             Self::InterestEnds { links, .. } => links,
+            _ => true,
+        }
+    }
+
+    /// Whether a group is told anything of it (`super::group::tell_group`): an ask, its end and an
+    /// entity's retraction where the declaration made the groups a part of them, and every other
+    /// declaration and retraction; an entity the tables name no more and the end of a transfer
+    /// are the links' alone.
+    #[cfg(wz_plans)]
+    fn tells_groups(&self) -> bool {
+        match *self {
+            Self::Filter { groups, .. } => groups.is_some(),
+            Self::InterestEnds { groups, .. } => groups.is_some(),
+            Self::EntityGone { groups, .. } => groups.is_some(),
+            Self::Unnamed => false,
+            #[cfg(wz_initial_final)]
+            Self::Final(_) => false,
             _ => true,
         }
     }
@@ -1746,6 +1808,7 @@ fn fan_out<C: ClockSource + 'static, L: CoopLinks + 'static>(
     refusal_fails_whole: bool,
     #[cfg(feature = "interest-answer")] asked: Option<&super::CoopTables>,
     legs: &mut Legs<'_, C, L>,
+    entry: &mut EntryAt,
 ) -> bool {
     #[cfg(not(feature = "declaration-refusal-excludes"))]
     let _ = refusal_fails_whole;
@@ -1762,8 +1825,6 @@ fn fan_out<C: ClockSource + 'static, L: CoopLinks + 'static>(
         Place::Gone(_) => (None, None),
     };
     let mut refused = false;
-    // The change's entry in the plan, made once for every face it is told to.
-    let mut entry = None;
     for (at, held) in faces.placed_mut() {
         if held.row.life.phase() != LinkPhase::Up {
             continue;
@@ -1796,14 +1857,14 @@ fn fan_out<C: ClockSource + 'static, L: CoopLinks + 'static>(
             wire,
             row,
             delta,
-            &mut entry,
+            entry,
             asked.and_then(|tables| {
                 Some((asked_by(true, face.up.facts.as_ref(), held.row)?, tables))
             }),
         )
         .took();
         #[cfg(not(feature = "interest-answer"))]
-        let took = legs.tell(at, wire, row, delta, &mut entry);
+        let took = legs.tell(at, wire, row, delta, entry);
         if took == Some(false) {
             refused = true;
             #[cfg(feature = "declaration-refusal-excludes")]
@@ -2015,10 +2076,56 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static> Legs<'a, C, L> {
         Some(took)
     }
 
-    /// What the caller holds: the groups' rows.
+    /// Tell `group` the change `delta` in its own words (`super::group::tell_group`): a leg of the
+    /// plan to the group's row, which its writer writes under the row's send place once the
+    /// session's lock is let go of, or now, through the row's send place `tx` reaches. A group
+    /// whose session ended is told nothing. `entry` keeps the change's entry in the plan, the
+    /// faces' and the groups' one, which a declaration's row `row` names.
     #[cfg(feature = "group")]
-    pub(super) fn tx(&self) -> super::LinkTxOf<'a, C, L> {
-        self.tx
+    fn tell_group(
+        &mut self,
+        group: &super::group::GroupFace<SinkOf<L>, C, super::GroupOf<L>>,
+        row: Option<DeclaredRow>,
+        delta: &Delta<'_>,
+        entry: &mut EntryAt,
+    ) {
+        #[cfg(wz_plans)]
+        if let Some(draft) = self.draft.as_mut() {
+            if group.has_ended() || !delta.tells_groups() {
+                return;
+            }
+            let made = entry.get_or_insert_with(|| draft.entry(row, |plan| told_of(plan, delta)));
+            if let Some(index) = *made {
+                draft.leg(group.at(), index);
+            }
+            return;
+        }
+        let _ = (row, entry);
+        super::through_group::<L, C>(group, self.tx, |push| group.tell(push, delta));
+    }
+
+    /// Answer the query that came in on `group` with the operation's own message
+    /// (`SendTo::answer_group`): a leg of the plan to the group's row, written under the row's send
+    /// place once the session's lock is let go of, or now, through the row's send place `tx`
+    /// reaches.
+    #[cfg(all(feature = "group", feature = "queryable"))]
+    pub(super) fn own_group(
+        &mut self,
+        group: &super::group::GroupFace<SinkOf<L>, C, super::GroupOf<L>>,
+    ) {
+        #[cfg(wz_plans)]
+        if let Some(draft) = self.draft.as_mut() {
+            if let Some(index) = draft.entry(None, |_| Some(Told::Own)) {
+                draft.leg(group.at(), index);
+            }
+            return;
+        }
+        let Some(own) = self.own else {
+            return;
+        };
+        super::through_group::<L, C>(group, self.tx, |push| {
+            push.answer(&mut |sink| own.answer_group(sink));
+        });
     }
 
     /// Whether no send through these legs reaches a link, as the hold the caller took says before
@@ -2106,7 +2213,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static> Legs<'a, C, L> {
 pub(super) enum Told {
     /// A key expression declared as this mapping id.
     Keyexpr { id: ExprId, key: Span },
-    /// A write filter's Interest.
+    /// A write filter's Interest, and its ask of the groups where its declaration asks them.
     Interest {
         id: EntityId,
         kind: InterestKind,
@@ -2114,7 +2221,13 @@ pub(super) enum Told {
         mapping_id: ExprId,
         aggregate: bool,
         suffix: Option<Span>,
+        #[cfg(feature = "group")]
+        groups: Option<KeptAsk>,
     },
+    /// A write filter's ask of the groups' members' declarations, where it holds no Interest of
+    /// the links.
+    #[cfg(feature = "group")]
+    GroupAsk(KeptAsk),
     /// A subscriber, a queryable or a token, its key named by the shape the tables named it by.
     Entity {
         kind: DeclaredKind,
@@ -2145,22 +2258,82 @@ pub(super) enum Told {
     Own,
 }
 
-/// A retraction of a plan ([`Told::Gone`]), as [`Delta`] tells it to a link.
+/// A retraction of a plan ([`Told::Gone`]), as [`Delta`] tells it to a link and to a group.
 #[cfg(wz_plans)]
 #[derive(Clone, Copy)]
 pub(super) enum Gone {
     Keyexpr(ExprId),
-    Interest(u64),
+    Interest {
+        id: u64,
+        #[cfg(feature = "group")]
+        links: bool,
+        #[cfg(feature = "group")]
+        groups: Option<super::group::Asked>,
+    },
     Entity {
         kind: DeclaredKind,
         id: EntityId,
         names: Option<(ExprId, Span)>,
+        #[cfg(feature = "group")]
+        groups: Option<KeptGone>,
     },
 }
 
+/// A write filter's ask of the groups ([`super::group::FilterAsk`]) as a plan keeps it, its texts
+/// copied into the plan.
+#[cfg(all(wz_plans, feature = "group"))]
+#[derive(Clone, Copy)]
+pub(super) struct KeptAsk {
+    id: u64,
+    plane: wz_capi_port::FilterPlane,
+    key: Span,
+    names: (ExprId, Option<Span>),
+}
+
+#[cfg(all(wz_plans, feature = "group"))]
+impl KeptAsk {
+    /// The ask, its texts read off `plan`, which copied them.
+    fn of<'p>(&self, plan: &'p Plan) -> super::group::FilterAsk<'p> {
+        let (mapping, rest) = self.names;
+        super::group::FilterAsk {
+            id: self.id,
+            plane: self.plane,
+            keyexpr: plan.text(self.key),
+            names: (mapping, rest.map(|rest| plan.text(rest))),
+        }
+    }
+}
+
+/// What a group is told of an entity retracted ([`super::group::Gone`]) as a plan keeps it, its
+/// texts copied into the plan.
+#[cfg(all(wz_plans, feature = "group"))]
+#[derive(Clone, Copy)]
+pub(super) struct KeptGone {
+    origin: Locality,
+    key: Span,
+    mapping: ExprId,
+    suffix: Span,
+}
+
+#[cfg(all(wz_plans, feature = "group"))]
+impl KeptGone {
+    /// What the group is told, its texts read off `plan`, which copied them.
+    fn of<'p>(&self, plan: &'p Plan) -> super::group::Gone<'p> {
+        super::group::Gone {
+            origin: self.origin,
+            key: plan.text(self.key),
+            wire: wz_session_core::session_tables::WireForm {
+                mapping: self.mapping,
+                suffix: plan.text(self.suffix),
+            },
+        }
+    }
+}
+
 /// `delta` as a plan keeps it, its texts copied into `plan`: `None` for a declaration whose key
-/// the tables name no more, or where the plan has no room for its texts. What a change tells the
-/// groups alone is no part of it: a plan is written to the faces.
+/// the tables name no more, or where the plan has no room for its texts. It keeps what the change
+/// tells the groups beside what it tells the links, so one entry is told to the faces and the
+/// groups alike (`Legs::tell_group`).
 #[cfg(wz_plans)]
 fn told_of(plan: &mut Plan, delta: &Delta<'_>) -> Option<Told> {
     Some(match *delta {
@@ -2171,7 +2344,15 @@ fn told_of(plan: &mut Plan, delta: &Delta<'_>) -> Option<Told> {
         #[cfg(not(feature = "group"))]
         Delta::Interest(interest) => interest_of(plan, interest)?,
         #[cfg(feature = "group")]
-        Delta::Filter { links, .. } => interest_of(plan, links?)?,
+        Delta::Filter {
+            links: Some(interest),
+            groups,
+        } => interest_of(plan, interest, groups)?,
+        #[cfg(feature = "group")]
+        Delta::Filter {
+            links: None,
+            groups,
+        } => Told::GroupAsk(kept_ask(plan, None, groups?)?),
         Delta::Entity {
             kind,
             id,
@@ -2208,23 +2389,95 @@ fn told_of(plan: &mut Plan, delta: &Delta<'_>) -> Option<Told> {
         #[cfg(wz_initial_final)]
         Delta::Final(id) => Told::Final(id),
         Delta::KeyexprGone(id) => Told::Gone(Gone::Keyexpr(id)),
-        Delta::InterestEnds { id, .. } => Told::Gone(Gone::Interest(id)),
+        Delta::InterestEnds {
+            id,
+            #[cfg(feature = "group")]
+            links,
+            #[cfg(feature = "group")]
+            groups,
+        } => Told::Gone(Gone::Interest {
+            id,
+            #[cfg(feature = "group")]
+            links,
+            #[cfg(feature = "group")]
+            groups,
+        }),
         Delta::EntityGone {
-            kind, id, names, ..
-        } => Told::Gone(Gone::Entity {
             kind,
             id,
-            names: match names {
-                Some((mapping, rest)) => Some((mapping, plan.copy(rest)?)),
-                None => None,
-            },
-        }),
+            names,
+            #[cfg(feature = "group")]
+            groups,
+            ..
+        } => {
+            // The key a group is told is copied first: the rest a link's retraction names is its
+            // tail, which takes no copy of its own.
+            #[cfg(feature = "group")]
+            let (groups, beside) = match groups {
+                Some(gone) => {
+                    let kept = kept_gone(plan, gone)?;
+                    (Some(kept), Some((kept.key, gone.key)))
+                }
+                None => (None, None),
+            };
+            #[cfg(not(feature = "group"))]
+            let beside = None;
+            Told::Gone(Gone::Entity {
+                kind,
+                id,
+                names: match names {
+                    Some((mapping, rest)) => Some((mapping, copy_beside(plan, beside, rest)?)),
+                    None => None,
+                },
+                #[cfg(feature = "group")]
+                groups,
+            })
+        }
     })
 }
 
-/// A write filter's Interest `interest` as a plan keeps it, its texts copied into `plan`.
+/// A write filter's ask of the groups `ask` as a plan keeps it, its key found in the copy `beside`
+/// names where that holds it ([`copy_beside`]).
+#[cfg(all(wz_plans, feature = "group"))]
+fn kept_ask(
+    plan: &mut Plan,
+    beside: Option<(Span, &str)>,
+    ask: super::group::FilterAsk<'_>,
+) -> Option<KeptAsk> {
+    let key = copy_beside(plan, beside, ask.keyexpr)?;
+    let (mapping, rest) = ask.names;
+    let rest = match rest {
+        Some(rest) => Some(rest_of(plan, key, ask.keyexpr, rest)?),
+        None => None,
+    };
+    Some(KeptAsk {
+        id: ask.id,
+        plane: ask.plane,
+        key,
+        names: (mapping, rest),
+    })
+}
+
+/// What a group is told of an entity retracted, `gone`, as a plan keeps it.
+#[cfg(all(wz_plans, feature = "group"))]
+fn kept_gone(plan: &mut Plan, gone: super::group::Gone<'_>) -> Option<KeptGone> {
+    let key = plan.copy(gone.key)?;
+    Some(KeptGone {
+        origin: gone.origin,
+        key,
+        mapping: gone.wire.mapping,
+        suffix: rest_of(plan, key, gone.key, gone.wire.suffix)?,
+    })
+}
+
+/// A write filter's Interest `interest` as a plan keeps it, its texts copied into `plan`, with its
+/// ask of the groups, `ask`, where its declaration makes one.
 #[cfg(wz_plans)]
-fn interest_of(plan: &mut Plan, interest: FilterInterest<'_>) -> Option<Told> {
+fn interest_of(
+    plan: &mut Plan,
+    interest: FilterInterest<'_>,
+    #[cfg(feature = "group")] ask: GroupAsk<'_>,
+) -> Option<Told> {
     let key = plan.copy(interest.key)?;
     let suffix = match interest.suffix {
         Some(suffix) => Some(rest_of(plan, key, interest.key, suffix)?),
@@ -2237,6 +2490,11 @@ fn interest_of(plan: &mut Plan, interest: FilterInterest<'_>) -> Option<Told> {
         mapping_id: interest.mapping_id,
         aggregate: interest.aggregate,
         suffix,
+        #[cfg(feature = "group")]
+        groups: match ask {
+            Some(ask) => Some(kept_ask(plan, Some((key, interest.key)), ask)?),
+            None => None,
+        },
     })
 }
 
@@ -2251,11 +2509,21 @@ fn rest_of(plan: &mut Plan, span: Span, whole: &str, rest: &str) -> Option<Span>
     }
 }
 
+/// Where `text` lies in `plan`: in the copy `beside` names of the text beside it, where that
+/// text ends with it ([`rest_of`]), else in a copy of its own.
+#[cfg(wz_plans)]
+fn copy_beside(plan: &mut Plan, beside: Option<(Span, &str)>, text: &str) -> Option<Span> {
+    match beside {
+        Some((span, whole)) => rest_of(plan, span, whole, text),
+        None => plan.copy(text),
+    }
+}
+
 #[cfg(wz_plans)]
 impl Told {
-    /// The change it tells a link, read off `plan`, which copied it: `None` for the operation's
-    /// own message. What it told the groups is not kept, so the change tells them nothing.
-    fn delta<'p>(&self, plan: &'p Plan) -> Option<Delta<'p>> {
+    /// The change it tells a link and a group, read off `plan`, which copied it: `None` for the
+    /// operation's own message.
+    pub(super) fn delta<'p>(&self, plan: &'p Plan) -> Option<Delta<'p>> {
         Some(match *self {
             Self::Keyexpr { id, key } => Delta::Keyexpr(id, plan.text(key)),
             Self::Interest {
@@ -2265,6 +2533,8 @@ impl Told {
                 mapping_id,
                 aggregate,
                 suffix,
+                #[cfg(feature = "group")]
+                groups,
             } => {
                 let interest = FilterInterest {
                     id,
@@ -2278,7 +2548,7 @@ impl Told {
                 {
                     Delta::Filter {
                         links: Some(interest),
-                        groups: None,
+                        groups: groups.map(|ask| ask.of(plan)),
                     }
                 }
                 #[cfg(not(feature = "group"))]
@@ -2286,6 +2556,11 @@ impl Told {
                     Delta::Interest(interest)
                 }
             }
+            #[cfg(feature = "group")]
+            Self::GroupAsk(ask) => Delta::Filter {
+                links: None,
+                groups: Some(ask.of(plan)),
+            },
             Self::Entity {
                 kind,
                 id,
@@ -2322,19 +2597,31 @@ impl Told {
                 history,
             },
             Self::Gone(Gone::Keyexpr(id)) => Delta::KeyexprGone(id),
-            Self::Gone(Gone::Interest(id)) => Delta::InterestEnds {
+            Self::Gone(Gone::Interest {
                 id,
                 #[cfg(feature = "group")]
-                links: true,
+                links,
                 #[cfg(feature = "group")]
-                groups: None,
+                groups,
+            }) => Delta::InterestEnds {
+                id,
+                #[cfg(feature = "group")]
+                links,
+                #[cfg(feature = "group")]
+                groups,
             },
-            Self::Gone(Gone::Entity { kind, id, names }) => Delta::EntityGone {
+            Self::Gone(Gone::Entity {
+                kind,
+                id,
+                names,
+                #[cfg(feature = "group")]
+                groups,
+            }) => Delta::EntityGone {
                 kind,
                 id,
                 names: names.map(|(mapping, rest)| (mapping, plan.text(rest))),
                 #[cfg(feature = "group")]
-                groups: None,
+                groups: groups.map(|gone| gone.of(plan)),
                 // The faces a plan writes to were asked as it was made.
                 #[cfg(feature = "interest-answer")]
                 key: None,
@@ -2574,7 +2861,7 @@ mod tests {
     #[cfg(feature = "group")]
     #[test]
     fn a_change_made_of_the_groups_alone_tells_the_links_nothing() {
-        use wz_capi_port::{FilterPlane, WireKey};
+        use wz_capi_port::FilterPlane;
 
         let ends = |links| Delta::InterestEnds {
             id: 4,
@@ -2589,18 +2876,146 @@ mod tests {
             !ends(false).tells_links(),
             "an end the groups alone were asked"
         );
-        let wire = WireKey::literal();
         let asked = Delta::Filter {
             links: None,
             groups: Some(super::super::group::FilterAsk {
                 id: 4,
                 plane: FilterPlane::Subscribers,
                 keyexpr: "demo/f",
-                wire: &wire,
+                names: (0, Some("demo/f")),
             }),
         };
         assert!(!asked.tells_links(), "an ask of the groups alone");
         assert!(Delta::KeyexprGone(3).tells_links(), "any other change");
+    }
+
+    /// A plan keeps what a change tells the groups in the change's one entry, beside what it tells
+    /// the links: a write filter's ask of the groups, the end of an Interest the groups were asked
+    /// and an entity's retraction, read back off the plan, tell a group what the change told it,
+    /// and an ask of the groups alone takes an entry that tells the links nothing. The CONTROL is
+    /// the links' part of the filter read back. Turned red by an entry that keeps the links' part
+    /// alone (`told_of`, `Told::delta`), which tells a group nothing of a change decided into a
+    /// plan.
+    #[cfg(all(wz_plans, feature = "group"))]
+    #[test]
+    fn a_plans_entry_tells_the_groups_what_the_change_told_them() {
+        use super::super::group::{Asked, FilterAsk, Gone as GroupGone};
+        use super::super::plan::{OnFull, PlanRoom};
+        use wz_capi_port::FilterPlane;
+        use wz_session_core::session_tables::WireForm;
+
+        let mut place = alloc::boxed::Box::<PlanRoom>::new_uninit();
+        // SAFETY: the box's place is aligned for a room, holds none and does not move.
+        unsafe { PlanRoom::init_at(core::ptr::NonNull::from(&mut *place).cast(), 1) };
+        // SAFETY: written whole above.
+        let room = unsafe { place.assume_init() };
+        let mut slot = room
+            .take(OnFull::Block(Some(0)), || 0)
+            .expect("CONTROL: a free slot");
+        let plan = slot.plan_mut();
+        let ask = FilterAsk {
+            id: 9,
+            plane: FilterPlane::Subscribers,
+            keyexpr: "demo/f/x",
+            names: (3, Some("/x")),
+        };
+        let interest = FilterInterest {
+            id: 9,
+            kind: InterestKind::Subscribers,
+            key: "demo/f/x",
+            mapping_id: 3,
+            aggregate: false,
+            suffix: Some("/x"),
+        };
+        let filter = told_of(
+            plan,
+            &Delta::Filter {
+                links: Some(interest),
+                groups: Some(ask),
+            },
+        )
+        .expect("room for the filter");
+        let alone = told_of(
+            plan,
+            &Delta::Filter {
+                links: None,
+                groups: Some(ask),
+            },
+        )
+        .expect("room for the ask of the groups alone");
+        let ends = told_of(
+            plan,
+            &Delta::InterestEnds {
+                id: 9,
+                links: false,
+                groups: Some(Asked::Filter),
+            },
+        )
+        .expect("an end takes no text");
+        let gone = GroupGone {
+            origin: Locality::Remote,
+            key: "demo/f/x",
+            wire: WireForm {
+                mapping: 3,
+                suffix: "/x",
+            },
+        };
+        let retracted = told_of(
+            plan,
+            &Delta::EntityGone {
+                kind: DeclaredKind::Subscriber,
+                id: 5,
+                names: Some((3, "/x")),
+                groups: Some(gone),
+                #[cfg(feature = "interest-answer")]
+                key: None,
+            },
+        )
+        .expect("room for the retraction");
+        let asked_back = |told: Told| match told.delta(plan) {
+            Some(Delta::Filter { links, groups }) => (links.map(|links| links.key), groups),
+            _ => panic!("a filter's entry reads back as a filter"),
+        };
+        let (links, groups) = asked_back(filter);
+        assert_eq!(links, Some("demo/f/x"), "CONTROL: the links' Interest");
+        let groups = groups.expect("the ask of the groups is kept beside it");
+        assert_eq!(
+            (groups.id, groups.plane, groups.keyexpr, groups.names),
+            (9, FilterPlane::Subscribers, "demo/f/x", (3, Some("/x"))),
+            "the groups are asked what the declaration asked them"
+        );
+        let (links, groups) = asked_back(alone);
+        assert_eq!(
+            links, None,
+            "an ask of the groups alone tells the links nothing"
+        );
+        assert_eq!(groups.map(|ask| ask.id), Some(9), "the groups are asked it");
+        match ends.delta(plan) {
+            Some(Delta::InterestEnds { id, links, groups }) => {
+                assert_eq!((id, links), (9, false), "an end the links were not asked");
+                assert_eq!(groups, Some(Asked::Filter), "the groups are told its end");
+            }
+            _ => panic!("an end reads back as an end"),
+        }
+        match retracted.delta(plan) {
+            Some(Delta::EntityGone {
+                names,
+                groups: Some(group),
+                ..
+            }) => {
+                assert_eq!(
+                    names,
+                    Some((3, "/x")),
+                    "the key the links' retraction names"
+                );
+                assert_eq!(
+                    (group.origin, group.key, group.wire),
+                    (gone.origin, gone.key, gone.wire),
+                    "what the group is told the entity by"
+                );
+            }
+            _ => panic!("a retraction reads back with what the groups are told"),
+        }
     }
 
     /// A destination that refused a change admits none after it, where a refusal excludes, until
