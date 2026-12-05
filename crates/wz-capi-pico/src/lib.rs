@@ -896,6 +896,7 @@ pub mod transfer_sender;
     feature = "engine-tokio",
     feature = "tls-mbedtls",
     feature = "transport-link-tls",
+    feature = "transport-link-quic",
     feature = "device-requires"
 ))]
 mod tls_config;
