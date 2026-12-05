@@ -1033,9 +1033,12 @@ What section 6 lists for D3-5, against the lane's tree after D3-3b:
 | `keep_reply_copy` | gone before this lane read it | no definition in the tree |
 | the door's reply gate | gone: the get's row judges a reply's key | `accept_replies` reaches the row through `GetShape` |
 | `GetPlace` / `GetRecord` | gone from the cooperative engine: a told get's end lies in its row (`PicoReply::Told`), and the session lays out no place of a pending get; the tokio engine keeps its told get's place until D3-9 | D3-5a, D3-5b |
-| a kept reply a count | not done: `z_reply_clone` of a lent reply copies it (`clone_reply_marshal`), as zenoh-pico's clone copies; a count needs the reply's bytes held past the delivery, which no stage of L3 holds | open; it needs the coordinator's call |
+| a kept reply a count | not done: `z_reply_clone` of a lent reply copies it (`clone_reply_marshal`), as zenoh-pico's clone copies; a count needs the reply's bytes held past the delivery, which no stage of L3 holds | closed by the coordinator (2026-12-05): the copy stays, as the zenoh-pico preset's contract, and no gain of a count was measured |
 
 `wz_capi_pico::get::GetPlace` cannot go into `REMOVED` while the tokio engine defines it (`removed_defined`); it goes there with D3-9.
+
+A stage that keeps a reply is opened as a lane of its own once a consumer holds a reply past its
+delivery or the cost of the copy is measured.
 
 ### 11.10 D3-6 read on this tree
 
