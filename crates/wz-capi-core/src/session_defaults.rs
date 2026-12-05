@@ -13,7 +13,7 @@ pub use wz_open_plan::session_defaults::*;
 pub fn init_shared_memory(mode: ShmInit) {
     #[cfg(feature = "transport-shm")]
     if mode == ShmInit::Init {
-        wz_runtime_tokio::shm_buffer::init();
+        wz_shm_host::shm_buffer::init();
     }
     #[cfg(not(feature = "transport-shm"))]
     let _ = mode;

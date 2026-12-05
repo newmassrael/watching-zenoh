@@ -21,7 +21,7 @@ use std::time::Duration;
 use wz_capi_core::drive::PeriodicJob;
 use wz_capi_core::faces::SharedSession;
 #[cfg(feature = "router-node")]
-use wz_capi_port::SessionEngine;
+use wz_capi_port::SessionApi;
 use wz_capi_port::{
     EntityRow, FilterId, FilterPlane, QueryRow, QueryableSink, Tick, Ticker, WireKey,
 };
@@ -209,7 +209,7 @@ impl CPlane {
     ) -> Result<usize, PublishError> {
         match Arc::clone(payload)
             .into_any()
-            .downcast::<wz_runtime_tokio::shm_buffer::IssuedBuffer>()
+            .downcast::<wz_shm_host::shm_buffer::IssuedBuffer>()
         {
             Ok(chunk) => self
                 .shared
@@ -452,7 +452,7 @@ impl NodePlane {
     ) -> Result<usize, PublishError> {
         match Arc::clone(payload)
             .into_any()
-            .downcast::<wz_runtime_tokio::shm_buffer::IssuedBuffer>()
+            .downcast::<wz_shm_host::shm_buffer::IssuedBuffer>()
         {
             Ok(chunk) => self
                 .node
@@ -532,7 +532,7 @@ impl NodePublisher {
         // The node's own entity id space, the one its program's declarations take, as upstream's
         // publisher takes its runtime's (`zenoh/src/api/session.rs` @
         // `let id = self.0.runtime.next_id();`); refused once spent, never wrapped.
-        let eid = SessionEngine::next_entity_id(&*plane.node)
+        let eid = SessionApi::next_entity_id(&*plane.node)
             .ok_or(AdvancedPublisherError::EntityIdsExhausted)?;
         let adv_keyexpr = plan.adv_keyexpr(eid);
         let queryable = cache

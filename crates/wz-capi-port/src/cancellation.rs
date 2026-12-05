@@ -602,7 +602,7 @@ impl Drop for TokenLink {
     }
 }
 
-/// The link of a get asked under `token` ([`crate::SessionEngine::get`]), in a box of its own and
+/// The link of a get asked under `token` ([`crate::SessionApi::get`]), in a box of its own and
 /// registered on it naming `canceller` under a serial of its own ([`FanKey::serial`]), for an
 /// engine that keeps the get's legs on the heap and no row of the get to keep the link in:
 /// `Ok(None)` for a get of no token, [`crate::Refusal::Cancelled`] when the token started

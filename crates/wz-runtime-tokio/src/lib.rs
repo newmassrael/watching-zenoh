@@ -2185,30 +2185,15 @@ pub mod unixpipe_pipeline;
 #[cfg(feature = "transport-link-quic")]
 pub mod quic_config;
 
-// The engine's buffers of shared memory: the one send buffer over `zenoh-shm`'s `ShmBufInner`,
-// whoever holds it, and the owner of a buffer a provider of this process issued. Its docs are
-// inside the module and none here: an outer doc on the `mod` line would make the module's own
-// `//!` resolve its links in this file's scope, which is the break Layer C1bz's budget counts.
-#[cfg(feature = "transport-shm")]
-pub mod shm_buffer;
-// The reader of the process, `zenoh-shm`'s over a client storage, as the engine's
-// `ShmResolver`. Its docs are inside the module, for the reason the note on `shm_buffer`
-// gives.
-#[cfg(feature = "transport-shm")]
-pub mod shm_reader;
 // What a node that forwards a message holds while it routes it: the chunks of its
-// shared-memory slices. Its docs are inside the module, for the reason the note on
-// `shm_buffer` gives.
+// shared-memory slices. The buffers, the reader and the auth segment it is built on are
+// `wz_shm_host`'s, the one shared-memory system of the process both engines use.
 #[cfg(feature = "transport-shm")]
 pub mod shm_relay;
 
-// session-extshm (R311y507) — the POSIX AUTH SEGMENT behind zenoh's SHM
-// establishment challenge-response: a `/dev/shm/{id}.zenoh` object holding a
-// random challenge, which a peer can only answer by mapping it. The `std` half
-// of the split whose wire format lives in `wz_session_core::extshm`; the
-// module doc explains why the layout and the object NAME are both wire format.
-#[cfg(feature = "session-extshm")]
-pub mod shm_auth_segment;
+// The session's use of the shared-memory handoff of a link, over this engine's runtime.
+#[cfg(all(test, unix, feature = "session-extshm"))]
+mod shm_link_handoff_tests;
 
 // R311xk — host QUIC backend. The STREAM sibling of `tls_pipeline`: zenoh
 // carries a batch over ONE bidirectional QUIC stream (uni rejected, bidi=1)

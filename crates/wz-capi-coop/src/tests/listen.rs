@@ -1513,6 +1513,7 @@ fn beside_a_keeping_client(
     HandedSession,
     Arc<AtomicUsize>,
 ) {
+    use wz_capi_port::SessionApi;
     let (listener, endpoint) = world_reader(sim, |config| {
         config.idle_wait_ms = 10_000;
         config.lease_ms = 60_000;
