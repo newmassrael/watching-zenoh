@@ -17,7 +17,7 @@
 //! (`_z_query`/`_z_trigger_query_reply_final`, and `_z_drop_handler_execute`
 //! directly when `remaining_finals == 0`, `src/net/primitives.c:560-562`). Here
 //! the engine is handed the get's one callback, which it drops once, when the
-//! get is over (`SessionEngine::get`): once its last leg ended and its
+//! get is over (`wz_capi_port::SessionApi::get`): once its last leg ended and its
 //! issue returned, or within the call for a get that reached nobody or was
 //! refused. The cooperative engine is handed the get's C closure's own parts
 //! (`reply_callback`), whose drop is the C `drop(context)`, with how its end is
@@ -135,7 +135,7 @@ use wz_capi_port::cancellation::{CancellationToken, TokenRef};
 use wz_capi_port::Refusal;
 // The cooperative engine is its own type, so its operations are the trait's methods in scope; the
 // tokio engine is a trait object, whose methods need no import.
-use wz_capi_port::SessionEngine as _;
+use wz_capi_port::SessionApi as _;
 use wz_session_core::link_restriction::LinkRestriction;
 use wz_session_core::locality::Locality;
 use wz_session_core::query_mode::{ConsolidationMode, QueryTarget};
@@ -1567,12 +1567,12 @@ pub(crate) struct GetSource<'a> {
 /// Whom a get is asked for beside its key: the node it is addressed to (`zext_get`), the
 /// write filter of the querier asking, by which the engine decides the links the get goes out on
 /// as the session's `write-filter-scope` says
-/// ([`wz_capi_port::SessionEngine::get_through_filter`]), and the set of links the get or its
+/// ([`wz_capi_port::SessionApi::get_through_filter`]), and the set of links the get or its
 /// querier was limited to (`zext_get`, `zext_declare_querier`). None of them,
 /// for a get of the session.
 pub(crate) struct GetFor {
     /// Whom the get is asked for, which ends it as it goes: a querier, as zenoh-pico's querier
-    /// undeclaration ends its pending queries (`SessionEngine::cancel_gets_of`). None for a get of
+    /// undeclaration ends its pending queries (`wz_capi_port::SessionApi::cancel_gets_of`). None for a get of
     /// the session.
     pub(crate) owner: Option<wz_capi_port::GetsOwner>,
     pub(crate) target_peer: Option<SessionZid>,
@@ -1882,7 +1882,7 @@ pub(crate) fn fan_get(
 
 /// Ask one C get of the engine across every connected face and, where its destination admits
 /// session-local traffic, of the session's own queryables, returning `Z_OK`. The legs are the
-/// engine's one get ([`wz_capi_port::SessionEngine::get`]): the tokio engine's registry fan,
+/// engine's one get ([`wz_capi_port::SessionApi::get`]): the tokio engine's registry fan,
 /// shared with the zenoh-c ABI, or the cooperative engine's links, groups and own queryables.
 ///
 /// A get is handed to the engine with its token, which the engine registers the get's fan on

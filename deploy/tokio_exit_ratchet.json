@@ -55,7 +55,6 @@
         "advanced-periodic-at-declare",
         "auth_pubkey",
         "auth_usrpwd",
-        "config-verdict",
         "default",
         "engine-tokio",
         "gossip",
@@ -71,9 +70,6 @@
         "rx-callback-offload",
         "scout",
         "scout-wildcard-ask",
-        "stats",
-        "switch-doors",
-        "time-base",
         "transport_compression",
         "transport_multilink",
         "transport_quic",
@@ -88,6 +84,7 @@
       ],
       "forward": [
         "clock-source",
+        "config-verdict",
         "e2e-sender",
         "event-ring",
         "lease-expiry-close",
@@ -101,7 +98,10 @@
         "resource-snapshot",
         "segment-sender",
         "shared-key-ids",
+        "stats",
         "supervision",
+        "switch-doors",
+        "time-base",
         "timestamping"
       ]
     },

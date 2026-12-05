@@ -350,7 +350,20 @@ shared-key-ids = [
 # `targeted-query`, each off unless the build states it) and refuse a stated value while its policy
 # is off, so the feature adds the doors and no behaviour. It names the query, queryable and
 # liveliness capabilities, whose doors it extends.
-switch-doors = ["engine-tokio", "query", "queryable", "liveliness", "wz-capi-core/switch-doors"]
+# The cooperative engine carries out a stated set of links (`link-sets`), a retry
+# (`admission-retry`), a target node of a publish (`publish-target`) and of a get
+# (`get-to-peer`); the all-or-none form it refuses by name until it carries it.
+switch-doors = [
+    "query",
+    "queryable",
+    "liveliness",
+    "wz-session-core/publish-statements",
+    "wz-capi-core?/switch-doors",
+    "wz-capi-coop?/link-sets",
+    "wz-capi-coop?/admission-retry",
+    "wz-capi-coop?/publish-target",
+    "wz-capi-coop?/get-to-peer",
+]
 # The `quic/` link, over the same certificate material as `tls/`.
 transport_quic = ["engine-tokio", "wz-runtime-tokio/transport-link-quic", "wz-capi-core/transport_quic"]
 # The `quic-datagram/` link, on the `quic/` link's connection.
@@ -376,8 +389,9 @@ transport_vsock = ["engine-tokio", "wz-capi-core/transport-link-vsock"]
 # The per-link transport counters, off by default as zenoh-c's are. The counts are kept on each
 # session's link state (`SessionLinkActions::stats_report` in the runtime) and no door of this
 # ABI reads them: zenoh-c has no C surface for them either, and reports them through its admin
-# space, which this ABI does not serve.
-stats = ["engine-tokio", "wz-capi-core/transport-stats"]
+# space, which this ABI does not serve. Each engine's links count (zenoh's `stats`,
+# `zenoh/Cargo.toml` @ `stats = ["zenoh-stats", "zenoh-transport/stats"]`), so it selects neither.
+stats = ["wz-capi-core?/transport-stats", "wz-capi-coop?/transport-stats"]
 # zenoh-c's own build flags change its ABI, so wz's must be able to follow.
 # `Z_FEATURE_UNSTABLE_API` and `Z_FEATURE_SHARED_MEMORY` are INDEPENDENT axes,
 # so "zenoh-c" names one of FOUR builds; the id for each is the argument
@@ -477,7 +491,8 @@ e2e-sender = ["dep:wz-capture", "wz-capi-core?/e2e-sender"]
 # upstream counterpart. On by default so the library exports what it did; a build that names its
 # features, a client above all, leaves them out, and with them the emitter, the validators and the
 # requirement table they alone reach. `z_open` reads its config through the plan without them.
-config-verdict = ["engine-tokio", "wz-capi-core/config-verdict"]
+# The plan and the link schemes they read are the build's engine's, so it selects neither.
+config-verdict = ["wz-capi-core?/config-verdict"]
 # The four instruments of the observation plane, and the `wz_capi_c_*` doors that drive them.
 # wz's own, which zenoh-c has not, so each is off as the reference build is: a build without one
 # links none of its doors. What each does is `wz-node-time`'s `observation`, which the pico ABI's
@@ -502,7 +517,8 @@ resource-snapshot = [
 # the timers of a session opened from the config that names it run on in place of the system's
 # clock. wz's own, which zenoh-c has not, so off as the reference build is. The time base is
 # `wz-node-time`'s, as the pico ABI's is, and the session's clock over it is the model's.
-time-base = ["engine-tokio", "wz-capi-core/time-base"]
+# Either engine's session runs on it, so `time-base` selects neither.
+time-base = ["wz-capi-core?/time-base", "wz-capi-coop?/time-base", "wz-node-time/time-base"]
 # The batch compression session extension. Off, a session neither offers nor accepts it, as a
 # zenoh-c built without `transport_compression` does.
 transport_compression = ["engine-tokio", "wz-capi-core/transport_compression"]

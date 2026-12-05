@@ -22,7 +22,7 @@
 //! answers an error for is refused, or cancelled for a token cancelled before the call, whatever
 //! became of a row the engine had begun for it, since the engine marks the refusal in the hold that
 //! decides it; a get that reached nobody is answered; any other is told the end its row noted. An
-//! engine that keeps no end of a get (`wz_capi_port::SessionEngine::tells_get_ends`) is refused
+//! engine that keeps no end of a get (`wz_capi_port::SessionApi::tells_get_ends`) is refused
 //! with `ZEXT_ERR_UNSUPPORTED`, the get not asked.
 //!
 //! The door tells the end itself only of a get whose end it did not hand on to the get's

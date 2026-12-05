@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use wz_capi_port::column::{Column, Entry, Side};
-use wz_capi_port::{EntityRow, SessionEngine, SubscriberSink, WireKey};
+use wz_capi_port::{EntityRow, SessionApi, SubscriberSink, WireKey};
 use wz_session_core::locality::Locality;
 use wz_session_core::sink::SampleRef;
 

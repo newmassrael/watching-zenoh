@@ -64,7 +64,7 @@ impl<E: wz_capi_port::SessionEngine> EngineHold<E> {
     pub unsafe fn hold_at(engine: core::ptr::NonNull<E>) -> Option<Self> {
         // SAFETY: the caller's: the engine is the value of a `Shared` whose place stands.
         let held = unsafe { Shared::retain_live(engine) }.map(Self)?;
-        (!wz_capi_port::SessionEngine::is_closed(&*held.0)).then_some(held)
+        (!wz_capi_port::SessionApi::is_closed(&*held.0)).then_some(held)
     }
 }
 

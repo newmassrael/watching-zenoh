@@ -39,7 +39,7 @@ use crate::write_filter::FilterOn;
 /// `ZEXT_ERR_UNSUPPORTED` for no answer from an open one, which keeps none in this build.
 #[cfg(any(feature = "matching-links", feature = "link-set-reads"))]
 fn read_of<T>(engine: &EngineHold, answer: impl FnOnce() -> Option<T>) -> Result<T, ZResult> {
-    if wz_capi_port::SessionEngine::is_closed(EngineHold::as_ref(engine)) {
+    if wz_capi_port::SessionApi::is_closed(EngineHold::as_ref(engine)) {
         return Err(Z_ERR_SESSION_CLOSED);
     }
     answer().ok_or(ZEXT_ERR_UNSUPPORTED)
@@ -226,7 +226,7 @@ impl SetHolder<'_> {
 
     fn link_set(&self) -> Option<LinkRestriction> {
         match self {
-            Self::Row(handle) => wz_capi_port::SessionEngine::entity_link_set(
+            Self::Row(handle) => wz_capi_port::SessionApi::entity_link_set(
                 EngineHold::as_ref(handle.engine()),
                 handle.row(),
             ),
