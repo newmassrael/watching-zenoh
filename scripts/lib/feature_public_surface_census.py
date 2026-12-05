@@ -1063,6 +1063,13 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
             }
         ),
     ),
+    "wz-auth": (
+        "the auth methods a node plugs into the session handshake, a crate above the session "
+        "core built by the engines that authenticate; not a surface the analyzer's diagnostic "
+        "axis probes. `pubkey` gates the RSA public-key method and the accepted-key set its "
+        "handshakes share, which need `std`",
+        frozenset({"pubkey"}),
+    ),
     "wz-open-plan": (
         "the reader of a node's configuration document and the open plan it makes, a crate with no "
         "runtime in it; reached through the tokio runtime's re-exports at the paths it had there "
@@ -2241,8 +2248,13 @@ FAMILY_DIFFERENTIAL_MANIFEST = ROOT / "conformance" / "differential" / "Cargo.to
 # `wz-open-plan` too, for the reason `wz-node-time` is: who consumes the crate (the tokio
 # runtime's re-exports and the tokio engine's C ABI crate) is a claim no predicate above holds a
 # row to.
+#
+# `wz-auth` for the same reason: who turns its `pubkey` on (the tokio runtime's
+# `access-extauth-pubkey` and the tokio engine's C ABI crate through it) is a claim no predicate
+# above holds a row to.
 PROSE_ONLY: frozenset[str] = frozenset(
     {
+        "wz-auth",
         "wz-capi-core",
         "wz-capi-coop",
         "wz-capi-pico-ext",
