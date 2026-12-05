@@ -2000,7 +2000,7 @@ fn transfer_rows<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCa
 #[inline(never)]
 fn fan_out<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>(
     faces: &mut impl FacePlaces<Face<C, L, Abi>, LinkCount>,
-    wires: &super::direct::RowWires<L, C, Abi>,
+    wires: &wz_runtime_coop::faces::PlacedRows,
     place: Place,
     delta: Option<&Delta<'_>>,
     links: RowLinks,

@@ -139,7 +139,8 @@ use wz_runtime_core::error::SpawnRefusal;
 use wz_runtime_coop::faces::FaceWire;
 use wz_runtime_coop::faces::{
     DialEndpoint, EndpointTexts, FacePlaces, FaceRecord, FaceSession, FaceWires, IdleWait,
-    LendsSession, Link, LinkSupervisor, NoRowsLent, RowsLent, WaitRoom, WaitedFaces, DIAL_LOOK_MS,
+    LendsSession, Link, LinkSupervisor, NoRowsLent, PlacedRows, RowsLent, WaitRoom, WaitedFaces,
+    DIAL_LOOK_MS,
 };
 // A link's gates and its actions lie in cells of the session's tables where the round holds the
 // links back; the direct read places neither.
@@ -5618,9 +5619,9 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// `None` for a session that does not gossip.
     #[cfg(feature = "gossip")]
     gossip: Option<gossip::SessionGossip>,
-    /// The faces' rows, where each face's link lies apart from the session's state: what the
-    /// session reads a face's link through, by its place (`direct::RowWires`).
-    wires: direct::RowWires<L, C, Abi>,
+    /// How the session reads a face's link: through the handle on the face's row its record keeps
+    /// (`direct::DirectPlaced`), the row lying apart from the session's state.
+    wires: PlacedRows,
 }
 
 /// The session's state under its one lock, in two owners: the engine's half ([`EngineHalf`]: the
@@ -10641,12 +10642,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // are read where they lie: the table of faces.
         unsafe {
             addr_of_mut!((*at).engine.local).write(local);
-            // The engine's table of rows lies in the engine's place, beside the state, and is
-            // made before the session places a link; the engine's drop ends the links before the
-            // rows go.
-            addr_of_mut!((*at).engine.wires).write(direct::RowWires::over(NonNull::new_unchecked(
-                addr_of_mut!((*claim.value().as_ptr()).direct),
-            )));
+            addr_of_mut!((*at).engine.wires).write(PlacedRows);
             addr_of_mut!((*at).engine.clock).write(clock);
             addr_of_mut!((*at).engine.rooms).write(rooms);
             let transport = addr_of_mut!((*at).engine.transport);

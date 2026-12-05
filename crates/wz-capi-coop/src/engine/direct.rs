@@ -74,8 +74,8 @@ use wz_runtime_coop::faces::SitePlacing;
 #[cfg(any(wz_transmit_hold, feature = "group", not(feature = "listen")))]
 use wz_runtime_coop::faces::SiteSend;
 use wz_runtime_coop::faces::{
-    Dial, FaceSite, FaceWires, LinkEnd, PlacedLink, ReadFacts, SendParts, SiteRow, SiteWire,
-    WireParts, WriteMark,
+    Dial, FaceSite, LinkEnd, PlacedLink, ReadFacts, SendParts, SiteRow, SiteWire, WireParts,
+    WriteMark,
 };
 use wz_runtime_coop::link_cells::{FaceHeld, FaceParts};
 use wz_runtime_coop::pump_rows::PumpRows;
@@ -1289,14 +1289,14 @@ const _: fn(
 ) -> PhantomData<wz_runtime_coop::sync::Confined<crate::form::UnderFaceLocks>> =
     core::convert::identity;
 
-/// The link of a face while it is up or in its handshake, as the session reads it: a view of the
-/// face's place, which holds the link's parts, over what the session's record keeps of the link
-/// ([`DirectPlaced`]), made for each read ([`RowWires`]).
+/// The link of a face while it is up or in its handshake, as the session reads it: a view of what
+/// the session's record keeps of the link ([`DirectPlaced`]), which reaches the face's place, the
+/// link's parts in it, through its handle on the face's row; made for each read.
 pub(super) type DirectWire<'w, L, C, Abi> = SiteWire<'w, DirectFace<L, C, Abi>>;
 
-/// What the session's record of a face keeps of the link placed in the face's row: the waits the
-/// session owns and what the link counts, and no handle on the row.
-pub(super) type DirectPlaced<L, C, Abi> = PlacedLink<DirectParts<L, C, Abi>>;
+/// What the session's record of a face keeps of the link placed in the face's row: a handle on the
+/// row, the waits the session owns and what the link counts (`CoopEngine::place_link_session`).
+pub(super) type DirectPlaced<L, C, Abi> = PlacedLink<DirectFace<L, C, Abi>>;
 
 /// The place of the one link's send part.
 type DirectSite<L, C, Abi> = FaceSite<DirectLock, DirectParts<L, C, Abi>>;
@@ -3505,7 +3505,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // share.
         let at = self.at();
         let read = core.session.faces.place(at).and_then(|place| {
-            let wire = self.wire(place.face.link.placed()?);
+            let wire = place.face.link.placed()?.wire();
             Some(
                 place
                     .row
@@ -3891,15 +3891,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
             flags: NonNull::from(&self.end),
         }
     }
-
-    /// The face's link as the session's record of the face keeps it (`placed`): a view of the
-    /// face's place, its session ended through the face's end.
-    pub(super) fn wire<'w>(
-        &'w self,
-        placed: &'w DirectPlaced<L, C, Abi>,
-    ) -> DirectWire<'w, L, C, Abi> {
-        SiteWire::new(self, placed)
-    }
 }
 
 /// A view of the face's link reads its place and its end off the face's row.
@@ -4082,44 +4073,6 @@ pub(super) type FaceSlots<L, C, Abi> =
 /// sends never wait on another face's; and none moves, so the session's record of a face reaches
 /// its place by a handle.
 pub(super) type DirectRows<L, C, Abi> = PumpRows<FaceSlots<L, C, Abi>>;
-
-/// The faces' rows as the session reads each face's link through them ([`FaceWires`]): one handle
-/// on the engine's table of rows, which lies apart from the session's state, for every face.
-pub(super) struct RowWires<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
-    rows: NonNull<DirectRows<L, C, Abi>>,
-}
-
-impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> RowWires<L, C, Abi> {
-    /// The rows at `rows`.
-    ///
-    /// # Safety
-    ///
-    /// `rows` is the engine's table of rows, made before the session's state places a link and
-    /// read only through shared borrows while this handle is read: it stays where it lies while
-    /// the state stands, whose links the engine's drop ends before the rows go.
-    pub(super) unsafe fn over(rows: NonNull<DirectRows<L, C, Abi>>) -> Self {
-        Self { rows }
-    }
-}
-
-impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
-    FaceWires<DirectPlaced<L, C, Abi>> for RowWires<L, C, Abi>
-{
-    type Wire<'w>
-        = DirectWire<'w, L, C, Abi>
-    where
-        Self: 'w;
-
-    fn wire<'w>(
-        &'w self,
-        at: usize,
-        placed: &'w DirectPlaced<L, C, Abi>,
-    ) -> Option<DirectWire<'w, L, C, Abi>> {
-        // SAFETY: the rows stand while the handle is read (`Self::over`).
-        let face = unsafe { self.rows.as_ref() }.placed(at)?;
-        Some(face.wire(placed))
-    }
-}
 
 /// The bytes of one row of the table of faces, by field, for the row to be made smaller where it
 /// is largest: every place of the face table holds one, laid out at the open. Read with
@@ -8709,9 +8662,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A pump not stepped yet is due at once: the read that placed it sends its first frame,
         // and the next wait, the open's too, is none.
         self.arm_pump(face, 0);
-        // The record keeps what the session owns of the link, and no handle on the face's row: a
-        // read reaches the row by its place (`RowWires`).
-        let placed = DirectPlaced::new(input, room);
+        // The record keeps a handle on the face's row, which every read of the link goes through
+        // (`PlacedLink::wire`). This is the one place the engine places a link, so the one place
+        // such a handle is made.
+        // SAFETY: the row outlives every read of the handle, by order. (1) The row lies in the
+        // engine's table of rows (`FaceSlots`), inline in the engine's fixed place, lent from the
+        // session's arena or in an allocation of its own made at its place's first use; each is
+        // made once and none moves or is let go of before the table goes, with the engine. (2) The
+        // record that keeps the handle is the session's state's, read only under the engine. (3)
+        // The handle goes with the record's link: a link let go of or placed over (`put_link`,
+        // the link's drop) takes it, and a link placed again is placed from the same row, here.
+        // (4) The engine's drop ends the links (`end_links`: each record's link let go of)
+        // before its fields go, the table of rows among them; the session's state goes with
+        // them, holding no placed link.
+        let placed = unsafe { DirectPlaced::new(face, input, room) };
         #[cfg(any(feature = "resource-snapshot", feature = "link-facts"))]
         let placed = placed.counted_by(count);
         half.transport

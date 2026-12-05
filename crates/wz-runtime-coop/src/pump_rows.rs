@@ -115,14 +115,6 @@ pub trait RowStore {
     /// The row of the place `at`; `None` past the rows, or for a row not made yet.
     fn row(&self, at: usize) -> Option<&Self::Row>;
 
-    /// The row of the place `at` whose record holds a link placed from it: a link is placed
-    /// only from its place's row, so where the store can name that row without reading the
-    /// place, it does.
-    #[inline(always)]
-    fn placed_row(&self, at: usize) -> Option<&Self::Row> {
-        self.row(at)
-    }
-
     /// The first row, the dial role's.
     ///
     /// # Safety
@@ -144,15 +136,6 @@ impl<R> RowStore for [R; 1] {
     #[inline(always)]
     fn row(&self, at: usize) -> Option<&R> {
         self.get(at)
-    }
-
-    // The one row is the only one a link is placed from: a walk's read of a placed link tests
-    // no place, which would be a branch at every step of every walk.
-    #[inline(always)]
-    fn placed_row(&self, at: usize) -> Option<&R> {
-        debug_assert_eq!(at, 0, "a link is placed only from the one row");
-        let [first] = self;
-        Some(first)
     }
 
     #[inline(always)]
@@ -322,13 +305,6 @@ impl<S: RowStore> PumpRows<S> {
     #[inline(always)]
     pub fn get(&self, at: usize) -> Option<&S::Row> {
         self.rows.row(at)
-    }
-
-    /// The row of the place `at` whose record holds a link placed from it
-    /// ([`RowStore::placed_row`]).
-    #[inline(always)]
-    pub fn placed(&self, at: usize) -> Option<&S::Row> {
-        self.rows.placed_row(at)
     }
 
     /// Every row made, in the order of the places.
@@ -681,27 +657,5 @@ mod tests {
         assert_eq!(places(table.walked()), [0]);
         assert!(table.get(1).is_none());
         assert_eq!(table.made_mut().count(), 1);
-    }
-
-    /// The row of a place whose record holds a placed link: a table of one row names its row, a
-    /// lent table reads the place as `get` does. CONTROL: `get` reads the same rows. Turned red
-    /// by a lent table answering every place with its first row (the one-row `placed_row` as
-    /// the default), or by the one row not named.
-    #[test]
-    fn a_placed_link_reads_the_row_of_its_place() {
-        // SAFETY: the one row is made.
-        let one = unsafe { PumpRows::new([Row::of(0)]) };
-        assert_eq!(
-            one.get(0).map(|row| row.at),
-            Some(0),
-            "CONTROL: the one row"
-        );
-        assert_eq!(one.placed(0).map(|row| row.at), Some(0));
-        // SAFETY: the first row is made, and stays.
-        let table = unsafe { PumpRows::new(lent(6)) };
-        assert_eq!(table.get(3).map(|row| row.at), Some(3), "CONTROL: row 3");
-        assert_eq!(table.placed(3).map(|row| row.at), Some(3));
-        assert_eq!(table.placed(0).map(|row| row.at), Some(0));
-        assert!(table.placed(6).is_none(), "past the rows");
     }
 }
