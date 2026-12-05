@@ -2691,6 +2691,9 @@ impl<
     /// its chains with its owner, which sweeps it. `None` when nothing is armed. A session whose
     /// machine finished is due at once: the service that ends it is all it owes
     /// ([`Self::service_due`]), and a step that finished it by what it took serves nothing.
+    // Out of line: a link's look asks it before the walk and the walk again after, and each ask
+    // inlined is a copy of the transport's and the timers' reading.
+    #[inline(never)]
     pub fn due_ms<R: RxReassembly>(
         &mut self,
         transport: &mut UnicastTransport<R>,
