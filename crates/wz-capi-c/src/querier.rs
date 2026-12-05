@@ -259,25 +259,41 @@ impl QuerierState {
         matching_plane(&self.base)
     }
 
-    /// A matching listener of the querier, declared through the session's engine: told whether a
-    /// queryable matches the querier's key where the querier asks, as zenoh's listener counts by
-    /// its querier's destination.
-    pub(crate) fn declare_matching_listener(
-        &self,
-        sink: Arc<dyn Fn(bool) + Send + Sync>,
-    ) -> Result<wz_capi_port::MatchId, wz_capi_port::Refusal> {
-        self.engine.declare_matching_listener_in(
-            self.plane(),
-            self.keyexpr.literal(),
-            crate::matching::registry_sink(sink),
-            self.destination(),
-        )
-    }
-
     /// Attach a matching listener, replacing (and so undeclaring) any previous.
     fn attach_matching(&self, hold: MatchingHold) {
         let mut slot = self.matching.lock().unwrap_or_else(|e| e.into_inner());
         *slot = Some(hold);
+    }
+}
+
+impl QuerierHandle {
+    /// What the querier's matching is asked of: the engine of its session, the queryables of its
+    /// key, counted where it asks.
+    pub(crate) fn match_subject(&self) -> crate::matching::MatchSubject<'_> {
+        match self {
+            Self::Registry(state) => crate::matching::MatchSubject {
+                engine: Arc::clone(&state.engine),
+                plane: state.plane(),
+                key: state.keyexpr.literal(),
+                locality: state.destination(),
+            },
+            #[cfg(feature = "router-node")]
+            Self::Node(node) => crate::matching::MatchSubject {
+                engine: node.node.as_engine(),
+                plane: node.plane(),
+                key: node.key(),
+                locality: node.destination(),
+            },
+        }
+    }
+
+    /// Hold a background matching listener with the querier, retiring any previous one.
+    fn attach_matching(&self, hold: MatchingHold) {
+        match self {
+            Self::Registry(state) => state.attach_matching(hold),
+            #[cfg(feature = "router-node")]
+            Self::Node(node) => node.attach_matching(hold),
+        }
     }
 }
 
@@ -314,11 +330,6 @@ pub(crate) struct NodeQuerier {
 
 #[cfg(feature = "router-node")]
 impl NodeQuerier {
-    /// The node the querier is declared on.
-    pub(crate) fn node(&self) -> &Arc<wz_capi_core::drive::RouterState> {
-        &self.node
-    }
-
     /// The key the querier asks on.
     pub(crate) fn key(&self) -> &str {
         self.keyexpr.literal()
@@ -331,11 +342,8 @@ impl NodeQuerier {
 
     /// What the querier's matching counts: the queryables, only the complete ones when its
     /// target is `ALL_COMPLETE`, as zenoh's querier asks for its matching.
-    pub(crate) fn plane(&self) -> wz_runtime_tokio::router_forward::MatchPlane {
-        wz_runtime_tokio::router_forward::MatchPlane::Queryables {
-            complete_required: self.base.effective_target()
-                == Some(wz_runtime_tokio::session_glue::QueryTarget::AllComplete),
-        }
+    pub(crate) fn plane(&self) -> wz_capi_port::FilterPlane {
+        matching_plane(&self.base)
     }
 
     /// Record a background matching listener, retiring any previous one.
@@ -881,25 +889,10 @@ pub unsafe extern "C" fn z_querier_declare_background_matching_listener(
                 call(&status, ctx);
             }));
         });
-        match held {
-            QuerierHandle::Registry(state) => {
-                let Ok(id) = state.declare_matching_listener(sink) else {
-                    return Z_EGENERIC;
-                };
-                state.attach_matching(MatchingHold::new(Arc::clone(&state.engine), id));
-            }
-            // A node's own face is told whether anything of the queryables matches the key.
-            #[cfg(feature = "router-node")]
-            QuerierHandle::Node(node) => {
-                let id = node.node().watch_matching(
-                    node.plane(),
-                    node.key(),
-                    node.destination(),
-                    Box::new(move |matching| sink(matching)),
-                );
-                node.attach_matching(MatchingHold::node(Arc::clone(node.node()), id));
-            }
-        }
+        let Ok(hold) = MatchingHold::listen(held.match_subject(), sink) else {
+            return Z_EGENERIC;
+        };
+        held.attach_matching(hold);
         Z_OK
     })
 }
@@ -1105,7 +1098,7 @@ mod engine_tests {
     use crate::abi::{z_moved_querier_t, z_owned_session_t, z_view_keyexpr_t};
     use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
     use crate::publisher::zc_locality_t;
-    use crate::session::quiet_peer::{close, open};
+    use crate::session::quiet_peer::{close, open, open_as};
     use crate::session::z_session_loan;
 
     const KEY: &str = "wz/querier/engine";
@@ -1253,6 +1246,17 @@ mod engine_tests {
     /// peers alone.
     #[test]
     fn a_querier_is_matched_only_where_it_asks() {
+        matched_only_where_it_asks("peer");
+    }
+
+    /// The same of a node's querier.
+    #[cfg(feature = "router-node")]
+    #[test]
+    fn a_node_querier_is_matched_only_where_it_asks() {
+        matched_only_where_it_asks("router");
+    }
+
+    fn matched_only_where_it_asks(mode: &str) {
         use crate::matching::{z_matching_status_t, z_querier_get_matching_status};
         use wz_capi_port::{EntityOrder, QueryableSink, WireKey};
         use wz_session_core::link_restriction::LinkRestriction;
@@ -1260,7 +1264,7 @@ mod engine_tests {
 
         // SAFETY: a session, a queryable and queriers this test declares, loaned for each call.
         unsafe {
-            let session = open();
+            let session = open_as(mode);
             let engine = session_handle(z_session_loan(&session))
                 .expect("an open session")
                 .engine();
@@ -1291,7 +1295,10 @@ mod engine_tests {
                     z_querier_get_matching_status(z_querier_loan(&querier), &mut status),
                     Z_OK
                 );
-                assert_eq!(status.matching, matched, "destination {destination}");
+                assert_eq!(
+                    status.matching, matched,
+                    "{mode}: destination {destination}"
+                );
                 undeclare(&mut querier);
             }
             engine.undeclare_entity(row);

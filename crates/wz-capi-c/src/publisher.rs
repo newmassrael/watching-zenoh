@@ -606,6 +606,37 @@ pub(crate) enum PublisherHandle {
     Node(NodePublisher),
 }
 
+impl PublisherHandle {
+    /// What the publisher's matching is asked of: the engine of its session, the subscribers of
+    /// its key, counted where it sends.
+    pub(crate) fn match_subject(&self) -> crate::matching::MatchSubject<'_> {
+        match self {
+            Self::Registry(state) => crate::matching::MatchSubject {
+                engine: Arc::clone(&state.engine),
+                plane: wz_capi_port::FilterPlane::Subscribers,
+                key: &state.keyexpr.keyexpr,
+                locality: state.destination(),
+            },
+            #[cfg(feature = "router-node")]
+            Self::Node(node) => crate::matching::MatchSubject {
+                engine: node.node.as_engine(),
+                plane: wz_capi_port::FilterPlane::Subscribers,
+                key: node.key(),
+                locality: node.destination(),
+            },
+        }
+    }
+
+    /// Hold a background matching listener with the publisher, retiring any previous one.
+    pub(crate) fn attach_matching(&self, hold: crate::matching::MatchingHold) {
+        match self {
+            Self::Registry(state) => state.attach_matching(hold),
+            #[cfg(feature = "router-node")]
+            Self::Node(node) => node.attach_matching(hold),
+        }
+    }
+}
+
 /// A publisher declared on a node: the key it publishes on and the options every put on it
 /// starts from, and the data plane it publishes through, held counted so that the publisher
 /// can be used and dropped after the session handle has been let go of.
@@ -639,11 +670,6 @@ impl NodePublisher {
     fn bind(&mut self) {
         self.loaned_keyexpr =
             z_loaned_keyexpr_t::from_handle(&self.keyexpr as *const KeyexprState as *mut c_void);
-    }
-
-    /// The node the publisher is declared on.
-    pub(crate) fn node(&self) -> &Arc<wz_capi_core::drive::RouterState> {
-        &self.node
     }
 
     /// The key the publisher publishes on.
@@ -1672,7 +1698,7 @@ mod engine_tests {
     use super::*;
     use crate::abi::{z_owned_session_t, z_view_keyexpr_t};
     use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
-    use crate::session::quiet_peer::{close, open};
+    use crate::session::quiet_peer::{close, open, open_as};
     use crate::session::{z_close, z_session_loan, z_session_loan_mut};
     use wz_capi_port::HoldRefused;
 
@@ -1787,6 +1813,17 @@ mod engine_tests {
     /// alone.
     #[test]
     fn a_publisher_is_matched_only_where_it_sends() {
+        matched_only_where_it_sends("peer");
+    }
+
+    /// The same of a node's publisher.
+    #[cfg(feature = "router-node")]
+    #[test]
+    fn a_node_publisher_is_matched_only_where_it_sends() {
+        matched_only_where_it_sends("router");
+    }
+
+    fn matched_only_where_it_sends(mode: &str) {
         use crate::matching::{z_matching_status_t, z_publisher_get_matching_status};
         use wz_capi_port::{EntityOrder, SubscriberSink, WireKey};
         use wz_session_core::link_restriction::LinkRestriction;
@@ -1795,7 +1832,7 @@ mod engine_tests {
         // SAFETY: a session, a subscription and publishers this test declares, loaned for each
         // call.
         unsafe {
-            let session = open();
+            let session = open_as(mode);
             let engine = session_handle(z_session_loan(&session))
                 .expect("an open session")
                 .engine();
@@ -1824,7 +1861,10 @@ mod engine_tests {
                     z_publisher_get_matching_status(z_publisher_loan(&publisher), &mut status),
                     Z_OK
                 );
-                assert_eq!(status.matching, matched, "destination {destination}");
+                assert_eq!(
+                    status.matching, matched,
+                    "{mode}: destination {destination}"
+                );
                 assert_eq!(
                     z_undeclare_publisher(
                         (&mut publisher as *mut z_owned_publisher_t).cast::<z_moved_publisher_t>()
@@ -1843,6 +1883,17 @@ mod engine_tests {
     /// publisher to the peers alone never hears a match.
     #[test]
     fn a_publishers_listener_hears_its_own_session_only_where_it_sends() {
+        listener_hears_only_where_it_sends("peer");
+    }
+
+    /// The same of a node's publisher.
+    #[cfg(feature = "router-node")]
+    #[test]
+    fn a_node_publishers_listener_hears_its_own_session_only_where_it_sends() {
+        listener_hears_only_where_it_sends("router");
+    }
+
+    fn listener_hears_only_where_it_sends(mode: &str) {
         use std::sync::Mutex;
 
         use crate::matching::{
@@ -1865,7 +1916,7 @@ mod engine_tests {
         // SAFETY: a session, publishers, their listeners and a subscription this test declares,
         // loaned for each call; each listener goes with its publisher, before its log does.
         unsafe {
-            let session = open();
+            let session = open_as(mode);
             let engine = session_handle(z_session_loan(&session))
                 .expect("an open session")
                 .engine();

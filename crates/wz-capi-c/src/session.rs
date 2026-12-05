@@ -1467,8 +1467,8 @@ mod tests {
     }
 }
 
-/// A peer that scouts for nobody and connects to nobody, for the tests of the doors that declare
-/// on a session.
+/// A session that scouts for nobody and connects to nobody, for the tests of the doors that declare
+/// on a session: a peer, the registry's, or a router, a node's.
 #[cfg(test)]
 pub(crate) mod quiet_peer {
     use std::ffi::CString;
@@ -1478,19 +1478,38 @@ pub(crate) mod quiet_peer {
     use crate::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
     use crate::result::Z_OK;
 
-    /// Open one.
+    /// Open a peer.
     ///
     /// # Safety
     /// None of the caller's: every handle it passes is a local of its own.
     pub(crate) unsafe fn open() -> z_owned_session_t {
+        open_as("peer")
+    }
+
+    /// Open a session of `mode`, listening on a loopback port of its own.
+    ///
+    /// # Safety
+    /// As [`open`].
+    pub(crate) unsafe fn open_as(mode: &str) -> z_owned_session_t {
         let mut cfg: z_owned_config_t = std::mem::zeroed();
         assert_eq!(z_config_default(&mut cfg), Z_OK);
-        let key = CString::new("scouting/multicast/enabled").unwrap();
-        let value = CString::new("false").unwrap();
-        assert_eq!(
-            zc_config_insert_json5(z_config_loan_mut(&mut cfg), key.as_ptr(), value.as_ptr()),
-            Z_OK
+        let listen = format!(
+            "[\"tcp/127.0.0.1:{}\"]",
+            wz_runtime_tokio_test_support::free_port()
         );
+        for (key, value) in [
+            ("scouting/multicast/enabled", "false".to_owned()),
+            ("mode", format!("\"{mode}\"")),
+            ("listen/endpoints", listen),
+        ] {
+            let key = CString::new(key).unwrap();
+            let value = CString::new(value).unwrap();
+            assert_eq!(
+                zc_config_insert_json5(z_config_loan_mut(&mut cfg), key.as_ptr(), value.as_ptr()),
+                Z_OK,
+                "{mode}"
+            );
+        }
         let mut session: z_owned_session_t = std::mem::zeroed();
         assert_eq!(
             z_open(
