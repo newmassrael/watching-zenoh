@@ -1328,7 +1328,7 @@ impl OpenKeyIds {
     }
 }
 
-/// The ABI's one value the engine keeps for its life ([`SessionEngine::keep_abi_value`]): the place
+/// The ABI's one value the engine keeps for its life ([`wz_capi_port::SessionApi::keep_abi_value`]): the place
 /// the open's plan laid out for it, and the drop the ABI handed with it when it kept it, run once
 /// as the engine goes, after its fields before this one, the session's state among them, whose
 /// watchers of the faces may borrow the value. One holder and no count.
@@ -2086,7 +2086,7 @@ fn session_zid(
 }
 
 /// The node clock of the session opened with `config`, whose zid is `zid`, under `policy`: the one
-/// its config asks for, over the zid as the session's ABI reads it (`SessionEngine::zid`), or a
+/// its config asks for, over the zid as the session's ABI reads it (`wz_capi_port::SessionApi::zid`), or a
 /// disabled one where it asks for none. Refused where the clock's bound is one it does not honour,
 /// as the tokio engine refuses its open.
 #[cfg(feature = "node-clock")]
@@ -2405,7 +2405,7 @@ pub struct CoopEngine<
     /// The place the arena lent the ABI's handle of the session, when the open was asked for one
     /// ([`CoopDrive::handle_place`]).
     handle_place: Option<HandlePlace>,
-    /// The ABI's one value the engine keeps for its life ([`SessionEngine::keep_abi_value`]),
+    /// The ABI's one value the engine keeps for its life ([`wz_capi_port::SessionApi::keep_abi_value`]),
     /// after `core`, so its drop runs after the session's state, the watchers of its faces among
     /// it, has gone.
     abi_value: AbiValue,
@@ -2414,7 +2414,7 @@ pub struct CoopEngine<
     #[cfg(feature = "advanced-cache")]
     cache: Mutex<CacheRing>,
     /// The listener rows the session holds for the advanced subscribers' sample-miss listeners
-    /// (`SessionEngine::ext_listeners`): the rows of the engine's place alone, as many as the
+    /// (`wz_capi_port::SessionApi::ext_listeners`): the rows of the engine's place alone, as many as the
     /// subscribers hold listeners, so a declaration past them is refused and none allocates.
     #[cfg(feature = "advanced")]
     ext_listeners: wz_session_core::ext_listeners::ExtListenerRows,
@@ -17707,6 +17707,77 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             links.saturating_add(groups)
         }
     }
+
+    /// The session's [`SessionApi::session_zid`].
+    pub fn session_zid(&self) -> SessionZid {
+        self.zid
+    }
+
+    /// The session's [`SessionApi::now_ms`].
+    pub fn now_ms(&self) -> u64 {
+        // The session's own clock, which is what its deadlines and its jobs run on. Read under the
+        // session's lock, which nothing here holds while a callback runs.
+        self.core.lock().0.engine.clock.now_us() / 1000
+    }
+
+    /// The session's [`SessionApi::next_peer`].
+    #[inline(never)]
+    pub fn next_peer(&self, from: u64) -> Option<(u64, PeerIdentity)> {
+        let core = self.live()?;
+        // A face's id is its key: faces are numbered as they come and keep their id while they
+        // stand. A group's members are not listed here, as the tokio engine lists none:
+        // `next_group_member` answers them, whatever role they announced.
+        core.0
+            .session
+            .faces
+            .placed()
+            .filter(|(_, place)| place.row.id >= from)
+            .filter_map(|(_, place)| {
+                // What the face's link said of its peer as it came up, read with no lend of it.
+                let facts = place.face.facts(place.row)?;
+                Some((
+                    place.row.id,
+                    PeerIdentity {
+                        zid: facts.peer?,
+                        whatami: facts.whatami?,
+                    },
+                ))
+            })
+            .min_by_key(|(id, _)| *id)
+    }
+
+    /// The session's [`SessionApi::has_router_peer`].
+    #[inline(never)]
+    pub fn has_router_peer(&self) -> bool {
+        self.live().is_some_and(|core| {
+            core.0
+                .session
+                .faces
+                .placed()
+                .filter_map(|(_, place)| place.face.facts(place.row))
+                .any(|facts| facts.whatami == Some(0))
+        })
+    }
+
+    /// The session's [`SessionApi::place_lender`].
+    pub fn place_lender(&self) -> Option<&dyn PlaceLender> {
+        Some(self)
+    }
+
+    /// The session's [`SessionApi::keep_abi_value`].
+    // The place the open's plan laid out for the value (`HeldPlaces::with_abi_value`), kept once.
+    pub unsafe fn keep_abi_value(
+        &self,
+        layout: core::alloc::Layout,
+        drop: unsafe fn(NonNull<u8>),
+    ) -> Option<NonNull<u8>> {
+        self.abi_value.keep(layout, drop)
+    }
+
+    /// The session's [`SessionApi::abi_value`].
+    pub fn abi_value(&self) -> Option<NonNull<u8>> {
+        self.abi_value.kept()
+    }
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> SessionApi
@@ -18143,13 +18214,44 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn release_query(&self, row: wz_capi_port::QueryRow) {
         self.answer(row.generation, row.rid, query::Release::Kept, false);
     }
-}
 
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> SessionEngine
-    for CoopEngine<L, C, Abi>
-{
+    #[inline(always)]
     fn session_zid(&self) -> SessionZid {
-        self.zid
+        CoopEngine::session_zid(self)
+    }
+
+    #[inline(always)]
+    fn now_ms(&self) -> u64 {
+        CoopEngine::now_ms(self)
+    }
+
+    #[inline(always)]
+    fn next_peer(&self, from: u64) -> Option<(u64, PeerIdentity)> {
+        CoopEngine::next_peer(self, from)
+    }
+
+    #[inline(always)]
+    fn has_router_peer(&self) -> bool {
+        CoopEngine::has_router_peer(self)
+    }
+
+    #[inline(always)]
+    fn place_lender(&self) -> Option<&dyn PlaceLender> {
+        CoopEngine::place_lender(self)
+    }
+
+    #[inline(always)]
+    unsafe fn keep_abi_value(
+        &self,
+        layout: core::alloc::Layout,
+        drop: unsafe fn(NonNull<u8>),
+    ) -> Option<NonNull<u8>> {
+        unsafe { CoopEngine::keep_abi_value(self, layout, drop) }
+    }
+
+    #[inline(always)]
+    fn abi_value(&self) -> Option<NonNull<u8>> {
+        CoopEngine::abi_value(self)
     }
 
     // The session's own clock, read with no stamping policy applied, as upstream's
@@ -18162,37 +18264,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "resource-snapshot")]
     fn message_reading(&self) -> Option<wz_session_core::resource_snapshot::BuildMessageReading> {
         Some(CoopEngine::message_reading(self))
-    }
-
-    fn now_ms(&self) -> u64 {
-        // The session's own clock, which is what its deadlines and its jobs run on. Read under the
-        // session's lock, which nothing here holds while a callback runs.
-        self.core.lock().0.engine.clock.now_us() / 1000
-    }
-
-    #[inline(never)]
-    fn next_peer(&self, from: u64) -> Option<(u64, PeerIdentity)> {
-        let core = self.live()?;
-        // A face's id is its key: faces are numbered as they come and keep their id while they
-        // stand. A group's members are not listed here, as the tokio engine lists none:
-        // `next_group_member` answers them, whatever role they announced.
-        core.0
-            .session
-            .faces
-            .placed()
-            .filter(|(_, place)| place.row.id >= from)
-            .filter_map(|(_, place)| {
-                // What the face's link said of its peer as it came up, read with no lend of it.
-                let facts = place.face.facts(place.row)?;
-                Some((
-                    place.row.id,
-                    PeerIdentity {
-                        zid: facts.peer?,
-                        whatami: facts.whatami?,
-                    },
-                ))
-            })
-            .min_by_key(|(id, _)| *id)
     }
 
     /// A member's key is the order it came in among every face's peers (`PeerId::arrival`), which
@@ -18302,7 +18373,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The snapshots' gathering is a box of its own: the form a program of the heap asks for,
         // which the session's memory lays out no place for.
         let place = wz_capi_port::lodge::Lent::try_boxed().map_err(|_| Declined::NoRoom)?;
-        SessionEngine::watch_face_rows(self, told::SnapshotsOfRows::sink_in(sink, place))
+        wz_capi_port::SessionApi::watch_face_rows(self, told::SnapshotsOfRows::sink_in(sink, place))
     }
 
     #[cfg(feature = "connectivity")]
@@ -18371,18 +18442,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Ok(EntityRow::of_decl_watch(id))
     }
 
-    #[inline(never)]
-    fn has_router_peer(&self) -> bool {
-        self.live().is_some_and(|core| {
-            core.0
-                .session
-                .faces
-                .placed()
-                .filter_map(|(_, place)| place.face.facts(place.row))
-                .any(|facts| facts.whatami == Some(0))
-        })
-    }
-
     #[cfg(feature = "shared-key-ids")]
     fn names_keys_by_link(&self) -> bool {
         self.live().is_some_and(|core| {
@@ -18391,6 +18450,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
+    #[cfg(feature = "advanced-cache")]
+    fn cache_bytes(&self) -> Option<&dyn wz_capi_port::CacheBytes> {
+        Some(self)
+    }
+
+    #[cfg(feature = "advanced")]
+    fn ext_listeners(&self) -> Option<&wz_session_core::ext_listeners::ExtListenerRows> {
+        Some(&self.ext_listeners)
+    }
+}
+
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> SessionEngine
+    for CoopEngine<L, C, Abi>
+{
     unsafe fn key_of_loan(
         &self,
         words: NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>,
@@ -18517,33 +18590,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     fn key_arena(&self) -> Option<&dyn SessionKeys> {
         Some(self)
-    }
-
-    fn place_lender(&self) -> Option<&dyn PlaceLender> {
-        Some(self)
-    }
-
-    // The place the open's plan laid out for the value (`HeldPlaces::with_abi_value`), kept once.
-    unsafe fn keep_abi_value(
-        &self,
-        layout: core::alloc::Layout,
-        drop: unsafe fn(NonNull<u8>),
-    ) -> Option<NonNull<u8>> {
-        self.abi_value.keep(layout, drop)
-    }
-
-    fn abi_value(&self) -> Option<NonNull<u8>> {
-        self.abi_value.kept()
-    }
-
-    #[cfg(feature = "advanced-cache")]
-    fn cache_bytes(&self) -> Option<&dyn wz_capi_port::CacheBytes> {
-        Some(self)
-    }
-
-    #[cfg(feature = "advanced")]
-    fn ext_listeners(&self) -> Option<&wz_session_core::ext_listeners::ExtListenerRows> {
-        Some(&self.ext_listeners)
     }
 }
 
@@ -18672,7 +18718,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     for CoopEngine<L, C, Abi>
 {
     fn zid(&self) -> [u8; 16] {
-        SessionEngine::zid(self)
+        wz_capi_port::SessionApi::zid(self)
     }
 
     fn close(&self) {
@@ -18998,9 +19044,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.handle_place
     }
 
-    /// The session's own zid, zero-padded to 16 bytes ([`SessionEngine::zid`]).
+    /// The session's own zid, zero-padded to 16 bytes ([`wz_capi_port::SessionApi::zid`]).
     pub fn zid(&self) -> [u8; 16] {
-        SessionEngine::zid(self.engine_ref())
+        wz_capi_port::SessionApi::zid(self.engine_ref())
     }
 
     /// [`SessionDrive::close`].

@@ -428,6 +428,7 @@ mod shared_get_allocations {
 
 #[test]
 fn a_session_says_when_its_links_may_name_keys_their_own_way() {
+    use wz_capi_port::SessionApi;
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (shared, _) = listener(&sim, Some(dictionary()), KeyWireForm::Shared);
@@ -1088,7 +1089,7 @@ fn two_nodes_under_fixed_keys_exchange_a_put_by_id_from_an_address_zid() {
         let heard = hear(&listener, "lab/**", WireKey::literal());
         let client = fixed_dialler(&sim, &listener, &endpoint, policy, dictionary());
         assert_eq!(
-            &SessionEngine::zid(&*client)[..8],
+            &wz_capi_port::SessionApi::zid(&*client)[..8],
             &[10, 0, 0, 3, 0, 0, 0, 0],
             "the own address, then no listener's ports"
         );

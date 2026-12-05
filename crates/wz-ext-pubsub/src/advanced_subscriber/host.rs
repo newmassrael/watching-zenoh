@@ -1308,7 +1308,7 @@ impl<E: SubscriberHost> EngineSubscriber<E> {
     /// Declare a sample-miss listener. Any number may be declared and each is retracted on its
     /// own, by dropping the handle or [`SampleMissListener::undeclare`]. The listener is a row of
     /// the engine's listener rows owned by the subscription's row
-    /// ([`SessionEngine::ext_listeners`]), and its handle names the engine and that row alone, so a
+    /// ([`wz_capi_port::SessionApi::ext_listeners`]), and its handle names the engine and that row alone, so a
     /// listener that outlives its subscriber reaches nothing and retracts nothing. An engine that
     /// keeps no listener rows, or whose rows are full, holds none: the callback is let go of here.
     pub fn sample_miss_listener(

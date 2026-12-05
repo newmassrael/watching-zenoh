@@ -192,7 +192,7 @@ fn answer_by_row(
     let Some(engine) = session.upgrade() else {
         return Ok(());
     };
-    let zid = wz_capi_port::SessionEngine::session_zid(&*engine);
+    let zid = wz_capi_port::SessionApi::session_zid(&*engine);
     wz_capi_port::SessionApi::answer_query(
         &*engine,
         row,

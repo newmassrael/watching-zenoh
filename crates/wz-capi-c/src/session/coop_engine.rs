@@ -159,13 +159,13 @@ impl SessionHandle {
     pub(crate) fn message_reading(
         &self,
     ) -> Option<wz_session_core::resource_snapshot::BuildMessageReading> {
-        SessionEngine::message_reading(self.engine_ref())
+        wz_capi_port::SessionApi::message_reading(self.engine_ref())
     }
 
     /// The next time off the session's node clock, read with no stamping policy applied: `None`
     /// where the session's role does not stamp.
     pub(crate) fn node_timestamp(&self) -> Option<wz_session_core::sample::TimestampHint> {
-        SessionEngine::node_timestamp(self.engine_ref())
+        wz_capi_port::SessionApi::node_timestamp(self.engine_ref())
     }
 
     /// The id and the announced role of every established peer, the role in its 2-bit wire form

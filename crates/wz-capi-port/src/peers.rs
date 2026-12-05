@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The peers of a session, read one at a time ([`SessionEngine::next_peer`],
-//! [`SessionEngine::next_group_member`]).
+//! The peers of a session, read one at a time ([`crate::SessionApi::next_peer`],
+//! [`crate::SessionApi::next_group_member`]).
 //!
 //! A C ABI lists them to a C callback (zenoh-pico's `z_info_peers_zid` and
 //! `z_info_routers_zid`), which must not run under the session's lock and must not cost a list
@@ -39,14 +39,14 @@ fn walk<T>(mut next: impl FnMut(u64) -> Option<(u64, T)>, mut each: impl FnMut(T
     }
 }
 
-/// Hand `each` every established peer of `engine`'s session ([`SessionEngine::next_peer`]),
+/// Hand `each` every established peer of `engine`'s session ([`crate::SessionApi::next_peer`]),
 /// with nothing of the session held while it runs.
 pub fn each_peer<E: SessionEngine + ?Sized>(engine: &E, each: impl FnMut(PeerIdentity)) {
     walk(|from| engine.next_peer(from), each);
 }
 
 /// Hand `each` the zid of every member of the groups `engine`'s session joined
-/// ([`SessionEngine::next_group_member`]), with nothing of the session held while it runs.
+/// ([`crate::SessionApi::next_group_member`]), with nothing of the session held while it runs.
 pub fn each_group_member<E: SessionEngine + ?Sized>(engine: &E, each: impl FnMut(SessionZid)) {
     walk(|from| engine.next_group_member(from), each);
 }

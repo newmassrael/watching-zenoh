@@ -56,7 +56,7 @@ impl SharedSession {
 /// describes, which the cooperative engine removes.
 impl SessionDrive for SessionState {
     fn zid(&self) -> [u8; 16] {
-        SessionEngine::zid(self.shared.engine_ref())
+        wz_capi_port::SessionApi::zid(self.shared.engine_ref())
     }
 
     fn close(&self) {
@@ -209,11 +209,11 @@ impl wz_capi_port::face_record::FaceFeed for SharedSession {
     }
 
     fn standing_faces(&self) -> Vec<wz_session_core::face::FaceSnapshot> {
-        SessionEngine::face_snapshots(self)
+        wz_capi_port::SessionApi::face_snapshots(self)
     }
 }
 
-/// The one value of a C ABI's the session keeps for its life ([`SessionEngine::keep_abi_value`]):
+/// The one value of a C ABI's the session keeps for its life ([`wz_capi_port::SessionApi::keep_abi_value`]):
 /// a block of the heap of the value's layout, and the drop the ABI handed with it, run once as the
 /// session goes, after its other fields, the record of its faces' watchers among them.
 pub(crate) struct AbiValue(std::sync::Mutex<Option<KeptValue>>);
@@ -923,9 +923,7 @@ impl wz_capi_port::SessionApi for SharedSession {
             SharedSession::now_ms(self)
         });
     }
-}
 
-impl SessionEngine for SharedSession {
     // A block of the heap the session keeps for its life (`AbiValue`).
     unsafe fn keep_abi_value(
         &self,
@@ -1141,7 +1139,9 @@ impl SessionEngine for SharedSession {
     fn linkstate_regions(&self) -> Vec<(String, String)> {
         SharedSession::linkstate_regions(self)
     }
+}
 
+impl SessionEngine for SharedSession {
     // The entry is the one the id its box keeps names.
     unsafe fn key_of_loan(
         &self,

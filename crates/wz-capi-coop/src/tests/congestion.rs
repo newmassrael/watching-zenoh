@@ -641,7 +641,7 @@ fn the_sessions_counters_are_its_links_counters() {
 
 /// The session's message reading is its links': what the router sent in the handshake is counted,
 /// the engine answers it through the port as `Some`, and the reading does not fall from one read
-/// to the next. Turned red by an engine that leaves `SessionEngine::message_reading` to the
+/// to the next. Turned red by an engine that leaves `wz_capi_port::SessionApi::message_reading` to the
 /// port's provided `None`, or by a link that counts nothing it receives. Run in the simulated
 /// world under each seed of its list.
 #[cfg(feature = "resource-snapshot")]
@@ -659,7 +659,7 @@ fn the_sessions_message_reading_counts_what_its_link_received() {
             own.messages >= 1,
             "the router's answer to the handshake was received and counted: {own:?}"
         );
-        let ported = wz_capi_port::SessionEngine::message_reading(&*engine)
+        let ported = wz_capi_port::SessionApi::message_reading(&*engine)
             .expect("an engine built with the snapshot answers a reading");
         assert!(
             ported.messages >= own.messages,

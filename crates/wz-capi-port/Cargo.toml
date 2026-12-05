@@ -75,7 +75,7 @@ key-anchors = ["owned-key-rests"]
 # text in a key and a key has no drop.
 owned-key-rests = []
 # The engine's answer of the listener rows a session holds for an extension
-# (`SessionEngine::ext_listeners`): the rows are the session core's (`wz-session-core`'s
+# (`crate::SessionApi::ext_listeners`): the rows are the session core's (`wz-session-core`'s
 # `ext-listeners`). An engine whose ABI hosts the advanced plane names it; a build without it has no
 # table and no entry for one.
 ext-listeners = ["wz-session-core/ext-listeners"]

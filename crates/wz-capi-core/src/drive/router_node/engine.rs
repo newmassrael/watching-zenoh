@@ -943,28 +943,16 @@ impl wz_capi_port::SessionApi for RouterState {
     #[cfg(feature = "advanced")]
     fn walk_column(&self, row: EntityRow, entry: wz_capi_port::column::Entry<'_>) {
         crate::column::walk(core::ptr::from_ref(self).cast(), row, entry, || {
-            SessionEngine::now_ms(self)
+            wz_capi_port::SessionApi::now_ms(self)
         });
     }
-}
 
-impl SessionEngine for RouterState {
     fn session_zid(&self) -> wz_session_core::session_zid::SessionZid {
         *RouterState::zid(self)
     }
 
     fn now_ms(&self) -> u64 {
         u64::try_from(self.engine.epoch.elapsed().as_millis()).unwrap_or(u64::MAX)
-    }
-
-    // The node's router holds no key gate: a closed key set is a session's tables', and a node
-    // admits every key its hosted entities are declared on.
-    fn admit_declared(
-        &self,
-        _keyexpr: &str,
-        _kind: wz_session_core::key_gate::EntityKind,
-    ) -> Result<(), Refusal> {
-        Ok(())
     }
 
     /// A peer's key is its place among the node's faces.
@@ -1036,6 +1024,18 @@ impl SessionEngine for RouterState {
             .face_snapshots()
             .iter()
             .any(|face| face.whatami == 0)
+    }
+}
+
+impl SessionEngine for RouterState {
+    // The node's router holds no key gate: a closed key set is a session's tables', and a node
+    // admits every key its hosted entities are declared on.
+    fn admit_declared(
+        &self,
+        _keyexpr: &str,
+        _kind: wz_session_core::key_gate::EntityKind,
+    ) -> Result<(), Refusal> {
+        Ok(())
     }
 
     // The entry is the one the id its box keeps names, found by it as every other look does: an
@@ -1234,7 +1234,7 @@ impl RouterState {
         /// `engine` is a node that stands.
         unsafe fn now_of(engine: *const ()) -> u64 {
             // SAFETY: the caller's.
-            SessionEngine::now_ms(unsafe { &*engine.cast::<RouterState>() })
+            wz_capi_port::SessionApi::now_ms(unsafe { &*engine.cast::<RouterState>() })
         }
         // SAFETY: the node's clock is read from any thread, and a row's callback is called only
         // while the node that holds the row stands.

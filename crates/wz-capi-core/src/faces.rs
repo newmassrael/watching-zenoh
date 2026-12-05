@@ -3163,7 +3163,7 @@ pub struct SharedSession {
     #[cfg(feature = "advanced")]
     next_ticker_id: std::sync::atomic::AtomicU64,
     /// The listener rows the session holds for its advanced subscribers' sample-miss listeners
-    /// (`SessionEngine::ext_listeners`), made in a box where they stay. The table grows by blocks:
+    /// (`wz_capi_port::SessionApi::ext_listeners`), made in a box where they stay. The table grows by blocks:
     /// `MAX_ADVANCED_SUBSCRIBERS` bounds nothing on this engine's heap, so a fixed table would
     /// refuse the listeners of a subscriber past it.
     #[cfg(feature = "advanced")]
@@ -9678,7 +9678,7 @@ mod matching_aggregate_tests {
             Err(Refusal::Closed)
         );
         assert_eq!(
-            SessionEngine::watch_faces(
+            wz_capi_port::SessionApi::watch_faces(
                 &shared,
                 FaceEventSink::of_arc(Arc::new(|_: FaceEventKind, _: &FaceSnapshot| {}))
             ),
@@ -9687,7 +9687,7 @@ mod matching_aggregate_tests {
         );
         #[cfg(feature = "multicast-transport")]
         assert_eq!(
-            SessionEngine::send_join_on_groups(&shared),
+            wz_capi_port::SessionApi::send_join_on_groups(&shared),
             Err(Refusal::Closed)
         );
     }
@@ -15105,7 +15105,6 @@ mod send_deferral_tests {
 mod ext_listener_tests {
     use super::*;
     use core::ffi::c_void;
-    use wz_capi_port::SessionEngine;
     use wz_session_core::ext_listeners::{ExtListener, EXT_LISTENER_ROWS};
 
     unsafe extern "C" fn ignore(_event: *const c_void, _context: *mut c_void) {}
@@ -15126,7 +15125,8 @@ mod ext_listener_tests {
             SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
         )
         .expect("test host entropy");
-        let rows = SessionEngine::ext_listeners(&shared).expect("an advanced session holds rows");
+        let rows = wz_capi_port::SessionApi::ext_listeners(&shared)
+            .expect("an advanced session holds rows");
         for owner in 0..EXT_LISTENER_ROWS {
             assert!(rows.insert(owner, listener(), 1).is_ok(), "row {owner}");
         }
@@ -15156,8 +15156,8 @@ mod ext_listener_tests {
             }
             let shared = SharedSession::new(TokioTime::new(), [0x11; 16].into(), policy)
                 .expect("test host entropy");
-            let rows =
-                SessionEngine::ext_listeners(&shared).expect("an advanced session holds rows");
+            let rows = wz_capi_port::SessionApi::ext_listeners(&shared)
+                .expect("an advanced session holds rows");
             assert_eq!(
                 rows.is_reentrant(),
                 value == AdvancedMissSelfRetract::On && ExtListenerRows::BUILT_REENTRANT,

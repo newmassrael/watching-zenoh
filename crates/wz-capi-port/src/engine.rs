@@ -521,7 +521,7 @@ pub trait SessionApi: Send + Sync + 'static {
     /// token's retraction tells the peers' liveliness subscribers it is gone. A matching listener
     /// on a filter is retracted here too, by the row its declaration answered
     /// ([`SessionApi::declare_filter_matching_listener`]), and so is a declaration watch
-    /// ([`SessionEngine::declare_decl_watch`]), whose sink is let go of as a callback is. Retracting one
+    /// ([`SessionApi::declare_decl_watch`]), whose sink is let go of as a callback is. Retracting one
     /// already retracted, or one never declared, does nothing. What it found of the entity is
     /// answered: [`Retraction::Closed`] for one a close ended, which an undeclaration made outside
     /// any callback returns from as it does from one it ended, after the entity's last call and
@@ -906,21 +906,7 @@ pub trait SessionApi: Send + Sync + 'static {
     fn walk_column(&self, row: EntityRow, entry: crate::column::Entry<'_>) {
         let _ = (row, entry);
     }
-}
 
-/// The operations a C ABI's client surface makes on one session, whatever engine runs it.
-///
-/// Every method takes `&self`: an engine is shared between the C session handle and every entity
-/// declared on it (a publisher, a subscriber, a declared key expression each hold it), and the
-/// C program may call in from any thread. Releases run outside the engine's locks, so a C
-/// `drop(context)` reached from one may re-enter the session.
-///
-/// Whether the calling thread is inside a callback of the session is the engine's to answer
-/// ([`crate::EngineDeliveries`]), for every wait a door makes on the session's own calls: a
-/// callback of another session is no delivery of this one, so a wait made inside it waits.
-pub trait SessionEngine:
-    SessionApi + KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync + 'static
-{
     /// The session's own zid, as its handshake carries it.
     fn session_zid(&self) -> SessionZid;
 
@@ -1127,6 +1113,68 @@ pub trait SessionEngine:
     /// condition under which a peer-mode session sends Interests at all.
     fn has_router_peer(&self) -> bool;
 
+    /// Where the C ABI's objects of the session's entities lie when the session's memory lays
+    /// places out for them at its open: one for each entity its limits admit, so one session's
+    /// entities spend no other's. `None`, the provided answer, from an engine whose sessions keep
+    /// no such places, whose ABI places its objects itself.
+    fn place_lender(&self) -> Option<&dyn PlaceLender> {
+        None
+    }
+
+    /// The ring the session's advanced publishers' caches keep their samples in, when the session
+    /// reserves one at its open. `None`, the provided answer, from an engine whose sessions keep
+    /// none, whose caches keep their samples on the heap.
+    fn cache_bytes(&self) -> Option<&dyn CacheBytes> {
+        None
+    }
+
+    /// Keep one value of the ABI's for as long as the engine stands: a place of at least
+    /// `layout`, which the ABI writes its value into at once, and `drop`, which the engine runs
+    /// on it once, at its teardown, after its watchers of the faces, whose copies of a sink may
+    /// borrow the value. One holder and no count: every reach of the value borrows it within the
+    /// life of an engine it holds. `None`, the provided answer, from an engine that keeps no such
+    /// value, and when the engine keeps one already or has no place as large or as aligned.
+    ///
+    /// # Safety
+    /// A place answered holds a valid value of `layout` before anything can let the engine go,
+    /// and `drop` drops that value where it lies; nothing reaches the value once the engine went.
+    unsafe fn keep_abi_value(
+        &self,
+        layout: core::alloc::Layout,
+        drop: unsafe fn(core::ptr::NonNull<u8>),
+    ) -> Option<core::ptr::NonNull<u8>> {
+        let _ = (layout, drop);
+        None
+    }
+
+    /// Where the ABI's value [`Self::keep_abi_value`] kept lies, which stands while the engine
+    /// does; `None` before it was kept, and from an engine that keeps none.
+    fn abi_value(&self) -> Option<core::ptr::NonNull<u8>> {
+        None
+    }
+
+    /// The listener rows the session holds for an extension's listeners (the advanced subscriber's
+    /// sample-miss listeners), which the session lets go of with itself. `None`, the provided
+    /// answer, from an engine built without them, whose ABI declares no such listener.
+    #[cfg(feature = "ext-listeners")]
+    fn ext_listeners(&self) -> Option<&wz_session_core::ext_listeners::ExtListenerRows> {
+        None
+    }
+}
+
+/// The operations a C ABI's client surface makes on one session, whatever engine runs it.
+///
+/// Every method takes `&self`: an engine is shared between the C session handle and every entity
+/// declared on it (a publisher, a subscriber, a declared key expression each hold it), and the
+/// C program may call in from any thread. Releases run outside the engine's locks, so a C
+/// `drop(context)` reached from one may re-enter the session.
+///
+/// Whether the calling thread is inside a callback of the session is the engine's to answer
+/// ([`crate::EngineDeliveries`]), for every wait a door makes on the session's own calls: a
+/// callback of another session is no delivery of this one, so a wait made inside it waits.
+pub trait SessionEngine:
+    SessionApi + KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync + 'static
+{
     /// Declare the entity `request` names on its own key, in one body for every kind: the key's
     /// own declaration first, whole or up to its non-wild prefix as the request states (none for
     /// an empty prefix, and the caller's own when its key is that declaration already), then the
@@ -1212,54 +1260,6 @@ pub trait SessionEngine:
     /// `None`, the provided answer, from an engine that keeps none, whose callers keep a copy of
     /// their own.
     fn key_arena(&self) -> Option<&dyn SessionKeys> {
-        None
-    }
-
-    /// Where the C ABI's objects of the session's entities lie when the session's memory lays
-    /// places out for them at its open: one for each entity its limits admit, so one session's
-    /// entities spend no other's. `None`, the provided answer, from an engine whose sessions keep
-    /// no such places, whose ABI places its objects itself.
-    fn place_lender(&self) -> Option<&dyn PlaceLender> {
-        None
-    }
-
-    /// The ring the session's advanced publishers' caches keep their samples in, when the session
-    /// reserves one at its open. `None`, the provided answer, from an engine whose sessions keep
-    /// none, whose caches keep their samples on the heap.
-    fn cache_bytes(&self) -> Option<&dyn CacheBytes> {
-        None
-    }
-
-    /// Keep one value of the ABI's for as long as the engine stands: a place of at least
-    /// `layout`, which the ABI writes its value into at once, and `drop`, which the engine runs
-    /// on it once, at its teardown, after its watchers of the faces, whose copies of a sink may
-    /// borrow the value. One holder and no count: every reach of the value borrows it within the
-    /// life of an engine it holds. `None`, the provided answer, from an engine that keeps no such
-    /// value, and when the engine keeps one already or has no place as large or as aligned.
-    ///
-    /// # Safety
-    /// A place answered holds a valid value of `layout` before anything can let the engine go,
-    /// and `drop` drops that value where it lies; nothing reaches the value once the engine went.
-    unsafe fn keep_abi_value(
-        &self,
-        layout: core::alloc::Layout,
-        drop: unsafe fn(core::ptr::NonNull<u8>),
-    ) -> Option<core::ptr::NonNull<u8>> {
-        let _ = (layout, drop);
-        None
-    }
-
-    /// Where the ABI's value [`Self::keep_abi_value`] kept lies, which stands while the engine
-    /// does; `None` before it was kept, and from an engine that keeps none.
-    fn abi_value(&self) -> Option<core::ptr::NonNull<u8>> {
-        None
-    }
-
-    /// The listener rows the session holds for an extension's listeners (the advanced subscriber's
-    /// sample-miss listeners), which the session lets go of with itself. `None`, the provided
-    /// answer, from an engine built without them, whose ABI declares no such listener.
-    #[cfg(feature = "ext-listeners")]
-    fn ext_listeners(&self) -> Option<&wz_session_core::ext_listeners::ExtListenerRows> {
         None
     }
 

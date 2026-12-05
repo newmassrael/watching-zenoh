@@ -1423,7 +1423,7 @@ fn a_session_announces_the_zid_its_config_states_without_its_trailing_zeros() {
         let (node, _) = world_listening(&sim, |config| {
             config.zid = Some(SessionZid::from([0x5a, 0x5b, 0, 0]));
         });
-        assert_eq!(SessionEngine::session_zid(&*node), [0x5a, 0x5b]);
+        assert_eq!(wz_capi_port::SessionApi::session_zid(&*node), [0x5a, 0x5b]);
     });
 }
 
