@@ -2094,7 +2094,9 @@ fn an_operation_lets_the_session_go_for_the_next_one_on_another_thread() {
 /// buffer back at the pass's end; where the session has one reader, the read keeps that buffer for
 /// the next read and takes the session once. A build whose read looks at its faces (one with no
 /// threads that takes faces) serves the session's entry at the reading of the last look, under a
-/// take of its own after the look's: three takes. Turned red by a step that
+/// take of its own after the look's: three takes. The one-lock form (`wz_one_lock`) takes the
+/// session as the face-lock form does: its links' due words and its own due are the target's
+/// atomic word, which its wait reads with nothing held. Turned red by a step that
 /// reads the clock again for its link, a wait that reads it with nothing to bound, or a read that
 /// takes the session for the groups of a session that joined none (a pass over them beside the
 /// walk of `CoopEngine::pump`, whose groups' rows move their groups in their own turns).

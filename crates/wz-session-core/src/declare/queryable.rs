@@ -259,7 +259,7 @@ impl RemoteQueryables<crate::bounded::Heap> {
     /// The counter that moves after every change to what this peer has declared as queryables,
     /// to be read without this table's lock; see [`crate::declare::DeclEpoch`].
     pub fn epoch(&self) -> crate::declare::DeclEpoch {
-        const TABLED: usize = match KIND.tabled() {
+        const TABLED: super::remote::Tabled = match KIND.tabled() {
             Some(at) => at,
             None => panic!("a table dispatches the queryables"),
         };
@@ -999,7 +999,8 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
         peer: crate::table_view::TableViewMut<'_, RemoteQueryables<Q>>,
         local_matching: &dyn Fn(&QuerierCriterion) -> bool,
     ) -> usize {
-        let (peer, keys) = peer.into_parts();
+        let (peer, lent) = peer.into_lent();
+        let keys = lent.keys();
         self.0.flush_declarations_on_link_loss(
             KIND,
             &mut peer.0,
@@ -1060,7 +1061,8 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local_matching: &dyn Fn(&QuerierCriterion) -> bool,
     ) {
-        let (peer, keys) = peer.into_parts();
+        let (peer, lent) = peer.into_lent();
+        let keys = lent.keys();
         self.0.dispatch_declare_with_local(
             KIND,
             &mut peer.0,
@@ -1082,7 +1084,8 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local_matching: &dyn Fn(&QuerierCriterion) -> bool,
     ) {
-        let (peer, keys) = peer.into_parts();
+        let (peer, lent) = peer.into_lent();
+        let keys = lent.keys();
         self.0.dispatch_declare_view_with_local(
             KIND,
             &mut peer.0,
@@ -1115,7 +1118,8 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local_matching: &dyn Fn(&QuerierCriterion) -> bool,
     ) {
-        let (peer, keys) = peer.into_parts();
+        let (peer, lent) = peer.into_lent();
+        let keys = lent.keys();
         self.0.dispatch_messages_with_local(
             KIND,
             &mut peer.0,
@@ -1136,7 +1140,8 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local: &dyn Fn(&Criterion) -> bool,
     ) {
-        let (peer, keys) = peer.into_parts();
+        let (peer, lent) = peer.into_lent();
+        let keys = lent.keys();
         self.0.dispatch_messages_with_local(
             KIND,
             &mut peer.0,
@@ -1155,7 +1160,8 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
         peer: crate::table_view::TableViewMut<'_, RemoteQueryables<Q>>,
         local: &dyn Fn(&Criterion) -> bool,
     ) -> usize {
-        let (peer, keys) = peer.into_parts();
+        let (peer, lent) = peer.into_lent();
+        let keys = lent.keys();
         self.0
             .flush_declarations_on_link_loss(KIND, &mut peer.0, keys, local)
     }
@@ -1170,7 +1176,8 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local: &dyn Fn(&Criterion) -> bool,
     ) {
-        let (peer, keys) = peer.into_parts();
+        let (peer, lent) = peer.into_lent();
+        let keys = lent.keys();
         self.0.dispatch_record_with_local(
             KIND,
             &mut peer.0,

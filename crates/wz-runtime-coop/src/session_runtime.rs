@@ -1173,7 +1173,7 @@ mod link_place_tests {
 
     /// The face's cell of a row's link that owns the link lets it go once, after the gate is
     /// retired and the pump's reference went, in the order a face lets its link go
-    /// (`DirectSlot::drop_pump`, then the parts' hold of the cell): the retire and the reference
+    /// (`DirectFace::drop_pump`, then the parts' hold of the cell): the retire and the reference
     /// let nothing go, and a reference read while the owner lives reads the link. Turned red by an
     /// owner that leaves its link, a reference that counts or lets it go, or a drop of the cell
     /// that leaves the gate live.

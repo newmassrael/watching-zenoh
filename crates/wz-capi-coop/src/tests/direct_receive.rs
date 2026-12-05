@@ -2104,9 +2104,12 @@ fn a_message_reads_no_clock() {
 /// nothing of the session at all, where a read that waits takes it for its wait and to hand the
 /// buffer back at its pass's end; a read the set the one reader keeps across reads serves takes
 /// nothing either way. The CONTROLs are the count of the reads that found input held, the two
-/// reads served the same way, and the takes of the read that waits. Turned red by a wait that takes the session's
-/// lock before it reads the faces' facts (`CoopEngine::link_wait`), or by a pass on the kept set
-/// that takes it for a read on held input (`CoopEngine::pass_on_kept`).
+/// reads served the same way, and the takes of the read that waits. The one-lock form
+/// (`wz_one_lock`) takes none either: its links' due words and its own due are the target's
+/// atomic word, read with nothing held. Turned red
+/// by a wait that takes the session's lock before it reads the faces' facts
+/// (`CoopEngine::link_wait`), or by a pass on the kept set that takes it for a read on held input
+/// (`CoopEngine::pass_on_kept`).
 #[test]
 fn a_read_on_held_input_takes_nothing_of_the_session_for_its_wait() {
     each_seed(|seed| {

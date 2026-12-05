@@ -785,7 +785,7 @@ mod tests {
     #[test]
     fn a_tokens_key_is_admitted_in_the_tokens_role() {
         assert_eq!(
-            super::EntityOrder::Token.gated_kind(),
+            <super::EntityOrder>::Token.gated_kind(),
             Some(EntityKind::LivelinessToken)
         );
     }

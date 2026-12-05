@@ -215,7 +215,6 @@ import queue
 import re
 import subprocess
 import sys
-import tarfile
 import tempfile
 import time
 from pathlib import Path
@@ -790,8 +789,9 @@ def _word(e: ast.expr, consts: dict[str, str]) -> str | None:
 
 def _cargo_argv(elts: list[ast.expr],
                 consts: dict[str, str] | None = None) -> tuple[str, tuple[str, ...] | None] | None:
-    """(the subcommand, the words after "cargo" when all are constants) of an argv list whose
-    first string literal is "cargo", or None for any other list. A word after it is a constant
+    """(the subcommand, the words after "cargo" when all are constants) of a list whose first
+    string literal is "cargo", or None for any other list; the list is an argv only where its value
+    can reach a call (`_Flow`). A word after it is a constant
     when it is a string literal or a name of `consts`. The subcommand is "?" when the word that
     holds it is not a constant; a toolchain word (`"+stable"`, `f"+{channel}"`) before it is
     skipped, as cargo skips it."""
@@ -812,6 +812,152 @@ def _cargo_argv(elts: list[ast.expr],
             continue
         break
     return sub, (words if constant else None)
+
+
+#: The nodes that open a scope of names: a name a node binds is of the nearest one around it.
+_SCOPES = (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
+#: How many containers deep `_Flow` follows a value before it takes it to reach a call.
+_FLOW_DEPTH = 8
+
+
+class _Flow:
+    """Where the value of an expression of a module can go, read by its syntax and the scopes of
+    its names. A value reaches a call when it can become an argument of one: a call of anything
+    may spawn it (a wrapper, a record run later), and so may a value returned, yielded, kept in an
+    attribute or an item, or passed by a way this reader does not follow. It reaches none when
+    every way it flows ends in a comparison, a truth test, an index, a formatted string, a
+    discarded statement, or an unpacking into its words (`for role, path in pairs`)."""
+
+    def __init__(self, nodes: list[ast.AST], parents: dict[int, ast.AST]) -> None:
+        self.parents = parents
+        self.module = nodes[0]
+        self._scope: dict[int, ast.AST] = {}
+        local: dict[int, set[str]] = {}
+        declared: dict[int, set[str]] = {}
+        self.globals: dict[int, set[str]] = {}
+        for node in nodes:
+            if isinstance(node, (ast.Global, ast.Nonlocal)):
+                declared.setdefault(id(self.scope(node)), set()).update(node.names)
+                if isinstance(node, ast.Global):
+                    self.globals.setdefault(id(self.scope(node)), set()).update(node.names)
+            elif node is not self.module:
+                local.setdefault(id(self.scope(node)), set()).update(_bound_names(node))
+        self.local = {k: names - declared.get(k, set()) for k, names in local.items()}
+        self.loads: dict[tuple[int, str], list[ast.Name]] = {}
+        for node in nodes:
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+                self.loads.setdefault((id(self.resolve(node, node.id)), node.id), []).append(node)
+
+    def scope(self, node: ast.AST) -> ast.AST:
+        """The scope around `node` (not `node` itself)."""
+        got = self._scope.get(id(node))
+        if got is None:
+            parent = self.parents[id(node)]
+            got = parent if isinstance(parent, _SCOPES) else self.scope(parent)
+            self._scope[id(node)] = got
+        return got
+
+    def resolve(self, node: ast.AST, name: str) -> ast.AST:
+        """The scope whose binding of `name` the name at `node` is: a class's own names are seen
+        only by its body, a `global` one is the module's, a `nonlocal` one an outer one's."""
+        here = self.scope(node)
+        inner = True
+        while here is not self.module:
+            if name in self.globals.get(id(here), ()):
+                return self.module
+            if (inner or not isinstance(here, ast.ClassDef)) and name in self.local.get(id(here), ()):
+                return here
+            here, inner = self.scope(here), False
+        return here
+
+    def reaches_call(self, start: ast.expr) -> bool:
+        """Whether the value of `start` can reach a call (the class's rule)."""
+        todo: list[tuple[ast.AST, int]] = [(start, 0)]
+        seen: set[tuple[int, int]] = set()
+        while todo:
+            node, depth = todo.pop()
+            if (id(node), depth) in seen:
+                continue
+            seen.add((id(node), depth))
+            if depth > _FLOW_DEPTH:
+                return True
+            nxt = self._step(node, self.parents.get(id(node)), depth)
+            if nxt is None:
+                return True
+            todo.extend(nxt)
+        return False
+
+    def _step(self, x: ast.AST, p: ast.AST | None,
+              depth: int) -> list[tuple[ast.AST, int]] | None:
+        """Where the value of `x`, held `depth` containers deep, goes in its parent `p`;
+        None when it can reach a call there."""
+        if isinstance(p, ast.Call):
+            return [] if x is p.func else None
+        if isinstance(p, (ast.Starred, ast.BoolOp)):
+            return [(p, depth)]
+        if isinstance(p, ast.IfExp):
+            return [] if x is p.test else [(p, depth)]
+        if isinstance(p, ast.BinOp):
+            return [(p, depth)] if isinstance(p.op, (ast.Add, ast.Mult)) else None
+        if isinstance(p, (ast.List, ast.Tuple, ast.Set)):
+            return [(p, depth if isinstance(x, ast.Starred) else depth + 1)]
+        if isinstance(p, ast.Dict):
+            spread = any(k is None and v is x for k, v in zip(p.keys, p.values))
+            return [(p, depth if spread else depth + 1)]
+        if isinstance(p, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
+            return [(p, depth + 1)]
+        if isinstance(p, ast.comprehension):
+            return self._iterated(p.target, depth) if x is p.iter else []
+        if isinstance(p, (ast.For, ast.AsyncFor)):
+            return self._iterated(p.target, depth) if x is p.iter else None
+        if isinstance(p, ast.Subscript):
+            if x is not p.value:
+                return []
+            if isinstance(p.slice, ast.Slice):
+                return [(p, depth)]
+            return [(p, depth - 1)] if depth else []
+        if isinstance(p, (ast.Compare, ast.UnaryOp, ast.FormattedValue, ast.Expr, ast.If, ast.While,
+                          ast.Assert)):
+            return []
+        if isinstance(p, ast.NamedExpr):
+            stored = self._stored(p.target, depth)
+            return None if stored is None else [(p, depth), *stored]
+        if isinstance(p, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+            if x is not p.value:
+                return []
+            out: list[tuple[ast.AST, int]] = []
+            for target in (p.targets if isinstance(p, ast.Assign) else [p.target]):
+                stored = self._stored(target, depth)
+                if stored is None:
+                    return None
+                out.extend(stored)
+            return out
+        return None
+
+    def _iterated(self, target: ast.expr, depth: int) -> list[tuple[ast.AST, int]] | None:
+        """A loop over a value `depth` deep binds `target` to each of its items; the items of
+        an argv are its words."""
+        return self._stored(target, depth - 1) if depth else []
+
+    def _stored(self, target: ast.expr, depth: int) -> list[tuple[ast.AST, int]] | None:
+        """The loads of what `target` binds to a value `depth` deep; None when it keeps the value
+        in an attribute or an item."""
+        if isinstance(target, ast.Name):
+            return [(load, depth) for load in self.loads.get((id(self.resolve(target, target.id)), target.id), ())]
+        if isinstance(target, (ast.Tuple, ast.List)):
+            out: list[tuple[ast.AST, int]] = []
+            for e in target.elts:
+                if isinstance(e, ast.Starred):
+                    stored = self._stored(e.value, depth)
+                elif depth:
+                    stored = self._stored(e, depth - 1)
+                else:
+                    continue
+                if stored is None:
+                    return None
+                out.extend(stored)
+            return out
+        return None
 
 
 #: Calls that reach a top-level definition by a name no code spells.
@@ -1098,6 +1244,74 @@ def _environ_reads(nodes: list[ast.AST], parents: dict[int, ast.AST], consts: di
     return out
 
 
+#: Where `python_refs` and `py_options` keep what they read of a text, one file per text and
+#: question, under the reader's version: what they read is the text's syntax alone, so a text read
+#: at one commit reads alike at every other, and a plan whose analyses the store cannot carry (a
+#: manifest moved) parses only the texts no plan read before. None keeps them in this process
+#: only. In the clone's plan store (`plan_store.py`).
+TEXTS_STORE: Path | None = plan_store.store("lane-digest/texts")
+
+
+def _words_key(words: frozenset[str] | None) -> str:
+    # No set and the empty set ask two questions.
+    return "-" if words is None else "=" + ",".join(sorted(words))
+
+
+def _text_file(kind: str, text: str, *words: frozenset[str] | None) -> Path | None:
+    if TEXTS_STORE is None:
+        return None
+    blob = hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest()
+    name = hashlib.sha256("\0".join((kind, blob, *map(_words_key, words))).encode()).hexdigest()
+    return TEXTS_STORE / _reader_version()[:16] / name[:2] / f"{name}.json"
+
+
+def _kept_text(path: Path | None, make, dump, load):
+    """What `make` reads of a text, read back from `path` (`_text_file`) when a plan kept it
+    there, else made and kept; a file that does not read back as one is made again."""
+    if path is not None:
+        try:
+            got = load(json.loads(path.read_text(encoding="utf-8"))["result"])
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError):
+            COUNTS["unreadable"] += 1
+        else:
+            COUNTS["texts read"] += 1
+            return got
+    value = make()
+    COUNTS["texts made"] += 1
+    if path is not None:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+            tmp.write_text(json.dumps({"result": dump(value)}, sort_keys=True), encoding="utf-8")
+            os.replace(tmp, path)
+        except OSError:
+            # Kept to save work; a run that cannot keep it parses the text itself next time.
+            COUNTS["unwritten"] += 1
+    return value
+
+
+def _refs_doc(refs: PyRefs | None) -> dict | None:
+    if refs is None:
+        return None
+    return {"imports": refs.imports, "found": [[p, r] for p, r in refs.found],
+            "cargo": [[sub, None if words is None else list(words)] for sub, words in refs.cargo],
+            "runs_lane": refs.runs_lane,
+            "uses": {mod: None if names is None else sorted(names) for mod, names in refs.uses.items()},
+            "environ": list(refs.environ)}
+
+
+def _refs_of(doc: dict | None) -> PyRefs | None:
+    if doc is None:
+        return None
+    return PyRefs([str(m) for m in doc["imports"]], [(str(p), bool(r)) for p, r in doc["found"]],
+                  [(str(sub), None if words is None else tuple(map(str, words))) for sub, words in doc["cargo"]],
+                  bool(doc["runs_lane"]),
+                  {str(mod): None if names is None else frozenset(map(str, names)) for mod, names in doc["uses"].items()},
+                  tuple(map(str, doc["environ"])))
+
+
 @functools.lru_cache(maxsize=None)
 def python_refs(text: str, given: frozenset[str] | None = None,
                 used: frozenset[str] | None = None) -> PyRefs | None:
@@ -1107,7 +1321,12 @@ def python_refs(text: str, given: frozenset[str] | None = None,
     options reaches (`_py_reached`), or the whole text when that cannot be read off it. With
     `used`, the text is a module imported and not run, and its importers use these of its
     top-level names: only the code importing it reaches (`_lib_reached`), or the whole text when
-    that cannot be read off it (`given` is then not read)."""
+    that cannot be read off it (`given` is then not read). Kept by the text (`TEXTS_STORE`)."""
+    return _kept_text(_text_file("refs", text, given, used), lambda: _read_python_refs(text, given, used),
+                      _refs_doc, _refs_of)
+
+
+def _read_python_refs(text: str, given: frozenset[str] | None, used: frozenset[str] | None) -> PyRefs | None:
     parsed = _py_text(text)
     if parsed is None:
         return None
@@ -1123,6 +1342,7 @@ def python_refs(text: str, given: frozenset[str] | None = None,
     found: list[tuple[str, bool]] = []
     cargo: list[tuple[str, tuple[str, ...] | None]] = []
     runs_lane = False
+    flow: _Flow | None = None
     # The names an import binds to a module, and what of each module the code uses.
     bound: dict[str, set[str]] = {}
     uses: dict[str, set[str] | None] = {}
@@ -1144,7 +1364,11 @@ def python_refs(text: str, given: frozenset[str] | None = None,
             words = [e.value for e in node.elts if isinstance(e, ast.Constant) and isinstance(e.value, str)]
             argv = _cargo_argv(node.elts, consts)
             if argv is not None:
-                cargo.append(argv)
+                # A list is an argv only where it can reach a call: a row of data that holds
+                # the word is not one.
+                flow = flow or _Flow(parsed.nodes, parsed.parents)
+                if flow.reaches_call(node):
+                    cargo.append(argv)
             # Recognises a lane call in a module's source and never makes one, so the decline
             # assertion (`WZ_DECLINED_EXPECT`) is not this reader's to arm or to drop.
             runs_lane = runs_lane or (any(w.endswith("run-ci.sh") for w in words) and "--layer" in words)
@@ -1200,6 +1424,8 @@ def python_refs(text: str, given: frozenset[str] | None = None,
 #: argparse actions whose option takes no value on the command line.
 _NO_VALUE = frozenset({"store_true", "store_false", "store_const", "append_const", "count", "help", "version"})
 #: What sets an option, or calls a function, by a way no call site and no name shows.
+#: The argparse calls that parse a command line: given no list, the script's own.
+_PARSES = frozenset({"parse_args", "parse_known_args", "parse_intermixed_args", "parse_known_intermixed_args"})
 _UNREAD_MODES = ("sys.argv", "set_defaults", "fromfile_prefix_chars", "Namespace(", "__dict__", "setattr(",
                  "vars(", "globals()", "sys.modules", "eval(", "exec(")
 
@@ -1226,24 +1452,34 @@ def py_options(text: str) -> PyOptions | None:
     """The options of a script that parses its own command line once, with argparse; None when it
     has no `store_true` option a call site alone decides, or when something else could set one or
     call a function by a name no code spells (`_UNREAD_MODES`, an argument list given to
-    `parse_args`, an action of its own)."""
+    `parse_args`, an action of its own). Kept by the text (`TEXTS_STORE`)."""
     if any(word in text for word in _UNREAD_MODES):
         return None
-    try:
-        module = ast.parse(text)
-    except (SyntaxError, ValueError):
+    return _kept_text(_text_file("options", text), lambda: _read_py_options(text),
+                      lambda o: None if o is None else {"flags": o.flags, "valued": sorted(o.valued)},
+                      lambda d: None if d is None else PyOptions({str(k): str(v) for k, v in d["flags"].items()},
+                                                                 frozenset(map(str, d["valued"]))))
+
+
+def _read_py_options(text: str) -> PyOptions | None:
+    parsed = _py_text(text)
+    if parsed is None:
         return None
     flags: dict[str, str] = {}
     valued: set[str] = set()
     others: set[str] = set()
-    for node in ast.walk(module):
+    consts = parsed.consts
+    for node in parsed.nodes:
         if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
             continue
-        if node.func.attr in ("parse_args", "parse_known_args") and (node.args or node.keywords):
+        if node.func.attr in _PARSES and (node.args or node.keywords):
             return None
         if node.func.attr != "add_argument":
             continue
-        names = [a.value for a in node.args if isinstance(a, ast.Constant) and isinstance(a.value, str)]
+        # An option string is spelled as itself or by a module constant's name.
+        names = [a.value if isinstance(a, ast.Constant) else consts[a.id] for a in node.args
+                 if (isinstance(a, ast.Constant) and isinstance(a.value, str))
+                 or (isinstance(a, ast.Name) and a.id in consts)]
         if not names:
             continue
         kw = {k.arg: k.value for k in node.keywords if k.arg}
@@ -1272,13 +1508,14 @@ def _py_reached(module: ast.Module, opts: PyOptions, given: frozenset[str]) -> l
     and the body of every top-level function or class a reached node names; never the body of an
     `if <args>.<dest>:` whose dest is not given (`<args>` a name `parse_args` binds, the dest no
     code assigns). A string equal to an option, outside `add_argument` (the script running itself
-    with that flag), gives its dest too. None when no such body is left out."""
+    with that flag), gives its dest too; a module constant's string does where its name is read,
+    not where it is bound. None when no such body is left out."""
     dests = set(opts.flags.values())
     parsed: set[str] = set()
     declared: set[int] = set()
     for node in ast.walk(module):
         if (isinstance(node, ast.Assign) and isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Attribute)
-                and node.value.func.attr in ("parse_args", "parse_known_args")):
+                and node.value.func.attr in _PARSES):
             for target in node.targets:
                 first = target.elts[0] if isinstance(target, ast.Tuple) and target.elts else target
                 if isinstance(first, ast.Name):
@@ -1288,6 +1525,12 @@ def _py_reached(module: ast.Module, opts: PyOptions, given: frozenset[str]) -> l
         elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "add_argument":
             declared.update(id(a) for a in node.args)
     defs = {s.name: s for s in module.body if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
+    consts = _module_constants(module)
+    # A constant's string is bound once at the top and spelled where its name is read: in
+    # `add_argument` it declares an option, anywhere else it may run the script with it.
+    bound = {id(s.value) for s in module.body if isinstance(s, (ast.Assign, ast.AnnAssign))
+             and isinstance(s.targets[0] if isinstance(s, ast.Assign) else s.target, ast.Name)
+             and (s.targets[0] if isinstance(s, ast.Assign) else s.target).id in consts}
     on = set(given)
     # While no reached code runs the script again with other options, the run is this one alone:
     # an option it is given holds, so the `else` of a test of it is not reached.
@@ -1324,7 +1567,11 @@ def _py_reached(module: ast.Module, opts: PyOptions, given: frozenset[str]) -> l
             if isinstance(node, ast.Name) and node.id in defs and node.id not in named:
                 named.add(node.id)
                 roots.extend(defs[node.id].body)
-            elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in declared:
+            elif (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in consts
+                  and id(node) not in declared):
+                more.update(d for o, d in opts.flags.items() if o == consts[node.id])
+            elif (isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in declared
+                  and id(node) not in bound):
                 more.update(d for o, d in opts.flags.items() if o == node.value)
             roots.extend(ast.iter_child_nodes(node))
         if alone and more:
@@ -1965,7 +2212,8 @@ _LATEST: dict[tuple[str, bytes, str | None], tuple[str, Analysis]] = {}
 #: records. `report` says it.
 COUNTS: dict[str, int] = dict.fromkeys(("made", "stored", "carried", "written", "unwritten", "unreadable",
                                          "listed", "told moved", "told unmoved", "digests made", "digests read", "scanned", "records",
-                                         "records remembered", "explanations read"),
+                                         "records remembered", "explanations read", "program keys read",
+                                         "texts made", "texts read"),
                        0)
 
 
@@ -2462,6 +2710,8 @@ def report() -> str:
             f"{COUNTS['told unmoved']} unmoved; digests {COUNTS['digests made']} made, "
             f"{COUNTS['digests read']} read back; records {COUNTS['records']} in {SPENT['recording']:.1f} s, "
             f"{COUNTS['records remembered']} remembered; explanations {COUNTS['explanations read']} read back; "
+            f"program keys {COUNTS['program keys read']} read back; "
+            f"python texts {COUNTS['texts made']} read, {COUNTS['texts read']} read back; "
             f"store {where}"
             + (f"\nlane_digest: made by this process {MADE_BY.get(0, 0)}, by "
                f"{len(MADE_BY) - (0 in MADE_BY)} worker(s) in {len(POOLS)} pool(s) of "
@@ -2970,10 +3220,7 @@ def _checkout(root: Path, tree: GitTree) -> Iterator[Path]:
         yield Path(root)
         return
     with tempfile.TemporaryDirectory(prefix="wz-lane-digest-") as tmp:
-        data = git(root, "archive", "--format=tar", tree.commit)
-        with tarfile.open(fileobj=io.BytesIO(data)) as tar:
-            kwargs = {"filter": "data"} if hasattr(tarfile, "data_filter") else {}
-            tar.extractall(tmp, **kwargs)
+        _unpack(root, tree.commit, Path(tmp))
         before = os.environ.get(BUILD_CHECKOUT)
         os.environ[BUILD_CHECKOUT] = str(Path(root).resolve())
         try:
@@ -2983,6 +3230,27 @@ def _checkout(root: Path, tree: GitTree) -> Iterator[Path]:
                 os.environ.pop(BUILD_CHECKOUT, None)
             else:
                 os.environ[BUILD_CHECKOUT] = before
+
+
+def _unpack(root: Path, commit: str, into: Path) -> None:
+    """`commit`'s tree written into `into`, streamed from `git archive` through `tar`: the tree
+    is some 200 MB, which held in memory and written by `tarfile` took twice as long."""
+    with tempfile.TemporaryFile() as said:
+        archive = subprocess.Popen(["git", "-C", str(root), "archive", "--format=tar", commit],
+                                   stdout=subprocess.PIPE, stderr=said, env=clean_env())
+        try:
+            untar = subprocess.run(["tar", "-x", "-f", "-", "-C", str(into)], stdin=archive.stdout,
+                                   capture_output=True, check=False)
+        finally:
+            archive.stdout.close()
+            archive.wait()
+        said.seek(0)
+        git_said = said.read().decode("utf-8", "replace").strip()
+    if archive.returncode != 0:
+        raise GitError(f"git archive {commit} in {root} failed (rc={archive.returncode}): {git_said}")
+    if untar.returncode != 0:
+        raise GitError(f"tar could not unpack the archive of {commit} (rc={untar.returncode}): "
+                       f"{untar.stderr.decode('utf-8', 'replace').strip()}")
 
 
 def own_parting(text: str, parted: dict[str, tuple[str, list[str]]]) -> dict[str, tuple[str, list[str]]]:
@@ -3127,11 +3395,92 @@ _PROGRAM_ENVIRON = re.compile(r"^(WZ_|CARGO|RUST)")
 UNKEYED: dict[tuple[str, tuple[str, ...], str], str] = {}
 
 
+#: Where each program's key is kept, by what it is asked with: a key is a function of a commit's
+#: tree, the words, the directory, the variables `_PROGRAM_ENVIRON` matches, what the machine
+#: reports and the reader's code, which name its file; the file holds the last
+#: `KEPT_PROGRAM_KEYS` commits' keys. None keeps none. In the clone's plan store (`plan_store.py`).
+PROGRAM_KEYS_STORE: Path | None = plan_store.store("lane-digest/program-keys")
+KEPT_PROGRAM_KEYS = 8
+
+
+def _program_key_file(root: Path, commit: str, path: str, argv: list[str], cwd: str, env: list[str],
+                      env_reader: EnvReader | None) -> Path | None:
+    if PROGRAM_KEYS_STORE is None or env_reader not in (None, machine_reader):
+        return None
+    try:
+        channel, _ = _tree_env(_tree(root, commit))
+    except GitError:
+        return None
+    asked = _sha(_canon([path, list(argv), cwd, sorted(env),
+                         {k: v for k, v in sorted(os.environ.items()) if _PROGRAM_ENVIRON.match(k)},
+                         machine_reader(channel)]))
+    return PROGRAM_KEYS_STORE / _reader_version()[:16] / f"{asked[:32]}.json"
+
+
+def _program_key_carried(root: Path, then: str, now: str, reads: list[str]) -> bool:
+    """Whether a run's key at commit `then`, whose record lists `reads` (its scripts and files),
+    is its key at `now`: no path was added or removed and nothing of the context moved, so every
+    name it resolves, directory it lists and graph it asks resolves alike (`delta`), and no
+    path it read differs."""
+    if then == now:
+        return True
+    d = delta(root, then, now)
+    return d is not None and not d.wide and d.paths.isdisjoint(reads)
+
+
 def program_digest(root: Path, rev: str, path: str, argv: list[str], *, cwd: str = "",
                    env: Iterable[str] = (), env_reader: EnvReader | None = None) -> str | None:
-    rec = program_record(root, rev, path, argv, cwd=cwd, env=env, env_reader=env_reader)
-    return None if rec is None else _sha(_canon(rec))
+    """The key of a program's run (`program_record`), kept (`PROGRAM_KEYS_STORE`) with what its
+    record read, and read back at its commit, or at another where none of that moved
+    (`_program_key_carried`); a run with no key keeps why it has none (`UNKEYED`), at its commit
+    alone."""
+    env = list(env)
+    commit = _commit_of(root, rev)
+    file = (_program_key_file(root, commit, path, argv, cwd, env, env_reader)
+            if _COMMIT_ID.fullmatch(commit) else None)
+    kept: list = []
+    if file is not None:
+        try:
+            doc = json.loads(file.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            doc = None
+        except (OSError, ValueError):
+            COUNTS["unreadable"] += 1
+            doc = None
+        kept = [e for e in (doc if isinstance(doc, list) else [])
+                if isinstance(e, dict) and isinstance(e.get("commit"), str) and isinstance(e.get("why"), str)
+                and (e.get("key") is None or isinstance(e.get("key"), str))
+                and isinstance(e.get("reads"), list)]
+        for e in kept:
+            if e["commit"] == commit or (e["key"] is not None
+                                         and _program_key_carried(root, e["commit"], commit, e["reads"])):
+                COUNTS["program keys read"] += 1
+                if e["key"] is None:
+                    UNKEYED[(path, tuple(argv), cwd)] = e["why"]
+                    return None
+                if e["commit"] != commit:
+                    _keep_program_key(file, kept, {**e, "commit": commit})
+                return e["key"]
+    rec = program_record(root, commit, path, argv, cwd=cwd, env=env, env_reader=env_reader)
+    got = None if rec is None else _sha(_canon(rec))
+    if file is not None:
+        why = UNKEYED.get((path, tuple(argv), cwd), "") if got is None else ""
+        reads = [] if rec is None else sorted({p for p, _ in rec["scripts"]} | {p for p, _, _ in rec["files"]})
+        _keep_program_key(file, kept, {"commit": commit, "key": got, "why": why, "reads": reads})
+    return got
 
+
+def _keep_program_key(file: Path, kept: list, entry: dict) -> None:
+    entries = [entry] + [e for e in kept if e["commit"] != entry["commit"]]
+    try:
+        file.parent.mkdir(parents=True, exist_ok=True)
+        tmp = file.with_name(f"{file.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(entries[:KEPT_PROGRAM_KEYS]), encoding="utf-8")
+        os.replace(tmp, file)
+    except OSError:
+        COUNTS["unwritten"] += 1
+    else:
+        COUNTS["written"] += 1
 
 def program_record(root: Path, rev: str, path: str, argv: list[str], *, cwd: str = "",
                    env: Iterable[str] = (), env_reader: EnvReader | None = None) -> dict | None:
@@ -3780,9 +4129,11 @@ FIXTURE: dict[str, str] = {
 
 def selftest() -> int:
     global STORE, PARTS_STORE, READER_STORE, CONTEXT_STORE, DIGEST_STORE, PROGRAMS_STORE, EXPLAIN_STORE
+    global PROGRAM_KEYS_STORE, TEXTS_STORE
     # The selftest's trees are its own; it keeps no analysis of them beyond the process but where
     # a case says so.
     STORE = PARTS_STORE = READER_STORE = CONTEXT_STORE = DIGEST_STORE = PROGRAMS_STORE = EXPLAIN_STORE = None
+    PROGRAM_KEYS_STORE = TEXTS_STORE = None
     lane_graph.SPACES_STORE = lane_graph.SCAN_STORE = None
     lane_graph.SCAN_STORE = None
     cases = 0
@@ -4128,6 +4479,30 @@ def selftest() -> int:
     expect("an argv list says its cargo subcommand, and its words when all are constants",
            refs is not None and set(refs.cargo) == {("metadata", ("metadata", "--no-deps")), ("rustdoc", None), ("?", ())},
            refs and refs.cargo)
+    rows = python_refs('import subprocess\n\n\ndef roles(home):\n    found = (("checkout", "/c"), ("cargo", home))\n'
+                       '    for role, path in found:\n        print(role, path)\n    return [r for r, _ in found]\n\n\n'
+                       'if ["cargo", "build"] == argv():\n    pass\n')
+    # Red if `_Flow._step` takes a comparison for a call, or `_iterated` reads an unpacked pair's
+    # words as a value that can still reach one.
+    expect("a row of data whose first word is cargo, unpacked or compared, spawns nothing",
+           rows is not None and rows.cargo == [], rows and rows.cargo)
+    spawned = python_refs('import subprocess\n\n\ndef go():\n    cmd = ["cargo", "tree"]\n    subprocess.run(cmd)\n\n\n'
+                          'for one in (["cargo", "doc"],):\n    subprocess.run(one)\n'
+                          'base, cwd = ["cargo", "test"], "."\nsubprocess.run([*base, "--no-run"], cwd=cwd)\n\n\n'
+                          'def make():\n    return ["cargo", "vendor"]\n\n\n'
+                          'TABLE = {"x": ["cargo", "build"]}\nTABLE["x"].append("-q")\nsubprocess.run(["cargo", "fetch"])\n')
+    # Red if a list passed to a call, or one a name, a loop, an unpacking, a return or a table
+    # carries on toward one, stops being read as an argv.
+    expect("an argv list that can reach a call spawns cargo, by whatever way it gets there",
+           spawned is not None and sorted(spawned.cargo) == [(s, (s,)) for s in ("build", "doc", "fetch", "test", "tree", "vendor")],
+           spawned and spawned.cargo)
+    scoped = python_refs('import subprocess\n\n\ndef a(home):\n    found = (("cargo", home),)\n    for role, path in found:\n'
+                         '        print(role, path)\n\n\ndef b(found):\n    subprocess.run(found)\n\n\n'
+                         'def c():\n    global KEPT\n    KEPT = ["cargo", "fetch"]\n\n\ndef d():\n    subprocess.run(KEPT)\n')
+    # Red if `_Flow.resolve` joins a parameter of one function to a local of another, or loses a
+    # name a `global` hands to the module.
+    expect("a name is followed in its own scope: another function's parameter is not it, a global is",
+           scoped is not None and scoped.cargo == [("fetch", ("fetch",))], scoped and scoped.cargo)
     named = python_refs('import subprocess\nPKG = "core"\nsubprocess.run(["cargo", "build", "-p", PKG])\n')
     # Red if a name the module binds once to a string stops being the word it spells.
     expect("a module's string constant is a constant word of an argv list",
@@ -4606,6 +4981,41 @@ def selftest() -> int:
              'if args.a:\n    print("docs/x.md")\nelif args.b:\n    print("docs/y.md")\nelse:\n    print("docs/z.md")\n')
     spawning = moded.replace('print("docs/x.md")', 'subprocess.run(["python3", "m.py", "--b"])')
 
+    with tempfile.TemporaryDirectory(prefix="wz-lane-digest-texts-") as kept_texts:
+        TEXTS_STORE = Path(kept_texts)
+        asked = [(moded, None, None), (moded, frozenset({"a"}), None), (moded, None, frozenset()),
+                 (spawning, frozenset({"b"}), None), ("def (", None, None)]
+
+        def read_texts() -> list:
+            python_refs.cache_clear()
+            py_options.cache_clear()
+            return [python_refs(*q) for q in asked] + [py_options(moded)]
+
+        made = read_texts()
+        before = COUNTS["texts made"]
+        back = read_texts()
+        files = [_text_file("refs", *q) for q in asked]
+        # Red if a field is lost on the way through the store, a text kept is parsed again, or two
+        # questions of one text (no option set and the empty one among them) share a file.
+        expect("what a text reads is read back from the store as made, one file per question",
+               back == made and COUNTS["texts made"] == before and made[-2] is None
+               and len(set(files)) == len(files) and all(f is not None and f.is_file() for f in files),
+               (back, made, files))
+        doc = json.loads(files[0].read_text(encoding="utf-8"))
+        files[0].write_text(json.dumps({"result": {**doc["result"], "imports": ["kept"]}}), encoding="utf-8")
+        doctored = read_texts()[0]
+        files[0].write_text("{", encoding="utf-8")
+        unreadable = COUNTS["unreadable"]
+        again = read_texts()[0]
+        # Red if a kept file is not what a plan reads (it parses the text anyway), or one that
+        # does not read back is taken rather than read again.
+        expect("a kept reading is what a plan reads, and a file that does not read back is read again",
+               doctored is not None and doctored.imports == ["kept"] and again == made[0]
+               and COUNTS["unreadable"] == unreadable + 1, (doctored, again))
+        TEXTS_STORE = None
+        python_refs.cache_clear()
+        py_options.cache_clear()
+
     def moded_reads(text: str, given: frozenset[str]) -> list[str]:
         refs = python_refs(text, given)
         return sorted(p for p, _ in refs.found) if refs is not None else []
@@ -4619,6 +5029,24 @@ def selftest() -> int:
            == [["docs/x.md"], ["docs/y.md"], ["docs/z.md"], ["docs/y.md", "docs/z.md", "m.py"]],
            [moded_reads(moded, frozenset({"a"})), moded_reads(moded, frozenset({"b"})),
             moded_reads(moded, frozenset()), moded_reads(spawning, frozenset({"a"}))])
+    intermixed = moded.replace("args, rest = parser.parse_known_args()", "args = parser.parse_intermixed_args()")
+    listed = intermixed.replace("parse_intermixed_args()", "parse_intermixed_args(words)")
+    # Red if a command line parsed with its options and words intermixed is not read as one, or
+    # a list the script builds and parses itself is read as its command line.
+    expect("a command line parsed intermixed is read as one, a list the script parses is not",
+           [moded_reads(intermixed, frozenset({"b"})), moded_reads(listed, frozenset({"b"}))]
+           == [["docs/y.md"], ["docs/x.md", "docs/y.md", "docs/z.md"]],
+           [moded_reads(intermixed, frozenset({"b"})), moded_reads(listed, frozenset({"b"}))])
+    const_moded = ('import argparse\nimport subprocess\nimport sys\n\nOPT = "--p"\n\nparser = argparse.ArgumentParser()\n'
+                   'parser.add_argument(OPT, action="store_true")\nparser.add_argument("--q", action="store_true")\n'
+                   'args = parser.parse_args()\nif args.p:\n    print("docs/p.md")\nelif args.q:\n    print("docs/q.md")\n')
+    respawned = const_moded + "subprocess.run([sys.executable, __file__, OPT])\n"
+    # Red if an option a constant spells is not read as one, the constant's binding is read as a
+    # run of the script with it, or a read of its name that runs the script is not.
+    expect("an option a module constant spells is read as one, and its name where it is read",
+           [moded_reads(const_moded, frozenset({"q"})), moded_reads(respawned, frozenset({"q"}))]
+           == [["docs/q.md"], ["docs/p.md", "docs/q.md"]],
+           [moded_reads(const_moded, frozenset({"q"})), moded_reads(respawned, frozenset({"q"}))])
     env_text = ('import os\n\nNAME = "CC"\nOWN = "WZ_ROOT"\n\n'
                 'a = os.environ.get(NAME)\nb = os.environ.get(OWN, "")\nc = (os.environ if a else {}).get("RUSTFLAGS")\n'
                 'd = dict(os.environ)\ne = os.environ["HOME"]\nos.environ["WZ_SET"] = "1"\nos.environ.update(d)\n'
@@ -4683,6 +5111,32 @@ def selftest() -> int:
                [keyed_only("scripts/lib/d.py"), keyed_only("scripts/lib/e.py"), keyed_only("scripts/lib/build.py")]
                == [0, 1, 1])
 
+        channel4 = _tree_env(_tree(fx4.root, base4))[0]
+        held4 = _MACHINE.pop(channel4, None)
+        _MACHINE[channel4] = _one_machine(channel4)
+        built = ["python3", "scripts/lib/build.py"]
+        try:
+            with tempfile.TemporaryDirectory() as kept_keys:
+                PROGRAM_KEYS_STORE = Path(kept_keys)
+                read0 = COUNTS["program keys read"]
+                made = [program_digest(fx4.root, base4, "scripts/lib/q.py", run),
+                        program_digest(fx4.root, base4, built[1], built)]
+                why = UNKEYED.pop((built[1], tuple(built), ""), None)
+                back = [program_digest(fx4.root, base4, "scripts/lib/q.py", run),
+                        program_digest(fx4.root, base4, built[1], built)]
+                # Red if a key is not read back at the commit it was made at, reads back another
+                # key than a run with no store makes, or a run with none loses why it has none.
+                expect("a program's key is kept by its commit and read back with why one has none",
+                       made[0] is not None and back == made == [program_digest(
+                           fx4.root, base4, "scripts/lib/q.py", run, env_reader=_one_machine), None]
+                       and COUNTS["program keys read"] == read0 + 2 and why
+                       and UNKEYED.get((built[1], tuple(built), "")) == why, (made, back, why))
+        finally:
+            PROGRAM_KEYS_STORE = None
+            _MACHINE.pop(channel4, None)
+            if held4 is not None:
+                _MACHINE[channel4] = held4
+
         def pd(rev: str, path: str = "scripts/lib/q.py", argv: list[str] = run, **kw) -> str | None:
             return program_digest(fx4.root, rev, path, argv, env_reader=reader, **kw)
 
@@ -4710,6 +5164,30 @@ def selftest() -> int:
                                                        ("scripts/lib/none.py", run), ("docs/other.md", run))]
             == ["it builds core 0.1.0", "it is not in the tree", "it is no python program"],
             UNKEYED)
+        held4 = _MACHINE.pop(channel4, None)
+        _MACHINE[channel4] = _one_machine(channel4)
+        try:
+            with tempfile.TemporaryDirectory() as kept_keys:
+                PROGRAM_KEYS_STORE = Path(kept_keys)
+                revs = (base4, source4, target4, notes4)
+                fresh = [program_digest(fx4.root, rev, "scripts/lib/q.py", run, env_reader=_one_machine) for rev in revs]
+                kept_keys_read = []
+                got = []
+                for rev in revs:
+                    before = COUNTS["program keys read"]
+                    got.append(program_digest(fx4.root, rev, "scripts/lib/q.py", run))
+                    kept_keys_read.append(COUNTS["program keys read"] - before)
+                # Red if a key is not carried to a commit where nothing its record read moved (a
+                # source it does not read), or is carried where a path came (a target cargo
+                # discovers) or a path it read moved (a file it names).
+                expect("a program's key is carried where nothing it read moved, and made anew elsewhere",
+                       got == fresh and None not in got and kept_keys_read == [0, 1, 0, 0],
+                       (got, fresh, kept_keys_read))
+        finally:
+            PROGRAM_KEYS_STORE = None
+            _MACHINE.pop(channel4, None)
+            if held4 is not None:
+                _MACHINE[channel4] = held4
         store_output(key, run, "out\n")
         store_output(keys[1], run, 2)
         expect("a run's output and a failed run's exit are read back by its key, and by no other",
@@ -4812,12 +5290,16 @@ _GUARD_UNMOVED = "C0:python_floor_lint"
 #: change to a crate's source (`_guard_programs`), each a path and the words it is given: each
 #: reads the tree's declarations, or asks cargo about the graph, alone.
 _GUARD_PROGRAMS = ("scripts/lib/nostd_workspace_members.py",)
-#: The runs `--check` holds keyed, each reading what it reads of the tree (the platform
-#: declaration, which reads crate sources): a plan reads each back while that stands.
-_GUARD_KEYED = ("scripts/lib/wz_package.py --required-platforms", "scripts/lib/wz_package.py --lane-plan linux-x86_64-glibc")
+#: The runs `--check` holds keyed, each printing what it reads of the tree's declarations (the
+#: platform declaration reads crate sources too): a plan reads each back while those stand.
+_GUARD_KEYED = ("scripts/lib/wz_package.py --required-platforms", "scripts/lib/wz_package.py --lane-plan linux-x86_64-glibc",
+                "scripts/lib/no_allocator_link_gate.py --zephyr-build-values",
+                "scripts/lib/offline_build.py --firmware-field mcu-admin-node target",
+                "scripts/lib/fuzz_seeds.py --reads pcap", "scripts/lib/wz_config.py --build-cargo-args tokio",
+                "scripts/lib/wz_config.py --resolve-build pico")
 #: The runs `--check` holds keyless: what each prints is the machine's (its environment), which no
 #: key of the tree holds.
-_GUARD_UNKEYED = ("scripts/lib/wz_package.py --ready",)
+_GUARD_UNKEYED = ("scripts/lib/wz_package.py --ready", "scripts/lib/wz_config.py --pico-config-h query")
 _GUARD_SOURCE = "crates/wz-session-core/src/lib.rs"
 
 

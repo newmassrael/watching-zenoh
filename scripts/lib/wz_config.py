@@ -235,6 +235,7 @@ import functools
 import hashlib
 import importlib
 import importlib.util
+import argparse
 import json
 import os
 import pathlib
@@ -10278,128 +10279,212 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
             expect("a fragment turns a carried policy off over the capability it carries",
                    resolved_policy(declined, cweager) == "off"
                    and resolved_policy_env(cwdecl, declined) == [])
+    # Red if a mode prints other than its function gives, an engine between a mode and its words is
+    # not read, or a run of no mode, two modes, an engine alone or the wrong words is not refused.
+    def mode(*words: str) -> tuple[int, str]:
+        done = subprocess.run([sys.executable, __file__, *words], capture_output=True, text=True, check=False)
+        return done.returncode, done.stdout
+
+    expect("a mode prints what its function gives",
+           mode("--build-cargo-args", "tokio", "app-transport")
+           == (0, build_cargo_args("tokio", ["app-transport"], pico_table) + "\n"))
+    try:
+        coop_header = (0, pico_config_header(decl, pico_build_features("coop", ["query", "queryable"], pico_table),
+                                             dict(os.environ)))
+    except (OSError, ValueError):
+        coop_header = (1, "")
+    expect("an engine between a mode and its words is read",
+           mode("--pico-config-h", "--engine", "coop", "query,queryable") == coop_header)
+    expect("a run of no mode, two modes, an engine alone or the wrong words is refused",
+           [mode()[0], mode("--check", "--write")[0], mode("--engine", "coop")[0], mode("--check", "x")[0],
+            mode("--emit", "no-such-file")[0], mode("--build-cargo-args")[0],
+            mode("--resolve-build", "no-such-abi")[0]] == [2] * 7)
     print(f"  wz-config selftest: {ok}/{ok + bad} arm(s) pass")
     return 0 if bad == 0 else 1
 
 
-def main(argv: list[str]) -> int:
-    if len(argv) == 2 and argv[1] == "--check":
-        return cmd_check()
-    if len(argv) == 2 and argv[1] == "--selftest":
-        return cmd_selftest()
-    if len(argv) == 2 and argv[1] == "--write":
-        return cmd_write()
-    if len(argv) == 3 and argv[1] == "--emit":
+def usage() -> int:
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+def main() -> int:
+    # Each mode is a flag of its own and its operands are words, so that a run given one mode
+    # reaches that mode's branch of the one chain below alone, and is keyed by what it reads.
+    ap = argparse.ArgumentParser(add_help=False)
+    ap.add_argument("--check", action="store_true")
+    ap.add_argument("--selftest", action="store_true")
+    ap.add_argument("--write", action="store_true")
+    ap.add_argument("--emit", action="store_true")
+    ap.add_argument("--features", action="store_true")
+    ap.add_argument("--engine", action="store_true")
+    ap.add_argument("--check-presets", action="store_true")
+    ap.add_argument("--check-equivalence", action="store_true")
+    ap.add_argument("--resolve-build", action="store_true")
+    ap.add_argument("--resolve-features", action="store_true")
+    ap.add_argument("--env", action="store_true")
+    ap.add_argument("--drop-in-features", action="store_true")
+    ap.add_argument("--original-features", action="store_true")
+    ap.add_argument("--original-env", action="store_true")
+    ap.add_argument("--resolve-env", action="store_true")
+    ap.add_argument("--resolve-conformance-statement", action="store_true")
+    ap.add_argument("--original-conformance-statement", action="store_true")
+    ap.add_argument("--conformance-statement", action="store_true")
+    ap.add_argument("--bench-engine", action="store_true")
+    ap.add_argument("--print-preset-features", action="store_true")
+    ap.add_argument("--build-cargo-args", action="store_true")
+    ap.add_argument("--bench-cargo-args", action="store_true")
+    ap.add_argument("--bench-config-h", action="store_true")
+    ap.add_argument("--pico-config-h", action="store_true")
+    ap.add_argument("words", nargs="*")
+    args = ap.parse_intermixed_args()
+    w = args.words
+    modes = (args.check, args.selftest, args.write, args.emit, args.features, args.check_presets,
+             args.check_equivalence, args.resolve_build, args.resolve_features, args.env,
+             args.drop_in_features, args.original_features, args.original_env, args.resolve_env,
+             args.resolve_conformance_statement, args.original_conformance_statement,
+             args.conformance_statement, args.bench_engine, args.print_preset_features,
+             args.build_cargo_args, args.bench_cargo_args, args.bench_config_h, args.pico_config_h)
+    # `--engine` names the engine of a pico build and is no mode of its own.
+    if sum(modes) != 1 or (args.engine and not (args.features or args.conformance_statement
+                                                or args.pico_config_h)):
+        return usage()
+    if args.check:
+        return usage() if w else cmd_check()
+    elif args.selftest:
+        return usage() if w else cmd_selftest()
+    elif args.write:
+        return usage() if w else cmd_write()
+    elif args.emit:
         files = generated_files(load_decl())
-        if argv[2] in files:
-            sys.stdout.write(files[argv[2]][1])
+        if len(w) != 1 or w[0] not in files:
+            return usage()
+        sys.stdout.write(files[w[0]][1])
+        return 0
+    elif args.features:
+        if args.engine:
+            if len(w) != 3 or w[0] != "pico" or w[1] not in PICO_ENGINES:
+                return usage()
+            engine, path = w[1], w[2]
+            decl = load_decl()
+            text = pathlib.Path(path).read_text(encoding="utf-8")
+            conflicts = pico_header_conflicts(decl, "pico", text)
+            for conflict in conflicts:
+                print(f"  wz-config FAIL: {path}: {conflict}", file=sys.stderr)
+            if conflicts:
+                return 1
+            table = manifest_features(MANIFESTS["pico"])
+            on, by_engine, engine_named = engine_provided(decl, read_config(decl, text), engine, table)
+            stated = features_for(decl, "pico", on, by_engine)
+            if engine == "coop":
+                feats = coop_features(stated, table)
+            else:
+                # The header's build on the tokio engine, which the base no longer names: a header
+                # arm whose capability only that engine runs (gossip), or a leg that grades
+                # the tokio engine until it leaves the C library (phase P5).
+                feats = tokio_features(stated, engine_option_features(decl, "tokio"))
+                feats += [f for f in engine_named if f not in feats]
+            print("--no-default-features --features " + ",".join(feats))
             return 0
-    if (len(argv) == 6 and argv[1:4] == ["--features", "pico", "--engine"]
-            and argv[4] in PICO_ENGINES):
+        if len(w) != 2 or w[0] not in ABIS:
+            return usage()
         decl = load_decl()
-        text = pathlib.Path(argv[5]).read_text(encoding="utf-8")
-        conflicts = pico_header_conflicts(decl, "pico", text)
+        text = pathlib.Path(w[1]).read_text(encoding="utf-8")
+        conflicts = pico_header_conflicts(decl, w[0], text)
         for conflict in conflicts:
-            print(f"  wz-config FAIL: {argv[5]}: {conflict}", file=sys.stderr)
+            print(f"  wz-config FAIL: {w[1]}: {conflict}", file=sys.stderr)
         if conflicts:
             return 1
-        table = manifest_features(MANIFESTS["pico"])
-        on, by_engine, engine_named = engine_provided(decl, read_config(decl, text), argv[4], table)
-        stated = features_for(decl, "pico", on, by_engine)
-        if argv[4] == "coop":
-            feats = coop_features(stated, table)
-        else:
-            # The header's build on the tokio engine, which the base no longer names: a header
-            # arm whose capability only that engine runs (gossip), or a leg that grades
-            # the tokio engine until it leaves the C library (phase P5).
-            feats = tokio_features(stated, engine_option_features(decl, "tokio"))
-            feats += [f for f in engine_named if f not in feats]
-        print("--no-default-features --features " + ",".join(feats))
+        print(cargo_args(decl, w[0], read_config(decl, text)))
         return 0
-    if len(argv) == 4 and argv[1] == "--features" and argv[2] in ABIS:
-        decl = load_decl()
-        text = pathlib.Path(argv[3]).read_text(encoding="utf-8")
-        conflicts = pico_header_conflicts(decl, argv[2], text)
-        for conflict in conflicts:
-            print(f"  wz-config FAIL: {argv[3]}: {conflict}", file=sys.stderr)
-        if conflicts:
-            return 1
-        print(cargo_args(decl, argv[2], read_config(decl, text)))
-        return 0
-    if len(argv) == 2 and argv[1] == "--check-presets":
-        return cmd_check_presets()
-    if len(argv) == 2 and argv[1] == "--check-equivalence":
-        return cmd_check_equivalence()
-    if len(argv) >= 3 and argv[1] == "--resolve-build" and argv[2] in ABIS:
+    elif args.check_presets:
+        return usage() if w else cmd_check_presets()
+    elif args.check_equivalence:
+        return usage() if w else cmd_check_equivalence()
+    elif args.resolve_build:
+        if not w or w[0] not in ABIS:
+            return usage()
         # The whole build in one answer: the cargo arguments on the first line, then one
         # `NAME=value` line for each limit and policy, as `build_of` gives them.
         decl = load_decl()
         try:
-            args, env = build_of(decl, argv[2], [pathlib.Path(p) for p in argv[3:]])
+            cargo, env = build_of(decl, w[0], [pathlib.Path(p) for p in w[1:]])
         except PresetError as exc:
             print(f"  wz-config FAIL: {exc}", file=sys.stderr)
             return 1
-        print(" ".join(args))
+        print(" ".join(cargo))
         for line in env:
             print(line)
         return 0
-    if len(argv) >= 4 and argv[1] == "--resolve-features" and argv[2] in ABIS:
+    elif args.resolve_features:
+        if len(w) < 2 or w[0] not in ABIS:
+            return usage()
         decl = load_decl()
         try:
-            kconf = resolve([pathlib.Path(p) for p in argv[3:]])
-            feats = resolved_features(decl, argv[2], kconf)
+            kconf = resolve([pathlib.Path(p) for p in w[1:]])
+            feats = resolved_features(decl, w[0], kconf)
         except PresetError as exc:
             print(f"  wz-config FAIL: {exc}", file=sys.stderr)
             return 1
         print(cargo_args_of(feats))
         return 0
-    if len(argv) == 4 and argv[1] == "--env" and argv[2] == "pico":
+    elif args.env:
+        if len(w) != 2 or w[0] != "pico":
+            return usage()
         # The numbers a pico `config.h` states for its value switches, as the environment of the
         # cargo build of the drop-in; the capabilities of the same header are the --features
         # mode's.
         decl = load_decl()
         macros = pico_value_macros(PICO_CONFIG_IN.read_text(encoding="utf-8"))
-        lines, problems = pico_value_env(decl, pathlib.Path(argv[3]).read_text(encoding="utf-8"), macros)
+        lines, problems = pico_value_env(decl, pathlib.Path(w[1]).read_text(encoding="utf-8"), macros)
         for problem in problems:
-            print(f"  wz-config FAIL: {argv[3]}: {problem}", file=sys.stderr)
+            print(f"  wz-config FAIL: {w[1]}: {problem}", file=sys.stderr)
         if problems:
             return 1
         for line in lines:
             print(line)
         return 0
-    if len(argv) == 4 and argv[1] == "--drop-in-features" and argv[2] == "c":
+    elif args.drop_in_features:
+        if len(w) != 2 or w[0] != "c":
+            return usage()
         # The canonical rule a consumer that builds the zenoh-c drop-in for its installed
         # zenoh-c calls, rather than keeping a copy of it.
         decl = load_decl()
-        print(drop_in_features(decl, pathlib.Path(argv[3]).read_text(encoding="utf-8")))
+        print(drop_in_features(decl, pathlib.Path(w[1]).read_text(encoding="utf-8")))
         return 0
-    if len(argv) == 3 and argv[1] == "--original-features" and argv[2] in BASE_ABI:
+    elif args.original_features:
+        if len(w) != 1 or w[0] not in BASE_ABI:
+            return usage()
         # An upstream original's own default build: its defconfig alone, resolved strictly, as the
         # cargo arguments of the ABI it is built through. A lane compares this with the build its
         # interop legs link. It never skips: the lane that asks provisions the interpreter.
         try:
-            print(cargo_args_of(original_features(argv[2])))
+            print(cargo_args_of(original_features(w[0])))
         except PresetError as exc:
             print(f"  wz-config FAIL: {exc}", file=sys.stderr)
             return 1
         return 0
-    if len(argv) == 3 and argv[1] == "--original-env" and argv[2] in BASE_ABI:
+    elif args.original_env:
+        if len(w) != 1 or w[0] not in BASE_ABI:
+            return usage()
         # The half of an original's build that cargo arguments cannot carry: the limits and
         # policies its defconfig sets, as --resolve-env prints a preset's. A build of
         # --original-features alone is the defconfig's capabilities at the host defaults of every
         # build constant, which the defconfig's conformance statement does not describe.
         try:
-            _, lines = build_of(load_decl(), BASE_ABI[argv[2]], [])
+            _, lines = build_of(load_decl(), BASE_ABI[w[0]], [])
         except PresetError as exc:
             print(f"  wz-config FAIL: {exc}", file=sys.stderr)
             return 1
         for line in lines:
             print(line)
         return 0
-    if len(argv) >= 3 and argv[1] == "--resolve-env":
+    elif args.resolve_env:
+        if not w:
+            return usage()
         decl = load_decl()
         try:
-            kconf = resolve([pathlib.Path(p) for p in argv[2:]])
+            kconf = resolve([pathlib.Path(p) for p in w])
             lines = resolved_limit_env(decl, kconf) + resolved_policy_env(decl, kconf)
         except PresetError as exc:
             print(f"  wz-config FAIL: {exc}", file=sys.stderr)
@@ -10407,45 +10492,51 @@ def main(argv: list[str]) -> int:
         for line in lines:
             print(line)
         return 0
-    if len(argv) >= 4 and argv[1] == "--resolve-conformance-statement" and argv[2] in ABIS:
+    elif args.resolve_conformance_statement:
+        if len(w) < 2 or w[0] not in ABIS:
+            return usage()
         # The conformance statement of the build --resolve-features and --resolve-env describe
         # for the same presets. The inputs are named by file name only: a statement travels
         # with the build, and a path of this machine means nothing where it is read.
         decl = load_decl()
-        paths = [pathlib.Path(p) for p in argv[3:]]
+        paths = [pathlib.Path(p) for p in w[1:]]
         try:
             kconf = resolve(paths)
         except PresetError as exc:
             print(f"  wz-config FAIL: {exc}", file=sys.stderr)
             return 1
         print_statement(resolved_statement(
-            decl, argv[2], kconf, {"kind": "presets", "inputs": [p.name for p in paths]}))
+            decl, w[0], kconf, {"kind": "presets", "inputs": [p.name for p in paths]}))
         return 0
-    if len(argv) == 3 and argv[1] == "--original-conformance-statement" and argv[2] in BASE_ABI:
+    elif args.original_conformance_statement:
+        if len(w) != 1 or w[0] not in BASE_ABI:
+            return usage()
         # An upstream original's own default build, stated through the ABI it is built through.
         decl = load_decl()
         try:
-            kconf = resolve([], original=argv[2])
+            kconf = resolve([], original=w[0])
         except PresetError as exc:
             print(f"  wz-config FAIL: {exc}", file=sys.stderr)
             return 1
         print_statement(resolved_statement(
-            decl, BASE_ABI[argv[2]], kconf, {"kind": "original", "inputs": [argv[2]]}))
+            decl, BASE_ABI[w[0]], kconf, {"kind": "original", "inputs": [w[0]]}))
         return 0
-    if len(argv) == 4 and argv[1:3] == ["--conformance-statement", "c"]:
-        # The zenoh-c drop-in an installed zenoh_configure.h links: the build of
-        # --drop-in-features c for the same header.
-        decl = load_decl()
-        header = pathlib.Path(argv[3])
-        print_statement(zenoh_c_header_statement(decl, header.read_text(encoding="utf-8"),
-                                                 header.name))
-        return 0
-    coop = len(argv) == 6 and argv[1:5] == ["--conformance-statement", "pico", "--engine", "coop"]
-    if coop or (len(argv) == 4 and argv[1:3] == ["--conformance-statement", "pico"]):
+    elif args.conformance_statement:
+        if w[:1] == ["c"] and len(w) == 2 and not args.engine:
+            # The zenoh-c drop-in an installed zenoh_configure.h links: the build of
+            # --drop-in-features c for the same header.
+            decl = load_decl()
+            header = pathlib.Path(w[1])
+            print_statement(zenoh_c_header_statement(decl, header.read_text(encoding="utf-8"),
+                                                     header.name))
+            return 0
+        coop = args.engine and w[:2] == ["pico", "coop"] and len(w) == 3
+        if not (coop or (w[:1] == ["pico"] and len(w) == 2 and not args.engine)):
+            return usage()
         # The pico drop-in a zenoh-pico config.h gives: the build of --features pico (with
         # --engine coop, of the cooperative engine) and --env pico for the same header.
         decl = load_decl()
-        header = pathlib.Path(argv[-1])
+        header = pathlib.Path(w[-1])
         macros = pico_value_macros(PICO_CONFIG_IN.read_text(encoding="utf-8"))
         doc, problems = pico_header_statement(
             decl, header.read_text(encoding="utf-8"), macros, header.name,
@@ -10456,16 +10547,20 @@ def main(argv: list[str]) -> int:
             return 1
         print_statement(doc)
         return 0
-    if argv[1:2] == ["--bench-engine"] and len(argv) in (2, 3):
+    elif args.bench_engine:
+        if len(w) > 1:
+            return usage()
         try:
-            print(bench_engine(argv[2] if len(argv) == 3 else ""))
+            print(bench_engine(w[0] if w else ""))
         except PresetError as exc:
             print(f"  wz-config FAIL: {exc}", file=sys.stderr)
             return 1
         return 0
-    if argv[1:2] == ["--print-preset-features"] and len(argv) in (3, 4):
+    elif args.print_preset_features:
+        if len(w) not in (1, 2):
+            return usage()
         try:
-            print(preset_feature_list(argv[2], argv[3].split(",") if len(argv) == 4 else [],
+            print(preset_feature_list(w[0], w[1].split(",") if len(w) == 2 else [],
                                       manifest_features(MANIFESTS["pico"])))
         except KeyError as exc:
             print(f"  wz-config FAIL: {exc.args[0]}", file=sys.stderr)
@@ -10474,10 +10569,12 @@ def main(argv: list[str]) -> int:
             print(f"  wz-config FAIL: {exc}", file=sys.stderr)
             return 1
         return 0
-    if argv[1:2] == ["--build-cargo-args"] and len(argv) in (3, 4):
-        asked = argv[3].split(",") if len(argv) == 4 else []
+    elif args.build_cargo_args:
+        if len(w) not in (1, 2):
+            return usage()
         try:
-            print(build_cargo_args(argv[2], asked, manifest_features(MANIFESTS["pico"])))
+            print(build_cargo_args(w[0], w[1].split(",") if len(w) == 2 else [],
+                                   manifest_features(MANIFESTS["pico"])))
         except KeyError as exc:
             print(f"  wz-config FAIL: {exc.args[0]}", file=sys.stderr)
             return 1
@@ -10485,15 +10582,27 @@ def main(argv: list[str]) -> int:
             print(f"  wz-config FAIL: {exc}", file=sys.stderr)
             return 1
         return 0
-    if argv[1:2] in (["--bench-cargo-args"], ["--bench-config-h"]) and len(argv) in (3, 4):
-        asked = argv[3].split(",") if len(argv) == 4 else []
-        table = manifest_features(MANIFESTS["pico"])
+    elif args.bench_cargo_args:
+        if len(w) not in (1, 2):
+            return usage()
         try:
-            if argv[1] == "--bench-cargo-args":
-                print(bench_cargo_args(argv[2], asked, table))
-                return 0
+            print(bench_cargo_args(w[0], w[1].split(",") if len(w) == 2 else [],
+                                   manifest_features(MANIFESTS["pico"])))
+        except KeyError as exc:
+            print(f"  wz-config FAIL: {exc.args[0]}", file=sys.stderr)
+            return 1
+        except (ValueError, OSError) as exc:
+            print(f"  wz-config FAIL: {exc}", file=sys.stderr)
+            return 1
+        return 0
+    elif args.bench_config_h:
+        if len(w) not in (1, 2):
+            return usage()
+        try:
             decl = load_decl()
-            header = pico_config_header(decl, preset_features(argv[2], asked, table, None, decl), dict(os.environ))
+            asked = w[1].split(",") if len(w) == 2 else []
+            enabled = preset_features(w[0], asked, manifest_features(MANIFESTS["pico"]), None, decl)
+            header = pico_config_header(decl, enabled, dict(os.environ))
         except KeyError as exc:
             print(f"  wz-config FAIL: {exc.args[0]}", file=sys.stderr)
             return 1
@@ -10502,20 +10611,22 @@ def main(argv: list[str]) -> int:
             return 1
         conflicts = pico_header_conflicts(decl, "pico", header)
         for conflict in conflicts:
-            print(f"  wz-config FAIL: {argv[2]}: {conflict}", file=sys.stderr)
+            print(f"  wz-config FAIL: {w[0]}: {conflict}", file=sys.stderr)
         if conflicts:
             return 1
         sys.stdout.write(header)
         return 0
-    coop_header = len(argv) == 5 and argv[1:4] == ["--pico-config-h", "--engine", "coop"]
-    if coop_header or (len(argv) == 3 and argv[1] == "--pico-config-h"):
+    else:
+        coop_header = args.engine and len(w) == 2 and w[0] == "coop"
+        if not (coop_header or (len(w) == 1 and not args.engine)):
+            return usage()
         decl = load_decl()
         try:
-            enabled = pico_build_features("coop" if coop_header else "default", argv[-1].split(","),
+            enabled = pico_build_features("coop" if coop_header else "default", w[-1].split(","),
                                           manifest_features(MANIFESTS["pico"]))
             header = pico_config_header(decl, enabled, dict(os.environ))
         except KeyError as exc:
-            print(f"  wz-config FAIL: {argv[-1]}: {exc.args[0]}", file=sys.stderr)
+            print(f"  wz-config FAIL: {w[-1]}: {exc.args[0]}", file=sys.stderr)
             return 1
         except (ValueError, OSError) as exc:
             print(f"  wz-config FAIL: {exc}", file=sys.stderr)
@@ -10524,14 +10635,12 @@ def main(argv: list[str]) -> int:
         # capability it states on implies would be a build `--features pico` refuses.
         conflicts = pico_header_conflicts(decl, "pico", header)
         for conflict in conflicts:
-            print(f"  wz-config FAIL: {argv[-1]}: {conflict}", file=sys.stderr)
+            print(f"  wz-config FAIL: {w[-1]}: {conflict}", file=sys.stderr)
         if conflicts:
             return 1
         sys.stdout.write(header)
         return 0
-    print(__doc__, file=sys.stderr)
-    return 2
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    sys.exit(main())
