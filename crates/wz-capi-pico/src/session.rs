@@ -58,15 +58,13 @@ use crate::prelude::*;
 // The read-task doors' refusals, which only the multi-threaded arm has.
 #[cfg(feature = "multi-thread")]
 use crate::result::Z_EINVAL;
-#[cfg(feature = "engine-tokio")]
-use crate::result::Z_ERR_GENERIC;
 use crate::result::{
     ZResult, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_ERR_TRANSPORT_NOT_AVAILABLE, Z_OK,
 };
 #[cfg(feature = "multi-thread")]
 use crate::sync::Z_ERR_SYSTEM_GENERIC;
 #[cfg(feature = "engine-tokio")]
-use wz_capi_core::drive::{open_blocking, DialPhase, OpenError, OpenStance};
+use wz_capi_core::drive::{open_blocking, DialPhase, OpenStance};
 use wz_capi_port::BatchStep;
 #[cfg(feature = "multi-thread")]
 use wz_capi_port::ReadTaskStartRefused;
@@ -3266,15 +3264,9 @@ unsafe fn open_on_tokio(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRe
             }
             Z_OK
         }
-        // R311y498 — the core reports a NEUTRAL failure; this shim maps it
-        // onto zenoh-pico's code. The mapping exists precisely because the
-        // other ABI's `int8_t` uses different values for the same idea.
-        Err(OpenError::DriveFailed) => Z_ERR_GENERIC,
-        Err(OpenError::LinkFailed) => crate::result::Z_ERR_TRANSPORT_OPEN_FAILED,
-        Err(OpenError::SchemeUnknown) => crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
-        // The node's clock was refused for the bound `UHLC_MAX_DELTA_MS` states: a stated value
-        // the open cannot honour, answered as a refused policy statement is.
-        Err(OpenError::ClockRefused(_)) => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
+        // The core reports a neutral failure, which the result table maps onto zenoh-pico's code:
+        // the other ABI's `int8_t` gives the same reason another value.
+        Err(why) => crate::result::open_failure(&why),
     }
 }
 
