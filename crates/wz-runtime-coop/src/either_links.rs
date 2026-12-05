@@ -442,6 +442,11 @@ impl<P: SessionDatagramLink, Q: SessionDatagramLink> SessionDatagramLink for Eit
         on_side!(EitherPump, self, link => link.keep())
     }
 
+    #[cfg(feature = "transport-lowlatency")]
+    fn lean_framing(&self) {
+        on_side!(EitherPump, self, link => link.lean_framing())
+    }
+
     fn lends_until_next_receive(&self) -> bool {
         on_side!(EitherPump, self, link => link.lends_until_next_receive())
     }
@@ -452,6 +457,11 @@ impl<P: SessionDatagramLink, Q: SessionDatagramLink> SessionDatagramLink for Eit
 
     fn room_wait(&self) -> Option<WaitOn> {
         on_side!(EitherPump, self, link => link.room_wait())
+    }
+
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    fn step_due_ms(&self) -> Option<u64> {
+        on_side!(EitherPump, self, link => link.step_due_ms())
     }
 }
 
@@ -618,6 +628,11 @@ where
 
     fn asked_when_ready(&self) -> bool {
         on_side!(EitherListener, self, listener => listener.asked_when_ready())
+    }
+
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    fn step_due_ms(&self) -> Option<u64> {
+        on_side!(EitherListener, self, listener => listener.step_due_ms())
     }
 
     fn opening(&self) -> PortOpen {

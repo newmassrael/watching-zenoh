@@ -6,6 +6,7 @@
 
 use std::io::ErrorKind;
 use std::net::{Ipv4Addr, UdpSocket};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 
 use rcgen::{
@@ -20,7 +21,7 @@ use wz_session_core::locator::{QuicStreamChoice, QuicStreams};
 use wz_tls_rustls::{Identity, Roots, RustlsTrust, WALL_CLOCK};
 
 use super::*;
-use crate::{QuicHost, QuicTls};
+use crate::{QuicHost, QuicTls, MIXED_RELIABILITY_MTU};
 
 /// A socket of this host's, read without waiting.
 struct Udp(UdpSocket);
@@ -107,15 +108,96 @@ impl Pki {
 }
 
 fn host(identity: Option<&'static Identity>, roots: Option<&'static Roots>) -> QuicHost<Udp> {
-    let tls = QuicTls::chain(RustlsTrust {
+    QuicHost::new((), tls(identity, roots))
+}
+
+/// The TLS of a host that listens with `identity` and dials with `roots`.
+fn tls(identity: Option<&'static Identity>, roots: Option<&'static Roots>) -> QuicTls {
+    QuicTls::chain(RustlsTrust {
         identity,
         roots,
         mutual: false,
         verify_name: true,
         clock: WALL_CLOCK,
     })
-    .expect("the host's TLS");
-    QuicHost::new((), tls)
+    .expect("the host's TLS")
+}
+
+/// What the sockets of a [`Lossy`] host did: how many datagrams they sent and took in, and
+/// whether the next one that comes in is lost.
+#[derive(Default)]
+struct Tally {
+    sent: AtomicUsize,
+    received: AtomicUsize,
+    lose_next: AtomicBool,
+}
+
+impl Tally {
+    fn sent(&self) -> usize {
+        self.sent.load(Ordering::SeqCst)
+    }
+
+    fn received(&self) -> usize {
+        self.received.load(Ordering::SeqCst)
+    }
+}
+
+/// A socket of this host's that counts what it sends and takes in on its network's tally, and
+/// loses a datagram that comes in when the tally says so.
+struct Lossy {
+    udp: Udp,
+    tally: Arc<Tally>,
+}
+
+impl DatagramSocket for Lossy {
+    type Error = ();
+    type Net = Arc<Tally>;
+    type Waits = NoWaits;
+
+    fn bind(net: &Arc<Tally>, at: SocketAddr) -> Result<Self, ()> {
+        Ok(Self {
+            udp: Udp::bind(&(), at)?,
+            tally: Arc::clone(net),
+        })
+    }
+
+    fn local(&self) -> SocketAddr {
+        self.udp.local()
+    }
+
+    fn send_to(&self, to: SocketAddr, bytes: &[u8]) -> Result<(), ()> {
+        self.tally.sent.fetch_add(1, Ordering::SeqCst);
+        self.udp.send_to(to, bytes)
+    }
+
+    fn wait_readable(&self, timeout_ms: c_int) {
+        self.udp.wait_readable(timeout_ms);
+    }
+
+    fn times_out(&self) -> bool {
+        false
+    }
+
+    fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, ()> {
+        self.try_recv(buf)
+    }
+
+    fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, ()> {
+        loop {
+            let Some(received) = self.udp.try_recv(buf)? else {
+                return Ok(None);
+            };
+            self.tally.received.fetch_add(1, Ordering::SeqCst);
+            if !self.tally.lose_next.swap(false, Ordering::SeqCst) {
+                return Ok(Some(received));
+            }
+        }
+    }
+}
+
+/// A host of [`Lossy`] sockets counted on `tally`, which listens and dials as `pki`'s hosts do.
+fn lossy_host(pki: &Pki, tally: &Arc<Tally>) -> QuicHost<Lossy> {
+    QuicHost::new(Arc::clone(tally), tls(Some(pki.server), Some(pki.roots)))
 }
 
 const LOOPBACK: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
@@ -132,16 +214,14 @@ fn until<T>(mut step: impl FnMut() -> Option<T>) -> T {
     }
 }
 
-/// The two ends of a connection `dialler` makes to a listener of `listener`, the dial offering
+/// The two ends of a connection `dialler` makes to a listener of `listener`, both offering
 /// `streams`.
 fn meet(
     dialler: &QuicHost<Udp>,
     listener: &QuicHost<Udp>,
     streams: QuicStreams,
 ) -> (QuicConnection<Udp>, QuicConnection<Udp>, QuicListener<Udp>) {
-    let listening = listener
-        .listen(LOOPBACK, QuicStreams::DEFAULT)
-        .expect("a listener");
+    let listening = listener.listen(LOOPBACK, streams).expect("a listener");
     let mut dial = dialler
         .dial(listening.local(), streams, DialPeer::NONE)
         .expect("a dial");
@@ -248,6 +328,60 @@ fn a_dial_of_one_stream_carries_every_priority_on_it() {
     assert_eq!(read(&accepted, &dial, data.len()), data);
     assert_eq!(streams_of(&dial), (false, 0));
     assert_eq!(streams_of(&accepted), (false, 0));
+    assert_eq!(dial.apart_mtu(), None, "no datagram companion");
+    assert_eq!(accepted.apart_mtu(), None);
+}
+
+/// Two ends that agree on the datagram companion carry a best-effort batch on a datagram of its
+/// own, and the reader gives it as a frame behind the length it came without; a batch past the
+/// companion's size is not taken. Turned red by a companion neither end reports, a datagram read
+/// without its length, or one sent past the size both ends batch to.
+#[test]
+fn a_best_effort_batch_crosses_on_a_datagram_and_is_read_behind_its_length() {
+    let pki = Pki::new();
+    let host = pki.host();
+    let mixed = QuicStreams {
+        multistream: QuicStreamChoice::Auto,
+        mixed_rel: QuicStreamChoice::Enabled,
+    };
+    let (dial, accepted, _listening) = meet(&host, &host, mixed);
+    assert_eq!(dial.apart_mtu(), Some(MIXED_RELIABILITY_MTU));
+    assert_eq!(accepted.apart_mtu(), Some(MIXED_RELIABILITY_MTU));
+    assert!(streams_of(&dial).0, "zenoh-ms-mr carries both");
+    assert_eq!(dial.ms_since_apart(), None);
+    let batch = b"a best-effort batch, longer than the reader's buffer";
+    assert_eq!(dial.send_apart(batch), Ok(true));
+    assert!(dial.ms_since_apart().is_some());
+    assert_eq!(read(&accepted, &dial, batch.len() + 2), frame(batch));
+    let past = vec![0u8; MIXED_RELIABILITY_MTU + 1];
+    assert_eq!(dial.send_apart(&past), Ok(false));
+    // And back, the listener's end sending apart as well.
+    assert_eq!(accepted.send_apart(b"back"), Ok(true));
+    assert_eq!(read(&dial, &accepted, 6), frame(b"back"));
+}
+
+/// A connection is due at once while the endpoint holds input for it that no read has taken,
+/// which a wait on the socket would not see, and otherwise at its next timer. Turned red by a
+/// connection whose owner sleeps past what a call over the shared socket drove in.
+#[test]
+fn a_connection_is_due_at_once_for_input_the_endpoint_holds() {
+    let pki = Pki::new();
+    let host = pki.host();
+    let (dial, accepted, listening) = meet(&host, &host, QuicStreams::DEFAULT);
+    assert_eq!(accepted.try_read(&mut [0u8; 8]), Ok(None));
+    assert_ne!(accepted.step_due_ms(), Some(0), "CONTROL: nothing held");
+    let sent = frame(b"driven in by a call that reads nothing");
+    write_all(&dial, &sent, Priority::Control);
+    // The listener's calls drive the endpoint the accepted end shares with it.
+    until(|| {
+        assert!(listening.accept().expect("a sound listener").is_none());
+        (accepted.step_due_ms() == Some(0)).then_some(())
+    });
+    assert_eq!(read(&accepted, &dial, sent.len()), sent);
+    let due = accepted
+        .step_due_ms()
+        .expect("an open connection keeps a timer");
+    assert!(due <= 30_000, "no later than the idle timeout: {due}");
 }
 
 /// An end that shuts its connection down is read by the other as the end of the stream. Turned
@@ -264,6 +398,78 @@ fn a_shutdown_is_the_end_of_the_peers_stream() {
         Ok(None) => None,
         other => panic!("the end of the stream, not {other:?}"),
     });
+}
+
+/// A listener whose first answer the dialler lost sends it again when its endpoint's timer comes
+/// due, with nothing come in on its port meanwhile, and reports that timer as when it is next to
+/// be asked, so an owner that waits on the port wakes for it; the handshake ends on the flight
+/// sent again. Turned red by a listener that reports no timer (its owner would wait for input
+/// the dialler never sends), or one whose ask runs no timer that came due.
+#[test]
+fn a_listener_sends_its_lost_answer_again_when_its_timer_comes_due() {
+    let pki = Pki::new();
+    let (server, client) = (Arc::new(Tally::default()), Arc::new(Tally::default()));
+    let (listener, dialler) = (lossy_host(&pki, &server), lossy_host(&pki, &client));
+    let listening = listener
+        .listen(LOOPBACK, QuicStreams::DEFAULT)
+        .expect("a listener");
+    assert_eq!(
+        listening.step_due_ms(),
+        None,
+        "CONTROL: no handshake, no timer"
+    );
+    client.lose_next.store(true, Ordering::SeqCst);
+    let mut dial = dialler
+        .dial(listening.local(), QuicStreams::DEFAULT, DialPeer::NONE)
+        .expect("a dial");
+    // The listener takes the dial's first flight and answers it, and the dialler loses the first
+    // datagram of the answer.
+    until(|| {
+        assert!(listening.accept().expect("a sound listener").is_none());
+        (server.sent() > 0).then_some(())
+    });
+    until(|| {
+        assert_eq!(dial.connected(), Ok(false));
+        (!client.lose_next.load(Ordering::SeqCst)).then_some(())
+    });
+    // What the dialler sent back, if anything, is taken in before the count.
+    assert!(listening.accept().expect("a sound listener").is_none());
+    let (sent, received) = (server.sent(), server.received());
+    until(|| {
+        let due = listening
+            .step_due_ms()
+            .expect("the timer of the handshake under way");
+        thread::sleep(Duration::from_millis(due));
+        assert!(listening.accept().expect("a sound listener").is_none());
+        assert_eq!(server.received(), received, "nothing came in on the port");
+        (server.sent() > sent).then_some(())
+    });
+    let _accepted = until(|| {
+        let _ = dial.connected();
+        listening.accept().expect("a sound listener")
+    });
+    assert_eq!(dial.connected(), Ok(true));
+}
+
+/// A handshake that a call over another connection of the listener's socket drove to its end makes
+/// the listener due at once, as nothing more comes in on the port for it. Turned red by a listener
+/// that reports only its timers while a connection waits to be taken.
+#[test]
+fn a_listener_is_due_at_once_for_a_connection_another_call_drove_in() {
+    let pki = Pki::new();
+    let host = pki.host();
+    let (_dial, accepted, listening) = meet(&host, &host, QuicStreams::DEFAULT);
+    assert_ne!(listening.step_due_ms(), Some(0), "CONTROL: nothing to take");
+    let mut second = host
+        .dial(listening.local(), QuicStreams::DEFAULT, DialPeer::NONE)
+        .expect("a dial");
+    // The accepted end's reads drive the endpoint it shares with the listener.
+    until(|| {
+        let _ = second.connected();
+        assert_eq!(accepted.try_read(&mut [0u8; 8]), Ok(None));
+        (listening.step_due_ms() == Some(0)).then_some(())
+    });
+    assert!(listening.accept().expect("a sound listener").is_some());
 }
 
 /// A server whose chain the dial's roots do not reach is refused, and the listener yields no

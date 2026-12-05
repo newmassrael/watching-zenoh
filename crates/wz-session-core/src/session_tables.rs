@@ -1867,8 +1867,7 @@ impl<F: RowCallbacks, P: Storage> OwnTokens<F, P> {
     /// The token `handle` names, while it stands.
     pub fn get(&self, handle: TokenHandle) -> Option<&Subscriber<F, P>> {
         self.0
-            .subscribers()
-            .get(handle.tag())
+            .subscriber(handle.tag())
             .filter(|row| row.callback.kind() == ListenerKind::Token)
     }
 
@@ -1911,8 +1910,7 @@ impl<F: RowCallbacks, P: Storage> OwnQueryables<F, P> {
             return None;
         }
         self.0
-            .subscribers()
-            .get(handle.tag())
+            .subscriber(handle.tag())
             .filter(|row| row.callback.queries().is_some())
     }
 
@@ -1956,7 +1954,7 @@ impl<F: RowCallbacks, P: Storage> LivelinessSubscribers<F, P> {
         &self,
         handle: LivelinessSubscriberHandle,
     ) -> Option<LivelinessSubscriberRow<'_, P::Key, F::LivelinessSubscriber>> {
-        self.0.subscribers().get(handle.tag())?.liveliness()
+        self.0.subscriber(handle.tag())?.liveliness()
     }
 
     /// Every liveliness subscriber standing, in the table's order.
@@ -3862,8 +3860,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// The subscriber `handle` names, a subscriber's row alone.
     fn sample_row(&self, handle: SubscriberHandle) -> Option<&Subscriber<F, P>> {
-        self.subscribers()
-            .get(handle)
+        self.subscriber(handle)
             .filter(|row| row.callback.samples().is_some())
     }
 
@@ -4018,8 +4015,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// with nothing on the wire: `false`, changing nothing, when it names no row now or the row
     /// holds as many as its count holds.
     pub fn retain_keyexpr(&self, handle: KeyexprHandle) -> bool {
-        self.keyexprs()
-            .get(handle)
+        self.keyexpr(handle)
             .is_some_and(|row| row.head.count.retain(handle).is_ok())
     }
 
@@ -4075,7 +4071,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             return None;
         }
         let kept = declared.row.and_then(|row| {
-            let kept = self.keyexprs().get(row)?;
+            let kept = self.keyexpr(row)?;
             (kept.id() == declared.id).then_some((row, kept))
         });
         kept.or_else(|| keyexpr_row_by_id::<P>(self.keyexprs(), declared.id))
@@ -4087,7 +4083,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// names `key` whole. Wire names concatenate, so a row whose key is a prefix of `key` names
     /// `key` with its id and the rest, whoever holds it.
     pub fn declared_prefix(&self, row: KeyexprHandle, key: &str) -> Option<(ExprId, usize)> {
-        let kept = self.keyexprs().get(row)?;
+        let kept = self.keyexpr(row)?;
         let declared = kept.key();
         key.starts_with(declared)
             .then_some((kept.id(), declared.len()))
@@ -4192,7 +4188,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let whole = text(&key.key);
         let declared = key
             .prefix
-            .and_then(|prefix| self.keyexprs().get(prefix))
+            .and_then(|prefix| self.keyexpr(prefix))
             .and_then(|row| Some(Prefix::of(MappedId::new(row.id())?, text(&row.key))));
         let named = NamedKey::under_or_whole(whole, declared)?;
         #[cfg(all(feature = "outbound-key-canon", feature = "storage-profile"))]
@@ -4551,11 +4547,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     pub fn links_of(&self, row: DeclaredRow) -> RowLinks {
         match row.table {
             DeclaredTable::Keyexprs => KeyexprHandle::from_bits(row.row)
-                .and_then(|handle| self.keyexprs().get(handle))
+                .and_then(|handle| self.keyexpr(handle))
                 .map_or(RowLinks::ANY, |found| found.links),
             DeclaredTable::Interests => row
                 .handle::<kind::WriteFilter>()
-                .and_then(|handle| self.kept_write_filters()?.get(handle))
+                .and_then(|handle| self.kept_write_filter(handle))
                 .map_or(RowLinks::ANY, WriteFilterRow::links),
             _ => self
                 .entity_row(row)
@@ -4617,7 +4613,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let handle = self
             .subscribers()
             .handle_over(words.as_ptr().cast_const().cast())?;
-        let found = self.subscribers().get(handle)?;
+        let found = self.subscriber(handle)?;
         (found.loan.words() == words).then_some((handle, found))
     }
 
@@ -4656,8 +4652,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if !Self::keeps(kind) {
             return None;
         }
-        self.subscribers()
-            .get(SubscriberHandle::from_bits(row.row)?)
+        self.subscriber(SubscriberHandle::from_bits(row.row)?)
             .filter(|found| found.callback.kind() == kind)
     }
 
@@ -4673,24 +4668,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         &mut self,
         row: DeclaredRow,
     ) -> Option<RetractedUndeclared<TakenRow<F>, P::Key>> {
-        match row.table {
-            // One table holds every kind of entity: the row's callback says which it is, whichever
-            // of their names its word gives, so a walk of the table's slots undeclares every row
-            // it finds.
-            DeclaredTable::Subscribers
-            | DeclaredTable::LivelinessSubscribers
-            | DeclaredTable::Tokens
-            | DeclaredTable::Queryables => {
-                // A liveliness subscriber's row reads no retraction of its key off itself
-                // (`RetractedEntity::retracted_by_key`).
-                let handle = SubscriberHandle::from_bits(row.row)?;
-                Some(
-                    self.undeclare_listener(handle)?
-                        .taking(TakenRow::of_listener),
-                )
-            }
-            DeclaredTable::Keyexprs | DeclaredTable::Interests => None,
-        }
+        // One table holds every kind of entity: the row's callback says which it is, whichever
+        // of their names its word gives, so a walk of the table's slots undeclares every row it
+        // finds. A liveliness subscriber's row reads no retraction of its key off itself
+        // (`RetractedEntity::retracted_by_key`).
+        row.table.listener()?;
+        let handle = SubscriberHandle::from_bits(row.row)?;
+        Some(
+            self.undeclare_listener(handle)?
+                .taking(TakenRow::of_listener),
+        )
     }
 
     /// What a peer is told of the entity `row` names, read off its row: a subscriber's, a
@@ -4927,7 +4914,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         mut each: impl FnMut(MatchingListenerHandle, Removal<Matching<F>>),
     ) -> Option<FilterUnwatched> {
         let (interest_final, spent, own) = {
-            let row = self.kept_write_filters()?.get(handle)?;
+            let row = self.kept_write_filter(handle)?;
             let interest_final = match row.named {
                 FilterName::Asks(held) => Some(held.id),
                 FilterName::Spent(_) | FilterName::Quiet => None,
@@ -4997,10 +4984,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     ) -> Result<MatchingListenerHandle, Refused<F::Matching>> {
         let filter = row.filter;
         let handle = self.insert_matching_listener(row)?;
-        if let Some(row) = self
-            .kept_write_filters_mut()
-            .and_then(|filters| filters.into_mut(filter))
-        {
+        if let Some(row) = self.kept_write_filter_mut(filter) {
             row.listeners = row.listeners.saturating_add(1);
         }
         Ok(handle)
@@ -5075,9 +5059,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// filter, which ends none, and for a row that stands no more.
     pub fn ending_filter(&self, what: WatchedRow) -> Option<WriteFilterHandle> {
         match what {
-            WatchedRow::Filter(handle) => self.kept_write_filters()?.get(handle).map(|_| handle),
+            WatchedRow::Filter(handle) => self.kept_write_filter(handle).map(|_| handle),
             WatchedRow::Listener(handle) => {
-                let row = self.kept_matching()?.get(handle)?;
+                let row = self.kept_matching_listener(handle)?;
                 row.owns_filter().then_some(row.filter)
             }
         }
@@ -5111,7 +5095,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         handle: MatchingListenerHandle,
     ) -> Option<Unwatched<Matching<F>>> {
         let (filter, owns_filter) = {
-            let row = self.kept_matching()?.get(handle)?;
+            let row = self.kept_matching_listener(handle)?;
             (row.filter, row.owns_filter())
         };
         let removal = self.retire_matching_listener(handle)?;
@@ -5141,10 +5125,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             return None;
         }
         let removal = entry.remove()?;
-        if let Some(row) = self
-            .kept_write_filters_mut()
-            .and_then(|filters| filters.into_mut(filter))
-        {
+        if let Some(row) = self.kept_write_filter_mut(filter) {
             row.listeners = row.listeners.saturating_sub(1);
         }
         Some(removal)
@@ -5200,7 +5181,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         handle: WriteFilterHandle,
         peers: &impl PeerDeclarations,
     ) -> Option<bool> {
-        let row = self.kept_write_filters()?.get(handle)?;
+        let row = self.kept_write_filter(handle)?;
         Some(self.write_filter_row_open(row, peers))
     }
 
@@ -5501,7 +5482,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// compared, so an id of a get retired since names no later get of the same row.
     pub fn pending_get(&self, request: RequestId) -> Option<(PendingGetHandle, &PendingGet<F, P>)> {
         let handle = get_of_request(request)?;
-        let row = self.kept_pending_gets()?.get(handle)?;
+        let row = self.kept_pending_get(handle)?;
         Some((handle, row))
     }
 
@@ -5510,10 +5491,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// `u16::MAX` at once. None more is the look a caller makes before it hands one of the get's
     /// legs the count it holds itself: one body for both, at one look at the row.
     pub fn add_legs(&mut self, handle: PendingGetHandle, legs: u16) -> bool {
-        let Some(row) = self
-            .kept_pending_gets_mut()
-            .and_then(|gets| gets.into_mut(handle))
-        else {
+        let Some(row) = self.kept_pending_get_mut(handle) else {
             return false;
         };
         if row.end != GetEnd::Standing {
@@ -5593,7 +5571,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         const {
             assert!(row_may_lie_in::<F::Reply, P>(), "a callback whose calls read its row in place, on another thread, needs its row out of every &mut of the tables: in the arena, on the lent policy");
         }
-        self.kept_pending_gets()?.get(handle)?.callback.begin()
+        self.kept_pending_get(handle)?.callback.begin()
     }
 
     /// Let go of the get `handle` named, retired while a call of it ran, once that call ended
@@ -5667,7 +5645,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         handle: PendingGetHandle,
         mark: impl FnOnce(&F::Reply),
     ) -> Option<Removal<PendingGet<F, P>>> {
-        if let Some(row) = self.kept_pending_gets().and_then(|gets| gets.get(handle)) {
+        if let Some(row) = self.kept_pending_get(handle) {
             mark(&row.callback);
         }
         self.retire_get(handle)
@@ -5710,10 +5688,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         takes_asker: bool,
     ) -> bool {
         use crate::get_legs::LegColumn;
-        let Some(row) = self
-            .kept_pending_gets_mut()
-            .and_then(|gets| gets.into_mut(handle))
-        else {
+        let Some(row) = self.kept_pending_get_mut(handle) else {
             return false;
         };
         if row.end != GetEnd::Standing {
@@ -5773,10 +5748,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .kept_pending_gets()
             .and_then(|gets| gets.next_from(&mut cursor))
         {
-            let Some(row) = self
-                .kept_pending_gets_mut()
-                .and_then(|gets| gets.into_mut(handle))
-            else {
+            let Some(row) = self.kept_pending_get_mut(handle) else {
                 continue;
             };
             let owed = row.owed.take(at);
@@ -5834,10 +5806,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// The standing get `handle` names timed out, whatever its legs still owe: it takes no reply
     /// from here on, and its callback is owed a timeout after what it held. Whether it stood.
     pub fn time_out_get(&mut self, handle: PendingGetHandle) -> bool {
-        let Some(row) = self
-            .kept_pending_gets_mut()
-            .and_then(|gets| gets.into_mut(handle))
-        else {
+        let Some(row) = self.kept_pending_get_mut(handle) else {
             return false;
         };
         if row.end != GetEnd::Standing {
@@ -5856,7 +5825,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         &self,
         handle: PendingGetHandle,
     ) -> Option<crate::reply_sink::ReplyRef<'static>> {
-        let row = self.kept_pending_gets()?.get(handle)?;
+        let row = self.kept_pending_get(handle)?;
         if row.end != GetEnd::TimedOut {
             return None;
         }
@@ -6185,16 +6154,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         table: DeclaredTable,
         cursor: &mut usize,
     ) -> Option<TakenRow<F>> {
-        match table {
-            // One table holds every kind of entity with a callback: its walk lets go of a row of
-            // any of them, whichever of their names the word gives.
-            DeclaredTable::Subscribers
-            | DeclaredTable::LivelinessSubscribers
-            | DeclaredTable::Queryables => Some(TakenRow::of_listener(
-                release_drained(self.subscribers_mut(), cursor)?.into_callback(),
-            )),
-            DeclaredTable::Keyexprs | DeclaredTable::Tokens | DeclaredTable::Interests => None,
-        }
+        // One table holds every kind of entity with a callback: its walk lets go of a row of any
+        // of them, whichever of their names the word gives.
+        let Some(ListenerKind::Samples | ListenerKind::Tokens | ListenerKind::Queries) =
+            table.listener()
+        else {
+            return None;
+        };
+        Some(TakenRow::of_listener(
+            release_drained(self.subscribers_mut(), cursor)?.into_callback(),
+        ))
     }
 
     /// Begin a call of the entity `row` names, of whichever kind its table keeps, with the tables
@@ -6230,17 +6199,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// where no lock is held. `None` for a row no slot holds retired, and a table that holds no
     /// entity.
     pub fn release_entity(&mut self, row: DeclaredRow) -> Option<TakenRow<F>> {
-        match row.table {
-            DeclaredTable::Subscribers
-            | DeclaredTable::LivelinessSubscribers
-            | DeclaredTable::Tokens
-            | DeclaredTable::Queryables => Some(TakenRow::of_listener(
-                self.subscribers_mut()
-                    .release(SubscriberHandle::from_bits(row.row)?)?
-                    .into_callback(),
-            )),
-            DeclaredTable::Keyexprs | DeclaredTable::Interests => None,
-        }
+        row.table.listener()?;
+        Some(TakenRow::of_listener(
+            self.subscribers_mut()
+                .release(SubscriberHandle::from_bits(row.row)?)?
+                .into_callback(),
+        ))
     }
 
     /// Let go of the entity whose row lies over `at`, undeclared while a call of it ran with no
@@ -6265,7 +6229,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         const {
             assert!(row_may_lie_in::<F::Matching, P>(), "a callback whose calls read its row in place, on another thread, needs its row out of every &mut of the tables: in the arena, on the lent policy");
         }
-        self.kept_matching()?.get(handle)?.callback.begin()
+        self.kept_matching_listener(handle)?.callback.begin()
     }
 
     /// Let go of the matching listener `handle` named, undeclared while a call of it ran, once that call
@@ -6345,6 +6309,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.keyexprs.lend_ref(self.keyexprs_lend())
     }
 
+    /// The key expression declaration `handle` names, read in one call ([`SlotMap::get_in`]).
+    pub fn keyexpr(&self, handle: KeyexprHandle) -> Option<&KeyexprRow<P::Key, P::KeyLen>> {
+        self.keyexprs.get_in(self.keyexprs_lend(), handle)
+    }
+
     /// The key expression declarations, to change.
     fn keyexprs_mut(&mut self) -> KeyexprsMut<'_, P> {
         let lend = self.keyexprs_lend();
@@ -6370,6 +6339,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// The subscribers.
     pub fn subscribers(&self) -> SubscribersRef<'_, F, P> {
         self.subscribers.lend_ref(self.subscribers_lend())
+    }
+
+    /// The row of the one table of entities `handle` names, read in one call
+    /// ([`SlotMap::get_in`]).
+    pub fn subscriber(&self, handle: SubscriberHandle) -> Option<&Subscriber<F, P>> {
+        self.subscribers.get_in(self.subscribers_lend(), handle)
     }
 
     /// The subscribers, to change.
@@ -6520,6 +6495,45 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 .lend(lend),
         )
     }
+
+    /// The write filter `handle` names, where the tables keep them, read in one call
+    /// ([`SlotMap::get_in`]).
+    pub fn kept_write_filter(&self, handle: WriteFilterHandle) -> Option<&WriteFilterRow<P::Key>> {
+        self.write_filters_table()?
+            .get_in(self.write_filters_lend(), handle)
+    }
+
+    /// The write filter `handle` names, to change, where the tables keep them
+    /// ([`SlotMap::get_mut_in`]).
+    fn kept_write_filter_mut(
+        &mut self,
+        handle: WriteFilterHandle,
+    ) -> Option<&mut WriteFilterRow<P::Key>> {
+        let lend = self.write_filters_lend();
+        <F::FilterPresence as Presence>::get_mut::<WriteFilters<P>>(&mut self.write_filters)?
+            .get_mut_in(lend, handle)
+    }
+
+    /// The matching listener `handle` names, where the tables keep them, read in one call
+    /// ([`SlotMap::get_in`]).
+    pub fn kept_matching_listener(&self, handle: MatchingListenerHandle) -> Option<&Matching<F>> {
+        self.matching_table()?.get_in(self.matching_lend(), handle)
+    }
+
+    /// The pending get `handle` names, where the tables keep them, read in one call
+    /// ([`SlotMap::get_in`]).
+    pub fn kept_pending_get(&self, handle: PendingGetHandle) -> Option<&PendingGet<F, P>> {
+        self.pending_gets_table()?
+            .get_in(self.pending_gets_lend(), handle)
+    }
+
+    /// The pending get `handle` names, to change, where the tables keep them
+    /// ([`SlotMap::get_mut_in`]).
+    fn kept_pending_get_mut(&mut self, handle: PendingGetHandle) -> Option<&mut PendingGet<F, P>> {
+        let lend = self.pending_gets_lend();
+        <F::GetPresence as Presence>::get_mut::<PendingGets<F, P>>(&mut self.pending_gets)?
+            .get_mut_in(lend, handle)
+    }
 }
 
 impl<F: RowCallbacks<FilterPresence = Present>, P: Storage> SessionTables<F, P> {
@@ -6529,10 +6543,20 @@ impl<F: RowCallbacks<FilterPresence = Present>, P: Storage> SessionTables<F, P> 
         self.write_filters.lend_ref(lend)
     }
 
+    /// The write filter `handle` names, read in one call ([`SlotMap::get_in`]).
+    pub fn write_filter(&self, handle: WriteFilterHandle) -> Option<&WriteFilterRow<P::Key>> {
+        self.write_filters.get_in(self.write_filters_lend(), handle)
+    }
+
     /// The matching listeners, on tables whose callbacks keep write filters.
     pub fn matching_listeners(&self) -> MatchingListenersRef<'_, F> {
         let lend = self.matching_lend();
         self.matching.lend_ref(lend)
+    }
+
+    /// The matching listener `handle` names, read in one call ([`SlotMap::get_in`]).
+    pub fn matching_listener(&self, handle: MatchingListenerHandle) -> Option<&Matching<F>> {
+        self.matching.get_in(self.matching_lend(), handle)
     }
 }
 

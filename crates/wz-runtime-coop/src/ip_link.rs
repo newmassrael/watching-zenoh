@@ -521,6 +521,11 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
         self.0.keep();
     }
 
+    #[cfg(feature = "transport-lowlatency")]
+    fn lean_framing(&self) {
+        self.0.lean_framing();
+    }
+
     fn lends_until_next_receive(&self) -> bool {
         self.0.lends_until_next_receive()
     }
@@ -531,5 +536,10 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
 
     fn room_wait(&self) -> Option<WaitOn> {
         self.0.room_wait()
+    }
+
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    fn step_due_ms(&self) -> Option<u64> {
+        self.0.step_due_ms()
     }
 }

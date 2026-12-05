@@ -307,6 +307,14 @@ impl RetryPeriod {
     }
 }
 
+/// The wait after `delay_ms` under a schedule whose factor is the `f64` of the bits `factor_bits`
+/// and whose longest wait is `period_max_ms` (`0` for none): [`RetryPeriod::next_ms`]'s growth,
+/// for a holder that keeps its wait apart from its policy (`crate::link_life::PaceRule`).
+#[cfg(feature = "retry-schedule")]
+pub(crate) const fn grown_within(delay_ms: u64, factor_bits: u64, period_max_ms: u64) -> u64 {
+    clamp_to_ceiling(grown_ms_by_bits(delay_ms, factor_bits), period_max_ms)
+}
+
 /// `grown` clamped to `period_max_ms`, where `0` is no ceiling: upstream's `> 0` guard
 /// (`connection_retry.rs:101`). One expression for the schedule a period runs and the one a build
 /// fixes ([`fixed_waits`]).
