@@ -258,6 +258,11 @@ advanced = ["advanced-cache", "wz-capi-port/ext-listeners", "wz-capi-port/column
 # carry multicast (`wz_runtime_posix::scouting`), which needs no `std`, so a host library without
 # it scouts as one with it does.
 scout = ["scout-datagram", "dep:wz-runtime-posix"]
+# A scout that asks again, as zenoh's does (`scout::survey`): a Scout each window, the windows
+# doubling, each Hello handed over as it arrives, for the caller's whole budget. zenoh-pico's scout
+# asks once and hands its Hellos over after the window, so its ABI leaves this off. It sleeps the
+# calling thread between windows, which takes `std`.
+scout-survey = ["scout", "std"]
 # A host window's socket joined to the scouting group beside its ask sockets
 # (`wz-runtime-posix`'s `scout-group-socket`), which zenoh-pico's scout does not open. Weak: a
 # build that does not scout on a host has no window to add it to.

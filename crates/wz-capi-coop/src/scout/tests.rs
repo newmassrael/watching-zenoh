@@ -660,3 +660,76 @@ fn the_window_reads_into_the_buffer_its_caller_lends() {
     .expect("CONTROL: a buffer of the batch reads the whole Hello");
     assert_eq!(read(whole).0.zid[0], 0x55);
 }
+
+/// A survey asks again at the start of each window and lends each Hello of a role it asked for as
+/// the window takes it: a budget past the first period is two windows and two Scouts, the peer that
+/// answers both is lent twice, the first time inside the first window, and the client the survey
+/// did not ask for never. Turned red by a survey that asked once, held its Hellos to a window's
+/// end, lent a role it was not asked for, or returned before its budget.
+#[cfg(feature = "scout-survey")]
+#[test]
+fn a_survey_asks_each_window_and_lends_each_hello_as_it_arrives() {
+    let responder = Responder::start(vec![
+        hello_datagram(1, &[0x22; 4], &["tcp/10.0.0.2:7447"]),
+        hello_datagram(2, &[0x33; 4], &["tcp/10.0.0.3:7447"]),
+    ]);
+    let members = ScoutMembers::asking([asking(responder.at)]);
+    let budget_ms = SCOUT_INITIAL_PERIOD_MS + 300;
+    let mut lent = Vec::new();
+    let mut buffer = vec![0u8; 65_507];
+    let before = PosixClock.now_us();
+    survey_over(
+        &mut HostIo {
+            members,
+            clock: &PosixClock,
+        },
+        ask(responder.at, None, budget_ms),
+        &mut buffer,
+        |hello| lent.push((hello.zid[0], PosixClock.now_us())),
+    );
+    let after = PosixClock.now_us();
+
+    assert_eq!(responder.scouts(), 2, "a Scout at the start of each window");
+    assert_eq!(
+        lent.iter().map(|(zid, _)| *zid).collect::<Vec<_>>(),
+        [0x22, 0x22],
+        "the peer once for each Scout, the client never"
+    );
+    assert!(
+        lent[0].1 - before < SCOUT_INITIAL_PERIOD_MS * 1_000,
+        "the first Hello is lent inside the first window, {} us in",
+        lent[0].1 - before
+    );
+    assert!(
+        ran_to_its_deadline(before, after, budget_ms),
+        "a survey runs to its budget, ended within {} us",
+        after - before
+    );
+}
+
+/// A survey with no socket to ask on finds nobody and still returns only once its budget has
+/// passed, as zenoh-c's `z_scout` sleeps its timeout whatever its scout finds. Turned red by a
+/// survey that returned when it had no socket.
+#[cfg(feature = "scout-survey")]
+#[test]
+fn a_survey_with_no_socket_waits_out_its_budget() {
+    let mut lent = 0usize;
+    let before = PosixClock.now_us();
+    survey_over(
+        &mut HostIo {
+            members: ScoutMembers::<PosixUdpSocket>::asking([]),
+            clock: &PosixClock,
+        },
+        ask(SocketAddr::from((Ipv4Addr::LOCALHOST, 9)), None, 150),
+        &mut [0u8; 64],
+        |_| lent += 1,
+    );
+    let after = PosixClock.now_us();
+
+    assert_eq!(lent, 0);
+    assert!(
+        ran_to_its_deadline(before, after, 150),
+        "ended within {} us",
+        after - before
+    );
+}
