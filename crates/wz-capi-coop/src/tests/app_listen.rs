@@ -656,6 +656,51 @@ mod under_way {
         transport.release_drive(word);
     }
 
+    /// A group's session is read where its join placed it: the join writes the session in the
+    /// group's place before the program reports the group joined, its receive half there; the
+    /// session the report opens is that one, at the same address, and its first step sends its
+    /// JOIN; a join again after the group was lost writes its session in the same place. The
+    /// CONTROL is the session before the report, written and not opened. Turned red by a join that
+    /// builds a value it moves into the place (`Core::join_group` handing the row's column a seed
+    /// the seat builds the session of), which leaves the place empty until the report.
+    #[cfg(feature = "group")]
+    #[test]
+    fn a_groups_session_is_read_where_its_join_placed_it() {
+        let group_at = crate::tests::group_stack::GROUP;
+        let sim = Sim::new(SEED);
+        let (transport, asked, word) = bound_transport();
+        let engine = open_joining(&sim, &transport, OpenPersistence::default(), Vec::new());
+        let group = asked.port(group_at);
+        let (placed, opened) = engine
+            .group_session_at(0)
+            .expect("the join wrote its session in the group's place");
+        assert!(!opened, "CONTROL: a join under way is not opened");
+        transport.event(group, ProgramEvent::Connected).unwrap();
+        assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+        assert!(asked.sent_on(group), "the join's first JOIN");
+        assert_eq!(
+            engine.group_session_at(0),
+            Some((placed, true)),
+            "the session opened where the join wrote it"
+        );
+        transport.event(group, ProgramEvent::Closed).unwrap();
+        for _ in 0..4 {
+            assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+            if asked.opens(group_at) > 1 {
+                break;
+            }
+            sim.advance_ms(1_000);
+        }
+        assert_eq!(asked.opens(group_at), 2, "the lost group is joined again");
+        assert_eq!(
+            engine.group_session_at(0),
+            Some((placed, false)),
+            "the join again wrote its session in the same place"
+        );
+        drop(engine);
+        transport.release_drive(word);
+    }
+
     /// A group whose first join the program reports failed after the open returned is joined
     /// again at the pace of the open's persistence (`OpenPersistence::listen`), as a port
     /// refused after the open is listened on again: not before the first wait, again after it,

@@ -2282,7 +2282,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> ReadColumn<L, C> {
         Some(unsafe { ManuallyDrop::take(&mut (*self.held.as_mut_ptr()).group) })
     }
 
-    /// Where a join of the group writes its handles (`GroupFace::join`): their place, the flag
+    /// Where a join of the group writes its handles (`Core::join_group`): their place, the flag
     /// that says they are written, and `row_due`, the word of the row the group's session holds its
     /// due in.
     #[cfg(feature = "group")]
@@ -2404,7 +2404,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> LinkRx<L, C> {
     }
 
     /// Where a join of the group whose place is `face`'s row is given the row
-    /// (`group::GroupFace::join`): the row's group column and its due word, lent by the holder of
+    /// (`Core::join_group`): the row's group column and its due word, lent by the holder of
     /// the row's read slot, under the session's lock, as the join's handles are the group's face's
     /// too.
     #[cfg(feature = "group")]

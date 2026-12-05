@@ -593,7 +593,7 @@ fn a_member_whose_group_link_is_lost_joins_the_group_again() {
 /// it is opened from that plan: once the open returns the config keeps no copy of the text and the
 /// row's plan holds it as written, a member joined again is joined by the stack with the
 /// endpoint as written (the stack refuses any other), and its member's link is reported by that
-/// endpoint. Turned red by a join again that reads the config's text (`Core::group_joining`
+/// endpoint. Turned red by a join again that reads the config's text (`Core::join_group`
 /// asking `TransportState::plan_group` again: the text is gone and the join is refused), by an
 /// open that keeps the config's copy beside the plan, or by a report read from another copy.
 #[test]
@@ -1503,7 +1503,7 @@ fn a_group_told_zenohs_declarations_is_told_no_retraction() {
 
 /// Every join of a group waits with the session's one pace, which the open made, and holds a count
 /// of it rather than a pace of its own. Turned red by a join that makes its own pace
-/// (`Core::group_joining`).
+/// (`Core::join_group`).
 #[test]
 fn a_join_waits_with_the_sessions_one_pace() {
     let network = Arc::new(Network::default());

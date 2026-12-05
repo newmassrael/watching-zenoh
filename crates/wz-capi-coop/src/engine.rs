@@ -249,7 +249,7 @@ use cache_ring::CacheRing;
 #[cfg(feature = "group")]
 mod group;
 #[cfg(feature = "group")]
-use group::{GroupFace, GroupJoining, GroupPut};
+use group::{GroupFace, GroupPut};
 
 mod deliveries;
 use deliveries::Deliveries;
@@ -2206,7 +2206,7 @@ pub(crate) mod seams {
     }
 
     /// The session read the stack's answer that it joined the group in config row `row`, and
-    /// has built nothing on the join yet (`Core::group_joining`).
+    /// has built nothing on the join yet (`Core::join_group`).
     pub(crate) fn group_join_answered(row: usize) {
         GROUP_JOIN_ANSWERED.with(|held| {
             if let Some(hook) = held.borrow_mut().as_mut() {
@@ -8050,136 +8050,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         if let Some(on) = group.room() {
             self.engine.rooms.hold(at, on);
         }
-    }
-
-    /// What the group the config states in row `row` is joined with as the face `face` names,
-    /// whose tables the registry holds at its place: the stack joins the group, and the
-    /// parameters, the waits and the session's places its session runs with, read off the
-    /// config's one copy of the group. [`OpenError::Group`] when the stack joins no such group,
-    /// naming it by its row.
-    #[cfg(feature = "group")]
-    fn group_joining(
-        &mut self,
-        face: HeldFace,
-        row: usize,
-    ) -> Result<GroupJoining<SinkOf<L>, C, GroupOf<L>>, OpenError> {
-        // The group's row of the session's table of groups, made at the open for each group the
-        // config states up to the build's task cells, which a join of the group again finds as the
-        // join before left it; and the config's one copy of the group, which no join copies.
-        // The plan the group's joins are opened from, read once at the open (`Self::plan_group`),
-        // so no join reads the endpoint's text again.
-        let (Some(slot), Some(join), Some(plan)) = (
-            self.engine.groups.slot(row),
-            self.engine.config.groups.get(row),
-            self.engine.groups.plan(row),
-        ) else {
-            return Err(OpenError::NoTask(SpawnRefusal::NoTaskCell));
-        };
-        let halves =
-            self.engine.transport.open_group(plan).map_err(|why| {
-                OpenError::Group(EndpointRefusal::new(EndpointAt::Group(row), why))
-            })?;
-        #[cfg(all(test, feature = "std"))]
-        seams::group_join_answered(row);
-        let params = join.profile.params(
-            self.engine.config.whatami,
-            self.engine.transport.wire_zid,
-            self.engine.config.tx_queue,
-            self.engine.config.link_rx,
-            self.engine.policy,
-            *resolve_limits(&self.engine.config),
-        );
-        // The width the group's Join states and the origin its conduits start at, where its
-        // endpoint states them apart from the session's (`link-settings`).
-        #[cfg(feature = "link-settings")]
-        let stated = plan.stated();
-        #[cfg(feature = "link-settings")]
-        let params = wz_session_core::multicast_params::MulticastParams {
-            seq_num_res: stated
-                .and_then(|stated| stated.sn_resolution)
-                .map_or(params.seq_num_res, |width| width as u8),
-            ..params
-        };
-        // A member's query is held, and answered, under the group's own generation, as a link's
-        // is under its; each join of the group is a generation of its own.
-        #[cfg(feature = "queryable")]
-        let generation = self.session.plane.next_generation();
-        // A message the session puts on the group waits for room by running the session's tasks,
-        // the group's among them, on the session's clock; where the read steps the group's session
-        // itself, by the group's own write of its stage, on the same clock: the session's one pace.
-        let at: NonNull<dyn group::Pace> = NonNull::from(&self.engine.group_pace);
-        // SAFETY: the pace lies in the session's state, which does not move while the engine
-        // stands, and every join, seat and driver that holds the handle is let go of before it
-        // (`EngineHalf::group_pace`).
-        let pace = unsafe { PlacedRef::of_place(at) };
-        Ok(GroupJoining {
-            face,
-            declarations: join.declarations,
-            #[cfg(feature = "connectivity")]
-            label: group::GroupLabel::of(plan.locator().endpoint(), join.is_shm, row),
-            row,
-            transport: halves.transport,
-            receive: halves.receive,
-            slot,
-            params,
-            limits: *resolve_limits(&self.engine.config),
-            pace,
-            #[cfg(feature = "queryable")]
-            generation,
-            #[cfg(feature = "link-settings")]
-            initial_sn: stated.and_then(|stated| stated.initial_sn),
-        })
-    }
-
-    /// Join the group the config states in row `row` as the face `face` names, whose
-    /// tables the registry holds at its place, where the read steps the group's session itself:
-    /// the stack joins the group, and the join's session, with a fresh dispatcher, and its send
-    /// part are given the row's pump `column`, lent by the holder of the row's read slot, which
-    /// builds the session where it lies once the stack said whether it joined
-    /// (`group::GroupPump::seat`). Its first step is the read's, which tells a link that did not
-    /// open (`CoopEngine::first_group_steps`). [`OpenError::Group`] when the stack joins no such
-    /// group.
-    #[cfg(feature = "group")]
-    fn join_group(
-        &mut self,
-        face: HeldFace,
-        row: usize,
-        column: &mut group::GroupColumn<'_, SinkOf<L>, C, GroupOf<L>>,
-    ) -> Result<GroupFace<SinkOf<L>, C, GroupOf<L>>, OpenError> {
-        #[cfg(all(
-            test,
-            feature = "std",
-            feature = "app-transport",
-            not(feature = "threads")
-        ))]
-        let first = !column.written();
-        let joining = self.group_joining(face, row)?;
-        // SAFETY: the plane is read by the group's session in its row of the read slots' table,
-        // which the session's close leaves (`CoopEngine::leave_group_rows`), a read that holds the
-        // row leaves once it finds the session closed, and the engine's drop leaves first
-        // (`DirectFace::let_go_owned`), before the session's state, which owns the plane, is
-        // dropped.
-        #[cfg(feature = "queryable")]
-        let plane = unsafe { self.session.plane.share() };
-        let joined = GroupFace::join(
-            joining,
-            #[cfg(feature = "queryable")]
-            plane,
-            column,
-            self.engine.local.runtime(),
-            &self.engine.session_time,
-        )
-        .ok_or(OpenError::HeapRefused)?;
-        #[cfg(all(
-            test,
-            feature = "std",
-            feature = "app-transport",
-            not(feature = "threads")
-        ))]
-        if first {
-            self.engine.group_places_made += 1;
-        }
-        Ok(joined)
     }
 
     /// The face of the least id past `after` (any, for none) whose link is up and that `reach`
