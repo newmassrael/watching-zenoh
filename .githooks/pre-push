@@ -11,14 +11,12 @@
 # (gate 0p refuses any other push to main), and the ordinary push keeps only
 # the checks that refuse often; hosted CI judges the rest.
 #
-# Default: gates 0p (one writer), 0/0b/0b2/0c (publication), 1 (schema and tool
-# pin), 2 (SSOT), 2b (claim-scoped proof audit), 2c (previous hosted verdict,
-# no waiting), 2f (upstream citation form, about 11s), 2c2 (doc-link lane C0d,
-# about 5s) and 2c3 (item 898: the count guards the push reaches, judged from
-# the measurement cache and never built, about 2s: a cached count that
-# disagrees with its declared number REFUSES the push, a guard with no
-# measurement here is printed as DEFERRED and passes). Everything after the
-# policy boundary is an OPTIONAL extended local sweep. Hosted run-ci lanes
+# Default: gates 0q (the queue's refs), 0p (one writer), 0/0b/0b2/0c
+# (publication), 1 (schema and tool pin), 1b (no pending ABI record on main)
+# and 2 (SSOT): owner decision 2026-12-05, local verification and a landing
+# each within five minutes and every other check on hosted CI. Everything
+# after the policy boundary, including the former default gates 2b, 2c, 2f,
+# 2c2 and 2c3, is an OPTIONAL extended local sweep. Hosted run-ci lanes
 # continue to own static analysis, tests, docs, formatting and build matrices;
 # `hook_default_region_gate.py` holds which checks sit above the boundary and
 # which are deferred, with the reason.
@@ -439,6 +437,31 @@ elif git rev-parse --verify --quiet origin/main >/dev/null; then
     diff_base="origin/main"
 fi
 
+# ─── local sweep policy — owner decisions, 2026-09-23, 2026-10-27, 2026-12-05 ─
+# This boundary is AFTER the publication gates (0q, 0, 0b, 0b2, 0c), main's one
+# writer (0p), the schema and tool pin (1), the ABI filing (1b) and the SSOT (2),
+# and BEFORE everything else. Owner decision 2026-12-05: local verification and a
+# landing each finish within five minutes, and every other check is judged by
+# hosted CI on each push to main, a red there paid as a round of its own. The
+# checks that had stayed here because they refused often (2b, 2c, 2f, 2c2, 2c3)
+# moved below the boundary with that decision. Exact opt-in only. Gate 2
+# records its refusal (item 742); it is settled here, before the exit 0 below
+# could let one through.
+_prepush_settle
+if [[ "${WZ_PREPUSH_EXTENDED:-0}" != "1" ]]; then
+    echo "pre-push: mandatory publication, pin and SSOT checks passed."
+    echo "pre-push: DEFERRED to hosted CI: every run-ci lane, the static gates,"
+    echo "          the citation form, doc links, count guards, the previous run's"
+    echo "          verdict, feature tests, formatting and workspace builds."
+    echo "pre-push: optional local sweep: WZ_PREPUSH_EXTENDED=1 bash scripts/land.sh"
+    exit 0
+fi
+echo "pre-push: extended local sweep explicitly requested; this may take many minutes."
+
+# The checks below until gate 2c2x ran on every push until the owner decision of
+# 2026-12-05 (see the policy boundary above); hosted CI runs each of them on every
+# push to main (Layers A4, Z, C0, C0d and the count-guard lanes), and gate 2c is
+# the reading of that run, which a red no longer holds a push back for.
 # ─── gate 2b — cross-impl proof audit, WHEN A CLAIM MOVED (R311y764) ─
 # grades: worktree
 # The narrowest gate in this file, and it exists because of a measured
@@ -704,21 +727,6 @@ else
     echo "pre-push: [gate 2c3] count guards NOT checked: no diff base (no origin/main)"
 fi
 
-# ─── local sweep policy — owner decisions, 2026-09-23 and 2026-10-27 ─
-# This boundary is AFTER every mandatory integrity/publication check, the
-# checks that refuse often (2b, 2c, 2f, 2c2, 2c3), and BEFORE everything else.
-# Exact opt-in only. The gates above recorded their refusals (item 742); they
-# are settled here, before the exit 0 below could let one through.
-_prepush_settle
-if [[ "${WZ_PREPUSH_EXTENDED:-0}" != "1" ]]; then
-    echo "pre-push: mandatory publication, pin and SSOT checks passed."
-    echo "pre-push: DEFERRED to hosted CI: corpus static gates, feature tests,"
-    echo "          formatting, changed-crate tests/docs, count-guard verdicts,"
-    echo "          Layer U and workspace builds."
-    echo "pre-push: optional local sweep: WZ_PREPUSH_EXTENDED=1 bash scripts/land.sh"
-    exit 0
-fi
-echo "pre-push: extended local sweep explicitly requested; this may take many minutes."
 
 # ─── gate 2c2x — the checks moved off the ordinary push (2026-10-27) ─
 # grades: worktree

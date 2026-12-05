@@ -63,6 +63,16 @@ the move. The same decision added the row that serialises pushes to main: today
 main has one writer, the landing queue's integrator, whose clone is marked
 `wz.land-integrator`, and `scripts/land.sh` submits to that queue.
 
+## 2026-12-05: only the publication, pin and SSOT gates
+
+The owner's 2026-12-05 decision bounds local verification and a landing to five
+minutes each and gives every other check to hosted CI, run on each push to main,
+a red there paid as a round of its own. The citation form, the doc-link lane C0d,
+the cached count guards, the claim-scoped cross-impl audit and the previous run's
+verdict moved below the boundary and are DEFERRED rows; the required rows left are
+the home-path range of the pushed commits and main's one writer. The count gate's
+build-free modes stay held (`FORBIDDEN_UNLESS`) for the day a row brings it back.
+
 ## What this does NOT claim
 
 That the listed checks are sufficient. They are the ones with a measured cost
@@ -127,32 +137,6 @@ REQUIRED: tuple[Required, ...] = (
         judges=True,
     ),
     Required(
-        ("scripts/wz-verify.sh", "upstream_citation_anchor_gate"),
-        "1.7 through scripts/wz-verify.sh (the script it replaced took 10.7)",
-        "root-less citation ratchet: a README paragraph naming two upstream "
-        "source lines without a root raised it by one and hosted Layer C0 "
-        "went red, for a gate the hook named only below the boundary",
-    ),
-    Required(
-        ("scripts/run-ci.sh", "--layer C0d"),
-        "4.8",
-        "the doc-link dependent expansion, including the check that no macro "
-        "emits a doc link into another workspace crate; a macro in "
-        "wz-capi-dissect made it red on hosted CI after a green hook",
-    ),
-    Required(
-        ("scripts/lib/guarded_count_gate.py", "--cached-only"),
-        "2.0 (the selection-only report it replaced: 2.0; parsing 491 guards dominates)",
-        "the count guards this push reaches, judged from the per-clone cache "
-        "and NEVER built: a cached number that disagrees with the declared one "
-        "refuses the push (a known wrong number, free to detect); a guard with "
-        "no measurement for this tree is printed as DEFERRED and passes, "
-        "because measuring it builds one cargo target per guard (473s cold) and "
-        "hosted CI judges it. A count moved without its number reddened hosted "
-        "runs repeatedly",
-        judges=True,
-    ),
-    Required(
         ("wz.land-integrator",),
         "0.0 (one git config read)",
         "owner decision 2026-10-27: a push to main raced another session's "
@@ -172,7 +156,21 @@ _SELDOM = (
     "sweep (gate 2c2x) runs it locally"
 )
 
+#: The reason shared by the rows the owner's 2026-12-05 decision moved off the
+#: ordinary push, which had stayed on it because they refused often.
+_HOSTED = (
+    "owner decision 2026-12-05: local verification and a landing each finish "
+    "within five minutes, and every check but the publication, pin and SSOT "
+    "gates is judged by hosted CI on each push to main, a red there paid as a "
+    "round of its own; the hook's extended sweep still runs it locally"
+)
+
 DEFERRED: tuple[Deferred, ...] = (
+    Deferred("scripts/wz-verify.sh upstream_citation_anchor_gate", _HOSTED),
+    Deferred("scripts/run-ci.sh --layer C0d", _HOSTED),
+    Deferred("scripts/lib/guarded_count_gate.py", _HOSTED),
+    Deferred("scripts/audit-crossimpl-proof.sh", _HOSTED),
+    Deferred("scripts/lib/previous-run-gate.sh", _HOSTED),
     Deferred("scripts/wz-verify.sh store_reason_citation_gate", _SELDOM),
     Deferred("scripts/lib/prose_feature_gate.py", _SELDOM),
     Deferred("scripts/run-ci.sh --layer C0e", _SELDOM),
@@ -382,8 +380,9 @@ def _every_required() -> list[str]:
         elif r.needles[0].endswith(".py") and len(r.needles) == 2:
             cmds.append(f"python3 {r.needles[0]} --range x {r.needles[1]}")
         elif "/" not in r.needles[0]:
-            # a sourced shell function, called the way the hook calls it
-            cmds.append(f"if ! {r.needles[0]} 'pre-push' \"$range\"; then")
+            # a sourced shell function, called with the hook's arguments; no `; then`,
+            # so the echo row's message holding it chains nothing
+            cmds.append(f"{r.needles[0]} 'pre-push' \"$range\"")
         else:
             cmds.append(f"python3 {r.needles[0]}")
     return cmds
@@ -437,24 +436,21 @@ def selftest() -> int:
             "without `--count-only`",
         ),
         (
-            "the selection-only spelling no longer stands in for the cached verdict",
+            "the count gate in its build-free spelling is deferred all the same",
             _fixture_hook(
                 [
-                    *[c for c in every if "--cached-only" not in c],
-                    "python3 scripts/lib/guarded_count_gate.py --range a..b --count-only",
+                    *every,
+                    "python3 scripts/lib/guarded_count_gate.py --range a..b --cached-only",
                 ],
                 [],
             ),
             1,
-            "not in the hook at all",
+            "records it as deferred",
         ),
         (
-            "the cached verdict spelled without the build-free flag but with --range only",
+            "the count gate spelled without a build-free flag but with --range only",
             _fixture_hook(
-                [
-                    *[c for c in every if "--cached-only" not in c],
-                    "python3 scripts/lib/guarded_count_gate.py --range a..b",
-                ],
+                [*every, "python3 scripts/lib/guarded_count_gate.py --range a..b"],
                 [],
             ),
             1,
@@ -496,12 +492,11 @@ def selftest() -> int:
             "without `--count-only` or `--cached-only`",
         ),
         (
-            "the cached verdict with its exit status discarded, the old report shape",
+            "a judging row with its exit status discarded, the old report shape",
             _fixture_hook(
                 [
-                    *[c for c in every if "--cached-only" not in c],
-                    "python3 scripts/lib/guarded_count_gate.py --range a..b "
-                    "--cached-only || true",
+                    *[c for c in every if "wz_home_path_range" not in c],
+                    "if ! wz_home_path_range 'pre-push' \"$range\" || true; then",
                 ],
                 [],
             ),
@@ -539,9 +534,9 @@ def selftest() -> int:
         "(also with a command wrapped by a backslash); a row only below the "
         "boundary, absent, or only in a comment is red and the first is named "
         "as the extended-only shape; no boundary and two boundaries are red; "
-        "the count gate without --count-only/--cached-only, the cached verdict "
-        "with its exit status discarded, the selection-only spelling standing in "
-        "for the verdict, and a deferred check in the ordinary region are red; "
+        "the count gate without --count-only/--cached-only, a judging row with "
+        "its exit status discarded, and a deferred check in the ordinary region, "
+        "the count gate's build-free spelling among them, are red; "
         "an echo naming a command neither satisfies nor trips a row"
     )
     return 0
