@@ -1,0 +1,322 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The rate and size limits of a session's traffic policy (`CoopConfig::traffic_policy`): a
+//! rate limit admits one message of the keys it governs per interval on each face, its last
+//! admitted instant the face's own, as upstream makes a downsampler for each transport
+//! (`zenoh/src/net/routing/interceptor/downsampling.rs` @
+//! `Box::new(DownsamplingInterceptor::new(`); a size limit refuses a message whose payload is
+//! above it and passes one at it, in either direction
+//! (`zenoh/src/net/routing/interceptor/low_pass.rs` @ `impl InterceptorTrait for LowPassFilterInterceptor {`).
+//!
+//! The links are the world's streams (`tests::sim`): a listener and the clients that dial it,
+//! under each seed of its list.
+
+#![cfg(all(feature = "listen", feature = "connectivity"))]
+
+use std::net::{IpAddr, Ipv4Addr};
+use std::sync::{Arc, Mutex};
+
+use wz_capi_port::WireKey;
+use wz_router_core::interceptor::{InterceptorConfig, InterceptorFlow};
+use wz_session_core::locality::Locality;
+use wz_session_core::publish_options::PublishOptions;
+
+use super::sim::{each_seed, HandedSession, Sim};
+use super::transport_mode::{hear, listener};
+use super::{client_config, config_zid};
+use crate::CoopConfig;
+
+/// What a subscriber heard: each sample's key and payload.
+type Heard = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
+
+/// A client on host `10.0.0.host` whose zid is made of `byte`, stating `policy`, dialling
+/// `endpoint`, handed to the world once `listener` holds `faces` faces.
+fn client(
+    sim: &Sim,
+    listener: &HandedSession,
+    endpoint: &str,
+    (byte, host): (u8, u8),
+    policy: Option<InterceptorConfig>,
+    faces: usize,
+) -> HandedSession {
+    let client = sim.hand(sim.open_ip_on(
+        IpAddr::V4(Ipv4Addr::new(10, 0, 0, host)),
+        CoopConfig {
+            endpoints: vec![endpoint.to_owned()],
+            zid: config_zid(byte),
+            traffic_policy: policy,
+            ..client_config()
+        },
+    ));
+    sim.turns_until("the listener to hold the client's face", || {
+        listener.faces_up() == faces
+    });
+    client
+}
+
+/// Put `payload` on `key` from `session` to its links.
+fn put(session: &HandedSession, key: &str, payload: &[u8]) {
+    let remote = PublishOptions::put().with_locality(Locality::Remote);
+    session
+        .publish_on_wire_all(key, &WireKey::literal(), payload, &remote)
+        .expect("a put the links carry");
+}
+
+/// The payloads `heard` holds on `key`, in the order heard.
+fn payloads_on(heard: &Heard, key: &str) -> Vec<Vec<u8>> {
+    heard
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(at, _)| at == key)
+        .map(|(_, payload)| payload.clone())
+        .collect()
+}
+
+/// Whether `heard` holds a sample on `key`.
+fn has_heard(heard: &Heard, key: &str) -> bool {
+    heard.lock().unwrap().iter().any(|(at, _)| at == key)
+}
+
+#[cfg(feature = "access-downsampling")]
+mod rate {
+    use super::*;
+    use core::time::Duration;
+    use wz_router_core::interceptor_rules::downsampling::{DownsamplingMessage, DownsamplingRule};
+    use wz_session_core::link::InterceptorLink;
+
+    /// A policy that admits one put an hour on each key under `lab/rate/`, in the direction
+    /// `flow`, on a face whose link speaks one of `link_protocols` (any, for none): no turn of
+    /// the world reaches the hour, so every put after the first is inside the interval.
+    fn one_put_an_hour(
+        flow: InterceptorFlow,
+        link_protocols: Vec<InterceptorLink>,
+    ) -> InterceptorConfig {
+        InterceptorConfig::default().with_downsampling(vec![DownsamplingRule {
+            key_exprs: vec!["lab/rate/**".to_owned()],
+            min_interval: Duration::from_secs(3600),
+            messages: vec![DownsamplingMessage::Put],
+            flows: vec![flow],
+            link_protocols,
+            interfaces: Vec::new(),
+        }])
+    }
+
+    /// The payloads each of two clients hears on `lab/rate/a` of three puts a listener stating
+    /// `policy` sends there, once both heard the put after them, which each link carries after
+    /// the three, in its order.
+    fn heard_of_a_listener_under(
+        seed: u64,
+        policy: Option<InterceptorConfig>,
+    ) -> [Vec<Vec<u8>>; 2] {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = listener(
+            &sim,
+            CoopConfig {
+                traffic_policy: policy,
+                ..client_config()
+            },
+        );
+        let first = client(&sim, &listener, &endpoint, (0xc1, 3), None, 1);
+        let second = client(&sim, &listener, &endpoint, (0xc2, 4), None, 2);
+        let heard = [hear(&first, "lab/**"), hear(&second, "lab/**")];
+        // The listener learns of each client's subscriber over its link: it puts until both hear.
+        sim.turns_until("both clients to hear the listener", || {
+            put(&listener, "lab/open/ready", b"r");
+            heard.iter().all(|heard| has_heard(heard, "lab/open/ready"))
+        });
+        for payload in [b"1", b"2", b"3"] {
+            put(&listener, "lab/rate/a", payload);
+        }
+        put(&listener, "lab/open/end", b"e");
+        sim.turns_until("both clients to hear the put after the three", || {
+            heard.iter().all(|heard| has_heard(heard, "lab/open/end"))
+        });
+        heard.map(|heard| payloads_on(&heard, "lab/rate/a"))
+    }
+
+    /// Three puts inside one interval of an egress rate limit reach each of two faces once: the
+    /// first, each face's link keeping its own instant. The CONTROL is the same puts from a
+    /// listener that states no policy, which both clients hear three times. Turned red by a
+    /// limit whose instant the session's links share (a chain built once for the session rather
+    /// than in each link's gate, `egress::gate`), under which the second face hears none, or by
+    /// a gate that leaves the rate limits out.
+    #[test]
+    fn two_faces_under_one_rate_limit_are_each_limited_on_their_own_on_the_way_out() {
+        each_seed(|seed| {
+            let all: Vec<Vec<u8>> = vec![b"1".to_vec(), b"2".to_vec(), b"3".to_vec()];
+            assert_eq!(
+                heard_of_a_listener_under(seed, None),
+                [all.clone(), all],
+                "CONTROL: no policy"
+            );
+            let first = vec![b"1".to_vec()];
+            assert_eq!(
+                heard_of_a_listener_under(
+                    seed,
+                    Some(one_put_an_hour(InterceptorFlow::Egress, Vec::new()))
+                ),
+                [first.clone(), first]
+            );
+        });
+    }
+
+    /// The payloads a listener stating `policy` hears on `lab/rate/a` of two puts there from
+    /// each of two clients, once it heard each client's put after its two.
+    fn heard_from_two_clients_under(seed: u64, policy: Option<InterceptorConfig>) -> Vec<Vec<u8>> {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = listener(
+            &sim,
+            CoopConfig {
+                traffic_policy: policy,
+                ..client_config()
+            },
+        );
+        let heard = hear(&listener, "lab/**");
+        let first = client(&sim, &listener, &endpoint, (0xc1, 3), None, 1);
+        let second = client(&sim, &listener, &endpoint, (0xc2, 4), None, 2);
+        for (session, name) in [(&first, b'a'), (&second, b'b')] {
+            put(session, "lab/rate/a", &[name, b'1']);
+            put(session, "lab/rate/a", &[name, b'2']);
+            put(session, &format!("lab/open/{}", name as char), b"e");
+        }
+        sim.turns_until(
+            "the listener to hear each client's put after its two",
+            || has_heard(&heard, "lab/open/a") && has_heard(&heard, "lab/open/b"),
+        );
+        let mut payloads = payloads_on(&heard, "lab/rate/a");
+        payloads.sort();
+        payloads
+    }
+
+    /// Two puts inside one interval of an ingress rate limit from each of two faces are each
+    /// handed once: the first of each face, each face keeping its own instant. The CONTROL is the
+    /// same puts to a listener that states no policy, which hands all four. Turned red by a limit
+    /// whose instant the session's faces share (`IngressRules::rate_admits` asking one chain),
+    /// under which the second face's first put is dropped, or by a receive that asks no limit.
+    #[test]
+    fn two_faces_under_one_rate_limit_are_each_limited_on_their_own_on_the_way_in() {
+        each_seed(|seed| {
+            assert_eq!(
+                heard_from_two_clients_under(seed, None),
+                [b"a1", b"a2", b"b1", b"b2"],
+                "CONTROL: no policy"
+            );
+            assert_eq!(
+                heard_from_two_clients_under(
+                    seed,
+                    Some(one_put_an_hour(InterceptorFlow::Ingress, Vec::new()))
+                ),
+                [b"a1", b"b1"]
+            );
+        });
+    }
+
+    /// A rate limit that names a link protocol the face's link does not speak leaves the face
+    /// unlimited; the CONTROL is the same limit naming the protocol it speaks, which limits it.
+    /// Turned red by a face's chain that does not read its link's subject.
+    #[test]
+    fn a_rate_limit_naming_another_link_protocol_leaves_the_face_unlimited() {
+        each_seed(|seed| {
+            assert_eq!(
+                heard_from_two_clients_under(
+                    seed,
+                    Some(one_put_an_hour(
+                        InterceptorFlow::Ingress,
+                        vec![InterceptorLink::Tcp]
+                    ))
+                ),
+                [b"a1", b"b1"],
+                "CONTROL: the protocol the links speak"
+            );
+            assert_eq!(
+                heard_from_two_clients_under(
+                    seed,
+                    Some(one_put_an_hour(
+                        InterceptorFlow::Ingress,
+                        vec![InterceptorLink::Udp]
+                    ))
+                ),
+                [b"a1", b"a2", b"b1", b"b2"]
+            );
+        });
+    }
+}
+
+#[cfg(feature = "access-quota")]
+mod size {
+    use super::*;
+    use wz_router_core::interceptor_rules::low_pass::{LowPassMessage, LowPassRule};
+
+    /// A policy that refuses, in the direction `flow`, a put on a key under `lab/size/` whose
+    /// payload is above four bytes.
+    fn at_most_four_bytes(flow: InterceptorFlow) -> InterceptorConfig {
+        InterceptorConfig::default().with_low_pass(vec![LowPassRule {
+            key_exprs: vec!["lab/size/**".to_owned()],
+            max_payload_size: 4,
+            messages: vec![LowPassMessage::Put],
+            flows: vec![flow],
+            link_protocols: Vec::new(),
+            interfaces: Vec::new(),
+        }])
+    }
+
+    /// The payloads a listener stating `at_listener` hears on `lab/size/a` of a put of five bytes
+    /// and one of four there from a client stating `at_client`, once it heard the put after them.
+    fn heard_under(
+        seed: u64,
+        at_listener: Option<InterceptorConfig>,
+        at_client: Option<InterceptorConfig>,
+    ) -> Vec<Vec<u8>> {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = listener(
+            &sim,
+            CoopConfig {
+                traffic_policy: at_listener,
+                ..client_config()
+            },
+        );
+        let heard = hear(&listener, "lab/**");
+        let client = client(&sim, &listener, &endpoint, (0xc1, 3), at_client, 1);
+        put(&client, "lab/size/a", b"12345");
+        put(&client, "lab/size/a", b"1234");
+        put(&client, "lab/open/end", b"e");
+        sim.turns_until("the listener to hear the put after the two", || {
+            has_heard(&heard, "lab/open/end")
+        });
+        payloads_on(&heard, "lab/size/a")
+    }
+
+    /// A put above a size limit is refused on the way in and on the way out, and one at the limit
+    /// passes both. The CONTROL is the same puts under no policy, which are both heard. Turned red
+    /// by a session's ingress rules or a link's gate that leave the size limits out.
+    #[test]
+    fn a_put_above_the_size_limit_is_refused_both_ways_and_one_at_it_passes() {
+        each_seed(|seed| {
+            assert_eq!(
+                heard_under(seed, None, None),
+                [b"12345".to_vec(), b"1234".to_vec()],
+                "CONTROL: no policy"
+            );
+            assert_eq!(
+                heard_under(
+                    seed,
+                    Some(at_most_four_bytes(InterceptorFlow::Ingress)),
+                    None
+                ),
+                [b"1234".to_vec()],
+                "on the way in"
+            );
+            assert_eq!(
+                heard_under(
+                    seed,
+                    None,
+                    Some(at_most_four_bytes(InterceptorFlow::Egress))
+                ),
+                [b"1234".to_vec()],
+                "on the way out"
+            );
+        });
+    }
+}

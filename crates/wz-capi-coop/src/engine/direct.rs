@@ -1233,13 +1233,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return wz_session_core::driver_loop::Admission::Deliver;
         };
         let face = self.records.face;
-        let chain = &self.engine.ingress;
+        let rules = &self.engine.ingress;
         #[cfg(feature = "threads")]
         if let Some(held) = self.held.as_mut() {
-            return super::ingress::admission(chain, &mut held.0, face, facts, peer);
+            return super::ingress::admission(rules, &mut held.0, face, facts, peer);
         }
         match self.engine.live() {
-            Some(mut held) => super::ingress::admission(chain, &mut held.0, face, facts, peer),
+            Some(mut held) => super::ingress::admission(rules, &mut held.0, face, facts, peer),
             // A closed session hands no record out.
             None => wz_session_core::driver_loop::Admission::Drop,
         }
@@ -8569,7 +8569,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "routing-namespace")]
             namespace: half.config.namespace.as_ref(),
             #[cfg(feature = "interceptors")]
-            access_control: half.config.access_control.as_ref(),
+            traffic_policy: half.config.traffic_policy.as_ref(),
         };
         let placed = half.transport.place_wire(
             &mut calls,
