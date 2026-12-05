@@ -782,6 +782,14 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
         if !FacePlace::<K, FaceHeld<P>>::WAITS {
             return;
         }
+        self.look_after_let_go();
+    }
+
+    /// The look of [`Self::after_let_go`] of a kind whose values other threads reach. Out of line:
+    /// every hold of a site makes it as it lets go, and the fence it begins with outweighs the
+    /// call, which keeps one body rather than one in each lend.
+    #[inline(never)]
+    fn look_after_let_go(&self) {
         // Orders the holder's let go before its look, and the leaver's change before its try: one
         // of the two sees the other's write, so a change is never left with neither to make it.
         fence(Ordering::SeqCst);

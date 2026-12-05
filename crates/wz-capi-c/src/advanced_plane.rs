@@ -209,7 +209,7 @@ impl CPlane {
     ) -> Result<usize, PublishError> {
         match Arc::clone(payload)
             .into_any()
-            .downcast::<wz_runtime_tokio::shm_buffer::IssuedBuffer>()
+            .downcast::<wz_shm_host::shm_buffer::IssuedBuffer>()
         {
             Ok(chunk) => self
                 .shared
@@ -452,7 +452,7 @@ impl NodePlane {
     ) -> Result<usize, PublishError> {
         match Arc::clone(payload)
             .into_any()
-            .downcast::<wz_runtime_tokio::shm_buffer::IssuedBuffer>()
+            .downcast::<wz_shm_host::shm_buffer::IssuedBuffer>()
         {
             Ok(chunk) => self
                 .node

@@ -50,13 +50,13 @@ use wz_runtime_tokio::session_glue::{drive_session_until_terminal, WhatAmI};
 use wz_runtime_tokio::session_open::{
     connect_and_open_session, connect_and_open_session_with_shm, DialConfig, DEFAULT_OPEN_TICK_MS,
 };
-use wz_runtime_tokio::shm_buffer::IssuedBuffer;
-use wz_runtime_tokio::shm_reader::ShmReaderResolver;
 use wz_runtime_tokio_test_support::zenoh_interop_session_init_params;
 use wz_session_core::extshm::{ShmDescriptor, ShmResolver};
 use wz_session_core::link::RxBytes;
 use wz_session_core::locator::parse_any_locator;
 use wz_session_core::session_timeouts::SessionTimeouts;
+use wz_shm_host::shm_buffer::IssuedBuffer;
+use wz_shm_host::shm_reader::ShmReaderResolver;
 
 const ITER_CAP: usize = 4096;
 
