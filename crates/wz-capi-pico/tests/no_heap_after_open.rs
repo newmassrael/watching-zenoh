@@ -94,8 +94,15 @@ mod pipe_pair;
 
 #[cfg(feature = "multicast-transport")]
 use pipe_pair::GroupPair;
+// The socket pair's open is the one caller of a plain put.
+#[cfg(any(
+    all(feature = "link-udp", feature = "udp-listen"),
+    feature = "tls-mbedtls",
+    all(feature = "config-drive", feature = "session-step")
+))]
+use pipe_pair::put;
 use pipe_pair::{
-    close_window, count_panics, get, mark_calling_thread, open_window, payload, put, put_delivered,
+    close_window, count_panics, get, mark_calling_thread, open_window, payload, put_delivered,
     reply_closure, view, wait_for, Injecting, Pair, Seen, CONGESTION_BLOCK, DATA_KEY,
     LIVE_ALLOCATIONS, PANICS, WAIT_BOUND,
 };

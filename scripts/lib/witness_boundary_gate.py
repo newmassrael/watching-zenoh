@@ -138,6 +138,14 @@ def find_definitions(src_root: pathlib.Path, name: str) -> "list[tuple[pathlib.P
     return hits
 
 
+def holds_module(path: pathlib.Path, leaf: str) -> bool:
+    """Is `path` module `leaf`: its stem, or a file that declares `mod <leaf>` in its body?"""
+    if path.stem == leaf:
+        return True
+    text = path.read_text(errors="replace")
+    return re.search(rf"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+{re.escape(leaf)}\b", text, re.M) is not None
+
+
 def has_boundary(lines: "list[str]", idx: int) -> bool:
     """Does the attribute run attached to `lines[idx]` carry `#[inline(never)]`?
 
@@ -213,6 +221,21 @@ def findings(root: pathlib.Path) -> "tuple[list[str], list[str]]":
                 "runtime gate cannot tell that from an inlined symbol."
             )
             continue
+        # The definitions in the module the path names are the witness's: the runtime gate reads
+        # nm by the whole path, so a function of the same name in another module (a trait's
+        # method, a seam's world call) is another symbol and is not graded here.
+        if mods:
+            leaf = mods[-1]
+            in_module = [(p, i) for p, i in hits if holds_module(p, leaf)]
+            if not in_module:
+                where = ", ".join(str(p.relative_to(root)) for p, _ in hits)
+                problems.append(
+                    f"{codec}: witness `{path_str}` puts `{fn_name}` in module "
+                    f"`{leaf}`, but it is defined in {where}, whose stem is not "
+                    f"`{leaf}` and which declares no `mod {leaf}`"
+                )
+                continue
+            hits = in_module
         if len(hits) > 1:
             where = ", ".join(f"{p.relative_to(root)}:{i + 1}" for p, i in hits)
             problems.append(
@@ -225,17 +248,6 @@ def findings(root: pathlib.Path) -> "tuple[list[str], list[str]]":
         path, idx = hits[0]
         lines = path.read_text(errors="replace").splitlines()
         rel = path.relative_to(root)
-
-        if mods:
-            leaf = mods[-1]
-            declares = re.search(rf"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+{re.escape(leaf)}\b", "\n".join(lines), re.M)
-            if path.stem != leaf and not declares:
-                problems.append(
-                    f"{codec}: witness `{path_str}` puts `{fn_name}` in module "
-                    f"`{leaf}`, but it is defined in {rel}, whose stem is not "
-                    f"`{leaf}` and which declares no `mod {leaf}`"
-                )
-                continue
 
         if not has_boundary(lines, idx):
             problems.append(
@@ -287,12 +299,19 @@ def selftest() -> int:
         ),
         # Right name, wrong module.
         ("wrong module", '  [c]="wz_x::gone::w"\n', {"crates/wz-x/src/m.rs": good}, False),
-        # Ambiguous: nm reports one name, so two definitions cannot be graded.
+        # Ambiguous: two definitions in the module the path names cannot be graded.
         (
             "ambiguous name",
             '  [c]="wz_x::m::w"\n',
-            {"crates/wz-x/src/m.rs": good, "crates/wz-x/src/n.rs": good},
+            {"crates/wz-x/src/m.rs": good, "crates/wz-x/src/a/m.rs": good},
             False,
+        ),
+        # The same name in another module, a trait's method declared there, is another symbol.
+        (
+            "same name in another module",
+            '  [c]="wz_x::m::w"\n',
+            {"crates/wz-x/src/m.rs": good, "crates/wz-x/src/n.rs": "    fn w(&mut self) -> u8;\n"},
+            True,
         ),
         # An absent crate is a FAIL, not a skip.
         ("crate absent", '  [c]="wz_nope::m::w"\n', {"crates/wz-x/src/m.rs": good}, False),
