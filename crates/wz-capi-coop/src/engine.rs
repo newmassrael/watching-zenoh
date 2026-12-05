@@ -87,7 +87,7 @@ use wz_session_core::key_arena::{KeySpace, KeysLocked};
 use wz_session_core::key_catalogue::KeyCatalogue;
 #[cfg(feature = "key-set-closed")]
 use wz_session_core::key_gate::KeyGate;
-#[cfg(any(not(wz_on_use), feature = "queryable", feature = "connectivity"))]
+#[cfg(any(not(wz_on_use), wz_state_planes))]
 use wz_session_core::placed::Placed;
 use wz_session_core::placed::PlacedRef;
 use wz_session_core::reassembly_dispatch::ChainPeers;
@@ -321,7 +321,7 @@ use registry::{App, AppHold, Dispatch, FaceId, FaceTable, HeldFace, Peers, DIAL_
 use state_places::OwnPlaced;
 #[cfg(feature = "queryable")]
 use state_places::PlacedTables;
-#[cfg(any(not(wz_on_use), feature = "queryable", feature = "connectivity"))]
+#[cfg(any(not(wz_on_use), wz_state_planes))]
 pub(crate) use state_places::StatePlaces;
 // The one block an on-use open asks its memory for, whose size a refused open names.
 #[cfg(wz_on_use)]
@@ -348,13 +348,13 @@ type AppStore<Abi> = AppHold<Abi>;
 #[cfg(not(wz_on_use))]
 type AppStore<Abi> = RegionField<AppHold<Abi>>;
 
-/// How the session's state holds the program's watches of what the peers declare: their handle
-/// where the build has them, nothing where it has not.
+/// How the session's state holds the program's watches of what the peers declare: the owner of
+/// the watches placed in its state where the build has them, nothing where it has not.
 #[cfg(any(
     feature = "remote-declaration-watch",
     feature = "declarations-synced-event"
 ))]
-type DeclWatchesOf = DeclWatches;
+type DeclWatchesOf = Placed<DeclWatches>;
 #[cfg(not(any(
     feature = "remote-declaration-watch",
     feature = "declarations-synced-event"
@@ -1532,7 +1532,12 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: E
     // state, and the plain tables and the round's take their rows at their first row instead.
     // SAFETY: the state was placed above, and nothing reaches its places' fields but this open,
     // which writes each once; the block is held after every owner written in it (`Core`), and neither moves nor goes back before them.
-    #[cfg(any(not(wz_on_use), feature = "queryable"))]
+    #[cfg(any(
+        not(wz_on_use),
+        feature = "queryable",
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    ))]
     let region_places = unsafe { StateLayout::places_at(state.as_ptr()) };
     // SAFETY: as above, for the plain tables' fields: each table is held by the plane or the
     // state it is moved into, both dropped before the block.
@@ -1609,7 +1614,14 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: E
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
     ))]
-    let decl_watches = DeclWatches::under(resolve_limits(config)).map_err(ArenaRefused::Lend)?;
+    let decl_watches = {
+        let limits = resolve_limits(config);
+        let rows = DeclWatches::rows(limits).map_err(ArenaRefused::Lend)?;
+        // SAFETY: as above, for the watches' field: the watches are held by their owner in the
+        // session's state, and reached by the engine and the observers by handles they read only
+        // while that state stands (`DeclWatches`).
+        unsafe { StatePlaces::decl_watches(region_places, rows, limits.max_keyexpr_bytes()) }
+    };
     #[cfg(not(any(
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
@@ -2115,13 +2127,13 @@ pub struct CoopEngine<
     /// What the session's watchers of its faces are owed, and who they are (`connectivity`).
     #[cfg(feature = "connectivity")]
     faces: PlacedRef<FacePlane>,
-    /// The program's watches of what the peers declare and what is owed to them, shared with the
-    /// registry whose observers stage it (`decl_watch`).
+    /// The program's watches of what the peers declare and what is owed to them, which the
+    /// session's state owns and the registry's observers stage (`decl_watch`).
     #[cfg(any(
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
     ))]
-    decl_watches: DeclWatches,
+    decl_watches: PlacedRef<DeclWatches>,
     zid: SessionZid,
     /// The session's node clock, built by the open from [`CoopConfig::node_clock`], a disabled one
     /// for a session that asked for none: in the engine's place, so the session's block counts it,
@@ -10542,7 +10554,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             feature = "remote-declaration-watch",
             feature = "declarations-synced-event"
         ))]
-        let decl_watches = core.session.decl_watches.clone();
+        // SAFETY: as the plane's.
+        let decl_watches = unsafe { core.session.decl_watches.share() };
         // SAFETY: the engine holds the handle beside the `Core` that owns the rooms, which is
         // dropped before the handle and hands out no `&mut` of them.
         let rooms = unsafe { core.engine.rooms.share() };
@@ -10854,11 +10867,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Whether `at` is a byte of the state the places of the session's own values lie in: the
     /// region the build fixes the session's shape in, the head of the block its arena is the tail
     /// of, or the session's own state where its tables take their memory on use.
-    #[cfg(all(
-        test,
-        feature = "std",
-        any(feature = "queryable", feature = "connectivity")
-    ))]
+    #[cfg(all(test, feature = "std", wz_state_planes))]
     pub(crate) fn state_holds(&self, at: *const u8) -> bool {
         let start = self.state_at() as usize;
         (start..start + core::mem::size_of::<StateLayout<FaceRec<C, L, Abi>, Abi>>())
@@ -10866,11 +10875,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Where the session's state starts, in its image.
-    #[cfg(all(
-        test,
-        feature = "std",
-        any(feature = "queryable", feature = "connectivity")
-    ))]
+    #[cfg(all(test, feature = "std", wz_state_planes))]
     pub(crate) fn state_at(&self) -> *const u8 {
         self.core
             .lock()
@@ -10883,17 +10888,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Where the planes the session's state owns lie, each where its feature is.
-    #[cfg(all(
-        test,
-        feature = "std",
-        any(feature = "queryable", feature = "connectivity")
-    ))]
+    #[cfg(all(test, feature = "std", wz_state_planes))]
     pub(crate) fn plane_places(&self) -> alloc::vec::Vec<*const u8> {
         [
             #[cfg(feature = "queryable")]
             core::ptr::from_ref::<QueryPlane<Abi>>(&self.plane).cast::<u8>(),
             #[cfg(feature = "connectivity")]
             core::ptr::from_ref::<FacePlane>(&self.faces).cast::<u8>(),
+            #[cfg(any(
+                feature = "remote-declaration-watch",
+                feature = "declarations-synced-event"
+            ))]
+            core::ptr::from_ref::<DeclWatches>(&self.decl_watches).cast::<u8>(),
         ]
         .to_vec()
     }

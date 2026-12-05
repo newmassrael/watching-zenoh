@@ -3885,15 +3885,16 @@ fn a_groups_face_counts_every_members_aliases_in_the_pool() {
     );
 }
 
-/// The planes the session's state owns lie in the session's own memory, reached by its engine and
-/// its tasks through handles that count nothing: each in the place its plan laid out for it in the
+/// The planes the session's state owns (the queryables', the faces' watchers' and the declaration
+/// watches) lie in the session's own memory, reached by its engine and its tasks through handles
+/// that count nothing: each in the place its plan laid out for it in the
 /// arena where the open lays the plan out, and in its field of the state (`StatePlaces`) where it
 /// does not: the region, the head of the block the arena is the tail of, where the build fixes the
 /// session's shape, or the session's own state where its tables take their memory on use. Turned
 /// red by a plane made on the heap apart from that state, or by one placed anywhere but where its
 /// build puts it.
 #[test]
-#[cfg(any(feature = "queryable", feature = "connectivity"))]
+#[cfg(wz_state_planes)]
 fn a_sessions_planes_lie_in_its_own_arena() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
