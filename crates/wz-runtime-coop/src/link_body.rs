@@ -541,6 +541,16 @@ impl<P, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> Session
             LinkBody::Added(link) => link.room_wait(),
         }
     }
+
+    // A datagram link's socket has no timer of its own.
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    fn step_due_ms(&self) -> Option<u64> {
+        match self {
+            LinkBody::Datagram(_) => None,
+            LinkBody::Stream(flow) => flow.step_due_ms(),
+            LinkBody::Added(link) => link.step_due_ms(),
+        }
+    }
 }
 
 #[cfg(all(test, feature = "alloc", not(feature = "session-slot")))]

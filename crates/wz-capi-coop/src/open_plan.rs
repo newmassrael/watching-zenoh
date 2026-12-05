@@ -20,7 +20,7 @@ use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::WhatAmI;
 
 use crate::arena::{admitted_faces, admitted_handshakes, ArenaRefused};
-use crate::{ClockMovesWord, CoopConfig, DialSet, OpenPersistence, OpenRetry};
+use crate::{ClockMovesWord, CoopConfig, DialSet, OpenPersistence, OpenRetry, PaceRule};
 
 /// This engine, as a plan is read for it: what its build carries, stated from its own features.
 pub enum CoopBuild {}
@@ -120,6 +120,8 @@ impl PlannedOpen {
                 connect_required: plan.dial.policy.exit_on_failure,
                 listen: retry_of(plan.listen_phase.policy.budget),
                 listen_required: plan.listen_phase.policy.exit_on_failure,
+                connect_pace: PaceRule::of(plan.dial.schedule),
+                listen_pace: PaceRule::of(plan.listen_phase.schedule),
             },
             whatami: plan.role,
             zid: plan.zid.map(|zid| zid.into_wire()),
@@ -135,8 +137,9 @@ impl PlannedOpen {
                 ..SessionTimeouts::from_build().with_open_timeout(plan.dial.open_timeout)
             },
             open_timeout_ms,
-            // The engine dials a lost link's endpoints again at one period, the schedule's first,
-            // where zenoh's runtime grows each wait by the schedule's factor.
+            // A lost link's endpoints are dialled again from the re-dial schedule's first period,
+            // each round after it grown by the connect schedule's rule, which zenoh's runtime
+            // re-dials a lost peer by.
             redial_ms: plan.dial.redial.map(|schedule| schedule.period_init_ms),
             idle_wait_ms: choices.idle_wait_ms,
             listen: plan.listen,
@@ -155,8 +158,11 @@ impl PlannedOpen {
             // A plan read for a build without gossip holds none.
             #[cfg(not(feature = "gossip"))]
             gossip: None,
-            // The plan states no transport mode yet: the session offers the universal transport.
-            transport_mode: None,
+            // The unicast transport the document's links offer: the QoS transport unless it turns
+            // it off, as upstream's transport manager reads `transport/unicast/qos/enabled` and
+            // `transport/unicast/lowlatency`. A mode the engine does not run is refused at the open
+            // with the feature that would run it.
+            transport_mode: Some(plan.offer.mode),
         };
         Ok(Self {
             config,
@@ -206,9 +212,8 @@ fn faces_beside_dial_role(plan: &OpenPlan, dial_set: DialSet) -> Result<usize, A
 }
 
 /// How long the engine dials or listens again under `budget`: once for upstream's `0`, without
-/// end for its `-1`, and until the budget has passed for any other. The engine paces its tries
-/// as zenoh-pico does (`wz_session_core::link_life::RetryPace`), where zenoh's runtime paces
-/// them by the phase's `retry` schedule.
+/// end for its `-1`, and until the budget has passed for any other; the tries are paced by the
+/// phase's `retry` schedule (`OpenPersistence::connect_pace`, `listen_pace`).
 fn retry_of(budget: PhaseBudget) -> OpenRetry {
     match budget.deadline() {
         Some(deadline) => OpenRetry::For {
@@ -307,6 +312,69 @@ mod tests {
             retry_of(PhaseBudget::from_ms(-5)),
             OpenRetry::Endless,
             "every negative is upstream's unbounded"
+        );
+    }
+
+    #[test]
+    fn the_retry_schedules_pace_the_tries_and_the_redial() {
+        let open = opened(
+            r#"{ mode: "client",
+                 connect: { retry: { period_init_ms: 500, period_max_ms: 2000, period_increase_factor: 3 } },
+                 listen: { retry: { period_init_ms: 700, period_max_ms: 900, period_increase_factor: 1.5 } } }"#,
+            Some("client"),
+            ROUTER,
+        );
+        let persistence = &open.config.persistence;
+        assert_eq!(
+            persistence.connect_pace,
+            PaceRule::of(wz_session_core::retry_period::RetryPolicy {
+                period_init_ms: 500,
+                period_max_ms: 2000,
+                period_increase_factor: 3.0,
+            })
+        );
+        assert_eq!(
+            persistence.listen_pace,
+            PaceRule::of(wz_session_core::retry_period::RetryPolicy {
+                period_init_ms: 700,
+                period_max_ms: 900,
+                period_increase_factor: 1.5,
+            })
+        );
+        let silent = opened(r#"{ mode: "client" }"#, Some("client"), ROUTER);
+        assert_eq!(
+            silent.config.persistence.connect_pace,
+            PaceRule::of(wz_session_core::retry_period::RetryPolicy::ZENOH_DEFAULT),
+            "a document that states no schedule is paced by zenoh's"
+        );
+    }
+
+    /// A document's links offer the QoS transport unless it turns it off, and the lean one when it
+    /// asks for that instead; the factory carries each to the config, whose open refuses what the
+    /// engine does not run. Turned red by a factory that leaves the mode out.
+    #[test]
+    fn the_documents_unicast_transport_is_the_sessions() {
+        use wz_session_core::transport_mode::TransportMode;
+        let mode = |document| {
+            opened(document, Some("client"), ROUTER)
+                .config
+                .transport_mode
+        };
+        assert_eq!(
+            mode(r#"{ mode: "client" }"#),
+            Some(TransportMode::Qos),
+            "upstream's default turns QoS on"
+        );
+        assert_eq!(
+            mode(r#"{ mode: "client", transport: { unicast: { qos: { enabled: false } } } }"#),
+            Some(TransportMode::Universal)
+        );
+        assert_eq!(
+            mode(
+                r#"{ mode: "client",
+                     transport: { unicast: { qos: { enabled: false }, lowlatency: true } } }"#
+            ),
+            Some(TransportMode::LowLatency)
         );
     }
 

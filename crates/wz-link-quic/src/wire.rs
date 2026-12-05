@@ -17,6 +17,7 @@ use quinn_proto::{
     Endpoint, EndpointConfig, Event, ReadError, SendDatagramError, ServerConfig, Side, StreamId,
     Transmit, VarInt, WriteError,
 };
+use wz_runtime_coop::session_drive::WaitOn;
 use wz_runtime_coop::stream_link::{StreamEnds, StreamListen, StreamSocket};
 use wz_runtime_coop::udp_link::DatagramSocket;
 use wz_session_core::link::{LostCause, STREAM_BATCH_LENGTH_BYTES};
@@ -648,6 +649,27 @@ impl<U: DatagramSocket> StreamSocket for QuicConnection<U> {
             .unwrap_or(Err(QuicError::Closed))
     }
 
+    // The host's socket, which every connection over it shares with its listener: a wait on it
+    // wakes for each.
+    fn input_wait(&self) -> Option<WaitOn> {
+        self.shared.socket.input_wait()
+    }
+
+    // What a call over another connection of the socket drove in for this one is not on the
+    // socket any more: it is due at once, as is a timer of the endpoint's that came due.
+    fn step_due_ms(&self) -> Option<u64> {
+        let mut wire = self.shared.wire();
+        if wire
+            .conns
+            .get(&self.handle)
+            .is_some_and(|conn| conn.input || matches!(conn.state, State::Ended(_)))
+        {
+            return Some(0);
+        }
+        let left = wire.next_timer()?.saturating_duration_since(Instant::now());
+        Some(u64::try_from(left.as_micros().div_ceil(1_000)).unwrap_or(u64::MAX))
+    }
+
     fn ms_since_apart(&self) -> Option<u64> {
         let sent = self.peek(|conn| conn.apart_sent).flatten()?;
         Some(u64::try_from(sent.elapsed().as_millis()).unwrap_or(u64::MAX))
@@ -754,6 +776,10 @@ impl<U: DatagramSocket> StreamListen for QuicListener<U> {
 
     fn local(&self) -> SocketAddr {
         self.shared.socket.local()
+    }
+
+    fn input_wait(&self) -> Option<WaitOn> {
+        self.shared.socket.input_wait()
     }
 
     // A connection that ended before it was taken is passed over.

@@ -278,6 +278,30 @@ fn a_best_effort_batch_crosses_on_a_datagram_and_is_read_behind_its_length() {
     assert_eq!(read(&dial, &accepted, 6), frame(b"back"));
 }
 
+/// A connection is due at once while the endpoint holds input for it that no read has taken,
+/// which a wait on the socket would not see, and otherwise at its next timer. Turned red by a
+/// connection whose owner sleeps past what a call over the shared socket drove in.
+#[test]
+fn a_connection_is_due_at_once_for_input_the_endpoint_holds() {
+    let pki = Pki::new();
+    let host = pki.host();
+    let (dial, accepted, listening) = meet(&host, &host, QuicStreams::DEFAULT);
+    assert_eq!(accepted.try_read(&mut [0u8; 8]), Ok(None));
+    assert_ne!(accepted.step_due_ms(), Some(0), "CONTROL: nothing held");
+    let sent = frame(b"driven in by a call that reads nothing");
+    write_all(&dial, &sent, Priority::Control);
+    // The listener's calls drive the endpoint the accepted end shares with it.
+    until(|| {
+        assert!(listening.accept().expect("a sound listener").is_none());
+        (accepted.step_due_ms() == Some(0)).then_some(())
+    });
+    assert_eq!(read(&accepted, &dial, sent.len()), sent);
+    let due = accepted
+        .step_due_ms()
+        .expect("an open connection keeps a timer");
+    assert!(due <= 30_000, "no later than the idle timeout: {due}");
+}
+
 /// An end that shuts its connection down is read by the other as the end of the stream. Turned
 /// red by a close the peer reads as a failure, or never reads.
 #[test]
