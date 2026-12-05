@@ -656,6 +656,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-router-core/src/router_locks.rs` | S4 | |
 | `crates/wz-router-core/src/routing_region.rs` | S4 | |
 | `crates/wz-router-core/src/session_auth.rs` | S4 | |
+| `crates/wz-router-core/src/shm_relay.rs` | S5 | |
 | `crates/wz-router-core/src/tables_hold.rs` | S4 | |
 | `crates/wz-router-core/src/tick.rs` | S4 | |
 | `crates/wz-routing-graph/src/autoconnect.rs` | S4 | |

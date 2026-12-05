@@ -23,6 +23,21 @@ impl RouterEngine for PlainLocks {
         crate::interceptor_now()
     }
 
+    /// The process's reader, whose storage holds the default client set (the POSIX client)
+    /// unless the application replaced it. The router core's `transport-shm` is turned on by
+    /// this crate's alone, so the two agree on whether the engine names one.
+    #[cfg(feature = "transport-shm")]
+    fn shm_resolver() -> std::sync::Arc<dyn wz_session_core::extshm::ShmResolver + Send + Sync> {
+        std::sync::Arc::new(crate::shm_reader::ShmReaderResolver::global())
+    }
+
+    #[cfg(feature = "transport-shm")]
+    fn relay_holds(
+        relay: &wz_router_core::shm_relay::ShmRelay<Self>,
+    ) -> &dyn wz_session_core::extshm::ShmRelayHolds {
+        relay
+    }
+
     fn wake_new() -> tokio::sync::Notify {
         tokio::sync::Notify::new()
     }

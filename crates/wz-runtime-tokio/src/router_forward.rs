@@ -3246,10 +3246,10 @@ pub struct FaceRouter<F: FaceIo, L: RouterEngine = PlainLocks, C = TablesCell<F,
     data_sent: Counter,
     /// transport-shm -- what this router holds of the message it is routing: the chunk each
     /// shared-memory slice of it names, from the moment it is received until it has been routed
-    /// (see [`crate::shm_relay`]). A router that sent a received descriptor on as it came would
+    /// (see [`wz_router_core::shm_relay`]). A router that sent a received descriptor on as it came would
     /// send a reference nobody took.
     #[cfg(feature = "transport-shm")]
-    shm_relay: crate::shm_relay::ShmRelay,
+    shm_relay: wz_router_core::shm_relay::ShmRelay<L>,
     /// transport-shm -- how the node's own session reads a descriptor it is handed: the reader of
     /// the program that holds the node, since the buffer a subscriber of that program receives is
     /// the program's type (see [`Self::set_host_shm_resolver`]). `None` for a node whose program
@@ -5584,7 +5584,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             data_seen: Counter::new(),
             data_sent: Counter::new(),
             #[cfg(feature = "transport-shm")]
-            shm_relay: crate::shm_relay::ShmRelay::posix(),
+            shm_relay: wz_router_core::shm_relay::ShmRelay::new(L::shm_resolver()),
             #[cfg(feature = "transport-shm")]
             host_shm: L::rw_lock(None),
             #[cfg(feature = "transport-shm")]
@@ -5995,7 +5995,7 @@ impl<
     }
 
     /// transport-shm -- open the pass that holds the chunks of a Push this router is about to
-    /// route (see [`crate::shm_relay`]), acknowledging each of its shared-memory slices to the
+    /// route (see [`wz_router_core::shm_relay`]), acknowledging each of its shared-memory slices to the
     /// face that sent them. `None` is a Push that arrived on a face that never negotiated shared
     /// memory, which is counted and not routed. The multicast ingress negotiates nothing: it is
     /// such a face exactly when the node's group is not a shared-memory one. The node's own face
@@ -6009,15 +6009,15 @@ impl<
         &self,
         inbound: FaceId,
         push: RoutedPush<'_, '_>,
-    ) -> Option<crate::shm_relay::RelayPass<'_>> {
+    ) -> Option<wz_router_core::shm_relay::RelayPass<'_, L>> {
         match push {
             RoutedPush::Held(push) => {
-                self.open_shm_relay_message(inbound, crate::shm_relay::Routed::Push(push))
+                self.open_shm_relay_message(inbound, wz_router_core::shm_relay::Routed::Push(push))
             }
             RoutedPush::Lent(..) if !push.is_sliced() => Some(self.shm_relay.unheld()),
             RoutedPush::Lent(view, _) => {
                 let held = wz_session_core::wire::push_of_view(view).ok()?;
-                self.open_shm_relay_message(inbound, crate::shm_relay::Routed::Push(&held))
+                self.open_shm_relay_message(inbound, wz_router_core::shm_relay::Routed::Push(&held))
             }
         }
     }
@@ -6029,8 +6029,8 @@ impl<
     fn open_shm_relay_message(
         &self,
         inbound: FaceId,
-        message: crate::shm_relay::Routed<'_>,
-    ) -> Option<crate::shm_relay::RelayPass<'_>> {
+        message: wz_router_core::shm_relay::Routed<'_>,
+    ) -> Option<wz_router_core::shm_relay::RelayPass<'_, L>> {
         let pass = match inbound.reserved() {
             // A group negotiates nothing and keeps no handoff: a node whose group is a
             // shared-memory one maps a descriptor a member sends there, as upstream's member with
@@ -6078,7 +6078,7 @@ impl<
 
     /// The one send to one face that every router egress goes through, so a message with a
     /// shared-memory descriptor in it is mapped for the peer it is sent to (see
-    /// [`crate::shm_relay`]). Whether the message was sent.
+    /// [`wz_router_core::shm_relay`]). Whether the message was sent.
     fn send_to_face_actions(
         &self,
         actions: &F,
@@ -6115,7 +6115,7 @@ impl<
     ) -> bool {
         #[cfg(feature = "transport-shm")]
         {
-            use crate::shm_relay::RelaySend;
+            use wz_router_core::shm_relay::RelaySend;
             match self
                 .shm_relay
                 .send(actions, msg, reliable, express, priority)
@@ -12437,7 +12437,6 @@ impl<
     /// value is not one chunk, when the chunk is not held here, and when nothing here reads it.
     #[cfg(feature = "transport-shm")]
     fn session_reads_chunk(&self, descriptors: &[&[u8]]) -> Option<wz_session_core::link::RxBytes> {
-        use wz_session_core::extshm::ShmRelayHolds;
         let host = L::read(&self.host_shm, |host_shm| host_shm.clone())?;
         // A value of one chunk: the buffer a program reads is one range of one page.
         let [slice] = descriptors else {
@@ -12445,7 +12444,7 @@ impl<
         };
         let held = self
             .shm_relay
-            .held(&wz_session_core::extshm::decode_shm_descriptor(slice)?)?;
+            .chunk(&wz_session_core::extshm::decode_shm_descriptor(slice)?)?;
         let reservation = held.reserve_for_receiver();
         let read = host.resolve_shared(&reservation.descriptor());
         if read.is_some() {
@@ -12465,13 +12464,12 @@ impl<
         &self,
         descriptors: &[&[u8]],
     ) -> Option<wz_session_core::link::RxBytes> {
-        use wz_session_core::extshm::ShmRelayHolds;
         let [slice] = descriptors else {
             return None;
         };
         let held = self
             .shm_relay
-            .held(&wz_session_core::extshm::decode_shm_descriptor(slice)?)?;
+            .chunk(&wz_session_core::extshm::decode_shm_descriptor(slice)?)?;
         Some(
             held.receiver_view()
                 .unwrap_or_else(|| wz_session_core::link::RxBytes::from(held.bytes().to_vec())),
@@ -13258,8 +13256,8 @@ impl<
         // for as long as the Query is routed, FIRST and for the reason `route_push` gives. A
         // Query from a link that never negotiated shared memory is not routed at all.
         #[cfg(feature = "transport-shm")]
-        let Some(_held) =
-            self.open_shm_relay_message(inbound, crate::shm_relay::Routed::Request(request))
+        let Some(_held) = self
+            .open_shm_relay_message(inbound, wz_router_core::shm_relay::Routed::Request(request))
         else {
             return;
         };
@@ -14035,9 +14033,10 @@ impl<
         // long as it is routed back, FIRST and for the reason `route_push` gives. A reply from a
         // link that never negotiated shared memory is not routed at all.
         #[cfg(feature = "transport-shm")]
-        let Some(_held) =
-            self.open_shm_relay_message(inbound, crate::shm_relay::Routed::Response(response))
-        else {
+        let Some(_held) = self.open_shm_relay_message(
+            inbound,
+            wz_router_core::shm_relay::Routed::Response(response),
+        ) else {
             return;
         };
         // Resolve the reply keyexpr against the inbound (forward-outbound) face's

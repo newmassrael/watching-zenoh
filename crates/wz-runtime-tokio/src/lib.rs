@@ -2198,8 +2198,8 @@ pub mod shm_buffer;
 pub mod shm_reader;
 // What a node that forwards a message holds while it routes it: the chunks of its
 // shared-memory slices. Its docs are inside the module, for the reason the note on
-// `shm_buffer` gives.
-#[cfg(feature = "transport-shm")]
+// `shm_buffer` gives. The relay is the router core's, which a routing build carries.
+#[cfg(all(feature = "transport-shm", feature = "routing-peer"))]
 pub mod shm_relay;
 
 // session-extshm (R311y507) — the POSIX AUTH SEGMENT behind zenoh's SHM

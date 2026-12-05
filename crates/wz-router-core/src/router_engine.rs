@@ -13,6 +13,14 @@ use alloc::vec::Vec;
 use core::fmt;
 use core::time::Duration;
 
+#[cfg(feature = "transport-shm")]
+use alloc::sync::Arc;
+#[cfg(feature = "transport-shm")]
+use wz_session_core::extshm::{ShmRelayHolds, ShmResolver};
+
+#[cfg(feature = "transport-shm")]
+use crate::shm_relay::ShmRelay;
+
 use crate::router_locks::RouterLocks;
 
 /// The engine a router's forwarder runs on: its locks ([`RouterLocks`]) and the three hooks below.
@@ -40,6 +48,19 @@ pub trait RouterEngine: RouterLocks {
     /// The time since an origin fixed for the process, monotonic: what every interceptor context
     /// of the router reads, so that a rate is measured on one clock however the chain is called.
     fn now() -> Duration;
+
+    /// Where the router's relay holds the chunk a shared-memory descriptor names while it routes
+    /// the message ([`ShmRelay`](crate::shm_relay::ShmRelay)): the engine's reader of the
+    /// process's segments.
+    #[cfg(feature = "transport-shm")]
+    fn shm_resolver() -> Arc<dyn ShmResolver + Send + Sync>;
+
+    /// The relay as a face asks it for the chunks of the message it sends. The session core asks
+    /// it from any thread a face sends on, so it is the relay shared among threads: an engine
+    /// whose locks are `Send` and `Sync` hands back the relay itself, and one whose locks are
+    /// not cannot relay a chunk at all.
+    #[cfg(feature = "transport-shm")]
+    fn relay_holds(relay: &ShmRelay<Self>) -> &dyn ShmRelayHolds;
 
     /// A wake no one has been woken by yet.
     fn wake_new() -> Self::Wake;
