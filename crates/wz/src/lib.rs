@@ -244,7 +244,7 @@ pub use wz_link_lwip as link_lwip;
 // the same `lwip_real_build` condition as `link_lwip` (the crate names
 // LwipUdpSocket, present only in a real lwIP build), so the namespace is
 // populated exactly when the underlying crate body is non-empty.
-#[cfg(all(feature = "session-lwip-fixed", lwip_real_build))]
+#[cfg(all(feature = "session-lwip-shell", lwip_real_build))]
 pub use wz_session_lwip as session_lwip;
 
 // `runtime_core` re-export is needed by BOTH profiles (the trait

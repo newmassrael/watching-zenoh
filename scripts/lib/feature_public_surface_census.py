@@ -300,7 +300,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "runtime-coop-core",
                 "runtime-coop-fixed",
                 "runtime-tokio",
-                "session-lwip-fixed",
+                "session-lwip-shell",
                 # `transport-unicast` gates `ext::redeclare`, the door that tells a session's
                 # peers its declarations again; it is a forward of the tokio runtime's unicast
                 # transport, whose own row is where its surface is probed.
@@ -1929,7 +1929,7 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
             "runtime-coop-core",
             "runtime-coop-fixed",
             "runtime-tokio",
-            "session-lwip-fixed",
+            "session-lwip-shell",
             # `transport-unicast` joins with its OFF_AXIS row: its one site, `ext::redeclare`,
             # is inside `pub mod ext` behind `all(runtime-tokio, transport-unicast)`, nested and
             # compound, which the second clause reads off the site.
