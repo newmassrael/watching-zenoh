@@ -332,8 +332,10 @@ group = [
     "wz-ext-pubsub/group-membership",
     "wz-ext-pubsub/pubsub-qos",
 ]
-# A session told of a node by one it holds a link to dials it.
-gossip = ["engine-tokio", "peer", "wz-capi-core/gossip"]
+# A session told of a node by one it holds a link to dials it. Both engines run it, so it selects
+# neither: the cooperative engine's gossip dials the node it is told of as a face beside the dial
+# role's, under the policy the plan resolves from `scouting/gossip`.
+gossip = ["peer", "wz-capi-core?/gossip", "wz-capi-coop?/gossip"]
 # Open-debt item 913 — a UDP multicast group in `listen/endpoints`, joined as one transport to
 # every member of the group, as zenoh's runtime joins one (its listener of a multicast locator).
 multicast-transport = ["engine-tokio", "link-udp", "peer", "wz-capi-core/multicast-transport"]

@@ -88,7 +88,6 @@ macro_rules! tokio_only {
 tokio_only!(
     "interest-answer",
     "interest-future",
-    "gossip",
     "multicast-transport",
     "router-node",
     "transport_tls",

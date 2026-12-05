@@ -144,6 +144,7 @@ fn refusal_code(refusal: OpenRefusal) -> ZResult {
         | OpenRefusal::ProcessLimitsTaken => Z_EINVAL,
         OpenRefusal::QosWithLowlatency
         | OpenRefusal::GossipTarget
+        | OpenRefusal::GossipNotInBuild
         | OpenRefusal::NothingToDial
         | OpenRefusal::UnsupportedProtocol
         | OpenRefusal::GroupInConnect

@@ -723,6 +723,7 @@ fn open_keeping(
 #[cfg(feature = "peer")]
 mod scouted {
     use core::time::Duration;
+    use std::time::Instant;
 
     use wz_capi_coop::scout::autoconnect::{AutoconnectSockets, Connecting};
     use wz_capi_coop::scout::responder::{Answering, ResponderSockets};
@@ -735,30 +736,36 @@ mod scouted {
 
     use super::{host, EngineHold, NotOpened};
 
+    /// How often an open in its start window looks whether a node found has been reached.
+    const WINDOW_LOOK: Duration = Duration::from_millis(10);
+
     /// What of its plan a session's scouting reads once the session is open.
     pub(super) struct ScoutedPlan {
         role: WhatAmI,
         scouting: Option<ScoutingPlan>,
-        /// How long the open waits for the nodes its scouting finds, where it waits at all.
+        /// How long a peer's open waits for the first node its scouting finds, where it waits.
         window: Option<Duration>,
+        /// How long a router's open is held, whatever it found.
+        router_hold: Option<Duration>,
         /// How long a face to a node found is given to come up (`transport/unicast/open_timeout`).
         open_wait: Duration,
     }
 
     impl ScoutedPlan {
-        /// A peer that scouts and states no endpoint to dial waits `scouting/delay` for the nodes
-        /// it finds, unless `open/return_conditions/connect_scouted` is off, as zenoh's waits for
-        /// its start conditions, which nothing then meets before the delay
+        /// A peer that states no endpoint to dial waits up to `scouting/delay` for the first node
+        /// its scouting finds to be reached, unless `open/return_conditions/connect_scouted` is
+        /// off, as zenoh's waits for its start conditions
         /// (`zenoh/src/net/runtime/orchestrator.rs` @
-        /// `&& tokio::time::timeout(delay, self.state.start_conditions.notified())`). One that
-        /// dials has met them once its open dialled.
+        /// `&& tokio::time::timeout(delay, self.state.start_conditions.notified())`); one that
+        /// dials has met them once its open dialled. A router's open is held `scouting/delay` in
+        /// full, as zenoh's `start_router` ends (`tokio::time::sleep(delay).await;`).
         pub(super) fn of(plan: &OpenPlan) -> Self {
-            let waits =
-                plan.role == WhatAmI::Peer && plan.connect.is_empty() && plan.scouting.is_some();
+            let waits = plan.role == WhatAmI::Peer && plan.connect.is_empty();
             Self {
                 role: plan.role,
                 scouting: plan.scouting.clone(),
                 window: plan.dial.start_window.filter(|_| waits),
+                router_hold: (plan.role == WhatAmI::Router).then_some(plan.dial.router_hold),
                 open_wait: plan.dial.open_timeout,
             }
         }
@@ -771,76 +778,102 @@ mod scouted {
         _connecting: Option<Connecting>,
     }
 
-    /// Start what `plan` states for the session `engine` holds, under `policy`, and wait out its
-    /// window. A group socket that cannot be bound, or a thread the system refuses, fails the
-    /// open, as zenoh's open fails on a scouting socket it cannot bind; no interface to answer by
-    /// answers nobody, as zenoh's does.
+    /// Start what `plan` states for the session `engine` holds, under `policy`, and hold the
+    /// open for its window. A group socket that cannot be bound, or a thread the system refuses,
+    /// fails the open, as zenoh's open fails on a scouting socket it cannot bind; no interface to
+    /// answer by answers nobody, as zenoh's does.
     pub(super) fn start(
         plan: ScoutedPlan,
         policy: &SessionPolicy,
         engine: &EngineHold,
     ) -> Result<Scouted, NotOpened> {
-        let Some(scouting) = plan.scouting else {
-            return Ok(Scouted {
-                _answering: None,
-                _connecting: None,
-            });
+        let (answering, connecting) = match plan.scouting {
+            Some(scouting) => (
+                answering(&scouting, plan.role, engine)?,
+                connecting(scouting, plan.role, policy, plan.open_wait, engine)?,
+            ),
+            None => (None, None),
         };
-        let answering = if scouting.answers {
-            ResponderSockets::<host::Multicast>::open(
-                scouting.group,
-                scouting.port,
-                scouting.interface.as_deref(),
-            )
-            .map_err(|_| NotOpened::Scouting)?
-            .map(|sockets| Answering::start(sockets, plan.role, engine.clone()))
-            .transpose()
-            .map_err(|_| NotOpened::Scouting)?
-        } else {
-            None
-        };
-        // A client's scouting looks only for the first node to open to (its lookup).
-        let connecting = if plan.role != WhatAmI::Client && scouting.scouts() {
-            // Each Scout names no asker, as zenoh's autoconnect's do.
-            let ask = ScoutAsk::under(
-                (scouting.group, scouting.port),
-                scouting.what(),
-                None,
-                u64::MAX,
-                policy,
-            );
-            let sockets = AutoconnectSockets {
-                interface: scouting.interface.clone(),
-                ttl: scouting.ttl,
-                loopback: policy.multicast_loopback(),
-            };
-            let own = SessionDrive::zid(&**engine);
-            let admit = move |hello: &ScoutedHello| {
-                hello
-                    .whatami
-                    .is_some_and(|whatami| scouting.admits(&own, hello.zid.as_slice(), whatami))
-            };
-            Some(
-                Connecting::start::<host::Multicast, _, _, _, _>(
-                    host::clock(),
-                    ask,
-                    sockets,
-                    admit,
-                    plan.open_wait,
-                    engine.clone(),
-                )
-                .map_err(|_| NotOpened::Scouting)?,
-            )
-        } else {
-            None
-        };
-        if let Some(window) = plan.window {
-            std::thread::sleep(window);
+        match (plan.router_hold, plan.window, &connecting) {
+            (Some(hold), _, _) => std::thread::sleep(hold),
+            // Only a node that looks for others has one to wait for: zenoh's start conditions
+            // count none for a peer that neither dials nor autoconnects.
+            (None, Some(window), Some(connecting)) => {
+                let deadline = Instant::now() + window;
+                while !connecting.has_reached() && Instant::now() < deadline {
+                    std::thread::sleep(WINDOW_LOOK);
+                }
+            }
+            _ => {}
         }
         Ok(Scouted {
             _answering: answering,
             _connecting: connecting,
         })
+    }
+
+    /// The answer to a Scout for `role`, where `scouting/multicast/listen` says so.
+    fn answering(
+        scouting: &ScoutingPlan,
+        role: WhatAmI,
+        engine: &EngineHold,
+    ) -> Result<Option<Answering>, NotOpened> {
+        if !scouting.answers {
+            return Ok(None);
+        }
+        ResponderSockets::<host::Multicast>::open(
+            scouting.group,
+            scouting.port,
+            scouting.interface.as_deref(),
+        )
+        .map_err(|_| NotOpened::Scouting)?
+        .map(|sockets| Answering::start(sockets, role, engine.clone()))
+        .transpose()
+        .map_err(|_| NotOpened::Scouting)
+    }
+
+    /// The faces to the nodes the scouting finds that its autoconnect admits, for a node that
+    /// looks for anyone: a client's scouting looks only for the first node to open to (its
+    /// lookup).
+    fn connecting(
+        scouting: ScoutingPlan,
+        role: WhatAmI,
+        policy: &SessionPolicy,
+        open_wait: Duration,
+        engine: &EngineHold,
+    ) -> Result<Option<Connecting>, NotOpened> {
+        if role == WhatAmI::Client || !scouting.scouts() {
+            return Ok(None);
+        }
+        // Each Scout names no asker, as zenoh's autoconnect's do.
+        let ask = ScoutAsk::under(
+            (scouting.group, scouting.port),
+            scouting.what(),
+            None,
+            u64::MAX,
+            policy,
+        );
+        let sockets = AutoconnectSockets {
+            interface: scouting.interface.clone(),
+            ttl: scouting.ttl,
+            loopback: policy.multicast_loopback(),
+        };
+        let own = SessionDrive::zid(&**engine);
+        let admit = move |hello: &ScoutedHello| {
+            hello
+                .whatami
+                .is_some_and(|whatami| scouting.admits(&own, hello.zid.as_slice(), whatami))
+        };
+        Connecting::start::<host::Multicast, _, _, _, _>(
+            host::clock(),
+            ask,
+            sockets,
+            admit,
+            open_wait,
+            engine.clone(),
+        )
+        .map(Some)
+        .map_err(|_| NotOpened::Scouting)
     }
 }
 
@@ -1247,21 +1280,25 @@ mod tests {
     }
 
     /// A peer that scouts finds the peer that answers its Scout and connects to it at the port it
-    /// listens on, as zenoh's peer autoconnects: the found peer answers and does not scout, the
-    /// finding one scouts and answers nobody, and the group is a loopback address of the test's,
-    /// so no multicast route is needed. The finding peer's open waits out `scouting/delay`. Turned
-    /// red by a peer that answers no Scout, one that connects to nothing it finds, or an open that
-    /// returns before its delay.
+    /// listens on, as zenoh's peer autoconnects, and its open, which states nothing to dial,
+    /// returns once that node is reached, well within `scouting/delay`: the found peer answers
+    /// and does not scout, the finding one scouts and answers nobody, and the group is a loopback
+    /// address of the test's, so no multicast route is needed. The CONTROL is a peer whose
+    /// autoconnect names only routers: it finds nobody it connects to and its open waits the delay
+    /// out. Turned red by a peer that answers no Scout, one that connects to nothing it finds, or
+    /// an open that returns before its start condition or its delay.
     #[cfg(feature = "peer")]
     #[test]
     fn a_peer_connects_to_the_peer_that_answers_its_scout() {
+        use std::time::{Duration, Instant};
+
         use wz_session_core::credential_identity::canonical_zid;
 
         let group = format!(
             "\"127.0.0.1:{}\"",
             wz_runtime_tokio_test_support::free_port()
         );
-        let peer = |zid: &str, scouts: &str, answers: &str| {
+        let peer = |zid: &str, scouts: &str, answers: &str, delay: &str| {
             open_config(stating(&[
                 ("mode", "\"peer\""),
                 ("id", zid),
@@ -1270,29 +1307,110 @@ mod tests {
                 ("scouting/multicast/interface", "\"127.0.0.1\""),
                 ("scouting/multicast/autoconnect", scouts),
                 ("scouting/multicast/listen", answers),
-                ("scouting/delay", "300"),
+                ("scouting/gossip/enabled", "false"),
+                ("scouting/delay", delay),
             ]))
         };
-        let found = peer("\"a1\"", "[]", "true").expect("the found peer opens");
-        assert!(found.peer_identities().is_empty(), "CONTROL: nobody yet");
-        let started = std::time::Instant::now();
-        let finding = peer("\"b2\"", "[\"peer\"]", "false").expect("the finding peer opens");
+        let reaches_found = |session: &SessionHandle| {
+            session
+                .peer_identities()
+                .iter()
+                .any(|(zid, _)| canonical_zid(zid) == [0xa1])
+        };
+        let found = peer("\"a1\"", "[]", "true", "0").expect("the found peer opens");
+        assert!(found.peer_identities().is_empty(), "nobody yet");
+
+        let started = Instant::now();
+        let alone = peer("\"c3\"", "[\"router\"]", "false", "300").expect("CONTROL opens");
         assert!(
-            started.elapsed() >= std::time::Duration::from_millis(299),
-            "the open returned before its delay"
+            started.elapsed() >= Duration::from_millis(299),
+            "CONTROL: an open with nobody to reach returned before its delay"
         );
+        assert!(!reaches_found(&alone), "CONTROL: a peer was connected to");
+
+        let started = Instant::now();
+        let finding =
+            peer("\"b2\"", "[\"peer\"]", "false", "5000").expect("the finding peer opens");
+        assert!(
+            started.elapsed() < Duration::from_millis(5000),
+            "the open waited out its delay with a node reached"
+        );
+        assert!(
+            reaches_found(&finding),
+            "the peer that answered was not reached"
+        );
+    }
+
+    /// Two peers that each dial a third and nothing else come to hold a face to each other, which
+    /// the third told them of: the gossip of the cooperative engine, under the policy the plan
+    /// resolved for a document that states none. Turned red by a gossip the build carries and
+    /// the open does not hand the engine, or a peer with no face to dial the node it is told of.
+    #[cfg(feature = "gossip")]
+    #[test]
+    fn two_peers_a_third_tells_of_each_other_connect() {
+        use wz_session_core::credential_identity::canonical_zid;
+
+        let hub_at = format!(
+            "tcp/127.0.0.1:{}",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        let peer = |zid: &str, dial: Option<&str>| {
+            let listened = format!(
+                "[\"{}\"]",
+                dial.map_or(hub_at.as_str(), |_| "tcp/127.0.0.1:0")
+            );
+            let dialled = dial.map(|at| format!("[\"{at}\"]"));
+            let mut entries = vec![
+                ("mode", "\"peer\"".to_owned()),
+                ("id", format!("\"{zid}\"")),
+                ("listen/endpoints", listened),
+                ("scouting/multicast/enabled", "false".to_owned()),
+            ];
+            if let Some(dialled) = dialled {
+                entries.push(("connect/endpoints", dialled));
+            }
+            let entries: Vec<(&str, &str)> = entries
+                .iter()
+                .map(|(key, value)| (*key, value.as_str()))
+                .collect();
+            open_config(stating(&entries)).expect("the peer opens")
+        };
+        let holds = |session: &SessionHandle, zid: u8| {
+            session
+                .peer_identities()
+                .iter()
+                .any(|(held, _)| canonical_zid(held) == [zid])
+        };
+        let _hub = peer("a1", None);
+        let b = peer("b2", Some(&hub_at));
+        let c = peer("c3", Some(&hub_at));
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !finding
-            .peer_identities()
-            .iter()
-            .any(|(zid, _)| canonical_zid(zid) == [0xa1])
-        {
+        while !(holds(&b, 0xc3) && holds(&c, 0xb2)) {
             assert!(
                 std::time::Instant::now() < deadline,
-                "the peer that answered was not reached"
+                "B and C were not introduced: {:?} {:?}",
+                b.peer_identities(),
+                c.peer_identities()
             );
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+    }
+
+    /// A router's open is held `scouting/delay` in full whether or not it scouts, as zenoh's
+    /// `start_router` ends. Turned red by a router open that returns before its delay.
+    #[cfg(feature = "peer")]
+    #[test]
+    fn a_routers_open_is_held_for_its_scouting_delay() {
+        let started = std::time::Instant::now();
+        let router = open_config(stating(&[
+            ("mode", "\"router\""),
+            ("listen/endpoints", "[\"tcp/127.0.0.1:0\"]"),
+            ("scouting/multicast/enabled", "false"),
+            ("scouting/gossip/enabled", "false"),
+            ("scouting/delay", "200"),
+        ]));
+        assert!(router.is_ok(), "{:?}", router.err());
+        assert!(started.elapsed() >= std::time::Duration::from_millis(199));
     }
 
     /// Through the door: a refused open leaves the slot a gravestone, which reads as closed and
