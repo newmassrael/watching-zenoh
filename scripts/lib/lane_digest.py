@@ -51,8 +51,11 @@
                                        the same for the change from A to B applied to R
                                        (`plan_for_diff`); with --explain, why that unit
                                        moves there or not
-    python3 scripts/lib/lane_digest.py --check      every declared lane of HEAD has a digest, and
-                                                    no presubmit lane is opaque
+    python3 scripts/lib/lane_digest.py --check      every declared lane of HEAD has a digest, no
+                                                    presubmit lane is opaque, and a line added to
+                                                    one crate's tests moves some unit and not a
+                                                    lint of python (`_guard_selection`); prints
+                                                    the plan's seconds and where they went
     python3 scripts/lib/lane_digest.py --selftest
 
 `--root` (default: the repository holding this file) names another checkout; R, B and H default
@@ -188,13 +191,14 @@ from __future__ import annotations
 import argparse
 import ast
 import bisect
+import concurrent.futures
 import contextlib
 import functools
 import hashlib
 import io
 import json
-import os
 import multiprocessing
+import os
 import posixpath
 import queue
 import re
@@ -1866,7 +1870,7 @@ _LATEST: dict[tuple[str, bytes, str | None], tuple[str, Analysis]] = {}
 #: parted lanes' parts run (`lanes`); and the units `_told` told moved or unmoved without their
 #: records. `report` says it.
 COUNTS: dict[str, int] = dict.fromkeys(("made", "stored", "carried", "written", "unwritten", "unreadable",
-                                         "listed", "told moved", "told unmoved", "digests made", "digests read"),
+                                         "listed", "told moved", "told unmoved", "digests made", "digests read", "scanned"),
                        0)
 
 
@@ -1959,84 +1963,140 @@ def _cpus() -> int:
     """How many workers `_make_all` starts: the cores bx granted the run (`BX_GRANT_CORES`), else
     the CPUs this process may run on less the machine's load over the last minute, but a quarter
     of them however loaded the machine is; at least one and at most `_POOL_CAP`."""
-    granted = os.environ.get("BX_GRANT_CORES", "")
+    cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
+    try:
+        load = os.getloadavg()[0]
+    except OSError:
+        load = 0.0
+    return _workers(os.environ.get("BX_GRANT_CORES", ""), cpus, load)
+
+
+def _workers(granted: str, cpus: int, load: float) -> int:
+    """`_cpus` of what it reads: bx's grant as its env spells it, the CPUs, the load."""
     if granted.isdigit() and int(granted) > 0:
         cores = int(granted)
     else:
-        cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
-        try:
-            load = os.getloadavg()[0]
-        except OSError:
-            load = 0.0
         cores = max(cpus - int(load), cpus // 4)
     return max(1, min(cores, _POOL_CAP))
 
 
 def _make_all(ctx: Ctx, wanted: list[tuple[str, str | None]], jobs: int | None = None) -> list[Analysis | None]:
     """`_analyse` of each (lane, part) of `wanted` at ctx's tree, None where it raises. From
-    `_POOL_FLOOR` of them on, the first is made here and the rest in `jobs` forked processes (one
-    per CPU of `_cpus` unless given), each starting from this process's tree and caches and
-    taking the next one in turn. What a worker that dies held is made here."""
+    `_POOL_FLOOR` of them on, the Rust sources not yet scanned are scanned side by side first
+    (`_prescan`), the first analysis is made here and the rest in `jobs` forked processes (one per
+    CPU of `_cpus` unless given), each starting from this process's tree and caches and taking
+    the next one in turn. What a worker that dies held is made here."""
     if jobs is None:
         jobs = _cpus() if len(wanted) >= _POOL_FLOOR else 1
     jobs = min(jobs, len(wanted) - 1)
     if jobs < 2 or "fork" not in multiprocessing.get_all_start_methods():
-        return [_timed(ctx, lane, part, 0)[0] for lane, part in wanted]
+        started = time.monotonic()
+        made = [_timed(ctx, lane, part, 0)[0] for lane, part in wanted]
+        SPENT["analysing"] += time.monotonic() - started
+        return made
+    _prescan(ctx, jobs)
+    started = time.monotonic()
     # The first reads what every lane reads, the planner and the modules it imports: made here,
     # those readings are in every worker's caches from the fork on, and read once.
     out: dict[int, Analysis | None] = {0: _timed(ctx, *wanted[0], 0)[0]}
+
+    def work(i: int) -> tuple | None:
+        return tuple(_analyse(ctx, *wanted[i]))
+
+    for i, (fields, pid, seconds) in _forked(work, 1, len(wanted), jobs).items():
+        out[i] = None if fields is None else Analysis(*fields)
+        _note(wanted[i], seconds, pid)
+    made = [out[i] if i in out else _timed(ctx, *wanted[i], 0)[0] for i in range(len(wanted))]
+    SPENT["analysing"] += time.monotonic() - started
+    return made
+
+
+def _rust_sources(ctx: Ctx) -> list[str]:
+    """Every Rust source in a local package of the tree's workspaces: what `lane_graph.test_free`
+    scans of the packages a lane builds."""
+    dirs = {d for ws in ctx.spaces.values() for p in ws.packages.values() for d in p.dirs}
+    return sorted({p for d in dirs for p in ctx.tree.under(d) if p.endswith(".rs")})
+
+
+def _prescan(ctx: Ctx, jobs: int, floor: int = _POOL_FLOOR) -> None:
+    """Scans the Rust sources of the tree that no scan is kept for, in `jobs` forked processes,
+    and keeps the scans here, from `floor` of them on: a lane that builds many packages would
+    scan them one after another, the longest analysis of a tree the store does not know."""
+    todo = [p for p in _rust_sources(ctx) if not lane_graph.scan_known(ctx.tree, p)]
+    if len(todo) < floor:
+        return
+    started = time.monotonic()
+
+    def work(i: int) -> tuple:
+        return tuple(lane_graph.scan_of(ctx.tree, todo[i]))
+
+    for i, (fields, _, _) in _forked(work, 0, len(todo), jobs).items():
+        if fields is not None:
+            lane_graph.know_scan(ctx.tree, todo[i], lane_graph.RustScan(*fields))
+            COUNTS["scanned"] += 1
+    SPENT["scanning"] += time.monotonic() - started
+
+
+def _forked(work: Callable[[int], object], start: int, stop: int, jobs: int) -> dict[int, tuple[object, int, float]]:
+    """`work(i)` for each i from `start` to `stop` in `jobs` forked processes, each taking the next i
+    in turn: {i: (what it returned, or None where it raised; the worker's pid; the seconds it
+    took)}. Each value goes back pickled, so it is plain data, which any process reads whatever
+    module this one was loaded as. An i whose worker died is missing."""
     # A worker flushes the streams it was forked with as it ends: what this process holds unwritten
     # would be written twice.
     sys.stdout.flush()
     sys.stderr.flush()
     forked = multiprocessing.get_context("fork")
-    turn = forked.Value("i", 1)
+    turn = forked.Value("i", start)
     results = forked.Queue()
-    workers = [forked.Process(target=_work, args=(ctx, wanted, turn, results), daemon=True) for _ in range(jobs)]
+    workers = [forked.Process(target=_work, args=(work, stop, turn, results), daemon=True)
+               for _ in range(min(jobs, stop - start))]
+    POOLS.append(len(workers))
     for w in workers:
         w.start()
+    out: dict[int, tuple[object, int, float]] = {}
     try:
-        while len(out) < len(wanted):
+        while len(out) < stop - start:
             try:
-                i, fields, pid, seconds = results.get(timeout=1.0 if any(w.is_alive() for w in workers) else 0.2)
+                i, value, pid, seconds = results.get(timeout=1.0 if any(w.is_alive() for w in workers) else 0.2)
             except queue.Empty:
                 if any(w.is_alive() for w in workers):
                     continue
                 # Every worker has ended and what was put is read: a worker died holding the rest.
                 break
-            out[i] = None if fields is None else Analysis(*fields)
-            _note(wanted[i], seconds, pid)
+            out[i] = (value, pid, seconds)
     finally:
         for w in workers:
             w.join(timeout=10)
             if w.is_alive():
                 w.terminate()
                 w.join()
-    return [out[i] if i in out else _timed(ctx, *wanted[i], 0)[0] for i in range(len(wanted))]
+    return out
 
 
-def _work(ctx: Ctx, wanted: list[tuple[str, str | None]], turn, results) -> None:
-    """A worker of `_make_all`: its analyses go back as plain fields, which any process reads
-    whatever module this one was loaded as, with this worker's pid and the seconds each took."""
+def _work(work: Callable[[int], object], stop: int, turn, results) -> None:
+    """A worker of `_forked`."""
     while True:
         with turn.get_lock():
             i = turn.value
             turn.value += 1
-        if i >= len(wanted):
+        if i >= stop:
             return
         start = time.monotonic()
         try:
-            a = _analyse(ctx, *wanted[i])
-        except Exception:  # noqa: BLE001 -- `analyse` makes it again where it is asked, and raises there
-            results.put((i, None, os.getpid(), time.monotonic() - start))
-        else:
-            results.put((i, tuple(a), os.getpid(), time.monotonic() - start))
+            value = work(i)
+        except Exception:  # noqa: BLE001 -- the caller makes it again itself, and raises there
+            value = None
+        results.put((i, value, os.getpid(), time.monotonic() - start))
 
 
 #: The analyses made, by the process that made them (0 for this one), and the slowest ones made
 #: with their seconds: what `report` says of where a cold plan's time goes.
 MADE_BY: dict[int, int] = {}
 SLOWEST: list[tuple[float, str]] = []
+#: The workers of each pool `_forked` started, and the wall seconds of each phase of making.
+POOLS: list[int] = []
+SPENT = dict.fromkeys(("listing", "scanning", "analysing"), 0.0)
 
 
 def _note(wanted: tuple[str, str | None], seconds: float, pid: int) -> None:
@@ -2272,7 +2332,7 @@ def _store(lane: str, canon: bytes, part: str | None, commit: str, a: Analysis) 
 
 def report() -> str:
     """Where this process's analyses came from and what it wrote, in one line: a second run of
-    the same plan makes none."""
+    the same plan makes none. A run that made any adds who made them and where its time went."""
     where = STORE / _reader_version()[:16] if STORE is not None else "none (this process only)"
     return (f"lane_digest: analyses {COUNTS['made']} made, {COUNTS['stored']} from the store, "
             f"{COUNTS['carried']} carried in the run; store files {COUNTS['written']} written, "
@@ -2281,9 +2341,11 @@ def report() -> str:
             f"{COUNTS['told unmoved']} unmoved; digests {COUNTS['digests made']} made, "
             f"{COUNTS['digests read']} read back; store {where}"
             + (f"\nlane_digest: made by this process {MADE_BY.get(0, 0)}, by "
-               f"{len(MADE_BY) - (0 in MADE_BY)} worker(s) "
-               f"{' '.join(str(n) for pid, n in sorted(MADE_BY.items()) if pid) or '-'}; slowest "
-               f"{', '.join(f'{name} {seconds:.1f} s' for seconds, name in SLOWEST)}" if MADE_BY else ""))
+               f"{len(MADE_BY) - (0 in MADE_BY)} worker(s) in {len(POOLS)} pool(s) of "
+               f"{' '.join(str(n) for n in POOLS) or '-'}; slowest "
+               f"{', '.join(f'{name} {seconds:.1f} s' for seconds, name in SLOWEST)}; seconds listing parts "
+               f"{SPENT['listing']:.1f}, scanning {COUNTS['scanned']} Rust source(s) {SPENT['scanning']:.1f}, "
+               f"analysing {SPENT['analysing']:.1f}" if MADE_BY else ""))
 
 
 def _analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
@@ -2682,18 +2744,28 @@ def lanes(root: Path, rev: str, *, tables: dict | None = None, decls_from: str |
               if (got := _stored_parts(ctx.tree, argv)) is not None}
     with contextlib.ExitStack() as stack:
         if len(listed) < len(listing):
+            started = time.monotonic()
             where = stack.enter_context(_checkout(Path(root), ctx.tree))
             stack.enter_context(_chdir(where))
-            for lane, (_, argv) in listing.items():
-                if lane in listed:
-                    continue
+            todo = [(lane, argv) for lane, (_, argv) in listing.items() if lane not in listed]
+
+            def read(lane: str, argv: list[str]) -> list[str] | None:
                 try:
-                    listed[lane] = runci_plan.read_parts(lane, argv)
+                    return runci_plan.read_parts(lane, argv)
                 except ValueError:
                     # The planner lists it again in its own order of checks and refuses the tree.
+                    return None
+
+            # Each lister is a process of its own, which reads the checkout and writes nothing.
+            with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(todo))) as listers:
+                got = list(listers.map(lambda ask: read(*ask), todo))
+            for (lane, argv), parts in zip(todo, got):
+                if parts is None:
                     continue
+                listed[lane] = parts
                 COUNTS["listed"] += 1
-                _store_parts(ctx.tree, lane, argv, listed[lane])
+                _store_parts(ctx.tree, lane, argv, parts)
+            SPENT["listing"] += time.monotonic() - started
         try:
             units = runci_plan.plan(ctx.text, None, ctx.hosted, tables.get("commands"),
                                     tables.get("packages"), parted, listed)
@@ -3234,7 +3306,7 @@ def selftest() -> int:
     # The selftest's trees are its own; it keeps no analysis of them beyond the process but where
     # a case says so.
     STORE = PARTS_STORE = READER_STORE = CONTEXT_STORE = DIGEST_STORE = None
-    lane_graph.SPACES_STORE = None
+    lane_graph.SPACES_STORE = lane_graph.SCAN_STORE = None
     lane_graph.SCAN_STORE = None
     cases = 0
 
@@ -3890,6 +3962,20 @@ def selftest() -> int:
         expect("analyses made by workers are the ones made in this process, and a failing one is none",
                pooled == alone and pooled[-1] is None and any(a is not None for a in pooled),
                (pooled, alone))
+        sources3 = _rust_sources(ctx3)
+        lane_graph._SCANS.clear()
+        _prescan(ctx3, 2, floor=1)
+        # Red if a Rust source of a package is left unscanned by the workers, or a scan they made
+        # is not the source's.
+        expect("the workers' scans of every package's Rust sources are held here",
+               bool(sources3) and all(lane_graph.scan_known(ctx3.tree, p)
+                                      and lane_graph.scan_of(ctx3.tree, p) == lane_graph.rust_scan(ctx3.tree.text(p) or "")
+                                      for p in sources3), sources3)
+        # Red if bx's grant is not followed, a loaded machine is given every CPU, an idle one more
+        # than the cap, or a machine loaded past its CPUs no worker or every CPU.
+        expect("workers: the grant, else the idle CPUs, at least a quarter, at most the cap",
+               [_workers("6", 32, 40.0), _workers("", 32, 20.5), _workers("", 64, 0.0), _workers("", 32, 90.0),
+                _workers("0", 2, 5.0), _workers("x", 8, 0.0)] == [6, 12, _POOL_CAP, 8, 1, 8])
         with tempfile.TemporaryDirectory(prefix="wz-lane-digest-kept-") as kept_dir:
             CONTEXT_STORE = DIGEST_STORE = Path(kept_dir)
             readings = []

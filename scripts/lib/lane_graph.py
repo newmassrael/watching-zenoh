@@ -61,6 +61,10 @@ directory is the tracked manifest of that name the workspace's members, its path
                                                    their test-only items (`rust_scan`)
     rust_scan(text) -> RustScan                    a Rust source's test-only items, `mod`
                                                    declarations and string literals
+    scan_of(tree, path) -> RustScan                `rust_scan` of a commit's blob, made once and
+                                                   kept in the store
+    scan_known(tree, path) -> bool                 whether `scan_of` would read it, not make it
+    know_scan(tree, path, scan)                    holds a scan another process made
     shape(tree) -> str                             a name for a commit's paths, which two commits
                                                    with the same paths share
     tree_dirs(tree) -> frozenset[str]              every directory of a commit's paths
@@ -1029,6 +1033,33 @@ def _scan_of(tree, path: str) -> RustScan:
     return scan
 
 
+def scan_known(tree, path: str) -> bool:
+    """Whether the scan of a Rust source of a tree that is a commit is in this process, read from
+    the store into it if it is there: what `scan_of` of it would not make."""
+    entry = tree.entries.get(path)
+    if entry is None or getattr(tree, "commit", None) is None:
+        return False
+    if entry.oid not in _SCANS:
+        stored = _stored_scan(entry.oid)
+        if stored is None:
+            return False
+        _SCANS[entry.oid] = stored
+    return True
+
+
+def scan_of(tree, path: str) -> RustScan:
+    """The scan of a Rust source (`rust_scan`), made once per blob and kept in the store."""
+    return _scan_of(tree, path)
+
+
+def know_scan(tree, path: str, scan: RustScan) -> None:
+    """Holds a scan another process made of a Rust source of a tree that is a commit, as
+    `scan_of` of it in this process would."""
+    entry = tree.entries.get(path)
+    if entry is not None and getattr(tree, "commit", None) is not None:
+        _SCANS[entry.oid] = scan
+
+
 def shape(tree) -> str:
     """A name for the paths of a tree that is a commit: two trees with the same paths share it."""
     commit = tree.commit
@@ -1392,7 +1423,18 @@ def selftest() -> int:
         # Red if the store writes no scan of the blob, or reads one back without a field of it.
         expect("a stored scan is read back as made", _scan_of(tree, "src/lib.rs") == made == rust_scan(source)
                and any(Path(store).rglob(f"{tree.entries['src/lib.rs'].oid}.json")), made)
+        _SCANS.clear()
+        # Red if a scan the store holds is not known, or one it does not hold is.
+        expect("a scan in the store is known; one nowhere is not",
+               scan_known(tree, "src/lib.rs") and not scan_known(tree, "src/none.rs"))
         SCAN_STORE = None
+        _SCANS.clear()
+        other = rust_scan("mod elsewhere;\n")
+        know_scan(tree, "src/lib.rs", other)
+        # Red if a scan another process made is not held as this one's.
+        expect("a scan another process made is held", scan_known(tree, "src/lib.rs")
+               and scan_of(tree, "src/lib.rs") is other, scan_of(tree, "src/lib.rs"))
+        _SCANS.clear()
     print(f"lane_graph selftest: {cases} cases pass")
     return 0
 
