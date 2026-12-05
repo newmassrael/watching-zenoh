@@ -49,7 +49,7 @@ use crate::door_links::{DoorLinks, DoorRetry};
 use crate::encoding::OwnedEncoding;
 use crate::ffi::{guarded, CClosure as FfiClosure};
 use crate::keyexpr::{declared_of, keyexpr_str, wire_key_of, DeclaredKeyexpr};
-use crate::option_fields::{field, field_at, unstable_option_fields};
+use crate::option_fields::{field, field_at, set_field, unstable_option_fields};
 use crate::publication::{DoorNode, WriteStatements};
 use crate::result::{
     ZResult, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_SESSION_CLOSED,
@@ -1497,6 +1497,7 @@ pub struct z_publisher_put_options_t {
 /// What `z_publisher_put_options_t` sends beside a publisher's put ([`SendFacts`]): no levels,
 /// which the publisher was declared with.
 static PUBLISHER_PUT_SEND: SendFacts = SendFacts {
+    size: core::mem::size_of::<z_publisher_put_options_t>(),
     encoding: Some(field_at!(z_publisher_put_options_t, encoding: *mut c_void)),
     attachment: Some(field_at!(z_publisher_put_options_t, attachment: *mut z_moved_bytes_t)),
     timestamp: Some(field_at!(z_publisher_put_options_t, timestamp: *mut z_timestamp_t)),
@@ -1509,21 +1510,14 @@ static PUBLISHER_PUT_SEND: SendFacts = SendFacts {
     source_info: None,
     is_express: None,
     levels: None,
+    #[cfg(feature = "queryable")]
+    ignored: None,
 };
 
 /// Fill default publisher-put options (pico `z_publisher_put_options_default`).
 #[no_mangle]
 pub unsafe extern "C" fn z_publisher_put_options_default(options: *mut z_publisher_put_options_t) {
-    if options.is_null() {
-        return;
-    }
-    *options = z_publisher_put_options_t {
-        encoding: core::ptr::null_mut(),
-        timestamp: core::ptr::null_mut(),
-        attachment: core::ptr::null_mut(),
-        #[cfg(feature = "unstable-api")]
-        source_info: core::ptr::null_mut(),
-    };
+    PUBLISHER_PUT_SEND.write_defaults(options.cast());
 }
 
 // --- publisher -------------------------------------------------------------
@@ -2442,16 +2436,7 @@ impl_handle_ownership7!(
 pub(crate) unsafe fn take_moved_bytes(
     payload: *mut z_moved_bytes_t,
 ) -> Result<Option<ByteBuf>, NoRoom> {
-    let Some(moved) = read_moved_bytes(payload) else {
-        return Ok(None);
-    };
-    let moved = core::mem::ManuallyDrop::new(moved);
-    match &*moved {
-        MovedBytes::Lent(buf) => buf.try_clone().map(Some),
-        // SAFETY: `moved` is never dropped, so the caller's payload read out of it is let go once,
-        // by the holder it is handed to.
-        MovedBytes::Owned(buf) => Ok(Some(core::ptr::read(&**buf))),
-    }
+    read_moved_bytes(payload).map(MovedBytes::kept).transpose()
 }
 
 /// A moved payload as a call that only reads it holds it, for the length of that call: a copy of
@@ -2470,6 +2455,21 @@ impl core::ops::Deref for MovedBytes {
     fn deref(&self) -> &ByteBuf {
         match self {
             Self::Lent(buf) | Self::Owned(buf) => buf,
+        }
+    }
+}
+
+impl MovedBytes {
+    /// The payload as a holder that keeps it past the call holds it: the caller's, handed over
+    /// as it is; a borrow's, a copy, which can be refused for want of room.
+    #[cfg(any(feature = "advanced", feature = "query", feature = "queryable"))]
+    pub(crate) fn kept(self) -> Result<ByteBuf, NoRoom> {
+        let moved = core::mem::ManuallyDrop::new(self);
+        match &*moved {
+            MovedBytes::Lent(buf) => buf.try_clone(),
+            // SAFETY: `moved` is never dropped, so the caller's payload read out of it is let go
+            // once, by the holder it is handed to.
+            MovedBytes::Owned(buf) => Ok(unsafe { core::ptr::read(&**buf) }),
         }
     }
 }
@@ -2514,23 +2514,13 @@ pub(crate) unsafe fn read_moved_bytes(payload: *mut z_moved_bytes_t) -> Option<M
     })
 }
 
-/// Consume a moved payload without reading it, nulling the source: what an option whose bytes the
-/// wire does not carry is owed. A borrowed payload is its marshal's, and is left to it.
-///
-/// # Safety
-/// As [`read_moved_bytes`].
-// Only a Del reply's options carry bytes the wire does not, so only a build that answers queries
-// has a caller.
-#[cfg(feature = "queryable")]
-pub(crate) unsafe fn drop_moved_bytes(payload: *mut z_moved_bytes_t) {
-    drop(read_moved_bytes(payload));
-}
-
 /// Where the options struct of a write or reply door holds what the door sends beside its payload
 /// ([`crate::option_fields::field_at`]), each field's offset or `None` where the struct has none:
-/// one row a door (`PUT_SEND`, `DELETE_SEND`, `PUBLISHER_PUT_SEND`, `PUBLISHER_DELETE_SEND`), all
-/// read by [`SendParts::of`].
+/// one row a door (`PUT_SEND`, `DELETE_SEND`, `PUBLISHER_PUT_SEND`, `PUBLISHER_DELETE_SEND`, and
+/// the replies' in `crate::query`), all read by [`SendParts::of`].
 pub(crate) struct SendFacts {
+    /// The struct's size: what its default writes ([`Self::write_defaults`]).
+    pub(crate) size: usize,
     /// A moved encoding's pointer.
     pub(crate) encoding: Option<usize>,
     /// A `*mut z_moved_bytes_t`.
@@ -2544,6 +2534,66 @@ pub(crate) struct SendFacts {
     /// The QoS a session's write states beside its express flag; none where the door's levels
     /// come from elsewhere (a publisher's declaration, the query a reply answers).
     pub(crate) levels: Option<LevelFacts>,
+    /// The levels a reply's options hold and no door reads, a reply's QoS being the query's: the
+    /// row names them for their default alone.
+    #[cfg(feature = "queryable")]
+    pub(crate) ignored: Option<IgnoredLevels>,
+}
+
+/// Where a reply's options struct holds the levels pico ignores ([`SendFacts::ignored`]), which
+/// its default still writes (`vendor/zenoh-pico/src/api/api.c` @
+/// `void z_query_reply_options_default(z_query_reply_options_t *options) {`).
+#[cfg(feature = "queryable")]
+pub(crate) struct IgnoredLevels {
+    /// A `z_priority_t`.
+    pub(crate) priority: usize,
+    /// A `z_congestion_control_t`.
+    pub(crate) congestion_control: usize,
+}
+
+impl SendFacts {
+    /// Fill the options at `options` with pico's defaults, by this row: the struct zeroed (a null
+    /// pointer, `false`, `Z_CONGESTION_CONTROL_DROP`, `Z_RELIABILITY_RELIABLE`,
+    /// `Z_LOCALITY_ANY`), then the levels the row reads at a write's defaults and the levels a
+    /// reply ignores at a reply's. Nothing for NULL options. One body for every write and reply
+    /// door's default, so a default writes no field the door's read does not find where it lies.
+    ///
+    /// # Safety
+    /// `options` is null or points at a writable struct of the type this row was written for.
+    #[inline(never)]
+    pub(crate) unsafe fn write_defaults(&'static self, options: *mut c_void) {
+        #[cfg(test)]
+        send_rows::wrote_default(self);
+        if options.is_null() {
+            return;
+        }
+        // SAFETY: the caller's: `options` spans the row's `size` writable bytes, and each offset is
+        // a field of the type `field_at!` held it to.
+        unsafe {
+            core::ptr::write_bytes(options.cast::<u8>(), 0, self.size);
+            if let Some(levels) = &self.levels {
+                set_field(options, levels.priority, crate::qos::Z_PRIORITY_DEFAULT);
+                set_field(
+                    options,
+                    levels.congestion_control,
+                    crate::qos::Z_CONGESTION_CONTROL_DROP,
+                );
+                #[cfg(feature = "unstable-api")]
+                set_field(options, levels.reliability, Z_RELIABILITY_RELIABLE);
+                #[cfg(feature = "local-subscriber")]
+                set_field(options, levels.destination, crate::locality::Z_LOCALITY_ANY);
+            }
+            #[cfg(feature = "queryable")]
+            if let Some(ignored) = &self.ignored {
+                set_field(options, ignored.priority, crate::qos::Z_PRIORITY_DEFAULT);
+                set_field(
+                    options,
+                    ignored.congestion_control,
+                    crate::qos::Z_CONGESTION_CONTROL_BLOCK,
+                );
+            }
+        }
+    }
 }
 
 /// Where a session write's options struct holds the levels it states ([`SendFacts::levels`]).
@@ -2673,6 +2723,21 @@ impl SendParts {
     }
 }
 
+/// What a reply keeps of its parts past the call, which a write only borrows for the call.
+#[cfg(feature = "queryable")]
+impl SendParts {
+    /// The moved attachment as the reply keeps it ([`MovedBytes::kept`]); nothing is left to let
+    /// go with the parts.
+    pub(crate) fn take_attachment(&mut self) -> Result<Option<ByteBuf>, NoRoom> {
+        self.attachment.take().map(MovedBytes::kept).transpose()
+    }
+
+    /// The moved encoding, handed over.
+    pub(crate) fn take_encoding(&mut self) -> Option<OwnedEncoding> {
+        self.encoding.take()
+    }
+}
+
 impl Drop for SendParts {
     /// One body for every way out of every write and reply door: with the fields dropped by the
     /// compiler, each return of each door held its own copy of both releases.
@@ -2686,8 +2751,8 @@ impl Drop for SendParts {
     }
 }
 
-/// The row [`SendParts::of`] last read on this thread, so a test can tell which row a door handed
-/// its family's body. In test builds alone.
+/// The row [`SendParts::of`] last read and the row [`SendFacts::write_defaults`] last wrote by on
+/// this thread, so a test can tell which row a door handed its family's body. In test builds alone.
 #[cfg(test)]
 pub(crate) mod send_rows {
     use super::SendFacts;
@@ -2695,15 +2760,38 @@ pub(crate) mod send_rows {
 
     std::thread_local! {
         static LAST: Cell<*const SendFacts> = const { Cell::new(core::ptr::null()) };
+        static LAST_DEFAULT: Cell<*const SendFacts> = const { Cell::new(core::ptr::null()) };
     }
 
     pub(super) fn read(facts: &'static SendFacts) {
         LAST.with(|last| last.set(facts));
     }
 
+    pub(super) fn wrote_default(facts: &'static SendFacts) {
+        LAST_DEFAULT.with(|last| last.set(facts));
+    }
+
     /// The row last read, null before any.
     pub(crate) fn last() -> *const SendFacts {
         LAST.with(Cell::get)
+    }
+
+    /// The row a default was last written by, null before any.
+    pub(crate) fn last_default() -> *const SendFacts {
+        LAST_DEFAULT.with(Cell::get)
+    }
+
+    /// The bytes a default door leaves in a struct that held `0xAA` in every byte
+    /// ([`crate::option_fields::filled`]), and the row its one body wrote by.
+    ///
+    /// # Safety
+    /// `door` fills a `T` it is handed, as pico's `*_options_default` doors do.
+    pub(crate) unsafe fn defaulted<T>(
+        door: unsafe extern "C" fn(*mut T),
+    ) -> (std::vec::Vec<u8>, *const SendFacts) {
+        // SAFETY: the caller's.
+        let bytes = unsafe { crate::option_fields::filled(|at| door(at)) };
+        (bytes, last_default())
     }
 }
 
@@ -2739,17 +2827,17 @@ mod put_options_tests {
     };
     use crate::abi::{z_moved_bytes_t, z_owned_bytes_t};
 
-    /// A moved payload of \`bytes\`, owned by the caller.
+    /// A moved payload of `bytes`, owned by the caller.
     fn moved(bytes: &[u8]) -> z_moved_bytes_t {
         let mut owned = z_owned_bytes_t::null_value();
-        // SAFETY: \`owned\` is writable and \`bytes\` readable for its length.
+        // SAFETY: `owned` is writable and `bytes` readable for its length.
         let copied =
             unsafe { crate::bytes::z_bytes_copy_from_buf(&mut owned, bytes.as_ptr(), bytes.len()) };
         assert_eq!(copied, crate::result::Z_OK);
         z_moved_bytes_t { _this: owned }
     }
 
-    /// A timestamp of \`time\`.
+    /// A timestamp of `time`.
     fn stamp(time: u64) -> z_timestamp_t {
         z_timestamp_t {
             valid: true,
@@ -2760,10 +2848,10 @@ mod put_options_tests {
         }
     }
 
-    /// What the options \`options\` state, read by the one body through \`facts\`.
+    /// What the options `options` state, read by the one body through `facts`.
     ///
     /// # Safety
-    /// As [\`SendParts::of\`]'s.
+    /// As [`SendParts::of`]'s.
     unsafe fn parts_of<T>(options: &T, facts: &'static SendFacts) -> SendParts {
         // SAFETY: the caller's.
         unsafe { SendParts::of(core::ptr::from_ref(options).cast(), facts) }
@@ -2777,8 +2865,8 @@ mod put_options_tests {
     /// Each write door's row reads its own options struct: values written into each field by name
     /// are read back through the one body at that row, and a field the struct has none of is
     /// read as nothing. Turned red by a row whose offset names another field than the struct
-    /// holds the value in (\`PUT_SEND\`, \`DELETE_SEND\`, \`PUBLISHER_PUT_SEND\`,
-    /// \`PUBLISHER_DELETE_SEND\`), or a body that reads a field from another row's offsets.
+    /// holds the value in (`PUT_SEND`, `DELETE_SEND`, `PUBLISHER_PUT_SEND`,
+    /// `PUBLISHER_DELETE_SEND`), or a body that reads a field from another row's offsets.
     #[test]
     fn every_write_row_reads_its_own_struct() {
         use super::QosLevels;
@@ -2786,7 +2874,7 @@ mod put_options_tests {
         use crate::qos::{Z_CONGESTION_CONTROL_BLOCK, Z_CONGESTION_CONTROL_DROP};
         let encoding = || {
             let mut owned = z_owned_encoding_t::null_value();
-            // SAFETY: \`owned\` is a live, writable struct and the text NUL-terminated.
+            // SAFETY: `owned` is a live, writable struct and the text NUL-terminated.
             assert_eq!(
                 unsafe { z_encoding_from_str(&mut owned, c"text/plain".as_ptr()) },
                 crate::result::Z_OK
@@ -2935,6 +3023,127 @@ mod put_options_tests {
             assert!(parts.levels.is_none());
             #[cfg(feature = "unstable-api")]
             assert_eq!(eid(&parts), Some(0x44));
+        }
+    }
+
+    /// Each write door's default is written by its row's one body, as pico's defaults by name: a
+    /// struct that held `0xAA` in every byte holds what a zeroed struct given pico's defaults
+    /// field by field holds, and NULL options are written nothing. Turned red by a default door
+    /// that writes its struct itself or by another door's row, a row whose `size` leaves a byte
+    /// unwritten, or a level written at another field's offset.
+    #[test]
+    fn each_write_default_is_written_by_its_row() {
+        use super::send_rows::{defaulted, last_default};
+        use crate::option_fields::bytes_of;
+        use crate::qos::{Z_CONGESTION_CONTROL_DROP, Z_PRIORITY_DEFAULT};
+        let row = |facts: &'static SendFacts| core::ptr::from_ref(facts);
+        // SAFETY: each door fills a struct of its own type; each expected value is a zeroed
+        // struct given pico's defaults by name.
+        unsafe {
+            let (put, by) = defaulted(z_put_options_default);
+            assert_eq!(
+                by,
+                row(&PUT_SEND),
+                "z_put_options_default writes by its row"
+            );
+            let mut want: z_put_options_t = core::mem::zeroed();
+            want.congestion_control = Z_CONGESTION_CONTROL_DROP;
+            want.priority = Z_PRIORITY_DEFAULT;
+            #[cfg(feature = "unstable-api")]
+            {
+                want.reliability = super::Z_RELIABILITY_RELIABLE;
+            }
+            #[cfg(feature = "local-subscriber")]
+            {
+                want.allowed_destination = crate::locality::Z_LOCALITY_ANY;
+            }
+            assert_eq!(put, bytes_of(&want), "pico's put defaults");
+
+            let (del, by) = defaulted(z_delete_options_default);
+            assert_eq!(
+                by,
+                row(&DELETE_SEND),
+                "z_delete_options_default writes by its row"
+            );
+            let mut want: z_delete_options_t = core::mem::zeroed();
+            want.congestion_control = Z_CONGESTION_CONTROL_DROP;
+            want.priority = Z_PRIORITY_DEFAULT;
+            #[cfg(feature = "unstable-api")]
+            {
+                want.reliability = super::Z_RELIABILITY_RELIABLE;
+            }
+            #[cfg(feature = "local-subscriber")]
+            {
+                want.allowed_destination = crate::locality::Z_LOCALITY_ANY;
+            }
+            assert_eq!(del, bytes_of(&want), "pico's delete defaults");
+
+            let (options, by) = defaulted(z_publisher_put_options_default);
+            assert_eq!(
+                by,
+                row(&PUBLISHER_PUT_SEND),
+                "the publisher put's default by its row"
+            );
+            let want: z_publisher_put_options_t = core::mem::zeroed();
+            assert_eq!(options, bytes_of(&want), "every publisher put option null");
+
+            let (options, by) = defaulted(z_publisher_delete_options_default);
+            assert_eq!(
+                by,
+                row(&PUBLISHER_DELETE_SEND),
+                "the publisher delete's default by its row"
+            );
+            let want: z_publisher_delete_options_t = core::mem::zeroed();
+            assert_eq!(
+                options,
+                bytes_of(&want),
+                "every publisher delete option null"
+            );
+
+            z_put_options_default(core::ptr::null_mut());
+            assert_eq!(
+                last_default(),
+                row(&PUT_SEND),
+                "NULL options are the row's too"
+            );
+        }
+    }
+
+    /// What a write door's default writes is what its row reads back as pico's defaults state
+    /// them: nothing moved in, no stamp, not express, and the levels a put with NULL options
+    /// starts from. Turned red by a default and a read that disagree on a field's place or value.
+    #[test]
+    fn a_write_default_reads_back_as_pico_states_it() {
+        use super::QosLevels;
+        use crate::qos::{Z_CONGESTION_CONTROL_DROP, Z_PRIORITY_DEFAULT};
+        let levels = Some(QosLevels::stated(
+            Z_PRIORITY_DEFAULT,
+            Z_CONGESTION_CONTROL_DROP,
+            false,
+            super::Z_RELIABILITY_RELIABLE,
+            crate::locality::default_locality!("local-subscriber"),
+        ));
+        // SAFETY: each options struct is a live local its door filled.
+        unsafe {
+            let mut put = core::mem::zeroed::<z_put_options_t>();
+            z_put_options_default(&mut put);
+            let parts = parts_of(&put, &PUT_SEND);
+            assert_eq!(super::send_rows::last(), core::ptr::from_ref(&PUT_SEND));
+            assert!(attachment_of(&parts).is_none() && parts.encoding.is_none());
+            assert!(parts.timestamp.is_none() && parts.source_info.is_none() && !parts.is_express);
+            assert_eq!(parts.levels, levels, "a put's default levels");
+
+            let mut del = core::mem::zeroed::<z_delete_options_t>();
+            z_delete_options_default(&mut del);
+            let parts = parts_of(&del, &DELETE_SEND);
+            assert!(parts.timestamp.is_none() && parts.source_info.is_none() && !parts.is_express);
+            assert_eq!(parts.levels, levels, "a delete's default levels");
+
+            let mut options = core::mem::zeroed::<z_publisher_put_options_t>();
+            z_publisher_put_options_default(&mut options);
+            let parts = parts_of(&options, &PUBLISHER_PUT_SEND);
+            assert!(attachment_of(&parts).is_none() && parts.encoding.is_none());
+            assert!(parts.timestamp.is_none() && parts.source_info.is_none());
         }
     }
 
@@ -3518,7 +3727,7 @@ mod put_options_tests {
         let mut bytes = *b"held";
         let released = AtomicUsize::new(0);
         let context = &released as *const AtomicUsize as *mut c_void;
-        // SAFETY: \`bytes\` and \`released\` outlive the payload made over them, and every pointer
+        // SAFETY: `bytes` and `released` outlive the payload made over them, and every pointer
         // handed over is null or points at a live value of its type.
         unsafe {
             let mut owned = z_owned_bytes_t::null_value();
@@ -3703,6 +3912,7 @@ pub struct z_put_options_t {
 
 /// What `z_put_options_t` sends beside a session's put ([`SendFacts`]).
 static PUT_SEND: SendFacts = SendFacts {
+    size: core::mem::size_of::<z_put_options_t>(),
     encoding: Some(field_at!(z_put_options_t, encoding: *mut c_void)),
     attachment: Some(field_at!(z_put_options_t, attachment: *mut z_moved_bytes_t)),
     timestamp: Some(field_at!(z_put_options_t, timestamp: *mut z_timestamp_t)),
@@ -3722,6 +3932,8 @@ static PUT_SEND: SendFacts = SendFacts {
         #[cfg(feature = "local-subscriber")]
         destination: field_at!(z_put_options_t, allowed_destination: crate::locality::z_locality_t),
     }),
+    #[cfg(feature = "queryable")]
+    ignored: None,
 };
 
 /// pico `z_delete_options_t` (`api/types.h:413-425`).
@@ -3745,6 +3957,7 @@ pub struct z_delete_options_t {
 /// What `z_delete_options_t` sends beside a session's delete ([`SendFacts`]): a Del body has no
 /// encoding and no attachment.
 static DELETE_SEND: SendFacts = SendFacts {
+    size: core::mem::size_of::<z_delete_options_t>(),
     encoding: None,
     attachment: None,
     timestamp: Some(field_at!(z_delete_options_t, timestamp: *mut z_timestamp_t)),
@@ -3764,6 +3977,8 @@ static DELETE_SEND: SendFacts = SendFacts {
         #[cfg(feature = "local-subscriber")]
         destination: field_at!(z_delete_options_t, allowed_destination: crate::locality::z_locality_t),
     }),
+    #[cfg(feature = "queryable")]
+    ignored: None,
 };
 
 /// pico `z_publisher_delete_options_t` (`api/types.h:454-459`).
@@ -3777,6 +3992,7 @@ pub struct z_publisher_delete_options_t {
 /// What `z_publisher_delete_options_t` sends beside a publisher's delete ([`SendFacts`]): its
 /// stamps, with the levels the publisher was declared with.
 static PUBLISHER_DELETE_SEND: SendFacts = SendFacts {
+    size: core::mem::size_of::<z_publisher_delete_options_t>(),
     encoding: None,
     attachment: None,
     timestamp: Some(field_at!(z_publisher_delete_options_t, timestamp: *mut z_timestamp_t)),
@@ -3789,6 +4005,8 @@ static PUBLISHER_DELETE_SEND: SendFacts = SendFacts {
     source_info: None,
     is_express: None,
     levels: None,
+    #[cfg(feature = "queryable")]
+    ignored: None,
 };
 
 /// Fill default put options (pico `z_put_options_default`).
@@ -3797,23 +4015,7 @@ static PUBLISHER_DELETE_SEND: SendFacts = SendFacts {
 /// `options` must be null or valid and writable.
 #[no_mangle]
 pub unsafe extern "C" fn z_put_options_default(options: *mut z_put_options_t) {
-    if options.is_null() {
-        return;
-    }
-    *options = z_put_options_t {
-        encoding: core::ptr::null_mut(),
-        congestion_control: crate::qos::Z_CONGESTION_CONTROL_DROP,
-        priority: crate::qos::Z_PRIORITY_DEFAULT,
-        timestamp: core::ptr::null_mut(),
-        is_express: false,
-        attachment: core::ptr::null_mut(),
-        #[cfg(feature = "local-subscriber")]
-        allowed_destination: crate::locality::Z_LOCALITY_ANY,
-        #[cfg(feature = "unstable-api")]
-        reliability: Z_RELIABILITY_RELIABLE,
-        #[cfg(feature = "unstable-api")]
-        source_info: core::ptr::null_mut(),
-    };
+    PUT_SEND.write_defaults(options.cast());
 }
 
 /// Fill default delete options (pico `z_delete_options_default`).
@@ -3822,21 +4024,7 @@ pub unsafe extern "C" fn z_put_options_default(options: *mut z_put_options_t) {
 /// `options` must be null or valid and writable.
 #[no_mangle]
 pub unsafe extern "C" fn z_delete_options_default(options: *mut z_delete_options_t) {
-    if options.is_null() {
-        return;
-    }
-    *options = z_delete_options_t {
-        congestion_control: crate::qos::Z_CONGESTION_CONTROL_DROP,
-        priority: crate::qos::Z_PRIORITY_DEFAULT,
-        is_express: false,
-        timestamp: core::ptr::null_mut(),
-        #[cfg(feature = "local-subscriber")]
-        allowed_destination: crate::locality::Z_LOCALITY_ANY,
-        #[cfg(feature = "unstable-api")]
-        reliability: Z_RELIABILITY_RELIABLE,
-        #[cfg(feature = "unstable-api")]
-        source_info: core::ptr::null_mut(),
-    };
+    DELETE_SEND.write_defaults(options.cast());
 }
 
 /// Fill default publisher-delete options (pico
@@ -3848,14 +4036,7 @@ pub unsafe extern "C" fn z_delete_options_default(options: *mut z_delete_options
 pub unsafe extern "C" fn z_publisher_delete_options_default(
     options: *mut z_publisher_delete_options_t,
 ) {
-    if options.is_null() {
-        return;
-    }
-    *options = z_publisher_delete_options_t {
-        timestamp: core::ptr::null_mut(),
-        #[cfg(feature = "unstable-api")]
-        source_info: core::ptr::null_mut(),
-    };
+    PUBLISHER_DELETE_SEND.write_defaults(options.cast());
 }
 
 /// pico `z_reliability_t`, as wide as the target's C ABI makes it (`crate::c_enum`).
