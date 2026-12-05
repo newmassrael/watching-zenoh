@@ -68,9 +68,9 @@ use wz_capi_pico::publication::*;
 use wz_capi_pico::publisher_settings::*;
 use wz_capi_pico::redeclare::*;
 use wz_capi_pico::result::{
-    ZResult, ZEXT_ERR_APP_DRIVEN, ZEXT_ERR_POLICY_OFF, ZEXT_ERR_UNSUPPORTED, Z_EINVAL,
-    Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_ERR_SESSION_CLOSED, Z_ERR_SYSTEM_OUT_OF_MEMORY,
-    Z_OK,
+    ZResult, ZEXT_ERR_APP_DRIVEN, ZEXT_ERR_NOT_FOUND, ZEXT_ERR_POLICY_OFF, ZEXT_ERR_UNSUPPORTED,
+    Z_EINVAL, Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_ERR_SESSION_CLOSED,
+    Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
 };
 use wz_capi_pico::session_memory::*;
 use wz_capi_pico::session_step::{zext_session_step, zext_session_step_report_t};
@@ -921,7 +921,9 @@ fn publisher(entities: &Entities, a: &mut Reader) {
     parts.struct_size = core::mem::size_of::<zext_encoding_parts_t>();
     // SAFETY: a live publisher; `parts` is writable.
     let rc = unsafe { zext_publisher_get_encoding(publisher, &mut parts) };
-    stated("publisher_encoding", rc, &[Z_OK, Z_EINVAL]);
+    // The publisher was declared with no options, so with no encoding: the door says so by its
+    // own code, not as a refused argument.
+    stated("publisher_encoding", rc, &[Z_OK, ZEXT_ERR_NOT_FOUND]);
 
     let delete = a.u8() & 1 == 1;
     let mut statement = Statement::read(a);
