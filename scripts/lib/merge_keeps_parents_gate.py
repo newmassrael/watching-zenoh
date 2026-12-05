@@ -77,8 +77,22 @@ CHECKED = 20
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 OPEN = re.compile(r"^<{7,}( |$)")
 CLOSE = re.compile(r"^>{7,}( |$)")
-POLICY = ("A merge carries its conflict resolution and nothing else: merge again keeping what git "
-          "merged, and put a fix the merged tree needs in a commit of its own after the merge.")
+POLICY = ("A merge carries its conflict resolution and nothing else; a fix the merged tree needs is "
+          "a commit of its own right after the merge, with its own subject.")
+
+
+def fix_lines(v: Verdict) -> list[str]:
+    """How to repair a refused merge: made again, then its adaptation as a commit of its own.
+    `git reset --soft` keeps the refused tree, so it repairs nothing."""
+    p1, p2, m = v.parents[0][:12], v.parents[1][:12], v.merge[:12]
+    files = " ".join(f.path for f in v.findings)
+    return [f"to repair {m}: merge again and resolve only the conflicts, then commit what else the "
+            "merged tree needs on top:",
+            f"    git switch -c <branch> {p1} && git merge {p2}    (resolve the conflicts; commit)",
+            f"    git checkout {m} -- {files}",
+            "    git commit    (the adaptation, with a subject of its own; review that it drops nothing)",
+            "  and rebuild what was on top of the merge onto the new one; git reset --soft keeps the "
+            "refused tree and repairs nothing"]
 
 
 @dataclass
@@ -318,6 +332,8 @@ def refusal_lines(v: Verdict) -> list[str]:
             out.append(f"    added:   {_shown(f.added)}")
         for c in f.commits:
             out.append(f"    brought by {c}")
+    if v.findings:
+        out += fix_lines(v)
     return out
 
 
@@ -415,6 +431,10 @@ def selftest() -> int:
         expect("the refusal names the file, the lines and the first parent's commit that brought them",
                any("a.txt" in ln and "drops 1" in ln for ln in lines)
                and any(ln.strip() == f"brought by parent 1: {mine[:7]} fixture" for ln in lines), lines)
+        expect("the refusal says how to merge again and carry the rest in a commit of its own",
+               any(ln.strip().startswith(f"git switch -c <branch> {mine[:12]} && git merge {item[:12]}")
+                   for ln in lines)
+               and any(ln.strip().startswith("git checkout ") and "a.txt" in ln for ln in lines), lines)
         v = judge(root, merge_of(mine, mine, item))
         expect("taking the first parent's tree drops the item's changes",
                {"b.txt", "c.txt"} <= {f.path for f in v.findings}, refusal_lines(v))
@@ -462,10 +482,10 @@ def selftest() -> int:
         expect("a commit that is no merge is not judged", v.unjudged == "not a merge" and v.findings == [])
 
     # The repository's own history, where this clone holds it: the merge the gate was written for,
-    # and two merges that resolved true conflicts and also gave lines git had merged cleanly the
-    # generic parameter one side's new code needed, a fix that belongs in a commit after the merge.
+    # and four merges that resolved true conflicts and also changed lines git had merged cleanly to
+    # fit one side's new code (a generic parameter, a type), a fix that is a commit after the merge.
     history = {"d9332d5d5028c76446e81d08df55428c4448c60d": "dropped", "efd3c1b0c5": "carried",
-               "cf51aede9a": "carried"}
+               "cf51aede9a": "carried", "2180e65caeb9": "carried", "0965b24814b5": "carried"}
     for rev, want in history.items():
         try:
             git(REPO_ROOT, "cat-file", "-e", f"{rev}^{{commit}}")
@@ -477,7 +497,7 @@ def selftest() -> int:
         detail = f"{got} in {v.seconds:.1f} s"
         if want == "carried":
             expect(f"{rev[:10]}, a resolution that carries a fix outside its conflicts, is refused "
-                   f"({detail})", got == "refused" and all("Abi" in " ".join(f.added) for f in v.findings),
+                   f"({detail})", got == "refused" and all(f.added for f in v.findings),
                    refusal_lines(v))
             continue
         lines = refusal_lines(v)

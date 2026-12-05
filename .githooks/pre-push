@@ -358,8 +358,10 @@ for sha in "${push_shas[@]}"; do
         echo "" >&2
         echo "pre-push: [gate 0m] a pushed merge changes what git merged (above: the file," >&2
         echo "          the lines and the commits that brought them). A merge carries its" >&2
-        echo "          conflict resolution and nothing else: merge again, and put a fix" >&2
-        echo "          the merged tree needs in a commit of its own after the merge." >&2
+        echo "          conflict resolution and nothing else: merge again with git merge," >&2
+        echo "          resolve only the conflicts and commit; then commit the adaptation" >&2
+        echo "          (git checkout <old merge> -- <file>) as its own commit on top." >&2
+        echo "          git reset --soft keeps the refused tree and repairs nothing." >&2
         exit 1
     fi
 done

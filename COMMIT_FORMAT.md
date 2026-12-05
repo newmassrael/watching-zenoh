@@ -77,7 +77,10 @@ kept as git merged it, on both sides; a fix the merged tree needs (a generic par
 one side's new caller lacks, an import, a renamed call) is a commit of its own after
 the merge, with its own subject. Pre-push gate 0m (`scripts/lib/merge_keeps_parents_gate.py`)
 refuses a pushed merge that differs from the re-merge outside its conflict regions, and
-names the file, the lines and the commits that brought them.
+names the file, the lines and the commits that brought them. To repair one, merge
+again with `git merge`, resolve only the conflicts and commit; then bring the old
+merge's adaptation over (`git checkout <old merge> -- <file>`) and commit it on top,
+with a subject of its own. `git reset --soft` keeps the refused tree and repairs nothing.
 
 ### 4. Style
 - **English only** — subject and body must be written in English so the
