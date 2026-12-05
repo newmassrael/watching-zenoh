@@ -135,16 +135,23 @@ baseline falls into exactly one class.
 - an enumerator's value changed or removed, or one added to a closed enum;
 - a macro's value changed or removed.
 
-**How a change is accepted.** The gate never rewrites the baseline. `--write` does, as an
-author's own act in the commit that makes the change. The commit then has to move one of two
-numbers, and the gate checks that it did:
-- **Additions** require the stamp's revision to move (`WZ_CAPI_PICO_ABI_REVISION` in
-  `crates/wz-capi-pico/src/revision.rs`, which `abi_stamp_gate.py` reads out of the
-  `wz-abi-stamp` note). The baseline records the revision it was written at. A program can then ask whether a door is there.
+**How a change is accepted.** The gate never rewrites the baseline. `--write` does, at the landing
+of the change and nowhere else (`docs/design/abi-revision-at-landing.md`): a lane declares its
+change in a pending record (`docs/abi/pending/<name>.toml`, an addition, or a break with its
+reason), and the landing queue's `abi-file` action numbers it in the register
+(`docs/abi/capi-pico/register.toml`), writes the files generated from the register and runs
+`--write` with the pinned compiler, judged against the baselines of the tip it lands on. A lane
+writes no number and no baseline. The landing moves one of two numbers, and the gate checks that
+it did:
+- **Additions** require the stamp's revision to move (`WZ_CAPI_PICO_ABI_REVISION` in the generated
+  `crates/wz-capi-pico/src/revision_generated.rs`, which the stamp carries; `abi_stamp_gate.py`
+  reads it out of the `wz-abi-stamp` note and holds it to the register's revision). The baseline
+  records the revision it was written at. A program can then ask whether a door is there.
 - **Breaks** require the revision to move and a reason line in the baseline's `changes` list,
   and, within a major a release has shipped (`WZ_CAPI_PICO_RELEASED_MAJORS`), the ABI major to
-  move (`WZ_CAPI_PICO_ABI_MAJOR`, beside the revision in `revision.rs`), which is a new library
-  name (section 10). Within a shipped major a break is refused, but for the erratum of section 5.
+  move (`WZ_CAPI_PICO_ABI_MAJOR`, beside the revision in `revision_generated.rs`; the landing of
+  a break record moves it when the current major is released), which is a new library name
+  (section 10). Within a shipped major a break is refused, but for the erratum of section 5.
 
 ## 5. The freeze, and its end
 
@@ -312,22 +319,26 @@ The C ABI takes the long-term-correct structure whenever it is found, whatever t
 gate's one rule is:
 
 - **Within one ABI major, only additions** (section 4), each moving the revision.
-- **A break moves the major.** The major is one constant, `WZ_CAPI_PICO_ABI_MAJOR` in
-  `crates/wz-capi-pico/src/revision.rs`, beside the revision. The Windows package names the DLL
-  with it (`<library>-<major>.dll`, `pico_windows_package.abi_major`, the manifest's
+- **A break moves the major.** The major is one number of the register
+  (`docs/abi/capi-pico/register.toml`), generated as `WZ_CAPI_PICO_ABI_MAJOR` in
+  `crates/wz-capi-pico/src/revision_generated.rs`, beside the revision. The Windows package names
+  the DLL with it (`<library>-<major>.dll`, `pico_windows_package.abi_major`, the manifest's
   `core.abi_major`), the gate reads it with that same reader, `zext_version_info` answers it at run
   time (`abi_major`), and `zext/version.h` states it as `ZEXT_ABI_MAJOR` for a program's
-  compile-time check, held equal to the constant by a unit test of the ABI crate. A library of a new
-  major is a new file, so no program built against the old major loads it, and both install side by
-  side. A break also needs `--reason`, and the revision moves with it. The major never moves back.
+  compile-time check, through the `zext/revision.h` it includes, generated from the same register.
+  A library of a new major is a new file, so no program built against the old major loads it, and
+  both install side by side. A break also needs `--reason`, and the revision moves with it. The
+  major never moves back.
 - **Each baseline records the major it belongs to** (`major`). A baseline written before baselines
   recorded it belongs to the `ZEXT_ABI_MAJOR` its own macros state. A break is recorded in its
   `changes` as `{"major": M, "revision": N, "reason": R, "breaks": [...]}`.
 - **A major binds once it ships.** The majors a release has shipped are one record,
-  `WZ_CAPI_PICO_RELEASED_MAJORS` beside the major in `revision.rs`, read by the package script's
-  `released_majors`, whose `--release` refuses a package of a major the commit does not record. A
-  break of a major not recorded there moves the revision alone, with its reason, since no program
-  can have been built against it; from the commit that records the major, its breaks move it.
+  `released_majors` of the register, generated as `WZ_CAPI_PICO_RELEASED_MAJORS` beside the major
+  in `revision_generated.rs` and recorded by the landing of a pending record with
+  `release = true`, read by the package script's `released_majors`, whose `--release` refuses a
+  package of a major the commit does not record. A break of a major not recorded there moves the
+  revision alone, with its reason, since no program can have been built against it; from the commit
+  that records the major, its breaks move it.
 - `--write` refuses a break of a shipped major whose major did not move (unless it is the erratum of
   section 5), any break without a reason or a revision move, and an addition whose revision did not
   move; `--check` refuses a baseline whose major or revision is not the

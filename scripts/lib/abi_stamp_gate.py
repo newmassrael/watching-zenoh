@@ -17,11 +17,19 @@ number a deployment tool receives is the one in the file, so the file is what is
 
 ## What is pinned
 
-`EXPECTED` is the declared half, and it is deliberately written HERE and not derived: a pin that
+`EXPECTED` is the declared half, and it is deliberately not derived from the artifact: a pin that
 followed the artifact could not fail. A family's revision moves when an author edits the constant
 and this table in one commit, which is the whole mechanism (`capi_abi_pin.py` and
 `capi_c_abi_pin.py` argue the same for their symbol sets). It pins three things for the default
 build: the family's revision, the exact set of layout keys, and each key's value.
+
+The pico C library's revision is declared in one place already, the register of its ABI
+(`docs/abi/capi-pico/register.toml`), which only a landing moves (`abi_register.py`,
+`docs/design/abi-revision-at-landing.md`); the constant its stamp carries is generated from it. A
+second copy written here could only fall behind it, as it did (9 here while the register stood at
+19). So that family's pinned revision is read from the register: still a number the artifact did
+not supply, so a library built from another tree, or a stamp that stopped carrying the constant,
+fails as before.
 
 ## What must agree
 
@@ -50,18 +58,26 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import abi_register  # noqa: E402  the register of the pico C ABI's numbers
 import capi_c_abi_pin  # noqa: E402
 import elf_facts  # noqa: E402
 
+
+def register_revision() -> int:
+    """The pico C ABI's revision as its register states it: the last revision row's."""
+    text = (abi_register.ROOT / abi_register.REGISTER).read_text(encoding="utf-8")
+    return abi_register.read_register(text)["revisions"][-1]["revision"]
+
+
 # The pinned stamp of each family's DEFAULT build. Edit with the family's revision constant, in the
-# same commit:
-#   capi-pico        crates/wz-capi-pico/src/revision.rs      WZ_CAPI_PICO_ABI_REVISION
+# same commit, but for capi-pico, whose revision a landing writes into its register:
+#   capi-pico        docs/abi/capi-pico/register.toml         (read by register_revision)
 #   capi-c           crates/wz-capi-c/src/abi.rs              WZ_CAPI_C_ABI_REVISION
 #   ap-demo-surface  crates/wz-ap-demo/src/surface.rs         SURFACE_REVISION
 #   declared-node    deploy/host-slot-node/src/bin/declared_node.rs   SURFACE_REVISION
 EXPECTED = {
     "capi-pico": {
-        "revision": 9,
+        "revision": register_revision(),
         "layout": {
             "multi_thread": True,
             "unstable_api": True,
