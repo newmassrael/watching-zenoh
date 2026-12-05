@@ -15151,70 +15151,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             head, plan_at, key, ..
         } = sent;
         asked.answer_first(Answer::Through(key.keyexpr()));
-        let key = match key {
-            LegKey::Planned(named, key) => {
-                #[cfg(test)]
-                self.takes.plans.fetch_add(1, Ordering::Relaxed);
-                let leg = LinkLeg {
-                    named,
-                    payload: put.payload,
-                    kind,
-                    meta,
-                    send,
-                    head,
-                    planned: true,
-                    shm: put.shm,
-                    #[cfg(not(wz_face_places))]
-                    reach: Reach::new(put.links(), None),
-                };
-                // A blocking put whose leg holds its face alone is sent with that face's send
-                // place held and nothing of the session, as a put by options is
-                // (`Self::publish_alone`) and as zenoh-pico's blocking put sends under its transmit
-                // lock alone: a send under the session's lock holds the read up for the whole
-                // system call, through which a loopback peer may already have answered, and for as
-                // long as the sending thread is off its CPU.
-                if <CoopForm as ThreadForm>::OTHER_THREADS && !droppable {
-                    if let Some(alone) = tx.alone_wire() {
-                        let up = Self::up_alone(&core.0, tx, leg.reach);
-                        drop(core);
-                        return self.send_leg_alone(&leg, alone, up, Ok(0));
-                    }
-                }
-                // A blocking put whose faces are sent under the session's lock waits for their
-                // room with the session let go of (`Self::fan_out_unheld`): its first pass sends
-                // the plan's leg, and each after it the key the take resolved, named afresh.
-                #[cfg(not(wz_dial_alone))]
-                if !droppable {
-                    let publication = Publication {
-                        keyexpr: key.keyexpr,
-                        wire: key.wire.get(),
-                        payload: put.payload,
-                        kind,
-                        meta,
-                        send,
-                        head,
-                        shm: put.shm,
-                        reach: put.reach(
-                            link_sets::of_put(put.links(), key.links),
-                            key.matching,
-                            key.node,
-                        ),
-                    };
-                    return self.fan_out_unheld(core, &publication, Some(leg), None, tx);
-                }
-                // Marked as a publish for as long as it holds the session, as every put is.
-                let publishing = SendingOn::enter(&self.sending_on, Holder::Publish);
-                // The key a put is sent again by is read only where a blocking put waits unheld.
-                #[cfg(wz_dial_alone)]
-                let _ = &key;
-                let outcome = self.send_on_links(&core.0, &leg, Fan::every(droppable), tx);
-                drop(publishing);
-                return outcome;
-            }
-            LegKey::Named(key) => key,
+        // One leg whichever way the put was named, and one send of it: the plan's own leg while the
+        // plan stands, else the key named now, whose first bare put at a send epoch plans its way
+        // as it is sent. The plan is what this path reads, never a second path beside it.
+        let (planned, key) = match key {
+            LegKey::Planned(named, key) => (Some(named), key),
+            LegKey::Named(key) => (None, key),
         };
         #[cfg(test)]
-        if plain_named {
+        if planned.is_some() {
+            self.takes.plans.fetch_add(1, Ordering::Relaxed);
+        } else if plain_named {
             self.takes.namings.fetch_add(1, Ordering::Relaxed);
         }
         let publication = Publication {
@@ -15232,24 +15179,40 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 key.node,
             ),
         };
+        // A planned put names no set and no node: it reaches every face, as its plan was made for.
+        // An empty key names nothing a link carries.
+        let leg = match planned {
+            Some(named) => Some(LinkLeg {
+                named,
+                payload: put.payload,
+                kind,
+                meta,
+                send,
+                head,
+                planned: true,
+                shm: put.shm,
+                reach: Reach::new(put.links(), None),
+            }),
+            None => Self::leg_of(&core.0, &publication),
+        };
         let plan = plan_at.map(|epoch| (put, epoch));
         // A blocking leg that holds its face alone is sent with that face's send place held and
         // nothing of the session, as zenoh-pico's blocking put sends under its transmit lock
         // alone: every wait of its send for the link's room (each fragment's of a chain) would
         // otherwise hold up every other face's leg and the read. A bare put is judged by how its
-        // caller says it rides, so it is sent so too, its first at a send epoch planning its way
-        // under the take as the fan-out's would.
+        // caller says it rides, so it is sent so too.
         if !droppable && <CoopForm as ThreadForm>::OTHER_THREADS {
             if let Some(alone) = tx.alone_wire() {
-                return self.publish_alone(core, &publication, alone, tx, plan);
+                return self.publish_alone(core, &publication, leg, alone, tx, plan);
             }
         }
         // A blocking put whose faces are sent under the session's lock waits for their room with
         // the session let go of (`Self::fan_out_unheld`), as zenoh-pico's blocking put waits for
-        // its transmit lock with nothing of the session held.
+        // its transmit lock with nothing of the session held: its first pass sends this leg, and
+        // each after it the key named afresh.
         #[cfg(not(wz_dial_alone))]
         if !droppable {
-            return self.fan_out_unheld(core, &publication, None, plan, tx);
+            return self.fan_out_unheld(core, &publication, leg, plan, tx);
         }
         // Marked as the holder for as long as it holds the session: a droppable publish that
         // finds it held between this one's sends tries the session again, where one behind what
@@ -15259,10 +15222,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // handed while this publish held the session leaves after it.
         #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
         self.send_handed(&mut core.0);
-        // The put's leg is made once: the fan-out sends it, and the plan is made with the key it
-        // named. An empty key names nothing a link carries.
-        let leg = Self::leg_of(&core.0, &publication);
         let outcome = match &leg {
+            // A planned put is made only while the session joined no group, so it is its links'.
+            #[cfg(feature = "group")]
+            Some(leg) if leg.planned => self.send_on_links(&core.0, leg, Fan::every(droppable), tx),
             Some(leg) => {
                 self.fan_out_leg(&mut core.0, &publication, leg, Fan::every(droppable), tx)
             }
@@ -16006,8 +15969,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// A blocking publish's leg on the one face `tx` holds alone, whose wire is `alone`
-    /// (`Self::put_leg`): the key named and the groups sent under `core`, which is let go of
+    /// A blocking publish's leg `leg` on the one face `tx` holds alone, whose wire is `alone`
+    /// (`Self::put_leg`): `None` for a key that names nothing a link carries; the groups sent under `core`, which is let go of
     /// before the face is sent the put, so the send is made with that face's send place held and
     /// nothing of the session, its want of room answered as the hold of that place named it on the
     /// link (`Self::on_dial_unheld`). The face is sent it while the session's record of it is up,
@@ -16020,11 +15983,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         core: LiveCore<'_, L, C, Abi>,
         put: &Publication<'_>,
+        leg: Option<LinkLeg<'_>>,
         alone: &WireOf<C, L>,
         tx: LinkTxOf<'_, C, L>,
         plan: Option<(&PutOn<'_>, u64)>,
     ) -> Result<usize, FanoutError> {
-        let Some(leg) = Self::leg_of(&core.0, put) else {
+        let Some(leg) = leg else {
             return Err(FanoutError::ExceedsCapacity);
         };
         if let Some((filtered, epoch)) = plan {
@@ -16043,6 +16007,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let outcome = groups.and(Ok(0));
         #[cfg(not(all(feature = "group", feature = "multicast-beside-unicast")))]
         let outcome = Ok(0);
+        #[cfg(not(all(feature = "group", feature = "multicast-beside-unicast")))]
+        let _ = put;
         self.send_leg_alone(&leg, alone, up, outcome)
     }
 
