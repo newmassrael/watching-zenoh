@@ -879,6 +879,10 @@ files::decl_watch_doors::"
     # document door, a session whose document lowers the batch size reports the lowered size.
     "wz-capi-pico|hook|session-memory|session_memory"
     "wz-capi-pico|hook|-default,os-host,peer,multi-thread,link-udp,session-memory|session_memory"
+    # A host library with `std` (`host-std`), the one build of the cooperative engine that links
+    # the host's QUIC connections: a `quic/` endpoint is a scheme of its links, read where the
+    # build's schemes are judged (`endpoint::tests`).
+    "wz-capi-pico|hook|-default,os-host,host-std,link-udp,multi-thread,transport-link-quic|endpoint::tests::"
     "wz-capi-pico|hook|session-memory,config-document,object-pool|session_memory_door::a_document"
     # The rows of the process's machines in the report, which follow what its runtime lends them.
     "wz-capi-pico|hook|session-memory,supervision,e2e-supervision,message-catalog|session_memory::tests::the_process_rows"
@@ -1138,6 +1142,42 @@ files::decl_watch_doors::"
     # that are no handshake are dropped and the event follows (`tests/tls_provider.rs`, whose other
     # tests run as the row above runs them).
     "wz-capi-coop|hook|event-ring,tls-mbedtls|--test=tls_provider"
+    # The `tls/` link sealed by rustls alone (`tls-rustls`): the channel a provider names when it
+    # is not told one is rustls's, and an endpoint's own dial is found by its row (`tls::tests`).
+    "wz-capi-coop|hook|tls-rustls|tls::tests::"
+    # The `quic/` link on a host (`quic`, which takes `tls-rustls`): a config's material makes a
+    # dial and a listener that meet, and a role it gives no material for is refused.
+    "wz-capi-coop|hook|quic|quic::tests::"
+    # The unicast transport a session's links offer (`tests::transport_mode`): the QoS one alone,
+    # the lean one alone, and the two with the batch compression, each over the world's streams;
+    # the modes a build does not carry are refused at the open in each.
+    "wz-capi-coop|hook|connectivity,listen,transport-qos|tests::transport_mode::"
+    "wz-capi-coop|hook|connectivity,listen,transport-lowlatency|tests::transport_mode::"
+    "wz-capi-coop|hook|\
+        connectivity,\
+        listen,\
+        transport-compression,\
+        transport-lowlatency,\
+        transport-qos\
+        |tests::transport_mode::"
+    # The batch compression (`transport-compression`): a link both ends of which offered it writes
+    # each batch behind its header, and one whose ends did not both offer it runs bare.
+    "wz-capi-coop|hook|connectivity,listen,transport-compression|tests::compression::"
+    # A session opened under a routing namespace (`routing-namespace`): its declarations, puts,
+    # gets, replies and tokens go under it and its keys read bare.
+    "wz-capi-coop|hook|liveliness,query,queryable,routing-namespace|tests::namespace::"
+    # The open plan a zenoh document makes (`open-plan`, which takes `retry-schedule` and
+    # `transport-qos`): its retry schedules, transport, handshake bounds and endpoints, with the
+    # keys of what the build does not carry refused by key; then the same with the namespace, the
+    # lean transport and the compression carried, which the plan reads.
+    "wz-capi-coop|hook|open-plan|open_plan::tests::"
+    "wz-capi-coop|hook|\
+        listen,\
+        open-plan,\
+        routing-namespace,\
+        transport-compression,\
+        transport-lowlatency\
+        |open_plan::tests::"
     # The keys a session names by a dictionary it shares with its peers (`tests::shared_key_ids::`,
     # 19), compiled with `shared-key-ids` beside `listen`, `query` and `queryable`, the four the
     # module's `cfg` names; the rest of the crate's tests are the leg above's. `liveliness` and
@@ -1912,6 +1952,12 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # keys choose and written back, a text naming what the link does not carry refused, a host name
     # handed on with its streams, and the widest text written whole.
     "wz-runtime-coop|hook|quic|quic"
+    # The lean transport's stream framing (`transport-lowlatency`): once lean, a link frames and
+    # reads each batch behind a length of four bytes, and a length past its buffer ends it.
+    "wz-runtime-coop|hook|alloc,session-unicast,transport-lowlatency|stream_link::tests::"
+    # The user-password authentication a session's links run (`auth-usrpwd`): each side runs the
+    # method of what the session states for it, and an empty dictionary asks nothing.
+    "wz-runtime-coop|hook|alloc,auth-usrpwd|auth::tests::"
     # The links over a transport the program supplies (`app_link::`): a dial, a listener and its
     # accepted streams and sources, a datagram that goes whole or not at all, a group joined, read
     # by member and left, and a group's room answered from the table, inside the loop and out.
@@ -3180,6 +3226,11 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # `Departing` until its owner tells it (`link_life::`). A group's members are told from the
     # face table's peer rows, so no group admission and no MCU group drive reads it. NOT YET MEASURED.
     "wz-session-core|hook|session-unicast,face-departures|link_life::"
+    # A retry paced by the schedule its owner states (`retry-schedule`): its first wait, factor and
+    # ceiling, and a session that dials again waiting longer each round until a link is up.
+    "wz-session-core|hook|retry-schedule,session-unicast|link_life::"
+    # A core built for a zenoh preset (`limits-zenoh`) takes zenoh's own unicast batch.
+    "wz-session-core|hook|limits-zenoh|caps::tests::"
     # And with `transport-stats`: what the pump receives and what it and the stage send are counted
     # into the counters the holder attached, as the socket takes or hands in each datagram. The
     # stage's replies join it (`group_drive::stage::tests`): a reply handed or written as its parts
