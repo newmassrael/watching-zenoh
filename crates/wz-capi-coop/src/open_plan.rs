@@ -48,12 +48,14 @@ impl EngineBuild for CoopBuild {
         // The RSA identity the plan reads becomes the session's public-key authentication
         // (`PlannedOpen::of`).
         auth_pubkey: cfg!(feature = "auth-pubkey"),
+        // The shared memory `transport/shared_memory/enabled` asks for becomes the session's
+        // (`PlannedOpen::of`), whose open makes its auth segment, as the tokio engine's does.
+        shared_memory: cfg!(feature = "transport-shm"),
         // What follows is the zenoh-c ABI's default the engine does not take from a document yet
         // (docs/design/tokio-engine-exit.md, T4): each is refused by the key that asks for it.
         multicast_compression: false,
         tls: false,
         interceptors: false,
-        shared_memory: false,
     };
 }
 
@@ -237,6 +239,14 @@ impl PlannedOpen {
             // A plan read for a build without it that asked for more than one was refused above.
             #[cfg(not(feature = "transport-multilink"))]
             max_links: None,
+            // The shared memory `transport/shared_memory/enabled` asks for, on by default upstream,
+            // read through the process's reader.
+            #[cfg(feature = "transport-shm")]
+            shared_memory: plan.shm.enabled.then(crate::SessionShm::of_process),
+            // A build without it reads the keys and does nothing with them, as upstream's built
+            // without shared memory does.
+            #[cfg(not(feature = "transport-shm"))]
+            shared_memory: None,
         };
         Ok(Self {
             config,
@@ -671,6 +681,42 @@ mod tests {
                 feature: "transport-multilink",
             }))
         );
+    }
+
+    /// A document that states nothing of shared memory, or turns it on, has each link of the
+    /// session offer it, as upstream's default is on, and one that turns it off offers none.
+    /// Turned red by a factory that leaves the key out.
+    #[cfg(feature = "transport-shm")]
+    #[test]
+    fn the_documents_shared_memory_is_the_sessions() {
+        let offers = |document| {
+            opened(document, Some("client"), ROUTER)
+                .config
+                .shared_memory
+                .is_some()
+        };
+        assert!(offers(r#"{ mode: "client" }"#), "upstream's default is on");
+        assert!(offers(
+            r#"{ mode: "client", transport: { shared_memory: { enabled: true } } }"#
+        ));
+        assert!(!offers(
+            r#"{ mode: "client", transport: { shared_memory: { enabled: false } } }"#
+        ));
+    }
+
+    /// A build without `transport-shm` opens a document that turns shared memory on, with none, as
+    /// upstream's built without it reads the key and does nothing with it. Turned red by a factory
+    /// that refuses the key, or a build that states it carries shared memory without carrying it.
+    #[cfg(not(feature = "transport-shm"))]
+    #[test]
+    fn a_build_without_shared_memory_opens_a_document_that_asks_for_it_without_it() {
+        let open = opened(
+            r#"{ mode: "client", transport: { shared_memory: { enabled: true } } }"#,
+            Some("client"),
+            ROUTER,
+        );
+        assert!(open.config.shared_memory.is_none());
+        assert!(!CoopBuild::CARRIES.shared_memory);
     }
 
     #[test]

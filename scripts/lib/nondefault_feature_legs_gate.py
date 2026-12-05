@@ -192,6 +192,19 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
             ),
         ),
     ),
+    ("wz-runtime-coop", "transport-shm"): Exemption(
+        "lane",
+        "the shared memory's challenge a session's transport state installs on each link's "
+        "handshake over the session's one segment, which the cooperative engine forwards its "
+        "`transport-shm` to; the engine's leg with it runs the shared-memory tests",
+        (
+            ("crates/wz-capi-coop/Cargo.toml", '"wz-runtime-coop/transport-shm"'),
+            (
+                "scripts/lib/nondefault-tests-gate.sh",
+                '"wz-capi-coop|hook|connectivity,listen,transport-shm|tests::shared_memory::"',
+            ),
+        ),
+    ),
     ("wz-runtime-coop", "shared-key-ids"): Exemption(
         "lane",
         "the key-wire form of each link a session's transport state holds, which the "

@@ -185,7 +185,6 @@
         "peer",
         "router-node",
         "rx-callback-offload",
-        "transport_compression",
         "transport_multilink",
         "transport_quic",
         "transport_quic_datagram",
@@ -223,6 +222,7 @@
         "switch-doors",
         "time-base",
         "timestamping",
+        "transport_compression",
         "transport_unixsock-stream"
       ]
     },

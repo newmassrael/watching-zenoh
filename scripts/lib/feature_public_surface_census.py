@@ -519,7 +519,11 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "the simulated world; `transport-multilink` gates `SessionMaxLinks`, the count of links "
         "to one peer `CoopConfig::max_links` runs the multilink extension under (an empty enum of "
         "the same name without it), which the crate's own `tests::multilink_offer` runs between "
-        "two sessions of the simulated world; `liveliness-to-self` gates `LivelinessToSelf`, a "
+        "two sessions of the simulated world; `transport-shm` gates `SessionShm`, the reader "
+        "of the shared memory `CoopConfig::shared_memory` offers on each link (an empty enum of "
+        "the same name without it), which the crate's own `tests::shared_memory` runs between "
+        "two sessions of the simulated world; "
+        "`liveliness-to-self` gates `LivelinessToSelf`, a "
         "session's own tokens answering its own liveliness get (an empty enum of the same name "
         "without it, so `CoopConfig::liveliness_to_self` is named in either build), which the C "
         "ABI crate's `liveliness-get` turns on and the crate's own `tests::snapshot` runs; "
@@ -560,6 +564,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "transport-lowlatency",
                 "transport-multilink",
                 "transport-qos",
+                "transport-shm",
                 "transport-stats",
                 "udp-listen",
             }

@@ -94,6 +94,7 @@ fn config() -> CoopConfig {
         usrpwd: None,
         pubkey: None,
         max_links: None,
+        shared_memory: None,
     }
 }
 

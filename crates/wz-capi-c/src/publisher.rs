@@ -58,7 +58,7 @@ use crate::statement::PublishStatement;
 // The cooperative engine is its own type and answers the port's calls by the traits; the tokio
 // engine is reached as the trait's object, whose calls need no import.
 #[cfg(feature = "os-host")]
-use wz_capi_port::{SessionApi, SessionEngine};
+use wz_capi_port::SessionApi;
 
 /// zenoh-c's `z_congestion_control_t` — a plain C enum, so `c_int`-sized.
 pub type z_congestion_control_t = std::ffi::c_int;

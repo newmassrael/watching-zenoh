@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! What an engine says of each of its links beside the row a connectivity reader is handed
-//! ([`crate::SessionEngine::face_link_facts_at`]): which end opened it, whether the two ends
+//! ([`crate::SessionApi::face_link_facts_at`]): which end opened it, whether the two ends
 //! have told each other what they held when it came up, and how many frames it did not write.
 //! Neither upstream says any; a row is a value every face event copies, so these ride beside it,
 //! read only when asked.

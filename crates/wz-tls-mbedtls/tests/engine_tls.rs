@@ -25,7 +25,7 @@ use common::{library, Authority, End};
 use wz_capi_coop::arena::{admitted_faces, admitted_handshakes};
 use wz_capi_coop::EngineHold;
 use wz_capi_coop::{CoopConfig, CoopEngine, OpenError};
-use wz_capi_port::{SessionDrive, SessionEngine, SubscriberSink, WireKey};
+use wz_capi_port::{SessionApi, SessionDrive, SubscriberSink, WireKey};
 use wz_runtime_coop::ip_stack::IpLinks;
 use wz_runtime_posix::net::PosixUdpSocket;
 use wz_runtime_posix::stream::PosixTcpDial;
@@ -102,6 +102,7 @@ fn base_config() -> CoopConfig {
         usrpwd: None,
         pubkey: None,
         max_links: None,
+        shared_memory: None,
     }
 }
 

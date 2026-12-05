@@ -3977,6 +3977,7 @@ dependencies = [
  "wz-runtime-posix",
  "wz-session-core",
  "wz-session-mcu",
+ "wz-shm-host",
  "wz-tls-mbedtls",
  "wz-tls-rustls",
 ]
@@ -4561,6 +4562,7 @@ dependencies = [
  "wz-host-sync",
  "wz-runtime-core",
  "wz-session-core",
+ "wz-shm-host",
 ]
 
 [[package]]
