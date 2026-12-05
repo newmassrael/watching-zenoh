@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! What a C ABI asks of a session's engine: [`SessionEngine`].
+//! What a C ABI asks of a session's engine: [`SessionApi`].
 //!
 //! The operations are those a single-threaded zenoh-pico client makes — publish, declare and
 //! retract a subscriber, hold and release a key expression declaration, watch whether a peer
 //! matches, filter writes nobody would receive, open and flush a batch — spelled in this crate's
 //! vocabulary and session-core's types, so the ABI that calls them names no engine. An engine
-//! implements the trait; an ABI holds `Arc<dyn SessionEngine>` and reaches the engine through
+//! implements the trait; an ABI holds `Arc<dyn SessionApi>` and reaches the engine through
 //! nothing else (`docs/capi-pico-on-coop-engine.md`, decision D1).
 //!
 //! The queryable joined when the cooperative engine answered queries, the get (over
@@ -91,7 +91,7 @@ impl Retraction {
 }
 
 /// What a hold on a key expression declaration asks of its session ([`crate::KeyHold`]): the
-/// engine's own count of the declaration's holders. Apart from [`SessionEngine`], so a hold names
+/// engine's own count of the declaration's holders. Apart from [`SessionApi`], so a hold names
 /// its session by these two operations alone, and a build whose doors reach the engine as its own
 /// type makes no table of every operation of the session for it.
 ///
@@ -133,7 +133,7 @@ pub trait KeyHolds: Send + Sync {
     }
 }
 
-/// The periodic jobs a session runs ([`crate::Ticker`]). Apart from [`SessionEngine`] for the
+/// The periodic jobs a session runs ([`crate::Ticker`]). Apart from [`SessionApi`] for the
 /// reason [`KeyHolds`] is.
 pub trait Tickers: Send + Sync {
     /// Run `tick` every `period_ms` on the engine's own clock, until it answers `false` or
@@ -197,11 +197,21 @@ pub enum GetOf<'a, 'o> {
 }
 
 /// The operations of one session that every ABI calls in the session core's terms, whatever engine
-/// runs it: the one trait the doors are to call (`docs/design/d3-one-call-path.md` 11.11), which
-/// [`SessionEngine`] keeps as a supertrait while its families of operations move here one at a
-/// time. It states signatures alone: an engine that is its own session forwards each to its
-/// inherent body, so the trait leaves no body of its own in an image.
-pub trait SessionApi: Send + Sync + 'static {
+/// runs it: the one engine trait the doors call (`docs/design/d3-one-call-path.md` 11.11), beside
+/// the two narrow seams the port's handles bind, [`KeyHolds`] (a key's hold gives itself back
+/// through it) and [`Tickers`] (a ticker's handle holds it as an object). It states signatures
+/// alone: an engine that is its own session forwards each to its inherent body, so the trait leaves
+/// no body of its own in an image.
+///
+/// Every method takes `&self`: an engine is shared between the C session handle and every entity
+/// declared on it (a publisher, a subscriber, a declared key expression each hold it), and the
+/// C program may call in from any thread. Releases run outside the engine's locks, so a C
+/// `drop(context)` reached from one may re-enter the session.
+///
+/// Whether the calling thread is inside a callback of the session is the engine's to answer
+/// ([`crate::EngineDeliveries`]), for every wait a door makes on the session's own calls: a
+/// callback of another session is no delivery of this one, so a wait made inside it waits.
+pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync + 'static {
     /// The callbacks an ABI hands this engine, typed by the ABI the engine is built for: the
     /// port's own ([`crate::PortCallbacks`]) for an engine every ABI shares, and an ABI's own for
     /// an engine one ABI instantiates, whose rows then call the ABI's callback as a function item.
@@ -236,6 +246,12 @@ pub trait SessionApi: Send + Sync + 'static {
         order: EntityOrder<Self::Callbacks>,
     ) -> Result<Declared<EntityRow>, Refusal>;
 
+    // The operations below that state a set of links (policy `entity-link-restriction`) are each
+    // engine's to decide: the provided answers are those of an engine that does not number its
+    // links, which refuses a set by name ([`LinksNotHonoured`]) and makes the call of its no-set
+    // twin for no set. An engine that honours a set overrides them. The policy itself is the entry
+    // point's to apply, by the session's snapshot (`LinkRestriction::admit_by`), before a set
+    // reaches an engine.
     /// [`Self::declare_entity_on_wire`] limited to the links of `links`: declared to the nodes
     /// behind those links only, a liveliness subscriber's Interest asked of them only. A set the
     /// engine cannot honour is refused as that statement ([`Refusal::NotHonoured`]), and nothing
@@ -354,7 +370,7 @@ pub trait SessionApi: Send + Sync + 'static {
     /// The words the ABI keeps beside the entity holding write filter `id` (a loan of the
     /// entity's key, [`KeyLoan`](wz_session_core::session_tables::KeyLoan)), where they lie in the
     /// filter's record: zero until the ABI writes them, and at one address while the filter
-    /// stands. A loan written there is read back by [`SessionEngine::key_of_loan`] as an entity's is.
+    /// stands. A loan written there is read back by [`SessionApi::key_of_loan`] as an entity's is.
     /// `None` for a filter undeclared and one of a closed session.
     fn filter_key_loan(
         &self,
@@ -521,7 +537,7 @@ pub trait SessionApi: Send + Sync + 'static {
     /// token's retraction tells the peers' liveliness subscribers it is gone. A matching listener
     /// on a filter is retracted here too, by the row its declaration answered
     /// ([`SessionApi::declare_filter_matching_listener`]), and so is a declaration watch
-    /// ([`SessionEngine::declare_decl_watch`]), whose sink is let go of as a callback is. Retracting one
+    /// ([`SessionApi::declare_decl_watch`]), whose sink is let go of as a callback is. Retracting one
     /// already retracted, or one never declared, does nothing. What it found of the entity is
     /// answered: [`Retraction::Closed`] for one a close ended, which an undeclaration made outside
     /// any callback returns from as it does from one it ended, after the entity's last call and
@@ -681,7 +697,7 @@ pub trait SessionApi: Send + Sync + 'static {
 
     /// Publish what an entity holding write filter `filter` writes: the one entry a declared
     /// entity's put and delete go through. The filter's record keeps the entity's key and how the
-    /// wire names it, as the entity was declared with them ([`SessionEngine::declare_filtered`]), so the
+    /// wire names it, as the entity was declared with them ([`SessionApi::declare_filtered`]), so the
     /// caller keeps neither. Nothing is sent when the filter holds the write back
     /// (`Suppressed`, answered as a success as zenoh-pico answers it), nor for a filter the
     /// engine holds no more (`Suppressed` too: its entity is gone). A write with options of its
@@ -906,21 +922,7 @@ pub trait SessionApi: Send + Sync + 'static {
     fn walk_column(&self, row: EntityRow, entry: crate::column::Entry<'_>) {
         let _ = (row, entry);
     }
-}
 
-/// The operations a C ABI's client surface makes on one session, whatever engine runs it.
-///
-/// Every method takes `&self`: an engine is shared between the C session handle and every entity
-/// declared on it (a publisher, a subscriber, a declared key expression each hold it), and the
-/// C program may call in from any thread. Releases run outside the engine's locks, so a C
-/// `drop(context)` reached from one may re-enter the session.
-///
-/// Whether the calling thread is inside a callback of the session is the engine's to answer
-/// ([`crate::EngineDeliveries`]), for every wait a door makes on the session's own calls: a
-/// callback of another session is no delivery of this one, so a wait made inside it waits.
-pub trait SessionEngine:
-    SessionApi + KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync + 'static
-{
     /// The session's own zid, as its handshake carries it.
     fn session_zid(&self) -> SessionZid;
 
@@ -1127,6 +1129,54 @@ pub trait SessionEngine:
     /// condition under which a peer-mode session sends Interests at all.
     fn has_router_peer(&self) -> bool;
 
+    /// Where the C ABI's objects of the session's entities lie when the session's memory lays
+    /// places out for them at its open: one for each entity its limits admit, so one session's
+    /// entities spend no other's. `None`, the provided answer, from an engine whose sessions keep
+    /// no such places, whose ABI places its objects itself.
+    fn place_lender(&self) -> Option<&dyn PlaceLender> {
+        None
+    }
+
+    /// The ring the session's advanced publishers' caches keep their samples in, when the session
+    /// reserves one at its open. `None`, the provided answer, from an engine whose sessions keep
+    /// none, whose caches keep their samples on the heap.
+    fn cache_bytes(&self) -> Option<&dyn CacheBytes> {
+        None
+    }
+
+    /// Keep one value of the ABI's for as long as the engine stands: a place of at least
+    /// `layout`, which the ABI writes its value into at once, and `drop`, which the engine runs
+    /// on it once, at its teardown, after its watchers of the faces, whose copies of a sink may
+    /// borrow the value. One holder and no count: every reach of the value borrows it within the
+    /// life of an engine it holds. `None`, the provided answer, from an engine that keeps no such
+    /// value, and when the engine keeps one already or has no place as large or as aligned.
+    ///
+    /// # Safety
+    /// A place answered holds a valid value of `layout` before anything can let the engine go,
+    /// and `drop` drops that value where it lies; nothing reaches the value once the engine went.
+    unsafe fn keep_abi_value(
+        &self,
+        layout: core::alloc::Layout,
+        drop: unsafe fn(core::ptr::NonNull<u8>),
+    ) -> Option<core::ptr::NonNull<u8>> {
+        let _ = (layout, drop);
+        None
+    }
+
+    /// Where the ABI's value [`Self::keep_abi_value`] kept lies, which stands while the engine
+    /// does; `None` before it was kept, and from an engine that keeps none.
+    fn abi_value(&self) -> Option<core::ptr::NonNull<u8>> {
+        None
+    }
+
+    /// The listener rows the session holds for an extension's listeners (the advanced subscriber's
+    /// sample-miss listeners), which the session lets go of with itself. `None`, the provided
+    /// answer, from an engine built without them, whose ABI declares no such listener.
+    #[cfg(feature = "ext-listeners")]
+    fn ext_listeners(&self) -> Option<&wz_session_core::ext_listeners::ExtListenerRows> {
+        None
+    }
+
     /// Declare the entity `request` names on its own key, in one body for every kind: the key's
     /// own declaration first, whole or up to its non-wild prefix as the request states (none for
     /// an empty prefix, and the caller's own when its key is that declaration already), then the
@@ -1203,10 +1253,12 @@ pub trait SessionEngine:
     /// ([`Refusal::NoEntityId`]), no row or key room left, or is closed; and with
     /// [`Refusal::NotBuilt`] by an engine that names every key whole and holds no declaration.
     fn acquire_keyexpr(&self, keyexpr: &str) -> Result<KeyHold, Refusal>;
+
     /// The longest key, in bytes, a row of the session holds: the session's `MAX_KEYEXPR_BYTES`,
     /// as its open resolved it. A declaration refuses a longer key with [`Refusal::KeyTooLong`]
     /// before anything is declared.
     fn longest_key(&self) -> wz_session_core::limit_binding::Quota;
+
     /// Where the C ABI's objects keep their keys when the session keeps a key arena: each text
     /// once, in a block every holder counts, shared with any key of the same text the arena keeps.
     /// `None`, the provided answer, from an engine that keeps none, whose callers keep a copy of
@@ -1214,61 +1266,6 @@ pub trait SessionEngine:
     fn key_arena(&self) -> Option<&dyn SessionKeys> {
         None
     }
-
-    /// Where the C ABI's objects of the session's entities lie when the session's memory lays
-    /// places out for them at its open: one for each entity its limits admit, so one session's
-    /// entities spend no other's. `None`, the provided answer, from an engine whose sessions keep
-    /// no such places, whose ABI places its objects itself.
-    fn place_lender(&self) -> Option<&dyn PlaceLender> {
-        None
-    }
-
-    /// The ring the session's advanced publishers' caches keep their samples in, when the session
-    /// reserves one at its open. `None`, the provided answer, from an engine whose sessions keep
-    /// none, whose caches keep their samples on the heap.
-    fn cache_bytes(&self) -> Option<&dyn CacheBytes> {
-        None
-    }
-
-    /// Keep one value of the ABI's for as long as the engine stands: a place of at least
-    /// `layout`, which the ABI writes its value into at once, and `drop`, which the engine runs
-    /// on it once, at its teardown, after its watchers of the faces, whose copies of a sink may
-    /// borrow the value. One holder and no count: every reach of the value borrows it within the
-    /// life of an engine it holds. `None`, the provided answer, from an engine that keeps no such
-    /// value, and when the engine keeps one already or has no place as large or as aligned.
-    ///
-    /// # Safety
-    /// A place answered holds a valid value of `layout` before anything can let the engine go,
-    /// and `drop` drops that value where it lies; nothing reaches the value once the engine went.
-    unsafe fn keep_abi_value(
-        &self,
-        layout: core::alloc::Layout,
-        drop: unsafe fn(core::ptr::NonNull<u8>),
-    ) -> Option<core::ptr::NonNull<u8>> {
-        let _ = (layout, drop);
-        None
-    }
-
-    /// Where the ABI's value [`Self::keep_abi_value`] kept lies, which stands while the engine
-    /// does; `None` before it was kept, and from an engine that keeps none.
-    fn abi_value(&self) -> Option<core::ptr::NonNull<u8>> {
-        None
-    }
-
-    /// The listener rows the session holds for an extension's listeners (the advanced subscriber's
-    /// sample-miss listeners), which the session lets go of with itself. `None`, the provided
-    /// answer, from an engine built without them, whose ABI declares no such listener.
-    #[cfg(feature = "ext-listeners")]
-    fn ext_listeners(&self) -> Option<&wz_session_core::ext_listeners::ExtListenerRows> {
-        None
-    }
-
-    // The operations below state a set of links (policy `entity-link-restriction`), which each
-    // engine decides: the provided answers are those of an engine that does not number its links,
-    // which refuses a set by name ([`LinksNotHonoured`]) and makes the call of its no-set twin for
-    // no set. An engine that honours a set overrides them. The policy itself is the entry point's
-    // to apply, by the session's snapshot (`LinkRestriction::admit_by`), before a set reaches an
-    // engine.
 
     /// [`Self::acquire_keyexpr`] told to the links of `links` alone: a declaration of its own,
     /// apart from one of the same key on other links or on none, whose id only the peers behind
@@ -1443,7 +1440,7 @@ impl FilterWords {
 /// engine places in its session's own memory, reached through a row of a table of the process its
 /// own crate keeps. What keeps an engine generic over this keeps either, so an
 /// engine that takes no memory of the heap is not made to take it for its holders.
-pub trait EngineHolder: Clone + Send + Sync + 'static + Deref<Target: SessionEngine> {
+pub trait EngineHolder: Clone + Send + Sync + 'static + Deref<Target: SessionApi> {
     /// What reaches the engine without keeping it standing.
     type Handle: Clone + Send + Sync;
 
@@ -1478,7 +1475,7 @@ pub trait EngineHolder: Clone + Send + Sync + 'static + Deref<Target: SessionEng
     unsafe fn hold_at(engine: core::ptr::NonNull<Self::Target>) -> Option<Self>;
 }
 
-impl<E: SessionEngine + ?Sized> EngineHolder for Arc<E> {
+impl<E: SessionApi + ?Sized> EngineHolder for Arc<E> {
     type Handle = Weak<E>;
 
     fn address(this: &Self) -> core::ptr::NonNull<E> {

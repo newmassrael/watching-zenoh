@@ -109,7 +109,7 @@ advanced-history = ["advanced-recovery"]
 # session does unless its policy of that name is on.
 advanced-retention = ["advanced-recovery"]
 # The subscriber hosted on an engine's port (`advanced_subscriber::host`): its declarations, its
-# gets, its two periodic jobs and its teardown, over `SessionEngine` alone, so the cooperative
+# gets, its two periodic jobs and its teardown, over `SessionApi` alone, so the cooperative
 # engine and the tokio engine run the same host. The widest form (history, which implies recovery),
 # which is what a C ABI's option struct asks for; the setters it uses on the session-core types
 # are turned on here and not by the machine, so a build that wants the machine alone takes none.

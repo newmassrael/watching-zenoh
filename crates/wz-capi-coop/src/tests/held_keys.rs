@@ -13,8 +13,8 @@ use std::sync::Arc;
 
 use wz_capi_port::{
     DeclareRefusal, DeclareRequest, EntityOrder, FilterPlane, FilteredRequest, HeldDeclaration,
-    HeldKey, InterestRule, KeyAsk, KeyHold, KeyNotHeld, OwnPrefix, Refusal, SessionDrive,
-    SessionEngine, SessionKeys, SubscriberSink, WireKey,
+    HeldKey, InterestRule, KeyAsk, KeyHold, KeyNotHeld, OwnPrefix, Refusal, SessionApi,
+    SessionDrive, SessionKeys, SubscriberSink, WireKey,
 };
 use wz_session_core::declare_form::RetractionKey;
 use wz_session_core::key_arena::block_bytes;

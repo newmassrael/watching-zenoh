@@ -44,7 +44,7 @@ std = ["wz-platform/std"]
 # (`Engine::publish_shm_on_wire_all`): the buffer's type is the session core's, behind its own
 # feature. An engine that has no shared memory answers the method with the bytes.
 transport-shm = ["wz-session-core/transport-shm"]
-# The key ids every node of a deployment shares (`SessionEngine::key_wire_by_form`): the engine
+# The key ids every node of a deployment shares (`SessionApi::key_wire_by_form`): the engine
 # that holds a dictionary answers how a key goes on the wire under the session's key-wire form.
 # The dictionary and the rule are session-core's; an engine that holds none answers nothing.
 shared-key-ids = ["wz-session-core/shared-key-ids"]
@@ -75,7 +75,7 @@ key-anchors = ["owned-key-rests"]
 # text in a key and a key has no drop.
 owned-key-rests = []
 # The engine's answer of the listener rows a session holds for an extension
-# (`SessionEngine::ext_listeners`): the rows are the session core's (`wz-session-core`'s
+# (`crate::SessionApi::ext_listeners`): the rows are the session core's (`wz-session-core`'s
 # `ext-listeners`). An engine whose ABI hosts the advanced plane names it; a build without it has no
 # table and no entry for one.
 ext-listeners = ["wz-session-core/ext-listeners"]

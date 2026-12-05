@@ -480,7 +480,7 @@ const fn target_refusal(refused: PeerTargetError) -> ZResult {
 /// Whether an established link of `engine`'s session reaches the node `node` names: the test a
 /// write addressed to it is reported `ZEXT_SEND_NO_ROUTE` by, made as the write is.
 #[cfg(feature = "publication-options")]
-pub(crate) fn reaches<E: wz_capi_port::SessionEngine + ?Sized>(engine: &E, node: &[u8]) -> bool {
+pub(crate) fn reaches<E: wz_capi_port::SessionApi + ?Sized>(engine: &E, node: &[u8]) -> bool {
     let mut reached = false;
     wz_capi_port::each_peer(engine, |peer| {
         reached |= wz_session_core::peer_target::names_node(node, peer.zid.as_slice());

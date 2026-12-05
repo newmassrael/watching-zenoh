@@ -11,7 +11,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use wz_capi_port::SessionEngine;
+use wz_capi_port::SessionApi;
 use wz_session_core::face::{FaceEventKind, FaceSnapshot};
 use wz_session_core::link::LinkKind;
 use wz_session_core::link_life::LinkPhase;

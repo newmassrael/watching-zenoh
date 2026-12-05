@@ -188,7 +188,6 @@
         "router-node",
         "scout",
         "scout-wildcard-ask",
-        "transport_compression",
         "transport_multilink",
         "transport_quic",
         "transport_quic_datagram",
@@ -223,7 +222,8 @@
         "supervision",
         "switch-doors",
         "time-base",
-        "timestamping"
+        "timestamping",
+        "transport_compression"
       ]
     },
     "zenoh": {
