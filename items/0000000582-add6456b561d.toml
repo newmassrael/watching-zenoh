@@ -6,3 +6,9 @@ commit = "67bb5ea8c2bf5c2a944fac4022ef93c822fa6121"
 base = "8c8e8fdb37ccefa4ba86917d167b05650cf51bbd"
 machine = "mf977c53d872e"
 at = 1796441672
+
+[return]
+reason = "conflict"
+detail = "docs/design/abi-revision-at-landing.md"
+report = "m6a944ec3ba29:0000000582-add6456b561d/attempt-2.log"
+at = 1796442749
