@@ -1,0 +1,140 @@
+# T5, the router on the cooperative engine: the boundary, the seams and the first steps
+
+Status: design note for step T5 of `docs/design/tokio-engine-exit.md` (section 3, row T5; section 2.4).
+Read at `origin/main` `d0a6cb9d9a`. Nothing was built or run for it; every line number below was
+read off that tree.
+
+T5 puts the router role on the cooperative engine as the intermediate of section 2.4: one cooperative
+engine holds the router role over every face, over the router tables T1 lifts, with no second router.
+This note fixes where the line between the router core and the tokio engine runs today, the seams the
+cooperative engine needs to drive a router face, and the order of small landings that gets there.
+
+## 1. The boundary today
+
+### 1.1 Already in `wz-router-core` (no engine named, `no_std` with `alloc`)
+
+| Module | What it holds |
+|---|---|
+| `face` | the face id and the reserved ids |
+| `face_io` | `FaceIo` (`face_io.rs:35`): the face as the router reads and sends through it, 30 methods, the OUTBOUND seam. `FaceRouter` is generic over it since `41e174cb8c` |
+| `client_store`, `keyexpr_index`, `persistent_map`, `hash` | the stores of the tables and what they are built on |
+| `linkstate_interest`, `linkstate_pending`, `future_interest`, `interest_broker` | the interest tables, the pending-query return table, the broker's pending interests |
+| `tick`, `counter` | the time the tables are told by their caller; the witnesses |
+| `gossip` | `GossipCore`, the sans-I/O gossip of a peer (T2b), which the cooperative engine already runs (`wz-capi-coop/src/engine/gossip.rs`) |
+| `interceptor`, `interceptor_rules` | the interceptor chain, its contexts, its enforcers and their rules (T1 (c)); the time is the context's (`InterceptorContext::now`) |
+
+About 8,400 lines. Every module here is called code: it takes the time, the face and the message from
+its caller and does no I/O.
+
+### 1.2 Still in `wz-runtime-tokio`
+
+The forwarder itself, `FaceRouter<F: FaceIo>` (`router_forward.rs:3133`; `RouterForwarder` is
+`FaceRouter<TokioFace>`, `:479`): `router_forward.rs` holds 16,407 production lines before its test
+module and 23 submodules (13,316 lines, about half of them tests). It is generic over the face it sends
+to, and it is still tied to the tokio engine in these places, each read from the tree:
+
+1. **The inbound seam is the tokio engine's.** The accept loop hands a face's records to the router
+   through `FaceForwarder` (`accept_loop.rs:753`, implemented at `router_forward.rs:16068`). It
+   names the tokio session type (`register`, `admit` and `refuses_face` take
+   `&Arc<SessionLinkActions>`) and the tokio wake type (`read_gate`, `wake_signal` and
+   `deadline_revised` answer `Arc<tokio::sync::Notify>`, `router_forward.rs:16127`, `:16134`). What
+   it carries is otherwise neutral: the records come as the session core's `IterationEvent`
+   (`wz-session-core/src/driver_loop.rs:386`).
+2. **The wakers are `tokio::sync::Notify`.** A face's gate (`FaceRuntime::gate_wake`,
+   `router_forward/face_runtime.rs`) and the egress loop's wake (`router_forward/egress.rs:460`, `:481`,
+   `:1253`, `:1285`).
+3. **The egress offload is a tokio task or a thread.** A chain of fragments to a slow face is sent off
+   the routing thread by `spawn_blocking` on the current runtime or a `std::thread`
+   (`egress.rs:896-903`).
+4. **The autoconnect intents leave by a tokio channel** (`enable_autoconnect`,
+   `router_forward.rs:5693`), which the accept loop drains.
+5. **The locks are the runtime's aliases of the std locks** (`PlainMutex`, `PlainRwLock`: 43 sites in
+   `router_forward.rs` alone; `sync.rs:49`, `:440`). The session core already has the seam for this,
+   `LockFamily` (`wz-session-core/src/plane_lock.rs:19`), with a std family and the cooperative
+   engine's.
+6. **Crate modules it names that are not the tables.** Without tokio in them: `linkstate_routes` (1,148
+   lines), `routing_region` (381 production lines), `route_cache` (777), `shm_relay` (859, a POSIX
+   shared-memory relay). Of the engine: `accept_loop` (`FaceId`, `SessionAuth`,
+   `DialIntentReceiver`), `multicast_pipeline` (the group's transmit producer, `:2061`, `:4815`),
+   `link_registry`, `session_lifecycle_open::NodeLocators`, `reassembly::REASSEMBLY_CHAIN_CAP`.
+7. **The admin rows** are the forwarder's: `admin_sessions` (`:2289`, `:5916`), `admin_subscribers`
+   (`:12916`), `admin_queryables` (`:12923`) and the views beside them (`RouterSessionsView`,
+   `RouterDeclarationsView`, `RouterSessionDirectory`). They read the tables and name no engine, but
+   they are methods of the forwarder and move with it (T1 (d) as settled). The face's own row is already
+   the router core's (`FaceIo::admin_session`).
+8. **The face drive.** What calls the forwarder is the tokio accept loop's per-face drive
+   (`peer_loop_shared`, `accept_loop.rs:5514`), composed into a node by the tokio router node of the
+   C ABI (`wz-capi-core/src/drive/router_node.rs`, 1,145 lines, with `router_node/engine.rs`, 1,563, and
+   `router_node/local_face.rs`, 1,358).
+
+### 1.3 The cooperative engine today
+
+It runs gossip from the router core and drives its own faces (`DirectFace`,
+`wz-capi-coop/src/engine/direct.rs`; the faces a listen adds, `engine/faces_added.rs`). It forwards
+nothing between faces: each record is dispatched under the session's lock and handed to the
+program's callback. Its lock order is the one section 2.4 states: a face's read lock, then the
+session's lock; a face's send lock taken with neither held, from a plan made under the session's lock
+(`docs/design/u1-one-session-core.md`, section 3.3, and 3.8).
+
+## 2. The seams the cooperative engine needs
+
+Each seam below has its first use in the tokio engine and its second, real one in the cooperative
+engine's router; none is added for one implementation.
+
+| Seam | Today | What it becomes | First use | Second use |
+|---|---|---|---|---|
+| **Out: the face a router sends through** | `FaceIo`, in the router core | unchanged; a second implementation | `TokioFace` (`router_forward/engine_face.rs`) | the cooperative `DirectFace`: a leg written under the face's own send lock from the router's plan |
+| **In: the records a face hands the router** | `FaceForwarder`, in the tokio engine, over `Arc<SessionLinkActions>` and `Notify` | a router-core trait over the engine's face `F: FaceIo` and the engine's wake (below): `register`, `admit`, `deregister`, `forward`, `tick`, the gate, `held_face`, `refuses_face` and the multicast-ingress arms | the tokio accept loop, through an adapter that builds `TokioFace` from the session it holds | the cooperative read: each record it steps on a router face is handed to `forward` under the session's lock |
+| **Wake** | `Arc<tokio::sync::Notify>` | an engine-supplied wake handle, named by the router core as a trait | `Notify` | the cooperative engine's wakers (L3's) |
+| **Locks** | `PlainMutex` / `PlainRwLock`, std | the session core's `LockFamily` | the std family | the cooperative engine's family (an OS mutex on a host, a critical section on a target) |
+| **Egress offload** | `spawn_blocking` or a thread | an engine hook that runs a long send off the routing thread, or inline | a tokio task | inline, from the plan, which is section 2.4's intermediate; T8's per-core engines replace it |
+| **Dial intents** | a tokio unbounded channel | a queue in the router core the engine drains at its step (`plane_lock::Queued`) | the accept loop's drain | the cooperative engine's dial |
+
+What stays out of T5's first cut, and why:
+
+- **Multicast group faces** (`router-multicast-faces`): the group's transmit side is the tokio engine's
+  multicast pipeline. The cooperative engine gains a group under T4 (the U5 rows), and the group face
+  joins the router there.
+- **The shared-memory relay** (`shm_relay`): it needs the cooperative engine's shared memory, which is
+  T4's.
+- **Multilink** (`multilink::join_link`): T4's, built on U1 S1's face rows.
+
+A build of the router core without these keeps them refused by name, as the router node's open refuses
+what it does not carry today.
+
+## 3. Steps, each landed alone
+
+T5 depends on T1 (b) (the row's dependency column): the forwarder has to leave the tokio crate before a
+second engine can hold it. So the first steps are the rest of T1 (b), each behind one of the seams of
+section 2, and T5 proper starts at R5. Every step's size criterion is the same: every existing case of
+`scripts/lib/capability_cost_gate.py` reads 0 or less against its parent (a move changes no
+monomorphization the tokio build makes); a new case enters at its own reading. Each step's tests are
+named; the routing layers (C1w, C1x, C1y, C1ax), E18 and Z8 run as lanes on the merged tree.
+
+| Step | What lands | Accepted when |
+|---|---|---|
+| **R1** | `routing_region`, `route_cache` and `linkstate_routes` into `wz-router-core` under `routing-peer`, unchanged; the tokio crate re-exports them at their paths | size 0 on every case; their unit tests moved and run by name in `wz-router-core` (`route_cache::`, `routing_region::`, `linkstate_routes::`); the census rows of `docs/zenoh-logic-as-sce-kinds/files.md` and S4 follow the move |
+| **R2** | the locks: `FaceRouter` and its submodules take their locks from a `LockFamily` type parameter of the forwarder, the tokio engine naming the std family | size 0 or less on `capic-router-node`, `capic-default` and the routing cases; `router_forward::table_sharing_tests`, `table_sharing_pair_tests` and `egress_tests` by name |
+| **R3** | the wake, the dial-intent queue and the egress offload hook, each a router-core trait the tokio engine implements with what it uses today | size 0 or less on the same cases; `router_forward::face_watch_tests`, `egress_tests`, `fanout_io_tests` and the autoconnect tests by name |
+| **R4** | the inbound seam: `FaceForwarder`'s router half becomes the router-core trait of section 2, over `F: FaceIo`; the accept loop calls it through the tokio adapter | size 0 or less; `router_forward::peer_network_tests`, `client_hat_tests` and `peer_differential_tests` by name; `wz-capi-core`'s `router_node::engine::port_tests` by name |
+| **R5** | `FaceRouter` with its submodules and admin rows into `wz-router-core` (the move T1 (b) names), the tokio crate keeping `RouterForwarder = FaceRouter<TokioFace, ..>` and its adapter | size 0 on every case; the moved unit tests by name in `wz-router-core`; no source file under `wz-runtime-tokio/src/router_forward` but the adapter and `engine_face.rs` |
+| **R6** | the cooperative `DirectFace` implements `FaceIo` behind a `router` feature of `wz-capi-coop`, writing each leg under the face's own send lock | the existing cases 0 (the feature is off in each); a new test in `wz-capi-coop` that installs `FaceRouter` over two cooperative faces and forwards a put from one to the other, run by name |
+| **R7** | the cooperative read hands a router face's records to the inbound seam under the session's lock, and writes the legs from the plan after letting it go (section 2.4's lock order) | a new size case `capic-router-node-coop` at its reading; `router_node::engine::port_tests` carried to the cooperative node and run by name; a test that a slow face's legs never wait behind another face's I/O |
+| **R8** | the cooperative router node in the C ABI (the case of R7 as a library), and the A5 reading of the router cells (`docs/router-fanout-cost.md`, the fan-in lane) on both engines | the reading recorded in `deploy/engine_swap_perf.json`; the swap of `capic-router-node` waits for every router cell to hold (decision 5), otherwise for T8 |
+
+R1 can start now: it names no engine type and no seam. R2 and R3 can run beside each other; R4 needs
+both; R5 needs R1 to R4. R6 needs only R5's types, so it can be written against R5's branch.
+
+## 4. Open questions
+
+- **Where the inbound trait lives.** The router core is the natural home (the router is its only
+  implementor), but the accept loop's non-routing forwarders (`NoOpForwarder`, the API's) implement
+  `FaceForwarder` too. R4 splits the router's half out rather than moving the whole trait; whether the
+  rest retires with the tokio engine or becomes the cooperative engine's is T6's question.
+- **`no_std` for the forwarder.** The forwarder uses `std` in 217 places of `router_forward.rs`
+  (collections, `Arc`, time). R2 and R3 remove the engine's part; whether the router core's
+  `routing-peer` build stays `no_std` once `FaceRouter` arrives (R5), or gains a `std` feature for it,
+  is decided by R5's reading, since a router is not built for an MCU image (decision 2).
+- **The per-face read in parallel.** Section 2.4 runs receive in parallel across faces by
+  `concurrent-reads`. Which of the forwarder's table writes are safe under that read (the forwarder
+  takes the tables per frame, `docs/router-fanout-cost.md` row 4) is R7's to show, by test.
