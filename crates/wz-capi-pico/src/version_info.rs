@@ -121,6 +121,11 @@ pub unsafe extern "C" fn zext_version_info(out: *mut zext_version_info_t) -> ZRe
 #[cfg(test)]
 pub(crate) const VERSION_H: &str = include_str!("../../wz-capi-core/include/zext/version.h");
 
+/// The text of `zext/revision.h`, which `zext/version.h` includes: the numbers, generated from the
+/// register of the ABI as this crate's are.
+#[cfg(test)]
+pub(crate) const REVISION_H: &str = include_str!("../../wz-capi-core/include/zext/revision.h");
+
 /// The value text of `#define NAME value` in `header`, the first such line.
 #[cfg(test)]
 pub(crate) fn defined<'a>(header: &'a str, name: &str) -> Option<&'a str> {
@@ -149,10 +154,10 @@ pub(crate) fn typed_value(text: &str) -> u32 {
     }
 }
 
-/// Each `ZEXT_CAP_*` of `zext/version.h`: its name after the prefix and its id.
+/// Each `ZEXT_CAP_*` of `zext/revision.h`: its name after the prefix and its id.
 #[cfg(test)]
 pub(crate) fn header_capabilities() -> Vec<(String, zext_capability_t)> {
-    VERSION_H
+    REVISION_H
         .lines()
         .filter_map(|line| {
             let rest = line.strip_prefix("#define ZEXT_CAP_")?;
@@ -176,13 +181,28 @@ mod tests {
     #[test]
     fn the_header_states_this_crates_revision_and_major() {
         assert_eq!(
-            defined(VERSION_H, "ZEXT_ABI_REVISION"),
+            defined(REVISION_H, "ZEXT_ABI_REVISION"),
             Some(WZ_CAPI_PICO_ABI_REVISION.to_string().as_str())
         );
         assert_eq!(
-            defined(VERSION_H, "ZEXT_ABI_MAJOR"),
+            defined(REVISION_H, "ZEXT_ABI_MAJOR"),
             Some(WZ_CAPI_PICO_ABI_MAJOR.to_string().as_str())
         );
+    }
+
+    /// The numbers are stated once, in the generated header, which `zext/version.h` includes.
+    /// Turned red by a number written into `zext/version.h` again, or by its include dropped.
+    #[test]
+    fn the_numbers_are_stated_once_in_the_generated_header() {
+        assert!(VERSION_H
+            .lines()
+            .any(|line| line == "#include \"revision.h\""));
+        for name in ["ZEXT_ABI_MAJOR", "ZEXT_ABI_REVISION"] {
+            assert_eq!(defined(VERSION_H, name), None, "{name}");
+            assert!(defined(REVISION_H, name).is_some(), "{name}");
+        }
+        assert!(!VERSION_H.contains("#define ZEXT_CAP_"));
+        assert!(REVISION_H.contains("#define ZEXT_CAP_"));
     }
 
     /// Each layout bit of the header is the stamp's switch at that index, the pointer the bit after

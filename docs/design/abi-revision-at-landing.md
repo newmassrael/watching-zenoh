@@ -1,6 +1,7 @@
 # ABI numbers assigned at landing
 
-Status: proposed, 2026-12-05. Acceptance criteria are fixed in section 8 before any code.
+Status: approved 2026-12-05, with the decisions of section 10. Acceptance criteria are fixed in
+section 8 before any code.
 
 ## 1. The problem
 
@@ -85,6 +86,13 @@ before `file-round`:
 derive = ["abi-file", "file-round"]
 ```
 
+The action runs `scripts/abi-file.sh`. It asks the filer first (`abi_register.py --pending`)
+and exits with nothing written when the candidate holds no record, so such a landing runs no tool.
+Otherwise it puts the pinned zig of `[tools.zig]` first on `PATH`, arms the baseline gate
+(`WZ_C0_REQUIRE`) and runs the filer with the interpreter of `[tools.kconfiglib]`, the pinned
+kconfiglib's environment; both are bx tools that `bx-provision` installs and bx places the action
+by, so a landing installs nothing and reaches no network, and a missing tool refuses. zig's caches
+go to a scratch directory, so nothing is written to the home directory.
 The integrator runs it on each candidate after it merges the item onto the tip, as it runs
 `file-round`. A candidate with no pending record changes nothing. The numbers are a function of
 the candidate's tree (the register plus the pending records), so a candidate rebased onto a new
@@ -109,24 +117,24 @@ All the pending records of one candidate are one landing and make one revision:
 
 ### 4.3 What it writes
 
-1. the register: one `[[revision]]` row (revision, major, summaries and reasons of the records,
-   their names) and one `[[capability]]` row per added id, the retire marks, the released majors;
+1. the register: one `[[revision]]` row (revision, major, the summaries of the records, their
+   names) and one `[[capability]]` row per added id, the retire marks, the released majors;
 2. the generated files (section 5), from the register;
 3. every `@abi-revision` token in the files the action declares as outputs
-   (`crates/wz-capi-core/include/**`, `crates/wz-capi-pico/src/**`, `docs/design/**`), replaced by
-   the revision;
+   (`.h` and `.rs` files under `crates/wz-capi-core/include/` and `crates/wz-capi-pico/src/`),
+   replaced by the revision;
 4. the baselines: `capi_abi_baseline_gate.py --write`, with the records' break reasons as
    `--reason`, judged against the tip's baselines (section 6.2);
 5. deletes the pending records.
 
 A refusal of any step (a record that does not parse, an id the catalog lacks, a baseline write
-the gate refuses, a missing pinned compiler) returns the item with the filer's own sentence and
-writes nothing.
+the gate refuses, a missing pinned compiler) returns the item with the filer's own sentence; the
+files it wrote before the refusal are put back as they were, so the candidate's tree is unchanged.
 
 ## 5. What is generated
 
-From the register, and on a lane's tree from the register plus its pending records numbered as
-the filer would number them on that tree (section 6.1):
+From the register by the filer, and on a verification tree from the register plus its pending
+records numbered as the filer would number them on that tree (section 6.1):
 
 | file | holds |
 |---|---|
@@ -148,67 +156,59 @@ what a lane edits, and a number there would be a number a lane writes.
 
 ## 6. Two lanes at once
 
-### 6.1 On the lane
+### 6.1 On the lane, and in its verification
 
-The lane writes its change, its pending record and its `@abi-revision` tokens, then runs
-`abi_register.py generate`, which numbers the pending records on the lane's tree (base 19: the
-lane sees revision 20 and the next free id), and `capi_abi_baseline_gate.py --write`. It commits
-the generated files with those provisional numbers so its tree builds and passes every gate as it
-will after landing. The provisional numbers are a preview: the filer writes the numbers again on
-the candidate.
+A lane writes its change, its pending record and its `@abi-revision` tokens, and nothing else of
+the ABI's numbers: it never runs `generate`, and never writes a generated file, a baseline or the
+register. Those are written at landing alone, which is the point of the design.
+
+The tree that verifies a lane (the lane merged onto main, by the main session) runs
+`abi_register.py --check` on the tree as merged, then `abi_register.py generate`, which numbers
+the pending records on that tree (base 19: revision 20 and the next free id), then
+`capi_abi_baseline_gate.py --write` and the lanes. Nothing that verification writes is committed;
+the filer writes the numbers again on the landing candidate. `--check` accepts the generated files
+either as the register states them (the tree as committed) or as `generate` numbers the pending
+records (the tree after `generate`), and refuses a mix of the two.
 
 ### 6.2 At the merge
 
-The generated files and the baselines are merged by a driver that keeps the base side (the tip
-the item lands on) and exits 0, `abi_register.py merge-generated %O %A %B %P`, declared once for
-both mergers:
-
-- the landing queue: `[land.merge.abi-generated]` in `bx.toml`, as `[land.merge.atomic-store]`;
-- a local `git merge` (a lane taking `origin/main`, the main session merging a lane onto main
-  to verify it): `merge=wz-abi-generated` in `.gitattributes`, and the driver's
-  `git config merge.wz-abi-generated.driver` set by the one-time clone setup beside
-  `core.hooksPath`.
-
-Nothing the lane wrote by hand is in those files, so keeping the tip's side drops nothing; the
-filer (at landing) or `generate` and `--write` (in a local merge) writes them again from the
-merged tree. Pending records are separate files and merge without conflict. The register is
-written only by the filer, so a lane's diff never touches it.
+A lane's diff holds no generated file, no baseline and no register row, so two lanes meet in none
+of them and no merge driver is needed. Pending records are separate files. The landing queue
+serialises the filings: each candidate is filed on the tip, which holds every filing before it.
 
 ### 6.3 Worked example
 
-Main is at revision 19, last id 109. Lane A adds capability `a`, lane B adds `b`, both from 19;
-each previews revision 20, id 110.
+Main is at revision 19, last id 109. Lane A adds capability `a`, lane B adds `b`, both from 19.
 
-1. A lands first: no conflict; the filer gives revision 20, `a` = 110.
-2. B is merged onto the tip: its pending record merges cleanly; its generated files and
-   baselines take the tip's side by the driver; its doors, catalog entry and Cargo feature merge
-   as text. The filer gives revision 21, `b` = 111, writes the generated files, writes the
-   baselines judged against A's (the additions are B's doors and `ZEXT_CAP_B`, the revision
-   raised from 20 to 21), replaces B's tokens with 21.
+1. A lands first: no conflict; the filer gives revision 20, `a` = 110, writes the generated
+   files and the baselines, replaces A's tokens with 20.
+2. B is merged onto the tip: its pending record, doors, catalog entry and Cargo feature merge as
+   text; the generated files and baselines are the tip's, which B never touched. The filer gives
+   revision 21, `b` = 111, writes the generated files, writes the baselines judged against A's
+   (the additions are B's doors and `ZEXT_CAP_B`, the revision raised from 20 to 21), replaces B's
+   tokens with 21.
 3. Had B landed first, B would hold 20 and 110 and A 21 and 111. No hand renumbering in either
    order.
 
-A lane that merges `origin/main` after the other landed gets the tip's generated files from the
-driver and runs `generate` and `--write` again to refresh its preview.
-
 ## 7. What the gates check
 
-`abi_register.py --check`, compiler-free, in the pre-commit hook beside the store validation and
-as a lane:
+`abi_register.py --check`, compiler-free, in the pre-commit hook (Check 9, on the index) beside
+the store validation and as a leg of Layer C0:
 
 1. **records**: each pending record parses with exactly the keys of section 3, and its `adds`,
    `retires` and `reason` hold the rules there;
-2. **generated**: every generated file of section 5 but the baselines is byte for byte what
-   `generate` writes from the tree;
+2. **generated**: the generated files of section 5 but the baselines are, all of them, byte for
+   byte what `generate` writes from the register, or all of them what it writes from the register
+   and the pending records (section 6.1); the register is in the one form the filer writes;
 3. **register append-only**: against the merge base with `origin/main`, every row the base holds
    is unchanged, the new revision rows are consecutive, every new id is the next free one, and a
    retired id never returns;
 4. **catalog**: the pico capabilities of `deploy/wz-config.toml` are exactly the ids of the
-   register that are not retired plus the `adds` of the pending records;
+   register that are not retired, less the `retires` of the pending records, plus their `adds`;
 5. **tokens**: an `@abi-revision` token is present only where a pending record is; a tree with no
    pending record holds none;
-6. **main holds no pending record**: the pre-push gate refuses a push to `main` whose tree holds
-   a file under `docs/abi/pending/`.
+6. **main holds no pending record**: pre-push gate 1b (`abi_register.py --landed <sha>:`)
+   refuses a push to `main` whose commit holds a file under `docs/abi/pending/`.
 
 `capi_abi_baseline_gate.py` keeps every rule it has; it reads the revision, major and released
 majors from the generated file through the package script's readers, as today from `revision.rs`.
@@ -227,8 +227,8 @@ directory) or a named test, which the step that implements it adds:
 - **AC3** Filing a tree with two records gives one revision, ids in record-name order.
 - **AC4** A break moves the major only when the current major is released; two breaks of one
   unreleased major leave it.
-- **AC5** Two lanes adding a capability each from one base, merged in either order with the
-  driver and filed after each merge, land without a conflict and with revisions 20 and 21 and
+- **AC5** Two lanes adding a capability each from one base, merged in either order and filed
+  after each merge, land without a conflict and with revisions 20 and 21 and
   ids 110 and 111, given in queue order (the fixture runs both orders on a temporary git
   repository).
 - **AC6** `generate` on the register alone writes generated files whose numbers equal today's:
@@ -245,25 +245,35 @@ directory) or a named test, which the step that implements it adds:
 
 ## 9. Steps, each landing alone
 
-1. The register, backfilled from `revision.rs` prose (revisions 2 to 19), `zext/version.h` (ids
-   1 to 109, retired 79 and 83) and `capability.rs`; `abi_register.py` with `generate`,
-   `--check` and `--selftest`; the three generated files; the readers moved (AC1, AC2, AC6,
-   AC7, AC8).
-2. `file`, `merge-generated`, the `abi-file` action and its derive, the merge drivers, the
-   pre-commit and pre-push hooks, the clone setup (AC3, AC4, AC5, AC9).
-3. The prose: rule V1 and D1 of `zext-conventions.md`, `capi-abi-baseline.md` and the
-   docstring of `capi_abi_baseline_gate.py` say where the numbers come from.
+None of them needs a lane to run `generate`: the first writes the generated files once, with the
+numbers main holds today, and from the second on only the filer writes them.
 
-## 10. Decisions this asks for
+1. The register, backfilled from `revision.rs` prose (revisions 2 to 19; revision 1 is the
+   first), `zext/version.h` (ids 1 to 109, retired 79 and 83 at 18) and `capability.rs`, with
+   `since` where the prose names the revision that gave an id (104 to 109);
+   `abi_register.py` with `assign`, `generate`, `--check` and `--selftest`; the three
+   generated files, `zext/version.h`, `revision.rs` and `capability.rs` including them; the
+   readers moved (`pico_windows_package.REVISION_RS`, `wz-cdylib-build`'s
+   `PICO_REVISION_SOURCE`). No number and no baseline byte changes (AC6). AC1, AC2, AC3, AC4,
+   AC7 (gates 1 to 5) and AC8, and the numbering half of AC5, held by the selftest.
+2. `file`, the `abi-file` action with the pinned zig as its declared need and its derive, the
+   pre-commit and pre-push hooks (AC5 on a temporary git repository, AC7 gate 6, AC9).
+3. The prose: rule V1 and D1 of `zext-conventions.md`, `capi-abi-baseline.md`, the docstring of
+   `capi_abi_baseline_gate.py` and the table of `abi_stamp_gate.py` say where the numbers come
+   from.
 
-- **The baselines are written at landing.** Writing them needs the pinned zig on the machine
-  that runs `abi-file`, and a landing that carries a record pays the probe. The alternative, a
-  key-by-key merge of the baseline JSON with the numbers rewritten without the probe, was
-  rejected: the baseline that lands would then be judged against the lane's base and not against
-  the tip it lands on, and a merge of facts no compiler read is the hand edit this design removes.
-- **One revision per landed item**, whatever the number of records it carries.
-- **The generator is a lane's tool**: `abi_register.py generate` joins
-  `wz_config.py --write` among the scripts a coding lane may run.
+## 10. Decisions (2026-12-05)
+
+- **The baselines are written at landing**, by the probe. The pinned zig is a declared need of
+  the `abi-file` action in `bx.toml`, so bx places the action only on a host that has it, and a
+  machine without it refuses, which fails closed. The alternative, a key-by-key merge of the
+  baseline JSON with the numbers rewritten without the probe, was rejected: the baseline that
+  lands would then be judged against the lane's base and not against the tip it lands on, and a
+  merge of facts no compiler read is the hand edit this design removes.
+- **One landing is one revision**, whatever the number of records it carries.
+- **A lane never runs `generate`.** It writes its pending record and its `@abi-revision`
+  tokens only; the generated files and baselines are written at landing. The verification of a
+  lane runs `generate` and `--check` (section 6.1).
 
 ## 11. Not in scope
 

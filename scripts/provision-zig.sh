@@ -9,6 +9,10 @@
 # (target/zig-0.16.0) where the gate looks first. One pinned compiler keeps a baseline the same
 # bytes on every machine. Idempotent: a tree that already holds the pinned version is left as it is.
 #
+# ZIG_PREFIX=<dir> installs it in <dir> instead, writing nothing outside it: bx's tool store does so
+# for `[tools.zig]` in bx.toml, whose entry the landing's `abi-file` action runs with
+# (scripts/abi-file.sh).
+#
 # Linux and macOS on x86_64 and aarch64.
 set -euo pipefail
 
@@ -20,7 +24,7 @@ source "$ROOT/scripts/lib/artifact-root.sh"
 wz_artifact_root_init "$ROOT" || exit 2
 
 VERSION=0.16.0
-DEST="$WZ_ARTIFACTS/target/zig-$VERSION"
+DEST="${ZIG_PREFIX:-$WZ_ARTIFACTS/target/zig-$VERSION}"
 
 if [[ -x "$DEST/zig" ]] && [[ "$("$DEST/zig" version 2>/dev/null)" == "$VERSION" ]]; then
     echo "provision-zig: zig $VERSION already in $DEST"
@@ -39,7 +43,16 @@ case "$(uname -s)-$(uname -m)" in
 esac
 
 name="zig-$host-$VERSION"
-work="$(mktemp -d "$WZ_ARTIFACTS/target/.zig-XXXXXX")"
+# A store prefix is built in place, everything under it: the archive is fetched into a directory
+# inside it and unpacked over it. The checkout's copy is made beside the destination and renamed
+# into place, so a tree never holds half a compiler.
+if [[ -n "${ZIG_PREFIX:-}" ]]; then
+    mkdir -p "$DEST"
+    work="$(mktemp -d "$DEST/.zig-XXXXXX")"
+else
+    mkdir -p "$(dirname "$DEST")"
+    work="$(mktemp -d "$(dirname "$DEST")/.zig-XXXXXX")"
+fi
 trap 'rm -rf "$work"' EXIT
 curl -sSfL --retry 3 --max-time 300 -o "$work/$name.tar.xz" \
     "https://ziglang.org/download/$VERSION/$name.tar.xz"
@@ -52,9 +65,13 @@ if [[ "$got" != "$sha" ]]; then
     echo "provision-zig: $name.tar.xz has SHA-256 $got, the pinned one is $sha" >&2
     exit 1
 fi
-tar -xJf "$work/$name.tar.xz" -C "$work"
-rm -rf "$DEST"
-mv "$work/$name" "$DEST"
+if [[ -n "${ZIG_PREFIX:-}" ]]; then
+    tar -xJf "$work/$name.tar.xz" -C "$DEST" --strip-components=1
+else
+    tar -xJf "$work/$name.tar.xz" -C "$work"
+    rm -rf "$DEST"
+    mv "$work/$name" "$DEST"
+fi
 if [[ "$("$DEST/zig" version)" != "$VERSION" ]]; then
     echo "provision-zig: $DEST/zig does not report $VERSION" >&2
     exit 1

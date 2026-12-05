@@ -396,6 +396,23 @@ if [[ -n "$staged_shell" ]]; then
     fi
 fi
 
+# ─── Check 9: the pico C ABI's numbers (2026-12-05) ────────────────
+# grades: index-content
+#
+# The register of the pico C ABI, its pending records, the files generated from it, the
+# catalog's pico capabilities and the token `@abi-revision` agree (scripts/lib/abi_register.py,
+# section Check; docs/design/abi-revision-at-landing.md). A lane writes its pending record and
+# tokens only and the landing writes the numbers, so a hand-written number is refused here, before
+# the commit exists. Read from the index, so it grades what this commit carries; no compiler.
+abi_rc=0
+python3 -I -B scripts/lib/abi_register.py --check ':' || abi_rc=$?
+if (( abi_rc != 0 )); then
+    echo "pre-commit: the pico C ABI's numbers disagree in the index (above)." >&2
+    echo "  A lane writes only its pending record (docs/abi/pending/) and its" >&2
+    echo "  @abi-revision tokens; the landing numbers them." >&2
+    exit 1
+fi
+
 # ─── Check 4: Mnemosyne SSOT gate ──────────────────────────────────
 # grades: worktree
 #

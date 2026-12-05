@@ -20,7 +20,10 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=scripts/lib/artifact-root.sh
 source "$ROOT/scripts/lib/artifact-root.sh"
 wz_artifact_root_init "$ROOT" || exit 2
-VENV="$WZ_ARTIFACTS/target/kconfig-venv"
+# KCONFIG_PREFIX=<dir> makes the venv in <dir> instead: bx's tool store does so for
+# `[tools.kconfiglib]` in bx.toml, whose entry the landing's `abi-file` action runs the baseline
+# gate with (scripts/abi-file.sh), so a landing installs nothing.
+VENV="${KCONFIG_PREFIX:-$WZ_ARTIFACTS/target/kconfig-venv}"
 REQ="$ROOT/scripts/requirements-kconfig.txt"
 
 # The venv's own interpreter, wherever this host's venv layout puts it; nothing when there is none.
