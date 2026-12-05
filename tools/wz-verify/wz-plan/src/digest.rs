@@ -11,8 +11,8 @@ use crate::error::Error;
 use crate::lane_decl::{self, LaneDecl};
 use crate::lane_graph::{self, Workspace};
 use crate::pyrefs::{
-    self, call_modes, path_re, root_vars_re, sibling_re, Names, PyOptions, PyRefs, CARGO_ASKS,
-    CARGO_READS,
+    self, call_modes, escaped, path_re, root_vars_re, sibling_re, Names, PyOptions, PyRefs,
+    CARGO_ASKS, CARGO_READS,
 };
 use crate::runci_plan::{self, Asks, Env, Hosted, Parted, PlanError, Table};
 use indexmap::IndexMap;
@@ -720,29 +720,31 @@ impl Digester {
         let mut named = Named::default();
         if kind == "shell" {
             let body = executed(text);
-            for tok in path_re().findall(&body) {
-                take(b, &mut named, base, &root_vars_re().sub_str(&tok, ""), true);
+            for m in path_re().finditer(&body) {
+                if !escaped(&body, m.start(), true) {
+                    take(
+                        b,
+                        &mut named,
+                        base,
+                        &root_vars_re().sub_str(m.whole(), ""),
+                        true,
+                    );
+                }
             }
-            for name in sibling_re().findall(&body) {
-                take(b, &mut named, base, &name, true);
+            for m in sibling_re().finditer(&body) {
+                if !escaped(&body, m.start(), true) {
+                    take(b, &mut named, base, m.g(1), true);
+                }
             }
             return named;
         }
-        let refs = if kind == "python" {
-            self.python_refs(text, given, used)
-        } else {
-            self.python_refs(text, &None, &None)
-        };
+        let refs = self.python_refs(text, given, used);
         let Some(refs) = refs else {
             // Not python this reader can parse: read it as a shell text reads, which runs more.
             return self.names_in(b, text, base, "shell", &None, &None);
         };
         for module in &refs.imports {
             let candidate = py::join(base, &format!("{module}.py"));
-            if kind != "python" {
-                take(b, &mut named, base, &candidate, true);
-                continue;
-            }
             let names = refs.uses.get(module).cloned().unwrap_or(None);
             for path in places(base, &candidate) {
                 if b.tree.entries().contains_key(&path) && !b.gitlinks.contains_key(&path) {
@@ -900,8 +902,10 @@ impl Digester {
                 )
             })
             .collect();
-        let mut modes_read: IndexMap<String, Names> = IndexMap::new();
-        let mut names_read: IndexMap<String, BTreeSet<String>> = IndexMap::new();
+        // Keyed by the path and whether it is read as the planner's code, which names no input: a
+        // module the planner and a lane's script both import is read for each.
+        let mut modes_read: IndexMap<(String, bool), Names> = IndexMap::new();
+        let mut names_read: IndexMap<(String, bool), BTreeSet<String>> = IndexMap::new();
         let mut reads_graph = false;
         let mut first: Vec<String> = Vec::new();
         if tree.entries().contains_key(PLANNER) {
@@ -918,7 +922,6 @@ impl Digester {
                 continue;
             };
             scripts.insert(path.clone(), oid);
-            modes_read.insert(path.clone(), None);
             let kind = if path == PLANNER {
                 "code"
             } else if path.ends_with(".py") {
@@ -927,7 +930,24 @@ impl Digester {
                 "shell"
             };
             let text = tree.text(&path)?.unwrap_or_default().to_string();
-            queue.push((text, py::dirname(&path), kind, path, None, None));
+            // The unit runs the planner with its own argv: the modes that argv passes are its code.
+            let mode: Names = if kind == "code" {
+                let unit = runci_plan::unit(lane, &Asks::default(), part);
+                let argv = match unit.get("argv") {
+                    Some(J::List(words)) => words
+                        .iter()
+                        .filter_map(J::as_str)
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                    _ => String::new(),
+                };
+                let opts = self.py_options(&text);
+                call_modes(&argv, &path, opts.as_ref())
+            } else {
+                None
+            };
+            modes_read.insert((path.clone(), kind == "code"), mode.clone());
+            queue.push((text, py::dirname(&path), kind, path, mode, None));
         }
         let record_builds =
             |got: Vec<(String, String)>, builds: &mut IndexMap<String, BTreeSet<String>>| {
@@ -1058,25 +1078,29 @@ impl Digester {
                 } else {
                     None
                 };
-                if let Some(before) = modes_read.get(&path) {
+                let key = (path.clone(), sub == "code");
+                if let Some(before) = modes_read.get(&key) {
                     let Some(before) = before else { continue };
                     if mode.as_ref().is_some_and(|m| m.is_subset(before)) {
                         continue;
                     }
                     mode = mode.map(|m| m.union(before).cloned().collect());
                 }
-                modes_read.insert(path.clone(), mode.clone());
+                modes_read.insert(key, mode.clone());
                 scripts.insert(path.clone(), listed_oid(tree, &path)?);
                 queue.push((script, py::dirname(&path), sub, path, mode, None));
             }
             let mut imported: Vec<(&String, &Names)> = named.imported.iter().collect();
             imported.sort_by(|a, b| a.0.cmp(b.0));
+            // A module the planner's code imports is code too: it names no input either.
+            let sub = if kind == "code" { "code" } else { "python" };
             for (path, names) in imported {
                 let Some(names) = names else { continue };
-                if matches!(modes_read.get(path), Some(None)) {
+                let key = (path.clone(), sub == "code");
+                if matches!(modes_read.get(&key), Some(None)) {
                     continue;
                 }
-                let before = names_read.get(path);
+                let before = names_read.get(&key);
                 if before.is_some_and(|b| names.is_subset(b)) {
                     continue;
                 }
@@ -1084,13 +1108,13 @@ impl Digester {
                     None => names.clone(),
                     Some(b) => b.union(names).cloned().collect(),
                 };
-                names_read.insert(path.clone(), names.clone());
+                names_read.insert(key, names.clone());
                 scripts.insert(path.clone(), listed_oid(tree, path)?);
                 let text = py::decode_replace(&tree.read(path)?.unwrap_or_default());
                 queue.push((
                     text,
                     py::dirname(path),
-                    "python",
+                    sub,
                     path.clone(),
                     None,
                     Some(names),

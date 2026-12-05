@@ -1057,3 +1057,182 @@ fn digest_a_ledger_part_reads_its_own_legs_alone() {
         "a part the ledger does not have has no digest"
     );
 }
+
+/// The planner and the hosted workflows: what every lane runs through, and what none reads but a
+/// lane that names them. The fixture's code outside the functions holds a pattern that spells the
+/// workflows' directory, as run-ci.sh's annotation of a hosted red does.
+#[test]
+fn digest_a_workflow_or_the_planners_unreached_code_moves_no_lane_that_does_not_read_it() {
+    let machine: Machine = [
+        ("rustc", "rustc 1.0.0 (fixture)"),
+        ("cargo", "cargo 1.0.0"),
+        ("cc", "cc"),
+        ("python", "Python 3"),
+        ("machine", "m1"),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    let reading = |_: Option<&str>| machine.clone();
+    let reader: EnvReader = &reading;
+    let planner = "import argparse\n\nimport plan_lib\n\n\ndef main():\n    ap = argparse.ArgumentParser()\n    ap.add_argument(\"--layer\")\n    ap.add_argument(\"--part\")\n    ap.add_argument(\"--selftest\", action=\"store_true\")\n    args = ap.parse_args()\n    if args.selftest:\n        import plan_cases\n        return plan_cases.CASES\n    plan_lib.hosted(\".github/workflows/ci.yml\")\n    return 0\n\n\nif __name__ == \"__main__\":\n    raise SystemExit(main())\n";
+    let plan_lib = "def hosted(path):\n    return open(path).read()\n\n\ndef census():\n    import plan_census\n    return plan_census.ROWS\n";
+    let annotation =
+        r#"[[ "${GITHUB_ACTIONS:-}" == "true" ]] && grep -aE '^\.github/workflows/[^ ]+: ' "$LOG""#;
+    let runci = RUNCI_FIXTURE
+        .replace(
+            "run_layer C layer_c_app",
+            "layer_k_workflows() {\n    actionlint .github/workflows/ci.yml || return 1\n}\nrun_layer K layer_k_workflows || overall=1\nrun_layer C layer_c_app",
+        )
+        .replace("exit \"$overall\"", &format!("{annotation}\nexit \"$overall\""));
+    assert!(
+        runci.contains(r"'^\.github/workflows/") && runci.contains("run_layer K layer_k_workflows"),
+        "the workflow fixture's code outside the functions spells the workflows' directory in a pattern"
+    );
+    let ci = format!("{CI_FIXTURE}      - run: bash scripts/run-ci.sh --layer K\n");
+    let decl = format!(
+        "{DECL_FIXTURE}\n[[lane]]\nid = \"K\"\nfn = \"layer_k_workflows\"\nclass = \"D\"\n"
+    );
+    let mut files = fixture();
+    for (path, text) in files.iter_mut() {
+        if path == RUNCI {
+            *text = runci.clone();
+        } else if path == lane_decl::DECL_PATH {
+            *text = decl.clone();
+        } else if path == WORKFLOW {
+            *text = ci.clone();
+        }
+    }
+    for (path, text) in [
+        (PLANNER, planner),
+        (".github/workflows/platform.yml", "on: push\n"),
+        ("scripts/lib/plan_lib.py", plan_lib),
+        ("scripts/lib/plan_cases.py", "CASES = 1\n"),
+        ("scripts/lib/plan_census.py", "ROWS = 1\n"),
+    ] {
+        files.push((path.to_string(), text.to_string()));
+    }
+    let fx = Fixture::new();
+    let first_files: Vec<(&str, Option<&str>)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let first = fx.commit(&first_files, &links);
+    let other_workflow = fx.commit(
+        &[(
+            ".github/workflows/platform.yml",
+            Some("on: push\nname: moved\n"),
+        )],
+        &[],
+    );
+    let named_ci = format!("name: fixture\n{ci}");
+    let same_env = fx.commit(&[(WORKFLOW, Some(named_ci.as_str()))], &[]);
+    let unreached = fx.commit(
+        &[
+            ("scripts/lib/plan_cases.py", Some("CASES = 2\n")),
+            ("scripts/lib/plan_census.py", Some("ROWS = 2\n")),
+        ],
+        &[],
+    );
+    let read_one = plan_lib.replace("open(path).read()", "open(path).read(1)");
+    let reached = fx.commit(&[("scripts/lib/plan_lib.py", Some(read_one.as_str()))], &[]);
+    let mut dg = Digester::new(fx.root());
+    let transparent = ["A", "B", "C", "G", "K", "R", "W"];
+    let mut movers = |before: &str, after: &str| -> Vec<&'static str> {
+        transparent
+            .iter()
+            .copied()
+            .filter(|lane| {
+                dg.digest(before, lane, Some(reader), None)
+                    .expect("a digest")
+                    != dg
+                        .digest(after, lane, Some(reader), None)
+                        .expect("a digest")
+            })
+            .collect()
+    };
+    let (by_platform, by_ci, by_unreached, by_reached) = (
+        movers(&first, &other_workflow),
+        movers(&other_workflow, &same_env),
+        movers(&same_env, &unreached),
+        movers(&unreached, &reached),
+    );
+    assert_eq!(
+        by_platform,
+        Vec::<&str>::new(),
+        "a workflow no lane reads moves no lane"
+    );
+    assert_eq!(
+        by_ci,
+        ["K"],
+        "an edit of the hosted workflow that leaves every lane's hosted env moves only the lane that reads it"
+    );
+    assert_eq!(
+        by_unreached,
+        Vec::<&str>::new(),
+        "a module only another mode or an uncalled definition of the planner imports moves no lane"
+    );
+    // Red if the planner leaves the key: the code that runs every unit would move no lane.
+    assert_eq!(
+        by_reached, transparent,
+        "the planner's code a unit runs moves every lane"
+    );
+    let mut dg = Digester::new(fx.root());
+    let held = dg
+        .record(&first, "C", Some(reader), None)
+        .expect("a record");
+    // Red if a name that follows a backslash in a quoted pattern is read as a path again.
+    assert!(
+        !files_of(&held).iter().any(|f| f.starts_with(".github/")),
+        "a lane that reads no workflow holds none: {:?}",
+        files_of(&held)
+    );
+    let scripts: Vec<String> = match held.get("spec").and_then(|s| s.get("scripts")) {
+        Some(J::List(items)) => items
+            .iter()
+            .map(|f| py::py_str(if let J::List(v) = f { v.first() } else { None }))
+            .collect(),
+        _ => vec![],
+    };
+    // Red if the planner's import closure is read whole, or its --selftest branch is entered.
+    assert!(
+        scripts.iter().any(|p| p == PLANNER)
+            && scripts.iter().any(|p| p == "scripts/lib/plan_lib.py")
+            && !scripts
+                .iter()
+                .any(|p| p == "scripts/lib/plan_cases.py" || p == "scripts/lib/plan_census.py"),
+        "a lane's key holds the planner's code its unit reaches and no other: {scripts:?}"
+    );
+}
+
+#[test]
+fn digest_a_name_after_a_backslash_in_a_string_names_no_file() {
+    let quoted = r"grep -aE '^\.github/workflows/' log";
+    let bare = r"ls \.github/workflows";
+    assert!(
+        crate::pyrefs::escaped(quoted, quoted.find(".github").expect("the name"), true),
+        "a name after a backslash in a quoted pattern names no file"
+    );
+    assert!(
+        !crate::pyrefs::escaped(bare, bare.find(".github").expect("the name"), true),
+        "an unquoted backslash is removed and leaves the name"
+    );
+    let refs = crate::pyrefs::python_refs(
+        "import re\n\nP = re.compile(r\"^\\.github/workflows/\")\nQ = \".github/workflows\"\n",
+        None,
+        None,
+    )
+    .expect("python");
+    let named: Vec<&str> = refs
+        .found
+        .iter()
+        .map(|(f, _)| f.as_str())
+        .filter(|f| f.starts_with(".github"))
+        .collect();
+    assert_eq!(
+        named,
+        [".github/workflows"],
+        "a python pattern names no file and a plain string does"
+    );
+}
