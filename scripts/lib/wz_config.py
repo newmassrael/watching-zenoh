@@ -299,7 +299,7 @@ MANIFESTS = {
     "c": ROOT / "crates" / "wz-capi-c" / "Cargo.toml",
 }
 # The pico crate's root, whose `compile_error!`s are the crate's own refusals of a feature list: a
-# build on the tokio engine that one of them refuses is refused here by name (`tokio_refused`),
+# build on either engine that one of them refuses is refused here by name (`crate_refused`),
 # read from the source rather than listed twice.
 PICO_LIB_RS = ROOT / "crates" / "wz-capi-pico" / "src" / "lib.rs"
 # The engine crates whose features of a capability's name carry that capability's code, which the
@@ -3135,8 +3135,8 @@ def engine_features(abi: str, base: list[str], feats: list[str], coop: bool,
 
     Strict, as the resolution is (C9): a capability the configuration turned on that only the
     tokio engine runs would be left out of the cooperative build without a word, so it is refused
-    by name, and so is the cooperative choice for an ABI that has one engine. On the tokio engine
-    a list the crate refuses at its compile is refused by name (`refuse_on_tokio`)."""
+    by name, and so is the cooperative choice for an ABI that has one engine. On either engine a
+    list the crate refuses at its compile is refused by name (`refuse_by_crate`)."""
     if abi != "pico":
         if coop:
             raise PresetError(f"{ENGINE_COOP_SYMBOL} chooses the cooperative engine, which the {abi} "
@@ -3144,14 +3144,14 @@ def engine_features(abi: str, base: list[str], feats: list[str], coop: bool,
         return feats
     if not coop:
         switches = tokio_switches() if switches is None else switches
-        return refuse_on_tokio(tokio_features(feats, switches), table, switches)
+        return refuse_by_crate(tokio_features(feats, switches), table, switches, "tokio")
     out = coop_features(feats, table)
     lost = [f for f in feats if f not in out and f not in base]
     if lost:
         raise PresetError(f"{ENGINE_COOP_SYMBOL} chooses the cooperative engine, which does not "
                           f"run {', '.join(lost)}: turn {'it' if len(lost) == 1 else 'them'} off "
                           "or choose the tokio engine")
-    return out
+    return refuse_by_crate(out, table, [BASE_ENGINE_FEATURE], "cooperative")
 
 
 def axis_option_features(decl: dict, kconf) -> list[str]:
@@ -3328,33 +3328,35 @@ def pico_compile_refusals() -> tuple[tuple, ...]:
     return tuple(compile_refusals(PICO_LIB_RS.read_text(encoding="utf-8")))
 
 
-def tokio_refused(feats: list[str], table: dict, switches: list[str],
+def crate_refused(feats: list[str], table: dict, engine: list[str],
                   refusals: tuple[tuple, ...] | None = None) -> list[str]:
-    """The features of `feats`, a pico list on the tokio engine whose features are `switches`, that
-    the crate refuses at its compile (`refusals`, `pico_compile_refusals` when not given), each
-    named once: for every refusal the build's features (`table` resolves them) meet whatever the
-    target, the features of the list but the engine's that turn on one it asks to be on. A refusal
-    the target decides (a system the crate's link opens on alone) is not one a list can be refused."""
+    """The features of `feats`, a pico list on the engine whose features are `engine` (`os-host`,
+    or the tokio option's), that the crate refuses at its compile (`refusals`,
+    `pico_compile_refusals` when not given), each named once: for every refusal the build's
+    features (`table` resolves them) meet whatever the target, the features of the list but the
+    engine's that turn on one it asks to be on. A refusal the target decides (a system the crate's
+    link opens on alone) is not one a list can be refused."""
     refusals = pico_compile_refusals() if refusals is None else refusals
     have = enabled_features(table, feats)
     out: list[str] = []
     for tree in refusals:
         if cfg_holds(tree, have) is not True:
             continue
-        asked = positive_features(tree) & have - set(switches)
-        out += [f for f in feats if f not in switches and f not in out
+        asked = positive_features(tree) & have - set(engine)
+        out += [f for f in feats if f not in engine and f not in out
                 and enabled_features(table, [f]) & asked]
     return out
 
 
-def refuse_on_tokio(feats: list[str], table: dict, switches: list[str]) -> list[str]:
-    """`feats` (a pico list on the tokio engine), or a PresetError naming what the crate refuses
-    there (`tokio_refused`): a list the compile would refuse is refused by name before it."""
-    lost = tokio_refused(feats, table, switches)
+def refuse_by_crate(feats: list[str], table: dict, engine: list[str], name: str) -> list[str]:
+    """`feats` (a pico list on the engine `name` whose features are `engine`), or a PresetError
+    naming what the crate refuses of it (`crate_refused`): a list the compile would refuse is
+    refused by name before it."""
+    lost = crate_refused(feats, table, engine)
     if lost:
-        raise PresetError(f"the tokio engine's build of the pico crate refuses {', '.join(lost)} "
+        raise PresetError(f"the pico crate refuses {', '.join(lost)} on the {name} engine "
                           f"({PICO_LIB_RS.relative_to(ROOT)}): turn "
-                          f"{'it' if len(lost) == 1 else 'them'} off or choose the cooperative engine")
+                          f"{'it' if len(lost) == 1 else 'them'} off or choose the other engine")
     return feats
 
 
@@ -3481,19 +3483,19 @@ def build_named_features(engine: str, asked: list[str], table: dict) -> list[str
     program compiled against that header links it; a bench against zenoh-pico builds the preset
     instead (`preset_named_features`). A capability asked that the cooperative engine does not run
     is refused by name rather than built into a library on the tokio engine, and one the crate
-    refuses on the tokio engine is refused there (`refuse_on_tokio`)."""
+    refuses on either engine is refused there (`refuse_by_crate`)."""
     asked = [f for f in asked if f]
     engine_stdlib(engine)
     if engine == "tokio":
         switches = tokio_switches()
         named = tokio_features(list(table["default"]), switches)
-        return refuse_on_tokio(named + [f for f in asked if f not in named], table, switches)
+        return refuse_by_crate(named + [f for f in asked if f not in named], table, switches, "tokio")
     named = coop_features(list(table["default"]) + asked, table)
     lost = [f for f in asked if f not in named]
     if lost:
         raise PresetError(f"the cooperative engine does not run {', '.join(lost)}: build "
                           f"{'it' if len(lost) == 1 else 'them'} on the tokio engine")
-    return named
+    return refuse_by_crate(named, table, [BASE_ENGINE_FEATURE], "cooperative")
 
 
 def build_cargo_args(engine: str, asked: list[str], table: dict) -> str:
@@ -3600,13 +3602,13 @@ def preset_named_features(engine: str, asked: list[str], table: dict, stdlib: st
         named += [f for f in axis_option_features(decl, kconf) if f not in named]
     named += [f for f in asked if f not in named]
     if engine == "tokio":
-        return refuse_on_tokio(named, table, engine_option_features(decl, "tokio"))
+        return refuse_by_crate(named, table, engine_option_features(decl, "tokio"), "tokio")
     out = coop_features(named, table)
     lost = [f for f in asked if f not in out]
     if lost:
         raise PresetError(f"the cooperative engine does not run {', '.join(lost)}: measure "
                           f"{'it' if len(lost) == 1 else 'them'} on the tokio engine")
-    return out
+    return refuse_by_crate(out, table, [BASE_ENGINE_FEATURE], "cooperative")
 
 
 def preset_features(engine: str, asked: list[str], table: dict, stdlib: str | None = None,
@@ -7738,6 +7740,11 @@ def cmd_selftest() -> int:
            <= set(coop))
     tokio_selecting = dict(good)
     tokio_selecting["query"] = list(good["query"]) + ["engine-tokio"]
+    # No feature of the shipped table but the bundle no build names selects the tokio engine, so a
+    # feature asked of the cooperative engine that only the tokio one runs is read on a table where
+    # one does.
+    asked_tokio = dict(good)
+    asked_tokio["app-transport"] = list(good["app-transport"]) + ["engine-tokio"]
     expect("a capability that later selects the tokio engine leaves the list by itself",
            "query" not in coop_features(arm, tokio_selecting))
     # The engine axis: the tokio choice is the list as it is, the cooperative one the cooperative
@@ -7781,7 +7788,7 @@ def cmd_selftest() -> int:
             return str(exc)
         return ""
 
-    # What the pico crate refuses on the tokio engine is read from its own `compile_error!`s: a
+    # What the pico crate refuses on an engine is read from its own `compile_error!`s: a
     # refusal the feature list decides is one, a refusal the target decides is not, a commented one
     # and a cfg of another item are none.
     told = compile_refusals(
@@ -7793,24 +7800,35 @@ def cmd_selftest() -> int:
            told == [("all", [("kv", "feature", "a"), ("not", [("kv", "feature", "os-host")])]),
                     ("all", [("kv", "feature", "c"), ("kv", "target_os", "linux")])])
     expect("a list is refused what its features decide, not what its target does",
-           tokio_refused(["engine-tokio", "a", "c"], {"engine-tokio": [], "a": [], "c": []},
+           crate_refused(["engine-tokio", "a", "c"], {"engine-tokio": [], "a": [], "c": []},
                          ["engine-tokio"], tuple(told)) == ["a"]
-           and tokio_refused(["engine-tokio", "c"], {"engine-tokio": [], "c": []},
-                             ["engine-tokio"], tuple(told)) == [])
-    # The shipped crate: each feature alone on the tokio engine, and what its source refuses there
+           and crate_refused(["engine-tokio", "c"], {"engine-tokio": [], "c": []},
+                             ["engine-tokio"], tuple(told)) == []
+           and crate_refused(["os-host", "a"], {"os-host": [], "a": []}, ["os-host"], tuple(told)) == [])
+    # The shipped crate: each feature alone on each engine, and what its source refuses there
     # (`link-tls` with no secure channel under it is refused on either engine). Turned red by a
     # refusal the generator misses or one it makes up.
     alone = {f for f in good if f != "default"
-             and tokio_refused(tokio_features([BASE_ENGINE_FEATURE, f], switches), good, switches)}
-    expect("the tokio engine is refused what the pico crate's source refuses it, and no more",
-           alone == {"gossip", "single-thread", "scout-mcu", "tls-mbedtls", "link-tls", "os-zephyr",
-                     "pinning-lock"})
+             and crate_refused(tokio_features([BASE_ENGINE_FEATURE, f], switches), good, switches)}
+    alone_coop = {f for f in good if f != "default"
+                  and crate_refused([BASE_ENGINE_FEATURE, f], good, [BASE_ENGINE_FEATURE])}
+    expect("each engine is refused what the pico crate's source refuses it, and no more",
+           alone == {"gossip", "single-thread", "scout-mcu", "tls-mbedtls", "host-std", "link-tls",
+                     "os-zephyr", "pinning-lock"}
+           and alone_coop == {"engine-tokio", "transport-link-quic", "link-tls", "os-zephyr",
+                              "pinning-lock"})
     expect("a capability the crate refuses on the tokio engine is refused by name there",
            "gossip" in refusal_text(lambda: engine_features("pico", base, arm, False, good, switches))
            and "gossip" in refusal_text(lambda: build_named_features("tokio", ["gossip"], good))
            and "tls-mbedtls" in refusal_text(
                lambda: build_named_features("tokio", ["tls-mbedtls"], good))
            and build_named_features("tokio", ["transport-link-quic"], good)[-1]
+           == "transport-link-quic")
+    expect("a feature the crate refuses on the cooperative engine is refused by name there, and "
+           "built with what it asks for",
+           "transport-link-quic"
+           in refusal_text(lambda: build_named_features("coop", ["transport-link-quic"], good))
+           and build_named_features("coop", ["host-std", "transport-link-quic"], good)[-1]
            == "transport-link-quic")
 
     # The host benches' engine: named, it is taken as named and anything else is refused; unnamed, it
@@ -7840,8 +7858,8 @@ def cmd_selftest() -> int:
                "--no-default-features --features abi/os-host,"))
     expect("a capability asked of the cooperative engine's default build that only the tokio engine "
            "runs is refused by name",
-           "transport-link-quic"
-           in refusal_text(lambda: build_named_features("coop", ["transport-link-quic"], good))
+           "app-transport"
+           in refusal_text(lambda: build_named_features("coop", ["app-transport"], asked_tokio))
            and "gossip" in build_named_features("coop", ["gossip"], good)
            and "fast" in refusal_text(lambda: build_named_features("fast", [], good)))
     expect("the pico C library takes the ABI crate by the dependency its features are named through",
@@ -7886,8 +7904,8 @@ def cmd_selftest() -> int:
         expect("a capability asked over the preset is built, and one the cooperative engine lacks refused",
                preset_named_features("coop", ["app-transport"], good, None, decl, preset)[-1] == "app-transport"
                and "unstable-api" in preset_features("coop", ["app-transport"], good, None, decl, preset)
-               and "transport-link-quic" in refusal_text(lambda: preset_named_features(
-                   "coop", ["transport-link-quic"], good, None, decl, preset))
+               and "app-transport" in refusal_text(lambda: preset_named_features(
+                   "coop", ["app-transport"], asked_tokio, None, decl, preset))
                and preset_named_features("coop", ["gossip"], good, None, decl, preset)[-1] == "gossip"
                and "cooperative" in refusal_text(
                    lambda: preset_named_features("tokio", [], good, "nostd", decl, preset)))
