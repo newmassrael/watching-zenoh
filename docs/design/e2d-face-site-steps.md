@@ -63,13 +63,14 @@ conflict, not a wait.
 | step | change | deletes | CP-F2 | D3-8 | est. B, api twin |
 |---|---|---|---|---|---:|
 | **F2a** | One holder of a periodic job's due: the job table is a relation of the session core (`wz_session_core`), owned by the session state; the session's due reads its earliest due with the other timers (`Core::left_dues`), cached by the relation's change count | `engine/ticker.rs`, `EngineHalf::tickers`, the engine's table type | is CP-F2 | none: the port's `Tickers` trait stays, its impl calls the relation; D3-8 deletes the impl | 0 to -400 |
-| **T2-1** | The waits of a face's link are its row's: the input and room waits are written in the row where the link is placed; the read's wait, `seen`, `links_moved`, `holds_input`, `owes_write`, `write_owed_now` and `owing_waits` walk the engine's rows; the supervisor gathers its ports' waits alone | those walks of `LinkSupervisor`; `FaceAt::input`, `room`; `FaceWire::input_wait`, `room_wait`, `holds_input`, `owes_write`, `write_owed_now`, `look` | none | none | -800 to -1,500 |
+| **T2-1** (T2-1a built: the session's second look at the faces' held input goes) | The waits of a face's link are its row's: the input and room waits are written in the row where the link is placed; the read's wait, `seen`, `links_moved`, `holds_input`, `owes_write`, `write_owed_now` and `owing_waits` walk the engine's rows; the supervisor gathers its ports' waits alone | those walks of `LinkSupervisor`; `FaceAt::input`, `room`; `FaceWire::input_wait`, `room_wait`, `holds_input`, `owes_write`, `write_owed_now`, `look` | none | none | -100 to -300: the walks move, they do not go (6) |
 | **T2-2** | The record holds no link handle: `Link::Wire` carries nothing, and every read of the record's wire is a read of the row at the same place | `FaceAt` with its `FaceSession`, `FaceWire`, `LendsSession` impls; `OnWire`, `ActOn`, `LendInto`; `FaceRecord::Wire` and `up` | none | conflict: the record's `link` field, beside the fields D3-8 moves | -500 to -1,200 |
 | **T2-3** | A placed link's parts hold its session half, end and handle as fields | `Wire`, `WireOver` | none | none | -50 to -200 |
 | **T2-4** | What the supervisor still keeps (ports, the dial's bookkeeping, face ids, the move and generation counts, the tie and admission) is the transport state's, over the engine's one face table | `LinkSupervisor`, `FaceRecord`, `FacePlaces` as traits generic over the record | none | none | 0 to -300 |
-| **T2-5** | Where a face's send place is no lock of its own (`wz_one_send_place`, `wz_dial_alone`), it is a column of the row under the session's lock; the next-change carry stays only where another holder can hold the place across the session's lock | `FaceSite`'s carry and its placing guard in those forms | none | none | -1,500 to -3,000 |
+| **T2-5** | Where a face's send place is no lock of its own (`wz_one_send_place`, `wz_dial_alone`), it is a column of the row under the session's lock; the next-change carry stays only where another holder can hold the place across the session's lock | `FaceSite`'s carry and its placing guard in those forms | none | none | 0 in the API twin (6); the client's look at the carry alone |
 
-Sum: -2,850 to -6,600, against `e2-one-read-turn.md`'s -4,000 to -6,000 for E2d.
+Sum, as first written: -2,850 to -6,600, against `e2-one-read-turn.md`'s -4,000 to -6,000 for E2d.
+Read to the line (section 6), the API twin's sum is -300 to -1,500.
 
 Order: F2a (the coordinator's order), then T2-1, T2-2, T2-3, T2-4, T2-5. No step waits on D3-8:
 D3-8 moves the record's `replay` and `facts` and deletes the engine's trait impls; T2-2 touches
@@ -102,3 +103,36 @@ the same record's `link` field, so whichever lands second is rebased on the othe
   the step is dropped and the estimate goes with it.
 - F2a's bytes are small: its worth is the one holder of the job's due, which D3-6 and D3-8 then
   name as an entity kind.
+
+## 6. Read to the line (2026-12-06)
+
+- **The API twin's form.** Its send places are `FaceSite<LinksLent<Confined<UnderFaceLocks>>>`
+  (the twin's symbols at the E2a tip): a `threads` build with the faces' own locks
+  (`wz_face_places`), where a read steps a face beside sends of other threads. Each face's place
+  is a lock of its own by the form's design, and its next change (`carry_next`, `after_let_go`)
+  is what lets the session close or let go of a link a send holds. "The link under the one lock"
+  is the `wz_one_lock` form, which the twin is not. So T2-5 frees nothing in the twin: the lend
+  path's 4,208 B are the per-face lock the form chose. In the client (one thread,
+  `wz_dial_alone`, a flag) `after_let_go` already compiles to nothing, and what is left is the
+  inline look at the change byte.
+- **T2-1.** The supervisor's walks read the facts the face's read told its site
+  (`SiteFacts`) through `FaceAt`, and the input and room waits `FaceAt` alone holds. Walking the
+  engine's rows instead moves the gathering, which stays. `seen`'s and `links_moved`'s walks of
+  the faces compile to nothing for the direct engine already: `FaceAt` keeps the provided
+  `input_seen`, which does nothing. What was there twice is gone in T2-1a: the session's second
+  look at the faces' held input, under its lock, after the read had looked at the same words on
+  the rows (`CoopEngine::faces_hold_input`).
+- **T2-2.** `FaceAt` stands because the session's state (`Core`) does not reach the engine's
+  rows: each record holds a pointer to its row's site. Its deletion is one reach of the rows from
+  the session's state and the 15 reads of a record's wire; its bytes are `FaceAt`'s own (191
+  line-owned) and the trait's plumbing.
+- **R1 (D8.3, `face` beside `face_table`).** Not two stores of places. `face_table` holds the
+  places; `wz_session_core::face` holds none. It is the plain-value report of a link
+  (`FaceLinkRow`, texts by handle) and its copy across the lock (`LinkTexts::copied`, one
+  instance, 1,657 B in the twin; the module's out-of-line bodies are 2,357 B there, against the
+  6,503 B read at an older point that still held `drive_link`). Every row is read from the
+  places already (`engine/told.rs`: `place.up.names`, `place.told`). A change told to watchers
+  is read with the session's lock let go of, so its copy stays. A door's read of the faces
+  (`face_link_at`, `announced_face_link_at`) could write its locators under the hold instead
+  of copying them; that changes the port's `face_link_at` answer, so it is D3-8's to take, and
+  is worth at most the copy's share of those two reads.
