@@ -267,7 +267,6 @@ LIMIT_KEYS = frozenset(
         "tx_queue",
         # Existing caps that had no key.
         "inbound_sub_interests",  # EXISTING caps::MAX_INBOUND_SUB_INTERESTS
-        "pending_declares",  # EXISTING caps::MAX_PENDING_DECLARES
         "keyexpr_bytes",  # EXISTING caps::MAX_KEYEXPR_BYTES
         # Per-session limits with no constant today.
         "tx_lend_slots",  # EXISTING wz-session-lwip LENT_MAX: MTU slots a link

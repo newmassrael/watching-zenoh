@@ -23,10 +23,11 @@
 //!      `::dispatch_sample_borrowed`                            (LivelinessSampleSink)
 //!
 //! R311ho adds a sixth stage that proves the no-heap *emit* (not just the
-//! inbound fire): `declare::local_token::TokenAnswers::stage` stages, from
-//! the tokens a `LocalTokenRegistry` holds, borrowed `DeclResponseItem`s,
-//! and this probe — playing the MCU `ResponseSink` — encodes each into a
-//! stack buffer through SCE's `SliceSink` (`encode<S: SceSink>`). A clean
+//! inbound fire): `declare::local_token::TokenAnswers::answer_to` writes, from
+//! the tokens a `LocalTokenRegistry` holds, each answer into the writer it is
+//! handed, and this probe — playing the MCU writer (`DeclareReplySink`) —
+//! encodes each into a stack buffer through SCE's `SliceSink`
+//! (`encode<S: SceSink>`). A clean
 //! no-allocator link + a non-zero encode position is the whole-program
 //! proof that outbound wire construction is heap-free, closing the
 //! Decision 2 no-heap-emit extension (R311hm/hn).
@@ -85,12 +86,13 @@ use wz_session_core::sample_kind::SampleKind;
 use wz_session_core::sink::{SampleRef, SampleSink};
 
 // R311ho — declarer-side liveliness-token no-heap EMIT proof. The
-// registry stages borrowed `DeclResponseItem`s; this probe encodes each
+// answer is written into this probe's writer, which encodes each declaration
 // into a stack buffer via SCE's `SliceSink` (no allocator).
 use wz_session_core::caps;
 use wz_session_core::declare::local_token::{
-    build_final_reply, build_token_reply, DeclResponseItem, LocalTokenRegistry, TokenAnswers,
+    build_final_reply, build_token_reply, LocalTokenRegistry, TokenAnswers,
 };
+use wz_session_core::declare_reply_sink::DeclareReplySink;
 
 use sce_forge_runtime::codec::SliceSink;
 
@@ -417,22 +419,18 @@ fn main() -> ! {
 
     {
         // 6. local token declarer — R311ho no-heap interest response + EMIT.
-        // The registry stages a borrowed interest-response (one `DeclToken`
-        // per matching held token, then a terminating `DeclFinal`); this probe
-        // plays the MCU `ResponseSink` and encodes each staged item into a
-        // stack buffer through SCE's `SliceSink` — the wire emit with zero
-        // global allocator (B's thesis: outbound emit, not just inbound fire,
-        // is heap-free). A clean link + a non-zero encode position proves it.
+        // The registry writes the interest-response (one `DeclToken` per
+        // matching held token, then a terminating `DeclFinal`) into the writer
+        // it is handed; this probe plays the MCU writer and encodes each
+        // declaration into a stack buffer through SCE's `SliceSink` — the wire
+        // emit with zero global allocator (B's thesis: outbound emit, not just
+        // inbound fire, is heap-free). A clean link + a non-zero encode
+        // position proves it.
         let mut lt = LocalTokenRegistry::new();
         require(
             "local-token register",
             lt.register(1, "group1/dev").unwrap_or(false),
         );
-        let mut answers: TokenAnswers = TokenAnswers::default();
-        // `Ok(n)` is the whole chain staged; `Err` would be the chain refused
-        // whole for want of room, which an empty buffer cannot be.
-        let staged = answers.stage(&lt, Some("group1/**"), 42).ok();
-        require("local-token stage", staged == Some(1));
         // The stack buffer one reply is encoded into: the longest interest
         // reply this probe writes, read off the wire layout of the borrowed
         // builders, which put no extension on it. A `Declare` has no size
@@ -443,49 +441,36 @@ fn main() -> ! {
         // the longest keyexpr this node keeps. A reply that did not fit would
         // be refused by the sink, and the `require` below says so.
         const REPLY_BUF: usize = 1 + 10 + 1 + 10 + 10 + 3 + caps::MAX_KEYEXPR_BYTES;
-        let mut emitted: u32 = 0;
-        while let Some(item) = answers.next_answer() {
-            // The full `Declare` envelope is the real emitted unit, so the
-            // no-heap proof covers the outer header and the interest id
-            // exactly as the AP sink emits them, not just the inner leaf.
-            // Build the full borrowed `Declare` envelope through the
-            // single-source reply builders and encode it into a stack
-            // `SliceSink` — the exact wire the MCU `ResponseSink` emits,
-            // with zero global allocator.
-            match item {
-                DeclResponseItem::Token {
-                    token_id,
-                    interest_id,
-                } => {
-                    // Resolve the keyexpr from the registry (SSOT) — the
-                    // staged item is id-only, mirroring the observer drain.
-                    let keyexpr = match lt.keyexpr_for(token_id) {
-                        Some(ke) => ke,
-                        None => continue,
-                    };
-                    let mut buf = [0u8; REPLY_BUF];
-                    let mut sink = SliceSink::new(&mut buf);
-                    require(
-                        "local-token emit token",
-                        build_token_reply(token_id, keyexpr, interest_id)
-                            .is_ok_and(|decl| decl.encode(&mut sink).is_ok())
-                            && sink.position() > 0,
-                    );
-                    emitted += 1;
-                }
-                DeclResponseItem::Final { interest_id } => {
-                    let decl = build_final_reply(interest_id);
-                    let mut buf = [0u8; REPLY_BUF];
-                    let mut sink = SliceSink::new(&mut buf);
-                    require(
-                        "local-token emit final",
-                        decl.encode(&mut sink).is_ok() && sink.position() > 0,
-                    );
-                    emitted += 1;
-                }
+        // The full `Declare` envelope is the real emitted unit, so the no-heap
+        // proof covers the outer header and the interest id exactly as a
+        // link's writer emits them, built through the single-source reply
+        // builders.
+        struct StackEmit;
+        impl DeclareReplySink for StackEmit {
+            fn send_declare_token_reply(&self, token_id: u64, keyexpr: &str, interest_id: u64) {
+                let mut buf = [0u8; REPLY_BUF];
+                let mut sink = SliceSink::new(&mut buf);
+                require(
+                    "local-token emit token",
+                    build_token_reply(token_id, keyexpr, interest_id)
+                        .is_ok_and(|decl| decl.encode(&mut sink).is_ok())
+                        && sink.position() > 0,
+                );
+                EMIT_HITS.fetch_add(1, Ordering::SeqCst);
+            }
+            fn send_declare_final_reply(&self, interest_id: u64) {
+                let decl = build_final_reply(interest_id);
+                let mut buf = [0u8; REPLY_BUF];
+                let mut sink = SliceSink::new(&mut buf);
+                require(
+                    "local-token emit final",
+                    decl.encode(&mut sink).is_ok() && sink.position() > 0,
+                );
+                EMIT_HITS.fetch_add(1, Ordering::SeqCst);
             }
         }
-        EMIT_HITS.store(emitted, Ordering::SeqCst);
+        let written = TokenAnswers::new().answer_to(&lt, Some("group1/**"), 42, &StackEmit);
+        require("local-token answer", written == 1);
         // 1 matching DeclToken + 1 terminating DeclFinal.
         require("local-token emit", EMIT_HITS.load(Ordering::SeqCst) == 2);
     }

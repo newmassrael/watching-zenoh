@@ -588,7 +588,9 @@ mod tests {
                 br#"["udp/10.0.0.1:7522"]"#,
             ),
             |event| {
-                node.observer().borrow_mut().dispatch_event(event);
+                node.observer()
+                    .borrow_mut()
+                    .dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered);
             },
         );
         // The tick that dials is not the tick that establishes: the session is

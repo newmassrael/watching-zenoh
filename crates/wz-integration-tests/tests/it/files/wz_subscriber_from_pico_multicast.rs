@@ -173,7 +173,7 @@ async fn wz_subscriber_admits_pico_multicast_push() {
         },
         &mut link,
         &clock,
-        |event| observer.dispatch_event(event),
+        |event| observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered),
         &producer,
     );
 

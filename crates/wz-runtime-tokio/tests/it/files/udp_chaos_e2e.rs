@@ -263,7 +263,7 @@ async fn udp_lossy_fragment_chain_aborts_then_channel_recovers() {
                 {
                     drop_events.fetch_add(1, Ordering::SeqCst);
                 }
-                observer.dispatch_event(event);
+                observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered);
             }
         },
     );
@@ -500,7 +500,7 @@ async fn udp_duplicate_fragment_strands_then_channel_recovers() {
                 if let IterationEvent::Poll(DriverLoopOutcome::RxSnRejected { .. }) = &event {
                     sn_rejected.fetch_add(1, Ordering::SeqCst);
                 }
-                observer.dispatch_event(event);
+                observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered);
             }
         },
     );
@@ -718,7 +718,7 @@ async fn udp_reordered_fragment_aborts_then_channel_recovers() {
                 {
                     drop_events.fetch_add(1, Ordering::SeqCst);
                 }
-                observer.dispatch_event(event);
+                observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered);
             }
         },
     );

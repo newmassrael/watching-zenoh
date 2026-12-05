@@ -493,7 +493,7 @@ async fn dial_zenohd(arm: &Arm) -> ArmOutcome {
         None,
         &opened.clock,
         &timeouts,
-        |event| observer.dispatch_event(event),
+        |event| observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered),
     );
 
     let payload = format!("negotiated-axes-{resolution}");

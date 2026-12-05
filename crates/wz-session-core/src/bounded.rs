@@ -2697,12 +2697,6 @@ pub enum RowCount {
     LivelinessGets,
     /// `MAX_DECL_OBSERVERS` of each of the application's lists of declaration watchers.
     DeclWatchers,
-    /// `MAX_PENDING_DECLARES` of each staging of the answers to one face's peer's interests.
-    PendingDeclares,
-    /// `MAX_PENDING_REPLIES` staged for one face's peer's queries.
-    Replies,
-    /// The bytes the replies staged for one face's peer lie in, a line of rows of one byte.
-    ReplyBytes,
     /// `MAX_PENDING_FINALS` owed to one face's peer's queries.
     Finals,
     /// The sets of face tables an engine holds, one for each face its config admits.

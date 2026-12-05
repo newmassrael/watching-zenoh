@@ -212,12 +212,7 @@ mod tests {
         dial: bool,
     ) -> (AppHold, super::super::Departed, super::super::Sets) {
         let peers = FacePeers {
-            rows: PeerRows {
-                pending_declares: 1,
-                replies: 1,
-                reply_bytes: 64,
-                finals: 1,
-            },
+            rows: PeerRows { finals: 1 },
             tables: faces,
             pools: wz_session_core::peer_tables::PeerPoolRows::default(),
             dial,

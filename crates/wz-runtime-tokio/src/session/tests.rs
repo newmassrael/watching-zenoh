@@ -10925,12 +10925,13 @@ fn subscribers_under_one_aggregate_put_one_declaration_on_the_wire() {
 /// R2290 (open-debt item 626) — build a session whose link driver reports, per
 /// emitted frame, whether the observer mutex was free at that instant.
 ///
-/// Gated as the union of the two tests below, for the reason the fixture it
+/// Gated as the union of the tests that use it, for the reason the fixture it
 /// calls carries the same union: a `--no-default-features` subset that
-/// compiles neither test must not see this as dead code under `-D warnings`.
+/// compiles none of them must not see this as dead code under `-D warnings`.
 #[cfg(any(
     all(feature = "declare-subscriber", feature = "declare-undeclare"),
-    feature = "liveliness-token"
+    feature = "liveliness-token",
+    all(feature = "query-queryable", feature = "codec-response-final")
 ))]
 fn build_probing_session() -> (
     TokioSession,
@@ -10946,10 +10947,9 @@ fn build_probing_session() -> (
 /// retraction never leaves while the registry still holds what it retracts,
 /// and never waits for room with the observer held".
 ///
-/// The drive thread drains the staged interest-response chain under the
-/// observer mutex and resolves each staged reply against
+/// The drive thread answers a peer's Interest under the observer mutex out of
 /// `observer.subscribers`, so a retraction that left while the subscription was
-/// still registered let a drain announce it afterwards (measured as a 1-2%
+/// still registered let an answer announce it afterwards (measured as a 1-2%
 /// `wz-capi-pico::matching_multiface` failure delivering
 /// `[true, false, true, false]`). The retraction is therefore emitted after the
 /// subscription is retired. It is emitted with the observer FREE, because the
@@ -10989,9 +10989,9 @@ fn a_routed_subscribers_wire_retract_leaves_after_its_retirement_with_the_observ
 
 /// R2290 (open-debt item 626) — the LIVELINESS-TOKEN plane's half of the same
 /// property, and the reason it is here at all: the population was derived from
-/// the DRAIN, not from the handle that was caught. `drain_declare_replies`
-/// resolves staged replies against exactly two tables — `subscribers` and
-/// `local_tokens` — so exactly two handles retire an entity a staged reply can
+/// the ANSWER, not from the handle that was caught. The dispatch answers a
+/// peer's Interest out of exactly two tables — `subscribers` and
+/// `local_tokens` — so exactly two handles retire an entity an answer can
 /// still announce, and both retire it before their retraction leaves.
 #[cfg(feature = "liveliness-token")]
 #[test]
@@ -11106,10 +11106,9 @@ const ROLLBACK_WINDOW_INTEREST: u64 = 7;
 /// installed.
 ///
 /// `aggregate` is the whole population axis of these tests: it is the bit
-/// `stage_future_subscriber_pushes` reads to choose which arm of
-/// `SubInterestReply` to stage, and those two arms are exactly the ANNOUNCING
-/// arms of that enum (the third, `Final`, announces nothing and terminates the
-/// chain unconditionally).
+/// the FUTURE answer (`SubscriberPeer::reconcile`) reads to choose between one
+/// declaration under the interest's own keyexpr and one for each subscription,
+/// the two ways an answer ANNOUNCES (a `Final` announces nothing).
 #[cfg(feature = "declare-subscriber")]
 fn deliver_future_subscriber_interest(session: &TokioSession, aggregate: bool) {
     let outcome = vec![wz_session_core::network_message::NetworkMessage::Interest(
@@ -11128,10 +11127,10 @@ fn deliver_future_subscriber_interest(session: &TokioSession, aggregate: bool) {
 
 /// One drive-loop iteration carrying no application message.
 ///
-/// Not a test-only door: `dispatch_iteration_event` runs
-/// `flush_pending_replies` on EVERY iteration, which is precisely why a reply
-/// staged on the application thread is emitted later, by the drive thread —
-/// the window both tests below are about.
+/// Not a test-only door: `dispatch_iteration_event` writes what the
+/// subscription table owes the peer on EVERY iteration, which is precisely why
+/// what a registration on the application thread owes is written later, by
+/// the drive thread — the window the tests below are about.
 #[cfg(feature = "declare-subscriber")]
 fn drain_one_drive_iteration(session: &TokioSession) {
     let outcome = wz_session_core::driver_loop::DriverLoopOutcome::SideEffectOnly;
@@ -11250,12 +11249,9 @@ fn dropping_the_last_subscription_retracts_the_aggregate_declaration_on_the_wire
 /// re-arm the peer's write filter against a subscriber this session still
 /// holds — the same class of harm the ghost causes, in the other direction.
 ///
-/// The sibling exists BEFORE the drop, so it is the STAGING-time filter in
-/// `stage_emptied_aggregate_retracts` that this pins. The drain-time re-check
-/// has its own window and its own test below — MEASURED, R2292: deleting
-/// either one alone leaves this green, because the other still catches this
-/// scenario, and a guard whose red comes from someone else's window is not
-/// pinned at all.
+/// The sibling exists BEFORE the drop, so it is the re-check of the
+/// retraction (`any_subscription_matches`, read where the retraction would be
+/// written) that this pins.
 #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
 #[test]
 fn an_aggregate_declaration_stands_on_the_wire_while_a_sibling_still_matches() {
@@ -11285,21 +11281,19 @@ fn an_aggregate_declaration_stands_on_the_wire_while_a_sibling_still_matches() {
     );
 }
 
-/// R2292 (open-debt item 627) — the DRAIN-TIME re-check's own window, and the
-/// only test that pins it.
+/// R2292 (open-debt item 627) — the window between a retraction's cause and its
+/// writing.
 ///
-/// The retraction is staged on the application thread when the last matching
-/// subscription goes, and emitted by the drive thread later. A subscription
-/// declared BETWEEN those two makes the aggregate true again, and a retraction
-/// emitted after that is a lie at the moment it is sent — the identical
-/// argument R2290 made for the declare direction, in reverse. On the wire it
-/// would land as `Undecl` then `Decl` for one id, and a pico publisher's write
-/// filter re-arms on the `Undecl`: the puts it drops in that gap are gone.
-///
-/// The staging-time filter cannot see this window: it ran before the new
-/// subscription existed. That is why deleting the drain-time re-check leaves
-/// every OTHER test here green and fails only this one — MEASURED, R2292,
-/// after the first attempt at a discriminator failed to redden either check.
+/// The last matching subscription goes on the application thread, and the
+/// drive thread writes what that owes the peer when it next looks. A
+/// subscription declared BETWEEN those two makes the aggregate true again, and
+/// a retraction written after that is a lie at the moment it is sent — the
+/// identical argument R2290 made for the declare direction, in reverse. On the
+/// wire it would land as `Undecl` then `Decl` for one id, and a pico
+/// publisher's write filter re-arms on the `Undecl`: the puts it drops in that
+/// gap are gone. The retraction is decided where it is written, against the
+/// table as it is then, so the subscription declared in the window keeps it
+/// unwritten.
 #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
 #[test]
 fn a_subscription_declared_inside_the_retraction_window_keeps_the_aggregate() {
@@ -11346,12 +11340,11 @@ fn a_subscription_declared_inside_the_retraction_window_keeps_the_aggregate() {
 /// `subscribers.unregister` themselves. This one lets the product open it.
 ///
 /// The population is the interest's `aggregate` BIT, driven over both of its
-/// inhabitants rather than over a list somebody typed: that bit is what
-/// `stage_future_subscriber_pushes` reads to pick between the two ANNOUNCING
-/// arms of `SubInterestReply`, and the arms resolve through DIFFERENT tables —
-/// `Aggregate` re-checks `any_subscription_matches` over the interest's
-/// keyexpr, `Concrete` re-resolves the subscription id — so covering one says
-/// nothing about the other. `covered` is asserted because a loop that ran zero
+/// inhabitants rather than over a list somebody typed: that bit is what the
+/// FUTURE answer reads to pick between its two ways of announcing, and they
+/// answer from DIFFERENT facts — the aggregate one from whether any
+/// subscription matches the interest's keyexpr, the concrete one from each
+/// subscription — so covering one says nothing about the other. `covered` is asserted because a loop that ran zero
 /// times would satisfy every assertion inside it.
 ///
 /// Each half is kept honest by its own vehicle proof below.
@@ -11392,27 +11385,22 @@ fn a_rolled_back_declare_leaves_no_reply_on_the_wire_for_either_interest_kind() 
     );
 }
 
-/// R2291 (open-debt item 628) — the AGGREGATE half's VEHICLE PROOF.
+/// R2291 (open-debt item 628) — the AGGREGATE half, with a match the peer was not told of.
 ///
 /// Same peer interest, same rejected declare as the test above; one difference
 /// — an unrelated subscription on `home/temp` is live across the whole window.
-/// The aggregate guard is `any_subscription_matches` over the INTEREST's
-/// keyexpr (an aggregate reply carries the interest's own keyexpr because pico
-/// associates the replies of an aggregate interest by `_z_keyexpr_equals`,
-/// `vendor/zenoh-pico/src/session/interest.c` 274-276), so `home/temp` keeps
-/// the staged reply TRUE and it is emitted.
+/// It was registered before the peer's FUTURE interest, so the peer is told
+/// nothing of it, and the rejected declare is registered and withdrawn before
+/// the next drive iteration looks: a subscription that came and went between
+/// two looks is announced to no interest, whatever else matches the interest's
+/// keyexpr, so no frame leaves.
 ///
-/// That emission is the proof that the ROLLED-BACK declare stages a reply at
-/// all. Were `register_subscriber_local` to stage nothing in that window, the
-/// test above would see no frame either — and would be passing on an empty
-/// population rather than on the guard.
-///
-/// It is also the DISCRIMINATOR: reverting the drain-time re-check (the
-/// `Aggregate` arm of `sub_interest_reply`, `wz-session-core/src/pubsub.rs`)
-/// fails the test above and leaves this one green. MEASURED, R2291.
+/// The CONTROL is an accepted declare under the same interest: the next drive
+/// iteration writes its aggregate declaration, one frame. Without it the first
+/// assertion would pass on a FUTURE answer that never fires.
 #[cfg(feature = "declare-subscriber")]
 #[test]
-fn a_rolled_back_declare_still_answers_an_aggregate_interest_a_live_subscription_matches() {
+fn a_rolled_back_declare_announces_nothing_to_an_aggregate_interest_a_live_subscription_matches() {
     let (session, driver) = build_session();
     let _live = session
         .declare_subscriber("home/temp", SubscribeOptions::default(), |_| {})
@@ -11426,16 +11414,24 @@ fn a_rolled_back_declare_still_answers_an_aggregate_interest_a_live_subscription
          an unrelated subscription survives the window"
     );
     let before_drain = driver.frame_count();
-
     drain_one_drive_iteration(&session);
-
     assert_eq!(
         driver.frame_count(),
-        before_drain + 1,
-        "the rollback window must stage exactly one aggregate reply, and a live \
-         matching subscription must let it through: no frame here means the \
-         product door stages nothing, and the aggregate half above is measuring \
-         an empty population"
+        before_drain,
+        "the rolled-back declare was announced to the peer's aggregate interest: \
+         a declaration for a subscription this session never had"
+    );
+
+    let _accepted = session
+        .declare_subscriber("home/humidity", SubscribeOptions::default(), |_| {})
+        .expect("remote declare against the test link succeeds");
+    let before_control = driver.frame_count();
+    drain_one_drive_iteration(&session);
+    assert_eq!(
+        driver.frame_count(),
+        before_control + 1,
+        "CONTROL: a subscription declared after the peer's aggregate FUTURE \
+         interest is announced by one aggregate declaration"
     );
 }
 
@@ -11445,14 +11441,14 @@ fn a_rolled_back_declare_still_answers_an_aggregate_interest_a_live_subscription
 /// resolves by SUBSCRIPTION ID, so once the rollback has removed that id no
 /// live sibling can make it resolve, and there is no way to show the rejected
 /// declare's own concrete item reaching the wire. What CAN be shown is that the
-/// staging branch fires at all for a concrete interest — the `else` half of
-/// `stage_future_subscriber_pushes`'s `if aggregate` — by declaring a keyexpr
-/// the gate ACCEPTS under the same standing interest and watching the future
-/// push leave on the next drive iteration.
+/// FUTURE answer fires at all for a concrete interest — the concrete half of
+/// `SubscriberPeer::reconcile` — by declaring a keyexpr the gate ACCEPTS under
+/// the same standing interest and watching the future push leave on the next
+/// drive iteration.
 ///
-/// Without this, a `stage_future_subscriber_pushes` that silently staged
-/// nothing on the concrete branch would leave the concrete half of the test
-/// above green for the wrong reason.
+/// Without this, a FUTURE answer that silently wrote nothing on the concrete
+/// branch would leave the concrete half of the test above green for the wrong
+/// reason.
 ///
 /// The frame counted here is the FUTURE push, not the declare's own announce:
 /// the baseline is taken after the declare has returned, and the drain is a
@@ -13747,6 +13743,134 @@ fn liveliness_get_rolls_back_pending_on_wire_emit_failure() {
         "a failed get must leave NO orphan pending entry (Finding B)",
     );
     assert_eq!(driver.frame_count(), 0, "gated emit leaves no wire bytes");
+}
+
+/// A liveliness get asked by a declaration of the session's names its key on the wire by that
+/// declaration and the suffix after it, as zenoh-pico's does, and reads the tokens it hands on
+/// against the literal it was given; the literal get names the key whole. Turned red by an
+/// aliased get that sends the literal or drops the suffix, or by one whose zenoh-pico reading
+/// gates the tokens on anything but the literal.
+#[cfg(feature = "liveliness-get")]
+#[tokio::test]
+async fn an_aliased_liveliness_get_names_its_key_by_the_declaration() {
+    use wz_session_core::interest_build::build_interest_liveliness_get;
+    use wz_session_core::reply_acceptance::ReplyKeyDialect;
+    let encode = |interest: wz_codecs::interest::InterestOwned<sce_forge_runtime::codec::Heap>| {
+        interest
+            .try_as_borrowed()
+            .expect("test: <=N exts by construction")
+            .encode_to_vec()
+    };
+    let carries =
+        |frame: &[u8], id: u64, mapping_id: wz_session_core::wire_id::ExprId, suffix: &str| {
+            let wanted = encode(
+                build_interest_liveliness_get(id, mapping_id, Some(suffix))
+                    .expect("the Interest builds"),
+            );
+            frame.windows(wanted.len()).any(|w| w == wanted)
+        };
+
+    let (session, driver) = build_session();
+    let session = session.with_reply_keys(ReplyKeyDialect::Pico);
+    mark_session_established(&session);
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let got = seen.clone();
+    let aliased = session
+        .liveliness_get_aliased(
+            7,
+            Some("/sensor"),
+            "live/dev7/sensor",
+            LivelinessGetOptions::default(),
+            move |reply: &wz_session_core::reply_sink::ReplyRef<'_>| {
+                got.lock().unwrap().push(reply.keyexpr.to_owned());
+            },
+            |_| {},
+        )
+        .expect("an established session asks");
+    let frame = driver.frame_bytes(driver.frame_count() - 1);
+    assert!(
+        carries(&frame, aliased, 7, "/sensor"),
+        "the Interest names the declaration and the suffix; frame was {frame:02x?}"
+    );
+    assert!(
+        !carries(&frame, aliased, 0, "live/dev7/sensor"),
+        "the literal form is not what went out"
+    );
+    {
+        let obs = session.observer();
+        let mut obs = obs.lock().unwrap();
+        for token in ["live/dev7/sensor", "live/dev7/other"] {
+            obs.face()
+                .liveliness_gets
+                .dispatch_reply_borrowed(aliased, token);
+        }
+    }
+    session.drain_deferred_fires();
+    assert_eq!(
+        *seen.lock().unwrap(),
+        ["live/dev7/sensor"],
+        "the tokens are read against the literal the declaration names"
+    );
+
+    let literal = session
+        .liveliness_get(
+            "live/dev7/sensor",
+            LivelinessGetOptions::default(),
+            |_| {},
+            |_| {},
+        )
+        .expect("an established session asks");
+    let frame = driver.frame_bytes(driver.frame_count() - 1);
+    assert!(
+        carries(&frame, literal, 0, "live/dev7/sensor"),
+        "CONTROL: the literal get names its key whole; frame was {frame:02x?}"
+    );
+}
+
+/// An aliased liveliness get on a session not yet established is refused as the literal one is:
+/// nothing is registered and no Interest goes out.
+#[cfg(feature = "liveliness-get")]
+#[test]
+fn an_aliased_liveliness_get_before_establishment_is_refused() {
+    let (session, driver) = build_handshaking_session();
+    let refused = session.liveliness_get_aliased(
+        7,
+        None,
+        "live/dev7",
+        LivelinessGetOptions::default(),
+        |_| {},
+        |_| {},
+    );
+    assert_eq!(refused, Err(LivelinessGetError::NotEstablished));
+    assert_eq!(
+        session
+            .observer()
+            .lock()
+            .unwrap()
+            .face_ref()
+            .liveliness_gets
+            .len(),
+        0,
+        "no pending entry is left"
+    );
+    assert_eq!(driver.frame_count(), 0, "no Interest is emitted");
+}
+
+/// A build without `liveliness-get` refuses the aliased get by the feature, as the literal one.
+#[cfg(not(feature = "liveliness-get"))]
+#[test]
+fn an_aliased_liveliness_get_without_the_feature_is_refused() {
+    let (session, driver) = build_session();
+    let refused = session.liveliness_get_aliased(
+        7,
+        None,
+        "live/dev7",
+        LivelinessGetOptions::default(),
+        |_| {},
+        |_| {},
+    );
+    assert_eq!(refused, Err(LivelinessGetError::FeatureDisabled));
+    assert_eq!(driver.frame_count(), 0, "no Interest is emitted");
 }
 
 /// R311ln (Finding B sibling) — a wire-emit FAILURE on `Session::query`
@@ -17353,6 +17477,98 @@ fn queryable_handler_runs_deferred_replies_then_final_on_wire() {
     );
 }
 
+/// A queryable that replies inside its callback, on a link whose every send asks for room: the
+/// reply and the query's Final leave with the observer FREE, and each ask for room is made with
+/// it free. The probe's ask waits on a condition variable, so under the lock-order checker a
+/// reply sent from under the observer panics here, as on a full link it stops the drive thread
+/// and every subscribe or publish that needs the observer until the link drains. Turned red by a
+/// dispatch that writes a reply, or sends one it kept, before it lets the observer go.
+#[cfg(all(feature = "query-queryable", feature = "codec-response-final"))]
+#[test]
+fn a_reply_made_in_a_queryables_callback_leaves_with_the_observer_free() {
+    let (session, driver) = build_probing_session();
+    let fired = Arc::new(AtomicUsize::new(0));
+    let fired_cb = fired.clone();
+    let _q = session
+        .declare_queryable(
+            "home/**",
+            QueryableOptions::default(),
+            move |_query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
+                fired_cb.fetch_add(1, Ordering::SeqCst);
+                assert_eq!(out.send(AnswerParts::put(b"22.5")), Ok(()));
+            },
+        )
+        .expect("query-queryable on in this lane");
+    // Armed AFTER the declare so the population is what the query owes.
+    driver.arm(session.observer().clone(), |obs| {
+        !obs.read_app(|app_half| app_half.queryables.is_empty())
+    });
+
+    let outcome = query_frame_outcome(make_request_query(11, "home/temp"));
+    crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+        session.dispatch_iteration_event(event)
+    });
+
+    assert_eq!(fired.load(Ordering::SeqCst), 1, "the handler ran");
+    assert_eq!(
+        driver.emits(),
+        vec![Some(true), Some(true)],
+        "the Response and the ResponseFinal leave with the observer mutex FREE \
+         (`None` is a send inside the acquisition) and the queryable registered"
+    );
+    let asks = driver.room_asks();
+    assert!(!asks.is_empty(), "the sends asked the link for room");
+    assert!(
+        asks.iter().all(|&free| free),
+        "every ask for room is made with the observer mutex free: {asks:?}"
+    );
+}
+
+/// A queryable called under the observer, as one registered straight into the observer's own
+/// table is, has its reply refused as one with no route: nothing leaves from under the lock, and
+/// the query's Final still does, so the requester is not left waiting. Turned red by a dispatch
+/// that lends a writer which keeps the reply, or hands none and drops the query's Final.
+#[cfg(all(feature = "query-queryable", feature = "codec-response-final"))]
+#[test]
+fn a_reply_made_under_the_observer_is_refused_and_the_final_still_leaves() {
+    use wz_session_core::query_sink::ReplyError;
+
+    let (session, driver) = build_session();
+    let answered = Arc::new(Mutex::new(Vec::new()));
+    let told = answered.clone();
+    session.observer().lock().unwrap().with_app(|app_half| {
+        app_half
+            .queryables
+            .register("home/temp", move |_query, responder| {
+                told.lock()
+                    .unwrap()
+                    .push(responder.send(AnswerParts::put(b"22.5")));
+            })
+            .expect("no quota is stated on this table")
+    });
+    let base = driver.frame_count();
+
+    let outcome = query_frame_outcome(make_request_query(12, "home/temp"));
+    crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+        session.dispatch_iteration_event(event)
+    });
+
+    assert_eq!(
+        *answered.lock().unwrap(),
+        [Err(ReplyError::NoQuery)],
+        "the reply made under the observer has no route"
+    );
+    assert_eq!(
+        driver.frame_count() - base,
+        1,
+        "the ResponseFinal alone left the session"
+    );
+    assert!(
+        !driver.frame_bytes(base).windows(4).any(|w| w == b"22.5"),
+        "the frame that left carries no reply"
+    );
+}
+
 /// R311y337 — the sibling of the R311li guard below, on the arm R311li did not
 /// name. That one proves a MATCHED-but-silent handler still terminates its
 /// stream; this one proves the case the registry used to drop outright: a
@@ -17474,9 +17690,10 @@ fn local_query_against_deferred_queryable_delivers_before_return() {
     );
 }
 
-/// R311li — a query staged before `undeclare` but drained after it is
-/// suppressed (kill-first), while the registry-staged ResponseFinal is
-/// still owed — the requester is never starved by a racing undeclare.
+/// A query dispatched before `undeclare` whose handler job runs after it is
+/// suppressed (kill-first), while the query's Final, held in the session's
+/// rows behind that job, is still sent once the job lets go of it: the
+/// requester is never starved by a racing undeclare.
 #[cfg(all(feature = "query-queryable", feature = "codec-response-final"))]
 #[test]
 fn queryable_staged_before_undeclare_suppressed_but_final_still_sent() {
@@ -17495,13 +17712,30 @@ fn queryable_staged_before_undeclare_suppressed_but_final_still_sent() {
         )
         .expect("query-queryable on in this lane");
 
-    // Stage through the raw observer (no drain yet), mirroring the
-    // drive loop's fan with a window before the drain.
+    // Dispatch as the session's drive loop does, the Finals kept in the session's rows,
+    // and stop before its drain of the handler jobs.
     let outcome = query_frame_outcome(make_request_query(13, "home/temp"));
     {
         let mut obs = session.observer().lock().unwrap();
+        let actions = session.actions().clone();
+        let mut arriving = super::ArrivingQueries {
+            holds: &session.final_holds,
+            fires: &session.fires,
+            send: move |rid, qos| {
+                wz_session_core::response_sink::ResponseSink::send_response_final(
+                    actions.as_ref(),
+                    rid,
+                    qos,
+                )
+            },
+        };
         crate::session_glue::deliver_frame_for_test(&outcome, |event| {
-            obs.dispatch_event(event);
+            obs.dispatch_event_with_finals(
+                event,
+                &mut arriving,
+                &wz_session_core::declare_reply_sink::Unanswered,
+                &mut wz_session_core::reply_pass::NoReplyUnderLock,
+            );
         });
     }
     assert!(q.undeclare(), "undeclare removes the registration");
@@ -17512,14 +17746,6 @@ fn queryable_staged_before_undeclare_suppressed_but_final_still_sent() {
     // `routed_queryable_drop_emits_undecl_queryable`.
     let base = driver.frame_count();
     session.drain_deferred_fires();
-    // The raw-dispatch site still owes the staged Final through the
-    // combined flush (the SSOT path stages it as a job instead).
-    // R311nf — `actions()` is infallible on `TokioSession`; `.as_ref()` coerces
-    // `&Arc<SessionLinkActions>` → `&SessionLinkActions` for `flush_pending`.
-    {
-        let mut obs = session.observer().lock().unwrap();
-        obs.flush_pending(session.actions().as_ref());
-    }
     assert_eq!(fired.load(Ordering::SeqCst), 0, "handler suppressed");
     assert_eq!(
         driver.frame_count() - base,

@@ -1193,22 +1193,21 @@ fn the_dial_roles_link_and_face_are_laid_out_only_for_a_session_that_dials() {
     assert_eq!(link_receive_buffers(&plan(&nothing)), 1);
 }
 
-/// Each face's peer tables are lent the values of their limits the open resolved, the build's for a
-/// session that states none; a limit lowered at the open lowers the row where the build stages what
-/// the limit sizes. The reply stage is lent no row in any build: the engine's queryable answers into
-/// a stage of its own, and a reply limit over the build's still refuses the open by its name. Nor
-/// is the `Final`s' stage: a peer's queries owe theirs in the rows of the queryables' plane.
+/// Each face's peer tables are lent no stage: the answers to its peer's Interests and the
+/// engine's queryable's replies are written where they are made. Nor is the `Final`s' stage lent
+/// a row: a peer's queries owe theirs in the rows of the queryables' plane. `MAX_PENDING_REPLIES`
+/// bounds the replies the consolidating gets hold, so a value over the build's refuses the open
+/// by its name where the build makes gets, and is no bound of a face's tables.
 #[test]
-fn each_faces_peer_tables_take_the_values_the_open_resolved() {
+fn each_faces_peer_tables_are_lent_no_stage() {
     let built =
         ArenaPlan::of(&client_config(), &SessionLimits::defaults()).expect("lays an arena out");
     let rows = built.peers().rows;
-    assert_eq!(rows.pending_declares, caps::MAX_PENDING_DECLARES);
-    let answers = cfg!(feature = "queryable");
-    assert_eq!((rows.replies, rows.reply_bytes, rows.finals), (0, 0, 0));
+    let holds = cfg!(feature = "query");
+    assert_eq!(rows.finals, 0);
     let mut over = SessionLimits::defaults();
-    // A build that sizes the stage by the limit has no value over it in its domain.
-    if answers
+    // A build that sizes the hold by the limit has no value over it in its domain.
+    if holds
         && over
             .select_max_pending_replies(Quota::at_most(caps::MAX_PENDING_REPLIES + 1))
             .is_ok()
@@ -1222,12 +1221,9 @@ fn each_faces_peer_tables_take_the_values_the_open_resolved() {
                     ceiling: caps::MAX_PENDING_REPLIES,
                 },
             }),
-            "a reply limit over the build's refuses the open"
+            "a limit of the held replies over the build's refuses the open"
         );
     }
-    let lowered = lowered(|l| l.select_max_pending_declares(Quota::at_most(1)));
-    let at_one = ArenaPlan::of(&client_config(), &lowered).expect("lays an arena out");
-    assert_eq!(at_one.peers().rows.pending_declares, 1);
     // A region of the dial role's face alone lends no peer tables from its arena: its one face's
     // lie in the region (`crate::region::StateRegion`), held to the limit by the tables themselves.
     #[cfg(wz_face_spans)]
@@ -1235,24 +1231,14 @@ fn each_faces_peer_tables_take_the_values_the_open_resolved() {
         use wz_session_core::peer_tables::PeerTables;
 
         let tables = |plan: &ArenaPlan| row(plan, "peer tables").entry_bytes;
-        for plan in [&built, &at_one] {
-            assert_eq!(
-                Some(tables(plan)),
-                PeerTables::<Lent>::arena_bytes(plan.peers().rows),
-                "the row is what the tables of the rows the open resolved take"
-            );
-        }
-        // `MAX_PENDING_DECLARES` sizes the answers staged for a peer's Interests
-        // (`interest-answer`) and for its liveliness Interests (`liveliness`): a build of neither
-        // stages none, and its row does not move with the limit.
-        #[cfg(any(wz_interest_answer, feature = "liveliness"))]
-        assert!(
-            tables(&at_one) < tables(&built),
-            "the staging lent fewer rows"
+        assert_eq!(
+            Some(tables(&built)),
+            PeerTables::<Lent>::arena_bytes(built.peers().rows),
+            "the row is what the tables of the rows the open resolved take"
         );
     }
     #[cfg(not(wz_face_spans))]
-    assert!(at_one.rows().all(|laid| laid.part() != "peer tables"));
+    assert!(built.rows().all(|laid| laid.part() != "peer tables"));
 }
 
 /// The pools of what the faces' peers write hold the fewer of the session's limit and what the
@@ -2298,10 +2284,6 @@ fn the_pico_presets_arena_lends_the_presets_rows() {
             0
         }
     );
-    assert_eq!(
-        plan.peers().rows.pending_declares,
-        preset("MAX_PENDING_DECLARES")
-    );
     assert_eq!(plan.key_bytes(), preset("KEY_ARENA_BYTES"));
     let reserved = plan.reserved_bytes().expect("within the address space");
     assert_eq!(
@@ -2325,16 +2307,6 @@ fn the_pico_presets_arena_lends_the_presets_rows() {
         Some(reserved) <= built.reserved_bytes(),
         "the preset's arena is not over the build's"
     );
-}
-
-/// A pico preset holds the build's relations between its limits: the staging of a peer's interest
-/// answers holds every subscriber and every local token the preset admits, and a final.
-#[test]
-fn the_pico_preset_stages_an_answer_to_every_entity_it_admits() {
-    let declares = pico_value("MAX_PENDING_DECLARES");
-    let subscribers = pico_value("MAX_SUBSCRIPTIONS");
-    let tokens = pico_value("MAX_LOCAL_TOKENS");
-    assert!(declares > subscribers && declares > tokens);
 }
 
 /// A session whose limits hold two liveliness subscribers admits the two zenoh-pico's own advanced

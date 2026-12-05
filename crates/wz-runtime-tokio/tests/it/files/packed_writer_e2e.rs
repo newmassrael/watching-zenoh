@@ -142,7 +142,7 @@ async fn a_burst_over_a_packing_stream_writer_arrives_whole_and_in_order() {
         None,
         &opened_acc.clock,
         &timeouts,
-        |event| observer.dispatch_event(event),
+        |event| observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered),
     );
     let init_actions = opened_init.actions.clone();
     let drive_init = drive_session_until_terminal(
@@ -280,7 +280,7 @@ async fn puts_on_a_declared_alias_never_overtake_its_declaration() {
         None,
         &opened_acc.clock,
         &timeouts,
-        |event| observer.dispatch_event(event),
+        |event| observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered),
     );
     let init_actions = opened_init.actions.clone();
     let drive_init = drive_session_until_terminal(
@@ -422,7 +422,7 @@ async fn a_long_kilobyte_stream_is_never_stalled_by_the_writers_flush() {
         None,
         &opened_acc.clock,
         &timeouts,
-        |event| observer.dispatch_event(event),
+        |event| observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered),
     );
     let init_actions = opened_init.actions.clone();
     let drive_init = drive_session_until_terminal(

@@ -5,8 +5,8 @@
 //! session's region (`crate::region::StateRegion`) instead of lent from an arena: the half, the
 //! rows of the application's tables and of the faces' sets. The application's tables are handed
 //! the region's key arena at the open (`RegistryRegion::keep_keys_in`) and lent their rows as the
-//! half is bound (`RegistryRegion::bind`); a face's set is written over its place and lent its
-//! place's rows as the face is made (`sets::SetSource::build`), the dial role's among them. A
+//! half is bound (`RegistryRegion::bind`); a face's set is written over its place and handed the
+//! region's key arena as the face is made (`sets::SetSource::build`), the dial role's among them. A
 //! build of this form takes no face beside its dial role's (`listen` and `group` lay their arena
 //! out at the open), so the region holds one face's row.
 //!
@@ -25,8 +25,6 @@ use wz_session_core::limits::SessionLimits;
 use wz_session_core::session_tables::{SessionRows, TableRows};
 use wz_session_core::slot_observer::ObserverRegionRows;
 
-#[cfg(not(wz_face_spans))]
-use super::described::FaceRowRows;
 #[cfg(all(test, feature = "std", not(wz_face_spans)))]
 use super::FaceRow;
 use super::{AppHold, CoopSinks};
@@ -35,13 +33,9 @@ use super::{FacePlace, FaceTable, FACE_SETS};
 use crate::engine::CoopRows;
 use crate::region::RegionField;
 
-// SAFETY: each field is rows of `MaybeUninit` (`ZeroEmpty`), holding no value until placed.
-#[cfg(not(wz_face_spans))]
-unsafe impl ZeroEmpty for FaceRowRows {}
-
 /// The rows of the registry: the application's watchers' and tables', and, for a session of its
 /// dial role's face alone, the place of the table of faces, holding the engine's record `Rec` of
-/// its face beside the face's row, and the one set's tables' rows. Where faces come and go a
+/// its face beside the face's row. Where faces come and go a
 /// face's place and its set's rows lie together in a block of the arena after the head
 /// (`wz_face_spans`, `super::Sets::face_table`), so the head keeps none of either.
 struct RegistryRows<Rec> {
@@ -52,9 +46,6 @@ struct RegistryRows<Rec> {
     /// (`Self::faces`).
     #[cfg(not(wz_face_spans))]
     sets: [MaybeUninit<FacePlace<Rec>>; FACE_SETS],
-    /// The rows of each place's set, where they lie in the region.
-    #[cfg(not(wz_face_spans))]
-    set_rows: [FaceRowRows; FACE_SETS],
     #[cfg(wz_face_spans)]
     _records: core::marker::PhantomData<fn() -> Rec>,
 }
@@ -144,28 +135,6 @@ impl<Rec: 'static> RegistryRegion<Rec> {
                 ),
                 sets,
             )
-        }
-    }
-
-    /// What builds the set of the face at each place of the placed registry region at `at`, over
-    /// the rows the region keeps for that place, its keys in `keys`, held to `limits`.
-    ///
-    /// # Safety
-    /// `at` points at a `RegistryRegion` the region's open made (`StateRegion::place`), whose
-    /// sets' rows nothing but the sets built reaches and which outlives them; `keys` is the
-    /// region's key arena's space.
-    #[cfg(not(wz_face_spans))]
-    pub(in crate::engine) unsafe fn sets(
-        at: NonNull<Self>,
-        keys: KeySpace,
-        limits: SessionLimits,
-    ) -> super::Sets {
-        // SAFETY: the caller's contract; a field of a value at a pointer that is not null is not
-        // null either, and it is an array of `FACE_SETS` rows of sets, one for each place.
-        unsafe {
-            let rows = NonNull::new_unchecked(addr_of_mut!((*at.as_ptr()).rows.set_rows))
-                .cast::<FaceRowRows>();
-            super::Sets::of(super::sets::SetSource::region(rows, keys, limits))
         }
     }
 
@@ -378,7 +347,7 @@ mod tests {
                 let registry = Region::registry_at(block.0);
                 Self {
                     app: RegistryRegion::bind(registry, &limits, &plan.tables()),
-                    sets: RegistryRegion::sets(registry, keys, limits),
+                    sets: super::super::Sets::region(keys, limits),
                     keys,
                     block,
                 }
@@ -465,9 +434,9 @@ mod tests {
         assert_eq!(peer.remote_subscribers().refusals(), 0);
         assert_eq!(peer.remote_subscribers().declared_count(), 1);
         assert_eq!(
-            core::mem::size_of_val(&peer.finals) + core::mem::size_of_val(&peer.replies),
+            core::mem::size_of_val(&peer.finals),
             0,
-            "a face's tables keep no stage of Finals or replies: the plane's rows hold them"
+            "a face's tables keep no stage of Finals: the plane's rows hold them"
         );
         assert!(
             placed.keys.counts().used > 0,

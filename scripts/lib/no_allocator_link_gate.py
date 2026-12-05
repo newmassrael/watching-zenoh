@@ -256,7 +256,6 @@ NOHEAP_PROBE_LIMITS: tuple[tuple[str, str], ...] = (
     ("WZ_LIMIT_HELD_SAMPLES", "16"),
     ("WZ_LIMIT_HELD_REPLIES", "16"),
     ("WZ_LIMIT_HELD_QUERIES", "8"),
-    ("WZ_LIMIT_MAX_PENDING_DECLARES", "32"),
 )
 
 FREERTOS_CFG = ("WZ_FREERTOS_CONFIG", "@deploy/mcu-freertos-demo")

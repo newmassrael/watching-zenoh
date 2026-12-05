@@ -179,7 +179,7 @@ async fn wz_query_source_info_decoded_by_pico_z_queryable() {
         None,
         &opened.clock,
         &timeouts,
-        |event| observer.dispatch_event(event),
+        |event| observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered),
     );
 
     let query_received_witness = ">> [Queryable handler] Received Query";

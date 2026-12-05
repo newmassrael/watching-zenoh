@@ -562,7 +562,7 @@ mod tests {
     use crate::network_message::{parse_frame_payload, NetworkMessage};
     use crate::query::QueryReply;
     use crate::query_mode::QueryTarget;
-    use crate::reply_stage::{ReplyStage, ReplyStaging as _};
+    use crate::reply_pass::KeptReplies;
     use crate::request_build::RequestQueryBuilder;
     use crate::sample::{EncodingHint, QosLevel, SourceInfo};
     use alloc::string::String;
@@ -654,7 +654,7 @@ mod tests {
         let messages = parse_frame_payload(&wire).expect("the record decodes");
         assert!(matches!(messages.as_slice(), [NetworkMessage::Request(_)]));
         let (mut owned_replies, mut owned_finals) = (
-            ReplyStage::new(),
+            KeptReplies::new(),
             crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static(),
         );
         QueryPeer::default().dispatch_messages(
@@ -667,7 +667,7 @@ mod tests {
         let (mut lent, lent_log) = recording();
         let decoded = read_of(&wire);
         let (mut lent_replies, mut lent_finals) = (
-            ReplyStage::new(),
+            KeptReplies::new(),
             crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static(),
         );
         QueryPeer::default().dispatch_record(
@@ -688,12 +688,12 @@ mod tests {
         (
             (
                 owned_seen,
-                owned_replies.drain_staged().collect(),
+                owned_replies.drain().collect(),
                 owed(&mut owned_finals),
             ),
             (
                 lent_seen,
-                lent_replies.drain_staged().collect(),
+                lent_replies.drain().collect(),
                 owed(&mut lent_finals),
             ),
         )
@@ -845,7 +845,7 @@ mod tests {
         let peer = peer();
         let (mut lent, _) = recording();
         let decoded = read_of(&wire);
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         let mut told = Told::default();
         QueryPeer::default().dispatch_record(
             &mut lent,
@@ -910,7 +910,7 @@ mod tests {
             let record = record.lying_in(lent_with);
             let peer = peer();
             let (mut replies, mut finals) = (
-                ReplyStage::new(),
+                KeptReplies::new(),
                 crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static(),
             );
             QueryPeer::default().dispatch_record(
@@ -1416,7 +1416,7 @@ mod tests {
         let decoded = read_of(&wire);
         let (mut reg, log) = recording();
         let (mut replies, mut finals) = (
-            ReplyStage::new(),
+            KeptReplies::new(),
             crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static(),
         );
         for rid in 0..crate::caps::MAX_PENDING_FINALS as u32 {
@@ -1438,7 +1438,7 @@ mod tests {
         );
         let ran = log.lock().expect("not poisoned").len();
         assert_eq!(
-            (ran, replies.staged(), finals.len(), finals.refused()),
+            (ran, replies.len(), finals.len(), finals.refused()),
             (0, 0, crate::caps::MAX_PENDING_FINALS, 1),
             "(handler runs, replies staged, finals owed, requests refused)"
         );

@@ -1206,7 +1206,7 @@ def _grade_head(reason: str) -> str:
 #: ⚠ WHAT THAT RETIRES IS A PAID-FOR DEFERRAL, which is the expensive kind.
 #: R311y769 read that residual meaning to close it, declined, and recorded an
 #: MCU-footprint blocker: carrying the aggregate reply's keyexpr would take
-#: `BoundedVec<DeclResponseItem, MAX_PENDING_DECLARES>` from ~512 B to ~8.4 KB,
+#: the staged interest answers (a stage wz no longer has) from ~512 B to ~8.4 KB,
 #: the microbit overflow this project has already paid for once, so "a closing
 #: round must pick a third shape". That design decision does not need making.
 #: Deferring what upstream has deleted or forbidden is worse than leaving it

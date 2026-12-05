@@ -177,7 +177,7 @@ async fn wz_put_source_info_decoded_by_pico_zsub_attachment() {
         None,
         &opened.clock,
         &timeouts,
-        |event| observer.dispatch_event(event),
+        |event| observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered),
     );
 
     let received_witness = ">> [Subscriber] Received";

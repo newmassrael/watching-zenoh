@@ -222,7 +222,7 @@ async fn publish_through_zenohd_with_batch(
         None,
         &opened.clock,
         &timeouts,
-        |event| observer.dispatch_event(event),
+        |event| observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered),
     );
 
     let actions = opened.actions.clone();

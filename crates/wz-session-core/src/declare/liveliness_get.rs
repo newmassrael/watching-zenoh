@@ -248,7 +248,7 @@ pub struct LivelinessGetRegistry<C: ReplySink, P: Storage = Profile> {
     /// F3 — interest ids whose get terminated since the last
     /// [`take_finalized`](Self::take_finalized) drain (inbound
     /// `DeclFinal` or local timeout sweep). The observer's
-    /// `flush_pending` drains these through
+    /// `dispatch` / `prune_ended_gets` drains these through
     /// `ResponseSink::prune_liveliness_get_interest` so the
     /// session-reconnect declaration cache drops the one-shot CURRENT
     /// Interest — the requester never emits an interest-FINAL for a get
@@ -258,7 +258,7 @@ pub struct LivelinessGetRegistry<C: ReplySink, P: Storage = Profile> {
     /// routes through the caching `_z_send_declare`, `liveliness.c:355`,
     /// with no prune; wz closes it). Capacity contract (R311ka): every
     /// staging site drains within its own lock window — the dispatch
-    /// path via `flush_pending` in the same `observer.dispatch` call,
+    /// path via `prune_ended_gets` in the same `observer.dispatch` call,
     /// the sweep path at its caller right after `sweep_timed_out` — so
     /// one staged batch is bounded by the pending table and the shared
     /// capacity cannot overflow (a dropped marker would be a PERMANENT
@@ -712,7 +712,7 @@ impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
             // would be a permanent replay-leak — the capacity argument
             // must therefore be airtight, not best-effort: every staging
             // site drains within its own lock window (the dispatch path
-            // through `flush_pending` in the same `observer.dispatch`
+            // through `prune_ended_gets` in the same `observer.dispatch`
             // call; the sweep path at its caller, right after
             // `sweep_timed_out`), so one staged batch is bounded by the
             // pending table the ids came from, and `finalized` shares

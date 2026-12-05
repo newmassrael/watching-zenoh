@@ -258,7 +258,7 @@ async fn run_pico_put_against_wz_acceptor(payload: &str, expect_match: bool) -> 
                     }
                     _ => {}
                 }
-                observer.dispatch_event(event)
+                observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered)
             },
         )
     };

@@ -437,7 +437,7 @@ async fn a_rel_one_locator_opens_a_session_over_reliable_udp_from_the_strings_al
         None,
         &opened_acc.clock,
         &timeouts,
-        |event| observer.dispatch_event(event),
+        |event| observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered),
     );
     let drive_init = drive_session_until_terminal(
         &mut opened_init.inbound,

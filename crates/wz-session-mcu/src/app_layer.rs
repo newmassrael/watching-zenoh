@@ -14,9 +14,9 @@
 //! `crate::app_layer::dispatch_to` is that missing step, as an `on_event` value
 //! both session drivers take (`wz_runtime_coop::session_drive::run_session` and
 //! `wz_runtime_coop::owned_session::spawn_owned_session`): every iteration's event goes
-//! to the observer, and whatever the observer staged — replies and their finals,
-//! declare replies — goes out through the SAME session's action bundle, which
-//! is what the AP's `observer.dispatch(event, &actions)` does.
+//! to the observer, and whatever it owes the peer — replies and their finals,
+//! declare replies — is written through the SAME session's action bundle where
+//! it is made, which is what the AP's `observer.dispatch(event, &actions)` does.
 //!
 //! The observer is shared (`Rc<RefCell<..>>`), because the firmware registers
 //! its subscribers and queryables on it while the session runs, and a spawned
@@ -727,11 +727,6 @@ mod tests {
             PUSHES.load(Ordering::SeqCst),
             1,
             "the Push reached its subscriber"
-        );
-        std::assert_eq!(
-            observer.borrow().pending_reply_count(),
-            0,
-            "the staged reply was drained, not left behind"
         );
         std::assert!(peer_saw_pong(), "the reply left on the session's link");
     }

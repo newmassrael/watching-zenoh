@@ -231,9 +231,6 @@ use {
     wz_session_core::session_tables::QueryableHandle,
 };
 
-#[cfg(feature = "local-queryable")]
-use wz_session_core::reply_stage::ReplyStage;
-
 #[cfg(feature = "queryable")]
 mod query;
 #[cfg(feature = "queryable")]
@@ -1643,17 +1640,9 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
         lend.finish().map_err(ArenaRefused::Lend)?;
         members
     };
-    // A region of the dial role's face alone builds its one set over the rows the region keeps.
-    // SAFETY: the region was written and placed by `StateRegion::place` above, its sets' rows are
-    // reached by the sets alone, and `keys` is the region's key arena's.
+    // A region of the dial role's face alone builds its one set in the place the region keeps.
     #[cfg(not(any(wz_on_use, wz_face_spans)))]
-    let sets = unsafe {
-        RegistryRegion::sets(
-            StateRegion::registry_at(state.as_ptr()),
-            keys,
-            *resolve_limits(config),
-        )
-    };
+    let sets = registry::Sets::region(keys, *resolve_limits(config));
     // SAFETY: the region was written and placed by `StateRegion::place` above, its places are
     // reached by the table alone, and the block is held after the table (`Core`).
     #[cfg(not(any(wz_on_use, wz_face_spans)))]
@@ -16002,16 +15991,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // the Final is owed as one that matched none.
         let query = opts.loopback_query().ok();
         // The session's queryables only begin a call and hold the query's Final
-        // (`QueryPlane::arrive`, `QueryPlane::arrive_own`), so none stages a reply here: the
-        // stage they are handed has no room.
-        #[cfg(not(wz_on_use))]
-        let mut staged = ReplyStage::<RowPolicy>::default();
-        #[cfg(wz_on_use)]
-        let mut staged = ReplyStage::<RowPolicy>::counted(0, 0);
+        // (`QueryPlane::arrive`, `QueryPlane::arrive_own`), so none writes a reply here, under
+        // the lock: one that did would be refused, its query having no route from there.
         let mut hand = core.hand();
         if let Some(query) = &query {
-            self.plane
-                .asking_locally(|| hand.ask_own_queryables(envelope, keyexpr, query, &mut staged));
+            self.plane.asking_locally(|| {
+                hand.ask_own_queryables(
+                    envelope,
+                    keyexpr,
+                    query,
+                    &mut wz_session_core::reply_pass::NoReplyUnderLock,
+                )
+            });
         }
         self.plane
             .with_holds(|holds| holds.owe(query::LOCAL_QUERY, rid, qos));

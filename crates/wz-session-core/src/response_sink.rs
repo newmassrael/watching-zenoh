@@ -49,15 +49,17 @@
 #[cfg(all(feature = "codec-response", feature = "alloc"))]
 use crate::wire::ResponseOwned;
 
+pub use crate::declare_reply_sink::DeclareReplySink;
+
 /// Outbound sink for the queryable reply chain. The application-layer
-/// observer drains its staged replies (and the matching terminal
-/// `ResponseFinal` rids) through this trait so it is decoupled from any
+/// observer writes each reply where its queryable makes it (and the matching
+/// terminal `ResponseFinal` rids) through this trait so it is decoupled from any
 /// concrete runtime actions type (`SessionLinkActions` in the tokio profile).
 /// Empty in a build with neither response codec.
 pub trait ResponseSink {
-    /// Encode + enqueue one staged reply, described by borrowed parts
-    /// ([`crate::reply_stage::ReplyParts`]): the form a stage hands out without
-    /// building an owned record. A sink writes the `Response` from the parts
+    /// Encode + enqueue one reply, described by borrowed parts
+    /// ([`crate::reply_stage::ReplyParts`]): the form a queryable makes it in,
+    /// with no owned record built. A sink writes the `Response` from the parts
     /// ([`crate::lent_response::ResponseWriter`]), or, where something on its way
     /// out reads the owned record, builds that record itself. A reply the wire
     /// cannot carry is skipped, as the drain skips one whose bounded field
@@ -125,125 +127,6 @@ pub trait OwnedResponseSink {
     fn send_response(&self, response: ResponseOwned);
 }
 
-/// Declarer-side liveliness interest-response emit. Separate from
-/// [`ResponseSink`] because a `Declare(DeclToken|DeclFinal)` reply to a
-/// peer's liveliness Interest is a distinct message family from a query
-/// `Response` — a consumer can drain query replies without ever emitting a
-/// liveliness interest-response (the multicast reply loop does exactly
-/// that). Empty in a build without `liveliness-token`.
-pub trait DeclareReplySink {
-    /// R283 / R311hn (Track 2, Decision 2 no-heap emit) — encode + enqueue
-    /// one outbound `Declare(DeclToken)` frame replying to a peer's
-    /// liveliness Interest. The declarer-side liveliness-token registry
-    /// drains its staged interest-response declarations (one
-    /// `interest_id`-tagged `DeclToken` per matching held token, then a
-    /// terminating [`send_declare_final_reply`](Self::send_declare_final_reply))
-    /// through this borrowed-argument seam: the registry passes the held
-    /// token's id + resolved keyexpr literal + the peer's `interest_id`,
-    /// and the sink owns the encode (an AP sink encodes through a
-    /// `VecSink`; an MCU sink encodes through `SliceSink` over a stack
-    /// buffer with zero heap). This keeps the registry decoupled from the
-    /// wire format (mirror of the `QueryResponder` split) and removes the
-    /// owned `DeclareOwned` from the no-heap control plane.
-    ///
-    /// Gated on `liveliness-token` (NOT `all(.., alloc)`): the borrowed
-    /// arguments carry no heap, so the seam composes on the MCU no-alloc
-    /// profile. `liveliness-token` transitively pulls `codec-declare`
-    /// (the encode path).
-    #[cfg(feature = "liveliness-token")]
-    fn send_declare_token_reply(&self, token_id: u64, keyexpr: &str, interest_id: u64);
-
-    /// R283 / R311hn — encode + enqueue the `Declare(DeclFinal)` that
-    /// terminates the liveliness interest-response chain for
-    /// `interest_id`. Emitted once after the matching
-    /// [`send_declare_token_reply`](Self::send_declare_token_reply) calls (and emitted
-    /// even when no token matched, so the peer's pending CURRENT query
-    /// always resolves). Carries only `interest_id` — no heap — so it
-    /// composes on the MCU no-alloc profile.
-    ///
-    /// R311y530 — the gate WIDENED to the union of the two chains that
-    /// terminate with it. `DeclFinal` is not a liveliness message: it is the
-    /// terminator of ANY interest-response chain, and the session-local
-    /// SUBSCRIBER chain
-    /// ([`send_declare_subscriber_reply`](Self::send_declare_subscriber_reply))
-    /// needs the identical byte. Its builder already lived in the ungated
-    /// `declare_build` module; only this seam's gate was narrower than the
-    /// message.
-    #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
-    fn send_declare_final_reply(&self, interest_id: u64);
-
-    /// R311y530 — encode + enqueue one `Declare(DeclSubscriber)` answering a
-    /// remote publisher's SUBSCRIBER `Interest` from this session's OWN
-    /// (session-local) subscriptions, terminated by
-    /// [`send_declare_final_reply`](Self::send_declare_final_reply).
-    ///
-    /// This is the seam a zenoh-pico DECLARED publisher's write filter depends
-    /// on, and its absence is SILENT in exactly one direction. pico arms
-    /// `_z_write_filter_create` (`net/filtering.c`) per `z_declare_publisher`
-    /// and drops every put LOCALLY until it observes a matching
-    /// `DeclSubscriber`; a plain `z_put` carries no filter, so a session that
-    /// never answers the interest still passes every `z_put` test while
-    /// silently discarding an entire class of publisher.
-    ///
-    /// `keyexpr` is the REPLY keyexpr, which is not always the subscription's
-    /// own: for an AGGREGATE interest (pico client publishers always are) it is
-    /// the INTEREST's keyexpr, because the peer associates an aggregate
-    /// interest's replies by `_z_keyexpr_equals`
-    /// (`session/interest.c:274-276`, and the same rule again in
-    /// `_z_interest_replay_declare` at :603-605) — answering a WILDCARD
-    /// subscription keyexpr decodes fine and matches NOTHING. The registry owns
-    /// that choice; the sink just encodes what it is handed.
-    #[cfg(feature = "declare-subscriber")]
-    fn send_declare_subscriber_reply(&self, subscriber_id: u64, keyexpr: &str, interest_id: u64);
-
-    /// R2292 (open-debt item 627) — encode + enqueue the `Declare(
-    /// UndeclSubscriber)` that retracts an AGGREGATE interest-response
-    /// declaration whose last matching local subscription has gone away.
-    ///
-    /// The counterpart of
-    /// [`send_declare_subscriber_reply`](Self::send_declare_subscriber_reply),
-    /// and the reason it is a SEPARATE seam rather than a flag on that one:
-    /// the retraction carries no keyexpr and no `interest_id`. A peer routes
-    /// an id-only undeclare by id alone, which is also why R2292 had to put
-    /// the aggregate decl id and the subscription id in ONE space first —
-    /// two counters both starting at 1 make this call ambiguous.
-    ///
-    /// Gated on `declare-undeclare` as well: without it this session has no
-    /// `UndeclSubscriber` emit at all (a routed subscriber's own teardown is
-    /// gated the same way), so the retraction has nothing to ride on.
-    #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
-    fn send_undeclare_subscriber_reply(&self, subscriber_id: u64);
-
-    /// Encode + enqueue one `Declare(DeclQueryable)` answering a remote
-    /// QUERIER's `Interest` from this session's OWN queryables, terminated by
-    /// [`send_declare_final_reply`](Self::send_declare_final_reply): the
-    /// queryable twin of
-    /// [`send_declare_subscriber_reply`](Self::send_declare_subscriber_reply).
-    ///
-    /// A zenoh-pico querier drops every query locally until a matching
-    /// `DeclQueryable` stamped with its interest's id reaches its write
-    /// filter, so a session that does not answer the interest serves it only
-    /// when an earlier unsolicited declaration happened to be processed first.
-    ///
-    /// `keyexpr` is the REPLY key: the queryable's own, or for an AGGREGATE
-    /// interest the INTEREST's (the registry owns that choice). `complete` is
-    /// the queryable's `QueryableInfo.complete`, which an `AllComplete` querier's
-    /// filter requires before it opens.
-    ///
-    /// A default body that sends nothing, so a sink that cannot answer is a sink
-    /// that does not.
-    #[cfg(all(feature = "alloc", feature = "declare-queryable"))]
-    fn send_declare_queryable_reply(
-        &self,
-        queryable_id: u64,
-        keyexpr: &str,
-        complete: bool,
-        interest_id: u64,
-    ) {
-        let _ = (queryable_id, keyexpr, complete, interest_id);
-    }
-}
-
 /// Terminated liveliness-get reconnect-cache prune. NOT a wire emit — a
 /// bundle-state effect — so it is its own trait rather than crammed under
 /// a "Response" name. Empty in a build without `liveliness-get`.
@@ -299,35 +182,6 @@ impl<S: ResponseSink + ?Sized> ResponseSink for &S {
     }
     fn release_replies(&self, raised: bool) {
         (**self).release_replies(raised)
-    }
-}
-
-impl<S: DeclareReplySink + ?Sized> DeclareReplySink for &S {
-    #[cfg(feature = "liveliness-token")]
-    fn send_declare_token_reply(&self, token_id: u64, keyexpr: &str, interest_id: u64) {
-        (**self).send_declare_token_reply(token_id, keyexpr, interest_id)
-    }
-    #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
-    fn send_declare_final_reply(&self, interest_id: u64) {
-        (**self).send_declare_final_reply(interest_id)
-    }
-    #[cfg(feature = "declare-subscriber")]
-    fn send_declare_subscriber_reply(&self, subscriber_id: u64, keyexpr: &str, interest_id: u64) {
-        (**self).send_declare_subscriber_reply(subscriber_id, keyexpr, interest_id)
-    }
-    #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
-    fn send_undeclare_subscriber_reply(&self, subscriber_id: u64) {
-        (**self).send_undeclare_subscriber_reply(subscriber_id)
-    }
-    #[cfg(all(feature = "alloc", feature = "declare-queryable"))]
-    fn send_declare_queryable_reply(
-        &self,
-        queryable_id: u64,
-        keyexpr: &str,
-        complete: bool,
-        interest_id: u64,
-    ) {
-        (**self).send_declare_queryable_reply(queryable_id, keyexpr, complete, interest_id)
     }
 }
 
@@ -445,6 +299,18 @@ impl<L: DeclareReplySink, G: DeclareReplySink> DeclareReplySink for FaceSink<L, 
             }
         }
     }
+    fn begin_answer(&self) -> bool {
+        match self {
+            Self::Link(sink) => sink.begin_answer(),
+            Self::Group(sink) => sink.begin_answer(),
+        }
+    }
+    fn end_answer(&self, opened: bool) {
+        match self {
+            Self::Link(sink) => sink.end_answer(opened),
+            Self::Group(sink) => sink.end_answer(opened),
+        }
+    }
 }
 
 impl<L: LivelinessGetPrune, G: LivelinessGetPrune> LivelinessGetPrune for FaceSink<L, G> {
@@ -492,36 +358,6 @@ impl<S: ResponseSink + ?Sized> ResponseSink for alloc::sync::Arc<S> {
     }
     fn release_replies(&self, raised: bool) {
         (**self).release_replies(raised)
-    }
-}
-
-#[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
-impl<S: DeclareReplySink + ?Sized> DeclareReplySink for alloc::sync::Arc<S> {
-    #[cfg(feature = "liveliness-token")]
-    fn send_declare_token_reply(&self, token_id: u64, keyexpr: &str, interest_id: u64) {
-        (**self).send_declare_token_reply(token_id, keyexpr, interest_id)
-    }
-    #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
-    fn send_declare_final_reply(&self, interest_id: u64) {
-        (**self).send_declare_final_reply(interest_id)
-    }
-    #[cfg(feature = "declare-subscriber")]
-    fn send_declare_subscriber_reply(&self, subscriber_id: u64, keyexpr: &str, interest_id: u64) {
-        (**self).send_declare_subscriber_reply(subscriber_id, keyexpr, interest_id)
-    }
-    #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
-    fn send_undeclare_subscriber_reply(&self, subscriber_id: u64) {
-        (**self).send_undeclare_subscriber_reply(subscriber_id)
-    }
-    #[cfg(all(feature = "alloc", feature = "declare-queryable"))]
-    fn send_declare_queryable_reply(
-        &self,
-        queryable_id: u64,
-        keyexpr: &str,
-        complete: bool,
-        interest_id: u64,
-    ) {
-        (**self).send_declare_queryable_reply(queryable_id, keyexpr, complete, interest_id)
     }
 }
 
