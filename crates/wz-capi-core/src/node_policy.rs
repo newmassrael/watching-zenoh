@@ -58,7 +58,7 @@ impl NodePolicy {
     pub fn from_statement(statement: &PolicyStatement) -> Self {
         #[cfg(feature = "interceptors")]
         {
-            let config = InterceptorConfig::from_statement(statement);
+            let config = statement.interceptor_config();
             Self {
                 config: (!config.is_inert()).then_some(config),
             }

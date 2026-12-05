@@ -146,6 +146,8 @@ wz-tls-rustls = { path = "../wz-tls-rustls", optional = true }
 wz-host-sync = { path = "../wz-host-sync" }
 # The session's node clock (`node-clock` below), the HLC and its policies.
 wz-node-time = { path = "../wz-node-time", optional = true, default-features = false }
+# The reader of a zenoh configuration document and the plan it makes of it (`open-plan` below).
+wz-open-plan = { path = "../wz-open-plan", optional = true, features = ["open-plan"] }
 
 [features]
 # The host: `std`'s mutex, threads and sleep behind the port's `os`, and the runtime's critical
@@ -803,6 +805,12 @@ routing-namespace = ["wz-session-core/routing-namespace"]
 # priority's (the runtime's and the session core's `transport-qos`). Off, a session that asks for
 # it is refused at its open.
 transport-qos = ["wz-runtime-coop/transport-qos", "wz-session-core/transport-qos"]
+# This engine's factory of the open plan (`open_plan`): what a zenoh configuration document means
+# for an open, read for what this engine carries (`open_plan::CoopBuild`) and made into the
+# config it opens a session from (`open_plan::PlannedOpen`), as the tokio engine's is
+# (`wz-capi-core`'s `open_plan`). For an ABI whose program hands it zenoh's document; the
+# reader needs the host's `std`.
+open-plan = ["std", "dep:wz-open-plan"]
 # The plan of a session's arena laid out at the open from the config it is handed
 # (`arena::PlanFrom::Config`, `CoopEngine::open` and the opens beside it), and kept row by row
 # (`ArenaPlan::rows`). Off, every open is by a region the build laid out when it was compiled
