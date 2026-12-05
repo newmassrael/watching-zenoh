@@ -2086,26 +2086,22 @@ impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
     }
 
     /// A member's Interest of the group whose face is `face`, lent where its frame lies
-    /// (`record`), answered on the group as `answering` says from the session's tables
-    /// (`replay::answer_member`) and handed to no plane: the group keeps nothing of it, as
+    /// (`record`), read as the ask `answer` answers from the session's tables
+    /// (`group::GroupNotes::answer_member`) and handed to no plane: the group keeps nothing of it, as
     /// zenoh-pico's multicast answer keeps nothing (`vendor/zenoh-pico/src/session/interest.c` @
     /// `z_result_t _z_interest_process_interest(_z_session_t *zn, const _z_wireexpr_t *wireexpr,`), and what is declared later reaches the group as
     /// every declaration does. Only its CURRENT half is read. Its key is resolved through the
     /// declarations of the member that sent it and the session's own; a key that names a
     /// declaration of neither is answered with nothing, as the session core's planes drop one, and
     /// a key past the bound with the `DeclareFinal` alone, as no row's key is longer. A face the
-    /// face table no longer holds answers nothing.
+    /// face table no longer holds answers nothing, and `answer` is not called.
     #[cfg(feature = "group")]
-    pub(super) fn answer_member<Q: wz_session_core::multicast_reply_sink::MulticastReplyEnqueue>(
+    pub(super) fn member_ask(
         &mut self,
         face: HeldFace,
         record: &InPlaceRecord<'_, '_>,
-        answering: super::group::Answering,
-        replies: &wz_session_core::multicast_reply_sink::MulticastReplySink<Q>,
+        answer: impl FnOnce(&super::CoopTables<Abi>, &super::replay::MemberAsk<'_>),
     ) {
-        if !answering.told.answers_interests() {
-            return;
-        }
         let Some(interest) = record.interest().filter(|interest| interest.c()) else {
             return;
         };
@@ -2151,7 +2147,7 @@ impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
                 Err(_) => asked = asked.reaching_nothing(),
             }
         }
-        super::replay::answer_member(tables, &asked, answering, replies);
+        answer(tables, &asked);
     }
 
     /// Admit `reply`, the alive token claimed for the snapshot `interest_id` names on face `face`
@@ -2912,7 +2908,10 @@ mod tests {
         // SAFETY: the block is a zeroed region this test alone reaches, which stands until after
         // the state, whose handles let go of what lies in it first (`Held`).
         let state = unsafe {
-            let keys = crate::region::StateRegion::place(block.0, &limits);
+            let app_rows = arena
+                .arena_mut()
+                .lend_span(Some(placed::app_row_bytes::<wz_capi_port::PortCallbacks>()))?;
+            let keys = crate::region::StateRegion::place(block.0, &limits, app_rows);
             let registry = crate::region::StateRegion::registry_at(block.0);
             lend_peer_pools(arena.arena_mut(), keys, peers.pools)?;
             let sets = Sets::reserved(

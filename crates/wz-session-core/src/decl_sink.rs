@@ -189,8 +189,8 @@ pub struct DeclObserverPair<D: DeclSink, U: UndeclSink, P: Storage = Profile> {
     on_decl: P::VecColumn<KeyedSink<D>, { caps::MAX_DECL_OBSERVERS }>,
     on_undecl: P::VecColumn<KeyedSink<U>, { caps::MAX_DECL_OBSERVERS }>,
     /// Where the two lists' rows lie, which the pair lends each list for each operation
-    /// ([`Storage::Lend`]): the handle its description's walk wrote on the region policy, and
-    /// nothing where each list keeps its rows itself.
+    /// ([`Storage::Lend`]): the handle its description's walk wrote on the lent and the region
+    /// policies, and nothing where each list keeps its rows itself.
     rows: P::Lend<DeclObserverRows<D, U>>,
     /// The most observers each list admits (`MAX_DECL_OBSERVERS`): what the creator of the
     /// registry resolved ([`Self::limit_to`]), the build's value until it does. A growable list
