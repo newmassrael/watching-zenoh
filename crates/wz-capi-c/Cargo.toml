@@ -172,8 +172,9 @@ os-host = [
 # The roles beyond the client: a listener, a router or a peer, and the gossip that introduces
 # the nodes of a mesh. A build without them opens a client session to the endpoints it dials.
 peer = ["engine-tokio", "scout", "wz-capi-core/peer"]
-# A `udp/` endpoint to dial; `scout` implies it, the scouting group being a UDP one.
-link-udp = ["engine-tokio", "wz-capi-core/link-udp"]
+# A `udp/` endpoint to dial; `scout` implies it, the scouting group being a UDP one. Both engines
+# dial one, the cooperative engine over the host's datagram links, so it selects neither.
+link-udp = ["wz-capi-core?/link-udp"]
 # The node's clock, which a role that stamps its messages holds (a zenoh router does by default,
 # a peer or client when its `timestamping` config enables it). Off, a node holds no clock and
 # the config key that asks for one is refused where upstream's would be honoured. Both engines
@@ -183,14 +184,16 @@ timestamping = [
     "wz-capi-coop?/timestamping",
     "wz-capi-coop?/stamp-received",
 ]
-# `z_scout`, the hello family, and a client finding its router by scouting.
-scout = ["engine-tokio", "link-udp", "wz-capi-core/scout"]
+# `z_scout`, the hello family, and a client finding its router by scouting. Both engines scout as
+# zenoh does, the cooperative engine on the host's sockets (`wz-capi-coop`'s `scout-survey`), so it
+# selects neither.
+scout = ["link-udp", "wz-capi-core?/scout", "wz-capi-coop?/scout-survey"]
 # A scouting window's ask socket bound to the family wildcard where the host lists no multicast
 # interface, as zenoh-c's `z_scout` asks on `[::]`: the session's `scout-wildcard-ask` policy turns
-# it on, and the zenoh-c original's own value is on (`deploy/wz-config.toml`).
+# it on, and the zenoh-c original's own value is on (`deploy/wz-config.toml`). Both engines' scouts
+# read the policy, so it selects neither.
 scout-wildcard-ask = [
-    "engine-tokio",
-    "wz-capi-core/scout-wildcard-ask",
+    "wz-capi-core?/scout-wildcard-ask",
     "wz-session-core/carries-scout-wildcard-ask",
 ]
 # A session's own put delivered to its own subscribers, and its own get to its own queryables, as
@@ -243,8 +246,15 @@ queryable = ["wz-capi-core?/queryable", "wz-capi-coop?/queryable"]
 # neither.
 liveliness = ["wz-capi-port/liveliness", "wz-capi-core?/liveliness", "wz-capi-coop?/liveliness"]
 # The snapshot get of the liveliness plane; it is a query, which both engines ask through the
-# port, so it selects neither.
-liveliness-get = ["liveliness", "query", "wz-capi-core?/liveliness-get", "wz-capi-coop?/liveliness-get"]
+# port, so it selects neither. zenoh's session answers it with its own tokens too, which the
+# cooperative engine carries as `liveliness-to-self`.
+liveliness-get = [
+    "liveliness",
+    "query",
+    "wz-capi-core?/liveliness-get",
+    "wz-capi-coop?/liveliness-get",
+    "wz-capi-coop?/liveliness-to-self",
+]
 # The advanced publisher and subscriber, with the plane they replay through.
 #
 # The publisher and the subscriber are the neutral `wz-ext-pubsub`'s: the publisher's composite
@@ -700,8 +710,9 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
 wz-auth = { path = "../wz-auth" }
 # A cooperative session that listens, which the doors' tests on that engine dial with another (a
 # peer and a client of one engine; the doors against another implementation are the zenohd
-# lane's). The library's `os-host` holds no listener; only the test build's engine does.
-wz-capi-coop = { path = "../wz-capi-coop", features = ["listen"] }
+# lane's). The library's `os-host` holds no listener; only the test build's engine does, on `udp/`
+# too, so a client's `udp/` dial (`link-udp`) has a peer to reach.
+wz-capi-coop = { path = "../wz-capi-coop", features = ["listen", "udp-listen"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros"] }
 # R2300 (open-debt item 631) — for `config_verdict_zenohd_interop`, which has to
 # hand a real zenohd a config FILE: zenoh dispatches its parser on the file

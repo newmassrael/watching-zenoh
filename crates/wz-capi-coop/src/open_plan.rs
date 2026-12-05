@@ -33,8 +33,9 @@ impl EngineBuild for CoopBuild {
         // A peer or a router listens and holds each endpoint it dials as a peer of its own.
         peer: cfg!(feature = "listen"),
         // The engine's scout is a window an ABI runs before the open (`scout`), not a
-        // session's own scouting for the nodes to connect to.
-        scout: false,
+        // session's own scouting for the nodes to connect to. A build that scouts as zenoh does
+        // (`scout-survey`) plans it, for its ABI to find a client's node with before the open.
+        scout: cfg!(feature = "scout-survey"),
         gossip: cfg!(feature = "gossip"),
         router_node: false,
         // The roles the document enables and the runtime limits the plan resolved become the
@@ -69,6 +70,9 @@ pub struct CoopChoices {
     pub initial_interest: bool,
     /// How the session reads which reply keys a query accepts ([`CoopConfig::reply_keys`]).
     pub reply_keys: ReplyKeyDialect,
+    /// Whether the session's own tokens answer its own liveliness gets
+    /// ([`CoopConfig::liveliness_to_self`]).
+    pub liveliness_to_self: Option<crate::LivelinessToSelf>,
     /// The program's word that a clock it moves has moved on ([`CoopConfig::clock_moves`]).
     pub clock_moves: Option<ClockMovesWord>,
 }
@@ -192,6 +196,7 @@ impl PlannedOpen {
             limits: plan.session_limits,
             initial_interest: choices.initial_interest,
             reply_keys: choices.reply_keys,
+            liveliness_to_self: choices.liveliness_to_self,
             namespace,
             #[cfg(feature = "gossip")]
             gossip: plan.gossip,
@@ -352,6 +357,10 @@ mod tests {
             idle_wait_ms: 7,
             initial_interest: true,
             reply_keys: ReplyKeyDialect::Zenoh,
+            #[cfg(feature = "liveliness-to-self")]
+            liveliness_to_self: Some(crate::LivelinessToSelf),
+            #[cfg(not(feature = "liveliness-to-self"))]
+            liveliness_to_self: None,
             clock_moves: None,
         }
     }
@@ -403,6 +412,11 @@ mod tests {
         assert!(config.listen.is_empty());
         assert_eq!(config.idle_wait_ms, 7, "the ABI's choice");
         assert!(config.initial_interest, "the ABI's choice");
+        assert_eq!(
+            config.liveliness_to_self,
+            choices().liveliness_to_self,
+            "the ABI's choice"
+        );
     }
 
     #[test]

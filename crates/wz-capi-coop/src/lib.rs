@@ -318,8 +318,8 @@ pub use engine::HistoryShareRefused;
 pub use engine::ProgramTaskRefused;
 pub use engine::{
     ClockMovesWord, ComposedLinks, CoopConfig, CoopDrive, CoopEngine, CoopLinks, DialSet,
-    EndpointAt, EndpointRefusal, EngineHold, GossipAsk, KeyWireFormRefused, NodeClockAsk,
-    OpenError, OpenKeyIds, OpenPersistence, OpenRetry, OpenUntil, PaceRule, Refusal,
+    EndpointAt, EndpointRefusal, EngineHold, GossipAsk, KeyWireFormRefused, LivelinessToSelf,
+    NodeClockAsk, OpenError, OpenKeyIds, OpenPersistence, OpenRetry, OpenUntil, PaceRule, Refusal,
     SessionCompression, SessionMaxLinks, SessionNamespace, SessionPubKey, SessionTransport,
     SessionUsrPwd, StepReport,
 };

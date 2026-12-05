@@ -519,7 +519,14 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "the simulated world; `transport-multilink` gates `SessionMaxLinks`, the count of links "
         "to one peer `CoopConfig::max_links` runs the multilink extension under (an empty enum of "
         "the same name without it), which the crate's own `tests::multilink_offer` runs between "
-        "two sessions of the simulated world",
+        "two sessions of the simulated world; `liveliness-to-self` gates `LivelinessToSelf`, a "
+        "session's own tokens answering its own liveliness get (an empty enum of the same name "
+        "without it, so `CoopConfig::liveliness_to_self` is named in either build), which the C "
+        "ABI crate's `liveliness-get` turns on and the crate's own `tests::snapshot` runs; "
+        "`scout-survey` gates `scout::survey`, zenoh's scout that asks again each window and "
+        "lends each Hello as it arrives, and `scout::AskSockets`, the interfaces, hop limit and "
+        "loopback its sockets are opened with, which the C ABI crate's `scout` runs `z_scout` "
+        "and a client's lookup on and `scout::tests` runs against a responder on loopback",
         frozenset(
             {
                 "advanced-cache",
@@ -532,6 +539,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "key-set-closed",
                 "link-peer",
                 "listen",
+                "liveliness-to-self",
                 "node-clock",
                 "open-plan",
                 "query",
@@ -543,6 +551,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "runtime-plan",
                 "scout",
                 "scout-datagram",
+                "scout-survey",
                 "shared-key-ids",
                 "time-base",
                 "tls-mbedtls",

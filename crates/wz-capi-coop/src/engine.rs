@@ -321,7 +321,7 @@ pub(crate) use registry::set_peer_bytes;
 use registry::FacePeerRows;
 #[cfg(all(feature = "group", wz_face_spans))]
 pub(crate) use registry::FACE_PEER_ROW_BYTES;
-#[cfg(feature = "local-queryable")]
+#[cfg(any(feature = "local-queryable", feature = "liveliness-to-self"))]
 use registry::LOCAL_FACE;
 // The face table's trait: how a dispatch, a get's legs and a link's tables reach each face's row.
 use registry::FaceSets;
@@ -647,6 +647,18 @@ pub struct CoopConfig<E = Vec<String>> {
     /// snapshots and its queryables' replies alike: the dialect of the API the session is opened
     /// through, which the ABI states and no configuration moves.
     pub reply_keys: ReplyKeyDialect,
+    /// Whether the session's own tokens answer its own liveliness gets: a snapshot holds a leg on
+    /// the session itself beside its legs to the peers, which hands it each token of the session's
+    /// that its key meets. Upstream zenoh's session answers them, its routing tables counting the
+    /// session's own face among those whose tokens answer
+    /// (`zenoh/src/net/routing/hat/broker/interests.rs` @
+    /// `we don't exclude inbound tokens from the src face as the API includes`); zenoh-pico's asks
+    /// its peers alone (`vendor/zenoh-pico/src/net/liveliness.c` @
+    /// `_Z_INTEREST_FLAG_RESTRICTED | _Z_INTEREST_FLAG_CURRENT);`). The ABI states it, as it states
+    /// the tokio engine's `SessionResources::liveliness_to_self`. `None` for a session that asks
+    /// its peers alone, and always in a build without `liveliness-to-self`, whose
+    /// [`LivelinessToSelf`] has no value, so the leg on the session is not in the text.
+    pub liveliness_to_self: Option<LivelinessToSelf>,
     /// The routing namespace of the session (zenoh's `namespace`), which each of its links
     /// carries from its making: what the session originates goes out under it and what a peer
     /// sends outside it is dropped, the keys the program reads and writes left bare, as
@@ -730,6 +742,7 @@ impl CoopConfig {
             limits,
             initial_interest,
             reply_keys,
+            liveliness_to_self,
             namespace,
             gossip,
             transport_mode,
@@ -764,6 +777,7 @@ impl CoopConfig {
             limits,
             initial_interest,
             reply_keys,
+            liveliness_to_self,
             namespace,
             gossip,
             transport_mode,
@@ -911,6 +925,19 @@ pub struct NodeClockAsk {
 #[cfg(not(feature = "node-clock"))]
 #[derive(Debug, Clone, Copy)]
 pub enum NodeClockAsk {}
+
+/// What [`CoopConfig::liveliness_to_self`] holds: the session's own tokens answer its own
+/// liveliness gets (`liveliness-to-self`).
+#[cfg(feature = "liveliness-to-self")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LivelinessToSelf;
+
+/// What [`CoopConfig::liveliness_to_self`] holds in a build without `liveliness-to-self`: the
+/// session's gets ask its peers alone, so the type has no value and the field is `None`, as
+/// [`GossipAsk`] is without `gossip`.
+#[cfg(not(feature = "liveliness-to-self"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LivelinessToSelf {}
 
 /// What [`CoopConfig::gossip`] holds: the policy the session gossips under (`gossip`).
 #[cfg(feature = "gossip")]
@@ -15440,6 +15467,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // `_Z_CLEAN_RETURN_IF_ERR(ret, _z_unregister_pending_query(zn, qid));`).
         #[cfg(feature = "local-queryable")]
         let mut own: Option<query::OwnFinalHold<'_, Abi>> = None;
+        // A snapshot's leg on the session's own tokens, held first where the ABI answers its own
+        // gets (`CoopConfig::liveliness_to_self`), its tokens handed once the links were asked.
+        #[cfg(feature = "liveliness-to-self")]
+        let mut own_tokens: Option<PendingGetHandle> = None;
         // Whether the get was refused whole under its first hold, before its callback was made or
         // any leg asked: the tables hold no more queries, or the session's own queryables no more
         // Finals.
@@ -15582,6 +15613,37 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             }
                         }
                     }
+                    LegHeld::Refused { table_full, row } => {
+                        unheld = unheld.saturating_add(usize::from(table_full));
+                        unbegun = Some(row);
+                        return;
+                    }
+                    // A row begun this hold takes its first leg: never refused here.
+                    LegHeld::Gone | LegHeld::Ended | LegHeld::NoRoom | LegHeld::PastGroups => {
+                        refused = true;
+                        return;
+                    }
+                }
+            }
+            // A snapshot of a session that answers itself holds its leg on the session's own tokens
+            // first, as a query holds its leg on the session's own queryables: never its last, it
+            // keeps the get standing until its tokens were handed, and a session with no room for
+            // the get refuses it before any is.
+            #[cfg(feature = "liveliness-to-self")]
+            if asked_for.opts.is_none() && core.engine.config.liveliness_to_self.is_some() {
+                let entry = LegEntry {
+                    face: LOCAL_FACE,
+                    rid: LegRid::Snapshot,
+                    owes: wz_session_core::get_legs::LegOwes::Final,
+                    last: false,
+                };
+                match self.hold_leg(
+                    Dispatch::over(&mut core.session),
+                    &mut core.engine.ledger,
+                    &mut ask,
+                    entry,
+                ) {
+                    LegHeld::Held { get, .. } => own_tokens = Some(get),
                     LegHeld::Refused { table_full, row } => {
                         unheld = unheld.saturating_add(usize::from(table_full));
                         unbegun = Some(row);
@@ -15889,6 +15951,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.hand_own_get(asked, get.as_ref());
             }
         }
+        // And the session's own tokens, which a snapshot alone asks, their leg held under the first
+        // hold: handed once the legs to the peers were asked, as upstream's tables route the
+        // snapshot's Interest to the peers before they answer it from the session's own tokens
+        // (`zenoh/src/net/routing/dispatcher/interests.rs` @
+        // `hats[region].send_current_tokens(`).
+        #[cfg(feature = "liveliness-to-self")]
+        if let Some(get) = own_tokens {
+            issued = issued.saturating_add(1);
+            self.hand_own_tokens(get, keyexpr, ended);
+        }
         drop(unbegun);
         let outcome = get_outcome(issued, unheld, unsent);
         // A get that reached nobody took no row: its callback, let go of with the issue, is told
@@ -15914,7 +15986,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// this hold stands; one begun in an earlier hold is looked at once, as a cancellation or a
     /// deadline may have ended it between the two.
     #[cfg(feature = "query")]
-    #[cfg_attr(any(feature = "group", feature = "local-queryable"), inline(never))]
+    #[cfg_attr(
+        any(
+            feature = "group",
+            feature = "local-queryable",
+            feature = "liveliness-to-self"
+        ),
+        inline(never)
+    )]
     fn hold_leg(
         &self,
         hand: Dispatch<'_, FaceRec<C, L, Abi>, Abi>,
@@ -16604,6 +16683,52 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "local-queryable")]
     fn end_own_call(&self, call: QueryableCall<Abi::Queryable>) {
         self.entity_call_ended(call.end());
+    }
+
+    /// Hand the snapshot `get` names each of the session's own tokens its key `keyexpr` meets, on
+    /// this thread, then end its leg on the session itself, the last leg ending the get, which
+    /// `ended` notes for the issue to hand out. Each token is handed as a history's is
+    /// ([`Self::tell_history`]): under the session's lock its key is copied into a buffer on this
+    /// stack and admitted to the snapshot's row, the lock is let go of, and the call is made. The
+    /// next is looked for above the id of the last, so a token declared or retracted meanwhile is
+    /// handed or passed over in its turn; a snapshot that ended meanwhile admits none, and a
+    /// session closed meanwhile hands no more, its close ending the get.
+    #[cfg(feature = "liveliness-to-self")]
+    fn hand_own_tokens(
+        &self,
+        get: PendingGetHandle,
+        keyexpr: &str,
+        ended: &core::cell::Cell<bool>,
+    ) {
+        let interest_id = u64::from(wz_session_core::session_tables::snapshot_interest_of(get));
+        // Written only as far as each key's bytes, as a history's buffer is.
+        let mut key = wz_session_core::bounded::PlacedText::<{ caps::MAX_KEYEXPR_BYTES }>::new();
+        let mut after = None;
+        loop {
+            let Some(mut held) = self.live() else {
+                return;
+            };
+            let Some((id, text)) =
+                registry::next_own_token(tables(&held.0.session.app), keyexpr, after)
+            else {
+                held.0.hand().end_own_tokens(get);
+                self.note_ended_gets(&held.0.session, ended);
+                return;
+            };
+            after = Some(id);
+            key.clear();
+            // A token's key is held to the same bound as the buffer: one past it is no token.
+            if key.push_str(text).is_err() {
+                continue;
+            }
+            let reply =
+                wz_session_core::declare::liveliness_get::token_reply(interest_id, key.as_str());
+            let call = held.0.hand().admit_own_token(get, &reply);
+            drop(held);
+            if let Some(call) = call {
+                self.make_get_call(call, &reply);
+            }
+        }
     }
 
     /// Whether write filter `id` holds what it filters back: a filter is created suppressing,

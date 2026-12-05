@@ -13,14 +13,28 @@
 //! thread, which is what a C program that calls `z_scout` expects, and what zenoh-pico's own scout
 //! does. It needs no `std`: a host library built without it scouts as the one with it does.
 
+#[cfg(feature = "scout-survey")]
+use alloc::vec::Vec;
+#[cfg(feature = "scout-survey")]
+use core::cell::Cell;
 use core::ffi::c_int;
+#[cfg(feature = "scout-survey")]
+use core::net::{IpAddr, Ipv4Addr};
 
 use wz_capi_port::ScoutAsk;
 use wz_runtime_coop::ClockSource;
 use wz_runtime_posix::group::MulticastSocket;
 use wz_runtime_posix::scouting::{ReadableAmong, ScoutMembers};
+#[cfg(feature = "scout-survey")]
+use wz_session_core::policy::MulticastLoopback;
+#[cfg(feature = "scout-survey")]
+use wz_session_core::scouting_host::hello_list::HelloList;
 use wz_session_core::scouting_host::hello_table::{HelloTable, TableHello};
+#[cfg(feature = "scout-survey")]
+use wz_session_core::scouting_host::window::HelloRecord;
 use wz_session_core::scouting_host::window::{ScoutIo, ScoutWindow};
+#[cfg(feature = "scout-survey")]
+use wz_session_core::scouting_host::{SCOUT_INITIAL_PERIOD_MS, SCOUT_MAX_PERIOD_MS};
 
 pub use wz_session_core::scouting_host::{
     parse_multicast_locator, ScoutParams, ScoutedHello, MULTICAST_LOCATOR_DEFAULT,
@@ -108,15 +122,7 @@ pub fn scout_window<S: MulticastSocket + ReadableAmong, C: ClockSource>(
     buffer: &mut [u8],
 ) {
     table.clear();
-    // The window asks by the first IPv4 address of every interface that is up and can carry
-    // multicast, walked where the host holds its list; a list that cannot be read is a window
-    // asked by no interface.
-    let members = wz_runtime_posix::interfaces::walk_multicast_interface_addresses(|locals| {
-        ScoutMembers::<S>::open(ask.group, ask.port, locals, ask.on_group)
-    })
-    .unwrap_or_else(|| {
-        ScoutMembers::<S>::open(ask.group, ask.port, core::iter::empty(), ask.on_group)
-    });
+    let members = members_of::<S>(&ask);
     let params = ScoutParams {
         what: ask.what,
         zid: ask.zid,
@@ -131,6 +137,286 @@ pub fn scout_window<S: MulticastSocket + ReadableAmong, C: ClockSource>(
     let mut window = ScoutWindow::new(params);
     window.read_verdicts(ask.rx_verdicts);
     window.run(&mut HostIo { members, clock }, table, buffer);
+}
+
+/// The sockets a window of `ask` reads: one asking by the first IPv4 address of every interface
+/// that is up and can carry multicast, walked where the host holds its list; a list that cannot be
+/// read is a window asked by no interface.
+#[inline(always)]
+fn members_of<S: MulticastSocket + ReadableAmong>(ask: &ScoutAsk) -> ScoutMembers<S> {
+    wz_runtime_posix::interfaces::walk_multicast_interface_addresses(|locals| {
+        ScoutMembers::<S>::open(ask.group, ask.port, locals, ask.on_group)
+    })
+    .unwrap_or_else(|| {
+        ScoutMembers::<S>::open(ask.group, ask.port, core::iter::empty(), ask.on_group)
+    })
+}
+
+/// Scout `ask.group:ask.port` over the host's sockets `S` for `ask.budget_ms`, as zenoh's scout
+/// does and zenoh-pico's does not: a Scout at the start of each window, the first window
+/// [`SCOUT_INITIAL_PERIOD_MS`] and each next one twice the last up to [`SCOUT_MAX_PERIOD_MS`]
+/// (`zenoh/src/net/runtime/orchestrator.rs` @ `if delay * SCOUT_PERIOD_INCREASE_FACTOR <= SCOUT_MAX_PERIOD {`),
+/// and every Hello of a role `ask.what` names lent to `on_hello` as the window takes it
+/// (`zenoh/src/net/runtime/orchestrator.rs` @ `if matcher.matches(hello.whatami) {`), a node that
+/// answers several Scouts once for each. Each datagram is read into `buffer`.
+///
+/// `on_hello` answers whether the survey goes on: `false` ends it at once, as zenoh's scout ends
+/// when its callback breaks the loop (a client's lookup, once it has opened a session to the node
+/// that answered). Otherwise it returns once the budget has passed and not before, as zenoh-c's
+/// `z_scout` sleeps its timeout whatever its scout finds: a host with no socket, or whose sockets
+/// are lost, finds nobody for the rest of it.
+///
+/// The Scout leaves by the interfaces and with the hop limit and loopback `sockets` states.
+#[cfg(feature = "scout-survey")]
+pub fn survey<S: MulticastSocket + ReadableAmong, C: ClockSource>(
+    clock: &C,
+    ask: ScoutAsk,
+    sockets: AskSockets<'_>,
+    buffer: &mut [u8],
+    on_hello: impl FnMut(&ScoutedHello) -> bool,
+) {
+    let members = survey_members::<S>(&ask, &sockets);
+    survey_over(&mut HostIo { members, clock }, ask, buffer, on_hello);
+}
+
+/// What a survey's ask sockets are opened with beyond its ask, as zenoh's scout reads them from
+/// its config (`zenoh/src/api/scouting.rs` @ `Runtime::bind_ucast_port(iface, multicast_ttl).ok()`).
+#[cfg(feature = "scout-survey")]
+#[derive(Clone, Copy, Debug)]
+pub struct AskSockets<'a> {
+    /// `scouting/multicast/interface`: the interfaces the Scout leaves by, each an address or an
+    /// interface's name, comma-separated; `None` for upstream's `auto`, every interface that is
+    /// up and can carry multicast.
+    pub interface: Option<&'a str>,
+    /// `scouting/multicast/ttl`: the Scout's hop limit, `None` for the system's.
+    pub ttl: Option<u32>,
+    /// Whether the Scout is looped back to this host's own sockets: the session's
+    /// `multicast-loopback` policy.
+    pub loopback: MulticastLoopback,
+}
+
+/// The sockets a survey of `ask` reads: one asking by each address [`ask_locals`] gives, each set
+/// as `sockets` states, and one it will not take left out.
+#[cfg(feature = "scout-survey")]
+fn survey_members<S: MulticastSocket + ReadableAmong>(
+    ask: &ScoutAsk,
+    sockets: &AskSockets<'_>,
+) -> ScoutMembers<S> {
+    let walked = match sockets.interface {
+        Some(text) => Some(named_ipv4(text)),
+        None => wz_runtime_posix::interfaces::walk_multicast_interface_addresses(|locals| {
+            locals.collect::<Vec<_>>()
+        }),
+    };
+    let mut members = ScoutMembers::<S>::open(
+        ask.group,
+        ask.port,
+        ask_locals(walked, ask.wildcard),
+        ask.on_group,
+    );
+    members.keep_askers(|socket| takes_options(socket, sockets));
+    members
+}
+
+/// The addresses a survey asks by: those `walked` found; where it found none, the family's
+/// wildcard, whose egress the system picks, when the walk could not be made at all or
+/// `wildcard` (the session's `scout-wildcard-ask` policy), as zenoh's scout asks on `[::]`
+/// (`zenoh/src/net/runtime/orchestrator.rs` @ `vec![Ipv6Addr::UNSPECIFIED.into()]`); else none,
+/// as zenoh-pico's scout finds nobody with no interface.
+#[cfg(feature = "scout-survey")]
+fn ask_locals(walked: Option<Vec<Ipv4Addr>>, wildcard: bool) -> Vec<Ipv4Addr> {
+    match walked {
+        Some(locals) if !locals.is_empty() || !wildcard => locals,
+        _ => vec![Ipv4Addr::UNSPECIFIED],
+    }
+}
+
+/// The IPv4 addresses `text` (`scouting/multicast/interface`) names, each comma-separated item
+/// an address or an interface's name, as zenoh reads the key
+/// (`zenoh/src/net/runtime/orchestrator.rs` @ `.filter_map(|name| match name.trim().parse::<IpAddr>() {`):
+/// a name stands for its interface's first IPv4 address. A name the host does not know names
+/// none, as zenoh's names none; so does an IPv6 address, which a survey's IPv4 ask sockets cannot
+/// leave by.
+#[cfg(feature = "scout-survey")]
+fn named_ipv4(text: &str) -> Vec<Ipv4Addr> {
+    text.split(',')
+        .map(str::trim)
+        .filter_map(|name| match name.parse::<IpAddr>() {
+            Ok(IpAddr::V4(address)) => Some(address),
+            Ok(IpAddr::V6(_)) => None,
+            Err(_) => first_ipv4_of(name),
+        })
+        .collect()
+}
+
+/// The first IPv4 address of the interface named `name`, read from the host's list now.
+#[cfg(all(feature = "scout-survey", unix))]
+fn first_ipv4_of(name: &str) -> Option<Ipv4Addr> {
+    let mut out = [IpAddr::V4(Ipv4Addr::UNSPECIFIED)];
+    let kept = wz_runtime_posix::interfaces::unicast_addresses_of_interface(
+        name,
+        &IpAddr::is_ipv4,
+        &mut out,
+    )
+    .ok()?;
+    match out.get(..kept.len)?.first()? {
+        IpAddr::V4(address) => Some(*address),
+        IpAddr::V6(_) => None,
+    }
+}
+
+/// Windows reads no interface's addresses by its name here: a name names none, and its address
+/// names it.
+#[cfg(all(feature = "scout-survey", windows))]
+fn first_ipv4_of(_name: &str) -> Option<Ipv4Addr> {
+    None
+}
+
+/// Whether `socket` took the hop limit and the loopback `sockets` states.
+#[cfg(feature = "scout-survey")]
+fn takes_options<S: MulticastSocket>(socket: &S, sockets: &AskSockets<'_>) -> bool {
+    let hops = sockets.ttl.is_none_or(|ttl| {
+        u8::try_from(ttl).is_ok_and(|hops| socket.set_multicast_hops(hops).is_ok())
+    });
+    let looped = match sockets.loopback {
+        MulticastLoopback::OsDefault => true,
+        MulticastLoopback::On => socket.set_multicast_loopback(true).is_ok(),
+        MulticastLoopback::Off => socket.set_multicast_loopback(false).is_ok(),
+    };
+    hops && looped
+}
+
+/// [`survey`] over `io`, its sockets and its clock.
+#[cfg(feature = "scout-survey")]
+fn survey_over(
+    io: &mut dyn ScoutIo,
+    ask: ScoutAsk,
+    buffer: &mut [u8],
+    mut on_hello: impl FnMut(&ScoutedHello) -> bool,
+) {
+    // Read rounded up, as a window reads its start, so the budget is the least time it runs.
+    let deadline_ms = io.now_us().div_ceil(1000).saturating_add(ask.budget_ms);
+    let declined = Cell::new(false);
+    let mut period_ms = SCOUT_INITIAL_PERIOD_MS;
+    loop {
+        let now_ms = io.now_us() / 1000;
+        let left_ms = deadline_ms.saturating_sub(now_ms);
+        if left_ms == 0 {
+            return;
+        }
+        let window_ms = period_ms.min(left_ms);
+        if !io.gone() {
+            let mut window = ScoutWindow::new(ScoutParams {
+                what: ask.what,
+                zid: ask.zid,
+                timeout_ms: window_ms,
+                exit_on_first: false,
+            });
+            window.read_verdicts(ask.rx_verdicts);
+            let mut record = Handing::new(&ask, &mut on_hello, &declined);
+            let mut until = UntilDeclined {
+                io: &mut *io,
+                declined: &declined,
+            };
+            window.run(&mut until, &mut record, buffer);
+            if declined.get() {
+                return;
+            }
+        }
+        // A window ends early only when its Scout could not be sent or its sockets are gone; the
+        // next Scout still waits for the end of its period, as zenoh's does after a failed send.
+        sleep_until(&*io, now_ms.saturating_add(window_ms));
+        period_ms = period_ms.saturating_mul(2).min(SCOUT_MAX_PERIOD_MS);
+    }
+}
+
+/// Sleep the calling thread until `io`'s clock reads `until_ms`.
+#[cfg(feature = "scout-survey")]
+fn sleep_until(io: &dyn ScoutIo, until_ms: u64) {
+    loop {
+        let now_ms = io.now_us() / 1000;
+        if now_ms >= until_ms {
+            return;
+        }
+        std::thread::sleep(core::time::Duration::from_millis(until_ms - now_ms));
+    }
+}
+
+/// A survey's sockets as one window reads them, gone once the survey's hand-off has declined, so
+/// the window ends after the round of reads it declined in.
+#[cfg(feature = "scout-survey")]
+struct UntilDeclined<'i> {
+    io: &'i mut dyn ScoutIo,
+    declined: &'i Cell<bool>,
+}
+
+#[cfg(feature = "scout-survey")]
+impl ScoutIo for UntilDeclined<'_> {
+    fn send(&mut self, scout: &[u8]) -> bool {
+        self.io.send(scout)
+    }
+
+    fn drain(&mut self, buffer: &mut [u8], on_datagram: &mut dyn FnMut(&[u8])) -> bool {
+        self.io.drain(buffer, on_datagram)
+    }
+
+    fn gone(&self) -> bool {
+        self.declined.get() || self.io.gone()
+    }
+
+    fn wait(&mut self, ms: u32) {
+        self.io.wait(ms);
+    }
+
+    fn now_us(&self) -> u64 {
+        self.io.now_us()
+    }
+}
+
+/// The record of one window of a [`survey`]: every Hello the window takes, the ones of a role
+/// asked for lent on as the window takes each, until the hand-off declines.
+#[cfg(feature = "scout-survey")]
+struct Handing<'f, F> {
+    hellos: HelloList,
+    what: u8,
+    handed: usize,
+    on_hello: &'f mut F,
+    declined: &'f Cell<bool>,
+}
+
+#[cfg(feature = "scout-survey")]
+impl<'f, F: FnMut(&ScoutedHello) -> bool> Handing<'f, F> {
+    fn new(ask: &ScoutAsk, on_hello: &'f mut F, declined: &'f Cell<bool>) -> Self {
+        let mut hellos = HelloList::new();
+        hellos.read_chains_by(ask.chains, ask.chain_rules);
+        Self {
+            hellos,
+            what: ask.what,
+            handed: 0,
+            on_hello,
+            declined,
+        }
+    }
+}
+
+#[cfg(feature = "scout-survey")]
+impl<F: FnMut(&ScoutedHello) -> bool> HelloRecord for Handing<'_, F> {
+    fn stage(&mut self, bytes: &[u8], exit_on_first: bool) -> bool {
+        self.hellos.stage(bytes, exit_on_first)
+    }
+
+    fn commit(&mut self) {
+        self.hellos.commit();
+        for hello in self.hellos.hellos().iter().skip(self.handed) {
+            self.handed += 1;
+            let asked = hello
+                .whatami
+                .is_some_and(|role| self.what & role.to_api() != 0);
+            if asked && !self.declined.get() && !(self.on_hello)(hello) {
+                self.declined.set(true);
+            }
+        }
+    }
 }
 
 // The tests run responders on threads of `std`.

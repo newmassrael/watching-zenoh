@@ -14,11 +14,15 @@ use wz_capi_coop::arena::ArenaRefused;
 use wz_capi_coop::open_plan::{CoopBuild, CoopChoices, PlanNotOpened, PlannedOpen};
 use wz_capi_coop::{ComposedLinks, CoopDrive, CoopEngine, OpenError};
 use wz_capi_port::SessionEngine;
-use wz_open_plan::open_plan::OpenRefusal;
+use wz_open_plan::open_plan::{OpenPlan, OpenRefusal};
+#[cfg(feature = "scout")]
+use wz_open_plan::scouting_plan::ScoutingPlan;
 use wz_open_plan::session_defaults::SessionDefaults;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::reply_acceptance::ReplyKeyDialect;
 use wz_session_core::session_init_params::TxQueueConf;
+#[cfg(feature = "scout")]
+use wz_session_core::WhatAmI;
 
 use super::{plan_of, refusal_code, take_config};
 use crate::abi::{z_moved_config_t, z_owned_session_t, Handle};
@@ -26,15 +30,28 @@ use crate::config::ConfigState;
 use crate::result::{ZResult, Z_EINVAL, Z_ENETWORK, Z_OK};
 
 /// What the host gives the engine: its sockets as the session's links, the clock that times them
-/// and the random source a zid is minted from. `tcp/` links: the doors that would carry another
-/// link are the tokio engine's until they move onto the port.
+/// and the random source a zid is minted from. `tcp/` links, and `udp/` ones to dial where the
+/// build dials them (`link-udp`): the doors that would carry another link are the tokio engine's
+/// until they move onto the port.
 #[cfg(not(windows))]
 mod host {
     use wz_capi_coop::ComposedLinks;
 
+    /// The host's sockets as the engine makes its links of them: without its datagram links in a
+    /// build that dials no `udp/`, which refuses such an endpoint by its scheme.
+    #[cfg(feature = "link-udp")]
+    type Made = wz_runtime_posix::links::PosixLinks;
+    #[cfg(not(feature = "link-udp"))]
     type Made = wz_runtime_posix::links::PosixStreamLinks;
     pub(super) type Clock = wz_runtime_posix::PosixClock;
     pub(super) type Entropy = wz_runtime_posix::PosixEntropy;
+    /// The host's datagram socket a scout asks and listens on.
+    #[cfg(feature = "scout")]
+    pub(super) type Multicast = wz_runtime_posix::net::PosixUdpSocket;
+    /// [`Made`], counted as the engine's sessions count the parts of a link.
+    #[cfg(feature = "link-udp")]
+    pub(super) type Counted = wz_runtime_posix::links::PosixLinks<wz_capi_coop::LinkCount>;
+    #[cfg(not(feature = "link-udp"))]
     pub(super) type Counted = wz_runtime_posix::links::PosixStreamLinks<wz_capi_coop::LinkCount>;
 
     /// Links bound on every IPv4 interface of the host; a dial to an IPv6 locator binds the
@@ -63,9 +80,21 @@ mod host {
 mod host {
     use wz_capi_coop::ComposedLinks;
 
+    /// See the POSIX host's.
+    #[cfg(feature = "link-udp")]
+    type Made = wz_runtime_posix::windows::links::WindowsLinks;
+    #[cfg(not(feature = "link-udp"))]
     type Made = wz_runtime_posix::windows::links::WindowsStreamLinks;
     pub(super) type Clock = wz_runtime_posix::windows::WindowsClock;
     pub(super) type Entropy = wz_runtime_posix::windows::WindowsEntropy;
+    /// See the POSIX host's.
+    #[cfg(feature = "scout")]
+    pub(super) type Multicast = wz_runtime_posix::windows::net::WindowsUdpSocket;
+    /// See the POSIX host's.
+    #[cfg(feature = "link-udp")]
+    pub(super) type Counted =
+        wz_runtime_posix::windows::links::WindowsLinks<wz_capi_coop::LinkCount>;
+    #[cfg(not(feature = "link-udp"))]
     pub(super) type Counted =
         wz_runtime_posix::windows::links::WindowsStreamLinks<wz_capi_coop::LinkCount>;
 
@@ -268,6 +297,96 @@ pub(super) unsafe fn open(this_: *mut z_owned_session_t, config: *mut z_moved_co
     }
 }
 
+/// What a client's lookup scouts with: the plan's scouting, for a client that has no endpoint to
+/// dial and looks for a node, as zenoh's client does (`zenoh/src/net/runtime/orchestrator.rs` @
+/// `if listen || peers.is_empty() {`); `None` for every other open, which dials what it states.
+#[cfg(feature = "scout")]
+fn lookup_of(plan: &OpenPlan) -> Option<ScoutingPlan> {
+    plan.scouting.clone().filter(|scouting| {
+        plan.role == WhatAmI::Client && plan.connect.is_empty() && scouting.scouts()
+    })
+}
+
+/// A client's lookup: scouting for the first node it can open a session to.
+#[cfg(feature = "scout")]
+mod lookup {
+    use wz_capi_port::ScoutAsk;
+    use wz_open_plan::scouting_plan::ScoutingPlan;
+    use wz_session_core::policy::SessionPolicy;
+    use wz_session_core::scouting_host::ScoutedHello;
+
+    use super::{open_planned, plan_of, CoopBuild, NotOpened, SessionHandle};
+    use crate::config::ConfigState;
+
+    /// Scout as `scouting` says, under `policy`, and open a session to the first node that
+    /// answers and can be opened to, through the first of its locators that reaches it, as
+    /// zenoh's `connect_first` does (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `if self.connect(&hello.zid, &hello.locators).await {`); a node none of whose locators
+    /// opens, or that turns out to be another node than the one that answered, is passed over and
+    /// the lookup goes on. A lookup that outlives `scouting/timeout` fails the open, as zenoh's
+    /// does, as a session that could not be established.
+    pub(super) fn open_first(
+        cfg: &ConfigState,
+        scouting: &ScoutingPlan,
+        policy: &SessionPolicy,
+    ) -> Result<SessionHandle, NotOpened> {
+        let ask = ScoutAsk::under(
+            (scouting.group, scouting.port),
+            scouting.what(),
+            None,
+            u64::try_from(scouting.timeout.as_millis()).unwrap_or(u64::MAX),
+            policy,
+        );
+        let mut opened = None;
+        super::survey(ask, crate::scout::sockets_of(scouting, policy), |hello| {
+            opened = open_to(cfg, hello);
+            opened.is_none()
+        });
+        opened.ok_or(NotOpened::NoneFound)
+    }
+
+    /// The session `cfg` states, opened to the node `hello` names over its locators, or `None`
+    /// when none reaches it.
+    pub(super) fn open_to(cfg: &ConfigState, hello: &ScoutedHello) -> Option<SessionHandle> {
+        if hello.locators.is_empty() {
+            return None;
+        }
+        let mut plan = plan_of::<CoopBuild>(cfg).ok()?;
+        plan.connect = hello.locators.clone();
+        let session = open_planned(plan).ok()?;
+        // zenoh opens to a scouted node expecting its zid, and closes a link another node
+        // answers (`open_transport_unicast_with_zid`); this session closes as it is dropped.
+        session
+            .peer_identities()
+            .iter()
+            .any(|(zid, _)| zid.as_slice() == hello.zid.as_slice())
+            .then_some(session)
+    }
+}
+
+/// The bytes a scout reads each datagram into: the most one UDP datagram carries.
+#[cfg(feature = "scout")]
+const SCOUT_DATAGRAM_BYTES: usize = 65_535;
+
+/// Scout as `ask` says over the host's sockets and clock, lending each Hello to `each` until it
+/// declines or the budget passes: zenoh's scout (`wz_capi_coop::scout::survey`), which
+/// `z_scout` and a client's lookup both run.
+#[cfg(feature = "scout")]
+pub(crate) fn survey(
+    ask: wz_capi_port::ScoutAsk,
+    sockets: wz_capi_coop::scout::AskSockets<'_>,
+    each: impl FnMut(&wz_session_core::scouting_host::ScoutedHello) -> bool,
+) {
+    let mut buffer = vec![0u8; SCOUT_DATAGRAM_BYTES];
+    wz_capi_coop::scout::survey::<host::Multicast, _>(
+        &host::clock(),
+        ask,
+        sockets,
+        &mut buffer,
+        each,
+    );
+}
+
 /// Why the open of a config made no session.
 #[derive(Debug)]
 enum NotOpened {
@@ -279,6 +398,9 @@ enum NotOpened {
     Engine(OpenError),
     /// The session's read task did not start.
     ReadTask,
+    /// A client's lookup found no node it could open a session to within `scouting/timeout`.
+    #[cfg(feature = "scout")]
+    NoneFound,
 }
 
 impl NotOpened {
@@ -308,6 +430,8 @@ impl NotOpened {
                 | OpenError::HeapRefused,
             )
             | Self::ReadTask => Z_ENETWORK,
+            #[cfg(feature = "scout")]
+            Self::NoneFound => Z_ENETWORK,
             Self::Engine(OpenError::Arena(ArenaRefused::Limit { .. })) => Z_EINVAL,
             Self::Engine(OpenError::Arena(_)) => Z_ENETWORK,
             Self::Engine(_) => Z_EINVAL,
@@ -316,15 +440,45 @@ impl NotOpened {
 }
 
 /// Open the session `cfg` states: everything the document decides, and every refusal, before
-/// anything is bound or dialled.
+/// anything is bound or dialled. A client with no endpoint to dial that scouts opens to the first
+/// node it finds (`scout`).
 fn open_config(cfg: Box<ConfigState>) -> Result<SessionHandle, NotOpened> {
     let plan = plan_of::<CoopBuild>(&cfg).map_err(NotOpened::Read)?;
-    // The time base the config names, which the session's clock reads and its reads wait on the
-    // word of; the session holds it through that word, so the config's hold goes with the config.
-    #[cfg(feature = "time-base")]
-    let time_base = cfg.time_base.clone();
-    drop(cfg);
     plan.admit_process_limits().map_err(NotOpened::Read)?;
+    #[cfg(feature = "scout")]
+    if let Some(scouting) = lookup_of(&plan) {
+        return lookup::open_first(&cfg, &scouting, &plan.session_policy);
+    }
+    let keeps = ConfigKeeps::of(&cfg);
+    drop(cfg);
+    open_planned(plan, keeps)
+}
+
+/// What an open reads off its config beside the plan: the time base the config names, which the
+/// session's clock reads and its reads wait on the word of. The session holds it through that
+/// word, so the config's own hold goes with the config.
+struct ConfigKeeps {
+    #[cfg(feature = "time-base")]
+    time_base: Option<wz_node_time::time_base::TimeBaseHold>,
+}
+
+impl ConfigKeeps {
+    fn of(cfg: &ConfigState) -> Self {
+        #[cfg(not(feature = "time-base"))]
+        let _ = cfg;
+        Self {
+            #[cfg(feature = "time-base")]
+            time_base: cfg.time_base.clone(),
+        }
+    }
+}
+
+/// Open the session `plan` states over the host, with what `keeps` kept of its config.
+fn open_planned(plan: OpenPlan, keeps: ConfigKeeps) -> Result<SessionHandle, NotOpened> {
+    let ConfigKeeps {
+        #[cfg(feature = "time-base")]
+        time_base,
+    } = keeps;
     // The program's word that its time moved on, which ends a read's wait beside the session's
     // links; none for a session on the host's clock, which moves by itself. Its room is set aside
     // here, so a heap that refuses it refuses the open.
@@ -341,6 +495,12 @@ fn open_config(cfg: Box<ConfigState>) -> Result<SessionHandle, NotOpened> {
         // zenoh-c's peer ends what it sends a new peer with the initial interest's Final.
         initial_interest: true,
         reply_keys: ReplyKeyDialect::Zenoh,
+        // zenoh's session answers its own liveliness gets with its own tokens, as the tokio
+        // engine's open states it; a build without the get has no snapshot to answer.
+        #[cfg(feature = "liveliness-get")]
+        liveliness_to_self: Some(wz_capi_coop::LivelinessToSelf),
+        #[cfg(not(feature = "liveliness-get"))]
+        liveliness_to_self: None,
         clock_moves,
     };
     let PlannedOpen {
@@ -485,6 +645,120 @@ mod tests {
             "{nothing:?}"
         );
         assert_eq!(nothing.map(|refused| refused.code()), Some(Z_ENETWORK));
+    }
+
+    /// Only a client with no endpoint to dial looks for a node, and only where it scouts: one that
+    /// states an endpoint dials it, a peer listens, and a client whose scouting is off has nothing
+    /// to dial. Turned red by a lookup run for an open that states where to go.
+    #[cfg(feature = "scout")]
+    #[test]
+    fn only_a_client_with_nothing_to_dial_looks_for_a_node() {
+        let planned = |entries: &[(&str, &str)]| {
+            plan_of::<CoopBuild>(&stating(entries)).expect("the document plans")
+        };
+        assert!(lookup_of(&planned(&[("mode", "\"client\"")])).is_some());
+        assert!(lookup_of(&planned(&[
+            ("mode", "\"client\""),
+            ("connect/endpoints", "[\"tcp/127.0.0.1:7447\"]"),
+        ]))
+        .is_none());
+        assert!(lookup_of(&planned(&[
+            ("mode", "\"peer\""),
+            ("listen/endpoints", "[\"tcp/127.0.0.1:0\"]"),
+        ]))
+        .is_none());
+        assert!(plan_of::<CoopBuild>(&stating(&[
+            ("mode", "\"client\""),
+            ("scouting/multicast/enabled", "false"),
+        ]))
+        .is_err());
+    }
+
+    /// A client's lookup opens to the node that answered only through a locator that reaches that
+    /// node: a Hello naming the node at the locator opens a session to it, one naming another
+    /// node is passed over and the session it opened closed, and one with no locator opens
+    /// nothing. Turned red by a lookup that opened to whoever answered at the locator.
+    #[cfg(feature = "scout")]
+    #[test]
+    fn a_lookup_opens_to_the_node_that_answered_and_to_no_other() {
+        use wz_session_core::scouting_host::ScoutedHello;
+        use wz_session_core::session_zid::SessionZid;
+
+        let endpoint = format!(
+            "tcp/127.0.0.1:{}",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        let listed = format!("[\"{endpoint}\"]");
+        // SAFETY: the session is a local of the test's, dropped by move.
+        let (code, mut peer) = unsafe {
+            open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", listed.clone()),
+            ])
+        };
+        assert_eq!(code, Z_OK, "the peer listens");
+        // The peer's zid as a session that reaches it reads it, the form a Hello names it in.
+        let zid = open_config(stating(&[
+            ("mode", "\"client\""),
+            ("connect/endpoints", listed.as_str()),
+        ]))
+        .expect("CONTROL: a client reaches the peer at its endpoint")
+        .peer_identities()
+        .first()
+        .expect("one peer")
+        .0
+        .clone();
+        let mut other = zid.clone();
+        if let Some(last) = other.last_mut() {
+            *last ^= 0x01;
+        }
+        let hello = |zid: &[u8], locators: Vec<String>| ScoutedHello {
+            version: 0x09,
+            whatami: None,
+            zid: SessionZid::new(zid).expect("a zid"),
+            locators,
+        };
+        let cfg = stating(&[("mode", "\"client\"")]);
+        assert!(
+            lookup::open_to(&cfg, &hello(&other, vec![endpoint.clone()])).is_none(),
+            "another node answers at the locator"
+        );
+        assert!(
+            lookup::open_to(&cfg, &hello(&zid, Vec::new())).is_none(),
+            "no locator to open to"
+        );
+        let found = lookup::open_to(&cfg, &hello(&zid, vec![endpoint]))
+            .expect("the node that answered is opened to");
+        assert_eq!(found.peer_identities().len(), 1);
+        drop(found);
+        // SAFETY: the session is the test's own, dropped once.
+        unsafe {
+            z_session_drop(
+                (&mut peer as *mut z_owned_session_t).cast::<crate::abi::z_moved_session_t>(),
+            )
+        };
+    }
+
+    /// A client's lookup that finds nobody within `scouting/timeout` fails its open as a session
+    /// that could not be established, once the timeout has passed. Turned red by a lookup that
+    /// gave up early or opened a session to nothing.
+    #[cfg(feature = "scout")]
+    #[test]
+    fn a_lookup_that_finds_nobody_fails_the_open_after_the_timeout() {
+        let started = std::time::Instant::now();
+        let refused = open_config(stating(&[
+            ("mode", "\"client\""),
+            ("scouting/multicast/address", "\"239.255.77.32:7532\""),
+            ("scouting/timeout", "200"),
+        ]))
+        .err();
+        let took = started.elapsed();
+        assert!(matches!(refused, Some(NotOpened::NoneFound)), "{refused:?}");
+        assert_eq!(refused.map(|refused| refused.code()), Some(Z_ENETWORK));
+        assert!(
+            took >= std::time::Duration::from_millis(199),
+            "gave up after {took:?}"
+        );
     }
 
     /// Through the door: a refused open leaves the slot a gravestone, which reads as closed and
@@ -1248,6 +1522,90 @@ mod tests {
                 );
             }
             z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
+    /// A client of the cooperative engine dials a `udp/` endpoint where the build dials them
+    /// (`link-udp`), and a put it makes over that link reaches the subscriber of the peer that
+    /// listens there whole. Turned red by host links without their datagram links, which refuse
+    /// the endpoint by its scheme.
+    #[cfg(feature = "link-udp")]
+    #[test]
+    fn a_client_reaches_a_peer_over_udp() {
+        use crate::abi::{
+            z_moved_bytes_t, z_moved_session_t, z_moved_subscriber_t, z_view_keyexpr_t,
+        };
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+
+        let endpoint = format!(
+            "[\"udp/127.0.0.1:{}\"]",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        let heard: &'static Heard = Box::leak(Box::default());
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint.clone()),
+            ]);
+            assert_eq!(code, Z_OK, "the peer listens on udp/");
+            let (code, mut client) = open_stating(&[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint),
+            ]);
+            assert_eq!(code, Z_OK, "the client reaches the peer over udp/");
+
+            let key = CString::new("wz/coop/udp").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let ke = z_view_keyexpr_loan(&view);
+            let mut at_peer = subscribe(&peer, ke, heard);
+            assert!(
+                send_until_heard(heard, || {
+                    let mut payload = payload_of(7);
+                    crate::put::z_put(
+                        z_session_loan(&client),
+                        ke,
+                        (&mut payload as *mut crate::abi::z_owned_bytes_t)
+                            .cast::<z_moved_bytes_t>(),
+                        std::ptr::null_mut(),
+                    )
+                }),
+                "the client's put reached the peer's subscriber"
+            );
+            assert_eq!(heard.bytes.load(std::sync::atomic::Ordering::SeqCst), 7);
+            assert_eq!(
+                crate::sub::z_undeclare_subscriber(
+                    (&mut at_peer as *mut crate::abi::z_owned_subscriber_t)
+                        .cast::<z_moved_subscriber_t>()
+                ),
+                Z_OK
+            );
+            z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
+    /// A build that dials no `udp/` (`link-udp` off) refuses a client's `udp/` endpoint at its
+    /// open, as a scheme its links do not carry. The CONTROL is the build with it, which reaches a
+    /// peer there (`a_client_reaches_a_peer_over_udp`).
+    #[cfg(not(feature = "link-udp"))]
+    #[test]
+    fn a_build_without_udp_refuses_a_udp_endpoint() {
+        let endpoint = format!(
+            "[\"udp/127.0.0.1:{}\"]",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        // SAFETY: the session is a local of the test's, dropped by move.
+        unsafe {
+            let (code, mut client) = open_stating(&[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint),
+            ]);
+            assert_ne!(code, Z_OK, "the udp/ endpoint is refused");
+            z_session_drop(
+                (&mut client as *mut z_owned_session_t).cast::<crate::abi::z_moved_session_t>(),
+            );
         }
     }
 
@@ -2140,6 +2498,99 @@ mod tests {
             }
             assert_eq!(asked.ended.load(SeqCst), 1, "the get ended once");
             z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
+    /// A session's liveliness get is answered with the session's own tokens on its key though no
+    /// peer is linked, as zenoh's session answers it: one reply for the token on the key and none
+    /// for the token off it, and none once that token was undeclared, the get ending once each
+    /// time. Turned red by an open that states the cooperative engine's `liveliness_to_self` off,
+    /// or a snapshot that asks the session's peers alone.
+    #[cfg(feature = "liveliness-get")]
+    #[test]
+    fn a_sessions_liveliness_get_finds_its_own_token_until_it_goes() {
+        use crate::abi::{
+            z_moved_liveliness_token_t, z_moved_session_t, z_owned_liveliness_token_t,
+            z_view_keyexpr_t,
+        };
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use crate::liveliness::{z_liveliness_declare_token, z_liveliness_undeclare_token};
+        use std::sync::atomic::Ordering::SeqCst;
+
+        let endpoint = format!(
+            "[\"tcp/127.0.0.1:{}\"]",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move;
+        // each get's context is 'static.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint),
+            ]);
+            assert_eq!(code, Z_OK, "the peer listens");
+            let view_of = |text: &CString| {
+                let mut view: z_view_keyexpr_t = std::mem::zeroed();
+                assert_eq!(z_view_keyexpr_from_str(&mut view, text.as_ptr()), Z_OK);
+                view
+            };
+            let (on, off, asked) = (
+                CString::new("wz/coop/self/a").unwrap(),
+                CString::new("wz/coop/elsewhere").unwrap(),
+                CString::new("wz/coop/self/**").unwrap(),
+            );
+            let (on, off, asked) = (view_of(&on), view_of(&off), view_of(&asked));
+            let mut token: z_owned_liveliness_token_t = std::mem::zeroed();
+            assert_eq!(
+                z_liveliness_declare_token(
+                    z_session_loan(&peer),
+                    &mut token,
+                    z_view_keyexpr_loan(&on),
+                    std::ptr::null()
+                ),
+                Z_OK
+            );
+            let mut elsewhere: z_owned_liveliness_token_t = std::mem::zeroed();
+            assert_eq!(
+                z_liveliness_declare_token(
+                    z_session_loan(&peer),
+                    &mut elsewhere,
+                    z_view_keyexpr_loan(&off),
+                    std::ptr::null()
+                ),
+                Z_OK
+            );
+
+            let found: &'static Answered = Box::leak(Box::default());
+            assert_eq!(get_tokens(&peer, z_view_keyexpr_loan(&asked), found), Z_OK);
+            assert!(
+                within_stall(|| found.ended.load(SeqCst) == 1),
+                "the get ended"
+            );
+            assert_eq!(found.replies.load(SeqCst), 1, "the token on the key alone");
+
+            assert_eq!(
+                z_liveliness_undeclare_token(
+                    (&mut token as *mut z_owned_liveliness_token_t)
+                        .cast::<z_moved_liveliness_token_t>()
+                ),
+                Z_OK
+            );
+            let gone: &'static Answered = Box::leak(Box::default());
+            assert_eq!(get_tokens(&peer, z_view_keyexpr_loan(&asked), gone), Z_OK);
+            assert!(
+                within_stall(|| gone.ended.load(SeqCst) == 1),
+                "the second get ended"
+            );
+            assert_eq!(gone.replies.load(SeqCst), 0, "CONTROL: the token went");
+            assert_eq!(
+                z_liveliness_undeclare_token(
+                    (&mut elsewhere as *mut z_owned_liveliness_token_t)
+                        .cast::<z_moved_liveliness_token_t>()
+                ),
+                Z_OK
+            );
             z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
         }
     }
