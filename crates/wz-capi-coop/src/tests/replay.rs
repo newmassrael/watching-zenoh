@@ -11,7 +11,7 @@
 use crate::EngineHold;
 use std::time::{Duration, Instant};
 
-use wz_capi_port::{EntityRow, PeerLists, SessionDrive, SessionEngine, SubscriberSink, WireKey};
+use wz_capi_port::{EntityRow, PeerLists, SessionApi, SessionDrive, SubscriberSink, WireKey};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 use wz_session_core::replay_pacing::ReplayPacing;

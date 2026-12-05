@@ -1443,9 +1443,10 @@ transport-link-ws = ["wz-capi-core?/transport-link-ws", "wz-runtime-posix?/ws"]
 # `Z_FEATURE_LINK_SERIAL` (default 0). The listener serves one peer at a time, as one line
 # carries one; the dial runs the serial-link handshake before the session's. It selects no
 # engine: the tokio engine's serial link, or on the cooperative one the host's ttys
-# (`wz-runtime-posix`'s `serial`, Linux and Android) beside its sockets (`src/coop_host.rs`).
+# (`wz-runtime-posix`'s `serial`, Linux and Android) beside its sockets, composed as the engine
+# composes them for every ABI (`wz-capi-coop`'s `serial-host`).
 # Without it a `serial/` endpoint is a locator no link opens, and the open fails.
-transport-link-serial = ["wz-capi-core?/transport-link-serial", "wz-runtime-posix?/serial"]
+transport-link-serial = ["wz-capi-core?/transport-link-serial", "wz-capi-coop?/serial-host"]
 # Never built: every other feature of this crate but `default`, for a repository that pins wz and
 # builds its own library over this crate (`examples/pinned-library`). Cargo resolves a lockfile
 # with the features of that repository's own crate, so its `wz-lock` names this one alone and its

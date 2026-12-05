@@ -11,7 +11,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use wz_capi_port::{KeyAsk, KeyNotHeld, SessionEngine, SessionKeys, SubscriberSink, WireKey};
+use wz_capi_port::{KeyAsk, KeyNotHeld, SessionApi, SessionKeys, SubscriberSink, WireKey};
 use wz_session_core::key_arena::block_bytes;
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::locality::Locality;

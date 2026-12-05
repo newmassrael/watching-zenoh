@@ -11,7 +11,7 @@
 use std::ops::Deref;
 use std::time::{Duration, Instant};
 
-use wz_capi_port::{LinkFacts, SessionDrive, SessionEngine};
+use wz_capi_port::{LinkFacts, SessionApi, SessionDrive};
 use wz_session_core::WhatAmI;
 
 use super::{client_config, config_zid, open_with, Engine};

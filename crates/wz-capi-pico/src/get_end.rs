@@ -1158,7 +1158,7 @@ mod tests {
             z_session_move,
         };
         use wz_capi_port::cancellation::{CancellationToken, TokenRef};
-        use wz_capi_port::{GetOutcome, PortReply as _, Refusal, SessionEngine as _};
+        use wz_capi_port::{GetOutcome, PortReply as _, Refusal, SessionApi as _};
 
         let mut session = listening_on_loopback();
         // SAFETY: the session is live and owned by this frame.

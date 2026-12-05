@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! An advanced subscriber hosted on an engine's port: what declares its entities, asks its gets,
-//! runs its periodic jobs and takes it down, written over [`SessionEngine`] and nothing else.
+//! runs its periodic jobs and takes it down, written over [`SessionApi`] and nothing else.
 //!
 //! The host is generic over what holds the engine, `E` ([`EngineHolder`]): the port's object by
 //! count by default, or a holder of an engine's own type, which an ABI built with one engine names
@@ -66,7 +66,7 @@ use wz_capi_port::column::{
 };
 use wz_capi_port::{
     EngineHolder, EntityOrder, EntityRow, MadeLiveliness, MadeReply, MadeSample, Refusal,
-    Retraction, SessionApi, SessionEngine, Tick, TickerId, Tickers, WireKey,
+    Retraction, SessionApi, Tick, TickerId, Tickers, WireKey,
 };
 use wz_session_core::callbacks::AbiCallbacks;
 use wz_session_core::caps;
@@ -880,9 +880,9 @@ impl EntityRole {
 
 /// What holds an engine the host runs an advanced subscriber over: one whose callbacks the host
 /// makes itself, whichever callback set the engine takes ([`HostCallbacks`]).
-pub trait SubscriberHost: EngineHolder<Target: SessionEngine<Callbacks: HostCallbacks>> {}
+pub trait SubscriberHost: EngineHolder<Target: SessionApi<Callbacks: HostCallbacks>> {}
 
-impl<E: EngineHolder<Target: SessionEngine<Callbacks: HostCallbacks>>> SubscriberHost for E {}
+impl<E: EngineHolder<Target: SessionApi<Callbacks: HostCallbacks>>> SubscriberHost for E {}
 
 /// The callbacks the host makes itself on its engine's set: the subscriber's as a Rust function
 /// and as a side subscription ([`MadeSample`]), the late-publisher liveliness subscription's as a
@@ -1308,7 +1308,7 @@ impl<E: SubscriberHost> EngineSubscriber<E> {
     /// Declare a sample-miss listener. Any number may be declared and each is retracted on its
     /// own, by dropping the handle or [`SampleMissListener::undeclare`]. The listener is a row of
     /// the engine's listener rows owned by the subscription's row
-    /// ([`SessionEngine::ext_listeners`]), and its handle names the engine and that row alone, so a
+    /// ([`wz_capi_port::SessionApi::ext_listeners`]), and its handle names the engine and that row alone, so a
     /// listener that outlives its subscriber reaches nothing and retracts nothing. An engine that
     /// keeps no listener rows, or whose rows are full, holds none: the callback is let go of here.
     pub fn sample_miss_listener(

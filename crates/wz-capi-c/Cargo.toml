@@ -146,7 +146,7 @@ default = [
 engine-tokio = ["dep:wz-capi-core", "dep:wz-runtime-tokio", "wz-open-plan/zenoh-config"]
 # `os-host`: the cooperative engine (`wz-capi-coop`) the program's own calls step, on the host's
 # `std`. It holds the doors that reach the engine through the port (`wz-capi-port`'s
-# `SessionEngine`) and none that still name the tokio engine, so a capability that turns
+# `SessionApi`) and none that still name the tokio engine, so a capability that turns
 # `engine-tokio` on is refused beside it by name (`src/lib.rs`), and so is a build that names both.
 # A session opens from zenoh's document through the engine's factory of the open plan
 # (`open-plan`, its opens from a config at `runtime-plan`), over the host's sockets and clock
@@ -323,10 +323,11 @@ lifecycle-doors = ["wz-capi-core?/lifecycle-doors"]
 # put is the publisher's, which both engines have, so it selects neither.
 segment-sender = ["dep:wz-app-frame", "wz-capi-core?/segment-sender"]
 # `wz_capi_c_declare_subscriber_offloaded` and `wz_capi_c_subscriber_offload_stats`
-# (`src/offload.rs`): a subscriber whose callback runs on the application runtime behind a bounded
-# delivery lane that every face feeds. OFF by default: zenoh-c has no such door, and a callback
-# runs where the sample arrives in a build made as zenoh-c is.
-rx-callback-offload = ["engine-tokio", "wz-capi-core/rx-callback-offload"]
+# (`src/offload.rs`): a subscriber whose callback runs on a thread of its own behind a bounded
+# delivery lane that every face feeds, the session core's copied lane. On either engine. OFF by
+# default: zenoh-c has no such door, and a callback runs where the sample arrives in a build made
+# as zenoh-c is.
+rx-callback-offload = ["wz-capi-core?/rx-callback-offload", "wz-session-core/alloc"]
 # The key ids every node of a deployment shares, stated in the config's `zext/key-ids`
 # (`zc_config_insert_json5`, `zc_config_from_str`): the dictionary and the key-wire form of one
 # endpoint apart from the session's, which the registry of faces holds for each link. OFF by

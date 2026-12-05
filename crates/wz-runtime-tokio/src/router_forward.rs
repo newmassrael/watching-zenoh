@@ -399,7 +399,6 @@ use wz_session_core::wireexpr_resolve::{
     wireexpr_names_a_declaration, KeyexprBuf, KeyexprPastBound, MappingSpaces, ViewedParts,
 };
 
-use crate::accept_loop::DialIntentReceiver;
 #[cfg(any(test, doc))]
 use crate::accept_loop::FaceForwarder;
 use crate::client_store;
@@ -4644,15 +4643,23 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> Drop for WrittenTa
 /// reads them, `on_tables_mut` for one that writes them. A list led by `tokio` is the tokio
 /// forwarder's alone: what its methods return holds that engine's tables cell.
 macro_rules! router_entry_points {
-    (tokio $($rest:tt)*) => {
-        router_entry_points!(@emit [impl<F: FaceIo> FaceRouter<F>] $($rest)*);
-    };
     (cell $($rest:tt)*) => {
         router_entry_points!(
             @emit [
                 impl<F: FaceIo, L: RouterEngine> FaceRouter<F, L, TablesCell<F, L>>
                 where
                     Tables<F, L>: Send + Sync,
+            ]
+            $($rest)*
+        );
+    };
+    (shared $($rest:tt)*) => {
+        router_entry_points!(
+            @emit [
+                impl<F: FaceIo, L: RouterEngine> FaceRouter<F, L, TablesCell<F, L>>
+                where
+                    Tables<F, L>: Send + Sync,
+                    TablesCell<F, L>: Send + Sync,
             ]
             $($rest)*
         );
@@ -4741,6 +4748,7 @@ router_entry_points! { on_tables:
     fn client_queryables_seen(&self) -> usize;
     fn north_interested(&self, keyexpr: &str) -> Vec<Zid>;
     fn enable_autoconnect_into(&self, policy: AutoConnect, tx: L::DialQueue);
+    fn enable_autoconnect(&self, policy: AutoConnect) -> L::DialDrain;
     fn set_query_timeout(&self, timeout: Duration);
     fn router_links_info(&self) -> LinksInfo;
     fn routers_net_node_count(&self) -> usize;
@@ -4824,7 +4832,7 @@ router_entry_points! { cell on_tables:
     fn admin_queryables(&self) -> Vec<(String, wz_admin::adminspace::AdminSources)>;
 }
 
-router_entry_points! { tokio on_tables:
+router_entry_points! { shared on_tables:
     #[cfg(all(
         feature = "session-close-ingress",
         feature = "routing-accept",
@@ -4835,7 +4843,6 @@ router_entry_points! { tokio on_tables:
     fn routers_net_view(&self) -> LinkstateNetView;
     #[cfg(feature = "adminspace-router-linkstate")]
     fn peers_net_view(&self) -> LinkstateNetView;
-    fn enable_autoconnect(&self, policy: AutoConnect) -> DialIntentReceiver;
 }
 
 /// The entry points of a local publish. They are not in the lists above because a put must not
@@ -5695,6 +5702,26 @@ impl<
     pub fn enable_autoconnect_into(&self, policy: AutoConnect, tx: L::DialQueue) {
         self.autoconnect.set(policy);
         L::with(&self.dial_tx, |dial_tx| *dial_tx = Some(tx));
+    }
+
+    /// R2639 — enable gossip autoconnect on this ROUTER: install `policy` and
+    /// return the receiving end of the dial-intent channel. From then on, every
+    /// node either tier's topology ingest DISCOVERS (a `changes.new` node that
+    /// advertised locators) whose role and zid the policy admits is emitted as a
+    /// [`DialIntent`]; the accept loop drains the receiver and dials.
+    ///
+    /// Deliberately the shape the retired single-net forwarder's `enable_autoconnect`
+    /// had: one policy, one channel, the gate applied at
+    /// the discovery emit. BOTH tiers feed it, because the policy's own role
+    /// matcher is what separates a Router target from a Peer one — this
+    /// forwarder's tier gate scopes FLOODS, not dials.
+    ///
+    /// Call ONCE at setup, before the drive loop starts. A host that never calls
+    /// it keeps the prior behaviour: no autoconnect, an empty matcher.
+    pub fn enable_autoconnect(&self, policy: AutoConnect) -> L::DialDrain {
+        let (tx, rx) = L::dial_queue();
+        self.enable_autoconnect_into(policy, tx);
+        rx
     }
 
     /// R2641 — set `scouting/gossip/multihop` on BOTH of this router's graphs
@@ -14779,8 +14806,12 @@ where
     }
 }
 
-impl<T: std::ops::Deref<Target = Tables<F, PlainLocks>>, F: FaceIo>
-    OnTables<'_, T, F, PlainLocks, TablesCell<F, PlainLocks>>
+/// The graphs of a router whose tables are shared among threads, read where they are held.
+impl<T: std::ops::Deref<Target = Tables<F, L>>, F: FaceIo, L: RouterEngine>
+    OnTables<'_, T, F, L, TablesCell<F, L>>
+where
+    Tables<F, L>: Send + Sync,
+    TablesCell<F, L>: Send + Sync,
 {
     /// The graphs this router learns where nodes can be reached from, for the
     /// lifecycle open: the routers region's and each peers region's. A node
@@ -14847,32 +14878,14 @@ impl<T: std::ops::Deref<Target = Tables<F, PlainLocks>>, F: FaceIo>
                 }),
                 None => {
                     let self_zid = *self.north_net().self_zid();
-                    Arc::new(crate::sync::PlainRwLock::new(
-                        LinkstateNetwork::new_in_region(self_zid, self.tables.node_mode, true),
+                    Arc::new(LinkstateNetwork::new_in_region(
+                        self_zid,
+                        self.tables.node_mode,
+                        true,
                     ))
                 }
             };
         LinkstateNetView::new(net)
-    }
-
-    /// R2639 — enable gossip autoconnect on this ROUTER: install `policy` and
-    /// return the receiving end of the dial-intent channel. From then on, every
-    /// node either tier's topology ingest DISCOVERS (a `changes.new` node that
-    /// advertised locators) whose role and zid the policy admits is emitted as a
-    /// [`DialIntent`]; the accept loop drains the receiver and dials.
-    ///
-    /// Deliberately the shape the retired single-net forwarder's `enable_autoconnect`
-    /// had: one policy, one channel, the gate applied at
-    /// the discovery emit. BOTH tiers feed it, because the policy's own role
-    /// matcher is what separates a Router target from a Peer one — this
-    /// forwarder's tier gate scopes FLOODS, not dials.
-    ///
-    /// Call ONCE at setup, before the drive loop starts. A host that never calls
-    /// it keeps the prior behaviour: no autoconnect, an empty matcher.
-    pub fn enable_autoconnect(&self, policy: AutoConnect) -> DialIntentReceiver {
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        self.enable_autoconnect_into(policy, tx);
-        rx
     }
 }
 

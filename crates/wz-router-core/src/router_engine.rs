@@ -32,6 +32,10 @@ pub trait RouterEngine: RouterLocks {
     /// Where the nodes the forwarder names to dial go, drained by the engine at its step.
     type DialQueue: Send + 'static;
 
+    /// The end of a dial queue the engine drains: what a node that turns autoconnect on is
+    /// handed, to dial each node the router names.
+    type DialDrain;
+
     /// Why a send handed to [`offload`](Self::offload) could not be started.
     type OffloadRefused: fmt::Display;
 
@@ -82,6 +86,9 @@ pub trait RouterEngine: RouterLocks {
     /// Queue a node to dial: its zid as the wire carried it and the locators it advertised.
     /// `false` when the engine no longer drains the queue, and the node is not dialled.
     fn dial(queue: &Self::DialQueue, zid: Vec<u8>, locators: Vec<String>) -> bool;
+
+    /// A new dial queue and the end that drains it.
+    fn dial_queue() -> (Self::DialQueue, Self::DialDrain);
 
     /// Run `send` where it may wait for a link's room without holding the routing thread, or on
     /// this thread when the engine has nowhere else to run it. An error is a send never started:
