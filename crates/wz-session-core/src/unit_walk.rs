@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The walk of a group member's datagram, its transport messages one after the other where the
+//! datagram lies, and the read of each message's head (`multicast_rx`): the walk and the head read
+//! a link's receive makes (`drive`), whose own copy stays in its dispatch, where a call out of it
+//! cost more than the copy.
+
+use wz_codecs::wire_const;
+
+use crate::driver_loop::EventSink;
+use crate::ext_admit::ExtAdmission;
+use crate::inbound::{FrameHead, InPlaceExtChain};
+
+/// The head of the transport message at the front of a unit ([`read_head`]).
+pub(crate) enum Head {
+    /// An admissible `Frame`: its head, and where in the unit its payload starts.
+    Frame(FrameHead<InPlaceExtChain>, usize),
+    /// An admissible `Fragment`: its head, and where in the unit its payload starts.
+    Fragment(crate::inbound::FragmentHead<InPlaceExtChain>, usize),
+    /// Any other message, which carries no data: the receive's control arm reads it.
+    Control,
+    /// A `Frame` or a `Fragment` refused whole: its head does not decode, or its own extension
+    /// chain must be refused. A member has no session to tell which.
+    Refused,
+}
+
+/// The head of the message at `unit`'s front, by the id its header names, read once where the
+/// unit lies: a `Frame`'s or a `Fragment`'s, judged by its own
+/// extension chain under `rules`, as zenoh's decode of either refuses a chain with a mandatory
+/// entry it does not know; every other id is the control arm's.
+pub(crate) fn read_head(rules: crate::ext_admit::ChainRules, unit: &[u8]) -> Head {
+    match unit.first().map(|header| header & 0x1F) {
+        Some(wire_const::T_MID_FRAME) => match crate::inbound::frame_head_in_place(rules, unit) {
+            Ok((head, payload_at)) if head.ext_admission() == ExtAdmission::Admissible => {
+                Head::Frame(head, payload_at)
+            }
+            _ => Head::Refused,
+        },
+        Some(wire_const::T_MID_FRAGMENT) => {
+            match crate::inbound::fragment_head_in_place(rules, unit) {
+                Ok((head, payload_at)) if head.ext_admission() == ExtAdmission::Admissible => {
+                    Head::Fragment(head, payload_at)
+                }
+                _ => Head::Refused,
+            }
+        }
+        _ => Head::Control,
+    }
+}
+
+/// Where a walk of a datagram stopped before its end ([`walk_units`]): the message to read next,
+/// as its offset in the datagram; where its next record starts, as an offset in that message,
+/// when the walk stopped inside a `Frame`; and what the read of that message answered, when it
+/// stopped there and not before it.
+pub(crate) type UnitsStop<P> = (usize, Option<usize>, Option<P>);
+
+/// Walk `datagram`'s transport messages one after the other where it lies, `unit_at` reading
+/// each: handed the rest of the datagram from the message, where the next record of a `Frame` an
+/// earlier walk stopped in starts (for the first message alone), and the sink, it answers what it
+/// made of the message, how many bytes of the datagram the message was, and whether it stopped
+/// inside it before a record. A message that reads to the end of its unit, or whose extent is
+/// unknown, answers the rest or nothing, and the walk ends there.
+///
+/// `from` is where an earlier walk of the same datagram stopped. With `may_stop` (a receive that
+/// keeps its datagram) the host is asked before each message after the first whether it takes
+/// another, and a datagram read to its end has nothing left; without it the first message is read
+/// whatever the datagram holds. Answers what the first message read came to and where the walk
+/// stopped, `None` where it went to the end.
+pub(crate) fn walk_units<F: EventSink + ?Sized, P: Copy>(
+    datagram: &[u8],
+    from: Option<(usize, Option<usize>)>,
+    may_stop: bool,
+    on_event: &mut F,
+    mut unit_at: impl FnMut(&[u8], Option<usize>, &mut F) -> (P, usize, bool),
+) -> (Option<P>, Option<UnitsStop<P>>) {
+    let mut at = from.map_or(0, |(unit, _)| unit);
+    let mut next_record = from.and_then(|(_, record)| record);
+    if may_stop && at >= datagram.len() {
+        return (None, None);
+    }
+    let mut first = None;
+    while let Some(rest) = datagram.get(at..) {
+        let (read_by, used, stopped) = unit_at(rest, next_record.take(), &mut *on_event);
+        first.get_or_insert(read_by);
+        if stopped {
+            return (first, Some((at, Some(used), Some(read_by))));
+        }
+        if used == 0 {
+            break;
+        }
+        at = at.saturating_add(used);
+        if at >= datagram.len() {
+            break;
+        }
+        if may_stop && !on_event.takes_another() {
+            return (first, Some((at, None, None)));
+        }
+    }
+    (first, None)
+}

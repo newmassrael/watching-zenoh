@@ -48,6 +48,7 @@ use wz_session_core::session_actions::Unsent;
 use super::Tables;
 use wz_router_core::face_io::FaceIo;
 use wz_router_core::router_engine::RouterEngine;
+use wz_router_core::router_locks::RouterLocks;
 use wz_router_core::tables_hold::TablesHold;
 
 /// A send the publisher still owes: the destination, and the message that found no room.
@@ -84,14 +85,14 @@ impl<F: FaceIo> Owed<F> {
 
 /// A call of the node's own session that a route owes: the program's callback, to be called once
 /// the tables are let go.
-pub(super) enum OwedDelivery {
+pub(super) enum OwedDelivery<L: RouterLocks> {
     /// A subscriber: the handler, and the sample it is to be handed.
     Sample {
-        handler: Arc<super::Hosted<super::HostedSubscriberHandler>>,
+        handler: Arc<super::Hosted<super::HostedSubscriberHandler, L>>,
         sample: Box<wz_session_core::sample::Sample>,
     },
     /// A queryable: the query it is to be handed, and the branch of the query it answers.
-    Query(Box<super::QueryJob>),
+    Query(Box<super::QueryJob<L>>),
 }
 
 thread_local! {
@@ -101,8 +102,10 @@ thread_local! {
     /// as `Any`, made on the first send owed so that a publish that owes none allocates nothing.
     static OWED: RefCell<Option<Option<Box<dyn Any>>>> = const { RefCell::new(None) };
     /// The deliveries to the node's own subscribers that the route running on this thread owes, or
-    /// `None` outside a [`DeliveryScope`].
-    static DELIVERIES: RefCell<Option<Vec<OwedDelivery>>> = const { RefCell::new(None) };
+    /// `None` outside a [`DeliveryScope`]: inside one, `None` until the first is owed, then the
+    /// router's `Vec<OwedDelivery<L>>` for the lock family `L` of the router that owes them, held
+    /// as `Any` for the reason [`OWED`] is.
+    static DELIVERIES: RefCell<Option<Option<Box<dyn Any>>>> = const { RefCell::new(None) };
 }
 
 /// Owe the delivery of `sample` to `handler` instead of making it, and say whether it is owed:
@@ -113,23 +116,40 @@ thread_local! {
 /// writing, which a delivery made inside the route, with the tables held for reading, would wait
 /// for from inside the read it holds (the recursive read of the thread does not let a writer in,
 /// and the writer does not let the read go). The delivery is made once the tables are released.
-pub(super) fn owe_delivery(
-    handler: &Arc<super::Hosted<super::HostedSubscriberHandler>>,
+pub(super) fn owe_delivery<L: RouterLocks>(
+    handler: &Arc<super::Hosted<super::HostedSubscriberHandler, L>>,
     sample: impl FnOnce() -> wz_session_core::sample::Sample,
 ) -> bool {
     if DELIVERIES.with(|owed| owed.borrow().is_none()) {
         return false;
     }
-    let sample = sample();
-    DELIVERIES.with(|owed| {
-        if let Some(owed) = owed.borrow_mut().as_mut() {
-            owed.push(OwedDelivery::Sample {
-                handler: Arc::clone(handler),
-                sample: Box::new(sample),
-            });
+    push_delivery(OwedDelivery::Sample {
+        handler: Arc::clone(handler),
+        sample: Box::new(sample()),
+    })
+    .is_ok()
+}
+
+/// Owe `delivery` to the span open on this thread. Given back when no span is open, or when the
+/// span was opened by a router over another lock family, whose list cannot hold it: the caller
+/// then makes it itself, as outside a span.
+fn push_delivery<L: RouterLocks>(delivery: OwedDelivery<L>) -> Result<(), OwedDelivery<L>> {
+    DELIVERIES.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let Some(list) = slot.as_mut() else {
+            return Err(delivery);
+        };
+        match list
+            .get_or_insert_with(|| Box::new(Vec::<OwedDelivery<L>>::new()))
+            .downcast_mut::<Vec<OwedDelivery<L>>>()
+        {
+            Some(list) => {
+                list.push(delivery);
+                Ok(())
+            }
+            None => Err(delivery),
         }
-    });
-    true
+    })
 }
 
 /// The span of one route, in which the calls of the node's own session (its subscribers' and
@@ -157,7 +177,7 @@ impl<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> DeliveryScope<
             let mut owed = owed.borrow_mut();
             let outermost = owed.is_none();
             if outermost {
-                *owed = Some(Vec::new());
+                *owed = Some(None);
             }
             Self { fwd, outermost }
         })
@@ -165,19 +185,19 @@ impl<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> DeliveryScope<
 
     /// Owe the call of a hosted queryable to this span: it is made, with the query's branch,
     /// once the outermost scope of the span ends and the tables are let go.
-    pub(super) fn owe_query(&self, job: Box<super::QueryJob>) {
-        DELIVERIES.with(|owed| match owed.borrow_mut().as_mut() {
-            Some(owed) => owed.push(OwedDelivery::Query(job)),
-            // `enter` opened the span or found it open, and only the end of the outermost scope,
-            // which outlives every scope that joined it, closes it.
-            None => unreachable!("a delivery scope is alive only while its span is open"),
-        });
+    pub(super) fn owe_query(&self, job: Box<super::QueryJob<L>>) {
+        // `enter` opened the span or found it open, and only the end of the outermost scope, which
+        // outlives every scope that joined it, closes it: a job given back was owed to a span of a
+        // router over another lock family, and is made now, as outside a span.
+        if let Err(job) = push_delivery(OwedDelivery::Query(job)) {
+            self.fwd.deliver_owed(vec![job]);
+        }
     }
 
     /// Whether the span holds a call it owes. A frame's run of reads ends on one, so that the call
     /// is made before the next message of the frame is routed (`RouterForwarder::forward_frame`).
     pub(super) fn owes(&self) -> bool {
-        DELIVERIES.with(|owed| owed.borrow().as_ref().is_some_and(|owed| !owed.is_empty()))
+        DELIVERIES.with(|owed| owed.borrow().as_ref().is_some_and(Option::is_some))
     }
 
     /// Close the span and make the calls it owes. The span is closed first, so that a callback
@@ -190,7 +210,11 @@ impl<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> DeliveryScope<
         if !std::mem::take(&mut self.outermost) {
             return;
         }
-        let owed = DELIVERIES.with(|owed| owed.borrow_mut().take().unwrap_or_default());
+        let owed = DELIVERIES
+            .with(|owed| owed.borrow_mut().take())
+            .flatten()
+            .and_then(|owed| owed.downcast::<Vec<OwedDelivery<L>>>().ok())
+            .map_or_else(Vec::new, |owed| *owed);
         self.fwd.deliver_owed(owed);
     }
 }

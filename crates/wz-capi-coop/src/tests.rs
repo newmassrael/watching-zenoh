@@ -1529,6 +1529,7 @@ fn client_config() -> CoopConfig {
         pubkey: None,
         max_links: None,
         access_control: None,
+        shared_memory: None,
     }
 }
 
@@ -5495,6 +5496,9 @@ mod multilink_offer;
 // link sends.
 #[cfg(feature = "interceptors")]
 mod access_rules;
+// The shared memory a session's links negotiate, and the stamp it leaves on each face's tables.
+#[cfg(feature = "transport-shm")]
+mod shared_memory;
 // Two ends over a stream of the simulated world, each handed to it.
 #[cfg(all(feature = "link-facts", feature = "listen"))]
 mod link_facts;

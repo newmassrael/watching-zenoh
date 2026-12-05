@@ -87,7 +87,6 @@ macro_rules! tokio_only {
 }
 tokio_only!(
     "peer",
-    "link-udp",
     "scout",
     "scout-wildcard-ask",
     "interest-answer",
@@ -111,8 +110,6 @@ tokio_only!(
     "transport_unixpipe",
     "transport_vsock",
     "zenoh-c-shared-memory",
-    "transport_compression",
-    "auth_usrpwd",
     "interceptors"
 );
 

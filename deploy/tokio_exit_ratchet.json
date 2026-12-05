@@ -175,7 +175,6 @@
         "advanced",
         "advanced-periodic-at-declare",
         "auth_pubkey",
-        "auth_usrpwd",
         "default",
         "engine-tokio",
         "gossip",
@@ -184,14 +183,12 @@
         "interceptors",
         "interest-answer",
         "interest-future",
-        "link-udp",
         "multicast-transport",
         "peer",
         "router-node",
         "rx-callback-offload",
         "scout",
         "scout-wildcard-ask",
-        "transport_compression",
         "transport_multilink",
         "transport_quic",
         "transport_quic_datagram",
@@ -204,12 +201,14 @@
         "zenoh-c-shared-memory"
       ],
       "forward": [
+        "auth_usrpwd",
         "clock-source",
         "config-verdict",
         "e2e-sender",
         "event-ring",
         "lease-expiry-close",
         "lifecycle-doors",
+        "link-udp",
         "liveliness",
         "liveliness-get",
         "local-queryable",
@@ -223,7 +222,8 @@
         "supervision",
         "switch-doors",
         "time-base",
-        "timestamping"
+        "timestamping",
+        "transport_compression"
       ]
     },
     "zenoh": {

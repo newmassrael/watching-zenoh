@@ -5260,6 +5260,7 @@ unsafe fn open_on_coop(
                 max_links: None,
                 // zenoh-pico judges nothing a peer sends.
                 access_control: None,
+                shared_memory: None,
             },
             endpoints: unicast_endpoints(dial_texts, &listen_text, found),
             // What each link states apart from the session's, which the session holds and reads
