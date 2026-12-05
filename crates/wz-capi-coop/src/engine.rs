@@ -15902,20 +15902,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// One reply to the query that came in under `generation`, as its queryable makes it: onto
-    /// the query's link, written into the link's transmit slot under the session's lock, or to the
-    /// session's own get. Refused, sending nothing, when its payload or its attachment is longer
+    /// One reply of `answer`, as its queryable makes it: to the place the answer's record says its
+    /// query's row came by, written into that place's transmit slot under the session's lock, or to
+    /// the session's own get. Refused, sending nothing, when its payload or its attachment is longer
     /// than the session's `MAX_REPLY_PAYLOAD_BYTES`; dropped, as a lost link drops it, when the
-    /// session is closed or the query's link is no longer the session's. A reply onto a link holds
-    /// the link's replies unless `raised` says this turn of the answer holds them already, and
-    /// sets it when this one raised the hold, which the turn's end lets go of ([`Self::answer`]).
+    /// session is closed or the place holds another session than the query came on. A reply onto
+    /// a link holds the link's replies unless the record's `raised` says this turn of the answer
+    /// holds them already, and sets it when this one raised the hold, which the turn's end lets go
+    /// of ([`Self::answer`]).
     #[cfg(feature = "queryable")]
     fn send_reply(
         &self,
-        generation: u64,
+        answer: &query::answering::Answer,
         parts: ReplyParts<'_>,
-        raised: &core::cell::Cell<bool>,
     ) -> Result<(), ReplyError> {
+        let (generation, raised) = (answer.generation, &answer.raised);
         let fits = |core: &Core<L, C, Abi>| {
             let (payload, attachment) = parts.bounded_lengths();
             let most = core.engine.config.limits.max_reply_payload_bytes();
@@ -15947,13 +15948,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             return Ok(());
         }
-        // The place the query came by, kept in its row as it arrived: a reply goes there while the
-        // place holds the session the query came on, and is dropped and counted once it holds
-        // another, whose peer never asked it.
-        let Some(at) = self
-            .plane
-            .with_holds(|holds| holds.place_of(generation, parts.rid))
-        else {
+        // The place the query came by, kept in its row as it arrived and read off it once for the
+        // answer: a reply goes there while the place holds the session the query came on, and is
+        // dropped and counted once it holds another, whose peer never asked it.
+        let Some(at) = answer.at else {
             self.plane.note_stale();
             return Ok(());
         };
