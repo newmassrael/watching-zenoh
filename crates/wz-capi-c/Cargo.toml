@@ -150,12 +150,14 @@ engine-tokio = ["dep:wz-capi-core", "dep:wz-runtime-tokio", "wz-open-plan/zenoh-
 # `engine-tokio` on is refused beside it by name (`src/lib.rs`), and so is a build that names both.
 # A session opens from zenoh's document through the engine's factory of the open plan
 # (`open-plan`, its opens from a config at `runtime-plan`), over the host's sockets and clock
-# (`wz-runtime-posix`).
+# (`wz-runtime-posix`). Its limits are zenoh's where zenoh's document states them
+# (`wz-session-core/limits-zenoh`), so the default document's batch opens.
 os-host = [
     "dep:wz-capi-coop",
     "wz-capi-coop/open-plan",
     "wz-capi-coop/runtime-plan",
     "dep:wz-runtime-posix",
+    "wz-session-core/limits-zenoh",
     # A put's and a publisher's source info, which zenoh-c's options carry and the tokio engine's
     # runtime turns on for its build.
     "wz-session-core/pubsub-source-info",

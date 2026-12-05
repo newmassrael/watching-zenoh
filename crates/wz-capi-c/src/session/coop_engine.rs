@@ -303,22 +303,40 @@ mod tests {
         listener.local_addr().expect("its address").port()
     }
 
-    /// A client whose one endpoint refuses its dial is a session that could not be established:
-    /// the engine dialled it and reached nothing. The config states a batch the build's links
-    /// hold, so it is the dial that is judged. Turned red by an open that answers without a
-    /// link, or refuses the config before it dials.
+    /// A client of zenoh's default document (`z_config_default`, its batch zenoh's own) whose one
+    /// endpoint refuses its dial is a session that could not be established: the engine dialled
+    /// it and reached nothing. Turned red by a build whose links hold less than the document's
+    /// batch (the open is refused before it dials), and by an open that answers without a link.
     #[test]
-    fn a_client_whose_endpoint_refuses_it_opens_nothing() {
-        let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", refused_port());
-        let batch = wz_session_core::limits::SessionLimits::defaults()
-            .pico_unicast_batch_bytes()
-            .to_string();
-        let refused = open_config(stating(&[
-            ("mode", "\"client\""),
-            ("connect/endpoints", &endpoint),
-            ("transport/link/tx/batch_size", &batch),
-        ]))
-        .err();
+    fn a_client_of_the_default_document_whose_endpoint_refuses_it_opens_nothing() {
+        let endpoint = CString::new(format!("[\"tcp/127.0.0.1:{}\"]", refused_port())).unwrap();
+        let (mode, client) = (
+            CString::new("mode").unwrap(),
+            CString::new("\"client\"").unwrap(),
+        );
+        let connect = CString::new("connect/endpoints").unwrap();
+        // SAFETY: the pointers are locals of the test's; the config is taken by `take_config`.
+        let cfg = unsafe {
+            let mut cfg: z_owned_config_t = std::mem::zeroed();
+            assert_eq!(z_config_default(&mut cfg), Z_OK);
+            for (key, value) in [(&mode, &client), (&connect, &endpoint)] {
+                assert_eq!(
+                    crate::config::zc_config_insert_json5(
+                        crate::config::z_config_loan_mut(&mut cfg),
+                        key.as_ptr(),
+                        value.as_ptr()
+                    ),
+                    Z_OK
+                );
+            }
+            let mut session: z_owned_session_t = std::mem::zeroed();
+            crate::session::take_config(
+                &mut session,
+                (&mut cfg as *mut z_owned_config_t).cast::<z_moved_config_t>(),
+            )
+            .expect("the config is taken")
+        };
+        let refused = open_config(cfg).err();
         assert!(
             matches!(refused, Some(NotOpened::Engine(OpenError::Unreachable(_)))),
             "{refused:?}"

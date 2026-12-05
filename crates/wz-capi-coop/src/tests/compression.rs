@@ -1,0 +1,174 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The batch compression a session's links offer (`CoopConfig::compression`): a link both ends of
+//! which offered it writes each batch after its handshake behind a header of one byte, its payload
+//! lz4-compressed where that is shorter, and inflates each batch it reads, as upstream's handshake
+//! settles it (`io/zenoh-transport/src/unicast/establishment/ext/compression.rs`) and its batch
+//! wraps it (`io/zenoh-transport/src/common/batch.rs`); a link whose ends did not both offer it
+//! runs bare. A build that sends only from the slots its links lend refuses it at the open.
+//!
+//! The links are the world's streams (`tests::sim`), read where the listener is bound.
+
+#[cfg(all(
+    feature = "listen",
+    feature = "connectivity",
+    not(feature = "tx-lend-only")
+))]
+use wz_session_core::compression::decompress_batch;
+
+#[cfg(all(
+    feature = "listen",
+    feature = "connectivity",
+    not(feature = "tx-lend-only")
+))]
+use super::sim::each_seed;
+#[cfg(all(
+    feature = "listen",
+    feature = "connectivity",
+    not(feature = "tx-lend-only")
+))]
+use super::transport_mode::{holds, tapped_exchange, two_sessions_exchange_puts};
+use super::{client_config, open_with_result};
+use crate::{CoopConfig, OpenError, SessionCompression};
+
+/// The client's config, offering compression.
+fn compressing() -> CoopConfig {
+    CoopConfig {
+        compression: Some(SessionCompression::Lz4),
+        ..client_config()
+    }
+}
+
+/// A build that sends from the heap where it must admits a session that offers compression: an
+/// open of a config that names nothing to dial is refused for that alone. Turned red by an
+/// admission that refuses compression in a build that carries it.
+#[cfg(not(feature = "tx-lend-only"))]
+#[test]
+fn a_build_with_compression_admits_a_session_that_offers_it() {
+    assert_eq!(open_with_result(compressing()), Some(OpenError::NoEndpoint));
+}
+
+/// A build that sends only from the slots its links lend refuses a session that offers
+/// compression, whose compressed copy of each batch it could not build, and admits one that does
+/// not. Turned red by an open that lets compression through beside `tx-lend-only`.
+#[cfg(feature = "tx-lend-only")]
+#[test]
+fn a_lend_only_build_refuses_a_session_that_offers_compression() {
+    assert_eq!(
+        open_with_result(compressing()),
+        Some(OpenError::CompressionLendOnly)
+    );
+    assert_eq!(
+        open_with_result(client_config()),
+        Some(OpenError::NoEndpoint),
+        "CONTROL"
+    );
+}
+
+/// The units of one direction of a stream, each behind its length of two bytes, little-endian,
+/// read to the stream's end. `None` when the bytes do not read so.
+#[cfg(all(
+    feature = "listen",
+    feature = "connectivity",
+    not(feature = "tx-lend-only")
+))]
+fn units(stream: &[u8]) -> Option<Vec<&[u8]>> {
+    let mut rest = stream;
+    let mut units = Vec::new();
+    while !rest.is_empty() {
+        let (head, tail) = rest.split_at_checked(2)?;
+        let len = usize::from(u16::from_le_bytes([head[0], head[1]]));
+        let (unit, tail) = tail.split_at_checked(len)?;
+        units.push(unit);
+        rest = tail;
+    }
+    Some(units)
+}
+
+/// A payload lz4 makes shorter, of fewer bytes than a batch of the world's sessions holds.
+#[cfg(all(
+    feature = "listen",
+    feature = "connectivity",
+    not(feature = "tx-lend-only")
+))]
+fn compressible() -> Vec<u8> {
+    b"a batch compresses this, ".repeat(24)
+}
+
+/// On a link both ends of which offered compression, every unit each end writes after the two of
+/// its handshake is a batch behind its header: each inflates, the client's put among them, and the
+/// put's bytes are on the stream only compressed. The CONTROL is the same exchange between ends
+/// that offer none, whose stream carries the put's bytes as they are. Turned red by a transport
+/// that does not stage the session's offer on a link's actions, whose ends write their batches
+/// bare.
+#[cfg(all(
+    feature = "listen",
+    feature = "connectivity",
+    not(feature = "tx-lend-only")
+))]
+#[test]
+fn a_compressing_link_writes_each_batch_after_its_handshake_behind_its_header() {
+    let payload = compressible();
+    each_seed(|seed| {
+        let tap = tapped_exchange(compressing, &payload, seed);
+        let inflated = |stream: &[u8], end: &str| -> Vec<Vec<u8>> {
+            units(stream).expect("each unit is behind its length")[2..]
+                .iter()
+                .map(|unit| {
+                    decompress_batch(unit, usize::from(u16::MAX))
+                        .unwrap_or_else(|| panic!("each batch {end} wrote inflates"))
+                })
+                .collect()
+        };
+        let towards = inflated(&tap.towards, "the client");
+        assert!(
+            towards.iter().any(|batch| holds(batch, &payload)),
+            "the client's put is in a batch it wrote"
+        );
+        assert!(
+            units(&tap.towards).expect("read above")[2..]
+                .iter()
+                .all(|unit| !holds(unit, &payload[..64])),
+            "the put's bytes are on the stream only compressed"
+        );
+        let from = inflated(&tap.from, "the listener");
+        assert!(
+            from.iter().any(|batch| holds(batch, b"reply")),
+            "the listener's put is in a batch it wrote"
+        );
+        let bare = tapped_exchange(client_config, &payload, seed);
+        assert!(
+            units(&bare.towards)
+                .expect("each unit is behind its length")
+                .iter()
+                .any(|unit| holds(unit, &payload)),
+            "CONTROL: a link that does not compress carries the put's bytes as they are"
+        );
+    });
+}
+
+/// Two sessions that both offer compression exchange puts over their link both ways, a put of
+/// many bytes among them. Turned red by an end that reads a compressed batch as a bare one.
+#[cfg(all(
+    feature = "listen",
+    feature = "connectivity",
+    not(feature = "tx-lend-only")
+))]
+#[test]
+fn two_sessions_that_offer_compression_exchange_puts_over_it() {
+    two_sessions_exchange_puts(compressing, compressing, false);
+}
+
+/// A link whose ends offered compression at one end only runs bare, and the puts go on. Turned red
+/// by an end that compresses when only its own session offered it.
+#[cfg(all(
+    feature = "listen",
+    feature = "connectivity",
+    not(feature = "tx-lend-only")
+))]
+#[test]
+fn a_link_compresses_only_when_both_ends_offer_it() {
+    two_sessions_exchange_puts(compressing, client_config, false);
+    two_sessions_exchange_puts(client_config, compressing, false);
+}

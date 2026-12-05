@@ -841,50 +841,9 @@ pub const TEST_KEYS: RemoteKeyHasher = RemoteKeyHasher::new(0x7e57_0001, 0x7e57_
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core::mem::MaybeUninit;
+    use crate::router_locks::std_locks::StdLocks;
     use std::collections::BTreeSet;
-    use std::sync::{Mutex, RwLock};
     use wz_routing_graph::Zid;
-    use wz_session_core::plane_lock::{made_value, LockFamily};
-
-    /// The host's locks as a family: what an engine's are, as the tests read them.
-    enum StdLocks {}
-
-    impl LockFamily for StdLocks {
-        type Lock<T> = Mutex<T>;
-
-        unsafe fn init_at<T>(
-            place: NonNull<Mutex<T>>,
-            make: impl FnOnce(&mut MaybeUninit<T>) -> &mut T,
-        ) {
-            // SAFETY: `place` is valid for writes of the lock (the caller's contract).
-            unsafe { place.as_ptr().write(Mutex::new(made_value(make))) }
-        }
-
-        fn with<T, R>(lock: &Mutex<T>, f: impl FnOnce(&mut T) -> R) -> R {
-            f(&mut lock.lock().unwrap())
-        }
-    }
-
-    impl RwLockFamily for StdLocks {
-        type RwLock<T> = RwLock<T>;
-
-        unsafe fn init_rw_at<T>(
-            place: NonNull<RwLock<T>>,
-            make: impl FnOnce(&mut MaybeUninit<T>) -> &mut T,
-        ) {
-            // SAFETY: `place` is valid for writes of the lock (the caller's contract).
-            unsafe { place.as_ptr().write(RwLock::new(made_value(make))) }
-        }
-
-        fn read<T, R>(lock: &RwLock<T>, f: impl FnOnce(&T) -> R) -> R {
-            f(&lock.read().unwrap())
-        }
-
-        fn write<T, R>(lock: &RwLock<T>, f: impl FnOnce(&mut T) -> R) -> R {
-            f(&mut lock.write().unwrap())
-        }
-    }
 
     /// The memo the tests make, over the host's locks.
     type RouteCache<T, S = Zid> = super::RouteCache<T, S, StdLocks>;

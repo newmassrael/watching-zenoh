@@ -51,8 +51,7 @@
     "wz-capi-pico": {
       "activate": [
         "engine-tokio",
-        "pinning-lock",
-        "transport-link-quic"
+        "pinning-lock"
       ],
       "forward": [
         "accept-cookie",
@@ -159,6 +158,7 @@
         "transfer-receiver",
         "transfer-sender",
         "transmit-hold",
+        "transport-link-quic",
         "transport-link-serial",
         "transport-link-tls",
         "transport-link-unixpipe",
