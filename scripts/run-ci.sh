@@ -13948,8 +13948,8 @@ layer_c1co_pico_client_dials_a_listener() {
 #                  (`configs/profiles/host-peer-ext-admin.conf`, resolved by `wz_config.py` on the
 #                  engine it chooses, the cooperative one), its unit tests and every integration
 #                  test target that build compiles: the doors, the layouts and the sessions over
-#                  the loopback of a 32-bit process. The merged target `it` is built with the
-#                  profile's limits and policies too, as the packager builds the library.
+#                  the loopback of a 32-bit process, each built with the profile's limits
+#                  and policies, as the packager builds the library.
 #   3. pico-coop   the cooperative engine's build of the same planes (it carries no tokio
 #                  engine): its unit tests, over `wz-runtime-posix`'s host at 32 bits.
 #   4. coop-mutual-dial  two cooperative sessions dialling each other over real sockets, the
@@ -14043,13 +14043,14 @@ _c1p32_pico_profile_tests() {
         [[ -n "$line" ]] || continue
         env_config+=(--config "env.${line%%=*}=\"${line#*=}\"")
     done
+    # Every test target of the one build, the unit tests and `it` included, at the profile's
+    # limits: built at the host defaults instead, a session listening on the program's transport
+    # takes the rows of a thousand faces and a hundred handshakes at its open, each with two
+    # queues of 256 KiB, 0.6 GB of a 32-bit process's address space for one test. `it` requires
+    # the pools' door (`crates/wz-capi-pico/Cargo.toml`), a door the profile's build may name.
     _runci_guarded_test "C1p32 pico host-peer-ext-admin (the profile's engine)" + \
-        cargo test -p wz-capi-pico --target "$target" "${args[@]}" --tests --no-fail-fast || return 1
-    # `--tests` leaves out the merged executable `it`, which requires the pools' door
-    # (`crates/wz-capi-pico/Cargo.toml`): the profile's build runs it with the door.
-    _runci_guarded_test "C1p32 pico host-peer-ext-admin it (the profile's engine)" + \
         cargo test -p wz-capi-pico --target "$target" "${args[@]}" "${env_config[@]}" \
-        --features object-pool --test it --no-fail-fast
+        --features object-pool --tests --no-fail-fast
 }
 
 # ─── Layer C1nh — what the pico C ABI allocates after a session opens ──────
@@ -20970,7 +20971,7 @@ layer_e_ap_demo_round_trip() {
         coop_features="$(python3 scripts/lib/wz_config.py --features pico --engine coop \
             "$reference_header")" || return 1
         reference_env="$(python3 scripts/lib/wz_config.py --env pico "$reference_header")" || return 1
-        read -ra coop_lib_args <<< "$(pico_lib_args "$coop_features,tls-mbedtls")"
+        read -ra coop_lib_args <<< "$(pico_lib_args "$coop_features")"
         # shellcheck disable=SC2086 # the cargo arguments, policies and limits are words on purpose
         (cd crates && env $reference_env cargo build -p wz-capi-pico-lib "${coop_lib_args[@]}" \
             $nostd_args --target-dir "$WZ_ARTIFACTS/crates/target/wz-capi-pico-coop" --quiet) || return 1
