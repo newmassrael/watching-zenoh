@@ -1512,6 +1512,7 @@ fn a_get_under_a_token_whose_leg_is_refused_is_told_refused() {
         assert_eq!(refused, Err(Refusal::Unavailable), "the get is told why");
         assert!(told.dropped(), "the get ended before it returned");
         assert_eq!(told.end(), Some(GetOutcome::Refused));
+        assert_eq!(told.ends(), 1, "told its end once");
         assert_eq!(
             told.after_drop.load(Ordering::SeqCst),
             0,
