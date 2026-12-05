@@ -35,7 +35,7 @@
  * answers what that call answers, so every such code the library answers has
  * its name here. Z_OK, Z_CHANNEL_DISCONNECTED, Z_CHANNEL_NODATA, Z_EINVAL,
  * Z_ETIMEDOUT and Z_ERR_CANCELLED are zenoh-pico's public names and are used
- * as they are. Since revision @abi-revision, a z_open on ZEXT_ENGINE_TOKIO
+ * as they are. Since revision 20, a z_open on ZEXT_ENGINE_TOKIO
  * answers a dialled handshake that did not complete as zenoh-pico's open
  * does: ZEXT_ERR_MESSAGE_UNEXPECTED when the far end answered out of step (a
  * Close where its answer should come, as a node answers that refuses the
