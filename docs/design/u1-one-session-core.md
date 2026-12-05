@@ -1674,6 +1674,33 @@ S1h turns those sinks into hands. Whichever lands second carries the pair onto t
 after cut-hang, `RecordHand` gains the pair and `HandSink` forwards it in S1h; before it, cut-hang
 writes them on `HandSink` forwarding to `RecordHand`. The main session orders the two.
 
+**The second part (2026-12-05).** With the hands above landed (`1705d10579`), what was left of
+the tokio read beside the walk goes:
+
+- One body reads a tokio link's input, `session_glue.rs` @ `fn read_event`: a datagram walked
+  by `FaceRead::walk(ReadInput::Batch)` over `PushedRx`, `Ready` and `Lost` told to the
+  session's machine and their outcomes handed to the hand as events. `SessionDrive::read` and
+  `poll_and_dispatch_one` (the open's handshake step) are its two callers.
+- Removed: `poll_and_dispatch` and `poll_and_dispatch_at`, a second public receive that only
+  tests read, and `UnicastRx::dispatch_event`, which only they and `SessionDrive::read` called.
+  The tests that read through them read through the drive loop, one turn a unit
+  (`drive_session_until_terminal` with `max_iters`): `hand_responder` in the tokio test support
+  and `session_fsm_driver_loop.rs`'s `read_one_unit`. No closure is made a `RecordHand`: no
+  caller hands one.
+- New test `a_links_opening_and_loss_reach_the_session_through_the_one_read` (`session_glue.rs`):
+  `Ready` read by `read_event` is the machine's `LinkOpened` (CONTROL: the handshake's answers
+  then reach `Established`), and `Lost` ends the established session, its cause handed as the
+  outcome. Red if either stops reaching the machine or the hand.
+
+Host sinks outside S1h, each an `EventSink` a host's own drive hands its receive, named here with
+the step that takes it:
+
+| sink | where | taken by | why there |
+|---|---|---|---|
+| `PumpedSink` | `wz-capi-core/src/drive.rs` | S3 | the C ABI node's pumped face, which the drive's calls on the pump reach |
+| `AcceptorSink` | `wz-mcu-session-acceptor/src/fixed.rs` | S3 | an image's session task over the pump, the MCU acceptor's |
+| `EventsOf` | `wz-session-mcu/src/slot_dial.rs` | S3 | the MCU session driver's report to its application layer, over the same pump |
+
 ## 6. Interlocks with other lanes (what the main session plans the merges by)
 
 | lane, step | the seam | how U1 takes it |
