@@ -574,6 +574,7 @@ fn access_control_entries(port: u16, policies: &str) -> Vec<(&'static str, Strin
 /// the alternative is a node its operator believes protected and that is not. Whether a policy
 /// that DOES compile is enforced is `tests/interceptors.rs`'s claim; the control here is that it
 /// opens at all, so the refusal is the policy and not every config that mentions the key.
+#[cfg(feature = "interceptors")]
 #[test]
 fn an_access_control_policy_that_cannot_be_compiled_fails_the_open() {
     let port = free_port();
@@ -600,5 +601,22 @@ fn an_access_control_policy_that_cannot_be_compiled_fails_the_open() {
     assert_eq!(
         rc, Z_EINVAL,
         "a policy naming a rule that does not exist opened a node that cannot enforce it"
+    );
+}
+
+/// A build without the interceptors that enforce access control refuses a config that enables it
+/// by its key, even one whose policy is empty, rather than start a node its operator believes
+/// protected. Turned red by an open that drops the setting.
+#[cfg(not(feature = "interceptors"))]
+#[test]
+fn access_control_is_refused_by_a_build_without_it() {
+    let port = free_port();
+    // SAFETY: a fresh config and session.
+    let (rc, session) = unsafe { open_with(&access_control_entries(port, "[]")) };
+    // SAFETY: a gravestone drops as a no-op, a live session closes.
+    unsafe { close_session(session) };
+    assert_eq!(
+        rc, Z_EINVAL,
+        "access control was enabled in a build that cannot enforce it"
     );
 }
