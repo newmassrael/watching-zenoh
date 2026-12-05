@@ -19,6 +19,8 @@ Interface (stable; the modules above and the receipt store of stage M2 call it):
       .read(path)              the blob's bytes, or None for a path that is no blob of the tree
       .text(path)              the same decoded as UTF-8
       .glob(pattern)           the sorted paths `pattern` matches (see `glob_regex`)
+      .under(directory)        the sorted paths below `directory` ("" is the root)
+      .paths()                 every path, sorted
     WorkTree(root)             the same reading surface over the checkout: the index's paths, the
                                files' bytes on disk; a gate run in a checkout judges what is there
     glob_regex(pattern)        `**/` any number of whole segments, `**` anything, `*` and `?`
@@ -35,6 +37,7 @@ temporary repository from inside a hook would otherwise write into the repositor
 
 from __future__ import annotations
 
+import bisect
 import os
 import re
 import subprocess
@@ -111,10 +114,19 @@ def glob_regex(pattern: str) -> re.Pattern[str]:
 
 
 class _Tree:
-    """What GitTree and WorkTree share: the path table and the readers over it."""
+    """What GitTree and WorkTree share: the path table and the readers over it. The table is read
+    once and never changes, so the sorted paths and the gitlinks are taken from it once."""
 
     root: Path
     entries: dict[str, Entry]
+    _paths: list[str] | None = None
+    _links: dict[str, str] | None = None
+
+    def paths(self) -> list[str]:
+        """Every path of the table, sorted."""
+        if self._paths is None:
+            self._paths = sorted(self.entries)
+        return self._paths
 
     def read(self, path: str) -> bytes | None:
         raise NotImplementedError
@@ -125,18 +137,28 @@ class _Tree:
 
     def glob(self, pattern: str) -> list[str]:
         rx = glob_regex(pattern)
-        return sorted(p for p in self.entries if rx.fullmatch(p))
+        return [p for p in self.paths() if rx.fullmatch(p)]
 
     def under(self, directory: str) -> list[str]:
         """Every path below `directory` ("" is the root), sorted."""
+        paths = self.paths()
         if not directory:
-            return sorted(self.entries)
+            return list(paths)
         prefix = directory.rstrip("/") + "/"
-        return sorted(p for p in self.entries if p.startswith(prefix))
+        # The paths that start with `prefix` are one run of the sorted table, from where it
+        # would be inserted.
+        out: list[str] = []
+        for i in range(bisect.bisect_left(paths, prefix), len(paths)):
+            if not paths[i].startswith(prefix):
+                break
+            out.append(paths[i])
+        return out
 
     def gitlinks(self) -> dict[str, str]:
         """{path: commit} of every submodule gitlink."""
-        return {p: e.oid for p, e in self.entries.items() if e.kind == "commit"}
+        if self._links is None:
+            self._links = {p: e.oid for p, e in self.entries.items() if e.kind == "commit"}
+        return dict(self._links)
 
 
 def _ls(raw: bytes) -> dict[str, Entry]:
@@ -164,15 +186,56 @@ class GitTree(_Tree):
         self.commit = git(self.root, "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}").decode().strip()
         self.tree = git(self.root, "rev-parse", f"{self.commit}^{{tree}}").decode().strip()
         self.entries = _ls(git(self.root, "ls-tree", "-r", "-z", "--full-tree", self.commit))
-        self._blobs: dict[str, bytes] = {}
 
     def read(self, path: str) -> bytes | None:
         entry = self.entries.get(path)
         if entry is None or entry.kind != "blob":
             return None
-        if entry.oid not in self._blobs:
-            self._blobs[entry.oid] = git(self.root, "cat-file", "blob", entry.oid)
-        return self._blobs[entry.oid]
+        if entry.oid not in _BLOBS:
+            _BLOBS[entry.oid] = _cat_file(self.root).read(entry.oid)
+        return _BLOBS[entry.oid]
+
+
+#: Blobs by object id. An id names its content, so two trees, or two repositories, that hold one
+#: id hold the same bytes, and one read serves both.
+_BLOBS: dict[str, bytes] = {}
+
+
+class _CatFile:
+    """One `git cat-file --batch` of a repository, asked for each blob in turn: a process per blob
+    costs more than the reads of a tree's sources together."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.proc = subprocess.Popen(["git", "-C", str(root), "cat-file", "--batch"], stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, env=clean_env())
+
+    def read(self, oid: str) -> bytes:
+        proc = self.proc
+        assert proc.stdin is not None and proc.stdout is not None
+        proc.stdin.write(oid.encode() + b"\n")
+        proc.stdin.flush()
+        header = proc.stdout.readline().split()
+        if len(header) != 3 or header[1] != b"blob":
+            raise GitError(f"git cat-file --batch in {self.root}: no blob {oid} "
+                           f"({b' '.join(header).decode('utf-8', 'replace') or 'no answer'})")
+        size = int(header[2])
+        data = proc.stdout.read(size)
+        proc.stdout.read(1)
+        if len(data) != size:
+            raise GitError(f"git cat-file --batch in {self.root}: blob {oid} ended after {len(data)} of {size} bytes")
+        return data
+
+
+_CAT_FILES: dict[str, _CatFile] = {}
+
+
+def _cat_file(root: Path) -> _CatFile:
+    key = str(root)
+    reader = _CAT_FILES.get(key)
+    if reader is None or reader.proc.poll() is not None:
+        reader = _CAT_FILES[key] = _CatFile(root)
+    return reader
 
 
 class WorkTree(_Tree):
@@ -227,6 +290,10 @@ class Fixture:
         return git(self.root, "rev-parse", "HEAD").decode().strip()
 
     def close(self) -> None:
+        reader = _CAT_FILES.pop(str(self.root), None)
+        if reader is not None:
+            reader.proc.kill()
+            reader.proc.wait()
         self._tmp.cleanup()
 
     def __enter__(self) -> "Fixture":
@@ -258,6 +325,12 @@ def selftest() -> int:
             cases += 1
         else:
             raise AssertionError(f"git_tree selftest: glob {bad!r} was accepted")
+    table = _Tree()
+    table.entries = {p: Entry("100644", "blob", "0" * 40) for p in ("a/b", "a-c/x", "ab/y", "a/c/d", "a")}
+    # Red if `under` reads past the run of its prefix or stops inside it (`-` sorts before `/`).
+    expect("under reads the one run of its directory in the sorted table",
+           table.under("a") == ["a/b", "a/c/d"] and table.under("a/") == ["a/b", "a/c/d"]
+           and table.under("") == sorted(table.entries) and table.under("z") == [], table.under("a"))
     # A hook's GIT_DIR must not reach the fixture's git (red if `clean_env` keeps it).
     saved = os.environ.get("GIT_DIR")
     os.environ["GIT_DIR"] = "/nonexistent/wz-git-tree-selftest"
