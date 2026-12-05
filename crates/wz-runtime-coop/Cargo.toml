@@ -280,8 +280,10 @@ unixpipe = ["alloc", "session-unicast"]
 # reached at with the `multistream` and `mixed_rel` keys the session core reads, and written under
 # its own scheme. The connection is a host's (std): a QUIC stack over this engine's sockets is the
 # host's to give, so this takes `alloc` and the unicast session and links on no image. Without it a
-# `quic/` endpoint is a scheme the build does not carry.
-quic = ["alloc", "session-unicast"]
+# `quic/` endpoint is a scheme the build does not carry. A connection that agreed on the datagram
+# companion carries its best-effort frames apart, which the peer leases on its own, so the session
+# keeps that carriage alive by its last word (`wz-session-core`'s `link-wire-reports`).
+quic = ["alloc", "session-unicast", "wz-session-core/link-wire-reports"]
 
 # Multicast groups over raw Ethernet (`reth/` endpoints, `raweth_group`): the joiner that opens
 # the device a host gives for the interface a `reth/` group names, and hands every other group to
