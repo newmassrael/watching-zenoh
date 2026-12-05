@@ -534,6 +534,11 @@ pub enum OpenRefusal {
     /// process was made under ([`OpenPlan::admit_process_limits`]). The process has one runtime,
     /// so a session that opened on another would state two.
     ProcessLimitsTaken,
+    /// The endpoints to dial, or those to listen on, state `#exit_on_failure` or
+    /// `#retry_period_*` tails that give them different failure policies or retry schedules, for
+    /// an engine that runs one of each for every endpoint of a phase. An open that ran them all
+    /// under the phase's own would drop what the tails asked for, and nothing would say so.
+    EndpointTailsDiffer,
 }
 
 impl OpenRefusal {
@@ -553,6 +558,7 @@ impl OpenRefusal {
             Self::MulticastCompressionNotInBuild => "transport/multicast/compression/enabled",
             Self::GossipTarget => "scouting/gossip/target",
             Self::GossipNotInBuild => "scouting/gossip",
+            Self::EndpointTailsDiffer => "connect/endpoints, listen/endpoints",
             Self::UnsupportedProtocol => "transport/link/protocols",
             Self::NothingToDial => "connect/endpoints, scouting/multicast/enabled",
             Self::GroupInConnect | Self::NoDialableEndpoint => "connect/endpoints",

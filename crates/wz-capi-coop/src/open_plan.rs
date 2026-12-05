@@ -16,9 +16,10 @@ use wz_open_plan::open_plan::{EngineBuild, EngineCarries, OpenPlan, OpenRefusal}
 #[cfg(feature = "interceptors")]
 use wz_open_plan::policy_statement::PolicyStatement;
 use wz_open_plan::session_defaults::SessionDefaults;
-use wz_open_plan::startup_phase::PhaseBudget;
+use wz_open_plan::startup_phase::{endpoint_policy, endpoint_schedule, PhaseBudget, PhasePolicy};
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::reply_acceptance::ReplyKeyDialect;
+use wz_session_core::retry_period::RetryPolicy;
 use wz_session_core::session_init_params::TxQueueConf;
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::transport_mode::UnsupportedCapability;
@@ -165,16 +166,34 @@ impl PlannedOpen {
         #[cfg(not(feature = "interceptors"))]
         let traffic_policy = None;
         let open_timeout_ms = millis(plan.dial.open_timeout);
+        // A client's single-link connect reads no endpoint's `#exit_on_failure`, as zenoh's does
+        // not.
+        let connect = EndpointsPhase::of(
+            plan.dial.policy,
+            plan.dial.schedule,
+            plan.dial.redial,
+            &plan.connect,
+            plan.role != WhatAmI::Client,
+        )
+        .map_err(PlanNotOpened::Refused)?;
+        let listen = EndpointsPhase::of(
+            plan.listen_phase.policy,
+            plan.listen_phase.schedule,
+            None,
+            &plan.listen,
+            true,
+        )
+        .map_err(PlanNotOpened::Refused)?;
         let config = CoopConfig {
             endpoints: plan.connect,
             dial_set,
             persistence: OpenPersistence {
-                connect: retry_of(plan.dial.policy.budget),
-                connect_required: plan.dial.policy.exit_on_failure,
-                listen: retry_of(plan.listen_phase.policy.budget),
-                listen_required: plan.listen_phase.policy.exit_on_failure,
-                connect_pace: PaceRule::of(plan.dial.schedule),
-                listen_pace: PaceRule::of(plan.listen_phase.schedule),
+                connect: retry_of(connect.policy.budget),
+                connect_required: connect.policy.exit_on_failure,
+                listen: retry_of(listen.policy.budget),
+                listen_required: listen.policy.exit_on_failure,
+                connect_pace: PaceRule::of(connect.schedule),
+                listen_pace: PaceRule::of(listen.schedule),
             },
             whatami: plan.role,
             zid: plan.zid.map(|zid| zid.into_wire()),
@@ -193,7 +212,7 @@ impl PlannedOpen {
             // A lost link's endpoints are dialled again from the re-dial schedule's first period,
             // each round after it grown by the connect schedule's rule, which zenoh's runtime
             // re-dials a lost peer by.
-            redial_ms: plan.dial.redial.map(|schedule| schedule.period_init_ms),
+            redial_ms: connect.redial.map(|schedule| schedule.period_init_ms),
             idle_wait_ms: choices.idle_wait_ms,
             listen: plan.listen,
             accept_pending,
@@ -413,6 +432,53 @@ fn retry_of(budget: PhaseBudget) -> OpenRetry {
     }
 }
 
+/// The failure policy and the retry schedules every endpoint of a phase runs under: the phase's
+/// own, with each endpoint's `#exit_on_failure` and `#retry_period_*` tails on top, as zenoh
+/// resolves them per endpoint (`commons/zenoh-config/src/connection_retry.rs` @
+/// `pub fn get_retry_config(`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct EndpointsPhase {
+    policy: PhasePolicy,
+    schedule: RetryPolicy,
+    redial: Option<RetryPolicy>,
+}
+
+impl EndpointsPhase {
+    /// The phase of `endpoints` over the phase's `policy`, `schedule` and `redial`, each
+    /// endpoint's `#exit_on_failure` read where `reads_exit` says. This engine runs one policy
+    /// and one schedule for every endpoint of a phase, so endpoints whose tails make them differ
+    /// are refused by their key rather than run under the phase's.
+    fn of(
+        policy: PhasePolicy,
+        schedule: RetryPolicy,
+        redial: Option<RetryPolicy>,
+        endpoints: &[String],
+        reads_exit: bool,
+    ) -> Result<Self, OpenRefusal> {
+        let mut each = endpoints.iter().map(|endpoint| Self {
+            policy: if reads_exit {
+                endpoint_policy(policy, endpoint)
+            } else {
+                policy
+            },
+            schedule: endpoint_schedule(schedule, endpoint),
+            redial: redial.map(|redial| endpoint_schedule(redial, endpoint)),
+        });
+        let Some(first) = each.next() else {
+            return Ok(Self {
+                policy,
+                schedule,
+                redial,
+            });
+        };
+        if each.all(|other| other == first) {
+            Ok(first)
+        } else {
+            Err(OpenRefusal::EndpointTailsDiffer)
+        }
+    }
+}
+
 /// `duration` in whole milliseconds, held to `u64::MAX`.
 fn millis(duration: std::time::Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
@@ -462,6 +528,120 @@ mod tests {
     }
 
     const ROUTER: &[&str] = &["tcp/127.0.0.1:7447"];
+
+    /// A peer's endpoints that all state the same `#exit_on_failure` tail run under it: one
+    /// endpoint whose tail makes its failure fatal makes the connect required over the peer's
+    /// default. The CONTROL is the same endpoint without the tail. Turned red by a factory that
+    /// reads the phase's policy alone.
+    #[cfg(feature = "listen")]
+    #[test]
+    fn a_peers_endpoints_run_under_the_exit_tail_they_all_state() {
+        let tailed = opened(
+            r#"{ mode: "peer" }"#,
+            Some("peer"),
+            &["tcp/127.0.0.1:7447#exit_on_failure=true"],
+        );
+        let plain = opened(r#"{ mode: "peer" }"#, Some("peer"), ROUTER);
+        assert!(
+            !plain.config.persistence.connect_required,
+            "CONTROL: zenoh's peer default"
+        );
+        assert!(tailed.config.persistence.connect_required);
+    }
+
+    /// Endpoints whose tails give them different failure policies, or different retry schedules,
+    /// are refused by their key, as are listen endpoints that do. Turned red by a factory that
+    /// runs them all under the first one's, or the phase's.
+    #[cfg(feature = "listen")]
+    #[test]
+    fn endpoints_whose_tails_differ_are_refused() {
+        let refused = |connect: &[&str], listen: &[&str]| {
+            let plan = OpenPlan::resolve::<CoopBuild>(
+                dial_role::<CoopBuild>(Some("peer")),
+                StatedEndpoints {
+                    connect: connect.iter().map(|e| String::from(*e)).collect(),
+                    listen: listen.iter().map(|e| String::from(*e)).collect(),
+                },
+                Some(r#"{ mode: "peer" }"#),
+                Original::ZenohC,
+            )
+            .expect("a document this engine reads");
+            PlannedOpen::of(plan, choices()).err()
+        };
+        let differ = Some(PlanNotOpened::Refused(OpenRefusal::EndpointTailsDiffer));
+        assert_eq!(
+            refused(&["tcp/127.0.0.1:7447", "tcp/127.0.0.1:7448"], &[]),
+            None,
+            "CONTROL: endpoints with no tail"
+        );
+        assert_eq!(
+            refused(
+                &[
+                    "tcp/127.0.0.1:7447#exit_on_failure=true",
+                    "tcp/127.0.0.1:7448"
+                ],
+                &[]
+            ),
+            differ
+        );
+        assert_eq!(
+            refused(
+                &[
+                    "tcp/127.0.0.1:7447#retry_period_init_ms=250",
+                    "tcp/127.0.0.1:7448"
+                ],
+                &[]
+            ),
+            differ
+        );
+        assert_eq!(
+            refused(
+                &[],
+                &["tcp/127.0.0.1:0#exit_on_failure=false", "tcp/127.0.0.1:0"]
+            ),
+            differ
+        );
+        assert_eq!(
+            OpenRefusal::EndpointTailsDiffer.key(),
+            "connect/endpoints, listen/endpoints"
+        );
+    }
+
+    /// The retry tail every endpoint states is the pace of the connect: each endpoint's
+    /// `#retry_period_init_ms` laid over the document's schedule. Turned red by a pace read from
+    /// the phase's schedule alone.
+    #[test]
+    fn the_retry_tail_every_endpoint_states_is_the_connects_pace() {
+        let open = opened(
+            r#"{ mode: "client", connect: { timeout_ms: 2500 } }"#,
+            Some("client"),
+            &["tcp/127.0.0.1:7447#retry_period_init_ms=250"],
+        );
+        let plain = plan(
+            r#"{ mode: "client", connect: { timeout_ms: 2500 } }"#,
+            Some("client"),
+            ROUTER,
+        )
+        .expect("a document this engine reads");
+        let layered = RetryPolicy {
+            period_init_ms: 250,
+            ..plain.dial.schedule
+        };
+        assert_ne!(plain.dial.schedule, layered, "CONTROL: the tail moves it");
+        assert_eq!(open.config.persistence.connect_pace, PaceRule::of(layered));
+    }
+
+    /// A client's connect reads no endpoint's `#exit_on_failure`, as zenoh's single-link connect
+    /// does not: a tail that would make a peer's failure survivable leaves the client's required.
+    #[test]
+    fn a_clients_connect_reads_no_exit_tail() {
+        let open = opened(
+            r#"{ mode: "client" }"#,
+            Some("client"),
+            &["tcp/127.0.0.1:7447#exit_on_failure=false"],
+        );
+        assert!(open.config.persistence.connect_required);
+    }
 
     #[test]
     fn a_clients_endpoints_are_alternatives_dialled_once_and_required() {

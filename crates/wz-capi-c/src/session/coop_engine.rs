@@ -730,21 +730,25 @@ mod scouted {
     use wz_capi_port::{ScoutAsk, SessionDrive};
     use wz_open_plan::open_plan::OpenPlan;
     use wz_open_plan::scouting_plan::ScoutingPlan;
+    use wz_open_plan::startup_phase::{endpoint_policy, endpoint_schedule, PhaseArm};
     use wz_session_core::policy::SessionPolicy;
     use wz_session_core::scouting_host::ScoutedHello;
     use wz_session_core::WhatAmI;
 
     use super::{host, EngineHold, NotOpened};
 
-    /// How often an open in its start window looks whether a node found has been reached.
+    /// How often an open in its start window looks whether what it waits for has been reached.
     const WINDOW_LOOK: Duration = Duration::from_millis(10);
 
     /// What of its plan a session's scouting reads once the session is open.
     pub(super) struct ScoutedPlan {
         role: WhatAmI,
         scouting: Option<ScoutingPlan>,
-        /// How long a peer's open waits for the first node its scouting finds, where it waits.
+        /// How long a peer's open waits for its start conditions, where it waits.
         window: Option<Duration>,
+        /// The rows of the endpoints the peer connects behind its open, each of which its start
+        /// conditions wait for.
+        behind: Vec<usize>,
         /// How long a router's open is held, whatever it found.
         router_hold: Option<Duration>,
         /// How long a face to a node found is given to come up (`transport/unicast/open_timeout`).
@@ -752,19 +756,33 @@ mod scouted {
     }
 
     impl ScoutedPlan {
-        /// A peer that states no endpoint to dial waits up to `scouting/delay` for the first node
-        /// its scouting finds to be reached, unless `open/return_conditions/connect_scouted` is
-        /// off, as zenoh's waits for its start conditions
-        /// (`zenoh/src/net/runtime/orchestrator.rs` @
-        /// `&& tokio::time::timeout(delay, self.state.start_conditions.notified())`); one that
-        /// dials has met them once its open dialled. A router's open is held `scouting/delay` in
-        /// full, as zenoh's `start_router` ends (`tokio::time::sleep(delay).await;`).
+        /// A peer that scouts or states endpoints to dial waits up to `scouting/delay` for its
+        /// start conditions, unless `open/return_conditions/connect_scouted` is off, as zenoh's
+        /// does (`zenoh/src/net/runtime/orchestrator.rs` @
+        /// `&& tokio::time::timeout(delay, self.state.start_conditions.notified())`): a node
+        /// reached, and each endpoint it connects in the background
+        /// (`self.spawn_peer_connector(endpoint.clone()).await`) among those reached. A router's
+        /// open is held `scouting/delay` in full, as zenoh's `start_router` ends
+        /// (`tokio::time::sleep(delay).await;`).
         pub(super) fn of(plan: &OpenPlan) -> Self {
-            let waits = plan.role == WhatAmI::Peer && plan.connect.is_empty();
+            let waits =
+                plan.role == WhatAmI::Peer && (plan.scouting.is_some() || !plan.connect.is_empty());
+            let behind = plan
+                .connect
+                .iter()
+                .enumerate()
+                .filter(|(_, endpoint)| {
+                    let policy = endpoint_policy(plan.dial.policy, endpoint);
+                    let schedule = endpoint_schedule(plan.dial.schedule, endpoint);
+                    policy.arm(schedule) == PhaseArm::RetryInBackground
+                })
+                .map(|(row, _)| row)
+                .collect();
             Self {
                 role: plan.role,
                 scouting: plan.scouting.clone(),
                 window: plan.dial.start_window.filter(|_| waits),
+                behind,
                 router_hold: (plan.role == WhatAmI::Router).then_some(plan.dial.router_hold),
                 open_wait: plan.dial.open_timeout,
             }
@@ -794,22 +812,29 @@ mod scouted {
             ),
             None => (None, None),
         };
-        match (plan.router_hold, plan.window, &connecting) {
-            (Some(hold), _, _) => std::thread::sleep(hold),
-            // Only a node that looks for others has one to wait for: zenoh's start conditions
-            // count none for a peer that neither dials nor autoconnects.
-            (None, Some(window), Some(connecting)) => {
+        match (plan.router_hold, plan.window) {
+            (Some(hold), _) => std::thread::sleep(hold),
+            (None, Some(window)) => {
                 let deadline = Instant::now() + window;
-                while !connecting.has_reached() && Instant::now() < deadline {
+                while !started(&plan.behind, engine) && Instant::now() < deadline {
                     std::thread::sleep(WINDOW_LOOK);
                 }
             }
-            _ => {}
+            (None, None) => {}
         }
         Ok(Scouted {
             _answering: answering,
             _connecting: connecting,
         })
+    }
+
+    /// Whether the start conditions of a peer's open are met: zenoh's are told only as a node's
+    /// face comes up, a connector of an endpoint behind the open ending with it
+    /// (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `if peer_connectors.iter().all(|pc| pc.terminated) {`), so a node is reached and every
+    /// endpoint `behind` is among those reached.
+    fn started(behind: &[usize], engine: &EngineHold) -> bool {
+        engine.faces_up() > 0 && behind.iter().all(|row| engine.endpoint_up(*row))
     }
 
     /// The answer to a Scout for `role`, where `scouting/multicast/listen` says so.
