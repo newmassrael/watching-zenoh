@@ -513,6 +513,13 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
     ),
 ];
 
+/// The name the session core states by whether it was built for a zenoh preset (`1`) or
+/// not (`0`): its feature `limits-zenoh`, as a crate that depends on it directly reads it.
+pub const ZENOH_LIMITS_STATED_BY: &str = "DEP_WZ_SESSION_CORE_LIMITS_ZENOH";
+/// Each limit whose default is zenoh's own in a session core built for a zenoh preset: its
+/// environment name and that value.
+pub const ZENOH_LIMITS: &[(&str, u64)] = &[("WZ_LIMIT_PICO_UNICAST_BATCH_BYTES", 65535)];
+
 /// Each policy, the environment name a build states it by, the values it may take (`off`
 /// and `on` for a bool), and upstream's value, which a build that states none runs.
 pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
