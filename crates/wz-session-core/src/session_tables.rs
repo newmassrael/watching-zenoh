@@ -3454,6 +3454,33 @@ fn take_holds(wanted: [Option<FoundDeclaration<'_>>; 2]) -> Result<(), HeldKeyex
     }
 }
 
+/// The id an entity is numbered by, taken from `ids` where its row spends one (`0` where it does
+/// not), and a hold of each of `holds` ([`take_holds`]): what a put does before its row is
+/// written, whatever the row. Refused for want of an id with nothing held, and for a full count
+/// with the id given back and what the refusal kept ([`Refused::kept`]).
+// Out of line: it is the same for every kind of row, so each kind a build links adds only the write
+// of its own row (`EntityPlace::put`), not another copy of the numbering and the holds.
+#[inline(never)]
+fn number_and_hold(
+    mut ids: Option<&mut EntityIds>,
+    holds: [Option<FoundDeclaration<'_>>; 2],
+) -> Result<EntityId, (RegisterError, HeldKeyexprs)> {
+    let id = match ids.as_deref_mut() {
+        // Found left by the admission, under the same borrow of the ids.
+        Some(ids) => ids
+            .take()
+            .ok_or((RegisterError::IdsExhausted, (None, None)))?,
+        None => 0,
+    };
+    if let Err(kept) = take_holds(holds) {
+        if let Some(ids) = ids {
+            ids.give_back(id);
+        }
+        return Err((RegisterError::KeyexprHoldsFull, kept));
+    }
+    Ok(id)
+}
+
 /// An entity admitted to its table ([`Declaring::admit`]): its key, the slot its row is written
 /// in, the ids it is numbered from, and the declarations the key names, which its put holds.
 /// Dropped unput, the slot is free again and the key let go of, and nothing was held or numbered.
@@ -3476,28 +3503,20 @@ impl<K, R: KeyedRow, P: Storage> EntityPlace<'_, K, R, P> {
     ) -> Result<Declared<K>, Refused<X>> {
         let Self {
             vacant,
-            mut ids,
+            ids,
             key,
             holds,
         } = self;
-        let id = match ids.as_deref_mut() {
-            // Found left by the admission, under the same borrow of the ids.
-            Some(ids) => match ids.take() {
-                Some(id) => id,
-                None => return Err(Refused::new(RegisterError::IdsExhausted, carried)),
-            },
-            None => 0,
-        };
-        if let Err(kept) = take_holds(holds) {
-            if let Some(ids) = ids {
-                ids.give_back(id);
+        let id = match number_and_hold(ids, holds) {
+            Ok(id) => id,
+            Err((why, kept)) => {
+                return Err(Refused {
+                    why,
+                    callback: carried,
+                    kept,
+                })
             }
-            return Err(Refused {
-                why: RegisterError::KeyexprHoldsFull,
-                callback: carried,
-                kept,
-            });
-        }
+        };
         let (handle, row) = vacant.insert(make(id, key, carried));
         Ok(Declared {
             handle,
