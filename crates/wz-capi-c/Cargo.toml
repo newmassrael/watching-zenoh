@@ -413,8 +413,9 @@ switch-doors = [
 transport_quic = ["engine-tokio", "wz-runtime-tokio/transport-link-quic", "wz-capi-core/transport_quic"]
 # The `quic-datagram/` link, on the `quic/` link's connection.
 transport_quic_datagram = ["engine-tokio", "transport_quic", "wz-capi-core/transport_quic_datagram"]
-# The `ws/` link, dial and accept.
-transport_ws = ["engine-tokio", "wz-capi-core/transport_ws"]
+# The `ws/` link, dial and accept. On either engine: the tokio one's runtime link, and on the
+# cooperative one (`os-host`) the WebSocket links `wz-runtime-posix` lays over the host's TCP.
+transport_ws = ["wz-capi-core?/transport_ws", "wz-runtime-posix?/ws"]
 # The `unixsock-stream/` link, dial and accept, on a Unix target. Both engines carry it, the
 # cooperative one over the host's Unix-domain stream sockets (`wz-runtime-posix`'s
 # `unixsock-stream`), so it selects neither.

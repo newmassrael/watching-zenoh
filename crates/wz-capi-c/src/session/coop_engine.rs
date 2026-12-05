@@ -34,9 +34,10 @@ use crate::result::{ZResult, Z_EINVAL, Z_ENETWORK, Z_OK};
 
 /// What the host gives the engine: its sockets as the session's links, the clock that times them
 /// and the random source a zid is minted from. `tcp/` links, `udp/` ones to dial where the build
-/// dials them (`link-udp`), `tls/` ones over the same streams where the build has them, and on a
-/// POSIX host `unixsock-stream/` ones where the build has them (`transport_unixsock-stream`): the
-/// doors that would carry another link are the tokio engine's until they move onto the port.
+/// dials them (`link-udp`), `tls/` and `ws/` ones over the same streams where the build has them,
+/// and on a POSIX host `unixsock-stream/` ones where the build has them
+/// (`transport_unixsock-stream`): the doors that would carry another link are the tokio engine's
+/// until they move onto the port.
 #[cfg(not(windows))]
 mod host {
     /// The host's sockets as the engine makes its links of them: without its datagram links in a
@@ -91,6 +92,23 @@ mod host {
         .counted_by::<wz_capi_coop::LinkCount, S>(links)
     }
 
+    /// The links `S` with WebSocket links over the host's TCP beside them, which `ws/` locators
+    /// are dialled and listened on with.
+    #[cfg(feature = "transport_ws")]
+    pub(super) type WithWs<S> = wz_runtime_posix::ws::PosixWsLinks<S, wz_capi_coop::LinkCount>;
+
+    /// `links`, and WebSocket links over the host's TCP beside them, whose listeners answer as
+    /// many opening requests at once as `handshakes`, the session's `accept_pending`.
+    #[cfg(feature = "transport_ws")]
+    pub(super) fn with_ws<S>(links: S, handshakes: usize) -> WithWs<S> {
+        wz_runtime_posix::ws::PosixWsLinks::<()>::new(
+            (),
+            wz_runtime_posix::ws::PosixWsOpen,
+            handshakes,
+        )
+        .counted_by::<wz_capi_coop::LinkCount, S>(links)
+    }
+
     pub(super) fn clock() -> Clock {
         wz_runtime_posix::PosixClock
     }
@@ -135,6 +153,24 @@ mod host {
         wz_runtime_posix::windows::stream::WindowsTcpDial
     }
 
+    /// The links `S` with WebSocket links over Winsock's TCP beside them, which `ws/` locators
+    /// are dialled and listened on with.
+    #[cfg(feature = "transport_ws")]
+    pub(super) type WithWs<S> =
+        wz_runtime_posix::windows::ws::WindowsWsLinks<S, wz_capi_coop::LinkCount>;
+
+    /// `links`, and WebSocket links over Winsock's TCP beside them, whose listeners answer as
+    /// many opening requests at once as `handshakes`, the session's `accept_pending`.
+    #[cfg(feature = "transport_ws")]
+    pub(super) fn with_ws<S>(links: S, handshakes: usize) -> WithWs<S> {
+        wz_runtime_posix::windows::ws::WindowsWsLinks::<()>::new(
+            (),
+            wz_runtime_posix::windows::ws::WindowsWsOpen,
+            handshakes,
+        )
+        .counted_by::<wz_capi_coop::LinkCount, S>(links)
+    }
+
     pub(super) fn clock() -> Clock {
         wz_runtime_posix::windows::WindowsClock
     }
@@ -149,21 +185,24 @@ mod host {
 pub(super) type Build = CoopBuild;
 
 /// The link schemes a session of this build opens a link of: those the host's links carry, as
-/// their stack states it (`IpLinks::carries`), so the list moves with the links the build gives
-/// the engine and is spelled nowhere else.
+/// their stack states it (`IpLinks::carries`), and `ws` where the stack wrapping them is
+/// composed (`Links`), so the list moves with the links the build gives the engine and is spelled
+/// nowhere else.
 #[cfg(feature = "config-verdict")]
 pub(crate) fn link_schemes() -> &'static [&'static str] {
     use wz_capi_coop::LinkProto;
     static SCHEMES: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
     SCHEMES.get_or_init(|| {
-        let ip = [LinkProto::Tcp, LinkProto::Udp, LinkProto::Tls]
+        let carried = [LinkProto::Tcp, LinkProto::Udp, LinkProto::Tls]
             .into_iter()
             .filter(|proto| SecuredLinks::carries(*proto))
             .map(LinkProto::scheme);
+        #[cfg(feature = "transport_ws")]
+        let carried = carried.chain([wz_session_core::link::LinkKind::Ws.scheme()]);
         // The Unix-domain stream links stand beside the host's sockets where the build has them.
         #[cfg(all(feature = "transport_unixsock-stream", not(windows)))]
-        let ip = ip.chain([wz_session_core::endpoint::Scheme::UnixsockStream.as_str()]);
-        ip.collect()
+        let carried = carried.chain([wz_session_core::endpoint::Scheme::UnixsockStream.as_str()]);
+        carried.collect()
     })
 }
 
@@ -176,11 +215,20 @@ type SecuredLinks = <host::Counted as ComposedLinks>::WithTls<
 #[cfg(not(feature = "transport_tls"))]
 type SecuredLinks = host::Counted;
 
-/// The links a session of this ABI reads, as the engine composes the host's.
+/// The links a session of this ABI reads, as the engine composes the host's: [`NetLinks`], and
+/// links over the host's Unix-domain stream sockets beside them where the build has them on a
+/// POSIX host (`transport_unixsock-stream`).
 #[cfg(all(feature = "transport_unixsock-stream", not(windows)))]
-type Links = host::WithUnixsock<ClosedLinks>;
+type Links = host::WithUnixsock<NetLinks>;
 #[cfg(not(all(feature = "transport_unixsock-stream", not(windows))))]
-type Links = ClosedLinks;
+type Links = NetLinks;
+
+/// [`ClosedLinks`], and WebSocket links over the host's TCP beside them where the build has them
+/// (`transport_ws`), placed by that stack as its own stream links.
+#[cfg(feature = "transport_ws")]
+type NetLinks = host::WithWs<ClosedLinks>;
+#[cfg(not(feature = "transport_ws"))]
+type NetLinks = ClosedLinks;
 
 /// The place of the host's sockets and of the Unix-domain stream socket a `unixsock-stream/`
 /// link holds beside them, so a link of either is one body.
@@ -841,13 +889,18 @@ fn open_planned(
         )
         .map_err(|_| NotOpened::Read(OpenRefusal::TlsMaterial))?,
     );
-    // Every link the session reads is the one type the host's links are, a Unix-domain stream
-    // socket placed as its variant where the build has those links beside them.
     #[cfg(all(feature = "transport_unixsock-stream", not(windows)))]
-    let links: Links = host::with_unixsock(links.closed().placed_in::<Place>().waited_by_owner())
-        .waited_by_owner();
+    let links: ClosedLinks = links.closed().placed_in::<Place>().waited_by_owner();
     #[cfg(not(all(feature = "transport_unixsock-stream", not(windows))))]
-    let links: Links = links.closed().waited_by_owner();
+    let links: ClosedLinks = links.closed().waited_by_owner();
+    // WebSocket links run over the host's TCP beside its sockets, waited for as those are, each
+    // listener answering as many opening requests at once as the session admits handshakes.
+    #[cfg(feature = "transport_ws")]
+    let links: NetLinks = host::with_ws(links, config.accept_pending).waited_by_owner();
+    // The Unix-domain stream links stand beside those, waited for as they are, each listener
+    // holding its path as zenoh's holds it.
+    #[cfg(all(feature = "transport_unixsock-stream", not(windows)))]
+    let links: Links = host::with_unixsock(links).waited_by_owner();
     let engine =
         CoopEngine::open_with_key_ids(links, clock, host::entropy(), config, policy, key_ids)
             .map_err(NotOpened::Engine)?;
@@ -4483,8 +4536,8 @@ mod tests {
     }
 
     /// The scheme door answers for the links this engine opens: `tcp` is listed and a peer listening
-    /// on it opens; `udp` is listed and opens exactly in a build with `link-udp`, and is refused
-    /// otherwise. Turned red by a door that reads another engine's schemes, or a list spelled apart
+    /// on it opens; `udp` is listed and opens exactly in a build with `link-udp`, and `ws` in one
+    /// with `transport_ws`, and each is refused otherwise. Turned red by a door that reads another engine's schemes, or a list spelled apart
     /// from the links the build gives the engine.
     #[cfg(feature = "config-verdict")]
     #[test]
@@ -4514,7 +4567,11 @@ mod tests {
             cfg!(feature = "transport_tls"),
             "tls in {listed:?}"
         );
-        for (scheme, opens) in [("tcp", true), ("udp", cfg!(feature = "link-udp"))] {
+        for (scheme, opens) in [
+            ("tcp", true),
+            ("udp", cfg!(feature = "link-udp")),
+            ("ws", cfg!(feature = "transport_ws")),
+        ] {
             assert_eq!(
                 listed.contains(&scheme.to_owned()),
                 opens,
@@ -6405,5 +6462,108 @@ mod tests {
             "{refused:?}"
         );
         assert_eq!(refused.map(|refused| refused.code()), Some(Z_EINVAL));
+    }
+
+    /// The open of a node in `mode` that states `endpoints` under `role` (`listen` or
+    /// `connect`), and the code it answered.
+    #[cfg(feature = "transport_ws")]
+    unsafe fn open_on(mode: &str, role: &str, endpoint: &str) -> (ZResult, z_owned_session_t) {
+        // SAFETY: the caller's.
+        unsafe {
+            open_stating(&[
+                ("mode", format!("{mode:?}")),
+                (role, format!("[{endpoint:?}]")),
+            ])
+        }
+    }
+
+    /// A client that dials a peer's `ws/` listener reaches it, and its put arrives whole at the
+    /// peer's subscriber: the WebSocket upgrade and its framing carry the session over the host's
+    /// TCP. Turned red by links built without the WebSocket stack (the `ws/` endpoint is a scheme
+    /// the stack does not carry and neither open answers `Z_OK`), or by framing that drops or
+    /// alters what it carries.
+    #[cfg(feature = "transport_ws")]
+    #[test]
+    fn a_client_reaches_a_peer_over_ws() {
+        use crate::abi::{z_moved_bytes_t, z_moved_session_t, z_moved_subscriber_t};
+        use crate::abi::{z_owned_subscriber_t, z_view_keyexpr_t};
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+
+        let endpoint = format!(
+            "ws/127.0.0.1:{}",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        let heard: &'static Heard = Box::leak(Box::default());
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let (code, mut peer) = open_on("peer", "listen/endpoints", &endpoint);
+            assert_eq!(code, Z_OK, "the peer listens on ws/");
+            let (code, mut client) = open_on("client", "connect/endpoints", &endpoint);
+            assert_eq!(code, Z_OK, "the client reaches the peer over ws/");
+
+            let name = CString::new("wz/coop/ws").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, name.as_ptr()), Z_OK);
+            let ke = z_view_keyexpr_loan(&view);
+            let mut at_peer = subscribe(&peer, ke, heard);
+            assert!(
+                send_until_heard(heard, || {
+                    let mut payload = payload_of(9);
+                    crate::put::z_put(
+                        z_session_loan(&client),
+                        ke,
+                        (&mut payload as *mut crate::abi::z_owned_bytes_t)
+                            .cast::<z_moved_bytes_t>(),
+                        std::ptr::null_mut(),
+                    )
+                }),
+                "the client's put reached the peer over ws/"
+            );
+            assert_eq!(heard.bytes.load(std::sync::atomic::Ordering::SeqCst), 9);
+
+            assert_eq!(
+                crate::sub::z_undeclare_subscriber(
+                    (&mut at_peer as *mut z_owned_subscriber_t).cast::<z_moved_subscriber_t>()
+                ),
+                Z_OK
+            );
+            z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
+    /// A plain `tcp/` client at a `ws/` listener's port opens nothing: the listener waits for a
+    /// WebSocket upgrade, which a session's first message is not. Beside it, the CONTROL: a `ws/`
+    /// client at the same port opens, so the refusal is the upgrade's and not the listener's
+    /// absence. Turned red by a listener that reads a session over the bare stream.
+    #[cfg(feature = "transport_ws")]
+    #[test]
+    fn a_plain_tcp_client_does_not_open_with_a_ws_listener() {
+        use crate::abi::z_moved_session_t;
+
+        let port = wz_runtime_tokio_test_support::free_port();
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let (code, mut peer) =
+                open_on("peer", "listen/endpoints", &format!("ws/127.0.0.1:{port}"));
+            assert_eq!(code, Z_OK, "the peer listens on ws/");
+
+            let (code, refused) = open_on(
+                "client",
+                "connect/endpoints",
+                &format!("tcp/127.0.0.1:{port}"),
+            );
+            assert_ne!(code, Z_OK, "a plain tcp/ client opened with a ws/ listener");
+            assert!(!crate::session::z_internal_session_check(&refused));
+
+            let (code, mut upgraded) = open_on(
+                "client",
+                "connect/endpoints",
+                &format!("ws/127.0.0.1:{port}"),
+            );
+            assert_eq!(code, Z_OK, "CONTROL: a ws/ client opens at the same port");
+            z_session_drop((&mut upgraded as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
     }
 }

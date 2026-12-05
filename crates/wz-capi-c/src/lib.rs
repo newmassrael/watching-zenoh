@@ -94,7 +94,6 @@ tokio_only!(
     "router-node",
     "transport_quic",
     "transport_quic_datagram",
-    "transport_ws",
     "transport_multilink",
     "transport_serial",
     "transport_unixpipe",
