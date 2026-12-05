@@ -17,11 +17,11 @@ use super::declaration_ids::DeclarationIds;
 use super::egress::Queues;
 use super::Zid;
 use wz_router_core::face_io::FaceIo;
-use wz_router_core::router_locks::RouterLocks;
+use wz_router_core::router_engine::RouterEngine;
 
 /// The state of one face that the data path writes, shared by every version of the tables that
 /// holds the face.
-pub(super) struct FaceRuntime<F: FaceIo, L: RouterLocks> {
+pub(super) struct FaceRuntime<F: FaceIo, L: RouterEngine> {
     /// The session behind the face: every message routed to it is sent through this.
     pub(super) actions: F,
     /// The messages this face, as a DESTINATION, has not taken yet: held in order until its link
@@ -32,7 +32,7 @@ pub(super) struct FaceRuntime<F: FaceIo, L: RouterLocks> {
     /// ([`FaceForwarder::read_gate`](crate::accept_loop::FaceForwarder::read_gate)): the pass that
     /// takes its last gate away wakes it, once, with a stored permit, and no other face's release
     /// or link's room does.
-    pub(super) gate_wake: Arc<tokio::sync::Notify>,
+    pub(super) gate_wake: Arc<L::Wake>,
     /// The ids this node gave the declarations it sent to the face, when the face keeps them by
     /// id ([`declaration_ids`](super::declaration_ids)).
     pub(super) declaration_ids: L::Lock<DeclarationIds>,
@@ -48,14 +48,14 @@ pub(super) struct FaceRuntime<F: FaceIo, L: RouterLocks> {
     closed: AtomicBool,
 }
 
-impl<F: FaceIo, L: RouterLocks> FaceRuntime<F, L> {
+impl<F: FaceIo, L: RouterEngine> FaceRuntime<F, L> {
     /// The runtime of a face that has just registered: nothing held, no gate, no declaration
     /// numbered yet, no chain being sent, open.
     pub(super) fn new(actions: F) -> Self {
         Self {
             actions,
             held: Queues::default(),
-            gate_wake: Arc::new(tokio::sync::Notify::new()),
+            gate_wake: Arc::new(L::wake_new()),
             declaration_ids: L::mutex(DeclarationIds::default()),
             chain_in_flight: Arc::new([
                 core::sync::atomic::AtomicBool::new(false),
@@ -80,16 +80,16 @@ impl<F: FaceIo, L: RouterLocks> FaceRuntime<F, L> {
 /// long as the face is up. A send that reads nothing else takes this rather than the face's
 /// routing facts, so that a route that holds the face's runtime sends the way a lookup in the
 /// face table does, without the facts a version holds (the face's aliases among them).
-pub(super) struct SendFace<'a, F: FaceIo, L: RouterLocks> {
+pub(super) struct SendFace<'a, F: FaceIo, L: RouterEngine> {
     pub(super) runtime: &'a FaceRuntime<F, L>,
     pub(super) peer_zid: Option<Zid>,
 }
 
 // Written out: a derive would ask `F: Copy`, and the face is only borrowed.
-impl<F: FaceIo, L: RouterLocks> Clone for SendFace<'_, F, L> {
+impl<F: FaceIo, L: RouterEngine> Clone for SendFace<'_, F, L> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<F: FaceIo, L: RouterLocks> Copy for SendFace<'_, F, L> {}
+impl<F: FaceIo, L: RouterEngine> Copy for SendFace<'_, F, L> {}
