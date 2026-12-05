@@ -29,6 +29,10 @@
         or each with a line added), with no commit a ref names; and the number of units.
     plan_for_diff(root, rev, start, end, *, env_reader=None, tables=None) -> (list[str], int)
         the same with the change from `start` to `end` applied to `rev`'s tree.
+    told(root, base, head, lane_id) -> bool | None
+        whether the unit's digest at head differs from its digest at base (read with head's
+        declaration), told from the two trees' analyses without either record; None where only
+        the records can say. Equal digests are equal for every machine read at both.
     report() -> str
         one line of where this process's analyses came from (made, from the store, carried) and
         of the store files it wrote; every command but --selftest and --check prints it on stderr.
@@ -247,7 +251,11 @@ def digest_of(rec: dict) -> str:
     """D(L, t) of a record: SHA-256 over the schema word and the three documents, each preceded by
     its length, so no two different records share a byte string."""
     h = hashlib.sha256()
-    for part in (rec["schema"].encode("utf-8"), _canon(rec["spec"]), _canon(rec["env"]), _canon(rec["inputs"])):
+    inputs = rec["inputs"]
+    # A whole tree's inputs are encoded once (`_whole_tree`); the same object is the same bytes.
+    whole = next((canon for kept, canon in _WHOLE.values() if kept is inputs), None)
+    for part in (rec["schema"].encode("utf-8"), _canon(rec["spec"]), _canon(rec["env"]),
+                 whole if whole is not None else _canon(inputs)):
         h.update(str(len(part)).encode("ascii") + b":")
         h.update(part)
     return h.hexdigest()
@@ -1867,10 +1875,10 @@ _ANALYSIS: dict[tuple[str, str, bytes, str | None], Analysis] = {}
 _LATEST: dict[tuple[str, bytes, str | None], tuple[str, Analysis]] = {}
 #: Where this process's analyses came from: made, read from the store, carried from another
 #: commit of the run; the store files written and those that did not read back; the lists of
-#: parted lanes' parts run (`lanes`); and the units `_told` told moved or unmoved without their
+#: parted lanes' parts run (`lanes`); and the units `told` told moved or unmoved without their
 #: records. `report` says it.
 COUNTS: dict[str, int] = dict.fromkeys(("made", "stored", "carried", "written", "unwritten", "unreadable",
-                                         "listed", "told moved", "told unmoved", "digests made", "digests read", "scanned"),
+                                         "listed", "told moved", "told unmoved", "digests made", "digests read", "scanned", "records"),
                        0)
 
 
@@ -2106,7 +2114,7 @@ SLOWEST: list[tuple[float, str]] = []
 POOLS: list[int] = []
 #: Each `_make_all`'s analyses and wall seconds, in order.
 MAKES: list[tuple[int, float]] = []
-SPENT = dict.fromkeys(("listing", "scanning", "analysing"), 0.0)
+SPENT = dict.fromkeys(("listing", "scanning", "analysing", "recording"), 0.0)
 
 
 def _note(wanted: tuple[str, str | None], seconds: float, pid: int) -> None:
@@ -2365,7 +2373,8 @@ def report() -> str:
             f"{COUNTS['unwritten']} unwritten, {COUNTS['unreadable']} unreadable; parts listed "
             f"{COUNTS['listed']} time(s); told without records {COUNTS['told moved']} moved, "
             f"{COUNTS['told unmoved']} unmoved; digests {COUNTS['digests made']} made, "
-            f"{COUNTS['digests read']} read back; store {where}"
+            f"{COUNTS['digests read']} read back; records {COUNTS['records']} in {SPENT['recording']:.1f} s; "
+            f"store {where}"
             + (f"\nlane_digest: made by this process {MADE_BY.get(0, 0)}, by "
                f"{len(MADE_BY) - (0 in MADE_BY)} worker(s) in {len(POOLS)} pool(s) of "
                f"{' '.join(str(n) for n in POOLS) or '-'}; slowest "
@@ -2676,6 +2685,15 @@ def _unit(ctx: Ctx, lane: str, part: str | None) -> dict:
 
 def record(root: Path, rev: str, lane_id: str, *, env_reader: EnvReader | None = None,
            decls_from: str | None = None) -> dict:
+    started = time.monotonic()
+    try:
+        return _record(root, rev, lane_id, env_reader, decls_from)
+    finally:
+        COUNTS["records"] += 1
+        SPENT["recording"] += time.monotonic() - started
+
+
+def _record(root: Path, rev: str, lane_id: str, env_reader: EnvReader | None, decls_from: str | None) -> dict:
     ctx = context(root, rev, decls_from=decls_from)
     lane, part = _split_id(lane_id)
     a = analyse(ctx, lane, part)
@@ -2693,21 +2711,32 @@ def record(root: Path, rev: str, lane_id: str, *, env_reader: EnvReader | None =
     }
     tree = ctx.tree
     if a.opaque:
-        files = sorted([p, e.mode, e.oid] for p, e in tree.entries.items() if e.kind == "blob")
-        links = sorted([p, c] for p, c in tree.gitlinks().items())
-        lock: list[str] = []
+        inputs = _whole_tree(tree)
     else:
         files = sorted([p, tree.entries[p].mode, a.views.get(p, tree.entries[p].oid)] for p in a.files if p in tree.entries)
         links = sorted([p, c] for p, c in a.links.items())
-        lock = a.lock
+        inputs = {"files": files, "gitlinks": links, "lock": a.lock}
     return {
         "schema": SCHEMA,
         "lane": lane_id,
         "opaque": a.opaque,
         "spec": spec,
         "env": _env(ctx, entry, env_reader or machine_reader),
-        "inputs": {"files": files, "gitlinks": links, "lock": lock},
+        "inputs": inputs,
     }
+
+
+#: The inputs of an opaque record at a commit, and their canonical bytes: every opaque unit of a
+#: tree lists the same whole tree, read and encoded once.
+_WHOLE: dict[str, tuple[dict, bytes]] = {}
+
+
+def _whole_tree(tree: GitTree) -> dict:
+    if tree.commit not in _WHOLE:
+        inputs = {"files": sorted([p, e.mode, e.oid] for p, e in tree.entries.items() if e.kind == "blob"),
+                  "gitlinks": sorted([p, c] for p, c in tree.gitlinks().items()), "lock": []}
+        _WHOLE[tree.commit] = (inputs, _canon(inputs))
+    return _WHOLE[tree.commit][0]
 
 
 def digest(root: Path, rev: str, lane_id: str, *, env_reader: EnvReader | None = None,
@@ -2955,7 +2984,7 @@ def select(root: Path, base: str, head: str, *, env_reader: EnvReader | None = N
 
 def _moved(root: Path, base: str, head: str, units: list[dict], env_reader: EnvReader | None) -> list[str]:
     """The ids of `units` (head's) whose digest at head differs from theirs at base, or that base
-    does not have. A unit `_told` tells is not recorded. Both records are read on one machine,
+    does not have. A unit `told` tells is not recorded. Both records are read on one machine,
     so without `env_reader` they read it as `_one_machine`: what a machine reports differs
     between the two only where the toolchain channel does, and the channel is read from the
     toolchain file, whose blob the env holds too."""
@@ -2969,9 +2998,9 @@ def _moved(root: Path, base: str, head: str, units: list[dict], env_reader: EnvR
         analyse_all(base_ctx, [_split_id(u["id"]) for u in units])
     out: list[str] = []
     for u in units:
-        told = _told(root, base, head, u["id"])
-        if told is not None:
-            if told:
+        said = told(root, base, head, u["id"])
+        if said is not None:
+            if said:
                 out.append(u["id"])
             continue
         try:
@@ -3056,7 +3085,7 @@ def _one_machine(channel: str | None) -> dict[str, str]:
 _ENV_PATHS = frozenset({TOOLCHAIN, BX_TOML, UPSTREAM, ORACLE_PIN})
 
 
-def _told(root: Path, base: str, head: str, lane_id: str) -> bool | None:
+def told(root: Path, base: str, head: str, lane_id: str) -> bool | None:
     """Whether the unit's digest differs between the commits, told without making either record:
     where one analysis stands at both (`_carried`), it is not opaque and nothing the record's env
     reads differs, the spec and the env are the same at both, and the records differ exactly
@@ -3974,18 +4003,18 @@ def selftest() -> int:
         # Red if a unit is told unmoved where its analysis stands at both trees but a file it
         # lists changed, or told at all where its analysis does not stand.
         expect("a unit whose analysis and listed files stand is unmoved without its records",
-               _told(fx3.root, revs3[-1], quiet, "G") is False and _told(fx3.root, quiet, read, "G") is None
+               told(fx3.root, revs3[-1], quiet, "G") is False and told(fx3.root, quiet, read, "G") is None
                and digest(fx3.root, revs3[-1], "G", env_reader=reader) == digest(fx3.root, quiet, "G", env_reader=reader))
         noted = fx3.commit({"docs/notes/a.md": "noted\n"}, None)
-        told = {(a, b, u): _told(fx3.root, a, b, u)
+        tellings = {(a, b, u): told(fx3.root, a, b, u)
                 for a, b in ((added, noted), (revs3[-1], quiet), (quiet, read)) for u in ("C", "G", "O", "W")}
         # Red if a unit is told unmoved where a file its one analysis lists with its blob changed
         # (G declares docs/notes), an opaque one is not told moved by any change, or any telling
         # is not what the two records say.
         expect("a unit whose one analysis lists a changed file is told moved, as its records say",
-               told[(added, noted, "G")] is True and told[(added, noted, "O")] is True and all(
+               tellings[(added, noted, "G")] is True and tellings[(added, noted, "O")] is True and all(
                    t is None or t == (digest(fx3.root, a, u, env_reader=reader) != digest(fx3.root, b, u, env_reader=reader))
-                   for (a, b, u), t in told.items()), told)
+                   for (a, b, u), t in tellings.items()), tellings)
         # Red if analyses made side by side differ from the ones made one by one, or a lane whose
         # analysis fails is given one.
         ctx3 = context(fx3.root, noted)
@@ -4019,6 +4048,12 @@ def selftest() -> int:
         expect("the selection guard holds a unit unmoved by a test change, and wants tests to change",
                [n for n, _ in guarded.values()] == [0, 1, 1] and "moves O, which reads no Rust source"
                in guarded["moved"][1] and "has none" in guarded["none"][1], guarded)
+        opaque3 = record(fx3.root, noted, "O", env_reader=reader)
+        # Red if an opaque record's whole tree is read again for each unit, or its bytes, encoded
+        # once, differ from the record's own encoding.
+        expect("an opaque record's whole tree is read once and hashed as its encoding",
+               opaque3["inputs"] is record(fx3.root, noted, "O", env_reader=reader)["inputs"]
+               and digest_of(opaque3) == digest_of(json.loads(json.dumps(opaque3))), opaque3["opaque"])
         sources3 = _rust_sources(ctx3)
         lane_graph._SCANS.clear()
         _prescan(ctx3, 2, floor=1)
