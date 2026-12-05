@@ -2068,21 +2068,16 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             self.write(batch, on.held, on.priority, on.reserved, emit, body)
         };
         let conduits = &self.tx.conduits;
+        // A probe's one try is the first try of a take that tries until the lock is free, through
+        // the one body of the try: a try of its own would carry the write inlined once more.
         let held_drop = match take {
             ConduitTake::Wait => {
                 return Pushed::Written(conduits.with_conduit(on.priority, write));
             }
             #[cfg(all(feature = "alloc", feature = "session-unicast"))]
-            ConduitTake::Once => {
-                return match conduits.try_with_conduit(on.priority, write) {
-                    Some(pushed) => Pushed::Written(pushed),
-                    None => Pushed::NotTaken,
-                };
-            }
-            ConduitTake::Try(held_drop) => held_drop,
+            ConduitTake::Once => None,
+            ConduitTake::Try(held_drop) => Some(held_drop),
         };
-        #[cfg(not(all(feature = "alloc", feature = "tx-held-wait")))]
-        let _ = held_drop;
         let mut write = Some(write);
         loop {
             let taken = conduits
@@ -2093,6 +2088,12 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 Some(None) => return Pushed::Written(Ok(UnicastPush::Congested)),
                 None => {}
             }
+            // A probe waits for nothing: a held lane has no room for it.
+            let Some(held_drop) = held_drop else {
+                return Pushed::NotTaken;
+            };
+            #[cfg(not(all(feature = "alloc", feature = "tx-held-wait")))]
+            let _ = held_drop;
             #[cfg(all(feature = "alloc", feature = "tx-held-wait"))]
             if held_drop == crate::session_init_params::HeldDrop::WaitForRoom {
                 let mut spent = left.get();
