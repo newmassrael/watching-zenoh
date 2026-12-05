@@ -15,7 +15,7 @@
 
 #![cfg(all(feature = "listen", feature = "connectivity"))]
 
-use wz_capi_port::{SessionEngine, WireKey};
+use wz_capi_port::WireKey;
 use wz_router_core::interceptor::{
     AclConfig, AclFlow, AclMessage, AclPolicy, AclRule, Permission, SubjectSelector, Zid,
 };
