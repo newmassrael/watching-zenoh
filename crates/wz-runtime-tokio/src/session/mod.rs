@@ -3678,7 +3678,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
                 observer.with_parts(|app, face| {
                     let subscribers = &*app.subscribers;
                     app.remote_subscribers
-                        .reevaluate_matching(face.remote_subscribers.shared(), &|c| {
+                        .reevaluate_matching(face.remote.subscribers(), &|c| {
                             c.matches_local(subscribers)
                         });
                 });
@@ -4868,7 +4868,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             let memo = &self.put_route;
             let epoch = memo.epoch(|| {
                 R::with_mutex_mut(&self.observer, |obs| {
-                    obs.face_ref().remote_subscribers.epoch()
+                    obs.face_ref().remote.subscribers().epoch()
                 })
             });
             // Read BEFORE the answer is worked out: a declaration that lands in between moves the
@@ -4922,11 +4922,13 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         }
         R::with_mutex_mut(&self.observer, |obs| {
             obs.face_ref()
-                .remote_subscribers
+                .remote
+                .subscribers()
                 .initial_declarations_final()
                 && !obs
                     .face_ref()
-                    .remote_subscribers
+                    .remote
+                    .subscribers()
                     .has_matching_at(keyexpr, Locality::Remote)
         })
     }
@@ -5438,7 +5440,8 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             #[cfg(feature = "declarations-synced-event")]
             let was_final = obs
                 .face_ref()
-                .remote_subscribers
+                .remote
+                .subscribers()
                 .initial_declarations_final();
             // Each query takes its row of the session's Finals as it arrives, and the job that lets
             // go of the dispatch's hold is staged behind its handler jobs, in the dispatch's hold of
@@ -5464,7 +5467,8 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             if !was_final
                 && obs
                     .face_ref()
-                    .remote_subscribers
+                    .remote
+                    .subscribers()
                     .initial_declarations_final()
             {
                 obs.with_app(|app| app.declarations_final.fire());
@@ -5503,7 +5507,8 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
     pub fn peer_declarations_final(&self) -> bool {
         R::with_mutex_mut(&self.observer, |obs| {
             obs.face_ref()
-                .remote_subscribers
+                .remote
+                .subscribers()
                 .initial_declarations_final()
         })
     }
@@ -7055,7 +7060,8 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         {
             R::with_mutex_mut(&self.observer, |obs| {
                 obs.face_ref()
-                    .remote_subscribers
+                    .remote
+                    .subscribers()
                     .has_matching_at(keyexpr, locality)
             })
         }
@@ -7091,7 +7097,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         #[cfg(feature = "declare-queryable")]
         {
             R::with_mutex_mut(&self.observer, |obs| {
-                obs.face_ref().remote_queryables.has_matching_at(
+                obs.face_ref().remote.queryables().has_matching_at(
                     keyexpr,
                     locality,
                     complete_required,
@@ -7125,8 +7131,8 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         {
             Some(R::with_mutex_mut(&self.observer, |obs| {
                 (
-                    obs.face_ref().remote_subscribers.epoch(),
-                    obs.face_ref().remote_queryables.epoch(),
+                    obs.face_ref().remote.subscribers().epoch(),
+                    obs.face_ref().remote.queryables().epoch(),
                 )
             }))
         }
@@ -7877,7 +7883,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                     observer.with_parts(|app, face| {
                         let queryables = &*app.queryables;
                         app.remote_queryables
-                            .reevaluate_matching(face.remote_queryables.shared(), &|c| {
+                            .reevaluate_matching(face.remote.queryables(), &|c| {
                                 c.matches_local(queryables)
                             });
                     });
@@ -9803,7 +9809,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             R::with_mutex_mut(&self.observer, |observer| {
                 observer.with_parts(|app, face| {
                     app.liveliness_subscribers.register(
-                        face.tokens.shared(),
+                        face.remote.tokens(),
                         interest_id,
                         &keyexpr_string,
                         history,
@@ -10007,7 +10013,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             R::with_mutex_mut(&self.observer, |observer| {
                 observer.with_parts(|app, face| {
                     app.liveliness_subscribers.register(
-                        face.tokens.shared(),
+                        face.remote.tokens(),
                         interest_id,
                         &resolved,
                         history,

@@ -727,7 +727,7 @@ impl<R: SessionRuntime> Subscriber<R> {
                 observer.with_parts(|app, face| {
                     let subscribers = &*app.subscribers;
                     app.remote_subscribers
-                        .reevaluate_matching(face.remote_subscribers.shared(), &|c| {
+                        .reevaluate_matching(face.remote.subscribers(), &|c| {
                             c.matches_local(subscribers)
                         });
                 });

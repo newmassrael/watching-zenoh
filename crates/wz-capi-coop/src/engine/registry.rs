@@ -1842,9 +1842,10 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
         // The aliases are read and the tokens written in one lend of the peer's tables.
         let wz_session_core::peer_tables::PeerTablesMut {
             subscribers,
-            mut tokens,
+            remote,
             ..
         } = face.peer.views_mut();
+        let mut tokens = remote.into_tokens();
         let spaces = subscribers
             .into_shared()
             .mapping_spaces_over(own)
@@ -3016,7 +3017,7 @@ mod tests {
         let declare = build_declare_subscriber(sub, 0, Some(key)).expect("a declaration");
         let views = peer.views_mut();
         app.remote_subscribers.dispatch_declare(
-            views.remote_subscribers,
+            views.remote.into_subscribers(),
             &declare.body,
             views.subscribers.shared().mapping_spaces(),
         );
@@ -3310,9 +3311,10 @@ mod tests {
                 let (_, mut subscribers) = held.state.app.tables.liveliness_mut();
                 let wz_session_core::peer_tables::PeerTablesMut {
                     subscribers: aliases,
-                    mut tokens,
+                    remote,
                     ..
                 } = peer.views_mut();
+                let mut tokens = remote.into_tokens();
                 tokens.dispatch_declare_historical(
                     &mut subscribers,
                     delivery,
