@@ -2656,7 +2656,9 @@ pub mod capacity_control;
 // — and `access-acl`'s residual named this gate as the reason wz could not.
 // `routing-peer` stays in the list because a routing build installs chains on
 // its forwarders whether or not it enables a knob: the forwarder fields are
-// unconditional and name the chain type.
+// unconditional and name the chain type. The chain itself is the router core's
+// (`wz_router_core::interceptor`, docs/design/tokio-engine-exit.md step T1 (c)):
+// this module names it at its old path and holds the document's compile.
 #[cfg(any(
     feature = "routing-peer",
     feature = "access-acl",
