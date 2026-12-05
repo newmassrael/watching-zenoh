@@ -6,7 +6,36 @@
 //! pubkey identity through the loader. The reader itself is `wz-open-plan`'s, and its own tests
 //! are there.
 
-use crate::zenoh_config::{link_scheme_feature, WhatAmI, ZenohNodeConfig, ZENOH_LINK_PROTOCOLS};
+use crate::zenoh_config::{
+    link_scheme_feature, WhatAmI, ZenohNodeConfig, LINK_SCHEME_FEATURES, ZENOH_LINK_PROTOCOLS,
+};
+
+// R2070 (open-debt item 487) — the second column of the reader's scheme catalogue names the
+// features of this runtime, the one that compiles each link backend in, so this crate's manifest
+// is the one to read: a feature renamed here would otherwise leave the defect message telling an
+// operator to enable a feature that no longer exists. The manifest is the shipped file, not a
+// fixture, so the assertion is about the crate rather than about a copy of it.
+#[test]
+fn every_scheme_names_a_cargo_feature_that_this_crate_actually_declares() {
+    const MANIFEST: &str = include_str!("../Cargo.toml");
+    // Every scheme upstream carries has a row, so no scheme escapes the check below.
+    for proto in ZENOH_LINK_PROTOCOLS {
+        assert!(
+            LINK_SCHEME_FEATURES
+                .iter()
+                .any(|(scheme, _)| scheme == proto),
+            "{proto} has no catalogue entry"
+        );
+    }
+    for (scheme, feature) in LINK_SCHEME_FEATURES {
+        assert!(
+            MANIFEST
+                .lines()
+                .any(|line| line.starts_with(&format!("{feature} ="))),
+            "{scheme} names the {feature} feature, which this crate does not declare"
+        );
+    }
+}
 
 // R2070 (open-debt item 487) — the census is only worth anything if it
 // says what the BUILD does rather than what a list says, so the oracle
