@@ -215,7 +215,6 @@ import queue
 import re
 import subprocess
 import sys
-import tarfile
 import tempfile
 import time
 from pathlib import Path
@@ -3069,10 +3068,7 @@ def _checkout(root: Path, tree: GitTree) -> Iterator[Path]:
         yield Path(root)
         return
     with tempfile.TemporaryDirectory(prefix="wz-lane-digest-") as tmp:
-        data = git(root, "archive", "--format=tar", tree.commit)
-        with tarfile.open(fileobj=io.BytesIO(data)) as tar:
-            kwargs = {"filter": "data"} if hasattr(tarfile, "data_filter") else {}
-            tar.extractall(tmp, **kwargs)
+        _unpack(root, tree.commit, Path(tmp))
         before = os.environ.get(BUILD_CHECKOUT)
         os.environ[BUILD_CHECKOUT] = str(Path(root).resolve())
         try:
@@ -3082,6 +3078,27 @@ def _checkout(root: Path, tree: GitTree) -> Iterator[Path]:
                 os.environ.pop(BUILD_CHECKOUT, None)
             else:
                 os.environ[BUILD_CHECKOUT] = before
+
+
+def _unpack(root: Path, commit: str, into: Path) -> None:
+    """`commit`'s tree written into `into`, streamed from `git archive` through `tar`: the tree
+    is some 200 MB, which held in memory and written by `tarfile` took twice as long."""
+    with tempfile.TemporaryFile() as said:
+        archive = subprocess.Popen(["git", "-C", str(root), "archive", "--format=tar", commit],
+                                   stdout=subprocess.PIPE, stderr=said, env=clean_env())
+        try:
+            untar = subprocess.run(["tar", "-x", "-f", "-", "-C", str(into)], stdin=archive.stdout,
+                                   capture_output=True, check=False)
+        finally:
+            archive.stdout.close()
+            archive.wait()
+        said.seek(0)
+        git_said = said.read().decode("utf-8", "replace").strip()
+    if archive.returncode != 0:
+        raise GitError(f"git archive {commit} in {root} failed (rc={archive.returncode}): {git_said}")
+    if untar.returncode != 0:
+        raise GitError(f"tar could not unpack the archive of {commit} (rc={untar.returncode}): "
+                       f"{untar.stderr.decode('utf-8', 'replace').strip()}")
 
 
 def own_parting(text: str, parted: dict[str, tuple[str, list[str]]]) -> dict[str, tuple[str, list[str]]]:
