@@ -203,6 +203,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lane_decl  # noqa: E402
 import lane_graph  # noqa: E402
 import runci_plan  # noqa: E402
+from artifact_root import artifact  # noqa: E402
 from git_tree import Fixture, GitError, GitTree, clean_env, git  # noqa: E402
 
 SCHEMA = "wz-lane-digest/3"
@@ -1649,6 +1650,9 @@ class Analysis(NamedTuple):
     opaque: list[str]
     #: what a file of `files` is listed with in place of its blob (`lane_graph.test_free`)
     views: dict[str, str]
+    #: the paths whose content the analysis read beyond the tree's context (`_carried`): the
+    #: scripts it read and every file of the packages it builds, test code too
+    reads: frozenset[str] = frozenset()
 
 
 def _split_id(lane_id: str) -> tuple[str, str | None]:
@@ -1742,20 +1746,154 @@ def _resolve_call(ctx: Ctx, call: Call) -> tuple[list[tuple[str, str]], list[str
     return (pairs, [], "") if pairs else ([], [], f"cargo {call.sub} in {cwd}, which is no package of {root}")
 
 
-_ANALYSIS: dict[tuple[str, str, bytes], Analysis] = {}
+_ANALYSIS: dict[tuple[str, str, bytes, str | None], Analysis] = {}
+#: The latest analysis of each (lane, entry, part), with the commit it was made at.
+_LATEST: dict[tuple[str, bytes, str | None], tuple[str, Analysis]] = {}
 
 
 def analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
     """What lane `lane` runs and reads at this tree (see the module docstring), once per tree
     and entry: a tree read with another tree's entry for the lane is another analysis. `part`
     counts only for a lane parted by its leg ledger (`runci_plan.LEG_PARTED`), whose part runs
-    its own legs alone; any other part runs the lane's whole text with a key set."""
+    its own legs alone; any other part runs the lane's whole text with a key set. An analysis
+    made at another commit, here or in the store (`STORE`), stands for this one when what it
+    read is the same here (`_carried`)."""
     part = part if lane in runci_plan.LEG_PARTED else None
     entry = ctx.decls.get(lane)
-    key = (ctx.tree.commit, lane, b"" if entry is None else _canon(lane_decl.canonical(entry)), part)
-    if key not in _ANALYSIS:
-        _ANALYSIS[key] = _analyse(ctx, lane, part)
-    return _ANALYSIS[key]
+    canon = b"" if entry is None else _canon(lane_decl.canonical(entry))
+    commit = ctx.tree.commit
+    key = (commit, lane, canon, part)
+    if key in _ANALYSIS:
+        return _ANALYSIS[key]
+    found: Analysis | None = None
+    for source in (lambda: _LATEST.get((lane, canon, part), (None, None)), lambda: _stored(lane, canon, part)):
+        then, earlier = source()
+        if earlier is not None and _carried(ctx.tree.root, then, commit, earlier):
+            found = earlier
+            break
+    if found is None:
+        found = _analyse(ctx, lane, part)
+        _store(lane, canon, part, commit, found)
+    _ANALYSIS[key] = found
+    _LATEST[(lane, canon, part)] = (commit, found)
+    return found
+
+
+# -- an analysis carried to another tree ---------------------------------------------------------
+#
+# An analysis is a function of the reader's code, of the paths the tree has, of the tree's
+# context (the dispatch script, the declaration, the workflows and the cargo graph: every
+# manifest, lock, toolchain pin and cargo configuration, and the submodule gitlinks) and of the
+# content of what the analysis itself read (`Analysis.reads`). Between two commits whose trees
+# have the same paths, the same context and the same content at those reads, it is the same, and
+# the record of the second tree is made from it with that tree's blobs. The reader's code is the
+# store's key (`_reader_version`); everything else is `_carried`'s test.
+
+#: Where analyses are kept between runs, one file per (lane, entry, part) holding the latest; None
+#: keeps them in this process only. Under the artifact root (`artifact_root.py`).
+STORE: Path | None = artifact("target/lane-digest/analyses")
+
+
+class Delta(NamedTuple):
+    #: the paths whose entry differs
+    paths: frozenset[str]
+    #: whether a path was added or removed, or a gitlink or a path of the context moved
+    wide: bool
+
+
+_DELTAS: dict[tuple[str, str], Delta | None] = {}
+
+
+def _context_path(path: str) -> bool:
+    base = posixpath.basename(path)
+    return (path in (RUNCI, lane_decl.DECL_PATH, *WORKFLOWS)
+            or base in ("Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml")
+            or "/.cargo/" in f"/{path}")
+
+
+def delta(root: Path, old: str, new: str) -> Delta | None:
+    """What differs between the trees of two commits (`git diff-tree`); None when git cannot
+    compare them (a commit this repository does not have)."""
+    if (old, new) not in _DELTAS:
+        try:
+            raw = git(root, "diff-tree", "-r", "-z", "--no-renames", old, new)
+        except GitError:
+            _DELTAS[(old, new)] = None
+            return None
+        fields = raw.split(b"\0")
+        paths: set[str] = set()
+        wide = False
+        for i in range(0, len(fields) - 1, 2):
+            meta, path = fields[i].decode(), fields[i + 1].decode("utf-8", "surrogateescape")
+            old_mode, new_mode, _, _, status = meta.lstrip(":").split()
+            paths.add(path)
+            wide = wide or status in ("A", "D") or "160000" in (old_mode, new_mode) or _context_path(path)
+        _DELTAS[(old, new)] = Delta(frozenset(paths), wide)
+    return _DELTAS[(old, new)]
+
+
+def _carried(root: Path, then: str | None, now: str, a: Analysis) -> bool:
+    """Whether analysis `a`, made at commit `then`, is the analysis at `now` (see above)."""
+    if then is None:
+        return False
+    if then == now:
+        return True
+    d = delta(root, then, now)
+    return d is not None and not d.wide and d.paths.isdisjoint(a.reads)
+
+
+@functools.lru_cache(maxsize=None)
+def _reader_version() -> str:
+    """sha256 of the reader's code: every module of this directory loaded in this process, by
+    name, and the schema. A stored analysis of other code is never read."""
+    here = Path(__file__).resolve().parent
+    h = hashlib.sha256(SCHEMA.encode())
+    for name in sorted(sys.modules):
+        path = getattr(sys.modules[name], "__file__", None)
+        if path and Path(path).resolve().parent == here:
+            h.update(f"\0{name}\0".encode())
+            h.update(Path(path).read_bytes())
+    return h.hexdigest()
+
+
+def _store_file(lane: str, canon: bytes, part: str | None) -> Path | None:
+    if STORE is None:
+        return None
+    name = hashlib.sha256(canon + f"\0{lane}\0{part or ''}".encode()).hexdigest()
+    return STORE / _reader_version()[:16] / f"{name}.json"
+
+
+def _stored(lane: str, canon: bytes, part: str | None) -> tuple[str | None, Analysis | None]:
+    """The stored analysis of (lane, entry, part) and its commit; (None, None) when there is none
+    or it does not read as one."""
+    path = _store_file(lane, canon, part)
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8")) if path is not None else None
+        if not isinstance(doc, dict) or doc.get("lane") != lane or doc.get("part") != part:
+            return None, None
+        a = doc["analysis"]
+        return doc["commit"], Analysis(a["runci"], dict(a["scripts"]), set(a["files"]), dict(a["links"]),
+                                       list(a["lock"]), list(a["opaque"]), dict(a["views"]),
+                                       frozenset(a["reads"]))
+    except (OSError, ValueError, KeyError, TypeError):
+        return None, None
+
+
+def _store(lane: str, canon: bytes, part: str | None, commit: str, a: Analysis) -> None:
+    path = _store_file(lane, canon, part)
+    if path is None:
+        return
+    doc = {"lane": lane, "part": part, "commit": commit,
+           "analysis": {"runci": a.runci, "scripts": a.scripts, "files": sorted(a.files), "links": a.links,
+                        "lock": a.lock, "opaque": a.opaque, "views": a.views, "reads": sorted(a.reads)}}
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(doc, sort_keys=True), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        # The store saves work; a run that cannot write it reads every lane itself next time.
+        pass
 
 
 def _analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
@@ -1972,7 +2110,8 @@ def _analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
     if whole:
         files.add(RUNCI)
         runci = {**runci, "unit": "file", "why": sorted(set(whole))}
-    return Analysis(runci, scripts, files, links, sorted(lock), sorted(set(opaque)), views)
+    return Analysis(runci, scripts, files, links, sorted(lock), sorted(set(opaque)), views,
+                    frozenset(scripts) | frozenset(built))
 
 
 # -- the machine -----------------------------------------------------------------------------------
@@ -2502,6 +2641,10 @@ FIXTURE: dict[str, str] = {
 
 
 def selftest() -> int:
+    global STORE
+    # The selftest's trees are its own; it keeps no analysis of them beyond the process but where
+    # a case says so.
+    STORE = None
     cases = 0
 
     def expect(name: str, ok: bool, detail: object = "") -> None:
@@ -3092,6 +3235,36 @@ def selftest() -> int:
             raise AssertionError("lane_digest selftest: an empty change was planned")
         expect("a plan for a change moves no ref and no checkout",
                (git(fx3.root, "for-each-ref").decode(), git(fx3.root, "rev-parse", "HEAD").decode()) == where)
+        last = analyse(context(fx3.root, revs3[-1]), "G")
+        quiet = fx3.commit({"docs/other.md": "quiet\n"}, None)
+        read = fx3.commit({"scripts/lib/gate.py": FIXTURE["scripts/lib/gate.py"] + "# read\n"}, None)
+        added = fx3.commit({"docs/new.md": "new\n"}, None)
+        carried = analyse(context(fx3.root, quiet), "G")
+        # Red if an analysis is made again at a tree that changed nothing it read (`_carried`).
+        expect("an analysis is carried to a tree that changed nothing it read", carried is last)
+        # Red if an analysis is carried over a change to a script it read, or to the tree's paths.
+        expect("an analysis is not carried over a change to what it read",
+               analyse(context(fx3.root, read), "G") is not carried)
+        expect("an analysis is not carried to a tree with another path",
+               analyse(context(fx3.root, added), "G") is not analyse(context(fx3.root, read), "G"))
+        kept = {lane: digest(fx3.root, quiet, lane, env_reader=reader) for lane in ("C", "G", "W")}
+        _ANALYSIS.clear()
+        _LATEST.clear()
+        # Red if a carried analysis gives another digest than the analysis made afresh.
+        expect("a carried analysis keys the lane as a fresh one does",
+               kept == {lane: digest(fx3.root, quiet, lane, env_reader=reader) for lane in ("C", "G", "W")}, kept)
+        with tempfile.TemporaryDirectory(prefix="wz-lane-digest-store-") as store:
+            STORE = Path(store)
+            _ANALYSIS.clear()
+            _LATEST.clear()
+            made = analyse(context(fx3.root, quiet), "C")
+            _ANALYSIS.clear()
+            _LATEST.clear()
+            back = analyse(context(fx3.root, read), "C")
+            # Red if the store loses a field, or its analysis is not carried to the next tree.
+            expect("a stored analysis is read back as made and carried to a tree it did not read",
+                   back == made and back is not made, (back, made))
+            STORE = None
     # Red if `tier_findings` lets an opaque lane gate a landing, or refuses an opaque postsubmit
     # lane or a presubmit lane whose inputs are declared.
     tiered = {lane: lane_decl.LaneDecl(lane, "layer_x", "D", "", (), (), (), "", tier)
