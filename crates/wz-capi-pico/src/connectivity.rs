@@ -1340,8 +1340,17 @@ impl Call<'_> {
 
 impl Drop for Call<'_> {
     fn drop(&mut self) {
-        self.hub.returned(self.at);
+        self.hub.let_go(self.at, LetGo::Returned);
     }
+}
+
+/// Why the row of a listener is let go of ([`Connectivity::let_go`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LetGo {
+    /// A call of the listener out of the hub's lock returned.
+    Returned,
+    /// The listener, taken off the hub, had its closure let go of.
+    Retired,
 }
 
 /// The event of `plane` that tells `row` came (`PUT`) or left, as `kind` says: its face's
@@ -1477,30 +1486,37 @@ impl Connectivity {
         None
     }
 
-    /// A call of the listener of the row at `at` returned: the last, of a listener taken off the
-    /// hub whose closure was let go of, ends the listener where it lies and frees the row.
-    fn returned(&self, at: usize) {
+    /// The row at `at` let go of as `why` says: a call of its listener returned, or its listener,
+    /// taken off the hub, had its closure let go of and is marked left. The last of the two, once
+    /// no call reaches the listener, ends it where it lies and frees the row.
+    // Out of line: a call's return and an undeclaration end a listener by this one body.
+    #[inline(never)]
+    fn let_go(&self, at: usize, why: LetGo) {
         let mut table = lock(&self.listeners);
         let Some(row) = table.rows.get_mut(at) else {
             return;
         };
-        row.calls = row.calls.saturating_sub(1);
+        match why {
+            LetGo::Returned => row.calls = row.calls.saturating_sub(1),
+            LetGo::Retired => row.standing = Standing::Left,
+        }
         if row.calls == 0 && row.standing == Standing::Left {
             row.standing = Standing::Free;
             // SAFETY: the row was the listener's, which no call reaches now and none can reach
             // again while the lock held here is held.
-            unsafe { core::ptr::drop_in_place(self.kept(at)) };
+            unsafe { end_listener(self.kept(at)) };
         }
     }
 
-    /// The row of the listener `pick` names among those the hub tells, marked leaving; `None`
-    /// when it names none.
-    fn take(&self, pick: impl Fn(u64) -> bool) -> Option<usize> {
+    /// The row of listener `id` among those the hub tells, or of any of them for `None`, marked
+    /// leaving; `None` when it names none.
+    // Out of line: an undeclaration and the end of the session take a row by this one body.
+    #[inline(never)]
+    fn take(&self, id: Option<u64>) -> Option<usize> {
         let mut table = lock(&self.listeners);
-        let at = table
-            .rows
-            .iter()
-            .position(|row| matches!(row.standing, Standing::Told { id, .. } if pick(id)))?;
+        let at = table.rows.iter().position(|row| {
+            matches!(row.standing, Standing::Told { id: of, .. } if id.is_none_or(|want| want == of))
+        })?;
         table.rows[at].standing = Standing::Leaving;
         Some(at)
     }
@@ -1516,15 +1532,7 @@ impl Connectivity {
         );
         // SAFETY: a leaving row's listener is ended only once this marks it left below.
         unsafe { &*self.kept(at) }.delivery.retire();
-        let mut table = lock(&self.listeners);
-        let row = &mut table.rows[at];
-        if row.calls == 0 {
-            row.standing = Standing::Free;
-            // SAFETY: as in `returned`: no call reaches the listener, and none can.
-            unsafe { core::ptr::drop_in_place(self.kept(at)) };
-        } else {
-            row.standing = Standing::Left;
-        }
+        self.let_go(at, LetGo::Retired);
     }
 
     /// Make the listener of `plane` delivering to `closure` in `shape`, filtered to `filter`, in a
@@ -1664,14 +1672,14 @@ impl Connectivity {
     /// Take listener `id`, of either plane, off the hub and let go of it; nothing when no listener
     /// has that id.
     fn undeclare(&self, id: u64) {
-        if let Some(at) = self.take(|of| of == id) {
+        if let Some(at) = self.take(Some(id)) {
             self.retire(at);
         }
     }
 
     /// Let go of every listener, which releases their C contexts.
     pub(crate) fn shutdown(&self) {
-        while let Some(at) = self.take(|_| true) {
+        while let Some(at) = self.take(None) {
             self.retire(at);
         }
     }
@@ -1682,13 +1690,25 @@ impl Connectivity {
 impl Drop for Connectivity {
     fn drop(&mut self) {
         let Self { listeners, kept } = self;
-        for (row, kept) in listeners.get_mut().rows.iter().zip(kept.iter_mut()) {
+        for (row, kept) in listeners.get_mut().rows.iter().zip(kept.iter()) {
             if row.standing != Standing::Free {
                 // SAFETY: a row not free holds its listener, which nothing reaches as the hub goes.
-                unsafe { kept.0.get_mut().assume_init_drop() };
+                unsafe { end_listener(kept.0.get().cast::<Listener>()) };
             }
         }
     }
+}
+
+/// The listener at `kept` ended where it lies: its delivery's drop, which lets go of a closure
+/// still in its gate, and then the gate's lock's.
+///
+/// # Safety
+/// `kept` holds a whole listener, ended once, here, which nothing reaches after.
+// Out of line: a row's last let-go and the hub's own end each end a listener by this one body.
+#[inline(never)]
+unsafe fn end_listener(kept: *mut Listener) {
+    // SAFETY: the caller's.
+    unsafe { core::ptr::drop_in_place(kept) };
 }
 
 /// The hub an engine kept ([`Connectivity::keep_in`]) dropped where it lies, as the engine goes.
