@@ -90,7 +90,6 @@ tokio_only!(
     "link-udp",
     "scout",
     "scout-wildcard-ask",
-    "local-queryable",
     "interest-answer",
     "interest-future",
     "liveliness-get",

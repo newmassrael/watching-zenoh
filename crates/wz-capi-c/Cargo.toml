@@ -213,8 +213,8 @@ lease-expiry-close = [
     "wz-session-core/lease-expiry-close",
 ]
 local-queryable = [
-    "engine-tokio",
-    "wz-capi-core/local-queryable",
+    "wz-capi-core?/local-queryable",
+    "wz-capi-coop?/local-queryable",
     "wz-session-core/carries-local-queryable",
 ]
 # The answering end of a peer's Interest on a unicast face, the session's declarations it reaches

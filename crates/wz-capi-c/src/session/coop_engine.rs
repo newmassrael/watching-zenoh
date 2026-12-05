@@ -2005,6 +2005,86 @@ mod tests {
         }
     }
 
+    /// A session's own get reaches its own queryable as zenoh's does, which hands a get to the
+    /// session's queryables beside sending it (`zenoh/src/api/session.rs` @
+    /// `if destination != Locality::Remote {`), under the zenoh-c original's `local-queryable`
+    /// policy, which is on. The CONTROL is the same session and get with the policy off: the get
+    /// ends with no reply. Turned red by an engine that asks none of its own queryables, or asks
+    /// them under the policy off.
+    #[cfg(all(feature = "query", feature = "queryable", feature = "local-queryable"))]
+    #[test]
+    fn a_sessions_own_get_reaches_its_own_queryable_only_under_the_policy() {
+        use crate::abi::{
+            z_moved_closure_reply_t, z_moved_queryable_t, z_moved_session_t,
+            z_owned_closure_reply_t, z_owned_queryable_t, z_view_keyexpr_t,
+        };
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use std::sync::atomic::Ordering::SeqCst;
+
+        static ANSWERS: usize = 9;
+        let key = CString::new("wz/coop/own/asked").unwrap();
+        for (stated, replies) in [
+            (None, 1),
+            (Some(r#"{ policies: { "local-queryable": "off" } }"#), 0),
+        ] {
+            let endpoint = format!(
+                "[\"tcp/127.0.0.1:{}\"]",
+                wz_runtime_tokio_test_support::free_port()
+            );
+            let mut entries = vec![
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint),
+            ];
+            if let Some(object) = stated {
+                entries.push(("zext", object.to_owned()));
+            }
+            let answered: &'static Answered = Box::leak(Box::default());
+            // SAFETY: every handle is a local of the test's, used on this thread and dropped by
+            // move.
+            unsafe {
+                let (code, mut session) = open_stating(&entries);
+                assert_eq!(code, Z_OK, "{stated:?}");
+                let mut view: z_view_keyexpr_t = std::mem::zeroed();
+                assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+                let ke = z_view_keyexpr_loan(&view);
+                let mut queryable = answer_on(&session, ke, &ANSWERS);
+                let mut closure = reply_closure(answered);
+                let mut options: crate::get::z_get_options_t = std::mem::zeroed();
+                crate::get::z_get_options_default(&mut options);
+                options.timeout_ms = GET_TIMEOUT_MS;
+                assert_eq!(
+                    crate::get::z_get(
+                        z_session_loan(&session),
+                        ke,
+                        std::ptr::null(),
+                        (&mut closure as *mut z_owned_closure_reply_t)
+                            .cast::<z_moved_closure_reply_t>(),
+                        &mut options,
+                    ),
+                    Z_OK
+                );
+                let stall = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                while answered.ended.load(SeqCst) == 0 && std::time::Instant::now() < stall {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                assert_eq!(answered.ended.load(SeqCst), 1, "the get ended: {stated:?}");
+                assert_eq!(answered.replies.load(SeqCst), replies, "{stated:?}");
+                if replies > 0 {
+                    assert_eq!(answered.bytes.load(SeqCst), ANSWERS);
+                }
+                assert_eq!(
+                    crate::query::z_undeclare_queryable(
+                        (&mut queryable as *mut z_owned_queryable_t).cast::<z_moved_queryable_t>()
+                    ),
+                    Z_OK
+                );
+                z_session_drop(
+                    (&mut session as *mut z_owned_session_t).cast::<z_moved_session_t>(),
+                );
+            }
+        }
+    }
+
     /// What a subscriber's closure was handed about the timestamps of its samples: how many
     /// carried one and how many none, and the last one carried.
     #[cfg(feature = "timestamping")]
