@@ -125,6 +125,12 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 RESOLVER_LIB = pathlib.Path("crates/wz-integration-tests/src/lib.rs")
 RESOLVER_TESTS = pathlib.Path("crates/wz-integration-tests/tests")
 
+# The pico oracles' resolvers live in the build-helper crate, because the pico ABI crate's own
+# tests read them too and cannot share a build graph with the harness; the ABI crate's tests are
+# read for the same reason the harness's are.
+SHARED_RESOLVERS = pathlib.Path("crates/wz-codegen-build/src/pico_oracle.rs")
+PICO_ABI_TESTS = pathlib.Path("crates/wz-capi-pico/tests")
+
 # The provisioner scripts, and the pin gate that answers for the zenohd family.
 PROVISIONER_DIR = pathlib.Path("scripts")
 PIN_GATE = pathlib.Path("scripts/lib/oracle_pin_gate.py")
@@ -262,8 +268,9 @@ def resolved_routes(root: pathlib.Path) -> list["Route"]:
     resolves a root without asking about it -- so the population has to include
     the places that could do that, not only the places meant to.
     """
-    sources = [root / RESOLVER_LIB]
+    sources = [root / RESOLVER_LIB, root / SHARED_RESOLVERS]
     sources.extend(test_sources.files(root / RESOLVER_TESTS))
+    sources.extend(test_sources.files(root / PICO_ABI_TESTS))
     routes: list[Route] = []
     for path in sources:
         if not path.is_file():

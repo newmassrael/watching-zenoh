@@ -200,6 +200,11 @@ std = [
 # program that calls one session from two threads at once orders those calls itself, as it does
 # on zenoh-pico's single-threaded arm.
 threads = []
+# `lease-beside-read`: a session whose config asks it (`CoopConfig::lease_beside_read`) has its
+# keep-alives sent by a turn a thread of the ABI's runs beside the read (`CoopEngine::lease_turn`),
+# as upstream zenoh's transmit task sends them apart from the task that calls the callbacks. Off,
+# which is zenoh-pico's one executor, the read sends them and the type the config holds has no value.
+lease-beside-read = ["threads"]
 # `concurrent-reads`: reads of one session from several threads at once (a program's read beside the
 # read task, or several program threads), which lead and follow each other on the reader's seat
 # (`src/engine/leader_seat.rs`): the read in the seat waits on every face no other read steps,

@@ -305,7 +305,7 @@ fn encoding_ids_agree_with_the_real_pico_library() {
             .get(b"z_encoding_drop\0")
             .expect("libzenohpico.so does not export z_encoding_drop");
 
-        for (i, entry) in wz_capi_pico::encoding::ENCODING_ID_TO_STR
+        for (i, entry) in wz_codecs::encoding_ids::ENCODING_ID_TO_STR
             .iter()
             .enumerate()
         {

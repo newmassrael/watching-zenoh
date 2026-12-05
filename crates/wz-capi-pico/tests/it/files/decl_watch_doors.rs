@@ -13,7 +13,6 @@
 //! program's drop on its own.
 
 #![cfg(all(
-    feature = "engine-tokio",
     feature = "peer",
     feature = "queryable",
     feature = "liveliness",

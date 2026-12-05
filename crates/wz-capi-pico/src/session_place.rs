@@ -16,10 +16,8 @@
 //! owned session does.
 
 // A place of the cooperative engine's arena is asked for by its layout and handed as an address.
-#[cfg(not(feature = "engine-tokio"))]
 use core::alloc::Layout;
 use core::mem::MaybeUninit;
-#[cfg(not(feature = "engine-tokio"))]
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -34,7 +32,6 @@ pub(crate) struct HeldPlace<T, S = ()> {
 
 impl<T, S> HeldPlace<T, S> {
     /// The layout the place is asked for, of the cooperative engine's arena.
-    #[cfg(not(feature = "engine-tokio"))]
     pub(crate) const LAYOUT: Layout = Layout::new::<Self>();
 
     /// Write `value` into the place at `at`, which holds it from then on, with what
@@ -44,7 +41,6 @@ impl<T, S> HeldPlace<T, S> {
     /// # Safety
     /// `at` is valid for writes of [`Self::LAYOUT`], aligned to it, and holds no live value;
     /// `write_beside` leaves a valid `S` in the place it is handed.
-    #[cfg(not(feature = "engine-tokio"))]
     pub(crate) unsafe fn fill(
         at: NonNull<u8>,
         value: T,
@@ -61,16 +57,6 @@ impl<T, S> HeldPlace<T, S> {
             )));
         }
         place
-    }
-
-    /// A place that holds `value`, with `beside` beside it, for a slot to be filled with.
-    #[cfg(feature = "engine-tokio")]
-    pub(crate) fn holding(value: T, beside: S) -> Self {
-        Self {
-            held: AtomicBool::new(true),
-            value: MaybeUninit::new(value),
-            beside,
-        }
     }
 
     /// What lies beside the value, whether the place still holds it or not.
@@ -107,7 +93,7 @@ impl<T, S> HeldPlace<T, S> {
     }
 }
 
-#[cfg(all(test, not(feature = "engine-tokio")))]
+#[cfg(test)]
 mod tests {
     use super::HeldPlace;
     use core::cell::Cell;

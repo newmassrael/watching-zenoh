@@ -189,7 +189,6 @@ struct Alias {
 
 /// A block of at least `bytes` bytes aligned to 16 from the pools of payload blocks,
 /// and the bytes it has; `None` when the area has no free block that large.
-#[cfg(wz_process_pools)]
 fn take_block(bytes: usize) -> Option<(NonNull<u8>, usize)> {
     crate::process_pool::take_block(bytes)
 }
@@ -198,33 +197,11 @@ fn take_block(bytes: usize) -> Option<(NonNull<u8>, usize)> {
 ///
 /// # Safety
 /// `at` and `bytes` are a block [`take_block`] handed out, given back once.
-#[cfg(wz_process_pools)]
 unsafe fn give_back_block(at: NonNull<u8>, bytes: usize) {
     // A pool's block is found by its address; its bytes are the heap's to know.
     let _ = bytes;
     let given = crate::process_pool::give_back(at);
     debug_assert!(given, "a payload block goes back to the pool it lies in");
-}
-
-/// A block of `bytes` bytes aligned to 16 from the heap: a library without the process pools keeps
-/// its payloads where its engine keeps its sessions.
-#[cfg(not(wz_process_pools))]
-fn take_block(bytes: usize) -> Option<(NonNull<u8>, usize)> {
-    let layout =
-        core::alloc::Layout::from_size_align(bytes, core::mem::align_of::<BlockHead>()).ok()?;
-    crate::object::take(layout).map(|at| (at, bytes))
-}
-
-/// Give back a block [`take_block`] handed out.
-///
-/// # Safety
-/// `at` and `bytes` are a block [`take_block`] handed out, given back once.
-#[cfg(not(wz_process_pools))]
-unsafe fn give_back_block(at: NonNull<u8>, bytes: usize) {
-    crate::object::give(
-        at,
-        core::alloc::Layout::from_size_align_unchecked(bytes, core::mem::align_of::<BlockHead>()),
-    );
 }
 
 /// Lend `use_area` an area of `len` bytes, zeroed, in a block of the payload pools, given back when
@@ -3244,7 +3221,6 @@ mod block_tests {
 
     /// With the process pools, a payload's bytes lie in their pools of payload blocks, not on the
     /// heap.
-    #[cfg(wz_process_pools)]
     #[test]
     fn a_payloads_bytes_lie_in_the_process_pools() {
         let payload = ByteBuf::copy_of(b"pooled bytes").expect("room in the pools");

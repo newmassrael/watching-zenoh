@@ -126,8 +126,7 @@
 # (`thr`, `nodrop`, `nodrop-c`, `profile`, `tids`, `subprofile`, `opprofile`), each unset one from the topology,
 # PICO_CMP_WZ_ENV (extra `VAR=value` words put in front of every wz process,
 # for example WZ_CAPI_RX_BUSY_POLL_US=10), PICO_CMP_NO_BUILD=1 (use the libraries already built), PICO_CMP_ENGINE
-# (`tokio` or `coop`: the engine the wz library is built on, to compare the two; unset, the one the package for a
-# host ships on, which its profile configs/profiles/host-peer-ext-admin.conf chooses). `rtt`, `thr`, `nodrop`, `profile`,
+# (`coop`, the pico ABI's one engine, which is also the engine when unset). `rtt`, `thr`, `nodrop`, `profile`,
 # `tids`, `perf`, `run-text` and `batch` build the wz library on that engine and print it with their readings;
 # `parity` builds each original's preset and `nodrop-c` the zenoh-c family, which have one engine each.
 # PICO_CMP_STDLIB (`std` or `nostd`, `perf` and `run-text` only): the standard library the wz library is built
@@ -197,24 +196,18 @@ pico_lib="$WZ_ARTIFACTS/target/zenoh-pico-build/lib"
 # codegen unit), so a comparison with the original reads the library that ships and every arm one profile.
 wz_profile=ship
 wz_lib="$WZ_ARTIFACTS/crates/target/$wz_profile"
-# The pico C library is a crate of its own, wz-capi-pico-lib (wz-capi-pico is the ABI's rlib). On the cooperative
-# engine it has no `std` (docs/win-budget/std-heap.md, S1) and is built as that library ships: the `capi-nostd`
-# profile and its configuration, for the host's own target, in a directory of its own. On the tokio engine it links
-# `std` and is built as the zenoh-c library is. pico_form sets the words and the directory of that build for
-# $wz_engine, once the engine is known.
-wz_pico_args=(--profile "$wz_profile")
-wz_pico_lib="$wz_lib"
+# The pico C library is a crate of its own, wz-capi-pico-lib (wz-capi-pico is the ABI's rlib). It has no `std`
+# (docs/win-budget/std-heap.md, S1) and is built as that library ships: the `capi-nostd` profile and its
+# configuration, for the host's own target, in a directory of its own. pico_form sets the words and the directory
+# of that build.
+wz_pico_args=()
+wz_pico_lib=""
 pico_form() {
     local triple
-    if [ "$wz_engine" = coop ]; then
-        triple="$(rustc -vV | sed -n 's/^host: //p')"
-        [ -n "$triple" ] || { echo "pico-compare: NOT-MEASURED, rustc named no host target"; exit 2; }
-        wz_pico_args=(--profile capi-nostd --config .cargo/capi-nostd.toml --target "$triple")
-        wz_pico_lib="$WZ_ARTIFACTS/crates/target/$triple/capi-nostd"
-    else
-        wz_pico_args=(--profile "$wz_profile")
-        wz_pico_lib="$wz_lib"
-    fi
+    triple="$(rustc -vV | sed -n 's/^host: //p')"
+    [ -n "$triple" ] || { echo "pico-compare: NOT-MEASURED, rustc named no host target"; exit 2; }
+    wz_pico_args=(--profile capi-nostd --config .cargo/capi-nostd.toml --target "$triple")
+    wz_pico_lib="$WZ_ARTIFACTS/crates/target/$triple/capi-nostd"
 }
 out="$WZ_ARTIFACTS/target/pico-compare"
 mkdir -p "$out/bin"
@@ -362,7 +355,8 @@ esac
 # PICO_CMP_ENGINE does not apply: the defconfig states the engine. With PICO_CMP_NO_BUILD=1 the library of an
 # earlier build is read, and its record names its form.
 shipped_dir="$out/shipped"
-wz_bench_lib="$wz_pico_lib"
+# Empty but for those two modes: the others read the library pico_form names once the engine is resolved.
+wz_bench_lib=""
 # build_shipped: the pico library and the shipped wz arm.
 build_shipped() {
     local shipped_stdlib
@@ -422,7 +416,7 @@ build_bench() {
         lib="$pico_lib"
         libname=zenohpico
     else
-        lib="$wz_bench_lib"
+        lib="${wz_bench_lib:-$wz_pico_lib}"
         libname=wz_capi_pico
         own=(${wz_include[@]+"${wz_include[@]}"})
     fi

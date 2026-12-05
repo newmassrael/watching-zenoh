@@ -526,10 +526,16 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "traffic policy `CoopConfig::traffic_policy` judges each record a face's peer sends and "
         "each message a link sends by (an empty enum of the same name without it), which the "
         "crate's own `tests::access_rules` and `tests::traffic_rules` run between two sessions "
-        "of the simulated world; `transport-shm` gates `SessionShm`, the reader of the shared memory "
-        "`CoopConfig::shared_memory` offers on each link (an empty enum of the same name "
-        "without it), which the crate's own `tests::shared_memory` runs between two sessions "
-        "of the simulated world",
+        "of the simulated world; `lease-beside-read` gates `LeaseTurn`, "
+        "`LeaseTurnRefused` and `CoopEngine::lease_turn`, the keep-alives a thread of the ABI's "
+        "sends beside the read, and `LeaseBesideRead`, what `CoopConfig::lease_beside_read` "
+        "holds (an empty enum of the same name without it), which the crate's own "
+        "`tests::lease_turn` runs over the simulated world and the zenoh-c ABI's cooperative "
+        "session turns on; "
+        "`transport-shm` gates `SessionShm`, the reader "
+        "of the shared memory `CoopConfig::shared_memory` offers on each link (an empty enum of "
+        "the same name without it), which the crate's own `tests::shared_memory` runs between "
+        "two sessions of the simulated world",
         frozenset(
             {
                 "advanced-cache",
@@ -541,6 +547,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "group-host",
                 "interceptors",
                 "key-set-closed",
+                "lease-beside-read",
                 "link-peer",
                 "listen",
                 "node-clock",
