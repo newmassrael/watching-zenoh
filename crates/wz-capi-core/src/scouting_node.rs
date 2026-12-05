@@ -514,7 +514,7 @@ mod tests {
         let mut node = ZenohNodeConfig::default();
         node.scout_multicast_address = Some(String::from("224.0.0.231:7529"));
         let plan = ScoutingPlan::for_scout(&node, 1).expect("a socket address");
-        let budget = Duration::from_millis(150);
+        let budget = std::time::Duration::from_millis(150);
         let started = std::time::Instant::now();
         scout_for(
             &plan,
@@ -527,7 +527,10 @@ mod tests {
         .expect("a runtime");
         let took = started.elapsed();
         assert!(took >= budget, "returned after {took:?}");
-        assert!(took < Duration::from_secs(5), "returned after {took:?}");
+        assert!(
+            took < std::time::Duration::from_secs(5),
+            "returned after {took:?}"
+        );
     }
 
     /// An address literal named as the interface is that address, of either family and whether or
