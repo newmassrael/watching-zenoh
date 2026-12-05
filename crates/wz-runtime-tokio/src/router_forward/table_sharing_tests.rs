@@ -10,9 +10,9 @@
 //! tables, and fails instead of printing a number.
 
 use super::*;
-use crate::session_glue::{BoxedLinkDriver, LinkSendOutcome};
 use crate::Reliability;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome};
 
 /// The publishers' threads, each a face forwarding Puts without pause.
 const PUBLISHERS: u64 = 8;

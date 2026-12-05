@@ -6,8 +6,9 @@
 //! rule is the client hat's own, the peer node beside it as the control.
 
 use super::*;
-use crate::session_glue::{parse_frame_payload, parse_inbound, InboundFrame};
 use crate::test_fixtures::{recording_actions, RecordingLinkDriver};
+use wz_session_core::inbound::{parse_inbound, InboundFrame};
+use wz_session_core::network_message::parse_frame_payload;
 
 const WIRE_ROUTER: u8 = 0b00;
 const WIRE_PEER: u8 = 0b01;

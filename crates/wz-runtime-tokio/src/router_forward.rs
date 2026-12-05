@@ -443,7 +443,8 @@ use wz_session_core::sample_kind::SampleKind;
 
 use crate::linkstate_interest::LinkstatepeerInterest;
 use crate::linkstate_pending::{PendingQueries, QueryFan};
-use crate::session_glue::{IterationEvent, SessionLinkActions};
+use crate::session_glue::SessionLinkActions;
+use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::link::LinkSubject;
 use wz_session_core::query_mode::QueryTarget;
 use wz_session_core::queryable_info::{read_queryable_info, QueryableInfo};
@@ -17570,7 +17571,8 @@ mod tests {
     /// The ids of the interests `sink` was sent, in order: the first message of each frame that
     /// is an `Interest`, whatever the build.
     fn interest_ids_sent(sink: &RecordingLinkDriver) -> Vec<u64> {
-        use crate::session_glue::{parse_frame_payload, parse_inbound, InboundFrame};
+        use wz_session_core::inbound::{parse_inbound, InboundFrame};
+        use wz_session_core::network_message::parse_frame_payload;
         (0..sink.frame_count())
             .filter_map(|i| {
                 let Ok(InboundFrame::Frame { payload, .. }) = parse_inbound(&sink.frame_bytes(i))
@@ -17589,7 +17591,8 @@ mod tests {
     /// and F (`0x40`) bits of the interest's header.
     #[cfg(feature = "routing-token-tables")]
     fn interest_modes_sent(sink: &RecordingLinkDriver) -> Vec<(bool, bool)> {
-        use crate::session_glue::{parse_frame_payload, parse_inbound, InboundFrame};
+        use wz_session_core::inbound::{parse_inbound, InboundFrame};
+        use wz_session_core::network_message::parse_frame_payload;
         (0..sink.frame_count())
             .filter_map(|i| {
                 let Ok(InboundFrame::Frame { payload, .. }) = parse_inbound(&sink.frame_bytes(i))
@@ -18057,7 +18060,8 @@ mod tests {
 
     /// The link-state entries of a flooded OAM frame.
     fn flooded_link_states(frame: &[u8]) -> Vec<LinkstateOwned> {
-        use crate::session_glue::{parse_frame_payload, parse_inbound, InboundFrame};
+        use wz_session_core::inbound::{parse_inbound, InboundFrame};
+        use wz_session_core::network_message::parse_frame_payload;
         let InboundFrame::Frame { payload, .. } =
             parse_inbound(frame).expect("parse flooded frame")
         else {
@@ -18076,7 +18080,8 @@ mod tests {
     /// Every link-state entry `sink` received, from whichever of its frames are
     /// link-state OAMs, in order.
     fn received_link_states(sink: &RecordingLinkDriver) -> Vec<LinkstateOwned> {
-        use crate::session_glue::{parse_frame_payload, parse_inbound, InboundFrame};
+        use wz_session_core::inbound::{parse_inbound, InboundFrame};
+        use wz_session_core::network_message::parse_frame_payload;
         let mut out = Vec::new();
         for i in 0..sink.frame_count() {
             let Ok(InboundFrame::Frame { payload, .. }) = parse_inbound(&sink.frame_bytes(i))
@@ -19187,7 +19192,7 @@ mod tests {
         // band threading across both MESH-directed re-forwards, not just a leaf
         // fan-out. C and R must be QoS-negotiated, else the per-face send clamps every
         // Frame to DEFAULT (`dispatch_push`) and the band cannot be observed.
-        use crate::session_glue::{parse_inbound, InboundFrame};
+        use wz_session_core::inbound::{parse_inbound, InboundFrame};
         fn egress_band(frame: &[u8]) -> Priority {
             let InboundFrame::Frame { priority, .. } =
                 parse_inbound(frame).expect("parse forwarded frame")
@@ -19863,7 +19868,8 @@ mod tests {
     /// Decode the FIRST message of a recorded frame as an `InterestOwned`.
     #[cfg(feature = "routing-interest-pending-gc")]
     fn forwarded_interest(frame: &[u8]) -> InterestOwned {
-        use crate::session_glue::{parse_frame_payload, parse_inbound, InboundFrame};
+        use wz_session_core::inbound::{parse_inbound, InboundFrame};
+        use wz_session_core::network_message::parse_frame_payload;
         let InboundFrame::Frame { payload, .. } =
             parse_inbound(frame).expect("parse forwarded frame")
         else {
@@ -20003,7 +20009,8 @@ mod tests {
         // The interests a recorded sink was sent: a routing face is also sent the link-state
         // bootstrap, which is no interest.
         let interests_sent = |sink: &RecordingLinkDriver| -> Vec<InterestOwned> {
-            use crate::session_glue::{parse_frame_payload, parse_inbound, InboundFrame};
+            use wz_session_core::inbound::{parse_inbound, InboundFrame};
+            use wz_session_core::network_message::parse_frame_payload;
             (0..sink.frame_count())
                 .filter_map(|i| {
                     let Ok(InboundFrame::Frame { payload, .. }) =
@@ -20262,7 +20269,8 @@ mod tests {
     fn a_south_clients_query_asks_the_router_north_of_a_partitioned_peer_node_once() {
         use wz_session_core::region_partition::{RegionFilter, SouthSubregion};
         let requests = |sink: &RecordingLinkDriver| -> usize {
-            use crate::session_glue::{parse_frame_payload, parse_inbound, InboundFrame};
+            use wz_session_core::inbound::{parse_inbound, InboundFrame};
+            use wz_session_core::network_message::parse_frame_payload;
             (0..sink.frame_count())
                 .filter_map(|i| match parse_inbound(&sink.frame_bytes(i)) {
                     Ok(InboundFrame::Frame { payload, .. }) => parse_frame_payload(&payload).ok(),
@@ -21560,7 +21568,7 @@ mod tests {
         // route_push dispatch. Single-router => self is master => the block-3 client
         // delivery is unconditional. The client must `set_qos_offer(true)`, else the
         // per-face send clamps every Frame to DEFAULT (`dispatch_push`).
-        use crate::session_glue::{parse_inbound, InboundFrame};
+        use wz_session_core::inbound::{parse_inbound, InboundFrame};
         fn egress_band(frame: &[u8]) -> Priority {
             let InboundFrame::Frame { priority, .. } =
                 parse_inbound(frame).expect("parse forwarded frame")
@@ -22127,7 +22135,7 @@ mod tests {
 
     /// The network messages a delivered frame carries, without the frame's own header.
     fn frame_messages(frame: &[u8]) -> Vec<u8> {
-        use crate::session_glue::{parse_inbound, InboundFrame};
+        use wz_session_core::inbound::{parse_inbound, InboundFrame};
         let InboundFrame::Frame { payload, .. } = parse_inbound(frame).expect("parse a frame")
         else {
             panic!("the delivered bytes are not a Frame");
@@ -23460,7 +23468,8 @@ mod tests {
     /// Decode the FIRST message of a recorded frame as a `DeclareOwned` (the
     /// interest-reply twin of [`forwarded_push`]).
     fn forwarded_declare(frame: &[u8]) -> DeclareOwned {
-        use crate::session_glue::{parse_frame_payload, parse_inbound, InboundFrame};
+        use wz_session_core::inbound::{parse_inbound, InboundFrame};
+        use wz_session_core::network_message::parse_frame_payload;
         let InboundFrame::Frame { payload, .. } =
             parse_inbound(frame).expect("parse forwarded frame")
         else {
@@ -23476,7 +23485,8 @@ mod tests {
     /// The number of recorded frames whose first message is a `Declare` — the
     /// face-up count net of the link-state bootstrap a routing face also gets.
     fn declare_frame_count(sink: &RecordingLinkDriver) -> usize {
-        use crate::session_glue::{parse_frame_payload, parse_inbound, InboundFrame};
+        use wz_session_core::inbound::{parse_inbound, InboundFrame};
+        use wz_session_core::network_message::parse_frame_payload;
         (0..sink.frame_count())
             .filter(|&i| {
                 let Ok(InboundFrame::Frame { payload, .. }) = parse_inbound(&sink.frame_bytes(i))
@@ -24490,7 +24500,7 @@ mod tests {
     /// where it used to leave reliable whatever the publisher asked.
     #[test]
     fn a_publication_of_the_node_leaves_with_the_reliability_it_was_published_with() {
-        use crate::session_glue::{parse_inbound, InboundFrame};
+        use wz_session_core::inbound::{parse_inbound, InboundFrame};
         use wz_session_core::reliability::Reliability;
         let fwd = RouterForwarder::new(zid(0x01));
         let (client, sink) = face(zid(0xAA), WIRE_CLIENT);
@@ -26570,7 +26580,8 @@ mod tests {
     /// of the linkstate `forwarded_hoplimit`), so a test can assert the
     /// re-injected carrier's self-source node_id + hop budget landed ON THE WIRE.
     fn forwarded_push(frame: &[u8]) -> PushOwned {
-        use crate::session_glue::{parse_frame_payload, parse_inbound, InboundFrame};
+        use wz_session_core::inbound::{parse_inbound, InboundFrame};
+        use wz_session_core::network_message::parse_frame_payload;
         let InboundFrame::Frame { payload, .. } =
             parse_inbound(frame).expect("parse forwarded frame")
         else {
@@ -30024,7 +30035,8 @@ mod tests {
     /// re-flooded frame — decoded through the production `read_queryable_info`
     /// SSOT (mirror of the sibling's `forwarded_declare_queryable_info`).
     fn forwarded_qabl_info(frame: &[u8]) -> QueryableInfo {
-        use crate::session_glue::{parse_frame_payload, parse_inbound, InboundFrame};
+        use wz_session_core::inbound::{parse_inbound, InboundFrame};
+        use wz_session_core::network_message::parse_frame_payload;
         let InboundFrame::Frame { payload, .. } =
             parse_inbound(frame).expect("parse forwarded frame")
         else {
@@ -30044,7 +30056,8 @@ mod tests {
 
     /// The id a forwarded frame declares a queryable under, `None` for any other frame.
     fn forwarded_declare_queryable_id(frame: &[u8]) -> Option<u64> {
-        use crate::session_glue::{parse_frame_payload, parse_inbound, InboundFrame};
+        use wz_session_core::inbound::{parse_inbound, InboundFrame};
+        use wz_session_core::network_message::parse_frame_payload;
         let Ok(InboundFrame::Frame { payload, .. }) = parse_inbound(frame) else {
             return None;
         };
@@ -30062,7 +30075,8 @@ mod tests {
     /// queryable under an id is told, as the pin's peer hat tells it
     /// (`zenoh/src/net/routing/hat/peer/queries.rs` @ `fn maybe_unpropagate_queryable`).
     fn forwarded_undecl_queryable_id(frame: &[u8]) -> u64 {
-        use crate::session_glue::{parse_frame_payload, parse_inbound, InboundFrame};
+        use wz_session_core::inbound::{parse_inbound, InboundFrame};
+        use wz_session_core::network_message::parse_frame_payload;
         let InboundFrame::Frame { payload, .. } =
             parse_inbound(frame).expect("parse forwarded frame")
         else {
@@ -30579,7 +30593,8 @@ mod tests {
     /// can assert its re-stamped routing source landed ON THE WIRE (the router twin
     /// of the sibling forwarder's `forwarded_request`).
     fn forwarded_request(frame: &[u8]) -> RequestOwned {
-        use crate::session_glue::{parse_frame_payload, parse_inbound, InboundFrame};
+        use wz_session_core::inbound::{parse_inbound, InboundFrame};
+        use wz_session_core::network_message::parse_frame_payload;
         let InboundFrame::Frame { payload, .. } =
             parse_inbound(frame).expect("parse forwarded frame")
         else {
@@ -30595,7 +30610,8 @@ mod tests {
     /// The `request_id` of the single ResponseFinal recorded on a sink — the
     /// empty-route prompt final routed back to the querier.
     fn forwarded_response_final_rid(frame: &[u8]) -> wz_session_core::wire_id::RequestId {
-        use crate::session_glue::{parse_frame_payload, parse_inbound, InboundFrame};
+        use wz_session_core::inbound::{parse_inbound, InboundFrame};
+        use wz_session_core::network_message::parse_frame_payload;
         let InboundFrame::Frame { payload, .. } = parse_inbound(frame).expect("parse frame") else {
             panic!("not a Frame");
         };
@@ -31745,7 +31761,8 @@ mod tests {
     /// The single forwarded Response decoded from a recorded wire frame — so a
     /// test can assert the rewritten `request_id` landed ON THE WIRE.
     fn forwarded_response(frame: &[u8]) -> ResponseOwned {
-        use crate::session_glue::{parse_frame_payload, parse_inbound, InboundFrame};
+        use wz_session_core::inbound::{parse_inbound, InboundFrame};
+        use wz_session_core::network_message::parse_frame_payload;
         let InboundFrame::Frame { payload, .. } = parse_inbound(frame).expect("parse frame") else {
             panic!("not a Frame");
         };
@@ -31813,7 +31830,8 @@ mod tests {
 
     /// The responses and finals a recorded sink was sent, as `Reply rid` and `Final rid`.
     fn responses_sent(sink: &RecordingLinkDriver) -> Vec<String> {
-        use crate::session_glue::{parse_frame_payload, parse_inbound, InboundFrame};
+        use wz_session_core::inbound::{parse_inbound, InboundFrame};
+        use wz_session_core::network_message::parse_frame_payload;
         (0..sink.frame_count())
             .flat_map(|index| {
                 let InboundFrame::Frame { payload, .. } =
@@ -32356,8 +32374,9 @@ mod tests {
     /// separately.
     #[test]
     fn a_relayed_reply_and_final_carry_the_querys_qos_not_the_answerers() {
-        use crate::session_glue::{parse_frame_payload, parse_inbound, InboundFrame};
         use wz_session_core::declare_ext_qos::{read_response_final_qos, read_response_qos};
+        use wz_session_core::inbound::{parse_inbound, InboundFrame};
+        use wz_session_core::network_message::parse_frame_payload;
         use wz_session_core::qos::{CongestionControl, Priority};
         use wz_session_core::sample::QosLevel;
         let asked = QosLevel::from_parts(Priority::RealTime, CongestionControl::Block, true);
@@ -33718,7 +33737,8 @@ mod tests {
     /// Every `Declare` a sink recorded, in order (frames that are not a Declare
     /// -- link-state, pushes -- are skipped).
     fn recorded_declares(sink: &RecordingLinkDriver) -> Vec<DeclareOwned> {
-        use crate::session_glue::{parse_frame_payload, parse_inbound, InboundFrame};
+        use wz_session_core::inbound::{parse_inbound, InboundFrame};
+        use wz_session_core::network_message::parse_frame_payload;
         (0..sink.frame_count())
             .filter_map(|i| {
                 let Ok(InboundFrame::Frame { payload, .. }) = parse_inbound(&sink.frame_bytes(i))
@@ -33738,7 +33758,8 @@ mod tests {
     fn recorded_request_keyexprs(
         sink: &RecordingLinkDriver,
     ) -> Vec<(wz_session_core::wire_id::ExprId, Option<String>)> {
-        use crate::session_glue::{parse_frame_payload, parse_inbound, InboundFrame};
+        use wz_session_core::inbound::{parse_inbound, InboundFrame};
+        use wz_session_core::network_message::parse_frame_payload;
         (0..sink.frame_count())
             .filter_map(|i| {
                 let Ok(InboundFrame::Frame { payload, .. }) = parse_inbound(&sink.frame_bytes(i))
