@@ -31,7 +31,8 @@ each closing and reopening.
           "lane":    "C1co",          a unit postsubmit judges: a lane of scripts/lib/lanes.toml,
                                       or one part of one ("C1cs:shard-0-of-2")
           "digest":  "<64 hex>",      D(L, tip), the digest it failed at
-          "tip":     "<40 hex>",      the tip of main whose record holds the failure
+          "tip":     "<40 hex>",      the first tip of main it failed at: the landing the
+                                      culprit search named, else the tip judged red
           "culprit": "I<40 hex>",     the Change-Id of the landing that turned it red, or null
                                       while the search has named none
           "since":   "YYYY-MM-DD",    the day the row was written

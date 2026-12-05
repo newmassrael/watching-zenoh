@@ -31,6 +31,14 @@
 # written as the files of the round that will repay it, with the `scripts/land.sh` line that
 # files them beside the fix (`postsubmit.py`, "Finding the culprit"). Nothing is reverted.
 #
+# ## The sheriff
+#
+# In the one clone marked `git config wz.postsubmit-sheriff true`, a tip with a red unit that
+# main's `deploy/red-lanes.json` has no row of gets one (`postsubmit.py rows`: its digest, the
+# first tip it failed at, the culprit's Change-Id when the search named one), committed on the tip
+# and landed through `scripts/land.sh`; from then on gate 0t closes the queue to the landings
+# that move that unit. Any other clone judges and writes no row.
+#
 # ## Where it runs
 #
 # In a worktree of its own, with a detached HEAD: it checks out the commit it judges, because a
@@ -267,6 +275,32 @@ find_culprit() {
     done
 }
 
+# keep_rows: the rows of deploy/red-lanes.json the tip's record asks for, written, committed on
+# the tip and landed, in the sheriff's clone; nothing in any other (`postsubmit.py rows`).
+keep_rows() {
+    local rows_rc=0 file="deploy/red-lanes.json"
+    python3 -I "$tool" rows --head "$tip" --write "$file" || rows_rc=$?
+    case "$rows_rc" in
+    0 | 7)
+        return 0
+        ;;
+    10) ;;
+    *)
+        echo "postsubmit: the red rows could not be read or written (exit $rows_rc)" >&2
+        git checkout -q -- "$file"
+        return 1
+        ;;
+    esac
+    if ! printf '%s\n' "chore(postsubmit): Close the queue to the units red at ${tip:0:12}" "" \
+        "- rows the postsubmit sheriff wrote from the tip's record" \
+        | git commit -q -F - -- "$file"; then
+        echo "postsubmit: the commit of the red rows was refused" >&2
+        git checkout -q -- "$file"
+        return 1
+    fi
+    bash scripts/land.sh
+}
+
 close_rc=0
 python3 -I "$tool" close --head "$tip" --red-out "$work/red" || close_rc=$?
 case "$close_rc" in
@@ -292,6 +326,7 @@ if [[ -s "$work/red" ]]; then
         find_culprit "$lane" || echo "postsubmit: no culprit named for $lane (above)" >&2
     done
     checkout "$tip"
+    keep_rows || echo "postsubmit: the red rows of ${tip:0:12} did not land (above)" >&2
 fi
 echo "postsubmit: a lane is red or unmeasured at ${tip:0:12} (above)" >&2
 exit 1
