@@ -733,6 +733,9 @@ mod test_heap;
 pub mod segment_sender;
 pub mod serde;
 pub mod session;
+// The callbacks the cooperative engine's rows hold of the program, typed by this ABI.
+#[cfg(not(feature = "engine-tokio"))]
+mod callbacks;
 mod session_ext;
 // The place a session's handle lies in, and what stays in it once the handle is let go of.
 mod session_place;

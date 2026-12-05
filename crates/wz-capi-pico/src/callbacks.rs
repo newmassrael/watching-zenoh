@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The callbacks this ABI hands the cooperative engine, typed by the ABI
+//! (`docs/design/d3-one-call-path.md`, section 6.3): a subscriber's row holds the parts of the
+//! program's C closure, and a delivery calls the sample's marshal as a function item, so the one
+//! call through a pointer left is the program's own function, as in zenoh-pico
+//! (`vendor/zenoh-pico/src/session/subscription.c` @ `sub_info->_callback(&sample, sub_info->_arg);`).
+//! The tokio engine takes the port's set (`wz_capi_port::PortCallbacks`) instead.
+
+use core::ffi::c_void;
+
+use wz_capi_port::{CCall, CDrop, LetGo};
+use wz_session_core::callbacks::{AbiCallbacks, SampleCallback};
+use wz_session_core::sink::SampleRef;
+
+/// The callback set of this ABI's sessions: the engine is instantiated with it alone.
+pub(crate) enum PicoCallbacks {}
+
+impl AbiCallbacks for PicoCallbacks {
+    type Sample = PicoSample;
+}
+
+/// A subscriber's callback as the engine's row holds it. A C program's closure is the one form of
+/// a build without `advanced`; the advanced subscriber's host makes a Rust function's and a side
+/// subscription walked through its subscriber's column beside it
+/// (`wz_capi_port::MadeSample`). Each form is matched where it lies, with no load of a marshal.
+pub(crate) enum PicoSample {
+    /// A C program's closure.
+    C(CSample),
+    /// A Rust function over a context, the advanced subscriber's own.
+    #[cfg(feature = "advanced")]
+    Raw(RawSample),
+    /// A side subscription, walked by the engine through its subscriber's column: no callback is
+    /// called.
+    #[cfg(feature = "advanced")]
+    Column(wz_capi_port::ColumnRoute),
+}
+
+impl PicoSample {
+    /// A C program's closure: `call(sample, context)` through the sample's marshal for each
+    /// sample while `call` is given, `drop(context)` once when the engine lets it go, and `then`
+    /// after that drop.
+    ///
+    /// # Safety
+    /// `call` is a C sample callback erased by its first argument's pointee alone, and may be
+    /// called with `context` from any thread, at once from several and from inside itself, until
+    /// `drop` is called; `drop`, when given, may be called with `context` once, on any thread,
+    /// after the last call has returned, and `then` after it.
+    pub(crate) unsafe fn c(
+        call: Option<CCall>,
+        context: *mut c_void,
+        drop: Option<CDrop>,
+        then: Option<LetGo>,
+    ) -> Self {
+        Self::C(CSample {
+            call,
+            context,
+            drop,
+            then,
+        })
+    }
+}
+
+impl SampleCallback for PicoSample {
+    #[inline]
+    fn hand(&self, sample: &SampleRef<'_>, shows_timestamp: bool) {
+        match self {
+            Self::C(closure) => closure.hand(sample, shows_timestamp),
+            #[cfg(feature = "advanced")]
+            Self::Raw(raw) => raw.hand(sample, shows_timestamp),
+            #[cfg(feature = "advanced")]
+            Self::Column(_) => {}
+        }
+    }
+}
+
+// The port's `column_route` answers none for a set with no column form; `advanced` turns the
+// port's `column-sides` on (through `wz-ext-pubsub/engine-host`), so the form and the method
+// are built together.
+impl wz_capi_port::PortSample for PicoSample {
+    #[cfg(feature = "advanced")]
+    fn column_route(&self) -> Option<wz_capi_port::ColumnRoute> {
+        match self {
+            Self::Column(route) => Some(*route),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(feature = "advanced")]
+impl wz_capi_port::MadeSample for PicoSample {
+    unsafe fn raw(
+        call: unsafe fn(context: *mut c_void, sample: &SampleRef<'_>),
+        context: *mut c_void,
+        drop: Option<unsafe fn(context: *mut c_void)>,
+    ) -> Self {
+        Self::Raw(RawSample {
+            call,
+            context,
+            drop,
+        })
+    }
+
+    fn column(row: wz_capi_port::EntityRow, side: wz_capi_port::column::Side) -> Self {
+        Self::Column(wz_capi_port::ColumnRoute { row, side })
+    }
+}
+
+/// The parts of a C program's sample closure, held in the engine's row with no heap.
+pub(crate) struct CSample {
+    /// The C function, erased by the pointee of its first argument; `None` for a closure given
+    /// none, which is handed nothing.
+    call: Option<CCall>,
+    context: *mut c_void,
+    drop: Option<CDrop>,
+    then: Option<LetGo>,
+}
+
+impl CSample {
+    #[inline(always)]
+    fn hand(&self, sample: &SampleRef<'_>, shows_timestamp: bool) {
+        if let Some(call) = self.call {
+            // SAFETY: `PicoSample::c`'s contract: the closure's own C function with its own
+            // context, which may be called from here, now.
+            unsafe { crate::pubsub::marshal_sample(call, self.context, sample, shows_timestamp) }
+        }
+    }
+}
+
+impl Drop for CSample {
+    fn drop(&mut self) {
+        // SAFETY: `PicoSample::c`'s contract: the row drops its callback once, after its last
+        // call, since a call borrows the row and the row is dropped only once no borrow is left.
+        unsafe { wz_capi_port::let_go_c(self.context, self.drop, self.then) };
+    }
+}
+
+/// A Rust function over a context, as the advanced subscriber's host makes it.
+#[cfg(feature = "advanced")]
+pub(crate) struct RawSample {
+    call: unsafe fn(context: *mut c_void, sample: &SampleRef<'_>),
+    context: *mut c_void,
+    drop: Option<unsafe fn(context: *mut c_void)>,
+}
+
+#[cfg(feature = "advanced")]
+impl RawSample {
+    /// Hand `sample` to the function, which reads the sample itself: as it lies when it is shown
+    /// the timestamp or the sample carries none, else a sample of its own with no timestamp and
+    /// every other part lent as it lies.
+    #[inline(always)]
+    fn hand(&self, sample: &SampleRef<'_>, shows_timestamp: bool) {
+        if shows_timestamp || sample.timestamp.is_none() {
+            // SAFETY: `MadeSample::raw`'s contract, which is `SubscriberSink::raw`'s: the
+            // function may be called with its context from here, now.
+            unsafe { (self.call)(self.context, sample) }
+        } else {
+            // SAFETY: as above.
+            unsafe { (self.call)(self.context, &sample.without_timestamp()) }
+        }
+    }
+}
+
+#[cfg(feature = "advanced")]
+impl Drop for RawSample {
+    fn drop(&mut self) {
+        if let Some(drop) = self.drop {
+            // SAFETY: `MadeSample::raw`'s contract: the drop's one call, after the last call.
+            unsafe { drop(self.context) };
+        }
+    }
+}
+
+// SAFETY: a sample callback is made only by `PicoSample::c` or `MadeSample::raw`, whose caller
+// promises that its function may be called with its context from any thread, at once from several
+// and from inside itself, and its drops once on any thread; a side subscription holds no pointer.
+unsafe impl Send for PicoSample {}
+// SAFETY: as `Send`.
+unsafe impl Sync for PicoSample {}
+
+// A build with `advanced` holds the advanced subscriber's forms beside the C closure's.
+#[cfg(all(test, not(feature = "advanced")))]
+mod tests {
+    use super::PicoSample;
+
+    /// A C closure's row holds no marshal: the C form is smaller than the port's sink, which
+    /// keeps one beside the closure's parts. Turned red by a pico form that keeps a marshal.
+    #[test]
+    fn a_c_closures_row_is_smaller_than_the_ports_sink() {
+        assert!(
+            core::mem::size_of::<PicoSample>()
+                < core::mem::size_of::<wz_capi_port::SubscriberSink>(),
+            "the pico sample keeps no marshal"
+        );
+    }
+}

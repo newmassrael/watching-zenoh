@@ -333,12 +333,12 @@ impl<M> Drop for PlainCallback<M> {
 
 /// The one letting go of a plain closure's parts, whatever it is called with: its C drop with its
 /// context, then what was held with it. Apart from [`PlainCallback`]'s marshal type, so every sink
-/// lets go through one body.
+/// lets go through one body, an ABI's own callback set's among them.
 ///
 /// # Safety
 /// As the constructor's that took the parts: called once, after the closure's last call.
 #[inline(never)]
-unsafe fn let_go_c(context: *mut core::ffi::c_void, drop: Option<CDrop>, then: Option<LetGo>) {
+pub unsafe fn let_go_c(context: *mut core::ffi::c_void, drop: Option<CDrop>, then: Option<LetGo>) {
     if let Some(drop) = drop {
         // SAFETY: the caller's: the drop's one call, after the last call of the closure.
         unsafe { drop(context) };
@@ -506,9 +506,12 @@ impl wz_session_core::callbacks::SampleCallback for SubscriberSink {
 /// What an engine asks of a subscriber callback past handing it a sample: the route of a side
 /// subscription, which the engine walks through its subscriber's column instead of calling it.
 pub trait PortSample: wz_session_core::callbacks::SampleCallback {
-    /// The route of a side subscription, none for a callback.
+    /// The route of a side subscription, none for a callback: a set with no column form of its
+    /// own answers none for each of its callbacks.
     #[cfg(feature = "column-sides")]
-    fn column_route(&self) -> Option<ColumnRoute>;
+    fn column_route(&self) -> Option<ColumnRoute> {
+        None
+    }
 }
 
 impl PortSample for SubscriberSink {

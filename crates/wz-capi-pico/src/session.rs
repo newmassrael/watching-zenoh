@@ -613,7 +613,21 @@ fn memory_basis(
 #[cfg(feature = "engine-tokio")]
 pub(crate) type HeldDrive = wz_capi_core::CoreDrive;
 #[cfg(not(feature = "engine-tokio"))]
-pub(crate) type HeldDrive = wz_capi_coop::CoopDrive<PicoLinks, SessionClockOf>;
+pub(crate) type HeldDrive = wz_capi_coop::CoopDrive<PicoLinks, SessionClockOf, Callbacks>;
+
+/// The callbacks a session's rows hold of the program: this ABI's own set on the cooperative
+/// engine (`crate::callbacks`), the one set that engine is built with in this library, and the
+/// port's on the tokio engine, whose engine is the port's object.
+#[cfg(not(feature = "engine-tokio"))]
+pub(crate) type Callbacks = crate::callbacks::PicoCallbacks;
+#[cfg(feature = "engine-tokio")]
+pub(crate) type Callbacks = wz_capi_port::PortCallbacks;
+
+/// A subscriber's callback as a row of the session holds it.
+pub(crate) type Sample = <Callbacks as wz_session_core::callbacks::AbiCallbacks>::Sample;
+
+/// An order of an entity of the session's engine, its callbacks of the session's set.
+pub(crate) type Order = wz_capi_port::EntityOrder<Callbacks>;
 
 /// The clock a cooperative session runs on: the program's time base where the build takes one,
 /// which may also be the host's (`crate::time_base::SessionClock`), else the host's.
@@ -1049,7 +1063,7 @@ pub(crate) type Engine = wz_capi_port::PortEngine;
 /// The cooperative engine is reached as its own type, every call to it resolved when the build is
 /// made: no table of its functions is made, so the operations the build never calls are not linked.
 #[cfg(not(feature = "engine-tokio"))]
-pub(crate) type Engine = wz_capi_coop::CoopEngine<PicoLinks, SessionClockOf>;
+pub(crate) type Engine = wz_capi_coop::CoopEngine<PicoLinks, SessionClockOf, Callbacks>;
 
 /// A count of the session's engine: what an entity whose object lies in the session's arena holds,
 /// so the arena stands while the object does, and what reaches the engine as `&Engine` by
@@ -7506,15 +7520,22 @@ mod static_dispatch_tests {
     use core::any::TypeId;
 
     use super::{Engine, HeldDrive, PicoLinks, SessionClockOf};
+    use crate::callbacks::PicoCallbacks;
 
     /// The cooperative engine is reached as its own type: the engine an entity keeps and the drive
-    /// the handle holds are the engine over the links the open composes, not the port's trait
-    /// objects, so no table of the engine's functions is made.
+    /// the handle holds are the engine over the links the open composes and this ABI's one callback
+    /// set, not the port's trait objects nor the port's set, so no table of the engine's functions
+    /// is made and the engine is built once. Turned red by an alias that takes the port's set.
     #[test]
     fn a_build_of_one_engine_reaches_it_as_its_own_type() {
         assert_eq!(
             TypeId::of::<Engine>(),
-            TypeId::of::<wz_capi_coop::CoopEngine<PicoLinks, SessionClockOf>>()
+            TypeId::of::<wz_capi_coop::CoopEngine<PicoLinks, SessionClockOf, PicoCallbacks>>()
+        );
+        assert_ne!(
+            TypeId::of::<Engine>(),
+            TypeId::of::<wz_capi_coop::CoopEngine<PicoLinks, SessionClockOf>>(),
+            "the port's set is not the engine's"
         );
         assert_ne!(
             TypeId::of::<Engine>(),
@@ -7522,7 +7543,7 @@ mod static_dispatch_tests {
         );
         assert_eq!(
             TypeId::of::<HeldDrive>(),
-            TypeId::of::<wz_capi_coop::CoopDrive<PicoLinks, SessionClockOf>>()
+            TypeId::of::<wz_capi_coop::CoopDrive<PicoLinks, SessionClockOf, PicoCallbacks>>()
         );
     }
 

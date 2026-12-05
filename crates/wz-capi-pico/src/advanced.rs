@@ -1230,7 +1230,7 @@ impl Declarer<EngineHold> for PlainEntities {
         engine: &EngineHold,
         keyexpr: &str,
         role: EntityRole,
-        order: EntityOrder,
+        order: EntityOrder<crate::session::Callbacks>,
     ) -> Result<EntityRow, HostError> {
         let facts = facts_of(role);
         // The facts say whether the entity is announced on the caller's key; the role says which

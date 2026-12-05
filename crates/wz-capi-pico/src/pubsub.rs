@@ -62,7 +62,7 @@ use crate::write_filter::{FilterOn, PicoSession, WriteFilter};
 // tokio engine is a trait object, whose methods need no import.
 #[cfg(not(feature = "engine-tokio"))]
 use wz_capi_port::SessionEngine as _;
-use wz_capi_port::{FanoutError, FilterPlane, FilteredPut, FilteredWrite, SubscriberSink};
+use wz_capi_port::{FanoutError, FilterPlane, FilteredPut, FilteredWrite};
 
 /// What a put, a delete or a publisher's put answers its caller for what the engine did with it:
 /// a publication its queue profile dropped behind a held conduit is pico's failed send
@@ -918,7 +918,7 @@ fn erase_sample_call(
 ///
 /// # Safety
 /// `call` is a C sample callback [`erase_sample_call`] erased, and `ctx` its closure's context.
-unsafe fn marshal_sample(
+pub(crate) unsafe fn marshal_sample(
     call: wz_capi_port::CCall,
     ctx: *mut c_void,
     sample: &SampleRef<'_>,
@@ -941,30 +941,57 @@ unsafe fn marshal_sample(
 }
 
 /// A C subscriber's closure as the engine's row holds it: its C function, context and drop,
-/// with the sample marshal, and for a background subscriber `session`, the hold of its session's
-/// count, let go of after the C drop, so the session's close waits for the closure as pico's does
+/// and for a background subscriber `session`, the hold of its session's count, let go of after
+/// the C drop, so the session's close waits for the closure as pico's does
 /// (`_z_sync_group_wait`). The engine calls it through a shared borrow, from any thread and from
 /// inside itself, as zenoh-pico calls a subscription's callback with no lock held
 /// (`session/subscription.c`, `_z_trigger_subscriptions_impl`), and lets go of it once, after
 /// its last call. Nothing of it lies in the subscriber's place, which goes back with its handle.
+/// The cooperative engine's row holds this ABI's own sample, which calls the marshal by name
+/// (`crate::callbacks`); the tokio engine's holds the port's sink, the marshal beside it.
 pub(crate) fn subscriber_sink(
     closure: CClosure,
     session: Option<wz_capi_port::LetGo>,
-) -> SubscriberSink {
+) -> crate::session::Sample {
     let (context, call, drop) = closure.into_c_parts();
     // SAFETY: `marshal_sample` calls the closure's own C function with its own context, which a
     // C sample closure admits from any thread and from inside itself (`CClosure` is `Sync` for
     // this plane); the row runs the drop once, after the last call, and lets the session's hold
     // go after it.
-    unsafe {
-        SubscriberSink::c(
-            marshal_sample,
-            call.map(erase_sample_call),
-            context,
-            drop,
-            session,
-        )
-    }
+    unsafe { held_sample(call.map(erase_sample_call), context, drop, session) }
+}
+
+/// A C sample closure's parts as the cooperative engine's row holds them: this ABI's own sample.
+///
+/// # Safety
+/// [`crate::callbacks::PicoSample::c`]'s.
+#[cfg(not(feature = "engine-tokio"))]
+#[inline(always)]
+unsafe fn held_sample(
+    call: Option<wz_capi_port::CCall>,
+    context: *mut c_void,
+    drop: Option<wz_capi_port::CDrop>,
+    then: Option<wz_capi_port::LetGo>,
+) -> crate::session::Sample {
+    // SAFETY: the caller's.
+    unsafe { crate::callbacks::PicoSample::c(call, context, drop, then) }
+}
+
+/// A C sample closure's parts as the tokio engine's row holds them: the port's sink, with the
+/// sample's marshal beside them.
+///
+/// # Safety
+/// `wz_capi_port::SubscriberSink::c`'s, with `marshal_sample` as its marshal.
+#[cfg(feature = "engine-tokio")]
+#[inline(always)]
+unsafe fn held_sample(
+    call: Option<wz_capi_port::CCall>,
+    context: *mut c_void,
+    drop: Option<wz_capi_port::CDrop>,
+    then: Option<wz_capi_port::LetGo>,
+) -> crate::session::Sample {
+    // SAFETY: the caller's.
+    unsafe { wz_capi_port::SubscriberSink::c(marshal_sample, call, context, drop, then) }
 }
 
 /// pico `z_timestamp_t` (`protocol/core.h:116-120`), 32 B measured:
@@ -4491,7 +4518,7 @@ unsafe fn subscriber_order(
     options: *const c_void,
     _engine: &crate::session::EngineHold,
     then: Option<wz_capi_port::LetGo>,
-) -> wz_capi_port::EntityOrder {
+) -> crate::session::Order {
     // SAFETY: the caller's.
     let closure = unsafe { adopt_sample_closure(callback.cast()) };
     wz_capi_port::EntityOrder::Subscriber {
@@ -4527,7 +4554,7 @@ pub(crate) static SUBSCRIBER_FACTS: crate::door::EntityFacts = crate::door::Enti
     feature = "liveliness",
     feature = "local-queryable"
 )))]
-const _: fn(wz_capi_port::EntityOrder) = |order| drop(order.into_subscriber());
+const _: fn(crate::session::Order) = |order| drop(order.into_subscriber());
 
 crate::abi::retire_doors! {
     /// Undeclare a subscriber (pico `z_undeclare_subscriber`): its drop, which retracts the
@@ -4988,8 +5015,8 @@ mod tests {
             payload: b"x",
             attachment: b"",
         };
-        sink.call(&view.record());
-        sink.call(&view.record());
+        wz_session_core::callbacks::SampleCallback::hand(&sink, &view.record(), true);
+        wz_session_core::callbacks::SampleCallback::hand(&sink, &view.record(), true);
         assert_eq!(ROW_CALLS.load(Ordering::SeqCst), 2, "each sample handed");
         assert_eq!(ROW_DROPS.load(Ordering::SeqCst), 0);
         drop(sink);

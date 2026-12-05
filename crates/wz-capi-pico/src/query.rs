@@ -1480,7 +1480,7 @@ unsafe fn queryable_order(
     options: *const c_void,
     engine: &crate::session::EngineHold,
     then: Option<wz_capi_port::LetGo>,
-) -> wz_capi_port::EntityOrder {
+) -> crate::session::Order {
     // SAFETY: the caller's: a valid moved query closure, nulled once adopted, as pico nulls it.
     let closure = unsafe {
         let owned = &mut (*callback.cast::<z_moved_closure_query_t>())._this;
@@ -1706,7 +1706,7 @@ unsafe fn history_queryable_order(
     options: *const c_void,
     engine: &crate::session::EngineHold,
     then: Option<wz_capi_port::LetGo>,
-) -> wz_capi_port::EntityOrder {
+) -> crate::session::Order {
     // SAFETY: the caller's, which are `queryable_order`'s.
     let mut order = unsafe { queryable_order(callback, options, engine, then) };
     if let wz_capi_port::EntityOrder::Queryable { history, .. } = &mut order {

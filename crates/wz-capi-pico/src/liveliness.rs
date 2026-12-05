@@ -89,7 +89,7 @@ unsafe fn token_order(
     _options: *const c_void,
     _engine: &EngineHold,
     _then: Option<wz_capi_port::LetGo>,
-) -> wz_capi_port::EntityOrder {
+) -> crate::session::Order {
     wz_capi_port::EntityOrder::Token
 }
 
@@ -323,7 +323,7 @@ unsafe fn liveliness_subscriber_order(
     options: *const c_void,
     _engine: &EngineHold,
     then: Option<wz_capi_port::LetGo>,
-) -> wz_capi_port::EntityOrder {
+) -> crate::session::Order {
     // SAFETY: the caller's.
     let closure = unsafe { crate::pubsub::adopt_sample_closure(callback.cast()) };
     let options = options.cast::<z_liveliness_subscriber_options_t>();
