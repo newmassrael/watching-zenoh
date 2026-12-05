@@ -2867,9 +2867,11 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// What holds each kind of get to its own bound in the table they share.
     #[cfg(feature = "liveliness-get")]
     get_bounds: GetBounds,
-    /// The earliest deadline of a standing get, past by one so that zero is none and the tables'
-    /// zero bytes hold no deadline: kept as gets begin and stop standing, so a driver's wait reads
-    /// it with no walk ([`Self::next_get_deadline`]).
+    /// At or before the earliest deadline of a standing get, past by one so that zero is none and
+    /// the tables' zero bytes hold no deadline: lowered as gets begin, left where it is as they stop
+    /// standing, and worked out again by the walk that finds it passed with no get expired
+    /// ([`Self::next_expired_get`]), so a driver's wait reads it with no walk
+    /// ([`Self::next_get_deadline`]).
     get_due: u64,
     /// How many gets their answer or their deadline ended and that are not retired yet: what a
     /// delivery that hands out their ends reads with no walk ([`Self::owes_ended_get`]).
@@ -5500,8 +5502,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     #[cfg(feature = "storage-profile")]
     /// Hand `reply`, an answer of the kind `answers` names (a Response a query's, an alive token a
-    /// snapshot's), to the get `handle` names, with the tables held: refused unless the get is of
-    /// that kind, stands and its gate admits the reply; then its mode's consolidation holds it back,
+    /// snapshot's) that came from the face at place `at`, to the get `handle` names, with the
+    /// tables held: refused unless the get is of that kind, stands, that face still owes it a Final
+    /// (a reply after its face's Final, or from a face it never asked, is no answer of it) and its
+    /// gate admits the reply; then its mode's consolidation holds it back,
     /// drops it as stale, or lets it through, with a call of the get's callback begun for the
     /// caller to make once the tables are let go, as a subscriber's call is begun. An Err and every
     /// reply of a get that does not consolidate are let through; one `Latest` has no room to hold
@@ -5518,8 +5522,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         &mut self,
         handle: PendingGetHandle,
         answers: GetKind,
+        at: usize,
         reply: &crate::reply_sink::ReplyRef<'_>,
     ) -> ReplyAdmitted<<F::Reply as RowCallback>::Call> {
+        use crate::get_legs::LegColumn;
         const {
             assert!(row_may_lie_in::<F::Reply, P>(), "a callback whose calls read its row in place, on another thread, needs its row out of every &mut of the tables: in the arena, on the lent policy");
         }
@@ -5529,7 +5535,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         else {
             return ReplyAdmitted::Dropped;
         };
-        if !row.is_of(answers) || row.end != GetEnd::Standing || !row.admits(reply) {
+        if !row.is_of(answers)
+            || row.end != GetEnd::Standing
+            || !row.owed.owes(at)
+            || !row.admits(reply)
+        {
             return ReplyAdmitted::Dropped;
         }
         let consolidated = crate::reply_hold::consolidate(
@@ -5655,9 +5665,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             return Some(LegEnded::Owed(row.legs));
         }
         row.end = GetEnd::Answered;
-        let deadline = row.deadline;
         self.ended_gets = self.ended_gets.saturating_add(1);
-        self.raise_get_due(deadline);
         Some(LegEnded::Over)
     }
 
@@ -5809,9 +5817,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             return false;
         }
         row.end = GetEnd::TimedOut;
-        let deadline = row.deadline;
         self.ended_gets = self.ended_gets.saturating_add(1);
-        self.raise_get_due(deadline);
         true
     }
 
@@ -5863,14 +5869,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
         let mut entry = self.kept_pending_gets_mut()?.into_entry(handle)?;
         let row = entry.get()?;
-        let stood = (row.end == GetEnd::Standing).then_some(row.deadline);
+        let stood = row.end == GetEnd::Standing;
         if !(row.callback.retire() || entry.pin()) {
             return None;
         }
         let removed = entry.remove();
-        match stood {
-            Some(deadline) => self.raise_get_due(deadline),
-            None => self.ended_gets = self.ended_gets.saturating_sub(1),
+        if !stood {
+            self.ended_gets = self.ended_gets.saturating_sub(1);
         }
         removed
     }
@@ -5895,18 +5900,30 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.held.refused()
     }
 
-    /// The next standing get at or after `cursor` whose deadline is at or before `now`.
-    pub fn next_expired_get(&self, now: u64, cursor: &mut usize) -> Option<PendingGetHandle> {
+    /// The next standing get at or after `cursor` whose deadline is at or before `now`. The walk's
+    /// miss, past the last row, settles the gets' due time ([`Self::settle_get_due`]), so a walk
+    /// from cursor `0` to `None` leaves it the next standing get's.
+    pub fn next_expired_get(&mut self, now: u64, cursor: &mut usize) -> Option<PendingGetHandle> {
         loop {
-            let (handle, row) = self.kept_pending_gets()?.next_from(cursor)?;
-            if row.end == GetEnd::Standing && row.deadline <= now {
-                return Some(handle);
+            let next = self
+                .kept_pending_gets()
+                .and_then(|gets| gets.next_from(cursor))
+                .map(|(handle, row)| (handle, row.end == GetEnd::Standing && row.deadline <= now));
+            match next {
+                Some((handle, true)) => return Some(handle),
+                Some(_) => {}
+                None => {
+                    self.settle_get_due(now);
+                    return None;
+                }
             }
         }
     }
 
-    /// The nearest deadline of a standing get: what a driver's wait is cut short to. Read with no
-    /// walk of the gets.
+    /// At or before the nearest deadline of a standing get: what a driver's wait is cut short to.
+    /// Read with no walk of the gets. A get that stopped standing leaves it where it was, so it may
+    /// name a deadline no get has now; the wake it makes walks the gets ([`Self::next_expired_get`])
+    /// and finds the next one.
     pub fn next_get_deadline(&self) -> Option<u64> {
         self.get_due.checked_sub(1)
     }
@@ -5920,10 +5937,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
-    /// A get due at `deadline` stopped standing: the gets' due time is worked out again from the
-    /// ones left when it was the one due.
-    fn raise_get_due(&mut self, deadline: u64) {
-        if self.get_due != deadline.wrapping_add(1) {
+    /// The gets' due time has passed by `now` with none of them expired: it named a get that
+    /// stopped standing since, so it is worked out again from the standing ones. Nothing while it
+    /// is still ahead, as a lower bound it is then still a true one.
+    fn settle_get_due(&mut self, now: u64) {
+        if !self.next_get_deadline().is_some_and(|due| due <= now) {
             return;
         }
         self.get_due = 0;
