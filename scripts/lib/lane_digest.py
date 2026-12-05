@@ -112,6 +112,17 @@ builder's cargo calls. A module whose use is not read (the module passed as a va
 `import_module`) or that can reach a definition by a name no code spells (`globals()`,
 `sys.modules`, `eval`, a module `__getattr__`, running itself) is read whole.
 
+Every unit runs through the planner (`scripts/lib/runci_plan.py --layer <id>`), and what it reads
+there, the hosted workflows and the dispatch script, a lane holds as its spec's `unit` and
+`hosted` and its `runci`. The planner's code is read in the mode the unit's argv runs it, and the
+modules it imports as their importers reach them, each for its code alone ("code" in `names_in`):
+an edit of a workflow that leaves a lane's hosted env as it was, or of a definition only another
+mode of the planner reaches, moves no lane. A lane that reads a workflow itself names it.
+
+A name that follows a backslash inside a string is a pattern's and not a path (`_escaped`):
+`grep -E '^\\.github/workflows/'` reads no workflow, and every lane's code outside the functions
+holds that pattern.
+
 ## Comparing two trees
 
 The declaration is metadata about the lanes, as a build file is about its targets, and a
@@ -614,6 +625,49 @@ _SCRIPT_SUFFIX = (".sh", ".bash", ".py", ".tcl")
 _ROOT_VARS = re.compile(r"^(?:\$\{?(?:ROOT|REPO|repo|root|PWD|REPO_ROOT|repo_root)\}?/|\./)+")
 
 
+@functools.lru_cache(maxsize=16)
+def _quoted(body: str) -> bytes:
+    """One byte for each character of a shell text: 1 where bash reads it inside quotes ('...',
+    "...", $'...'). A comment that starts a word ends at its line; a heredoc body is read as code,
+    which keeps every name in it a name."""
+    mask = bytearray(len(body))
+    i, n = 0, len(body)
+    quote = ""
+    while i < n:
+        c = body[i]
+        if quote:
+            mask[i] = 1
+            if c == "\\" and quote != "'" and i + 1 < n:
+                mask[i + 1] = 1
+                i += 2
+                continue
+            if c == ("'" if quote == "$" else quote):
+                quote = ""
+        elif c == "\\":
+            i += 2
+            continue
+        elif c == "'":
+            quote = "$" if i > 0 and body[i - 1] == "$" else "'"
+        elif c == '"':
+            quote = '"'
+        elif c == "#" and (i == 0 or body[i - 1] in " \t\n;|&("):
+            nl = body.find("\n", i)
+            i = n if nl < 0 else nl
+            continue
+        i += 1
+    return bytes(mask)
+
+
+def _escaped(text: str, at: int, *, shell: bool) -> bool:
+    """Whether the name found at `at` follows a backslash that is part of the string: a pattern
+    (`grep -E '^\\.github/workflows/'`, `re.compile(r"^\\.github/")`) spells a name it reads
+    no file of. In a python string's value the backslash is always there; in a shell text only
+    inside quotes, since an unquoted backslash is removed and leaves the name itself."""
+    if at == 0 or text[at - 1] != "\\":
+        return False
+    return not shell or bool(_quoted(text)[at])
+
+
 class Named(NamedTuple):
     """What a text names: scripts it runs or imports, data files it reads, directories, gitlinks,
     and the modules a python text imports with the names of each it uses (None: every one)."""
@@ -982,10 +1036,12 @@ def python_refs(text: str, given: frozenset[str] | None = None,
             if segs:
                 found.append(("/".join(segs), runs(node)))
         elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in bare:
-            for tok in _PATH.findall(node.value):
-                found.append((tok, runs(node)))
-            for name in _SIBLING.findall(node.value):
-                found.append((name, runs(node)))
+            for m in _PATH.finditer(node.value):
+                if not _escaped(node.value, m.start(), shell=False):
+                    found.append((m.group(0), runs(node)))
+            for m in _SIBLING.finditer(node.value):
+                if not _escaped(node.value, m.start(1), shell=False):
+                    found.append((m.group(1), runs(node)))
     # A module's name read as `mod.name` uses that name; read any other way (passed, compared,
     # rebound) it is a value whose use is not read.
     attr_bases = {id(n.value) for n in nodes if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name)}
@@ -1226,9 +1282,10 @@ def names_in(text: str, base: str, tree, dirs: set[str], kind: str,
     other file it names is read. "python": what it imports is `imported`, with the names of it the
     code uses, and a script named on a line that starts a program runs; every other path in a
     string of its code is read (one in a docstring or a comment is not). "code": what it imports
-    runs, and nothing it reads -- the planner, whose part in a unit is already the unit and the
-    hosted env the spec holds. `given` narrows a "python" text to the code its call sites' options
-    reach, `used` to the code importing it reaches (`python_refs`)."""
+    as a "python" text imports, and nothing it reads -- the planner, whose part in a unit is already
+    the unit and the hosted env the spec holds. `given` narrows a "python" or "code" text to the
+    code its call sites' options reach, `used` to the code importing it reaches (`python_refs`).
+    A name that follows a backslash in a string is no path (`_escaped`)."""
     scripts: set[str] = set()
     files: set[str] = set()
     found_dirs: set[str] = set()
@@ -1255,20 +1312,19 @@ def names_in(text: str, base: str, tree, dirs: set[str], kind: str,
 
     if kind == "shell":
         body = executed(text)
-        for tok in _PATH.findall(body):
-            take(_ROOT_VARS.sub("", tok), True)
-        for name in _SIBLING.findall(body):
-            take(name, True)
+        for m in _PATH.finditer(body):
+            if not _escaped(body, m.start(), shell=True):
+                take(_ROOT_VARS.sub("", m.group(0)), True)
+        for m in _SIBLING.finditer(body):
+            if not _escaped(body, m.start(1), shell=True):
+                take(m.group(1), True)
         return Named(scripts, files, found_dirs, links, imported)
-    refs = python_refs(text, given if kind == "python" else None, used if kind == "python" else None)
+    refs = python_refs(text, given, used)
     if refs is None:
         # Not python this reader can parse: read it as a shell text reads, which runs more.
         return names_in(text, base, tree, dirs, "shell")
     for mod in refs.imports:
         candidate = posixpath.join(base, mod + ".py")
-        if kind != "python":
-            take(candidate, True)
-            continue
         names = refs.uses.get(mod)
         for path in places(candidate):
             if path in tree.entries and path not in gitlinks:
@@ -1685,11 +1741,13 @@ def _analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
     # against both.
     queue: list[tuple[str, str, str, str, frozenset[str] | None, frozenset[str] | None]] = [
         (text, "scripts", "shell", RUNCI, None, None) for text in texts]
-    # The modes each script has been read in; a call site that adds one reads it again.
-    modes_read: dict[str, frozenset[str] | None] = {}
+    # The modes each script has been read in; a call site that adds one reads it again. Keyed by
+    # the path and whether it is read as the planner's code, which names no input: a module the
+    # planner and a lane's script both import is read for each.
+    modes_read: dict[tuple[str, bool], frozenset[str] | None] = {}
     # The names each module imported and not run has been read for; an importer that uses
     # another reads it again.
-    names_read: dict[str, frozenset[str]] = {}
+    names_read: dict[tuple[str, bool], frozenset[str]] = {}
     reads_graph = False
     # Every unit runs through the planner; a tree without one (a selftest's) has nothing to add.
     for path in ([PLANNER] if PLANNER in tree.entries else []) + ([entry.legs] if entry.legs else []):
@@ -1697,9 +1755,13 @@ def _analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
             opaque.append(f"{path} is named by the lane's entry and is not in the tree")
             continue
         scripts[path] = tree.entries[path].oid
-        modes_read[path] = None
         kind = "code" if path == PLANNER else ("python" if path.endswith(".py") else "shell")
-        queue.append(((tree.text(path) or ""), posixpath.dirname(path), kind, path, None, None))
+        text = tree.text(path) or ""
+        # The unit runs the planner with its own argv: the modes that argv passes are its code.
+        mode = (call_modes(" ".join(runci_plan.unit(lane, runci_plan.Asks(), part)["argv"]), path,
+                           py_options(text)) if kind == "code" else None)
+        modes_read[(path, kind == "code")] = mode
+        queue.append((text, posixpath.dirname(path), kind, path, mode, None))
     while queue:
         text, base, kind, where, modes, used = queue.pop()
         body = executed(text)
@@ -1768,25 +1830,29 @@ def _analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
             # A shell line that runs a python script says which of its modes runs; anything else
             # (an import, a spawn, a declaration) may run any.
             mode = call_modes(text, path, py_options(script)) if kind == "shell" and sub == "python" else None
-            if path in modes_read:
-                before = modes_read[path]
+            key = (path, sub == "code")
+            if key in modes_read:
+                before = modes_read[key]
                 if before is None or (mode is not None and mode <= before):
                     continue
                 mode = None if mode is None else before | mode
-            modes_read[path] = mode
+            modes_read[key] = mode
             scripts[path] = tree.entries[path].oid
             queue.append((script, posixpath.dirname(path), sub, path, mode, None))
         for path, names in sorted(named.imported.items(), key=lambda item: item[0]):
-            if names is None or modes_read.get(path, frozenset()) is None:
+            # A module the planner's code imports is code too: it names no input either.
+            sub = "code" if kind == "code" else "python"
+            key = (path, sub == "code")
+            if names is None or modes_read.get(key, frozenset()) is None:
                 continue
-            before = names_read.get(path)
+            before = names_read.get(key)
             if before is not None and names <= before:
                 continue
             names = names if before is None else before | names
-            names_read[path] = names
+            names_read[key] = names
             scripts[path] = tree.entries[path].oid
             queue.append(((tree.read(path) or b"").decode("utf-8", "replace"), posixpath.dirname(path),
-                          "python", path, None, names))
+                          sub, path, None, names))
     for d in named_dirs:
         for path in tree.under(d):
             if path in gitlinks:
@@ -2735,6 +2801,73 @@ def selftest() -> int:
         except DigestError:
             refused = True
         expect("a part the ledger does not have has no digest", refused)
+    # The planner and the hosted workflows: what every lane runs through, and what none reads but
+    # a lane that names them. The fixture's code outside the functions holds a pattern that spells
+    # the workflows' directory, as run-ci.sh's annotation of a hosted red does.
+    planner = ('import argparse\n\nimport plan_lib\n\n\ndef main():\n    ap = argparse.ArgumentParser()\n'
+               '    ap.add_argument("--layer")\n    ap.add_argument("--part")\n'
+               '    ap.add_argument("--selftest", action="store_true")\n    args = ap.parse_args()\n'
+               '    if args.selftest:\n        import plan_cases\n        return plan_cases.CASES\n'
+               '    plan_lib.hosted(".github/workflows/ci.yml")\n    return 0\n\n\n'
+               'if __name__ == "__main__":\n    raise SystemExit(main())\n')
+    plan_lib = ('def hosted(path):\n    return open(path).read()\n\n\n'
+                'def census():\n    import plan_census\n    return plan_census.ROWS\n')
+    hosted_runci = _RUNCI_FIXTURE.replace(
+        "run_layer C layer_c_app", "layer_k_workflows() {\n    actionlint .github/workflows/ci.yml || return 1\n}\n"
+        "run_layer K layer_k_workflows || overall=1\nrun_layer C layer_c_app").replace(
+        'exit "$overall"', '[[ "${GITHUB_ACTIONS:-}" == "true" ]] && grep -aE \'^\\.github/workflows/[^ ]+: \' "$LOG"\n'
+        'exit "$overall"')
+    hosted_ci = _CI_FIXTURE + "      - run: bash scripts/run-ci.sh --layer K\n"
+    hosted_files = {**FIXTURE, RUNCI: hosted_runci, WORKFLOWS[0]: hosted_ci, PLANNER: planner,
+                    lane_decl.DECL_PATH: _DECL_FIXTURE + '\n[[lane]]\nid = "K"\nfn = "layer_k_workflows"\nclass = "D"\n',
+                    ".github/workflows/platform.yml": "on: push\n",
+                    "scripts/lib/plan_lib.py": plan_lib, "scripts/lib/plan_cases.py": "CASES = 1\n",
+                    "scripts/lib/plan_census.py": "ROWS = 1\n"}
+    expect("the workflow fixture's code outside the functions spells the workflows' directory in a pattern",
+           "'^\\.github/workflows/" in hosted_runci and "run_layer K layer_k_workflows" in hosted_runci)
+    transparent = ("C", "G", "W", "B", "R", "A", "K")
+    with Fixture() as fx3:
+        hrevs = [fx3.commit(hosted_files, lane_graph.FIXTURE_LINKS)]
+
+        def hstep(files: dict[str, str | None]) -> tuple[str, str]:
+            hrevs.append(fx3.commit(files, None))
+            return hrevs[-2], hrevs[-1]
+
+        def hmovers(pair: tuple[str, str]) -> list[str]:
+            return sorted(lane for lane in transparent
+                          if digest(fx3.root, pair[0], lane, env_reader=reader)
+                          != digest(fx3.root, pair[1], lane, env_reader=reader))
+
+        held_c = record(fx3.root, hrevs[0], "C", env_reader=reader)
+        # Red if a name that follows a backslash in a quoted pattern is read as a path again.
+        expect("a lane that reads no workflow holds none",
+               not any(f[0].startswith(".github/") for f in held_c["inputs"]["files"]), held_c["inputs"]["files"])
+        # Red if the planner's import closure is read whole, or its `--selftest` branch is entered.
+        expect("a lane's key holds the planner's code its unit reaches and no other",
+               {p for p, _ in held_c["spec"]["scripts"]} >= {PLANNER, "scripts/lib/plan_lib.py"}
+               and not {"scripts/lib/plan_cases.py", "scripts/lib/plan_census.py"}
+               & {p for p, _ in held_c["spec"]["scripts"]}, held_c["spec"]["scripts"])
+        other_workflow = hstep({".github/workflows/platform.yml": "on: push\nname: moved\n"})
+        expect("a workflow no lane reads moves no lane", hmovers(other_workflow) == [], hmovers(other_workflow))
+        same_env = hstep({WORKFLOWS[0]: "name: fixture\n" + hosted_ci})
+        expect("an edit of the hosted workflow that leaves every lane's hosted env moves only the lane "
+               "that reads it", hmovers(same_env) == ["K"], hmovers(same_env))
+        unreached = hstep({"scripts/lib/plan_cases.py": "CASES = 2\n", "scripts/lib/plan_census.py": "ROWS = 2\n"})
+        expect("a module only another mode or an uncalled definition of the planner imports moves no lane",
+               hmovers(unreached) == [], hmovers(unreached))
+        reached = hstep({"scripts/lib/plan_lib.py": plan_lib.replace("open(path).read()", "open(path).read(1)")})
+        # Red if the planner leaves the key: the code that runs every unit would move no lane.
+        expect("the planner's code a unit runs moves every lane", hmovers(reached) == list(sorted(transparent)),
+               hmovers(reached))
+    quoted = "grep -aE '^\\.github/workflows/' log"
+    bare = "ls \\.github/workflows"
+    expect("a name after a backslash names no file in a quoted pattern and names one unquoted",
+           _escaped(quoted, quoted.index(".github"), shell=True)
+           and not _escaped(bare, bare.index(".github"), shell=True), (quoted, bare))
+    pattern = python_refs('import re\n\nP = re.compile(r"^\\.github/workflows/")\nQ = ".github/workflows"\n')
+    expect("a python pattern names no file and a plain string does",
+           pattern is not None and [f for f, _ in pattern.found if f.startswith(".github")] == [".github/workflows"],
+           pattern and pattern.found)
     # Red if `tier_findings` lets an opaque lane gate a landing, or refuses an opaque postsubmit
     # lane or a presubmit lane whose inputs are declared.
     tiered = {lane: lane_decl.LaneDecl(lane, "layer_x", "D", "", (), (), (), "", tier)
