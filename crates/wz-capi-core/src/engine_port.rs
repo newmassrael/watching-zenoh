@@ -601,6 +601,10 @@ impl SessionEngine for SharedSession {
     // The registry names its entities by their ids, which the rows it answers are. An entity no
     // list holds is one a close let go of, on a closed session.
     fn undeclare_entity(&self, row: EntityRow) -> wz_capi_port::Retraction {
+        if let Some(listener) = row.as_matching() {
+            let held = SharedSession::retract_matching_listener(self, listener, true);
+            return wz_capi_port::Retraction::found(held, || SharedSession::is_closed(self));
+        }
         let held = row
             .as_id()
             .is_some_and(|id| SharedSession::undeclare_entity(self, id));
@@ -611,6 +615,10 @@ impl SessionEngine for SharedSession {
     }
 
     fn undeclare_entity_detached(&self, row: EntityRow) {
+        if let Some(listener) = row.as_matching() {
+            SharedSession::retract_matching_listener(self, listener, false);
+            return;
+        }
         if let Some(id) = row.as_id() {
             SharedSession::undeclare_entity_detached(self, id);
         }
@@ -701,8 +709,9 @@ impl SessionEngine for SharedSession {
         &self,
         filter: FilterId,
         sink: MatchingSink,
-    ) -> Result<MatchId, Refusal> {
+    ) -> Result<EntityRow, Refusal> {
         SharedSession::declare_filter_matching_listener(self, filter, sink)
+            .map(EntityRow::of_matching)
     }
 
     fn undeclare_matching_listener(&self, id: MatchId) {

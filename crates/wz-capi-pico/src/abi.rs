@@ -455,9 +455,12 @@ enum Release {
     None,
     /// What the handle in the block's first word holds, given that word.
     Handle(unsafe fn(*mut c_void)),
-    /// What the whole block holds, given the block: an entity's handle, its engine and its row
-    /// ([`crate::entity_handle::EntityHandle`]), which no one word names. It answers what the
-    /// undeclaration found, as the type's undeclaration door does in zenoh-pico.
+    /// An entity's handle, its engine and its row ([`crate::entity_handle::EntityHandle`]),
+    /// which no one word names, let go of by the one release of every entity, given the block;
+    /// it answers as the kind's undeclaration door does in zenoh-pico.
+    Entity(crate::entity_handle::UndeclareAnswer),
+    /// What the whole block holds, given the block, let go of by the type's own release, which
+    /// answers what it found.
     Block(unsafe fn(*mut u8) -> crate::result::ZResult),
 }
 
@@ -485,20 +488,31 @@ impl TypeFacts {
 
     /// The facts of an owned block of `size` bytes that holds an entity's handle
     /// ([`crate::entity_handle::EntityHandle`]), let go of by its one release, which the block
-    /// is handed whole. The handle's first word is its engine, never null while the entity
-    /// stands, so the block's null value is all zero bits as every family's is.
-    pub(crate) const fn of_entity(size: usize) -> Self {
+    /// is handed whole, answering as `answer` says. The handle's first word is its engine, never
+    /// null while the entity stands, so the block's null value is all zero bits as every family's
+    /// is.
+    pub(crate) const fn of_entity(
+        size: usize,
+        answer: crate::entity_handle::UndeclareAnswer,
+    ) -> Self {
         assert!(
             size >= core::mem::size_of::<crate::entity_handle::EntityHandle>(),
             "an owned block holds the entity's handle"
         );
-        Self::of_block(size, crate::entity_handle::release_entity_handle)
+        assert!(
+            size <= u16::MAX as usize,
+            "an owned block's size fits its facts"
+        );
+        Self {
+            size: size as u16,
+            release: Release::Entity(answer),
+        }
     }
 
     /// The facts of an owned block of `size` bytes that holds a handle of more than one word,
-    /// which `release` lets go of given the whole block (a matching listener's engine and id). Its
-    /// first word is never null while the handle stands, so the block's null value is all zero
-    /// bits as every family's is.
+    /// which `release` lets go of given the whole block (an advanced subscriber's). Its first word
+    /// is never null while the handle stands, so the block's null value is all zero bits as every
+    /// family's is.
     pub(crate) const fn of_block(
         size: usize,
         release: unsafe fn(*mut u8) -> crate::result::ZResult,
@@ -517,6 +531,16 @@ impl TypeFacts {
     #[cfg(test)]
     pub(crate) fn releases(&self) -> bool {
         !matches!(self.release, Release::None)
+    }
+
+    /// What an entity's undeclaration answers, for a type whose block holds an entity's handle;
+    /// `None` for any other.
+    #[cfg(test)]
+    pub(crate) fn undeclare_answer(&self) -> Option<crate::entity_handle::UndeclareAnswer> {
+        match self.release {
+            Release::Entity(answer) => Some(answer),
+            Release::None | Release::Handle(_) | Release::Block(_) => None,
+        }
     }
 }
 
@@ -596,6 +620,7 @@ pub(crate) unsafe fn obj_retire(
                 free(handle);
                 crate::result::Z_OK
             }
+            Release::Entity(answer) => crate::entity_handle::release_entity_handle(obj, answer),
             Release::Block(free) => free(obj),
             Release::None => crate::result::Z_OK,
         };
@@ -859,12 +884,19 @@ macro_rules! impl_type_facts {
         }
     };
     ($Owned:ty, entity) => {
+        $crate::abi::impl_type_facts!(
+            $Owned,
+            entity answering $crate::entity_handle::UndeclareAnswer::Found
+        );
+    };
+    ($Owned:ty, entity answering $answer:path) => {
         impl $Owned {
-            /// The facts of this type the families' shared bodies read: an entity's handle.
+            /// The facts of this type the families' shared bodies read: an entity's handle, and
+            /// what its undeclaration answers.
             #[inline(always)]
             pub(crate) fn facts() -> &'static $crate::abi::TypeFacts {
                 static FACTS: $crate::abi::TypeFacts =
-                    $crate::abi::TypeFacts::of_entity(::core::mem::size_of::<$Owned>());
+                    $crate::abi::TypeFacts::of_entity(::core::mem::size_of::<$Owned>(), $answer);
                 &FACTS
             }
         }

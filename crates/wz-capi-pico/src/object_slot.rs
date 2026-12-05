@@ -63,8 +63,8 @@ pub(crate) enum Kind {
     /// A liveliness get the program issued, held as a get is.
     #[cfg(feature = "liveliness-get")]
     LivelinessGet = 16,
-    // 17 was a matching listener's, whose handle is its engine and its row
-    // (`crate::matching::MatchingHandle`).
+    // 17 was a matching listener's, whose handle is an entity's, its engine and its row
+    // (`crate::entity_handle::EntityHandle`).
     /// A watch of what the peers declare, held until its handle and the engine let go of it
     /// (`crate::decl_watch::WatchPlace`).
     #[cfg(any(
@@ -1828,7 +1828,7 @@ mod tests {
 
     /// A subscriber, a queryable, a liveliness token, a liveliness subscriber and a matching
     /// listener keep no place of the session's arena: their handles are their engine and their
-    /// row ([`crate::entity_handle::EntityHandle`], [`crate::matching::MatchingHandle`]), so the
+    /// row ([`crate::entity_handle::EntityHandle`]), so the
     /// open lays none out for them and no kind of the build names their entity kinds; nor does a
     /// publisher, whose handle names its filter's row. The CONTROL is a querier, which keeps one.
     /// Turned red by a place laid out for any of the six.

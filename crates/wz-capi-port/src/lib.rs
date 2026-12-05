@@ -1977,7 +1977,28 @@ impl EntityRow {
     pub fn as_id(self) -> Option<wz_session_core::wire_id::EntityId> {
         wz_session_core::wire_id::EntityId::try_from(self.0).ok()
     }
+
+    /// The row of the matching listener `id` names, on an engine that names its listeners by
+    /// their ids: the id with the word's top bit set, which no entity's id sets
+    /// ([`Self::as_id`]), so its undeclaration tells the two apart. An id's own top bit is not
+    /// kept; an engine numbers its listeners from one up and never reaches it.
+    pub const fn of_matching(id: MatchId) -> Self {
+        Self(MATCHING_ROW | id)
+    }
+
+    /// The id of a matching listener's row ([`Self::of_matching`]); `None` for any other word.
+    pub const fn as_matching(self) -> Option<MatchId> {
+        if self.0 & MATCHING_ROW == 0 {
+            None
+        } else {
+            Some(self.0 & !MATCHING_ROW)
+        }
+    }
 }
+
+/// The bit a matching listener's row sets on an engine that names its rows by ids
+/// ([`EntityRow::of_matching`]).
+const MATCHING_ROW: u64 = 1 << 63;
 
 /// The declaration an engine's record of an entity holds for the entity's key ([`KeyView`]): the
 /// declaration of the entity's own key, or else the one its key is named by, either of which the
@@ -2607,6 +2628,24 @@ mod tests {
     // Every test that makes a rest of its own, a kept one's included, is built with the rests.
     #[cfg(feature = "owned-key-rests")]
     use alloc::string::String;
+
+    /// A matching listener's row names its id back and no entity's, and an entity's row names no
+    /// listener, on an engine that names both by ids. Turned red by a listener's row read as an
+    /// entity's id, an entity's as a listener's, or an id lost on the way.
+    #[test]
+    fn a_matching_listeners_row_and_an_entitys_name_each_other_apart() {
+        let listener = EntityRow::of_matching(7);
+        assert_eq!(listener.as_matching(), Some(7));
+        assert_eq!(listener.as_id(), None, "no entity's id");
+        let entity = EntityRow::by_id(7);
+        assert_eq!(entity.as_id(), Some(7));
+        assert_eq!(entity.as_matching(), None, "no listener's id");
+        assert_ne!(listener, entity);
+        assert_eq!(
+            EntityRow::of_matching(u64::from(u32::MAX)).as_matching(),
+            Some(u64::from(u32::MAX))
+        );
+    }
 
     /// A C program's callback is handed the session's own sample as it lies when the engine holds
     /// one ([`SubscriberSink::call_ref`]), and one read once off a view otherwise

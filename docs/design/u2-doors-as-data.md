@@ -191,10 +191,12 @@ door, not the old store.
 
 Tests (`door::tests`), each with the change that turns it red:
 - `one_body_declares_each_kind_with_its_own_facts`: a body that reads `own` from another kind's facts.
-- `each_declaring_door_reads_its_own_kinds_rules`: a door row naming another kind's facts, a rule
-  written as another kind's, or an announce rule read from a row other than the kind's own.
-- `each_kind_lends_its_key_by_its_own_facts`: a body that reads `lends_key` from another kind's facts
-  (the token would lend its key, or the others none).
+- `each_declaring_door_reads_its_own_kinds_rules`: a door row naming another kind's facts (seen red:
+  the queryable door pointed at the subscriber's facts), a rule written as another kind's, or an
+  announce rule read from a row other than the kind's own.
+- `each_kind_lends_its_key_by_its_own_facts`: a body that reads `lends_key` from the token's facts (the
+  lending kinds would lend none). The other direction is not visible there: the cooperative engine
+  answers a token's declaration with no key, so the token lends none whatever rule is read.
 - `each_retraction_reads_the_role_only_where_its_kind_does`: a retraction rule that reads the role where
   its kind does not.
 

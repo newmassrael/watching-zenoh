@@ -932,8 +932,11 @@ mod tests {
 
     /// The one body lends a declared handle its key by the kind's own facts: a subscriber's, a
     /// queryable's and a liveliness subscriber's handle lends the key it was declared on, and a
-    /// token's lends none. Turned red by a body that reads the loan rule from another kind's facts
-    /// (the token would lend its key, or the others none).
+    /// token's lends none. Turned red by a body that reads the loan rule from the token's facts (the
+    /// others would lend none). A body that reads a lending kind's rule for the token is not seen
+    /// here: the cooperative engine answers a token's declaration with no key, so the token lends
+    /// none whatever rule is read; `each_declaring_door_reads_its_own_kinds_rules` holds the
+    /// token's row to its own facts.
     #[cfg(all(
         not(feature = "engine-tokio"),
         feature = "peer",
@@ -1054,7 +1057,11 @@ mod tests {
                 key.len(),
                 "a liveliness subscriber lends its key"
             );
-            assert_eq!(lent_len(&token), 0, "a token lends none");
+            assert_eq!(
+                lent_len(&token),
+                0,
+                "a token lends none, as its declaration answers none"
+            );
 
             z_subscriber_drop(z_subscriber_move(&mut subscriber));
             z_subscriber_drop(z_subscriber_move(&mut liveliness));

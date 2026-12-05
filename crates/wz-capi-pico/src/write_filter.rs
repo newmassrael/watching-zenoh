@@ -46,7 +46,7 @@
 //! (`keyexpr::retraction_names_key`).
 
 use wz_capi_port::{
-    FilterId, FilterPlane, FilteredPut, FilteredRequest, InterestRule, MatchId, MatchingSink,
+    EntityRow, FilterId, FilterPlane, FilteredPut, FilteredRequest, InterestRule, MatchingSink,
     Refusal,
 };
 // What a querier keeps of its key (`FilteredKey`).
@@ -204,14 +204,15 @@ impl WriteFilter {
 
     /// Declare a matching listener on this filter (pico `_z_matching_listener_register` on
     /// the entity's filter): `sink` is told whether what the filter counts matches, now and
-    /// each time that changes. The engine retires it with the filter ([`Self::retract`]).
+    /// each time that changes. The engine retires it with the filter ([`Self::retract`]). Answers
+    /// the listener's row, which an entity's handle keeps and the one undeclaration retracts.
     ///
     /// A listener the engine refuses is answered by its cause, with `sink` let go of.
     pub(crate) fn declare_matching_listener(
         &self,
         engine: &EngineHold,
         sink: MatchingSink,
-    ) -> Result<MatchId, Refusal> {
+    ) -> Result<EntityRow, Refusal> {
         engine.declare_filter_matching_listener(self.id, sink)
     }
 

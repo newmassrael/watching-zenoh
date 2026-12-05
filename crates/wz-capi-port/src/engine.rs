@@ -582,7 +582,9 @@ pub trait SessionEngine:
     /// ([`crate::EngineDeliveries::delivers_here`]: inside any callback of this session), which
     /// returns at once and leaves the callback to the call that ends last. From inside a callback of
     /// another session it waits. The engine keeps this, so every ABI over it means the same. A
-    /// token's retraction tells the peers' liveliness subscribers it is gone. Retracting one
+    /// token's retraction tells the peers' liveliness subscribers it is gone. A matching listener
+    /// on a filter is retracted here too, by the row its declaration answered
+    /// ([`Self::declare_filter_matching_listener`]). Retracting one
     /// already retracted, or one never declared, does nothing. What it found of the entity is
     /// answered: [`Retraction::Closed`] for one a close ended, which an undeclaration made outside
     /// any callback returns from as it does from one it ended, after the entity's last call and
@@ -796,13 +798,15 @@ pub trait SessionEngine:
     /// listener and asks the peers nothing more, as zenoh-pico's listener is a callback of its
     /// entity's filter; the holder stops its listeners before the filter.
     /// [`Refusal::Closed`] when `filter` names no filter, as for anything of a closed session.
+    /// Answers the listener's row, which [`Self::undeclare_entity`] retracts as it retracts an
+    /// entity's, so an ABI's handle of it is an entity's.
     fn declare_filter_matching_listener(
         &self,
         filter: FilterId,
         sink: MatchingSink,
-    ) -> Result<MatchId, Refusal>;
+    ) -> Result<EntityRow, Refusal>;
 
-    /// Stop the matching listener `id`.
+    /// Stop the matching listener `id` declared on a key ([`Self::declare_matching_listener`]).
     fn undeclare_matching_listener(&self, id: MatchId);
 
     /// Declare a write filter on `keyexpr` (named on the wire as `wire`) that counts the

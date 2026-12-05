@@ -586,8 +586,8 @@ impl SessionEngine for Script {
         &self,
         _filter: FilterId,
         _sink: MatchingSink,
-    ) -> Result<MatchId, Refusal> {
-        Ok(0)
+    ) -> Result<EntityRow, Refusal> {
+        Ok(EntityRow::of_matching(0))
     }
     fn undeclare_matching_listener(&self, _id: MatchId) {}
     fn declare_write_filter(
