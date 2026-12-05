@@ -286,9 +286,9 @@ INTEROP: dict[str, str] = {
 #: the row into a finding.
 ROUTER_OMITS = "router-omits"
 INTEROP_GAPS: dict[tuple[str, str], tuple[str, str]] = {
-    ("Serial", "macos"): (ROUTER_OMITS, "`transport_serial` is not in zenoh's default features"),
-    ("Serial", "windows"): (ROUTER_OMITS, "`transport_serial` is not in zenoh's default features"),
-    ("Unixpipe", "macos"): (ROUTER_OMITS, "`transport_unixpipe` is not in zenoh's default features"),
+    ("Serial", "macos"): (ROUTER_OMITS, 'the serial link (`io/zenoh-link/src/lib.rs` @ `#[cfg(feature = "transport_serial")]`) is not a default feature of the zenoh crate'),
+    ("Serial", "windows"): (ROUTER_OMITS, 'the serial link (`io/zenoh-link/src/lib.rs` @ `#[cfg(feature = "transport_serial")]`) is not a default feature of the zenoh crate'),
+    ("Unixpipe", "macos"): (ROUTER_OMITS, 'the named-pipe link (`io/zenoh-link/src/lib.rs` @ `#[cfg(feature = "transport_unixpipe")]`) is not a default feature of the zenoh crate'),
 }
 
 #: (kind, host) -> the two hosted runs, consecutive, in which that host's test passed.

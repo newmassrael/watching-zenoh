@@ -223,21 +223,21 @@ pub const INTEROP_GAPS: [Omission<'static>; 3] = [
         ("Serial", "macos"),
         (
             ROUTER_OMITS,
-            "`transport_serial` is not in zenoh's default features",
+            r#"the serial link (`io/zenoh-link/src/lib.rs` @ `#[cfg(feature = "transport_serial")]`) is not a default feature of the zenoh crate"#,
         ),
     ),
     (
         ("Serial", "windows"),
         (
             ROUTER_OMITS,
-            "`transport_serial` is not in zenoh's default features",
+            r#"the serial link (`io/zenoh-link/src/lib.rs` @ `#[cfg(feature = "transport_serial")]`) is not a default feature of the zenoh crate"#,
         ),
     ),
     (
         ("Unixpipe", "macos"),
         (
             ROUTER_OMITS,
-            "`transport_unixpipe` is not in zenoh's default features",
+            r#"the named-pipe link (`io/zenoh-link/src/lib.rs` @ `#[cfg(feature = "transport_unixpipe")]`) is not a default feature of the zenoh crate"#,
         ),
     ),
 ];

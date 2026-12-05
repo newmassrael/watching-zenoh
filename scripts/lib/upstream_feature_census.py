@@ -168,7 +168,9 @@ UPSTREAM_VERSION = "1.10.2"
 PINNED_NON_CAPABILITY: dict[str, str] = {
     "internal": (
         "widens the VISIBILITY of zenoh-internal items to other zenoh crates "
-        "(`zenoh-keyexpr/internal` et al). It gates no capability an operator "
+        "(zenoh-keyexpr's, "
+        '`commons/zenoh-keyexpr/src/key_expr/borrowed.rs` @ `#[cfg(feature = "internal")]`'
+        ", et al). It gates no capability an operator "
         "can deploy -- a node built with and without it speaks the same wire"
     ),
     "internal_config": (
@@ -177,9 +179,13 @@ PINNED_NON_CAPABILITY: dict[str, str] = {
     ),
     "test": (
         "R2230: ARRIVED in 1.10.0. It exposes zenoh-transport's own test "
-        "scaffolding -- `pub mod test_helpers`, `TransportManagerBuilder::"
-        "build_test`, and the `#[cfg(all(test, feature = \"test\"))]` auth unit "
-        "tests. Same class as `internal`: a visibility toggle over items "
+        "scaffolding -- its helpers module "
+        "(`io/zenoh-transport/src/unicast/mod.rs` @ `pub mod test_helpers;`), "
+        "the transport manager builder's test constructor "
+        "(`io/zenoh-transport/src/manager.rs` @ `pub fn build_test(self, handler: Arc<dyn TransportEventHandler>)`), "
+        "and the auth unit tests "
+        '(`io/zenoh-transport/src/unicast/establishment/ext/auth/pubkey.rs` @ `#[cfg(all(test, feature = "test"))]`). '
+        "Same class as `internal`: a visibility toggle over items "
         "upstream wrote for its own suite, gating no capability an operator can "
         "deploy, and a node built with and without it speaks the same wire"
     ),
@@ -252,7 +258,10 @@ ANSWERS: tuple[tuple[str, str | None, str], ...] = (
     (
         "tracing-instrument",
         "tracing-instrument",
-        "the facade's forwarding feature, to `zenoh-runtime`'s, `zenoh-task`'s, "
+        "the facade's forwarding feature, to zenoh-runtime's "
+        '(`commons/zenoh-runtime/src/lib.rs` @ `#[cfg(feature = "tracing-instrument")]`), '
+        "zenoh-task's "
+        '(`commons/zenoh-task/src/lib.rs` @ `#[cfg(feature = "tracing-instrument")]`), '
         "the platform's (`wz-platform`) and the tokio runtime's: the caller's "
         "tracing span rides onto the runtime a future is spawned on, for every "
         "spawn of the family's pool, of a `TaskController` or "
@@ -286,11 +295,16 @@ ANSWERS: tuple[tuple[str, str | None, str], ...] = (
         "stream, unixpipe or vsock link picks the ring body when the feature "
         "is on (`StreamReadDriver::choose_ring`), and so does a dialed, "
         "connected UDP link (`UdpReadDriver`), as upstream's "
-        "`rx_task_uring` dispatch picks it for a link whose `get_fd` answers "
+        "dispatch "
+        "(`io/zenoh-transport/src/unicast/universal/link.rs` @ `async fn rx_task_uring(`) "
+        "picks it for a link whose descriptor answers "
+        "(`io/zenoh-transport/src/unicast/universal/link.rs` @ `link.link.get_fd()?`) "
         "(`link_ring_fd.rs` holds the table row by row). The reactor cuts a "
         "stream link's completions by its length prefixes and hands a "
-        "datagram link's up one datagram per frame, upstream's "
-        "`setup_fragmented_read` and `setup_read`; an unconnected UDP socket "
+        "datagram link's up one datagram per frame, upstream's two ring reads ("
+        "`io/zenoh-transport/src/unicast/universal/link.rs` @ `r.setup_fragmented_read(link.link.get_fd()?, ring_cb)` and "
+        "`io/zenoh-transport/src/unicast/universal/link.rs` @ `r.setup_read(link.link.get_fd()?, ring_cb)`"
+        "); an unconnected UDP socket "
         "stays off the ring on both sides. ARRIVED in 1.10.0 and was judged "
         "UNANSWERED at R2230 on the belief that wz had no io_uring path and "
         "that `uring.rs` shared only a name with it; both were wrong, and the "

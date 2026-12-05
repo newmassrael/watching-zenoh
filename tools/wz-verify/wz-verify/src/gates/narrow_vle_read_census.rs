@@ -44,7 +44,7 @@ pub const ADJUDICATED: &[(&str, &str, &str)] = &[
     (
         "crates/wz-session-core/src/dissect.rs::vle_u16::",
         "REFUSE",
-        "the PRIMITIVE, not a field: `SpanCursor::vle_u16` is the refusing reader itself, called for a key expression's scope (`walk_wireexpr` below), the field upstream reads as `Zenoh080Bounded<ExprId>`.",
+        "the PRIMITIVE, not a field: `SpanCursor::vle_u16` is the refusing reader itself, called for a key expression's scope (`walk_wireexpr` below), the field upstream reads bounded (`commons/zenoh-codec/src/core/wire_expr.rs` @ `let zodec = Zenoh080Bounded::<ExprId>::new();`).",
     ),
     // A key expression's scope and a request's id. Upstream reads both bounded
     // (`commons/zenoh-codec/src/core/wire_expr.rs` @
@@ -126,7 +126,7 @@ pub const ADJUDICATED: &[(&str, &str, &str)] = &[
     (
         "crates/wz-session-core/src/dissect.rs::walk_encoding::packed_id",
         "REFUSE",
-        "`Encoding.id` is written AND read through `Zenoh080Bounded::<u32>` (zenoh-codec/src/core/encoding.rs:47 and :64-65), so upstream itself answers `DidntRead` on a value past u32. The narrow read is right here, and this row is the CONTROL that keeps the gate from reading as `every narrow read is a bug`.",
+        "`Encoding.id` is written AND read through `Zenoh080Bounded::<u32>` (zenoh-codec/src/core/encoding.rs:47 and :64-65), so upstream itself answers `DidntRead` on a value past u32. The narrow read is right here, and this row is the CONTROL that keeps the gate from reading as \"every narrow read is a bug\".",
     ),
     // The generated rows below read in `decode_into`. Since the SCE pin 07cb8c5020
     // (the one-pass lent decode, R4249) a codec reads the frame once there, into
@@ -153,12 +153,12 @@ pub const ADJUDICATED: &[(&str, &str, &str)] = &[
     (
         "crates/wz-session-core/src/dissect.rs::walk_msg_put::slice_count",
         "REFUSE",
-        "the slice count, read at `Zenoh080Bounded::<u32>` upstream (`zbuf.rs` `let num: usize = self.codec.read(..)`): a varint past u32 is `DidntRead` there too.",
+        "the slice count, read at `Zenoh080Bounded::<u32>` upstream (`commons/zenoh-codec/src/core/zbuf.rs` @ `let num: usize = self.codec.read(&mut *reader)?;`): a varint past u32 is `DidntRead` there too.",
     ),
     (
         "crates/wz-session-core/src/dissect.rs::walk_zbuf_slice::kind",
         "REFUSE",
-        "a slice's kind, read at `Zenoh080Bounded::<u32>` upstream (`zbuf.rs` `let kind: u8 = self.codec.read(..)`): a varint past u32 is refused there, and only then is the value cut to a byte.",
+        "a slice's kind, read at `Zenoh080Bounded::<u32>` upstream (`commons/zenoh-codec/src/core/zbuf.rs` @ `let kind: u8 = self.codec.read(&mut *reader)?;`): a varint past u32 is refused there, and only then is the value cut to a byte.",
     ),
     (
         "out/wz-codecs/msg_put.rs::read_into::",
