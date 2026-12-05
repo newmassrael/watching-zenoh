@@ -48,7 +48,7 @@ impl<E> EngineHold<E> {
     }
 }
 
-impl<E: wz_capi_port::SessionEngine> EngineHold<E> {
+impl<E: wz_capi_port::SessionApi> EngineHold<E> {
     /// Where the engine lies, fixed while it stands: what a record that lies where no holder does
     /// names the session by, read back by [`Self::hold_at`].
     pub fn address(this: &Self) -> core::ptr::NonNull<E> {

@@ -768,7 +768,7 @@ mod stalled_link {
 
     use wz_capi_port::{
         BareWrite, FanoutError, FilterId, FilterPlane, FilteredPut, FilteredWrite, KeyHold,
-        SessionDrive, SessionEngine, WireKey,
+        SessionDrive, WireKey,
     };
     use wz_runtime_coop::ClockSource;
     use wz_session_core::declare_form::InterestAsk;

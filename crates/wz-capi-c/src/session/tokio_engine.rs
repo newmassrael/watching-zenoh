@@ -29,7 +29,7 @@ use crate::ffi::guarded;
 use crate::result::Z_ENULL;
 use crate::result::{ZResult, Z_EINVAL, Z_ENETWORK, Z_OK};
 
-/// The engine a session's doors reach it through: the port's `SessionEngine`, the registry's or
+/// The engine a session's doors reach it through: the port's `SessionApi`, the registry's or
 /// the node's behind one table of functions.
 pub(crate) type Engine = wz_capi_port::PortEngine;
 

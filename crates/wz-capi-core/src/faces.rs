@@ -487,7 +487,7 @@ struct FilterEntry {
     /// filter's entity is published on: shared with each write, which reads it past the lock.
     keyexpr: Arc<str>,
     /// The declaration a write of the filter's entity names the whole key by, `0` for the literal:
-    /// the entity's own, as the declaring ABI made it (`SessionEngine::declare_filtered`).
+    /// the entity's own, as the declaring ABI made it (`wz_capi_port::SessionApi::declare_filtered`).
     mapping_id: ExprId,
     /// How the peer is asked, or `None` to ask nothing: zenoh-pico sends no
     /// Interest at all from a peer with no router among its peers
@@ -9536,7 +9536,6 @@ mod matching_aggregate_tests {
     /// (`gone`).
     #[test]
     fn the_port_keeps_a_filters_schema_and_words_in_its_entry() {
-        use wz_capi_port::SessionEngine;
         use wz_session_core::session_tables::FILTER_FACTS_WORDS;
 
         let shared = SharedSession::new(
@@ -9583,7 +9582,7 @@ mod matching_aggregate_tests {
             );
         }
         // SAFETY: the filter's own words, which stand while it does.
-        let key = unsafe { SessionEngine::key_of_loan(&shared, loan) };
+        let key = unsafe { wz_capi_port::SessionApi::key_of_loan(&shared, loan) };
         // SAFETY: the view names the entry's text, which stands while the entry does.
         let text = unsafe { core::slice::from_raw_parts(key.start, key.len) };
         assert_eq!(text, b"wz/wf/schema", "loan");
@@ -9643,7 +9642,7 @@ mod matching_aggregate_tests {
     /// and on a closed session, where the registry alone would still make it.
     #[test]
     fn the_port_refuses_a_declaration_by_its_cause() {
-        use wz_capi_port::{Refusal, SessionEngine};
+        use wz_capi_port::Refusal;
 
         let shared = SharedSession::new(
             TokioTime::new(),
@@ -9674,7 +9673,7 @@ mod matching_aggregate_tests {
             .store(true, std::sync::atomic::Ordering::SeqCst);
         assert_eq!(declare(&shared), Err(Refusal::Closed));
         assert_eq!(
-            SessionEngine::acquire_keyexpr(&shared, "wz/decl/key"),
+            wz_capi_port::SessionApi::acquire_keyexpr(&shared, "wz/decl/key"),
             Err(Refusal::Closed)
         );
         assert_eq!(

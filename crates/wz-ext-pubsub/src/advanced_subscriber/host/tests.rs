@@ -18,7 +18,7 @@ use wz_capi_port::IdentifiedLoan;
 use wz_capi_port::{
     BatchStep, EntityOrder, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut,
     FilteredWrite, LivelinessSink, MatchId, MatchingSink, Refusal, ReplyCallback, SessionApi,
-    SessionEngine, SubId, SubscriberSink, Tick, TickerId, WireKey,
+    SubId, SubscriberSink, Tick, TickerId, WireKey,
 };
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
@@ -832,9 +832,7 @@ impl wz_capi_port::SessionApi for Script {
     fn ext_listeners(&self) -> Option<&wz_session_core::ext_listeners::ExtListenerRows> {
         Some(&self.ext.0)
     }
-}
 
-impl SessionEngine for Script {
     fn admit_declared(
         &self,
         _keyexpr: &str,
@@ -842,6 +840,7 @@ impl SessionEngine for Script {
     ) -> Result<(), Refusal> {
         Ok(())
     }
+
     unsafe fn key_of_loan(
         &self,
         words: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
@@ -853,9 +852,11 @@ impl SessionEngine for Script {
             wz_capi_port::LoanOwner::Filter(_) => wz_capi_port::KeyView::ABSENT,
         }
     }
+
     fn longest_key(&self) -> wz_session_core::limit_binding::Quota {
         wz_session_core::limits::SessionLimits::defaults().max_keyexpr_bytes()
     }
+
     fn acquire_keyexpr(&self, _keyexpr: &str) -> Result<wz_capi_port::KeyHold, Refusal> {
         Err(Refusal::NotBuilt)
     }

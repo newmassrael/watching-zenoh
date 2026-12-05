@@ -362,7 +362,7 @@ pub(crate) fn declare_by(
     };
     // The session's record holds the declaration the key is announced on from here on, by the
     // hold the engine's key step took; the key is lent from the record.
-    wz_capi_port::SessionEngine::declare_entity(EngineHold::as_ref(engine), request)
+    wz_capi_port::SessionApi::declare_entity(EngineHold::as_ref(engine), request)
         .map_err(|refused| crate::refusal::declare_refusal_code(refused, facts.door))
 }
 
@@ -769,9 +769,8 @@ mod tests {
             ("demo/d1", "the subscriber's"),
             (key, "the liveliness subscriber's"),
         ] {
-            let held =
-                wz_capi_port::SessionEngine::acquire_keyexpr(EngineHold::as_ref(&engine), own)
-                    .expect("room for a hold");
+            let held = wz_capi_port::SessionApi::acquire_keyexpr(EngineHold::as_ref(&engine), own)
+                .expect("room for a hold");
             // SAFETY: the declaration's row stands while the entity's record holds it, which it
             // does until the entities are dropped below, after the last read of the count.
             let count = unsafe { &*(held.row_address() as *const KeyexprCount) };

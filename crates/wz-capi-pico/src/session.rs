@@ -1101,11 +1101,11 @@ crate::abi::impl_type_facts!(
     Some(release_handle as unsafe fn(*mut c_void))
 );
 
-/// The engine a session's client surface goes through: the port's [`SessionEngine`], so the
+/// The engine a session's client surface goes through: the port's [`SessionApi`], so the
 /// modules that publish, subscribe, hold key expressions, watch for matches and filter writes
 /// name no engine (`docs/capi-pico-on-coop-engine.md`, decision D1).
 ///
-/// [`SessionEngine`]: wz_capi_port::SessionEngine
+/// [`SessionApi`]: wz_capi_port::SessionApi
 #[cfg(feature = "engine-tokio")]
 pub(crate) type Engine = wz_capi_port::PortEngine;
 /// The cooperative engine is reached as its own type, every call to it resolved when the build is

@@ -12,9 +12,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use wz_capi_port::{
-    BatchStep, FilterPlane, PeerLists, SessionDrive, SessionEngine, SubscriberSink, WireKey,
-};
+use wz_capi_port::{BatchStep, FilterPlane, PeerLists, SessionDrive, SubscriberSink, WireKey};
 use wz_runtime_posix::{PosixClock, PosixEntropy};
 use wz_session_core::app_link_table::{
     AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
@@ -2505,7 +2503,7 @@ mod mapped {
     use std::sync::Arc;
 
     use wz_capi_port::group::GroupDeclarations;
-    use wz_capi_port::{FilterPlane, SessionDrive, SessionEngine, WireKey};
+    use wz_capi_port::{FilterPlane, SessionDrive, WireKey};
 
     use super::{
         eventually, member_config, open_member, put, subscribe, until_members_know_each_other,
@@ -5619,7 +5617,7 @@ mod member_interest {
     use std::sync::Arc;
 
     use wz_capi_port::group::GroupDeclarations;
-    use wz_capi_port::{SessionDrive, SessionEngine};
+    use wz_capi_port::SessionDrive;
     use wz_codecs::declare::DeclareVariantIn;
     use wz_session_core::frame_encode::{encode_frame_with_interest, encode_frame_with_push};
     use wz_session_core::inbound::{parse_inbound_consuming, InboundFrame};

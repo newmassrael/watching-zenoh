@@ -14,7 +14,7 @@ use alloc::vec::Vec;
 
 use wz_session_core::session_zid::SessionZid;
 
-use crate::SessionEngine;
+use crate::SessionApi;
 
 /// An established peer of a session: its zid, and the role it announced in its 2-bit wire form
 /// (0 router, 1 peer, 2 client).
@@ -41,13 +41,13 @@ fn walk<T>(mut next: impl FnMut(u64) -> Option<(u64, T)>, mut each: impl FnMut(T
 
 /// Hand `each` every established peer of `engine`'s session ([`crate::SessionApi::next_peer`]),
 /// with nothing of the session held while it runs.
-pub fn each_peer<E: SessionEngine + ?Sized>(engine: &E, each: impl FnMut(PeerIdentity)) {
+pub fn each_peer<E: SessionApi + ?Sized>(engine: &E, each: impl FnMut(PeerIdentity)) {
     walk(|from| engine.next_peer(from), each);
 }
 
 /// Hand `each` the zid of every member of the groups `engine`'s session joined
 /// ([`crate::SessionApi::next_group_member`]), with nothing of the session held while it runs.
-pub fn each_group_member<E: SessionEngine + ?Sized>(engine: &E, each: impl FnMut(SessionZid)) {
+pub fn each_group_member<E: SessionApi + ?Sized>(engine: &E, each: impl FnMut(SessionZid)) {
     walk(|from| engine.next_group_member(from), each);
 }
 
@@ -64,7 +64,7 @@ pub enum KnownNode {
 /// Hand `each` every established peer of `engine`'s session, then every member of the groups it
 /// joined, with nothing of the session held while it runs: one walk, so a door that lists both
 /// hands each to its callback from one place.
-pub fn each_known_node<E: SessionEngine + ?Sized>(engine: &E, each: impl FnMut(KnownNode)) {
+pub fn each_known_node<E: SessionApi + ?Sized>(engine: &E, each: impl FnMut(KnownNode)) {
     walk_peers_then_members(
         |peers, from| {
             if peers {
@@ -102,7 +102,7 @@ pub trait PeerLists {
     fn group_member_zids(&self) -> Vec<Vec<u8>>;
 }
 
-impl<E: SessionEngine + ?Sized> PeerLists for E {
+impl<E: SessionApi + ?Sized> PeerLists for E {
     fn peer_identities(&self) -> Vec<(Vec<u8>, u8)> {
         let mut peers = Vec::new();
         each_peer(self, |peer| peers.push((peer.zid.to_vec(), peer.whatami)));

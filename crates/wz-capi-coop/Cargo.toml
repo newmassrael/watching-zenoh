@@ -8,7 +8,7 @@
 # single-threaded arm does (`zp_read`, `zp_spin_once`), and a read task, when the
 # program starts one, is a thread that makes the same calls
 # (docs/capi-pico-on-coop-engine.md, decisions D2 and D8). It implements the
-# port's `SessionEngine` and `SessionDrive` (`wz-capi-port`), so the ABI over it
+# port's `SessionApi` and `SessionDrive` (`wz-capi-port`), so the ABI over it
 # names neither this crate's types nor the tokio engine's.
 #
 # Built over the session shell's heap profile (`wz-session-mcu`, `wz-runtime-coop`)
@@ -235,7 +235,7 @@ host-sys = [
 # last session closed, where zenoh-pico's program holds none. A page holds the rows of many opens.
 # A host's: an image maps no pages, and its rows are the heap's or its static table's.
 host-pages = []
-# Periodic jobs on the session (`SessionEngine::start_ticker`): a job run from the call that steps
+# Periodic jobs on the session (`SessionApi::start_ticker`): a job run from the call that steps
 # the session once its time has come, which the advanced publisher's heartbeat is. A build that
 # starts none leaves it out, so the job table, the cut to a read's wait and the run after a step
 # are not in its text (the capability-cost gate measures it).

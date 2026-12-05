@@ -13,7 +13,7 @@
 use wz_capi_coop::arena::ArenaRefused;
 use wz_capi_coop::open_plan::{CoopBuild, CoopChoices, PlanNotOpened, PlannedOpen};
 use wz_capi_coop::{ComposedLinks, CoopDrive, CoopEngine, OpenError};
-use wz_capi_port::SessionEngine;
+use wz_capi_port::SessionApi;
 use wz_open_plan::open_plan::OpenRefusal;
 use wz_open_plan::session_defaults::SessionDefaults;
 use wz_session_core::publish_options::PublishOptions;
@@ -93,7 +93,7 @@ mod host {
 /// The links a session of this ABI reads, as the engine composes the host's.
 type Links = <host::Counted as ComposedLinks>::Closed;
 
-/// The engine a session's doors reach it through, as the port's `SessionEngine`: the cooperative
+/// The engine a session's doors reach it through, as the port's `SessionApi`: the cooperative
 /// engine itself, each call to it resolved when the build is made, so no table of its functions is
 /// made and the operations the build never calls are not linked.
 pub(crate) type Engine = CoopEngine<Links, host::Clock>;

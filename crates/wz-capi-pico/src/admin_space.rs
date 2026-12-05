@@ -63,7 +63,7 @@
 
 use alloc::sync::Arc;
 
-use wz_capi_port::{QueryRow, SessionEngine};
+use wz_capi_port::QueryRow;
 use wz_host_sync::{Mutex, MutexGuard};
 use wz_session_core::face::FaceLinkRow;
 use wz_session_core::keyexpr_match::keyexpr_intersects_text;

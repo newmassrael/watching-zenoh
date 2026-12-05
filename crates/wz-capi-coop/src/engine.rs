@@ -118,8 +118,8 @@ use wz_capi_port::EntityRow;
 use wz_capi_port::{
     BatchStep, CalledFromReadTask, Declared, EngineDeliveries, FanoutError, FilterId, FilterPlane,
     FilteredPut, FilteredWrite, HoldRefused, KeyAnchor, KeyHold, KeyView, MatchId, PeerIdentity,
-    PlaceLender, ReadTaskStartRefused, SessionApi, SessionClosed, SessionDrive, SessionEngine,
-    StepRefused, TransmitHoldRefused, WireKey,
+    PlaceLender, ReadTaskStartRefused, SessionApi, SessionClosed, SessionDrive, StepRefused,
+    TransmitHoldRefused, WireKey,
 };
 use wz_capi_port::{EngineCallbacks, PortSample};
 use wz_capi_port::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};
@@ -13221,7 +13221,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// filter's row as the take looked it up: the caller's, or, for a write of a filter's entity,
     /// the key the row keeps and the declaration it holds that names the whole key, the literal
     /// where it holds none, as the entity was declared with them
-    /// (`SessionEngine::declare_filtered`). `None` for a filter the tables hold no more.
+    /// (`wz_capi_port::SessionApi::declare_filtered`). `None` for a filter the tables hold no more.
     #[inline(always)]
     fn key_of<'p>(
         core: &Core<L, C, Abi>,
@@ -13248,7 +13248,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The key the write filter's `row` keeps for its entity and its wire form: the declaration
     /// the row holds that names the whole key, the literal where it holds none, as the entity was
-    /// declared with them (`SessionEngine::declare_filtered`).
+    /// declared with them (`wz_capi_port::SessionApi::declare_filtered`).
     ///
     /// # Safety
     /// The filter stands for `'p`: the key's text lies in the session's key arena, unmoved while
@@ -16921,7 +16921,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// declaration of every kind, on every link or on a set (`wz_capi_port::SessionApi::declare_entity_on_wire`
     /// and its twin on a set), each kind's arm handing the one out-of-line declaration its order.
     /// The caller has admitted the set (`Self::refuses_links`).
-    // Left to inline into the key step's one body (`SessionEngine::declare_entity`), whose own
+    // Left to inline into the key step's one body (`wz_capi_port::SessionApi::declare_entity`), whose own
     // match on the door's kind then reaches one arm here.
     #[inline]
     fn declare_on(
@@ -17202,7 +17202,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     CoopEngine<L, C, Abi>
 {
     /// Declare an entity on every link ([`SessionApi::declare_entity_on_wire`]).
-    // Left to inline into the key step's one body (`SessionEngine::declare_entity`).
+    // Left to inline into the key step's one body (`wz_capi_port::SessionApi::declare_entity`).
     #[inline]
     pub fn declare_entity_on_wire(
         &self,
@@ -17347,8 +17347,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The session's [`SessionApi::declare_write_filter`].
-    // Left to inline into the key step's body (`SessionEngine::declare_filtered`), as
-    // `declare_entity_on_wire` is into `SessionEngine::declare_entity`'s.
+    // Left to inline into the key step's body (`wz_capi_port::SessionApi::declare_filtered`), as
+    // `declare_entity_on_wire` is into `wz_capi_port::SessionApi::declare_entity`'s.
     pub fn declare_write_filter(
         &self,
         plane: FilterPlane,
@@ -17816,6 +17816,140 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The session's [`SessionApi::abi_value`].
     pub fn abi_value(&self) -> Option<NonNull<u8>> {
         self.abi_value.kept()
+    }
+
+    /// The session's [`SessionApi::key_of_loan`].
+    pub unsafe fn key_of_loan(
+        &self,
+        words: NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>,
+    ) -> KeyView {
+        // The row is the one the words lie in, found by their address in the one table of entities.
+        let Some(guard) = self.live() else {
+            return KeyView::ABSENT;
+        };
+        let tables = tables(&guard.0.session.app);
+        // An entity's words lie in the table of entities, a publisher's or a querier's in its
+        // filter's row: each table answers only for words of a row of its own.
+        tables
+            .key_of_loan(words)
+            .map_or(KeyView::ABSENT, |key| lent_key(tables, key))
+    }
+
+    /// The session's [`SessionApi::longest_key`].
+    pub fn longest_key(&self) -> wz_session_core::limit_binding::Quota {
+        self.longest_key
+    }
+
+    /// The session's [`SessionApi::acquire_keyexpr`].
+    pub fn acquire_keyexpr(&self, keyexpr: &str) -> Result<KeyHold, Declined> {
+        self.acquire_keyexpr_on(keyexpr, LinkRestriction::Any)
+    }
+
+    /// The session's [`SessionApi::admit_declared`].
+    // A declaration on a set is a row of its own (`declare_keyexpr_on`), told to the faces and
+    // groups of its set alone by the one announcement and replay of every row.
+    #[inline(never)]
+    // A closed session admits: what follows refuses its declaration as it refuses any.
+    pub fn admit_declared(
+        &self,
+        keyexpr: &str,
+        kind: wz_session_core::key_gate::EntityKind,
+    ) -> Result<(), Declined> {
+        match self.live() {
+            Some(mut core) => tables_mut(&mut core.0.session.app)
+                .admit_declared(keyexpr, kind)
+                .map_err(Declined::from),
+            None => Ok(()),
+        }
+    }
+
+    /// The session's [`SessionApi::acquire_keyexpr_on`].
+    pub fn acquire_keyexpr_on(
+        &self,
+        keyexpr: &str,
+        links: LinkRestriction,
+    ) -> Result<KeyHold, Declined> {
+        if links.is_restricted() && self.refuses_links() {
+            return Err(Declined::NotHonoured(
+                wz_capi_port::StatementNotHonoured::Links,
+            ));
+        }
+        // The declaration a new key was made in, which a refusal at a plan's write takes back.
+        let mut made = None;
+        let held = self.planned_whole(|core, legs| -> Result<KeyHold, Declined> {
+            // A key the session declared already is held once more; any other takes a row and an
+            // id. The table refuses it, before an id is taken or anything is sent, when it is full,
+            // when the key cannot be held, or when every id is taken. An id of the shared
+            // dictionary names its key in this session's space too, so no key expression is
+            // declared under one. One declaration, whatever ids the session shares: the table's
+            // declaration is one body for both.
+            #[cfg(feature = "shared-key-ids")]
+            let shared = core.session.key_ids.as_ref();
+            let usable = |id: ExprId| -> bool {
+                #[cfg(feature = "shared-key-ids")]
+                {
+                    shared.is_none_or(|ids| ids.next_free_id(id) == Some(id))
+                }
+                #[cfg(not(feature = "shared-key-ids"))]
+                {
+                    let _ = id;
+                    true
+                }
+            };
+            let declared = tables_mut(&mut core.session.app).declare_keyexpr_on(
+                keyexpr,
+                link_sets::of_set(links),
+                false,
+                usable,
+            )?;
+            let id = declared.id;
+            // A declaration held once more is told no one again. A new one is told each link from
+            // its row, as every declaration is; one made while a link is down, that a replay has
+            // not reached, or that a link refuses, is told by that link's replay in its turn. It is
+            // not made, and nothing of it is sent, when no link could carry it: the outbound key
+            // gate judges the key as the tables keep it, so every link would refuse it alike. A
+            // link's refusal is that link's, the declaration standing at every other, but a
+            // client's one link refusing it fails it whole (`Core::announce`).
+            if declared.new {
+                // The wire's key gate is the session's judgement, made before any face is told:
+                // a key it refuses is not declared, as no face would take it.
+                let gate = core.engine.outbound_gate();
+                let refused = tables(&core.session.app)
+                    .keyexpr(declared.handle)
+                    .is_some_and(|row| gate.judge(row.key()).is_err());
+                if refused {
+                    tables_mut(&mut core.session.app).undeclare_keyexpr(declared.handle);
+                    return Err(Declined::ExceedsCapacity);
+                }
+                if core.announce_whole(DeclaredRow::of(declared.handle), None, legs) {
+                    core.take_back_keyexpr(declared.handle, legs);
+                    return Err(Declined::ExceedsCapacity);
+                }
+                made = Some(declared.handle);
+            }
+            #[cfg(test)]
+            self.takes.holds.fetch_add(1, Ordering::Relaxed);
+            // SAFETY: the hold just taken keeps the row standing, and the session's rows lie in its
+            // region, in the span lent at its open, or in the rows their table took at its first
+            // (`RowPolicy`), none of which moves while the session's state stands.
+            Ok(unsafe { KeyHold::taken(id, declared.handle).placed_at(declared.count()) })
+        });
+        let Some((held, refused_at_write)) = held else {
+            return Err(Declined::Closed);
+        };
+        // A client's one link refused the new key at the plan's write, after the lock: it fails
+        // whole, as one refused under the lock does, its hold given back as a holder's is, which
+        // retracts it where the decision told it unless another hold took it since.
+        if let (true, Some(handle), Ok(_)) = (refused_at_write, made, &held) {
+            wz_capi_port::KeyHolds::release_keyexpr(self, handle);
+            return Err(Declined::ExceedsCapacity);
+        }
+        held
+    }
+
+    /// The session's [`SessionApi::key_arena`].
+    pub fn key_arena(&self) -> Option<&dyn SessionKeys> {
+        Some(self)
     }
 }
 
@@ -18498,137 +18632,46 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn ext_listeners(&self) -> Option<&wz_session_core::ext_listeners::ExtListenerRows> {
         Some(&self.ext_listeners)
     }
-}
 
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> SessionEngine
-    for CoopEngine<L, C, Abi>
-{
+    #[inline(always)]
     unsafe fn key_of_loan(
         &self,
         words: NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>,
     ) -> KeyView {
-        // The row is the one the words lie in, found by their address in the one table of entities.
-        let Some(guard) = self.live() else {
-            return KeyView::ABSENT;
-        };
-        let tables = tables(&guard.0.session.app);
-        // An entity's words lie in the table of entities, a publisher's or a querier's in its
-        // filter's row: each table answers only for words of a row of its own.
-        tables
-            .key_of_loan(words)
-            .map_or(KeyView::ABSENT, |key| lent_key(tables, key))
+        unsafe { CoopEngine::key_of_loan(self, words) }
     }
 
+    #[inline(always)]
     fn longest_key(&self) -> wz_session_core::limit_binding::Quota {
-        self.longest_key
+        CoopEngine::longest_key(self)
     }
 
+    #[inline(always)]
     fn acquire_keyexpr(&self, keyexpr: &str) -> Result<KeyHold, Declined> {
-        self.acquire_keyexpr_on(keyexpr, LinkRestriction::Any)
+        CoopEngine::acquire_keyexpr(self, keyexpr)
     }
 
-    // A declaration on a set is a row of its own (`declare_keyexpr_on`), told to the faces and
-    // groups of its set alone by the one announcement and replay of every row.
-    #[inline(never)]
-    // A closed session admits: what follows refuses its declaration as it refuses any.
+    #[inline(always)]
     fn admit_declared(
         &self,
         keyexpr: &str,
         kind: wz_session_core::key_gate::EntityKind,
     ) -> Result<(), Declined> {
-        match self.live() {
-            Some(mut core) => tables_mut(&mut core.0.session.app)
-                .admit_declared(keyexpr, kind)
-                .map_err(Declined::from),
-            None => Ok(()),
-        }
+        CoopEngine::admit_declared(self, keyexpr, kind)
     }
 
+    #[inline(always)]
     fn acquire_keyexpr_on(
         &self,
         keyexpr: &str,
         links: LinkRestriction,
     ) -> Result<KeyHold, Declined> {
-        if links.is_restricted() && self.refuses_links() {
-            return Err(Declined::NotHonoured(
-                wz_capi_port::StatementNotHonoured::Links,
-            ));
-        }
-        // The declaration a new key was made in, which a refusal at a plan's write takes back.
-        let mut made = None;
-        let held = self.planned_whole(|core, legs| -> Result<KeyHold, Declined> {
-            // A key the session declared already is held once more; any other takes a row and an
-            // id. The table refuses it, before an id is taken or anything is sent, when it is full,
-            // when the key cannot be held, or when every id is taken. An id of the shared
-            // dictionary names its key in this session's space too, so no key expression is
-            // declared under one. One declaration, whatever ids the session shares: the table's
-            // declaration is one body for both.
-            #[cfg(feature = "shared-key-ids")]
-            let shared = core.session.key_ids.as_ref();
-            let usable = |id: ExprId| -> bool {
-                #[cfg(feature = "shared-key-ids")]
-                {
-                    shared.is_none_or(|ids| ids.next_free_id(id) == Some(id))
-                }
-                #[cfg(not(feature = "shared-key-ids"))]
-                {
-                    let _ = id;
-                    true
-                }
-            };
-            let declared = tables_mut(&mut core.session.app).declare_keyexpr_on(
-                keyexpr,
-                link_sets::of_set(links),
-                false,
-                usable,
-            )?;
-            let id = declared.id;
-            // A declaration held once more is told no one again. A new one is told each link from
-            // its row, as every declaration is; one made while a link is down, that a replay has
-            // not reached, or that a link refuses, is told by that link's replay in its turn. It is
-            // not made, and nothing of it is sent, when no link could carry it: the outbound key
-            // gate judges the key as the tables keep it, so every link would refuse it alike. A
-            // link's refusal is that link's, the declaration standing at every other, but a
-            // client's one link refusing it fails it whole (`Core::announce`).
-            if declared.new {
-                // The wire's key gate is the session's judgement, made before any face is told:
-                // a key it refuses is not declared, as no face would take it.
-                let gate = core.engine.outbound_gate();
-                let refused = tables(&core.session.app)
-                    .keyexpr(declared.handle)
-                    .is_some_and(|row| gate.judge(row.key()).is_err());
-                if refused {
-                    tables_mut(&mut core.session.app).undeclare_keyexpr(declared.handle);
-                    return Err(Declined::ExceedsCapacity);
-                }
-                if core.announce_whole(DeclaredRow::of(declared.handle), None, legs) {
-                    core.take_back_keyexpr(declared.handle, legs);
-                    return Err(Declined::ExceedsCapacity);
-                }
-                made = Some(declared.handle);
-            }
-            #[cfg(test)]
-            self.takes.holds.fetch_add(1, Ordering::Relaxed);
-            // SAFETY: the hold just taken keeps the row standing, and the session's rows lie in its
-            // region, in the span lent at its open, or in the rows their table took at its first
-            // (`RowPolicy`), none of which moves while the session's state stands.
-            Ok(unsafe { KeyHold::taken(id, declared.handle).placed_at(declared.count()) })
-        });
-        let Some((held, refused_at_write)) = held else {
-            return Err(Declined::Closed);
-        };
-        // A client's one link refused the new key at the plan's write, after the lock: it fails
-        // whole, as one refused under the lock does, its hold given back as a holder's is, which
-        // retracts it where the decision told it unless another hold took it since.
-        if let (true, Some(handle), Ok(_)) = (refused_at_write, made, &held) {
-            wz_capi_port::KeyHolds::release_keyexpr(self, handle);
-            return Err(Declined::ExceedsCapacity);
-        }
-        held
+        CoopEngine::acquire_keyexpr_on(self, keyexpr, links)
     }
 
+    #[inline(always)]
     fn key_arena(&self) -> Option<&dyn SessionKeys> {
-        Some(self)
+        CoopEngine::key_arena(self)
     }
 }
 

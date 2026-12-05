@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! A router node as the port's [`SessionEngine`].
+//! A router node as the port's [`SessionApi`].
 //!
 //! What a C ABI declares through an engine (a subscriber, a queryable, a liveliness token, a get,
 //! a periodic job) is what the node's data plane already does for the program that holds it
@@ -23,8 +23,8 @@ use wz_capi_port::cancellation::{TokenLink, TokenRef};
 use wz_capi_port::{
     BatchStep, EntityOrder, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut,
     FilteredWrite, LivelinessSink, MatchId, MatchingSink, PeerIdentity, QblId, QueryRow,
-    QueryableSink, Refusal, ReplyCallback, SessionApi, SessionEngine, StatementNotHonoured, SubId,
-    SubscriberSink, Tick, TickerId, TokenId, WireKey,
+    QueryableSink, Refusal, ReplyCallback, StatementNotHonoured, SubId, SubscriberSink, Tick,
+    TickerId, TokenId, WireKey,
 };
 use wz_runtime_tokio::router_forward::MatchPlane;
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
@@ -319,7 +319,7 @@ impl EngineState {
 impl RouterState {
     /// This node as the engine an ABI keeps. Made here and handed out, as the registry's is
     /// ([`SharedSession::as_engine`](crate::faces::SharedSession::as_engine)): turning an
-    /// `Arc<RouterState>` into an `Arc<dyn SessionEngine>` in an ABI crate would instantiate the
+    /// `Arc<RouterState>` into an `Arc<dyn SessionApi>` in an ABI crate would instantiate the
     /// vtable's drop glue there a second time.
     #[inline(never)]
     pub fn as_engine(self: &Arc<Self>) -> Arc<wz_capi_port::PortEngine> {
@@ -1025,9 +1025,7 @@ impl wz_capi_port::SessionApi for RouterState {
             .iter()
             .any(|face| face.whatami == 0)
     }
-}
 
-impl SessionEngine for RouterState {
     // The node's router holds no key gate: a closed key set is a session's tables', and a node
     // admits every key its hosted entities are declared on.
     fn admit_declared(

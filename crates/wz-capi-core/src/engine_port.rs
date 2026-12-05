@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! This engine as the port's [`SessionEngine`]: every operation is the face registry's own, so
-//! an ABI that holds `Arc<dyn SessionEngine>` gets exactly what it got by naming
+//! This engine as the port's [`SessionApi`]: every operation is the face registry's own, so
+//! an ABI that holds `Arc<dyn SessionApi>` gets exactly what it got by naming
 //! [`SharedSession`] (`docs/capi-pico-on-coop-engine.md`, step 2).
 
 use std::any::Any;
@@ -10,7 +10,7 @@ use std::any::Any;
 use wz_capi_port::{
     BatchStep, CalledFromReadTask, FanoutError, FilterId, FilterPlane, FilteredPut, FilteredWrite,
     MatchId, MatchingSink, PeerIdentity, ReadTaskStartRefused, Refusal, SessionClosed,
-    SessionDrive, SessionEngine, WireKey,
+    SessionDrive, WireKey,
 };
 use wz_capi_port::{Declared, EntityOrder, EntityRow};
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
@@ -27,7 +27,7 @@ use crate::faces::SharedSession;
 
 /// This registry as the port's engine, made HERE and handed out.
 ///
-/// Turning an `Arc<SharedSession>` into an `Arc<dyn SessionEngine>` instantiates the trait
+/// Turning an `Arc<SharedSession>` into an `Arc<dyn SessionApi>` instantiates the trait
 /// object's vtable, and with it the registry's whole drop glue, in the crate where the turning
 /// happens. Done in an ABI crate, that is a second copy of code this crate already holds:
 /// measured on the pico client build, 27 KB of text, every byte of it a duplicate of a function
@@ -297,6 +297,8 @@ impl wz_capi_port::EngineDeliveries for SharedSession {
 }
 
 impl wz_capi_port::SessionApi for SharedSession {
+    // The registry numbers its links (`faces::link_slot_of_face`) and honours a set on every
+    // operation that states one, so none of the link-set operations refuses.
     type Callbacks = wz_capi_port::PortCallbacks;
 
     fn declare_entity_on_wire(
@@ -1139,9 +1141,7 @@ impl wz_capi_port::SessionApi for SharedSession {
     fn linkstate_regions(&self) -> Vec<(String, String)> {
         SharedSession::linkstate_regions(self)
     }
-}
 
-impl SessionEngine for SharedSession {
     // The entry is the one the id its box keeps names.
     unsafe fn key_of_loan(
         &self,
@@ -1178,9 +1178,6 @@ impl SessionEngine for SharedSession {
     ) -> Result<wz_capi_port::KeyHold, Refusal> {
         self.declared(|| SharedSession::acquire_keyexpr_on(self, keyexpr.to_owned(), links))
     }
-
-    // The registry numbers its links (`faces::link_slot_of_face`) and honours a set on every
-    // operation that states one, so none of these refuses.
 }
 
 impl SharedSession {

@@ -146,7 +146,7 @@ default = [
 engine-tokio = ["dep:wz-capi-core", "dep:wz-runtime-tokio", "wz-open-plan/zenoh-config"]
 # `os-host`: the cooperative engine (`wz-capi-coop`) the program's own calls step, on the host's
 # `std`. It holds the doors that reach the engine through the port (`wz-capi-port`'s
-# `SessionEngine`) and none that still name the tokio engine, so a capability that turns
+# `SessionApi`) and none that still name the tokio engine, so a capability that turns
 # `engine-tokio` on is refused beside it by name (`src/lib.rs`), and so is a build that names both.
 # A session opens from zenoh's document through the engine's factory of the open plan
 # (`open-plan`, its opens from a config at `runtime-plan`), over the host's sockets and clock

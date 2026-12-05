@@ -19,7 +19,7 @@ use crate::string::owned_string_from;
 // The cooperative engine is its own type and answers the port's calls by the trait; the tokio
 // engine is reached as the trait's object, whose calls need no import.
 #[cfg(feature = "os-host")]
-use wz_capi_port::SessionEngine;
+use wz_capi_port::SessionApi;
 
 /// The owned payload behind a bytes handle.
 ///

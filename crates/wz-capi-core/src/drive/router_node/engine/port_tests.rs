@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! A router node taken through the port's [`SessionEngine`], as the advanced subscriber's host
+//! A router node taken through the port's [`SessionApi`], as the advanced subscriber's host
 //! and the groups take it: a router node and a client of the registry that dials it, in one
 //! process, and the port's methods called on both without a C door between.
 //!
