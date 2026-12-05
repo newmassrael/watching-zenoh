@@ -1021,3 +1021,18 @@ D3-5's rows are left to its own reading.
 | D3-8 | D3-2, D3-3, D3-5, D3-6 not in | blocked |
 | D3-9 | `engine-tokio` stands in the pico crate's features (`crates/wz-capi-pico/Cargo.toml`); `docs/c-abi-engine-and-memory.md` P5's preconditions are not met | blocked |
 | D3-10 | the door's wait is gone and listed in `REMOVED` (`DOOR_CLOSURE_WAIT` in `scripts/lib/capability_cost_gate.py`) | done, as 11.7 states |
+
+### 11.9 D3-5 read on this tree
+
+What section 6 lists for D3-5, against the lane's tree after D3-3b:
+
+| item | state | where |
+|---|---|---|
+| `ReplyCallback` in the pico library | gone from the cooperative engine | D3-3b's reply commit: the row holds `PicoReply` |
+| the door's options copy (U2 G1) | landed before this lane read it | `crates/wz-capi-pico/src/get.rs` @ `pub(crate) struct GetFacts {` |
+| `keep_reply_copy` | gone before this lane read it | no definition in the tree |
+| the door's reply gate | gone: the get's row judges a reply's key | `accept_replies` reaches the row through `GetShape` |
+| `GetPlace` / `GetRecord` | gone from the cooperative engine: a told get's end lies in its row (`PicoReply::Told`), and the session lays out no place of a pending get; the tokio engine keeps its told get's place until D3-9 | D3-5a, D3-5b |
+| a kept reply a count | not done: `z_reply_clone` of a lent reply copies it (`clone_reply_marshal`), as zenoh-pico's clone copies; a count needs the reply's bytes held past the delivery, which no stage of L3 holds | open; it needs the coordinator's call |
+
+`wz_capi_pico::get::GetPlace` cannot go into `REMOVED` while the tokio engine defines it (`removed_defined`); it goes there with D3-9.
