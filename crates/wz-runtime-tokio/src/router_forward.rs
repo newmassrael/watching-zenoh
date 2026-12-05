@@ -511,7 +511,11 @@ mod table_sharing_pair_tests;
 mod table_sharing_tests;
 mod tables_cell;
 use crate::counter::Counter;
-use crate::sync::{PlainCell, PlainMutex, PlainRwLock};
+use crate::sync::PlainMutex;
+#[cfg(test)]
+use crate::sync::{PlainCell, PlainRwLock};
+use wz_router_core::router_locks::{LockCell, RouterLocks};
+use wz_session_core::plane_lock::{LockFamily, RwLockFamily};
 /// The engine's locks the forwarder is written over ([`RouterLocks`]): what a part of the
 /// forwarder that is not yet a parameter of its family takes its locks from.
 pub(crate) type Locks = crate::sync::PlainLocks;
@@ -3133,7 +3137,7 @@ fn local_face_event(msg: NetworkMessage) -> Option<LocalFaceEvent> {
 /// and inbound `OAM_LINKSTATE` topology. It is the peer node's forwarder too, built
 /// by [`for_node`](Self::for_node) at Peer. Slice 1a owns
 /// the topology STATE; see the module docs for the deferred slices.
-pub struct FaceRouter<F: FaceIo> {
+pub struct FaceRouter<F: FaceIo, L: RouterLocks = Locks> {
     /// The routing tables: the hats, the faces and the stores a declaration writes, in one
     /// place (see [`Tables`]).
     tables: Arc<TablesCell<F>>,
@@ -3142,7 +3146,7 @@ pub struct FaceRouter<F: FaceIo> {
     ///
     /// Behind an `Rc` so that the capacity report, whose handler is stored inside this forwarder
     /// and so cannot capture it, can read what is held ([`Self::egress_view`]).
-    credit: Arc<egress::Credit>,
+    credit: Arc<egress::Credit<L>>,
     /// This node's own zid, which every line the router logs names it by (`node=`), so that the
     /// lines of the several nodes of one process, or of one log collector, can be told apart.
     own_zid: Zid,
@@ -3158,7 +3162,7 @@ pub struct FaceRouter<F: FaceIo> {
     /// The sessions this router holds, as far as closing the newest of them for capacity needs
     /// them (see [`shed`]). Behind a lock and not in [`faces`](Self#structfield.faces), so that
     /// the capacity control, a task of the control runtime, can shed while the loop is starved.
-    shed_registry: Arc<shed::ShedRegistry<F>>,
+    shed_registry: Arc<shed::ShedRegistry<F, L>>,
     /// R2639 — the gossip AUTOCONNECT policy, part of the residual that named
     /// `gossip` / `gossip_multihop` / `gossip_target` / `AutoConnect` as never
     /// wired into this forwarder's nets.
@@ -3177,18 +3181,18 @@ pub struct FaceRouter<F: FaceIo> {
     /// Default `disabled` is the prior behaviour EXACTLY — an empty matcher
     /// admits nobody, so a host that never calls
     /// [`enable_autoconnect`](Self::enable_autoconnect) emits no intent at all.
-    autoconnect: PlainCell<AutoConnect>,
+    autoconnect: LockCell<L, AutoConnect>,
     /// The dial-intent sink, `None` until a host installs one. Shared with the
     /// scouting plane when a deploy runs both — see
     /// [`enable_autoconnect_into`](Self::enable_autoconnect_into).
-    dial_tx: PlainMutex<Option<DialIntentSender>>,
+    dial_tx: L::Lock<Option<DialIntentSender>>,
     /// The nodes an autoconnect intent was sent for and whose face has not come up yet: a node
     /// that is being dialled is a connector the open still waits for, as upstream's start
     /// conditions count the peers its gossip made it connect to
     /// ([`RouterForwarder::initial_declares_pending`]). Taken out when a face to the node
     /// registers. A dial that never connects leaves its node here, so the wait is bounded by
     /// the window the open is given and not by this set.
-    pending_dials: PlainMutex<HashSet<Zid>>,
+    pending_dials: L::Lock<HashSet<Zid>>,
     /// EGRESS-only multicast group faces (zenoh `Tables.mcast_groups`,
     /// `dispatcher/tables.rs:79`) — a SEPARATE collection from `faces`, mirroring
     /// zenoh's separate `mcast_groups` Vec (the egress polymorphism is WHICH
@@ -3200,19 +3204,19 @@ pub struct FaceRouter<F: FaceIo> {
     /// the group. Empty until a run-mode [`attach_mcast_group`](Self::attach_mcast_group)s
     /// a drive loop's sender (the reserved→active wiring, a later slice).
     #[cfg(feature = "router-multicast-faces")]
-    mcast_groups: PlainRwLock<Vec<McastGroup>>,
+    mcast_groups: L::RwLock<Vec<McastGroup>>,
     /// Whether the installed §5.16 pipeline also governs the multicast group, in both
     /// directions (`InterceptorConfig::govern_multicast`). `false` is upstream's shape: its
     /// interceptors are not installed on a multicast transport, so a policy written for the
     /// router's unicast faces leaves the group alone. See
     /// [`mcast_admits`](Self::mcast_admits).
     #[cfg(all(feature = "router-multicast-faces", feature = "access-acl-multicast"))]
-    mcast_governed: PlainCell<bool>,
+    mcast_governed: LockCell<L, bool>,
     /// The link the attached group runs over, as the pipeline's `link_protocols` and
     /// `interfaces` axes read it. Unset reads as `LinkSubject::UNKNOWN`, which every scoped rule
     /// matches, so a group whose link was never described is governed more strictly, not less.
     #[cfg(all(feature = "router-multicast-faces", feature = "access-acl-multicast"))]
-    mcast_link: PlainRwLock<wz_session_core::link::LinkSubject>,
+    mcast_link: L::RwLock<wz_session_core::link::LinkSubject>,
     /// The OTHER on-group ROUTER member zids for the attached multicast group —
     /// the gateways that share the group with this router (I3b loop-safe
     /// federation). Learned from the group's JOIN beacons (whatami=Router) and
@@ -3227,7 +3231,7 @@ pub struct FaceRouter<F: FaceIo> {
     /// never runs the ingress drive loop that populates it, so the field + gate
     /// are elided there and egress stays unconditional (the shipped behavior).
     #[cfg(feature = "router-multicast-faces")]
-    mcast_group_members: PlainRwLock<Vec<Zid>>,
+    mcast_group_members: L::RwLock<Vec<Zid>>,
     /// The DEDUPED keyexpr set the attached multicast group's SUBSCRIBERS declared
     /// (§5.21 sub plane, S2), relayed live from the ingress drive loop via
     /// [`set_mcast_group_subs`](Self::set_mcast_group_subs). A THIRD self-advertise
@@ -3243,7 +3247,7 @@ pub struct FaceRouter<F: FaceIo> {
     /// as a wholesale REPLACE from the dispatch SSOT, not on a synchronous unicast
     /// UndeclareSubscriber. Empty (and elided) without `router-multicast-faces`.
     #[cfg(feature = "router-multicast-faces")]
-    group_subs: PlainRwLock<HashSet<String>>,
+    group_subs: L::RwLock<HashSet<String>>,
     /// The pending-query return table (C5b) — one entry per outbound Request,
     /// keyed by the out face + a per-face local qid, recording where the matching
     /// `Response` / `ResponseFinal` routes back (the querier's inbound face + rid).
@@ -3251,12 +3255,12 @@ pub struct FaceRouter<F: FaceIo> {
     /// Request; the reverse Response route (peek/take) + the timeout sweep are C5c.
     /// The standalone [`PendingQueries`] struct is reused verbatim (the same one the
     /// retired single-net forwarder held).
-    pending: PlainMutex<PendingQueries>,
+    pending: L::Lock<PendingQueries>,
     /// §5.21 `routing-interest-pending-gc` — the interests a peer node brokers for its clients to
     /// its gateways: the pending table, its deadline and the live CurrentFuture copies (see
     /// [`brokered_interest`]). The interest twin of [`pending`](Self#structfield.pending).
     #[cfg(feature = "routing-interest-pending-gc")]
-    broker: brokered_interest::InterestBroker,
+    broker: brokered_interest::InterestBroker<L>,
     /// The last id this node gave an interest it sends a router or a gateway: its own session's
     /// ([`OwnInterest`]) and the copies it brokers for its clients. One counter, as upstream's
     /// peer hat numbers every interest it sends a face from that face's one
@@ -3275,7 +3279,7 @@ pub struct FaceRouter<F: FaceIo> {
     /// abandons it. [`route_request`](Self::route_request) stamps each allocated
     /// entry with [`now`](Self::now)` + this`. `Cell` (it is `Copy`, set through a
     /// `&self` config seam).
-    query_timeout: PlainCell<Duration>,
+    query_timeout: LockCell<L, Duration>,
     /// Count of pending queries reaped by the timeout sweep (C5c) — the GC
     /// witness. Rises
     /// once per abandoned BRANCH (a queryable that never sent its `ResponseFinal`
@@ -3317,7 +3321,7 @@ pub struct FaceRouter<F: FaceIo> {
     /// the program's type (see [`Self::set_host_shm_resolver`]). `None` for a node whose program
     /// reads none, which delivers nothing of a message whose payload is a descriptor.
     #[cfg(feature = "transport-shm")]
-    host_shm: PlainRwLock<Option<Arc<dyn wz_session_core::extshm::ShmResolver + Send + Sync>>>,
+    host_shm: L::RwLock<Option<Arc<dyn wz_session_core::extshm::ShmResolver + Send + Sync>>>,
     /// transport-shm -- messages this router received with a descriptor it did not route, because
     /// the face they arrived on never negotiated shared memory. Upstream maps a descriptor only
     /// for a link that did, and a router that opened a segment a stranger named would map
@@ -3402,17 +3406,17 @@ pub struct FaceRouter<F: FaceIo> {
     /// §5.16 access-control INGRESS interceptor chain — consulted at the top of
     /// [`forward`](FaceForwarder::forward) before the kind-dispatch.
     /// Empty (admits everything) until [`set_interceptors`](Self::set_interceptors).
-    ingress_interceptors: PlainRwLock<InterceptorChain>,
+    ingress_interceptors: L::RwLock<InterceptorChain>,
     /// The authentication this router asks of the sessions it accepts and answers to the ones it
     /// dials ([`set_session_auth`](Self::set_session_auth)); none until it is set, which is a
     /// router that authenticates nobody.
     #[cfg(feature = "session-extauth")]
-    session_auth: PlainRwLock<Option<crate::accept_loop::SessionAuth>>,
+    session_auth: L::RwLock<Option<crate::accept_loop::SessionAuth>>,
     /// §5.16 access-control EGRESS interceptor chain — consulted per outbound
     /// message in [`fan_out_tier`](Self::fan_out_tier) + [`send_to_face`](Self::send_to_face)
     /// through the `admit_outbound` gate, so every egress path of the router
     /// passes the same chain.
-    egress_interceptors: PlainRwLock<InterceptorChain>,
+    egress_interceptors: L::RwLock<InterceptorChain>,
     /// The monotonic version every
     /// [`set_interceptors`](Self::set_interceptors) stamps, read by the
     /// `routing-interceptor-hotreload` verdict cache, so a table computed
@@ -3422,17 +3426,17 @@ pub struct FaceRouter<F: FaceIo> {
     /// Ungated: a counter nothing
     /// reads costs one `Cell` bump per reconfigure, whereas cfg-ing it would
     /// fork `set_interceptors` into two bodies for no behavioural difference.
-    interceptor_version: PlainCell<u64>,
+    interceptor_version: LockCell<L, u64>,
     /// How many things the node's own face watches in the tables ([`MatchPlane`]): while there
     /// are none, a write of the tables tells the face nothing.
     watchers: std::sync::atomic::AtomicUsize,
     /// The observers of the faces coming up and going down, by the id [`RouterForwarder::watch_faces`]
     /// answered: the program that holds the node is told, outside every lock, as a session is told of
     /// its transports and links.
-    face_watchers: PlainMutex<FaceWatches>,
+    face_watchers: L::Lock<FaceWatches>,
     /// The transitions the writes of the tables made, to be told once each write is released
     /// ([`WrittenTables`]): an observer runs user code, and the tables are held for writing.
-    face_events: PlainMutex<FaceEvents>,
+    face_events: L::Lock<FaceEvents>,
     /// Whether `face_events` holds something, so that the write that made nothing pays no lock.
     face_events_pending: std::sync::atomic::AtomicBool,
     /// Whether the face has been told the tables were written since it last looked.
@@ -3446,8 +3450,7 @@ pub struct FaceRouter<F: FaceIo> {
     /// `FaceId` is reusable, so an entry outliving its face could serve a NEW
     /// peer a verdict computed for the subject of the old one.
     #[cfg(feature = "routing-interceptor-hotreload")]
-    ingress_keyexpr_cache:
-        PlainMutex<hashbrown::HashMap<(FaceId, String), InterceptorKeyexprCache>>,
+    ingress_keyexpr_cache: L::Lock<hashbrown::HashMap<(FaceId, String), InterceptorKeyexprCache>>,
     /// R2348 — the per-(face, keyexpr) EGRESS verdict cache, zenoh's
     /// `e_interceptor_cache` twin. Separate from the ingress map because the two
     /// flows carry different chains, so the same pair has two independent
@@ -3457,7 +3460,7 @@ pub struct FaceRouter<F: FaceIo> {
     /// message PER DESTINATION FACE across `fan_out_tier`, so an uncached chain
     /// here is re-evaluated fan-out-width times for a single publish.
     #[cfg(feature = "routing-interceptor-hotreload")]
-    egress_keyexpr_cache: PlainMutex<hashbrown::HashMap<(FaceId, String), InterceptorKeyexprCache>>,
+    egress_keyexpr_cache: L::Lock<hashbrown::HashMap<(FaceId, String), InterceptorKeyexprCache>>,
     /// R2348 — how many INGRESS verdict tables have been computed: one per pair
     /// first seen, plus one per pair re-seen after a chain swap. The witness that
     /// separates "the cache is consulted and invalidated" from "every message
@@ -4440,7 +4443,7 @@ impl<F: FaceIo> FaceRouter<F> {
     /// calls) must not call it.
     pub fn watch_faces(&self, sink: FaceEventSink) -> u64 {
         let _between = self.tables.between_writes();
-        let mut watches = self.face_watchers.guard();
+        let mut watches = Locks::guard(&self.face_watchers);
         watches.made += 1;
         let id = watches.made;
         watches.sinks.push((id, sink));
@@ -4449,7 +4452,7 @@ impl<F: FaceIo> FaceRouter<F> {
 
     /// End the watch `id`. `false` for one that is gone.
     pub fn unwatch_faces(&self, id: u64) -> bool {
-        let mut watches = self.face_watchers.guard();
+        let mut watches = Locks::guard(&self.face_watchers);
         let before = watches.sinks.len();
         watches.sinks.retain(|(held, _)| *held != id);
         watches.sinks.len() != before
@@ -4460,16 +4463,20 @@ impl<F: FaceIo> FaceRouter<F> {
     /// published ([`Self::watch_faces`]). A face whose identity the handshake has not given is no
     /// transport and is not told.
     fn queue_face_event(&self, kind: FaceEventKind, actions: &F) {
-        let Some(watched) = self.face_watchers.guard().up_to_now() else {
+        let Some(watched) = Locks::with(&self.face_watchers, |face_watchers| {
+            face_watchers.up_to_now()
+        }) else {
             return;
         };
         let Some(face) = actions.face_snapshot() else {
             return;
         };
-        self.face_events.guard().queued.push(QueuedFaceEvent {
-            kind,
-            face,
-            watched,
+        Locks::with(&self.face_events, |events| {
+            events.queued.push(QueuedFaceEvent {
+                kind,
+                face,
+                watched,
+            });
         });
         self.face_events_pending
             .store(true, std::sync::atomic::Ordering::Release);
@@ -4495,14 +4502,14 @@ impl<F: FaceIo> FaceRouter<F> {
         while let Some(events) = telling.queued() {
             for event in &events {
                 // Read for each transition: a watch let go of since is told nothing more.
-                let sinks: Vec<FaceEventSink> = self
-                    .face_watchers
-                    .guard()
-                    .sinks
-                    .iter()
-                    .filter(|(id, _)| event.watched.includes(*id))
-                    .map(|(_, sink)| sink.clone())
-                    .collect();
+                let sinks: Vec<FaceEventSink> = Locks::with(&self.face_watchers, |watches| {
+                    watches
+                        .sinks
+                        .iter()
+                        .filter(|(id, _)| event.watched.includes(*id))
+                        .map(|(_, sink)| sink.clone())
+                        .collect()
+                });
                 for sink in &sinks {
                     sink.tell(event.kind, &event.face);
                 }
@@ -4572,7 +4579,7 @@ impl<'a, F: FaceIo> FaceTelling<'a, F> {
     /// The telling, for this thread; `None` while another thread tells, which tells what this one
     /// queued too.
     fn begin(fwd: &'a FaceRouter<F>) -> Option<Self> {
-        let mut events = fwd.face_events.guard();
+        let mut events = Locks::guard(&fwd.face_events);
         if events.telling {
             return None;
         }
@@ -4584,7 +4591,7 @@ impl<'a, F: FaceIo> FaceTelling<'a, F> {
     /// step that finds the queue empty, so a transition queued after that step is told by the
     /// thread that queued it.
     fn queued(&mut self) -> Option<Vec<QueuedFaceEvent>> {
-        let mut events = self.fwd.face_events.guard();
+        let mut events = Locks::guard(&self.fwd.face_events);
         if events.queued.is_empty() {
             events.telling = false;
             self.ended = true;
@@ -4597,7 +4604,7 @@ impl<'a, F: FaceIo> FaceTelling<'a, F> {
 impl<F: FaceIo> Drop for FaceTelling<'_, F> {
     fn drop(&mut self) {
         if !self.ended {
-            self.fwd.face_events.guard().telling = false;
+            Locks::with(&self.fwd.face_events, |events| events.telling = false);
             self.fwd
                 .face_events_pending
                 .store(true, std::sync::atomic::Ordering::Release);
@@ -5083,7 +5090,9 @@ impl<F: FaceIo> FaceRouter<F> {
     /// set before the node is served.
     #[cfg(feature = "session-extauth")]
     pub fn set_session_auth(&self, auth: crate::accept_loop::SessionAuth) {
-        *self.session_auth.write() = Some(auth);
+        Locks::write(&self.session_auth, |session_auth| {
+            *session_auth = Some(auth)
+        });
     }
 
     /// Set how the node's own session reads a descriptor it is handed, so that the subscribers
@@ -5096,7 +5105,7 @@ impl<F: FaceIo> FaceRouter<F> {
         &self,
         resolver: Arc<dyn wz_session_core::extshm::ShmResolver + Send + Sync>,
     ) {
-        *self.host_shm.write() = Some(resolver);
+        Locks::write(&self.host_shm, |host_shm| *host_shm = Some(resolver));
     }
 
     /// Whether some face of the node negotiated shared memory and reads the default (POSIX)
@@ -5588,25 +5597,25 @@ impl<F: FaceIo> FaceRouter<F> {
             shed_registry: Arc::default(),
             // R2639 — `disabled` seeds the empty matcher, so a router that never
             // enables autoconnect behaves byte-for-byte as before.
-            autoconnect: PlainCell::new(AutoConnect::disabled(self_zid)),
-            dial_tx: PlainMutex::new(None),
-            pending_dials: PlainMutex::new(HashSet::new()),
+            autoconnect: LockCell::new(AutoConnect::disabled(self_zid)),
+            dial_tx: Locks::mutex(None),
+            pending_dials: Locks::mutex(HashSet::new()),
             #[cfg(feature = "router-multicast-faces")]
-            mcast_groups: PlainRwLock::new(Vec::new()),
+            mcast_groups: Locks::rw_lock(Vec::new()),
             #[cfg(all(feature = "router-multicast-faces", feature = "access-acl-multicast"))]
-            mcast_governed: PlainCell::new(false),
+            mcast_governed: LockCell::new(false),
             #[cfg(all(feature = "router-multicast-faces", feature = "access-acl-multicast"))]
-            mcast_link: PlainRwLock::new(wz_session_core::link::LinkSubject::UNKNOWN),
+            mcast_link: Locks::rw_lock(wz_session_core::link::LinkSubject::UNKNOWN),
             #[cfg(feature = "router-multicast-faces")]
-            mcast_group_members: PlainRwLock::new(Vec::new()),
+            mcast_group_members: Locks::rw_lock(Vec::new()),
             #[cfg(feature = "router-multicast-faces")]
-            group_subs: PlainRwLock::new(HashSet::new()),
-            pending: PlainMutex::new(PendingQueries::new()),
+            group_subs: Locks::rw_lock(HashSet::new()),
+            pending: Locks::mutex(PendingQueries::new()),
             #[cfg(feature = "routing-interest-pending-gc")]
             broker: brokered_interest::InterestBroker::new(keys),
             interest_ids: std::sync::atomic::AtomicU64::new(0),
             queries_seen: Counter::new(),
-            query_timeout: PlainCell::new(Self::DEFAULT_QUERY_TIMEOUT),
+            query_timeout: LockCell::new(Self::DEFAULT_QUERY_TIMEOUT),
             timed_out: Counter::new(),
             ingested: Counter::new(),
             data_seen: Counter::new(),
@@ -5614,7 +5623,7 @@ impl<F: FaceIo> FaceRouter<F> {
             #[cfg(feature = "transport-shm")]
             shm_relay: crate::shm_relay::ShmRelay::posix(),
             #[cfg(feature = "transport-shm")]
-            host_shm: PlainRwLock::new(None),
+            host_shm: Locks::rw_lock(None),
             #[cfg(feature = "transport-shm")]
             shm_unnegotiated_dropped: Counter::new(),
             #[cfg(feature = "transport-shm")]
@@ -5634,22 +5643,22 @@ impl<F: FaceIo> FaceRouter<F> {
             future_qabl_pushes: Counter::new(),
             #[cfg(feature = "routing-token-tables")]
             future_token_pushes: Counter::new(),
-            ingress_interceptors: PlainRwLock::new(InterceptorChain::new()),
+            ingress_interceptors: Locks::rw_lock(InterceptorChain::new()),
             #[cfg(feature = "session-extauth")]
-            session_auth: PlainRwLock::new(None),
-            egress_interceptors: PlainRwLock::new(InterceptorChain::new()),
-            interceptor_version: PlainCell::new(0),
+            session_auth: Locks::rw_lock(None),
+            egress_interceptors: Locks::rw_lock(InterceptorChain::new()),
+            interceptor_version: LockCell::new(0),
             watchers: std::sync::atomic::AtomicUsize::new(0),
-            face_watchers: PlainMutex::new(FaceWatches::default()),
-            face_events: PlainMutex::new(FaceEvents::default()),
+            face_watchers: Locks::mutex(FaceWatches::default()),
+            face_events: Locks::mutex(FaceEvents::default()),
             face_events_pending: std::sync::atomic::AtomicBool::new(false),
             change_told: std::sync::atomic::AtomicBool::new(false),
             #[cfg(feature = "routing-namespace")]
             local_namespace: None,
             #[cfg(feature = "routing-interceptor-hotreload")]
-            ingress_keyexpr_cache: PlainMutex::new(hashbrown::HashMap::new()),
+            ingress_keyexpr_cache: Locks::mutex(hashbrown::HashMap::new()),
             #[cfg(feature = "routing-interceptor-hotreload")]
-            egress_keyexpr_cache: PlainMutex::new(hashbrown::HashMap::new()),
+            egress_keyexpr_cache: Locks::mutex(hashbrown::HashMap::new()),
             #[cfg(feature = "routing-interceptor-hotreload")]
             interceptor_cache_recomputes: Counter::new(),
             #[cfg(feature = "routing-interceptor-hotreload")]
@@ -5704,7 +5713,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     /// share its ends.
     pub fn enable_autoconnect_into(&self, policy: AutoConnect, tx: DialIntentSender) {
         self.autoconnect.set(policy);
-        *self.dial_tx.guard() = Some(tx);
+        Locks::with(&self.dial_tx, |dial_tx| *dial_tx = Some(tx));
     }
 
     /// R2641 — set `scouting/gossip/multihop` on BOTH of this router's graphs
@@ -5833,7 +5842,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
             if !autoconnect.should_autoconnect(*zid, whatami) {
                 continue;
             }
-            if let Some(tx) = self.dial_tx.guard().as_ref() {
+            if let Some(tx) = Locks::guard(&self.dial_tx).as_ref() {
                 // Unbounded, so this never blocks the sync ingest; an Err means
                 // the drive loop is gone (shutdown) and the intent is dropped.
                 if tx
@@ -5844,7 +5853,9 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
                     })
                     .is_ok()
                 {
-                    self.pending_dials.guard().insert(*zid);
+                    Locks::with(&self.pending_dials, |pending_dials| {
+                        pending_dials.insert(*zid)
+                    });
                 }
             }
         }
@@ -6070,7 +6081,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     /// How many nodes an autoconnect dial was sent for whose face has not come up
     /// ([`pending_dials`](Self#structfield.pending_dials)).
     pub fn autoconnects_pending(&self) -> usize {
-        self.pending_dials.guard().len()
+        Locks::with(&self.pending_dials, |pending_dials| pending_dials.len())
     }
 
     /// Total data `Push` messages received across all faces — the data-plane
@@ -6163,7 +6174,9 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
             // refuses it, with nothing to acknowledge either way.
             #[cfg(feature = "router-multicast-faces")]
             Some(ReservedFace::McastIngress) => {
-                let reads_shm = self.mcast_groups.read().iter().any(|group| group.reads_shm);
+                let reads_shm = Locks::read(&self.mcast_groups, |mcast_groups| {
+                    mcast_groups.iter().any(|group| group.reads_shm)
+                });
                 self.shm_relay.open_message(message, || reads_shm)
             }
             // The node's own message arrived on no link, so nothing is acknowledged, and a
@@ -6483,10 +6496,12 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         // config as the chains so the two cannot be changed apart.
         #[cfg(all(feature = "router-multicast-faces", feature = "access-acl-multicast"))]
         self.mcast_governed.set(config.govern_multicast);
-        *self.ingress_interceptors.write() =
-            config.build_chain_versioned(InterceptorFlow::Ingress, version);
-        *self.egress_interceptors.write() =
-            config.build_chain_versioned(InterceptorFlow::Egress, version);
+        Locks::write(&self.ingress_interceptors, |ingress_interceptors| {
+            *ingress_interceptors = config.build_chain_versioned(InterceptorFlow::Ingress, version)
+        });
+        Locks::write(&self.egress_interceptors, |egress_interceptors| {
+            *egress_interceptors = config.build_chain_versioned(InterceptorFlow::Egress, version)
+        });
         #[cfg(feature = "router-multicast-faces")]
         self.note_ungoverned_group();
     }
@@ -6502,10 +6517,14 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         let governed = self.mcast_governed.get();
         #[cfg(not(feature = "access-acl-multicast"))]
         let governed = false;
-        let policy_installed = !self.ingress_interceptors.read().is_empty()
-            || !self.egress_interceptors.read().is_empty();
+        let policy_installed = !Locks::read(&self.ingress_interceptors, |ingress_interceptors| {
+            ingress_interceptors.is_empty()
+        }) || !Locks::read(
+            &self.egress_interceptors,
+            |egress_interceptors| egress_interceptors.is_empty(),
+        );
         if let Some(notice) = crate::interceptor::group_policy_notice(
-            !self.mcast_groups.read().is_empty(),
+            !Locks::read(&self.mcast_groups, |mcast_groups| mcast_groups.is_empty()),
             policy_installed,
             governed,
         ) {
@@ -6518,7 +6537,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     /// ([`multicast_link_subject`](crate::link_interfaces::multicast_link_subject)).
     #[cfg(all(feature = "router-multicast-faces", feature = "access-acl-multicast"))]
     pub fn set_mcast_group_link(&self, subject: wz_session_core::link::LinkSubject) {
-        *self.mcast_link.write() = subject;
+        Locks::write(&self.mcast_link, |mcast_link| *mcast_link = subject);
     }
 
     /// Whether the §5.16 chain for `flow` admits `msg` on the multicast GROUP. A group that the
@@ -6541,13 +6560,13 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
             return true;
         }
         let chain = match flow {
-            InterceptorFlow::Ingress => self.ingress_interceptors.read(),
-            InterceptorFlow::Egress => self.egress_interceptors.read(),
+            InterceptorFlow::Ingress => Locks::read_guard(&self.ingress_interceptors),
+            InterceptorFlow::Egress => Locks::read_guard(&self.egress_interceptors),
         };
         if chain.is_empty() {
             return true;
         }
-        let link = self.mcast_link.read();
+        let link = Locks::read_guard(&self.mcast_link);
         let facts = JudgedFacts::of_message(msg, reliable);
         let ctx = match keyexpr {
             Some(keyexpr) => {
@@ -6590,7 +6609,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         id: FaceId,
         facts: impl FnOnce() -> JudgedFacts<'m>,
     ) -> InterceptorVerdict {
-        let chain = self.ingress_interceptors.read();
+        let chain = Locks::read_guard(&self.ingress_interceptors);
         if chain.is_empty() {
             return InterceptorVerdict::Admit;
         }
@@ -6609,7 +6628,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         // off.
         #[cfg(feature = "routing-interceptor-hotreload")]
         if let Some(keyexpr) = resolve_governed_keyexpr(&facts, &face.keyexpr_table) {
-            let mut cache = self.ingress_keyexpr_cache.guard();
+            let mut cache = Locks::guard(&self.ingress_keyexpr_cache);
             let recomputes = &self.interceptor_cache_recomputes;
             let mut compute = || {
                 recomputes.bump();
@@ -6644,7 +6663,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         // underscore in the signature would suggest it is decorative.
         #[cfg(not(feature = "routing-interceptor-hotreload"))]
         let _ = id;
-        let chain = self.egress_interceptors.read();
+        let chain = Locks::read_guard(&self.egress_interceptors);
         if chain.is_empty() {
             return InterceptorVerdict::Admit;
         }
@@ -6657,7 +6676,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         // through a held route is keyed without its aliases being read.
         #[cfg(feature = "routing-interceptor-hotreload")]
         if let Some(keyexpr) = ctx.full_keyexpr(&facts) {
-            let mut cache = self.egress_keyexpr_cache.guard();
+            let mut cache = Locks::guard(&self.egress_keyexpr_cache);
             let recomputes = &self.egress_interceptor_cache_recomputes;
             let mut compute = || {
                 recomputes.bump();
@@ -6692,7 +6711,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         reliable: bool,
         band: Priority,
     ) -> Option<(Option<NetworkMessage>, Priority)> {
-        let chain = self.ingress_interceptors.read();
+        let chain = Locks::read_guard(&self.ingress_interceptors);
         if !chain.overwrites_qos() {
             return Some((None, band));
         }
@@ -6730,7 +6749,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         express: bool,
         priority: Priority,
     ) -> Option<(NetworkMessage, bool, Priority)> {
-        let chain = self.egress_interceptors.read();
+        let chain = Locks::read_guard(&self.egress_interceptors);
         if !chain.overwrites_qos() {
             return Some((msg, express, priority));
         }
@@ -6760,7 +6779,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     /// the query is sent by the last branch to go, or by `route_request` when none is left.
     fn let_go_unsent_branch(&self, id: FaceId, msg: &NetworkMessage) {
         if let NetworkMessage::Request(request) = msg {
-            let _ = self.pending.guard().take(id, request.rid);
+            let _ = Locks::with(&self.pending, |pending| pending.take(id, request.rid));
         }
     }
 
@@ -6832,7 +6851,9 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     /// R2348 — how many (face, keyexpr) entries the router's INGRESS cache holds.
     #[cfg(feature = "routing-interceptor-hotreload")]
     pub fn interceptor_cache_len(&self) -> usize {
-        self.ingress_keyexpr_cache.guard().len()
+        Locks::with(&self.ingress_keyexpr_cache, |ingress_keyexpr_cache| {
+            ingress_keyexpr_cache.len()
+        })
     }
 
     /// R2348 — how many (face, keyexpr) entries the router's EGRESS cache holds.
@@ -6840,7 +6861,9 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     /// total could not tell one egress table from two ingress ones.
     #[cfg(feature = "routing-interceptor-hotreload")]
     pub fn egress_interceptor_cache_len(&self) -> usize {
-        self.egress_keyexpr_cache.guard().len()
+        Locks::with(&self.egress_keyexpr_cache, |egress_keyexpr_cache| {
+            egress_keyexpr_cache.len()
+        })
     }
 
     /// R2348 — `(ingress, egress)` cache entries held for ONE face.
@@ -6859,8 +6882,8 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
             m.keys().filter(|(face_id, _)| *face_id == id).count()
         };
         (
-            count(&self.ingress_keyexpr_cache.guard()),
-            count(&self.egress_keyexpr_cache.guard()),
+            Locks::with(&self.ingress_keyexpr_cache, |cache| count(cache)),
+            Locks::with(&self.egress_keyexpr_cache, |cache| count(cache)),
         )
     }
 
@@ -7404,7 +7427,9 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     fn sends_shared(&self, relay: &RelayPush<'_>, reliable: bool) -> bool {
         reliable
             && self.held_relay_lane(relay).is_some()
-            && self.egress_interceptors.read().is_empty()
+            && Locks::read(&self.egress_interceptors, |egress_interceptors| {
+                egress_interceptors.is_empty()
+            })
     }
 
     /// With `pubsub-ts-stack` a router records its routing on the message once for each destination
@@ -7426,7 +7451,9 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
             return false;
         }
         relay.qos().congestion() == wz_session_core::qos::CongestionControl::Drop
-            && self.egress_interceptors.read().is_empty()
+            && Locks::read(&self.egress_interceptors, |egress_interceptors| {
+                egress_interceptors.is_empty()
+            })
     }
 
     /// With `pubsub-ts-stack` no two faces are sent the same bytes (`Self::sends_shared`).
@@ -9698,7 +9725,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         keyexpr: &str,
         source: GroupEgressSource<'_>,
     ) {
-        if self.mcast_groups.read().is_empty() {
+        if Locks::read(&self.mcast_groups, |mcast_groups| mcast_groups.is_empty()) {
             return;
         }
         let Some(relay) = stamp.for_relay(keyexpr, Rewrite::LITERAL) else {
@@ -9727,10 +9754,12 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     ) {
         #[cfg(not(feature = "transport-shm"))]
         let _ = reads_shm;
-        self.mcast_groups.write().push(McastGroup {
-            tx,
-            #[cfg(feature = "transport-shm")]
-            reads_shm,
+        Locks::write(&self.mcast_groups, |mcast_groups| {
+            mcast_groups.push(McastGroup {
+                tx,
+                #[cfg(feature = "transport-shm")]
+                reads_shm,
+            })
         });
         self.note_ungoverned_group();
     }
@@ -9816,7 +9845,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         if source.from_mesh && !self.is_primary_group_gateway(source.origin) {
             return false;
         }
-        !self.mcast_groups.read().is_empty()
+        !Locks::read(&self.mcast_groups, |mcast_groups| mcast_groups.is_empty())
     }
 
     /// Hand `relay` to every attached group. A group is a downstream link with NO shared expr-id
@@ -9827,7 +9856,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     /// message, is handed the message read back from them.
     #[cfg(feature = "router-multicast-faces")]
     fn send_to_mcast_groups(&self, reliable: bool, priority: Priority, relay: &RelayPush<'_>) {
-        let groups = self.mcast_groups.read();
+        let groups = Locks::read_guard(&self.mcast_groups);
         if groups.is_empty() {
             return;
         }
@@ -9930,7 +9959,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     #[cfg(feature = "router-multicast-faces")]
     fn is_primary_group_gateway(&self, src_zid: Option<&Zid>) -> bool {
         let self_zid = *self.north_net().self_zid();
-        let members = self.mcast_group_members.read();
+        let members = Locks::read_guard(&self.mcast_group_members);
         let gateways: Vec<Zid> = members
             .iter()
             .copied()
@@ -11360,7 +11389,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     /// client-|-native derive (byte-identical for non-router / egress-only builds).
     #[cfg(feature = "router-multicast-faces")]
     fn group_subscribes(&self, keyexpr: &str) -> bool {
-        self.group_subs.read().contains(keyexpr)
+        Locks::read(&self.group_subs, |group_subs| group_subs.contains(keyexpr))
     }
     #[cfg(not(feature = "router-multicast-faces"))]
     fn group_subscribes(&self, _keyexpr: &str) -> bool {
@@ -11413,7 +11442,9 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
                 None => Vec::new(),
             },
             #[cfg(feature = "router-multicast-faces")]
-            Holder::Group => self.group_subs.read().iter().cloned().collect(),
+            Holder::Group => Locks::read(&self.group_subs, |group_subs| {
+                group_subs.iter().cloned().collect()
+            }),
             #[cfg(not(feature = "router-multicast-faces"))]
             Holder::Group => Vec::new(),
         }
@@ -12542,7 +12573,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     #[cfg(feature = "transport-shm")]
     fn session_reads_chunk(&self, descriptors: &[&[u8]]) -> Option<wz_session_core::link::RxBytes> {
         use wz_session_core::extshm::ShmRelayHolds;
-        let host = self.host_shm.read().clone()?;
+        let host = Locks::read(&self.host_shm, |host_shm| host_shm.clone())?;
         // A value of one chunk: the buffer a program reads is one range of one page.
         let [slice] = descriptors else {
             return None;
@@ -13140,10 +13171,9 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
                 whole
             };
             dispatched += 1;
-            let qid = self
-                .pending
-                .guard()
-                .allocate(LOCAL_FACE, fan, self.tick_at(deadline));
+            let qid = Locks::with(&self.pending, |pending| {
+                pending.allocate(LOCAL_FACE, fan, self.tick_at(deadline))
+            });
             let record = Arc::new(HeldRecord {
                 qid,
                 keyexpr: view.record().keyexpr.to_owned(),
@@ -13174,7 +13204,9 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     /// to the querier under its own request id. A query that is no longer pending, its
     /// timeout having ended it, is answered with nothing.
     fn reply_held(&self, record: &HeldRecord, answer: &mut dyn FnMut(&mut dyn ReplyOut)) {
-        let Some(to) = self.pending.guard().peek(LOCAL_FACE, record.qid) else {
+        let Some(to) = Locks::with(&self.pending, |pending| {
+            pending.peek(LOCAL_FACE, record.qid)
+        }) else {
             return;
         };
         // Each reply leaves as `answer` makes it, as a hosted queryable's does from its job.
@@ -14028,10 +14060,9 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
             if !zid.is_none_or(|z| self.query_block_admits(block, &z)) {
                 return Ok(None);
             }
-            let qid = self
-                .pending
-                .guard()
-                .allocate(id, fan, self.tick_at(deadline));
+            let qid = Locks::with(&self.pending, |pending| {
+                pending.allocate(id, fan, self.tick_at(deadline))
+            });
             let mut carrier = template.clone();
             carrier.rid = qid;
             forwarded += 1;
@@ -14121,10 +14152,9 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
             if !qualifies {
                 return Ok(None);
             }
-            let qid = self
-                .pending
-                .guard()
-                .allocate(id, fan, self.tick_at(deadline));
+            let qid = Locks::with(&self.pending, |pending| {
+                pending.allocate(id, fan, self.tick_at(deadline))
+            });
             let mut carrier = template.clone();
             carrier.rid = qid;
             forwarded += 1;
@@ -14193,10 +14223,9 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         if set_request_keyexpr_literal(&mut carrier, keyexpr).is_err() {
             return 0;
         }
-        let qid = self
-            .pending
-            .guard()
-            .allocate(out_face, fan, self.tick_at(deadline));
+        let qid = Locks::with(&self.pending, |pending| {
+            pending.allocate(out_face, fan, self.tick_at(deadline))
+        });
         carrier.rid = qid;
         self.send_to_face(out_face, reliable, || {
             NetworkMessage::Request(Box::new(carrier.clone()))
@@ -14254,7 +14283,9 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
                 None => return,
             }
         };
-        let Some(to) = self.pending.guard().peek(inbound, response.request_id) else {
+        let Some(to) = Locks::with(&self.pending, |pending| {
+            pending.peek(inbound, response.request_id)
+        }) else {
             return;
         };
         // R2906 — the shared relay step: rid, QoS and a literal keyexpr, all the
@@ -14314,11 +14345,9 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         response_final: &ResponseFinalOwned,
     ) {
         // TAKE the branch — frees the entry; `last` is the fan's last-out gate.
-        let Some((to, last)) = self
-            .pending
-            .guard()
-            .take(inbound, response_final.request_id)
-        else {
+        let Some((to, last)) = Locks::with(&self.pending, |pending| {
+            pending.take(inbound, response_final.request_id)
+        }) else {
             return;
         };
         if !last {
@@ -14351,7 +14380,9 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     /// multi-hop querier. The `expired` borrow is released before the per-entry
     /// send re-borrows the faces table.
     fn reap_timed_out_queries(&self) {
-        let reaped = self.pending.guard().expired(self.tick_at(self.now()));
+        let reaped = Locks::with(&self.pending, |pending| {
+            pending.expired(self.tick_at(self.now()))
+        });
         if reaped.is_empty() {
             return;
         }
@@ -14379,7 +14410,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     /// Total live pending query branches — the pending-table witness the shutdown
     /// summary (and a test) reads.
     pub fn pending_len(&self) -> usize {
-        self.pending.guard().len()
+        Locks::with(&self.pending, |pending| pending.len())
     }
 
     /// Total pending query BRANCHES reaped by the timeout sweep (a 2-branch fan
@@ -15114,7 +15145,9 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         }
         // A node being dialled is connected: it is a face now, and the face is what is waited on.
         if let Some(zid) = peer_zid_routing(actions) {
-            self.pending_dials.guard().remove(&zid);
+            Locks::with(&self.pending_dials, |pending_dials| {
+                pending_dials.remove(&zid)
+            });
         }
         let replay_done = Instant::now();
         self.queue_face_event(FaceEventKind::Up, actions);
@@ -15182,7 +15215,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         // `finalize_pending_queries` on face teardown, final only — no Err), else
         // its get() waits out its own timeout. A drained fan whose querier IS the
         // departed face has nobody left to notify (skipped).
-        let drained = self.pending.guard().remove_face(&id);
+        let drained = Locks::with(&self.pending, |pending| pending.remove_face(&id));
         synthesize_drained_fan_finals(&drained, id, |face, msg| self.send_one_to_face(face, msg));
         // R311y512 — the INTEREST twin of the drain above (zenoh's `finalize_pending_interests`
         // on face close).
@@ -15195,12 +15228,12 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         // maps means two sweeps; nothing but a test keeps the pair in step.
         #[cfg(feature = "routing-interceptor-hotreload")]
         {
-            self.ingress_keyexpr_cache
-                .guard()
-                .retain(|(face_id, _), _| *face_id != id);
-            self.egress_keyexpr_cache
-                .guard()
-                .retain(|(face_id, _), _| *face_id != id);
+            Locks::with(&self.ingress_keyexpr_cache, |ingress_keyexpr_cache| {
+                ingress_keyexpr_cache.retain(|(face_id, _), _| *face_id != id)
+            });
+            Locks::with(&self.egress_keyexpr_cache, |egress_keyexpr_cache| {
+                egress_keyexpr_cache.retain(|(face_id, _), _| *face_id != id)
+            });
         }
         // R2873 (step 3d) — the face's declarations live in the hat that owns
         // it, which is the broker hat of its region when that region is a leaf.
@@ -15605,7 +15638,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         // The relay carries RAW zid bytes (keeping `wz-routing-graph` off the
         // accept-loop channel + trait); convert to `Zid` here — the router build
         // links the routing graph. A malformed zid (never from a wz JOIN) drops.
-        let mut slot = self.mcast_group_members.write();
+        let mut slot = Locks::write_guard(&self.mcast_group_members);
         slot.clear();
         slot.extend(
             members
@@ -15637,16 +15670,16 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         // Diff against the current set, snapshot every keyexpr it changes,
         // then COMMIT the new set (move — no clone).
         let changed: Vec<Snapshot<SubPlane>> = {
-            let old = self.group_subs.read();
+            let old = Locks::read_guard(&self.group_subs);
             new.symmetric_difference(&old)
                 .map(|keyexpr| self.snapshot(keyexpr))
                 .collect()
         };
-        *self.group_subs.write() = new;
+        Locks::write(&self.group_subs, |group_subs| *group_subs = new);
         // S3 reachability witness: high-water of DISTINCT group subs advertised, so a
         // cross-impl test can gate a mesh-side publisher on this router provably
         // holding + advertising the on-group subscriber's interest.
-        let live = self.group_subs.read().len();
+        let live = Locks::read(&self.group_subs, |group_subs| group_subs.len());
         self.group_subs_advertised_peak.raise_to(live);
         for snapshot in changed {
             self.repropagate(snapshot);
@@ -15961,7 +15994,9 @@ impl<'a, F: FaceIo> FrameRun<'a, F> {
     fn route_record(&mut self, record: &InPlaceRecord<'_, '_>) {
         if let (Some(push), Some(tail)) = (record.push(), record.push_tail()) {
             #[cfg(feature = "access-qos-overwrite")]
-            let rewrites = self.fwd.ingress_interceptors.read().overwrites_qos();
+            let rewrites = Locks::read(&self.fwd.ingress_interceptors, |ingress_interceptors| {
+                ingress_interceptors.overwrites_qos()
+            });
             #[cfg(not(feature = "access-qos-overwrite"))]
             let rewrites = false;
             if !rewrites && wz_session_core::network_message::push_view_is_as_routed(push) {
@@ -16216,7 +16251,7 @@ impl FaceForwarder for RouterForwarder {
 
     #[cfg(feature = "session-extauth")]
     fn session_auth(&self) -> Option<crate::accept_loop::SessionAuth> {
-        self.session_auth.read().clone()
+        Locks::read(&self.session_auth, |session_auth| session_auth.clone())
     }
 
     #[cfg(feature = "router-multicast-faces")]
