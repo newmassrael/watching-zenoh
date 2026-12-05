@@ -7563,6 +7563,107 @@ mod room_ask {
     }
 }
 
+/// A link's own transport messages leave by its own door (`TxRoute::send_unframed`), each on
+/// its lane: a KeepAlive overtakes what the link holds, on the carriage it is sent for; a Close
+/// queues at Background behind what the link holds; the Close of a link taken down at once
+/// overtakes it. Turned red by a KeepAlive handed over in the queue, a Close sent ahead of the
+/// data before it, or a carriage the KeepAlive does not keep.
+#[cfg(all(
+    feature = "transport-keepalive",
+    feature = "codec-close",
+    not(feature = "tx-lend-only")
+))]
+mod unframed_door {
+    use alloc::sync::Arc;
+    use alloc::vec::Vec;
+
+    use super::{params, PlainRuntime, StillClock};
+    use crate::close_reason::CloseReason;
+    use crate::link::{BoxedLinkDriver, LinkSendOutcome};
+    use crate::qos::Priority;
+    use crate::reliability::Reliability;
+    use crate::session_actions::SessionLinkActions;
+    use wz_codecs::wire_const::{T_MID_CLOSE, T_MID_KEEP_ALIVE};
+
+    /// One write the link was handed: its lane, its carriage, whether it overtakes the queue, and
+    /// its transport message's id.
+    type Write = (Priority, Reliability, bool, Option<u8>);
+
+    /// A link that notes how each write was handed to it.
+    #[derive(Default)]
+    struct LaneLink {
+        writes: std::sync::Mutex<Vec<Write>>,
+    }
+
+    impl LaneLink {
+        fn note(&self, write: Write) -> LinkSendOutcome {
+            self.writes.lock().expect("no write panicked").push(write);
+            LinkSendOutcome::Sent
+        }
+    }
+
+    impl BoxedLinkDriver for LaneLink {
+        fn send_blocking(&self, bytes: &[u8], reliability: Reliability) -> LinkSendOutcome {
+            self.send_prioritized(bytes, reliability, Priority::DEFAULT)
+        }
+
+        fn send_prioritized(
+            &self,
+            bytes: &[u8],
+            reliability: Reliability,
+            priority: Priority,
+        ) -> LinkSendOutcome {
+            let id = bytes.first().map(|header| header & 0x1f);
+            self.note((priority, reliability, false, id))
+        }
+
+        fn send_urgent(&self, bytes: &[u8], reliability: Reliability) -> LinkSendOutcome {
+            let id = bytes.first().map(|header| header & 0x1f);
+            self.note((Priority::Control, reliability, true, id))
+        }
+
+        fn open_blocking(&self) {}
+
+        fn close_blocking(&self) {}
+    }
+
+    #[test]
+    fn a_links_own_messages_leave_by_its_door_on_their_lanes() {
+        let link = Arc::new(LaneLink::default());
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let actions =
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
+                .expect("the heap has room");
+        actions.send_keep_alive_apart(Reliability::BestEffort);
+        actions.write_close_on_this_link(CloseReason::Generic as u8);
+        actions.close_and_take_down(CloseReason::Expired);
+        let writes = link.writes.lock().expect("no write panicked").clone();
+        assert_eq!(
+            writes,
+            [
+                (
+                    Priority::Control,
+                    Reliability::BestEffort,
+                    true,
+                    Some(T_MID_KEEP_ALIVE)
+                ),
+                (
+                    Priority::Background,
+                    Reliability::Reliable,
+                    false,
+                    Some(T_MID_CLOSE)
+                ),
+                (
+                    Priority::Control,
+                    Reliability::Reliable,
+                    true,
+                    Some(T_MID_CLOSE)
+                ),
+            ]
+        );
+    }
+}
+
 /// A lease that expires on an established session, run through the session's own timers. Where the
 /// preset tells the peer (`lease-expiry-close`, as zenoh-pico's lease task does) the machine leaves
 /// for Closing and hands the link one Close carrying the lease's reason; elsewhere (as zenoh's

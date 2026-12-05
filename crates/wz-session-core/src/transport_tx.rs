@@ -1223,7 +1223,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     ///
     /// R311y205 (slice-1 MF-E) — gated on the EXACT codec union of its sole caller
     /// [`Self::send_wire`]: codec-close + transport-keepalive are EXCLUDED (those
-    /// TX paths route through `send_wire_this_link`, not `send_wire`, so a build
+    /// TX paths route through `send_unframed`, not `send_wire`, so a build
     /// with ONLY codec-close / transport-keepalive has no `select_link` caller and
     /// must not carry the dead seam — the same cfg-skew class run-ci caught for
     /// `send_wire`). It names `Reliability` (codec-union-gated import), so a
@@ -1333,11 +1333,11 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     /// lanes).
     // R311y205 — codec-close / transport-keepalive are NOT in this union: the
     // close + keepalive + link-close TX paths route through
-    // [`Self::send_wire_this_link`] (per-link control, not reliability-routed),
+    // [`Self::send_unframed`] (per-link control, not reliability-routed),
     // so a build that enables ONLY codec-close / transport-keepalive (e.g. a
     // bare `transport-multicast` MCU lane) has no `send_wire` caller and must
     // not compile the dead seam. `emit_on_link` keeps the full union (both
-    // send_wire and send_wire_this_link funnel through it).
+    // send_wire and send_unframed funnel through it).
     //
     // R311y516 — the establishment codecs are ROLE-CONJOINED here for the same
     // reason one level over: `codec-init-body` / `codec-open-body` describe a
@@ -1352,7 +1352,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     // Fixed-memory step S4 — `not(tx-lend-only)`: the lend-only profile has no
     // byte door for a frame built elsewhere. Every message it sends is written
     // into a slot the link lends and leaves through `emit_on_link` directly (the
-    // keep-alive, a one-byte constant, through `send_wire_this_link`).
+    // keep-alive, a one-byte constant, through `send_unframed`).
     #[cfg(all(
         not(feature = "tx-lend-only"),
         any(
@@ -1386,7 +1386,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         // link set — the wz mirror of zenoh's per-channel `select`; a SINGLE-link
         // session (empty set -> None) and every NON-feature build emit on this
         // route's own link, byte-identical to today. Keepalive / close
-        // are per-link and bypass routing ([`Self::send_wire_this_link`]).
+        // are per-link and bypass routing ([`Self::send_unframed`]).
         //
         // R311y217 — `priority` is the SECOND routing key: `select_link` pins each
         // `(priority, reliability)` conduit to one link. Callers MUST pass the
@@ -1408,57 +1408,49 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             .emit_on_link(self.own, bytes, None, reliability, priority, false)
     }
 
-    /// R311y205 (transport-multilink IMPL-2b-iii) — emit on THIS binding's own
-    /// link, bypassing reliability routing. Keepalive and CLOSE are per-link
-    /// control (zenoh keepalives each link on its own timer; a link-only close
-    /// targets that link), so they must reach the physical link the drive loop
-    /// monitors — NOT the reliability-selected data link. At N=1 identical to
-    /// [`Self::send_wire`].
-    ///
-    /// R2919 — `priority` is the lane the link's writer queues the frame on,
-    /// and the two callers differ on purpose, as zenoh's do: a keepalive goes
-    /// at `crate::qos::Priority::Control` (zenoh's tx task writes it directly, ahead of any
-    /// queued batch — `io/zenoh-transport/src/unicast/universal/link.rs`
-    /// @ `let n = link.send(&message, Some(Priority::Control)).await?;`), and a
-    /// close at `Priority::Background`, BEHIND everything already queued, so
-    /// the data a caller sent before closing leaves before the close does
-    /// (`io/zenoh-transport/src/unicast/universal/transport.rs`
-    /// @ `p.push_transport_message(msg, Priority::Background);`).
-    // Fixed-memory step S4 — under `tx-lend-only` a close leaves through
-    // `send_control_lent`, so this byte door is the close's alone; the keep-alive
-    // leaves through `send_wire_urgent_this_link`.
-    // `send_link_close` (multilink) reaches it whichever the profile.
+    /// Send `bytes`, a transport message of this link that no frame carries, on this binding's
+    /// own link: a link's own message goes through the link's door, data through the conduits'
+    /// send places. A KeepAlive and a Close speak for their link (zenoh keepalives each link on its
+    /// own timer; a link-only close targets that link), so neither takes the link a conduit
+    /// routes to, and neither takes a conduit's lock: a sender may hold one while it waits for
+    /// room, and the KeepAlive is what the peer's lease judges. A caller that drains the open
+    /// batches first drains them through their places (`TxRoute::drain_conduits`).
     #[cfg(all(
         feature = "session-unicast",
-        feature = "codec-close",
-        any(not(feature = "tx-lend-only"), feature = "transport-multilink"),
+        any(
+            feature = "transport-keepalive",
+            all(
+                feature = "codec-close",
+                any(not(feature = "tx-lend-only"), feature = "transport-multilink")
+            )
+        )
     ))]
-    pub(crate) fn send_wire_this_link(
-        &self,
-        bytes: &[u8],
-        reliability: crate::reliability::Reliability,
-        priority: crate::qos::Priority,
-    ) {
+    pub(crate) fn send_unframed(&self, bytes: &[u8], message: Unframed) {
+        let (reliability, priority, urgent) = match message {
+            #[cfg(feature = "transport-keepalive")]
+            Unframed::KeepAlive(class) => (class, crate::qos::Priority::Control, true),
+            #[cfg(all(
+                feature = "codec-close",
+                any(not(feature = "tx-lend-only"), feature = "transport-multilink")
+            ))]
+            Unframed::Close => (
+                crate::reliability::Reliability::Reliable,
+                crate::qos::Priority::Background,
+                false,
+            ),
+            #[cfg(all(
+                feature = "codec-close",
+                feature = "transport-keepalive",
+                not(feature = "tx-lend-only")
+            ))]
+            Unframed::CloseAtOnce => (
+                crate::reliability::Reliability::Reliable,
+                crate::qos::Priority::Control,
+                true,
+            ),
+        };
         self.tx
-            .emit_on_link(self.own, bytes, None, reliability, priority, false);
-    }
-
-    /// `Self::send_wire_this_link` for a message that may overtake what the link has queued
-    /// ([`BoxedLinkDriver::send_urgent`](crate::link::BoxedLinkDriver::send_urgent)): the keepalive, which carries no sequence number.
-    #[cfg(all(feature = "transport-keepalive", feature = "session-unicast"))]
-    pub(crate) fn send_wire_urgent_this_link(
-        &self,
-        bytes: &[u8],
-        reliability: crate::reliability::Reliability,
-    ) {
-        self.tx.emit_on_link(
-            self.own,
-            bytes,
-            None,
-            reliability,
-            crate::qos::Priority::Control,
-            true,
-        );
+            .emit_on_link(self.own, bytes, None, reliability, priority, urgent);
     }
 
     /// R2923 — run `f` on the link a `(reliability, priority)` conduit's frames
@@ -4812,6 +4804,50 @@ impl crate::sn::TxNumbers for ConduitTxSn {
     fn start_at(&mut self, sn: crate::sn::Sn) {
         self.reset(crate::sn::to_wire(sn));
     }
+}
+
+/// A transport message of a link that no frame carries, as it leaves its own link
+/// ([`TxRoute::send_unframed`]): on which lane of the link's writer, and whether it overtakes
+/// what the link holds.
+///
+/// R2919 — the lanes differ on purpose, as zenoh's do: a keepalive goes at
+/// `crate::qos::Priority::Control` (zenoh's tx task writes it directly, ahead of any queued
+/// batch — `io/zenoh-transport/src/unicast/universal/link.rs`
+/// @ `let n = link.send(&message, Some(Priority::Control)).await?;`), and a close at
+/// `Priority::Background`, BEHIND everything already queued, so the data a caller sent before
+/// closing leaves before the close does (`io/zenoh-transport/src/unicast/universal/transport.rs`
+/// @ `p.push_transport_message(msg, Priority::Background);`).
+#[cfg(all(
+    feature = "session-unicast",
+    any(
+        feature = "transport-keepalive",
+        all(
+            feature = "codec-close",
+            any(not(feature = "tx-lend-only"), feature = "transport-multilink")
+        )
+    )
+))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unframed {
+    /// A KeepAlive of the carriage `.0`: it carries no sequence number and overtakes what the
+    /// link holds ([`BoxedLinkDriver::send_urgent`](crate::link::BoxedLinkDriver::send_urgent)).
+    #[cfg(feature = "transport-keepalive")]
+    KeepAlive(crate::reliability::Reliability),
+    /// A Close queued behind what the link holds. A lend-only build writes its Close into a
+    /// lent slot (`send_control_lent`); a link refused entry to a multilink set sends this one
+    /// whichever the profile.
+    #[cfg(all(
+        feature = "codec-close",
+        any(not(feature = "tx-lend-only"), feature = "transport-multilink")
+    ))]
+    Close,
+    /// A Close of a link taken down at once, which overtakes what the link holds.
+    #[cfg(all(
+        feature = "codec-close",
+        feature = "transport-keepalive",
+        not(feature = "tx-lend-only")
+    ))]
+    CloseAtOnce,
 }
 
 /// How a sender takes the lock of the conduit its message rides ([`TxRoute::push`]).

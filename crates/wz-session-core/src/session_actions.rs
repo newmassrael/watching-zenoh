@@ -5626,7 +5626,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// [`LinkDropCause::NoTxSlot`](crate::link::LinkDropCause::NoTxSlot),
     /// counted ([`Self::tx_refusals`]). Every control message is reliable.
     ///
-    /// The link is this binding's own, as `send_wire_this_link`'s is and
+    /// The link is this binding's own, as `TxRoute::send_unframed`'s is and
     /// `send_wire`'s is for a session that does not aggregate links, which the
     /// lend-only profile is (`transport-multilink` is not covered by it). The
     /// lend is the one a lean frame takes (`TxRoute::send_lent_on`),
@@ -5958,11 +5958,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(not(feature = "tx-lend-only"))]
         {
             let bytes = encode_close(reason, self.close_scope_is_session());
-            self.route().send_wire_this_link(
-                &bytes,
-                crate::reliability::Reliability::Reliable,
-                Priority::Background,
-            );
+            self.route()
+                .send_unframed(&bytes, crate::transport_tx::Unframed::Close);
         }
         #[cfg(feature = "tx-lend-only")]
         let _ = self.send_close_lent(reason);
@@ -7769,11 +7766,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(all(feature = "transport-multilink", feature = "codec-close"))]
     pub fn send_link_close(&self, reason: u8) {
         let bytes = crate::handshake_encode::encode_close(reason, /*session=*/ false);
-        self.route().send_wire_this_link(
-            &bytes,
-            crate::reliability::Reliability::Reliable,
-            Priority::Background,
-        );
+        self.route()
+            .send_unframed(&bytes, crate::transport_tx::Unframed::Close);
     }
 
     /// R311y839 — the SCOPE a teardown on THIS link should announce: `true` for a
@@ -10282,7 +10276,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             });
             let bytes = encode_close(reason as u8, self.close_scope_is_session());
             self.route()
-                .send_wire_urgent_this_link(&bytes, crate::reliability::Reliability::Reliable);
+                .send_unframed(&bytes, crate::transport_tx::Unframed::CloseAtOnce);
         }
         #[cfg(not(all(
             feature = "codec-close",
@@ -16440,7 +16434,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // keepalive. And not queued behind the data in a lane either: the keepalive is the one
         // frame whose lateness costs the peer its lease, so it takes the link's urgent path
         // ([`BoxedLinkDriver::send_urgent`]).
-        self.route().send_wire_urgent_this_link(&bytes, class);
+        self.route()
+            .send_unframed(&bytes, crate::transport_tx::Unframed::KeepAlive(class));
     }
 
     /// A4 — record one declaration for replay and send it, as ONE step: `entry` goes at the end of
