@@ -66,6 +66,7 @@ use crate::session_defaults::{
     PromotedMessages, PublicationDefaults, PublicationQos, SessionDefaults, ShmInit, ShmPromotion,
 };
 use wz_open_plan::auth_statement::AuthStatement;
+use wz_open_plan::policy_statement::PolicyStatement;
 use wz_runtime_tokio::declaration_aggregation::DeclarationAggregation;
 
 /// The mode a node dials as, from the `mode` key it states.
@@ -672,7 +673,7 @@ fn zenoh_group_profile(
 ///     `access_control` or states a filter, a downsampling rule or a QoS overwrite fails the open.
 fn node_security_of(
     node: &ZenohNodeConfig,
-) -> Result<(Option<AuthStatement>, NodePolicy), OpenRefusal> {
+) -> Result<(Option<AuthStatement>, PolicyStatement), OpenRefusal> {
     #[cfg(not(feature = "auth_pubkey"))]
     if node.pubkey_public_key_pem.is_some()
         || node.pubkey_private_key_pem.is_some()
@@ -701,7 +702,7 @@ fn node_security_of(
     let auth = AuthStatement::with_pubkey_config(auth, node.pubkey_pem_config())
         .map_err(|_| OpenRefusal::Security)?;
     #[cfg(feature = "interceptors")]
-    let policy = NodePolicy::from_node_config(node).map_err(|_| OpenRefusal::Security)?;
+    let policy = PolicyStatement::from_node_config(node).map_err(|_| OpenRefusal::Security)?;
     #[cfg(not(feature = "interceptors"))]
     let policy = {
         // A build without the interceptors cannot hold a traffic policy, and a node told to
@@ -713,7 +714,7 @@ fn node_security_of(
         {
             return Err(OpenRefusal::Security);
         }
-        NodePolicy::default()
+        PolicyStatement::default()
     };
     Ok((auth, policy))
 }
@@ -969,8 +970,8 @@ pub struct OpenPlan {
     pub gossip: Option<GossipPolicy>,
     /// The authentication the node states, which the open builds the node's methods from.
     pub auth: Option<AuthStatement>,
-    /// The traffic policy the node holds.
-    pub policy: NodePolicy,
+    /// The traffic policy the node states, which the open builds the node's interceptors from.
+    pub policy: PolicyStatement,
     /// The prefix every key the session publishes carries on the wire and every key it receives
     /// is relative to: the `namespace` of the document. A text that is a key expression a prefix
     /// can be is what [`Self::resolve`] lets through, and a build without `routing-namespace` has
@@ -1260,7 +1261,7 @@ impl OpenPlan {
         // cannot hold must not become a node that runs without it.
         let (auth, policy) = match node.as_ref().map(node_security_of).transpose()? {
             Some((auth, policy)) => (auth, policy),
-            None => (None, NodePolicy::default()),
+            None => (None, PolicyStatement::default()),
         };
         // The certificate material the config names for the `tls/` and `quic/` links, refused
         // like a credential file when it cannot be read.
@@ -1653,7 +1654,7 @@ impl OpenPlan {
                 listen_phase: self.listen_phase,
                 face_drive: abi.face_drive,
                 auth: self.auth.as_ref().map(NodeAuth::from_statement),
-                policy: self.policy,
+                policy: NodePolicy::from_statement(&self.policy),
                 namespace: self.namespace,
                 gateway_south: self.gateway_south,
                 groups,

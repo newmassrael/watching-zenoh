@@ -11,6 +11,8 @@
 //! * `auth_statement`, `secret_text`: the authentication the document states, as data, its
 //!   credentials never printed; `usrpwd_file` (with `access-extauth-usrpwd`) reads the usrpwd
 //!   dictionary file it names.
+//! * `policy_statement`: the traffic policy the document states, as data, compiled into the rules
+//!   of `interceptor_rules` (each kind with its `access-*` feature) that an engine enforces.
 //! * `accept_bounds`, `configured_zid`: what an accept is given and the identity a session is
 //!   opened on, as values every engine holds.
 //! * `session_defaults` (with `session-defaults`): what a session applies itself above its
@@ -30,8 +32,10 @@ pub mod accept_bounds;
 pub mod auth_statement;
 pub mod configured_zid;
 pub mod declaration_aggregation;
+pub mod interceptor_rules;
 pub mod node_defaults;
 pub mod plugin_search_dirs;
+pub mod policy_statement;
 #[cfg(feature = "access-extauth-pubkey")]
 pub mod pubkey_identity;
 pub mod pubkey_pem;

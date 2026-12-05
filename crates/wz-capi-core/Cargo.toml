@@ -573,11 +573,16 @@ access-extauth-usrpwd = [
 ]
 # The policy a node's config states for the traffic of its sessions: `access_control`,
 # `low_pass_filter`, `downsampling` and the QoS overwrite of `qos/network`, compiled from the
-# document (`NodePolicy`) and enforced on every face, in both directions. The four are one feature
+# document (the reader's `PolicyStatement`, which `NodePolicy` builds) and enforced on every face, in both directions. The four are one feature
 # because they are one chain: the
 # session installs the chain through the ACL's seam, so a node with a size cap and no ACL still
 # needs it. Off by default for the reason the credential feature is; the zenoh-c ABI turns it on.
 interceptors = [
+    "wz-open-plan/zenoh-config",
+    "wz-open-plan/access-acl",
+    "wz-open-plan/access-downsampling",
+    "wz-open-plan/access-quota",
+    "wz-open-plan/access-qos-overwrite",
     "wz-runtime-tokio/zenoh-config",
     "wz-runtime-tokio/access-acl",
     "wz-runtime-tokio/access-downsampling",

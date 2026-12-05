@@ -10508,8 +10508,11 @@ mod matching_aggregate_tests {
             "a node with no policy keeps the lane"
         );
         assert!(
-            put(crate::node_policy::NodePolicy::from_node_config(&stated).expect("compiles"))
-                .is_none(),
+            put(crate::node_policy::NodePolicy::from_statement(
+                &wz_open_plan::policy_statement::PolicyStatement::from_node_config(&stated)
+                    .expect("compiles")
+            ))
+            .is_none(),
             "a node with a policy sends through the general publish, which judges the put"
         );
     }
