@@ -195,6 +195,7 @@ fn config() -> CoopConfig {
         gossip: None,
         transport_mode: None,
         compression: None,
+        usrpwd: None,
     }
 }
 

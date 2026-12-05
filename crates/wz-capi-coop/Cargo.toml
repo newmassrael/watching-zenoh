@@ -837,6 +837,13 @@ transport-compression = [
     "wz-runtime-coop/transport-compression",
     "wz-session-core/session-extcompression",
 ]
+# The user-password authentication (zenoh's `transport/auth/usrpwd`, `CoopConfig::usrpwd`): each
+# link the session takes asks its peer for a user of the session's dictionary and admits only one
+# that presents it, and each link it dials presents the session's user and password to a peer that
+# asks (the runtime's `auth-usrpwd`, over `wz-auth`'s method). The open plan reads the
+# dictionary file and the credential with it. Off, the config's field holds no value, and a plan
+# that states one of the keys is refused by its key.
+auth-usrpwd = ["wz-runtime-coop/auth-usrpwd", "wz-open-plan?/access-extauth-usrpwd"]
 # This engine's factory of the open plan (`open_plan`): what a zenoh configuration document means
 # for an open, read for what this engine carries (`open_plan::CoopBuild`) and made into the
 # config it opens a session from (`open_plan::PlannedOpen`), as the tokio engine's is
