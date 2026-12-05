@@ -31,11 +31,14 @@
 //! Under the `rwlock` value no version is shared, every count is one, and `Arc::make_mut` copies
 //! nothing: the map is then an ordinary hash trie written in place.
 
-use std::borrow::Borrow;
-use std::collections::hash_map::RandomState;
-use std::fmt;
-use std::hash::{BuildHasher, Hash, Hasher};
-use std::sync::Arc;
+use alloc::sync::Arc;
+use alloc::vec;
+use alloc::vec::Vec;
+use core::borrow::Borrow;
+use core::fmt;
+use core::hash::{BuildHasher, Hash, Hasher};
+
+use crate::hash::RemoteKeyHasher;
 
 /// The bits of the hash each level consumes.
 const BITS: u32 = 5;
@@ -47,26 +50,26 @@ const MASK: u64 = (1 << BITS) - 1;
 /// number. Only such a key may be hashed by its own bits ([`AssignedKeyHasher`]).
 ///
 /// The bound is the whole contract. A key a remote chooses (a declaration id, a key expression) is
-/// hashed by a keyed hasher, [`RandomState`]: hashed by its own bits, a remote could choose keys
+/// hashed by the router's keyed hasher, [`RemoteKeyHasher`]: hashed by its own bits, a remote could choose keys
 /// that share a whole hash and turn every lookup of the map into a scan of one bucket. Do not
 /// implement this for a type a remote can name, nor for `u64` or `String`, which both kinds use.
-pub(crate) trait AssignedHere: Hash + Eq {}
+pub trait AssignedHere: Hash + Eq {}
 
 /// The accept loop numbers the faces in the order they come, and never takes a number from the
 /// wire (`accept_loop::FaceId`).
-impl AssignedHere for crate::accept_loop::FaceId {}
+impl AssignedHere for crate::face::FaceId {}
 
 /// The hasher of a map whose keys are [`AssignedHere`]: the key's own bits, which for a number
 /// the node counts up are already spread over the low bits each level of the trie reads. It costs
 /// nothing to compute, where a keyed hasher costs a few dozen instructions a lookup.
 ///
-/// Built only by [`HasherFor`], which gives it to a map of [`AssignedHere`] keys and to no other,
-/// so it cannot be named into a map whose keys a remote chooses.
+/// Built only by [`NewHasherFor`], which gives it to a map of [`AssignedHere`] keys and to no
+/// other, so it cannot be named into a map whose keys a remote chooses.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct AssignedKeyHasher(());
+pub struct AssignedKeyHasher(());
 
 /// The state of [`AssignedKeyHasher`]: the bits written, folded.
-pub(crate) struct AssignedKeyBits(u64);
+pub struct AssignedKeyBits(u64);
 
 impl Hasher for AssignedKeyBits {
     fn finish(&self) -> u64 {
@@ -93,36 +96,38 @@ impl BuildHasher for AssignedKeyHasher {
     }
 }
 
-/// The hashers a map of keys `K` is built with: [`RandomState`], keyed, for every key, and
-/// [`AssignedKeyHasher`] for an [`AssignedHere`] key alone. Every constructor of a map asks for
-/// it, so a map of remote keys with the unkeyed hasher does not compile.
-pub(crate) trait HasherFor<K: ?Sized>: BuildHasher + Clone {
+/// The hashers a map of keys `K` is built with: [`RemoteKeyHasher`], keyed by the router, for every
+/// key, and [`AssignedKeyHasher`] for an [`AssignedHere`] key alone. Every constructor of a map
+/// asks for it, so a map of remote keys with the unkeyed hasher does not compile.
+pub trait HasherFor<K: ?Sized>: BuildHasher + Clone {}
+
+impl<K: ?Sized> HasherFor<K> for RemoteKeyHasher {}
+
+impl<K: AssignedHere + ?Sized> HasherFor<K> for AssignedKeyHasher {}
+
+/// A hasher of keys `K` that needs nothing to be built: a map of such keys is built with nothing
+/// handed to it ([`Default`], [`FromIterator`]). The router's keyed hasher is not one: a map of
+/// keys a remote chooses is built from the keys of the router that holds it.
+pub trait NewHasherFor<K: ?Sized>: HasherFor<K> {
     /// The hasher of a new map.
     fn for_new_map() -> Self;
 }
 
-impl<K: ?Sized> HasherFor<K> for RandomState {
-    fn for_new_map() -> Self {
-        RandomState::new()
-    }
-}
-
-impl<K: AssignedHere + ?Sized> HasherFor<K> for AssignedKeyHasher {
+impl<K: AssignedHere + ?Sized> NewHasherFor<K> for AssignedKeyHasher {
     fn for_new_map() -> Self {
         AssignedKeyHasher(())
     }
 }
 
 /// A [`PersistentMap`] whose keys this node assigns ([`AssignedHere`]), hashed by their own bits.
-pub(crate) type AssignedKeyMap<K, V> = PersistentMap<K, V, AssignedKeyHasher>;
+pub type AssignedKeyMap<K, V> = PersistentMap<K, V, AssignedKeyHasher>;
 
 /// A [`PersistentSet`] whose members this node assigns ([`AssignedHere`]). The router's face
 /// table's (`routing-router-hat`).
-#[cfg(any(test, feature = "routing-router-hat"))]
-pub(crate) type AssignedKeySet<T> = PersistentSet<T, AssignedKeyHasher>;
+pub type AssignedKeySet<T> = PersistentSet<T, AssignedKeyHasher>;
 
 /// A hash map whose copies share their nodes. See the module documentation.
-pub(crate) struct PersistentMap<K, V, S = RandomState> {
+pub struct PersistentMap<K, V, S = RemoteKeyHasher> {
     root: Arc<Node<K, V>>,
     len: usize,
     hasher: S,
@@ -248,16 +253,9 @@ fn into_value<K: Clone, V: Clone>(entry: Arc<Entry<K, V>>) -> V {
     }
 }
 
-impl<K, V> PersistentMap<K, V, RandomState> {
-    /// An empty map.
-    pub(crate) fn new() -> Self {
-        Self::with_hasher(RandomState::new())
-    }
-}
-
 impl<K, V, S: HasherFor<K>> PersistentMap<K, V, S> {
     /// An empty map hashing with `hasher`.
-    pub(crate) fn with_hasher(hasher: S) -> Self {
+    pub fn with_hasher(hasher: S) -> Self {
         Self {
             root: Arc::new(Node::EMPTY),
             len: 0,
@@ -268,17 +266,23 @@ impl<K, V, S: HasherFor<K>> PersistentMap<K, V, S> {
 
 impl<K, V, S> PersistentMap<K, V, S> {
     /// How many keys the map holds.
-    pub(crate) fn len(&self) -> usize {
+    pub fn len(&self) -> usize {
         self.len
     }
 
     /// Whether the map holds no key.
-    pub(crate) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.len == 0
     }
 
+    /// The hasher the map hashes its keys with: what a map made for one of its values is given, so
+    /// the maps of one table hash under the keys of one router.
+    pub fn hasher(&self) -> &S {
+        &self.hasher
+    }
+
     /// Every key and its value, in an order fixed by the hashes and not by the insertions.
-    pub(crate) fn iter(&self) -> Iter<'_, K, V> {
+    pub fn iter(&self) -> Iter<'_, K, V> {
         Iter {
             stack: vec![self.root.slots.iter()],
             bucket: None,
@@ -287,12 +291,12 @@ impl<K, V, S> PersistentMap<K, V, S> {
     }
 
     /// Every key, in the order of [`iter`](Self::iter).
-    pub(crate) fn keys(&self) -> impl Iterator<Item = &K> + '_ {
+    pub fn keys(&self) -> impl Iterator<Item = &K> + '_ {
         self.iter().map(|(key, _)| key)
     }
 
     /// Every value, in the order of [`iter`](Self::iter).
-    pub(crate) fn values(&self) -> impl Iterator<Item = &V> + '_ {
+    pub fn values(&self) -> impl Iterator<Item = &V> + '_ {
         self.iter().map(|(_, value)| value)
     }
 }
@@ -347,7 +351,7 @@ impl<K: Hash + Eq, V, S: BuildHasher> PersistentMap<K, V, S> {
     }
 
     /// The value of `key`.
-    pub(crate) fn get<Q>(&self, key: &Q) -> Option<&V>
+    pub fn get<Q>(&self, key: &Q) -> Option<&V>
     where
         K: Borrow<Q>,
         Q: Hash + Eq + ?Sized,
@@ -359,8 +363,7 @@ impl<K: Hash + Eq, V, S: BuildHasher> PersistentMap<K, V, S> {
     ///
     /// Read by the tests and by the forwarder's client stores (`routing-router-hat`); gated for the
     /// dead-code lint of a build of the peer mesh alone, which reads it nowhere.
-    #[cfg(any(test, feature = "routing-router-hat"))]
-    pub(crate) fn get_key_value<Q>(&self, key: &Q) -> Option<(&K, &V)>
+    pub fn get_key_value<Q>(&self, key: &Q) -> Option<(&K, &V)>
     where
         K: Borrow<Q>,
         Q: Hash + Eq + ?Sized,
@@ -369,7 +372,7 @@ impl<K: Hash + Eq, V, S: BuildHasher> PersistentMap<K, V, S> {
     }
 
     /// Whether the map holds `key`.
-    pub(crate) fn contains_key<Q>(&self, key: &Q) -> bool
+    pub fn contains_key<Q>(&self, key: &Q) -> bool
     where
         K: Borrow<Q>,
         Q: Hash + Eq + ?Sized,
@@ -381,7 +384,7 @@ impl<K: Hash + Eq, V, S: BuildHasher> PersistentMap<K, V, S> {
 impl<K: Hash + Eq + Clone, V: Clone, S: BuildHasher> PersistentMap<K, V, S> {
     /// The value of `key`, for writing. The nodes on its path and its entry are copied first where
     /// another version shares them; a key the map does not hold copies nothing.
-    pub(crate) fn get_mut<Q>(&mut self, key: &Q) -> Option<&mut V>
+    pub fn get_mut<Q>(&mut self, key: &Q) -> Option<&mut V>
     where
         K: Borrow<Q>,
         Q: Hash + Eq + ?Sized,
@@ -396,12 +399,7 @@ impl<K: Hash + Eq + Clone, V: Clone, S: BuildHasher> PersistentMap<K, V, S> {
     /// and the write, where a [`get`](Self::get) and then a `get_mut` hash it twice.
     ///
     /// Read by the tests and by the forwarder's client stores (`routing-router-hat`).
-    #[cfg(any(test, feature = "routing-router-hat"))]
-    pub(crate) fn get_mut_if<Q>(
-        &mut self,
-        key: &Q,
-        wanted: impl FnOnce(&V) -> bool,
-    ) -> Option<&mut V>
+    pub fn get_mut_if<Q>(&mut self, key: &Q, wanted: impl FnOnce(&V) -> bool) -> Option<&mut V>
     where
         K: Borrow<Q>,
         Q: Hash + Eq + ?Sized,
@@ -419,12 +417,7 @@ impl<K: Hash + Eq + Clone, V: Clone, S: BuildHasher> PersistentMap<K, V, S> {
     /// was kept.
     ///
     /// Read by the tests and by the forwarder's client stores (`routing-router-hat`).
-    #[cfg(any(test, feature = "routing-router-hat"))]
-    pub(crate) fn edit_or_remove<Q>(
-        &mut self,
-        key: &Q,
-        edit: impl FnOnce(&mut V) -> bool,
-    ) -> Option<bool>
+    pub fn edit_or_remove<Q>(&mut self, key: &Q, edit: impl FnOnce(&mut V) -> bool) -> Option<bool>
     where
         K: Borrow<Q>,
         Q: Hash + Eq + ?Sized,
@@ -472,14 +465,14 @@ impl<K: Hash + Eq + Clone, V: Clone, S: BuildHasher> PersistentMap<K, V, S> {
     }
 
     /// The value of `key`, for writing, inserted from `default` first if the map does not hold it.
-    pub(crate) fn get_mut_or_insert_with(&mut self, key: K, default: impl FnOnce() -> V) -> &mut V {
+    pub fn get_mut_or_insert_with(&mut self, key: K, default: impl FnOnce() -> V) -> &mut V {
         self.get_mut_or_insert_by(&key, || key.clone(), default)
     }
 
     /// The value of the key `key` borrows, for writing, inserted from `default` under the key
     /// `owned` makes if the map does not hold it: `key` is hashed once, and an owned key is made
     /// only for an insertion, so a key the map holds is found by a borrow and allocates nothing.
-    pub(crate) fn get_mut_or_insert_by<Q>(
+    pub fn get_mut_or_insert_by<Q>(
         &mut self,
         key: &Q,
         owned: impl FnOnce() -> K,
@@ -504,7 +497,7 @@ impl<K: Hash + Eq + Clone, V: Clone, S: BuildHasher> PersistentMap<K, V, S> {
 
     /// The value of `key`, for writing, inserted as `V::default()` first if the map does not hold
     /// it: `HashMap::entry(key).or_default()`.
-    pub(crate) fn get_mut_or_default(&mut self, key: K) -> &mut V
+    pub fn get_mut_or_default(&mut self, key: K) -> &mut V
     where
         V: Default,
     {
@@ -512,7 +505,7 @@ impl<K: Hash + Eq + Clone, V: Clone, S: BuildHasher> PersistentMap<K, V, S> {
     }
 
     /// Hold `value` under `key`, returning the value it replaces.
-    pub(crate) fn insert(&mut self, key: K, value: V) -> Option<V> {
+    pub fn insert(&mut self, key: K, value: V) -> Option<V> {
         let hash = self.hash_of(&key);
         self.insert_hashed(hash, key, value)
     }
@@ -536,7 +529,7 @@ impl<K: Hash + Eq + Clone, V: Clone, S: BuildHasher> PersistentMap<K, V, S> {
                     shift += BITS;
                 }
                 Slot::Entry(entry) if entry.hash == hash && entry.key == key => {
-                    return Some(std::mem::replace(&mut Arc::make_mut(entry).value, value));
+                    return Some(core::mem::replace(&mut Arc::make_mut(entry).value, value));
                 }
                 Slot::Entry(entry) if entry.hash == hash => {
                     let bucket = Collision {
@@ -550,7 +543,7 @@ impl<K: Hash + Eq + Clone, V: Clone, S: BuildHasher> PersistentMap<K, V, S> {
                 Slot::Collision(bucket) if bucket.hash == hash => {
                     let bucket = Arc::make_mut(bucket);
                     if let Some(entry) = bucket.entries.iter_mut().find(|entry| entry.key == key) {
-                        return Some(std::mem::replace(&mut Arc::make_mut(entry).value, value));
+                        return Some(core::mem::replace(&mut Arc::make_mut(entry).value, value));
                     }
                     bucket.entries.push(Arc::new(Entry { hash, key, value }));
                     self.len += 1;
@@ -571,7 +564,7 @@ impl<K: Hash + Eq + Clone, V: Clone, S: BuildHasher> PersistentMap<K, V, S> {
     }
 
     /// Take `key` out of the map, returning its value. A key the map does not hold copies nothing.
-    pub(crate) fn remove<Q>(&mut self, key: &Q) -> Option<V>
+    pub fn remove<Q>(&mut self, key: &Q) -> Option<V>
     where
         K: Borrow<Q>,
         Q: Hash + Eq + ?Sized,
@@ -644,9 +637,9 @@ where
 }
 
 /// The iterator of [`PersistentMap::iter`].
-pub(crate) struct Iter<'a, K, V> {
-    stack: Vec<std::slice::Iter<'a, Slot<K, V>>>,
-    bucket: Option<std::slice::Iter<'a, Arc<Entry<K, V>>>>,
+pub struct Iter<'a, K, V> {
+    stack: Vec<core::slice::Iter<'a, Slot<K, V>>>,
+    bucket: Option<core::slice::Iter<'a, Arc<Entry<K, V>>>>,
     remaining: usize,
 }
 
@@ -703,7 +696,7 @@ impl<K, V, S: Clone> Clone for PersistentMap<K, V, S> {
     }
 }
 
-impl<K, V, S: HasherFor<K>> Default for PersistentMap<K, V, S> {
+impl<K, V, S: NewHasherFor<K>> Default for PersistentMap<K, V, S> {
     fn default() -> Self {
         Self::with_hasher(S::for_new_map())
     }
@@ -727,7 +720,7 @@ impl<K: Hash + Eq, V: PartialEq, S: BuildHasher> PartialEq for PersistentMap<K, 
 
 impl<K: Hash + Eq, V: Eq, S: BuildHasher> Eq for PersistentMap<K, V, S> {}
 
-impl<K: Hash + Eq + Clone, V: Clone, S: HasherFor<K>> FromIterator<(K, V)>
+impl<K: Hash + Eq + Clone, V: Clone, S: NewHasherFor<K>> FromIterator<(K, V)>
     for PersistentMap<K, V, S>
 {
     fn from_iter<I: IntoIterator<Item = (K, V)>>(iter: I) -> Self {
@@ -740,23 +733,30 @@ impl<K: Hash + Eq + Clone, V: Clone, S: HasherFor<K>> FromIterator<(K, V)>
 }
 
 /// A persistent set: the keys of a [`PersistentMap`] with no value.
-pub(crate) struct PersistentSet<T, S = RandomState>(PersistentMap<T, (), S>);
+pub struct PersistentSet<T, S = RemoteKeyHasher>(PersistentMap<T, (), S>);
+
+impl<T, S: HasherFor<T>> PersistentSet<T, S> {
+    /// An empty set hashing with `hasher`.
+    pub fn with_hasher(hasher: S) -> Self {
+        Self(PersistentMap::with_hasher(hasher))
+    }
+}
 
 impl<T, S> PersistentSet<T, S> {
     /// Every member.
-    pub(crate) fn iter(&self) -> impl Iterator<Item = &T> + '_ {
+    pub fn iter(&self) -> impl Iterator<Item = &T> + '_ {
         self.0.keys()
     }
 
     /// Whether the set holds no member.
-    pub(crate) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 }
 
 impl<T: Hash + Eq, S: BuildHasher> PersistentSet<T, S> {
     /// Whether the set holds `member`.
-    pub(crate) fn contains<Q>(&self, member: &Q) -> bool
+    pub fn contains<Q>(&self, member: &Q) -> bool
     where
         T: Borrow<Q>,
         Q: Hash + Eq + ?Sized,
@@ -767,12 +767,12 @@ impl<T: Hash + Eq, S: BuildHasher> PersistentSet<T, S> {
 
 impl<T: Hash + Eq + Clone, S: BuildHasher> PersistentSet<T, S> {
     /// Add `member`, saying whether it was not there.
-    pub(crate) fn insert(&mut self, member: T) -> bool {
+    pub fn insert(&mut self, member: T) -> bool {
         self.0.insert(member, ()).is_none()
     }
 
     /// Take `member` out, saying whether it was there.
-    pub(crate) fn remove<Q>(&mut self, member: &Q) -> bool
+    pub fn remove<Q>(&mut self, member: &Q) -> bool
     where
         T: Borrow<Q>,
         Q: Hash + Eq + ?Sized,
@@ -787,7 +787,7 @@ impl<T, S: Clone> Clone for PersistentSet<T, S> {
     }
 }
 
-impl<T, S: HasherFor<T>> Default for PersistentSet<T, S> {
+impl<T, S: NewHasherFor<T>> Default for PersistentSet<T, S> {
     fn default() -> Self {
         Self(PersistentMap::default())
     }
@@ -828,7 +828,9 @@ mod tests {
         }
     }
 
-    impl<K: ?Sized> HasherFor<K> for Masked {
+    impl<K: ?Sized> HasherFor<K> for Masked {}
+
+    impl<K: ?Sized> NewHasherFor<K> for Masked {
         fn for_new_map() -> Self {
             Self::default()
         }
@@ -848,6 +850,11 @@ mod tests {
         fn write_u64(&mut self, value: u64) {
             self.value = value;
         }
+    }
+
+    /// The keys of a router of these tests.
+    fn keys() -> RemoteKeyHasher {
+        RemoteKeyHasher::new(0x5eed_0001, 0x5eed_0002)
     }
 
     /// A small deterministic generator (xorshift64*), so that a failing sequence replays.
@@ -1000,7 +1007,7 @@ mod tests {
 
     #[test]
     fn a_write_to_a_copy_leaves_the_original_as_it_was() {
-        let mut original: PersistentMap<String, Vec<u8>> = PersistentMap::new();
+        let mut original: PersistentMap<String, Vec<u8>> = PersistentMap::with_hasher(keys());
         for i in 0..1000 {
             original.insert(format!("k{i}"), vec![i as u8]);
         }
@@ -1052,7 +1059,7 @@ mod tests {
 
     #[test]
     fn a_write_to_a_copy_copies_one_path_and_shares_the_rest() {
-        let mut original: PersistentMap<u64, u64> = PersistentMap::new();
+        let mut original: PersistentMap<u64, u64> = PersistentMap::with_hasher(keys());
         for i in 0..100_000 {
             original.insert(i, i);
         }
@@ -1071,7 +1078,7 @@ mod tests {
 
     #[test]
     fn a_write_to_a_map_no_copy_shares_copies_nothing() {
-        let mut map: PersistentMap<u64, u64> = PersistentMap::new();
+        let mut map: PersistentMap<u64, u64> = PersistentMap::with_hasher(keys());
         for i in 0..10_000 {
             map.insert(i, i);
         }
@@ -1088,7 +1095,7 @@ mod tests {
 
     #[test]
     fn a_refused_write_copies_nothing_and_an_accepted_one_copies_one_path() {
-        let mut original: PersistentMap<u64, u64> = PersistentMap::new();
+        let mut original: PersistentMap<u64, u64> = PersistentMap::with_hasher(keys());
         for i in 0..10_000 {
             original.insert(i, i);
         }
@@ -1112,7 +1119,7 @@ mod tests {
 
     #[test]
     fn a_key_held_is_found_by_its_borrow_and_an_owned_key_is_made_only_to_insert() {
-        let mut map: PersistentMap<String, u64> = PersistentMap::new();
+        let mut map: PersistentMap<String, u64> = PersistentMap::with_hasher(keys());
         let mut made = 0;
         *map.get_mut_or_insert_by(
             "demo/a",
@@ -1137,11 +1144,11 @@ mod tests {
 
     #[test]
     fn a_face_number_is_its_own_hash_and_its_map_answers_as_a_keyed_one() {
-        use crate::accept_loop::FaceId;
-        let hasher = <AssignedKeyHasher as HasherFor<FaceId>>::for_new_map();
+        use crate::face::FaceId;
+        let hasher = <AssignedKeyHasher as NewHasherFor<FaceId>>::for_new_map();
         assert_eq!(hasher.hash_one(FaceId(77)), 77);
         let mut assigned: AssignedKeyMap<FaceId, u64> = AssignedKeyMap::default();
-        let mut keyed: PersistentMap<FaceId, u64> = PersistentMap::new();
+        let mut keyed: PersistentMap<FaceId, u64> = PersistentMap::with_hasher(keys());
         for n in 0..5_000 {
             assigned.insert(FaceId(n), n * 3);
             keyed.insert(FaceId(n), n * 3);
@@ -1161,7 +1168,7 @@ mod tests {
 
     #[test]
     fn a_set_holds_each_member_once() {
-        let mut set: PersistentSet<String> = PersistentSet::default();
+        let mut set: PersistentSet<String> = PersistentSet::with_hasher(keys());
         assert!(set.insert("a/*".to_owned()));
         assert!(!set.insert("a/*".to_owned()));
         let copy = set.clone();

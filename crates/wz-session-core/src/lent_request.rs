@@ -44,9 +44,8 @@ use crate::ext_header::{body_eid, ext_identity, EXT_ENC_Z64};
 use crate::lent_layout::{filled, Layout, UNUSED_ENTRY};
 use crate::query_mode::TARGET_EXT_ID;
 use crate::query_parts::{GetParts, QueryParts};
-use crate::reply_stage::EncodingParts;
 use crate::request_routing_context::TIMEOUT_EXT_ID;
-use crate::sample::{QosLevel, SourceInfo};
+use crate::sample::QosLevel;
 
 /// `_Z_MID_N_REQUEST` with `M`: the key's id is in the sender's mapping, as the owned builder's
 /// `Local` arm states it. The codec sets `N` from the key and `Z` from the chain.
@@ -62,14 +61,6 @@ const TIMEOUT_HEADER: u8 = ext_identity(TIMEOUT_EXT_ID, false, EXT_ENC_Z64);
 
 /// The entries the envelope's chain holds at most: the QoS, the target, the timeout, the stack.
 const ENVELOPE_ENTRIES: usize = 4;
-
-/// Whether the build composes each slot of the Query, as the owned builder's metadata path reads
-/// them. Read as constants, so the writer is the same code in every build and leaves out what the
-/// build does not compose.
-const PARAMETERS_RIDE: bool = cfg!(feature = "query-selector-parameters");
-const VALUE_RIDES: bool = cfg!(feature = "query-value");
-const SOURCE_INFO_RIDES: bool = cfg!(feature = "query-source-info");
-const ATTACHMENT_RIDES: bool = cfg!(feature = "query-attachment");
 
 /// A `get`, ready to encode.
 #[derive(Debug, Clone, Copy)]
@@ -93,8 +84,9 @@ impl<'a> RequestWriter<'a> {
     /// parts carries them.
     #[cfg(feature = "transport-stats")]
     pub fn payload_len(&self) -> usize {
-        let value = sent_value(&self.parts.query).map_or(0, |(_, payload)| payload.len());
-        let attachment = sent_attachment(&self.parts.query).map_or(0, <[u8]>::len);
+        let carried = self.parts.query.slots();
+        let value = carried.value.map_or(0, |(_, payload)| payload.len());
+        let attachment = carried.attachment.map_or(0, <[u8]>::len);
         value.saturating_add(attachment)
     }
 
@@ -190,25 +182,18 @@ impl<'a> RequestWriter<'a> {
             extensions: Bounded::new(FrameSlice::new(&*chain)).into(),
         };
 
-        let parameter_pieces = sent_parameters(&query)
+        // What the Query carries, refused where the wire cannot carry it, by the one reading the
+        // session's own queryables are shown its own get by.
+        let carried = query.carried()?;
+        let parameter_pieces = carried
+            .parameters
             .map(|(stated, anyke)| [FrameBytes::new(stated), FrameBytes::new(anyke)]);
-        if parameter_pieces.is_some_and(|[stated, anyke]| {
-            stated
-                .len()
-                .checked_add(anyke.len())
-                .is_none_or(|len| u32::try_from(len).is_err())
-        }) {
-            // The protocol's length of the parameters is a `u32`, which the owned builder holds
-            // them to.
-            return Err(CodecError::LengthOutOfRange);
-        }
         let parameters = parameter_pieces
             .as_ref()
             .and_then(|pieces| Bounded::new(FrameRun::new(pieces)));
         // The Query's chain as the codec's parts: the value by its own arm (an encoding and a
         // payload), every other entry a plain ZBuf body under the arm for an identity no arm names.
-        let value = sent_value(&query);
-        // Refused past the codec's 255 bytes, as the owned builder refuses it.
+        let value = carried.value;
         let schema: Option<Bytes<'_, 255>> = value
             .and_then(|(encoding, _)| encoding.schema)
             .map(crate::codec_owned::sent)
@@ -221,23 +206,24 @@ impl<'a> RequestWriter<'a> {
                     after_shm: QueryValueZbufAfterShm::NotAfterShm {
                         value: QueryValueParts {
                             encoding: CodecEncodingParts {
-                                packed_id: encoding_word(encoding),
+                                packed_id: encoding.packed_id,
                                 schema: schema.as_ref().map(Bounded::lent).into(),
                             },
                             payload: Bounded::lent(payload),
                         },
                     },
                 });
-        let identity = sent_source_info(&query)
+        let identity = carried
+            .source_info
             .map(|info| {
-                crate::lent_layout::IdentityBody::new(source_zid(info)?, info.eid, Some(info.sn))
+                crate::lent_layout::IdentityBody::new(info.zid_prefix(), info.eid, Some(info.sn))
             })
             .transpose()?;
         let identity_value = identity
             .as_ref()
             .map(|identity| zbuf_value(identity.value()))
             .transpose()?;
-        let attachment_value = sent_attachment(&query).map(zbuf_value).transpose()?;
+        let attachment_value = carried.attachment.map(zbuf_value).transpose()?;
         let present = [
             value_zbuf.map(|body| QueryExtEntryParts {
                 header: body_eid::QUERY_VALUE,
@@ -313,19 +299,6 @@ fn plain_entry<'p>(
     })
 }
 
-/// The parameters the Query carries, as the bytes stated and the flag written after them
-/// (`QueryParts::anyke`): none when both are empty, and none in a build that does not compose
-/// them, as the owned builder's metadata path reads them (`query-selector-parameters`).
-fn sent_parameters<'a>(query: &QueryParts<'a>) -> Option<(&'a [u8], &'static [u8])> {
-    let suffix = if query.anyke {
-        crate::selector_params::anyke_suffix(query.parameters)
-    } else {
-        &[]
-    };
-    Some((query.parameters, suffix))
-        .filter(|(stated, suffix)| PARAMETERS_RIDE && !(stated.is_empty() && suffix.is_empty()))
-}
-
 /// The envelope's extensions, in the owned builder's order: the QoS unless it is the default, the
 /// target, the timeout unless it is zero. Each is a header and an integer.
 fn envelope_extensions(query: &QueryParts<'_>) -> [Option<(u8, u64)>; 3] {
@@ -338,44 +311,14 @@ fn envelope_extensions(query: &QueryParts<'_>) -> [Option<(u8, u64)>; 3] {
     ]
 }
 
-/// The value the build composes and the query states. A value of no payload under the zero
-/// encoding is none, as zenoh-pico's `.body` predicate and the owned builder read it.
-fn sent_value<'a>(query: &QueryParts<'a>) -> Option<(EncodingParts<'a>, &'a [u8])> {
-    query.value.filter(|(encoding, payload)| {
-        VALUE_RIDES && (!payload.is_empty() || encoding.packed_id > 1 || encoding.schema.is_some())
-    })
-}
-
-/// The source info the build composes and the query names.
-fn sent_source_info<'a>(query: &QueryParts<'a>) -> Option<&'a SourceInfo> {
-    query.source_info.filter(|_| SOURCE_INFO_RIDES)
-}
-
-/// The attachment the build composes and the query carries.
-fn sent_attachment<'a>(query: &QueryParts<'a>) -> Option<&'a [u8]> {
-    Some(query.attachment).filter(|bytes| ATTACHMENT_RIDES && !bytes.is_empty())
-}
-
-/// The id word an encoding is written as: its id, and in the low bit whether a schema follows.
-const fn encoding_word(encoding: EncodingParts<'_>) -> u32 {
-    (encoding.packed_id & !1) | if encoding.schema.is_some() { 1 } else { 0 }
-}
-
-/// The id a source info names, refused as `LengthOutOfRange` unless it is 1 to 16 bytes, which
-/// the wire's nibble carries.
-fn source_zid(info: &SourceInfo) -> Result<&[u8], CodecError> {
-    let zid = info.zid_prefix();
-    if zid.is_empty() || zid.len() > 16 {
-        return Err(CodecError::LengthOutOfRange);
-    }
-    Ok(zid)
-}
-
 #[cfg(all(test, feature = "alloc"))]
 mod tests {
     use super::*;
     use crate::declare_ext_qos::QOS_DECLARE;
     use crate::query_mode::{ConsolidationMode, QueryTarget};
+    use crate::query_parts::{SOURCE_INFO_RIDES, VALUE_RIDES};
+    use crate::reply_stage::EncodingParts;
+    use crate::sample::SourceInfo;
     use crate::wire_key::WireKey;
     use alloc::vec::Vec;
     use sce_forge_runtime::codec::SliceSink;

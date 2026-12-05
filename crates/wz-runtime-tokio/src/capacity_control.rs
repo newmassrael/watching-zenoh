@@ -37,6 +37,7 @@
 
 use std::sync::Arc;
 use std::time::Duration;
+use wz_router_core::face_io::FaceIo;
 
 use wz_session_core::capacity::{AdmissionControl, AdmissionStep};
 
@@ -65,10 +66,10 @@ pub struct Reading {
 }
 
 /// One reading of the node and what was done about it.
-pub fn govern_once(
+pub fn govern_once<F: FaceIo>(
     control: &mut AdmissionControl,
     reading: Reading,
-    registry: &ShedRegistry,
+    registry: &ShedRegistry<F>,
     ceiling: &SessionCeiling,
 ) -> AdmissionStep {
     let Reading {
@@ -99,11 +100,11 @@ pub fn govern_once(
 
 /// Do the closes of a batch on a thread of their own, or here when no thread can be made, late
 /// being better than never.
-fn close_in_the_background(batch: ShedBatch) {
+fn close_in_the_background<F: FaceIo>(batch: ShedBatch<F>) {
     // `spawn` takes the closure and drops it when it cannot make the thread, so the batch is put
     // where either side can take it.
     let slot = Arc::new(std::sync::Mutex::new(Some(batch)));
-    let take = |slot: &std::sync::Mutex<Option<ShedBatch>>| {
+    let take = |slot: &std::sync::Mutex<Option<ShedBatch<F>>>| {
         slot.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take()
@@ -128,9 +129,9 @@ fn close_in_the_background(batch: ShedBatch) {
 /// Start the loop, on a thread of its own, for a router whose configuration is `config` (it reads
 /// the lease and the model's bound from it, as the ceiling does), whose sessions are those of
 /// `registry`, and whose admission `ceiling` is. The thread lives as long as the process.
-pub fn spawn_capacity_control(
+pub fn spawn_capacity_control<F: FaceIo>(
     config: WzConfig,
-    registry: Arc<ShedRegistry>,
+    registry: Arc<ShedRegistry<F>>,
     ceiling: SessionCeiling,
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
     std::thread::Builder::new()
@@ -174,7 +175,7 @@ mod tests {
     /// has its ceiling lifted again.
     #[test]
     fn a_cut_caps_the_ceiling_and_counts_what_it_closed_and_calm_lifts_it() {
-        let registry = ShedRegistry::default();
+        let registry = ShedRegistry::<crate::router_forward::TokioFace>::default();
         let ceiling = SessionCeiling::new(|| 1_100);
         let mut control = AdmissionControl::new();
         assert_eq!(ceiling.get(), 1_100);

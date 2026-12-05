@@ -43,20 +43,25 @@
 //! (`zenoh/src/net/routing/dispatcher/resource.rs` @ `if Arc::strong_count(res) <= 3 && res.children.is_empty() {`);
 //! a persistent index pays a path copy for every node it drops, which is what the sweep spreads.
 
-use std::collections::HashSet;
-use std::fmt;
-use std::hash::Hash;
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+use core::fmt;
+use core::hash::Hash;
 
 use wz_session_core::keyexpr_match::is_wild;
 
+use crate::hash::{LocalKeySet, RemoteKeyHasher};
 use crate::persistent_map::{PersistentMap, PersistentSet};
 
 /// The chunk that stands for any number of chunks, on either side.
 const ANY_CHUNKS: &str = "**";
 
 /// A persistent index of members of type `M` by keyexpr. See the module documentation.
-pub(crate) struct KeyexprIndex<M> {
+pub struct KeyexprIndex<M> {
     root: IndexNode<M>,
+    /// The keys of the router the index belongs to: a chunk and a member are a remote's to choose,
+    /// so every node's maps hash under them.
+    hasher: RemoteKeyHasher,
     len: usize,
     /// The nodes a removal left with no member and no child, kept for a member that comes back
     /// (see the module documentation): exactly the empty leaves of the tree.
@@ -92,17 +97,16 @@ impl<M> Clone for IndexNode<M> {
     }
 }
 
-impl<M> Default for IndexNode<M> {
-    fn default() -> Self {
+impl<M> IndexNode<M> {
+    /// A node with no member and no child, its maps hashing under `hasher`.
+    fn with_hasher(hasher: RemoteKeyHasher) -> Self {
         Self {
-            members: PersistentSet::default(),
-            literal: PersistentMap::new(),
-            wild: PersistentMap::new(),
+            members: PersistentSet::with_hasher(hasher),
+            literal: PersistentMap::with_hasher(hasher),
+            wild: PersistentMap::with_hasher(hasher),
         }
     }
-}
 
-impl<M> IndexNode<M> {
     fn is_empty(&self) -> bool {
         self.members.is_empty() && self.literal.is_empty() && self.wild.is_empty()
     }
@@ -177,31 +181,31 @@ impl<M: Hash + Eq + Clone> IndexNode<M> {
 }
 
 impl<M> KeyexprIndex<M> {
-    /// An empty index.
-    pub(crate) fn new() -> Self {
+    /// An empty index of the router whose keys are `hasher`.
+    pub fn new(hasher: RemoteKeyHasher) -> Self {
         Self {
-            root: IndexNode::default(),
+            root: IndexNode::with_hasher(hasher),
+            hasher,
             len: 0,
             dead: 0,
         }
     }
 
     /// How many members the index holds: what the tests compare with the stores that index.
-    #[cfg(test)]
-    pub(crate) fn len(&self) -> usize {
+    pub fn len(&self) -> usize {
         self.len
     }
 
     /// Whether the index holds no member: one read, which is how a store that holds no future
     /// interest answers a declaration without walking anything.
-    pub(crate) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.len == 0
     }
 
     /// Every member stored under a keyexpr that may intersect `keyexpr`, each once, and possibly
     /// some whose keyexpr does not: the caller refines each with the exact matcher (see the module
     /// documentation).
-    pub(crate) fn intersecting(&self, keyexpr: &str) -> Vec<&M> {
+    pub fn intersecting(&self, keyexpr: &str) -> Vec<&M> {
         // An empty index answers without splitting the query or walking a node.
         if self.len == 0 {
             return Vec::new();
@@ -213,7 +217,7 @@ impl<M> KeyexprIndex<M> {
     /// walk stopped, once it has found more: for a caller that has a cheaper way to the answer
     /// past that many, a scan of every member it holds elsewhere. A walk visits states, a set of
     /// them kept, and costs more a member found than a scan costs a member tried.
-    pub(crate) fn intersecting_within(&self, keyexpr: &str, most: usize) -> Option<Vec<&M>> {
+    pub fn intersecting_within(&self, keyexpr: &str, most: usize) -> Option<Vec<&M>> {
         if self.len == 0 {
             return Some(Vec::new());
         }
@@ -229,7 +233,7 @@ impl<M> KeyexprIndex<M> {
         let chunks: Vec<&str> = keyexpr.split('/').collect();
         let mut walk = Walk {
             chunks,
-            seen: HashSet::new(),
+            seen: LocalKeySet::default(),
             found: Vec::new(),
             most,
             over: false,
@@ -242,8 +246,7 @@ impl<M> KeyexprIndex<M> {
 impl<M: Hash + Eq> KeyexprIndex<M> {
     /// Whether `member` is stored under `keyexpr`. The tests' view of the index: since an
     /// insertion walks its path once and a removal reads through `holds_at`, no write asks it.
-    #[cfg(test)]
-    pub(crate) fn contains(&self, keyexpr: &str, member: &M) -> bool {
+    pub fn contains(&self, keyexpr: &str, member: &M) -> bool {
         self.holds_at(keyexpr.split('/'), member)
     }
 
@@ -263,7 +266,8 @@ impl<M: Hash + Eq> KeyexprIndex<M> {
 impl<M: Hash + Eq + Clone> KeyexprIndex<M> {
     /// Store `member` under `keyexpr`, saying whether it was not there: one walk of the chunks
     /// finds or makes the path (see the module documentation).
-    pub(crate) fn insert(&mut self, keyexpr: &str, member: M) -> bool {
+    pub fn insert(&mut self, keyexpr: &str, member: M) -> bool {
+        let hasher = self.hasher;
         let mut node = &mut self.root;
         // An empty leaf the path passes through or ends at takes a child or the member, and is
         // empty no more. A path holds at most one, as an empty leaf has no child to go on to.
@@ -281,7 +285,7 @@ impl<M: Hash + Eq + Clone> KeyexprIndex<M> {
                 || Box::from(chunk),
                 || {
                     made = true;
-                    IndexNode::default()
+                    IndexNode::with_hasher(hasher)
                 },
             );
         }
@@ -301,7 +305,7 @@ impl<M: Hash + Eq + Clone> KeyexprIndex<M> {
     /// writes nothing. The keyexpr is split once, for the read and the removal. The node it leaves
     /// empty is kept, and swept with the others past [`dead_bound`] (see the module
     /// documentation).
-    pub(crate) fn remove(&mut self, keyexpr: &str, member: &M) -> bool {
+    pub fn remove(&mut self, keyexpr: &str, member: &M) -> bool {
         let chunks: Vec<&str> = keyexpr.split('/').collect();
         if !self.holds_at(chunks.iter().copied(), member) {
             return false;
@@ -309,7 +313,7 @@ impl<M: Hash + Eq + Clone> KeyexprIndex<M> {
         let left_empty = self.root.remove_below(&chunks, member);
         self.len -= 1;
         if self.len == 0 {
-            self.root = IndexNode::default();
+            self.root = IndexNode::with_hasher(self.hasher);
             self.dead = 0;
         } else if left_empty {
             self.dead += 1;
@@ -322,16 +326,11 @@ impl<M: Hash + Eq + Clone> KeyexprIndex<M> {
     }
 }
 
-impl<M> Default for KeyexprIndex<M> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl<M> Clone for KeyexprIndex<M> {
     fn clone(&self) -> Self {
         Self {
             root: self.root.clone(),
+            hasher: self.hasher,
             len: self.len,
             dead: self.dead,
         }
@@ -354,7 +353,8 @@ impl<M> fmt::Debug for KeyexprIndex<M> {
 /// member once, since a member lives in one node and is taken only where the query is consumed.
 struct Walk<'i, 'q, M> {
     chunks: Vec<&'q str>,
-    seen: HashSet<(*const IndexNode<M>, usize)>,
+    /// Keyed by addresses of this process, which no remote chooses.
+    seen: LocalKeySet<(*const IndexNode<M>, usize)>,
     found: Vec<&'i M>,
     /// The most members the walk finds before it stops ([`KeyexprIndex::intersecting_within`]).
     most: usize,
@@ -435,6 +435,43 @@ mod tests {
         keyexpr_intersects(query, target)
     }
 
+    /// The keys of a router of these tests.
+    fn keys() -> RemoteKeyHasher {
+        RemoteKeyHasher::new(0x1d3e_0001, 0x1d3e_0002)
+    }
+
+    /// Whether every map from `node` down hashes as `keys` does.
+    fn hashes_under(node: &IndexNode<u32>, keys: RemoteKeyHasher) -> bool {
+        use core::hash::BuildHasher;
+        let probe = "demo/probe";
+        node.literal.hasher().hash_one(probe) == keys.hash_one(probe)
+            && node.wild.hasher().hash_one(probe) == keys.hash_one(probe)
+            && node.children().all(|child| hashes_under(child, keys))
+    }
+
+    /// Every node an index makes, and the root it makes again when it empties, hashes its chunks
+    /// and members under the keys of the router that built the index: a chunk is a remote's to
+    /// choose.
+    #[test]
+    fn every_node_hashes_under_the_routers_keys() {
+        let mut index: KeyexprIndex<u32> = KeyexprIndex::new(keys());
+        assert!(index.insert("demo/a/b", 1));
+        assert!(index.insert("demo/*/c", 2));
+        assert!(index.insert("**", 3));
+        assert!(hashes_under(&index.root, keys()));
+        let other = RemoteKeyHasher::new(0x1d3e_0001, 0x1d3e_0003);
+        assert!(
+            !hashes_under(&index.root, other),
+            "the probe tells two routers' keys apart"
+        );
+        for (keyexpr, member) in [("demo/a/b", 1), ("demo/*/c", 2), ("**", 3)] {
+            assert!(index.remove(keyexpr, &member));
+        }
+        assert!(index.is_empty());
+        assert!(index.insert("again", 4));
+        assert!(hashes_under(&index.root, keys()));
+    }
+
     /// The nodes from `node` down, `node` included.
     fn nodes(node: &IndexNode<u32>) -> usize {
         1 + node.children().map(nodes).sum::<usize>()
@@ -452,7 +489,7 @@ mod tests {
     /// nodes held for nothing stay within it, where a node per key withdrawn would pile up.
     #[test]
     fn the_nodes_kept_for_nothing_stay_within_the_bound() {
-        let mut index: KeyexprIndex<u32> = KeyexprIndex::new();
+        let mut index: KeyexprIndex<u32> = KeyexprIndex::new(keys());
         assert!(index.insert("keep/me", 0));
         for _ in 0..1_000 {
             assert!(index.insert("demo/beside/admin", 1));
@@ -509,7 +546,7 @@ mod tests {
     fn the_index_finds_every_member_the_full_scan_finds() {
         for seed in 1..=8u64 {
             let mut draw = Draw(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
-            let mut index: KeyexprIndex<u32> = KeyexprIndex::new();
+            let mut index: KeyexprIndex<u32> = KeyexprIndex::new(keys());
             let mut model: HashMap<u32, String> = HashMap::new();
             let mut kept: Vec<(KeyexprIndex<u32>, HashMap<u32, String>)> = Vec::new();
             for step in 0..600 {
@@ -577,7 +614,7 @@ mod tests {
     /// finds only the members stored under that very key.
     #[test]
     fn a_literal_query_among_literal_keys_walks_its_own_path() {
-        let mut index: KeyexprIndex<u32> = KeyexprIndex::new();
+        let mut index: KeyexprIndex<u32> = KeyexprIndex::new(keys());
         for i in 0..20_000u32 {
             index.insert(&format!("mesh/dev_{i}"), i);
         }
@@ -592,7 +629,7 @@ mod tests {
     /// other literal keys are not walked.
     #[test]
     fn a_literal_query_walks_the_wild_branches_and_its_own_literal_only() {
-        let mut index: KeyexprIndex<u32> = KeyexprIndex::new();
+        let mut index: KeyexprIndex<u32> = KeyexprIndex::new(keys());
         for i in 0..1_000u32 {
             index.insert(&format!("mesh/dev_{i}"), i);
         }
@@ -609,7 +646,7 @@ mod tests {
     /// A wildcard query finds every key under the prefix it names and none outside it.
     #[test]
     fn a_wildcard_query_walks_only_the_prefix_it_names() {
-        let mut index: KeyexprIndex<u32> = KeyexprIndex::new();
+        let mut index: KeyexprIndex<u32> = KeyexprIndex::new(keys());
         for i in 0..1_000u32 {
             index.insert(&format!("a/{i}"), i);
             index.insert(&format!("b/{i}"), 10_000 + i);
@@ -623,7 +660,7 @@ mod tests {
     /// its bound, or loses a member within it.
     #[test]
     fn a_bounded_walk_answers_within_its_bound_and_stops_past_it() {
-        let mut index: KeyexprIndex<u32> = KeyexprIndex::new();
+        let mut index: KeyexprIndex<u32> = KeyexprIndex::new(keys());
         for i in 0..100u32 {
             index.insert(&format!("a/{i}"), i);
         }
@@ -656,7 +693,7 @@ mod tests {
     /// member left.
     #[test]
     fn an_empty_index_answers_nothing() {
-        let mut index: KeyexprIndex<u32> = KeyexprIndex::new();
+        let mut index: KeyexprIndex<u32> = KeyexprIndex::new(keys());
         assert!(index.intersecting("**").is_empty());
         assert!(index.insert("a/b", 1));
         assert_eq!(index.intersecting("**"), [&1]);
@@ -668,7 +705,7 @@ mod tests {
     /// under a path held or not, takes nothing.
     #[test]
     fn an_insertion_of_a_member_held_adds_nothing_and_a_removal_of_one_not_held_takes_nothing() {
-        let mut index: KeyexprIndex<u32> = KeyexprIndex::new();
+        let mut index: KeyexprIndex<u32> = KeyexprIndex::new(keys());
         assert!(index.insert("a/b", 1));
         assert!(!index.insert("a/b", 1), "the member is held already");
         assert_eq!(index.len(), 1);
@@ -685,7 +722,7 @@ mod tests {
     /// last member under a branch drops the branch.
     #[test]
     fn a_write_to_a_copy_leaves_the_original_and_prunes_empty_branches() {
-        let mut index: KeyexprIndex<u32> = KeyexprIndex::new();
+        let mut index: KeyexprIndex<u32> = KeyexprIndex::new(keys());
         for i in 0..10_000u32 {
             index.insert(&format!("k/{}/{}", i % 100, i), i);
         }
@@ -696,7 +733,7 @@ mod tests {
         assert!(!index.contains("k/7/new", &99_999));
         assert!(!copy.contains("k/7/7", &7));
         assert_eq!((index.len(), copy.len()), (10_000, 10_000));
-        let mut alone: KeyexprIndex<u32> = KeyexprIndex::new();
+        let mut alone: KeyexprIndex<u32> = KeyexprIndex::new(keys());
         alone.insert("p/q/r", 1);
         assert!(alone.remove("p/q/r", &1));
         assert!(alone.root.is_empty() && alone.is_empty());

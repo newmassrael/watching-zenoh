@@ -16,14 +16,14 @@ use std::sync::Arc;
 use super::declaration_ids::DeclarationIds;
 use super::egress::Queues;
 use super::Zid;
-use crate::session_glue::SessionLinkActions;
 use crate::sync::PlainMutex;
+use wz_router_core::face_io::FaceIo;
 
 /// The state of one face that the data path writes, shared by every version of the tables that
 /// holds the face.
-pub(super) struct FaceRuntime {
+pub(super) struct FaceRuntime<F: FaceIo> {
     /// The session behind the face: every message routed to it is sent through this.
-    pub(super) actions: Arc<SessionLinkActions>,
+    pub(super) actions: F,
     /// The messages this face, as a DESTINATION, has not taken yet: held in order until its link
     /// has room, so that a face that stopped reading costs the faces that do not feed it
     /// nothing (see [`egress`](super::egress)).
@@ -48,10 +48,10 @@ pub(super) struct FaceRuntime {
     closed: AtomicBool,
 }
 
-impl FaceRuntime {
+impl<F: FaceIo> FaceRuntime<F> {
     /// The runtime of a face that has just registered: nothing held, no gate, no declaration
     /// numbered yet, no chain being sent, open.
-    pub(super) fn new(actions: Arc<SessionLinkActions>) -> Self {
+    pub(super) fn new(actions: F) -> Self {
         Self {
             actions,
             held: Queues::default(),
@@ -80,8 +80,16 @@ impl FaceRuntime {
 /// long as the face is up. A send that reads nothing else takes this rather than the face's
 /// routing facts, so that a route that holds the face's runtime sends the way a lookup in the
 /// face table does, without the facts a version holds (the face's aliases among them).
-#[derive(Clone, Copy)]
-pub(super) struct SendFace<'a> {
-    pub(super) runtime: &'a FaceRuntime,
+pub(super) struct SendFace<'a, F: FaceIo> {
+    pub(super) runtime: &'a FaceRuntime<F>,
     pub(super) peer_zid: Option<Zid>,
 }
+
+// Written out: a derive would ask `F: Copy`, and the face is only borrowed.
+impl<F: FaceIo> Clone for SendFace<'_, F> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<F: FaceIo> Copy for SendFace<'_, F> {}

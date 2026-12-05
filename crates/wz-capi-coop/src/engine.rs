@@ -424,7 +424,7 @@ use wz_session_core::face::{
 #[cfg(feature = "connectivity")]
 use wz_session_core::face_plane::FaceReports;
 #[cfg(feature = "local-queryable")]
-use wz_session_core::query::QueryEnvelope;
+use wz_session_core::query_options::OwnQuery;
 
 #[cfg(feature = "liveliness-get")]
 use wz_session_core::query_options::DEFAULT_QUERY_TIMEOUT_MS;
@@ -8125,7 +8125,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The link of face `id` while it is up, which a send to that face's peer goes over.
+    // Out of line: a get's walk of the faces looks for the link before its leg is held and again
+    // after, each look a copy of the walk inlined.
     #[cfg(feature = "query")]
+    #[inline(never)]
     fn up_wire(&self, id: FaceId) -> Option<&FaceLink<C, L, Abi>> {
         self.session
             .faces
@@ -11727,6 +11730,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         (!guard.0.engine.released).then_some(guard)
     }
 
+    /// `f` on the session's state under the hold [`Self::live`] takes, else, on a session a step
+    /// ended, under the one [`Self::unreleased`] takes. `None` once the close let go of it.
+    // One call of `f` whichever hold it runs under: a call in each arm would carry `f` inlined
+    // twice.
+    #[cfg(feature = "query")]
+    fn live_or_unreleased<U>(&self, f: impl FnOnce(&mut Core<L, C, Abi>) -> U) -> Option<U> {
+        let mut live = self.live();
+        let mut ended = None;
+        let core = match live.as_mut() {
+            Some(live) => &mut live.0,
+            None => &mut ended.insert(self.unreleased()?).0,
+        };
+        Some(f(core))
+    }
+
     /// `decide` on the session's state, telling the faces through `legs`, where no plan is written
     /// (`wz_plans` off): each send made now, through the hold an operation takes
     /// (`Self::live_on_link`), as one thread, or the round under the session's lock, has nothing
@@ -12406,13 +12424,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Undeclare the matching listener whose handle's word is `word` (`Handle::to_word`), as
     /// [`Self::undeclare_listener`] does, and answer what it found as an entity's undeclaration
     /// does.
-    // Out of line: the one undeclaration of every entity reaches it as one call, so a listener's
-    // retirement adds no body to the arms of the other kinds.
-    #[inline(never)]
-    fn retract_listener(&self, word: u64) -> wz_capi_port::Retraction {
+    // Inlined into its one caller, the undeclaration of every entity, so the retirement is one
+    // body there and not a second function that repeats its entry and its answer.
+    #[inline(always)]
+    fn retract_listener(&self, word: u32) -> wz_capi_port::Retraction {
         // The word is the handle's own 32 bits, as its declaration wrote them, so it is read back
         // as they are, with no range to check.
-        let listener = NonZeroU32::new(word as u32).and_then(Handle::from_bits);
+        let listener = NonZeroU32::new(word).and_then(Handle::from_bits);
         let found = listener.is_some_and(|listener| self.undeclare_listener(listener));
         wz_capi_port::Retraction::found(found, || SessionEngine::is_closed(self))
     }
@@ -12649,13 +12667,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// general way, which no epoch counts. The first leg asks the filter, which holds the put
     /// back on this session unless the session holds a group it does not ask
     /// (`Self::holds_back_in`), and of a plain put whether it is plain on this node.
-    // One body where each face's leg is sent apart: every leg calls it between its take of a
-    // face's send place and of the session's lock, the four legs that decide a put (a face's, the
-    // take of its own and the groups' two) would each carry it whole, and a call is nothing beside
-    // those takes. Elsewhere it is inlined whole into the leg that sends a put, which takes no other
-    // lock around it, as a put's path is the one a message takes each time.
-    #[cfg_attr(wz_face_places, inline(never))]
-    #[cfg_attr(not(wz_face_places), inline(always))]
+    // Out of line in every build: each take that decides a put calls it, and a call is nothing
+    // beside the take of the session it is made under. Where each face's leg is sent apart the
+    // four legs that decide a put (a face's, the take of its own and the groups' two) would each
+    // carry it whole; elsewhere the leg that sends a put and the take of its own
+    // (`Self::decide_alone`) would carry it twice.
+    #[inline(never)]
     fn decide_put<'p>(
         core: &Core<L, C, Abi>,
         published: Published<'_>,
@@ -14800,10 +14817,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         end: impl FnOnce(Dispatch<'_, FaceRec<C, L, Abi>, Abi>) -> Option<U>,
     ) -> Option<U> {
-        match self.live() {
-            Some(mut guard) => end(guard.0.hand()),
-            None => self.unreleased().and_then(|mut guard| end(guard.0.hand())),
-        }
+        self.live_or_unreleased(|core| end(core.hand())).flatten()
     }
 
     /// The core's one get ([`SessionEngine::get`]), of either kind, its kind read as data: its legs
@@ -15364,17 +15378,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // succeeded. A get whose row no longer holds the leg (cancelled since) asks none.
         #[cfg(feature = "local-queryable")]
         if let (Some(own), Some(opts)) = (own, asked_for.opts) {
+            let rid = own.rid();
+            // A get whose Query the wire refuses is one no link could carry either: it asks no
+            // queryable, and its Final is owed as one that matched none.
+            let get = opts.own_query(rid, keyexpr).ok();
             let Some(mut guard) = self.live() else {
                 return issued_so_far(issued);
             };
             let core = &mut guard.0;
-            let rid = own.rid();
             let asked = registry::own_get_of(tables(&core.session.app), rid)
-                .map(|_| self.ask_own_queryables(core, own, keyexpr, opts, ended));
+                .map(|_| self.ask_own_queryables(core, own, opts, get.as_ref(), ended));
             drop(guard);
             if let Some(asked) = asked {
                 issued = issued.saturating_add(1);
-                self.hand_own_get(asked, &query::OwnGet::of(keyexpr, opts, rid));
+                self.hand_own_get(asked, get.as_ref());
             }
         }
         drop(unbegun);
@@ -15749,18 +15766,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if generation == query::LOCAL_QUERY {
             // The Final may have ended its get, which this release hands out once the lock is
             // let go of.
-            let end_leg = |core: &mut Core<L, C, Abi>| {
+            let Some(ended) = self.live_or_unreleased(|core| {
                 due(false).1.is_some() && {
                     core.hand().end_local_leg(rid);
                     self.ended_gets(&core.session)
                 }
-            };
-            let ended = match self.live() {
-                Some(mut core) => end_leg(&mut core.0),
-                None => match self.unreleased() {
-                    Some(mut core) => end_leg(&mut core.0),
-                    None => return,
-                },
+            }) else {
+                return;
             };
             self.end_gets(ended);
             return;
@@ -16027,37 +16039,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `_z_session_deliver_query_locally` does after the query went out: each queryable that
     /// matches holds the get's Final, the Final is owed now and the row `own` took for it is let
     /// go, so it reaches the get once the last of them has answered, at once when none matched.
+    /// `get` is the get read off `opts`, none where the wire refuses its Query, which asks none.
     /// The queryables it matched, which the get hands its query itself ([`Self::hand_own_get`]).
     #[cfg(feature = "local-queryable")]
     fn ask_own_queryables(
         &self,
         core: &mut Core<L, C, Abi>,
         own: query::OwnFinalHold<'_, Abi>,
-        keyexpr: &str,
         opts: &QueryOptionsOf<'_>,
+        get: Option<&OwnQuery<'_>>,
         ended: &core::cell::Cell<bool>,
     ) -> query::Asked<Abi> {
         let rid = own.rid();
         let qos = opts.qos.unwrap_or(QosLevel::DEFAULT);
-        let envelope = QueryEnvelope {
-            rid,
-            target: opts.effective_target(),
-            qos,
-            reply_keys: self.reply_keys,
-        };
-        // A body the codec refuses is one no link could carry either: no queryable is asked, and
-        // the Final is owed as one that matched none.
-        let query = opts.loopback_query().ok();
         // The session's queryables only begin a call and hold the query's Final
         // (`QueryPlane::arrive`, `QueryPlane::arrive_own`), so none writes a reply here, under
         // the lock: one that did would be refused, its query having no route from there.
         let mut hand = core.hand();
-        if let Some(query) = &query {
+        if let Some(get) = get {
+            let query = get.record();
             self.plane.asking_locally(|| {
                 hand.ask_own_queryables(
-                    envelope,
-                    keyexpr,
-                    query,
+                    opts.effective_target(),
+                    self.reply_keys,
+                    &query,
                     &mut wz_session_core::reply_pass::NoReplyUnderLock,
                 )
             });
@@ -16082,11 +16087,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `qle_info->_callback(&query, qle_info->_arg);`): a callback is called through a shared
     /// borrow, from inside itself too, so nothing of the query is kept or copied.
     #[cfg(feature = "local-queryable")]
-    fn hand_own_get(&self, asked: query::Asked<Abi>, get: &query::OwnGet<'_>) {
+    fn hand_own_get(&self, asked: query::Asked<Abi>, get: Option<&OwnQuery<'_>>) {
         // A callback that steps the session or asks a get from inside one of these hands out
         // nothing itself, as one inside a delivery does.
-        let get = get.record();
+        let get = get.map(OwnQuery::record);
         self.deliveries.within(|_| {
+            // A get whose Query the wire refuses asked none of them.
+            let Some(get) = get else {
+                return;
+            };
             for call in asked {
                 self.run_queryable(&call, &get, query::LOCAL_QUERY);
                 self.end_own_call(call);
@@ -17098,7 +17107,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A matching listener is a row of its own table, retired as its filter's callback and
         // named by its handle's word; it is no declaration, so no table of declarations names it.
         if let Some(word) = row.as_matching() {
-            return self.retract_listener(word);
+            // The word is the handle's 32 bits (`Handle::to_word`), so only those are handed on and
+            // the tag above them is never cleared.
+            return self.retract_listener(word as u32);
         }
         // Every other kind is a row of the one table of entities, whose kind `undeclare_row` reads
         // off the row: a write filter's row, or a word no row writes, is let be.

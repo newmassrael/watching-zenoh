@@ -12,6 +12,7 @@
 pub mod artifact_root;
 pub mod cargo_activation;
 pub mod cargo_workspaces;
+pub mod config_reader_source;
 pub mod deepenable_audit;
 pub mod feature_closure;
 pub mod inventory_kinds;

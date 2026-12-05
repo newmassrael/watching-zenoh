@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! A face as the router reads and writes it: the session at the other end of the face, as a type
+//! the router is generic over, so the router's tables name no engine. What a face says about its
+//! peer (the zid, the role, the bound, the region and the link's subject), the sends a route makes,
+//! and the few orders a router gives a session (leave the link's writes to its writer, close it for
+//! capacity or for a replacement, stop its keepalives) are each one method here.
+//!
+//! Each engine implements the trait for a face handle of its own and instantiates the router with
+//! it, so a call is resolved when the router is compiled: no table holds a trait object, and an
+//! engine whose handle is a word holds no heap allocation per face
+//! (docs/design/tokio-engine-exit.md, step T1 (b)). The handle is cloned wherever the router keeps a face, so it is a cheap copy of a
+//! reference to the session, never the session itself. A method under a feature is the session
+//! core's under the feature of the same name.
+
+use alloc::string::String;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+use core::time::Duration;
+
+use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
+use wz_session_core::encoded_push::SplicedPush;
+use wz_session_core::extbound::Bound;
+use wz_session_core::extregion::RegionName;
+use wz_session_core::face::{EndNames, FaceLinkRow, FaceSnapshot};
+use wz_session_core::link::LinkSubject;
+use wz_session_core::network_message::NetworkMessage;
+use wz_session_core::qos::Priority;
+use wz_session_core::send_wire_error::SendWireError;
+use wz_session_core::session_actions::{Unsent, UnsentShared};
+use wz_session_core::tx_deadline::TxExpiry;
+
+/// The session at the other end of a router face, as the router reads and writes it.
+pub trait FaceIo: Clone + Send + Sync + 'static {
+    /// The peer's zid as its INIT carried it, `None` before the INIT exchange named it.
+    fn peer_zid(&self) -> Option<Vec<u8>>;
+
+    /// The peer's role in its 2-bit INIT wire form, `None` before the INIT exchange named it.
+    fn peer_whatami_wire(&self) -> Option<u8>;
+
+    /// The peer's zid when the key of the face's link proved it, `None` for a zid it only claims.
+    fn verified_peer_zid(&self) -> Option<[u8; CREDENTIAL_ZID_BYTES]>;
+
+    /// The bound the peer announced in its Open, if any.
+    fn peer_remote_bound(&self) -> Option<Bound>;
+
+    /// The region the peer announced in its Open, if any.
+    fn peer_region(&self) -> Option<RegionName>;
+
+    /// Hands `read` the subject of the face's link (its interfaces and certificate name), `None`
+    /// when the link names none, and hands back what `read` answers.
+    fn with_link_subject<X>(&self, read: impl FnOnce(Option<&LinkSubject>) -> X) -> X;
+
+    /// The name the peer authenticated as, for an access rule's `usernames`; `None` when the
+    /// handshake carried none, as always in a build without `session-extauth`.
+    fn acl_username(&self) -> Option<String>;
+
+    /// The face as a watcher of the faces reads it, `None` while it is half open.
+    fn face_snapshot(&self) -> Option<FaceSnapshot>;
+
+    /// The row of link `at` of the face, its ends' names kept in `names`: `Err` with the face's
+    /// count of links when it has no link `at`, `None` while the face is half open.
+    fn face_link_row_at(
+        &self,
+        at: usize,
+        names: &mut EndNames,
+    ) -> Option<Result<FaceLinkRow, usize>>;
+
+    /// Sends `msg` on the face, waiting for room on its link as the session's queue allows.
+    fn send_network_message_qos(
+        &self,
+        msg: NetworkMessage,
+        reliable: bool,
+        express: bool,
+        priority: Priority,
+    ) -> Result<(), SendWireError>;
+
+    /// Sends `msg` on the face if its link has room now, and hands back why it did not.
+    fn try_send_network_message_qos(
+        &self,
+        msg: &NetworkMessage,
+        reliable: bool,
+        express: bool,
+        priority: Priority,
+    ) -> Result<(), Unsent>;
+
+    /// Sends an encoded Push on the face if its link has room now, and hands back why it did not.
+    fn try_send_encoded_push_qos(
+        &self,
+        push: SplicedPush<'_>,
+        reliable: bool,
+        express: bool,
+        priority: Priority,
+    ) -> Result<(), UnsentShared>;
+
+    /// Asks the face's link to call `waker` when it has room again (`None` stops asking).
+    fn watch_link_room(&self, waker: Option<Arc<dyn Fn() + Send + Sync>>);
+
+    /// How long a message that found the link full may wait before the session is closed.
+    fn wait_before_close(&self) -> Duration;
+
+    /// Counts one message the full link refused, and closes the session when the run of them
+    /// says it is kept no longer.
+    fn settle_blocking_expiry(&self) -> TxExpiry;
+
+    /// Leaves every write on the face's link to the link's own writer.
+    fn link_writer_only(&self);
+
+    /// Stops the session's keepalives.
+    fn stop_keepalives(&self);
+
+    /// Closes the session because the node can no longer serve it.
+    fn close_for_capacity(&self);
+
+    /// Closes the session because a second link to the same node replaces it.
+    fn close_for_replacement(&self);
+
+    /// Gives back the link's place in its node's admission.
+    fn release_link_admission(&self);
+
+    /// The session's transport counters, which an interceptor's drop is charged to.
+    #[cfg(feature = "transport-stats")]
+    fn transport_stats(&self) -> &wz_session_core::stats::TransportStats;
+
+    /// What the session's receive path has counted.
+    #[cfg(feature = "resource-snapshot")]
+    fn message_reading(&self) -> wz_session_core::resource_snapshot::BuildMessageReading;
+
+    /// Whether the session negotiated shared memory.
+    #[cfg(feature = "transport-shm")]
+    fn is_shm(&self) -> bool;
+
+    /// Whether the peer reads shared memory of `protocol`.
+    #[cfg(feature = "transport-shm")]
+    fn shm_admits(&self, protocol: u32) -> bool;
+
+    /// Sends `msg`, with the shared-memory slices of its payload mapped through `holds` for what
+    /// the peer can read: `Ok(false)` when the message was dropped.
+    #[cfg(feature = "transport-shm")]
+    fn send_network_message_relayed(
+        &self,
+        msg: NetworkMessage,
+        reliable: bool,
+        express: bool,
+        priority: Priority,
+        holds: &dyn wz_session_core::extshm::ShmRelayHolds,
+    ) -> Result<bool, SendWireError>;
+
+    /// Acknowledges one shared-memory slice of priority band `band` the face's link received.
+    #[cfg(feature = "session-extshm")]
+    fn acknowledge_shm_slice(&self, band: usize);
+
+    /// The session as the lifecycle close query orders it closed.
+    #[cfg(feature = "session-close-ingress")]
+    fn session_target(&self) -> &dyn wz_session_core::lifecycle_query::SessionTarget;
+
+    /// The session as one admin `sessions[]` row, with the identity and the link weight the
+    /// router filed it under.
+    #[cfg(feature = "adminspace-core")]
+    fn admin_session(
+        &self,
+        peer_zid_hex: String,
+        whatami: Option<String>,
+        weight: Option<wz_admin::adminspace::AdminLinkWeight>,
+    ) -> wz_admin::adminspace::AdminSession;
+}

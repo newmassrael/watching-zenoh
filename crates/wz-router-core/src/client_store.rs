@@ -34,14 +34,15 @@
 //! store (`docs/router-table-snapshots.md`, phase 6). A store held in `HashMap`s was copied whole by
 //! the first change in each version, which made a declaration cost as much as the store is large.
 
-use std::collections::HashSet;
-use std::ops::Deref;
-use std::sync::Arc;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+use core::ops::Deref;
 
 use wz_session_core::keyexpr_match::keyexpr_intersects;
 use wz_session_core::queryable_info::QueryableInfo;
 
-use crate::accept_loop::FaceId;
+use crate::face::FaceId;
+use crate::hash::{RemoteKeyHasher, RemoteKeySet};
 use crate::keyexpr_index::KeyexprIndex;
 use crate::persistent_map::{AssignedKeyMap, PersistentMap};
 
@@ -124,7 +125,7 @@ impl ChangeLog {
 ///
 /// `merge` is associative and commutative, so the fold over a face's ids does not depend on the
 /// order they were declared in.
-pub(crate) trait Held: Clone + PartialEq {
+pub trait Held: Clone + PartialEq {
     /// The value two declarations on one key amount to.
     #[must_use]
     fn merge(self, other: Self) -> Self;
@@ -145,14 +146,14 @@ impl Held for QueryableInfo {
 
 /// The declarations on one key: per face, the ids declaring it and the value each carries. The
 /// faces are the node's own numbers and the ids the remote's, so only the inner map is keyed.
-pub(crate) type Holders<V> = AssignedKeyMap<FaceId, PersistentMap<u64, V>>;
+pub type Holders<V> = AssignedKeyMap<FaceId, PersistentMap<u64, V>>;
 
 /// The client faces' declarations on one plane: per face, by declaration id; and by key.
 ///
 /// A key is held once, as one `Arc<str>` that the face's ids, the index by key and the log all
 /// point at: a declaration of a key some client already declares allocates no text.
 #[derive(Debug, Clone)]
-pub(crate) struct ClientStore<V> {
+pub struct ClientStore<V> {
     /// Per face, the declaration ids and the key each names.
     by_face: AssignedKeyMap<FaceId, PersistentMap<u64, Arc<str>>>,
     /// Per key some client declares, the faces declaring it, each with its ids on it and their values.
@@ -170,28 +171,14 @@ pub(crate) struct ClientStore<V> {
 }
 
 /// The client faces' subscribers.
-pub(crate) type ClientSubStore = ClientStore<()>;
+pub type ClientSubStore = ClientStore<()>;
 
 /// The client faces' queryables, each with the [`QueryableInfo`] it was declared with.
-pub(crate) type ClientQablStore = ClientStore<QueryableInfo>;
+pub type ClientQablStore = ClientStore<QueryableInfo>;
 
 /// The client faces' liveliness tokens. A client withdraws a token by its id alone (an
 /// `UndeclareToken` carries no keyexpr on the wire), which the store resolves through the face's ids.
-#[cfg(feature = "routing-token-tables")]
-pub(crate) type ClientTokenStore = ClientStore<()>;
-
-impl<V> Default for ClientStore<V> {
-    fn default() -> Self {
-        Self {
-            by_face: AssignedKeyMap::default(),
-            by_key: PersistentMap::default(),
-            keys: KeyexprIndex::default(),
-            version: 0,
-            log: ChangeLog::default(),
-            declarations: 0,
-        }
-    }
-}
+pub type ClientTokenStore = ClientStore<()>;
 
 impl<V> Deref for ClientStore<V> {
     type Target = AssignedKeyMap<FaceId, PersistentMap<u64, Arc<str>>>;
@@ -201,78 +188,87 @@ impl<V> Deref for ClientStore<V> {
     }
 }
 
-impl<V: Held> ClientStore<V> {
-    /// An empty store at version 0.
-    pub(crate) fn new() -> Self {
-        Self::default()
+impl<V> ClientStore<V> {
+    /// An empty store at version 0 of the router whose keys are `hasher`: the keys and the ids
+    /// are the clients' to choose, so every map of the store hashes under them.
+    pub fn new(hasher: RemoteKeyHasher) -> Self {
+        Self {
+            by_face: AssignedKeyMap::default(),
+            by_key: PersistentMap::with_hasher(hasher),
+            keys: KeyexprIndex::new(hasher),
+            version: 0,
+            log: ChangeLog::default(),
+            declarations: 0,
+        }
     }
 
+    /// The keys of the router the store belongs to, which every map it makes hashes under.
+    fn remote_hasher(&self) -> RemoteKeyHasher {
+        *self.by_key.hasher()
+    }
+}
+
+impl<V: Held> ClientStore<V> {
     /// How many changes the store has seen. A route cached at one value is stale at another unless
     /// [`changed_since`](Self::changed_since) says the keys that moved did not touch it.
-    pub(crate) fn version(&self) -> u64 {
+    pub fn version(&self) -> u64 {
         self.version
     }
 
     /// How many declarations the store holds, counting each id of each face.
-    pub(crate) fn declarations(&self) -> usize {
+    pub fn declarations(&self) -> usize {
         self.declarations
     }
 
     /// Whether any client declares exactly `keyexpr`: the resource question every route cache asks
     /// on a miss.
-    pub(crate) fn names_key(&self, keyexpr: &str) -> bool {
+    pub fn names_key(&self, keyexpr: &str) -> bool {
         self.by_key.contains_key(keyexpr)
     }
 
     /// The faces declaring exactly `keyexpr`, each with its ids on it and their values; `None` when
     /// no client declares it.
-    pub(crate) fn holders(&self, keyexpr: &str) -> Option<&Holders<V>> {
+    pub fn holders(&self, keyexpr: &str) -> Option<&Holders<V>> {
         self.by_key.get(keyexpr)
     }
 
     /// How many faces declare exactly `keyexpr`, however many ids each holds on it: one lookup,
     /// where counting the faces whose ids name it is a scan of every face.
-    pub(crate) fn faces_naming(&self, keyexpr: &str) -> usize {
+    pub fn faces_naming(&self, keyexpr: &str) -> usize {
         self.holders(keyexpr).map_or(0, PersistentMap::len)
     }
 
     /// How many declarations name exactly `keyexpr`, counting each id of each face.
-    #[cfg(feature = "routing-token-tables")]
-    pub(crate) fn ids_naming(&self, keyexpr: &str) -> usize {
+    pub fn ids_naming(&self, keyexpr: &str) -> usize {
         self.holders(keyexpr)
             .map_or(0, |holders| holders.values().map(PersistentMap::len).sum())
     }
 
     /// Whether `face` declares exactly `keyexpr` under any id.
-    pub(crate) fn face_names(&self, face: FaceId, keyexpr: &str) -> bool {
+    pub fn face_names(&self, face: FaceId, keyexpr: &str) -> bool {
         self.holders(keyexpr)
             .is_some_and(|holders| holders.contains_key(&face))
     }
 
     /// The value `face` holds on exactly `keyexpr`: the merge of its ids on it, `None` when it holds
     /// none.
-    pub(crate) fn face_value(&self, face: FaceId, keyexpr: &str) -> Option<V> {
+    pub fn face_value(&self, face: FaceId, keyexpr: &str) -> Option<V> {
         merged(self.holders(keyexpr)?.get(&face)?)
     }
 
     /// The value every face together holds on exactly `keyexpr`, `None` when none holds it.
-    pub(crate) fn key_value(&self, keyexpr: &str) -> Option<V> {
+    pub fn key_value(&self, keyexpr: &str) -> Option<V> {
         key_value(self.holders(keyexpr)?, None)
     }
 
     /// Declare `id` of `face` on `keyexpr` with `value`, returning the key `id` named before, if it
     /// named one (the same key when the id is declared again).
-    pub(crate) fn insert(
-        &mut self,
-        face: FaceId,
-        id: u64,
-        keyexpr: &str,
-        value: V,
-    ) -> Option<Arc<str>> {
+    pub fn insert(&mut self, face: FaceId, id: u64, keyexpr: &str, value: V) -> Option<Arc<str>> {
         let keyexpr = self.key_of(keyexpr);
+        let hasher = self.remote_hasher();
         let displaced = self
             .by_face
-            .get_mut_or_default(face)
+            .get_mut_or_insert_with(face, || PersistentMap::with_hasher(hasher))
             .insert(id, Arc::clone(&keyexpr));
         // The id leaves the key it named before it is entered under the one it names now, so an id
         // declared again on its own key is held once.
@@ -298,7 +294,7 @@ impl<V: Held> ClientStore<V> {
     }
 
     /// Withdraw `id` of `face`, returning the key it named. A face left with nothing is dropped.
-    pub(crate) fn remove_id(&mut self, face: FaceId, id: u64) -> Option<Arc<str>> {
+    pub fn remove_id(&mut self, face: FaceId, id: u64) -> Option<Arc<str>> {
         // Looked up before it is written, so that an id the face does not hold copies nothing.
         let by_id = self
             .by_face
@@ -317,8 +313,7 @@ impl<V: Held> ClientStore<V> {
     /// whether no other id of the face names it. `false` when `id` was not held.
     /// The router's broker hat withdraws a subscriber by id and asks this; the peer withdraws by id and
     /// asks which key it named ([`remove_id`](Self::remove_id)).
-    #[cfg(feature = "routing-router-hat")]
-    pub(crate) fn remove_id_leaving_key(&mut self, face: FaceId, id: u64) -> bool {
+    pub fn remove_id_leaving_key(&mut self, face: FaceId, id: u64) -> bool {
         let Some(removed) = self.remove_id(face, id) else {
             return false;
         };
@@ -326,24 +321,26 @@ impl<V: Held> ClientStore<V> {
     }
 
     /// Withdraw every declaration of `face`, returning what it held by id.
-    pub(crate) fn remove_face(&mut self, face: FaceId) -> Option<PersistentMap<u64, Arc<str>>> {
+    pub fn remove_face(&mut self, face: FaceId) -> Option<PersistentMap<u64, Arc<str>>> {
         let removed = self.by_face.remove(&face)?;
         self.declarations -= removed.len();
         // One change for the whole face: the version moves once, and each distinct key it held is
         // logged under it.
         self.version = self.version.wrapping_add(1);
-        let mut seen: HashSet<&str> = HashSet::new();
-        for (id, keyexpr) in &removed {
-            if seen.insert(keyexpr) {
-                self.log.push(self.version, Arc::clone(keyexpr));
+        {
+            let mut seen: RemoteKeySet<&str> = RemoteKeySet::with_hasher(self.remote_hasher());
+            for (id, keyexpr) in &removed {
+                if seen.insert(keyexpr) {
+                    self.log.push(self.version, Arc::clone(keyexpr));
+                }
+                self.index_remove(face, *id, keyexpr);
             }
-            self.index_remove(face, *id, keyexpr);
         }
         Some(removed)
     }
 
     /// The faces with a declaration that intersects `keyexpr`, in face order.
-    pub(crate) fn faces_intersecting(&self, keyexpr: &str) -> Vec<FaceId> {
+    pub fn faces_intersecting(&self, keyexpr: &str) -> Vec<FaceId> {
         let mut faces: Vec<FaceId> = self
             .keys_intersecting(keyexpr)
             .into_iter()
@@ -358,7 +355,7 @@ impl<V: Held> ClientStore<V> {
     ///
     /// The index finds the keys that may intersect and the intersection test the scan always used
     /// decides each, so the answer is the set a scan of every key gives.
-    pub(crate) fn keys_intersecting(&self, keyexpr: &str) -> Vec<(&str, &Holders<V>)> {
+    pub fn keys_intersecting(&self, keyexpr: &str) -> Vec<(&str, &Holders<V>)> {
         self.keys
             .intersecting(keyexpr)
             .into_iter()
@@ -381,7 +378,7 @@ impl<V: Held> ClientStore<V> {
     /// Whether some client declaration backs a reply for `keyexpr`: one that intersects it when the
     /// reply is `aggregate` (it stands for everything its keyexpr meets), else one on that very key,
     /// as a resource is one keyexpr and nothing else keeps it declared.
-    pub(crate) fn backs(&self, keyexpr: &str, aggregate: bool) -> bool {
+    pub fn backs(&self, keyexpr: &str, aggregate: bool) -> bool {
         if aggregate {
             self.any_intersecting(keyexpr)
         } else {
@@ -390,7 +387,7 @@ impl<V: Held> ClientStore<V> {
     }
 
     /// The keys that back a reply for `keyexpr` ([`backs`](Self::backs)), with their holders.
-    pub(crate) fn keys_backing(&self, keyexpr: &str, aggregate: bool) -> Vec<(&str, &Holders<V>)> {
+    pub fn keys_backing(&self, keyexpr: &str, aggregate: bool) -> Vec<(&str, &Holders<V>)> {
         if aggregate {
             return self.keys_intersecting(keyexpr);
         }
@@ -402,7 +399,7 @@ impl<V: Held> ClientStore<V> {
     }
 
     /// Every key some client declares, with its holders: the answer to an unrestricted interest.
-    pub(crate) fn every_key(&self) -> Vec<(&str, &Holders<V>)> {
+    pub fn every_key(&self) -> Vec<(&str, &Holders<V>)> {
         self.by_key
             .iter()
             .map(|(key, holders)| (&**key, holders))
@@ -411,7 +408,7 @@ impl<V: Held> ClientStore<V> {
 
     /// Feed `visit` every key changed after `version`, and say whether that was all of them. `false`
     /// means the log no longer reaches back that far, and the caller must treat every key as changed.
-    pub(crate) fn changed_since(&self, version: u64, mut visit: impl FnMut(&str)) -> bool {
+    pub fn changed_since(&self, version: u64, mut visit: impl FnMut(&str)) -> bool {
         let behind = self.version.wrapping_sub(version);
         let reach = self.version.wrapping_sub(self.log.floor);
         if behind > reach {
@@ -440,6 +437,7 @@ impl<V: Held> ClientStore<V> {
     /// text, and the key indexed when it is new.
     fn index_add(&mut self, face: FaceId, id: u64, keyexpr: &Arc<str>, value: V) {
         let mut new_key = false;
+        let hasher = self.remote_hasher();
         self.by_key
             .get_mut_or_insert_by(
                 &**keyexpr,
@@ -449,7 +447,7 @@ impl<V: Held> ClientStore<V> {
                     Holders::default()
                 },
             )
-            .get_mut_or_default(face)
+            .get_mut_or_insert_with(face, || PersistentMap::with_hasher(hasher))
             .insert(id, value);
         if new_key {
             self.keys.insert(keyexpr, Arc::clone(keyexpr));
@@ -473,12 +471,12 @@ impl<V: Held> ClientStore<V> {
 }
 
 /// The value of one face's ids on a key, `None` for no id.
-pub(crate) fn merged<V: Held>(ids: &PersistentMap<u64, V>) -> Option<V> {
+pub fn merged<V: Held>(ids: &PersistentMap<u64, V>) -> Option<V> {
     ids.values().cloned().reduce(Held::merge)
 }
 
 /// The value every face of `holders` but `except` holds on their key together, `None` when none does.
-pub(crate) fn key_value<V: Held>(holders: &Holders<V>, except: Option<FaceId>) -> Option<V> {
+pub fn key_value<V: Held>(holders: &Holders<V>, except: Option<FaceId>) -> Option<V> {
     holders
         .iter()
         .filter(|(face, _)| Some(**face) != except)
@@ -496,6 +494,31 @@ mod tests {
 
     fn info(complete: bool, distance: u16) -> QueryableInfo {
         QueryableInfo { complete, distance }
+    }
+
+    /// The keys of a router of these tests.
+    fn keys() -> RemoteKeyHasher {
+        RemoteKeyHasher::new(0xc11e_0001, 0xc11e_0002)
+    }
+
+    /// The maps the store makes for a face's ids, both the one by face and the one under the key,
+    /// hash under the keys of the router that built the store: the ids are the client's to choose.
+    #[test]
+    fn the_maps_made_for_a_face_hash_under_the_routers_keys() {
+        use core::hash::BuildHasher;
+        let mut store = ClientSubStore::new(keys());
+        store.insert(face(1), 7, "demo/a", ());
+        store.insert(face(1), 8, "demo/b", ());
+        let probe = 0xfeed_u64;
+        let by_face = store.get(&face(1)).expect("the face holds ids");
+        assert_eq!(by_face.hasher().hash_one(probe), keys().hash_one(probe));
+        let under_key = store
+            .holders("demo/a")
+            .and_then(|holders| holders.get(&face(1)))
+            .expect("the face holds the key");
+        assert_eq!(under_key.hasher().hash_one(probe), keys().hash_one(probe));
+        let other = RemoteKeyHasher::new(0xc11e_0001, 0xc11e_0003);
+        assert_ne!(by_face.hasher().hash_one(probe), other.hash_one(probe));
     }
 
     /// The scan the store replaces, as the reference its index must agree with.
@@ -616,7 +639,7 @@ mod tests {
 
     #[test]
     fn the_index_finds_the_faces_the_scan_found() {
-        let mut store = ClientSubStore::new();
+        let mut store = ClientSubStore::new(keys());
         store.insert(face(1), 1, "demo/a", ());
         store.insert(face(2), 1, "demo/b", ());
         store.insert(face(3), 1, "demo/*", ());
@@ -639,10 +662,9 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "routing-router-hat")]
     #[test]
     fn two_ids_of_one_face_on_one_key_keep_the_key_until_the_last_goes() {
-        let mut store = ClientSubStore::new();
+        let mut store = ClientSubStore::new(keys());
         store.insert(face(1), 1, "demo/a", ());
         store.insert(face(1), 2, "demo/a", ());
         assert!(
@@ -661,7 +683,7 @@ mod tests {
 
     #[test]
     fn declarations_count_each_id_of_each_face_and_move_only_when_one_comes_or_goes() {
-        let mut store = ClientQablStore::new();
+        let mut store = ClientQablStore::new(keys());
         assert_eq!(store.declarations(), 0);
         store.insert(face(1), 1, "demo/q", info(false, 0));
         store.insert(face(1), 1, "demo/q", info(true, 0));
@@ -696,7 +718,7 @@ mod tests {
 
     #[test]
     fn an_id_declared_again_on_its_own_key_is_held_once() {
-        let mut store = ClientQablStore::new();
+        let mut store = ClientQablStore::new(keys());
         store.insert(face(1), 1, "demo/q", info(false, 0));
         let displaced = store.insert(face(1), 1, "demo/q", info(true, 0));
         assert_eq!(displaced.as_deref(), Some("demo/q"));
@@ -722,7 +744,7 @@ mod tests {
 
     #[test]
     fn a_face_value_is_the_merge_of_its_ids_and_a_key_value_of_its_faces() {
-        let mut store = ClientQablStore::new();
+        let mut store = ClientQablStore::new(keys());
         store.insert(face(1), 1, "demo/q", info(false, 3));
         store.insert(face(1), 2, "demo/q", info(true, 5));
         store.insert(face(2), 1, "demo/q", info(false, 1));
@@ -746,7 +768,7 @@ mod tests {
 
     #[test]
     fn a_change_logs_the_key_it_moved_and_a_read_logs_nothing() {
-        let mut store = ClientSubStore::new();
+        let mut store = ClientSubStore::new(keys());
         let v0 = store.version();
         store.insert(face(1), 1, "demo/a", ());
         let v1 = store.version();
@@ -765,7 +787,7 @@ mod tests {
 
     #[test]
     fn moving_an_id_logs_both_keys() {
-        let mut store = ClientSubStore::new();
+        let mut store = ClientSubStore::new(keys());
         store.insert(face(1), 1, "demo/a", ());
         let before = store.version();
         store.insert(face(1), 1, "demo/b", ());
@@ -777,7 +799,7 @@ mod tests {
 
     #[test]
     fn dropping_a_face_moves_the_version_once_and_logs_each_distinct_key() {
-        let mut store = ClientSubStore::new();
+        let mut store = ClientSubStore::new(keys());
         store.insert(face(1), 1, "demo/a", ());
         store.insert(face(1), 2, "demo/a", ());
         store.insert(face(1), 3, "demo/b", ());
@@ -793,7 +815,7 @@ mod tests {
 
     #[test]
     fn a_reader_the_log_no_longer_reaches_is_told_so() {
-        let mut store = ClientSubStore::new();
+        let mut store = ClientSubStore::new(keys());
         let start = store.version();
         for i in 0..(LOG_CAPACITY as u64 + 10) {
             store.insert(face(1), i, &format!("demo/{i}"), ());
@@ -812,7 +834,7 @@ mod tests {
     /// order, and a copy of the store taken between rounds keeps the log it had.
     #[test]
     fn the_log_keeps_the_last_changes_across_its_rounds_and_a_copy_keeps_its_own() {
-        let mut store = ClientSubStore::new();
+        let mut store = ClientSubStore::new(keys());
         let mut copy = None;
         let total = 3 * LOG_CAPACITY as u64 + 17;
         for i in 0..total {
@@ -853,7 +875,7 @@ mod tests {
     /// A key is held once: every face declaring it and the log point at the one copy.
     #[test]
     fn a_key_declared_by_two_faces_is_held_once() {
-        let mut store = ClientSubStore::new();
+        let mut store = ClientSubStore::new(keys());
         store.insert(face(1), 1, "demo/a", ());
         store.insert(face(2), 7, "demo/a", ());
         let first = store.get(&face(1)).and_then(|ids| ids.get(&1)).expect("1");

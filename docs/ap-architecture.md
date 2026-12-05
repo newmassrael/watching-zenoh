@@ -253,7 +253,7 @@ overwrite) are a face's policy in the routing, where upstream's are.
 
 A9. **One open.** A configuration document is resolved once into one plan (`OpenPlan` of
 `wz-capi-core/src/open_plan.rs` today, beside the runtime's own reader in
-`wz-runtime-tokio/src/zenoh_config.rs`) that every preset's open consumes. Whether a key is
+`wz-open-plan/src/zenoh_config.rs`) that every preset's open consumes. Whether a key is
 applied by the session (`SESSION_HONOURED_KEYS`) or by the engine is a column of the one table of
 decision D6 of `docs/zenoh-api-on-the-engine.md`.
 

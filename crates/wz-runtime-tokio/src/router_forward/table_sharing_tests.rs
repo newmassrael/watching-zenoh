@@ -10,9 +10,10 @@
 //! tables, and fails instead of printing a number.
 
 use super::*;
-use crate::session_glue::{BoxedLinkDriver, LinkSendOutcome};
+use crate::route_cache::TEST_KEYS;
 use crate::Reliability;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome};
 
 /// The publishers' threads, each a face forwarding Puts without pause.
 const PUBLISHERS: u64 = 8;
@@ -827,15 +828,15 @@ fn the_routes_a_change_reaches_measured_found_by_the_index_and_by_a_scan() {
     );
     for keys in steps {
         let names: Vec<String> = (0..keys).map(|k| format!("mesh/dev_{k}")).collect();
-        let mut store = ClientSubStore::new();
+        let mut store = ClientSubStore::new(TEST_KEYS);
         for (k, name) in (0..keys).zip(&names) {
             store.insert(FaceId(k % ADMITTED), 1 + k / ADMITTED, name, ());
         }
         let mut memos = [
-            Arc::new(ClientRoutes::new().retiring_by_route()),
-            Arc::new(ClientRoutes::indexed().retiring_by_route()),
-            Arc::new(ClientRoutes::indexed().retiring_wholesale_unbounded()),
-            Arc::new(ClientRoutes::indexed()),
+            Arc::new(ClientRoutes::new(TEST_KEYS).retiring_by_route()),
+            Arc::new(ClientRoutes::indexed(TEST_KEYS).retiring_by_route()),
+            Arc::new(ClientRoutes::indexed(TEST_KEYS).retiring_wholesale_unbounded()),
+            Arc::new(ClientRoutes::indexed(TEST_KEYS)),
         ];
         for memo in &mut memos {
             bring_client_routes(memo, &store);
@@ -971,7 +972,7 @@ fn the_face_lookups_of_a_delivery_measured_against_the_faces_held() {
             .filter(|fan_out| *fan_out <= up)
         {
             let ids: Vec<FaceId> = (0..fan_out).map(|n| FaceId(n * up / fan_out)).collect();
-            let faces: Vec<HeldFace> = ids
+            let faces: Vec<HeldFace<TokioFace>> = ids
                 .iter()
                 .map(|id| HeldFace::of(*id, &tables.faces[id]))
                 .collect();

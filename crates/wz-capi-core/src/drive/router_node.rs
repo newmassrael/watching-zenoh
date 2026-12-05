@@ -508,7 +508,7 @@ pub(crate) fn refused_ask(stance: &OpenStance) -> Option<&'static str> {
     // The node's timers run on the system's clock: a time base the program supplies is a
     // session's, and a node opened on it would keep the wall clock's time unasked.
     #[cfg(feature = "time-base")]
-    if stance.session_defaults.time_base.is_some() {
+    if stance.time_base.is_some() {
         return Some("a time base the program supplies");
     }
     None

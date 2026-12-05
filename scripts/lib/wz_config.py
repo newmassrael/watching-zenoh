@@ -2995,9 +2995,11 @@ def engine_provided(decl: dict, on: set[str], engine: str,
     has one channel for such a link (`Z_FEATURE_LINK_TLS` is its TLS over Mbed TLS), and so has
     each engine of the pico crate, `table` its feature table. On the cooperative engine the
     provider is the one capability of `provided_by` whose build keeps that engine (`coop_features`),
-    added to the capabilities; on the tokio engine it is the one crate feature that selects that
-    engine and turns the capability on (`transport-link-tls`), and the capability is returned as
-    provided by the engine with that feature to name after the engine's own. A capability whose
+    added to the capabilities; on the tokio engine it is the one crate feature that turns the
+    capability on and keeps that engine, naming no feature of the cooperative one (`os-host`):
+    `transport-link-tls`, rustls, which either engine runs, where `tls-mbedtls` names `os-host`;
+    and the capability is returned as provided by the engine with that feature to name after the
+    engine's own. A capability whose
     provider is already on, or for which the engine has no provider or more than one, is left as
     it was, for `features_for` to judge."""
     on = set(on)
@@ -3015,7 +3017,7 @@ def engine_provided(decl: dict, on: set[str], engine: str,
         elif engine == "tokio":
             # The narrowest such feature: one that names another of them (a bundle of the
             # crate's features, `pinning-lock`) is not the channel.
-            own = [f for f in sorted(table) if cid in table[f] and f not in coop_features([f], table)]
+            own = [f for f in sorted(table) if cid in table[f] and not selects_coop(f, table)]
             own = [f for f in own if not any(g in table[f] for g in own if g != f)]
             if len(own) == 1:
                 by_engine.add(cid)
@@ -3170,6 +3172,13 @@ def coop_features(feats: list[str], table: dict) -> list[str]:
     return [BASE_ENGINE_FEATURE] + [f for f in feats
                                     if f not in ("engine-tokio", BASE_ENGINE_FEATURE)
                                     and not selects_tokio(f)]
+
+
+def selects_coop(name: str, table: dict) -> bool:
+    """Whether the pico crate's feature `name` turns on the cooperative engine (`os-host`), itself
+    or through another feature of the crate, `table` its feature table: such a feature cannot be
+    built beside the tokio engine."""
+    return BASE_ENGINE_FEATURE in enabled_features(table, [name])
 
 
 def enabled_features(feats: dict, start: list[str]) -> set[str]:
@@ -9741,15 +9750,20 @@ Close early.
            "by name with the provider's macro, and with its provider it is built",
            "nothing provides it" in provider_refusal({"b"}) and "ZEXT_FEATURE_A 1" in provider_refusal({"b"})
            and provider_refusal({"a"}) == "" and features_for(provided_decl, "pico", {"a"})[-2:] == ["a", "b"])
-    provider_table = {"a": ["b"], "b": [], "tok": ["engine-tokio", "b"], "bundle": ["tok", "b"],
-                      "engine-tokio": []}
+    provider_table = {"a": [BASE_ENGINE_FEATURE, "b"], "b": [], "tok": ["engine-tokio", "b"],
+                      "bundle": ["tok", "b"], "engine-tokio": [], BASE_ENGINE_FEATURE: []}
+    neutral_table = {**provider_table, "tok": ["b"], "bundle": ["tok", "b"]}
     expect("a provided capability a pico header states alone is provided by the named engine: on "
            "the cooperative one by the provider that keeps that engine, on the tokio one by the "
-           "narrowest feature that selects it (not refused there), and one whose provider is on is "
-           "left as it was",
+           "narrowest feature that names no cooperative engine, one that selects the tokio engine or "
+           "one either engine runs (not refused there), and one whose provider is on is left as it was",
            engine_provided(provided_decl, {"b"}, "coop", provider_table) == ({"a", "b"}, frozenset(), [])
            and engine_provided(provided_decl, {"b"}, "tokio", provider_table)
            == ({"b"}, frozenset({"b"}), ["tok"])
+           and engine_provided(provided_decl, {"b"}, "tokio", neutral_table)
+           == ({"b"}, frozenset({"b"}), ["tok"])
+           and engine_provided(provided_decl, {"b"}, "tokio", {**neutral_table, "a": ["b"]})
+           == ({"b"}, frozenset(), [])
            and features_for(provided_decl, "pico", {"b"}, frozenset({"b"}))[-1:] == ["b"]
            and engine_provided(provided_decl, {"a"}, "tokio", provider_table) == ({"a"}, frozenset(), []))
     # A capability that rides on another: its code is built only beside it, which it never turns on.

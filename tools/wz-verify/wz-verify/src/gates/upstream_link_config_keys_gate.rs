@@ -72,7 +72,7 @@ const PICO_SUBMODULE: &str = "vendor/zenoh-pico";
 const PICO_HEADER_IN_SUBMODULE: &str = "include/zenoh-pico/config.h.in";
 
 /// wz's zenoh-config reader, whose `HONOURED_CONFIG_KEYS` is the SSOT that reader tests.
-const ZENOH_CONFIG_RS: &str = concat!("crates/wz-runtime-tokio/src/zenoh_config", ".rs");
+const ZENOH_CONFIG_RS: &str = crate::pylib::config_reader_source::ZENOH_CONFIG_RS;
 
 const SEAM_TRAIT: &str = "SocketOptionTarget";
 /// Constructors of sockets the seam cannot configure, or cannot configure before they bind.

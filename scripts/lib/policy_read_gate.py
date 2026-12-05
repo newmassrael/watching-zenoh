@@ -82,6 +82,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import rust_comments  # noqa: E402  -- after the path insert that finds it
 from subsystem_spawn_gate import cfg_test_files, cfg_test_spans  # noqa: E402
+import config_reader_source  # noqa: E402  (the one path of the configuration reader)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -116,7 +117,7 @@ ALLOWED: tuple[tuple[str, str, str], ...] = (
     ("crates/wz-replay/src/live.rs", "resolve_policy", "creator: resolves the snapshot (build defaults until a run-time document is read)"),
     ("crates/wz-runtime-tokio-test-support/src/sessions.rs", "fixture_policy", "creator: resolves the snapshot (build defaults until a run-time document is read); a test fixture"),
     ("crates/wz-runtime-tokio/src/router_forward.rs", "resolve_policy", "creator: resolves the snapshot (build defaults until a run-time document is read)"),
-    ("crates/wz-runtime-tokio/src/zenoh_config.rs", "build_policies", "the base a zenoh document's zext member is resolved over, and a document without one"),
+    (config_reader_source.ZENOH_CONFIG_RS, "build_policies", "the base a zenoh document's zext member is resolved over, and a document without one"),
     ("crates/wz-zenoh/src/api/config.rs", "judge_alone", "creator: a Rust API open's door statement, judged over the build defaults it is resolved over"),
     ("crates/wz-zenoh/src/api/config.rs", "resolve", "creator: the snapshot a Rust API open resolves from its Config's zext member and doors"),
     # The fuzz harnesses of the network ingress: each makes the session it feeds, with nothing above

@@ -12,4 +12,4 @@ pub const WZ_CAPI_PICO_ABI_MAJOR: u32 = 1;
 pub const WZ_CAPI_PICO_RELEASED_MAJORS: &[u32] = &[];
 
 /// The revision the stamp carries, `ZEXT_ABI_REVISION`.
-pub const WZ_CAPI_PICO_ABI_REVISION: u32 = 21;
+pub const WZ_CAPI_PICO_ABI_REVISION: u32 = 22;
