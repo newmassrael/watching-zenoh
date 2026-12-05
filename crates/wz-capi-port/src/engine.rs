@@ -733,7 +733,7 @@ pub trait SessionEngine:
     /// sample-miss listeners), which the session lets go of with itself. `None`, the provided
     /// answer, from an engine built without them, whose ABI declares no such listener.
     #[cfg(feature = "ext-listeners")]
-    fn ext_listeners(&self) -> Option<&crate::ext_listeners::ExtListenerRows> {
+    fn ext_listeners(&self) -> Option<&wz_session_core::ext_listeners::ExtListenerRows> {
         None
     }
 

@@ -156,11 +156,11 @@ struct Script {
 }
 
 /// The script's listener rows, a table that grows on the heap.
-struct ScriptRows(Box<wz_capi_port::ext_listeners::ExtListenerRows>);
+struct ScriptRows(Box<wz_session_core::ext_listeners::ExtListenerRows>);
 
 impl Default for ScriptRows {
     fn default() -> Self {
-        Self(wz_capi_port::ext_listeners::ExtListenerRows::boxed(
+        Self(wz_session_core::ext_listeners::ExtListenerRows::boxed(
             true, true,
         ))
     }
@@ -737,7 +737,7 @@ impl SessionEngine for Script {
         ));
         Ok(())
     }
-    fn ext_listeners(&self) -> Option<&wz_capi_port::ext_listeners::ExtListenerRows> {
+    fn ext_listeners(&self) -> Option<&wz_session_core::ext_listeners::ExtListenerRows> {
         Some(&self.ext.0)
     }
     fn walk_column(&self, row: EntityRow, entry: Entry<'_>) {

@@ -382,7 +382,7 @@ impl SessionEngine for SharedSession {
     }
 
     #[cfg(feature = "advanced")]
-    fn ext_listeners(&self) -> Option<&wz_capi_port::ext_listeners::ExtListenerRows> {
+    fn ext_listeners(&self) -> Option<&wz_session_core::ext_listeners::ExtListenerRows> {
         Some(&self.ext_listeners)
     }
 

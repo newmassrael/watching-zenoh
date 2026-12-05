@@ -505,6 +505,11 @@ pub mod decl_sink;
 // that hands a program the peers' declarations.
 pub mod decl_watch;
 
+// The listener rows a session holds for an extension (the advanced subscriber's sample-miss
+// listeners), keyed by their owner and walked without reading the event.
+#[cfg(feature = "ext-listeners")]
+pub mod ext_listeners;
+
 // R311y442 — the zenoh SELECTOR-PARAMETER dialect (`;` list separator, `=`
 // field separator, the bare `_anyke` reply-keyexpr flag) as ONE definition for
 // every wz crate that reads or writes a selector. It lives here rather than

@@ -92,7 +92,7 @@ use super::state::{
 use crate::advanced_contract::AdvancedContract;
 use crate::prelude::*;
 
-use wz_capi_port::ext_listeners::{ExtListener, ExtRow};
+use wz_session_core::ext_listeners::{ExtListener, ExtRow};
 
 /// Why declaring an advanced subscriber on an engine failed.
 #[derive(Debug, PartialEq, Eq)]

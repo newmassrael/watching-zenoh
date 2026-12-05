@@ -1693,6 +1693,20 @@ transport-compose = [
 # supervisor name it; a build without it holds no process-wide state.
 process-runtime = ["dep:wz-platform"]
 
+# The listener rows a session holds for an extension (`ext_listeners`): the advanced subscriber's
+# sample-miss listeners, keyed by their subscriber, which the engine holds and walks without reading
+# the event, each row's callback under the platform's lock (`wz-platform`). An engine whose ABI
+# hosts the advanced plane names it, through the engine port's feature of the same name; a build
+# without it has no table.
+ext-listeners = ["alloc", "dep:wz-platform"]
+# A listener that may retract itself, or be retracted, from inside its own call: the table counts
+# each row's calls and lets a retracted row's callback go with its last call, so a call runs with the
+# table's lock released. wz's own; without it the rows are held as zenoh-pico holds its miss
+# handlers, called with the table's lock held, so a retraction made inside a call of the same table
+# never returns, as zenoh-pico's does not. Only `wz-capi-pico`'s `advanced-miss-self-retract` names
+# it, as the ABI's calls of `retract` are spelled for the build its feature says.
+ext-listeners-reentrant = ["ext-listeners"]
+
 # R311y22b — no [build-dependencies]: the statechart codegen moved to the
 # committed out/wz-session-core/*_sm.rs via the `xtask` codegen SSOT, so its
 # build script (build.rs, which states the cfgs its features decide) generates

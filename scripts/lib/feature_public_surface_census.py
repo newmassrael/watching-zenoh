@@ -552,10 +552,6 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "the Rust API and the advanced subscriber's host make, `key-anchors` names and this "
         "crate's own `tests::an_owned_rest_` run; without it a key has no drop, which "
         "`tests::a_key_holds_no_text_of_its_own_where_no_abi_makes_one` holds. "
-        "`ext-listeners` gates `ext_listeners` and `SessionEngine::ext_listeners`, the "
-        "listener rows a session holds for an extension's listeners, which an engine whose ABI "
-        "hosts the advanced plane holds and this crate's `ext_listeners::tests` run; without it "
-        "the port has no table and no entry for one. "
         "`column-sides` gates `SubscriberSink::Column`, `LivelinessSink::Column` and "
         "`ColumnRoute`, a side subscription whose deliveries are walked through a subscriber's "
         "column by the route its engine's form has, which an engine whose ABI hosts the advanced "
@@ -571,7 +567,6 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "clock-source",
                 "column-sides",
                 "event-ring",
-                "ext-listeners",
                 "key-anchors",
                 "os-sys",
                 "owned-key-rests",

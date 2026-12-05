@@ -192,7 +192,7 @@ crates/wz-capi-pico/tests/stability.rs	system	clock,thread	worker threads under 
 crates/wz-capi-pico/tests/supervision_doors.rs	pending	clock	the supervisor through the C doors; waits on or reads the wall clock
 crates/wz-capi-pico/tests/support/pipe_pair.rs	pending	clock,thread	two sessions over the program transport, driven by threads of its own; waits on or reads the wall clock; runs threads of its own
 crates/wz-capi-pico/tests/tls_handshake_drop_event.rs	system	clock,socket	a TLS listener against raw host streams whose handshake it drops: the host TLS stream is its subject; waits on or reads the wall clock; binds or dials host sockets itself
-crates/wz-capi-port/src/ext_listeners/tests.rs	system	clock	a table whose rows are called with its lock held, read from a second thread while a first one's call is held: the order of the two threads at the lock is its subject; the clock is read by the wait that gives the reading thread time to reach the held lock before the test reads that it has not returned
+crates/wz-session-core/src/ext_listeners/tests.rs	system	clock	a table whose rows are called with its lock held, read from a second thread while a first one's call is held: the order of the two threads at the lock is its subject; the clock is read by the wait that gives the reading thread time to reach the held lock before the test reads that it has not returned
 crates/wz-capture/benches/decode_cost.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capture/benches/fields_row_cost.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capture/benches/row_facts_cost.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate

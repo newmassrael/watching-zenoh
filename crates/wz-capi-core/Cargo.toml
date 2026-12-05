@@ -499,8 +499,8 @@ advanced-node-clock = []
 # policy, and the reader is the pico ABI's, so the feature only carries the capability's name.
 advanced-time-grammar = []
 # A miss listener undeclared from inside a callback (`wz-capi-pico/advanced-miss-self-retract`): the
-# listener rows are the port's, whose form the pico ABI's feature chooses
-# (`wz-capi-port/ext-listeners-reentrant`), so the feature only carries the capability's name; a
+# listener rows are the session core's, whose form the pico ABI's feature chooses
+# (`wz-session-core/ext-listeners-reentrant`), so the feature only carries the capability's name; a
 # session's rows are reentrant only under its policy of that name.
 advanced-miss-self-retract = []
 # A sample's number taken after its time (`wz-capi-pico/advanced-number-after-time`): the pico

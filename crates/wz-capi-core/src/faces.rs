@@ -3157,7 +3157,7 @@ pub struct SharedSession {
     /// `MAX_ADVANCED_SUBSCRIBERS` bounds nothing on this engine's heap, so a fixed table would
     /// refuse the listeners of a subscriber past it.
     #[cfg(feature = "advanced")]
-    pub(crate) ext_listeners: Box<wz_capi_port::ext_listeners::ExtListenerRows>,
+    pub(crate) ext_listeners: Box<wz_session_core::ext_listeners::ExtListenerRows>,
     /// The one value of a C ABI's the session keeps for its life, last: its drop runs after every
     /// other field, the record of the faces' watchers among them, which may borrow it.
     pub(crate) abi_value: crate::engine_port::AbiValue,
@@ -3742,7 +3742,7 @@ impl SharedSession {
             #[cfg(feature = "advanced")]
             next_ticker_id: std::sync::atomic::AtomicU64::new(1),
             #[cfg(feature = "advanced")]
-            ext_listeners: wz_capi_port::ext_listeners::ExtListenerRows::boxed(
+            ext_listeners: wz_session_core::ext_listeners::ExtListenerRows::boxed(
                 true,
                 session_policy.advanced_miss_self_retract(),
             ),
@@ -14890,8 +14890,8 @@ mod send_deferral_tests {
 mod ext_listener_tests {
     use super::*;
     use core::ffi::c_void;
-    use wz_capi_port::ext_listeners::{ExtListener, EXT_LISTENER_ROWS};
     use wz_capi_port::SessionEngine;
+    use wz_session_core::ext_listeners::{ExtListener, EXT_LISTENER_ROWS};
 
     unsafe extern "C" fn ignore(_event: *const c_void, _context: *mut c_void) {}
 
@@ -14931,7 +14931,7 @@ mod ext_listener_tests {
     /// reentrant by the build alone.
     #[test]
     fn the_sessions_listener_rows_are_reentrant_only_under_its_policy() {
-        use wz_capi_port::ext_listeners::ExtListenerRows;
+        use wz_session_core::ext_listeners::ExtListenerRows;
         use wz_session_core::policy::AdvancedMissSelfRetract;
         for value in [AdvancedMissSelfRetract::Off, AdvancedMissSelfRetract::On] {
             let mut policy = SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC);

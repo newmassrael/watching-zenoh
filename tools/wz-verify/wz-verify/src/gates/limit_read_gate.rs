@@ -186,7 +186,7 @@ pub const ALLOWED: &[Site] = &[
         "the longest locator a pair held in the link names: the length of the LocatorText row it keeps each end in, which a link's admission asks of its ends as stream_link's fit and udp_link's ends_fit do",
     ),
     Site::new(
-        "crates/wz-capi-port/src/ext_listeners.rs",
+        "crates/wz-session-core/src/ext_listeners.rs",
         "EXT_LISTENER_ROWS",
         "a constant that sizes the extension listener rows a table holds in its own place, the build's advanced subscribers each with its sample-miss listeners; a session's advanced subscribers are held to its limits where their places are taken, and a table on the heap adds blocks past those rows",
     ),

@@ -457,8 +457,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-port/src/drive.rs` | S7 | |
 | `crates/wz-capi-port/src/engine.rs` | S7 | |
 | `crates/wz-capi-port/src/entity_place.rs` | S7 | |
-| `crates/wz-capi-port/src/ext_listeners.rs` | S7 | |
-| `crates/wz-capi-port/src/ext_listeners/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-port/src/group.rs` | S7 | |
 | `crates/wz-capi-port/src/held_key.rs` | S7 | |
 | `crates/wz-capi-port/src/held_slab.rs` | S7 | |
@@ -951,6 +949,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/ext_chain_role.rs` | S1 | |
 | `crates/wz-session-core/src/ext_chains_cfg.rs` | S1 | |
 | `crates/wz-session-core/src/ext_header.rs` | S1 | |
+| `crates/wz-session-core/src/ext_listeners.rs` | S7 | |
+| `crates/wz-session-core/src/ext_listeners/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-session-core/src/ext_name.rs` | S1 | |
 | `crates/wz-session-core/src/ext_nodeid.rs` | S1 | |
 | `crates/wz-session-core/src/ext_view.rs` | S1 | |

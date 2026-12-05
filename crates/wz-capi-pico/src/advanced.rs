@@ -35,7 +35,7 @@
 //! Upstream's own `z_advanced_sub.c` declares the subscriber first and
 //! `ze_advanced_subscriber_declare_sample_miss_listener` second, and any number
 //! of listeners may follow. Each C listener is a row of the session's extension listener rows
-//! (`wz_capi_port::ext_listeners`) whose owner is the subscriber, and the subscriber's one miss
+//! (`wz_session_core::ext_listeners`) whose owner is the subscriber, and the subscriber's one miss
 //! callback walks its rows.
 //!
 //! R2814 — the listeners replaced a single slot a listener "installed into": a
@@ -49,7 +49,6 @@ use core::ptr::NonNull;
 use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
 
-use wz_capi_port::ext_listeners::{ExtCallFn, ExtListener, ExtListenerRows, ExtRow};
 use wz_capi_port::{EntityOrder, EntityRow};
 use wz_ext_pubsub::advanced_cache::{CacheConfig, RepliesConfig};
 use wz_ext_pubsub::advanced_publisher::Sequencing;
@@ -58,6 +57,7 @@ use wz_ext_pubsub::advanced_subscriber::{
     HistoryConfig, HoldBack, HostError, LentCore, OnSample, PeriodicJobs, RecoveryConfig,
     SubscriberCore, SubscriberDetection,
 };
+use wz_session_core::ext_listeners::{ExtCallFn, ExtListener, ExtListenerRows, ExtRow};
 use wz_session_core::link_restriction::{LinkRestriction, RowLinks};
 use wz_session_core::publish_options::PublishError;
 use wz_session_core::WhatAmI;

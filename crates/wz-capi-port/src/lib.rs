@@ -91,8 +91,6 @@ mod deliveries;
 mod drive;
 mod engine;
 pub mod entity_place;
-#[cfg(feature = "ext-listeners")]
-pub mod ext_listeners;
 // The faces of an engine that tells snapshots, as its watchers were last told them. Such an engine
 // tells them from tasks of a host's runtime, so the record is a host's: it is made as a value
 // under the host's lock, which may move, where an image's kernel lock is made where it stays
@@ -146,7 +144,7 @@ pub use declare_request::{
     non_wild_prefix, DeclareRefusal, DeclareRequest, DeclaredFiltered, EntityOrder, FilterOrder,
     FilteredRequest, HeldDeclaration, InterestRule, OwnPrefix,
 };
-pub use deliveries::{DeferredLetGo, EngineDeliveries};
+pub use deliveries::DeferredLetGo;
 pub use drive::{
     CalledFromReadTask, ReadTaskStartRefused, SessionClosed, SessionDrive, StepRefused,
     TransmitHoldRefused,
@@ -169,7 +167,10 @@ pub use query::{
     SharedQueryFn, ToldState,
 };
 pub use refusal::Refusal;
+// Whether a thread delivers for an engine is the session core's question; the port's engines and
+// its doors name it here as they did before it moved.
 pub use scout_ask::ScoutAsk;
+pub use wz_session_core::callbacks::EngineDeliveries;
 
 /// The entity id a subscription is declared under on the wire, of upstream's width (`EntityId`,
 /// `u32`): an engine that has handed out every one refuses the declaration

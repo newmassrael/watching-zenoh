@@ -2152,7 +2152,7 @@ pub struct CoopEngine<
     /// (`SessionEngine::ext_listeners`): the rows of the engine's place alone, as many as the
     /// subscribers hold listeners, so a declaration past them is refused and none allocates.
     #[cfg(feature = "advanced")]
-    ext_listeners: wz_capi_port::ext_listeners::ExtListenerRows,
+    ext_listeners: wz_session_core::ext_listeners::ExtListenerRows,
     /// The takes of the session's locks on a message's paths, which the tests count.
     #[cfg(test)]
     pub(crate) takes: Takes,
@@ -10840,7 +10840,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(not(wz_on_use))]
             addr_of_mut!((*at).arena_bytes).write(arena_bytes);
             #[cfg(feature = "advanced")]
-            wz_capi_port::ext_listeners::ExtListenerRows::write_in(
+            wz_session_core::ext_listeners::ExtListenerRows::write_in(
                 NonNull::new_unchecked(addr_of_mut!((*at).ext_listeners)),
                 false,
                 reentrant_listeners,
@@ -17464,7 +17464,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     #[cfg(feature = "advanced")]
-    fn ext_listeners(&self) -> Option<&wz_capi_port::ext_listeners::ExtListenerRows> {
+    fn ext_listeners(&self) -> Option<&wz_session_core::ext_listeners::ExtListenerRows> {
         Some(&self.ext_listeners)
     }
 

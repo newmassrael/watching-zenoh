@@ -85,22 +85,16 @@ key-anchors = ["owned-key-rests"]
 # length in the key it hands with it (`WireKey::aliased_tail`), so a build without it holds no
 # text in a key and a key has no drop.
 owned-key-rests = []
-# The listener rows a session holds for an extension (`ext_listeners`): the advanced subscriber's
-# sample-miss listeners, keyed by their subscriber, which the engine holds and walks without reading
-# the event. An engine whose ABI hosts the advanced plane names it; a build without it has no table.
-ext-listeners = []
+# The engine's answer of the listener rows a session holds for an extension
+# (`SessionEngine::ext_listeners`): the rows are the session core's (`wz-session-core`'s
+# `ext-listeners`). An engine whose ABI hosts the advanced plane names it; a build without it has no
+# table and no entry for one.
+ext-listeners = ["wz-session-core/ext-listeners"]
 # A side subscription of a subscriber whose callbacks share one machine (`SubscriberSink::Column`,
 # `LivelinessSink::Column`, `ColumnRoute`): what it is handed is walked through that subscriber's
 # column, by the route its engine's form has, and no callback is called. An engine whose ABI hosts
 # the advanced plane names it; a build without it keeps each sink to its callback forms.
 column-sides = []
-# A listener that may retract itself, or be retracted, from inside its own call: the table counts
-# each row's calls and lets a retracted row's callback go with its last call, so a call runs with the
-# table's lock released. wz's own; without it the rows are held as zenoh-pico holds its miss
-# handlers, called with the table's lock held, so a retraction made inside a call of the same table
-# never returns, as zenoh-pico's does not. Only `wz-capi-pico`'s `advanced-miss-self-retract` names
-# it, as the ABI's calls of `retract` are spelled for the build its feature says.
-ext-listeners-reentrant = []
 # The kinds of entity a declaration orders beside the subscriber (`EntityOrder`), each named for
 # the capability that serves it: the queryable (`queryable`), and the liveliness token and
 # subscriber (`liveliness`). The crates that compile a door or an engine of the kind turn it on,
