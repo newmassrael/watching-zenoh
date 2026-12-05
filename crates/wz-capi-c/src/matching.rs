@@ -30,7 +30,8 @@
 use std::ffi::c_void;
 use std::sync::Arc;
 
-use wz_capi_core::faces::{MatchId, SharedSession};
+use wz_capi_core::faces::SharedSession;
+use wz_capi_port::MatchId;
 
 use crate::abi::{z_closure_drop_callback_t, z_loaned_publisher_t};
 use crate::ffi::{guard_val, guarded, CClosure as FfiClosure};
@@ -458,10 +459,8 @@ fn matching_sink(closure: Arc<CMatchClosure>) -> Arc<dyn Fn(bool) + Send + Sync>
 }
 
 /// The verdict callback as a session's registry takes it: shared, as every face's watch calls it.
-pub(crate) fn registry_sink(
-    sink: Arc<dyn Fn(bool) + Send + Sync>,
-) -> wz_capi_core::faces::MatchingSink {
-    wz_capi_core::faces::MatchingSink::Shared(sink)
+pub(crate) fn registry_sink(sink: Arc<dyn Fn(bool) + Send + Sync>) -> wz_capi_port::MatchingSink {
+    wz_capi_port::MatchingSink::Shared(sink)
 }
 
 /// Install a declared listener into the caller's owned slot.

@@ -351,11 +351,11 @@ pub(crate) struct PublisherState {
     /// was not one the caller declared: held for the publisher's life, released when it is
     /// dropped. What a put names its key by, with the caller's own declaration ahead of it
     /// ([`Self::wire_mapping`]).
-    held_declaration: Option<wz_capi_core::faces::KeyHold>,
+    held_declaration: Option<wz_capi_port::KeyHold>,
     /// The question this publisher asks every face for the subscribers of its key, held for
     /// its life and let go when it is dropped; `None` for a publisher that writes to its own
     /// session alone and asks nobody.
-    interest: Option<wz_capi_core::faces::FilterId>,
+    interest: Option<wz_capi_port::FilterId>,
     loaned_keyexpr: z_loaned_keyexpr_t,
     /// The background matching listener this publisher declared, if any.
     ///
@@ -415,7 +415,7 @@ impl PublisherState {
         self.keyexpr.mapping.or_else(|| {
             self.held_declaration
                 .as_ref()
-                .map(wz_capi_core::faces::KeyHold::mapping_id)
+                .map(wz_capi_port::KeyHold::mapping_id)
         })
     }
 
@@ -911,9 +911,9 @@ pub(crate) unsafe fn declare_publisher_stated(
         // session alone asks nobody (`let declared_pub = (destination != Locality::SessionLocal)`).
         let interest = if base.allowed_destination.allows_remote() {
             let asked = state.shared.declare_write_filter(
-                wz_capi_core::faces::FilterPlane::Subscribers,
+                wz_capi_port::FilterPlane::Subscribers,
                 keyexpr.clone(),
-                &wz_capi_core::faces::WireKey::literal(),
+                &wz_capi_port::WireKey::literal(),
                 Some(wz_session_core::declare_form::InterestAsk {
                     mapping_id: 0,
                     suffix: Some(keyexpr.as_str()),

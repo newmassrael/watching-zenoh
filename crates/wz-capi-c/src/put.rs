@@ -455,7 +455,7 @@ pub(crate) fn node_publish_payload(
         crate::bytes::Outbound::Chunk(chunk) => {
             match node.publish_shm(keyexpr, chunk.send_handle(), options) {
                 Ok(()) => Z_OK,
-                Err(_) => publish_refusal(wz_capi_core::faces::FanoutError::ExceedsCapacity),
+                Err(_) => publish_refusal(wz_capi_port::FanoutError::ExceedsCapacity),
             }
         }
     }
@@ -477,7 +477,7 @@ pub(crate) fn node_publish_handle(
 ) -> ZResult {
     match node.publish_shm(keyexpr, handle, options) {
         Ok(()) => Z_OK,
-        Err(_) => publish_refusal(wz_capi_core::faces::FanoutError::ExceedsCapacity),
+        Err(_) => publish_refusal(wz_capi_port::FanoutError::ExceedsCapacity),
     }
 }
 
@@ -494,10 +494,10 @@ pub(crate) fn publish_promoted(
     mapping: Option<wz_session_core::wire_id::ExprId>,
     handle: wz_session_core::extshm::ShmSendHandle,
     options: &PublishOptions,
-) -> Result<usize, wz_capi_core::faces::FanoutError> {
+) -> Result<usize, wz_capi_port::FanoutError> {
     let wire = mapping.map_or_else(
-        wz_capi_core::faces::WireKey::literal,
-        wz_capi_core::faces::WireKey::aliased_whole,
+        wz_capi_port::WireKey::literal,
+        wz_capi_port::WireKey::aliased_whole,
     );
     shared.publish_shm_handle_on_wire_all(keyexpr, &wire, handle, options)
 }
@@ -516,7 +516,7 @@ pub(crate) fn node_publish(
 ) -> ZResult {
     match forwarder.publish_with(keyexpr, payload, options) {
         Ok(()) => Z_OK,
-        Err(_) => publish_refusal(wz_capi_core::faces::FanoutError::ExceedsCapacity),
+        Err(_) => publish_refusal(wz_capi_port::FanoutError::ExceedsCapacity),
     }
 }
 

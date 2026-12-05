@@ -663,7 +663,7 @@ pub(crate) fn publish_outbound(
     mapping: Option<wz_session_core::wire_id::ExprId>,
     payload: Outbound,
     opts: &wz_runtime_tokio::session::PublishOptions,
-) -> Result<usize, wz_capi_core::faces::FanoutError> {
+) -> Result<usize, wz_capi_port::FanoutError> {
     match (payload, mapping) {
         (Outbound::Bytes(bytes), Some(mapping)) => {
             shared.publish_declared_all(keyexpr, mapping, &bytes, opts)

@@ -91,9 +91,9 @@ use crate::session::{not_a_registry, session_handle, SessionHandle};
 use crate::sub::{state_handle, z_subscriber_options_t, CClosure, SubscriberHolder};
 use crate::zid::{z_id_t, Z_ID_SIZE};
 
-use wz_capi_core::faces::{SharedSession, WireKey};
+use wz_capi_core::faces::SharedSession;
 use wz_capi_core::listeners::ListenerSet;
-use wz_capi_port::{EntityOrder, LivelinessSink, Refusal};
+use wz_capi_port::{EntityOrder, LivelinessSink, Refusal, WireKey};
 use wz_ext_pubsub::advanced_subscriber::{Delivery, EngineSubscriber, HostError};
 
 /// `true` when this build targets a zenoh-c compiled WITH

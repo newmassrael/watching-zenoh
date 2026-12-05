@@ -18,11 +18,11 @@ use wz_capi_core::drive::{FaceDrive, OpenError, SessionState};
 #[cfg(feature = "router-node")]
 use wz_capi_core::drive::{NodeRole, RouterState};
 use wz_capi_core::faces::{no_shm_clients, OpenShmClients};
-#[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-use wz_capi_core::faces::{FaceEventSink, FaceSnapshot};
 use wz_capi_core::open_plan::{dial_role, AbiChoices, OpenPlan, OpenRefusal, StatedEndpoints};
 use wz_runtime_tokio::session::LocalDeliveryDrain;
 use wz_runtime_tokio::session_glue::TxQueueConf;
+#[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+use wz_session_core::face::{FaceEventSink, FaceSnapshot};
 use wz_session_core::policy::{Original, SessionPolicy};
 
 use crate::abi::{

@@ -45,7 +45,7 @@ use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_EUNAVAILABLE, Z_OK};
 use crate::sample::MarshalCache;
 use crate::session::session_handle;
 
-use wz_capi_core::faces::WireKey;
+use wz_capi_port::WireKey;
 use wz_capi_port::{EntityOrder, EntityRow, Refusal, SubscriberSink};
 use wz_session_core::link_restriction::LinkRestriction;
 

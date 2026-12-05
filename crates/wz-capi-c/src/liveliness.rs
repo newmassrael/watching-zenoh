@@ -34,7 +34,7 @@
 
 use std::sync::Arc;
 
-use wz_capi_core::faces::WireKey;
+use wz_capi_port::WireKey;
 use wz_capi_port::{EntityOrder, EntityRow, LivelinessSink, Refusal, SessionEngine};
 use wz_runtime_tokio::declare::{LivelinessSample, LivelinessSampleKind};
 use wz_session_core::link_restriction::LinkRestriction;

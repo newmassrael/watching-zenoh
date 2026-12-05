@@ -26,22 +26,23 @@ pub type ZResult = i8;
 /// sends". A statement the engine does not honour (a set of links, a retry, the
 /// all-or-none form) is `Z_EUNAVAILABLE`, the code a node answers for a
 /// statement it does not carry, and so is a retry refused on a link.
-pub fn publish_refusal(why: wz_capi_core::faces::FanoutError) -> ZResult {
+pub fn publish_refusal(why: wz_capi_port::FanoutError) -> ZResult {
     match why {
-        wz_capi_core::faces::FanoutError::ExceedsCapacity => WZ_CAPI_C_E_VALUE_TOO_LARGE,
-        wz_capi_core::faces::FanoutError::NotHonoured(_)
-        | wz_capi_core::faces::FanoutError::RetriedChain => Z_EUNAVAILABLE,
+        wz_capi_port::FanoutError::ExceedsCapacity => WZ_CAPI_C_E_VALUE_TOO_LARGE,
+        wz_capi_port::FanoutError::NotHonoured(_) | wz_capi_port::FanoutError::RetriedChain => {
+            Z_EUNAVAILABLE
+        }
         // A congestion drop, which zenoh-c answers with success: its sessions run zenoh's queue
         // profile, which drops a message behind a held conduit only after waiting for room and
         // reports no such drop, so this is the code the drop would be given if one were.
-        wz_capi_core::faces::FanoutError::HeldConduit => Z_OK,
+        wz_capi_port::FanoutError::HeldConduit => Z_OK,
         // A blocking message its link took nothing of within the deadline, the session kept by
         // `tx-expiry-keeps-session`: a put that failed, which zenoh-c answers with its generic
         // error.
-        wz_capi_core::faces::FanoutError::Expired => Z_EGENERIC,
+        wz_capi_port::FanoutError::Expired => Z_EGENERIC,
         // A blocking message refused for want of room by a sender that may not wait for it (a
         // callback's): a put that failed, the session kept, as an expiry that kept it is answered.
-        wz_capi_core::faces::FanoutError::NoRoom => Z_EGENERIC,
+        wz_capi_port::FanoutError::NoRoom => Z_EGENERIC,
     }
 }
 
@@ -160,7 +161,7 @@ mod tests {
     /// engine does not honour the code of a statement a node does not carry.
     #[test]
     fn each_fanout_refusal_has_its_code() {
-        use wz_capi_core::faces::{FanoutError, StatementNotHonoured};
+        use wz_capi_port::{FanoutError, StatementNotHonoured};
         assert_eq!(
             publish_refusal(FanoutError::ExceedsCapacity),
             WZ_CAPI_C_E_VALUE_TOO_LARGE
