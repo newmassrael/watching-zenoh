@@ -765,6 +765,8 @@ class PyRefs(NamedTuple):
     #: `from mod import name`), or None when a use cannot be read: the module bound and used as a
     #: value, `from mod import *`, a dotted import, `import_module`
     uses: dict[str, frozenset[str] | None]
+    #: each read of the environment a program's key does not hold (`_environ_reads`)
+    environ: tuple[str, ...] = ()
 
 
 #: Cargo subcommands that read the package graph and build nothing: their inputs are
@@ -1020,6 +1022,8 @@ class _PyText(NamedTuple):
     bare: frozenset[int]
     #: every node, in `ast.walk` order
     nodes: list[ast.AST]
+    #: the node each node is a child of, by the child's id
+    parents: dict[int, ast.AST]
 
 
 @functools.lru_cache(maxsize=None)
@@ -1033,7 +1037,65 @@ def _py_text(text: str) -> _PyText | None:
     nodes = list(ast.walk(module))
     bare = frozenset(id(n.value) for n in nodes if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)
                      and isinstance(n.value.value, str))
-    return _PyText(module, text.splitlines(), _module_constants(module), bare, nodes)
+    parents = {id(child): node for node in nodes for child in ast.iter_child_nodes(node)}
+    return _PyText(module, text.splitlines(), _module_constants(module), bare, nodes, parents)
+
+
+#: What a value of the environment is read by: a method of `os.environ` given its name.
+_ENVIRON_GETS = frozenset({"get", "pop", "setdefault"})
+#: What writes the environment and reads none of it.
+_ENVIRON_WRITES = frozenset({"update", "clear", "__setitem__", "__delitem__"})
+
+
+def _environ_reads(nodes: list[ast.AST], parents: dict[int, ast.AST], consts: dict[str, str]) -> list[str]:
+    """Each read of this process's environment in `nodes` that a program's key does not hold
+    (`_PROGRAM_ENVIRON`): a variable named by a constant of another name, one named by no
+    constant, or the whole environment (`dict(os.environ)`, `os.environ` passed or iterated).
+    What the code does with a value it is handed is not read, so a whole environment handed on is
+    a read of all of it."""
+    def name_of(node: ast.AST | None) -> str | None:
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return node.value
+        if isinstance(node, ast.Name):
+            return consts.get(node.id)
+        return None
+
+    def said(name: str | None, node: ast.AST) -> str | None:
+        if name is not None and _PROGRAM_ENVIRON.match(name):
+            return None
+        what = "a variable no constant names" if name is None else name
+        return f"reads {what} of the environment (line {getattr(node, 'lineno', 0)})"
+
+    out: list[str] = []
+    for node in nodes:
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "getenv"
+                and isinstance(node.func.value, ast.Name) and node.func.value.id == "os"):
+            got = said(name_of(node.args[0] if node.args else None), node)
+        elif (isinstance(node, ast.Attribute) and node.attr == "environ" and isinstance(node.ctx, ast.Load)
+              and isinstance(node.value, ast.Name) and node.value.id == "os"):
+            # `(os.environ if env is None else env).get(NAME)` reads NAME of the environment.
+            here = node
+            parent = parents.get(id(here))
+            while isinstance(parent, (ast.IfExp, ast.BoolOp)) and here is not getattr(parent, "test", None):
+                here, parent = parent, parents.get(id(parent))
+            if isinstance(parent, ast.Attribute) and parent.value is here and parent.attr in _ENVIRON_WRITES:
+                got = None
+            elif isinstance(parent, ast.Attribute) and parent.value is here and parent.attr in _ENVIRON_GETS:
+                call = parents.get(id(parent))
+                first = call.args[0] if isinstance(call, ast.Call) and call.func is parent and call.args else None
+                got = said(name_of(first), node)
+            elif isinstance(parent, ast.Subscript) and parent.value is here:
+                got = None if not isinstance(parent.ctx, ast.Load) else said(name_of(parent.slice), node)
+            elif (isinstance(parent, ast.Compare) and len(parent.ops) == 1 and isinstance(parent.ops[0], (ast.In, ast.NotIn))
+                  and parent.comparators[0] is here):
+                got = said(name_of(parent.left), node)
+            else:
+                got = f"reads the whole environment (line {node.lineno})"
+        else:
+            continue
+        if got is not None:
+            out.append(got)
+    return out
 
 
 @functools.lru_cache(maxsize=None)
@@ -1129,7 +1191,8 @@ def python_refs(text: str, given: frozenset[str] | None = None,
             for mod in bound[node.id]:
                 use(mod, None)
     return PyRefs(imports, found, cargo, runs_lane,
-                  {mod: (None if names is None else frozenset(names)) for mod, names in uses.items()})
+                  {mod: (None if names is None else frozenset(names)) for mod, names in uses.items()},
+                  tuple(_environ_reads(nodes, parsed.parents, consts)))
 
 
 # -- a python script's modes -----------------------------------------------------------------------
@@ -1226,6 +1289,9 @@ def _py_reached(module: ast.Module, opts: PyOptions, given: frozenset[str]) -> l
             declared.update(id(a) for a in node.args)
     defs = {s.name: s for s in module.body if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
     on = set(given)
+    # While no reached code runs the script again with other options, the run is this one alone:
+    # an option it is given holds, so the `else` of a test of it is not reached.
+    alone = True
     while True:
         roots: list[ast.AST] = []
         for stmt in module.body:
@@ -1249,12 +1315,22 @@ def _py_reached(module: ast.Module, opts: PyOptions, given: frozenset[str]) -> l
                 roots.extend(node.orelse)
                 left_out = True
                 continue
+            if (alone and isinstance(test, ast.Attribute) and isinstance(test.value, ast.Name)
+                    and test.value.id in parsed and test.attr in dests and test.attr in given):
+                roots.append(test)
+                roots.extend(node.body)
+                left_out = left_out or bool(node.orelse)
+                continue
             if isinstance(node, ast.Name) and node.id in defs and node.id not in named:
                 named.add(node.id)
                 roots.extend(defs[node.id].body)
             elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in declared:
                 more.update(d for o, d in opts.flags.items() if o == node.value)
             roots.extend(ast.iter_child_nodes(node))
+        if alone and more:
+            alone = False
+            on |= more
+            continue
         if more <= on:
             return out if left_out else None
         on |= more
@@ -2412,6 +2488,9 @@ class _Reach:
         #: whether a text names the dispatch script as a script it runs, not only one it reads
         self.runs_runci = False
         self.reads_graph = False
+        #: what a python text reads of the environment that a program's key does not hold: a lane
+        #: does not read it (its env is its unit's), a program's run is keyed by none of it
+        self.environ: list[str] = []
         # The modes each script has been read in; a call site that adds one reads it again. Keyed
         # by the path and whether it is read as the planner's code, which names no input: a module
         # the planner and a lane's script both import is read for each.
@@ -2459,6 +2538,8 @@ def _walk(ctx: Ctx, queue: list[tuple[str, str, str, str, frozenset[str] | None,
                     r.unresolved.append(f"{where} spawns cargo {', '.join(sorted(spawned))} from an argv list")
             if refs is not None and refs.runs_lane:
                 r.unresolved.append(f"{where} runs another lane of run-ci.sh")
+            if refs is not None:
+                r.environ.extend(f"{where} {read}" for read in refs.environ)
         elif kind == "shell":
             if re.search(r"run-ci\.sh\s+--layer", body):
                 r.unresolved.append("it runs another lane of run-ci.sh")
@@ -3080,14 +3161,16 @@ def program_record(root: Path, rev: str, path: str, argv: list[str], *, cwd: str
     r.scripts[path] = tree.entries[path].oid
     r.modes_read[(path, False)] = mode
     _walk(ctx, [(text, posixpath.dirname(path), "python", path, mode, None)], r)
-    if r.unresolved or r.builds or r.runs_runci:
+    if r.unresolved or r.builds or r.runs_runci or r.environ:
         built = sorted({k for keys in r.builds.values() for k in keys})
         UNKEYED[refused] = "; ".join(
             ([f"{r.unresolved[0]}" + (f" (and {len(r.unresolved) - 1} more)" if len(r.unresolved) > 1 else "")]
              if r.unresolved else [])
             + ([f"it builds {', '.join(built[:3])}" + (f" and {len(built) - 3} more" if len(built) > 3 else "")]
                if built else [])
-            + (["it runs a lane of the dispatch script"] if r.runs_runci else []))
+            + (["it runs a lane of the dispatch script"] if r.runs_runci else [])
+            + ([r.environ[0] + (f" (and {len(r.environ) - 1} more)" if len(r.environ) > 1 else "")]
+               if r.environ else []))
         return None
     files, links = set(r.files), dict(r.links)
     gitlinks = tree.gitlinks()
@@ -4518,6 +4601,34 @@ def selftest() -> int:
                back == "kept" and stale == fresh and str(_SELF) in doc["files"], (fresh, back, stale))
         READER_STORE = None
         _reader_version.cache_clear()
+    moded = ('import argparse\n\nparser = argparse.ArgumentParser()\nparser.add_argument("--a", action="store_true")\n'
+             'parser.add_argument("--b", action="store_true")\nargs, rest = parser.parse_known_args()\n'
+             'if args.a:\n    print("docs/x.md")\nelif args.b:\n    print("docs/y.md")\nelse:\n    print("docs/z.md")\n')
+    spawning = moded.replace('print("docs/x.md")', 'subprocess.run(["python3", "m.py", "--b"])')
+
+    def moded_reads(text: str, given: frozenset[str]) -> list[str]:
+        refs = python_refs(text, given)
+        return sorted(p for p, _ in refs.found) if refs is not None else []
+
+    # Red if a run given an option reaches the `else` of its test, or one given none reaches less
+    # than every branch it can take, or a run that starts itself with another option is read as
+    # this run alone.
+    expect("a run given an option reaches its branch alone, unless the run starts another",
+           [moded_reads(moded, frozenset({"a"})), moded_reads(moded, frozenset({"b"})),
+            moded_reads(moded, frozenset()), moded_reads(spawning, frozenset({"a"}))]
+           == [["docs/x.md"], ["docs/y.md"], ["docs/z.md"], ["docs/y.md", "docs/z.md", "m.py"]],
+           [moded_reads(moded, frozenset({"a"})), moded_reads(moded, frozenset({"b"})),
+            moded_reads(moded, frozenset()), moded_reads(spawning, frozenset({"a"}))])
+    env_text = ('import os\n\nNAME = "CC"\nOWN = "WZ_ROOT"\n\n'
+                'a = os.environ.get(NAME)\nb = os.environ.get(OWN, "")\nc = (os.environ if a else {}).get("RUSTFLAGS")\n'
+                'd = dict(os.environ)\ne = os.environ["HOME"]\nos.environ["WZ_SET"] = "1"\nos.environ.update(d)\n'
+                'f = "QNX_TARGET" in os.environ\ng = os.getenv("CARGO_HOME")\n')
+    got_env = sorted(read.rsplit(" (", 1)[0] for read in (python_refs(env_text) or PyRefs([], [], [], False, {})).environ)
+    # Red if a variable the key does not hold, or the whole environment, is read and not said, or
+    # a variable the key holds or a write of the environment is said.
+    expect("a program's reads of the environment its key does not hold are said",
+           got_env == ["reads CC of the environment", "reads HOME of the environment",
+                       "reads QNX_TARGET of the environment", "reads the whole environment"], got_env)
     # Red if `tier_findings` lets an opaque lane gate a landing, or refuses an opaque postsubmit
     # lane or a presubmit lane whose inputs are declared.
     tiered = {lane: lane_decl.LaneDecl(lane, "layer_x", "D", "", (), (), (), "", tier)
@@ -4534,12 +4645,14 @@ def selftest() -> int:
                 'subprocess.run(["cargo", "metadata", "--no-deps"], check=True)\n')
         run = ["python3", "scripts/lib/q.py"]
         in_dir = 'import subprocess\n\nsubprocess.run(["cargo", "metadata"], cwd="crates/core/src", check=True)\n'
-        base4 = fx4.commit({**FIXTURE, "scripts/lib/q.py": prog, "scripts/lib/d.py": in_dir}, lane_graph.FIXTURE_LINKS)
+        env_prog = 'import os\n\nprint(os.environ.get("CC", ""))\n'
+        base4 = fx4.commit({**FIXTURE, "scripts/lib/q.py": prog, "scripts/lib/d.py": in_dir, "scripts/lib/e.py": env_prog},
+                           lane_graph.FIXTURE_LINKS)
         ctx4 = context(fx4.root, base4)
 
         def guarded(*programs: str) -> int:
             with contextlib.redirect_stderr(io.StringIO()):
-                return _guard_programs(fx4.root, ctx4, programs=programs, source="crates/core/src/inner.rs",
+                return _guard_programs(fx4.root, ctx4, programs=programs, source="crates/core/src/inner.rs", unkeyed=(),
                                        env_reader=reader)
 
         # Red if the guard passes a program a source line moves (one that names the directory the
@@ -4548,6 +4661,17 @@ def selftest() -> int:
                [guarded("scripts/lib/q.py"), guarded("scripts/lib/d.py"), guarded("scripts/lib/build.py"),
                 guarded("scripts/lib/q.py", "scripts/lib/d.py")] == [0, 1, 1, 1],
                [guarded(p) for p in ("scripts/lib/q.py", "scripts/lib/d.py", "scripts/lib/build.py")])
+
+        def unguarded(*commands: str) -> int:
+            with contextlib.redirect_stderr(io.StringIO()):
+                return _guard_programs(fx4.root, ctx4, programs=(), source="crates/core/src/inner.rs", unkeyed=commands,
+                                       env_reader=reader)
+
+        # Red if the guard passes a run it holds keyless that has a key, or that has none for
+        # another reason than the environment it reads, or fails one that reads the environment.
+        expect("the program guard holds a run that reads the environment keyless",
+               [unguarded("scripts/lib/e.py"), unguarded("scripts/lib/q.py"), unguarded("scripts/lib/build.py")]
+               == [0, 1, 1])
 
         def pd(rev: str, path: str = "scripts/lib/q.py", argv: list[str] = run, **kw) -> str | None:
             return program_digest(fx4.root, rev, path, argv, env_reader=reader, **kw)
@@ -4675,41 +4799,66 @@ def check(root: Path) -> int:
 _GUARD_TESTS = "crates/wz-session-mcu/tests"
 _GUARD_UNMOVED = "C0:python_floor_lint"
 #: The programs a plan runs for a value a lane captures whose output `--check` holds kept across a
-#: change to a crate's source (`_guard_programs`): each asks cargo about the graph alone.
-_GUARD_PROGRAMS = ("scripts/lib/nostd_workspace_members.py",)
+#: change to a crate's source (`_guard_programs`), each a path and the words it is given: each
+#: reads the tree's declarations, or asks cargo about the graph, alone.
+_GUARD_PROGRAMS = ("scripts/lib/nostd_workspace_members.py", "scripts/lib/wz_package.py --required-platforms",
+                   "scripts/lib/wz_package.py --lane-plan linux-x86_64-glibc")
+#: The runs `--check` holds keyless: what each prints is the machine's (its environment), which no
+#: key of the tree holds.
+_GUARD_UNKEYED = ("scripts/lib/wz_package.py --ready",)
 _GUARD_SOURCE = "crates/wz-session-core/src/lib.rs"
 
 
 def _guard_programs(root: Path, ctx: Ctx, *, programs: tuple[str, ...] = _GUARD_PROGRAMS,
-                    source: str = _GUARD_SOURCE, env_reader: EnvReader | None = None) -> int:
-    """Keys a run of each of `programs` at ctx's commit and at that commit with a line added to
-    `source`; the number of findings: a program with no key, or one the line moves."""
+                    source: str = _GUARD_SOURCE, unkeyed: tuple[str, ...] = _GUARD_UNKEYED,
+                    env_reader: EnvReader | None = None) -> int:
+    """Keys a run of each of `programs` (a path and the words it is given) at ctx's commit and at
+    that commit with a line added to `source`, and each of `unkeyed` at ctx's commit; the number
+    of findings: a program of `programs` with no key or one the line moves, one of `unkeyed` with
+    a key or with none for another reason than what it reads of the environment."""
     try:
         changed = _paths_changed(root, ctx.tree.commit, [source])
     except (DigestError, GitError) as err:
         print(f"lane_digest: FAIL -- the program guard could not change {source}: {err}", file=sys.stderr)
         return 1
     findings = 0
-    for path in programs:
-        argv = ["python3", path]
+    for command in programs:
+        path, *words = command.split()
+        argv = ["python3", path, *words]
         try:
             recs = [program_record(root, rev, path, argv, env_reader=env_reader) for rev in (ctx.tree.commit, changed)]
         except (DigestError, lane_graph.GraphError, GitError) as err:
             recs, why = [None, None], str(err)
         else:
-            why = "this reader cannot say all it reads"
+            why = UNKEYED.get((path, tuple(argv), ""), "this reader cannot say all it reads")
         if recs[0] is None or recs[1] is None:
-            print(f"lane_digest: FAIL -- {path} has no key ({why}): a plan runs it every time",
+            print(f"lane_digest: FAIL -- {command} has no key ({why}): a plan runs it every time",
                   file=sys.stderr)
             findings += 1
         elif recs[0] != recs[1]:
             moved = sorted({json.dumps(x) for x in recs[0]["files"]} ^ {json.dumps(x) for x in recs[1]["files"]})
-            print(f"lane_digest: FAIL -- a line added to {source} moves the key of {path}, which "
+            print(f"lane_digest: FAIL -- a line added to {source} moves the key of {command}, which "
                   f"reads the graph alone: a plan runs it again for every change (files that differ: "
                   f"{', '.join(json.loads(x)[0] for x in moved[:6]) or 'none'})", file=sys.stderr)
             findings += 1
+    for command in unkeyed:
+        path, *words = command.split()
+        argv = ["python3", path, *words]
+        try:
+            rec = program_record(root, ctx.tree.commit, path, argv, env_reader=env_reader)
+        except (DigestError, lane_graph.GraphError, GitError) as err:
+            rec, why = None, str(err)
+        else:
+            why = UNKEYED.get((path, tuple(argv), ""), "")
+        if rec is not None:
+            print(f"lane_digest: FAIL -- {command} has a key, and what it prints is this machine's: a plan "
+                  f"would read back another machine's answer", file=sys.stderr)
+            findings += 1
+        elif "of the environment" not in why:
+            print(f"lane_digest: FAIL -- {command} has no key for another reason than the machine it reads "
+                  f"({why or 'none said'})", file=sys.stderr)
+            findings += 1
     return findings
-
 
 def _guard_selection(root: Path, ctx: Ctx, *, tests_dir: str = _GUARD_TESTS, unmoved: str = _GUARD_UNMOVED,
                      tables: dict | None = None) -> int:
