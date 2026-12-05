@@ -2172,6 +2172,10 @@ class StatementCase:
     # The pico C library has no `std` and does not unwind, so it is built with the profile that
     # aborts (`capi-nostd`); a library with `std` takes the dev profile.
     profile: str = "dev"
+    # The configuration files (from `crates/`) that define a profile the workspace's manifest does
+    # not, as a size case's `cargo_configs`: `capi-nostd` is defined in `NOSTD_CONFIG` alone. Their
+    # `rustflags` tables do not reach the build, whose environment states its own (`build_env`).
+    cargo_configs: tuple[str, ...] = ()
     note: str = field(default="", compare=False)
 
 
@@ -2179,7 +2183,7 @@ STATEMENT_CASES: tuple[StatementCase, ...] = (
     StatementCase("statement-pico-stated", "wz-capi-pico", "libwz_capi_pico.so",
                   "os-host,link-udp,conformance-digest",
                   (("WZ_LIMIT_MAX_SUBSCRIPTIONS", "32"), ("WZ_POLICY_SN_RESOLUTION", "bits-16")),
-                  profile="capi-nostd",
+                  profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
                   note="the pico client on the cooperative engine (pico-client-coop-nostd's features "
                        "and the digest's door, which the pico preset leaves out) with a limit and "
                        "a policy stated off their defaults"),
@@ -2253,10 +2257,12 @@ def statement_target(case: StatementCase) -> pathlib.Path:
 
 
 def statement_cmd(case: StatementCase) -> list[str]:
-    """The cargo command (from `crates/`) that builds a statement case's C library."""
+    """The cargo command (from `crates/`) that builds a statement case's C library, naming the
+    configuration files that define its profile."""
+    configs = [arg for path in case.cargo_configs for arg in ("--config", str(CRATES / path))]
     return ["cargo", "build", "--profile", case.profile, "-p", artifact_package(case.package), "--quiet",
             "--no-default-features", "--features", artifact_features(case.package, case.features),
-            "--target-dir", str(statement_target(case))]
+            *configs, "--target-dir", str(statement_target(case))]
 
 
 def statement_profile_dir(case: StatementCase) -> str:
@@ -4045,6 +4051,9 @@ def cmd_selftest() -> int:
            and statement_profile_dir(pico_statement) == "capi-nostd"
            and statement_cmd(capic_statement)[2:6] == ["--profile", "dev", "-p", "wz-capi-c"]
            and statement_profile_dir(capic_statement) == "debug")
+    expect("a statement case names the file that defines its profile, and one of the dev profile none",
+           statement_cmd(pico_statement)[10:12] == ["--config", str(CRATES / NOSTD_CONFIG)]
+           and "--config" not in statement_cmd(capic_statement))
     expect("each statement case builds in a target directory of its own",
            [statement_cmd(s)[-2:] for s in STATEMENT_CASES]
            == [["--target-dir", str(STATEMENT_TARGET / s.id)] for s in STATEMENT_CASES]
