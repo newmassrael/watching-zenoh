@@ -11,6 +11,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
+use core::time::Duration;
 
 use crate::router_locks::RouterLocks;
 
@@ -25,6 +26,20 @@ pub trait RouterEngine: RouterLocks {
 
     /// Why a send handed to [`offload`](Self::offload) could not be started.
     type OffloadRefused: fmt::Display;
+
+    /// The engine's runtime services, whose mutex the node's registry of links is kept under
+    /// ([`LinkRegistry`](wz_session_core::link_admission::LinkRegistry)), as every loop of the
+    /// node asks it.
+    type Runtime: wz_runtime_core::Runtime;
+
+    /// The longest message, in bytes, a receiver of this engine stages from a chain of fragments:
+    /// the bound the node's own publications are held to before any face is sent them.
+    /// `usize::MAX` declares none.
+    const REASSEMBLY_CHAIN_CAP: usize;
+
+    /// The time since an origin fixed for the process, monotonic: what every interceptor context
+    /// of the router reads, so that a rate is measured on one clock however the chain is called.
+    fn now() -> Duration;
 
     /// A wake no one has been woken by yet.
     fn wake_new() -> Self::Wake;

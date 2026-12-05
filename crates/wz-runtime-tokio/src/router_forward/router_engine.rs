@@ -15,6 +15,13 @@ impl RouterEngine for PlainLocks {
     type Wake = tokio::sync::Notify;
     type DialQueue = DialIntentSender;
     type OffloadRefused = std::io::Error;
+    type Runtime = crate::runtime_impl::TokioRuntime;
+
+    const REASSEMBLY_CHAIN_CAP: usize = crate::reassembly::REASSEMBLY_CHAIN_CAP;
+
+    fn now() -> core::time::Duration {
+        crate::interceptor_now()
+    }
 
     fn wake_new() -> tokio::sync::Notify {
         tokio::sync::Notify::new()
@@ -104,6 +111,22 @@ mod tests {
             vec![9],
             vec![String::from("tcp/127.0.0.1:7448")]
         ));
+    }
+
+    /// The router's clock is the one the engine's other interceptor contexts read: one origin.
+    /// Turned red by a router clock with an origin of its own, which starts later.
+    #[test]
+    fn the_router_reads_the_interceptors_clock() {
+        let engine = PlainLocks::now();
+        let interceptors = crate::interceptor_now();
+        assert!(
+            engine <= interceptors,
+            "one origin: {engine:?} read before {interceptors:?}"
+        );
+        assert!(
+            interceptors - engine < Duration::from_secs(1),
+            "one origin, read a moment apart: {engine:?} and {interceptors:?}"
+        );
     }
 
     /// A send handed over runs, off the calling thread, inside a runtime and outside one. Turned

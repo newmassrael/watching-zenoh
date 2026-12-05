@@ -4529,6 +4529,7 @@ dependencies = [
  "wz-admin",
  "wz-codecs",
  "wz-routing-graph",
+ "wz-runtime-core",
  "wz-session-core",
 ]
 

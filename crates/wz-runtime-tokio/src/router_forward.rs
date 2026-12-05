@@ -3091,7 +3091,7 @@ pub struct FaceRouter<F: FaceIo, L: RouterEngine = PlainLocks, C = TablesCell<F,
     /// the other, so that a token is not retracted and declared again by the face that replaces
     /// the first.
     #[cfg(feature = "routing-accept")]
-    links: Arc<crate::link_registry::LinkRegistry>,
+    links: Arc<wz_session_core::link_admission::LinkRegistry<L::Runtime>>,
     /// The sessions this router holds, as far as closing the newest of them for capacity needs
     /// them (see [`shed`]). Behind a lock and not in [`faces`](Self#structfield.faces), so that
     /// the capacity control, a task of the control runtime, can shed while the loop is starved.
@@ -5174,7 +5174,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         // again for them; a builder runs before any link has asked it.
         #[cfg(feature = "routing-accept")]
         {
-            self.links = Arc::new(crate::link_registry::LinkRegistry::with_order(
+            self.links = Arc::new(wz_session_core::link_admission::LinkRegistry::with_order(
                 self.own_zid.as_slice(),
                 self.policy.link_tie_order(),
                 wz_session_core::link_admission::admitted_links(limits),
@@ -5549,7 +5549,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             credit: Arc::new(egress::Credit::default()),
             own_zid: self_zid,
             #[cfg(feature = "routing-accept")]
-            links: Arc::new(crate::link_registry::LinkRegistry::with_order(
+            links: Arc::new(wz_session_core::link_admission::LinkRegistry::with_order(
                 self_zid.as_slice(),
                 policy.link_tie_order(),
                 wz_session_core::link_admission::admitted_links(
@@ -5641,9 +5641,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             policy: *policy,
             limits: wz_session_core::limits::SessionLimits::BUILD,
             #[cfg(feature = "transport-fragmentation")]
-            max_reassembly_bytes: std::sync::atomic::AtomicUsize::new(
-                crate::reassembly::REASSEMBLY_CHAIN_CAP,
-            ),
+            max_reassembly_bytes: std::sync::atomic::AtomicUsize::new(L::REASSEMBLY_CHAIN_CAP),
         }
     }
 }
@@ -6434,12 +6432,8 @@ impl<
         let link = L::read_guard(&self.mcast_link);
         let facts = JudgedFacts::of_message(msg, reliable);
         let ctx = match keyexpr {
-            Some(keyexpr) => {
-                crate::interceptor::GroupContext::resolved(&link, keyexpr, crate::interceptor_now)
-            }
-            None => {
-                crate::interceptor::GroupContext::of_facts(&link, &facts, crate::interceptor_now)
-            }
+            Some(keyexpr) => crate::interceptor::GroupContext::resolved(&link, keyexpr, L::now),
+            None => crate::interceptor::GroupContext::of_facts(&link, &facts, L::now),
         };
         let verdict = chain.admit(&ctx, &facts);
         if !verdict.is_admitted() {
@@ -16303,7 +16297,7 @@ impl<F: FaceIo, L: RouterEngine> InterceptorContext for RouterFaceContext<'_, F,
     }
 
     fn now(&self) -> core::time::Duration {
-        crate::interceptor_now()
+        L::now()
     }
 }
 
