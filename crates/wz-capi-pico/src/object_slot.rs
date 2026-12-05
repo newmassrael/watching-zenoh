@@ -943,7 +943,7 @@ unsafe fn release_laid(object: *mut u8, drop_value: DropObject, layout: core::al
     test,
     not(feature = "engine-tokio"),
     feature = "peer",
-    feature = "connectivity"
+    feature = "advanced"
 ))]
 pub(crate) unsafe fn release_entity<T>(object: *mut T) {
     // SAFETY: the caller's: a live `T` in an `InSession<T>` whose lender lies `LENDER_AT` in.
@@ -960,7 +960,7 @@ pub(crate) unsafe fn release_entity<T>(object: *mut T) {
     test,
     not(feature = "engine-tokio"),
     feature = "peer",
-    feature = "connectivity"
+    feature = "advanced"
 ))]
 #[inline(never)]
 unsafe fn release_lent(object: *mut u8, drop_value: DropObject, lender_at: usize) {
@@ -1179,11 +1179,7 @@ mod tests {
     /// An object that does not fit the place its kind is laid out with, by size or by alignment, is
     /// lent none. The CONTROL is a word, which fits. Turned red by a take that hands out a place
     /// for whatever object asks.
-    #[cfg(all(
-        not(feature = "engine-tokio"),
-        feature = "peer",
-        feature = "connectivity"
-    ))]
+    #[cfg(all(not(feature = "engine-tokio"), feature = "peer", feature = "advanced"))]
     #[test]
     fn an_object_larger_or_stricter_than_its_kinds_place_is_lent_none() {
         use crate::session::{
@@ -1191,7 +1187,7 @@ mod tests {
             z_session_move,
         };
 
-        const PAST_THE_PLACE: usize = match entity_place(Kind::TransportEventsListener) {
+        const PAST_THE_PLACE: usize = match entity_place(Kind::AdvancedPublisher) {
             Some((_, laid)) => laid.size() + 1,
             None => 1,
         };
@@ -1203,17 +1199,16 @@ mod tests {
         let handle = unsafe { session_handle(z_session_loan(&session)) };
         let engine = engine_held(handle.expect("an open session has its handle")).clone();
         assert!(
-            Slot::<[u8; PAST_THE_PLACE]>::take_entity(&engine, Kind::TransportEventsListener)
-                .is_none(),
+            Slot::<[u8; PAST_THE_PLACE]>::take_entity(&engine, Kind::AdvancedPublisher).is_none(),
             "larger than the place"
         );
         assert!(
-            Slot::take_entity(&engine, Kind::TransportEventsListener)
+            Slot::take_entity(&engine, Kind::AdvancedPublisher)
                 .map(|slot| slot.fill(Strict))
                 .is_none(),
             "aligned past the place"
         );
-        let word = Slot::<u64>::take_entity(&engine, Kind::TransportEventsListener);
+        let word = Slot::<u64>::take_entity(&engine, Kind::AdvancedPublisher);
         assert!(word.is_some(), "CONTROL: a word fits");
         drop((word, engine));
         // SAFETY: the session is live and owned here, and given up by this call.
@@ -1225,11 +1220,7 @@ mod tests {
     /// untouched by it, a released object's place and an unfilled slot's go back to the session
     /// that lent them, and a kind that is no entity is lent none. Turned red by entities placed in
     /// a pool the sessions share, which a session at its limit spends for the other.
-    #[cfg(all(
-        not(feature = "engine-tokio"),
-        feature = "peer",
-        feature = "connectivity"
-    ))]
+    #[cfg(all(not(feature = "engine-tokio"), feature = "peer", feature = "advanced"))]
     #[test]
     fn a_session_lends_its_entities_places_and_spends_none_of_anothers() {
         use crate::session::{
@@ -1237,13 +1228,11 @@ mod tests {
             z_session_move,
         };
 
-        // How many transport events listener places `engine` has free: each claimed, then all
-        // given back.
+        // How many advanced publisher places `engine` has free: each claimed, then all given back.
         let free = |engine: &crate::session::EngineHold| {
-            let claimed: Vec<Slot<u64>> = core::iter::from_fn(|| {
-                Slot::<u64>::take_entity(engine, Kind::TransportEventsListener)
-            })
-            .collect();
+            let claimed: Vec<Slot<u64>> =
+                core::iter::from_fn(|| Slot::<u64>::take_entity(engine, Kind::AdvancedPublisher))
+                    .collect();
             claimed.len()
         };
         let open = || {
@@ -1256,10 +1245,7 @@ mod tests {
         let (mut one, one_engine) = open();
         let (mut other, other_engine) = open();
         let places = free(&one_engine);
-        assert!(
-            places > 0,
-            "the session's limit admits transport events listeners"
-        );
+        assert!(places > 0, "the session's limit admits advanced publishers");
         assert_eq!(
             free(&one_engine),
             places,
@@ -1269,16 +1255,16 @@ mod tests {
         let drops = core::cell::Cell::new(0);
         let held: Vec<*mut Counted<'_>> = (0..places)
             .map(|_| {
-                Slot::take_entity(&one_engine, Kind::TransportEventsListener)
+                Slot::take_entity(&one_engine, Kind::AdvancedPublisher)
                     .expect("a place for each the limit admits")
                     .fill(Counted(&drops))
             })
             .collect();
         assert!(
-            Slot::<Counted<'_>>::take_entity(&one_engine, Kind::TransportEventsListener).is_none(),
+            Slot::<Counted<'_>>::take_entity(&one_engine, Kind::AdvancedPublisher).is_none(),
             "none past the session's limit"
         );
-        let theirs = Slot::take_entity(&other_engine, Kind::TransportEventsListener)
+        let theirs = Slot::take_entity(&other_engine, Kind::AdvancedPublisher)
             .expect("another session's places are its own")
             .fill(Counted(&drops));
         assert_eq!(
@@ -1296,7 +1282,7 @@ mod tests {
         assert_eq!(free(&one_engine), places);
         assert_eq!(free(&other_engine), places);
 
-        let unfilled = Slot::<u64>::take_entity(&one_engine, Kind::TransportEventsListener)
+        let unfilled = Slot::<u64>::take_entity(&one_engine, Kind::AdvancedPublisher)
             .expect("a place given back");
         assert_eq!(free(&one_engine), places - 1);
         drop(unfilled);
@@ -1599,10 +1585,10 @@ mod tests {
             .flatten()
             .filter_map(|kind| Some(entity_place(kind)?.0))
             .collect();
-        #[cfg(feature = "connectivity")]
+        #[cfg(feature = "advanced")]
         assert!(
-            placed.contains(&EntityKind::TransportEventsListener),
-            "CONTROL: a transport events listener keeps a place"
+            placed.contains(&EntityKind::AdvancedPublisher),
+            "CONTROL: an advanced publisher keeps a place"
         );
         for kind in [
             EntityKind::Publisher,
@@ -1684,12 +1670,12 @@ mod tests {
             .flatten()
             .filter_map(|kind| Some((kind, entity_place(kind)?.0)))
             .collect();
-        #[cfg(feature = "connectivity")]
+        #[cfg(feature = "advanced")]
         assert!(
             built
                 .iter()
-                .any(|(kind, _)| *kind == Kind::TransportEventsListener),
-            "CONTROL: a build with transport events listeners has their places"
+                .any(|(kind, _)| *kind == Kind::AdvancedPublisher),
+            "CONTROL: a build with advanced publishers has their places"
         );
         for (kind, entity) in &built {
             assert!(
@@ -1741,11 +1727,7 @@ mod tests {
     /// where the take wrote it, and a filled one goes back at its release: the path a declaration
     /// the engine refuses takes. Turned red by an unfilled lent slot given back as a pool's place,
     /// or by a fill or a release that does not find the lender the take wrote.
-    #[cfg(all(
-        not(feature = "engine-tokio"),
-        feature = "peer",
-        feature = "connectivity"
-    ))]
+    #[cfg(all(not(feature = "engine-tokio"), feature = "peer", feature = "advanced"))]
     #[test]
     fn a_refused_fill_gives_the_lent_place_back_to_its_session() {
         use crate::session::{
@@ -1753,13 +1735,11 @@ mod tests {
             z_session_move,
         };
 
-        // How many transport events listener places `engine` has free: each claimed, then all
-        // given back.
+        // How many advanced publisher places `engine` has free: each claimed, then all given back.
         let free = |engine: &crate::session::EngineHold| {
-            let claimed: Vec<Slot<u64>> = core::iter::from_fn(|| {
-                Slot::<u64>::take_entity(engine, Kind::TransportEventsListener)
-            })
-            .collect();
+            let claimed: Vec<Slot<u64>> =
+                core::iter::from_fn(|| Slot::<u64>::take_entity(engine, Kind::AdvancedPublisher))
+                    .collect();
             claimed.len()
         };
         let mut session = listening_on_loopback();
@@ -1767,13 +1747,9 @@ mod tests {
         let handle = unsafe { session_handle(z_session_loan(&session)) };
         let engine = engine_held(handle.expect("an open session has its handle")).clone();
         let places = free(&engine);
-        assert!(
-            places > 0,
-            "the session's limit admits transport events listeners"
-        );
+        assert!(places > 0, "the session's limit admits advanced publishers");
 
-        let slot =
-            Slot::<u64>::take_entity(&engine, Kind::TransportEventsListener).expect("a place");
+        let slot = Slot::<u64>::take_entity(&engine, Kind::AdvancedPublisher).expect("a place");
         assert_eq!(free(&engine), places - 1, "the slot holds its place");
         // SAFETY: the refused write writes nothing.
         let refused = unsafe { slot.try_fill_in_place(|_| Err::<(), i32>(7)) };
@@ -1781,7 +1757,7 @@ mod tests {
         assert_eq!(free(&engine), places, "a refused fill gives the place back");
 
         let drops = core::cell::Cell::new(0);
-        let object = Slot::take_entity(&engine, Kind::TransportEventsListener)
+        let object = Slot::take_entity(&engine, Kind::AdvancedPublisher)
             .expect("a place")
             .fill(Counted(&drops));
         assert_eq!(free(&engine), places - 1, "a filled place stays lent");
