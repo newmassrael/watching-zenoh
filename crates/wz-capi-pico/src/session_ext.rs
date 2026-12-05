@@ -395,7 +395,7 @@ impl NodeClockHold {
 
 /// The place the session's arena lays out for the one value of this ABI's its engine keeps for its
 /// life: its connectivity hub ([`Connectivity::keep_in`]), which the session's handle, each
-/// listener's place and the engine's watch of its faces reach through the engine.
+/// listener's handle and the engine's watch of its faces reach through the engine.
 #[cfg(all(feature = "connectivity", not(feature = "engine-tokio")))]
 pub(crate) const fn held_hub(
     held: wz_capi_coop::arena::HeldPlaces,

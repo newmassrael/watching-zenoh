@@ -9,9 +9,9 @@
 //! door with no out-parameter (`@ return z_declare_subscriber(zs, NULL, keyexpr, callback, options);`).
 //! Here the moves every such door makes are one body, [`declare`], and a door is a
 //! [`DeclareRow`]: whether a closure is moved in, the bytes of the owned block, the kind's
-//! declaration, and for a background door the release of its place. A kind that keeps a place
-//! has one function, which takes the door's five values as they came (in registers, with no record
-//! of them written for it) and keeps what differs from kind to kind. A kind whose handle is its row
+//! declaration, and whether it is a background door. A kind that writes its own handle has one
+//! function, which takes the door's values as they came (in registers, with no record of them
+//! written for it) and keeps what differs from kind to kind. A kind whose handle is its row
 //! of the session's tables is data ([`EntityFacts`]), every such kind declared by one body
 //! ([`declare_by`]) from its facts.
 
@@ -27,19 +27,6 @@ use crate::keyexpr::DeclaredKeyexpr;
 use crate::refusal::Door;
 use crate::result::{ZResult, Z_ERR_GENERIC, Z_ERR_NULL, Z_OK};
 use crate::session::{z_loaned_session_t, EngineHold};
-
-/// A kind's declaration: what the door was handed moved in and consumed on every path, the session
-/// and the key read and judged, the kind's place taken and filled, the entity declared. Answers
-/// the place, declared, or the code of the refusal, with nothing left held. Its last value says
-/// whether the door keeps no handle.
-#[cfg(any(feature = "connectivity", test))]
-pub(crate) type DeclareKind = unsafe fn(
-    *const z_loaned_session_t,
-    *const z_loaned_keyexpr_t,
-    *mut c_void,
-    *const c_void,
-    bool,
-) -> Result<*mut c_void, ZResult>;
 
 /// Whether an entity's retraction names its own key beside its id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,14 +95,12 @@ impl EntityFacts {
 
 /// How a kind's declaration hands the door what its owned block holds.
 pub(crate) enum Declare {
-    /// A place of the session's arena, written as the block's handle; for a background door let
-    /// go of by the release the row names once declared.
-    #[cfg(any(feature = "connectivity", test))]
-    Place(DeclareKind, Option<unsafe fn(*mut c_void)>),
     /// A handle of the kind's own, which the kind writes whole into the owned block once declared
     /// (a publisher's and a querier's: their session's engine and their write filter, the key's
     /// loan and the id written in the filter's row by the one body of both,
-    /// `write_filter::declare_filtered`; [`DeclareInto`]). Not for a background door, which is handed no block.
+    /// `write_filter::declare_filtered`; a transport or a link events listener's: its session's
+    /// engine and its id on the session's hub; [`DeclareInto`]). A background door hands its kind
+    /// no block, and the kind keeps what it declared until its session's end.
     Written(DeclareInto),
     /// An entity whose handle is its row, declared from its facts; the handle, its session's
     /// engine and its row ([`crate::entity_handle::EntityHandle`]), is written whole as the
@@ -124,13 +109,16 @@ pub(crate) enum Declare {
 }
 
 /// A kind's declaration that writes its own handle: the session and the key the door was handed,
-/// the options read where they lie (null for pico's defaults), the block it writes the handle
-/// into, which it leaves as it found it when it refuses, and the set of links its door admitted
-/// (none from an upstream door), or the code that admission answered, which the kind refuses with
-/// once it has let go of what the options moved in.
+/// the closure it moved in (null for a kind that takes none), the options read where they lie
+/// (null for pico's defaults), the block it writes the handle into (null for a background door),
+/// which it leaves as it found it when it refuses, and the set of links its door admitted (none
+/// from an upstream door), or the code that admission answered, which the kind refuses with once
+/// it has let go of what the options moved in. A listener's kind is declared through no door that
+/// states a set.
 pub(crate) type DeclareInto = unsafe fn(
     *const z_loaned_session_t,
     *const z_loaned_keyexpr_t,
+    *mut c_void,
     *const c_void,
     *mut c_void,
     DoorLinks,
@@ -152,9 +140,8 @@ pub(crate) struct DeclareRow {
 /// The body of every door that declares an entity. An owned door with a null out-parameter, and a
 /// door that moves a closure in with none, are refused before anything is taken, the closure still
 /// the caller's; then the owned block is nulled, as pico nulls it before it declares
-/// (`querier->_val = _z_querier_null();`); then the row's kind declares, and the place it answers
-/// is written into the owned block as its handle, or let go of by a background door. A refused
-/// declaration leaves the block null.
+/// (`querier->_val = _z_querier_null();`); then the row's kind declares and writes its handle into
+/// the owned block, none for a background door. A refused declaration leaves the block null.
 ///
 /// Out of line in a build that declares many kinds (a query, a queryable or a liveliness plane
 /// adds four to eight rows), where one body serves every door. A build of the subscriber and the
@@ -193,8 +180,7 @@ pub(crate) unsafe fn declare(
 /// [`declare`] of a door that states a set of links, the entity limited to the set its options'
 /// `links` admitted (`links`), or refused with the code that admission answered: what the call
 /// moved in let go of by the row's kind and the owned block left null, as on every refusal. Every
-/// door that declares on a set comes here, whatever its kind writes as its handle; a kind whose
-/// handle is a place of the session's arena declares nothing on a set.
+/// door that declares on a set comes here, whatever its kind writes as its handle.
 ///
 /// # Safety
 /// As [`declare`]'s.
@@ -239,28 +225,10 @@ unsafe fn declare_with(
         unsafe { core::ptr::write_bytes(out.cast::<u8>(), 0, usize::from(row.out_bytes)) };
     }
     match row.declare {
-        #[cfg(any(feature = "connectivity", test))]
-        Declare::Place(kind, let_go) => {
-            if links != DoorLinks::NONE {
-                return Z_ERR_GENERIC;
-            }
-            // SAFETY: the caller's, which the row's kind relies on.
-            let state = match unsafe { kind(zs, keyexpr, callback, options, row.background) } {
-                Ok(state) => state,
-                Err(code) => return code,
-            };
-            match let_go.filter(|_| row.background) {
-                // SAFETY: the place the kind answered, declared, which its owner lets go of once,
-                // here.
-                Some(let_go) => unsafe { let_go(state) },
-                // SAFETY: the caller's: `out` is a writable block whose first word is the handle.
-                None => unsafe { out.cast::<*mut c_void>().write(state) },
-            }
-        }
         Declare::Written(kind) => {
             // SAFETY: the caller's, which the row's kind relies on: `out` is a writable block of
-            // the kind's.
-            if let Err(code) = unsafe { kind(zs, keyexpr, options, out, links) } {
+            // the kind's, or null for a background door.
+            if let Err(code) = unsafe { kind(zs, keyexpr, callback, options, out, links) } {
                 return code;
             }
         }
@@ -413,7 +381,7 @@ mod tests {
     use super::*;
     use core::cell::Cell;
 
-    /// The place a kind answers, which the tests never read through.
+    /// The handle a kind writes, which the tests never read through.
     const PLACE: usize = 0x5150;
 
     // Each counter is the calling thread's own: the tests run at once, each on its own thread, and
@@ -422,32 +390,33 @@ mod tests {
     std::thread_local! {
         static ASKED: Cell<usize> = const { Cell::new(0) };
         static BACKGROUND: Cell<usize> = const { Cell::new(0) };
-        static LET_GO: Cell<usize> = const { Cell::new(0) };
         /// What the set a kind that writes its own handle was handed read: every link, the mask
         /// of a set, or none for a refused admission.
         static HANDED: Cell<usize> = const { Cell::new(1) };
         static CLOSURE_DROPS: Cell<usize> = const { Cell::new(0) };
     }
 
-    /// A kind that counts it was asked, notes whether the door keeps no handle, and answers
-    /// `PLACE`, or refuses for a null session.
-    unsafe fn placing_kind(
+    /// A kind that takes a closure and writes its own handle: counts it was asked, notes whether
+    /// its door keeps no handle (it is handed no block), refuses a null session, and writes
+    /// `PLACE` as its handle into the block it was handed, if any.
+    unsafe fn owning_kind(
         zs: *const z_loaned_session_t,
         _keyexpr: *const z_loaned_keyexpr_t,
         _callback: *mut c_void,
         _options: *const c_void,
-        background: bool,
-    ) -> Result<*mut c_void, ZResult> {
+        out: *mut c_void,
+        _links: DoorLinks,
+    ) -> Result<(), ZResult> {
         ASKED.set(ASKED.get() + 1);
-        BACKGROUND.set(usize::from(background));
+        BACKGROUND.set(usize::from(out.is_null()));
         if zs.is_null() {
             return Err(crate::result::Z_ERR_GENERIC);
         }
-        Ok(PLACE as *mut c_void)
-    }
-
-    unsafe fn record_let_go(state: *mut c_void) {
-        LET_GO.set(state as usize);
+        if !out.is_null() {
+            // SAFETY: the caller's: `out` is a writable block of at least a word.
+            unsafe { out.cast::<usize>().write(PLACE) };
+        }
+        Ok(())
     }
 
     /// A stand-in for a live session: the kinds of these tests read only whether it is null.
@@ -456,7 +425,7 @@ mod tests {
     const OWNED: DeclareRow = DeclareRow {
         takes_closure: true,
         out_bytes: out_bytes::<[usize; 3]>(),
-        declare: Declare::Place(placing_kind, None),
+        declare: Declare::Written(owning_kind),
         background: false,
     };
 
@@ -465,6 +434,7 @@ mod tests {
     unsafe fn writing_kind(
         _zs: *const z_loaned_session_t,
         _keyexpr: *const z_loaned_keyexpr_t,
+        _callback: *mut c_void,
         _options: *const c_void,
         out: *mut c_void,
         links: DoorLinks,
@@ -491,9 +461,8 @@ mod tests {
 
     /// A kind that writes its own handle is handed no set by its upstream door and, by a door on a
     /// set, the set that door admitted, or the code its admission answered, which it refuses
-    /// with, its block left null; a kind whose handle is a place declares nothing on a set. Turned
-    /// red by a body on a set that hands its kind no set, that writes over a refused block, or
-    /// that asks a kind of places to declare on a set.
+    /// with, its block left null. Turned red by a body on a set that hands its kind no set, or
+    /// that writes over a refused block.
     #[test]
     fn a_kind_that_writes_its_handle_is_handed_its_doors_set() {
         let mut out = [0xAAusize; 3];
@@ -539,11 +508,6 @@ mod tests {
                 (off, [0, 0, 0xAA, 0xAA])
             );
             assert_eq!(HANDED.get(), 0, "the refusal handed on");
-            assert_eq!(
-                on(&OWNED, set),
-                (crate::result::Z_ERR_GENERIC, [0, 0, 0, 0xAA]),
-                "a kind of places declares nothing on a set"
-            );
         }
     }
 
@@ -582,8 +546,8 @@ mod tests {
         );
     }
 
-    /// An owned door nulls its block, then writes the place its kind answered as the handle; a
-    /// kind's refusal leaves the block null. Turned red by a body that writes the handle without
+    /// An owned door nulls its block, then its kind writes its handle there; a kind's refusal
+    /// leaves the block null. Turned red by a body that writes the handle without
     /// nulling the block (the `0xAA` words stay), writes past it, or leaves a refused block as it
     /// was.
     #[test]
@@ -628,18 +592,18 @@ mod tests {
         );
     }
 
-    /// A background door tells its kind it keeps no handle, lets go of the place the kind
-    /// answered, and writes no handle. Turned red by a body that writes the handle for a background
-    /// row (it writes through null) or skips the release (the recorded place stays 0).
+    /// A background door asks its kind with no block, which tells it the door keeps no handle,
+    /// and writes none itself. Turned red by a body that nulls a block for a background row (it
+    /// writes through null), or that asks no kind.
     #[test]
-    fn a_background_declaration_lets_its_place_go() {
+    fn a_background_declaration_hands_its_kind_no_block() {
         let row = DeclareRow {
             takes_closure: false,
             out_bytes: out_bytes::<[usize; 4]>(),
-            declare: Declare::Place(placing_kind, Some(record_let_go)),
+            declare: Declare::Written(owning_kind),
             background: true,
         };
-        LET_GO.set(0);
+        let asked = ASKED.get();
         // SAFETY: no out-parameter; the kind reads no pointer.
         let rc = unsafe {
             declare(
@@ -652,8 +616,8 @@ mod tests {
             )
         };
         assert_eq!(rc, Z_OK);
-        assert_eq!(BACKGROUND.get(), 1);
-        assert_eq!(LET_GO.get(), PLACE);
+        assert_eq!(ASKED.get(), asked + 1, "the kind is asked");
+        assert_eq!(BACKGROUND.get(), 1, "with no block");
     }
 
     /// An order no test reaches: a door whose session refuses asks for none.
