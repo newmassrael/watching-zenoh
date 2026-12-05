@@ -74,7 +74,7 @@ pub(crate) unsafe fn part_sets(
 ) -> [Option<LinkRestriction>; 3] {
     let entity = |row: Option<EntityRow>| {
         row.and_then(|row| {
-            wz_capi_port::SessionEngine::entity_link_set(EngineHold::as_ref(engine), row)
+            wz_capi_port::SessionApi::entity_link_set(EngineHold::as_ref(engine), row)
         })
     };
     // SAFETY: the caller's: the kept part lies in the place, read through a shared borrow.
@@ -613,10 +613,9 @@ unsafe fn answer_cache_with<F: wz_ext_pubsub::advanced_cache::TimeFilter>(
     };
     let now = wz_node_time::timestamp_source::wall_clock_ntp64();
     if let Some(lent) = lent {
-        let _ =
-            wz_capi_port::SessionEngine::answer_query(&**engine, row, view.keyexpr, &mut |out| {
-                lent.answer(view, &mut *out, now, filter);
-            });
+        let _ = wz_capi_port::SessionApi::answer_query(&**engine, row, view.keyexpr, &mut |out| {
+            lent.answer(view, &mut *out, now, filter);
+        });
         return;
     }
     let Some(cache) = cache else {
@@ -625,7 +624,7 @@ unsafe fn answer_cache_with<F: wz_ext_pubsub::advanced_cache::TimeFilter>(
     let Some(ring) = wz_capi_port::SessionEngine::cache_bytes(&**engine) else {
         return;
     };
-    let _ = wz_capi_port::SessionEngine::answer_query(&**engine, row, view.keyexpr, &mut |out| {
+    let _ = wz_capi_port::SessionApi::answer_query(&**engine, row, view.keyexpr, &mut |out| {
         ring.with_cache_bytes(&mut |span| cache.answer(span, view, &mut *out, now, filter));
     });
 }

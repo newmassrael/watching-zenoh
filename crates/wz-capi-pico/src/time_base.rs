@@ -310,61 +310,17 @@ pub(crate) unsafe fn now_ms32_into(
 }
 
 /// The clock a session of the cooperative engine runs on: the host's, or the time base the
-/// program supplies. Every timer of the engine reads it (its runtime's timer queue, its sessions'
-/// deadlines, its own handshake, redial and get deadlines).
-///
-/// A copy, holding no time base: every generic body of the engine copies and drops its clock,
-/// and a hold's count and its last drop would be linked into each of them. A session on a time
-/// base holds it through the room its word is watched from ([`clock_moves`]), which its engine
-/// keeps for as long as it runs; the clock reads past every deadline once no hold remains.
-#[derive(Clone, Copy)]
-pub(crate) enum SessionClock {
-    Host(crate::coop_host::Clock),
-    Program(wz_node_time::time_base::TimeBaseRef),
-}
-
-impl wz_capi_coop::ClockSource for SessionClock {
-    // One body for every read: inlined, the match is linked into each timer of the engine.
-    #[inline(never)]
-    fn now_us(&self) -> u64 {
-        match self {
-            Self::Host(clock) => wz_capi_coop::ClockSource::now_us(clock),
-            Self::Program(time_base) => time_base.now_ns() / 1_000,
-        }
-    }
-}
+/// program supplies (`wz_capi_coop::time_base`, which every C ABI over the engine shares).
+pub(crate) type SessionClock = wz_capi_coop::time_base::TimeBaseClock<crate::coop_host::Clock>;
 
 /// The clock of a cooperative session the config gave `time_base`, or the host's when it gave
-/// none. It reads the time base while a hold of it remains ([`SessionClock`]).
+/// none.
 pub(crate) fn session_clock(time_base: Option<&TimeBaseHold>) -> SessionClock {
-    match time_base {
-        Some(time_base) => SessionClock::Program(time_base.time()),
-        None => SessionClock::Host(crate::coop_host::clock()),
-    }
+    SessionClock::of(time_base, crate::coop_host::clock())
 }
 
-/// The program's word, as the cooperative engine's reads wait on it: the room the session set
-/// aside in its time base when it opened, and the one watch of it that wakes the wake the session's
-/// reads wait on beside their links.
-struct TimeBaseMoves {
-    watch: wz_platform::sync::Lock<Option<wz_node_time::time_base::MoveWatch>>,
-    /// The slot of the watch, and the session's hold of its time base, which its clock reads.
-    room: wz_node_time::time_base::TimeBaseRoom,
-}
-
-impl wz_capi_coop::ClockMoves for TimeBaseMoves {
-    fn watch(&self, waker: core::task::Waker) {
-        // The watch this takes the place of goes first, so the room's one slot is free for this
-        // one, and after the lock: its drop takes the time base's.
-        let earlier = self.watch.with(Option::take);
-        drop(earlier);
-        // A watch the room has no slot for is counted by the time base; the session's reads then
-        // end at their bound and read the clock again, as on a clock that moves by itself.
-        let watch = self.room.watch(waker).ok();
-        let displaced = self.watch.with(|held| core::mem::replace(held, watch));
-        drop(displaced);
-    }
-}
+/// What tells a read of a cooperative session on a time base that its clock moved on.
+pub(crate) use wz_capi_coop::time_base::clock_moves;
 
 /// The sleep of its time base that the opens of a cooperative session over the program's
 /// transport wait on: one wait, in the slot the session set aside in the time base when it opened,
@@ -429,30 +385,6 @@ pub(crate) fn open_bound(
         time: time_base.time(),
     });
     Ok(Some(bound))
-}
-
-/// What tells a read of a cooperative session on `time_base` that its clock moved on: the
-/// program's word, for a session on a time base; none for one on the host's clock, which moves by
-/// itself. The room the word is watched from is the session's hold of its time base.
-///
-/// The one watch the open makes of it (`wz_capi_coop::ClockMoves::watch`) is set aside in the
-/// time base here, at the open, so no word of the program's after it takes memory; `NoMemory` when
-/// the heap refuses that room, which refuses the open.
-pub(crate) fn clock_moves(
-    time_base: Option<&TimeBaseHold>,
-) -> Result<
-    Option<alloc::sync::Arc<dyn wz_capi_coop::ClockMoves>>,
-    wz_node_time::time_base::RoomRefused,
-> {
-    let Some(time_base) = time_base else {
-        return Ok(None);
-    };
-    let moves: alloc::sync::Arc<dyn wz_capi_coop::ClockMoves> =
-        alloc::sync::Arc::new(TimeBaseMoves {
-            watch: wz_platform::sync::Lock::new(None),
-            room: time_base.reserve(0, 1)?,
-        });
-    Ok(Some(moves))
 }
 
 #[cfg(test)]
@@ -729,79 +661,6 @@ mod tests {
         }
     }
 
-    /// The cooperative engine's clock reads the program's time, in microseconds, with a time base,
-    /// and the host's without one.
-    #[test]
-    fn the_cooperative_sessions_clock_is_the_programs_when_it_has_a_time_base() {
-        use wz_capi_coop::ClockSource;
-        let program = Program::default();
-        program.now_ns.store(7_000_000, Ordering::SeqCst);
-        let context = &program as *const Program as *mut c_void;
-        // SAFETY: `program` outlives the clock and every hold of its time base.
-        let time_base = unsafe { wz_node_time::time_base::over_calls(context, read, None) };
-        let clock = session_clock(Some(&time_base));
-        assert_eq!(clock.now_us(), 7_000);
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        assert_eq!(clock.now_us(), 7_000, "the wall clock moved it");
-        assert!(
-            matches!(clock_moves(Some(&time_base)), Ok(Some(_))),
-            "a session on a time base waits for the program's word"
-        );
-
-        let host = session_clock(None);
-        assert!(
-            matches!(clock_moves(None), Ok(None)),
-            "the host's clock moves by itself"
-        );
-        let before = host.now_us();
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        assert!(
-            host.now_us() >= before + 20_000,
-            "CONTROL: without a time base the host's clock runs"
-        );
-    }
-
-    /// A cooperative session's clock holds no time base: the room its word is watched from is the
-    /// session's hold of it, so the clock reads the program's time after every other hold is gone,
-    /// and past every deadline once that room goes too, when the program's drop runs. CONTROL: the
-    /// clock reads the program's time while the program's own hold stands. Turned red by a word
-    /// whose room holds no time base, or a clock that holds one itself.
-    #[test]
-    fn the_word_of_a_session_on_a_time_base_is_its_hold_of_it() {
-        use wz_capi_coop::ClockSource;
-        let program = Program::default();
-        program.now_ns.store(3_000_000, Ordering::SeqCst);
-        let context = &program as *const Program as *mut c_void;
-        // SAFETY: `program` outlives the clock and every hold of its time base.
-        let time_base =
-            unsafe { wz_node_time::time_base::over_calls(context, read, Some(dropped)) };
-        let clock = session_clock(Some(&time_base));
-        let moves = clock_moves(Some(&time_base))
-            .expect("the heap gives the room of the word")
-            .expect("a session on a time base has the program's word");
-        assert_eq!(clock.now_us(), 3_000, "CONTROL: the program's hold stands");
-
-        drop(time_base);
-        assert_eq!(
-            clock.now_us(),
-            3_000,
-            "the session's word holds its time base"
-        );
-        assert_eq!(program.drops.load(Ordering::SeqCst), 0);
-
-        drop(moves);
-        assert_eq!(
-            program.drops.load(Ordering::SeqCst),
-            1,
-            "the word's room was the last hold"
-        );
-        assert_eq!(
-            clock.now_us(),
-            u64::MAX / 1_000,
-            "a clock no hold keeps reads past every deadline"
-        );
-    }
-
     /// The opens of a cooperative session on a time base wait on the one sleep its open set aside:
     /// armed, armed again in place of an earlier, waited out and let go of again and again, as a
     /// session that dials again does, it takes no memory and is never refused a slot. CONTROL: a
@@ -880,51 +739,5 @@ mod tests {
             assert!(core::future::Future::poll(sleep.as_mut(), &mut cx).is_pending());
         });
         assert!(boxed > 0, "CONTROL: a sleep made for an open takes memory");
-    }
-
-    /// The word of a cooperative session on a time base wakes the one waker its engine watches
-    /// with, at each word; a later watch takes the place of an earlier, which is woken no more, in
-    /// the one slot the session set aside. CONTROL: before the word no waker is woken. Turned red
-    /// by a word that wakes no watch, two watches kept for one session, or a later watch made
-    /// before the earlier is let go, which the room refuses.
-    #[test]
-    fn the_word_wakes_the_one_watch_a_session_on_a_time_base_keeps() {
-        struct Counts(AtomicUsize);
-        impl std::task::Wake for Counts {
-            fn wake(self: std::sync::Arc<Self>) {
-                self.0.fetch_add(1, Ordering::SeqCst);
-            }
-        }
-        let counted = || {
-            let counts = std::sync::Arc::new(Counts(AtomicUsize::new(0)));
-            (counts.clone(), core::task::Waker::from(counts))
-        };
-        let program = Program::default();
-        let context = &program as *const Program as *mut c_void;
-        // SAFETY: `program` outlives the clock and every hold of its time base.
-        let time_base = unsafe { wz_node_time::time_base::over_calls(context, read, None) };
-        let moves = clock_moves(Some(&time_base))
-            .expect("the heap gives the room of the word")
-            .expect("a session on a time base has the program's word");
-        let (first, first_waker) = counted();
-        moves.watch(first_waker);
-        assert_eq!(first.0.load(Ordering::SeqCst), 0, "CONTROL: no word yet");
-        time_base.advanced();
-        assert_eq!(first.0.load(Ordering::SeqCst), 1, "the word woke the watch");
-
-        let (second, second_waker) = counted();
-        moves.watch(second_waker);
-        time_base.advanced();
-        assert_eq!(
-            first.0.load(Ordering::SeqCst),
-            1,
-            "the watch taken the place of was woken"
-        );
-        assert_eq!(second.0.load(Ordering::SeqCst), 1);
-        assert_eq!(
-            time_base.refused(),
-            0,
-            "the later watch took the slot the earlier gave back"
-        );
     }
 }

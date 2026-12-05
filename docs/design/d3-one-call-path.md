@@ -1083,3 +1083,58 @@ What section 6 lists for D3-6, against the lane's tree after D3-6d:
 `wz_capi_port::face_rows::` is not in `REMOVED`: a row there names the case whose reading of the
 body the step counted, and this lane holds no reading of a case that linked one (the pico library
 watches its faces by rows, through its hub, and never by snapshots).
+
+### 11.11 The blocks re-read on main `0efe6839fb`, and D3-8's form against that tree
+
+| step | on main `0efe6839fb` | verdict |
+|---|---|---|
+| D3-2 | D3-2.1 in: one begin and one release of an entity's row (`crates/wz-session-core/src/session_tables.rs` @ `pub fn begin_entity(`), and none of the per-kind begins or releases left in the source; D3-2.3 in (`15af2857ef`): `undeclare_row`, `release_entity` and `release_drained_row` take one arm each; D3-2.2 refused by its reading (the coordinator, 2026-12-06: +157 B nostd, +65 B pdef); the one declare of 6.1 has no code | done by 11.6's acceptance: each step landed or was refused by its reading |
+| D3-3 | D3-3a and D3-3b in: the engine typed by the ABI's set (`CoopEngine<L, C, Abi: EngineCallbacks>`), the pico set `wz_capi_pico::callbacks::PicoCallbacks`, the port's sinks forbidden in both pico cases (`1b5b080cd6`) | done |
+| D3-5 | closed by the coordinator: a kept reply stays a copy (11.9) | done |
+| D3-6 | D3-6a to D3-6d in (11.10); `face_record` stays until D3-9 | done |
+| D3-8 | D3-2 to D3-6 in or closed | unblocked |
+
+**What the tree fixes of D3-8's form.**
+
+- Four types implement `SessionEngine` and its supertraits `KeyHolds` and `Tickers`: the
+  cooperative engine, `wz-capi-core`'s `SharedSession` and `RouterState`, and the advanced
+  host's test `Script`. Three implement `SessionDrive`.
+- The pico doors reach the cooperative engine as its own type
+  (`crates/wz-capi-pico/src/session.rs` @ `pub(crate) type Engine = wz_capi_coop::CoopEngine<`),
+  each call resolved when the build is made, and the tokio engine as `PortEngine`, an object of
+  `SessionEngine` (`crates/wz-capi-port/src/lib.rs` @ `pub type PortEngine = dyn SessionEngine<`).
+- The zenoh-c ABI's doors on the cooperative engine (T3 of `tokio-engine-exit.md`) and the advanced
+  host (U1 P2) reach it through the same traits.
+
+**The form.** `SessionApi` is made a supertrait of `SessionEngine` (`SessionEngine: SessionApi`),
+so `PortEngine` reaches its methods through the object as it reaches them now, and the pico build
+reaches the cooperative engine's statically. One family of doors moves in one commit:
+
+1. its methods leave `SessionEngine` (or `KeyHolds`, `Tickers`, `SessionDrive`) for `SessionApi`,
+   their signatures in L3's types;
+2. the cooperative engine implements each by an `#[inline(always)]` forward to its inherent method
+   of the same name, which does the L3 work with nothing read back;
+3. the tokio engines' impls take L3's types at their seam: the conversion the cooperative engine
+   made moves to them as a signature's adaptation, and no body is ported to them (A8 of
+   `tokio-engine-exit.md`);
+4. the doors of every ABI that call the family (pico, zenoh-c, the advanced host) call
+   `SessionApi`'s method.
+
+When `SessionEngine`, `KeyHolds`, `Tickers` and `SessionDrive` hold no method they go, and
+`SessionApi` is the one trait of 4.2. It holds signatures alone, so criterion 9's line-table check
+reads no byte of it in either image; P5 (D3-9) then leaves it one implementor.
+
+| step | family | the traits' methods it moves |
+|---|---|---|
+| D3-8a | keys | `KeyHolds`, `acquire_keyexpr`, `acquire_keyexpr_on`, `admit_declared`, the key loans (`key_of_loan`, `entity_key_loan`, `filter_key_loan`, `entity_key`, `longest_key`, `key_arena`) |
+| D3-8b | entities | `declare_entity_on_wire`, `declare_entity_on_link_set`, `undeclare_entity`, `redeclare`, `redeclare_entity`, `entity_id_of`, `next_entity_id` |
+| D3-8c | write filters and matching | `declare_write_filter` and its kin, `declare_matching_listener` and its kin |
+| D3-8d | puts and gets | `publish_on_wire_all`, `publish_filtered`, `put_plain_filtered`, `batch_all`, `get`, `get_through_filter`, `get_on_link_set`, `cancel_gets_of` |
+| D3-8e | queries, columns, tickers | `answer_query`, `keep_query`, `release_query`, `attach_column`, `walk_column`, `Tickers` |
+| D3-8f | faces, peers and the session's facts | `next_peer`, `next_group_member`, the face snapshots and watches, `session_zid`, `now_ms`, the places |
+| D3-8g | the drive | `SessionDrive` |
+
+Each step is read on both cases by 7.1 and does not land where either image rises. The cooperative
+engine's type stays the type `SessionApi` is implemented by: whether `Core` and `CoreLock` become
+one (U1 S3b) and whether the engine's face record's `replay` and `facts` become columns of the core's
+face place are read again at D3-8g against its tree (`u1-one-session-core.md` 5.13).

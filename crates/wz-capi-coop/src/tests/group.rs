@@ -1352,12 +1352,12 @@ fn a_session_that_joins_a_group_holds_a_transport() {
     let network = Arc::new(Network::default());
     let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
     assert!(
-        SessionEngine::has_transport(&*member),
+        wz_capi_port::SessionApi::has_transport(&*member),
         "its group is its transport"
     );
     SessionDrive::close(&*member);
     assert!(
-        !SessionEngine::has_transport(&*member),
+        !wz_capi_port::SessionApi::has_transport(&*member),
         "CONTROL: a closed session holds none"
     );
 }
@@ -1662,7 +1662,7 @@ mod asked {
     use std::sync::{Arc, Mutex};
 
     use wz_capi_port::{
-        QueryRow, QueryableSink, Refusal, ReplyCallback, SessionDrive, SessionEngine, WireKey,
+        QueryRow, QueryableSink, Refusal, ReplyCallback, SessionApi, SessionDrive, WireKey,
     };
     use wz_session_core::locality::Locality;
     use wz_session_core::query_options::QueryOptions;
@@ -2398,7 +2398,7 @@ mod watched {
 mod alive {
     use std::sync::{Arc, Mutex};
 
-    use wz_capi_port::{EntityRow, LivelinessSink, SessionDrive, SessionEngine, WireKey};
+    use wz_capi_port::{EntityRow, LivelinessSink, SessionDrive, WireKey};
     use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 
     use super::{
@@ -4110,7 +4110,7 @@ mod woken {
         let base = stack.sent.lock().unwrap().len();
         let takes = member.takes.core.load(SeqCst);
         assert!(
-            SessionEngine::has_transport(&*member),
+            wz_capi_port::SessionApi::has_transport(&*member),
             "its group is its transport"
         );
         assert_eq!(
@@ -4138,7 +4138,7 @@ mod woken {
         );
         SessionDrive::close(&*member);
         assert!(
-            !SessionEngine::has_transport(&*member),
+            !wz_capi_port::SessionApi::has_transport(&*member),
             "a closed session holds none"
         );
     }
@@ -5114,7 +5114,7 @@ mod in_place {
 mod member_keyexprs {
     use std::sync::Arc;
 
-    use wz_capi_port::{FilterPlane, SessionDrive, SessionEngine, WireKey};
+    use wz_capi_port::{FilterPlane, SessionDrive, WireKey};
     use wz_session_core::declare_build::{build_declare_kexpr, build_declare_subscriber};
     use wz_session_core::frame_encode::{encode_frame_with_declare, encode_frame_with_push};
     use wz_session_core::handshake_encode::encode_multicast_close_into_slice;
@@ -5253,7 +5253,7 @@ mod member_keyexprs {
 mod link_slots {
     use std::sync::{Arc, Mutex};
 
-    use wz_capi_port::{SessionDrive, SessionEngine, SubscriberSink, WireKey};
+    use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
     use wz_runtime_posix::{PosixClock, PosixEntropy};
     use wz_session_core::app_link_table::{
         AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
@@ -5438,7 +5438,7 @@ mod gap_return {
     use std::time::Duration;
 
     use wz_capi_port::group::GroupDeclarations;
-    use wz_capi_port::{FilterPlane, PeerLists, SessionDrive, SessionEngine, WireKey};
+    use wz_capi_port::{FilterPlane, PeerLists, SessionDrive, WireKey};
     use wz_session_core::frame_encode::encode_frame_with_push;
     use wz_session_core::handshake_encode::encode_multicast_close_into_slice;
     use wz_session_core::policy::{ReliableGapReconnect, SessionPolicy, WriteFilterScope};

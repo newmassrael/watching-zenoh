@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //! The subscribers whose callbacks share one machine, held as a column of the subscriber's row
-//! (`SessionEngine::attach_column`): an advanced subscriber's ordering of its sources. Every entry
+//! (`wz_capi_port::SessionApi::attach_column`): an advanced subscriber's ordering of its sources. Every entry
 //! of the machine is walked under the session's lock: a sample of the row where the dispatch
-//! reaches it, every other entry where it is handed to the subscriber (`SessionEngine::walk_column`).
+//! reaches it, every other entry where it is handed to the subscriber (`wz_capi_port::SessionApi::walk_column`).
 //! What the machine keeps of a walk is handed on by the walk's caller as it lets go of the lock,
 //! one thread at a time where calls run on several, so it keeps the order of the walks.
 

@@ -255,7 +255,7 @@ advanced-cache = []
 # the ring their caches keep their samples in, and the listener rows the session holds for the
 # subscribers' sample-miss listeners (`wz-capi-port`'s `ext-listeners`), in the engine's place and
 # fixed in number; and an advanced subscriber's machine, held as a column of its row
-# (`SessionEngine::attach_column`), walked under the session's lock, what it hands on held in the
+# (`wz_capi_port::SessionApi::attach_column`), walked under the session's lock, what it hands on held in the
 # round beside the samples. A build with no advanced plane has no row for them.
 advanced = ["advanced-cache", "wz-capi-port/ext-listeners", "wz-capi-port/column-sides"]
 # Active multicast scouting (`Z_FEATURE_SCOUTING`): one Scout asked of the group, the Hellos that
@@ -320,7 +320,7 @@ queryable = [
 # `on` in the policy's domain (`wz-session-core`'s `carries-local-subscriber`).
 local-subscriber = ["wz-session-core/carries-local-subscriber"]
 # A matching listener declared on a key rather than on an entity's write filter
-# (`SessionEngine::declare_matching_listener`): it judges through a write filter of its own, so
+# (`wz_capi_port::SessionApi::declare_matching_listener`): it judges through a write filter of its own, so
 # the session's filter table and its Interests take one row more for each matching listener. The
 # pico C ABI declares every listener on its entity's filter and leaves it out, so its tables keep
 # no such rows; without it the engine refuses the listener as not built, and the session core's
@@ -397,13 +397,13 @@ link-admission = [
 # refuses every set by name and its rows and faces keep no byte of one, as the zenoh-pico preset
 # builds it.
 link-sets = ["wz-session-core/link-sets", "wz-session-core/publish-statements"]
-# `filter-links`: a write filter answered link by link (`SessionEngine::write_filter_links`): on
+# `filter-links`: a write filter answered link by link (`wz_capi_port::SessionApi::write_filter_links`): on
 # which faces and groups that are up a peer declared what the filter counts, and to which a write of
 # its entity goes now, each by the slot `link-sets` numbers it with. Without it the engine answers
 # none, as the port provides, and the build keeps no byte of the answer.
 filter-links = ["link-sets"]
 # `set-reads`: the set of links an entity, or a write filter's entity, was declared on, read off
-# its row (`SessionEngine::entity_link_set`, `SessionEngine::write_filter_link_set`). Without it
+# its row (`wz_capi_port::SessionApi::entity_link_set`, `wz_capi_port::SessionApi::write_filter_link_set`). Without it
 # the engine reads none back, as the port provides.
 set-reads = ["link-sets"]
 # `admission-retry`: a publish that states a bounded retry for links with no room (policy
@@ -908,9 +908,11 @@ runtime-plan = []
 tables-on-use = []
 # A clock the program moves (a time base it supplies, `wz-capi-pico`'s `time-base`): the word that
 # tells a read the clock moved on (`CoopConfig::clock_moves`), which ends the read's wait beside
-# its links. Off, which is pico's build, no program moves the clock, the config's field holds no
-# value and the text has none of the wait it would end (the capability-cost gate measures it).
-time-base = []
+# its links, and the session's clock and word over `wz-node-time`'s time base (`time_base`), which
+# every C ABI over this engine opens such a session with. Off, which is pico's build, no program
+# moves the clock, the config's field holds no value and the text has none of the wait it would end
+# (the capability-cost gate measures it).
+time-base = ["dep:wz-node-time", "wz-node-time/time-base"]
 # The session's node clock (`CoopConfig::node_clock`): built by the open from the session's zid
 # and policy and kept in the engine's place, so whatever stamps for the session (the pico ABI's
 # advanced publisher and `z_timestamp_new`) borrows it through the engine's hold and counts no

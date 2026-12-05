@@ -28,7 +28,7 @@
 //! (R2953, open-debt item 836): it answers on the query's own route and holds
 //! the `ResponseFinal` until the copy is let go, as pico's `_z_query_clear`
 //! does. Either engine keeps the query by the row it handed the callback and
-//! names the keep by a row of its own (`SessionEngine::keep_query`), and the
+//! names the keep by a row of its own (`wz_capi_port::SessionApi::keep_query`), and the
 //! copy owns its key and parameters (in
 //! the process pools' payload blocks, or on the heap in a library without
 //! them) and holds its session weakly, as pico's `_z_query_t` owns its key and
@@ -41,7 +41,7 @@
 //! ## Replies
 //!
 //! `z_query_reply` hands its reply to the session's engine by the row of the
-//! query (`SessionEngine::answer_query`), read where the caller holds it: no
+//! query (`wz_capi_port::SessionApi::answer_query`), read where the caller holds it: no
 //! copy of the caller's key and no list of replies is kept for later. While the
 //! C callback runs, the row is the call's, and the engine writes the reply into
 //! the responder of the dispatch the query arrived in, whose `Response`s leave
@@ -180,7 +180,7 @@ fn name_the_responder(out: &mut dyn ReplyOut, zid: &wz_session_core::session_zid
 }
 
 /// Answer the query `row` names, whose key is `query_key`, on the engine of `session`, through
-/// `write` ([`wz_capi_port::SessionEngine::answer_query`]): the one route of every reply, in
+/// `write` ([`wz_capi_port::SessionApi::answer_query`]): the one route of every reply, in
 /// the callback and after a keep, each reply naming the session as its responder
 /// ([`name_the_responder`]). A session gone answers nothing.
 fn answer_by_row(
@@ -193,7 +193,7 @@ fn answer_by_row(
         return Ok(());
     };
     let zid = wz_capi_port::SessionEngine::session_zid(&*engine);
-    wz_capi_port::SessionEngine::answer_query(
+    wz_capi_port::SessionApi::answer_query(
         &*engine,
         row,
         query_key,
@@ -340,7 +340,7 @@ impl Drop for Deferred {
         tests::KEEPS_RELEASED.with(|released| released.set(released.get() + 1));
         // A session gone took its keep of the query with its memory.
         if let Some(engine) = self.engine.upgrade() {
-            wz_capi_port::SessionEngine::release_query(&*engine, self.row);
+            wz_capi_port::SessionApi::release_query(&*engine, self.row);
         }
     }
 }
@@ -395,7 +395,7 @@ impl QueryCall for RowCall<'_> {
 
     fn keep(&self) -> Result<Option<QueryRow>, Refusal> {
         match self.session.upgrade() {
-            Some(engine) => wz_capi_port::SessionEngine::keep_query(&*engine, self.row),
+            Some(engine) => wz_capi_port::SessionApi::keep_query(&*engine, self.row),
             None => Err(Refusal::Closed),
         }
     }
@@ -1626,7 +1626,7 @@ impl PlainQueryable {
     /// Retract the queryable from `engine`, the session it was declared on: once, by its owner,
     /// which lets go of it with this.
     pub(crate) fn retract(self, engine: &crate::session::EngineHold) {
-        wz_capi_port::SessionEngine::undeclare_entity(
+        wz_capi_port::SessionApi::undeclare_entity(
             crate::session::EngineHold::as_ref(engine),
             self.row,
         );
@@ -3868,7 +3868,7 @@ mod tests {
         let row = unsafe { crate::entity_handle::entity_of(z_queryable_loan(&queryable).cast()) }
             .expect("the block holds its handle")
             .row();
-        let own = wz_capi_port::SessionEngine::entity_key(shared, row)
+        let own = wz_capi_port::SessionApi::entity_key(shared, row)
             .own
             .expect("the record holds the prefix's declaration");
         assert_eq!(

@@ -124,13 +124,13 @@ unsafe fn token_state(
         return Z_ERR_NULL;
     };
     let engine = EngineHold::as_ref(token.engine());
-    let state = if wz_capi_port::SessionEngine::is_closed(engine) {
+    let state = if wz_capi_port::SessionApi::is_closed(engine) {
         zext_liveliness_token_state_t {
             phase: ZEXT_TOKEN_CLOSED,
             ..UNTOLD
         }
     } else {
-        match wz_capi_port::SessionEngine::token_state(engine, token.row()) {
+        match wz_capi_port::SessionApi::token_state(engine, token.row()) {
             Some(state) => token_state_of(state),
             None => return ZEXT_ERR_UNSUPPORTED,
         }

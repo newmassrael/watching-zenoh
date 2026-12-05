@@ -222,7 +222,7 @@ pub(crate) struct WriteFilter {
 
 impl WriteFilter {
     /// The engine's name of this filter, through which a get of the querier holding it is asked
-    /// ([`wz_capi_port::SessionEngine::get_through_filter`]).
+    /// ([`wz_capi_port::SessionApi::get_through_filter`]).
     #[cfg(feature = "query")]
     pub(crate) fn id(&self) -> FilterId {
         self.id
@@ -337,7 +337,7 @@ impl FilterOn<'_> {
         !self.filter.active(self.engine)
     }
 
-    /// What the filter answers link by link (`SessionEngine::write_filter_links`): `None` from an
+    /// What the filter answers link by link (`wz_capi_port::SessionApi::write_filter_links`): `None` from an
     /// engine with no such answer in this build, and once the filter's session is closed.
     #[cfg(feature = "matching-links")]
     pub(crate) fn links(self) -> Option<wz_capi_port::FilterLinks> {
@@ -345,7 +345,7 @@ impl FilterOn<'_> {
     }
 
     /// The set of links every write of the filter's entity is limited to
-    /// (`SessionEngine::write_filter_link_set`): `None` from an engine that keeps no set in this
+    /// (`wz_capi_port::SessionApi::write_filter_link_set`): `None` from an engine that keeps no set in this
     /// build, and once the filter's session is closed.
     #[cfg(feature = "link-set-reads")]
     pub(crate) fn link_set(self) -> Option<wz_session_core::link_restriction::LinkRestriction> {
@@ -471,7 +471,7 @@ mod tests {
         );
         #[cfg(feature = "unstable-api")]
         {
-            let next = wz_capi_port::SessionEngine::next_entity_id(
+            let next = wz_capi_port::SessionApi::next_entity_id(
                 crate::session::EngineHold::as_ref(pico.engine),
             )
             .expect("the session has ids left");
