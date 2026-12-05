@@ -3030,6 +3030,7 @@ fn a_reply_from_a_face_whose_leg_ended_is_refused() {
 }
 
 /// The place of the face the admission tests' gets ask their one leg of.
+#[cfg(feature = "storage-profile")]
 const ASKED_AT: usize = 0;
 
 /// A get whose gate is longer than a fixed row keeps is refused before it takes a row, and its
