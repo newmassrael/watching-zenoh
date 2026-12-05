@@ -4138,6 +4138,8 @@ struct Publication<'a> {
     /// that names the key by the head's declaration, and no leg looks the filter's row up again
     /// for it. `None` for a publish no publisher made, or a way that keeps no head.
     head: Option<lent_push::PutHead>,
+    /// The buffer the payload lies in ([`PutOn::shm`]).
+    shm: PutShm<'a>,
     /// The faces and groups the publish is sent to (`filter_scope`): those of its set of links,
     /// and under `write-filter-scope = link` those its write filter sends it to. Where each face's
     /// leg is sent apart, the take that decides a put marks those faces
@@ -4226,6 +4228,17 @@ impl PutWire<'_> {
     }
 }
 
+/// The buffer of shared memory a put's payload lies in, which a link whose peer reads its protocol
+/// is sent as its descriptor and any other link as its bytes (`transport-shm`): `None` for a put
+/// of bytes.
+#[cfg(feature = "transport-shm")]
+type PutShm<'a> = Option<&'a wz_session_core::extshm::ShmSendHandle>;
+
+/// What a put's payload lies in beside its bytes in a build without `transport-shm`: nothing, in
+/// no byte.
+#[cfg(not(feature = "transport-shm"))]
+type PutShm<'a> = core::marker::PhantomData<&'a ()>;
+
 /// One put of the session as its sender hands it (`CoopEngine::put_on_links`).
 #[derive(Clone, Copy)]
 struct PutOn<'a> {
@@ -4233,6 +4246,9 @@ struct PutOn<'a> {
     named: PutNamed<'a>,
     payload: &'a [u8],
     by: PutBy<'a>,
+    /// The buffer the payload lies in, which each link whose peer reads it is sent the descriptor
+    /// of.
+    shm: PutShm<'a>,
 }
 
 impl<'a> PutOn<'a> {
@@ -4440,6 +4456,8 @@ struct LinkLeg<'a> {
     /// a put's plan found at the session's send epoch (`CoopEngine::put_leg`): no link is
     /// asked how it names the key, and each is sent the head.
     planned: bool,
+    /// The buffer the payload lies in ([`PutOn::shm`]).
+    shm: PutShm<'a>,
     /// The faces and groups the put goes to (`filter_scope`): a face or a group it does not reach
     /// is not sent it. Where each face's leg is sent apart, the take that decides a put marks the
     /// faces it reaches (`CoopEngine::put_on_faces`), and no leg carries it.
@@ -4634,6 +4652,78 @@ impl LinkLeg<'_> {
         Ok(msg)
     }
 
+    /// The put sent over the link of `actions` as the descriptor of `buffer`, the buffer its payload
+    /// lies in, as `how` says it is sent: `None` for a deletion and a link whose peer does not
+    /// read the buffer's protocol, which are sent the bytes. The reference the
+    /// descriptor carries for the peer is taken before the Push is built and kept only once the
+    /// link took it, so a Push that does not build, a send that fails and a link with no room
+    /// give it back (`ShmSendBuffer::reserve_for_receiver`). The owned send carries it, inside
+    /// the link's shared-memory transaction, which the lent forms of a Push do not open.
+    #[cfg(feature = "transport-shm")]
+    fn send_shm_to<C: ClockSource + 'static, D: ?Sized + DynSink>(
+        &self,
+        actions: &LinkActions<C, D>,
+        how: FaceSend,
+        buffer: &wz_session_core::extshm::ShmSendHandle,
+    ) -> Option<LegSent> {
+        use wz_session_core::session_actions::Unsent;
+        if self.kind != SampleKind::Put || !actions.shm_admits(buffer.protocol()) {
+            return None;
+        }
+        let key = if self.planned {
+            self.named
+        } else {
+            key_on_link(actions, self.named)
+        };
+        let reservation = buffer.reserve_for_receiver();
+        let descriptor = reservation.descriptor();
+        let push = match key.wire().id() {
+            0 => push_build::build_push_shm_literal(key.text(), &descriptor, self.meta),
+            mapping_id => push_build::build_push_shm_aliased(
+                mapping_id,
+                key.wire().suffix(),
+                &descriptor,
+                self.meta,
+            ),
+        };
+        let Ok(push) = push else {
+            return Some(LegSent::of(Err(FanoutError::ExceedsCapacity), false));
+        };
+        let msg = NetworkMessage::Push(Box::new(push));
+        // A key the namespace would take past the protocol's bound is a put no face could carry.
+        #[cfg(feature = "routing-namespace")]
+        let msg = {
+            let mut msg = msg;
+            if actions.namespace_egress(&mut msg).is_err() {
+                return Some(LegSent::of(Err(FanoutError::ExceedsCapacity), false));
+            }
+            msg
+        };
+        let wz_session_core::session_actions::SendAs {
+            reliable,
+            express,
+            priority,
+        } = self.send;
+        // A send that may not wait passes a link with no room by, as the bytes' probe does, and
+        // sends a chain of fragments as the caller's own send.
+        let sent = if how == FaceSend::Probe {
+            match actions.try_send_network_message_qos(&msg, reliable, express, priority) {
+                Ok(()) => Ok(()),
+                Err(Unsent::NoRoom) => return Some(LegSent::of(Ok(0), true)),
+                Err(Unsent::Chain) => {
+                    actions.send_network_message_qos(msg, reliable, express, priority)
+                }
+                Err(Unsent::Failed(error)) => Err(error),
+            }
+        } else {
+            actions.send_network_message_qos(msg, reliable, express, priority)
+        };
+        if sent.is_ok() {
+            reservation.commit();
+        }
+        Some(LegSent::of(leg_outcome(sent), false))
+    }
+
     /// Send the put over the link of `actions`, as `how` says it is sent
     /// ([`CoopEngine::send_on_links`]). A link that does not take the plain form (one that
     /// rewrites the keys the session originates) is sent the owned message in its place.
@@ -4650,9 +4740,16 @@ impl LinkLeg<'_> {
             send,
             head: _,
             planned: _,
+            shm,
             #[cfg(not(wz_face_places))]
                 reach: _,
         } = *self;
+        #[cfg(feature = "transport-shm")]
+        if let Some(sent) = shm.and_then(|buffer| self.send_shm_to(actions, how, buffer)) {
+            return sent;
+        }
+        #[cfg(not(feature = "transport-shm"))]
+        let _ = shm;
         let mut outcome = Ok(0);
         let (key, parts) = self.push_on(actions);
         // A send that may not wait is told apart from one whose link has room: one with none
@@ -13077,7 +13174,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "local-subscriber")]
         let sent = match put.by {
             PutBy::Options(opts) if opts.target_peer().is_none() => {
-                match self.publish_to_subscribers(keyexpr, put.payload, opts) {
+                match self.publish_to_subscribers(keyexpr, put.payload, opts, put.shm) {
                     Ok(more) => sent.saturating_add(more),
                     Err(error) => return FilteredPut::Sent(Err(error)),
                 }
@@ -13565,6 +13662,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     send,
                     head,
                     planned: true,
+                    shm: put.shm,
                     #[cfg(not(wz_face_places))]
                     reach: Reach::new(put.links(), None),
                 };
@@ -13594,6 +13692,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         meta,
                         send,
                         head,
+                        shm: put.shm,
                         reach: put.reach(
                             link_sets::of_put(put.links(), key.links),
                             key.matching,
@@ -13625,6 +13724,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             meta,
             send,
             head,
+            shm: put.shm,
             reach: put.reach(
                 link_sets::of_put(put.links(), key.links),
                 key.matching,
@@ -13851,6 +13951,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 send,
                 head,
                 planned: true,
+                shm: put.shm,
             },
             LegKey::Named(key) => {
                 let publication = Publication {
@@ -13861,6 +13962,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     meta,
                     send,
                     head,
+                    shm: put.shm,
                 };
                 let Some(leg) = Self::leg_of(&core.0, &publication) else {
                     return (
@@ -14215,6 +14317,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             meta,
             send,
             head,
+            shm,
             #[cfg(not(wz_face_places))]
             reach,
         } = *put;
@@ -14232,6 +14335,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             send,
             head,
             planned: false,
+            shm,
             #[cfg(not(wz_face_places))]
             reach,
         })
@@ -14553,6 +14657,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             priority: opts.priority_band(),
                         },
                         head: None,
+                        shm: PutShm::default(),
                         reach: Reach::new(
                             link_sets::of_put(
                                 link_sets::of_set(link_sets::of_publish(&opts)),
@@ -17564,9 +17669,44 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             named: PutNamed::Given { keyexpr, wire },
             payload,
             by: PutBy::Options(opts),
+            shm: PutShm::default(),
         }) {
             FilteredPut::Sent(sent) => sent,
             // A publish no publisher made has no filter to hold it back, and is no plain put.
+            FilteredPut::Suppressed | FilteredPut::NotPlain => Ok(0),
+        }
+    }
+
+    // The faces' tables are told at each step of a link's handshake whether it negotiated shared
+    // memory (`registry::ShmStamp`), so the answer needs no link's session lent.
+    #[cfg(feature = "transport-shm")]
+    fn has_shm_peer(&self) -> bool {
+        self.live().is_some_and(|core| {
+            core.0.session.faces.placed().any(|(_, place)| {
+                place.face.facts(place.row).is_some()
+                    && place.row.peer.subscribers().shm_negotiated()
+            })
+        })
+    }
+
+    // The put is decided once, as one of bytes is: each face's leg then sends the buffer's
+    // descriptor where its peer reads the buffer and its bytes elsewhere (`LinkLeg::send_shm_to`),
+    // and the session's own subscribers are handed the buffer.
+    #[cfg(feature = "transport-shm")]
+    fn publish_shm_on_wire_all(
+        &self,
+        keyexpr: &str,
+        wire: &WireKey,
+        payload: wz_session_core::extshm::ShmSendHandle,
+        opts: &PublishOptions,
+    ) -> Result<usize, FanoutError> {
+        match self.put_on_links(&PutOn {
+            named: PutNamed::Given { keyexpr, wire },
+            payload: payload.bytes(),
+            by: PutBy::Options(opts),
+            shm: Some(&payload),
+        }) {
+            FilteredPut::Sent(sent) => sent,
             FilteredPut::Suppressed | FilteredPut::NotPlain => Ok(0),
         }
     }
@@ -18110,6 +18250,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 given: Some(*params),
                 rides: wz_capi_port::BareWrite::of_plain(params),
             },
+            shm: PutShm::default(),
         })
     }
 
@@ -18190,6 +18331,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             named: PutNamed::Row(filter),
             payload,
             by,
+            shm: PutShm::default(),
         })
     }
 
