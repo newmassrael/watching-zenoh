@@ -161,6 +161,9 @@ os-host = [
     # A put's and a publisher's source info, which zenoh-c's options carry and the tokio engine's
     # runtime turns on for its build.
     "wz-session-core/pubsub-source-info",
+    # The session's node clock in the engine's place, which `z_timestamp_new` and the session's
+    # own publications read; it stamps only with `timestamping`.
+    "wz-capi-coop/node-clock",
 ]
 # The roles beyond the client: a listener, a router or a peer, and the gossip that introduces
 # the nodes of a mesh. A build without them opens a client session to the endpoints it dials.
@@ -169,8 +172,9 @@ peer = ["engine-tokio", "scout", "wz-capi-core/peer"]
 link-udp = ["engine-tokio", "wz-capi-core/link-udp"]
 # The node's clock, which a role that stamps its messages holds (a zenoh router does by default,
 # a peer or client when its `timestamping` config enables it). Off, a node holds no clock and
-# the config key that asks for one is refused where upstream's would be honoured.
-timestamping = ["engine-tokio", "wz-capi-core/timestamping"]
+# the config key that asks for one is refused where upstream's would be honoured. Both engines
+# hold the clock, so it selects neither.
+timestamping = ["wz-capi-core?/timestamping", "wz-capi-coop?/timestamping"]
 # `z_scout`, the hello family, and a client finding its router by scouting.
 scout = ["engine-tokio", "link-udp", "wz-capi-core/scout"]
 # A scouting window's ask socket bound to the family wildcard where the host lists no multicast

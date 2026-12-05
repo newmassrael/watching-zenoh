@@ -207,7 +207,6 @@
         "supervision",
         "switch-doors",
         "time-base",
-        "timestamping",
         "transport_compression",
         "transport_multilink",
         "transport_quic",
@@ -223,7 +222,8 @@
       "forward": [
         "lease-expiry-close",
         "liveliness",
-        "local-subscriber"
+        "local-subscriber",
+        "timestamping"
       ]
     },
     "zenoh": {

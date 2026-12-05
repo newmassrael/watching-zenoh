@@ -17049,6 +17049,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.zid
     }
 
+    // The session's own clock, read with no stamping policy applied, as upstream's
+    // `Session::new_timestamp` reads its runtime's.
+    #[cfg(feature = "node-clock")]
+    fn node_timestamp(&self) -> Option<wz_session_core::sample::TimestampHint> {
+        self.node_clock.view().clock_stamp()
+    }
+
     #[cfg(feature = "resource-snapshot")]
     fn message_reading(&self) -> Option<wz_session_core::resource_snapshot::BuildMessageReading> {
         Some(CoopEngine::message_reading(self))

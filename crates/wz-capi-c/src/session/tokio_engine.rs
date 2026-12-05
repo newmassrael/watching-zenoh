@@ -102,13 +102,14 @@ impl SessionHandle {
         }
     }
 
-    /// The node's clock, the one the session stamps its data with: the registry's or the node's,
-    /// shared and not copied. It holds no clock where the role does not timestamp.
-    pub(crate) fn node_hlc(&self) -> wz_node_time::node_clock::NodeHlc {
+    /// The next time off the node's clock, the one the session stamps its data with (the
+    /// registry's or the node's), read with no stamping policy applied: `None` where the role
+    /// holds no clock.
+    pub(crate) fn node_timestamp(&self) -> Option<wz_session_core::sample::TimestampHint> {
         match self {
-            Self::Registry(state) => state.shared.node_hlc().clone(),
+            Self::Registry(state) => state.shared.node_hlc().clock_stamp(),
             #[cfg(feature = "router-node")]
-            Self::Node(node) => node.node_hlc(),
+            Self::Node(node) => node.node_hlc().clock_stamp(),
         }
     }
 

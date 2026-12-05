@@ -29,7 +29,7 @@ mod coop_engine;
 #[cfg(feature = "os-host")]
 use coop_engine as engine;
 #[cfg(feature = "os-host")]
-pub(crate) use coop_engine::{Engine, EngineHold, SessionHandle};
+pub(crate) use coop_engine::{own_publication, Engine, EngineHold, SessionHandle};
 #[cfg(feature = "engine-tokio")]
 mod tokio_engine;
 #[cfg(feature = "engine-tokio")]

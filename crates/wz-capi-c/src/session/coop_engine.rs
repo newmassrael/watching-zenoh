@@ -13,6 +13,7 @@
 use wz_capi_coop::arena::ArenaRefused;
 use wz_capi_coop::open_plan::{CoopBuild, CoopChoices, PlanNotOpened, PlannedOpen};
 use wz_capi_coop::{ComposedLinks, CoopDrive, CoopEngine, OpenError};
+use wz_capi_port::SessionEngine;
 use wz_open_plan::open_plan::OpenRefusal;
 use wz_open_plan::session_defaults::SessionDefaults;
 use wz_session_core::publish_options::PublishOptions;
@@ -145,11 +146,10 @@ impl SessionHandle {
         self.drive.zid()
     }
 
-    /// The session's node clock: this build's engine holds none (`wz-capi-coop/node-clock` is
-    /// off), so a program that asks for the time is given the system time with the session's id,
-    /// upstream's arm for a node that holds no clock.
-    pub(crate) fn node_hlc(&self) -> wz_node_time::node_clock::NodeHlc {
-        wz_node_time::node_clock::NodeHlc::disabled()
+    /// The next time off the session's node clock, read with no stamping policy applied: `None`
+    /// where the session's role does not stamp.
+    pub(crate) fn node_timestamp(&self) -> Option<wz_session_core::sample::TimestampHint> {
+        SessionEngine::node_timestamp(self.engine_ref())
     }
 
     /// The id and the announced role of every established peer, the role in its 2-bit wire form
@@ -171,6 +171,24 @@ impl SessionHandle {
         options: PublishOptions<'a>,
     ) -> PublishOptions<'a> {
         self.defaults.publication_qos.apply(keyexpr, options)
+    }
+}
+
+/// `options` of a publication the session makes on `engine`, stamped off the session's node clock
+/// where the caller stated no time and the clock stamps the session's data: one time for every leg
+/// of the publication, as upstream's session gives a put or a delete its time before it routes it
+/// (`zenoh/src/api/session.rs` @ `let timestamp = timestamp.or_else(|| self.0.runtime.new_timestamp());`).
+/// The stamping policy applies, as it does to the tokio engine's session.
+pub(crate) fn own_publication<'o, 'a>(
+    engine: &Engine,
+    options: &'o PublishOptions<'a>,
+) -> std::borrow::Cow<'o, PublishOptions<'a>> {
+    if options.timestamp.is_some() {
+        return std::borrow::Cow::Borrowed(options);
+    }
+    match engine.node_clock().view().stamp() {
+        Some(timestamp) => std::borrow::Cow::Owned(options.clone().with_timestamp(timestamp)),
+        None => std::borrow::Cow::Borrowed(options),
     }
 }
 
@@ -1217,6 +1235,206 @@ mod tests {
                     (&mut session as *mut z_owned_session_t).cast::<z_moved_session_t>(),
                 );
             }
+        }
+    }
+
+    /// What a subscriber's closure was handed about the timestamps of its samples: how many
+    /// carried one and how many none, and the last one carried.
+    #[cfg(feature = "timestamping")]
+    #[derive(Default)]
+    struct Stamps {
+        stamped: std::sync::atomic::AtomicUsize,
+        unstamped: std::sync::atomic::AtomicUsize,
+        last: std::sync::Mutex<Option<crate::timestamp::z_timestamp_t>>,
+    }
+
+    #[cfg(feature = "timestamping")]
+    unsafe extern "C" fn hear_stamp(
+        sample: *const crate::abi::z_loaned_sample_t,
+        context: *mut std::ffi::c_void,
+    ) {
+        use std::sync::atomic::Ordering::SeqCst;
+        // SAFETY: the context is a leaked `Stamps` of the test's; the sample is the door's, live
+        // for this call, and so is the timestamp it lends.
+        unsafe {
+            let stamps = &*(context as *const Stamps);
+            let timestamp = crate::sample::z_sample_timestamp(sample);
+            if timestamp.is_null() {
+                stamps.unstamped.fetch_add(1, SeqCst);
+            } else {
+                *stamps.last.lock().unwrap() = Some(*timestamp);
+                stamps.stamped.fetch_add(1, SeqCst);
+            }
+        }
+    }
+
+    /// A subscriber of `key` on `session` whose samples' timestamps `stamps` keeps.
+    #[cfg(feature = "timestamping")]
+    unsafe fn subscribe_stamps(
+        session: &z_owned_session_t,
+        key: *const crate::abi::z_loaned_keyexpr_t,
+        stamps: &'static Stamps,
+    ) -> crate::abi::z_owned_subscriber_t {
+        use crate::abi::{z_moved_closure_sample_t, z_owned_closure_sample_t};
+        // SAFETY: the closure and the subscriber are locals handed on; the context is 'static.
+        unsafe {
+            let mut closure: z_owned_closure_sample_t = std::mem::zeroed();
+            crate::sub::z_closure_sample(
+                &mut closure,
+                Some(hear_stamp),
+                None,
+                (stamps as *const Stamps).cast_mut().cast(),
+            );
+            let mut subscriber: crate::abi::z_owned_subscriber_t = std::mem::zeroed();
+            assert_eq!(
+                crate::sub::z_declare_subscriber(
+                    z_session_loan(session),
+                    &mut subscriber,
+                    key,
+                    (&mut closure as *mut z_owned_closure_sample_t)
+                        .cast::<z_moved_closure_sample_t>(),
+                    std::ptr::null_mut(),
+                ),
+                Z_OK
+            );
+            subscriber
+        }
+    }
+
+    /// A session whose config enables timestamping for its role stamps its own puts off its node
+    /// clock, with its own id, and `z_timestamp_new` reads the same clock: the time it gives is
+    /// after the one the put carried. A session whose role the config does not enable stamps
+    /// nothing of its own (the CONTROL, zenoh's default map, a client's). Turned red by an open that drops the
+    /// document's roles, a put that leaves its time to no one, or a `z_timestamp_new` that reads
+    /// the system time beside the clock.
+    #[cfg(feature = "timestamping")]
+    #[test]
+    fn a_stamping_role_stamps_its_puts_and_its_new_timestamps_off_one_clock() {
+        use crate::abi::{
+            z_moved_bytes_t, z_moved_session_t, z_moved_subscriber_t, z_owned_subscriber_t,
+            z_view_keyexpr_t,
+        };
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use std::sync::atomic::Ordering::SeqCst;
+
+        let endpoint = format!(
+            "[\"tcp/127.0.0.1:{}\"]",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        let at_client: &'static Stamps = Box::leak(Box::default());
+        let at_peer: &'static Stamps = Box::leak(Box::default());
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint.clone()),
+                ("timestamping", "{ enabled: { peer: true } }".to_owned()),
+            ]);
+            assert_eq!(code, Z_OK, "the peer listens and stamps");
+            let (code, mut client) = open_stating(&[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint),
+            ]);
+            assert_eq!(code, Z_OK, "the client reaches the peer");
+
+            let key = CString::new("wz/coop/stamped").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let ke = z_view_keyexpr_loan(&view);
+            let put_on = |session: &z_owned_session_t| {
+                let mut payload = payload_of(3);
+                crate::put::z_put(
+                    z_session_loan(session),
+                    ke,
+                    (&mut payload as *mut crate::abi::z_owned_bytes_t).cast::<z_moved_bytes_t>(),
+                    std::ptr::null_mut(),
+                )
+            };
+            let heard =
+                |stamps: &Stamps| stamps.stamped.load(SeqCst) + stamps.unstamped.load(SeqCst) > 0;
+            let until_heard = |stamps: &Stamps, session: &z_owned_session_t| {
+                let stall = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                while std::time::Instant::now() < stall {
+                    assert_eq!(put_on(session), Z_OK);
+                    if heard(stamps) {
+                        return true;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                false
+            };
+
+            let mut client_sub = subscribe_stamps(&client, ke, at_client);
+            assert!(
+                until_heard(at_client, &peer),
+                "the peer's put reached the client"
+            );
+            assert_eq!(
+                at_client.unstamped.load(SeqCst),
+                0,
+                "every put of the peer is stamped"
+            );
+            let carried = at_client.last.lock().unwrap().expect("a stamped sample");
+            let peer_zid = crate::zid::z_info_zid(z_session_loan(&peer)).id;
+            assert_eq!(carried._id, peer_zid, "stamped with the peer's own id");
+
+            let mut minted = crate::timestamp::z_timestamp_t::empty();
+            assert_eq!(
+                crate::timestamp::z_timestamp_new(&mut minted, z_session_loan(&peer)),
+                Z_OK
+            );
+            assert_eq!(minted._id, peer_zid);
+            assert!(
+                minted._time > carried._time,
+                "one clock: the put's {} before the new {}",
+                carried._time,
+                minted._time
+            );
+
+            // A node that stamps may stamp what it receives unstamped, as upstream's router does, so
+            // the CONTROL reads only whose time the client's put carried: none of the client's.
+            let mut peer_sub = subscribe_stamps(&peer, ke, at_peer);
+            assert!(
+                until_heard(at_peer, &client),
+                "the client's put reached the peer"
+            );
+            let client_zid = crate::zid::z_info_zid(z_session_loan(&client)).id;
+            assert!(
+                at_peer
+                    .last
+                    .lock()
+                    .unwrap()
+                    .is_none_or(|stamp| stamp._id != client_zid),
+                "CONTROL: a client's role is not enabled"
+            );
+
+            for subscriber in [&mut client_sub, &mut peer_sub] {
+                assert_eq!(
+                    crate::sub::z_undeclare_subscriber(
+                        (subscriber as *mut z_owned_subscriber_t).cast::<z_moved_subscriber_t>()
+                    ),
+                    Z_OK
+                );
+            }
+            z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
+    /// A build whose clock stamps nothing refuses a config that enables timestamping, by its key,
+    /// as a setting the open cannot honour.
+    #[cfg(not(feature = "timestamping"))]
+    #[test]
+    fn a_build_without_timestamping_refuses_a_config_that_enables_it() {
+        // SAFETY: the session is a local of the test's, gravestoned by the refusal.
+        unsafe {
+            let (code, session) = open_stating(&[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", "[\"tcp/127.0.0.1:7447\"]".to_owned()),
+                ("timestamping", "{ enabled: { client: true } }".to_owned()),
+            ]);
+            assert_eq!(code, Z_EINVAL);
+            assert!(!crate::session::z_internal_session_check(&session));
         }
     }
 }
