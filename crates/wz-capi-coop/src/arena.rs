@@ -4290,7 +4290,7 @@ impl SessionArena {
         bytes: usize,
         memory: &'static dyn ArenaMemory,
     ) -> Result<Self, ArenaRefused> {
-        let (_, tail) = crate::image::take_with_arena::<[u8; 0], ()>(bytes, memory)?;
+        let (_, _, tail) = crate::image::take_with_arena::<[u8; 0], ()>(0, bytes, memory)?;
         Ok(Self::over(tail))
     }
 

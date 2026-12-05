@@ -287,8 +287,9 @@ fn an_open_whose_arena_the_memory_refuses_dials_nothing() {
         let _router = sim.stand_in(CatchAll::None);
         let plan = sim_plan(&sim.config()).expect("the build's limits lay an arena out");
         let bytes = plan.reserved_bytes().expect("within the address space");
-        // A session of the region's form asks for its image and its arena as one block, the arena
-        // after the image on a span's alignment; one whose tables take their memory on use
+        // A session of the region's form asks for its image, its application half's rows and its
+        // arena as one block, each after the one before on a span's alignment, the rows sized by
+        // the build and none of them by the plan; one whose tables take their memory on use
         // reserves no arena, and the one block it asks the memory for is its image.
         #[cfg(wz_on_use)]
         let bytes = {
@@ -298,7 +299,11 @@ fn an_open_whose_arena_the_memory_refuses_dials_nothing() {
         #[cfg(not(wz_on_use))]
         let bytes = bytes
             + wz_session_core::bounded::Arena::span(SimEngine::IMAGE_BYTES)
-                .expect("an image within the address space");
+                .expect("an image within the address space")
+            + wz_session_core::bounded::Arena::span(crate::engine::app_row_bytes::<
+                wz_capi_port::PortCallbacks,
+            >())
+            .expect("rows within the address space");
         let refused = open_dialling(&sim, SessionLimits::defaults(), &NoMemory).err();
         assert_eq!(
             refused,
