@@ -23,7 +23,7 @@
 //! names the subscriber (its lodging, of which the callback holds a count) and a tag of what the
 //! machine does when the get ends (`Finish`: close its source's row, flush what it buffered). The
 //! engine drops the callback once, when the get is over, which hands the tag back, and the finish
-//! it names runs there, exactly once ([`ReplyCallback::of_owner`]).
+//! it names runs there, exactly once ([`MadeReply::of_owner`]).
 //!
 //! # How a subscriber is taken down
 //!
@@ -65,7 +65,7 @@ use wz_capi_port::column::{
     Ask, AskOn, Column, ColumnLife, ColumnOut, Entry, Job, JobOut, Side, SnRange,
 };
 use wz_capi_port::{
-    EngineHolder, EntityOrder, EntityRow, MadeLiveliness, MadeSample, Refusal, ReplyCallback,
+    EngineHolder, EntityOrder, EntityRow, MadeLiveliness, MadeReply, MadeSample, Refusal,
     Retraction, SessionEngine, Tick, TickerId, Tickers, WireKey,
 };
 use wz_session_core::callbacks::AbiCallbacks;
@@ -878,25 +878,22 @@ impl EntityRole {
     }
 }
 
-/// What holds an engine the host runs an advanced subscriber over: one whose subscriber callback
-/// the host makes itself, as a Rust function over the subscriber's part and as a side
-/// subscription walked through its column ([`MadeSample`]), and its late-publisher liveliness
-/// subscription as a side subscription too ([`MadeLiveliness`]), whichever callback set the
-/// engine takes.
-pub trait SubscriberHost:
-    EngineHolder<
-    Target: SessionEngine<Callbacks: AbiCallbacks<Sample: MadeSample, Liveliness: MadeLiveliness>>,
->
+/// What holds an engine the host runs an advanced subscriber over: one whose callbacks the host
+/// makes itself, whichever callback set the engine takes ([`HostCallbacks`]).
+pub trait SubscriberHost: EngineHolder<Target: SessionEngine<Callbacks: HostCallbacks>> {}
+
+impl<E: EngineHolder<Target: SessionEngine<Callbacks: HostCallbacks>>> SubscriberHost for E {}
+
+/// The callbacks the host makes itself on its engine's set: the subscriber's as a Rust function
+/// and as a side subscription ([`MadeSample`]), the late-publisher liveliness subscription's as a
+/// side subscription ([`MadeLiveliness`]), and each of its gets' as an owner's ([`MadeReply`]).
+pub trait HostCallbacks:
+    AbiCallbacks<Sample: MadeSample, Liveliness: MadeLiveliness, Reply: MadeReply>
 {
 }
 
-impl<
-        E: EngineHolder<
-            Target: SessionEngine<
-                Callbacks: AbiCallbacks<Sample: MadeSample, Liveliness: MadeLiveliness>,
-            >,
-        >,
-    > SubscriberHost for E
+impl<A: AbiCallbacks<Sample: MadeSample, Liveliness: MadeLiveliness, Reply: MadeReply>>
+    HostCallbacks for A
 {
 }
 
@@ -907,6 +904,10 @@ type SampleOf<E> =
 /// The liveliness subscriber callback of the engine `E` holds.
 type LivelinessOf<E> =
     <<<E as core::ops::Deref>::Target as SessionEngine>::Callbacks as AbiCallbacks>::Liveliness;
+
+/// The get callback of the engine `E` holds.
+type ReplyOf<E> =
+    <<<E as core::ops::Deref>::Target as SessionEngine>::Callbacks as AbiCallbacks>::Reply;
 
 /// An order of an entity on the engine `E` holds, its callbacks of that engine's set.
 pub type OrderOf<E> = EntityOrder<<<E as core::ops::Deref>::Target as SessionEngine>::Callbacks>;
@@ -1527,7 +1528,7 @@ fn issue_get<E: SubscriberHost>(
     // until the get's end has run; a call reads the part through a shared borrow, which it admits
     // from any thread, and takes no lock the engine holds as it calls.
     let callback =
-        unsafe { ReplyCallback::of_owner(on_reply::<E>, owner, finish.tag(), end_get::<E>) };
+        unsafe { ReplyOf::<E>::of_owner(on_reply::<E>, owner, finish.tag(), end_get::<E>) };
     let _ = engine.get(
         wz_capi_port::GetAsk {
             keyexpr,

@@ -47,8 +47,7 @@ use crate::held_key::SessionKeys;
 use crate::peers::PeerIdentity;
 use crate::{
     BatchStep, Declared, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut, FilteredWrite,
-    HoldRefused, KeyHold, LinksNotHonoured, MatchId, QueryRow, Refusal, ReplyCallback, Tick,
-    TickerId, WireKey,
+    HoldRefused, KeyHold, LinksNotHonoured, MatchId, QueryRow, Refusal, Tick, TickerId, WireKey,
 };
 
 /// Why [`SessionEngine::redeclare`] told no peer anything.
@@ -1013,7 +1012,7 @@ pub trait SessionEngine:
         &self,
         ask: GetAsk<'_, '_>,
         token: Option<TokenRef>,
-        callback: ReplyCallback,
+        callback: <Self::Callbacks as wz_session_core::callbacks::AbiCallbacks>::Reply,
     ) -> Result<usize, Refusal> {
         let _ = (ask, token, callback);
         Err(Refusal::NotBuilt)
@@ -1029,7 +1028,7 @@ pub trait SessionEngine:
         filter: FilterId,
         ask: GetAsk<'_, '_>,
         token: Option<TokenRef>,
-        callback: ReplyCallback,
+        callback: <Self::Callbacks as wz_session_core::callbacks::AbiCallbacks>::Reply,
     ) -> Result<usize, Refusal> {
         let _ = filter;
         self.get(ask, token, callback)
@@ -1105,7 +1104,7 @@ pub trait SessionEngine:
         opts: &QueryOptionsOf<'_>,
         value: wz_session_core::extshm::ShmSendHandle,
         token: Option<TokenRef>,
-        callback: ReplyCallback,
+        callback: <Self::Callbacks as wz_session_core::callbacks::AbiCallbacks>::Reply,
     ) -> Result<usize, Refusal> {
         let opts = opts.clone().with_payload_lent(value.bytes());
         let of = GetOf::Query(&opts);
@@ -1259,7 +1258,7 @@ pub trait SessionEngine:
         ask: GetAsk<'_, '_>,
         links: LinkRestriction,
         token: Option<TokenRef>,
-        callback: ReplyCallback,
+        callback: <Self::Callbacks as wz_session_core::callbacks::AbiCallbacks>::Reply,
     ) -> Result<usize, Refusal> {
         LinksNotHonoured::unless_unrestricted(links)?;
         self.get(ask, token, callback)

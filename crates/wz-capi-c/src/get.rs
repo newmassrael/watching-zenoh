@@ -1053,7 +1053,7 @@ pub unsafe extern "C" fn z_reply_drop(this_: *mut z_moved_reply_t) {
 /// within the call, so the C `drop(context)` still reports it over; one that reached nobody is
 /// over the same way, with `Z_OK`.
 pub(crate) fn issue_get(
-    engine: &impl SessionEngine,
+    engine: &impl SessionEngine<Callbacks = wz_capi_port::PortCallbacks>,
     keyexpr: String,
     parameters: Option<Vec<u8>>,
     opts: QueryOptions,
@@ -1124,7 +1124,7 @@ pub(crate) fn get_answer(issued: Result<usize, Refusal>) -> ZResult {
     not(feature = "zenoh-c-no-unstable-api")
 ))]
 fn issue_shm_get(
-    engine: &impl SessionEngine,
+    engine: &impl SessionEngine<Callbacks = wz_capi_port::PortCallbacks>,
     keyexpr: &str,
     opts: QueryOptions,
     value: wz_session_core::extshm::ShmSendHandle,

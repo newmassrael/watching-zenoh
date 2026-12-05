@@ -133,7 +133,7 @@ use core::ffi::c_void;
 use wz_capi_port::lodge::Strong;
 
 use wz_capi_port::cancellation::{CancellationToken, TokenRef};
-use wz_capi_port::{Refusal, ReplyCallback};
+use wz_capi_port::Refusal;
 // The cooperative engine is its own type, so its operations are the trait's methods in scope; the
 // tokio engine is a trait object, whose methods need no import.
 #[cfg(not(feature = "engine-tokio"))]
@@ -632,7 +632,7 @@ impl z_owned_closure_reply_t {
 pub(crate) type CReplyClosure = FfiClosure<z_closure_reply_callback_t>;
 
 // Who calls a get's C closure, and on which thread: the querier plane's own argument, which
-// `reply_callback` hands `ReplyCallback::c`. It is genuinely different from the sample / query
+// `reply_callback` hands the session's get callback (`held_reply`). It is genuinely different from the sample / query
 // planes' and must not be paraphrased from them — in particular the "drive-task-only" phrasing
 // they use is FALSE here. Each leg of the get calls its one callback through a shared borrow,
 // from whichever thread delivers.
@@ -673,25 +673,67 @@ pub(crate) type CReplyClosure = FfiClosure<z_closure_reply_callback_t>;
 pub(crate) fn reply_callback(
     closure: CReplyClosure,
     then: Option<wz_capi_port::LetGo>,
-) -> ReplyCallback {
-    /// # Safety
-    /// `call` is a reply callback `erase_reply_call` erased, and the port's contract for a call
-    /// of the get's callback holds.
-    unsafe fn marshal(call: wz_capi_port::CCall, context: *mut c_void, view: &ReplyRef<'_>) {
-        // SAFETY: the caller's: `call` was erased from this type, and is called only as it.
-        let call = unsafe {
-            core::mem::transmute::<
-                wz_capi_port::CCall,
-                unsafe extern "C" fn(*mut z_loaned_reply_t, *mut c_void),
-            >(call)
-        };
-        hand_reply(call, context, view);
-    }
+) -> crate::session::Reply {
     let (context, call, drop) = closure.into_c_parts();
-    // SAFETY: `marshal` calls the closure's own C function with its own context from the threads
-    // the argument above names, and the engine runs the drop once, after the last call, and lets
-    // `then` go after it.
-    unsafe { ReplyCallback::c(marshal, call.map(erase_reply_call), context, drop, then) }
+    // SAFETY: `marshal_reply` calls the closure's own C function with its own context from the
+    // threads the argument above names, and the engine runs the drop once, after the last call,
+    // and lets `then` go after it.
+    unsafe { held_reply(call.map(erase_reply_call), context, drop, then) }
+}
+
+/// Hand `view` to a C reply closure: the function the get's callback holds, erased, called with
+/// `context`.
+///
+/// # Safety
+/// `call` is a reply callback `erase_reply_call` erased, `context` its closure's context, and
+/// the call may be made from here, now.
+pub(crate) unsafe fn marshal_reply(
+    call: wz_capi_port::CCall,
+    context: *mut c_void,
+    view: &ReplyRef<'_>,
+) {
+    // SAFETY: the caller's: `call` was erased from this type, and is called only as it.
+    let call = unsafe {
+        core::mem::transmute::<
+            wz_capi_port::CCall,
+            unsafe extern "C" fn(*mut z_loaned_reply_t, *mut c_void),
+        >(call)
+    };
+    hand_reply(call, context, view);
+}
+
+/// A C reply closure's parts as the cooperative engine's get holds them: this ABI's own get
+/// callback.
+///
+/// # Safety
+/// [`crate::callbacks::PicoReply::c`]'s.
+#[cfg(not(feature = "engine-tokio"))]
+#[inline(always)]
+unsafe fn held_reply(
+    call: Option<wz_capi_port::CCall>,
+    context: *mut c_void,
+    drop: Option<wz_capi_port::CDrop>,
+    then: Option<wz_capi_port::LetGo>,
+) -> crate::session::Reply {
+    // SAFETY: the caller's.
+    unsafe { crate::callbacks::PicoReply::c(call, context, drop, then) }
+}
+
+/// A C reply closure's parts as the tokio engine's get holds them: the port's callback, with the
+/// reply marshal beside them.
+///
+/// # Safety
+/// `wz_capi_port::ReplyCallback::c`'s, with `marshal_reply` as its marshal.
+#[cfg(feature = "engine-tokio")]
+#[inline(always)]
+unsafe fn held_reply(
+    call: Option<wz_capi_port::CCall>,
+    context: *mut c_void,
+    drop: Option<wz_capi_port::CDrop>,
+    then: Option<wz_capi_port::LetGo>,
+) -> crate::session::Reply {
+    // SAFETY: the caller's.
+    unsafe { wz_capi_port::ReplyCallback::c(marshal_reply, call, context, drop, then) }
 }
 
 /// The C function of a reply closure, its first argument erased as the port holds it.
@@ -1539,7 +1581,7 @@ pub(crate) struct GetSource<'a> {
     pub(crate) asked_for: GetFor,
     /// The get's one callback, which holds whom the get is asked under until the closure's drop
     /// has run ([`reply_callback`]).
-    pub(crate) callback: ReplyCallback,
+    pub(crate) callback: crate::session::Reply,
 }
 
 /// Whom a get is asked for beside its key: the node it is addressed to (`zext_get`), the
@@ -1833,14 +1875,14 @@ impl PicoQueryQos {
 /// The engine's issue of one get, as [`fan_get_told`] hands it the key, the token that cancels it
 /// and the get's one callback.
 pub(crate) type IssueGet<'a> =
-    dyn FnMut(&str, Option<TokenRef>, ReplyCallback) -> Result<usize, Refusal> + 'a;
+    dyn FnMut(&str, Option<TokenRef>, crate::session::Reply) -> Result<usize, Refusal> + 'a;
 
 // Its tests ask a session of the cooperative engine that listens.
 #[cfg(all(test, not(feature = "engine-tokio"), feature = "peer"))]
 pub(crate) fn fan_get(
     engine: &EngineHold,
     kind: crate::object_slot::Kind,
-    callback: ReplyCallback,
+    callback: crate::session::Reply,
     keyexpr: &str,
     token: Option<TokenRef>,
     issue: &mut IssueGet<'_>,
@@ -1900,7 +1942,7 @@ pub(crate) fn fan_get(
 pub(crate) fn fan_get_told(
     engine: &EngineHold,
     kind: crate::object_slot::Kind,
-    callback: ReplyCallback,
+    callback: crate::session::Reply,
     keyexpr: &str,
     token: Option<TokenRef>,
     ext: crate::get_end::GetExt,
@@ -1961,7 +2003,7 @@ pub(crate) fn fan_get_told(
 /// get's end gives the row back: the get's one callback is dropped, its C `drop(context)` runs,
 /// and the get is over.
 pub(crate) struct GetPlace {
-    callback: ReplyCallback,
+    callback: crate::session::Reply,
     /// How the get's end reaches a program that asked to be told it (`crate::get_end`).
     #[cfg(feature = "get-options")]
     told: Option<crate::get_end::ToldEnd>,
@@ -1969,29 +2011,37 @@ pub(crate) struct GetPlace {
 
 /// The callback the engine is handed over a get's place: it hands each reply the get's row
 /// admitted to the get's one callback, and its drop, the get's end, gives the
-/// place back ([`end_get`]).
+/// place back ([`end_get`]). The cooperative engine's is this ABI's own form over the place.
 ///
 /// # Safety
 /// `place` holds a filled record of the program's kind ([`GetPlace`]) no callback of which was
 /// made: the one made here is what gives it back.
-unsafe fn get_callback(place: *mut GetRecord) -> ReplyCallback {
+#[cfg(not(feature = "engine-tokio"))]
+unsafe fn get_callback(place: *mut GetRecord) -> crate::session::Reply {
+    // SAFETY: the caller's: the place stands until the callback's drop gives it back, and the
+    // get's callback admits a call from any thread through a shared borrow ([`reply_callback`]).
+    unsafe { crate::callbacks::PicoReply::place(place) }
+}
+
+/// The callback the tokio engine is handed over a get's place: the port's, over the place as its
+/// context.
+///
+/// # Safety
+/// As the cooperative engine's.
+#[cfg(feature = "engine-tokio")]
+unsafe fn get_callback(place: *mut GetRecord) -> crate::session::Reply {
     /// # Safety
     /// `context` is a place the callback holds.
     unsafe fn call(context: *mut c_void, view: &ReplyRef<'_>) {
-        // SAFETY: the caller's: the place stands while the callback holds it.
-        let get = unsafe { &(*context.cast::<GetRecord>()).program };
-        get.callback.call(view);
+        // SAFETY: the caller's.
+        unsafe { hand_place(context.cast::<GetRecord>(), view) }
     }
     /// # Safety
     /// `context` is a place the callback holds.
     #[cfg(feature = "get-options")]
     unsafe fn told(context: *mut c_void, end: wz_capi_port::GetOutcome) {
-        // SAFETY: the caller's: the place stands while the callback holds it.
-        if let Some(told) = unsafe { told_of(context.cast::<GetRecord>()) } {
-            // SAFETY: the port tells the end once, as the callback is let go of, before its drop
-            // (`end_get`) runs the closure's.
-            unsafe { told.tell(end) };
-        }
+        // SAFETY: the caller's.
+        unsafe { tell_place(context.cast::<GetRecord>(), end) }
     }
     // SAFETY: the caller's: the place stands until `end_get` gives it back. `call` reads the
     // get's callback through a shared borrow, which it admits from any thread
@@ -2000,10 +2050,36 @@ unsafe fn get_callback(place: *mut GetRecord) -> ReplyCallback {
     #[cfg(feature = "get-options")]
     if unsafe { told_of(place) }.is_some() {
         return unsafe {
-            ReplyCallback::raw_told(call, place.cast::<c_void>(), Some(end_get), told)
+            wz_capi_port::ReplyCallback::raw_told(call, place.cast::<c_void>(), Some(end_get), told)
         };
     }
-    unsafe { ReplyCallback::raw(call, place.cast::<c_void>(), Some(end_get)) }
+    // SAFETY: as above.
+    unsafe { wz_capi_port::ReplyCallback::raw(call, place.cast::<c_void>(), Some(end_get)) }
+}
+
+/// Hand `view` to the one callback of the get whose place is `place`.
+///
+/// # Safety
+/// `place` holds a filled record of the program's kind, standing for the call.
+pub(crate) unsafe fn hand_place(place: *mut GetRecord, view: &ReplyRef<'_>) {
+    // SAFETY: the caller's: the place stands while the callback over it holds it.
+    let get = unsafe { &(*place).program };
+    wz_session_core::callbacks::GetCallback::hand(&get.callback, view);
+}
+
+/// Tell the program whose get's place is `place` how the get ended `end`, when it asked to be
+/// told.
+///
+/// # Safety
+/// `place` holds a filled record of the program's kind, standing for the call; called once, as
+/// the callback over the place is let go of, before [`end_get`] runs the closure's drop.
+#[cfg(feature = "get-options")]
+pub(crate) unsafe fn tell_place(place: *mut GetRecord, end: wz_capi_port::GetOutcome) {
+    // SAFETY: the caller's: the place stands while the callback over it holds it.
+    if let Some(told) = unsafe { told_of(place) } {
+        // SAFETY: the caller's: told once, before the closure's drop.
+        unsafe { told.tell(end) };
+    }
 }
 
 /// The end of a program's get: its record, at `context`, dropped where it lies (the C closure
@@ -2016,7 +2092,7 @@ unsafe fn get_callback(place: *mut GetRecord) -> ReplyCallback {
 /// `context` holds a filled record of the program's kind ([`GetPlace`]) nothing else gives back,
 /// not read after this call.
 #[inline(never)]
-unsafe fn end_get(context: *mut c_void) {
+pub(crate) unsafe fn end_get(context: *mut c_void) {
     let place = context.cast::<GetRecord>();
     // A told get's end was told as its callback was let go of, just before this: the closure's
     // drop, which the door took off it, runs now, before the rest of the record goes.
@@ -2040,7 +2116,7 @@ unsafe fn end_get(context: *mut c_void) {
 /// # Safety
 /// `place` holds a filled record of the program's kind, standing for `'a`.
 #[cfg(feature = "get-options")]
-unsafe fn told_of<'a>(place: *mut GetRecord) -> Option<&'a crate::get_end::ToldEnd> {
+pub(crate) unsafe fn told_of<'a>(place: *mut GetRecord) -> Option<&'a crate::get_end::ToldEnd> {
     // SAFETY: the caller's.
     let program: &'a GetPlace = unsafe { &(*place).program };
     program.told.as_ref()

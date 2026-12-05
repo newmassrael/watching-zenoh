@@ -9,6 +9,7 @@
 
 use crate::declare::liveliness_sample::LivelinessSample;
 use crate::query_sink::{QueryRef, QueryRow};
+use crate::reply_sink::ReplyRef;
 use crate::sink::SampleRef;
 
 /// A subscriber's callback as a row of the session holds it. It is called through a shared borrow,
@@ -50,6 +51,21 @@ impl QueryableCallback for core::convert::Infallible {
     }
 }
 
+/// A get's callback as its row of the session holds it: handed each reply any leg of the get
+/// delivers, and let go of at the get's end, which its drop is, once, after its last call. Called
+/// through a shared borrow, from any thread and at any depth, as a [`SampleCallback`] is.
+pub trait GetCallback: Send + Sync {
+    /// Hand `reply` to the callback.
+    fn hand(&self, reply: &ReplyRef<'_>);
+}
+
+// The get callback of a set whose build asks no query: no row holds one, so none is made.
+impl GetCallback for core::convert::Infallible {
+    fn hand(&self, _reply: &ReplyRef<'_>) {
+        match *self {}
+    }
+}
+
 /// A matching listener's callback as a row of the session holds it: told whether anything its
 /// entity's write filter counts matches, each time that changes, and let go of once, after its
 /// last call. Its calls never overlap, and it is called from any thread and from inside itself.
@@ -70,4 +86,6 @@ pub trait AbiCallbacks: 'static {
     type Matching: MatchingCallback;
     /// A queryable's: [`core::convert::Infallible`] for a set whose build answers no query.
     type Queryable: QueryableCallback;
+    /// A get's: [`core::convert::Infallible`] for a set whose build asks no query.
+    type Reply: GetCallback;
 }

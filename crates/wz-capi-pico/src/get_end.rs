@@ -18,7 +18,7 @@
 //! context and the get's end, before the closure's drop, on every path the closure is consumed on.
 //!
 //! The end is the engine's, told as it lets the get's callback go: what it made of the get, one of
-//! a closed set (`wz_capi_port::ReplyCallback::accept`, `refuse`, `note_end`). A get the call
+//! a closed set (`wz_capi_port::PortReply::accept`, `refuse`, `note_end`). A get the call
 //! answers an error for is refused, or cancelled for a token cancelled before the call, whatever
 //! became of a row the engine had begun for it, since the engine marks the refusal in the hold that
 //! decides it; a get that reached nobody is answered; any other is told the end its row noted. An
@@ -1074,7 +1074,7 @@ mod tests {
             z_session_move,
         };
         use wz_capi_port::cancellation::{CancellationToken, TokenRef};
-        use wz_capi_port::{GetOutcome, Refusal, ReplyCallback, SessionEngine as _};
+        use wz_capi_port::{GetOutcome, PortReply as _, Refusal, SessionEngine as _};
 
         let mut session = listening_on_loopback();
         // SAFETY: the session is live and owned by this frame.
@@ -1118,7 +1118,7 @@ mod tests {
         }
 
         let seen = Seen::leaked();
-        let mut held: Option<ReplyCallback> = None;
+        let mut held: Option<crate::session::Reply> = None;
         let code = ask(&engine, seen, None, Kind::Get, &mut |_, _, callback| {
             callback.note_end(GetOutcome::TimedOut);
             held = Some(callback);
@@ -1219,7 +1219,6 @@ mod tests {
             engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
             z_session_move,
         };
-        use wz_capi_port::ReplyCallback;
 
         let mut session = listening_on_loopback();
         // SAFETY: the session is live and owned by this frame.
@@ -1241,7 +1240,7 @@ mod tests {
             let seen = Seen::leaked();
             let mut callback = moved(seen);
             let at: *mut z_moved_closure_reply_t = &mut callback;
-            let mut held: Option<ReplyCallback> = None;
+            let mut held: Option<crate::session::Reply> = None;
             // SAFETY: the closure at `at` is live, and the body consumes it.
             let code = unsafe {
                 told_door(at, Some(seen_ended), Z_OK, |ext| {

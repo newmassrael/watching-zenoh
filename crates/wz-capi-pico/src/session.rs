@@ -636,6 +636,10 @@ pub(crate) type Matching = <Callbacks as wz_session_core::callbacks::AbiCallback
 #[cfg(feature = "queryable")]
 pub(crate) type Queryable = <Callbacks as wz_session_core::callbacks::AbiCallbacks>::Queryable;
 
+/// A get's callback as a row of the session holds it.
+#[cfg(feature = "query")]
+pub(crate) type Reply = <Callbacks as wz_session_core::callbacks::AbiCallbacks>::Reply;
+
 /// An order of an entity of the session's engine, its callbacks of the session's set.
 pub(crate) type Order = wz_capi_port::EntityOrder<Callbacks>;
 

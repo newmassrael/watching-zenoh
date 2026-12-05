@@ -20,6 +20,8 @@ use crate::engine::{CallEnd, SubscriberCall};
 use crate::form::CoopForm;
 #[cfg(feature = "liveliness")]
 use wz_capi_port::PortLiveliness;
+#[cfg(feature = "query")]
+use wz_capi_port::PortReply;
 use wz_capi_port::{EngineCallbacks, PortSample};
 #[cfg(feature = "queryable")]
 use wz_session_core::callbacks::QueryableCallback;
@@ -46,7 +48,7 @@ impl<Abi: EngineCallbacks> RoundCalls for CoopCalls<Abi> {
     type Queryable = core::convert::Infallible;
     type Watch = core::convert::Infallible;
     #[cfg(feature = "query")]
-    type Get = GetCall;
+    type Get = GetCall<Abi::Reply>;
     #[cfg(not(feature = "query"))]
     type Get = core::convert::Infallible;
     #[cfg(feature = "liveliness")]
@@ -128,14 +130,14 @@ impl<S: PortSample> SampleCall for SubscriberCall<S> {
 }
 
 #[cfg(feature = "query")]
-impl RoundCall for GetCall {
+impl<R: PortReply> RoundCall for GetCall<R> {
     fn end(self) -> bool {
         walked(GetCall::end(self))
     }
 }
 
 #[cfg(feature = "query")]
-impl wz_session_core::round::ReplyCall for GetCall {
+impl<R: PortReply> wz_session_core::round::ReplyCall for GetCall<R> {
     fn hand(&self, reply: &wz_session_core::reply_sink::ReplyRef<'_>) {
         GetCall::hand(self, reply);
     }

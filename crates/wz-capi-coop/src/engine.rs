@@ -465,7 +465,7 @@ pub(crate) use get::{GetCall, GetShown, ReplyRow};
 #[cfg(feature = "query")]
 use {
     wz_capi_port::cancellation::{FanCanceller, FanKey, TokenRef},
-    wz_capi_port::ReplyCallback,
+    wz_capi_port::PortReply,
     wz_session_core::query_options::QueryOptionsOf,
     wz_session_core::registry_error::RegisterError,
     wz_session_core::reply_acceptance::ReplyAcceptance,
@@ -4536,7 +4536,7 @@ impl<Abi: EngineCallbacks> RowCallbacks for CoopRows<Abi> {
     type LivelinessSubscriber = core::convert::Infallible;
     type Matching = MatchingCall<Abi::Matching>;
     #[cfg(feature = "query")]
-    type Reply = ReplyRow;
+    type Reply = ReplyRow<Abi>;
     #[cfg(not(feature = "query"))]
     type Reply = ();
     // A session that answers no query keeps no table of queryables.
@@ -4826,18 +4826,21 @@ fn join_latch(latch: Option<&wz_session_core::row_callback::CallLatch>) -> Optio
 fn cancel_next_get<Rec: 'static, Abi: EngineCallbacks>(
     hand: Dispatch<'_, Rec, Abi>,
     cursor: &mut usize,
-    picks: impl Fn(&ReplyRow) -> bool,
+    picks: impl Fn(&ReplyRow<Abi>) -> bool,
     end: wz_capi_port::GetOutcome,
     joins: bool,
-) -> Option<(PendingGetHandle, Removal<ReplyRow>, Option<Joined>)> {
+) -> Option<(PendingGetHandle, Removal<ReplyRow<Abi>>, Option<Joined>)> {
     let joined = core::cell::Cell::new(None);
-    let (handle, retired) =
-        tables_mut(&mut hand.state.app).retire_next_get_of(cursor, picks, |row: &ReplyRow| {
+    let (handle, retired) = tables_mut(&mut hand.state.app).retire_next_get_of(
+        cursor,
+        picks,
+        |row: &ReplyRow<Abi>| {
             if joins {
                 joined.set(join_latch(row.join()));
             }
             row.cancel_as(end);
-        })?;
+        },
+    )?;
     Some((
         handle,
         retired.map(CoopGet::<Abi>::into_callback),
@@ -4853,9 +4856,9 @@ fn cancel_get_in<Rec: 'static, Abi: EngineCallbacks>(
     hand: Dispatch<'_, Rec, Abi>,
     get: PendingGetHandle,
     joins: bool,
-) -> Option<(Removal<ReplyRow>, Option<Joined>)> {
+) -> Option<(Removal<ReplyRow<Abi>>, Option<Joined>)> {
     let mut joined = None;
-    let retired = tables_mut(&mut hand.state.app).cancel_get(get, |row: &ReplyRow| {
+    let retired = tables_mut(&mut hand.state.app).cancel_get(get, |row: &ReplyRow<Abi>| {
         if joins {
             joined = join_latch(row.join());
         }
@@ -6618,7 +6621,7 @@ fn leg_deadline_ms(now_us: u64, timeout_ms: u32) -> u64 {
 /// row holds it, and the get's row in the tables, begun at its first leg, whose one callback every
 /// leg hands its replies to.
 #[cfg(feature = "query")]
-struct LegAsk<'a> {
+struct LegAsk<'a, Abi: EngineCallbacks> {
     /// Which kind of get the legs are of, which picks the relation each is held in.
     kind: GetKind,
     keyexpr: &'a str,
@@ -6633,7 +6636,7 @@ struct LegAsk<'a> {
     told: DeadlineTold,
     /// The get's one callback, which the caller handed the engine, moved into the get's row when
     /// it is begun; a get that reached nobody drops it with its ask, with no lock held.
-    callback: Option<ReplyCallback>,
+    callback: Option<Abi::Reply>,
     /// The token the get is asked under, which the link in the get's row is registered on as the
     /// row is begun, in the hold that begins it, before any leg is asked: from there the token's
     /// cancel ends the get through this engine, whenever it comes (`CoopEngine::cancel_get`).
@@ -6961,7 +6964,7 @@ fn refuse_get_in<Abi: EngineCallbacks>(app: &App<Abi>, get: PendingGetHandle) {
 
 /// What came of holding a leg of a get pending (`CoopEngine::hold_leg`).
 #[cfg(feature = "query")]
-enum LegHeld {
+enum LegHeld<Abi: EngineCallbacks> {
     /// Held under `rid`, owed its Finals, a leg of the get `get` names at place `at` of its
     /// column: its request may go out, under that id.
     Held {
@@ -6983,7 +6986,10 @@ enum LegHeld {
     NoRoom,
     /// The tables refused to begin the get, `table_full` when for want of a row: no leg is held,
     /// and the get's row, its callback in it, is handed back to drop with no lock held.
-    Refused { table_full: bool, row: ReplyRow },
+    Refused {
+        table_full: bool,
+        row: ReplyRow<Abi>,
+    },
 }
 
 /// The engine's mutex, held until the guard drops; one poisoned by a panic is recovered, since
@@ -12306,7 +12312,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 GetEnd::Answered | GetEnd::Standing => wz_capi_port::GetOutcome::Answered,
             };
             let retired = tables
-                .cancel_get(handle, |row: &ReplyRow| row.end_as(outcome))
+                .cancel_get(handle, |row: &ReplyRow<Abi>| row.end_as(outcome))
                 .map(|removal| removal.map(CoopGet::<Abi>::into_callback));
             // The get left the tables, its timeout's call and its drop still to come with no lock
             // held: owed until both are over, so a cancellation of its owner's gets, or the close,
@@ -14179,7 +14185,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// session inside the call hands out nothing itself; the delivery the caller is inside of, or
     /// enters after, does.
     #[cfg(feature = "query")]
-    fn make_get_call(&self, call: GetCall, reply: &ReplyRef<'_>) {
+    fn make_get_call(&self, call: GetCall<Abi::Reply>, reply: &ReplyRef<'_>) {
         self.deliveries.within(|_| call.hand(reply));
         self.end_get_call(call);
     }
@@ -14187,7 +14193,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// End `call`, made of a get's row: a get retired while it ran, whose last call it was, is let
     /// go of here, with no lock held, as a Push's walk lets a subscriber's go (`pinned`).
     #[cfg(feature = "query")]
-    fn end_get_call(&self, call: GetCall) {
+    fn end_get_call(&self, call: GetCall<Abi::Reply>) {
         self.get_call_ended(call.end());
     }
 
@@ -14906,7 +14912,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         ask: wz_capi_port::GetAsk<'_, '_>,
         token: Option<TokenRef>,
-        callback: ReplyCallback,
+        callback: Abi::Reply,
     ) -> Result<usize, Declined> {
         self.get_on(ask, RowLinks::ANY, None, token, callback)
     }
@@ -14922,7 +14928,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         snapshot_links: RowLinks,
         filtered: Option<Plane>,
         token: Option<TokenRef>,
-        callback: ReplyCallback,
+        callback: Abi::Reply,
     ) -> Result<usize, Declined> {
         // As a declaration: a close that has begun asks nothing more, the callback let go of with
         // the refusal.
@@ -14975,7 +14981,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wire: &WireKey,
         asked_for: GetAsked<'_, '_>,
         token: Option<TokenRef>,
-        callback: ReplyCallback,
+        callback: Abi::Reply,
         issue: &mut GetIssue,
     ) -> Result<usize, Declined> {
         let GetIssue { asker: get, ended } = issue;
@@ -15051,7 +15057,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             told: asked_for.told,
         };
         // A get the tables refused to begin, its callback with it, dropped once no lock is held.
-        let mut unbegun: Option<ReplyRow> = None;
+        let mut unbegun: Option<ReplyRow<Abi>> = None;
         let remote = match asked_for.opts {
             Some(opts) => opts.allowed_destination.allows_remote(),
             None => true,
@@ -15495,9 +15501,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         hand: Dispatch<'_, FaceRec<C, L, Abi>, Abi>,
         ledger: &mut Ledger,
-        ask: &mut LegAsk<'_>,
+        ask: &mut LegAsk<'_, Abi>,
         entry: LegEntry,
-    ) -> LegHeld {
+    ) -> LegHeld<Abi> {
         let LegEntry {
             face,
             rid,
@@ -15528,7 +15534,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(not(feature = "advanced"))]
                 let shown = GetShown::new(ask.expose);
                 let token = ask.token.take();
-                let row = ReplyRow::for_get(callback, shown.linked(token.is_some()));
+                let row = ReplyRow::<Abi>::for_get(callback, shown.linked(token.is_some()));
                 let begun = tables_mut(&mut hand.state.app).begin_get(
                     PendingGetAsk {
                         kind: ask.kind,
@@ -17158,7 +17164,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         filter: FilterId,
         ask: wz_capi_port::GetAsk<'_, '_>,
         token: Option<TokenRef>,
-        callback: ReplyCallback,
+        callback: Abi::Reply,
     ) -> Result<usize, Declined> {
         let filtered = self.live().and_then(|core| {
             if core.0.engine.policy.write_filter_scope() != WriteFilterScope::Link {
@@ -17178,7 +17184,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         ask: wz_capi_port::GetAsk<'_, '_>,
         links: LinkRestriction,
         token: Option<TokenRef>,
-        callback: ReplyCallback,
+        callback: Abi::Reply,
     ) -> Result<usize, Declined> {
         if matches!(ask.of, wz_capi_port::GetOf::Query(_)) {
             wz_capi_port::LinksNotHonoured::unless_unrestricted(links)?;
@@ -17812,7 +17818,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         ask: wz_capi_port::GetAsk<'_, '_>,
         token: Option<TokenRef>,
-        callback: ReplyCallback,
+        callback: Abi::Reply,
     ) -> Result<usize, Declined> {
         CoopEngine::get(self, ask, token, callback)
     }

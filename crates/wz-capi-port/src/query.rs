@@ -271,7 +271,8 @@ const UNACCEPTED: u8 = 0xfe;
 const ACCEPTED: u8 = 0xfd;
 
 impl ToldState {
-    const fn new() -> Self {
+    /// A get no engine took yet.
+    pub const fn new() -> Self {
         Self(core::sync::atomic::AtomicU8::new(UNACCEPTED))
     }
 
@@ -284,14 +285,20 @@ impl ToldState {
     }
 
     /// The engine took the get: one not taken is taken; any other is as it was.
-    fn accept(&self) {
+    pub fn accept(&self) {
         if self.read() == UNACCEPTED {
             self.write(ACCEPTED);
         }
     }
 
+    /// The get is refused: the call that asked it answers an error. Sticky: no end noted after
+    /// it replaces it.
+    pub fn refuse(&self) {
+        self.write(GetOutcome::Refused as u8);
+    }
+
     /// The get ended `end`, unless it was refused.
-    fn end(&self, end: GetOutcome) {
+    pub fn end(&self, end: GetOutcome) {
         if self.read() != GetOutcome::Refused as u8 {
             self.write(end as u8);
         }
@@ -301,7 +308,7 @@ impl ToldState {
     /// of with no end is told closed, as upstream's close lets go of the gets it still holds; one
     /// no engine took, and noted no end of, is refused, as the call that let it go answers an
     /// error.
-    fn told(&self) -> GetOutcome {
+    pub fn told(&self) -> GetOutcome {
         match self.read() {
             UNACCEPTED => GetOutcome::Refused,
             ACCEPTED => GetOutcome::Closed,
@@ -513,7 +520,7 @@ impl ReplyCallback {
     /// delivery that retires the get tells it another end.
     pub fn refuse(&self) {
         if let Some(state) = self.told_state() {
-            state.write(GetOutcome::Refused as u8);
+            state.refuse();
         }
     }
 
@@ -549,6 +556,85 @@ impl ReplyCallback {
             // SAFETY: `Self::of_owner`'s contract, as the raw form's.
             Self::Owned(owned) => unsafe { (owned.call)(owned.owner, reply) },
         }
+    }
+}
+
+impl wz_session_core::callbacks::GetCallback for ReplyCallback {
+    #[inline]
+    fn hand(&self, reply: &ReplyRef<'_>) {
+        self.call(reply);
+    }
+}
+
+/// What an engine asks of a get's callback past handing it a reply: whom the get was asked for,
+/// and the get's end as the engine makes it ([`ReplyCallback::accept`],
+/// [`ReplyCallback::refuse`], [`ReplyCallback::note_end`]). A set whose gets are told no end and
+/// asked for no owner answers none and notes nothing.
+pub trait PortReply: wz_session_core::callbacks::GetCallback {
+    /// The owner the get was asked for, which [`crate::SessionEngine::cancel_gets_of`] finds it
+    /// by; `None` for a get of no owner.
+    fn owner(&self) -> Option<*const core::ffi::c_void> {
+        None
+    }
+
+    /// The engine took the get: its row stands.
+    fn accept(&self) {}
+
+    /// The get is refused: the call that asked it answers an error.
+    fn refuse(&self) {}
+
+    /// Note how the get ended, as the engine retires it.
+    fn note_end(&self, end: GetOutcome) {
+        let _ = end;
+    }
+}
+
+impl PortReply for ReplyCallback {
+    fn owner(&self) -> Option<*const core::ffi::c_void> {
+        ReplyCallback::owner(self)
+    }
+
+    fn accept(&self) {
+        ReplyCallback::accept(self);
+    }
+
+    fn refuse(&self) {
+        ReplyCallback::refuse(self);
+    }
+
+    fn note_end(&self, end: GetOutcome) {
+        ReplyCallback::note_end(self, end);
+    }
+}
+
+// A set whose build asks no query names no get's callback.
+impl PortReply for core::convert::Infallible {}
+
+/// The get callback a plane over an engine makes itself, rather than take from a program: a get
+/// of an owner the engine finds its gets by. What the advanced subscriber's host asks of its
+/// engine's set, as [`crate::MadeSample`].
+pub trait MadeReply: PortReply + Sized {
+    /// A get of `owner`, as [`ReplyCallback::of_owner`] makes it.
+    ///
+    /// # Safety
+    /// [`ReplyCallback::of_owner`]'s.
+    unsafe fn of_owner(
+        call: unsafe fn(owner: *mut core::ffi::c_void, reply: &ReplyRef<'_>),
+        owner: *mut core::ffi::c_void,
+        tag: u64,
+        end: unsafe fn(owner: *mut core::ffi::c_void, tag: u64),
+    ) -> Self;
+}
+
+impl MadeReply for ReplyCallback {
+    unsafe fn of_owner(
+        call: unsafe fn(owner: *mut core::ffi::c_void, reply: &ReplyRef<'_>),
+        owner: *mut core::ffi::c_void,
+        tag: u64,
+        end: unsafe fn(owner: *mut core::ffi::c_void, tag: u64),
+    ) -> Self {
+        // SAFETY: the caller's, which is this constructor's.
+        unsafe { ReplyCallback::of_owner(call, owner, tag, end) }
     }
 }
 

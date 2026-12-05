@@ -17,7 +17,7 @@
 //! asker undeclares it.
 
 use wz_capi_port::cancellation::TokenLink;
-use wz_capi_port::{GetOutcome, ReplyCallback};
+use wz_capi_port::{GetOutcome, PortReply};
 use wz_session_core::reply_sink::ReplyRef;
 
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -38,7 +38,7 @@ pub(crate) struct GetShown {
     /// it is made, with no lock held.
     cancelled: AtomicBool,
     /// The engine's hold of the place of the column that owns the get
-    /// ([`ReplyCallback::owner`]), let go of with the row, after the callback, whose drop is the
+    /// ([`PortReply::owner`]), let go of with the row, after the callback, whose drop is the
     /// get's end.
     #[cfg(feature = "advanced")]
     _hold: Option<wz_capi_port::column::ColumnHold>,
@@ -99,11 +99,12 @@ impl super::RowShown for GetShown {
 /// A get of the session's own as its row in the tables holds it: the program's callback and what
 /// it is shown. A get keeps no key of the ABI's (its gate is the tables' copy), so its row keeps
 /// no anchor.
-pub(crate) type ReplyRow = LatchedRow<ReplyCallback, GetShown, ()>;
+pub(crate) type ReplyRow<Abi> =
+    LatchedRow<<Abi as wz_session_core::callbacks::AbiCallbacks>::Reply, GetShown, ()>;
 
-impl ReplyRow {
+impl<R: PortReply> LatchedRow<R, GetShown, ()> {
     /// A get handing its replies to `callback`, shown `shown`.
-    pub(crate) fn for_get(callback: ReplyCallback, shown: GetShown) -> Self {
+    pub(crate) fn for_get(callback: R, shown: GetShown) -> Self {
         Self {
             _anchor: (),
             sink: callback,
@@ -120,7 +121,7 @@ impl ReplyRow {
 
     /// Refuse the get, with the session held, in the hold that decides the call answers an error:
     /// no call of its callback hands anything from here, and its callback is told it was refused
-    /// whatever end its retirement notes after (`ReplyCallback::refuse`).
+    /// whatever end its retirement notes after (`PortReply::refuse`).
     pub(crate) fn refuse(&self) {
         self.cancel();
         self.sink.refuse();
@@ -138,7 +139,7 @@ impl ReplyRow {
         self.end_as(end);
     }
 
-    /// Whether the get was asked for `owner` ([`ReplyCallback::of_owner`]): what a cancellation of
+    /// Whether the get was asked for `owner` ([`PortReply::owner`]): what a cancellation of
     /// that owner's gets retires.
     pub(crate) fn owned_by(&self, owner: *const core::ffi::c_void) -> bool {
         self.sink.owner() == Some(owner)
@@ -149,13 +150,13 @@ impl ReplyRow {
 /// through, a reply the get held back, or its timeout. Neither copied nor dropped unended: each is
 /// ended once ([`Self::end`]), or the get's row would keep its slot for good.
 #[must_use = "a call is ended, or its get's row is never let go of"]
-pub(crate) struct GetCall {
-    call: RowCall<ReplyCallback, GetShown, ()>,
+pub(crate) struct GetCall<R> {
+    call: RowCall<R, GetShown, ()>,
 }
 
-impl GetCall {
+impl<R: PortReply> GetCall<R> {
     /// `call`, begun on a get's row.
-    pub(crate) fn new(call: RowCall<ReplyCallback, GetShown, ()>) -> Self {
+    pub(crate) fn new(call: RowCall<R, GetShown, ()>) -> Self {
         Self { call }
     }
 
@@ -173,9 +174,9 @@ impl GetCall {
             return;
         }
         if row.shown.expose {
-            row.sink.call(reply);
+            row.sink.hand(reply);
         } else {
-            row.sink.call(&reply.without_timestamp());
+            row.sink.hand(&reply.without_timestamp());
         }
     }
 
@@ -202,13 +203,13 @@ mod tests {
     use crate::engine::CallEnd;
 
     /// A get's row whose callback counts what it is handed in `handed`.
-    fn counting(handed: &Arc<AtomicUsize>) -> ReplyRow {
+    fn counting(handed: &Arc<AtomicUsize>) -> ReplyRow<wz_capi_port::PortCallbacks> {
         let seen = handed.clone();
         let callback =
             ReplyCallback::shared(move |_reply: &wz_session_core::reply_sink::ReplyRef<'_>| {
                 seen.fetch_add(1, Ordering::Relaxed);
             });
-        ReplyRow::for_get(callback, GetShown::new(true))
+        ReplyRow::<wz_capi_port::PortCallbacks>::for_get(callback, GetShown::new(true))
     }
 
     /// A get ended by its answer still hands the calls the deliveries began before they retired

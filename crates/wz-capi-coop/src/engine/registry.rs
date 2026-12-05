@@ -393,7 +393,7 @@ fn admit_to<Abi: EngineCallbacks>(
     answers: GetKind,
     at: usize,
     reply: &wz_session_core::reply_sink::ReplyRef<'_>,
-) -> Option<GetCall> {
+) -> Option<GetCall<Abi::Reply>> {
     match tables.admit_reply(get, answers, at, reply) {
         wz_session_core::session_tables::ReplyAdmitted::Passed(call) => call.map(GetCall::new),
         wz_session_core::session_tables::ReplyAdmitted::Held
@@ -1994,7 +1994,7 @@ impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
         &mut self,
         face: HeldFace,
         reply: &wz_session_core::reply_sink::ReplyRef<'_>,
-    ) -> Option<GetCall> {
+    ) -> Option<GetCall<Abi::Reply>> {
         let set = face_set(
             #[cfg(all(test, feature = "std"))]
             &mut self.state.delivery.counts,
@@ -2026,7 +2026,7 @@ impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
     pub(super) fn admit_local_reply(
         &mut self,
         reply: &wz_session_core::reply_sink::ReplyRef<'_>,
-    ) -> Option<GetCall> {
+    ) -> Option<GetCall<Abi::Reply>> {
         if !self.state.gets.admits_key(reply) {
             return None;
         }
@@ -2164,7 +2164,7 @@ impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
         face: HeldFace,
         interest_id: u64,
         reply: &wz_session_core::reply_sink::ReplyRef<'_>,
-    ) -> Option<GetCall> {
+    ) -> Option<GetCall<Abi::Reply>> {
         face_set(
             #[cfg(all(test, feature = "std"))]
             &mut self.state.delivery.counts,

@@ -168,8 +168,9 @@ pub use peers::{
     each_group_member, each_known_node, each_peer, KnownNode, PeerIdentity, PeerLists,
 };
 pub use query::{
-    CQueryCallback, CQueryMarshal, CReplyCallback, CReplyMarshal, GetOutcome, QblId, QueryRow,
-    QueryableSink, RawQueryCallback, RawQueryFn, ReplyCallback, SessionWord, SharedQueryFn,
+    CQueryCallback, CQueryMarshal, CReplyCallback, CReplyMarshal, GetOutcome, MadeReply, PortReply,
+    QblId, QueryRow, QueryableSink, RawQueryCallback, RawQueryFn, ReplyCallback, SessionWord,
+    SharedQueryFn, ToldState,
 };
 pub use refusal::Refusal;
 pub use scout_ask::ScoutAsk;
@@ -596,15 +597,21 @@ impl MadeLiveliness for LivelinessSink {
 
 /// A callback set an engine of this port takes: each callback what the engine asks of it.
 pub trait EngineCallbacks:
-    wz_session_core::callbacks::AbiCallbacks<Sample: PortSample, Liveliness: PortLiveliness>
-    + Send
+    wz_session_core::callbacks::AbiCallbacks<
+        Sample: PortSample,
+        Liveliness: PortLiveliness,
+        Reply: PortReply,
+    > + Send
     + Sync
 {
 }
 
 impl<
-        A: wz_session_core::callbacks::AbiCallbacks<Sample: PortSample, Liveliness: PortLiveliness>
-            + Send
+        A: wz_session_core::callbacks::AbiCallbacks<
+                Sample: PortSample,
+                Liveliness: PortLiveliness,
+                Reply: PortReply,
+            > + Send
             + Sync,
     > EngineCallbacks for A
 {
@@ -619,6 +626,7 @@ impl wz_session_core::callbacks::AbiCallbacks for PortCallbacks {
     type Liveliness = LivelinessSink;
     type Matching = MatchingSink;
     type Queryable = QueryableSink;
+    type Reply = ReplyCallback;
 }
 
 /// An engine held as an object, over the port's callback set: what every ABI that holds its engine
