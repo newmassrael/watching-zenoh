@@ -7728,6 +7728,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         face.read.due.pump.set_alone(at_us);
     }
 
+    /// Have each face whose dial is under way looked at by the step the program makes now
+    /// (`SessionDrive::step_once`). A program that drives the session hands in its answer to a
+    /// dial between its steps, and no wait of a step finds that answer (a dial over its transport
+    /// is asked, not waited on: `PendingAppLink`), so the dial's own look time would leave a
+    /// refusal or a link made unread by every step its clock has not moved past.
+    pub(super) fn ask_dials_at_step(&self) {
+        let Some(held) = self.live() else {
+            return;
+        };
+        let faces = &held.0.session.faces;
+        for face in self.direct.walked() {
+            if faces
+                .face(face.at())
+                .is_some_and(|record| matches!(record.link, Link::Dialing(_)))
+            {
+                self.arm_life(face, 0);
+            }
+        }
+    }
+
     /// Have `face`'s pump stepped no later than `at_us`, an earlier due its entry holds kept:
     /// what a sender on another thread that made the pump due arms, beside the holder of the read
     /// slot, which arms the due a step leaves (`Self::arm_pump`).

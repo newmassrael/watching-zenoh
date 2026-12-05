@@ -18101,6 +18101,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionDrive for 
         if SessionDrive::read_task_is_running(self) {
             return Err(StepRefused::ReadTaskRuns);
         }
+        self.ask_dials_at_step();
         self.read_within(most_ms).map_err(StepRefused::from)
     }
 
