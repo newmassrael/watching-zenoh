@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/what-it-does", "watching-zenoh/local-ci-gates"]
+decision = '''
+A release build allocates nothing after open: every door of the release profiles is measured for allocation after open, in both threading arms and off a Windows package, and the no-heap ratchet locks each release family at zero, lease-expiry-close included. Every allocation the measurement found was taken out at its source instead of being allowed: clock sources, admin space documents, a get's target peer, a segment piece, a face row read and the name of a link to the program are now held in place.
+'''
+changes = '''
+- wz-capi-pico no_heap_after_open: every release door and family measured after open, both threading arms; the ratchet locks them at zero
+- node-time, session-core, app-frame, capi-pico, capi-port, app-transport: six allocations after open taken out at their source
+- package and CI: the no-heap families read off a Windows package; the no-heap C program built from the release profiles
+'''
+verification = '''
+- clippy -D warnings --all-targets rc 0: wz-capi-pico (default, tokio), wz-runtime-coop, wz-session-core, wz-node-time, wz-app-frame
+- tests pass: wz-session-core, wz-app-frame, wz-ext-pubsub, wz-capi-core, wz-node-time lib, session-core app_transport, runtime-coop, capi-coop
+- Layer C1nh rc 0 with lease-expiry-close locked at zero allocations; 20 static gates rc 0 after the census fix
+'''
+carry = '''
+- W05 and W04 are measured again on the Windows host once this lands; their deploy rows are filled from that reading
+'''
