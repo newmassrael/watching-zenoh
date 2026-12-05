@@ -3878,9 +3878,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     }
 
     /// Have every face's link write what it owes its stack, as far as the stack takes it now, so
-    /// a link whose stack has room by now gives back the outbound slot its frame held. Out of
-    /// line: a publish's write plan and its put on the faces each ask it.
-    #[inline(never)]
+    /// a link whose stack has room by now gives back the outbound slot its frame held.
     pub fn write_owed_now<P: FacePlaces<F, N>>(&self, faces: &P) {
         for wire in faces
             .placed()
@@ -3892,8 +3890,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
 
     /// What a publish that waits for an outbound slot waits on: each face's link that owes its
     /// stack the rest of a frame, for its room and its input. A link whose stack gives no wait is
-    /// not in it. Out of line: a publish's write plan and its put on the faces each wait on it.
-    #[inline(never)]
+    /// not in it.
     pub fn owing_waits<P: FacePlaces<F, N>>(&self, faces: &P) -> OwingWaits {
         let mut waits = OwingWaits::new_static();
         let owing = faces
