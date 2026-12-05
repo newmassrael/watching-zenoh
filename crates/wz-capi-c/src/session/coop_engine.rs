@@ -13,7 +13,6 @@
 use wz_capi_coop::arena::ArenaRefused;
 use wz_capi_coop::open_plan::{CoopBuild, CoopChoices, PlanNotOpened, PlannedOpen};
 use wz_capi_coop::{ComposedLinks, CoopDrive, CoopEngine, OpenError};
-use wz_capi_port::SessionApi;
 use wz_open_plan::open_plan::OpenRefusal;
 use wz_open_plan::session_defaults::SessionDefaults;
 use wz_session_core::publish_options::PublishOptions;
@@ -3104,7 +3103,7 @@ mod tests {
             // SAFETY: a live session of the test's.
             let handle = unsafe { crate::session::session_handle(z_session_loan(session)) }
                 .expect("an open session");
-            SessionApi::now_ms(handle.engine_ref())
+            wz_capi_port::SessionApi::now_ms(handle.engine_ref())
         };
         let peer_entries = || {
             [

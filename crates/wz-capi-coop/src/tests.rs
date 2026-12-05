@@ -15,7 +15,9 @@ use std::time::{Duration, Instant};
 use wz_session_core::query_sink::AnswerParts;
 
 use crate::EngineHold;
-use wz_capi_port::{FilterPlane, FilteredPut, PeerLists, SessionDrive, SubscriberSink, WireKey};
+use wz_capi_port::{
+    FilterPlane, FilteredPut, PeerLists, SessionApi, SessionDrive, SubscriberSink, WireKey,
+};
 #[cfg(feature = "threads")]
 use wz_runtime_coop::ip_stack::IpLinks;
 use wz_runtime_coop::owned_session::{owned_actions, spawn_owned_session};

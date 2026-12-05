@@ -17,7 +17,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 
 use wz_capi_port::{
-    EntityOrder, EntityRow, FilterPlane, MatchingSink, SessionDrive, SubscriberSink, WireKey,
+    EntityOrder, EntityRow, FilterPlane, MatchingSink, SessionApi, SessionDrive, SubscriberSink,
+    WireKey,
 };
 use wz_session_core::locality::Locality;
 use wz_session_core::sink::SampleRef;
