@@ -36,31 +36,9 @@ pub use local_face::{
 use wz_runtime_tokio::router_forward::MatchPlane;
 use wz_session_core::locality::Locality;
 
-/// What a forwarding node announces itself as, and which hats it builds: the pin builds a peer hat
-/// in the north and a broker hat for the clients south of it for a peer, and a router hat in the
-/// north with a peer hat and a broker hat south of it for a router
-/// (`zenoh/src/net/routing/gateway.rs` @ `GatewaySouthConf::Preset(GatewayPresetConf::Auto) => match mode {`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NodeRole {
-    /// A router.
-    Router,
-    /// A peer that forwards between the sessions it accepts and dials.
-    Peer,
-    /// A client that keeps a south apart (`gateway/south`): the gateway of the nodes that find it,
-    /// which forwards between them and the router it dialled.
-    Client,
-}
-
-impl NodeRole {
-    /// The role as the handshake and the scouting answer name it.
-    pub(crate) fn whatami(self) -> WhatAmI {
-        match self {
-            Self::Router => WhatAmI::Router,
-            Self::Peer => WhatAmI::Peer,
-            Self::Client => WhatAmI::Client,
-        }
-    }
-}
+/// What a forwarding node announces itself as, which the open plan chooses for every engine that
+/// runs one.
+pub use wz_open_plan::node_role::NodeRole;
 
 /// A running router node. Dropping it does not stop it; [`RouterState::close`] does, and joins the
 /// thread the node runs on.

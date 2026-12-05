@@ -36,27 +36,10 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use wz_auth::usrpwd::{parse_dictionary, CredentialSource, CredentialTable, DictionaryError};
+use wz_auth::usrpwd::{CredentialSource, CredentialTable};
 
-/// Why a dictionary file could not be loaded.
-#[derive(Debug)]
-pub enum LoadError {
-    /// The file could not be read.
-    Io(std::io::Error),
-    /// The file was read but its contents are not a valid dictionary.
-    Parse(DictionaryError),
-}
-
-impl core::fmt::Display for LoadError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Self::Io(e) => write!(f, "cannot read the usrpwd dictionary file: {e}"),
-            Self::Parse(e) => write!(f, "invalid usrpwd dictionary file: {e:?}"),
-        }
-    }
-}
-
-impl std::error::Error for LoadError {}
+/// Why a dictionary file could not be loaded, as the configuration's reader says.
+pub use wz_open_plan::usrpwd_file::DictionaryLoadError as LoadError;
 
 /// A shared, mutable `(user, password)` table.
 ///
@@ -94,11 +77,10 @@ impl UsrPwdStore {
     ///
     /// The PARSE is `wz-session-core`'s, so the rules (first-colon split, blank
     /// lines skipped, a malformed line failing the whole load) are the ones its
-    /// tests pin against upstream's own. This function only reads bytes.
+    /// tests pin against upstream's own, and the file is read by the configuration's reader
+    /// (`wz_open_plan::usrpwd_file::read_dictionary`).
     pub fn from_dictionary_file(path: impl AsRef<Path>) -> Result<Self, LoadError> {
-        let text = std::fs::read_to_string(path).map_err(LoadError::Io)?;
-        let table = parse_dictionary(&text).map_err(LoadError::Parse)?;
-        Ok(Self::with_table(table))
+        wz_open_plan::usrpwd_file::read_dictionary(path).map(Self::with_table)
     }
 
     /// Register (or replace) a user — the wz analogue of zenoh

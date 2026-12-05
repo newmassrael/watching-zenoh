@@ -8,28 +8,52 @@
 //! * `zenoh_config_finding` (with `zenoh-config`): the reader's verdicts as fields.
 //! * `declaration_aggregation`, `plugin_search_dirs`: two sections of the document, held in
 //!   every build.
+//! * `auth_statement`, `secret_text`: the authentication the document states, as data, its
+//!   credentials never printed; `usrpwd_file` (with `access-extauth-usrpwd`) reads the usrpwd
+//!   dictionary file it names.
+//! * `policy_statement`: the traffic policy the document states, as data, compiled into the rules
+//!   of `interceptor_rules` (each kind with its `access-*` feature) that an engine enforces.
 //! * `accept_bounds`, `configured_zid`: what an accept is given and the identity a session is
 //!   opened on, as values every engine holds.
 //! * `session_defaults` (with `session-defaults`): what a session applies itself above its
 //!   links, compiled once from the document.
 //! * `gossip_policy`, `scouting_plan` (with `zenoh-config`): how a node gossips and scouts, as
 //!   its document states it.
+//! * `pubkey_identity` (with `access-extauth-pubkey`): the RSA identity the document names, read
+//!   and checked as `rsa` checks it, held as its PKCS#1 DER.
 //! * `node_defaults`, `startup_phase`, `pubkey_pem`: what the document states where it names
 //!   nothing, the budget and the failure policy of a startup phase, and the pubkey identity's
 //!   four keys.
+//! * `node_role`: the role a forwarding node runs as.
+//! * `open_plan`, `open_facilities` (with `open-plan`): what a document means for an open,
+//!   read for what the opening engine carries, refused by the key that asks what it does not, and
+//!   what a run of it asks of the operating system.
 //!
 //! The tokio runtime re-exports these modules at the paths it has always had
 //! (docs/design/tokio-engine-exit.md, step T1a).
 
 pub mod accept_bounds;
+pub mod auth_statement;
 pub mod configured_zid;
 pub mod declaration_aggregation;
+pub mod interceptor_rules;
 pub mod node_defaults;
+pub mod node_role;
+#[cfg(feature = "open-plan")]
+pub mod open_facilities;
+#[cfg(feature = "open-plan")]
+pub mod open_plan;
 pub mod plugin_search_dirs;
+pub mod policy_statement;
+#[cfg(feature = "access-extauth-pubkey")]
+pub mod pubkey_identity;
 pub mod pubkey_pem;
+pub mod secret_text;
 #[cfg(feature = "session-defaults")]
 pub mod session_defaults;
 pub mod startup_phase;
+#[cfg(feature = "access-extauth-usrpwd")]
+pub mod usrpwd_file;
 
 #[cfg(feature = "zenoh-config")]
 pub mod gossip_policy;
