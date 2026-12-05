@@ -158,8 +158,11 @@ impl PlannedOpen {
             // A plan read for a build without gossip holds none.
             #[cfg(not(feature = "gossip"))]
             gossip: None,
-            // The plan states no transport mode yet: the session offers the universal transport.
-            transport_mode: None,
+            // The unicast transport the document's links offer: the QoS transport unless it turns
+            // it off, as upstream's transport manager reads `transport/unicast/qos/enabled` and
+            // `transport/unicast/lowlatency`. A mode the engine does not run is refused at the open
+            // with the feature that would run it.
+            transport_mode: Some(plan.offer.mode),
         };
         Ok(Self {
             config,
@@ -343,6 +346,35 @@ mod tests {
             silent.config.persistence.connect_pace,
             PaceRule::of(wz_session_core::retry_period::RetryPolicy::ZENOH_DEFAULT),
             "a document that states no schedule is paced by zenoh's"
+        );
+    }
+
+    /// A document's links offer the QoS transport unless it turns it off, and the lean one when it
+    /// asks for that instead; the factory carries each to the config, whose open refuses what the
+    /// engine does not run. Turned red by a factory that leaves the mode out.
+    #[test]
+    fn the_documents_unicast_transport_is_the_sessions() {
+        use wz_session_core::transport_mode::TransportMode;
+        let mode = |document| {
+            opened(document, Some("client"), ROUTER)
+                .config
+                .transport_mode
+        };
+        assert_eq!(
+            mode(r#"{ mode: "client" }"#),
+            Some(TransportMode::Qos),
+            "upstream's default turns QoS on"
+        );
+        assert_eq!(
+            mode(r#"{ mode: "client", transport: { unicast: { qos: { enabled: false } } } }"#),
+            Some(TransportMode::Universal)
+        );
+        assert_eq!(
+            mode(
+                r#"{ mode: "client",
+                     transport: { unicast: { qos: { enabled: false }, lowlatency: true } } }"#
+            ),
+            Some(TransportMode::LowLatency)
         );
     }
 
