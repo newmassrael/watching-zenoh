@@ -303,7 +303,6 @@ check           = "{version}"
 prefix_link     = "~/.local/share/zig/{version}"
 install         = "ZIG_PREFIX={prefix} bash scripts/provision-zig.sh"
 install_inputs  = ["scripts/provision-zig.sh", "scripts/lib/artifact-root.sh"]
-prefix_file     = "zig"
 needed_by       = ["abi-file"]
 
 # THE PINNED KCONFIGLIB the same action resolves the baseline gate's arms with: a virtual
@@ -321,7 +320,6 @@ check           = "kconfiglib {version}"
 prefix_link     = "~/.local/share/kconfiglib/{version}"
 install         = "KCONFIG_PREFIX={prefix} PIP_NO_CACHE_DIR=1 bash scripts/provision-kconfiglib.sh"
 install_inputs  = ["scripts/provision-kconfiglib.sh", "scripts/requirements-kconfig.txt", "scripts/lib/artifact-root.sh"]
-prefix_file     = "bin/python"
 needed_by       = ["abi-file"]
 
 [commands]
