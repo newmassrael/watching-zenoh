@@ -44,12 +44,13 @@ pub(crate) const CONNECT_KEY: &str = "connect/endpoints";
 /// `listen/endpoints` (`Z_CONFIG_LISTEN_KEY`, `:25`).
 pub(crate) const LISTEN_KEY: &str = "listen/endpoints";
 /// `scouting/multicast/address` (`Z_CONFIG_MULTICAST_IPV4_ADDRESS_KEY`, `:30`) —
-/// the group `z_scout` beacons onto: a socket address, as zenoh's config types it, and not a
-/// zenoh-pico locator.
-#[cfg(any(test, feature = "scout"))]
+/// the group a scout beacons onto: a socket address, as zenoh's config types it, and not a
+/// zenoh-pico locator. The doors read it through the document reader, so only the tests of the
+/// declared keys name it here.
+#[cfg(test)]
 pub(crate) const MULTICAST_ADDRESS_KEY: &str = "scouting/multicast/address";
 /// `scouting/timeout` (`Z_CONFIG_SCOUTING_TIMEOUT_KEY`, `:32`).
-#[cfg(any(test, feature = "scout"))]
+#[cfg(test)]
 pub(crate) const SCOUTING_TIMEOUT_KEY: &str = "scouting/timeout";
 /// `id` — the session zid. NOT in `zenoh_constants.h`'s `Z_CONFIG_*` list (it is
 /// a plain json5 field of zenoh's own config schema), which is why it is spelled

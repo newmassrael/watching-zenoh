@@ -368,20 +368,25 @@ impl ScoutLink {
         // gate compares (`wz_session_core::scout_responder`); bytes that are no zid ask as
         // nobody.
         let asker = SessionZid::new(zid).ok();
-        self.scout_each(plan.what(), asker, |Delivery { hello, window }| {
-            if window != current {
-                current = window;
-                posted.clear();
-            }
-            // A node does not dial itself: its own Scout may come back through the group.
-            if hello.zid == zid || !posted.insert(hello.zid.to_vec()) {
-                return true;
-            }
-            match autoconnect_verdict(&policy, &hello) {
-                AutoconnectVerdict::Dial(intent) => intents.send(intent).is_ok(),
-                _ => true,
-            }
-        })
+        self.scout_each(
+            plan.what(),
+            asker,
+            TokioTime::new(),
+            |Delivery { hello, window }| {
+                if window != current {
+                    current = window;
+                    posted.clear();
+                }
+                // A node does not dial itself: its own Scout may come back through the group.
+                if hello.zid == zid || !posted.insert(hello.zid.to_vec()) {
+                    return true;
+                }
+                match autoconnect_verdict(&policy, &hello) {
+                    AutoconnectVerdict::Dial(intent) => intents.send(intent).is_ok(),
+                    _ => true,
+                }
+            },
+        )
         .await;
     }
 
@@ -399,14 +404,15 @@ impl ScoutLink {
     /// Returns when `each` declines or the scouting link is lost; the caller stops a scout that
     /// has no end of its own by dropping the future.
     ///
-    /// `asker` is the zid each Scout names, `None` for a Scout that names nobody.
+    /// `asker` is the zid each Scout names, `None` for a Scout that names nobody. `clock` times
+    /// the windows.
     pub async fn scout_each(
         mut self,
         what: u8,
         asker: Option<SessionZid>,
+        clock: TokioTime,
         mut each: impl FnMut(Delivery) -> bool,
     ) {
-        let clock = TokioTime::new();
         // Told when `each` declines, so the window it declined in is let go of at once.
         let declined = Notify::new();
         let mut window_ms = SCOUT_INITIAL_PERIOD_MS;
@@ -570,7 +576,7 @@ impl ScoutStream {
                         return;
                     };
                     tokio::select! {
-                        _ = link.scout_each(what, None, |delivery| {
+                        _ = link.scout_each(what, None, TokioTime::new(), |delivery| {
                             each(delivery.hello);
                             true
                         }) => {}
@@ -583,6 +589,47 @@ impl ScoutStream {
             thread: Some(thread),
         })
     }
+}
+
+/// Scout on `plan` for the roles `what` names for `budget_ms` of `clock`, handing every Hello to
+/// `each` on the caller's thread as it arrives, and return once the budget has passed, with no
+/// call of `each` after that: the scout a program starts and waits on, as zenoh-c's `z_scout`
+/// starts upstream's scout and sleeps its timeout before it lets the scout go (zenoh-c
+/// `src/scouting.rs` @ `tokio::time::sleep(std::time::Duration::from_millis(timeout)).await;`).
+/// The cadence and the Hellos handed over are [`ScoutLink::scout_each`]'s, and each Scout names
+/// no asker, as [`ScoutStream::start`]'s.
+///
+/// A plan no socket can carry finds nobody for the whole budget, as upstream's scout with no socket
+/// is one with no task, whose timeout the caller still sleeps; a scout whose link is lost waits out
+/// the rest of it the same way. The error is a runtime that could not be built.
+///
+/// `policy` is the snapshot the scout's creator resolved, which its sockets are opened under.
+pub fn scout_for(
+    plan: &ScoutingPlan,
+    policy: &SessionPolicy,
+    what: u8,
+    clock: TokioTime,
+    budget_ms: u64,
+    mut each: impl FnMut(ScoutedHello),
+) -> io::Result<()> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        let scout = async {
+            if let Some(link) = ScoutLink::bind_for_scout(plan, policy).await {
+                link.scout_each(what, None, clock, |delivery| {
+                    each(delivery.hello);
+                    true
+                })
+                .await;
+            }
+            std::future::pending::<()>().await
+        };
+        let _ = wz_runtime_tokio::runtime_impl::timeout_on(&clock, budget_ms, scout).await;
+    });
+    Ok(())
 }
 
 impl Drop for ScoutStream {
@@ -680,6 +727,31 @@ mod tests {
         let mut node = ZenohNodeConfig::default();
         node.scout_multicast_autoconnect = Some(WhatAmIMatcher::empty());
         assert!(!resolved(&node, Role::Client).scouts());
+    }
+
+    /// A scout a program waits on returns once its budget has passed, and not before, though
+    /// nothing answers on its group: upstream's caller sleeps the whole timeout whatever its scout
+    /// finds. Turned red by a scout that returned when its sockets found nobody to ask or its link
+    /// was lost.
+    #[test]
+    fn a_scout_for_a_budget_returns_once_the_budget_has_passed() {
+        let mut node = ZenohNodeConfig::default();
+        node.scout_multicast_address = Some(String::from("224.0.0.231:7529"));
+        let plan = ScoutingPlan::for_scout(&node, 1).expect("a socket address");
+        let budget = Duration::from_millis(150);
+        let started = std::time::Instant::now();
+        scout_for(
+            &plan,
+            &SessionPolicy::defaults(),
+            1,
+            TokioTime::new(),
+            150,
+            |_| {},
+        )
+        .expect("a runtime");
+        let took = started.elapsed();
+        assert!(took >= budget, "returned after {took:?}");
+        assert!(took < Duration::from_secs(5), "returned after {took:?}");
     }
 
     /// An address literal named as the interface is that address, of either family and whether or
