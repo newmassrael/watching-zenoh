@@ -197,7 +197,6 @@
         "local-subscriber",
         "multicast-transport",
         "peer",
-        "query",
         "resource-snapshot",
         "router-node",
         "rx-callback-offload",
@@ -223,6 +222,7 @@
         "zenoh-c-shared-memory"
       ],
       "forward": [
+        "query",
         "queryable"
       ]
     },

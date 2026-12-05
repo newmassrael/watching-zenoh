@@ -223,7 +223,7 @@ interest-future = [
     "wz-session-core/carries-interest-future",
 ]
 # `z_get` and the querier, the requesting end of a query.
-query = ["engine-tokio", "wz-capi-core/query"]
+query = ["wz-capi-core?/query", "wz-capi-coop?/query"]
 # `z_declare_queryable` and the replies, the answering end of a query.
 queryable = ["wz-capi-core?/queryable", "wz-capi-coop?/queryable"]
 # The liveliness token and subscriber.
