@@ -235,7 +235,6 @@ mod tests {
     /// (`crate::link_sets`'s tests).
     #[cfg(all(
         feature = "switch-doors",
-        not(feature = "engine-tokio"),
         feature = "peer",
         feature = "config-policy",
         feature = "config-limits"

@@ -930,7 +930,6 @@ mod tests {
             );
             assert_eq!(out.in_use, 7, "nothing written for {gap}");
         }
-        #[cfg(not(feature = "engine-tokio"))]
         {
             let mut out = zext_object_pool_kind_t::default();
             // SAFETY: `out` is a live struct of this build's size.
@@ -989,14 +988,6 @@ mod tests {
         assert_eq!(pool(ZEXT_OBJECT_POOL_KIND_REPLY), Ok(Kind::Reply as usize));
         #[cfg(feature = "queryable")]
         assert_eq!(pool(ZEXT_OBJECT_POOL_KIND_QUERY), Ok(Kind::Query as usize));
-        #[cfg(all(feature = "engine-tokio", feature = "query"))]
-        assert_eq!(pool(ZEXT_OBJECT_POOL_KIND_GET), Ok(Kind::Get as usize));
-        #[cfg(all(feature = "engine-tokio", feature = "advanced"))]
-        assert_eq!(
-            pool(ZEXT_OBJECT_POOL_KIND_ADVANCED_PUBLISHER),
-            Ok(Kind::AdvancedPublisher as usize)
-        );
-        #[cfg(not(feature = "engine-tokio"))]
         for in_arena in [
             ZEXT_OBJECT_POOL_KIND_SESSION,
             ZEXT_OBJECT_POOL_KIND_GET,

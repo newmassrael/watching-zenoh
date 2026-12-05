@@ -60,7 +60,6 @@ use crate::matching::{
 use crate::option_defaults::{write_defaults, Defaults};
 use crate::option_fields::field_at;
 // A build of one engine calls the engine through its own type, so the port's trait is in scope.
-#[cfg(not(feature = "engine-tokio"))]
 use crate::prelude::*;
 use crate::reply_keyexpr::z_reply_keyexpr_t;
 use crate::result::{ZResult, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_OK};
@@ -846,7 +845,7 @@ mod tests {
 }
 
 /// A querier's handle, written whole into its block, on a session of the cooperative engine.
-#[cfg(all(test, not(feature = "engine-tokio"), feature = "peer"))]
+#[cfg(all(test, feature = "peer"))]
 mod handle_tests {
     use super::*;
     use crate::session::{

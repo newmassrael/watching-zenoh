@@ -129,7 +129,6 @@ pub unsafe extern "C" fn zext_session_step(
 fn step_unreported(handle: &crate::session::PicoSessionHandle, timeout_ms: u32) -> ZResult {
     // A session the application drives is stepped on its drive thread alone, and never from
     // inside its own step or a call into its transport.
-    #[cfg(not(feature = "engine-tokio"))]
     if let Some(drive_thread) = handle.drive_thread.as_ref() {
         if let Some(code) = drive_thread.refuses_step() {
             return code;
@@ -144,16 +143,6 @@ fn step_reported(
     handle: &crate::session::PicoSessionHandle,
     timeout_ms: u32,
 ) -> Result<zext_session_step_report_t, ZResult> {
-    #[cfg(feature = "engine-tokio")]
-    let reported = {
-        let _ = timeout_ms;
-        Err(if handle.is_closed() {
-            StepRefused::Closed
-        } else {
-            StepRefused::Unsupported
-        })
-    };
-    #[cfg(not(feature = "engine-tokio"))]
     let reported = {
         let engine = crate::session::engine_held(handle);
         let step = || engine.step_reported(timeout_ms);

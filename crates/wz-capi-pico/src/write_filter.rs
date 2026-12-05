@@ -52,7 +52,6 @@ use wz_session_core::WhatAmI;
 
 use crate::keyexpr::DeclaredKeyexpr;
 // A build of one engine calls the engine through its own type, so the port's trait is in scope.
-#[cfg(not(feature = "engine-tokio"))]
 use crate::prelude::*;
 use crate::refusal::{declare_refusal_code, Door};
 use crate::result::{ZResult, Z_ERR_GENERIC};
@@ -187,7 +186,7 @@ std::thread_local! {
 }
 
 /// How many reads of a filter's row this thread made ([`ROW_READS`]).
-#[cfg(all(test, not(feature = "engine-tokio"), feature = "peer"))]
+#[cfg(all(test, feature = "peer"))]
 pub(crate) fn row_reads() -> usize {
     ROW_READS.with(core::cell::Cell::get)
 }
@@ -364,7 +363,7 @@ fn interest_rule(mode: WhatAmI) -> InterestRule {
     }
 }
 
-#[cfg(all(test, not(feature = "engine-tokio"), feature = "peer"))]
+#[cfg(all(test, feature = "peer"))]
 mod tests {
     use super::*;
     use crate::session::{

@@ -23,10 +23,8 @@
 //! (`wz_capi_coop::RowClaim::hold_to`), one row for each session open at once, so the open of one
 //! more is refused by its engine's claim of a row.
 //!
-//! The pools are in every library without the tokio engine, the C library's form with no heap, and
-//! in one with it that has the doors which let a program reserve them itself (`object-pool`,
-//! `crate::object_pool`). The build script says which (`wz_process_pools`); a library of the
-//! tokio engine without the doors places its objects on the heap, as its sessions allocate.
+//! The pools are in every library, the C library's form with no heap; the doors let a program
+//! reserve them itself (`object-pool`, `crate::object_pool`).
 //!
 //! # Reserving
 //!
@@ -83,7 +81,6 @@
 use core::alloc::Layout;
 use core::ptr::NonNull;
 
-#[cfg(not(feature = "engine-tokio"))]
 use wz_capi_coop::arena::ArenaMemory;
 use wz_platform::sync::Lock;
 use wz_session_core::caps;
@@ -293,9 +290,9 @@ const QUERY_POOL: usize = {
 
 /// The pool of the hellos a program keeps ([`Plan::laid`]), or none in a build without them.
 const HELLO_POOL: usize = {
-    #[cfg(all(wz_process_pools, any(feature = "scout", feature = "scout-mcu")))]
+    #[cfg(any(feature = "scout", feature = "scout-mcu"))]
     let pool = Kind::Hello as usize;
-    #[cfg(not(all(wz_process_pools, any(feature = "scout", feature = "scout-mcu"))))]
+    #[cfg(not(any(feature = "scout", feature = "scout-mcu")))]
     let pool = POOLS;
     pool
 };
@@ -646,13 +643,6 @@ impl Plan {
             sizes: [0; POOLS],
         }
         .with_payloads(&objects.payload_blocks);
-        // A session of the tokio engine lies in its slot. One of the cooperative engine lies in
-        // its own arena and takes a row of its engine's table, to which the doors hold the
-        // sessions the program reserved (`install`), so no pool of the process holds it.
-        #[cfg(feature = "engine-tokio")]
-        {
-            plan = plan.with::<crate::session::SessionPlace>(Kind::Session, objects.sessions);
-        }
         // An entity of the cooperative engine lies in its own session's arena, as many as the
         // limit that session opened under admits (`crate::object_slot::held_places`): a pool of
         // the process's would let one session's entities spend another's.
@@ -675,26 +665,6 @@ impl Plan {
         }
         plan = plan.with::<crate::keyexpr::DeclaredKeyexpr>(Kind::Keyexpr, objects.keyexprs);
         plan = plan.with::<crate::encoding::HeldEncoding>(Kind::Encoding, objects.encodings);
-        #[cfg(all(feature = "engine-tokio", feature = "query"))]
-        {
-            plan = plan.with::<crate::get_row::GetRecord>(Kind::Get, objects.gets);
-        }
-        #[cfg(all(feature = "engine-tokio", feature = "liveliness-get"))]
-        {
-            plan = plan
-                .with::<crate::get_row::GetRecord>(Kind::LivelinessGet, objects.liveliness_gets);
-        }
-        #[cfg(all(feature = "engine-tokio", feature = "advanced"))]
-        {
-            plan = plan.with::<crate::advanced::AdvPubPlace>(
-                Kind::AdvancedPublisher,
-                objects.advanced_publishers,
-            );
-            plan = plan.with::<crate::advanced::AdvSubPlace>(
-                Kind::AdvancedSubscriber,
-                objects.advanced_subscribers,
-            );
-        }
         plan
     }
 
@@ -763,11 +733,10 @@ const fn ascending(pools: [(usize, usize); PAYLOAD_CLASSES]) -> [(usize, usize);
 #[derive(Clone, Copy)]
 enum Origin {
     /// The heap's, one allocation of this layout, freed when the pools are given up.
-    #[cfg(any(test, feature = "object-pool", feature = "engine-tokio"))]
+    #[cfg(any(test, feature = "object-pool"))]
     Heap(Layout),
     /// A session arena's memory, one block of this layout, given back to it when the pools are
     /// given up.
-    #[cfg(not(feature = "engine-tokio"))]
     Memory(&'static dyn ArenaMemory, Layout),
     /// The program's, handed back untouched when the pools are given up.
     #[cfg(any(test, feature = "object-pool-region"))]
@@ -782,9 +751,8 @@ impl Origin {
     unsafe fn free(self, base: NonNull<u8>) {
         match self {
             // SAFETY: the caller's: the doors' entry took `base` for `layout` (`heap_memory`).
-            #[cfg(any(test, feature = "object-pool", feature = "engine-tokio"))]
+            #[cfg(any(test, feature = "object-pool"))]
             Origin::Heap(layout) => unsafe { crate::object::give(base, layout) },
-            #[cfg(not(feature = "engine-tokio"))]
             Origin::Memory(memory, layout) => memory.release(base, layout),
             #[cfg(any(test, feature = "object-pool-region"))]
             Origin::Program => {}
@@ -1364,30 +1332,6 @@ const fn pooled_entities(limits: &SessionLimits, sessions: usize) -> Result<Coun
         )),
         ..Counts::NONE
     };
-    #[cfg(feature = "engine-tokio")]
-    let entities = Counts {
-        gets: planned!(entity_count::<{ caps::MAX_PENDING_QUERIES }>(
-            cfg!(feature = "query"),
-            limits.max_pending_queries(),
-            sessions,
-        )),
-        liveliness_gets: planned!(entity_count::<{ caps::MAX_PENDING_LIVELINESS_GETS }>(
-            cfg!(feature = "liveliness-get"),
-            limits.max_pending_liveliness_gets(),
-            sessions,
-        )),
-        advanced_publishers: planned!(entity_count::<{ caps::MAX_ADVANCED_PUBLISHERS }>(
-            cfg!(feature = "advanced"),
-            limits.max_advanced_publishers(),
-            sessions,
-        )),
-        advanced_subscribers: planned!(entity_count::<{ caps::MAX_ADVANCED_SUBSCRIBERS }>(
-            cfg!(feature = "advanced"),
-            limits.max_advanced_subscribers(),
-            sessions,
-        )),
-        ..entities
-    };
     Ok(entities)
 }
 
@@ -1422,7 +1366,7 @@ fn region_layout(bytes: usize) -> Option<Layout> {
 /// The memory of pools of `bytes` bytes from the heap, in one allocation taken through the doors'
 /// one entry (`crate::object::take`), and its layout; `None` when the heap has not the memory, or
 /// no layout admits the bytes or they are none.
-#[cfg(any(test, feature = "object-pool", feature = "engine-tokio"))]
+#[cfg(any(test, feature = "object-pool"))]
 fn heap_memory(bytes: usize) -> Option<(NonNull<u8>, Layout)> {
     let layout = region_layout(bytes)?;
     let base = crate::object::take(layout)?;
@@ -1431,7 +1375,6 @@ fn heap_memory(bytes: usize) -> Option<(NonNull<u8>, Layout)> {
 
 /// The memory of pools of `bytes` bytes from `memory`, in one block, and the origin that gives it
 /// back; `None` when `memory` has none to give, or no layout admits the bytes or they are none.
-#[cfg(not(feature = "engine-tokio"))]
 fn arena_memory(memory: &'static dyn ArenaMemory, bytes: usize) -> Option<(NonNull<u8>, Origin)> {
     let layout = region_layout(bytes)?;
     let base = memory.reserve(layout)?;
@@ -1442,16 +1385,8 @@ fn arena_memory(memory: &'static dyn ArenaMemory, bytes: usize) -> Option<(NonNu
 /// cooperative engine the memory its sessions' arenas are reserved from, which on a host is the
 /// system's fresh pages, never the program's `malloc`, so a program that let go of everything it
 /// made has nothing left on its heap.
-#[cfg(not(feature = "engine-tokio"))]
 fn build_memory(bytes: usize) -> Option<(NonNull<u8>, Origin)> {
     arena_memory(crate::session::PRESET_MEMORY, bytes)
-}
-
-/// The memory the library reserves the build's region from itself on the tokio engine: its heap,
-/// as its sessions allocate.
-#[cfg(feature = "engine-tokio")]
-fn build_memory(bytes: usize) -> Option<(NonNull<u8>, Origin)> {
-    heap_memory(bytes).map(|(base, layout)| (base, Origin::Heap(layout)))
 }
 
 /// The pools of `plan` from the heap in one allocation, or `None` when the heap has not the
@@ -1663,7 +1598,6 @@ unsafe fn install(
         if reserved.pools.is_some() {
             return Some(Refused::Reserved);
         }
-        #[cfg(not(feature = "engine-tokio"))]
         if let Err(rows) = wz_capi_coop::RowClaim::hold_to(sessions) {
             return Some(match rows {
                 // A session is open or opening though no pools are reserved: the program states its
@@ -1673,8 +1607,6 @@ unsafe fn install(
                 wz_capi_coop::RowsRefused::NoMemory => Refused::NoMemory,
             });
         }
-        #[cfg(feature = "engine-tokio")]
-        let _ = sessions;
         // The program stated every count at once: this is the region, and every open is judged
         // against what it holds.
         reserved.lay(base, plan, origin);
@@ -1761,9 +1693,6 @@ fn kept(pool: usize) -> Option<usize> {
 /// in their own arenas.
 #[cfg(any(test, feature = "object-pool"))]
 const SESSION_POOL: usize = {
-    #[cfg(feature = "engine-tokio")]
-    let pool = Kind::Session as usize;
-    #[cfg(not(feature = "engine-tokio"))]
     let pool = POOLS;
     pool
 };
@@ -1854,7 +1783,6 @@ pub(crate) fn release() -> bool {
             .pools
             .as_ref()
             .is_some_and(|pools| pools.held() > 0);
-        #[cfg(not(feature = "engine-tokio"))]
         let holds =
             holds || (reserved.pools.is_some() && !wz_capi_coop::RowClaim::let_go_of_count());
         if holds {
@@ -2455,12 +2383,6 @@ mod tests {
                  count={count:>4} unused={unused:>7} unused_exact={unused_exact:>7}"
             );
         };
-        #[cfg(feature = "engine-tokio")]
-        row(
-            "session",
-            Kind::Session,
-            core::mem::size_of::<crate::session::SessionPlace>(),
-        );
         row(
             "sample",
             Kind::Sample,
@@ -2498,30 +2420,6 @@ mod tests {
             "encoding",
             Kind::Encoding,
             core::mem::size_of::<crate::encoding::HeldEncoding>(),
-        );
-        #[cfg(all(feature = "engine-tokio", feature = "query"))]
-        row(
-            "get",
-            Kind::Get,
-            core::mem::size_of::<crate::get_row::GetRecord>(),
-        );
-        #[cfg(all(feature = "engine-tokio", feature = "liveliness-get"))]
-        row(
-            "liveliness_get",
-            Kind::LivelinessGet,
-            core::mem::size_of::<crate::get_row::GetRecord>(),
-        );
-        #[cfg(all(feature = "engine-tokio", feature = "advanced"))]
-        row(
-            "advanced_publisher",
-            Kind::AdvancedPublisher,
-            core::mem::size_of::<crate::advanced::AdvPubPlace>(),
-        );
-        #[cfg(all(feature = "engine-tokio", feature = "advanced"))]
-        row(
-            "advanced_subscriber",
-            Kind::AdvancedSubscriber,
-            core::mem::size_of::<crate::advanced::AdvSubPlace>(),
         );
         // What a config is made of, the largest object: its entries' rows and text, and the
         // statements of wz's own doors beside them.
@@ -2739,8 +2637,6 @@ mod tests {
                 assert!(pools.give_back(slot), "{kind:?}: its slot goes back");
             }
         };
-        #[cfg(feature = "engine-tokio")]
-        check(Kind::Session);
         check(Kind::Sample);
         #[cfg(feature = "query")]
         check(Kind::Reply);
@@ -2751,14 +2647,6 @@ mod tests {
         check(Kind::Hello);
         check(Kind::Keyexpr);
         check(Kind::Encoding);
-        #[cfg(all(feature = "engine-tokio", feature = "query"))]
-        check(Kind::Get);
-        #[cfg(all(feature = "engine-tokio", feature = "liveliness-get"))]
-        check(Kind::LivelinessGet);
-        #[cfg(all(feature = "engine-tokio", feature = "advanced"))]
-        check(Kind::AdvancedPublisher);
-        #[cfg(all(feature = "engine-tokio", feature = "advanced"))]
-        check(Kind::AdvancedSubscriber);
         assert_eq!(pools.held(), 0);
     }
 
@@ -3179,7 +3067,6 @@ mod tests {
     fn no_memory_is_asked_for_no_byte_or_past_a_layout() {
         assert!(heap_memory(0).is_none());
         assert!(heap_memory(usize::MAX).is_none());
-        #[cfg(not(feature = "engine-tokio"))]
         {
             let memory = &wz_capi_coop::arena::AllocatorMemory;
             assert!(arena_memory(memory, 0).is_none());
@@ -3218,7 +3105,7 @@ mod tests {
     /// of the plan's bytes, from a memory said zero, so a program that let go of everything it
     /// made has no block of it left on its heap. Turned red by a region taken from the heap
     /// (`heap_memory` in `build_memory`), which the refusal refuses.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "os-host", any(unix, windows)))]
+    #[cfg(all(feature = "os-host", any(unix, windows)))]
     #[test]
     fn the_builds_region_on_a_host_takes_nothing_from_the_heap() {
         let plan = first_plan().expect("the test binary's counts make pools");
@@ -3234,7 +3121,6 @@ mod tests {
     /// A region reserved from a memory is given back to it, whole and once, when its pools are let
     /// go, as `release` and a refused `install` let them go. Turned red by an origin that gives
     /// nothing back, or gives back another size than it reserved.
-    #[cfg(not(feature = "engine-tokio"))]
     #[test]
     fn a_region_is_given_back_to_the_memory_it_came_from() {
         use core::sync::atomic::{AtomicUsize, Ordering};
@@ -3418,10 +3304,7 @@ mod tests {
         for gap in [1, 2, 3, 4, 5, 9, 12, 17, 19, 22, KIND_NUMBERS, usize::MAX] {
             assert_eq!(pool_of_kind(gap), Err(KindNotReported::NoSuchKind), "{gap}");
         }
-        #[cfg(not(feature = "engine-tokio"))]
         assert_eq!(pool_of_kind(0), Err(KindNotReported::NotKept));
-        #[cfg(feature = "engine-tokio")]
-        assert_eq!(pool_of_kind(0), Ok(Kind::Session as usize));
         #[cfg(feature = "query")]
         assert_eq!(pool_of_kind(7), Ok(Kind::Reply as usize));
     }

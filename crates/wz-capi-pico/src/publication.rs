@@ -2856,124 +2856,116 @@ mod sessions {
             assert!(is_null(&refused), "a refused publisher is left null");
 
             let (mut publisher, code) = declare_for(zs, "demo/addr/both/one", &x_id);
-            if cfg!(feature = "engine-tokio") {
-                assert_eq!(
-                    code, ZEXT_ERR_UNSUPPORTED,
-                    "the tokio engine addresses none"
-                );
-                assert!(is_null(&publisher));
-            } else {
-                assert_eq!(code, Z_OK);
-                until("the publisher to match", || matching(&publisher));
+            assert_eq!(code, Z_OK);
+            until("the publisher to match", || matching(&publisher));
 
-                // A write of it naming a node of its own is refused.
-                let mut report = fresh_report();
-                let stated = zext_publisher_put_options_t {
-                    destination: &x_id,
-                    report: &mut report,
-                    ..zext_publisher_put_options_t::default()
+            // A write of it naming a node of its own is refused.
+            let mut report = fresh_report();
+            let stated = zext_publisher_put_options_t {
+                destination: &x_id,
+                report: &mut report,
+                ..zext_publisher_put_options_t::default()
+            };
+            let mut bytes = payload();
+            assert_eq!(
+                zext_publisher_put(
+                    z_publisher_loan(&publisher),
+                    z_bytes_move(&mut bytes),
+                    core::ptr::null(),
+                    &stated
+                ),
+                ZEXT_ERR_UNSUPPORTED
+            );
+            assert_eq!(report.outcome, ZEXT_SEND_REFUSED);
+
+            #[cfg(feature = "publisher-settings")]
+            {
+                use crate::publisher_settings::{
+                    zext_publisher_get_settings, zext_publisher_set_settings,
+                    zext_publisher_settings_t, ZEXT_QOS_DESTINATION,
                 };
-                let mut bytes = payload();
-                assert_eq!(
-                    zext_publisher_put(
-                        z_publisher_loan(&publisher),
-                        z_bytes_move(&mut bytes),
-                        core::ptr::null(),
-                        &stated
-                    ),
-                    ZEXT_ERR_UNSUPPORTED
-                );
-                assert_eq!(report.outcome, ZEXT_SEND_REFUSED);
-
-                #[cfg(feature = "publisher-settings")]
-                {
-                    use crate::publisher_settings::{
-                        zext_publisher_get_settings, zext_publisher_set_settings,
-                        zext_publisher_settings_t, ZEXT_QOS_DESTINATION,
-                    };
-                    let mut read = zext_publisher_settings_t {
-                        struct_size: core::mem::size_of::<zext_publisher_settings_t>(),
-                        ..zext_publisher_settings_t::default()
-                    };
-                    assert_eq!(
-                        zext_publisher_get_settings(z_publisher_loan(&publisher), &mut read),
-                        Z_OK
-                    );
-                    assert_eq!(
-                        read.allowed_destination,
-                        wz_session_core::locality::Locality::Remote as u8,
-                        "a publisher for one node reaches none of the session's own"
-                    );
-                    let any = zext_publisher_settings_t {
-                        struct_size: core::mem::size_of::<zext_publisher_settings_t>(),
-                        stated: ZEXT_QOS_DESTINATION,
-                        allowed_destination: wz_session_core::locality::Locality::Any as u8,
-                        ..zext_publisher_settings_t::default()
-                    };
-                    assert_eq!(
-                        zext_publisher_set_settings(z_publisher_loan(&publisher), &any),
-                        ZEXT_ERR_UNSUPPORTED,
-                        "its reach is not changed"
-                    );
-                }
-
-                let mut bytes = payload();
-                assert_eq!(
-                    z_publisher_put(
-                        z_publisher_loan(&publisher),
-                        z_bytes_move(&mut bytes),
-                        core::ptr::null()
-                    ),
-                    Z_OK
-                );
-                until("the addressed put", || {
-                    !heard_on(&to_x, "demo/addr/both/one").is_empty()
-                });
-                let after = key("demo/addr/both/after");
-                let mut bytes = payload();
-                assert_eq!(
-                    z_put(zs, &after, z_bytes_move(&mut bytes), core::ptr::null()),
-                    Z_OK
-                );
-                until("the CONTROL", || {
-                    !heard_on(&to_y, "demo/addr/both/after").is_empty()
-                });
-                assert!(
-                    heard_on(&to_y, "demo/addr/both/one").is_empty(),
-                    "the other node heard no put of a publisher for the first"
-                );
-                z_publisher_drop(z_publisher_move(&mut publisher));
-
-                // Its matching status counts the one node: nothing matches on a key only the
-                // other node subscribes to.
-                let (mut plain, code) = declare_for(zs, "demo/addr/y/only", core::ptr::null());
-                assert_eq!(code, Z_OK, "no destination is z_declare_publisher");
-                until("CONTROL: the plain publisher to match", || matching(&plain));
-                z_publisher_drop(z_publisher_move(&mut plain));
-                let (mut lonely, code) = declare_for(zs, "demo/addr/y/only", &x_id);
-                assert_eq!(code, Z_OK);
-                assert!(
-                    !matching(&lonely),
-                    "the node it is for subscribes to nothing there"
-                );
-                let mut report = fresh_report();
-                let stated = zext_publisher_put_options_t {
-                    report: &mut report,
-                    ..zext_publisher_put_options_t::default()
+                let mut read = zext_publisher_settings_t {
+                    struct_size: core::mem::size_of::<zext_publisher_settings_t>(),
+                    ..zext_publisher_settings_t::default()
                 };
-                let mut bytes = payload();
                 assert_eq!(
-                    zext_publisher_put(
-                        z_publisher_loan(&lonely),
-                        z_bytes_move(&mut bytes),
-                        core::ptr::null(),
-                        &stated
-                    ),
+                    zext_publisher_get_settings(z_publisher_loan(&publisher), &mut read),
                     Z_OK
                 );
-                assert_eq!(report.outcome, ZEXT_SEND_HELD_BACK);
-                z_publisher_drop(z_publisher_move(&mut lonely));
+                assert_eq!(
+                    read.allowed_destination,
+                    wz_session_core::locality::Locality::Remote as u8,
+                    "a publisher for one node reaches none of the session's own"
+                );
+                let any = zext_publisher_settings_t {
+                    struct_size: core::mem::size_of::<zext_publisher_settings_t>(),
+                    stated: ZEXT_QOS_DESTINATION,
+                    allowed_destination: wz_session_core::locality::Locality::Any as u8,
+                    ..zext_publisher_settings_t::default()
+                };
+                assert_eq!(
+                    zext_publisher_set_settings(z_publisher_loan(&publisher), &any),
+                    ZEXT_ERR_UNSUPPORTED,
+                    "its reach is not changed"
+                );
             }
+
+            let mut bytes = payload();
+            assert_eq!(
+                z_publisher_put(
+                    z_publisher_loan(&publisher),
+                    z_bytes_move(&mut bytes),
+                    core::ptr::null()
+                ),
+                Z_OK
+            );
+            until("the addressed put", || {
+                !heard_on(&to_x, "demo/addr/both/one").is_empty()
+            });
+            let after = key("demo/addr/both/after");
+            let mut bytes = payload();
+            assert_eq!(
+                z_put(zs, &after, z_bytes_move(&mut bytes), core::ptr::null()),
+                Z_OK
+            );
+            until("the CONTROL", || {
+                !heard_on(&to_y, "demo/addr/both/after").is_empty()
+            });
+            assert!(
+                heard_on(&to_y, "demo/addr/both/one").is_empty(),
+                "the other node heard no put of a publisher for the first"
+            );
+            z_publisher_drop(z_publisher_move(&mut publisher));
+
+            // Its matching status counts the one node: nothing matches on a key only the
+            // other node subscribes to.
+            let (mut plain, code) = declare_for(zs, "demo/addr/y/only", core::ptr::null());
+            assert_eq!(code, Z_OK, "no destination is z_declare_publisher");
+            until("CONTROL: the plain publisher to match", || matching(&plain));
+            z_publisher_drop(z_publisher_move(&mut plain));
+            let (mut lonely, code) = declare_for(zs, "demo/addr/y/only", &x_id);
+            assert_eq!(code, Z_OK);
+            assert!(
+                !matching(&lonely),
+                "the node it is for subscribes to nothing there"
+            );
+            let mut report = fresh_report();
+            let stated = zext_publisher_put_options_t {
+                report: &mut report,
+                ..zext_publisher_put_options_t::default()
+            };
+            let mut bytes = payload();
+            assert_eq!(
+                zext_publisher_put(
+                    z_publisher_loan(&lonely),
+                    z_bytes_move(&mut bytes),
+                    core::ptr::null(),
+                    &stated
+                ),
+                Z_OK
+            );
+            assert_eq!(report.outcome, ZEXT_SEND_HELD_BACK);
+            z_publisher_drop(z_publisher_move(&mut lonely));
 
             for subscriber in &mut subscribers {
                 z_subscriber_drop(z_subscriber_move(subscriber));

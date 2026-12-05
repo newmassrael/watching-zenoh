@@ -134,13 +134,7 @@ impl<'a> LocatorTls<'a> {
     }
 
     /// Whether pico refuses the endpoint for a malformed config.
-    #[cfg(any(
-        test,
-        all(
-            not(feature = "engine-tokio"),
-            any(feature = "tls-mbedtls", feature = "transport-link-tls")
-        )
-    ))]
+    #[cfg(any(test, feature = "tls-mbedtls", feature = "transport-link-tls"))]
     pub(crate) fn is_malformed(&self) -> bool {
         self.malformed
     }
@@ -156,19 +150,6 @@ impl<'a> LocatorTls<'a> {
         let slot = KEYS.iter().position(|(own, _)| *own == key)?;
         self.values.get(slot).copied().flatten()
     }
-}
-
-/// The text the tokio engine is handed for `endpoint`: a `tls/` endpoint's locator, its config
-/// being read here ([`resolve_session_tls`]) and its metadata kept by no link of pico's, and any
-/// other endpoint as written. The cooperative engine's text is `crate::endpoint`'s, which reads a
-/// `tls/` endpoint by the same [`LocatorTls`].
-#[cfg(feature = "engine-tokio")]
-pub(crate) fn engine_endpoint(endpoint: &str) -> &str {
-    #[cfg(feature = "transport-link-tls")]
-    if is_tls(endpoint) {
-        return LocatorTls::read(endpoint).locator;
-    }
-    endpoint
 }
 
 /// pico's reading of a TLS key's yes or no (`vendor/zenoh-pico/src/link/transport/upper/tls_stream.c`
@@ -402,13 +383,8 @@ fn own_endpoints<'a>(
 /// (`crate::session::dialled_endpoints`), and on the tokio engine every one.
 #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
 fn dial_rows<'a>(connect: crate::config::KeyValues<'a>) -> impl Iterator<Item = &'a str> + 'a {
-    #[cfg(not(feature = "engine-tokio"))]
     {
         crate::session::dialled_endpoints(connect)
-    }
-    #[cfg(feature = "engine-tokio")]
-    {
-        connect.iter()
     }
 }
 
@@ -444,25 +420,6 @@ pub(crate) fn resolve_session_tls(
         Vec::new()
     };
     Ok(wz_platform::tls_material::SessionTls { session, endpoints })
-}
-
-/// The no-TLS-backend build: no certificate can reach a consumer, so the cert-free material is
-/// the honest resolution. The keys still parse into the config map (`zp_config_insert` is
-/// scheme-agnostic), which keeps a program written against the full key set running here; it
-/// cannot open a `tls/` endpoint, and the runtime says so at bind and dial.
-#[cfg(all(
-    feature = "engine-tokio",
-    not(any(
-        feature = "transport-link-tls",
-        feature = "transport-link-quic",
-        feature = "tls-mbedtls"
-    ))
-))]
-pub(crate) fn resolve_session_tls(
-    _cfg: &crate::config::ConfigState,
-    _open: &crate::session::OpenConfig<'_>,
-) -> Result<wz_platform::tls_material::SessionTls, crate::result::ZResult> {
-    Ok(wz_platform::tls_material::SessionTls::default())
 }
 
 /// The files [`resolve_session_tls`] reads, each once, in the order it reads them: of the
@@ -858,21 +815,6 @@ mod tests {
         assert_eq!(
             tls_files_named(&cfg, &open),
             ["/a/ca.pem", "/a/c.pem", "/b/ca.pem"]
-        );
-    }
-
-    /// The tokio engine is handed a `tls/` endpoint as its locator and any other as written.
-    /// Turned red by a `tls/` endpoint handed over with its config.
-    #[cfg(feature = "engine-tokio")]
-    #[test]
-    fn the_tokio_engine_is_handed_a_tls_endpoints_locator() {
-        assert_eq!(
-            engine_endpoint("tls/127.0.0.1:7447#root_ca_certificate=/ca.pem"),
-            "tls/127.0.0.1:7447"
-        );
-        assert_eq!(
-            engine_endpoint("tcp/127.0.0.1:7447#tout=5"),
-            "tcp/127.0.0.1:7447#tout=5"
         );
     }
 }

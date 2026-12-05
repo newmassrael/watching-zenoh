@@ -317,14 +317,12 @@ pub(crate) unsafe fn now_ms32_into(
 /// and a hold's count and its last drop would be linked into each of them. A session on a time
 /// base holds it through the room its word is watched from ([`clock_moves`]), which its engine
 /// keeps for as long as it runs; the clock reads past every deadline once no hold remains.
-#[cfg(not(feature = "engine-tokio"))]
 #[derive(Clone, Copy)]
 pub(crate) enum SessionClock {
     Host(crate::coop_host::Clock),
     Program(wz_node_time::time_base::TimeBaseRef),
 }
 
-#[cfg(not(feature = "engine-tokio"))]
 impl wz_capi_coop::ClockSource for SessionClock {
     // One body for every read: inlined, the match is linked into each timer of the engine.
     #[inline(never)]
@@ -338,7 +336,6 @@ impl wz_capi_coop::ClockSource for SessionClock {
 
 /// The clock of a cooperative session the config gave `time_base`, or the host's when it gave
 /// none. It reads the time base while a hold of it remains ([`SessionClock`]).
-#[cfg(not(feature = "engine-tokio"))]
 pub(crate) fn session_clock(time_base: Option<&TimeBaseHold>) -> SessionClock {
     match time_base {
         Some(time_base) => SessionClock::Program(time_base.time()),
@@ -349,14 +346,12 @@ pub(crate) fn session_clock(time_base: Option<&TimeBaseHold>) -> SessionClock {
 /// The program's word, as the cooperative engine's reads wait on it: the room the session set
 /// aside in its time base when it opened, and the one watch of it that wakes the wake the session's
 /// reads wait on beside their links.
-#[cfg(not(feature = "engine-tokio"))]
 struct TimeBaseMoves {
     watch: wz_platform::sync::Lock<Option<wz_node_time::time_base::MoveWatch>>,
     /// The slot of the watch, and the session's hold of its time base, which its clock reads.
     room: wz_node_time::time_base::TimeBaseRoom,
 }
 
-#[cfg(not(feature = "engine-tokio"))]
 impl wz_capi_coop::ClockMoves for TimeBaseMoves {
     fn watch(&self, waker: core::task::Waker) {
         // The watch this takes the place of goes first, so the room's one slot is free for this
@@ -375,7 +370,7 @@ impl wz_capi_coop::ClockMoves for TimeBaseMoves {
 /// transport wait on: one wait, in the slot the session set aside in the time base when it opened,
 /// armed again in this one place by each open, so an open after the session's (a dial again, a
 /// group joined again) takes no memory.
-#[cfg(all(feature = "app-transport", not(feature = "engine-tokio")))]
+#[cfg(feature = "app-transport")]
 struct TimeBaseOpenSleep {
     /// The armed wait, none between two opens. Declared before `room`, so that it leaves the time
     /// base before the room gives its slot back.
@@ -384,7 +379,7 @@ struct TimeBaseOpenSleep {
     time: wz_node_time::time_base::TimeBaseRef,
 }
 
-#[cfg(all(feature = "app-transport", not(feature = "engine-tokio")))]
+#[cfg(feature = "app-transport")]
 impl wz_capi_coop::app_link::OpenSleep for TimeBaseOpenSleep {
     fn arm(&self, ms: u64) {
         let deadline_ns = self
@@ -421,7 +416,7 @@ impl wz_capi_coop::app_link::OpenSleep for TimeBaseOpenSleep {
 ///
 /// The slot of that sleep is set aside in the time base here, at the open, as the watch of
 /// [`clock_moves`] is; `NoMemory` when the heap refuses it, which refuses the open.
-#[cfg(all(feature = "app-transport", not(feature = "engine-tokio")))]
+#[cfg(feature = "app-transport")]
 pub(crate) fn open_bound(
     time_base: Option<&TimeBaseHold>,
 ) -> Result<Option<wz_capi_coop::app_link::OpenBound>, wz_node_time::time_base::RoomRefused> {
@@ -443,7 +438,6 @@ pub(crate) fn open_bound(
 /// The one watch the open makes of it (`wz_capi_coop::ClockMoves::watch`) is set aside in the
 /// time base here, at the open, so no word of the program's after it takes memory; `NoMemory` when
 /// the heap refuses that room, which refuses the open.
-#[cfg(not(feature = "engine-tokio"))]
 pub(crate) fn clock_moves(
     time_base: Option<&TimeBaseHold>,
 ) -> Result<
@@ -737,7 +731,6 @@ mod tests {
 
     /// The cooperative engine's clock reads the program's time, in microseconds, with a time base,
     /// and the host's without one.
-    #[cfg(not(feature = "engine-tokio"))]
     #[test]
     fn the_cooperative_sessions_clock_is_the_programs_when_it_has_a_time_base() {
         use wz_capi_coop::ClockSource;
@@ -773,7 +766,6 @@ mod tests {
     /// and past every deadline once that room goes too, when the program's drop runs. CONTROL: the
     /// clock reads the program's time while the program's own hold stands. Turned red by a word
     /// whose room holds no time base, or a clock that holds one itself.
-    #[cfg(not(feature = "engine-tokio"))]
     #[test]
     fn the_word_of_a_session_on_a_time_base_is_its_hold_of_it() {
         use wz_capi_coop::ClockSource;
@@ -816,7 +808,7 @@ mod tests {
     /// sleep of the time base made for an open, as an open bound that made one each time would,
     /// takes memory. Turned red by an open bound that makes its sleep when armed, or whose sleep
     /// lies in no slot the open set aside.
-    #[cfg(all(feature = "app-transport", not(feature = "engine-tokio")))]
+    #[cfg(feature = "app-transport")]
     #[test]
     fn the_opens_of_a_session_on_a_time_base_wait_on_one_sleep_with_no_memory_taken() {
         const OPENS: usize = 16;
@@ -895,7 +887,6 @@ mod tests {
     /// the one slot the session set aside. CONTROL: before the word no waker is woken. Turned red
     /// by a word that wakes no watch, two watches kept for one session, or a later watch made
     /// before the earlier is let go, which the room refuses.
-    #[cfg(not(feature = "engine-tokio"))]
     #[test]
     fn the_word_wakes_the_one_watch_a_session_on_a_time_base_keeps() {
         struct Counts(AtomicUsize);

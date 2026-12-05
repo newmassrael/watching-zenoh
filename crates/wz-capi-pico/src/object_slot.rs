@@ -28,7 +28,7 @@ use core::mem::MaybeUninit;
 use core::ptr::NonNull;
 
 // `Box` places an object only where no pool does; the tests make their objects with it too.
-#[cfg(any(not(wz_process_pools), test))]
+#[cfg(test)]
 use crate::prelude::*;
 
 /// Which object a place is for. With the pools reserved each kind has a pool of its own, so the
@@ -36,10 +36,6 @@ use crate::prelude::*;
 /// nowhere is not a variant of it, and each keeps its number in every build.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
-    // The cooperative engine's session lies in its own arena (`crate::session_place`), and the
-    // sessions open at once are counted by its engine's rows (`wz_capi_coop::RowClaim`).
-    #[cfg(feature = "engine-tokio")]
-    Session = 0,
     // 1 was a publisher's, whose handle is its engine and its write filter, whose row keeps the
     // rest of it (`crate::pubsub::PublisherHandle`).
     // 2 to 5 were a subscriber's, a queryable's, a liveliness token's and a liveliness
@@ -52,7 +48,7 @@ pub(crate) enum Kind {
     // 9 was an owned payload's, which its value holds now (`crate::bytes::ByteBuf`).
     Config = 10,
     // Without the pools a kept hello is the heap's copy (`crate::scout`).
-    #[cfg(all(wz_process_pools, any(feature = "scout", feature = "scout-mcu")))]
+    #[cfg(any(feature = "scout", feature = "scout-mcu"))]
     Hello = 11,
     // 12 was a querier's, whose handle is its engine, its write filter and what its gets inherit
     // (`crate::querier::QuerierHandle`).
@@ -88,28 +84,14 @@ pub(crate) struct Slot<T> {
     /// Whether a session's arena lent the place for an entity's object on the cooperative engine
     /// ([`Self::take_entity`]), which wrote its lender in the place as it lent it; else the place
     /// is one of the process pools or the heap.
-    #[cfg(not(feature = "engine-tokio"))]
     lent: bool,
 }
 
 impl<T> Slot<T> {
     /// A place for one `T` of `kind`, or `None` when the pool of that kind is full.
-    #[cfg(wz_process_pools)]
     pub(crate) fn take(kind: Kind) -> Option<Self> {
         crate::process_pool::take::<T>(kind).map(|place| Self {
             place: place.cast(),
-            #[cfg(not(feature = "engine-tokio"))]
-            lent: false,
-        })
-    }
-
-    /// A place for one `T`: without the pools every place is the heap's, whatever its kind.
-    #[cfg(not(wz_process_pools))]
-    pub(crate) fn take(kind: Kind) -> Option<Self> {
-        let _ = kind;
-        Some(Self {
-            place: NonNull::from(Box::leak(Box::new(MaybeUninit::<T>::uninit()))),
-            #[cfg(not(feature = "engine-tokio"))]
             lent: false,
         })
     }
@@ -123,7 +105,6 @@ impl<T> Slot<T> {
     ///
     /// The lender is written in the place as it is lent, so the slot is the place alone and its
     /// fill writes the object only.
-    #[cfg(not(feature = "engine-tokio"))]
     // The advanced entities take their places here; a test of the get plane's places asks it too.
     #[cfg(any(feature = "advanced", all(test, feature = "peer", feature = "query")))]
     pub(crate) fn take_entity(engine: &crate::session::EngineHold, kind: Kind) -> Option<Self> {
@@ -137,15 +118,6 @@ impl<T> Slot<T> {
             place: place.cast(),
             lent: true,
         })
-    }
-
-    /// A place for the object of one of `engine`'s entities of `kind`: on the tokio engine, a
-    /// place of the kind's pool ([`Self::take`]).
-    #[cfg(feature = "engine-tokio")]
-    #[cfg(any(feature = "query", feature = "advanced"))]
-    pub(crate) fn take_entity(engine: &crate::session::EngineHold, kind: Kind) -> Option<Self> {
-        let _ = engine;
-        Self::take(kind)
     }
 
     /// The place, the slot given up: what lies there is its holder's to let go of.
@@ -195,7 +167,6 @@ impl<T> Slot<T> {
 
 impl<T> Drop for Slot<T> {
     fn drop(&mut self) {
-        #[cfg(not(feature = "engine-tokio"))]
         if self.lent {
             // SAFETY: a place lent for an `InSession<T>`, its lender written at the take and its
             // object never written, given back once.
@@ -210,13 +181,11 @@ impl<T> Drop for Slot<T> {
 /// The session that lent a place of its arena for an entity's object, and the place as it lent
 /// it: kept beside the object, so the object's release gives the place back to the session that
 /// lent it, and holding the session so its arena stands while the object lies in it.
-#[cfg(not(feature = "engine-tokio"))]
 pub(crate) struct Lender {
     place: wz_capi_port::EntityPlace,
     engine: crate::session::EngineHold,
 }
 
-#[cfg(not(feature = "engine-tokio"))]
 impl Lender {
     /// A place of `engine`'s arena for an entity of `kind` whose object, with its lender, is laid
     /// out by `needed`, the lender written in it `lender_at` bytes past its start: `None` when
@@ -276,14 +245,12 @@ impl Lender {
 
 /// An entity's object in a place of its session's arena, and the session that lent the place: the
 /// object first, so the handle of the object is the place itself.
-#[cfg(not(feature = "engine-tokio"))]
 #[repr(C)]
 struct InSession<T> {
     value: MaybeUninit<T>,
     lender: core::mem::ManuallyDrop<Lender>,
 }
 
-#[cfg(not(feature = "engine-tokio"))]
 impl<T> InSession<T> {
     /// The layout a place of the session's arena is laid out by for a `T`.
     #[cfg(any(feature = "advanced", test))]
@@ -300,7 +267,6 @@ impl<T> InSession<T> {
 /// # Safety
 /// `place` is a place [`Lender::lend_into`] lent with its lender at `lender_at`, which holds no
 /// live object and is given back once.
-#[cfg(not(feature = "engine-tokio"))]
 #[inline(never)]
 unsafe fn give_back_lent_place(place: NonNull<u8>, lender_at: usize) {
     // SAFETY: the caller's: the lender was written there as the place was lent, and is read out
@@ -323,7 +289,6 @@ unsafe fn give_back_lent_place(place: NonNull<u8>, lender_at: usize) {
 /// # Safety
 /// `object` is the object of a place [`Slot::take_entity`] lent for a `T` and filled, read through
 /// the pointer the place was filled at, and the place stands for `'a`.
-#[cfg(not(feature = "engine-tokio"))]
 #[cfg(feature = "advanced")]
 unsafe fn lent_engine<'a, T>(object: *const T) -> &'a crate::session::EngineHold {
     // SAFETY: the caller's: the object is the start of an `InSession<T>` (`repr(C)`, its value
@@ -346,12 +311,7 @@ unsafe fn lent_engine<'a, T>(object: *const T) -> &'a crate::session::EngineHold
 pub(crate) trait SessionEntity {
     /// What the entity's place was taken for: the object itself, or the [`Answering`] the object
     /// begins.
-    #[cfg(not(feature = "engine-tokio"))]
     type Placed;
-
-    /// The count of the engine the object keeps on the tokio engine.
-    #[cfg(feature = "engine-tokio")]
-    fn kept_engine(&self) -> &crate::session::EngineHold;
 }
 
 /// The engine of the session the entity whose object is at `object` was declared on: the one
@@ -361,7 +321,6 @@ pub(crate) trait SessionEntity {
 /// `object` is a live object [`Slot::take_entity`] placed and filled for a `T::Placed` (the
 /// object first), read through the pointer the place was filled at, and the place stands for
 /// `'a`.
-#[cfg(not(feature = "engine-tokio"))]
 #[cfg(feature = "advanced")]
 pub(crate) unsafe fn entity_engine<'a, T: SessionEntity>(
     object: *const T,
@@ -370,24 +329,9 @@ pub(crate) unsafe fn entity_engine<'a, T: SessionEntity>(
     unsafe { lent_engine(object.cast::<T::Placed>()) }
 }
 
-/// The engine of the session the entity whose object is at `object` was declared on, the count
-/// the object keeps on the tokio engine.
-///
-/// # Safety
-/// `object` is a live object, which stands for `'a`.
-#[cfg(feature = "engine-tokio")]
-#[cfg(feature = "advanced")]
-pub(crate) unsafe fn entity_engine<'a, T: SessionEntity + 'a>(
-    object: *const T,
-) -> &'a crate::session::EngineHold {
-    // SAFETY: the caller's.
-    unsafe { (*object).kept_engine() }
-}
-
 /// The entity kind of the engine's arena an object of `kind` is placed as, and the layout of its
 /// place: the one table both the open's places ([`held_places`]) and each place taken
 /// ([`Slot::take_entity`]) read. `None` for a kind that is no entity.
-#[cfg(not(feature = "engine-tokio"))]
 const fn entity_place(kind: Kind) -> Option<(wz_capi_port::EntityKind, core::alloc::Layout)> {
     #[cfg(feature = "advanced")]
     use wz_capi_port::EntityKind;
@@ -406,12 +350,12 @@ const fn entity_place(kind: Kind) -> Option<(wz_capi_port::EntityKind, core::all
     }
 }
 
-#[cfg(all(not(feature = "engine-tokio"), feature = "advanced"))]
+#[cfg(feature = "advanced")]
 const ADVANCED: [Option<Kind>; 2] = [
     Some(Kind::AdvancedPublisher),
     Some(Kind::AdvancedSubscriber),
 ];
-#[cfg(all(not(feature = "engine-tokio"), not(feature = "advanced")))]
+#[cfg(not(feature = "advanced"))]
 const ADVANCED: [Option<Kind>; 2] = [None, None];
 
 /// Each kind of entity the build keeps a place of, `None` for one it keeps none of: the one list
@@ -420,7 +364,6 @@ const ADVANCED: [Option<Kind>; 2] = [None, None];
 /// querier and the transport and link events listeners keep none: their handles are their engine
 /// and their row ([`wz_capi_port::EntityKind::keeps_place`]). Nor does a pending get, a program's
 /// or an advanced subscriber's: the engine's row of it holds its callback and how its end is told.
-#[cfg(not(feature = "engine-tokio"))]
 const BUILT_KINDS: [Option<Kind>; wz_capi_port::ENTITY_KINDS] = {
     let [advanced_publisher, advanced_subscriber] = ADVANCED;
     [
@@ -446,7 +389,6 @@ const BUILT_KINDS: [Option<Kind>; wz_capi_port::ENTITY_KINDS] = {
 /// the session's limit of the kind admits, so an entity's object takes no memory of the process's
 /// and no other session's. A `const fn`: every kind and layout is known when the library is built,
 /// so the open reads its places as a constant and lays none of them out.
-#[cfg(not(feature = "engine-tokio"))]
 pub(crate) const fn held_places(handle: core::alloc::Layout) -> wz_capi_coop::arena::HeldPlaces {
     let mut held = wz_capi_coop::arena::HeldPlaces::handle(handle);
     let mut kinds: &[Option<Kind>] = &BUILT_KINDS;
@@ -488,12 +430,7 @@ pub(crate) struct Answering<T, K = ()> {
 impl<T, K> Answering<T, K> {
     /// `value`, keeping `kept` for its closures, with none counted yet, made by value: a test's
     /// place, whose count's lock is the host's and is not taken before the place is filled.
-    #[cfg(all(
-        test,
-        not(feature = "engine-tokio"),
-        feature = "peer",
-        feature = "advanced"
-    ))]
+    #[cfg(all(test, feature = "peer", feature = "advanced"))]
     pub(crate) fn keeping(value: T, kept: K) -> Self {
         Self {
             value: core::mem::ManuallyDrop::new(value),
@@ -509,12 +446,7 @@ impl<T, K> Answering<T, K> {
     /// `at` is valid for writes of a `Self`, aligned for it and holds none, and the place is not
     /// moved while it holds one.
     // Its one caller is `Slot::fill_answering`, which only the tests fill a place by.
-    #[cfg(all(
-        test,
-        not(feature = "engine-tokio"),
-        feature = "peer",
-        feature = "advanced"
-    ))]
+    #[cfg(all(test, feature = "peer", feature = "advanced"))]
     unsafe fn write_parts(at: *mut Self, value: T, kept: K) {
         // SAFETY: the caller's: each field is written once through a pointer to it, not null as
         // `at` is valid.
@@ -572,12 +504,7 @@ pub(crate) trait KeptPast {
 impl KeptPast for () {}
 
 // Filled whole by value only by the tests, whose state holds no lock.
-#[cfg(all(
-    test,
-    not(feature = "engine-tokio"),
-    feature = "peer",
-    feature = "advanced"
-))]
+#[cfg(all(test, feature = "peer", feature = "advanced"))]
 impl<T, K> Slot<Answering<T, K>> {
     /// The place filled with `value`, keeping `kept` for its closures, with none counted yet:
     /// each part written where it stays, the count's lock made there.
@@ -608,12 +535,7 @@ pub(crate) unsafe fn kept_at<T, K>(object: *const T) -> *mut K {
 ///
 /// # Safety
 /// As [`keep_entity`].
-#[cfg(all(
-    test,
-    not(feature = "engine-tokio"),
-    feature = "peer",
-    feature = "advanced"
-))]
+#[cfg(all(test, feature = "peer", feature = "advanced"))]
 pub(crate) unsafe fn count_in_entity<T, K: KeptPast, C>(
     object: *const T,
     closure: &mut crate::ffi::CClosure<C>,
@@ -629,12 +551,7 @@ pub(crate) unsafe fn count_in_entity<T, K: KeptPast, C>(
 ///
 /// # Safety
 /// As [`keep_entity`]. Taken by the tests.
-#[cfg(all(
-    test,
-    not(feature = "engine-tokio"),
-    feature = "peer",
-    feature = "advanced"
-))]
+#[cfg(all(test, feature = "peer", feature = "advanced"))]
 pub(crate) unsafe fn hold_entity<T, K: KeptPast>(object: *const T) -> crate::ffi::HeldIn {
     // SAFETY: the caller's.
     unsafe { count_of::<T, K>(object) }.hold()
@@ -736,7 +653,6 @@ pub(crate) unsafe fn retire_entity<T, K: KeptPast>(object: *mut T) {
 ///
 /// # Safety
 /// As [`retire_entity`], its object dropped.
-#[cfg(not(feature = "engine-tokio"))]
 #[cfg(feature = "advanced")]
 unsafe fn retire_answering<T, K: KeptPast>(at: *mut Answering<T, K>) {
     // SAFETY: the caller's.
@@ -750,27 +666,11 @@ unsafe fn retire_answering<T, K: KeptPast>(at: *mut Answering<T, K>) {
     }
 }
 
-/// As the cooperative engine's, the place going back to the kind's pool.
-///
-/// # Safety
-/// As [`retire_entity`], its object dropped.
-#[cfg(feature = "engine-tokio")]
-#[cfg(feature = "advanced")]
-unsafe fn retire_answering<T, K: KeptPast>(at: *mut Answering<T, K>) {
-    // SAFETY: the caller's.
-    unsafe {
-        if (*at).open.retire() {
-            give_back_answering::<T, K>(NonNull::new_unchecked(at.cast()));
-        }
-    }
-}
-
 /// The count of an `Answering<T, K>` lying in a place its session lent, and the lender kept
 /// beside it: the two the place's letting go reads, apart from `T` and `K`.
 ///
 /// # Safety
 /// `at` is an `Answering<T, K>` [`Slot::take_entity`] placed and filled.
-#[cfg(not(feature = "engine-tokio"))]
 #[cfg(feature = "advanced")]
 unsafe fn lent_count<T, K>(
     at: *mut Answering<T, K>,
@@ -794,7 +694,6 @@ unsafe fn lent_count<T, K>(
 ///
 /// # Safety
 /// As [`lent_count`]'s two, of a place whose object is dropped; called once.
-#[cfg(not(feature = "engine-tokio"))]
 #[inline(never)]
 #[cfg(feature = "advanced")]
 unsafe fn retire_lent(
@@ -813,7 +712,6 @@ unsafe fn retire_lent(
 ///
 /// # Safety
 /// As [`lent_count`]'s two, of a place nothing holds any more; called once.
-#[cfg(not(feature = "engine-tokio"))]
 #[inline(never)]
 #[cfg(feature = "advanced")]
 unsafe fn give_back_lent(
@@ -853,7 +751,6 @@ unsafe fn give_back_answering<T, K: KeptPast>(place: NonNull<core::ffi::c_void>)
 ///
 /// # Safety
 /// As [`give_back_answering`].
-#[cfg(not(feature = "engine-tokio"))]
 #[cfg(feature = "advanced")]
 unsafe fn give_back_place<T, K>(at: *mut Answering<T, K>) {
     // SAFETY: the caller's.
@@ -861,17 +758,6 @@ unsafe fn give_back_place<T, K>(at: *mut Answering<T, K>) {
         let (open, lender) = lent_count(at);
         give_back_lent(open, lender);
     }
-}
-
-/// As the cooperative engine's, the place going back to the kind's pool.
-///
-/// # Safety
-/// As [`give_back_answering`].
-#[cfg(feature = "engine-tokio")]
-#[cfg(feature = "advanced")]
-unsafe fn give_back_place<T, K>(at: *mut Answering<T, K>) {
-    // SAFETY: the caller's.
-    unsafe { release_entity(at) };
 }
 
 /// Drop the object at `object` and give its place back.
@@ -940,12 +826,7 @@ unsafe fn release_laid(object: *mut u8, drop_value: DropObject, layout: core::al
 /// again.
 // Every kind's owner gives its place back itself (`give_back_place`): the tests of a session's
 // places let go of one they took bare.
-#[cfg(all(
-    test,
-    not(feature = "engine-tokio"),
-    feature = "peer",
-    feature = "advanced"
-))]
+#[cfg(all(test, feature = "peer", feature = "advanced"))]
 pub(crate) unsafe fn release_entity<T>(object: *mut T) {
     // SAFETY: the caller's: a live `T` in an `InSession<T>` whose lender lies `LENDER_AT` in.
     unsafe { release_lent(object.cast(), drop_of::<T>(), InSession::<T>::LENDER_AT) }
@@ -957,12 +838,7 @@ pub(crate) unsafe fn release_entity<T>(object: *mut T) {
 /// # Safety
 /// `object` is a live object of the type `drop_value` drops, in a place [`Lender::lend_into`]
 /// lent with its lender at `lender_at`; it is dropped and its place given back once, here.
-#[cfg(all(
-    test,
-    not(feature = "engine-tokio"),
-    feature = "peer",
-    feature = "advanced"
-))]
+#[cfg(all(test, feature = "peer", feature = "advanced"))]
 #[inline(never)]
 unsafe fn release_lent(object: *mut u8, drop_value: DropObject, lender_at: usize) {
     // SAFETY: the caller's: the object is dropped once, then its place, which is not null and
@@ -971,17 +847,6 @@ unsafe fn release_lent(object: *mut u8, drop_value: DropObject, lender_at: usize
         drop_value(object);
         give_back_lent_place(NonNull::new_unchecked(object), lender_at);
     }
-}
-
-/// Drop the object of an entity at `object` and give its place back to the kind's pool.
-///
-/// # Safety
-/// As [`release`].
-#[cfg(feature = "engine-tokio")]
-#[cfg(any(feature = "query", feature = "advanced"))]
-pub(crate) unsafe fn release_entity<T>(object: *mut T) {
-    // SAFETY: the caller's.
-    unsafe { release(object) }
 }
 
 /// An object of a slot held by value, as a `Box` holds one: it reads as the object, and dropped it
@@ -1048,7 +913,6 @@ unsafe fn give_back<T>(place: NonNull<MaybeUninit<T>>) {
 /// global heap with `layout`.
 #[inline]
 unsafe fn give_back_laid(place: NonNull<u8>, layout: core::alloc::Layout) {
-    #[cfg(wz_process_pools)]
     if crate::process_pool::give_back(place) {
         return;
     }
@@ -1086,7 +950,6 @@ mod tests {
 
     /// With the pools, a slot lies in the pool of its kind, and a release gives it back to it:
     /// nothing is the heap's.
-    #[cfg(wz_process_pools)]
     #[test]
     fn a_slot_lies_in_the_pools_and_goes_back_to_them() {
         let drops = core::cell::Cell::new(0);
@@ -1180,7 +1043,7 @@ mod tests {
     /// An object that does not fit the place its kind is laid out with, by size or by alignment, is
     /// lent none. The CONTROL is a word, which fits. Turned red by a take that hands out a place
     /// for whatever object asks.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer", feature = "advanced"))]
+    #[cfg(all(feature = "peer", feature = "advanced"))]
     #[test]
     fn an_object_larger_or_stricter_than_its_kinds_place_is_lent_none() {
         use crate::session::{
@@ -1221,7 +1084,7 @@ mod tests {
     /// untouched by it, a released object's place and an unfilled slot's go back to the session
     /// that lent them, and a kind that is no entity is lent none. Turned red by entities placed in
     /// a pool the sessions share, which a session at its limit spends for the other.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer", feature = "advanced"))]
+    #[cfg(all(feature = "peer", feature = "advanced"))]
     #[test]
     fn a_session_lends_its_entities_places_and_spends_none_of_anothers() {
         use crate::session::{
@@ -1304,7 +1167,7 @@ mod tests {
     /// An entity its owner lets go of while a closure counted in it is held has its object dropped
     /// at once and its place left to that closure, whose drop gives it back; one let go of with no closure held gives its place back at once. Turned red by a
     /// release that gives the place back under a closure still counted in it, or never.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer", feature = "advanced"))]
+    #[cfg(all(feature = "peer", feature = "advanced"))]
     #[test]
     fn an_entitys_place_goes_back_with_the_last_of_its_owner_and_closures() {
         use crate::session::{
@@ -1368,7 +1231,7 @@ mod tests {
 
     /// A keep of an entity's place holds it past its owner's release; the keep's drop gives the
     /// place back. Turned red by a release that gives the place back under a keep.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer", feature = "advanced"))]
+    #[cfg(all(feature = "peer", feature = "advanced"))]
     #[test]
     fn a_kept_place_outlives_its_owner() {
         use crate::session::{
@@ -1413,7 +1276,7 @@ mod tests {
     /// while a keep stands. Turned red by a give-back that does not end what is kept (a
     /// `give_back_answering` that reads no `KeptPast::END`, or a `retire_answering` that goes
     /// through `retire_lent` for a part with an end), or one that ends it under a keep.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer", feature = "advanced"))]
+    #[cfg(all(feature = "peer", feature = "advanced"))]
     #[test]
     fn what_a_place_keeps_is_ended_once_as_the_place_goes_back() {
         use crate::session::{
@@ -1488,7 +1351,7 @@ mod tests {
     /// at once; an advanced publisher's and an advanced subscriber's places do the same through the
     /// one body both kinds share. Turned red by a release that gives the place back under a hold, never, or to no
     /// session (`retire_lent` or `give_back_lent` reading the lender at the wrong place).
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer", feature = "advanced"))]
+    #[cfg(all(feature = "peer", feature = "advanced"))]
     #[test]
     fn a_counted_place_goes_back_with_the_last_of_its_owner_and_holds() {
         use crate::session::{
@@ -1544,7 +1407,6 @@ mod tests {
     /// The places an open holds are laid out when the library is built, and they are what a walk of
     /// the build's kinds at run time lays out: each kind's place the build has, none missed. Turned
     /// red by a walk that stops before the last kind or skips one.
-    #[cfg(not(feature = "engine-tokio"))]
     #[test]
     fn the_held_places_are_each_built_kinds_place_laid_out_as_a_constant() {
         use wz_capi_coop::arena::HeldPlaces;
@@ -1577,7 +1439,6 @@ mod tests {
     /// querier, whose handles name their filter's row, nor a transport or a link events listener,
     /// whose handles name their row of their session's hub. The CONTROL is an advanced publisher,
     /// which keeps one. Turned red by a place laid out for any of the ten.
-    #[cfg(not(feature = "engine-tokio"))]
     #[test]
     fn a_kind_whose_handle_is_its_row_keeps_no_place() {
         use wz_capi_port::EntityKind;
@@ -1612,7 +1473,6 @@ mod tests {
     /// keeps rows of pending gets, which those gets take: the CONTROL of a build that asks gets.
     /// Turned red by a get's place laid out again, or by a build whose rows of pending gets went
     /// with the places.
-    #[cfg(not(feature = "engine-tokio"))]
     #[test]
     fn no_pending_get_is_laid_out_a_place() {
         use wz_capi_port::EntityKind;
@@ -1652,7 +1512,6 @@ mod tests {
     /// as many endpoints as the build dials; and queriers and liveliness subscribers are laid as
     /// many as the build's value, what the session opens with, so a program holds a second of each. Turned red by a kind left out of the rows (`entity_rows` in `wz-capi-coop`) or a
     /// session laid out under counts below the build's bound.
-    #[cfg(not(feature = "engine-tokio"))]
     #[test]
     fn every_built_kind_is_laid_a_place_by_the_open_of_a_session_that_states_nothing() {
         use crate::session::{opening_limits, pico_unicast_batch};
@@ -1702,7 +1561,6 @@ mod tests {
     /// written, so a fill that wrote over it, or a place with no room for it, would lose the
     /// session that lent the place. Turned red by a `LENDER_AT` that is not `InSession`'s own
     /// offset of its lender.
-    #[cfg(not(feature = "engine-tokio"))]
     #[test]
     fn a_lent_places_lender_lies_past_its_object_within_the_place() {
         fn holds<T>() {
@@ -1728,7 +1586,7 @@ mod tests {
     /// where the take wrote it, and a filled one goes back at its release: the path a declaration
     /// the engine refuses takes. Turned red by an unfilled lent slot given back as a pool's place,
     /// or by a fill or a release that does not find the lender the take wrote.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer", feature = "advanced"))]
+    #[cfg(all(feature = "peer", feature = "advanced"))]
     #[test]
     fn a_refused_fill_gives_the_lent_place_back_to_its_session() {
         use crate::session::{
@@ -1777,7 +1635,6 @@ mod tests {
     /// lent it, and the flag that says it is lent. Run with `cargo test -p wz-capi-pico --lib
     /// print_the_place_bytes_of_each_entity_kind -- --ignored --nocapture` under the features of
     /// the build to read.
-    #[cfg(not(feature = "engine-tokio"))]
     #[test]
     #[ignore = "a measurement printed for reading, not a check"]
     fn print_the_place_bytes_of_each_entity_kind() {

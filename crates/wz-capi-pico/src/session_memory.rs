@@ -150,32 +150,6 @@ impl Default for MemoryBasis {
 }
 
 impl MemoryBasis {
-    /// The basis of a session opened under `limits` that holds `links` links at most
-    /// (`links_of`), one of them its dial's where it `dials`, advertises `batch` and opens each
-    /// link with `tx_queue` and `rx`. On the tokio engine each link holds every priority's queue
-    /// of batches, a receive buffer of `rx`'s size and a reassembly for each of the two
-    /// reliabilities it rejoins apart.
-    #[cfg(feature = "engine-tokio")]
-    pub(crate) fn of(
-        limits: &SessionLimits,
-        links: Option<usize>,
-        _dials: bool,
-        batch: u16,
-        tx_queue: &TxQueueConf,
-        rx: &LinkRxConf,
-    ) -> Self {
-        let per_link = |items: usize| links.and_then(|links| links.checked_mul(items));
-        Self {
-            limits: *limits,
-            transmit: per_link(tx_queue.sizes.iter().sum()),
-            batch_bytes: usize::from(batch),
-            receive: per_link(1),
-            rx_bytes: rx.buffer_size,
-            reassembly: per_link(2),
-            message_bytes: limits.pico_frag_max_bytes().most(),
-        }
-    }
-
     /// The basis of a session as [`Self::of`] states it on the cooperative engine, whose open
     /// reserves its links' buffers in its arena: the receive buffers and the slots its plan lends
     /// them, each of the advertised batch, which no batch the two sides of a link agree on is
@@ -183,7 +157,6 @@ impl MemoryBasis {
     /// (`wz_capi_coop::arena::link_buffers`, the plan's own reckoning), whatever its faces. The
     /// engine queues no batch and reads no stream into a buffer of `rx`'s size, and the pool is the
     /// same whether the session dials, so none of these is read.
-    #[cfg(not(feature = "engine-tokio"))]
     pub(crate) fn of(
         limits: &SessionLimits,
         links: Option<usize>,
@@ -221,22 +194,6 @@ const _: () = assert!(
 );
 
 /// How many links a session whose open listens on `listen` (none for one that only dials) holds
-/// at most: one for a dial, and on the tokio engine no bound for a listener, which accepts every
-/// link that completes its handshake whatever its limits state.
-#[cfg(feature = "engine-tokio")]
-pub(crate) fn links_of(
-    listen: Option<&str>,
-    _dials: bool,
-    _dialled_besides: usize,
-    _limits: &SessionLimits,
-) -> Option<usize> {
-    match listen {
-        None => Some(1),
-        Some(_) => None,
-    }
-}
-
-/// How many links a session whose open listens on `listen` (none for one that only dials) holds
 /// at most on the cooperative engine under `limits`: one for a dial, and one for each of the
 /// `dialled_besides` faces a peer that dials several endpoints holds beside it
 /// (`crate::session::faces_beside_dial_role`); for a listener, the faces
@@ -245,7 +202,6 @@ pub(crate) fn links_of(
 /// to a session that lists an endpoint to dial (its `dials`), so a listener holds its
 /// `MAX_FACES` either way; none for a group, which rejoins the messages of every member, nor for
 /// a value over the build's, which the open refuses.
-#[cfg(not(feature = "engine-tokio"))]
 pub(crate) fn links_of(
     listen: Option<&str>,
     dials: bool,
@@ -268,37 +224,18 @@ pub(crate) fn links_of(
     .checked_add(usize::from(dials))
 }
 
-/// What sizes the transmit row's count: the queue sizes the snapshot states on the tokio engine,
-/// whose links queue their batches; on the cooperative engine, whose links queue none, the slots
-/// its arena lends: the pool the links share in a build that listens, a slot for each link
-/// (`LINK_TX_SLOTS`) in one that only dials.
-#[cfg(feature = "engine-tokio")]
-const LINK_TX_BASIS: &core::ffi::CStr = c"PICO_TX_QUEUE_SIZE";
-#[cfg(not(feature = "engine-tokio"))]
 const LINK_TX_BASIS: &core::ffi::CStr = if wz_capi_coop::arena::LINKS_SHARE_POOLS {
     c"TX_POOL_SLOTS"
 } else {
     c"LINK_TX_SLOTS"
 };
 
-/// What sizes the receive row: the read storage the tokio engine's open states for each link; on
-/// the cooperative engine the pool of buffers of the advertised batch the links share in a build
-/// that listens, a buffer of that batch for each link in one that only dials.
-#[cfg(feature = "engine-tokio")]
-const LINK_RX_BASIS: &core::ffi::CStr = c"RX_BUFFER_SIZE";
-#[cfg(not(feature = "engine-tokio"))]
 const LINK_RX_BASIS: &core::ffi::CStr = if wz_capi_coop::arena::LINKS_SHARE_POOLS {
     c"RX_POOL_BUFFERS"
 } else {
     c"PICO_UNICAST_BATCH_BYTES"
 };
 
-/// What sizes the reassembly row: on the tokio engine the bound on a rejoined message, two
-/// buffers of it for each link; on the cooperative engine the session's one pool of chains its
-/// faces share, whatever the faces.
-#[cfg(feature = "engine-tokio")]
-const LINK_REASSEMBLY_BASIS: &core::ffi::CStr = c"PICO_FRAG_MAX_BYTES";
-#[cfg(not(feature = "engine-tokio"))]
 const LINK_REASSEMBLY_BASIS: &core::ffi::CStr = c"REASSEMBLY_CHAINS";
 
 impl MemoryBasis {
@@ -609,12 +546,6 @@ mod tests {
     fn a_dial_holds_one_link_and_a_listener_its_engines_bound() {
         let limits = SessionLimits::defaults();
         assert_eq!(links_of(None, true, 0, &limits), Some(1));
-        #[cfg(feature = "engine-tokio")]
-        assert_eq!(
-            links_of(Some("tcp/127.0.0.1:7447"), false, 0, &limits),
-            None
-        );
-        #[cfg(not(feature = "engine-tokio"))]
         {
             assert_eq!(
                 links_of(Some("tcp/127.0.0.1:7447"), false, 0, &limits),
@@ -644,7 +575,7 @@ mod tests {
                 assert_eq!(links_of(None, true, 2, &lowered), Some(3));
             }
         }
-        #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+        #[cfg(feature = "peer")]
         assert_eq!(
             links_of(Some("udp/224.0.0.224:7446#iface=lo"), false, 0, &limits),
             None
@@ -786,19 +717,6 @@ mod tests {
             (transmit.basis, receive.basis, reassembly.basis),
             (LINK_TX_BASIS, LINK_RX_BASIS, LINK_REASSEMBLY_BASIS)
         );
-        #[cfg(feature = "engine-tokio")]
-        {
-            let queued: usize = queue.sizes.iter().sum();
-            assert_eq!(transmit.count, Some(links * queued));
-            assert_eq!(
-                (receive.count, receive.entry_bytes),
-                (Some(links), rx.buffer_size)
-            );
-            if reassembly.count.is_some() {
-                assert_eq!(reassembly.count, Some(links * 2));
-            }
-        }
-        #[cfg(not(feature = "engine-tokio"))]
         {
             let buffers = wz_capi_coop::arena::link_buffers(links, batch, &limits)
                 .expect("the build's batch and pools");

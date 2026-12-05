@@ -1,24 +1,18 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
-//! R311y528 — the MATCHING plane across MORE THAN ONE FACE: the one verdict the
-//! listener's watch in the node's half keeps over every face's peer, the one thing
-//! R311y527 shipped no test for.
+//! The MATCHING plane across MORE THAN ONE FACE: the one verdict the listener's
+//! watch in the node's half keeps over every face's peer.
 //!
-//! ## What was untested, and why a green suite meant nothing
+//! ## Why more than one face
 //!
-//! wz holds N peers as N sessions; pico holds them as one session with a peer
+//! wz holds N peers as N faces; pico holds them as one session with a peer
 //! list and ONE write-filter context. So wz has to aggregate: the verdict a C
 //! program is told must be the OR across faces, or `z_pub.c -a` prints
 //! "Publisher has NO MORE matching subscribers." while another peer is still
-//! subscribed and every subsequent put still reaches it.
-//!
-//! R311y527's coverage was a registry unit test (one watch set), two
-//! session-tier tests in `wz-runtime-tokio` (one session, one face), and foreign
-//! LEG 8 (one pico subscriber, so one face). **A build that forwarded each
-//! face's verdict straight through would have passed every one of them.** The
-//! cross-face OR had no witness at all, and neither did `face_down`'s aggregate
-//! purge.
+//! subscribed and every subsequent put still reaches it. A test of one face
+//! cannot tell the OR from a build that forwarded each face's verdict straight
+//! through, nor witness the purge of a face that went down.
 //!
 //! ## The discriminator is the EXACT sequence, not the final state
 //!
@@ -30,7 +24,7 @@
 //! | correct (OR across faces) | `[true, false]` |
 //! | per-face pass-through | `[true, true, false, false]` |
 //! | `face_down` purge missing | `[true]` — the last `false` never arrives |
-//! | registration silent (pre-R311y527) | `[]` |
+//! | registration silent | `[]` |
 //!
 //! So every assertion below is on the whole sequence. The ordering barrier is
 //! `z_publisher_get_matching_status`, which recomputes the verdict from the
@@ -39,10 +33,10 @@
 //! positive fact that can only hold once both faces are gone.
 
 #![cfg(all(
-    feature = "engine-tokio",
     feature = "peer",
     feature = "query",
-    feature = "queryable"
+    feature = "queryable",
+    feature = "multi-thread"
 ))]
 
 use std::ffi::{c_void, CStr, CString};
@@ -67,7 +61,7 @@ use wz_capi_pico::{
 
 /// How long any barrier below waits before declaring the property unmet. Every
 /// wait is a bounded poll ending in an assertion, never an unbounded one: a
-/// regression that stalls the drive thread — a lock-order inversion holding the
+/// regression that stalls the read task — a lock-order inversion holding the
 /// registry across a C callback, say — has to read as a RED with a message,
 /// never as a hung suite.
 const BARRIER: Duration = Duration::from_secs(10);
@@ -100,6 +94,7 @@ unsafe extern "C" fn on_flag_drop(ctx: *mut c_void) {
 
 // --- helpers ---------------------------------------------------------------
 
+use crate::relay::Relay;
 use wz_capi_pico::config_limits::ZEXT_CONFIG_LIMITS_KEY;
 use wz_runtime_tokio_test_support::free_port;
 
@@ -230,7 +225,7 @@ unsafe fn matching_now(pubr: &z_owned_publisher_t) -> bool {
 /// Poll the LIVE verdict (not the aggregate's cache) until it reads `want`.
 ///
 /// This is the ordering barrier every assertion below hangs off. It recomputes
-/// from the connected faces each call (`SharedSession::has_matching`), so it
+/// from the connected faces each call, so it
 /// cannot be satisfied by a stale aggregate — which is exactly what makes
 /// "it reads false now" mean "both faces are gone", and therefore makes a
 /// missing `false` in the log a defect rather than a race.
@@ -411,12 +406,11 @@ unsafe fn z_undeclare_matching(listener: &mut z_owned_matching_listener_t) {
 #[test]
 fn undeclaring_a_publisher_retracts_its_matching_listeners() {
     let _program = crate::programs::admit();
-    // R311y528 DEFECT 2. pico ties the write-filter context to the publisher, so
+    // pico ties the write-filter context to the publisher, so
     // `z_undeclare_publisher` takes its matching callbacks with it. wz keys the
-    // matching SSOT on the SESSION (it has to — the verdict is aggregated across
-    // faces), and R311y527 shipped no back-reference: the entry stayed
-    // registered, every per-face listener stayed installed, and the C closure
-    // kept being invoked for a publisher the program had already dropped.
+    // matching listeners on the SESSION (it has to — the verdict is aggregated
+    // across faces), so a publisher's undeclare must reach back to them, or the
+    // C closure keeps being invoked for a publisher the program already dropped.
     //
     // The discriminator is the `false` that a retracted listener must NOT
     // receive. It is asserted against a positive barrier — a SECOND publisher on
@@ -476,7 +470,7 @@ fn undeclaring_a_publisher_retracts_its_matching_listeners() {
 
 /// Re-entrancy context: the session and publisher the matching callback calls
 /// back into, carried as addresses because a raw pointer is not `Send` and the
-/// callback runs on the drive thread.
+/// callback runs on the read task.
 struct ReentrantCtx {
     publisher: usize,
     polled: Arc<Mutex<Vec<bool>>>,
@@ -485,7 +479,7 @@ struct ReentrantCtx {
 unsafe extern "C" fn on_matching_reenter(status: *const z_matching_status_t, ctx: *mut c_void) {
     let ctx = &*(ctx as *const ReentrantCtx);
     // Re-enter the session from INSIDE the matching callback, holding the
-    // aggregate mutex. This deadlocks the drive thread if any path ever takes
+    // aggregate mutex. This deadlocks the read task if any path ever takes
     // the registry lock before an aggregate mutex.
     let pubr = ctx.publisher as *const z_owned_publisher_t;
     let mut poll = z_matching_status_t { matching: false };
@@ -500,13 +494,13 @@ unsafe extern "C" fn on_reentrant_drop(ctx: *mut c_void) {
 #[test]
 fn a_matching_callback_may_reenter_the_session_while_the_aggregate_is_held() {
     let _program = crate::programs::admit();
-    // The lock order the R311y528 fix rests on, exercised rather than argued.
+    // The lock order the aggregate rests on, exercised rather than argued.
     //
     // The listener's row makes its C calls one at a time, and no path makes one
     // while holding the registry lock. A C callback re-entering the session
     // takes the registry from inside its call and must complete. A regression
     // that made a call under the registry in `face_down` or the declare path stalls the
-    // drive thread here, and the bounded barrier turns that stall into a RED
+    // read task here, and the bounded barrier turns that stall into a RED
     // with a message instead of a hung suite.
     let port = free_port();
     let polled = Arc::new(Mutex::new(Vec::new()));
@@ -546,7 +540,7 @@ fn a_matching_callback_may_reenter_the_session_while_the_aggregate_is_held() {
         await_log(
             &polled,
             &[true],
-            "the re-entrant callback did not complete -- the drive thread is \
+            "the re-entrant callback did not complete -- the read task is \
              likely deadlocked on a registry/aggregate lock inversion",
         );
 
@@ -565,128 +559,10 @@ fn a_matching_callback_may_reenter_the_session_while_the_aggregate_is_held() {
     }
 }
 
-// --- the vanishing peer ----------------------------------------------------
-
-/// A wz-native peer that dials the C listener, declares ONE subscriber, drives
-/// until told to die, and then returns — dropping its link with the declaration
-/// still standing.
-///
-/// The subscriber is `mem::forget`-ed for the same reason
-/// `liveliness_face_death.rs` leaks its token: a BOUND handle emits an
-/// `UndeclSubscriber` from its RAII drop, the C side then learns through the
-/// ORDINARY per-face path, and the test passes while proving nothing about face
-/// death. That is not a hypothetical here — it was measured on this very file:
-/// with the peer departing gracefully, disabling `face_down`'s purge left the
-/// suite green.
-fn vanishing_subscriber_peer(
-    endpoint: String,
-    ready_tx: std::sync::mpsc::Sender<()>,
-    die: Arc<tokio::sync::Notify>,
-) {
-    use wz_capi_core::runtime::observer::ApplicationLayerObserver;
-    use wz_capi_core::runtime::runtime_impl::TokioTime;
-    use wz_capi_core::runtime::session::{SubscribeOptions, TokioSession};
-    use wz_capi_core::runtime::session_glue::{
-        drive_session_until_terminal, IterationEvent, SessionInitParams, SessionTimeouts,
-        SigningKey, WhatAmI,
-    };
-    use wz_capi_core::runtime::session_open::{
-        dial_endpoint, initiate_and_open_session, DialConfig, OpenedSessionParts,
-        DEFAULT_OPEN_TICK_MS,
-    };
-    use wz_capi_core::runtime::sync::PlainMutex as WzMutex;
-
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .expect("runtime");
-    rt.block_on(async move {
-        let clock = TokioTime::new();
-        let dialed = dial_endpoint(&endpoint, &DialConfig::default())
-            .await
-            .expect("dial the C listener");
-        let mut zid = [0u8; 16];
-        getrandom::getrandom(&mut zid).expect("OS entropy");
-        let opened = initiate_and_open_session(
-            dialed,
-            SessionInitParams {
-                whatami: WhatAmI::Client,
-                zid: zid.into(),
-                seq_num_res: wz_session_core::policy::SnResolution::Bits32,
-                req_id_res: 2,
-                batch_size: 65535,
-                lease_ms: 10_000,
-                keep_alive: wz_capi_core::runtime::session_glue::KeepAliveConf::default(),
-                initial_sn: 0,
-                cookie: Vec::new(),
-                tx_queue: wz_capi_core::runtime::session_glue::TxQueueConf::of_snapshot(
-                    &wz_session_core::policy::SessionPolicy::defaults(),
-                    &wz_session_core::limits::SessionLimits::BUILD,
-                ),
-                link_rx: wz_capi_core::runtime::session_glue::LinkRxConf::default(),
-                policy: wz_session_core::policy::SessionPolicy::defaults(),
-                limits: wz_session_core::limits::SessionLimits::BUILD,
-                cookie_signing_key: SigningKey::new(vec![0xAB; 32]).expect("32-byte key").into(),
-                region: None,
-                key_gate: wz_session_core::session_init_params::OutboundKeyGate::Canon,
-            },
-            clock,
-            None,
-            DEFAULT_OPEN_TICK_MS,
-        )
-        .await
-        .expect("handshake with the C listener");
-        // R2455 — dismantling an `OpenedSession` goes through `into_parts`.
-        let OpenedSessionParts {
-            mut engine,
-            actions,
-            inbound,
-            writer_handle,
-            ..
-        } = opened.into_parts();
-
-        let observer = Arc::new(WzMutex::new(ApplicationLayerObserver::new()));
-        let session = TokioSession::new(actions.clone(), observer, Arc::new(clock));
-        // LEAKED ON PURPOSE — see this function's doc comment.
-        let sub = session
-            .declare_subscriber("vanish/**".to_owned(), SubscribeOptions::new(), |_: &_| {})
-            .expect("declare the native subscriber");
-        std::mem::forget(sub);
-
-        let mut driver = inbound;
-        let timeouts = SessionTimeouts::spec_defaults();
-        let dispatch_session = session.clone();
-        let mut dispatch =
-            |event: IterationEvent<'_, '_>| dispatch_session.dispatch_iteration_event(event);
-
-        let _ = ready_tx.send(());
-
-        let pump = drive_session_until_terminal(
-            &mut driver,
-            &actions,
-            &mut engine,
-            None,
-            &clock,
-            &timeouts,
-            &mut dispatch,
-        );
-        tokio::select! {
-            _ = pump => {}
-            _ = die.notified() => {}
-            _ = tokio::time::sleep(Duration::from_secs(20)) => {}
-        }
-        // Returning drops the session and the link together — the peer vanishes
-        // exactly as a killed process would, with its subscriber declaration
-        // still standing on the C listener's side.
-        drop(writer_handle);
-    });
-}
-
 #[test]
 fn a_vanishing_peer_is_purged_from_the_matching_aggregate() {
     let _program = crate::programs::admit();
-    // `face_down`'s aggregate purge, which R311y527 shipped and nothing tested.
+    // The purge of a face that went down from the aggregate.
     //
     // A peer that VANISHES cannot retract its subscriber — the link that would
     // carry the `UndeclSubscriber` is what died. Its per-face wz matching
@@ -708,22 +584,19 @@ fn a_vanishing_peer_is_purged_from_the_matching_aggregate() {
         let pubr = declare_publisher(&listener, c"vanish/data");
         let mut mlistener = declare_matching(&pubr, seen.clone(), dropped.clone());
 
-        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
-        let die = Arc::new(tokio::sync::Notify::new());
-        let peer_die = die.clone();
-        let endpoint = format!("tcp/127.0.0.1:{port}");
-        let peer =
-            std::thread::spawn(move || vanishing_subscriber_peer(endpoint, ready_tx, peer_die));
-        ready_rx
-            .recv_timeout(BARRIER)
-            .expect("the native peer never finished its handshake");
+        // The peer reaches the listener through a relay, so it can VANISH with its subscriber
+        // still declared: a peer that undeclared or closed would be heard on the ORDINARY
+        // per-face path, and the test would pass while proving nothing about face death.
+        let relay = Relay::to(port);
+        let mut vanishing = open_connect(relay.port);
+        let vanishing_flag = Arc::new(AtomicBool::new(false));
+        let mut vanishing_sub = declare_flag_sub(&vanishing, c"vanish/**", &vanishing_flag);
 
-        await_live_verdict(&pubr, true, "the native peer subscribed");
+        await_live_verdict(&pubr, true, "the vanishing peer subscribed");
         await_log(&seen, &[true], "the matching peer delivers true");
 
         // The peer VANISHES. No undeclare goes out.
-        die.notify_waiters();
-        peer.join().expect("the native peer thread panicked");
+        relay.cut();
 
         await_log(
             &seen,
@@ -746,6 +619,8 @@ fn a_vanishing_peer_is_purged_from_the_matching_aggregate() {
 
         z_undeclare_subscriber(z_subscriber_move(&mut sub));
         close_session(&mut revived);
+        close_session(&mut vanishing);
+        z_undeclare_subscriber(z_subscriber_move(&mut vanishing_sub));
         z_undeclare_matching(&mut mlistener);
         z_undeclare_publisher(z_publisher_move(&mut { pubr }));
         close_session(&mut listener);

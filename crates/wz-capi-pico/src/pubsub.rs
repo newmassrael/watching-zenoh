@@ -61,7 +61,6 @@ use crate::session::{engine_ref, session_handle, z_loaned_session_t};
 use crate::write_filter::{FilterOn, PicoSession, WriteFilter};
 // The cooperative engine is its own type, so its operations are the trait's methods in scope; the
 // tokio engine is a trait object, whose methods need no import.
-#[cfg(not(feature = "engine-tokio"))]
 use wz_capi_port::SessionEngine as _;
 use wz_capi_port::{FanoutError, FilterPlane, FilteredPut, FilteredWrite};
 
@@ -869,7 +868,7 @@ pub(crate) fn liveliness_sink(
 ///
 /// # Safety
 /// [`crate::callbacks::PicoLiveliness::c`]'s.
-#[cfg(all(feature = "liveliness", not(feature = "engine-tokio")))]
+#[cfg(feature = "liveliness")]
 #[inline(always)]
 unsafe fn held_liveliness(
     call: Option<wz_capi_port::CCall>,
@@ -879,23 +878,6 @@ unsafe fn held_liveliness(
 ) -> crate::session::Liveliness {
     // SAFETY: the caller's.
     unsafe { crate::callbacks::PicoLiveliness::c(call, context, drop, then) }
-}
-
-/// A C liveliness closure's parts as the tokio engine's row holds them: the port's sink, with the
-/// liveliness marshal beside them.
-///
-/// # Safety
-/// `wz_capi_port::LivelinessSink::c`'s, with `marshal_liveliness` as its marshal.
-#[cfg(all(feature = "liveliness", feature = "engine-tokio"))]
-#[inline(always)]
-unsafe fn held_liveliness(
-    call: Option<wz_capi_port::CCall>,
-    context: *mut c_void,
-    drop: Option<wz_capi_port::CDrop>,
-    then: Option<wz_capi_port::LetGo>,
-) -> crate::session::Liveliness {
-    // SAFETY: the caller's.
-    unsafe { wz_capi_port::LivelinessSink::c(marshal_liveliness, call, context, drop, then) }
 }
 
 /// Build the wz-side subscriber callback for ONE face from a shared C closure.
@@ -992,7 +974,6 @@ pub(crate) fn subscriber_sink(
 ///
 /// # Safety
 /// [`crate::callbacks::PicoSample::c`]'s.
-#[cfg(not(feature = "engine-tokio"))]
 #[inline(always)]
 unsafe fn held_sample(
     call: Option<wz_capi_port::CCall>,
@@ -1002,23 +983,6 @@ unsafe fn held_sample(
 ) -> crate::session::Sample {
     // SAFETY: the caller's.
     unsafe { crate::callbacks::PicoSample::c(call, context, drop, then) }
-}
-
-/// A C sample closure's parts as the tokio engine's row holds them: the port's sink, with the
-/// sample's marshal beside them.
-///
-/// # Safety
-/// `wz_capi_port::SubscriberSink::c`'s, with `marshal_sample` as its marshal.
-#[cfg(feature = "engine-tokio")]
-#[inline(always)]
-unsafe fn held_sample(
-    call: Option<wz_capi_port::CCall>,
-    context: *mut c_void,
-    drop: Option<wz_capi_port::CDrop>,
-    then: Option<wz_capi_port::LetGo>,
-) -> crate::session::Sample {
-    // SAFETY: the caller's.
-    unsafe { wz_capi_port::SubscriberSink::c(marshal_sample, call, context, drop, then) }
 }
 
 /// pico `z_timestamp_t` (`protocol/core.h:116-120`), 32 B measured:
@@ -1108,11 +1072,6 @@ pub unsafe extern "C" fn z_timestamp_id(ts: *const z_timestamp_t) -> crate::zid:
 ///
 /// [`EpochSource`]: wz_session_core::epoch::EpochSource
 fn wall_clock_ntp64() -> u64 {
-    #[cfg(feature = "engine-tokio")]
-    {
-        wz_capi_core::runtime::timestamp_source::wall_clock_ntp64()
-    }
-    #[cfg(not(feature = "engine-tokio"))]
     {
         use wz_session_core::epoch::EpochSource;
         crate::coop_host::epoch()
@@ -2062,7 +2021,6 @@ impl PlainPublisher {
             return Z_ERR_SESSION_CLOSED;
         }
         // As a session's put ([`z_put`]) while no link of a session the application drives is up.
-        #[cfg(not(feature = "engine-tokio"))]
         if engine.write_unlinked() {
             return Z_ERR_TRANSPORT_NOT_AVAILABLE;
         }
@@ -2367,7 +2325,7 @@ pub struct z_moved_publisher_t {
 }
 
 impl z_owned_publisher_t {
-    #[cfg(all(test, not(feature = "engine-tokio"), feature = "peer"))]
+    #[cfg(all(test, feature = "peer"))]
     #[inline]
     fn null_value() -> Self {
         Self {
@@ -3109,7 +3067,7 @@ mod put_options_tests {
     /// read after a door's call is that door's, and the options' moved attachment is spent through
     /// it. Turned red by a door that reads its options through a body of its own (the body would
     /// read no row) or hands over another door's row or kind.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[cfg(feature = "peer")]
     #[test]
     fn each_write_door_reads_its_options_through_its_row() {
         use super::send_rows::last;
@@ -4260,7 +4218,6 @@ unsafe fn session_write(
         }
         // A session the application drives refuses, and counts, a write made while no link of it
         // is up, as zenoh-pico answers a write with no transport: nothing is held to send later.
-        #[cfg(not(feature = "engine-tokio"))]
         if opts.allowed_destination.allows_remote() && engine.write_unlinked() {
             return Z_ERR_TRANSPORT_NOT_AVAILABLE;
         }
@@ -5413,7 +5370,6 @@ mod tests {
     /// write filter that holds the engine again (`WriteFilter`), a handle that takes more than its
     /// one count (`PublisherHandle`, `QuerierHandle`), or an undeclaration that leaves its count.
     #[cfg(all(
-        not(feature = "engine-tokio"),
         feature = "peer",
         feature = "query",
         feature = "queryable",
@@ -5553,11 +5509,7 @@ mod tests {
     /// gravestone, `Z_ERR_ENTITY_UNKNOWN`. Turned red by an entity's release that answers `Z_OK`
     /// for one the close had ended (`Retraction::Closed` in `retraction_code`), or by a gravestone
     /// answered `Z_OK` (`return vacant;` in `obj_retire`).
-    #[cfg(all(
-        not(feature = "engine-tokio"),
-        feature = "peer",
-        feature = "liveliness"
-    ))]
+    #[cfg(all(feature = "peer", feature = "liveliness"))]
     #[test]
     fn an_undeclaration_after_its_sessions_close_answers_what_pico_does() {
         use crate::liveliness::{
@@ -5626,7 +5578,7 @@ mod tests {
     /// declaration (slot 2, the wire), a copy that takes no hold of its own or gives none back (the
     /// count), a copy made past a full count, or a record whose hold of the declaration outlives
     /// the retraction.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[cfg(feature = "peer")]
     #[test]
     fn a_subscribers_lent_key_is_the_sessions_record_and_a_copy_holds_its_declaration() {
         use crate::abi::z_owned_keyexpr_t;
@@ -5762,7 +5714,7 @@ mod tests {
     /// caller's text or the door keeps, or lying anywhere but the row's words (the address), a loan
     /// that names no declaration (the wire), or a copy that takes no hold of its own or gives none
     /// back.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[cfg(feature = "peer")]
     #[test]
     fn a_publishers_lent_key_is_the_records_and_a_copy_holds_its_declaration() {
         use crate::abi::z_owned_keyexpr_t;
@@ -5937,7 +5889,7 @@ mod tests {
     /// and the packed id of its encoding are the handle's, so neither a put with options nor a bare
     /// one asks the engine for its filter's row, and one whose declared encoding has a schema
     /// reads the schema from the row alone. Turned red by a put that reads its facts from the row.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[cfg(feature = "peer")]
     #[test]
     fn a_publishers_put_reads_no_row_beside_its_send() {
         use crate::encoding::{
@@ -6055,7 +6007,7 @@ mod tests {
     /// carries none and rendered as pico renders it. Once the publisher is let go of its filter's
     /// row is gone and its block null. Turned red by a schema kept as other bytes or not kept, an
     /// encoding not laid over a put, or a handle that outlives its filter.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[cfg(feature = "peer")]
     #[test]
     fn a_publisher_is_its_engine_and_filter_and_its_row_keeps_its_encoding() {
         use crate::encoding::{
@@ -6273,7 +6225,6 @@ mod tests {
         assert_eq!(kept.sample.encoding, Some((7, Some(&schema[..]))));
         drop(kept);
 
-        #[cfg(wz_process_pools)]
         {
             let room = crate::process_pool::LARGEST_BLOCK - crate::bytes::HEAD;
             let past = room + 1 - (key.len() + schema.len() + attachment.len());
@@ -6678,7 +6629,6 @@ mod tests {
     /// A clone refused room for its bytes gives back the place it took: refused more times than
     /// the pool of samples has places, a clone with room is still made. Turned red by a refused
     /// clone that keeps its place.
-    #[cfg(wz_process_pools)]
     #[test]
     fn a_clone_refused_room_gives_its_place_back() {
         let key = "k".repeat(wz_session_core::caps::MAX_KEYEXPR_BYTES);
@@ -6747,7 +6697,6 @@ mod tests {
     /// A clone refused room for the bytes it reads is no copy: it answers pico's out-of-memory
     /// code, and the original reads as it did. Turned red by a copy that answers success for
     /// bytes no block of the pools can hold.
-    #[cfg(wz_process_pools)]
     #[test]
     fn a_clone_refused_room_for_its_bytes_takes_nothing() {
         let room = crate::process_pool::LARGEST_BLOCK - crate::bytes::HEAD;

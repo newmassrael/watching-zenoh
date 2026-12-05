@@ -5,8 +5,7 @@
     not(all(
         feature = "transport-link-unixpipe",
         any(target_os = "linux", target_os = "android")
-    )),
-    not(feature = "engine-tokio")
+    ))
 ))]
 
 //! A `unixpipe/` endpoint in a cooperative library built without `transport-link-unixpipe`, or

@@ -22,9 +22,6 @@
 //!   their routes are made, puts (and gets) are counted: how many allocations the process made
 //!   for them and how many bytes those asked for. The count is a process of its own too.
 //!
-//! A run is the library and nothing more: the tokio runtime's lock-order checker, an instrument
-//! of a debug build that allocates a stack under std's backtrace lock, is off in it (`run_child`).
-//!
 //! What a call leaves behind is the blocks made while it ran that are still live once the
 //! sessions are closed and the process has settled, followed by address
 //! (`pipe_pair::window_blocks_live`): the run with no failure leaves none, and neither may a run
@@ -35,17 +32,13 @@
 //! also take in what the process makes once for its life outside the call (the runtime's threads, a lock table grown
 //! to their number, a timer's task that ends at its next wake), which moves from run to run.
 //!
-//! What a build is held to depends on its memory, which `MEMORY_TAKEN_AT_OPEN` and
-//! `CALLS_AFTER_OPEN_ALLOCATE` state. A build that answers a failed allocation of its open with a
-//! named error leaves nothing behind there, which is asserted; one whose open takes its memory
-//! from the heap ends the process in the handler, and the sweep measures and prints that. A call
-//! after the open allocates as it runs on a heap engine, and the sweep holds it to what every
-//! build owes (no other end of a run, no panic, the counter sees the heap's allocations); on an
-//! engine that took the session's memory at the open it allocates nothing, and neither does
-//! traffic between open sessions, which is asserted. A put allocates nothing on either engine
-//! (`Call::allocates_after_open`). Where a call is held to no allocation, the run also counts
-//! what opening its sessions allocated, which must be more than none: the counter sees the heap,
-//! so the call's 0 is a reading.
+//! What a build is held to depends on its memory, which `MEMORY_TAKEN_AT_OPEN` states. A build
+//! that answers a failed allocation of its open with a named error leaves nothing behind there,
+//! which is asserted; one whose open takes its memory from the heap ends the process in the
+//! handler, and the sweep measures and prints that. A call after the open allocates nothing, the
+//! session having taken its memory at `z_open`, and neither does traffic between open sessions,
+//! which is asserted. The run of such a call also counts what opening its sessions allocated,
+//! which must be more than none: the counter sees the heap, so the call's 0 is a reading.
 //!
 //! The allocator and the two sessions over the pipe are `support/pipe_pair.rs`'s, which the
 //! no-heap measurement (`no_heap_after_open.rs`) shares; the allocator is installed below as this
@@ -86,13 +79,6 @@ use pipe_pair::{
 /// of `z_open` measures and prints that and asserts what holds of every build. A fixed-memory
 /// build sets this from its feature.
 const MEMORY_TAKEN_AT_OPEN: bool = false;
-
-/// Whether the calls after a session's open take memory as they run. The tokio engine's
-/// declarations and gets do, from the heap. The cooperative engine takes a session's memory at
-/// `z_open` and none after (Layer C1nh holds that per operation family): there a declaration, a
-/// put and a get make no allocation for a failure to meet, and traffic between open sessions makes
-/// none.
-const CALLS_AFTER_OPEN_ALLOCATE: bool = cfg!(feature = "engine-tokio");
 
 /// The codes a call may answer a failed allocation with: pico's own for it
 /// (`_Z_ERR_SYSTEM_OUT_OF_MEMORY`).
@@ -165,16 +151,6 @@ impl Call {
     /// Whether the call runs on a session already open, so takes what the open reserved.
     fn after_open(self) -> bool {
         !matches!(self, Call::Open)
-    }
-
-    /// Whether the call, run on a session already open, allocates as it runs. A put does not on
-    /// either engine: its message is written in what the open took, and a key view is read in
-    /// place (`keyexpr_canon::is_canonical`).
-    fn allocates_after_open(self) -> bool {
-        match self {
-            Call::Put => false,
-            _ => CALLS_AFTER_OPEN_ALLOCATE,
-        }
     }
 
     fn name(self) -> &'static str {
@@ -484,12 +460,7 @@ struct Ended {
 /// Start this executable again on the test `test_name` alone, with `request` in `RUN_VARIABLE`,
 /// and wait for it to end.
 ///
-/// The run holds the library and nothing more: the tokio runtime's lock-order checker, an
-/// instrument of a debug build, is off in it. On, it captures a stack for each lock order new to
-/// the process, under std's backtrace lock and on the global allocator, so a failure injected
-/// there sends Rust's allocation-failure handler after the lock its own thread holds, and the run
-/// waits for itself instead of ending; and what it allocates is not the library's. The handler
-/// prints no backtrace either, which would only slow thousands of runs.
+/// The handler prints no backtrace, which would only slow thousands of runs.
 fn run_child(test_name: &str, request: &str) -> Ended {
     let exe = std::env::current_exe().expect("the test executable has a path");
     let mut child = Command::new(exe)
@@ -501,7 +472,6 @@ fn run_child(test_name: &str, request: &str) -> Ended {
             "--test-threads=1",
         ])
         .env(RUN_VARIABLE, request)
-        .env("WZ_LOCK_ORDER", "off")
         .env("RUST_BACKTRACE", "0")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -722,11 +692,6 @@ fn sweep(call: Call) {
         return;
     }
 
-    let engine = if cfg!(feature = "engine-tokio") {
-        "tokio engine"
-    } else {
-        "cooperative engine"
-    };
     let reference = match fewest_left(call, 0, run_point(call, 0)) {
         Outcome::Returned(verdict) => verdict,
         other => panic!(
@@ -751,7 +716,7 @@ fn sweep(call: Call) {
          {reference:?}",
         call.name()
     );
-    if call.after_open() && !call.allocates_after_open() {
+    if call.after_open() {
         assert!(
             reference.opened > 0,
             "{}: opening the sessions allocated nothing, so the counter sees nothing and the \
@@ -765,7 +730,7 @@ fn sweep(call: Call) {
             call.name()
         );
         eprintln!(
-            "{} ({engine}): no allocation in the call ({} in opening its sessions), so no point \
+            "{}: no allocation in the call ({} in opening its sessions), so no point \
              of it to fail",
             call.name(),
             reference.opened
@@ -821,7 +786,7 @@ fn sweep(call: Call) {
     let mut report = String::new();
     let _ = write!(
         report,
-        "{} ({engine}): {reach} allocation(s) in the call with none failed, {} left once closed; \
+        "{}: {reach} allocation(s) in the call with none failed, {} left once closed; \
          points 1 to {} run: ended in the allocation-failure handler {}, returned a named error \
          {}, returned the code of the listening side's end {}, returned Z_OK {}, not reached {}",
         call.name(),
@@ -844,30 +809,7 @@ fn sweep(call: Call) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The left-behind reading, and the declarations it is narrowed to.
-
-/// Points that fail inside a declaration's own tables on the tokio engine (a publisher's third
-/// allocation, a subscriber's third and thirty-sixth), each run `DECLARE_REPEATS` times: a block a
-/// failure there left would show in every run, where a count of every block the process holds
-/// moved by a few from run to run either way.
-const DECLARE_POINTS: [(Call, u64); 3] = [
-    (Call::DeclarePublisher, 3),
-    (Call::DeclareSubscriber, 3),
-    (Call::DeclareSubscriber, 36),
-];
-const DECLARE_REPEATS: usize = 4;
-
-/// The verdict of the run of `call` whose `point`-th allocation fails, which must have returned,
-/// held to the fewest blocks of its call it left (`fewest_left`).
-fn returned(call: Call, point: u64) -> Verdict {
-    match fewest_left(call, point, run_point(call, point)) {
-        Outcome::Returned(verdict) => verdict,
-        other => panic!(
-            "{} at {point}: the run did not return: {other:?}",
-            call.name()
-        ),
-    }
-}
+// The left-behind reading.
 
 #[test]
 #[ignore = "the reading the sweeps judge by; Layer S runs via --ignored"]
@@ -909,46 +851,6 @@ fn the_left_behind_reading_counts_the_blocks_a_window_made_and_kept() {
         0,
         "the table followed every block"
     );
-}
-
-#[test]
-#[ignore = "runs processes of its own; Layer S runs via --ignored"]
-fn a_declaration_that_meets_a_failed_allocation_leaves_none_of_its_blocks() {
-    if !Call::DeclarePublisher.allocates_after_open() {
-        eprintln!("a declaration allocates nothing after the open, so no point of it fails");
-        return;
-    }
-    // The control: with no failure, a declaration leaves none of its blocks live once closed.
-    for call in [Call::DeclarePublisher, Call::DeclareSubscriber] {
-        let control = returned(call, 0);
-        assert!(
-            !control.fired
-                && control.rc == Z_OK
-                && control.left == 0
-                && control.unfollowed == 0
-                && control.allocations > 0,
-            "{}: the run with no failure allocates, returns Z_OK and leaves no block of the call \
-             live: {control:?}",
-            call.name()
-        );
-    }
-    for (call, point) in DECLARE_POINTS {
-        for _ in 0..DECLARE_REPEATS {
-            let verdict = returned(call, point);
-            assert!(
-                verdict.fired,
-                "{} at {point}: the run no longer reaches the point, so it tests nothing: \
-                 {verdict:?}",
-                call.name()
-            );
-            assert!(
-                verdict.left == 0 && verdict.unfollowed == 0,
-                "{} at {point}: left {} block(s) made in the call live once closed: {verdict:?}",
-                call.name(),
-                verdict.left
-            );
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1055,11 +957,6 @@ fn count_traffic(traffic: Traffic) {
         return;
     }
 
-    let engine = if cfg!(feature = "engine-tokio") {
-        "tokio engine"
-    } else {
-        "cooperative engine"
-    };
     let ended = run_child(traffic.test_name(), traffic.name());
     let counted = match ended.status {
         Some(status) if status.success() => verdict_line(&ended.stdout, TRAFFIC_PREFIX),
@@ -1081,22 +978,14 @@ fn count_traffic(traffic: Traffic) {
     let allocations = number("allocations");
     let bytes = number("bytes");
     eprintln!(
-        "{traffic:?} between open sessions ({engine}): {allocations} allocation(s) of {bytes} \
+        "{traffic:?} between open sessions: {allocations} allocation(s) of {bytes} \
          bytes for {COUNTED} messages, {:.1} a message",
         allocations as f64 / COUNTED as f64,
     );
-    if MEMORY_TAKEN_AT_OPEN || !CALLS_AFTER_OPEN_ALLOCATE {
-        assert_eq!(
-            allocations, 0,
-            "{traffic:?} between open sessions allocate nothing once the open took the memory"
-        );
-    } else {
-        assert!(
-            allocations > 0,
-            "a heap build allocates for its {traffic:?}, and a count of 0 means the counter sees \
-             nothing"
-        );
-    }
+    assert_eq!(
+        allocations, 0,
+        "{traffic:?} between open sessions allocate nothing once the open took the memory"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
