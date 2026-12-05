@@ -119,7 +119,10 @@ impl<S: MulticastSocket> ResponderSockets<S> {
             let Some(datagram) = buffer.get(..len) else {
                 return false;
             };
-            let Some(node) = known.get_or_insert_with(|| identity()) else {
+            if known.is_none() {
+                known = Some(identity());
+            }
+            let Some(Some(node)) = known.as_ref() else {
                 continue;
             };
             let ScoutDecision::Answer(hello) = answer_scout_from(node, datagram, Some(from.ip()))
