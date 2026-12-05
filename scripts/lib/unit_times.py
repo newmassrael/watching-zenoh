@@ -157,8 +157,12 @@ class Estimate(NamedTuple):
 
 def estimate(text: str, set_name: str, names: list[str]) -> Estimate:
     prefix = f"check {set_name}/"
-    model = fit(text, prefix)
-    return Estimate({n: unit_secs(model, text, prefix + n) for n in names}, dict(model.factor))
+    # bx's file holds a row for every command it ran, and a unit the model lacks is read from the
+    # rows again (`timed`): the rows of the set are kept once, a superset that `fit` and `timed`
+    # still read by their key.
+    rows = "\n".join(line for line in text.splitlines() if f"\t{prefix}" in line)
+    model = fit(rows, prefix)
+    return Estimate({n: unit_secs(model, rows, prefix + n) for n in names}, dict(model.factor))
 
 
 def wall_bound(secs: list[float], factor: dict[str, float]) -> tuple[float, float, float]:
@@ -285,6 +289,15 @@ def selftest() -> int:
     expect("the work over the machines bounds the wall",
            near(wall_bound([100.0, 50.0, 50.0], {"a": 2.0, "b": 0.5})[0], 80.0))
     expect("no machine measured is one machine", wall_bound([10.0, 20.0], {})[0] == 30.0)
+    # Red if the rows of other commands, or of the set's units elsewhere in a row, move an estimate.
+    t = (row(10.0, "check ci/A", "fast") + row(20.0, "check ci/A", "slow") + row(5.0, "check ci/B", "fast")
+         + "".join(f"remote\t{s}\tcheck ci/X\t-\t-\n" for s in (3.0, 4.0, 5.0)))
+    noise = "".join(row(99.0, k, h) for k, h in (("action check ci/A", "fast"), ("check cix/A", "slow")))
+    noise += "remote\t77.0\tcheck ci/Xmore\t-\tcheck ci/X\n"
+    expect("an estimate reads the set's rows alone", estimate(noise + t + noise, "ci", ["A", "B", "X", "Y"])
+           == Estimate({"A": fit(t, "check ci/").reference["check ci/A"],
+                        "B": fit(t, "check ci/").reference["check ci/B"], "X": 4.0, "Y": None},
+                       fit(t, "check ci/").factor), estimate(noise + t + noise, "ci", ["A", "B", "X", "Y"]))
     est = Estimate({"A": 60.0, "B:p": 400.0, "C": None}, {"m1": 1.0})
     lines = plan_lines(est, "ci", 300.0, "fixture")
     expect("a unit over the budget is said, one under is not",

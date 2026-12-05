@@ -1980,7 +1980,7 @@ _LATEST: dict[tuple[str, bytes, str | None], tuple[str, Analysis]] = {}
 #: records. `report` says it.
 COUNTS: dict[str, int] = dict.fromkeys(("made", "stored", "carried", "written", "unwritten", "unreadable",
                                          "listed", "told moved", "told unmoved", "digests made", "digests read", "scanned", "records",
-                                         "records remembered", "explanations read"),
+                                         "records remembered", "explanations read", "program keys read"),
                        0)
 
 
@@ -2477,6 +2477,7 @@ def report() -> str:
             f"{COUNTS['told unmoved']} unmoved; digests {COUNTS['digests made']} made, "
             f"{COUNTS['digests read']} read back; records {COUNTS['records']} in {SPENT['recording']:.1f} s, "
             f"{COUNTS['records remembered']} remembered; explanations {COUNTS['explanations read']} read back; "
+            f"program keys {COUNTS['program keys read']} read back; "
             f"store {where}"
             + (f"\nlane_digest: made by this process {MADE_BY.get(0, 0)}, by "
                f"{len(MADE_BY) - (0 in MADE_BY)} worker(s) in {len(POOLS)} pool(s) of "
@@ -3142,11 +3143,92 @@ _PROGRAM_ENVIRON = re.compile(r"^(WZ_|CARGO|RUST)")
 UNKEYED: dict[tuple[str, tuple[str, ...], str], str] = {}
 
 
+#: Where each program's key is kept, by what it is asked with: a key is a function of a commit's
+#: tree, the words, the directory, the variables `_PROGRAM_ENVIRON` matches, what the machine
+#: reports and the reader's code, which name its file; the file holds the last
+#: `KEPT_PROGRAM_KEYS` commits' keys. None keeps none. In the clone's plan store (`plan_store.py`).
+PROGRAM_KEYS_STORE: Path | None = plan_store.store("lane-digest/program-keys")
+KEPT_PROGRAM_KEYS = 8
+
+
+def _program_key_file(root: Path, commit: str, path: str, argv: list[str], cwd: str, env: list[str],
+                      env_reader: EnvReader | None) -> Path | None:
+    if PROGRAM_KEYS_STORE is None or env_reader not in (None, machine_reader):
+        return None
+    try:
+        channel, _ = _tree_env(_tree(root, commit))
+    except GitError:
+        return None
+    asked = _sha(_canon([path, list(argv), cwd, sorted(env),
+                         {k: v for k, v in sorted(os.environ.items()) if _PROGRAM_ENVIRON.match(k)},
+                         machine_reader(channel)]))
+    return PROGRAM_KEYS_STORE / _reader_version()[:16] / f"{asked[:32]}.json"
+
+
+def _program_key_carried(root: Path, then: str, now: str, reads: list[str]) -> bool:
+    """Whether a run's key at commit `then`, whose record lists `reads` (its scripts and files),
+    is its key at `now`: no path was added or removed and nothing of the context moved, so every
+    name it resolves, directory it lists and graph it asks resolves alike (`delta`), and no
+    path it read differs."""
+    if then == now:
+        return True
+    d = delta(root, then, now)
+    return d is not None and not d.wide and d.paths.isdisjoint(reads)
+
+
 def program_digest(root: Path, rev: str, path: str, argv: list[str], *, cwd: str = "",
                    env: Iterable[str] = (), env_reader: EnvReader | None = None) -> str | None:
-    rec = program_record(root, rev, path, argv, cwd=cwd, env=env, env_reader=env_reader)
-    return None if rec is None else _sha(_canon(rec))
+    """The key of a program's run (`program_record`), kept (`PROGRAM_KEYS_STORE`) with what its
+    record read, and read back at its commit, or at another where none of that moved
+    (`_program_key_carried`); a run with no key keeps why it has none (`UNKEYED`), at its commit
+    alone."""
+    env = list(env)
+    commit = _commit_of(root, rev)
+    file = (_program_key_file(root, commit, path, argv, cwd, env, env_reader)
+            if _COMMIT_ID.fullmatch(commit) else None)
+    kept: list = []
+    if file is not None:
+        try:
+            doc = json.loads(file.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            doc = None
+        except (OSError, ValueError):
+            COUNTS["unreadable"] += 1
+            doc = None
+        kept = [e for e in (doc if isinstance(doc, list) else [])
+                if isinstance(e, dict) and isinstance(e.get("commit"), str) and isinstance(e.get("why"), str)
+                and (e.get("key") is None or isinstance(e.get("key"), str))
+                and isinstance(e.get("reads"), list)]
+        for e in kept:
+            if e["commit"] == commit or (e["key"] is not None
+                                         and _program_key_carried(root, e["commit"], commit, e["reads"])):
+                COUNTS["program keys read"] += 1
+                if e["key"] is None:
+                    UNKEYED[(path, tuple(argv), cwd)] = e["why"]
+                    return None
+                if e["commit"] != commit:
+                    _keep_program_key(file, kept, {**e, "commit": commit})
+                return e["key"]
+    rec = program_record(root, commit, path, argv, cwd=cwd, env=env, env_reader=env_reader)
+    got = None if rec is None else _sha(_canon(rec))
+    if file is not None:
+        why = UNKEYED.get((path, tuple(argv), cwd), "") if got is None else ""
+        reads = [] if rec is None else sorted({p for p, _ in rec["scripts"]} | {p for p, _, _ in rec["files"]})
+        _keep_program_key(file, kept, {"commit": commit, "key": got, "why": why, "reads": reads})
+    return got
 
+
+def _keep_program_key(file: Path, kept: list, entry: dict) -> None:
+    entries = [entry] + [e for e in kept if e["commit"] != entry["commit"]]
+    try:
+        file.parent.mkdir(parents=True, exist_ok=True)
+        tmp = file.with_name(f"{file.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(entries[:KEPT_PROGRAM_KEYS]), encoding="utf-8")
+        os.replace(tmp, file)
+    except OSError:
+        COUNTS["unwritten"] += 1
+    else:
+        COUNTS["written"] += 1
 
 def program_record(root: Path, rev: str, path: str, argv: list[str], *, cwd: str = "",
                    env: Iterable[str] = (), env_reader: EnvReader | None = None) -> dict | None:
@@ -3795,9 +3877,11 @@ FIXTURE: dict[str, str] = {
 
 def selftest() -> int:
     global STORE, PARTS_STORE, READER_STORE, CONTEXT_STORE, DIGEST_STORE, PROGRAMS_STORE, EXPLAIN_STORE
+    global PROGRAM_KEYS_STORE
     # The selftest's trees are its own; it keeps no analysis of them beyond the process but where
     # a case says so.
     STORE = PARTS_STORE = READER_STORE = CONTEXT_STORE = DIGEST_STORE = PROGRAMS_STORE = EXPLAIN_STORE = None
+    PROGRAM_KEYS_STORE = None
     lane_graph.SPACES_STORE = lane_graph.SCAN_STORE = None
     lane_graph.SCAN_STORE = None
     cases = 0
@@ -4708,6 +4792,32 @@ def selftest() -> int:
                [keyed_only("scripts/lib/d.py"), keyed_only("scripts/lib/e.py"), keyed_only("scripts/lib/build.py")]
                == [0, 1, 1])
 
+        channel4 = _tree_env(_tree(fx4.root, base4))[0]
+        held4 = _MACHINE.pop(channel4, None)
+        _MACHINE[channel4] = _one_machine(channel4)
+        built = ["python3", "scripts/lib/build.py"]
+        try:
+            with tempfile.TemporaryDirectory() as kept_keys:
+                PROGRAM_KEYS_STORE = Path(kept_keys)
+                read0 = COUNTS["program keys read"]
+                made = [program_digest(fx4.root, base4, "scripts/lib/q.py", run),
+                        program_digest(fx4.root, base4, built[1], built)]
+                why = UNKEYED.pop((built[1], tuple(built), ""), None)
+                back = [program_digest(fx4.root, base4, "scripts/lib/q.py", run),
+                        program_digest(fx4.root, base4, built[1], built)]
+                # Red if a key is not read back at the commit it was made at, reads back another
+                # key than a run with no store makes, or a run with none loses why it has none.
+                expect("a program's key is kept by its commit and read back with why one has none",
+                       made[0] is not None and back == made == [program_digest(
+                           fx4.root, base4, "scripts/lib/q.py", run, env_reader=_one_machine), None]
+                       and COUNTS["program keys read"] == read0 + 2 and why
+                       and UNKEYED.get((built[1], tuple(built), "")) == why, (made, back, why))
+        finally:
+            PROGRAM_KEYS_STORE = None
+            _MACHINE.pop(channel4, None)
+            if held4 is not None:
+                _MACHINE[channel4] = held4
+
         def pd(rev: str, path: str = "scripts/lib/q.py", argv: list[str] = run, **kw) -> str | None:
             return program_digest(fx4.root, rev, path, argv, env_reader=reader, **kw)
 
@@ -4735,6 +4845,30 @@ def selftest() -> int:
                                                        ("scripts/lib/none.py", run), ("docs/other.md", run))]
             == ["it builds core 0.1.0", "it is not in the tree", "it is no python program"],
             UNKEYED)
+        held4 = _MACHINE.pop(channel4, None)
+        _MACHINE[channel4] = _one_machine(channel4)
+        try:
+            with tempfile.TemporaryDirectory() as kept_keys:
+                PROGRAM_KEYS_STORE = Path(kept_keys)
+                revs = (base4, source4, target4, notes4)
+                fresh = [program_digest(fx4.root, rev, "scripts/lib/q.py", run, env_reader=_one_machine) for rev in revs]
+                kept_keys_read = []
+                got = []
+                for rev in revs:
+                    before = COUNTS["program keys read"]
+                    got.append(program_digest(fx4.root, rev, "scripts/lib/q.py", run))
+                    kept_keys_read.append(COUNTS["program keys read"] - before)
+                # Red if a key is not carried to a commit where nothing its record read moved (a
+                # source it does not read), or is carried where a path came (a target cargo
+                # discovers) or a path it read moved (a file it names).
+                expect("a program's key is carried where nothing it read moved, and made anew elsewhere",
+                       got == fresh and None not in got and kept_keys_read == [0, 1, 0, 0],
+                       (got, fresh, kept_keys_read))
+        finally:
+            PROGRAM_KEYS_STORE = None
+            _MACHINE.pop(channel4, None)
+            if held4 is not None:
+                _MACHINE[channel4] = held4
         store_output(key, run, "out\n")
         store_output(keys[1], run, 2)
         expect("a run's output and a failed run's exit are read back by its key, and by no other",

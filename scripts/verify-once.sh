@@ -171,11 +171,12 @@ if [[ -n "$(git status --porcelain)" ]]; then
     exit 2
 fi
 head="$(git rev-parse HEAD)"
+lap "tree"
 if [[ "$base" == origin/* ]]; then
     git fetch -q origin "${base#origin/}" 2>/dev/null \
         || echo "verify-once: could not fetch $base; it is judged as it is here" >&2
 fi
-lap "tree and fetch"
+lap "fetch"
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
