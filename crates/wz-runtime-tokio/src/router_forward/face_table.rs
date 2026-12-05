@@ -28,7 +28,7 @@ use std::ops::Index;
 /// The router's faces by id and by tier. Keyed by the face numbers the accept loop gives out, so
 /// hashed by their own bits: every message a face brings looks its face up here.
 #[derive(Clone)]
-pub(super) struct FaceTable<F: FaceIo, L: RouterLocks = Locks> {
+pub(super) struct FaceTable<F: FaceIo, L: RouterLocks> {
     /// Every face, by id.
     all: AssignedKeyMap<FaceId, Arc<RouterFaceState<F, L>>>,
     /// The ids of the faces of each tier.

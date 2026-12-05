@@ -24,7 +24,9 @@ pub trait Publish {
 }
 
 /// What a router's tables `T` are held in, in the form a `routing-table-sharing` value names.
-pub trait TablesHold<T>: Sized {
+/// `'static`: a holder owns the tables it holds, and a forwarder over it is `'static` when its
+/// faces are.
+pub trait TablesHold<T>: Sized + 'static {
     /// The tables held for reading, until it is dropped.
     type Read<'a>: Deref<Target = T>
     where

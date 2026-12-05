@@ -15,14 +15,13 @@ use std::sync::Arc;
 
 use super::declaration_ids::DeclarationIds;
 use super::egress::Queues;
-use super::Locks;
 use super::Zid;
 use wz_router_core::face_io::FaceIo;
 use wz_router_core::router_locks::RouterLocks;
 
 /// The state of one face that the data path writes, shared by every version of the tables that
 /// holds the face.
-pub(super) struct FaceRuntime<F: FaceIo, L: RouterLocks = Locks> {
+pub(super) struct FaceRuntime<F: FaceIo, L: RouterLocks> {
     /// The session behind the face: every message routed to it is sent through this.
     pub(super) actions: F,
     /// The messages this face, as a DESTINATION, has not taken yet: held in order until its link
@@ -81,7 +80,7 @@ impl<F: FaceIo, L: RouterLocks> FaceRuntime<F, L> {
 /// long as the face is up. A send that reads nothing else takes this rather than the face's
 /// routing facts, so that a route that holds the face's runtime sends the way a lookup in the
 /// face table does, without the facts a version holds (the face's aliases among them).
-pub(super) struct SendFace<'a, F: FaceIo, L: RouterLocks = Locks> {
+pub(super) struct SendFace<'a, F: FaceIo, L: RouterLocks> {
     pub(super) runtime: &'a FaceRuntime<F, L>,
     pub(super) peer_zid: Option<Zid>,
 }

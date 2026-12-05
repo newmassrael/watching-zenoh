@@ -50,7 +50,7 @@ fn declare_sub(keyexpr: &str) -> NetworkMessage {
 }
 
 /// Whether `tables` hold a client's subscription of exactly `keyexpr`.
-fn holds(tables: &Tables<TokioFace>, keyexpr: &str) -> bool {
+fn holds(tables: &Tables<TokioFace, PlainLocks>, keyexpr: &str) -> bool {
     tables.owner_broker(CLIENTS_REGION).subs.names_key(keyexpr)
 }
 
@@ -473,7 +473,7 @@ fn a_callback_of_the_nodes_own_subscriber_may_declare_while_the_group_ingress_ro
 #[test]
 fn routing_table_sharing_a_writer_keeps_the_routes_of_its_draft_when_the_draft_memos_are_on() {
     /// The faces of the client leg of `KEY` in `tables`, every keyexpr taken as declared.
-    fn client_leg(tables: &Tables<TokioFace>) -> Vec<FaceId> {
+    fn client_leg(tables: &Tables<TokioFace, PlainLocks>) -> Vec<FaceId> {
         let hat = tables.owner_broker(CLIENTS_REGION);
         let names = |_: &str| true;
         client_route(
@@ -534,9 +534,9 @@ fn routing_table_sharing_a_writer_keeps_the_routes_of_its_draft_when_the_draft_m
 /// method that answers for another form of the cell or skips the publish.
 fn the_holder_through_the_contract_is_the_cell(sharing: RoutingTableSharing) {
     use wz_router_core::tables_hold::{Publish, TablesHold};
-    type Cell = TablesCell<TokioFace>;
+    type Cell = TablesCell<TokioFace, PlainLocks>;
     let tables = Tables::clone(&RouterForwarder::new(zid(0x01)).tables.read());
-    let cell = <Cell as TablesHold<Tables<TokioFace>>>::new(tables, sharing);
+    let cell = <Cell as TablesHold<Tables<TokioFace, PlainLocks>>>::new(tables, sharing);
     assert_eq!(TablesHold::sharing(&cell), sharing);
     let before = TablesHold::read(&cell).next_hosted_id;
     let mut write = TablesHold::write(&cell);

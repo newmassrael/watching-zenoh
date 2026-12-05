@@ -1513,7 +1513,7 @@ fn a_gate_asserted_after_its_destination_was_drained_is_released_at_once() {
 #[test]
 fn the_credit_stage_and_its_view_can_be_shared_between_threads() {
     fn shared<T: Send + Sync>() {}
-    shared::<super::egress::Credit>();
+    shared::<super::egress::Credit<PlainLocks>>();
     shared::<EgressView>();
     shared::<crate::sync::PlainMutex<super::egress::EgressQueue>>();
 }
@@ -1680,8 +1680,8 @@ fn a_blocking_local_put_that_finds_room_leaves_at_once() {
 /// routed before it.
 #[test]
 fn the_face_being_routed_is_the_threads_own_for_this_credit_stage_and_is_put_back() {
-    let credit = Arc::new(super::egress::Credit::<Locks>::default());
-    let other_credit = super::egress::Credit::<Locks>::default();
+    let credit = Arc::new(super::egress::Credit::<crate::sync::PlainLocks>::default());
+    let other_credit = super::egress::Credit::<crate::sync::PlainLocks>::default();
     assert_eq!(credit.source(), None);
     let outer = credit.routing_from(FaceId(1));
     assert_eq!(credit.source(), Some(FaceId(1)));
