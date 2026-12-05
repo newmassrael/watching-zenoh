@@ -2370,7 +2370,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     /// doc carries both references' citations for it).
     ///
     /// `announced` is the level read off the beacon's extension chain
-    /// ([`crate::multicast_join::decode_join_patch`]); what is stored is
+    /// (`multicast_join::join_patch`); what is stored is
     /// `min(CURRENT_PATCH, announced)`, so a peer announcing a level this build
     /// does not implement is read at the level this build does.
     ///
