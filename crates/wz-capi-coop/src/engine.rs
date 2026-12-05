@@ -685,6 +685,20 @@ pub struct CoopConfig<E = Vec<String>> {
     /// transport, so the config the engine keeps holds `None`. Always `None` in a build without
     /// `auth-usrpwd`, whose [`SessionUsrPwd`] has no value.
     pub usrpwd: Option<SessionUsrPwd>,
+    /// The public-key authentication of the session's links (zenoh's `transport/auth/pubkey`),
+    /// `None` for none: each link the session dials presents the session's RSA identity and each
+    /// it takes asks its peer's, and a peer whose key the session's set does not admit is refused.
+    /// The open takes it into the session's transport, so the config the engine keeps holds
+    /// `None`. Always `None` in a build without `auth-pubkey`, whose [`SessionPubKey`] has no
+    /// value.
+    pub pubkey: Option<SessionPubKey>,
+    /// The most links the session holds to one peer when that is more than one (zenoh's
+    /// `transport/unicast/max_links`), `None` for one, upstream's default: each link the session
+    /// dials or takes then runs the multilink extension, presenting a key the open makes for the
+    /// session and learning its peer's. A host that gives the open no entropy for the key refuses
+    /// it (`OpenError::MultiLinkKey`). Always `None` in a build without `transport-multilink`,
+    /// whose [`SessionMaxLinks`] has no value.
+    pub max_links: Option<SessionMaxLinks>,
 }
 
 impl CoopConfig {
@@ -721,6 +735,8 @@ impl CoopConfig {
             transport_mode,
             compression,
             usrpwd,
+            pubkey,
+            max_links,
         } = self;
         let config = CoopConfig {
             endpoints: Counted::of(endpoints.iter().map(String::as_str)),
@@ -753,6 +769,8 @@ impl CoopConfig {
             transport_mode,
             compression,
             usrpwd,
+            pubkey,
+            max_links,
         };
         (config, endpoints, listen)
     }
@@ -945,6 +963,30 @@ pub type SessionUsrPwd = wz_runtime_coop::auth::UsrPwdAuth;
 #[cfg(not(feature = "auth-usrpwd"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionUsrPwd {}
+
+/// What [`CoopConfig::pubkey`] holds: the RSA identity the session's links present and ask, and
+/// the peer keys they admit (`auth-pubkey`).
+#[cfg(feature = "auth-pubkey")]
+pub type SessionPubKey = wz_runtime_coop::auth::PubKeyAuth;
+
+/// What [`CoopConfig::pubkey`] holds in a build without `auth-pubkey`: the session's links run no
+/// public-key authentication, so the type has no value and the field is `None`, as
+/// [`SessionUsrPwd`] is without user-password authentication, and takes no room.
+#[cfg(not(feature = "auth-pubkey"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionPubKey {}
+
+/// What [`CoopConfig::max_links`] holds: a count of links to one peer above one
+/// (`transport-multilink`).
+#[cfg(feature = "transport-multilink")]
+pub type SessionMaxLinks = wz_runtime_coop::peer_links::MaxLinks;
+
+/// What [`CoopConfig::max_links`] holds in a build without `transport-multilink`: the session
+/// holds one link to a peer, so the type has no value and the field is `None`, as
+/// [`SessionPubKey`] is without public-key authentication, and takes no room.
+#[cfg(not(feature = "transport-multilink"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionMaxLinks {}
 
 /// What a read of a session waits on beside its links, and the longest it then waits of `most`:
 /// the session's wake (`wake`, `Core::wake`), which the program's word that the clock moved on
@@ -1149,6 +1191,10 @@ pub enum OpenError {
     /// refused.
     #[cfg(all(feature = "transport-compression", feature = "tx-lend-only"))]
     CompressionLendOnly,
+    /// The config asks for more than one link to a peer ([`CoopConfig::max_links`]) and the host
+    /// gave no entropy for the key the multilink extension presents.
+    #[cfg(feature = "transport-multilink")]
+    MultiLinkKey,
 }
 
 /// Why the `key-wire-form` a session was opened under cannot be honoured.
@@ -5064,6 +5110,18 @@ fn cancel_next_get<Rec: 'static, Abi: EngineCallbacks>(
         retired.map(CoopGet::<Abi>::into_callback),
         joined.get(),
     ))
+}
+
+/// Who ends a walk of the session's gets (`CoopEngine::retire_gets_by`), which says the gets it
+/// picks, the end each is told and the hold the walk is made under.
+#[cfg(feature = "query")]
+#[derive(Clone, Copy)]
+enum GetsEnder {
+    /// The cancellation of the gets one owner asked: each told it was cancelled, on a session that
+    /// stands or one a step ended, and none once the close let go of the session, which ended them.
+    Owner(wz_capi_port::GetsOwner),
+    /// The session's close, after it let go of the session: every get, each told it was closed.
+    Close,
 }
 
 /// End the get `get` names under the hold `hand` is, as [`cancel_next_get`] ends each it reads:
@@ -10143,13 +10201,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             link_settings,
         } = input;
         // The authentication goes to the transport, which builds each link's dispatch from it; the
-        // config the engine keeps holds no password.
+        // config the engine keeps holds no password and no private key.
+        #[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
+        let mut config = config;
         #[cfg(feature = "auth-usrpwd")]
-        let (config, usrpwd) = {
-            let mut config = config;
-            let usrpwd = config.usrpwd.take();
-            (config, usrpwd)
-        };
+        let usrpwd = config.usrpwd.take();
+        #[cfg(feature = "auth-pubkey")]
+        let pubkey = config.pubkey.take();
         admit_sn_widths(&config)?;
         #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
         admit_transport_mode(config.transport_mode)?;
@@ -10181,6 +10239,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let key_forms = key_ids.admit(&policy, resolve_limits(&config))?;
         #[cfg(not(feature = "shared-key-ids"))]
         key_ids.admit(&policy)?;
+        // The session's multilink key, made after every refusal that costs nothing, as it costs a
+        // key's generation.
+        #[cfg(feature = "transport-multilink")]
+        let peer_links = config
+            .max_links
+            .map(wz_runtime_coop::peer_links::PeerLinks::new)
+            .transpose()
+            .map_err(|_| OpenError::MultiLinkKey)?;
         // The row the engine is reached through, taken before anything is reserved: an open that
         // finds no row, the fixed table full or the heap out of room, reserves nothing.
         #[cfg(any(feature = "engine-rows", test))]
@@ -10572,6 +10638,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*transport).offer).write(offer);
             #[cfg(feature = "auth-usrpwd")]
             addr_of_mut!((*transport).usrpwd).write(usrpwd);
+            #[cfg(feature = "auth-pubkey")]
+            addr_of_mut!((*transport).pubkey).write(pubkey);
+            #[cfg(feature = "transport-multilink")]
+            addr_of_mut!((*transport).peer_links).write(peer_links);
             // The Router lies beside the one link the read steps itself, apart from the session's
             // state (`direct`).
             addr_of_mut!((*transport).router).write(());
@@ -10694,6 +10764,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                     offer: _,
                                 #[cfg(feature = "auth-usrpwd")]
                                     usrpwd: _,
+                                #[cfg(feature = "auth-pubkey")]
+                                    pubkey: _,
+                                #[cfg(feature = "transport-multilink")]
+                                    peer_links: _,
                                 router: _,
                             },
                         #[cfg(any(feature = "time-base", feature = "threads"))]
@@ -14414,6 +14488,53 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// End the gets `ender` picks, one walk of the tables carried across the holds of the
+    /// session, each get ended one at a time: marked with `ender`'s end and retired under the
+    /// session's lock, and its row dropped with no lock held, or, while a call of it runs, waited
+    /// for where `joins` (as zenoh-pico's close waits for the callbacks in flight) or left to the
+    /// call that ends last. Out of line: an owner's cancellation and the close end their gets
+    /// through this one body.
+    #[cfg(feature = "query")]
+    #[inline(never)]
+    fn retire_gets_by(&self, ender: GetsEnder, joins: bool) {
+        let end = match ender {
+            GetsEnder::Owner(_) => wz_capi_port::GetOutcome::Cancelled,
+            GetsEnder::Close => wz_capi_port::GetOutcome::Closed,
+        };
+        let mut cursor = 0;
+        let mut next = |hand: Dispatch<'_, FaceRec<C, L, Abi>, Abi>| {
+            cancel_next_get(
+                hand,
+                &mut cursor,
+                |row| match ender {
+                    GetsEnder::Owner(owner) => row.owned_by(owner),
+                    GetsEnder::Close => true,
+                },
+                end,
+                joins,
+            )
+        };
+        loop {
+            // The close has let go of the session already, which no other hold reaches.
+            let ended = match ender {
+                GetsEnder::Owner(_) => self.ending_gets(&mut next),
+                GetsEnder::Close => next(self.core.lock_called().0.hand()),
+            };
+            let Some((handle, retired, joined)) = ended else {
+                break;
+            };
+            match retired {
+                Removal::Taken(callback) => drop(callback),
+                // Unjoined, the call that ends last lets the row go.
+                Removal::AfterCalls => self.let_go_when_joined(joined, |tables| {
+                    tables
+                        .release_get(handle)
+                        .map(CoopGet::<Abi>::into_callback)
+                }),
+            }
+        }
+    }
+
     /// Make `call`, begun on a get's row under the session's lock, with no lock held, in either
     /// form: hand it `reply`, then end it ([`Self::end_get_call`]). A callback that steps the
     /// session inside the call hands out nothing itself; the delivery the caller is inside of, or
@@ -18051,33 +18172,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         true
     }
 
-    // One walk of the tables carried across the holds of the session, each get of the owner ended
-    // one at a time: marked cancelled and retired under the session's lock, and its row dropped
-    // with no lock held, or, while a call of it runs, waited for or left to the call's end, whose
-    // let-go the session's walk of its tables takes.
+    // Each get of the owner ended by the walk the close ends its gets by (`Self::end_gets`); one
+    // left to its call's end is let go of by the session's walk of its tables.
     #[cfg(feature = "query")]
     fn cancel_gets_of(&self, owner: wz_capi_port::GetsOwner, wait: bool) {
-        let joins = wait && self.joins();
-        let mut cursor = 0;
-        while let Some((handle, retired, joined)) = self.ending_gets(|hand| {
-            cancel_next_get(
-                hand,
-                &mut cursor,
-                |row| row.owned_by(owner),
-                wz_capi_port::GetOutcome::Cancelled,
-                joins,
-            )
-        }) {
-            match retired {
-                Removal::Taken(callback) => drop(callback),
-                // Unjoined, the call that ends last lets the row go.
-                Removal::AfterCalls => self.let_go_when_joined(joined, |tables| {
-                    tables
-                        .release_get(handle)
-                        .map(CoopGet::<Abi>::into_callback)
-                }),
-            }
-        }
+        self.retire_gets_by(GetsEnder::Owner(owner), wait && self.joins());
         // A get of the owner its deadline or its answer retired before the walk, whose last call
         // or drop still runs on another thread, is out of the tables: waited for as owed.
         if wait {
@@ -18398,33 +18497,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // for the callbacks in flight; from inside a delivery by the call that ends last, a call the
         // round owes ended unhanded below.
         #[cfg(feature = "query")]
-        {
-            let mut cursor = 0;
-            loop {
-                let cancelled = {
-                    let mut guard = self.core.lock_called();
-                    let core = &mut guard.0;
-                    cancel_next_get(
-                        core.hand(),
-                        &mut cursor,
-                        |_| true,
-                        wz_capi_port::GetOutcome::Closed,
-                        joins,
-                    )
-                };
-                let Some((handle, retired, joined)) = cancelled else {
-                    break;
-                };
-                match retired {
-                    Removal::Taken(callback) => drop(callback),
-                    Removal::AfterCalls => self.let_go_when_joined(joined, |tables| {
-                        tables
-                            .release_get(handle)
-                            .map(CoopGet::<Abi>::into_callback)
-                    }),
-                }
-            }
-        }
+        self.retire_gets_by(GetsEnder::Close, joins);
         self.let_go_of_rows();
         // Last, what the session's rows left owed on other threads: a get its deadline retired
         // whose last call runs, a column's let-go deferred behind a delivery in flight.
