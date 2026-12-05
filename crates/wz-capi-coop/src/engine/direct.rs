@@ -74,8 +74,8 @@ use wz_runtime_coop::faces::SitePlacing;
 #[cfg(any(wz_transmit_hold, feature = "group", not(feature = "listen")))]
 use wz_runtime_coop::faces::SiteSend;
 use wz_runtime_coop::faces::{
-    Dial, FaceSite, FaceWires, LinkEnd, PlacedLink, ReadFacts, SendParts, SiteWire, WireParts,
-    WriteMark,
+    Dial, FaceSite, FaceWires, LinkEnd, PlacedLink, ReadFacts, SendParts, SiteRow, SiteWire,
+    WireParts, WriteMark,
 };
 use wz_runtime_coop::link_cells::{FaceHeld, FaceParts};
 use wz_runtime_coop::pump_rows::PumpRows;
@@ -1292,8 +1292,7 @@ const _: fn(
 /// The link of a face while it is up or in its handshake, as the session reads it: a view of the
 /// face's place, which holds the link's parts, over what the session's record keeps of the link
 /// ([`DirectPlaced`]), made for each read ([`RowWires`]).
-pub(super) type DirectWire<'w, L, C, Abi> =
-    SiteWire<'w, DirectLock, DirectParts<L, C, Abi>, DirectEnd>;
+pub(super) type DirectWire<'w, L, C, Abi> = SiteWire<'w, DirectFace<L, C, Abi>>;
 
 /// What the session's record of a face keeps of the link placed in the face's row: the waits the
 /// session owns and what the link counts, and no handle on the row.
@@ -3899,7 +3898,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         &'w self,
         placed: &'w DirectPlaced<L, C, Abi>,
     ) -> DirectWire<'w, L, C, Abi> {
-        SiteWire::new(&self.site, self.end_handle(), placed)
+        SiteWire::new(self, placed)
+    }
+}
+
+/// A view of the face's link reads its place and its end off the face's row.
+impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> SiteRow
+    for DirectFace<L, C, Abi>
+{
+    type Kind = DirectLock;
+    type Parts = DirectParts<L, C, Abi>;
+    type End = DirectEnd;
+
+    #[inline(always)]
+    fn site(&self) -> &DirectSite<L, C, Abi> {
+        &self.site
+    }
+
+    #[inline(always)]
+    fn end(&self) -> DirectEnd {
+        self.end_handle()
     }
 }
 
