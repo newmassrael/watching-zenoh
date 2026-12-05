@@ -79,6 +79,8 @@ pub struct zext_link_settings_t {
     pub initial_sn: u64,
 }
 
+// The tests' statements start from it; the door writes its defaults row by row.
+#[cfg(test)]
 impl zext_link_settings_t {
     /// Every member at its default, in a struct of this build's size.
     const DEFAULT: Self = Self {
