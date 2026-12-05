@@ -174,18 +174,22 @@ LEGS=(
     "wz-runtime-tokio|hook|zenoh-config|zenoh_config_runtime_tests::"
     # The configuration reader's crate at every feature it has: the reader's tests that a capability
     # gates (the access-control compile, the interceptor and QoS sections, the link keys, the
-    # session defaults, the gossip and scouting plans) are built by those features alone, and no
-    # other crate's leg runs a dependency's tests.
+    # session defaults, the gossip and scouting plans, the usrpwd dictionary file) are built by
+    # those features alone, and no other crate's leg runs a dependency's tests. `open-plan` gates
+    # modules with no test of their own (the plan an open runs, the facilities it asks for); it is
+    # named so the leg is the crate at every feature, its test build compiling those modules too.
     "wz-open-plan|lane|\
         zenoh-config,\
         access-acl,\
         access-downsampling,\
         access-extauth-pubkey,\
+        access-extauth-usrpwd,\
         access-qos-overwrite,\
         access-quota,\
         adminspace-config-hotreload,\
         adminspace-core,\
         keyexpr-includes,\
+        open-plan,\
         plugin-dynamic-loading,\
         routing-router-hat,\
         runtime-zero-copy,\
