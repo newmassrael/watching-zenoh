@@ -631,7 +631,7 @@ mod tests {
 mod against_the_open {
     use super::zext_config_get_device_requires;
     use crate::abi::{z_owned_config_t, z_owned_string_t};
-    use crate::bytes::{z_string_data, z_string_drop, z_string_len, z_string_loan, z_string_move};
+    use crate::bytes::{z_string_drop, z_string_move};
     use crate::config::{
         z_config_default, z_config_drop, z_config_loan, z_config_loan_mut, z_config_move,
         zp_config_insert, Z_CONFIG_CONNECT_KEY,
@@ -769,6 +769,8 @@ mod against_the_open {
     #[cfg(not(feature = "engine-tokio"))]
     #[test]
     fn a_refusals_reason_is_the_opening_and_then_what_refused() {
+        use crate::bytes::{z_string_data, z_string_len, z_string_loan};
+
         // SAFETY: the config is made here and let go of here; the string is read while it lives.
         let reason = unsafe {
             let mut config = config(&[(Z_CONFIG_CONNECT_KEY, "quic/127.0.0.1:7447")]);

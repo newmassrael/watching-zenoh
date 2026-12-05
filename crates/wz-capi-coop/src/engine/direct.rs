@@ -11162,6 +11162,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         feature = "listen",
         feature = "query",
         feature = "queryable",
+        feature = "threads",
         wz_face_places
     ))]
     pub(crate) fn places_held_now(&self) -> usize {
@@ -11180,6 +11181,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         feature = "listen",
         feature = "query",
         feature = "queryable",
+        feature = "threads",
         wz_face_places
     ))]
     pub(crate) fn faces_found_by_an_operation_and_another_hold(&self) -> (usize, usize) {
