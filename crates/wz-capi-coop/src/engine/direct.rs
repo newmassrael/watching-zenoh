@@ -8154,25 +8154,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// read that the place still holds the session the query came on. A Final whose place holds
     /// another session since is let go of and counted as dropped (`QueryPlane::note_stale`), as
     /// a reply there is; one its link still has no room for stays for the next walk, made after
-    /// the next step of a face or look at its life. Nothing is read where no Final was left
-    /// unsent since the last walk (`QueryPlane::take_unsent_note`).
+    /// the next step of a face or look at its life. The walk takes the plane's holds once for each
+    /// Final and once more, and reads nothing where no Final was left unsent since the last walk
+    /// (`QueryPlane::send_unsent`).
     #[cfg(wz_finals_kept)]
     #[inline(never)]
     pub(super) fn send_finals_owed(&self) {
-        if !self.plane.take_unsent_note() {
-            return;
-        }
-        while let Some(unsent) = self.plane.with_holds(|holds| holds.take_unsent()) {
-            let left = self.send_unsent_final(&unsent).unwrap_or_else(|| {
+        self.plane.send_unsent(|unsent| {
+            self.send_unsent_final(unsent).unwrap_or_else(|| {
                 self.plane.note_stale();
                 true
-            });
-            self.plane
-                .with_holds(|holds| holds.unsent_left(&unsent, left));
-        }
-        if self.plane.with_holds(|holds| holds.unsent_walked()) {
-            self.plane.note_unsent();
-        }
+            })
+        });
     }
 
     /// Send `unsent` on the link of the face its query came by, or on the group it came in on,

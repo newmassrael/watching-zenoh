@@ -1338,23 +1338,9 @@ struct FaceTemplate {
     admission: Option<Arc<dyn wz_session_core::link_admission::LinkAdmission>>,
 }
 
-/// Which side of a handshake a session is opened on: the authentication a node holds is
-/// different for the peers it accepts (it verifies their credentials) and for the peers it
-/// dials (it presents its own).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AuthRole {
-    /// The session was accepted: this node is the responder.
-    Accept,
-    /// The session was dialled: this node is the initiator.
-    Dial,
-}
-
-/// How a node builds the authentication of one session: called for each session, on the side
-/// ([`AuthRole`]) it is opened from, so every handshake starts from its own state. `None` is
-/// "this node asks nothing of, and offers nothing to, a session opened on that side".
+pub use wz_router_core::session_auth::AuthRole;
 #[cfg(feature = "session-extauth")]
-pub type SessionAuth =
-    Arc<dyn Fn(AuthRole) -> Option<wz_session_core::auth_dispatch::AuthDispatch> + Send + Sync>;
+pub use wz_router_core::session_auth::SessionAuth;
 
 impl FaceTemplate {
     /// The template and the staging that installs the partition and the node's authentication

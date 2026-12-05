@@ -349,6 +349,44 @@ impl<C: PlaneCalls> QueryPlane<C> {
         self.unsent.load(Ordering::Acquire) && self.unsent.swap(false, Ordering::AcqRel)
     }
 
+    /// Send again each Final left in its row unsent ([`FinalHolds::take_unsent`]), each handed to
+    /// `send` with nothing held, which answers whether its link took it (a Final whose place holds
+    /// another session since is answered as taken, nobody there having asked it). Each Final is
+    /// taken under the hold that tells of the one before ([`FinalHolds::unsent_left`]), and the
+    /// walk ends ([`FinalHolds::unsent_walked`]) under the hold that finds none left, the plane
+    /// noted again where its links still had no room for one ([`Self::note_unsent`]): a walk of
+    /// `n` Finals takes the holds `n + 1` times. Nothing is read where no Final was left unsent
+    /// since the last walk ([`Self::take_unsent_note`]).
+    pub fn send_unsent(&self, mut send: impl FnMut(&UnsentFinal) -> bool) {
+        if !self.take_unsent_note() {
+            return;
+        }
+        let mut sent: Option<(UnsentFinal, bool)> = None;
+        loop {
+            let next = self.with_holds(|holds| {
+                if let Some((unsent, left)) = &sent {
+                    holds.unsent_left(unsent, *left);
+                }
+                match holds.take_unsent() {
+                    Some(unsent) => Ok(unsent),
+                    None => Err(holds.unsent_walked()),
+                }
+            });
+            match next {
+                Ok(unsent) => {
+                    let left = send(&unsent);
+                    sent = Some((unsent, left));
+                }
+                Err(again) => {
+                    if again {
+                        self.note_unsent();
+                    }
+                    return;
+                }
+            }
+        }
+    }
+
     /// Let go of the rows the held Finals lie in before the arena that lent them is given back:
     /// what the session's last handle does, once its round ended the calls its records held. No
     /// query is held after it: a kept query reaches the plane only through the engine, which is

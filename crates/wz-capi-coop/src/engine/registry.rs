@@ -88,7 +88,7 @@ use super::{RoundDelivery, SubscriberRow};
 use crate::arena::FacePeers;
 use wz_session_core::session_state::{MatchingRead, SessionState};
 #[cfg(feature = "query")]
-use wz_session_core::session_tables::{GetKind, PendingGetHandle};
+use wz_session_core::session_tables::{Answering, PendingGetHandle};
 
 use wz_session_core::declare::matching::MatchingSink;
 use wz_session_core::link_life::{LinkRole, LinkTimes};
@@ -379,8 +379,9 @@ impl Departed {
     }
 }
 
-/// Admit `reply`, come from the face at place `at`, to the get `get` names under its standing,
-/// that face's leg, its gate and its consolidation (`SessionTables::admit_reply`): the call begun
+/// Admit `reply`, come from the face at place `at`, to the get `get` names under the key gate
+/// `answers` carries, its standing, that face's leg, its gate and its consolidation
+/// (`SessionTables::admit_reply`, the one admission): the call begun
 /// on its row for a reply let through, to make once the session is let go of; none for one held
 /// back or dropped.
 /// Out of line: a peer's Response, the session's own reply and a snapshot's token are admitted by
@@ -390,7 +391,7 @@ impl Departed {
 fn admit_to<Abi: EngineCallbacks>(
     tables: &mut super::CoopTables<Abi>,
     get: PendingGetHandle,
-    answers: GetKind,
+    answers: Answering<'_>,
     at: usize,
     reply: &wz_session_core::reply_sink::ReplyRef<'_>,
 ) -> Option<GetCall<Abi::Reply>> {
@@ -2082,18 +2083,13 @@ impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
             face,
             false,
         )?;
-        // The face's key gate, then the get the id names in the tables: every leg to a peer
-        // carries its get's one id, and the row says whether this face's leg still owes it.
-        if !set.replies.admits_key(reply) {
-            return None;
-        }
-        // The handle is read off the id, the row and the face's leg looked at by the admission
-        // alone.
+        // Every leg to a peer carries its get's one id: the handle is read off it, and the face's
+        // key gate, the row and the face's leg are read by the one admission.
         let get = wz_session_core::session_tables::get_of_request(reply.rid)?;
         admit_to(
             &mut self.state.app.tables,
             get,
-            GetKind::Query,
+            Answering::Reply(&mut set.replies),
             face.at(),
             reply,
         )
@@ -2106,14 +2102,11 @@ impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
         &mut self,
         reply: &wz_session_core::reply_sink::ReplyRef<'_>,
     ) -> Option<GetCall<Abi::Reply>> {
-        if !self.state.gets.admits_key(reply) {
-            return None;
-        }
         let get = wz_session_core::session_tables::get_of_request(reply.rid)?;
         admit_to(
             &mut self.state.app.tables,
             get,
-            GetKind::Query,
+            Answering::Reply(&mut self.state.gets),
             LOCAL_PLACE,
             reply,
         )
@@ -2257,7 +2250,7 @@ impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
         admit_to(
             &mut self.state.app.tables,
             get,
-            GetKind::Snapshot,
+            Answering::Token,
             face.at(),
             reply,
         )

@@ -974,6 +974,10 @@ files::decl_watch_doors::"
     # The config's `zext/key-ids` through this ABI's doors, read into what the open hands its
     # session (`config::tests::wz_member`, its key-id tests built with `shared-key-ids`).
     "wz-capi-c|hook|shared-key-ids|config::tests::wz_member::"
+    # The library on the cooperative engine (`os-host`, without the tokio default): its lib test
+    # build, which no other leg compiles, so a door whose engine calls moved to another port trait
+    # fails here and not after a landing. One test of the engine's open stands for the build.
+    "wz-capi-c|hook|-default,os-host|session::coop_engine::tests::a_config_the_engine_does_not_carry_is_refused_by_its_key"
     # The same document through the pico ABI's document door, over which its key-id doors go,
     # and against the reader the zenoh-c ABI's open reads it with (`key_ids::tests`, built with
     # `shared-key-ids` and `config-document`); and the twin of a build with the document door and
@@ -3477,6 +3481,22 @@ session_actions::bundle_tests::reply_egress_gate::"
         session-multicast,\
         transport-stats\
         |observer::tests::cross_talk::"
+    # A group's batching send with no unicast session: the batch flush and the open batch's close
+    # are `transport_tx`'s, which a group sends through too, so the frame reliability they read
+    # must be built where a group batches (`frame_encode::frame_wire_reliability`). No row above
+    # builds batching without `session-unicast`. The tests' dev-dependencies add the lending
+    # transmit (`transport-tx-lend`), whose open batch's close reads it as well. The filter is the
+    # group conduit tests' module path.
+    "wz-session-core|hook|\
+        alloc,\
+        codec-close,\
+        codec-frame,\
+        codec-join,\
+        codec-push,\
+        session-multicast,\
+        storage-profile,\
+        transport-batching\
+        |transport_tx::group_conduit_tests::"
     # A group member's declarations scoped by the member (`multicast_member_scope::`), with the
     # read whose sink a walk hands a lent payload through and stops where it says: that test is
     # built only with the in-place receive (`rx-in-place`) beside the multicast session's codecs,
