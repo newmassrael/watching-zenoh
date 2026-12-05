@@ -2617,6 +2617,185 @@ mod tests {
         }
     }
 
+    /// A publisher's and a querier's matching on this engine is read off the write filter each
+    /// asks the peers by, as zenoh-pico's is a callback of its entity's filter: false while the
+    /// client declares nothing of the key, true by the status and by the listener once the
+    /// client's subscriber (queryable) arrives, and false again once it goes. Turned red by a
+    /// matching asked of this engine by its key alone, which it does not answer.
+    #[test]
+    fn a_publishers_and_a_queriers_matching_is_read_off_their_write_filters() {
+        use crate::abi::{
+            z_moved_publisher_t, z_moved_session_t, z_moved_subscriber_t, z_owned_publisher_t,
+            z_view_keyexpr_t,
+        };
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use crate::matching::{
+            z_closure_matching_status, z_matching_status_t, z_moved_closure_matching_status_t,
+            z_moved_matching_listener_t, z_owned_closure_matching_status_t,
+            z_owned_matching_listener_t, z_publisher_declare_matching_listener,
+            z_publisher_get_matching_status, z_undeclare_matching_listener,
+        };
+        use std::sync::atomic::Ordering::SeqCst;
+
+        let endpoint = format!(
+            "[\"tcp/127.0.0.1:{}\"]",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        let heard: &'static Heard = Box::leak(Box::default());
+        let matched: &'static Heard = Box::leak(Box::default());
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint.clone()),
+            ]);
+            assert_eq!(code, Z_OK, "the peer listens");
+            let (code, mut client) = open_stating(&[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint),
+            ]);
+            assert_eq!(code, Z_OK, "the client reaches the peer");
+            let key = CString::new("wz/coop/matching").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let ke = z_view_keyexpr_loan(&view);
+
+            let mut publisher: z_owned_publisher_t = std::mem::zeroed();
+            assert_eq!(
+                crate::publisher::z_declare_publisher(
+                    z_session_loan(&peer),
+                    &mut publisher,
+                    ke,
+                    std::ptr::null_mut()
+                ),
+                Z_OK
+            );
+            let publisher_matches = || {
+                let mut status = z_matching_status_t { matching: false };
+                assert_eq!(
+                    z_publisher_get_matching_status(
+                        crate::publisher::z_publisher_loan(&publisher),
+                        &mut status
+                    ),
+                    Z_OK
+                );
+                status.matching
+            };
+            assert!(
+                !publisher_matches(),
+                "nothing matches before the client subscribes"
+            );
+            let mut on_match: z_owned_closure_matching_status_t = std::mem::zeroed();
+            z_closure_matching_status(
+                &mut on_match,
+                Some(count_matched),
+                None,
+                (matched as *const Heard).cast_mut().cast(),
+            );
+            let mut listener: z_owned_matching_listener_t = std::mem::zeroed();
+            assert_eq!(
+                z_publisher_declare_matching_listener(
+                    crate::publisher::z_publisher_loan(&publisher),
+                    &mut listener,
+                    (&mut on_match as *mut z_owned_closure_matching_status_t)
+                        .cast::<z_moved_closure_matching_status_t>(),
+                ),
+                Z_OK,
+                "the publisher's filter takes a listener"
+            );
+            assert_eq!(matched.samples.load(SeqCst), 0);
+
+            let mut subscriber = subscribe(&client, ke, heard);
+            assert!(
+                settle_until(publisher_matches),
+                "the publisher matches the client's subscriber"
+            );
+            assert!(
+                settle_until(|| matched.samples.load(SeqCst) > 0),
+                "the listener is told the publisher matches"
+            );
+            assert_eq!(
+                crate::sub::z_undeclare_subscriber(
+                    (&mut subscriber as *mut crate::abi::z_owned_subscriber_t)
+                        .cast::<z_moved_subscriber_t>()
+                ),
+                Z_OK
+            );
+            assert!(
+                settle_until(|| !publisher_matches()),
+                "the publisher matches nothing once the subscriber goes"
+            );
+            assert_eq!(
+                z_undeclare_matching_listener(
+                    (&mut listener as *mut z_owned_matching_listener_t)
+                        .cast::<z_moved_matching_listener_t>()
+                ),
+                Z_OK
+            );
+            assert_eq!(
+                crate::publisher::z_undeclare_publisher(
+                    (&mut publisher as *mut z_owned_publisher_t).cast::<z_moved_publisher_t>()
+                ),
+                Z_OK
+            );
+
+            #[cfg(all(feature = "query", feature = "queryable"))]
+            {
+                use crate::abi::{z_moved_querier_t, z_moved_queryable_t, z_owned_querier_t};
+                static LEN: usize = 3;
+                let mut querier: z_owned_querier_t = std::mem::zeroed();
+                assert_eq!(
+                    crate::querier::z_declare_querier(
+                        z_session_loan(&peer),
+                        &mut querier,
+                        ke,
+                        std::ptr::null_mut()
+                    ),
+                    Z_OK
+                );
+                let querier_matches = || {
+                    let mut status = z_matching_status_t { matching: false };
+                    assert_eq!(
+                        crate::matching::z_querier_get_matching_status(
+                            crate::querier::z_querier_loan(&querier),
+                            &mut status
+                        ),
+                        Z_OK
+                    );
+                    status.matching
+                };
+                assert!(
+                    !querier_matches(),
+                    "nothing answers before the client's queryable"
+                );
+                let mut queryable = answer_on(&client, ke, &LEN);
+                assert!(
+                    settle_until(querier_matches),
+                    "the querier matches the client's queryable"
+                );
+                assert_eq!(
+                    crate::query::z_undeclare_queryable(
+                        (&mut queryable as *mut crate::abi::z_owned_queryable_t)
+                            .cast::<z_moved_queryable_t>()
+                    ),
+                    Z_OK
+                );
+                assert!(
+                    settle_until(|| !querier_matches()),
+                    "the querier matches nothing once the queryable goes"
+                );
+                assert_eq!(
+                    crate::querier::z_undeclare_querier(
+                        (&mut querier as *mut z_owned_querier_t).cast::<z_moved_querier_t>()
+                    ),
+                    Z_OK
+                );
+            }
+            z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
     /// The lengths of the payloads an advanced subscriber's closure was handed, in order.
     #[cfg(all(feature = "advanced", not(feature = "zenoh-c-no-unstable-api")))]
     #[derive(Default)]
@@ -2652,7 +2831,6 @@ mod tests {
     }
 
     /// A matching listener's call that counts each time it is told the entity matches.
-    #[cfg(all(feature = "advanced", not(feature = "zenoh-c-no-unstable-api")))]
     unsafe extern "C" fn count_matched(
         status: *const crate::matching::z_matching_status_t,
         context: *mut std::ffi::c_void,
@@ -2669,7 +2847,6 @@ mod tests {
     }
 
     /// Wait until `done` holds, within a bound that only names a stall.
-    #[cfg(all(feature = "advanced", not(feature = "zenoh-c-no-unstable-api")))]
     fn settle_until(mut done: impl FnMut() -> bool) -> bool {
         let stall = std::time::Instant::now() + std::time::Duration::from_secs(20);
         while std::time::Instant::now() < stall {

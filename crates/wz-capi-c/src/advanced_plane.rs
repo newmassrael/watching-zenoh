@@ -388,6 +388,7 @@ impl SessionPublisher {
     pub(crate) fn match_host(&self) -> crate::advanced::AdvMatchHost {
         crate::advanced::AdvMatchHost::Session {
             engine: self.plane.engine.clone(),
+            keyexpr: self.block.keyexpr().to_owned(),
             filter: self.publisher.as_ref().and_then(|publisher| publisher.id),
         }
     }

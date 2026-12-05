@@ -623,6 +623,8 @@ impl PublisherHandle {
                 plane: wz_capi_port::FilterPlane::Subscribers,
                 key: &state.keyexpr.keyexpr,
                 locality: state.destination(),
+                #[cfg(feature = "os-host")]
+                filter: state.interest,
             },
             #[cfg(feature = "router-node")]
             Self::Node(node) => crate::matching::MatchSubject {

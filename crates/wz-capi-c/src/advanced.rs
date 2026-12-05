@@ -665,6 +665,7 @@ pub(crate) enum AdvMatchHost {
     #[cfg(feature = "os-host")]
     Session {
         engine: EngineHold,
+        keyexpr: String,
         filter: Option<wz_capi_port::FilterId>,
     },
     /// A node's tables, asked of the publisher's declared key.
