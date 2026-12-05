@@ -283,6 +283,9 @@ members = [
     # Why a link went, and the one reading of a host's error numbers into the kinds a session tells
     # a program, which both engines read a socket's failure through.
     "wz-link-cause",
+    # The router's tables, sans-I/O, lifted out of the tokio engine so either engine can hold the
+    # router role over them (docs/design/tokio-engine-exit.md, step T1 (b)).
+    "wz-router-core",
     # The global heap as the runtime services' allocator: the one out-of-line body the session
     # core, the cooperative runtime and the engine take and give back their heap blocks through.
     "wz-heap",
@@ -294,6 +297,9 @@ members = [
     # authentication over the pinned Mbed TLS, as a stream over the cooperative runtime's
     # stream port.
     "wz-tls-mbedtls",
+    # The host's secure channel over rustls's unbuffered API, the same stream port's channel as
+    # wz-tls-mbedtls: the `tls/` link of a host library on the cooperative engine.
+    "wz-tls-rustls",
     "wz-link-lwip",
     # The MCU session shell that is written once for every network stack (no_std
     # lib; the application layer, the admin node, the connection manager and the

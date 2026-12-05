@@ -323,6 +323,10 @@ transfer-sender = ["e2e-sender"]
 # (`wz-capi-pico/session-memory`), so this feature only carries the capability's name, as
 # `e2e-sender`'s does.
 session-memory = []
+# The panic report formatted whole (`wz-capi-pico/panic-report-formatted`): the handler is the
+# pico ABI's own library runtime on a host, and this engine's library takes `std`'s, so this
+# feature only carries the capability's name.
+panic-report-formatted = []
 # The instance a sample of a message is, read from fields of its payload. The model has nothing
 # behind it: the doors are the pico ABI's own (`wz-capi-pico/instance-key`) over the keyer of
 # `wz-app-frame`, so this feature only carries the capability's name, as `e2e-receiver`'s does.

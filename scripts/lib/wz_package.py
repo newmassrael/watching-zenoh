@@ -104,6 +104,7 @@ import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import build_normalization  # noqa: E402  (the ship rule of a shipped C library)
+import capi_library_build  # noqa: E402  (how a C library's build names its target)
 import elf_facts  # noqa: E402
 import shipped_names  # noqa: E402  (the check of what a shipped C library holds)
 import wz_config  # noqa: E402
@@ -1194,7 +1195,7 @@ def cargo_argv(platform: dict, cross: bool, row: dict, cargo_profile: str,
     elif cargo_profile == "release":
         argv += ["--release"] if row.get("input") == "node" else ["--profile", SHIP_PROFILE]
     if cross or own_profile is not None:
-        argv += ["--target", platform["triple"]]
+        argv += capi_library_build.target_args(platform["triple"])
     if cross and platform.get("std") == "build-std":
         argv += ["-Z", "build-std=std,panic_abort"]
     return argv + through_dependency(row, extra_args or [])

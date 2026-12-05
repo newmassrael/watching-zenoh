@@ -207,7 +207,7 @@ impl RemoteSubscribers<crate::bounded::Heap> {
     /// The counter that moves after every change to what this peer has declared as subscribers,
     /// to be read without this table's lock; see [`crate::declare::DeclEpoch`].
     pub fn epoch(&self) -> crate::declare::DeclEpoch {
-        const TABLED: usize = match KIND.tabled() {
+        const TABLED: super::remote::Tabled = match KIND.tabled() {
             Some(at) => at,
             None => panic!("a table dispatches the subscribers"),
         };
@@ -927,7 +927,8 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
         peer: crate::table_view::TableViewMut<'_, RemoteSubscribers<Q>>,
         local_matching: &dyn Fn(&PublisherCriterion) -> bool,
     ) -> usize {
-        let (peer, keys) = peer.into_parts();
+        let (peer, lent) = peer.into_lent();
+        let keys = lent.keys();
         peer.final_forgotten();
         self.0.flush_declarations_on_link_loss(
             KIND,
@@ -989,7 +990,8 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local_matching: &dyn Fn(&PublisherCriterion) -> bool,
     ) {
-        let (peer, keys) = peer.into_parts();
+        let (peer, lent) = peer.into_lent();
+        let keys = lent.keys();
         self.0.dispatch_declare_with_local(
             KIND,
             &mut peer.0,
@@ -1011,7 +1013,8 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local_matching: &dyn Fn(&PublisherCriterion) -> bool,
     ) {
-        let (peer, keys) = peer.into_parts();
+        let (peer, lent) = peer.into_lent();
+        let keys = lent.keys();
         self.0.dispatch_declare_view_with_local(
             KIND,
             &mut peer.0,
@@ -1044,7 +1047,8 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local_matching: &dyn Fn(&PublisherCriterion) -> bool,
     ) {
-        let (peer, keys) = peer.into_parts();
+        let (peer, lent) = peer.into_lent();
+        let keys = lent.keys();
         let ended = self.0.dispatch_messages_with_local(
             KIND,
             &mut peer.0,
@@ -1066,7 +1070,8 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local: &dyn Fn(&Criterion) -> bool,
     ) {
-        let (peer, keys) = peer.into_parts();
+        let (peer, lent) = peer.into_lent();
+        let keys = lent.keys();
         let ended = self.0.dispatch_messages_with_local(
             KIND,
             &mut peer.0,
@@ -1086,7 +1091,8 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
         peer: crate::table_view::TableViewMut<'_, RemoteSubscribers<Q>>,
         local: &dyn Fn(&Criterion) -> bool,
     ) -> usize {
-        let (peer, keys) = peer.into_parts();
+        let (peer, lent) = peer.into_lent();
+        let keys = lent.keys();
         peer.final_forgotten();
         self.0
             .flush_declarations_on_link_loss(KIND, &mut peer.0, keys, local)
@@ -1102,7 +1108,8 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local: &dyn Fn(&Criterion) -> bool,
     ) {
-        let (peer, keys) = peer.into_parts();
+        let (peer, lent) = peer.into_lent();
+        let keys = lent.keys();
         let ended = self.0.dispatch_record_with_local(
             KIND,
             &mut peer.0,

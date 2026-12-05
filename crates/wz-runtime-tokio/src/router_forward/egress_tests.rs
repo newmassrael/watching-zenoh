@@ -12,11 +12,11 @@ use std::sync::{Condvar, Mutex};
 
 use super::egress::{message_cost, EgressBudget};
 use super::*;
-use crate::session_glue::{BoxedLinkDriver, LinkSendOutcome};
 use crate::sync::PlainCell;
 use crate::Reliability;
 use wz_runtime_tokio_test_support::fixture_session_init_params;
 use wz_session_core::declare_build::build_declare_subscriber;
+use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome};
 use wz_session_core::link::{LinkRoom, RoomAnswer, RoomWait};
 use wz_session_core::metadata::PushMetadata;
 use wz_session_core::push_build::{build_push_literal, build_push_literal_with_meta};

@@ -8352,6 +8352,14 @@ impl SharedSession {
     /// delivers for this session does not wait: the running call may be its own frame, or one
     /// that waits for it; the closure is let go of as that call returns.
     pub fn undeclare_matching_listener(&self, id: MatchId) {
+        self.retract_matching_listener(id, true);
+    }
+
+    /// [`Self::undeclare_matching_listener`], answering whether a listener `id` stood; with
+    /// `wait` false it returns at once, a call running on another thread keeping the closure until
+    /// it returns, as an entity's undeclaration that does not wait
+    /// ([`wz_capi_port::SessionEngine::undeclare_entity_detached`]).
+    pub(crate) fn retract_matching_listener(&self, id: MatchId, wait: bool) -> bool {
         let mut removed = Vec::new();
         let mut entry = None;
         {
@@ -8365,15 +8373,17 @@ impl SharedSession {
                 }
             }
         }
+        let stood = entry.is_some();
         // OUTSIDE the lock: the row's drop takes the half, and its closure's drop may re-enter
         // the session. The row before the faces' interests, as a face's hold drops its row first.
         let release = entry
             .and_then(|entry| entry.row)
             .map(MatchingListenerRow::retire);
         drop(removed);
-        if let Some(release) = release.filter(|_| !self.deliveries.delivers_here()) {
+        if let Some(release) = release.filter(|_| wait && !self.deliveries.delivers_here()) {
             release.wait();
         }
+        stood
     }
 
     /// Start a C declaration watch of `plane`, narrowed to `key`: a listener on every face the
@@ -8431,13 +8441,15 @@ impl SharedSession {
     /// listener is undeclared, so no event staged and not yet handed over reaches the sink. The
     /// sink is let go of outside the lock, and this returns once its last call ended and its drop
     /// ran, unless this thread delivers for the session now ([`SinkRelease::wait`]), as
-    /// zenoh-pico's undeclaration waits for its closure's dropper. `false` when no watch was
+    /// zenoh-pico's undeclaration waits for its closure's dropper; with `wait` false it returns at
+    /// once, as an entity's undeclaration that does not wait
+    /// ([`wz_capi_port::SessionEngine::undeclare_entity_detached`]). `false` when no watch was
     /// declared under `id`.
     #[cfg(any(
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
     ))]
-    pub(crate) fn undeclare_decl_watch(&self, id: DeclWatchId) -> bool {
+    pub(crate) fn undeclare_decl_watch(&self, id: DeclWatchId, wait: bool) -> bool {
         let (entry, listeners) = {
             let mut guard = self.lock();
             let at = guard.decl_watches.iter().position(|entry| entry.id == id);
@@ -8456,7 +8468,9 @@ impl SharedSession {
         let found = entry.is_some();
         if let Some(DeclWatchEntry { sink, release, .. }) = entry {
             drop(sink);
-            release.wait();
+            if wait {
+                release.wait();
+            }
         }
         found
     }

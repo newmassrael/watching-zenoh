@@ -69,7 +69,11 @@ use wz_capi_core::drive::{open_blocking, DialPhase, OpenStance};
 use wz_capi_port::BatchStep;
 #[cfg(feature = "multi-thread")]
 use wz_capi_port::ReadTaskStartRefused;
-#[cfg(any(feature = "engine-tokio", feature = "tls-mbedtls"))]
+#[cfg(any(
+    feature = "engine-tokio",
+    feature = "tls-mbedtls",
+    feature = "transport-link-tls"
+))]
 use wz_platform::tls_material::SessionTls;
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::policy::{Original, SessionPolicy, SnResolution};
@@ -622,11 +626,17 @@ pub(crate) type SessionClockOf = crate::time_base::SessionClock;
 pub(crate) type SessionClockOf = crate::coop_host::Clock;
 
 /// The host's links, over a secure channel where the build has one.
-#[cfg(all(not(feature = "engine-tokio"), feature = "tls-mbedtls"))]
+#[cfg(all(
+    not(feature = "engine-tokio"),
+    any(feature = "tls-mbedtls", feature = "transport-link-tls")
+))]
 type SecuredLinks = <crate::coop_host::Links as wz_capi_coop::ComposedLinks>::WithTls<
     wz_capi_coop::tls::HostTls<crate::coop_host::TcpDial, SessionClockOf>,
 >;
-#[cfg(all(not(feature = "engine-tokio"), not(feature = "tls-mbedtls")))]
+#[cfg(all(
+    not(feature = "engine-tokio"),
+    not(any(feature = "tls-mbedtls", feature = "transport-link-tls"))
+))]
 type SecuredLinks = crate::coop_host::Links;
 
 /// The joiner of the groups a cooperative session joins on the host: its UDP groups, and its
@@ -1255,7 +1265,11 @@ pub(crate) struct OpenReading<'cfg> {
     zid: Option<SessionZid>,
     /// The TLS material the config's keys and its `tls/` locators name, resolved to PEM bytes
     /// (`crate::tls_config::resolve_session_tls`).
-    #[cfg(any(feature = "engine-tokio", feature = "tls-mbedtls"))]
+    #[cfg(any(
+        feature = "engine-tokio",
+        feature = "tls-mbedtls",
+        feature = "transport-link-tls"
+    ))]
     tls: SessionTls,
     /// The policies the session runs under ([`resolve_open`]).
     pub(crate) policy: SessionPolicy,
@@ -1287,7 +1301,11 @@ pub(crate) enum OpenRefused {
     NoTransport(ZResult),
     /// A TLS key whose material cannot be read or decoded
     /// (`crate::tls_config::resolve_session_tls`).
-    #[cfg(any(feature = "engine-tokio", feature = "tls-mbedtls"))]
+    #[cfg(any(
+        feature = "engine-tokio",
+        feature = "tls-mbedtls",
+        feature = "transport-link-tls"
+    ))]
     TlsMaterial(ZResult),
     /// A policy or a limit the build refuses ([`resolve_open`]).
     Resolution(ZResult),
@@ -1351,7 +1369,11 @@ impl OpenRefused {
             Self::NotCarried(code) | Self::NoTransport(code) => code,
             #[cfg(feature = "link-settings")]
             Self::LinkSettings(code) => code,
-            #[cfg(any(feature = "engine-tokio", feature = "tls-mbedtls"))]
+            #[cfg(any(
+                feature = "engine-tokio",
+                feature = "tls-mbedtls",
+                feature = "transport-link-tls"
+            ))]
             Self::TlsMaterial(code) => code,
             Self::NoOwnedAddress => crate::result::ZEXT_ERR_NO_OWNED_ADDRESS,
             #[cfg(not(any(feature = "scout", feature = "scout-mcu")))]
@@ -1437,7 +1459,11 @@ pub(crate) fn read_open<'cfg>(
     // A malformed value fails the open rather than degrading to a plaintext
     // or trust-free session: a caller that asked for TLS and silently got
     // something else is the one outcome worse than a failed z_open.
-    #[cfg(any(feature = "engine-tokio", feature = "tls-mbedtls"))]
+    #[cfg(any(
+        feature = "engine-tokio",
+        feature = "tls-mbedtls",
+        feature = "transport-link-tls"
+    ))]
     let tls =
         crate::tls_config::resolve_session_tls(cfg, &open).map_err(OpenRefused::TlsMaterial)?;
     let policy = resolve_open(cfg, stated).map_err(OpenRefused::Resolution)?;
@@ -1521,7 +1547,11 @@ pub(crate) fn read_open<'cfg>(
         #[cfg(not(feature = "engine-tokio"))]
         persistence,
         zid,
-        #[cfg(any(feature = "engine-tokio", feature = "tls-mbedtls"))]
+        #[cfg(any(
+            feature = "engine-tokio",
+            feature = "tls-mbedtls",
+            feature = "transport-link-tls"
+        ))]
         tls,
         policy,
         #[cfg(feature = "shared-key-ids")]
@@ -1572,7 +1602,11 @@ unsafe fn open_request(
         #[cfg(not(feature = "engine-tokio"))]
         persistence,
         zid,
-        #[cfg(any(feature = "engine-tokio", feature = "tls-mbedtls"))]
+        #[cfg(any(
+            feature = "engine-tokio",
+            feature = "tls-mbedtls",
+            feature = "transport-link-tls"
+        ))]
         tls,
         policy,
         #[cfg(feature = "shared-key-ids")]
@@ -1698,7 +1732,11 @@ unsafe fn open_request(
         drive,
         #[cfg(feature = "admin-space")]
         start_admin_space,
-        #[cfg(any(feature = "engine-tokio", feature = "tls-mbedtls"))]
+        #[cfg(any(
+            feature = "engine-tokio",
+            feature = "tls-mbedtls",
+            feature = "transport-link-tls"
+        ))]
         tls,
         snapshots: OpenSnapshots::resolved(policy, stated.limits),
         #[cfg(feature = "app-transport")]
@@ -2946,7 +2984,11 @@ pub(crate) struct OpenRequest {
     /// The TLS material the config's keys and its `tls/` locators name, resolved to PEM bytes:
     /// the tokio engine builds rustls configs from it, the cooperative engine the Mbed TLS
     /// channel's dial and listen.
-    #[cfg(any(feature = "engine-tokio", feature = "tls-mbedtls"))]
+    #[cfg(any(
+        feature = "engine-tokio",
+        feature = "tls-mbedtls",
+        feature = "transport-link-tls"
+    ))]
     tls: SessionTls,
     /// The policies and the session limits the session runs under ([`resolve_open`]), handed to
     /// the engine and kept with the session's handle: the engine's tables are held to the limits,
@@ -4889,7 +4931,7 @@ unsafe fn open_on_coop(
     // channel (half a listener, a key that is not its chain's) fails the open, as a malformed
     // value does at the keys, and never degrades to a session without the protection asked for.
     // An inbound handshake is timed on the session's clock, as the session's own handshake is.
-    #[cfg(feature = "tls-mbedtls")]
+    #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
     let links = match wz_capi_coop::tls::HostTls::from_session(
         crate::coop_host::tcp_dial(),
         &request.tls,
@@ -6084,14 +6126,11 @@ pub unsafe extern "C" fn z_querier_keyexpr(
     querier: *const crate::querier::z_loaned_querier_t,
 ) -> *const crate::abi::z_loaned_keyexpr_t {
     crate::ffi::guard_val(|| {
-        match crate::abi::handle_ref::<
-            crate::querier::z_loaned_querier_t,
-            crate::querier::QuerierState,
-        >(querier)
-        {
-            Some(state) => state.loaned_keyexpr(),
-            None => core::ptr::null(),
-        }
+        // SAFETY: the caller's: a null or live loaned querier.
+        unsafe { crate::querier::querier_at(querier.cast()) }.map_or(
+            core::ptr::null(),
+            crate::querier::QuerierHandle::loaned_keyexpr,
+        )
     })
 }
 
@@ -6104,13 +6143,9 @@ pub unsafe extern "C" fn z_querier_keyexpr(
 pub unsafe extern "C" fn z_querier_id(
     querier: *const crate::querier::z_loaned_querier_t,
 ) -> crate::entity::z_entity_global_id_t {
+    // SAFETY: the caller's: a null or live loaned querier.
     entity_id_of(
-        crate::abi::handle_at::<_, crate::querier::QuerierState>(querier).map(|state| {
-            // SAFETY: the caller's: a live loaned querier names a live state in its place.
-            let engine = unsafe { crate::object_slot::entity_engine(state) };
-            // SAFETY: as above.
-            (engine.zid(), unsafe { (*state).entity_id() })
-        }),
+        unsafe { crate::querier::querier_at(querier.cast()) }.map(|handle| handle.global_id()),
     )
 }
 

@@ -3530,14 +3530,20 @@ mod tests {
 
     /// The bytes of the rows a session's tables' description lays out.
     #[cfg(not(wz_on_use))]
-    const ONE_TABLE_BYTES: usize = wz_session_core::bounded::laid_out_bytes(
+    const ONE_TABLE_BYTES: usize = match wz_session_core::bounded::laid_out_bytes(
         super::super::CoopTables::<wz_capi_port::PortCallbacks>::places(0).seq_lines(),
-    );
+    ) {
+        Ok(bytes) => bytes,
+        Err(refused) => panic!("{}", refused.reason()),
+    };
 
     /// The writes of a region's open over a `OneTables`, folded from its tables' description.
     #[cfg(not(wz_on_use))]
     const ONE_TABLE_LAID: [wz_session_core::bounded::LaidLine; OneTables::LINES.seq_lines().len()] =
-        wz_session_core::bounded::laid_out(OneTables::LINES.seq_lines());
+        match wz_session_core::bounded::laid_out(OneTables::LINES.seq_lines()) {
+            Ok(laid) => laid,
+            Err(refused) => panic!("{}", refused.reason()),
+        };
 
     /// A session's tables of the region policy, their rows and their key arena, laid out as a
     /// region of the build's shape lays them out: tables made rowless hold no row to declare in.
