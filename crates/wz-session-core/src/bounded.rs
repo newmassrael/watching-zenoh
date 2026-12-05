@@ -2677,7 +2677,7 @@ pub const fn set_column<P: Described, T>(at: usize, room: usize) -> SeqPlace {
 /// The bytes the walk of `lines` at each line's bound takes ([`lend_laid_out`]): what a build lays
 /// out for the rows of the sets `lines` describes. Past the address space it stops the build.
 pub const fn laid_out_bytes(lines: &[SeqPlace]) -> usize {
-    match seq_bytes(lines, &RowCounts::NONE) {
+    match seq_bytes(lines, &RowCounts::BOUND) {
         Some(bytes) => bytes,
         None => panic!("a layout's rows lie within the address space"),
     }
@@ -2702,7 +2702,7 @@ pub unsafe fn lend_laid_out(
     let mut arena = unsafe { Arena::over_zeroed(rows, bytes) };
     let mut lend = TableLender::new(&mut arena);
     // SAFETY: the caller's contract for the lines; the arena's spans are the caller's rows.
-    unsafe { lend_seqs(base, lines, &RowCounts::NONE, &mut lend) };
+    unsafe { lend_seqs(base, lines, &RowCounts::BOUND, &mut lend) };
     lend.finish()
 }
 
@@ -2831,12 +2831,22 @@ impl RowCount {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RowCounts {
     rows: [usize; RowCount::SLOTS],
+    /// Whether every line is lent its room, whatever its count states ([`Self::BOUND`]).
+    bound: bool,
 }
 
 impl RowCounts {
     /// No count stated: a line of a count is lent no row, one of the build's bound its room.
     pub const NONE: Self = Self {
         rows: [0; RowCount::SLOTS],
+        bound: false,
+    };
+
+    /// Every line lent its room, the build's bound of it, whatever its count: what a region's
+    /// build lays out for the sets its description names ([`laid_out_bytes`]).
+    pub const BOUND: Self = Self {
+        rows: [0; RowCount::SLOTS],
+        bound: true,
     };
 
     /// These counts, `count`'s set to `rows`. `Bound` is the line's own and is set by nothing.
@@ -2859,11 +2869,16 @@ impl RowCounts {
             mine = rest;
             theirs = tail;
         }
+        self.bound |= other.bound;
         self
     }
 
-    /// The rows `line` is lent: its count's, or its room where it is of the build's bound.
+    /// The rows `line` is lent: its count's, or its room where it is of the build's bound or
+    /// every line is ([`Self::BOUND`]).
     pub const fn of(&self, line: &SeqPlace) -> usize {
+        if self.bound {
+            return line.room as usize;
+        }
         match line.count {
             RowCount::Bound => line.room as usize,
             count => match self.rows.split_at_checked(count as usize) {
@@ -6459,8 +6474,7 @@ mod tests {
     #[test]
     fn a_column_takes_its_room_from_its_span() {
         let mut list = std::boxed::Box::new(zeroed::<SetVec<u32, 8, Region>>());
-        assert_eq!(list.free_slots(), 0);
-        assert!(list.rows().push(1).is_err(), "a list lent no rows refuses");
+        assert_eq!(list.free_slots(), 0, "a list of zero bytes is lent no rows");
         let lines = SetVec::<u32, 8, Region>::places(0);
         let lines = lines.seq_lines();
         assert_eq!(lines.len(), SET_VEC_LINES);
@@ -6489,15 +6503,54 @@ mod tests {
         drop(rows);
     }
 
-    /// A set lent a span but no handle reaches no row: its column refuses every value and reads
-    /// none. Turned red by a column that reads its span from anything but its set's handle.
+    /// A set its description lent no rows refuses every value as a full one does, and a set whose
+    /// column holds a span but whose handle is none reaches no row. Turned red by a column that
+    /// takes a value past its span's room, or reads its span from anything but its set's handle.
     #[test]
     fn a_set_lent_no_rows_refuses_every_value() {
-        let mut list = zeroed::<SetVec<u32, 4, Region>>();
-        list.column.span = Span::new(0, 4).expect("small");
+        let mut list = std::boxed::Box::new(zeroed::<SetVec<u32, 4, Region>>());
+        let lines = SetVec::<u32, 4, Region>::places(0);
+        let lines = lines.seq_lines();
+        let none = [
+            lines[0],
+            SeqPlace {
+                room: 0,
+                ..lines[1]
+            },
+        ];
+        let at = NonNull::from(&mut *list).cast::<u8>();
+        // SAFETY: the lines are the list's, which holds no value; it is dropped before the rows.
+        let rows = unsafe { TestRows::lend(at, &none) };
+        assert!(list.rows.get().is_some(), "the walk wrote the handle");
         assert_eq!(list.free_slots(), 0);
-        assert!(list.rows().push(1).is_err());
+        assert!(list.rows().push(1).is_err(), "no row was lent");
         assert!(list.as_slice().is_empty());
+        drop(list);
+        drop(rows);
+
+        let mut unhandled = zeroed::<SetVec<u32, 4, Region>>();
+        unhandled.column.span = Span::new(0, 4).expect("small");
+        assert_eq!(
+            unhandled.free_slots(),
+            0,
+            "no handle reaches the span's rows"
+        );
+        assert!(unhandled.as_slice().is_empty());
+    }
+
+    /// The bound counts lend every line its room, a line of a plan's count too, and the bytes a
+    /// build lays out are what that walk takes. Turned red by a layout that lends a counted line
+    /// the count the plan left at none.
+    #[test]
+    fn the_bound_counts_lend_each_line_its_room() {
+        let counted = SeqPlace::column::<u32>(0, 3).counted(RowCount::Keyexprs);
+        assert_eq!(RowCounts::NONE.of(&counted), 0);
+        assert_eq!(RowCounts::BOUND.of(&counted), 3);
+        assert_eq!(RowCounts::NONE.and(&RowCounts::BOUND).of(&counted), 3);
+        assert_eq!(
+            laid_out_bytes(&[counted]),
+            Arena::stride_bytes(3, core::mem::size_of::<u32>()).expect("small")
+        );
     }
 
     /// A set drops each value its rows hold, where they lie, once, as it goes, and none of the
