@@ -1649,7 +1649,9 @@ struct MemberAnswer<'a, 'k> {
 #[cfg(feature = "group")]
 impl MemberAnswer<'_, '_> {
     /// Offer `reply` unless the answer stopped at a refusal, which a refusal of it does. A reply
-    /// the wire cannot carry is answered with nothing, and the answer goes on.
+    /// the wire cannot carry is answered with nothing, and the answer goes on. Out of line: each
+    /// kind of the answer's replies is offered by this one body.
+    #[inline(never)]
     fn reply(&mut self, reply: MulticastReply<'_>) {
         if !self.refused {
             self.refused =

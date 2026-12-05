@@ -2145,8 +2145,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         let _ = self.join_or_owe();
     }
 
-    /// One reply dropped where it was never offered: a member's answer not kept to be written again
-    /// (`GroupNotes::answer_member`), or a reply that found the row's place held by another.
+    /// One reply dropped: a member's answer not kept to be written again
+    /// (`GroupNotes::answer_member`), or a reply the group refused that nothing owes, a query's
+    /// answer among them (`StageReplies`).
     fn count_reply_drop(&self) {
         self.stage.counts().count_reply_drop();
     }
@@ -2245,7 +2246,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
 
     #[cfg(feature = "queryable")]
     fn answer(&self, f: &mut dyn FnMut(&dyn ResponseSink)) {
-        f(&MulticastReplySink::new(self.stage));
+        f(&MulticastReplySink::new(StageReplies(self)));
     }
 
     #[cfg(wz_finals_kept)]
@@ -2258,18 +2259,37 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     }
 }
 
-/// A group's stage as a member's answer is written to it (`replay::answer_member`): each reply
-/// offered at once (`GroupTxCore::offer_reply`), a refusal counted nowhere, as the answer it
-/// stops is owed whole. A reply the wire cannot carry is answered with nothing, as it always was.
+/// A group's stage as every reply is written to it through its send part: each reply offered at
+/// once (`GroupTxCore::offer_reply`). A member's answer (`replay::answer_member`) counts a
+/// refusal nowhere, as the answer it stops is owed whole; a query's answer and a reply of the
+/// group's session count it as the replies' drop (`MulticastReplyEnqueue`). A reply the wire
+/// cannot carry is answered with nothing.
 struct StageReplies<'t, K: ?Sized + DynSink, C: ClockSource, G: SplitGroup>(&'t GroupTx<K, C, G>);
 
 impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> MemberReplies
     for StageReplies<'_, K, C, G>
 {
+    // Out of line: the one body that encodes every kind of reply onto the group, whichever door
+    // the reply comes by.
+    #[inline(never)]
     fn offer(&self, reply: MulticastReply<'_>) -> ReplyOffer {
         reply
             .encoded(|message| self.0.stage.offer_reply(message))
             .unwrap_or(ReplyOffer::Unwritten)
+    }
+}
+
+impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> MulticastReplyEnqueue
+    for StageReplies<'_, K, C, G>
+{
+    fn enqueue(&self, send: OwnedSend) {
+        self.0.stage.enqueue(send);
+    }
+
+    fn enqueue_reply(&self, reply: MulticastReply<'_>) {
+        if self.offer(reply) == ReplyOffer::Refused {
+            self.0.count_reply_drop();
+        }
     }
 }
 
@@ -2939,7 +2959,7 @@ impl<
             tx.count_reply_drop();
             return;
         }
-        if super::replay::answer_member(tables, ask, self.reads.answering, &StageReplies(tx)) {
+        if self.write_answer(tx, tables, ask) {
             return;
         }
         match ask.owed() {
@@ -2949,7 +2969,9 @@ impl<
     }
 
     /// Write again the answer the group owes a member, if one is owed, from `tables` through
-    /// `tx`, held as [`Self::answer_member`] holds them: whether none is owed after it.
+    /// `tx`, held as [`Self::answer_member`] holds them: whether none is owed after it. Out of
+    /// line: the walk of the row and each new ask write the owed answer by this one body.
+    #[inline(never)]
     pub(super) fn answer_owed(
         &self,
         tx: &GroupTx<K, C, G>,
@@ -2959,12 +2981,23 @@ impl<
         let Some(owed) = cells.take_owed() else {
             return true;
         };
-        let answering = self.reads.answering;
-        if super::replay::answer_member(tables, &owed.ask(), answering, &StageReplies(tx)) {
+        if self.write_answer(tx, tables, &owed.ask()) {
             return true;
         }
         cells.owe_answer(owed);
         false
+    }
+
+    /// Write the answer to `ask` from `tables` through `tx` (`replay::answer_member`): whether
+    /// it was written whole. Out of line: a new ask and an owed one are written by this one body.
+    #[inline(never)]
+    fn write_answer(
+        &self,
+        tx: &GroupTx<K, C, G>,
+        tables: &super::CoopTables<Abi>,
+        ask: &MemberAsk<'_>,
+    ) -> bool {
+        super::replay::answer_member(tables, ask, self.reads.answering, &StageReplies(tx))
     }
 }
 
@@ -3554,11 +3587,8 @@ impl<
         Abi: EngineCallbacks,
     > RowReplies<K, C, G, Abi>
 {
-    /// Send `message`, a reply its caller encoded where it lies, through a try of the row's send
-    /// place, or drop it and count it where another holder has the place. Out of line: every reply
-    /// kind and every method of the sink reaches this one body, so a reply is encoded once, at its
-    /// caller, whichever way it goes.
-    #[inline(never)]
+    /// Send `message`, an owned reply framed for the call, through a try of the row's send place,
+    /// or drop it and count it where another holder has the place.
     fn admit(&self, message: &OutboundMessage<'_>) {
         let tried = self
             .slot
@@ -3581,11 +3611,17 @@ impl<
         let _ = with_send(&send, |message| self.admit(&message));
     }
 
-    // Out of line: one body encodes every kind of reply, smaller than the encode of each kind
-    // inlined at each of the sink's callers.
+    // Out of line: tried through the row's send place, the reply is written by the one body
+    // that encodes every kind of reply onto the group (`StageReplies`).
     #[inline(never)]
     fn enqueue_reply(&self, reply: MulticastReply<'_>) {
-        let _ = reply.encoded(|message| self.admit(message));
+        let tried = self
+            .slot
+            .row_place()
+            .is_some_and(|row| row.try_tx(&mut |tx| StageReplies(tx).enqueue_reply(reply)));
+        if !tried {
+            self.counts.count_reply_drop();
+        }
     }
 }
 
