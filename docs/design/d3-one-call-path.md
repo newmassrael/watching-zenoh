@@ -643,6 +643,92 @@ Prediction (accepts nothing): api -3 to -5 KB, client 0 (section 6's row); the c
 `CoopHolder as QueryHolder::keep_query` (784 B, U6-3's reading) and the door's `Deferred` and responder
 cell are the bytes expected to leave.
 
+### 6.3 D3-3 against main `a3c47e9d34`: the callback column typed by the ABI
+
+D5.2 took the walk that placed the region out of the tree (`1d72fcc889`: no `place_region`, no
+`place_seqs`, no `REGISTRY_REGION_LINES`), which is what 11.3 held D3-3 for. Read against that tree,
+four facts fix the step's form.
+
+- **L3 already names the callback column as one set.** `RowCallbacks` has one associated type for each
+  kind of row (`crates/wz-session-core/src/session_tables.rs` @ `pub trait RowCallbacks {`). The
+  cooperative engine is its one implementor, and its subscriber kind is the port's sink
+  (`crates/wz-capi-coop/src/engine.rs` @ `impl RowCallbacks for CoopRows {` and
+  `pub(crate) type SubscriberRow = LatchedRow<SubscriberSink, SubscriberShown>;`). So the type of the
+  column is chosen once, in the engine, and it is the port's.
+- **A delivery makes two indirect calls.** `SubscriberRow::hand` calls the sink
+  (`engine.rs` @ `self.sink.call_ref(sample, self.exposes());`). `SubscriberSink::call_ref` matches
+  the sink's form and calls the marshal pointer `PlainCallback` keeps (`crates/wz-capi-port/src/lib.rs`
+  @ `pub struct PlainCallback<M> {`). That pointer is the pico door's `marshal_sample`
+  (`crates/wz-capi-pico/src/pubsub.rs` @ `unsafe fn marshal_sample(`), which calls the C function.
+- **The sink reaches the engine in the port's request.** `EntityOrder::Subscriber` carries a
+  `SubscriberSink` (`crates/wz-capi-port/src/declare_request.rs` @ `pub enum EntityOrder {`), and
+  every ABI hands it through `SessionEngine::declare_entity_on_wire`. Four types implement
+  `SessionEngine`: `CoopEngine`, `wz-capi-core`'s `SharedSession` and `RouterState`, and a test's
+  `Script`.
+- **Who makes a subscriber sink.** The pico door makes only the C form in its source outside tests
+  (`pubsub.rs` @ `pub(crate) fn subscriber_sink(`). The advanced subscriber's host makes the
+  Rust-function form, and with `column-sides` the column form
+  (`crates/wz-ext-pubsub/src/advanced_subscriber/host.rs` @
+  `unsafe { SubscriberSink::raw(call, shared.place(), None) }` and
+  `sink: SubscriberSink::column(subscriber, Side::Heartbeat),`). The cooperative engine makes a sink
+  only in its tests.
+
+**The form.**
+
+1. **L3** gets a module `callbacks` with two traits:
+   - `SampleCallback: Send + Sync`, whose one method `hand(&self, sample: &SampleRef<'_>,
+     shows_timestamp: bool)` is what a subscriber row calls;
+   - `AbiCallbacks: 'static`, whose `type Sample: SampleCallback` is the ABI's subscriber callback.
+
+   The set is L3's because the rows it types are L3's (`RowCallbacks`). It is not the cooperative
+   engine's.
+2. **The port** implements `SampleCallback` for `SubscriberSink` (its `call_ref`) and names
+   `PortCallbacks`, the set whose sample callback is `SubscriberSink`, the form of the tokio engine and
+   the Rust ABIs.
+   - `SessionEngine` gains `type Callbacks: AbiCallbacks`.
+   - `EntityOrder<A: AbiCallbacks = PortCallbacks>` carries `A::Sample`, and
+     `declare_entity_on_wire` takes `EntityOrder<Self::Callbacks>`.
+   - Stable Rust gives an associated type no default, so each of the four implementors states its set.
+     Every engine held as an object names `PortEngine = dyn SessionEngine<Callbacks = PortCallbacks>`
+     (the pico ABI's `engine-tokio` alias, `wz-capi-core`, `wz-capi-c`, `wz-zenoh`, and the advanced
+     subscriber's host's default parameter).
+   - What generic code makes is a bound of its own, `PortSample: SampleCallback`, with `raw` and,
+     under `column-sides`, `column`. The host bounds its engine's sample by it, and no other caller
+     needs it, so a set without those forms is not made to carry them.
+3. **The cooperative engine** takes the set as a third parameter,
+   `CoopEngine<L, C, A: AbiCallbacks = PortCallbacks>`.
+   - Its rows are `CoopRows<A>`, with `SubscriberRow<A> = LatchedRow<A::Sample, SubscriberShown>`.
+   - Its `SessionEngine` impl states `type Callbacks = A`.
+   - Its 24 impl blocks take `A`. Its tests keep the default and so the port's set.
+4. **The pico ABI** names `PicoCallbacks`. Its `Sample`, `PicoSample`, holds the C closure's parts
+   (function, context, drop, let-go), and its `hand` calls `marshal_sample` as a function item.
+   - With `advanced`, `PicoSample` is an enum of that form, the Rust-function form and the column
+     form, implementing `PortSample`, matched with no load of a function pointer.
+   - `session.rs`'s `Engine` alias is `CoopEngine<PicoLinks, SessionClockOf, PicoCallbacks>`.
+   - Under `engine-tokio` the alias is `PortEngine`, and the door makes the port's sink as it does
+     now. The choice is the engine feature's, which is already a build choice.
+
+**Steps.**
+
+- **D3-3a** (F7a): the subscriber's sample callback, as above, in one commit.
+- **D3-3b** (F7b): the liveliness subscriber's, the queryable's, the matching listener's and the reply's
+  callbacks, each an associated type of the set. The pico set keeps beside each C form the shared form
+  the engine or the admin space makes (`engine/registry.rs`, `engine/get.rs`, `engine/query.rs`,
+  `admin_space.rs`), so D3-3b takes the marshal's load alone.
+
+**Acceptance of D3-3a.** The criteria of 7.1, on both cases, read by the coordinator. The step is held by:
+
+- a size assertion in the pico crate: `PicoSample` is smaller than `SubscriberSink` in a build without
+  `advanced`. It turns red if the pico form keeps a marshal.
+- `pubsub::tests::a_subscriber_rows_callback_calls_the_c_closure_it_holds_and_drops_it_once` and
+  `pubsub::tests::a_marshal_told_to_hide_the_timestamp_hands_none`, run on the pico set;
+- `wz-capi-coop`'s `closure_drops` and `direct_receive`, run on the port's set, unchanged;
+- G2's pattern for the subscriber's sink, `wz_capi_port::SubscriberSink\b`, added to the forbid list
+  of both pico cases in D3-3a's own commit. Its control is a case of the Rust or zenoh-c ABI.
+
+The prediction is 4.7's: 0 to -300 B on the client and the peer, and on receive -2 to -8 instructions
+a message for each subscriber.
+
 ## 7. Acceptance (fixed before any code or measurement of this lane)
 
 ### 7.1 Criteria, for each step and for the lane
@@ -907,3 +993,22 @@ the call returns, so the join returns the first moment none is running that owes
 for the program's order or for a thread that runs no call. A call that begins on another thread while
 the join waits, and owes a let-go, holds it for as long as that call runs. It never waits from inside
 a delivery, where the call being waited for could be the caller's own.
+
+### 11.8 The blocks re-read on main `a3c47e9d34` (after P5 and D5.2)
+
+The branch merged main at `a3c47e9d34`. That main holds:
+
+- the reply written where it is made (P5, `271353bba3`), with no reply stage;
+- D5.2's walk taken out (`1d72fcc889`);
+- the door's closure wait gone (`a6179606e3`).
+
+D3-5's rows are left to its own reading.
+
+| step | on main `a3c47e9d34` | verdict |
+|---|---|---|
+| D3-2 | no declaration path that is one table operation; the engine's `declare_row` and the port's `OwnDeclaration` stand | no code, as 11.6 ruled |
+| D3-3 | the region is no longer placed by a walk (no `place_region`, `place_seqs` or `REGISTRY_REGION_LINES` in the tree) | unblocked; its form against this tree is section 6.3 |
+| D3-6 | D5.2's cut is in; D3-2, which section 6 lists before it, has no code | waits on the coordinator: whether D3-6 goes ahead without D3-2 |
+| D3-8 | D3-2, D3-3, D3-5, D3-6 not in | blocked |
+| D3-9 | `engine-tokio` stands in the pico crate's features (`crates/wz-capi-pico/Cargo.toml`); `docs/c-abi-engine-and-memory.md` P5's preconditions are not met | blocked |
+| D3-10 | the door's wait is gone and listed in `REMOVED` (`DOOR_CLOSURE_WAIT` in `scripts/lib/capability_cost_gate.py`) | done, as 11.7 states |
