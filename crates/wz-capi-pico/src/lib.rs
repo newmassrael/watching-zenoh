@@ -171,24 +171,6 @@ compile_error!(
      target's sockets"
 );
 #[cfg(all(
-    feature = "rx-busy-poll",
-    any(feature = "os-host", feature = "os-zephyr")
-))]
-compile_error!(
-    "wz-capi-pico: `rx-busy-poll` runs only on the tokio engine, \
-     and this build names a cooperative one (`os-host` or `os-zephyr`): drop it from the cooperative library, or build the tokio engine's without the \
-     cooperative feature"
-);
-#[cfg(all(
-    feature = "serial-drive-own-thread",
-    any(feature = "os-host", feature = "os-zephyr")
-))]
-compile_error!(
-    "wz-capi-pico: `serial-drive-own-thread` runs only on the tokio engine, \
-     and this build names a cooperative one (`os-host` or `os-zephyr`): drop it from the cooperative library, or build the tokio engine's without the \
-     cooperative feature"
-);
-#[cfg(all(
     feature = "transport-link-quic",
     any(feature = "os-host", feature = "os-zephyr")
 ))]
@@ -279,8 +261,6 @@ compile_error!(
     any(feature = "os-host", feature = "os-zephyr"),
     not(any(
         feature = "gossip",
-        feature = "rx-busy-poll",
-        feature = "serial-drive-own-thread",
         feature = "transport-link-quic",
         feature = "transport-link-tls"
     ))

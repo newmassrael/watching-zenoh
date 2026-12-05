@@ -8297,9 +8297,8 @@ prompt = "The engine a pico ABI build runs its sessions on"
 default = "coop"
 help = '''
 The cooperative engine is the one sans-I/O engine the C ABI presets run on, and the base of the
-pico ABI names it; it runs every capability but those of the tokio engine's own drive (its drive
-thread, its busy read) and the planes not yet ported to it. The tokio engine runs those until
-it leaves the C library (phase P5).
+pico ABI names it; it runs every capability but the planes not yet ported to it. The tokio
+engine runs those until it leaves the C library (phase P5).
 '''
 
 [[axis_option]]
@@ -8308,10 +8307,9 @@ axis = "engine"
 kconfig = "WZ_ENGINE_TOKIO"
 prompt = "The tokio engine: each session on a runtime of its own"
 # What the base's `os-host` is replaced by in a build that chooses this option.
-features = ["engine-tokio", "serial-drive-own-thread", "rx-busy-poll"]
+features = ["engine-tokio"]
 help = '''
-`engine-tokio` with the two switches of its drive (`serial-drive-own-thread`, `rx-busy-poll`),
-named in the place of the base's `os-host`; the library links `std`.
+`engine-tokio`, named in the place of the base's `os-host`; the library links `std`.
 '''
 
 [[axis_option]]

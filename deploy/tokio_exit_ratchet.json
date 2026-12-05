@@ -53,8 +53,6 @@
         "engine-tokio",
         "gossip",
         "pinning-lock",
-        "rx-busy-poll",
-        "serial-drive-own-thread",
         "transport-link-quic",
         "transport-link-tls"
       ],

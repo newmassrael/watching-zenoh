@@ -376,7 +376,7 @@ session::tests::a_declaration_event_names_the_peer_that_was_connected_when_it_ar
     # tokio` prints them), spelled out because a leg's field is cargo features. The cooperative
     # engine's serial and unixpipe links are the legs after this one; its admin space is the
     # `resource-snapshot,peer,query,admin-space` leg's.
-    "wz-capi-pico|hook|-default,engine-tokio,serial-drive-own-thread,rx-busy-poll,link-udp,peer,\
+    "wz-capi-pico|hook|-default,engine-tokio,link-udp,peer,\
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,config-policy,conformance-digest,device-requires,config-limits,\
 admin-space,transport-link-quic,transport-link-serial,transport-link-tls,transport-link-unixpipe,\
@@ -387,7 +387,7 @@ transport-link-ws|"
     # ships. These legs run it whole with the door, on each engine, the tokio one over the list of
     # the row above; a leg that names a file of it names the door too.
     "wz-capi-pico|hook|object-pool|--test-target=it"
-    "wz-capi-pico|hook|-default,engine-tokio,serial-drive-own-thread,rx-busy-poll,link-udp,peer,\
+    "wz-capi-pico|hook|-default,engine-tokio,link-udp,peer,\
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,config-policy,conformance-digest,device-requires,config-limits,\
 admin-space,transport-link-quic,transport-link-serial,transport-link-tls,transport-link-unixpipe,\
@@ -409,33 +409,33 @@ transport-link-ws,object-pool|--test-target=it"
     # door over the default features builds none of them: each is named here over the tokio
     # engine's list of those legs, with the door its file or module requires. Each is a build of
     # its own, so they are the lane's and not the hook's.
-    "wz-capi-pico|lane|-default,engine-tokio,serial-drive-own-thread,rx-busy-poll,link-udp,peer,\
+    "wz-capi-pico|lane|-default,engine-tokio,link-udp,peer,\
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,clock-source|--test=clock_source_stamps"
-    "wz-capi-pico|lane|-default,engine-tokio,serial-drive-own-thread,rx-busy-poll,link-udp,peer,\
+    "wz-capi-pico|lane|-default,engine-tokio,link-udp,peer,\
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,remote-declaration-watch,object-pool|files::decl_watch_doors::"
-    "wz-capi-pico|lane|-default,engine-tokio,serial-drive-own-thread,rx-busy-poll,link-udp,peer,\
+    "wz-capi-pico|lane|-default,engine-tokio,link-udp,peer,\
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,time-base,object-pool|files::get_roundtrip::c_get_on_a_time_base"
-    "wz-capi-pico|lane|-default,engine-tokio,serial-drive-own-thread,rx-busy-poll,link-udp,peer,\
+    "wz-capi-pico|lane|-default,engine-tokio,link-udp,peer,\
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,shared-key-ids,object-pool|files::key_ids::"
-    "wz-capi-pico|lane|-default,engine-tokio,serial-drive-own-thread,rx-busy-poll,link-udp,peer,\
+    "wz-capi-pico|lane|-default,engine-tokio,link-udp,peer,\
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,replay-cache,config-policy,outbound-key-canon,object-pool|\
 files::replay_cache_doors::"
     # A session's outbound key policy at its door and at its faces on the tokio engine
     # (`files::outbound_key_policy_faces::`): the whole-crate legs above name neither the gate nor,
     # beside it, the policy's selection, so the file is named here with both. NOT YET MEASURED.
-    "wz-capi-pico|lane|-default,engine-tokio,serial-drive-own-thread,rx-busy-poll,link-udp,peer,\
+    "wz-capi-pico|lane|-default,engine-tokio,link-udp,peer,\
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,config-policy,outbound-key-canon,object-pool|\
 files::outbound_key_policy_faces::"
-    "wz-capi-pico|lane|-default,engine-tokio,serial-drive-own-thread,rx-busy-poll,link-udp,peer,\
+    "wz-capi-pico|lane|-default,engine-tokio,link-udp,peer,\
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,placed-channels,object-pool|placed_channel"
-    "wz-capi-pico|lane|-default,engine-tokio,serial-drive-own-thread,rx-busy-poll,link-udp,peer,\
+    "wz-capi-pico|lane|-default,engine-tokio,link-udp,peer,\
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,config-document,shared-key-ids|\
 key_ids::tests::one_document_gives_the_key_ids_the_zenoh_reader_gives"
@@ -448,13 +448,13 @@ key_ids::tests::one_document_gives_the_key_ids_the_zenoh_reader_gives"
     # engine's `transport-link-tls`: without one the material resolves to none and the test has
     # no order to hold). 2, 5 and 9 passed in 26 s, 8 s and 77 s through bx on a 32-core
     # host, the builds included (2026-12-03).
-    "wz-capi-pico|lane|-default,engine-tokio,serial-drive-own-thread,rx-busy-poll,link-udp,peer,\
+    "wz-capi-pico|lane|-default,engine-tokio,link-udp,peer,\
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,get-to-peer,object-pool|files::get_to_peer_door::"
-    "wz-capi-pico|lane|-default,engine-tokio,serial-drive-own-thread,rx-busy-poll,link-udp,peer,\
+    "wz-capi-pico|lane|-default,engine-tokio,link-udp,peer,\
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,callbacks-refused|ffi::tests::"
-    "wz-capi-pico|lane|-default,engine-tokio,serial-drive-own-thread,rx-busy-poll,link-udp,peer,\
+    "wz-capi-pico|lane|-default,engine-tokio,link-udp,peer,\
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,device-requires,app-transport,config-document,transport-link-tls|\
 device_requires::"
@@ -827,7 +827,7 @@ object-pool|files::ext_handles_across_threads::"
     # tokio engine's alone, so both of its builds are the lane's, over that engine's list: both
     # capabilities here, and the first alone with the tokio legs above (`files::decl_watch_doors::`).
     "wz-capi-pico|hook|remote-declaration-watch,declarations-synced-event|"
-    "wz-capi-pico|lane|-default,engine-tokio,serial-drive-own-thread,rx-busy-poll,link-udp,peer,\
+    "wz-capi-pico|lane|-default,engine-tokio,link-udp,peer,\
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,remote-declaration-watch,declarations-synced-event,object-pool|\
 files::decl_watch_doors::"

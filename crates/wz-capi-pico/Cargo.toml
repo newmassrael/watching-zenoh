@@ -99,7 +99,7 @@ wz-conformance-build = { path = "../wz-conformance-build" }
 # The default build is the zenoh-pico preset on the cooperative engine (docs/c-abi-engine-and-memory.md,
 # E1 and P1): every capability of pico's default build, and the wz-own planes the preset turns on,
 # over `os-host`. The tokio engine is built by naming it without the default features
-# (`--no-default-features --features engine-tokio,serial-drive-own-thread,rx-busy-poll,...`,
+# (`--no-default-features --features engine-tokio,...`,
 # `wz_config.py --build-cargo-args tokio` prints the list), until phase P5 takes it out of the C
 # library. `gossip` is off in the preset (decision Q7): it runs only on the tokio engine today.
 default = [
@@ -1363,11 +1363,6 @@ multi-thread = ["wz-capi-core?/multi-thread", "wz-capi-coop?/threads"]
 # refused beside `multi-thread` and beside the tokio engine, which runs threads of its own
 # (`src/lib.rs`). In a Zephyr image it changes nothing: the locks there are the kernel's.
 single-thread = ["wz-host-sync?/one-thread"]
-# The two switches of the tokio engine's drive, which a build of that engine names beside it (the
-# `tokio` option of the engine axis in deploy/wz-config.toml); see wz-capi-core's features of these
-# names. They mean nothing on the cooperative engine and leave with the tokio engine (phase P5).
-serial-drive-own-thread = ["engine-tokio", "wz-capi-core/serial-drive-own-thread"]
-rx-busy-poll = ["engine-tokio", "wz-capi-core/rx-busy-poll"]
 # The `unixpipe/<path>[#file_mask=<mode>]` link, dial and accept: a pair of named FIFOs for each
 # peer, made as zenoh's unixpipe link makes them. zenoh-pico has no such link, so this is a link of
 # wz's past the pico preset, off by default. It selects no engine: the tokio engine's unixpipe
@@ -1544,8 +1539,6 @@ pinning-lock = [
     "gossip",
     "multi-thread",
     "single-thread",
-    "serial-drive-own-thread",
-    "rx-busy-poll",
     "transport-link-unixpipe",
     "transport-link-quic",
     "transport-link-tls",
