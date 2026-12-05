@@ -1528,6 +1528,7 @@ fn client_config() -> CoopConfig {
         usrpwd: None,
         pubkey: None,
         max_links: None,
+        shared_memory: None,
     }
 }
 
@@ -5490,6 +5491,9 @@ mod rsa_identity;
 // The multilink extension a session's links run when it holds more than one link to a peer.
 #[cfg(feature = "transport-multilink")]
 mod multilink_offer;
+// The shared memory a session's links negotiate, and the stamp it leaves on each face's tables.
+#[cfg(feature = "transport-shm")]
+mod shared_memory;
 // Two ends over a stream of the simulated world, each handed to it.
 #[cfg(all(feature = "link-facts", feature = "listen"))]
 mod link_facts;

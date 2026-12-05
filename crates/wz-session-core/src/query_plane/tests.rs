@@ -429,3 +429,113 @@ fn a_querys_row_keeps_the_place_it_came_by() {
     plane.note_stale();
     assert_eq!(plane.stale(), 1, "a dropped answer is counted");
 }
+
+std::thread_local! {
+    /// The takes of a [`CountedLocks`] lock made on this thread, and whether one is held now.
+    static TAKES: core::cell::Cell<(usize, bool)> = const { core::cell::Cell::new((0, false)) };
+}
+
+/// The host's mutex, each take counted on the thread that makes it ([`TAKES`]).
+enum CountedLocks {}
+
+impl LockFamily for CountedLocks {
+    type Lock<T> = std::sync::Mutex<T>;
+
+    unsafe fn init_at<T>(
+        place: core::ptr::NonNull<std::sync::Mutex<T>>,
+        make: impl FnOnce(&mut core::mem::MaybeUninit<T>) -> &mut T,
+    ) {
+        // SAFETY: the caller's contract is `StdLocks::init_at`'s.
+        unsafe { StdLocks::init_at(place, make) }
+    }
+
+    fn with<T, R>(lock: &std::sync::Mutex<T>, f: impl FnOnce(&mut T) -> R) -> R {
+        TAKES.with(|takes| takes.set((takes.get().0 + 1, true)));
+        let answer = StdLocks::with(lock, f);
+        TAKES.with(|takes| takes.set((takes.get().0, false)));
+        answer
+    }
+}
+
+/// How many takes of a [`CountedLocks`] lock this thread made, and whether one is held now.
+fn takes() -> (usize, bool) {
+    TAKES.with(core::cell::Cell::get)
+}
+
+/// [`Linked`] whose plane's holds are taken under [`CountedLocks`].
+enum Counted {}
+
+impl RoundCalls for Counted {
+    type Subscriber = Infallible;
+    type Liveliness = Infallible;
+    type Queryable = Begun;
+    type Watch = core::convert::Infallible;
+    type Get = Infallible;
+    type Tokens = Absent;
+    type Replies = Absent;
+    type Queries = Absent;
+    type Watches = Absent;
+    type Columns = Absent;
+    type Capture = Absent;
+    type Group = Absent;
+    type Locks = StdLocks;
+    type Tally = ();
+    type Form = crate::row_callback::Threads;
+    type TablePolicy = Lent;
+}
+
+impl PlaneCalls for Counted {
+    type LocalAnswers = Absent;
+    type Queues = CountedLocks;
+    type Keeps = NoKeeps;
+}
+
+/// A walk of the Finals a dispatch left unsent sends each once with nothing held and takes the
+/// plane's holds once for each and once more; the one its link still had no room for is noted
+/// and left for the next walk, which sends it alone, and a walk with nothing noted takes no hold.
+/// The CONTROL is that last walk. Turned red by a walk that takes a Final and tells of the one
+/// before it under two holds, or ends under a hold of its own (more takes), by a send made under
+/// a hold, or by a Final left with no note of it (the second walk sends nothing).
+#[test]
+fn a_walk_of_the_unsent_finals_takes_the_holds_once_for_each_and_once_more() {
+    let plane = plane::<Counted>(holds(4));
+    let mut arrivals = plane.arrivals(5, 0);
+    for rid in 1..=3 {
+        assert!(arrivals.arrive(rid));
+        arrivals.owe_final(rid, QosLevel::DEFAULT);
+    }
+    assert!(
+        plane.end_arrivals_unsent(5),
+        "the three Finals are kept unsent"
+    );
+
+    let mut walked = std::vec::Vec::new();
+    let (before, _) = takes();
+    plane.send_unsent(|unsent| {
+        assert!(!takes().1, "a Final is sent with no hold held");
+        walked.push(unsent.rid());
+        unsent.rid() != 2
+    });
+    walked.sort_unstable();
+    assert_eq!(walked, [1, 2, 3], "each Final is sent once");
+    assert_eq!(takes().0 - before, 4, "three Finals, four takes");
+    assert_eq!(
+        plane.with_holds(|holds| holds.len()),
+        1,
+        "the Final its link had no room for stays in its row"
+    );
+
+    let mut again = std::vec::Vec::new();
+    let (before, _) = takes();
+    plane.send_unsent(|unsent| {
+        again.push(unsent.rid());
+        true
+    });
+    assert_eq!(again, [2], "the next walk sends the one left");
+    assert_eq!(takes().0 - before, 2, "one Final, two takes");
+    assert_eq!(plane.with_holds(|holds| holds.len()), 0, "its row goes");
+
+    let (before, _) = takes();
+    plane.send_unsent(|_| panic!("CONTROL: nothing is left to send"));
+    assert_eq!(takes().0, before, "CONTROL: nothing noted, no hold taken");
+}
