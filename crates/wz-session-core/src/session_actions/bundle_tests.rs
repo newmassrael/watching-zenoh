@@ -3230,6 +3230,23 @@ mod lent_control_order {
     }
 }
 
+/// The channel an encoded frame was sent on, read from its header's R flag.
+#[cfg(all(
+    feature = "transport-batching",
+    feature = "transport-tx-lend",
+    feature = "codec-push"
+))]
+fn frame_reliability(bytes: &[u8]) -> crate::reliability::Reliability {
+    let reliable = bytes
+        .first()
+        .is_some_and(|h| h & wz_codecs::wire_const::FLAG_T_FRAME_R != 0);
+    if reliable {
+        crate::reliability::Reliability::Reliable
+    } else {
+        crate::reliability::Reliability::BestEffort
+    }
+}
+
 /// Under `tx-lend-only` a window's messages are written into the frame their conduit holds open
 /// in a lent slot: messages of one reliability share the frame, one of the other reliability sends
 /// it and opens the next, and one the frame has no room left for sends it once and is written whole
@@ -3375,14 +3392,8 @@ mod lent_window {
             3,
             "the two frames of the window, then the one of a put"
         );
-        assert_eq!(
-            crate::frame_encode::frame_wire_reliability(&sent[0]),
-            Reliability::Reliable
-        );
-        assert_eq!(
-            crate::frame_encode::frame_wire_reliability(&sent[1]),
-            Reliability::BestEffort
-        );
+        assert_eq!(super::frame_reliability(&sent[0]), Reliability::Reliable);
+        assert_eq!(super::frame_reliability(&sent[1]), Reliability::BestEffort);
         // A frame is its header byte, its SN (one byte below 128) and its messages.
         assert_eq!(
             sent[0].len() - 2,
@@ -3635,12 +3646,9 @@ mod heap_window {
         assert_eq!(actions.batch_flush(), Ok(()));
         let written = link.written.lock().expect("the writes");
         assert_eq!(written.len(), 2, "the two frames of the window");
+        assert_eq!(super::frame_reliability(&written[0]), Reliability::Reliable);
         assert_eq!(
-            crate::frame_encode::frame_wire_reliability(&written[0]),
-            Reliability::Reliable
-        );
-        assert_eq!(
-            crate::frame_encode::frame_wire_reliability(&written[1]),
+            super::frame_reliability(&written[1]),
             Reliability::BestEffort
         );
         drop(written);
@@ -6457,6 +6465,47 @@ mod group_tx_tests {
         (GroupTx::new(sink, 7, limits), socket)
     }
 
+    /// Under a window each conduit holds a frame of its own: a RealTime message sent after a Data
+    /// one joins no frame of the Data conduit and closes none, and the drain sends the more urgent
+    /// conduit's frame first, each numbered on its own conduit. Turned red by conduits that share
+    /// one frame, a message that sends a less urgent conduit's frame on its way in, or a drain that
+    /// walks the conduits out of their bands' order.
+    #[cfg(all(feature = "transport-qos", feature = "transport-batching"))]
+    #[test]
+    fn a_more_urgent_message_sent_later_leaves_first_from_its_own_conduit() {
+        use crate::inbound::{parse_inbound, InboundFrame};
+
+        let urgent = Outbound {
+            conduit: Conduit {
+                priority: Priority::RealTime,
+                ..PUT.conduit
+            },
+            ..PUT
+        };
+        let (group, socket) = group_of(GroupTxLimits {
+            qos: true,
+            ..limits()
+        });
+        let route = group.route();
+        route.tx.conduits.set_active(true);
+        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
+        assert!(matches!(group.send(urgent, &body), Ok(PushOutcome::Pushed)));
+        assert!(
+            socket.sent().is_empty(),
+            "both wait in their conduits' frames"
+        );
+        route.drain_conduits(&|_| true, true);
+        let frames: Vec<_> = socket
+            .sent()
+            .iter()
+            .map(|datagram| match parse_inbound(datagram) {
+                Ok(InboundFrame::Frame { priority, sn, .. }) => (priority, sn),
+                _ => panic!("a Frame"),
+            })
+            .collect();
+        assert_eq!(frames, [(Priority::RealTime, 7), (Priority::DEFAULT, 7)]);
+    }
+
     /// On a group that runs QoS a message of another priority than the default leaves in a frame
     /// whose `ext_qos` names its band, numbered on that band's conduit, the default conduit
     /// untouched; on a group that does not, the same message is clamped to the one default
@@ -6916,8 +6965,6 @@ mod group_tx_tests {
                     reserved: false,
                 },
                 FrameEmit {
-                    ext_qos: None,
-                    sn: 0,
                     reliable: true,
                     mtu: limits().frame_budget,
                     sn_mask: limits().sn_mask,
@@ -7836,7 +7883,8 @@ mod link_place {
         kind: BatchKind::Frame,
     };
 
-    /// Claim four bytes as `what`, write them, and offer them: what the link was offered.
+    /// Claim four bytes as `what`, write them as the batch's first frame, and offer them: what
+    /// the link was offered.
     fn send_four<'r, 'a>(
         lend: &mut LinkLend,
         wire: &LinkWire<'r, 'a, PlainRuntime>,
@@ -7844,6 +7892,7 @@ mod link_place {
     ) -> PlaceOffer {
         assert!(lend.claim(wire, 4, what), "the claim is granted");
         lend.bytes()[..4].copy_from_slice(&[1, 2, 3, 4]);
+        lend.began();
         assert_eq!(
             lend.written(4),
             [1, 2, 3, 4],
@@ -7861,8 +7910,7 @@ mod link_place {
         let group = group(&link);
         let route = group.route();
         let wire = LinkWire::new(&route);
-        let mut lend = LinkLend::new(0, 1024);
-        assert_eq!(lend.capacity(), 1024);
+        let mut lend = LinkLend::new(0);
         assert_eq!(send_four(&mut lend, &wire, FRAME), PlaceOffer::Sent);
         assert_eq!(link.as_bytes(), [alloc::vec![1, 2, 3, 4]]);
         assert!(link.from_slot().is_empty());
@@ -7892,7 +7940,7 @@ mod link_place {
         let group = group(&link);
         let route = group.route();
         let wire = LinkWire::new(&route);
-        let mut lend = LinkLend::new(0, 1024);
+        let mut lend = LinkLend::new(0);
         assert_eq!(send_four(&mut lend, &wire, FRAME), PlaceOffer::Sent);
         assert_eq!(link.from_slot(), [alloc::vec![1, 2, 3, 4]]);
         assert!(link.as_bytes().is_empty(), "nothing was copied out");
@@ -7916,7 +7964,7 @@ mod link_place {
         let group = group(&link);
         let route = group.route();
         let wire = LinkWire::new(&route);
-        let mut lend = LinkLend::new(0, 1024);
+        let mut lend = LinkLend::new(0);
         assert_eq!(send_four(&mut lend, &wire, FRAME), PlaceOffer::Sent);
         assert_eq!(
             link.aborted.load(Ordering::SeqCst),
@@ -7947,7 +7995,7 @@ mod link_place {
         let group = group(&link);
         let route = group.route();
         let wire = LinkWire::new(&route);
-        let mut lend = LinkLend::new(0, 1024);
+        let mut lend = LinkLend::new(0);
         assert!(lend.claim(&wire, 4, FRAME));
         lend.release(&wire);
         assert_eq!(link.aborted.load(Ordering::SeqCst), 1);
@@ -7970,7 +8018,7 @@ mod link_place {
         let route = group.route();
         {
             let wire = LinkWire::new(&route);
-            let mut lend = LinkLend::new(0, 1024);
+            let mut lend = LinkLend::new(0);
             let room = wire.frame_room(Priority::DEFAULT, true, RoomWait::Block { wait_us: 0 });
             assert_eq!(room.room, LinkRoom::Free);
             assert_eq!(send_four(&mut lend, &wire, FRAME), PlaceOffer::Sent);
@@ -7991,5 +8039,56 @@ mod link_place {
             1,
             "the slot lent with a room no frame took went back with the wire"
         );
+    }
+
+    /// A window's batch open in the slot of a link that leaves the session is taken off it: copied
+    /// into the place's own bytes, the slot given back, counted moved, and handed over as bytes;
+    /// a link that did not lend the batch's slot takes nothing off it. Turned red by a move that
+    /// keeps the slot lent, sends it on the leaving link, or takes a batch off a link that did not
+    /// lend it.
+    #[cfg(all(
+        feature = "transport-tx-lend",
+        feature = "transport-batching",
+        feature = "session-unicast"
+    ))]
+    #[test]
+    fn a_batch_open_in_a_leaving_links_slot_moves_to_the_places_own_bytes() {
+        let other_link = Lender::new(64, false);
+        let other = group(&other_link);
+        let link = Lender::new(64, false);
+        let group = group(&link);
+        let route = group.route();
+        let wire = LinkWire::new(&route);
+        let batch = BatchFor {
+            kind: BatchKind::Batch,
+            ..FRAME
+        };
+        let mut lend = LinkLend::new(0);
+        assert!(lend.claim(&wire, 4, batch), "the claim is granted");
+        lend.bytes()[..4].copy_from_slice(&[1, 2, 3, 4]);
+        lend.began();
+        assert!(
+            lend.move_off(other.route().own, 4, route.tx),
+            "CONTROL: the batch is still the claim's"
+        );
+        assert_eq!(
+            link.aborted.load(Ordering::SeqCst),
+            0,
+            "CONTROL: a link that did not lend the slot takes nothing off it"
+        );
+        assert!(lend.move_off(route.own, 4, route.tx));
+        assert_eq!(
+            link.aborted.load(Ordering::SeqCst),
+            1,
+            "the slot went back with its link"
+        );
+        assert_eq!(lend.written(4), [1, 2, 3, 4], "the batch kept its bytes");
+        assert_eq!(
+            lend.offer(&wire, 4, Priority::DEFAULT, true),
+            PlaceOffer::Sent
+        );
+        assert_eq!(link.as_bytes(), [alloc::vec![1, 2, 3, 4]]);
+        assert!(link.from_slot().is_empty(), "nothing left in a slot");
+        assert_eq!(lend.batch_counts().moved_to_heap, 1);
     }
 }

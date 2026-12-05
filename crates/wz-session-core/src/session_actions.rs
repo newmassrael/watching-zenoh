@@ -397,7 +397,7 @@ use crate::declare::local_token::build_token_reply;
 // R2386 — the SAME claim survived in this file's TWELVE OTHER `any(..)` gates,
 // which R311y350 did not sweep: the send plumbing (`send_wire`, `emit_on_link`,
 // `select_link`, `session_send_available`, `dispatch_network_message_at`,
-// `emit_frame_or_fragments`, `FrameEmit`, the fragment-credit taker and the two
+// the frame-or-chain writer, `FrameEmit`, the fragment-credit taker and the two
 // outbound `Declare` match arms) each listed `declare-final` as a feature that
 // ORIGINATES an outbound message. None of them did after 138f842 — the deletion
 // left the feature naming a send seam it can no longer reach, which is the same
@@ -1064,8 +1064,7 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     facts: R::OwnLock<SessionFacts>,
     /// The largest message this profile can REASSEMBLE, in bytes — the TX
     /// twin of the RX reassembly slot `CAP`. A fragment chain longer than
-    /// this is refused at
-    /// `emit_frame_or_fragments`
+    /// this is refused by the conduit's send place
     /// with [`SendWireError::ExceedsReassemblyCap`] instead of being emitted
     /// into a receiver that will drop it mid-stage.
     ///
@@ -5018,25 +5017,41 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     fn abort_lent_batches(&self) {
         for idx in 0..crate::transport_tx::TX_CONDUITS {
             let priority = crate::transport_tx::TxConduits::<R>::conduit_priority(idx);
+            // A build that sends no network message opens no batch.
+            #[cfg(any(
+                feature = "codec-push",
+                feature = "codec-request",
+                feature = "codec-response",
+                feature = "codec-response-final",
+                feature = "declare-keyexpr",
+                feature = "declare-subscriber",
+                feature = "declare-queryable",
+                feature = "declare-token",
+                feature = "declare-interest",
+                feature = "liveliness-token",
+            ))]
             self.tx.conduits.with_conduit(priority, |batch| {
-                let Some(open) = batch.stage.lent.take() else {
-                    return;
-                };
-                batch.stage.count = 0;
-                self.route().with_batch_holder(idx, open.slot(), |found| {
-                    // A slot no link records went back with the link that lent it.
-                    if let Some(link) = found {
-                        let _ = link
-                            .batch_slots
-                            .get(idx)
-                            .and_then(crate::transport_tx::LentRecord::take);
-                        // A link retired under the session took its slots with it.
-                        if let Some(driver) = link.hold() {
-                            open.abort(&*driver);
-                        }
-                    }
-                });
+                batch.count = 0;
+                // A slot no link records went back with the link that lent it, and a link retired
+                // under the session took its slots with it.
+                let route = self.route();
+                batch
+                    .place
+                    .discard(&crate::transport_tx::LinkWire::new(&route));
             });
+            #[cfg(not(any(
+                feature = "codec-push",
+                feature = "codec-request",
+                feature = "codec-response",
+                feature = "codec-response-final",
+                feature = "declare-keyexpr",
+                feature = "declare-subscriber",
+                feature = "declare-queryable",
+                feature = "declare-token",
+                feature = "declare-interest",
+                feature = "liveliness-token",
+            )))]
+            let _ = priority;
         }
     }
 
@@ -5048,53 +5063,39 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     fn move_lent_batches_off(&self, link: &crate::transport_tx::LinkTx<R>) {
         for idx in 0..crate::transport_tx::TX_CONDUITS {
             let priority = crate::transport_tx::TxConduits::<R>::conduit_priority(idx);
+            // A build that sends no network message opens no batch.
+            #[cfg(any(
+                feature = "codec-push",
+                feature = "codec-request",
+                feature = "codec-response",
+                feature = "codec-response-final",
+                feature = "declare-keyexpr",
+                feature = "declare-subscriber",
+                feature = "declare-queryable",
+                feature = "declare-token",
+                feature = "declare-interest",
+                feature = "liveliness-token",
+            ))]
             self.tx.conduits.with_conduit(priority, |batch| {
-                let open = match batch.stage.lent.take() {
-                    Some(open)
-                        if link
-                            .batch_slots
-                            .get(idx)
-                            .is_some_and(|record| record.holds(open.slot())) =>
-                    {
-                        open
-                    }
-                    // No frame is open in a lent slot, or it is in another link's.
-                    other => {
-                        batch.stage.lent = other;
-                        return;
-                    }
-                };
-                let _ = link
-                    .batch_slots
-                    .get(idx)
-                    .and_then(crate::transport_tx::LentRecord::take);
-                let Some(driver) = link.hold() else {
-                    // The link was retired with its slots, the frame in this one among them.
-                    batch.stage.count = 0;
-                    batch.lend.lost = batch.lend.lost.wrapping_add(1);
-                    return;
-                };
-                // SAFETY: `link` recorded the slot for this conduit until the line above, and
-                // every send or abort of a conduit's lent slot clears the record first, under the
-                // conduit's lock, which is held here.
-                let slot = unsafe { crate::tx_lease::TxLease::pick_up(&*driver, open) };
-                // The frame is copied to the heap stage, and the lease's drop gives the slot back.
-                #[cfg(not(feature = "tx-lend-only"))]
-                {
-                    batch.stage.buf = slot.as_slice().to_vec();
-                    batch.lend.moved_to_heap = batch.lend.moved_to_heap.wrapping_add(1);
-                }
-                // Fixed-memory step S4 -- there is no heap stage to move the
-                // frame to: the frame is given up (the lease's drop gives its
-                // slot back), counted lost and as a refusal.
-                #[cfg(feature = "tx-lend-only")]
-                {
-                    drop(slot);
-                    batch.stage.count = 0;
-                    batch.lend.lost = batch.lend.lost.wrapping_add(1);
-                    let _ = self.tx.refuse(crate::link::LinkDropCause::NoTxSlot);
+                let len = batch.place.batch_len();
+                if !batch.place.lend_mut().move_off(link, len, &self.tx) {
+                    batch.count = 0;
+                    batch.place.lose_batch();
                 }
             });
+            #[cfg(not(any(
+                feature = "codec-push",
+                feature = "codec-request",
+                feature = "codec-response",
+                feature = "codec-response-final",
+                feature = "declare-keyexpr",
+                feature = "declare-subscriber",
+                feature = "declare-queryable",
+                feature = "declare-token",
+                feature = "declare-interest",
+                feature = "liveliness-token",
+            )))]
+            let _ = (priority, link);
         }
     }
 
@@ -5105,9 +5106,38 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// one conduit.
     #[cfg(feature = "transport-batching")]
     pub fn batch_staged_messages(&self, priority: Priority) -> usize {
-        self.tx
-            .conduits
-            .with_conduit(priority, |batch| batch.stage.count)
+        // A build that sends no network message opens no frame.
+        #[cfg(any(
+            feature = "codec-push",
+            feature = "codec-request",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "declare-keyexpr",
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token",
+            feature = "declare-interest",
+            feature = "liveliness-token",
+        ))]
+        {
+            self.tx.conduits.with_conduit(priority, |batch| batch.count)
+        }
+        #[cfg(not(any(
+            feature = "codec-push",
+            feature = "codec-request",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "declare-keyexpr",
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token",
+            feature = "declare-interest",
+            feature = "liveliness-token",
+        )))]
+        {
+            let _ = priority;
+            0
+        }
     }
 
     /// ARCHITECTURE section 9.1 -- where this session's batch frames were
@@ -10785,20 +10815,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 _count.class(),
             );
         }
-        // R311y215 — the ext_qos this Frame/Fragment carries: `Some` ONLY for a
-        // non-DEFAULT priority (zenoh writes `ext_qos` iff `!= DEFAULT`, so a
-        // DEFAULT frame stays byte-identical to a pre-QoS frame). Computed once
-        // and threaded into every framing path (batch open / immediate /
-        // fragment) below. Without `transport-qos` there are no per-priority
-        // conduits and no ext — always `None`.
-        #[cfg(feature = "transport-qos")]
-        let ext_qos: Option<Priority> = if priority != Priority::DEFAULT {
-            Some(priority)
-        } else {
-            None
-        };
-        #[cfg(not(feature = "transport-qos"))]
-        let ext_qos: Option<Priority> = None;
         // F2 — transport-availability gate (pico
         // `_Z_ERR_TRANSPORT_NOT_AVAILABLE` parity): before the link is first
         // established, and inside the RECONNECTING window (link released / reset
@@ -11037,7 +11053,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         } else {
             deadline
         };
-        // Room is asked where a frame opens (`TxRoute::write_n_msg`), and, with a heap and the
+        // Room is asked where a frame opens (`TxRoute::write`), and, with a heap and the
         // held-conduit wait (`tx-held-wait`), while a droppable message waits for its conduit's
         // lock (`TxRoute::push`).
         // A control-plane message (a declaration, an OAM) is a BARRIER between the data staged
@@ -11145,8 +11161,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 reserved,
             },
             crate::transport_tx::FrameEmit {
-                ext_qos,
-                sn: 0,
                 reliable,
                 mtu,
                 sn_mask,

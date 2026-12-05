@@ -3050,7 +3050,6 @@ pub mod multicast_tx;
 // link's conduit's. Its writes of a network message are gated inside by the messages it sends.
 #[cfg(all(
     any(feature = "session-multicast", feature = "session-unicast"),
-    feature = "codec-frame",
     feature = "storage-profile"
 ))]
 pub mod send_place;
