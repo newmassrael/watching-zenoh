@@ -592,6 +592,9 @@ struct Reach {
     /// whether a text names the dispatch script as a script it runs, not only one it reads
     runs_runci: bool,
     reads_graph: bool,
+    /// What a python text reads of the environment that a program's key does not hold: a lane
+    /// does not read it (its env is its unit's), a program's run is keyed by none of it.
+    environ: Vec<String>,
     /// The modes each script has been read in, keyed by the path and whether it is read as the
     /// planner's code, which names no input: a module the planner and a lane's script both
     /// import is read for each.
@@ -611,7 +614,7 @@ fn record_builds(got: Vec<(String, String)>, builds: &mut IndexMap<String, BTree
 fn program_environ() -> Env {
     let mut vars: Vec<(String, String)> = std::env::vars_os()
         .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
-        .filter(|(k, _)| k.starts_with("WZ_") || k.starts_with("CARGO") || k.starts_with("RUST"))
+        .filter(|(k, _)| pyrefs::keyed_variable(k))
         .collect();
     vars.sort();
     vars.into_iter().collect()
@@ -627,6 +630,8 @@ pub struct Digester {
     refs: HashMap<(String, Option<Vec<String>>, Option<Vec<String>>), Option<Rc<PyRefs>>>,
     options: HashMap<String, Option<PyOptions>>,
     scans: lane_graph::Scans,
+    /// `UNKEYED`: why each program `program_record` gave no key has none, by (path, argv, cwd).
+    pub unkeyed: HashMap<(String, Vec<String>, String), String>,
 }
 
 impl Digester {
@@ -640,6 +645,7 @@ impl Digester {
             refs: HashMap::new(),
             options: HashMap::new(),
             scans: HashMap::new(),
+            unkeyed: HashMap::new(),
         }
     }
 
@@ -1153,6 +1159,8 @@ impl Digester {
                             r.unresolved
                                 .push(format!("{where_} runs another lane of run-ci.sh"));
                         }
+                        r.environ
+                            .extend(refs.environ.iter().map(|read| format!("{where_} {read}")));
                     }
                 }
             } else if kind == "shell" {
@@ -1289,11 +1297,15 @@ impl Digester {
         let ctx = self.context(rev, None)?;
         let b = ctx.base.clone();
         let tree = &b.tree;
+        let refused = (path.to_string(), argv.to_vec(), cwd.to_string());
         if !tree.entries().contains_key(path) {
+            self.unkeyed.insert(refused, "it is not in the tree".into());
             return Ok(None);
         }
         let data = tree.read(path)?.unwrap_or_default();
         if !(path.ends_with(".py") || data.starts_with(b"#!/usr/bin/env python")) {
+            self.unkeyed
+                .insert(refused, "it is no python program".into());
             return Ok(None);
         }
         let text = py::decode_replace(&data);
@@ -1311,7 +1323,41 @@ impl Digester {
             None,
         );
         self.walk(&b, vec![seed], &mut r)?;
-        if !r.unresolved.is_empty() || !r.builds.is_empty() || r.runs_runci {
+        if !r.unresolved.is_empty() || !r.builds.is_empty() || r.runs_runci || !r.environ.is_empty()
+        {
+            let first_of = |all: &[String]| {
+                all.first().map(|first| match all.len() {
+                    1 => first.clone(),
+                    n => format!("{first} (and {} more)", n - 1),
+                })
+            };
+            let built: Vec<String> = r
+                .builds
+                .values()
+                .flatten()
+                .cloned()
+                .collect::<BTreeSet<String>>()
+                .into_iter()
+                .collect();
+            let builds = (!built.is_empty()).then(|| {
+                let more = if built.len() > 3 {
+                    format!(" and {} more", built.len() - 3)
+                } else {
+                    String::new()
+                };
+                format!("it builds {}{more}", built[..built.len().min(3)].join(", "))
+            });
+            let why: Vec<String> = [
+                first_of(&r.unresolved),
+                builds,
+                r.runs_runci
+                    .then(|| "it runs a lane of the dispatch script".to_string()),
+                first_of(&r.environ),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            self.unkeyed.insert(refused, why.join("; "));
             return Ok(None);
         }
         let mut files = r.files.clone();
@@ -2172,7 +2218,7 @@ pub fn check(root: &Path) -> Result<i32, Error> {
         failed += 1;
     }
     failed += guard_selection(&mut d, &ctx, GUARD_TESTS, GUARD_UNMOVED, &Tables::default())?;
-    failed += guard_programs(&mut d, &ctx, GUARD_PROGRAMS, GUARD_SOURCE, Some(&fixed))?;
+    failed += guard_programs(&mut d, &ctx, GUARD_RUNS, GUARD_SOURCE, Some(&fixed))?;
     if failed > 0 {
         return Ok(1);
     }
@@ -2251,17 +2297,56 @@ pub fn guard_selection(
 }
 
 /// The programs a plan runs for a value a lane captures whose output `check` holds kept across a
-/// change to a crate's source (`guard_programs`): each asks cargo about the graph alone.
+/// change to a crate's source (`guard_programs`), each a path and the words it is given: each
+/// reads the tree's declarations, or asks cargo about the graph, alone.
 pub const GUARD_PROGRAMS: &[&str] = &["scripts/lib/nostd_workspace_members.py"];
+/// The runs `check` holds keyed, each reading what it reads of the tree (the platform
+/// declaration, which reads crate sources): a plan reads each back while that stands.
+pub const GUARD_KEYED: &[&str] = &[
+    "scripts/lib/wz_package.py --required-platforms",
+    "scripts/lib/wz_package.py --lane-plan linux-x86_64-glibc",
+];
+/// The runs `check` holds keyless: what each prints is the machine's (its environment), which no
+/// key of the tree holds.
+pub const GUARD_UNKEYED: &[&str] = &["scripts/lib/wz_package.py --ready"];
 pub const GUARD_SOURCE: &str = "crates/wz-session-core/src/lib.rs";
 
-/// `_guard_programs`: keys a run of each of `programs` at ctx's commit and at that commit with
-/// a line added to `source`; the number of findings: a program with no key, or one the line
-/// moves.
+/// The runs a program guard holds: `kept` keyed and kept across a line added to the source,
+/// `keyed` keyed, `unkeyed` keyless for what it reads of the environment.
+#[derive(Clone, Copy)]
+pub struct GuardRuns<'a> {
+    pub kept: &'a [&'a str],
+    pub keyed: &'a [&'a str],
+    pub unkeyed: &'a [&'a str],
+}
+
+/// The runs `check` holds.
+pub const GUARD_RUNS: GuardRuns<'static> = GuardRuns {
+    kept: GUARD_PROGRAMS,
+    keyed: GUARD_KEYED,
+    unkeyed: GUARD_UNKEYED,
+};
+
+/// A command of a guard as the argv it runs: `python3`, the path and its words.
+fn guard_argv(command: &str) -> (String, Vec<String>) {
+    let words: Vec<&str> = command.split_whitespace().collect();
+    let path = words.first().copied().unwrap_or("").to_string();
+    let argv = std::iter::once("python3")
+        .chain(words.iter().copied())
+        .map(str::to_string)
+        .collect();
+    (path, argv)
+}
+
+/// `_guard_programs`: keys a run of each of `runs.kept` (a path and the words it is given) at
+/// ctx's commit and at that commit with a line added to `source`, and each of `runs.keyed` and
+/// `runs.unkeyed` at ctx's commit; the number of findings: a run of `kept` with no key or one
+/// the line moves, one of `keyed` with no key, one of `unkeyed` with a key or with none for
+/// another reason than what it reads of the environment.
 pub fn guard_programs(
     d: &mut Digester,
     ctx: &Ctx,
-    programs: &[&str],
+    runs: GuardRuns,
     source: &str,
     reader: Option<EnvReader>,
 ) -> Result<usize, Error> {
@@ -2275,20 +2360,26 @@ pub fn guard_programs(
         Err(err) => return Err(err),
     };
     let mut findings = 0;
-    for path in programs {
-        let argv = vec!["python3".to_string(), path.to_string()];
+    for command in runs.kept {
+        let (path, argv) = guard_argv(command);
         let mut recs: Vec<Option<J>> = Vec::new();
-        let mut why = "this reader cannot say all it reads".to_string();
+        let mut failed: Option<String> = None;
         for rev in [&commit, &changed] {
-            match d.program_record(rev, path, &argv, "", &[], reader) {
+            match d.program_record(rev, &path, &argv, "", &[], reader) {
                 Ok(rec) => recs.push(rec),
                 Err(Error::Digest(err) | Error::Graph(err) | Error::Git(err)) => {
-                    why = err;
+                    failed = Some(err);
                     recs.push(None);
                 }
                 Err(err) => return Err(err),
             }
         }
+        let why = failed.unwrap_or_else(|| {
+            d.unkeyed
+                .get(&(path.clone(), argv.clone(), String::new()))
+                .cloned()
+                .unwrap_or_else(|| "this reader cannot say all it reads".to_string())
+        });
         match (&recs[0], &recs[1]) {
             (Some(before), Some(after)) if before != after => {
                 let rows = |rec: &J| -> BTreeSet<String> {
@@ -2315,19 +2406,64 @@ pub fn guard_programs(
                     names.join(", ")
                 };
                 eprintln!(
-                    "lane_digest: FAIL -- a line added to {source} moves the key of {path}, which \
-                     reads the graph alone: a plan runs it again for every change (files that \
-                     differ: {shown})"
+                    "lane_digest: FAIL -- a line added to {source} moves the key of {command}, \
+                     which reads the graph alone: a plan runs it again for every change (files \
+                     that differ: {shown})"
                 );
                 findings += 1;
             }
             (Some(_), Some(_)) => {}
             _ => {
                 eprintln!(
-                    "lane_digest: FAIL -- {path} has no key ({why}): a plan runs it every time"
+                    "lane_digest: FAIL -- {command} has no key ({why}): a plan runs it every time"
                 );
                 findings += 1;
             }
+        }
+    }
+    for (command, keyed) in runs
+        .keyed
+        .iter()
+        .map(|c| (c, true))
+        .chain(runs.unkeyed.iter().map(|c| (c, false)))
+    {
+        let (path, argv) = guard_argv(command);
+        let (rec, why) = match d.program_record(&commit, &path, &argv, "", &[], reader) {
+            Ok(rec) => {
+                let why = d
+                    .unkeyed
+                    .get(&(path.clone(), argv.clone(), String::new()))
+                    .cloned()
+                    .unwrap_or_default();
+                (rec, why)
+            }
+            Err(Error::Digest(err) | Error::Graph(err) | Error::Git(err)) => (None, err),
+            Err(err) => return Err(err),
+        };
+        let said = if why.is_empty() {
+            "none said"
+        } else {
+            why.as_str()
+        };
+        if keyed {
+            if rec.is_none() {
+                eprintln!(
+                    "lane_digest: FAIL -- {command} has no key ({said}): a plan runs it every time"
+                );
+                findings += 1;
+            }
+        } else if rec.is_some() {
+            eprintln!(
+                "lane_digest: FAIL -- {command} has a key, and what it prints is this machine's: \
+                 a plan would read back another machine's answer"
+            );
+            findings += 1;
+        } else if !why.contains("environment") {
+            eprintln!(
+                "lane_digest: FAIL -- {command} has no key for another reason than the machine it \
+                 reads ({said})"
+            );
+            findings += 1;
         }
     }
     Ok(findings)

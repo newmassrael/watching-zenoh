@@ -1617,6 +1617,10 @@ fn digest_a_program_is_keyed_by_what_it_reads() {
     let mut files = fixture();
     files.push(("scripts/lib/q.py".into(), prog.into()));
     files.push(("scripts/lib/d.py".into(), in_dir.into()));
+    files.push((
+        "scripts/lib/e.py".into(),
+        "import os\n\nprint(os.environ.get(\"CC\", \"\"))\n".into(),
+    ));
     let fx = Fixture::new();
     let first_files: Vec<(&str, Option<&str>)> = files
         .iter()
@@ -1626,9 +1630,18 @@ fn digest_a_program_is_keyed_by_what_it_reads() {
     let base = fx.commit(&first_files, &links);
     let mut dg = Digester::new(fx.root());
     let ctx = dg.context(&base, None).expect("a context");
-    let guarded = |dg: &mut Digester, programs: &[&str]| {
-        guard_programs(dg, &ctx, programs, "crates/core/src/inner.rs", Some(reader))
-            .expect("a guard")
+    let guard = |dg: &mut Digester, runs: GuardRuns| {
+        guard_programs(dg, &ctx, runs, "crates/core/src/inner.rs", Some(reader)).expect("a guard")
+    };
+    let guarded = |dg: &mut Digester, kept: &[&str]| {
+        guard(
+            dg,
+            GuardRuns {
+                kept,
+                keyed: &[],
+                unkeyed: &[],
+            },
+        )
     };
     // Red if the guard passes a program a source line moves (one that names the directory the
     // sources are in) or one with no key, or fails one that reads the graph alone.
@@ -1642,6 +1655,46 @@ fn digest_a_program_is_keyed_by_what_it_reads() {
     .map(|programs| guarded(&mut dg, programs))
     .collect();
     assert_eq!(found, vec![0, 1, 1, 1]);
+    let runs = [
+        "scripts/lib/e.py",
+        "scripts/lib/q.py",
+        "scripts/lib/build.py",
+    ];
+    let unguarded: Vec<usize> = runs
+        .iter()
+        .map(|run| {
+            guard(
+                &mut dg,
+                GuardRuns {
+                    kept: &[],
+                    keyed: &[],
+                    unkeyed: &[*run],
+                },
+            )
+        })
+        .collect();
+    // Red if the guard passes a run it holds keyless that has a key, or that has none for
+    // another reason than the environment it reads, or fails one that reads the environment.
+    assert_eq!(unguarded, vec![0, 1, 1]);
+    let keyed: Vec<usize> = [
+        "scripts/lib/d.py",
+        "scripts/lib/e.py",
+        "scripts/lib/build.py",
+    ]
+    .iter()
+    .map(|run| {
+        guard(
+            &mut dg,
+            GuardRuns {
+                kept: &[],
+                keyed: &[*run],
+                unkeyed: &[],
+            },
+        )
+    })
+    .collect();
+    // Red if the guard finds a keyed run that reads a source, or passes one with no key.
+    assert_eq!(keyed, vec![0, 1, 1]);
     let run: Vec<String> = vec!["python3".into(), "scripts/lib/q.py".into()];
     let pd =
         |dg: &mut Digester, rev: &str, path: &str, argv: &[String], cwd: &str, env: &[String]| {
