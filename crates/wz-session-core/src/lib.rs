@@ -2032,6 +2032,12 @@ pub mod ext_view;
 #[cfg(feature = "session-extauth")]
 pub mod auth_dispatch;
 
+// The usrpwd dictionary's text read into the table a responder looks a user up in: the parse
+// alone, without the method's hashing, so a reader of a node's document refuses a bad one
+// without linking the method (`wz-auth` re-exports it).
+#[cfg(feature = "session-extauth")]
+pub mod usrpwd_dictionary;
+
 // SSOT for the Z_EXT_MULTILINK establishment ext (`transport-multilink`) — the
 // wz mirror of zenoh `establishment/ext/multilink.rs`. The 0x4 ext is UN-wrapped
 // (NOT muxed through `auth_dispatch`): the single-method

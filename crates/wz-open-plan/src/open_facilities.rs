@@ -11,24 +11,21 @@
 //! `connect/exit_on_failure`, a client with no endpoint to dial has only its scouting, and the
 //! certificate and credential files the plan read are files the open cannot go on without.
 
-use wz_runtime_tokio::facilities::{device_requires, OpenFacts, Scouting};
-pub use wz_runtime_tokio::facilities::{DeviceRequires, FACILITIES};
-#[cfg(feature = "scout")]
-use wz_runtime_tokio::session_glue::WhatAmI;
+use wz_session_core::facilities::{device_requires, OpenFacts, Scouting};
+pub use wz_session_core::facilities::{DeviceRequires, FACILITIES};
+use wz_session_core::WhatAmI;
 
 use crate::open_plan::OpenPlan;
 
 impl OpenPlan {
     /// What a run of this plan asks of the operating system. See the module documentation.
     pub fn device_requires(&self) -> DeviceRequires {
-        #[cfg(feature = "scout")]
+        // A plan of an engine without scouting holds none.
         let scouting = match self.scouting.as_ref().is_some_and(|plan| plan.scouts()) {
             false => Scouting::Off,
             true if self.role == WhatAmI::Client && self.connect.is_empty() => Scouting::OnlyWay,
             true => Scouting::Beside,
         };
-        #[cfg(not(feature = "scout"))]
-        let scouting = Scouting::Off;
         device_requires(&OpenFacts {
             connect: &self.connect,
             dial_must_succeed: self.dial.policy.exit_on_failure,
@@ -49,8 +46,14 @@ impl OpenPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::open_plan::{OpenPlan, StatedEndpoints};
-    use wz_runtime_tokio::session_glue::WhatAmI;
+    use crate::open_plan::{EngineBuild, EngineCarries, OpenPlan, StatedEndpoints};
+
+    /// An engine that carries everything, so that each plan is read as the fullest build reads it.
+    enum Everything {}
+
+    impl EngineBuild for Everything {
+        const CARRIES: EngineCarries = EngineCarries::EVERYTHING;
+    }
 
     fn plan(role: WhatAmI, connect: &[&str], listen: &[&str], document: &str) -> OpenPlan {
         let stated = StatedEndpoints {
@@ -59,11 +62,11 @@ mod tests {
         };
         let mode = role.to_str();
         let document = format!("{{ mode: \"{mode}\", {document} }}");
-        match OpenPlan::resolve(
+        match OpenPlan::resolve::<Everything>(
             role,
             stated,
             Some(&document),
-            wz_runtime_tokio::policy::Original::ZenohC,
+            wz_session_core::policy::Original::ZenohC,
         ) {
             Ok(plan) => plan,
             Err(refusal) => panic!("the plan was refused: {refusal:?}"),
@@ -152,12 +155,10 @@ mod tests {
             "scouting: { multicast: { enabled: true } }",
         )
         .device_requires();
-        if cfg!(feature = "scout") {
-            assert!(
-                got.requires.contains(&"multicast") && got.requires.contains(&"sockets-udp"),
-                "{got:?}"
-            );
-        }
+        assert!(
+            got.requires.contains(&"multicast") && got.requires.contains(&"sockets-udp"),
+            "{got:?}"
+        );
     }
 
     #[test]

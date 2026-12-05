@@ -309,7 +309,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-core/src/live_gets.rs` | S7 | |
 | `crates/wz-capi-core/src/node_auth.rs` | S7 | |
 | `crates/wz-capi-core/src/node_policy.rs` | S7 | |
-| `crates/wz-capi-core/src/open_facilities.rs` | S7 | |
 | `crates/wz-capi-core/src/open_plan.rs` | S7 | |
 | `crates/wz-capi-core/src/pending_gets.rs` | S7 | |
 | `crates/wz-capi-core/src/scouting.rs` | S7 | |
@@ -568,16 +567,28 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-oa-tc6/src/proto.rs` | S9 | |
 | `crates/wz-oa-tc6/src/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-open-plan/src/accept_bounds.rs` | S10 | |
+| `crates/wz-open-plan/src/auth_statement.rs` | S5 | |
 | `crates/wz-open-plan/src/configured_zid.rs` | S7 | |
 | `crates/wz-open-plan/src/declaration_aggregation.rs` | S4 | |
 | `crates/wz-open-plan/src/gossip_policy.rs` | S4 | |
+| `crates/wz-open-plan/src/interceptor_rules/downsampling.rs` | S4 | |
+| `crates/wz-open-plan/src/interceptor_rules/low_pass.rs` | S4 | |
+| `crates/wz-open-plan/src/interceptor_rules/mod.rs` | S4 | |
+| `crates/wz-open-plan/src/interceptor_rules/qos_overwrite.rs` | S4 | |
 | `crates/wz-open-plan/src/lib.rs` | S5 | |
 | `crates/wz-open-plan/src/node_defaults.rs` | S5 | |
+| `crates/wz-open-plan/src/node_role.rs` | S7 | |
+| `crates/wz-open-plan/src/open_facilities.rs` | S7 | |
+| `crates/wz-open-plan/src/open_plan.rs` | S7 | |
 | `crates/wz-open-plan/src/plugin_search_dirs.rs` | S5 | |
+| `crates/wz-open-plan/src/policy_statement.rs` | S4 | |
+| `crates/wz-open-plan/src/pubkey_identity.rs` | S5 | |
 | `crates/wz-open-plan/src/pubkey_pem.rs` | S5 | |
 | `crates/wz-open-plan/src/scouting_plan.rs` | S7 | |
+| `crates/wz-open-plan/src/secret_text.rs` | S5 | |
 | `crates/wz-open-plan/src/session_defaults.rs` | S7 | |
 | `crates/wz-open-plan/src/startup_phase.rs` | S4 | |
+| `crates/wz-open-plan/src/usrpwd_file.rs` | S5 | |
 | `crates/wz-open-plan/src/zenoh_config.rs` | S5 | |
 | `crates/wz-open-plan/src/zenoh_config_finding.rs` | S5 | |
 | `crates/wz-packet-socket/src/lib.rs` | S9 | |
@@ -1245,6 +1256,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/unicast_rx.rs` | S1 | |
 | `crates/wz-session-core/src/unicast_transport.rs` | S1 | |
 | `crates/wz-session-core/src/unit_ext.rs` | S1 | |
+| `crates/wz-session-core/src/usrpwd_dictionary.rs` | S6 | |
 | `crates/wz-session-core/src/vle.rs` | S3 | |
 | `crates/wz-session-core/src/wire.rs` | S1 | |
 | `crates/wz-session-core/src/wire_bincode.rs` | S1 | |

@@ -36,12 +36,42 @@ crate-type = ["rlib"]
 zenoh-config = ["dep:wz-routing-graph"]
 # The features below gate the reader's handling of the keys a capability owns. Each is forwarded
 # by the tokio runtime's feature of the same name, and turns on what that feature turns on in the
-# session core, so the reader is built against the same core in either crate.
+# session core, so the reader is built against the same core in either crate. The four interceptor
+# capabilities (`access-acl`, `access-downsampling`, `access-quota`, `access-qos-overwrite`) also
+# gate their rule types (`interceptor_rules`) and their part of `policy_statement`.
 access-acl = ["transport-unicast", "dep:wz-access-control", "wz-session-core/reply-egress-gate"]
 access-downsampling = []
-access-extauth-pubkey = []
-access-qos-overwrite = ["wz-session-core/query-value"]
+# The usrpwd dictionary file the document names, read by the session core's parse
+# (`usrpwd_file`, and the dictionary of `auth_statement`).
+access-extauth-usrpwd = ["wz-session-core/session-extauth"]
+# The RSA identity the document names, checked as the `rsa` crate checks a key it decodes
+# (`pubkey_identity`): the PKCS#1 encoding and the integer arithmetic, no cryptography.
+access-extauth-pubkey = [
+    "dep:pkcs1",
+    "dep:pkcs8",
+    "dep:num-bigint-dig",
+    "dep:num-integer",
+    "dep:num-traits",
+    "dep:zeroize",
+]
+# A QoS overwrite rule narrows by the zids of the peers it governs.
+access-qos-overwrite = ["dep:wz-routing-graph", "wz-session-core/query-value"]
 access-quota = ["wz-session-core/attachment-bytes", "wz-session-core/query-value"]
+# What a document means for an open (`open_plan`, `open_facilities`): the reading and the refusals
+# every engine's open runs, read for what the opening engine states it carries. The plan holds the
+# groups an open joins in the port's form and the TLS material in the platform's, reads the
+# certificate files the document names, checks a namespace as the prefix decorator reads it, and
+# holds the process to the limits of its machines.
+open-plan = [
+    "zenoh-config",
+    "session-defaults",
+    "transport-unicast",
+    "wz-session-core/process-runtime",
+    "dep:wz-capi-port",
+    "dep:wz-platform",
+    "dep:wz-tls-pem",
+    "wz-session-core/keyexpr-prefix",
+]
 adminspace-config-hotreload = []
 adminspace-core = []
 keyexpr-includes = ["wz-session-core/keyexpr-includes"]
@@ -75,14 +105,34 @@ wz-codecs = { path = "../wz-codecs", default-features = false, features = ["allo
 wz-session-core = { path = "../wz-session-core", features = ["alloc"] }
 # The per-role timestamping switch the document states.
 wz-node-time = { path = "../wz-node-time" }
-# The link weights and the autoconnect strategies of the document (`zenoh-config`).
+# The link weights and the autoconnect strategies of the document (`zenoh-config`), and the zids
+# a QoS overwrite rule narrows by (`access-qos-overwrite`).
 wz-routing-graph = { path = "../wz-routing-graph", optional = true }
 # The access-control rules the document compiles to (`access-acl`).
 wz-access-control = { path = "../wz-access-control", optional = true }
+# The multicast groups an open joins, as every engine reads them (`open-plan`).
+wz-capi-port = { path = "../wz-capi-port", optional = true }
+# The TLS material an open carries (`open-plan`).
+wz-platform = { path = "../wz-platform", optional = true }
+# The certificate files a document names, read as PEM (`open-plan`).
+wz-tls-pem = { path = "../wz-tls-pem", optional = true }
+# The PKCS#1 decoding of the RSA identity, the one `rsa` 0.9 decodes with (`access-extauth-pubkey`).
+pkcs1 = { version = "0.7", default-features = false, features = ["pem", "std", "pkcs8"], optional = true }
+pkcs8 = { version = "0.10", default-features = false, optional = true }
+# The arithmetic `rsa` 0.9 checks a decoded key with, on its own big integers
+# (`access-extauth-pubkey`).
+num-bigint-dig = { version = "0.8", default-features = false, features = ["zeroize"], optional = true }
+num-integer = { version = "0.1", default-features = false, optional = true }
+num-traits = { version = "0.2", default-features = false, optional = true }
+# The private key's integers and DER are wiped when dropped (`access-extauth-pubkey`).
+zeroize = { version = "1", optional = true }
 
 [dev-dependencies]
 # The plugin search directories are read off real directories.
 tempfile = "3"
+# `pubkey_identity`'s verdicts are pinned against the crate whose checks it transcribes.
+rsa = "0.9"
+rand = "0.8"
 
 [lints]
 workspace = true
