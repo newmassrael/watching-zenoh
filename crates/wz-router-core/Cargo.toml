@@ -7,7 +7,8 @@
 # engine calls them; none of them reads a socket, runs a task or reads a clock.
 # docs/design/tokio-engine-exit.md, step T1 (b) and decision 2: the tables leave the tokio engine's
 # crate, so the cooperative engine can hold the router role over the same tables. No `std`, with
-# an allocator under `routing-peer` and no dependency without it: the face ids alone.
+# an allocator under `routing-peer` and no dependency without it: the face ids alone. Step T1 (c):
+# the interceptors a router runs at its faces' boundary, which read the time from their caller.
 
 [package]
 name = "wz-router-core"
@@ -18,7 +19,7 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 readme.workspace = true
-description = "The router's tables, sans-I/O: the declaration and interest stores, their indexes and the return tables of routed queries and interests."
+description = "The router's tables and interceptors, sans-I/O: the declaration and interest stores, their indexes, the return tables of routed queries and interests, and the interceptor chain."
 publish = false
 
 [lib]
@@ -76,9 +77,69 @@ session-extshm = ["transport-shm", "wz-session-core?/session-extshm"]
 session-close-ingress = ["wz-session-core?/session-close-ingress"]
 # A face as an admin `sessions[]` row, which the admin space writes.
 adminspace-core = ["dep:wz-admin", "wz-admin/adminspace-core", "wz-admin/session-unicast"]
+# The rules the interceptors enforce, as values (`interceptor_rules`): the direction a rule
+# applies in, and each kind's rule with that kind's `access-*` feature. The reader of a node's
+# document takes this alone and compiles the document into it.
+interceptor-rules = ["dep:wz-session-core", "wz-session-core/alloc"]
+# The interceptor chain (`interceptor`): the trait an enforcer implements, the chain a message
+# passes only when every enforcer admits it, the context a face answers it through and the
+# configuration the chain is built from, over the rules above. A face's aliases are resolved in a
+# map with the default hasher, as the session core keeps them. Each enforcer comes with its own
+# feature below, as the tokio engine names it.
+interceptors = [
+    "interceptor-rules",
+    "dep:wz-routing-graph",
+    "dep:wz-codecs",
+    "wz-codecs/alloc",
+    "dep:hashbrown",
+    "hashbrown/default-hasher",
+]
+# The access-control enforcer, over the policy engine; it reads the bodies of every kind it governs.
+access-acl = [
+    "interceptors",
+    "dep:wz-access-control",
+    "wz-session-core/codec-push",
+    "wz-session-core/codec-request",
+    "wz-session-core/codec-declare",
+    "wz-session-core/codec-response",
+    "wz-session-core/reply-egress-gate",
+]
+# A multicast group held to the same chain, through the group's own context.
+access-acl-multicast = ["access-acl"]
+# The rate limiter, per rule, on the caller's clock.
+access-downsampling = [
+    "interceptors",
+    "wz-session-core/codec-push",
+    "wz-session-core/codec-request",
+    "wz-session-core/codec-declare",
+    "wz-session-core/codec-response",
+]
+# The size cap, which reads a message's payload and attachment.
+access-quota = [
+    "interceptors",
+    "wz-session-core/codec-push",
+    "wz-session-core/codec-request",
+    "wz-session-core/codec-declare",
+    "wz-session-core/codec-response",
+    "wz-session-core/attachment-bytes",
+    "wz-session-core/query-value",
+]
+# The QoS overwrite, which writes the QoS extension of a message about to be sent.
+access-qos-overwrite = [
+    "interceptors",
+    "dep:sce-forge-runtime",
+    "wz-session-core/codec-push",
+    "wz-session-core/codec-request",
+    "wz-session-core/codec-declare",
+    "wz-session-core/codec-response",
+    "wz-session-core/query-value",
+]
+# The end-marker of a query, which the access-control enforcer's tests send.
+codec-response-final = ["wz-session-core?/codec-response-final"]
 
 [dependencies]
-# The node roles and the sets of them a policy names (`gossip`).
+# The node roles and the sets of them a policy names (`gossip`), and the wire expression a
+# declaration names (`interceptors`).
 wz-codecs = { path = "../wz-codecs", default-features = false, optional = true }
 # Why a topology list was not sent (`gossip`), and a message of unknown source at a region
 # boundary (`routing-regions`).
@@ -97,6 +158,10 @@ siphasher = { version = "1", default-features = false, optional = true }
 # defaults: each feature above names what it reads of the session core, so an engine that takes
 # the gossip alone keeps the session core's features its own.
 wz-session-core = { path = "../wz-session-core", default-features = false, optional = true }
+# The access-control policy engine the enforcer asks (`access-acl`).
+wz-access-control = { path = "../wz-access-control", optional = true }
+# The refusal of a QoS extension that cannot be written (`access-qos-overwrite`).
+sce-forge-runtime = { path = "../../vendor/sce/backends/rust/forge-runtime", default-features = false, optional = true }
 
 [lints]
 workspace = true
