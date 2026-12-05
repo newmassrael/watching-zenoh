@@ -2617,13 +2617,14 @@ mod tests {
         }
     }
 
-    /// A publisher's and a querier's matching on this engine is read off the write filter each
-    /// asks the peers by, as zenoh-pico's is a callback of its entity's filter: false while the
-    /// client declares nothing of the key, true by the status and by the listener once the
-    /// client's subscriber (queryable) arrives, and false again once it goes. Turned red by a
-    /// matching asked of this engine by its key alone, which it does not answer.
+    /// A publisher's and a querier's matching on this engine follows what the client declares, as
+    /// zenoh's status reads it: false while the client declares nothing of the key, true by the
+    /// status and by the listener once the client's subscriber (queryable) arrives, and false again
+    /// once it goes; a publisher to the peers alone reads it off the write filter it asks them by,
+    /// one to both off the engine's answer by key. Turned red by a matching asked of this engine
+    /// by key that it does not answer, or a filter's answer that does not follow the peers.
     #[test]
-    fn a_publishers_and_a_queriers_matching_is_read_off_their_write_filters() {
+    fn a_publishers_and_a_queriers_matching_follows_the_peers_declarations() {
         use crate::abi::{
             z_moved_publisher_t, z_moved_session_t, z_moved_subscriber_t, z_owned_publisher_t,
             z_view_keyexpr_t,
@@ -2670,19 +2671,33 @@ mod tests {
                 ),
                 Z_OK
             );
-            let publisher_matches = || {
+            let mut options: crate::publisher::z_publisher_options_t = std::mem::zeroed();
+            crate::publisher::z_publisher_options_default(&mut options);
+            options.allowed_destination = crate::publisher::ZC_LOCALITY_REMOTE;
+            let mut to_peers: z_owned_publisher_t = std::mem::zeroed();
+            assert_eq!(
+                crate::publisher::z_declare_publisher(
+                    z_session_loan(&peer),
+                    &mut to_peers,
+                    ke,
+                    &mut options
+                ),
+                Z_OK
+            );
+            let matches = |publisher: &z_owned_publisher_t| {
                 let mut status = z_matching_status_t { matching: false };
                 assert_eq!(
                     z_publisher_get_matching_status(
-                        crate::publisher::z_publisher_loan(&publisher),
+                        crate::publisher::z_publisher_loan(publisher),
                         &mut status
                     ),
                     Z_OK
                 );
                 status.matching
             };
+            let publisher_matches = || matches(&publisher) && matches(&to_peers);
             assert!(
-                !publisher_matches(),
+                !matches(&publisher) && !matches(&to_peers),
                 "nothing matches before the client subscribes"
             );
             let mut on_match: z_owned_closure_matching_status_t = std::mem::zeroed();
@@ -2722,8 +2737,8 @@ mod tests {
                 Z_OK
             );
             assert!(
-                settle_until(|| !publisher_matches()),
-                "the publisher matches nothing once the subscriber goes"
+                settle_until(|| !matches(&publisher) && !matches(&to_peers)),
+                "the publishers match nothing once the subscriber goes"
             );
             assert_eq!(
                 z_undeclare_matching_listener(
@@ -2732,12 +2747,14 @@ mod tests {
                 ),
                 Z_OK
             );
-            assert_eq!(
-                crate::publisher::z_undeclare_publisher(
-                    (&mut publisher as *mut z_owned_publisher_t).cast::<z_moved_publisher_t>()
-                ),
-                Z_OK
-            );
+            for publisher in [&mut publisher, &mut to_peers] {
+                assert_eq!(
+                    crate::publisher::z_undeclare_publisher(
+                        (publisher as *mut z_owned_publisher_t).cast::<z_moved_publisher_t>()
+                    ),
+                    Z_OK
+                );
+            }
 
             #[cfg(all(feature = "query", feature = "queryable"))]
             {
@@ -2804,7 +2821,8 @@ mod tests {
     /// listener, once the session declares its own, of whatever origin; false again once that one
     /// goes. Turned red by an engine that answers no matching asked by key, one whose answer for
     /// the session alone counts a peer's declaration, or one that leaves out a subscriber of its
-    /// own that hears the peers alone.
+    /// own that hears the peers alone, which matches a publisher to both and not one to the peers
+    /// alone, as zenoh's status reads them (same file, `Locality::Any => {`).
     #[cfg(feature = "local-subscriber")]
     #[test]
     fn an_entity_to_its_own_session_alone_is_matched_by_that_sessions_own_declarations() {
@@ -2889,6 +2907,7 @@ mod tests {
 
             let mut own = publisher_to(&peer, ke, ZC_LOCALITY_SESSION_LOCAL);
             let mut remote = publisher_to(&peer, ke, ZC_LOCALITY_REMOTE);
+            let mut any = publisher_to(&peer, ke, crate::publisher::ZC_LOCALITY_ANY);
             let mut on_match: z_owned_closure_matching_status_t = std::mem::zeroed();
             z_closure_matching_status(
                 &mut on_match,
@@ -2939,8 +2958,8 @@ mod tests {
                 );
             }
             assert!(
-                settle_until(|| !publisher_matches(&own)),
-                "it matches nothing once the session's own subscriber goes"
+                settle_until(|| !publisher_matches(&own) && !publisher_matches(&remote)),
+                "neither matches once both subscribers went"
             );
 
             // A subscriber of the session's own that hears only the peers matches it all the
@@ -2971,6 +2990,14 @@ mod tests {
                 settle_until(|| publisher_matches(&own)),
                 "the session's own subscriber of the peers alone matches it"
             );
+            assert!(
+                publisher_matches(&any),
+                "and a publisher to both, which counts its own session first"
+            );
+            assert!(
+                !publisher_matches(&remote),
+                "but not one to the peers alone"
+            );
             assert_eq!(
                 crate::sub::z_undeclare_subscriber(
                     (&mut remote_only as *mut crate::abi::z_owned_subscriber_t)
@@ -2986,7 +3013,7 @@ mod tests {
                 ),
                 Z_OK
             );
-            for publisher in [&mut own, &mut remote] {
+            for publisher in [&mut own, &mut remote, &mut any] {
                 assert_eq!(
                     crate::publisher::z_undeclare_publisher(
                         (publisher as *mut z_owned_publisher_t).cast::<z_moved_publisher_t>()

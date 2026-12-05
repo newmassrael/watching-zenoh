@@ -258,7 +258,7 @@ impl MatchSubject<'_> {
         sink: Arc<dyn Fn(bool) + Send + Sync>,
     ) -> Result<MatchTarget, wz_capi_port::Refusal> {
         #[cfg(feature = "os-host")]
-        if let Some(filter) = self.filter {
+        if let Some(filter) = self.answering_filter() {
             let row = self
                 .engine
                 .declare_filter_matching_listener(filter, shared_sink(sink))?;
@@ -279,12 +279,24 @@ impl MatchSubject<'_> {
         })
     }
 
+    /// The write filter that answers the subject's matching as zenoh's status reads it: the
+    /// entity's own for one that sends to the peers alone, whose status is what they declare
+    /// (`zenoh/src/api/session.rs` @ `fn matching_status_remote(`), as its filter counts. One
+    /// that sends to its own session too is matched by that session's entities whatever their
+    /// origin (same file, `fn matching_status_local(`), which a filter, counting what a write
+    /// delivers, leaves out where it hears the peers alone: the engine is asked by key and
+    /// locality instead.
+    #[cfg(feature = "os-host")]
+    fn answering_filter(&self) -> Option<wz_capi_port::FilterId> {
+        self.filter.filter(|_| !self.locality.allows_local())
+    }
+
     /// Whether anything the subject counts matches now, read fresh.
     fn status(&self) -> bool {
         // The filter is active while nothing it counts is declared, and holds the writes back
         // (zenoh-pico's `_z_write_filter_active`).
         #[cfg(feature = "os-host")]
-        if let Some(filter) = self.filter {
+        if let Some(filter) = self.answering_filter() {
             return !self.engine.write_filter_active(filter);
         }
         self.engine
@@ -589,7 +601,7 @@ pub unsafe extern "C" fn ze_advanced_publisher_declare_matching_listener(
                 }
             }
             // The cooperative engine's session is asked as the plain publisher the advanced one
-            // sends through is, by that publisher's write filter.
+            // sends through is.
             #[cfg(feature = "os-host")]
             crate::advanced::AdvMatchHost::Session {
                 engine,
