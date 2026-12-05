@@ -3059,6 +3059,38 @@ where
     )
 }
 
+/// `ask_local_queryables` for the session's own query read where its parts lie, as the record
+/// each matched row is handed (`query`, which `QueryOptionsOf::own_query` reads off the
+/// options): no Query is built for it and none read back. The record is the
+/// session's own, whatever it says of its origin. How many rows were asked.
+#[cfg(all(feature = "codec-request", feature = "storage-profile"))]
+pub fn ask_local_queryables_lent<L: LocalQueryables, X>(
+    queryables: &mut L,
+    cx: &mut X,
+    target: Option<QueryTarget>,
+    reply_keys: crate::reply_acceptance::ReplyKeyDialect,
+    query: &crate::query_sink::QueryRef<'_>,
+    replies: &mut dyn StagesReplies,
+) -> usize
+where
+    L::Sink: QueryDelivered<X, L::RowId>,
+{
+    let query = crate::query_sink::QueryRef {
+        is_local: true,
+        requester: None,
+        ..*query
+    };
+    fire_record(
+        queryables,
+        cx,
+        HeardFrom::Session,
+        target,
+        reply_keys,
+        &query,
+        replies,
+    )
+}
+
 /// The dispatch of what this face's peer asks: a Request routed through the session's queryables,
 /// its replies staged and the Final it owes recorded beside them.
 #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
@@ -3640,13 +3672,6 @@ where
     };
     #[cfg(not(feature = "alloc"))]
     let (payload, encoding) = (None, None);
-    // R311y834 — resolved ONCE per inbound query beside the other
-    // projections, because it is a property of the query rather than of any
-    // matched queryable.
-    let accept_mode = ReplyKeyExpr::from_parameter_bytes_in(reply_keys, parameters_view);
-    // The query's key is read once for every queryable it is matched against, and so is the
-    // record every matched queryable is handed.
-    let keyexpr_facts = crate::keyexpr_match::KeyFacts::of(keyexpr);
     let query = crate::query_sink::QueryRef {
         parameters: parameters_view,
         payload,
@@ -3667,10 +3692,39 @@ where
         ts_stack,
         ..crate::query_sink::QueryRef::new(rid, keyexpr, qos)
     };
+    fire_record(queryables, cx, heard, target, reply_keys, &query, replies)
+}
+
+/// The fan-out of a query already read into the record each matched queryable is handed
+/// (`query`): the one body every origin's query is fired through, whether its record was
+/// projected out of a Query ([`fire_query`]) or read off the session's own options
+/// ([`ask_local_queryables_lent`]).
+#[cfg(all(feature = "codec-request", feature = "storage-profile"))]
+fn fire_record<L: LocalQueryables, X>(
+    queryables: &mut L,
+    cx: &mut X,
+    heard: HeardFrom,
+    target: Option<QueryTarget>,
+    reply_keys: crate::reply_acceptance::ReplyKeyDialect,
+    query: &crate::query_sink::QueryRef<'_>,
+    replies: &mut dyn StagesReplies,
+) -> usize
+where
+    L::Sink: QueryDelivered<X, L::RowId>,
+{
+    let crate::query_sink::QueryRef {
+        rid, keyexpr, qos, ..
+    } = *query;
+    // R311y834 — resolved ONCE per inbound query beside the other
+    // projections, because it is a property of the query rather than of any
+    // matched queryable.
+    let accept_mode = ReplyKeyExpr::from_parameter_bytes_in(reply_keys, query.parameters);
+    // The query's key is read once for every queryable it is matched against.
+    let keyexpr_facts = crate::keyexpr_match::KeyFacts::of(keyexpr);
     queryables.fire_matching_queryables(keyexpr, keyexpr_facts, heard, target, |id, row| {
         // R311y834 — the acceptance mode comes from the QUERY's own
         // selector parameters, the same token the requester's gate
-        // reads (R311y833). `parameters_view` is already the
+        // reads (R311y833). `query.parameters` is already the
         // `query-selector-parameters`-gated projection, so a build that
         // cannot see parameters reads `MatchingQuery` — the guarantee,
         // never the opt-out — which is the safe direction.
@@ -3680,7 +3734,7 @@ where
         // type is called without a vtable (`ResponderSink`). The borrow of `replies` lives in
         // `responder` and ends when it drops at the end of this block, so the loop can borrow it
         // again for the next match.
-        L::Sink::ask(cx, id, row, &query, &mut responder)
+        L::Sink::ask(cx, id, row, query, &mut responder)
     })
 }
 
@@ -6697,6 +6751,153 @@ mod tests {
             0,
             "the context called no row"
         );
+    }
+
+    /// What a queryable of the session is shown of a query, each slot owned.
+    #[cfg(all(
+        feature = "storage-profile",
+        feature = "query-get",
+        feature = "query-source-info",
+        feature = "query-value",
+        feature = "alloc"
+    ))]
+    #[derive(Debug, PartialEq)]
+    struct Shown {
+        rid: crate::wire_id::RequestId,
+        keyexpr: alloc::string::String,
+        parameters: Option<Vec<u8>>,
+        payload: Option<Vec<u8>>,
+        encoding: Option<(u32, Option<Vec<u8>>)>,
+        attachment: Option<Vec<u8>>,
+        source: Option<(Vec<u8>, u32, u32)>,
+        qos: QosLevel,
+        is_local: bool,
+        requester: Option<[u8; 16]>,
+    }
+
+    #[cfg(all(
+        feature = "storage-profile",
+        feature = "query-get",
+        feature = "query-source-info",
+        feature = "query-value",
+        feature = "alloc"
+    ))]
+    impl Shown {
+        fn of(view: &QueryRef<'_>) -> Self {
+            Self {
+                rid: view.rid,
+                keyexpr: view.keyexpr.to_string(),
+                parameters: view.parameters.map(<[u8]>::to_vec),
+                payload: view.payload.map(<[u8]>::to_vec),
+                encoding: view
+                    .encoding
+                    .map(|(packed_id, schema)| (packed_id, schema.map(<[u8]>::to_vec))),
+                attachment: view.attachment.map(<[u8]>::to_vec),
+                source: view
+                    .source_info
+                    .map(|info| (info.zid_prefix().to_vec(), info.eid, info.sn)),
+                qos: view.qos,
+                is_local: view.is_local,
+                requester: view.requester,
+            }
+        }
+    }
+
+    /// The session's own get read off its options (`QueryOptionsOf::own_query`) shows each of
+    /// its queryables what the loopback body the wire builder makes of the same options shows it,
+    /// slot for slot, and is refused where that body is: each slot alone, each empty slot, the
+    /// flag after parameters and alone, a value of an encoding alone, a value of no bytes under the
+    /// zero encoding, and all of them at once. Turned red by a slot `OwnQuery::record` reads off
+    /// the options other than as `QueryParts::carried` reads it, or by `carried` refusing other
+    /// than the builder.
+    #[cfg(all(
+        feature = "storage-profile",
+        feature = "query-get",
+        feature = "query-source-info",
+        feature = "query-value",
+        feature = "alloc"
+    ))]
+    #[test]
+    fn the_own_query_read_off_the_options_shows_what_its_loopback_body_shows() {
+        use crate::query_options::QueryOptions;
+        use crate::reply_acceptance::ReplyKeyDialect;
+        use crate::sample::{EncodingHint, SourceInfo};
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let mut reg = QueryableRegistry::new();
+        reg.register("demo/**", move |view, _out| {
+            log.lock().unwrap().push(Shown::of(view));
+        })
+        .expect("no quota is stated on this table");
+        let json = || EncodingHint {
+            packed_id: 0x0B,
+            schema: Some(b"json".to_vec()),
+        };
+        let source = || SourceInfo::new(&[7; 4], 9, 11);
+        let carried = [
+            QueryOptions::get(),
+            QueryOptions::get().with_parameters(b"a=1".to_vec()),
+            QueryOptions::get().with_parameters(Vec::new()),
+            QueryOptions::get().with_parameters_lent_anyke(b"a=1", true),
+            QueryOptions::get().with_parameters_lent_anyke(b"", true),
+            QueryOptions::get().with_payload(b"v".to_vec()),
+            QueryOptions::get().with_encoding(json()),
+            QueryOptions::get()
+                .with_payload(Vec::new())
+                .with_encoding(EncodingHint::default()),
+            QueryOptions::get().with_attachment(b"att".to_vec()),
+            QueryOptions::get().with_attachment(Vec::new()),
+            QueryOptions::get().with_source_info(source()),
+            QueryOptions::get()
+                .with_parameters_lent_anyke(b"a=1", true)
+                .with_payload(b"v".to_vec())
+                .with_encoding(json())
+                .with_attachment(b"att".to_vec())
+                .with_source_info(source()),
+        ];
+        for (at, opts) in carried.iter().enumerate() {
+            let body = opts.loopback_query().expect("the builder carries it");
+            let own = opts.own_query(7, "demo/a").expect("the options carry it");
+            let mut replies = KeptReplies::new();
+            reg.local_query_with_value(
+                QueryEnvelope {
+                    rid: 7,
+                    target: opts.effective_target(),
+                    qos: QosLevel::DEFAULT,
+                    reply_keys: ReplyKeyDialect::Zenoh,
+                },
+                "demo/a",
+                &body,
+                None,
+                &mut replies,
+            );
+            let asked = ask_local_queryables_lent(
+                &mut reg,
+                &mut (),
+                opts.effective_target(),
+                ReplyKeyDialect::Zenoh,
+                &own.record(),
+                &mut replies,
+            );
+            assert_eq!(asked, 1, "case {at}");
+            let mut seen = seen.lock().unwrap();
+            let lent = seen.pop().expect("the lent record was shown");
+            let owned = seen.pop().expect("the body was shown");
+            assert_eq!(lent, owned, "case {at}");
+            assert!(lent.is_local, "case {at}");
+        }
+        let long_schema = EncodingHint {
+            packed_id: 1,
+            schema: Some(alloc::vec![b's'; 256]),
+        };
+        let refused = [
+            QueryOptions::get().with_source_info(SourceInfo::default()),
+            QueryOptions::get().with_encoding(long_schema),
+        ];
+        for (at, opts) in refused.iter().enumerate() {
+            assert!(opts.loopback_query().is_err(), "case {at}");
+            assert!(opts.own_query(7, "demo/a").is_err(), "case {at}");
+        }
     }
 
     #[test]

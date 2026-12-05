@@ -353,10 +353,21 @@ pub(crate) struct LivelinessSubscription<'a> {
 
 /// What the engine finds the gets of a session or of one of its queriers by, and ends them by at
 /// the session's close or the querier's undeclaration (`SessionEngine::cancel_gets_of`): the
-/// address of the session's state or of the querier's place, each standing while its gets can.
+/// name of the session's state or of the querier's place, each standing while its gets can.
+#[cfg(feature = "engine-tokio")]
+pub(crate) use wz_capi_port::GetsOwner;
+
+/// A build with no engine asks no get, so no owner's name is read: the name is empty.
+#[cfg(not(feature = "engine-tokio"))]
 #[derive(Clone, Copy)]
-#[cfg_attr(not(feature = "engine-tokio"), allow(dead_code))]
-pub(crate) struct GetsOwner(*const core::ffi::c_void);
+pub(crate) struct GetsOwner;
+
+#[cfg(not(feature = "engine-tokio"))]
+impl GetsOwner {
+    fn of_place<T: ?Sized>(_place: *const T) -> Self {
+        Self
+    }
+}
 
 /// What the declaration of a querier asks of the engine, in the types of this crate: the key as
 /// the wire names it and who the querier asks.
@@ -1492,9 +1503,9 @@ impl Engine {
     fn cancel_gets_of(&self, owner: GetsOwner) {
         match self {
             Engine::Router(router) => {
-                wz_capi_port::SessionEngine::cancel_gets_of(&*router.node, owner.0, false)
+                wz_capi_port::SessionEngine::cancel_gets_of(&*router.node, owner, false)
             }
-            Engine::Tokio(state) => state.shared.as_engine().cancel_gets_of(owner.0, false),
+            Engine::Tokio(state) => state.shared.as_engine().cancel_gets_of(owner, false),
         }
     }
 
@@ -3375,7 +3386,7 @@ mod tokio_engine {
             #[cfg(feature = "shared-memory")]
             || engine.has_shm_peer(),
         )?;
-        let reply = reply_callback(callback, consolidation).asked_for(owner.0);
+        let reply = reply_callback(callback, consolidation).asked_for(owner);
         let token = query_token;
         // A value that is a buffer of shared memory is asked with as the buffer, as a put of one
         // is published.
@@ -3450,7 +3461,7 @@ mod tokio_engine {
                 .map_err(|refused| zerror!("the engine refused the query: {refused}"))?;
         let (own, on_reply) = wz_capi_core::fan_undo::owned_get(
             token_fan.as_deref(),
-            reply_callback(callback, consolidation).asked_for(owner.0),
+            reply_callback(callback, consolidation).asked_for(owner),
         );
         let on_reply = wz_capi_core::fan_undo::holding_fan(token_fan.clone(), on_reply);
         // A reply of an instrumented query is completed as the node hands it to the session, on
@@ -4539,8 +4550,8 @@ mod tokio_engine {
     }
 }
 
-/// A querier of a session: its id, which is the engine's for its interest, and the place whose
-/// address owns the gets it asks ([`GetsOwner`]).
+/// A querier of a session: its id, which is the engine's for its interest, and the place that
+/// owns the gets it asks ([`GetsOwner`]).
 struct QuerierEntry {
     id: Id,
     owner: Arc<OwnerPlace>,
@@ -4555,7 +4566,7 @@ struct OwnerPlace {
 
 impl OwnerPlace {
     fn owner(&self) -> GetsOwner {
-        GetsOwner(core::ptr::from_ref(self).cast())
+        GetsOwner::of_place(self)
     }
 }
 
@@ -5070,9 +5081,9 @@ impl SessionInner {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// What owns the gets the session asks itself ([`GetsOwner`]): its state's address.
+    /// What owns the gets the session asks itself ([`GetsOwner`]): its state's place.
     fn gets_owner(&self) -> GetsOwner {
-        GetsOwner(core::ptr::from_ref(self).cast())
+        GetsOwner::of_place(self)
     }
 
     /// Stop every query the session itself asked that is under way, as upstream's close drops the

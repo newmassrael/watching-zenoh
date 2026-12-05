@@ -17,7 +17,7 @@
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use wz_codecs::whatami::WhatAmIMatcher;
-use wz_routing_graph::{AutoConnectStrategies, WhatAmI};
+use wz_routing_graph::WhatAmI;
 use wz_runtime_core::TimeSource;
 use wz_session_core::link::SessionRuntime;
 use wz_session_core::network_message::NetworkMessage;
@@ -29,7 +29,6 @@ pub use wz_router_core::gossip::{
 };
 
 use crate::accept_loop::{DialIntent, DialIntentOrigin, DialIntentSender};
-use crate::zenoh_config::ZenohNodeConfig;
 
 /// The identity the session behind `actions` negotiated with its far end.
 pub fn face_identity<R: SessionRuntime, T: TimeSource>(
@@ -151,6 +150,7 @@ impl GossipPlane {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wz_routing_graph::AutoConnectStrategies;
 
     const WIRE_PEER: u8 = 1;
 

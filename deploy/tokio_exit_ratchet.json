@@ -52,10 +52,7 @@
       "activate": [
         "engine-tokio",
         "pinning-lock",
-        "rx-busy-poll",
-        "serial-drive-own-thread",
-        "transport-link-quic",
-        "transport-link-tls"
+        "transport-link-quic"
       ],
       "forward": [
         "accept-cookie",
@@ -163,6 +160,7 @@
         "transfer-sender",
         "transmit-hold",
         "transport-link-serial",
+        "transport-link-tls",
         "transport-link-unixpipe",
         "transport-link-ws",
         "tx-expiry-run",

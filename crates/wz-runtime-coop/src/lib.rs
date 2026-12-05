@@ -252,6 +252,12 @@ pub mod link_cells;
 #[cfg(feature = "session-unicast")]
 pub mod stream_link;
 
+// A secure channel as a stream over that link's stream, whatever library seals its records: the
+// library supplies one session and its ciphertext (`tls_stream::SealedChannel`), and the dial,
+// the listener and the moves between the session and the stream below are here.
+#[cfg(feature = "session-unicast")]
+pub mod tls_stream;
+
 // The session's link over one platform socket, whatever its protocol: a datagram socket's flow or
 // a stream's, the one type a session names for a unicast link.
 #[cfg(feature = "session-unicast")]

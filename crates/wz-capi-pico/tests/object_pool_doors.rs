@@ -142,24 +142,6 @@ unsafe fn declared_keyexpr(
     (declared, code)
 }
 
-/// A querier declared on `key`, and the code its declaration answered.
-#[cfg(feature = "query")]
-unsafe fn declared_querier(
-    session: &z_owned_session_t,
-    key: &CStr,
-) -> (wz_capi_pico::z_owned_querier_t, i8) {
-    let mut ke: z_view_keyexpr_t = std::mem::zeroed();
-    assert_eq!(z_view_keyexpr_from_str(&mut ke, key.as_ptr()), Z_OK);
-    let mut querier: wz_capi_pico::z_owned_querier_t = std::mem::zeroed();
-    let code = wz_capi_pico::z_declare_querier(
-        z_session_loan(session),
-        &mut querier,
-        z_view_keyexpr_loan(&ke),
-        std::ptr::null_mut(),
-    );
-    (querier, code)
-}
-
 /// How many of an entity a session that states no limit holds: the build's own value of the limit,
 /// the bound it opens at.
 fn limited(value: wz_session_core::limit_binding::Quota) -> usize {
@@ -254,8 +236,8 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
         assert_eq!(slots(), 0, "a refused plan reserves nothing");
 
         // ARM 3: one of each entity for one session, a count of two payloads, which no pool reads,
-        // as no pool reads those of subscribers, queryables, liveliness tokens and liveliness
-        // subscribers (their handles are their rows), four small payload blocks, and the config each open of the arms
+        // as no pool reads those of subscribers, queryables, queriers, liveliness tokens and
+        // liveliness subscribers (their handles are their rows), four small payload blocks, and the config each open of the arms
         // below is made from, one at a time.
         let counts = zext_object_pool_counts_t {
             sessions: 1,
@@ -318,7 +300,6 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
         // An entity lies in a pool only on the tokio engine: on the cooperative engine it lies in
         // its session's own arena, as many as the session's limit admits, and no pool holds it.
         let pooled = usize::from(cfg!(feature = "engine-tokio"));
-        let held_by_plane = pooled * usize::from(cfg!(feature = "query"));
         // The entities whose counts the program left at 0 take the bound of their limit, each in a
         // pool of its own where the engine pools them; on the cooperative engine none lies here.
         let preset = wz_session_core::limits::SessionLimits::BUILD;
@@ -328,13 +309,6 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
                 + bound(
                     cfg!(feature = "liveliness-get"),
                     preset.max_pending_liveliness_gets(),
-                )
-                + bound(
-                    cfg!(any(
-                        feature = "remote-declaration-watch",
-                        feature = "declarations-synced-event"
-                    )),
-                    preset.max_decl_watches(),
                 )
                 + bound(
                     cfg!(feature = "connectivity"),
@@ -350,11 +324,11 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
                     preset.max_advanced_subscribers(),
                 ));
         // The session's handle's slot on the tokio engine (on the cooperative engine the session
-        // lies in its arena and takes a row of its engine's table, no slot), the planes' (a
-        // querier), the declared key expression, the config and the four payload blocks: no slot for
-        // a payload, a publisher, a subscriber, a queryable, a liveliness token or a liveliness
-        // subscriber.
-        let reported = pooled + held_by_plane + held_at_bounds + 1 + configs_reported + 4;
+        // lies in its arena and takes a row of its engine's table, no slot), the declared key
+        // expression, the config and the four payload blocks: no slot for a payload, a publisher, a
+        // querier, a subscriber, a queryable, a liveliness token, a liveliness subscriber, a
+        // matching listener or a declaration watch.
+        let reported = pooled + held_at_bounds + 1 + configs_reported + 4;
         assert_eq!(slots(), reported);
         let laid: usize = classes().iter().map(|class| class.bytes).sum();
         assert_eq!(
@@ -500,38 +474,6 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
         );
         let keys = kind(ZEXT_OBJECT_POOL_KIND_KEYEXPR);
         assert_eq!((keys.in_use, keys.high_water, keys.refused), (0, 1, 1));
-
-        // ARM 8c: the queriers' places likewise.
-        #[cfg(feature = "query")]
-        {
-            let queriers = if pooled == 1 {
-                1
-            } else {
-                limited(wz_session_core::limits::SessionLimits::BUILD.max_queriers())
-            };
-            let mut held: Vec<wz_capi_pico::z_owned_querier_t> = (0..queriers)
-                .map(|_| {
-                    let (querier, code) = declared_querier(&session, c"wz/pool/ask/a");
-                    assert_eq!(code, Z_OK);
-                    querier
-                })
-                .collect();
-            assert_eq!(in_use(), open_in_use + pooled);
-            let (refused_querier, code) = declared_querier(&session, c"wz/pool/ask/b");
-            assert_eq!(code, Z_ERR_SYSTEM_OUT_OF_MEMORY);
-            assert!(!wz_capi_pico::z_internal_querier_check(&refused_querier));
-            for querier in &mut held {
-                assert_eq!(
-                    wz_capi_pico::z_undeclare_querier(wz_capi_pico::z_querier_move(querier)),
-                    Z_OK
-                );
-            }
-            assert_eq!(
-                in_use(),
-                open_in_use,
-                "an undeclared querier gives its place back"
-            );
-        }
 
         // ARM 9: with every object let go but the session, the pools are kept while it is open:
         // on the tokio engine it holds its handle's slot, on the cooperative engine a row of its

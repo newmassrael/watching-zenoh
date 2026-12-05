@@ -45,7 +45,7 @@
 use core::ffi::{c_char, c_void};
 
 use wz_capi_port::{
-    DeclPhase, DeclPlane, DeclWatchEvent, DeclWatchId, DeclWatchKey, DeclWatchSink,
+    CCall, DeclPhase, DeclPlane, DeclWatchEvent, DeclWatchKey, DeclWatchMarshal, DeclWatchSink,
 };
 use wz_session_core::session_zid::ZID_MAX;
 
@@ -54,15 +54,13 @@ pub use crate::closures::{
     zext_closure_declaration_event_move, zext_moved_closure_declaration_event_t,
     zext_owned_closure_declaration_event_t,
 };
+use crate::entity_handle::EntityHandle;
 pub use crate::entity_kind::{
     zext_entity_kind_t, ZEXT_ENTITY_LIVELINESS_TOKEN, ZEXT_ENTITY_QUERYABLE, ZEXT_ENTITY_SUBSCRIBER,
 };
 use crate::ffi::{catch, guarded, CClosure, InCallback};
-use crate::object_slot::{count_in_entity, kept_at, retire_entity, Answering, Kind, Slot};
 use crate::refusal::{refusal_code, Door};
-use crate::result::{
-    ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
-};
+use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_OK};
 use crate::session::{engine_held, session_handle, z_loaned_session_t, EngineHold};
 
 /// What a declaration event says.
@@ -210,17 +208,22 @@ fn phase_code(event: &DeclWatchEvent<'_>) -> zext_declaration_phase_t {
 }
 
 /// An owned declaration listener: `_handle` is null when it holds none. Undeclaring it stops the
-/// listener. The field is the program's to read, as the header declares it, and the library's
-/// alone to write.
+/// listener. Its words hold an entity's handle (`crate::entity_handle`): the session's engine,
+/// which `_handle` leads with, and the listener's row there, its callback held in the engine's
+/// row. Three words, as a matching listener's, so an entity's handle fits on every target (an
+/// entity's facts hold it to that); the words are the program's to read, as the header declares
+/// them, and the library's alone to write.
 #[repr(C)]
 pub struct zext_owned_declaration_listener_t {
     pub _handle: *mut c_void,
+    pub _pad: [*mut c_void; 2],
 }
 
-/// A loaned declaration listener, the owned one's word.
+/// A loaned declaration listener, the owned one's words.
 #[repr(C)]
 pub struct zext_loaned_declaration_listener_t {
     pub _handle: *mut c_void,
+    pub _pad: [*mut c_void; 2],
 }
 
 /// A moved declaration listener.
@@ -229,35 +232,23 @@ pub struct zext_moved_declaration_listener_t {
     pub _this: zext_owned_declaration_listener_t,
 }
 
-/// The program's closure, kept in the listener's place ([`WatchPlace`]) and called there by the
-/// raw callback the engine holds ([`watch_sink_at`]). The engine calls it where the session
-/// dispatches what its links receive, and lets it go after its last call, which runs the
-/// closure's drop once.
+impl zext_owned_declaration_listener_t {
+    /// A listener that holds none.
+    pub(crate) const fn null_value() -> Self {
+        Self {
+            _handle: core::ptr::null_mut(),
+            _pad: [core::ptr::null_mut(); 2],
+        }
+    }
+}
+
+// A listener's block holds an entity's handle, let go of by the one release of every entity; its
+// undeclaration answers the program nothing, so what the release found is not read.
+crate::abi::impl_type_facts!(zext_owned_declaration_listener_t, entity);
+
+/// The program's closure, held by the door until the engine's row takes its parts
+/// ([`watch_sink`]); dropped before that, it runs the closure's drop once.
 type WatchClosure = CClosure<zext_closure_declaration_event_callback_t>;
-
-/// Behind a [`zext_owned_declaration_listener_t`]: the engine the listener is declared on and its
-/// id there, which the undeclaration retracts. It lies in the listener's place, a place of the
-/// session's own for the kind (`crate::object_slot::Kind::DeclWatch`).
-pub(crate) struct WatchState {
-    engine: EngineHold,
-    id: DeclWatchId,
-}
-
-/// What a listener's place keeps past its handle, for the callback the engine holds: the
-/// program's closure, which the engine's release takes out, and the entity code each event is told
-/// with.
-pub(crate) struct WatchKept {
-    closure: WatchClosure,
-    entity: zext_entity_kind_t,
-}
-
-// The engine's release takes the closure out, so the place ends nothing of the part.
-impl crate::object_slot::KeptPast for WatchKept {}
-
-/// A declaration listener's place: its handle's state, and what the engine's callback reads past
-/// it; the last of the handle and the closure gives the place back
-/// (`crate::object_slot::Answering`).
-pub(crate) type WatchPlace = Answering<WatchState, WatchKept>;
 
 /// The plane an entity code names, or `None` for a kind no listener is of (a publisher, a
 /// querier) or a code no kind has.
@@ -303,16 +294,44 @@ fn record_of(entity: zext_entity_kind_t, event: &DeclWatchEvent<'_>) -> zext_dec
     }
 }
 
-/// Hand `event` to the program's closure: its call, with the record and then its context.
-fn tell(closure: &WatchClosure, entity: zext_entity_kind_t, event: &DeclWatchEvent<'_>) {
-    let Some(call) = closure.call else {
-        return;
+/// A C declaration event callback as the port holds it ([`wz_capi_port::CCall`]).
+fn erase_event_call(
+    call: unsafe extern "C" fn(*const crate::closures::zext_declaration_event_t, *mut c_void),
+) -> CCall {
+    // SAFETY: the two differ in the pointee of the first argument alone, and pointers to sized
+    // types are passed alike, so the function is called as it was written to be.
+    unsafe {
+        core::mem::transmute::<
+            unsafe extern "C" fn(*const crate::closures::zext_declaration_event_t, *mut c_void),
+            CCall,
+        >(call)
+    }
+}
+
+/// How the engine calls a C declaration closure of a listener of the entity kind `ENTITY`: the
+/// event's record handed by pointer, marked as one of the program's callbacks, so an undeclare it
+/// makes of its own listener returns at once rather than waiting on itself. An unwind out of the
+/// C callback is caught here rather than crossing into the thread that delivers.
+///
+/// # Safety
+/// `call` is a C declaration callback [`erase_event_call`] erased, and `context` its context,
+/// alive until its drop runs, which comes after the last call.
+unsafe fn marshal_event<const ENTITY: zext_entity_kind_t>(
+    call: CCall,
+    context: *mut c_void,
+    event: &DeclWatchEvent<'_>,
+) {
+    // SAFETY: the caller's: `call` was erased from this type, and is called only as it.
+    let call = unsafe {
+        core::mem::transmute::<
+            CCall,
+            unsafe extern "C" fn(*const crate::closures::zext_declaration_event_t, *mut c_void),
+        >(call)
     };
-    let record = record_of(entity, event);
-    let context = closure.context.0;
+    let record = record_of(ENTITY, event);
     InCallback::run(&mut || {
-        // SAFETY: the program's call, called as its closure type says: the event the closure
-        // family names opaquely is this record, which outlives the call.
+        // SAFETY: the caller's: the event the closure family names opaquely is this record, which
+        // outlives the call.
         let _ = catch(|| unsafe {
             call(
                 core::ptr::from_ref(&record).cast::<crate::closures::zext_declaration_event_t>(),
@@ -320,6 +339,34 @@ fn tell(closure: &WatchClosure, entity: zext_entity_kind_t, event: &DeclWatchEve
             )
         });
     });
+}
+
+/// The marshal of a listener of `plane`: each event told with the entity code of the plane's kind.
+fn marshal_of(plane: DeclPlane) -> DeclWatchMarshal {
+    match plane {
+        DeclPlane::Subscribers => marshal_event::<ZEXT_ENTITY_SUBSCRIBER>,
+        DeclPlane::Queryables => marshal_event::<ZEXT_ENTITY_QUERYABLE>,
+        DeclPlane::Tokens => marshal_event::<ZEXT_ENTITY_LIVELINESS_TOKEN>,
+    }
+}
+
+/// The engine's callback of the program's closure `closure` for a listener of `plane`: the row
+/// holds its parts, calls it through [`marshal_of`] and runs its `drop(context)` once, after its
+/// last call. Nothing is allocated.
+fn watch_sink(closure: WatchClosure, plane: DeclPlane) -> DeclWatchSink {
+    let (context, call, drop) = closure.into_c_parts();
+    // SAFETY: the program's closure may be called from any thread the session hands its callbacks
+    // out on, as the module doc says, and `marshal_of` calls its own C function with its own
+    // context; the row runs its drop once, after the last call, as the port's row lets it go.
+    unsafe {
+        DeclWatchSink::c(
+            marshal_of(plane),
+            call.map(erase_event_call),
+            context,
+            drop,
+            None,
+        )
+    }
 }
 
 /// The defaults [`zext_declaration_listener_options_default`] writes.
@@ -407,7 +454,7 @@ pub unsafe extern "C" fn zext_declare_declaration_listener(
         if listener.is_null() {
             return Z_ERR_NULL;
         }
-        (*listener)._handle = core::ptr::null_mut();
+        *listener = zext_owned_declaration_listener_t::null_value();
         let Some(closure) = closure.filter(|closure| closure.call.is_some()) else {
             return Z_ERR_NULL;
         };
@@ -425,89 +472,42 @@ pub unsafe extern "C" fn zext_declare_declaration_listener(
             return Z_ERR_SESSION_CLOSED;
         }
         let engine = engine_held(handle);
-        let Some(place) = Slot::<WatchPlace>::take_entity(engine, Kind::DeclWatch) else {
-            return Z_ERR_SYSTEM_OUT_OF_MEMORY;
-        };
-        let object = place
-            .fill_answering(
-                WatchState {
-                    engine: crate::session::EngineHold::clone(engine),
-                    id: 0,
-                },
-                WatchKept { closure, entity },
-            )
-            .cast::<WatchState>();
-        // The closure lies in the place now, counted there before the engine can call it or let
-        // it go.
-        let kept = kept_at::<WatchState, WatchKept>(object);
-        count_in_entity::<WatchState, WatchKept, _>(object, &mut (*kept).closure);
         match wz_capi_port::SessionEngine::declare_decl_watch(
-            crate::session::EngineHold::as_ref(engine),
+            EngineHold::as_ref(engine),
             plane,
             key,
-            watch_sink_at(object),
+            watch_sink(closure, plane),
         ) {
-            Ok(id) => {
-                (*object).id = id;
-                (*listener)._handle = object.cast::<c_void>();
+            Ok(row) => {
+                // The block holds an entity's handle, its facts holding its size to one.
+                listener
+                    .cast::<EntityHandle>()
+                    .write(EntityHandle::keyless(engine, row));
                 Z_OK
             }
-            Err(refusal) => {
-                // The refusal let go of the callback, and so of the closure; the place goes back
-                // with the state.
-                retire_entity::<WatchState, WatchKept>(object);
-                refusal_code(refusal, Door::DeclWatch)
-            }
+            // The refusal let go of the callback, and so of the closure.
+            Err(refusal) => refusal_code(refusal, Door::DeclWatch),
         }
     })
 }
 
-/// Stop the listener `listener` holds and leave it holding none: no event is told after this
-/// returns, and the closure's drop has run by then, unless this is called from inside the
-/// listener's own call, when it runs as the call returns. A null `listener`, or one that holds
-/// none, is left as it is; a listener whose session was closed has been released by the close
-/// already.
-///
-/// # Safety
-/// `listener` is null or a moved listener this library wrote.
-#[no_mangle]
-pub unsafe extern "C" fn zext_undeclare_declaration_listener(
-    listener: *mut zext_moved_declaration_listener_t,
-) {
-    let _ = guarded(|| {
-        if listener.is_null() {
-            return Z_OK;
-        }
-        let val = core::mem::replace(&mut (*listener)._this._handle, core::ptr::null_mut());
-        if val.is_null() {
-            return Z_OK;
-        }
-        // A non-null `_handle` is the object `zext_declare_declaration_listener` placed, let go
-        // of once: the slot is null from the line above.
-        let object = val.cast::<WatchState>();
-        wz_capi_port::SessionEngine::undeclare_decl_watch(
-            crate::session::EngineHold::as_ref(&(*object).engine),
-            (*object).id,
-        );
-        retire_entity::<WatchState, WatchKept>(object);
-        Z_OK
-    });
+crate::abi::retire_doors! {
+    /// Stop the listener `listener` holds and leave it holding none: no event is told after this
+    /// returns, and the closure's drop has run by then, unless this is called from inside the
+    /// listener's own call, when it runs as the call returns. A null `listener`, or one that holds
+    /// none, is left as it is; a listener whose session was closed has been released by the close
+    /// already, and its block lets go of the engine. The one release of every entity.
+    zext_undeclare_declaration_listener(
+        zext_moved_declaration_listener_t => zext_owned_declaration_listener_t
+    );
+    /// End a listener: [`zext_undeclare_declaration_listener`], as a pico entity's drop is its
+    /// undeclaration.
+    zext_declaration_listener_drop(
+        zext_moved_declaration_listener_t => zext_owned_declaration_listener_t
+    );
 }
 
-/// End a listener: [`zext_undeclare_declaration_listener`], as a pico entity's drop is its
-/// undeclaration.
-///
-/// # Safety
-/// As [`zext_undeclare_declaration_listener`].
-#[no_mangle]
-pub unsafe extern "C" fn zext_declaration_listener_drop(
-    listener: *mut zext_moved_declaration_listener_t,
-) {
-    // SAFETY: the caller's.
-    unsafe { zext_undeclare_declaration_listener(listener) }
-}
-
-/// Borrow an owned listener: the same word, read as the loaned form.
+/// Borrow an owned listener: the same words, read as the loaned form.
 ///
 /// # Safety
 /// `listener` is null or an owned listener.
@@ -518,7 +518,7 @@ pub unsafe extern "C" fn zext_declaration_listener_loan(
     listener.cast()
 }
 
-/// Move an owned listener: the same word, read as the moved form.
+/// Move an owned listener: the same words, read as the moved form.
 ///
 /// # Safety
 /// `listener` is null or an owned listener.
@@ -538,9 +538,10 @@ pub unsafe extern "C" fn zext_declaration_listener_move(
 pub unsafe extern "C" fn zext_internal_declaration_listener_null(
     listener: *mut zext_owned_declaration_listener_t,
 ) {
-    if let Some(listener) = listener.as_mut() {
-        listener._handle = core::ptr::null_mut();
-    }
+    crate::abi::obj_null(
+        listener.cast(),
+        <zext_owned_declaration_listener_t>::facts(),
+    );
 }
 
 /// Whether an owned listener holds one; `false` for a null `listener`.
@@ -551,43 +552,7 @@ pub unsafe extern "C" fn zext_internal_declaration_listener_null(
 pub unsafe extern "C" fn zext_internal_declaration_listener_check(
     listener: *const zext_owned_declaration_listener_t,
 ) -> bool {
-    listener
-        .as_ref()
-        .is_some_and(|listener| !listener._handle.is_null())
-}
-
-/// The callback the engine holds for the watch whose state is at `object`: a raw one whose
-/// context is the place, telling each event to the closure kept there through a shared borrow, and
-/// whose release takes the closure out and drops it once, after the last call: its C
-/// `drop(context)` runs, and the place goes back if the handle let go of it first. Nothing is
-/// allocated.
-///
-/// # Safety
-/// `object` is the object of a live place filled for an `Answering<T, WatchKept>` whose closure
-/// is counted in it and taken out by nothing but the callback made here.
-unsafe fn watch_sink_at<T>(object: *mut T) -> DeclWatchSink {
-    /// # Safety
-    /// `context` is the object of a place whose closure the release has not taken out.
-    unsafe fn call<T>(context: *mut c_void, event: &DeclWatchEvent<'_>) {
-        // SAFETY: the caller's: what is kept stands in the place and is only read here.
-        let kept = unsafe { &*kept_at::<T, WatchKept>(context.cast::<T>()) };
-        tell(&kept.closure, kept.entity, event);
-    }
-    /// # Safety
-    /// As `call`'s, and nothing calls either again.
-    unsafe fn release<T>(context: *mut c_void) {
-        // SAFETY: the caller's: the closure is taken out once, here, and dropped out of the place,
-        // as its drop may give the place back.
-        let closure = unsafe {
-            core::ptr::read(core::ptr::addr_of!(
-                (*kept_at::<T, WatchKept>(context.cast::<T>())).closure
-            ))
-        };
-        drop(closure);
-    }
-    // SAFETY: `call` borrows what the place keeps, which stands until `release` takes the closure
-    // out once, after the last call, as the closure is counted in the place.
-    unsafe { DeclWatchSink::raw(call::<T>, object.cast::<c_void>(), Some(release::<T>)) }
+    crate::abi::obj_check(listener.cast())
 }
 
 #[cfg(test)]
@@ -630,8 +595,8 @@ mod tests {
         assert_eq!(offset_of!(zext_declaration_event_t, zid), 40);
         assert_eq!(offset_of!(zext_declaration_event_t, phase), 56);
         assert_eq!(offset_of!(zext_declaration_event_t, reserved_tail), 57);
-        assert_eq!(size_of::<zext_owned_declaration_listener_t>(), 8);
-        assert_eq!(size_of::<zext_moved_declaration_listener_t>(), 8);
+        assert_eq!(size_of::<zext_owned_declaration_listener_t>(), 24);
+        assert_eq!(size_of::<zext_moved_declaration_listener_t>(), 24);
         assert_eq!(size_of::<zext_declaration_listener_options_t>(), 16);
         assert_eq!(offset_of!(zext_declaration_listener_options_t, keyexpr), 8);
     }
@@ -875,10 +840,42 @@ mod tests {
         );
     }
 
-    /// The engine's callback tells each event to the C closure kept in the watch's place, with the
-    /// program's context and the watch's entity code, and letting it go takes the closure out and
-    /// runs the C drop once. Turned red by a callback that tells nothing, one that tells the wrong
-    /// entity, or one whose release is not the closure's drop.
+    /// A listener's block is the program's three words, which lead with the session's engine and
+    /// hold an entity's handle on every target, as `zext/routing.h` declares them: the loaned and
+    /// the moved forms are the same words, and the facts of the kind are an entity's, released by
+    /// the one release of every entity. Turned red by a block that no longer holds an entity's
+    /// handle, words that differ from the header's, or facts that are not an entity's.
+    #[test]
+    fn a_listeners_block_holds_an_entitys_handle_in_the_headers_three_words() {
+        use core::mem::{align_of, offset_of, size_of};
+        let words = 3 * size_of::<*mut c_void>();
+        assert_eq!(size_of::<zext_owned_declaration_listener_t>(), words);
+        assert_eq!(size_of::<zext_loaned_declaration_listener_t>(), words);
+        assert_eq!(size_of::<zext_moved_declaration_listener_t>(), words);
+        assert_eq!(
+            align_of::<zext_owned_declaration_listener_t>(),
+            align_of::<*mut c_void>()
+        );
+        assert_eq!(offset_of!(zext_owned_declaration_listener_t, _handle), 0);
+        assert_eq!(
+            offset_of!(zext_owned_declaration_listener_t, _pad),
+            size_of::<*mut c_void>()
+        );
+        assert!(
+            size_of::<EntityHandle>() <= words,
+            "an entity's handle fits"
+        );
+        assert!(align_of::<EntityHandle>() <= align_of::<zext_owned_declaration_listener_t>());
+        assert!(
+            <zext_owned_declaration_listener_t>::facts().releases(),
+            "an entity's facts, let go of by its release"
+        );
+    }
+
+    /// The engine's callback tells each event to the program's closure with its context and the
+    /// entity code of the listener's kind, and letting it go runs the closure's drop once. Turned
+    /// red by a callback that tells nothing, one that tells another kind's code, or a release that
+    /// is not the closure's drop.
     #[test]
     fn a_watchs_callback_tells_the_c_closure_and_drops_it_once() {
         use core::sync::atomic::{AtomicUsize, Ordering};
@@ -900,20 +897,10 @@ mod tests {
             }
         }
 
-        let mut place = Answering::keeping(
-            0_u8,
-            WatchKept {
-                closure: WatchClosure::uncounted(
-                    0x5a as *mut c_void,
-                    Some(on_event),
-                    Some(on_drop),
-                ),
-                entity: ZEXT_ENTITY_QUERYABLE,
-            },
+        let sink = watch_sink(
+            WatchClosure::uncounted(0x5a as *mut c_void, Some(on_event), Some(on_drop)),
+            DeclPlane::Queryables,
         );
-        // SAFETY: `place` holds an `Answering<u8, WatchKept>` that outlives the callback, whose
-        // closure only the callback takes out.
-        let sink = unsafe { watch_sink_at(core::ptr::from_mut(&mut place).cast::<u8>()) };
         for _ in 0..2 {
             sink.call(DeclWatchEvent::Undeclared {
                 id: 3,
@@ -927,15 +914,45 @@ mod tests {
         assert_eq!(DROPS.load(Ordering::SeqCst), 1, "the C drop ran once");
     }
 
-    /// A watch holds a place of its session's for the kind from its declare to its drop, and a
-    /// declare that finds every place held is refused with nothing declared and the program's
-    /// drop run once. Turned red by a watch that takes no place (one past the session's limit
-    /// admitted), or one whose drop does not give it back.
+    /// Each plane's marshal tells its own kind's entity code. Turned red by a plane whose marshal
+    /// names another kind.
+    #[test]
+    fn each_planes_marshal_tells_its_own_entity_code() {
+        use core::sync::atomic::{AtomicU8, Ordering};
+        static TOLD: AtomicU8 = AtomicU8::new(u8::MAX);
+        unsafe extern "C" fn note(event: *const ClosureEvent, _: *mut c_void) {
+            TOLD.store(
+                (*event.cast::<zext_declaration_event_t>()).entity,
+                Ordering::SeqCst,
+            );
+        }
+        for (plane, code) in [
+            (DeclPlane::Subscribers, ZEXT_ENTITY_SUBSCRIBER),
+            (DeclPlane::Queryables, ZEXT_ENTITY_QUERYABLE),
+            (DeclPlane::Tokens, ZEXT_ENTITY_LIVELINESS_TOKEN),
+        ] {
+            assert_eq!(plane_of(code), Some(plane), "the code names the plane back");
+            let sink = watch_sink(
+                WatchClosure::uncounted(core::ptr::null_mut(), Some(note), None),
+                plane,
+            );
+            sink.call(DeclWatchEvent::Synced { peer: None });
+            assert_eq!(TOLD.load(Ordering::SeqCst), code, "{plane:?}");
+        }
+    }
+
+    /// A watch's block holds an entity's handle: its session's engine, one count of it, and its
+    /// row there, a watch's; its undeclaration lets the closure go once and the count back,
+    /// leaving the block null, and a second finds nothing to do. A declare past the watches the
+    /// session's limit admits is refused, its block null and the program's drop run, and takes no
+    /// count. The CONTROL is the session's count of its engine before the declarations. Turned red
+    /// by a handle that keeps no count or one too many, a row that names no watch, an
+    /// undeclaration that leaves the closure held, or a refusal that keeps the closure.
     #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
     #[test]
-    fn a_watch_holds_a_place_of_its_session_until_it_is_dropped() {
+    fn a_watchs_handle_holds_its_engine_and_its_row() {
         use crate::session::{
-            engine_held, listening_on_loopback, z_session_drop, z_session_loan, z_session_move,
+            listening_on_loopback, z_session_drop, z_session_loan, z_session_move,
         };
         use core::sync::atomic::{AtomicUsize, Ordering};
         static DROPS: AtomicUsize = AtomicUsize::new(0);
@@ -950,14 +967,7 @@ mod tests {
         // SAFETY: as above.
         let handle = unsafe { session_handle(loaned) }.expect("an open session has its handle");
         let engine = engine_held(handle).clone();
-        // How many watch places `engine` has free: each claimed, then all given back.
-        let free = |engine: &EngineHold| {
-            let claimed: alloc::vec::Vec<Slot<u64>> =
-                core::iter::from_fn(|| Slot::<u64>::take_entity(engine, Kind::DeclWatch)).collect();
-            claimed.len()
-        };
-        let places = free(&engine);
-        assert!(places >= 1, "the session's limit admits a watch");
+        let before = EngineHold::holders(&engine);
         let declare = |watch: &mut zext_owned_declaration_listener_t| {
             // SAFETY: a live session, a local watch and functions that touch no context.
             unsafe {
@@ -971,36 +981,56 @@ mod tests {
             }
         };
 
-        let mut watch = zext_owned_declaration_listener_t {
-            _handle: core::ptr::null_mut(),
-        };
+        let mut watch = zext_owned_declaration_listener_t::null_value();
         assert_eq!(declare(&mut watch), Z_OK);
-        assert_eq!(free(&engine), places - 1, "the watch holds one place");
+        assert!(!watch._handle.is_null(), "the block leads with its engine");
+        assert_eq!(
+            EngineHold::holders(&engine),
+            before + 1,
+            "the block holds one count of the engine"
+        );
+        // SAFETY: the block holds the entity's handle the declare wrote.
+        let row = unsafe { &*core::ptr::from_ref(&watch).cast::<EntityHandle>() }.row();
+        assert!(row.as_decl_watch().is_some(), "its row is a watch's");
 
-        // Every place held, the next declare is refused and lets go of the program's context.
-        let held: alloc::vec::Vec<Slot<u64>> =
-            core::iter::from_fn(|| Slot::<u64>::take_entity(&engine, Kind::DeclWatch)).collect();
-        let mut refused = zext_owned_declaration_listener_t {
-            _handle: core::ptr::null_mut(),
+        // Every watch the session admits held, the next declare is refused and lets go of the
+        // program's context.
+        let mut held = alloc::vec::Vec::new();
+        let refused = loop {
+            let mut more = zext_owned_declaration_listener_t::null_value();
+            let code = declare(&mut more);
+            if code != Z_OK {
+                assert!(more._handle.is_null(), "a refused watch is left empty");
+                break code;
+            }
+            held.push(more);
+            assert!(held.len() <= 64, "the session's limit bounds the watches");
         };
-        assert_eq!(declare(&mut refused), Z_ERR_SYSTEM_OUT_OF_MEMORY);
-        assert!(refused._handle.is_null());
+        assert_eq!(refused, crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
         assert_eq!(
             DROPS.load(Ordering::SeqCst),
             1,
             "the refused watch's drop ran"
         );
-        drop(held);
+        assert_eq!(EngineHold::holders(&engine), before + 1 + held.len());
+        for mut more in held {
+            // SAFETY: `more` holds a watch declared above.
+            unsafe { zext_declaration_listener_drop(zext_declaration_listener_move(&mut more)) };
+        }
 
+        let drops = DROPS.load(Ordering::SeqCst);
         // SAFETY: `watch` holds the watch declared above.
         unsafe { zext_undeclare_declaration_listener(zext_declaration_listener_move(&mut watch)) };
-        assert!(watch._handle.is_null());
+        assert!(watch._handle.is_null(), "the block is null");
         assert_eq!(
             DROPS.load(Ordering::SeqCst),
-            2,
+            drops + 1,
             "the dropped watch's drop ran"
         );
-        assert_eq!(free(&engine), places, "its place went back");
+        assert_eq!(EngineHold::holders(&engine), before);
+        // SAFETY: as above; the block holds none now.
+        unsafe { zext_undeclare_declaration_listener(zext_declaration_listener_move(&mut watch)) };
+        assert_eq!(DROPS.load(Ordering::SeqCst), drops + 1, "nothing more");
 
         drop(engine);
         // SAFETY: the session is live and owned here, and given up by this call.
@@ -1025,6 +1055,7 @@ mod tests {
         unsafe {
             let mut watch = zext_owned_declaration_listener_t {
                 _handle: core::ptr::addr_of_mut!(stale).cast::<c_void>(),
+                _pad: [core::ptr::addr_of_mut!(stale).cast::<c_void>(); 2],
             };
             assert_eq!(
                 zext_declare_declaration_listener(
@@ -1103,14 +1134,17 @@ mod tests {
         }
     }
 
-    /// The listener's L2 forms: null leaves it holding none, check reads whether it holds one,
-    /// loan and move hand back the same word. Turned red by a null that leaves the word, a check
-    /// that reads anything but the word, or a loan or move that is not the owned listener itself.
+    /// The listener's L2 forms: null leaves it holding none, all three words of it, check reads
+    /// whether it holds one, loan and move hand back the same words. Turned red by a null that
+    /// leaves a word, a check that reads anything but the leading word, or a loan or move that is
+    /// not the owned listener itself.
     #[test]
-    fn the_listeners_handle_forms_read_and_write_its_one_word() {
+    fn the_listeners_handle_forms_read_and_write_its_words() {
         let mut word = 0u8;
+        let at_word = core::ptr::addr_of_mut!(word).cast::<c_void>();
         let mut listener = zext_owned_declaration_listener_t {
-            _handle: core::ptr::addr_of_mut!(word).cast::<c_void>(),
+            _handle: at_word,
+            _pad: [at_word; 2],
         };
         let at = core::ptr::addr_of_mut!(listener) as usize;
         // SAFETY: a local listener, read and written in place; null pointers are the cases under
@@ -1121,6 +1155,7 @@ mod tests {
             assert_eq!(zext_declaration_listener_move(&mut listener) as usize, at);
             zext_internal_declaration_listener_null(&mut listener);
             assert!(listener._handle.is_null());
+            assert!(listener._pad.iter().all(|word| word.is_null()));
             assert!(!zext_internal_declaration_listener_check(&listener));
             assert!(!zext_internal_declaration_listener_check(core::ptr::null()));
             zext_internal_declaration_listener_null(core::ptr::null_mut());

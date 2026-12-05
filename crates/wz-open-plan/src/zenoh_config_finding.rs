@@ -62,7 +62,7 @@ const KEY_ACCEPT_PENDING: &str = "transport/unicast/accept_pending";
 /// `transport/unicast/max_links`.
 const KEY_MAX_LINKS: &str = "transport/unicast/max_links";
 /// `zext`, the member of the extension statements about the node; not a key of zenoh's.
-const KEY_EXT: &str = crate::policy_document::EXT_MEMBER;
+const KEY_EXT: &str = wz_session_core::policy_document::EXT_MEMBER;
 
 /// One place a finding is about: a config key path, in a node.
 ///

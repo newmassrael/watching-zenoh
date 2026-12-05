@@ -133,6 +133,9 @@ members = [
     # The node's time (§5.18): the wall clock in NTP64, the node HLC with its per-role switch, and
     # the stamper that borrows it, which every engine that stamps shares.
     "wz-node-time",
+    # The reader of a node's configuration document and the defaults it plans from, which every
+    # engine opens from and the plan door and the offline tool read with no engine at all.
+    "wz-open-plan",
     # What a node or a driver sends over time (docs/target-build-contract.md 5c): arrivals, payloads,
     # the pacing of a recorded sequence and payload mutation, which the replay tool and the traffic
     # driver both play.
@@ -294,6 +297,9 @@ members = [
     # authentication over the pinned Mbed TLS, as a stream over the cooperative runtime's
     # stream port.
     "wz-tls-mbedtls",
+    # The host's secure channel over rustls's unbuffered API, the same stream port's channel as
+    # wz-tls-mbedtls: the `tls/` link of a host library on the cooperative engine.
+    "wz-tls-rustls",
     "wz-link-lwip",
     # The MCU session shell that is written once for every network stack (no_std
     # lib; the application layer, the admin node, the connection manager and the

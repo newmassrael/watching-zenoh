@@ -789,8 +789,9 @@ def _word(e: ast.expr, consts: dict[str, str]) -> str | None:
 
 def _cargo_argv(elts: list[ast.expr],
                 consts: dict[str, str] | None = None) -> tuple[str, tuple[str, ...] | None] | None:
-    """(the subcommand, the words after "cargo" when all are constants) of an argv list whose
-    first string literal is "cargo", or None for any other list. A word after it is a constant
+    """(the subcommand, the words after "cargo" when all are constants) of a list whose first
+    string literal is "cargo", or None for any other list; the list is an argv only where its value
+    can reach a call (`_Flow`). A word after it is a constant
     when it is a string literal or a name of `consts`. The subcommand is "?" when the word that
     holds it is not a constant; a toolchain word (`"+stable"`, `f"+{channel}"`) before it is
     skipped, as cargo skips it."""
@@ -811,6 +812,152 @@ def _cargo_argv(elts: list[ast.expr],
             continue
         break
     return sub, (words if constant else None)
+
+
+#: The nodes that open a scope of names: a name a node binds is of the nearest one around it.
+_SCOPES = (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
+#: How many containers deep `_Flow` follows a value before it takes it to reach a call.
+_FLOW_DEPTH = 8
+
+
+class _Flow:
+    """Where the value of an expression of a module can go, read by its syntax and the scopes of
+    its names. A value reaches a call when it can become an argument of one: a call of anything
+    may spawn it (a wrapper, a record run later), and so may a value returned, yielded, kept in an
+    attribute or an item, or passed by a way this reader does not follow. It reaches none when
+    every way it flows ends in a comparison, a truth test, an index, a formatted string, a
+    discarded statement, or an unpacking into its words (`for role, path in pairs`)."""
+
+    def __init__(self, nodes: list[ast.AST], parents: dict[int, ast.AST]) -> None:
+        self.parents = parents
+        self.module = nodes[0]
+        self._scope: dict[int, ast.AST] = {}
+        local: dict[int, set[str]] = {}
+        declared: dict[int, set[str]] = {}
+        self.globals: dict[int, set[str]] = {}
+        for node in nodes:
+            if isinstance(node, (ast.Global, ast.Nonlocal)):
+                declared.setdefault(id(self.scope(node)), set()).update(node.names)
+                if isinstance(node, ast.Global):
+                    self.globals.setdefault(id(self.scope(node)), set()).update(node.names)
+            elif node is not self.module:
+                local.setdefault(id(self.scope(node)), set()).update(_bound_names(node))
+        self.local = {k: names - declared.get(k, set()) for k, names in local.items()}
+        self.loads: dict[tuple[int, str], list[ast.Name]] = {}
+        for node in nodes:
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+                self.loads.setdefault((id(self.resolve(node, node.id)), node.id), []).append(node)
+
+    def scope(self, node: ast.AST) -> ast.AST:
+        """The scope around `node` (not `node` itself)."""
+        got = self._scope.get(id(node))
+        if got is None:
+            parent = self.parents[id(node)]
+            got = parent if isinstance(parent, _SCOPES) else self.scope(parent)
+            self._scope[id(node)] = got
+        return got
+
+    def resolve(self, node: ast.AST, name: str) -> ast.AST:
+        """The scope whose binding of `name` the name at `node` is: a class's own names are seen
+        only by its body, a `global` one is the module's, a `nonlocal` one an outer one's."""
+        here = self.scope(node)
+        inner = True
+        while here is not self.module:
+            if name in self.globals.get(id(here), ()):
+                return self.module
+            if (inner or not isinstance(here, ast.ClassDef)) and name in self.local.get(id(here), ()):
+                return here
+            here, inner = self.scope(here), False
+        return here
+
+    def reaches_call(self, start: ast.expr) -> bool:
+        """Whether the value of `start` can reach a call (the class's rule)."""
+        todo: list[tuple[ast.AST, int]] = [(start, 0)]
+        seen: set[tuple[int, int]] = set()
+        while todo:
+            node, depth = todo.pop()
+            if (id(node), depth) in seen:
+                continue
+            seen.add((id(node), depth))
+            if depth > _FLOW_DEPTH:
+                return True
+            nxt = self._step(node, self.parents.get(id(node)), depth)
+            if nxt is None:
+                return True
+            todo.extend(nxt)
+        return False
+
+    def _step(self, x: ast.AST, p: ast.AST | None,
+              depth: int) -> list[tuple[ast.AST, int]] | None:
+        """Where the value of `x`, held `depth` containers deep, goes in its parent `p`;
+        None when it can reach a call there."""
+        if isinstance(p, ast.Call):
+            return [] if x is p.func else None
+        if isinstance(p, (ast.Starred, ast.BoolOp)):
+            return [(p, depth)]
+        if isinstance(p, ast.IfExp):
+            return [] if x is p.test else [(p, depth)]
+        if isinstance(p, ast.BinOp):
+            return [(p, depth)] if isinstance(p.op, (ast.Add, ast.Mult)) else None
+        if isinstance(p, (ast.List, ast.Tuple, ast.Set)):
+            return [(p, depth if isinstance(x, ast.Starred) else depth + 1)]
+        if isinstance(p, ast.Dict):
+            spread = any(k is None and v is x for k, v in zip(p.keys, p.values))
+            return [(p, depth if spread else depth + 1)]
+        if isinstance(p, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
+            return [(p, depth + 1)]
+        if isinstance(p, ast.comprehension):
+            return self._iterated(p.target, depth) if x is p.iter else []
+        if isinstance(p, (ast.For, ast.AsyncFor)):
+            return self._iterated(p.target, depth) if x is p.iter else None
+        if isinstance(p, ast.Subscript):
+            if x is not p.value:
+                return []
+            if isinstance(p.slice, ast.Slice):
+                return [(p, depth)]
+            return [(p, depth - 1)] if depth else []
+        if isinstance(p, (ast.Compare, ast.UnaryOp, ast.FormattedValue, ast.Expr, ast.If, ast.While,
+                          ast.Assert)):
+            return []
+        if isinstance(p, ast.NamedExpr):
+            stored = self._stored(p.target, depth)
+            return None if stored is None else [(p, depth), *stored]
+        if isinstance(p, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+            if x is not p.value:
+                return []
+            out: list[tuple[ast.AST, int]] = []
+            for target in (p.targets if isinstance(p, ast.Assign) else [p.target]):
+                stored = self._stored(target, depth)
+                if stored is None:
+                    return None
+                out.extend(stored)
+            return out
+        return None
+
+    def _iterated(self, target: ast.expr, depth: int) -> list[tuple[ast.AST, int]] | None:
+        """A loop over a value `depth` deep binds `target` to each of its items; the items of
+        an argv are its words."""
+        return self._stored(target, depth - 1) if depth else []
+
+    def _stored(self, target: ast.expr, depth: int) -> list[tuple[ast.AST, int]] | None:
+        """The loads of what `target` binds to a value `depth` deep; None when it keeps the value
+        in an attribute or an item."""
+        if isinstance(target, ast.Name):
+            return [(load, depth) for load in self.loads.get((id(self.resolve(target, target.id)), target.id), ())]
+        if isinstance(target, (ast.Tuple, ast.List)):
+            out: list[tuple[ast.AST, int]] = []
+            for e in target.elts:
+                if isinstance(e, ast.Starred):
+                    stored = self._stored(e.value, depth)
+                elif depth:
+                    stored = self._stored(e, depth - 1)
+                else:
+                    continue
+                if stored is None:
+                    return None
+                out.extend(stored)
+            return out
+        return None
 
 
 #: Calls that reach a top-level definition by a name no code spells.
@@ -1195,6 +1342,7 @@ def _read_python_refs(text: str, given: frozenset[str] | None, used: frozenset[s
     found: list[tuple[str, bool]] = []
     cargo: list[tuple[str, tuple[str, ...] | None]] = []
     runs_lane = False
+    flow: _Flow | None = None
     # The names an import binds to a module, and what of each module the code uses.
     bound: dict[str, set[str]] = {}
     uses: dict[str, set[str] | None] = {}
@@ -1216,7 +1364,11 @@ def _read_python_refs(text: str, given: frozenset[str] | None, used: frozenset[s
             words = [e.value for e in node.elts if isinstance(e, ast.Constant) and isinstance(e.value, str)]
             argv = _cargo_argv(node.elts, consts)
             if argv is not None:
-                cargo.append(argv)
+                # A list is an argv only where it can reach a call: a row of data that holds
+                # the word is not one.
+                flow = flow or _Flow(parsed.nodes, parsed.parents)
+                if flow.reaches_call(node):
+                    cargo.append(argv)
             # Recognises a lane call in a module's source and never makes one, so the decline
             # assertion (`WZ_DECLINED_EXPECT`) is not this reader's to arm or to drop.
             runs_lane = runs_lane or (any(w.endswith("run-ci.sh") for w in words) and "--layer" in words)
@@ -4327,6 +4479,30 @@ def selftest() -> int:
     expect("an argv list says its cargo subcommand, and its words when all are constants",
            refs is not None and set(refs.cargo) == {("metadata", ("metadata", "--no-deps")), ("rustdoc", None), ("?", ())},
            refs and refs.cargo)
+    rows = python_refs('import subprocess\n\n\ndef roles(home):\n    found = (("checkout", "/c"), ("cargo", home))\n'
+                       '    for role, path in found:\n        print(role, path)\n    return [r for r, _ in found]\n\n\n'
+                       'if ["cargo", "build"] == argv():\n    pass\n')
+    # Red if `_Flow._step` takes a comparison for a call, or `_iterated` reads an unpacked pair's
+    # words as a value that can still reach one.
+    expect("a row of data whose first word is cargo, unpacked or compared, spawns nothing",
+           rows is not None and rows.cargo == [], rows and rows.cargo)
+    spawned = python_refs('import subprocess\n\n\ndef go():\n    cmd = ["cargo", "tree"]\n    subprocess.run(cmd)\n\n\n'
+                          'for one in (["cargo", "doc"],):\n    subprocess.run(one)\n'
+                          'base, cwd = ["cargo", "test"], "."\nsubprocess.run([*base, "--no-run"], cwd=cwd)\n\n\n'
+                          'def make():\n    return ["cargo", "vendor"]\n\n\n'
+                          'TABLE = {"x": ["cargo", "build"]}\nTABLE["x"].append("-q")\nsubprocess.run(["cargo", "fetch"])\n')
+    # Red if a list passed to a call, or one a name, a loop, an unpacking, a return or a table
+    # carries on toward one, stops being read as an argv.
+    expect("an argv list that can reach a call spawns cargo, by whatever way it gets there",
+           spawned is not None and sorted(spawned.cargo) == [(s, (s,)) for s in ("build", "doc", "fetch", "test", "tree", "vendor")],
+           spawned and spawned.cargo)
+    scoped = python_refs('import subprocess\n\n\ndef a(home):\n    found = (("cargo", home),)\n    for role, path in found:\n'
+                         '        print(role, path)\n\n\ndef b(found):\n    subprocess.run(found)\n\n\n'
+                         'def c():\n    global KEPT\n    KEPT = ["cargo", "fetch"]\n\n\ndef d():\n    subprocess.run(KEPT)\n')
+    # Red if `_Flow.resolve` joins a parameter of one function to a local of another, or loses a
+    # name a `global` hands to the module.
+    expect("a name is followed in its own scope: another function's parameter is not it, a global is",
+           scoped is not None and scoped.cargo == [("fetch", ("fetch",))], scoped and scoped.cargo)
     named = python_refs('import subprocess\nPKG = "core"\nsubprocess.run(["cargo", "build", "-p", PKG])\n')
     # Red if a name the module binds once to a string stops being the word it spells.
     expect("a module's string constant is a constant word of an argv list",

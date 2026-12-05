@@ -4666,7 +4666,7 @@ mod kept_query_tests {
     /// after their drops ran: a get a kept query holds open past its Final ends with it. The
     /// CONTROL is that get, open before the undeclaration. Turned red by a querier's get asked for
     /// no owner (`GetFor::owner` left null, so the engine ends none by the querier), or by a
-    /// release that ends none (`free_querier`).
+    /// release that ends none (`release_querier`).
     #[cfg(feature = "unstable-api")]
     #[test]
     fn a_queriers_undeclaration_ends_its_pending_gets_a_token_of_their_own_among_them() {

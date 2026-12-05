@@ -320,7 +320,7 @@ impl Answerer {
         let Some(engine) = self.session.upgrade() else {
             return;
         };
-        let faces = EngineRows(&engine);
+        let faces = EngineRows(&*engine);
         let write = |out: &mut dyn Write| write_replies(out, &self.identity, &faces, query.keyexpr);
         let _ = with_written(&write, |records| {
             SessionEngine::answer_query(&*engine, row, query.keyexpr, &mut |out| {

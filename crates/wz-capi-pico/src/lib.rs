@@ -176,24 +176,6 @@ compile_error!(
      target's sockets"
 );
 #[cfg(all(
-    feature = "rx-busy-poll",
-    any(feature = "os-host", feature = "os-zephyr")
-))]
-compile_error!(
-    "wz-capi-pico: `rx-busy-poll` runs only on the tokio engine, \
-     and this build names a cooperative one (`os-host` or `os-zephyr`): drop it from the cooperative library, or build the tokio engine's without the \
-     cooperative feature"
-);
-#[cfg(all(
-    feature = "serial-drive-own-thread",
-    any(feature = "os-host", feature = "os-zephyr")
-))]
-compile_error!(
-    "wz-capi-pico: `serial-drive-own-thread` runs only on the tokio engine, \
-     and this build names a cooperative one (`os-host` or `os-zephyr`): drop it from the cooperative library, or build the tokio engine's without the \
-     cooperative feature"
-);
-#[cfg(all(
     feature = "transport-link-quic",
     any(feature = "os-host", feature = "os-zephyr")
 ))]
@@ -230,17 +212,27 @@ compile_error!(
 ))]
 compile_error!(
     "wz-capi-pico: `link-tls` is the tls/ link a secure channel provides, and this build names \
-     none: add `tls-mbedtls` (the cooperative engine) or `transport-link-tls` (the tokio engine), \
-     or drop `link-tls`"
+     none: add `tls-mbedtls` (Mbed TLS, the cooperative engine) or `transport-link-tls` \
+     (rustls, either engine), or drop `link-tls`"
 );
+// A library has one tls/ link: two secure channels would each claim the scheme.
+#[cfg(all(feature = "transport-link-tls", feature = "tls-mbedtls"))]
+compile_error!(
+    "wz-capi-pico: `transport-link-tls` (rustls) and `tls-mbedtls` (Mbed TLS) each provide the \
+     tls/ link, and a library has one: name one of them"
+);
+// rustls holds a chain's dates to the host's wall clock (`wz-tls-rustls`'s `WALL_CLOCK`), which a
+// Zephyr image does not name: refused by name rather than by the missing clock. Mbed TLS is the
+// image's secure channel (`tls-mbedtls`).
 #[cfg(all(
     feature = "transport-link-tls",
-    any(feature = "os-host", feature = "os-zephyr")
+    feature = "os-zephyr",
+    not(feature = "os-host")
 ))]
 compile_error!(
-    "wz-capi-pico: `transport-link-tls` runs only on the tokio engine, \
-     and this build names a cooperative one (`os-host` or `os-zephyr`): drop it from the cooperative library, or build the tokio engine's without the \
-     cooperative feature"
+    "wz-capi-pico: `transport-link-tls` on the cooperative engine is rustls over the host's \
+     wall clock, which a Zephyr image does not have: build the image's tls/ link with \
+     `tls-mbedtls`"
 );
 // The cooperative engine's unixpipe links are the host's named FIFOs (`wz-runtime-posix`'s
 // `unixpipe`), which it opens on Linux and Android. Another Unix host has named FIFOs no module
@@ -282,12 +274,7 @@ compile_error!(
 #[cfg(all(
     feature = "engine-tokio",
     any(feature = "os-host", feature = "os-zephyr"),
-    not(any(
-        feature = "rx-busy-poll",
-        feature = "serial-drive-own-thread",
-        feature = "transport-link-quic",
-        feature = "transport-link-tls"
-    ))
+    not(feature = "transport-link-quic")
 ))]
 compile_error!(
     "wz-capi-pico: a library has one engine, and this build names `engine-tokio` beside a \
@@ -887,6 +874,7 @@ pub mod transfer_sender;
 #[cfg(any(
     feature = "engine-tokio",
     feature = "tls-mbedtls",
+    feature = "transport-link-tls",
     feature = "device-requires"
 ))]
 mod tls_config;
