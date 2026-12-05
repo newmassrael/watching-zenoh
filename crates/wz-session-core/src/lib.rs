@@ -201,6 +201,11 @@ pub mod bounded;
 // Unconditional, like [`bounded`].
 pub mod key_arena;
 
+// The key an object outside the session's lock keeps (a block of the key arena, or a copy of its
+// own), and the one door an engine offers it for holding, sharing and letting go of a block.
+#[cfg(feature = "alloc")]
+pub mod held_key;
+
 // The column and the keys of the on-use storage policy ([`bounded::OnUse`]): a table's rows taken
 // from the allocator at its first value, all at once, and a key an allocation of its own counted
 // against the session's key budget. Gated on `alloc`, whose allocator it takes them from.

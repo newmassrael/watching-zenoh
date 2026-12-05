@@ -42,13 +42,13 @@ use crate::declare_request::{
     DeclareRefusal, DeclareRequest, DeclaredFiltered, EntityOrder, FilterOrder, FilteredRequest,
 };
 use crate::entity_place::{CacheBytes, PlaceLender};
-use crate::held_key::SessionKeys;
 use crate::peers::PeerIdentity;
 use crate::{
     BatchStep, Declared, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut, FilteredWrite,
     HoldRefused, KeyHold, LinksNotHonoured, MatchId, QueryRow, Refusal, Tick, TickerId, WireKey,
 };
 use wz_session_core::decl_watch::{DeclPlane, DeclWatchKey};
+use wz_session_core::held_key::SessionKeys;
 
 /// Why [`SessionEngine::redeclare`] told no peer anything.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

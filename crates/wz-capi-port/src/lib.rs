@@ -98,7 +98,6 @@ pub mod entity_place;
 #[cfg(any(feature = "std", feature = "os-sys"))]
 pub mod face_record;
 pub mod group;
-pub mod held_key;
 // The calls of a host engine's queryable callbacks, found through a thread-local head.
 #[cfg(feature = "std")]
 pub mod answering;
@@ -127,7 +126,6 @@ pub use engine::{
     RedeclareRefusal, Retraction, SessionEngine, Tickers, TokenState,
 };
 pub use entity_place::{CacheBytes, EntityKind, EntityPlace, PlaceLender, ENTITY_KINDS};
-pub use held_key::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};
 pub use held_slab::{HeldSlab, CALL_ROWS};
 pub use held_tick::HeldTick;
 pub use link_facts::{LinkFacts, LinkRole};
@@ -140,6 +138,7 @@ pub use query::{
     SharedQueryFn, ToldState,
 };
 pub use refusal::Refusal;
+pub use wz_session_core::held_key::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};
 // Whether a thread delivers for an engine is the session core's question; the port's engines and
 // its doors name it here as they did before it moved.
 pub use scout_ask::ScoutAsk;
