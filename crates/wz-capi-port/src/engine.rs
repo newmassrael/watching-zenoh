@@ -38,7 +38,7 @@ use wz_session_core::session_zid::SessionZid;
 use wz_session_core::wire_id::EntityId;
 
 use crate::cancellation::TokenRef;
-use crate::decl_watch::{DeclPlane, DeclWatchId, DeclWatchKey, DeclWatchSink};
+use crate::decl_watch::{DeclPlane, DeclWatchKey, DeclWatchSink};
 use crate::declare_request::{
     DeclareRefusal, DeclareRequest, DeclaredFiltered, EntityOrder, FilterOrder, FilteredRequest,
 };
@@ -367,8 +367,8 @@ pub trait SessionEngine:
 
     /// Tell `sink` what the peers of the session declare and retract of the kind `plane` names, on
     /// a key that intersects `key` (every key with none), on every link the session holds and
-    /// every link that comes up later, until
-    /// [`Self::undeclare_decl_watch`] is called with the id answered ([`crate::decl_watch`]).
+    /// every link that comes up later, until the row answered is retracted
+    /// ([`Self::undeclare_entity`], [`EntityRow::of_decl_watch`], [`crate::decl_watch`]).
     /// Refused, with `sink` let go of and nothing installed: [`Refusal::NotBuilt`] by an engine
     /// that does not watch, which is the provided answer (a watch that was taken and never told
     /// anything would read as peers that declare nothing), or by one built without the plane of
@@ -382,16 +382,9 @@ pub trait SessionEngine:
         plane: DeclPlane,
         key: DeclWatchKey<'_>,
         sink: DeclWatchSink,
-    ) -> Result<DeclWatchId, Refusal> {
+    ) -> Result<EntityRow, Refusal> {
         let _ = (plane, key, sink);
         Err(Refusal::NotBuilt)
-    }
-
-    /// Stop the declaration watch `id` and let go of its sink: `true` when one was declared under
-    /// it. A call in flight finishes; none starts after this returns.
-    fn undeclare_decl_watch(&self, id: DeclWatchId) -> bool {
-        let _ = id;
-        false
     }
 
     /// Whether a link of the session may name a key otherwise than the [`WireKey`] an ABI hands
@@ -584,7 +577,8 @@ pub trait SessionEngine:
     /// another session it waits. The engine keeps this, so every ABI over it means the same. A
     /// token's retraction tells the peers' liveliness subscribers it is gone. A matching listener
     /// on a filter is retracted here too, by the row its declaration answered
-    /// ([`Self::declare_filter_matching_listener`]). Retracting one
+    /// ([`Self::declare_filter_matching_listener`]), and so is a declaration watch
+    /// ([`Self::declare_decl_watch`]), whose sink is let go of as a callback is. Retracting one
     /// already retracted, or one never declared, does nothing. What it found of the entity is
     /// answered: [`Retraction::Closed`] for one a close ended, which an undeclaration made outside
     /// any callback returns from as it does from one it ended, after the entity's last call and

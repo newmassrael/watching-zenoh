@@ -268,12 +268,7 @@ impl<C> CClosure<C> {
 
     /// Count this closure in `owner` until its `drop(context)` has run, so the owner's place
     /// stands until then. A closure counted already is left as it is.
-    #[cfg(any(
-        feature = "connectivity",
-        feature = "remote-declaration-watch",
-        feature = "declarations-synced-event",
-        test
-    ))]
+    #[cfg(any(feature = "connectivity", test))]
     pub(crate) fn count_in(&mut self, owner: CountIn) {
         if self.released.is_none() {
             *self.released = Some(owner.hold());
@@ -360,9 +355,7 @@ impl OpenClosures {
         not(feature = "engine-tokio"),
         feature = "query",
         feature = "connectivity",
-        feature = "advanced",
-        feature = "remote-declaration-watch",
-        feature = "declarations-synced-event"
+        feature = "advanced"
     ))]
     pub(crate) unsafe fn init_at(at: core::ptr::NonNull<Self>) {
         let at = at.as_ptr();

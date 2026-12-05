@@ -292,8 +292,6 @@ pub enum ArenaPart {
     PendingGetPlaces,
     PendingLivelinessGetPlaceFlags,
     PendingLivelinessGetPlaces,
-    DeclWatchPlaceFlags,
-    DeclWatchPlaces,
     TransportEventsListenerPlaceFlags,
     TransportEventsListenerPlaces,
     AdvancedPublisherPlaceFlags,
@@ -375,8 +373,6 @@ impl ArenaPart {
                 "pending liveliness get places",
                 "MAX_PENDING_LIVELINESS_GETS",
             ),
-            Self::DeclWatchPlaceFlags => ("declaration watch place flags", "MAX_DECL_WATCHES"),
-            Self::DeclWatchPlaces => ("declaration watch places", "MAX_DECL_WATCHES"),
             Self::TransportEventsListenerPlaceFlags => (
                 "transport events listener place flags",
                 "MAX_TRANSPORT_EVENTS_LISTENERS",
@@ -607,14 +603,14 @@ const fn place_parts(kind: EntityKind) -> Option<[ArenaPart; 2]> {
         | EntityKind::Queryable
         | EntityKind::Token
         | EntityKind::LivelinessSubscriber
-        | EntityKind::MatchingListener => return None,
+        | EntityKind::MatchingListener
+        | EntityKind::DeclWatch => return None,
         EntityKind::Querier => [ArenaPart::QuerierPlaceFlags, ArenaPart::QuerierPlaces],
         EntityKind::PendingGet => [ArenaPart::PendingGetPlaceFlags, ArenaPart::PendingGetPlaces],
         EntityKind::PendingLivelinessGet => [
             ArenaPart::PendingLivelinessGetPlaceFlags,
             ArenaPart::PendingLivelinessGetPlaces,
         ],
-        EntityKind::DeclWatch => [ArenaPart::DeclWatchPlaceFlags, ArenaPart::DeclWatchPlaces],
         EntityKind::TransportEventsListener => [
             ArenaPart::TransportEventsListenerPlaceFlags,
             ArenaPart::TransportEventsListenerPlaces,
@@ -4653,7 +4649,7 @@ mod tests {
             Some("pending get places"),
             Some("pending liveliness get places"),
             None,
-            Some("declaration watch places"),
+            None,
             Some("transport events listener places"),
             Some("advanced publisher places"),
             Some("advanced subscriber places"),

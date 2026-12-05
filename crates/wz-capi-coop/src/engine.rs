@@ -12578,6 +12578,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         unwatched.is_some()
     }
 
+    /// Undeclare the declaration watch `id`, then return once its sink is let go of, as an
+    /// entity's undeclaration does. Answers whether the table held it.
+    #[cfg(any(
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    ))]
+    fn undeclare_decl_watch(&self, id: DeclWatchId) -> bool {
+        // A session a step ended keeps its watches until the program's close lets them go: the
+        // watch leaves its table all the same. A session the close released holds no watch. A
+        // call of its sink on another thread is waited for and the sink let go of here, after it
+        // (`Self::join`); from inside a delivery the call lets it go as it returns.
+        let joins = self.joins();
+        let gone = match self.unreleased() {
+            Some(mut core) => self
+                .decl_watches
+                .undeclare(&mut core.0.session.app, id, joins),
+            None => None,
+        };
+        let found = gone.is_some();
+        if let Some(gone) = gone {
+            gone.let_go(|held| self.join(held));
+        }
+        found
+    }
+
     /// Run the callback `call` was begun for on `query`, which arrived on the link of
     /// `generation`, and send what it answered: its replies go out, then the hold its arrival took
     /// on the Final is let go. A queryable undeclared since lets go of the hold all the same. The
@@ -17028,7 +17053,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         plane: DeclPlane,
         key: DeclWatchKey<'_>,
         sink: DeclWatchSink,
-    ) -> Result<DeclWatchId, Declined> {
+    ) -> Result<EntityRow, Declined> {
         if !decl_watch::hears(plane) {
             return Err(Declined::NotBuilt);
         }
@@ -17054,30 +17079,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             drop(guard);
             self.tell_decl_watches();
         }
-        Ok(id)
-    }
-
-    #[cfg(any(
-        feature = "remote-declaration-watch",
-        feature = "declarations-synced-event"
-    ))]
-    fn undeclare_decl_watch(&self, id: DeclWatchId) -> bool {
-        // A session a step ended keeps its watches until the program's close lets them go: the
-        // watch leaves its table all the same. A session the close released holds no watch. A
-        // call of its sink on another thread is waited for and the sink let go of here, after it
-        // (`Self::join`); from inside a delivery the call lets it go as it returns.
-        let joins = self.joins();
-        let gone = match self.unreleased() {
-            Some(mut core) => self
-                .decl_watches
-                .undeclare(&mut core.0.session.app, id, joins),
-            None => None,
-        };
-        let found = gone.is_some();
-        if let Some(gone) = gone {
-            gone.let_go(|held| self.join(held));
-        }
-        found
+        Ok(EntityRow::of_decl_watch(id))
     }
 
     fn has_transport(&self) -> bool {
@@ -17229,6 +17231,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     fn undeclare_entity(&self, row: EntityRow) -> wz_capi_port::Retraction {
+        // A declaration watch is a row of the watches' own table, named by its id.
+        #[cfg(any(
+            feature = "remote-declaration-watch",
+            feature = "declarations-synced-event"
+        ))]
+        if let Some(id) = row.as_decl_watch() {
+            return wz_capi_port::Retraction::found(self.undeclare_decl_watch(id), || {
+                SessionEngine::is_closed(self)
+            });
+        }
         // Every kind is a row of the one table of entities, whose kind `undeclare_row` reads off
         // the row, but a matching listener, a row of its own table retired as its filter's
         // callback: a write filter's row, or a word no row writes, is let be.

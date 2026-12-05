@@ -144,7 +144,8 @@ mod query;
 mod refusal;
 pub mod scout_ask;
 pub use decl_watch::{
-    DeclPhase, DeclPlane, DeclWatchEvent, DeclWatchId, DeclWatchKey, DeclWatchSink,
+    DeclPhase, DeclPlane, DeclWatchEvent, DeclWatchId, DeclWatchKey, DeclWatchMarshal,
+    DeclWatchSink,
 };
 pub use declare_request::{
     non_wild_prefix, DeclareRefusal, DeclareRequest, DeclaredFiltered, EntityOrder, FilterOrder,
@@ -1925,26 +1926,52 @@ impl EntityRow {
     }
 
     /// The row of the matching listener `id` names, on an engine that names its listeners by
-    /// their ids: the id with the word's top bit set, which no entity's id sets
-    /// ([`Self::as_id`]), so its undeclaration tells the two apart. An id's own top bit is not
-    /// kept; an engine numbers its listeners from one up and never reaches it.
+    /// their ids: the id under the word's tag of a listener, which no entity's id and no watch's
+    /// row sets ([`Self::as_id`], [`Self::of_decl_watch`]), so its undeclaration tells them
+    /// apart. An id's own two top bits are not kept; an engine numbers its listeners from one up
+    /// and never reaches them.
     pub const fn of_matching(id: MatchId) -> Self {
-        Self(MATCHING_ROW | id)
+        Self(MATCHING_ROW | (id & !ROW_TAG))
     }
 
     /// The id of a matching listener's row ([`Self::of_matching`]); `None` for any other word.
     pub const fn as_matching(self) -> Option<MatchId> {
-        if self.0 & MATCHING_ROW == 0 {
-            None
+        self.tagged(MATCHING_ROW)
+    }
+
+    /// The row of the declaration watch `id` names: the id under the word's tag of a watch, which
+    /// no entity's row and no matching listener's sets, on either engine, so the one
+    /// undeclaration of every entity retracts it ([`SessionEngine::undeclare_entity`]). An id's
+    /// own two top bits are not kept; an engine numbers its watches from one up and never reaches
+    /// them.
+    pub const fn of_decl_watch(id: DeclWatchId) -> Self {
+        Self(DECL_WATCH_ROW | (id & !ROW_TAG))
+    }
+
+    /// The id of a declaration watch's row ([`Self::of_decl_watch`]); `None` for any other word.
+    pub const fn as_decl_watch(self) -> Option<DeclWatchId> {
+        self.tagged(DECL_WATCH_ROW)
+    }
+
+    /// The id under the word's tag when the tag is `tag`.
+    const fn tagged(self, tag: u64) -> Option<u64> {
+        if self.0 & ROW_TAG == tag {
+            Some(self.0 & !ROW_TAG)
         } else {
-            Some(self.0 & !MATCHING_ROW)
+            None
         }
     }
 }
 
-/// The bit a matching listener's row sets on an engine that names its rows by ids
+/// The two top bits of a row's word, which tell a row an engine names by an id apart from an
+/// entity's: none set for an entity's row, whose word no id and no cooperative row reaches
+/// (`DeclaredRow::to_bits` keeps a table's code, a byte, above the handle's 32 bits).
+const ROW_TAG: u64 = 0b11 << 62;
+/// The tag of a matching listener's row on an engine that names its rows by ids
 /// ([`EntityRow::of_matching`]).
-const MATCHING_ROW: u64 = 1 << 63;
+const MATCHING_ROW: u64 = 0b10 << 62;
+/// The tag of a declaration watch's row ([`EntityRow::of_decl_watch`]).
+const DECL_WATCH_ROW: u64 = 0b01 << 62;
 
 /// The declaration an engine's record of an entity holds for the entity's key ([`KeyView`]): the
 /// declaration of the entity's own key, or else the one its key is named by, either of which the
@@ -2589,6 +2616,29 @@ mod tests {
         assert_ne!(listener, entity);
         assert_eq!(
             EntityRow::of_matching(u64::from(u32::MAX)).as_matching(),
+            Some(u64::from(u32::MAX))
+        );
+    }
+
+    /// A declaration watch's row names its id back, and neither a matching listener's nor an
+    /// entity's, on either engine: an id-numbered entity's, and a cooperative row's of the last
+    /// table. Turned red by a watch's row read as another kind's, another kind's read as a
+    /// watch's, or an id lost on the way.
+    #[test]
+    fn a_declaration_watchs_row_names_no_other_kinds() {
+        let watch = EntityRow::of_decl_watch(7);
+        assert_eq!(watch.as_decl_watch(), Some(7));
+        assert_eq!(watch.as_matching(), None, "no listener's id");
+        assert_eq!(watch.as_id(), None, "no entity's id");
+        let listener = EntityRow::of_matching(7);
+        assert_eq!(listener.as_decl_watch(), None, "a listener's is no watch's");
+        assert_ne!(watch, listener);
+        assert_eq!(EntityRow::by_id(7).as_decl_watch(), None);
+        let last_table = EntityRow::from_bits((6 << 32) | u64::from(u32::MAX));
+        assert_eq!(last_table.as_decl_watch(), None, "a cooperative row's");
+        assert_eq!(last_table.as_matching(), None);
+        assert_eq!(
+            EntityRow::of_decl_watch(u64::from(u32::MAX)).as_decl_watch(),
             Some(u64::from(u32::MAX))
         );
     }
