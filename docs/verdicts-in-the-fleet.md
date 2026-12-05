@@ -175,12 +175,11 @@ What each choice costs, with those numbers.
 
 How it is read and held.
 
-- A run that ended `cancelled` is read by its jobs
-  (`scripts/lib/hosted_cancelled_kind.py`): a job that never started was
-  replaced, a job cut at its time limit is a red, and one cancelled after it
-  started with no limit stated is a reader's to look at, never a replacement. A
-  red holds no push back; it is paid as a round of its own (owner decision
-  2026-12-05).
+- A job that ended `cancelled` is read by whether it started
+  (`scripts/lib/hosted_cancelled_kind.py`): one that never started was replaced
+  and ran nothing, and one cancelled after it started is a red, never a
+  replacement. A red holds no push back; it is paid as a round of its own
+  (owner decision 2026-12-05).
 - `scripts/lib/workflow_cache_save_gate.py` (rule 4) fails a workflow that a
   push to `main` starts when its group is not keyed by `github.ref`, when
   `cancel-in-progress` is anything but `false`, or when a job has a group of

@@ -85,8 +85,9 @@ on:
 # own. That per-commit group is the behaviour this block ends.
 #
 # Grouped by ref rather than globally: a `pull_request` carries a different
-# `github.ref` from a push to main, so neither supersedes the other. A run
-# that ended `cancelled` is read by its jobs (`scripts/lib/hosted_cancelled_kind.py`).
+# `github.ref` from a push to main, so neither supersedes the other. A job
+# that ended `cancelled` is read by whether it started
+# (`scripts/lib/hosted_cancelled_kind.py`).
 #
 # What a group per commit or a cancel in progress would cost at the measured
 # landing rate, and why neither gives more verdicts: docs/verdicts-in-the-fleet.md
