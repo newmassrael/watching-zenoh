@@ -876,6 +876,10 @@ files::decl_watch_doors::"
     # The same rows with a row's calls counted (`ext-listeners-reentrant`, which the pico ABI's
     # `advanced-miss-self-retract` names): the retraction inside and outside a call.
     "wz-session-core|hook|ext-listeners-reentrant|ext_listeners::tests::"
+    # The set of a program's listeners on one entity of a C ABI (`listener-sets`, which the
+    # zenoh-c ABI's engine names): listeners that stand side by side and leave one at a time
+    # (`listener_set::tests::`).
+    "wz-session-core|hook|listener-sets|listener_set::tests::"
     # The platform's `os` made of the host's own calls (`os-sys`, `wz-host-sync`), which a host
     # library without `std` runs its read task and holds its locks on: a test build with `std`
     # compiles the module beside `std`'s for its own tests (`os::sys::tests::`), a spawned thread's

@@ -464,7 +464,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-port/src/held_tick.rs` | S7 | |
 | `crates/wz-capi-port/src/lib.rs` | S7 | |
 | `crates/wz-capi-port/src/link_facts.rs` | S7 | |
-| `crates/wz-capi-port/src/listeners.rs` | S7 | |
 | `crates/wz-capi-port/src/lodge.rs` | S7 | |
 | `crates/wz-capi-port/src/observation/clock.rs` | S7 | |
 | `crates/wz-capi-port/src/observation/events.rs` | S7 | |
@@ -1039,6 +1038,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/link_restriction.rs` | S1 | |
 | `crates/wz-session-core/src/link_settings.rs` | S1 | |
 | `crates/wz-session-core/src/linkstate_oam.rs` | S10 | |
+| `crates/wz-session-core/src/listener_set.rs` | S7 | |
 | `crates/wz-session-core/src/locality.rs` | S2 | |
 | `crates/wz-session-core/src/locator.rs` | S1 | |
 | `crates/wz-session-core/src/locator_directory.rs` | S1 | |

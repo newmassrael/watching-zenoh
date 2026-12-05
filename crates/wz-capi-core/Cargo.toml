@@ -927,7 +927,9 @@ wz-codecs = { path = "../wz-codecs", default-features = false }
 # open plan reads (`open_plan`'s `gateway_south`), and `publish-statements` for the set of links,
 # the retry and the all-or-none form of a publish its faces honour (`faces`). `process-runtime`
 # for the limits of the process's runtime an open's document holds the process to (`open_plan`).
-wz-session-core = { path = "../wz-session-core", default-features = false, features = ["alloc", "south-subregions", "publish-statements", "process-runtime"] }
+# `listener-sets` for the set of a C program's listeners on one entity, which `listeners`
+# re-exports for the zenoh-c ABI.
+wz-session-core = { path = "../wz-session-core", default-features = false, features = ["alloc", "south-subregions", "publish-statements", "process-runtime", "listener-sets"] }
 # The usrpwd auth method a node's config asks for (`NodeAuth`). Optional — pulled only by
 # `access-extauth-usrpwd`.
 wz-auth = { path = "../wz-auth", optional = true }

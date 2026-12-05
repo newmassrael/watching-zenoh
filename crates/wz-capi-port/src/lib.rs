@@ -104,7 +104,6 @@ pub mod held_key;
 pub mod answering;
 mod held_slab;
 mod held_tick;
-pub mod listeners;
 // What an engine says of each link beside its row: which end opened it, whether the two ends
 // have told each other their declarations.
 mod link_facts;

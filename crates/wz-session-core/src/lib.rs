@@ -510,6 +510,11 @@ pub mod decl_watch;
 #[cfg(feature = "ext-listeners")]
 pub mod ext_listeners;
 
+// The set of a program's listeners declared on one entity of a C ABI, each removed by the id it
+// was given, called with the set unlocked.
+#[cfg(feature = "listener-sets")]
+pub mod listener_set;
+
 // R311y442 — the zenoh SELECTOR-PARAMETER dialect (`;` list separator, `=`
 // field separator, the bare `_anyke` reply-keyexpr flag) as ONE definition for
 // every wz crate that reads or writes a selector. It lives here rather than

@@ -1707,6 +1707,12 @@ ext-listeners = ["alloc", "dep:wz-platform"]
 # it, as the ABI's calls of `retract` are spelled for the build its feature says.
 ext-listeners-reentrant = ["ext-listeners"]
 
+# The set of a program's listeners declared on one entity of a C ABI (`listener_set`): any number
+# of them, each removed by the id it was given and called with the set unlocked, under the
+# platform's lock (`wz-platform`). The zenoh-c ABI names it for its advanced subscriber's miss
+# listeners; a build without it has no set.
+listener-sets = ["alloc", "dep:wz-platform"]
+
 # R311y22b — no [build-dependencies]: the statechart codegen moved to the
 # committed out/wz-session-core/*_sm.rs via the `xtask` codegen SSOT, so its
 # build script (build.rs, which states the cfgs its features decide) generates
