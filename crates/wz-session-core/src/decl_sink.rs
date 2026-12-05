@@ -264,16 +264,11 @@ unsafe impl<D: DeclSink, U: UndeclSink, P: crate::bounded::ZeroSeqs> crate::boun
 }
 
 impl<D: DeclSink, U: UndeclSink, P: crate::bounded::LaidOut> DeclObserverPair<D, U, P> {
-    /// The description of a pair at `at`: the lines of its two lists' rows, each lent the session's `MAX_DECL_OBSERVERS` by a plan
-    /// (`RowCount::DeclWatchers`), the lent policy's. A pair is written as [`Default`] makes it
-    /// before it is lent, and held to the session's limit after ([`Self::limit_to`]). A pair
-    /// lent its rows whole ([`Self::lend_rows`], the region policy's) has none, and stops the
-    /// build that asks for them.
+    /// The description of a pair at `at`: the lines of its two lists' rows, each lent the
+    /// session's `MAX_DECL_OBSERVERS` by a plan (`RowCount::DeclWatchers`). A pair is written as
+    /// [`Default`] makes it before it is lent, and held to the session's limit after
+    /// ([`Self::limit_to`]).
     pub const fn places(at: usize) -> crate::bounded::RegionLines<DECL_OBSERVER_LINES> {
-        assert!(
-            !P::ROWS_LENT_BY_SET,
-            "a pair lent its rows whole has no line of its own"
-        );
         crate::bounded::RegionLines::EMPTY
             .seq(
                 crate::bounded::SeqPlace::of_room::<KeyedSink<D>, { caps::MAX_DECL_OBSERVERS }>(

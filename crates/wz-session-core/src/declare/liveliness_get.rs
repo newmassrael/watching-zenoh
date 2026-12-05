@@ -318,8 +318,8 @@ impl<C: ReplySink> LivelinessGetRegistry<C, crate::bounded::OnUse> {
 pub const LIVELINESS_GET_LINES: usize = 2;
 
 impl<C: ReplySink, P: crate::bounded::LaidOut> LivelinessGetRegistry<C, P> {
-    /// The description of a registry at `at`: the lines of its pending gets' rows and of their markers', each lent a face's
-    /// `MAX_PENDING_LIVELINESS_GETS`.
+    /// The description of a registry at `at`: the lines of its pending gets' rows and of their
+    /// markers', each lent a face's `MAX_PENDING_LIVELINESS_GETS`.
     pub const fn places(at: usize) -> crate::bounded::RegionLines<LIVELINESS_GET_LINES> {
         crate::bounded::RegionLines::EMPTY
             .seq(

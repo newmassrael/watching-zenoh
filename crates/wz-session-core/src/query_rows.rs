@@ -304,9 +304,9 @@ impl FinalHolds<Static> {
 }
 
 impl<P: crate::bounded::LaidOut> FinalHolds<P> {
-    /// The line of a description that lends this table, at `at`, its rows: a plan lends the
-    /// queries a peer's session answers (`RowCount::Finals`). A table is written as [`Default`] makes it before it is
-    /// placed or lent, and held to the session's quota after ([`Self::limit_to`]).
+    /// The line of a description that lends this table, at `at`, its rows: a plan lends the queries
+    /// a peer's session answers (`RowCount::Finals`). A table is written as [`Default`] makes it
+    /// before it is placed or lent, and held to the session's quota after ([`Self::limit_to`]).
     pub const fn place(at: usize) -> crate::bounded::SeqPlace {
         crate::bounded::SeqPlace::of_room::<FinalHold, { caps::MAX_PENDING_FINALS }>(
             at.wrapping_add(core::mem::offset_of!(Self, holds)),

@@ -147,9 +147,9 @@ impl RequesterRows {
 }
 
 impl<R: ReplySink, G: ReplySink, P: crate::bounded::LaidOut> Requesters<R, G, P> {
-    /// The description of requesters at `at`: each registry's lines, and the queries' handle to the key arena. The registries are
-    /// written as [`Default`] makes them before they are placed or lent, and held to the session's
-    /// limits after ([`Self::limit_to`]).
+    /// The description of requesters at `at`: each registry's lines, and the queries' handle to the
+    /// key arena. The registries are written as [`Default`] makes them before they are placed or
+    /// lent, and held to the session's limits after ([`Self::limit_to`]).
     pub const fn places(at: usize) -> crate::bounded::RegionLines<REQUESTER_LINES> {
         let lines = crate::bounded::RegionLines::EMPTY.with(
             &ReplyRegistry::<R, P>::places(at.wrapping_add(core::mem::offset_of!(Self, replies))),
@@ -1554,16 +1554,11 @@ where
 }
 
 impl<K: ObserverSinks, P: crate::bounded::LaidOut, M: MatchingReport> SlotObserverOf<K, P, M> {
-    /// The description of an observer at `at`, apart from its application tables, which a description holds by their own type
-    /// (`SessionTables::places` at the offset of [`Self::tables`]): the lines of the watchers'
-    /// lists the build keeps, the lent policy's. An observer of the region policy has none: it
-    /// lends its watchers their rows whole ([`SlotObserverOf::lend_rows`]).
+    /// The description of an observer at `at`, apart from its application tables, which a
+    /// description holds by their own type (`SessionTables::places` at the offset of
+    /// [`Self::tables`]): the lines of the watchers' lists the build keeps.
     pub const fn places(at: usize) -> crate::bounded::RegionLines<SLOT_OBSERVER_LINES> {
         let lines = crate::bounded::RegionLines::EMPTY;
-        // The region's observer lends its watchers their rows whole (`Self::lend_rows`).
-        if P::ROWS_LENT_BY_SET {
-            return lines;
-        }
         #[cfg(feature = "declare-subscriber")]
         let lines = lines.with(
             &RemoteSubscriberTable::<K::Declared, K::Undeclared, P, M>::places(

@@ -1697,16 +1697,10 @@ unsafe impl<T, const N: usize> ZeroEmpty for SlotRows<T, N> {}
 
 impl<K, T, const N: usize, P: LaidOut> SlotMap<K, T, N, P> {
     /// The lines of a description ([`lend_seqs`]) of this table's two columns, the table at `at`:
-    /// the lent policy's, whose plan lends each column its rows.
-    /// A table whose set lends it its rows (the region policy's) has none, and stops the build
-    /// that asks for them.
+    /// a plan lends each column its rows.
     ///
     /// [`lend_seqs`]: crate::bounded::lend_seqs
     pub const fn places(at: usize) -> [SeqPlace; 2] {
-        assert!(
-            !P::ROWS_LENT_BY_SET,
-            "a table whose set lends it its rows has no line of its own"
-        );
         let cols = at.wrapping_add(core::mem::offset_of!(Self, cols));
         [
             SeqPlace::of::<Meta>(

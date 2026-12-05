@@ -86,7 +86,8 @@ unsafe impl<D: DeclSink, U: UndeclSink, P: crate::bounded::ZeroSeqs> crate::boun
 }
 
 impl<D: DeclSink, U: UndeclSink, P: crate::bounded::LaidOut> LivelinessRegistry<D, U, P> {
-    /// The description of a table at `at`: its watcher pair's lines, the lent policy's ([`DeclObserverPair::places`](crate::decl_sink::DeclObserverPair::places)).
+    /// The description of a table at `at`: its watcher pair's lines, the lent policy's
+    /// ([`DeclObserverPair::places`](crate::decl_sink::DeclObserverPair::places)).
     pub const fn places(at: usize) -> crate::bounded::RegionLines<LIVELINESS_REGISTRY_LINES> {
         crate::bounded::RegionLines::EMPTY.with(
             &DeclObserverPair::<D, U, P>::places(

@@ -2634,32 +2634,37 @@ impl<T, const N: usize> SetVec<T, N, OnUse> {
 }
 
 impl<T, const N: usize, P: LaidOut> SetVec<T, N, P> {
-    /// The line of a description that lends the list at `at` its `N` rows, the lent policy's. A
-    /// list of the region policy keeps its own place and has none, and stops the build that asks
-    /// for it.
+    /// The line of a description that lends the list at `at` its `N` rows.
     pub const fn place(at: usize) -> SeqPlace {
-        assert!(
-            !P::ROWS_LENT_BY_SET,
-            "a list that keeps the place of its rows has no line"
-        );
         SeqPlace::of_room::<T, N>(at.wrapping_add(core::mem::offset_of!(Self, column)))
     }
 }
 
-/// A policy whose every sequence is a [`LentSeq`]: the two whose tables a description places
-/// ([`Lent`], whose plan lends the rows from an arena, and [`Region`], whose build lays them
-/// out), so one description of a table's sequences, written once over this bound, is read by both.
-/// A slot map's columns are described only where they are such sequences, the lent policy's: a
-/// region's set lends its slot maps their rows ([`Storage::ROWS_LENT_BY_SET`]).
+/// A policy whose every sequence is a [`LentSeq`], so a description of a table's sequences, written
+/// once over this bound, is what a plan lends ([`lend_seqs`]): [`Lent`]'s. [`Region`] is not
+/// one: its tables keep no row of their own ([`NoRows`]) and its set lends them their rows
+/// ([`Storage::ROWS_LENT_BY_SET`]), so a description of a region's tables does not compile:
+///
+/// ```compile_fail
+/// use wz_session_core::bounded::Region;
+/// use wz_session_core::slot_map::SlotMap;
+/// let _ = SlotMap::<u8, u32, 4, Region>::places(0);
+/// ```
+///
+/// where a lent table's does:
+///
+/// ```
+/// use wz_session_core::bounded::Lent;
+/// use wz_session_core::slot_map::SlotMap;
+/// assert_eq!(SlotMap::<u8, u32, 4, Lent>::places(0)[0].room, 4);
+/// ```
 ///
 /// # Safety
 /// For every `T` and `N`, `Self::Seq<T, N>` is `LentSeq<T>`.
 pub unsafe trait LaidOut: Storage {}
 
-// SAFETY: the two associated types are those, as `Lent`'s `Storage` states them.
+// SAFETY: `Lent`'s `Storage` states its sequences as `LentSeq`.
 unsafe impl LaidOut for Lent {}
-// SAFETY: as `Lent`'s.
-unsafe impl LaidOut for Region {}
 
 /// Which of a plan's counts sets the rows a line of a description is lent ([`RowCounts`]): the
 /// session's limit a table is held to, named once, so a region and a plan read one description and

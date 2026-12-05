@@ -712,7 +712,8 @@ unsafe impl<D: DeclSink, U: UndeclSink, P: crate::bounded::ZeroSeqs, M: Matching
 impl<D: DeclSink, U: UndeclSink, P: crate::bounded::LaidOut, M: MatchingReport>
     RemoteDeclTable<D, U, P, M>
 {
-    /// The description of a table at `at`: its watcher pair's lines, the lent policy's ([`DeclObserverPair::places`](crate::decl_sink::DeclObserverPair::places)).
+    /// The description of a table at `at`: its watcher pair's lines, the lent policy's
+    /// ([`DeclObserverPair::places`](crate::decl_sink::DeclObserverPair::places)).
     pub const fn places(at: usize) -> crate::bounded::RegionLines<REMOTE_DECL_TABLE_LINES> {
         crate::bounded::RegionLines::EMPTY.with(
             &DeclObserverPair::<D, U, P>::places(

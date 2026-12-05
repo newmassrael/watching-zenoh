@@ -1509,9 +1509,10 @@ impl<C: ReplySink> ReplyRegistry<C, crate::bounded::OnUse> {
 pub const REPLY_REGISTRY_LINES: usize = 1;
 
 impl<C: ReplySink, P: crate::bounded::LaidOut> ReplyRegistry<C, P> {
-    /// The description of a registry at `at`: the line of its pending queries' rows, lent a face's `MAX_PENDING_QUERIES`, and its
-    /// handle to the key arena. The registry is written as [`Default`] makes one before it is
-    /// placed or lent, since a deadline of none and the build's key gate are not zero bytes.
+    /// The description of a registry at `at`: the line of its pending queries' rows, lent a face's
+    /// `MAX_PENDING_QUERIES`, and its handle to the key arena. The registry is written as
+    /// [`Default`] makes one before it is placed or lent, since a deadline of none and the build's
+    /// key gate are not zero bytes.
     pub const fn places(at: usize) -> crate::bounded::RegionLines<REPLY_REGISTRY_LINES> {
         crate::bounded::RegionLines::EMPTY
             .seq(
