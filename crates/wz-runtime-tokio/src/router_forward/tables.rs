@@ -31,7 +31,7 @@ use super::*;
 /// these tables, and a bound names only a type as visible as the items it bounds. Nothing outside
 /// the crate can name it.
 #[derive(Clone)]
-pub struct Tables<F: FaceIo, L: RouterLocks> {
+pub struct Tables<F: FaceIo, L: RouterEngine> {
     /// R2867 (open-debt item 751, step 3a) — one hat per region, keyed as the
     /// pin keys its hats
     /// (`zenoh/src/net/routing/dispatcher/tables.rs` @ `pub hats: RegionMap<Box<dyn HatTrait + Send + Sync>>,`).

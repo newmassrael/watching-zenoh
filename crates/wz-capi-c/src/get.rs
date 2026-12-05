@@ -31,7 +31,7 @@
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::sync::Arc;
 
-use wz_runtime_tokio::session::QueryOptions;
+use wz_session_core::query_options::QueryOptions;
 use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
 use wz_session_core::sample::SampleKind;
 
@@ -47,12 +47,13 @@ use crate::ffi::{guard_val, guarded, CClosure as FfiClosure};
 use crate::keyexpr::keyexpr_str;
 use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_EUNAVAILABLE, Z_OK};
 use crate::sample::{sample_kind_of, SampleMarshal};
-use crate::session::{session_handle, SessionHandle};
+use crate::session::session_handle;
 use crate::statement::QueryStatement;
 
 use wz_capi_port::cancellation::CancellationToken;
 use wz_capi_port::cancellation::TokenRef;
 use wz_capi_port::lodge::Strong;
+use wz_capi_port::SessionApi;
 use wz_capi_port::{Refusal, ReplyCallback};
 
 /// The Rust-side wrapper a get's per-face reply callbacks share.
@@ -1038,7 +1039,7 @@ pub unsafe extern "C" fn z_reply_drop(this_: *mut z_moved_reply_t) {
 
 // --- z_get ------------------------------------------------------------------
 
-/// Issue one get through the engine's one get ([`wz_capi_port::SessionEngine::get`]), a
+/// Issue one get through the engine's one get ([`SessionApi::get`]), a
 /// registry's or a node's: the registry fans it across every face and, where its destination
 /// admits it, the session's own queryables; a node asks it by its own face, which routes it. Each
 /// leg holds a count of the get's one callback.
@@ -1053,7 +1054,7 @@ pub unsafe extern "C" fn z_reply_drop(this_: *mut z_moved_reply_t) {
 /// within the call, so the C `drop(context)` still reports it over; one that reached nobody is
 /// over the same way, with `Z_OK`.
 pub(crate) fn issue_get(
-    engine: &wz_capi_port::PortEngine,
+    engine: &crate::session::Engine,
     keyexpr: String,
     parameters: Option<Vec<u8>>,
     opts: QueryOptions,
@@ -1084,7 +1085,8 @@ pub(crate) fn issue_get(
         wire: &wz_capi_port::WireKey::literal(),
         of: wz_capi_port::GetOf::Query(&opts),
     };
-    let issued = engine.get(ask, token.map(TokenRef::shared), callback);
+    // Named by the trait: the cooperative engine has a get of its own beside the port's.
+    let issued = SessionApi::get(engine, ask, token.map(TokenRef::shared), callback);
     get_answer(issued)
 }
 
@@ -1116,7 +1118,7 @@ pub(crate) fn get_answer(issued: Result<usize, Refusal>) -> ZResult {
 }
 
 /// The get of a query whose value is a chunk of shared memory, through the engine's get of one
-/// ([`wz_capi_port::SessionEngine::get_shm_on_wire`]): a face that negotiated shared memory is
+/// ([`SessionApi::get_shm_on_wire`]): a face that negotiated shared memory is
 /// sent the chunk's descriptor and every other leg its bytes, the local leg included, the token
 /// and the answer as [`issue_get`]'s.
 #[cfg(all(
@@ -1124,7 +1126,7 @@ pub(crate) fn get_answer(issued: Result<usize, Refusal>) -> ZResult {
     not(feature = "zenoh-c-no-unstable-api")
 ))]
 fn issue_shm_get(
-    engine: &wz_capi_port::PortEngine,
+    engine: &crate::session::Engine,
     keyexpr: &str,
     opts: QueryOptions,
     value: wz_session_core::extshm::ShmSendHandle,
@@ -1259,10 +1261,8 @@ unsafe fn get_options(options: *mut z_get_options_t) -> (QueryOptions, crate::by
 /// zenoh-c's target constant as a wz target. An unknown value is `None`, which
 /// leaves the wire byte elided and the peer reading its own default — the same
 /// outcome as `BEST_MATCHING`, and better than mapping garbage onto `ALL`.
-pub(crate) fn query_target_of(
-    target: c_int,
-) -> Option<wz_runtime_tokio::session_glue::QueryTarget> {
-    use wz_runtime_tokio::session_glue::QueryTarget;
+pub(crate) fn query_target_of(target: c_int) -> Option<wz_session_core::query_mode::QueryTarget> {
+    use wz_session_core::query_mode::QueryTarget;
     match target {
         1 => Some(QueryTarget::All),
         2 => Some(QueryTarget::AllComplete),
@@ -1275,8 +1275,8 @@ pub(crate) fn query_target_of(
 /// means.
 pub(crate) fn consolidation_of(
     mode: c_int,
-) -> Option<wz_runtime_tokio::session_glue::ConsolidationMode> {
-    use wz_runtime_tokio::session_glue::ConsolidationMode;
+) -> Option<wz_session_core::query_mode::ConsolidationMode> {
+    use wz_session_core::query_mode::ConsolidationMode;
     match mode {
         0 => Some(ConsolidationMode::None),
         1 => Some(ConsolidationMode::Monotonic),
@@ -1433,7 +1433,9 @@ pub(crate) unsafe fn get_with_selector(
         // The node asks by its own tables and reads neither a set of links nor a node to address:
         // it does not carry the call, and asks nothing.
         #[cfg(feature = "router-node")]
-        if matches!(held, SessionHandle::Node(_)) && stated != QueryStatement::default() {
+        if matches!(held, crate::session::SessionHandle::Node(_))
+            && stated != QueryStatement::default()
+        {
             return Z_EUNAVAILABLE;
         }
         let opts = stated.apply(opts);

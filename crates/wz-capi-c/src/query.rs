@@ -8,7 +8,7 @@
 //!
 //! Same registry story as [`crate::sub`]: a zenoh-c session is "one session,
 //! many peers" while a wz unicast `Session` is one peer, so the declaration
-//! lands in [`wz_capi_core`]'s SSOT and is replayed onto each face
+//! lands in the session engine's table and is replayed onto each face
 //! as it comes up. Declare-before-peer therefore works here too.
 //!
 //! ## A query may ESCAPE its dispatch, and that is what makes this plane hard
@@ -23,21 +23,20 @@
 //!   listening, so an early one silently truncates the replies.
 //!
 //! The engine's keep of the query carries both (R2953): it is taken by the row the engine handed
-//! the callback ([`SessionEngine::keep_query`]), answered on the query's own route — the wire for
+//! the callback ([`wz_capi_port::SessionApi::keep_query`]), answered on the query's own route — the wire for
 //! a query a peer asked, this session's own pending GET for one it asked of itself — by the row
-//! of the keep ([`SessionEngine::answer_query`]), and released by
-//! [`SessionEngine::release_query`], whose last release sends the Final. The keep is taken inside the escape, i.e. inside the callback,
+//! of the keep ([`wz_capi_port::SessionApi::answer_query`]), and released by
+//! [`wz_capi_port::SessionApi::release_query`], whose last release sends the Final. The keep is taken inside the escape, i.e. inside the callback,
 //! which runs in the handler job the dispatch's terminator job runs after; that is what makes it
 //! visible to the job it must suppress. Each escape is its own keep: a callback that pushes the
 //! same query into two channels keeps it open until both copies are dropped.
 //!
 //! The queryable is declared through the port as every preset declares one
-//! ([`SessionEngine::declare_entity_on_link_set`]): the registry's engine or a node's, the C
+//! ([`wz_capi_port::SessionApi::declare_entity_on_link_set`]): the registry's engine or a node's, the C
 //! closure held in the row as the port's [`QueryableSink`].
 
 use std::cell::UnsafeCell;
 use std::ffi::{c_int, c_void};
-use std::sync::{Arc, Weak};
 
 use wz_session_core::query_sink::{QueryRef, ReplyMeta, ReplyOut};
 
@@ -55,8 +54,18 @@ use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_EUNAVAILABLE, Z_OK};
 use crate::session::{session_handle, SessionHandle};
 use crate::string::view_string_over;
 
+// The cooperative engine is its own type and answers the port's calls by the trait; the tokio
+// engine is reached as the trait's object, whose calls need no import.
+#[cfg(feature = "os-host")]
+use wz_capi_port::SessionEngine;
 use wz_capi_port::WireKey;
-use wz_capi_port::{EntityOrder, EntityRow, QueryRow, QueryableSink, Refusal};
+use wz_capi_port::{EngineHolder, EntityOrder, EntityRow, QueryRow, QueryableSink, Refusal};
+
+use crate::session::EngineHold;
+
+/// What reaches a queryable's session without keeping it open: a query kept past its callback,
+/// and a queryable's row, answer through it while the session stands.
+type EngineReach = <EngineHold as EngineHolder>::Handle;
 use wz_session_core::link_restriction::LinkRestriction;
 
 /// The Rust-side wrapper a queryable's per-face callbacks share.
@@ -185,18 +194,18 @@ enum PendingReply {
     },
 }
 
-/// A query kept past its callback: the engine's keep of it ([`SessionEngine::keep_query`]), on
+/// A query kept past its callback: the engine's keep of it ([`wz_capi_port::SessionApi::keep_query`]), on
 /// the session it came in on, held weakly so a copy kept past its session keeps none of the
 /// session's memory. Released once, at its drop, which is what lets the query's `ResponseFinal`
 /// go out once every keep is let go of.
 struct KeptQuery {
-    engine: Weak<wz_capi_port::PortEngine>,
+    engine: EngineReach,
     row: QueryRow,
 }
 
 impl KeptQuery {
     /// Answer the query, whose key is `key`, now, on its own route, by the row of the keep
-    /// ([`SessionEngine::answer_query`]); a session gone answers nothing.
+    /// ([`wz_capi_port::SessionApi::answer_query`]); a session gone answers nothing.
     fn reply(&self, key: &str, answer: &mut dyn FnMut(&mut dyn ReplyOut)) {
         if let Some(engine) = self.engine.upgrade() {
             // The keep holds its row until the drop, so the engine finds the query.
@@ -476,7 +485,7 @@ pub(crate) struct QueryMarshal {
     row: Option<QueryRow>,
     /// The session the queryable was declared on, held weakly: what an escape keeps the query on.
     /// `None` on one built outside a dispatch.
-    engine: Option<Weak<wz_capi_port::PortEngine>>,
+    engine: Option<EngineReach>,
     /// Present only on an ESCAPED marshal: the query kept past its dispatch.
     deferred: Option<KeptQuery>,
     /// What the queryable copies a large reply into its session's provider by, on a marshal the
@@ -575,7 +584,7 @@ impl QueryMarshal {
     /// Bind the row the engine handed the call, and the session the query is kept on, so this
     /// marshal can answer and be escaped. Called only by the dispatch; a marshal without them is
     /// un-escapable by construction.
-    fn with_call(mut self, row: QueryRow, engine: Weak<wz_capi_port::PortEngine>) -> Self {
+    fn with_call(mut self, row: QueryRow, engine: EngineReach) -> Self {
         self.row = Some(row);
         self.engine = Some(engine);
         self
@@ -689,7 +698,7 @@ unsafe fn query_marshal<'a>(query: *const z_loaned_query_t) -> Option<&'a QueryM
 /// query's Final. One callback serves every face.
 fn queryable_sink(
     closure: CQueryClosure,
-    engine: Weak<wz_capi_port::PortEngine>,
+    engine: EngineReach,
     promotion: Option<ReplyPromotion>,
 ) -> QueryableSink {
     QueryableSink::shared(move |view: &QueryRef<'_>, row: QueryRow| {
@@ -753,7 +762,7 @@ pub(crate) unsafe fn escape_query(src: *const z_loaned_query_t) -> Handle {
 /// engine refused or found no query for.
 fn escaped(
     marshal: &QueryMarshal,
-    engine: &Weak<wz_capi_port::PortEngine>,
+    engine: &EngineReach,
     kept: Result<Option<QueryRow>, Refusal>,
 ) -> Handle {
     let Ok(Some(row)) = kept else {
@@ -893,7 +902,7 @@ pub(crate) unsafe fn queryable_declare_params(
 /// Dropping it retracts the declaration on every live face.
 struct QueryableState {
     /// The engine the queryable is declared on: the registry's or a node's.
-    engine: Arc<wz_capi_port::PortEngine>,
+    engine: EngineHold,
     /// Its row there.
     row: EntityRow,
     /// The identity of the session, which `z_queryable_id` answers.
@@ -993,7 +1002,11 @@ pub(crate) unsafe fn declare_queryable_on(
         // every entity id, are this ABI's code for a declaration it cannot make; a closed session
         // is refused as zenoh-c refuses one (`Z_EGENERIC`).
         let engine = held.engine();
-        let sink = queryable_sink(cclosure, Arc::downgrade(&engine), reply_promotion(held));
+        let sink = queryable_sink(
+            cclosure,
+            EngineHolder::downgrade(&engine),
+            reply_promotion(held),
+        );
         let declared = match engine.declare_entity_on_link_set(
             &ke,
             WireKey::literal(),
@@ -1928,9 +1941,15 @@ mod tests {
 
     /// The session of a test's escape, which none of them opens: a keep released through it
     /// finds no session and does nothing.
-    #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-    fn detached_engine() -> Weak<wz_capi_port::PortEngine> {
-        Weak::<wz_capi_core::faces::SharedSession>::new()
+    #[cfg(all(feature = "engine-tokio", not(feature = "zenoh-c-no-unstable-api")))]
+    fn detached_engine() -> EngineReach {
+        std::sync::Weak::<wz_capi_core::faces::SharedSession>::new()
+    }
+
+    /// See the tokio engine's spelling: a reach of no engine of the cooperative one.
+    #[cfg(all(feature = "os-host", not(feature = "zenoh-c-no-unstable-api")))]
+    fn detached_engine() -> EngineReach {
+        wz_capi_coop::EngineHandle::vacant()
     }
 
     /// A keep of no session, for a test that reads only what an escaped copy carries.

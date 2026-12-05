@@ -16,10 +16,10 @@ use super::tests::{make_request_query, query_frame_outcome};
 use super::*;
 use crate::observer::ApplicationLayerObserver;
 use crate::runtime_impl::TokioTime;
-use crate::shm_buffer::{reference_state, IssuedBuffer, ReferenceState};
 use crate::test_fixtures::{recording_actions, RecordingLinkDriver};
 use wz_session_core::extshm::encode_shm_descriptor;
 use wz_session_core::query_sink::ReplyMeta;
+use wz_shm_host::shm_buffer::{reference_state, IssuedBuffer, ReferenceState};
 
 const KEY: &str = "home/temp";
 const VALUE: &[u8] = b"a reply that lives in shared memory";

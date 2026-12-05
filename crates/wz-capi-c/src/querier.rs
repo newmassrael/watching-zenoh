@@ -16,7 +16,7 @@
 use std::ffi::{c_char, c_int};
 use std::sync::{Arc, Mutex};
 
-use wz_runtime_tokio::session::QueryOptions;
+use wz_session_core::query_options::QueryOptions;
 
 use crate::abi::{
     z_loaned_keyexpr_t, z_loaned_querier_t, z_loaned_session_t, z_moved_bytes_t,
@@ -32,10 +32,10 @@ use crate::matching::{
 #[cfg(feature = "router-node")]
 use crate::result::Z_EUNAVAILABLE;
 use crate::result::{ZResult, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_OK};
-use crate::session::{session_handle, SessionHandle};
+use crate::session::session_handle;
 use crate::statement::QueryStatement;
 
-use wz_capi_port::SessionEngine;
+use wz_capi_port::SessionApi;
 
 /// zenoh-c `z_querier_options_t` (`zenoh_commons.h:702-728`) — 32 bytes on the
 /// no-unstable oracle, 40 with `Z_FEATURE_UNSTABLE_API`.
@@ -204,7 +204,7 @@ unsafe fn querier_get_source_info(
 pub(crate) struct QuerierState {
     /// The session's engine, the registry's, held counted so that the querier can be used and
     /// dropped after the session handle has been let go of.
-    pub(crate) engine: Arc<wz_capi_port::PortEngine>,
+    pub(crate) engine: crate::session::EngineHold,
     /// The question this querier asks every face for the queryables of its key, held for its
     /// life and let go when it is dropped; `None` for a querier that asks its own session alone.
     interest: Option<wz_capi_port::FilterId>,
@@ -243,7 +243,7 @@ impl Drop for QuerierState {
 fn matching_plane(base: &QueryOptions) -> wz_capi_port::FilterPlane {
     wz_capi_port::FilterPlane::Queryables {
         complete_required: base.effective_target()
-            == Some(wz_runtime_tokio::session_glue::QueryTarget::AllComplete),
+            == Some(wz_session_core::query_mode::QueryTarget::AllComplete),
     }
 }
 
@@ -272,7 +272,7 @@ impl QuerierHandle {
     pub(crate) fn match_subject(&self) -> crate::matching::MatchSubject<'_> {
         match self {
             Self::Registry(state) => crate::matching::MatchSubject {
-                engine: Arc::clone(&state.engine),
+                engine: state.engine.clone(),
                 plane: state.plane(),
                 key: state.keyexpr.literal(),
                 locality: state.destination(),
@@ -461,98 +461,104 @@ pub(crate) unsafe fn declare_querier_stated(
             querier_base(unsafe { &*options })
         };
 
-        // A build without `router-node` holds the registry alone, and the match has the one arm.
-        #[cfg_attr(
-            not(feature = "router-node"),
-            allow(clippy::infallible_destructuring_match)
-        )]
-        let mut boxed = Box::new(match held {
-            SessionHandle::Registry(_) => {
-                let engine = held.engine();
-                // A closed session declares no querier, whatever it asks, as zenoh's refuses one
-                // (`zenoh/src/api/session.rs` @ `fn declare_querier_inner`).
-                if engine.is_closed() {
-                    return Z_EGENERIC;
-                }
-                let base = stated.apply(base);
-                // A querier that asks the peers asks them for the queryables of its key, once for
-                // the future and for what stands now, and holds the question for its life, as
-                // zenoh's declaration sends its Interest (same function); one that asks its own
-                // session alone asks nobody.
-                let interest = if base.allowed_destination.allows_remote() {
-                    let asked = engine.declare_write_filter(
-                        matching_plane(&base),
-                        &ke,
-                        &wz_capi_port::WireKey::literal(),
-                        Some(wz_session_core::declare_form::InterestAsk {
-                            mapping_id: 0,
-                            suffix: Some(ke.as_str()),
-                            aggregate: false,
-                        }),
-                        base.allowed_destination.allows_local(),
-                        None,
-                    );
-                    match asked {
-                        Ok(declared) => Some(declared.id),
-                        // No entity id left to ask by: a querier that cannot ask could never be
-                        // told what matches it.
-                        Err(_) => return Z_EGENERIC,
-                    }
-                } else {
-                    None
-                };
-                QuerierHandle::Registry(QuerierState {
-                    engine,
-                    interest,
-                    keyexpr: crate::keyexpr::DeclaredKeyexpr::new(ke),
-                    base,
-                    matching: Mutex::new(None),
-                    #[cfg(all(
-                        feature = "zenoh-c-shared-memory",
-                        not(feature = "zenoh-c-no-unstable-api")
-                    ))]
-                    promotion: crate::shm::Promotion::of(held),
-                })
+        // A node asks as its own face: the querier keeps the node and the options its gets start
+        // from.
+        #[cfg(feature = "router-node")]
+        if let crate::session::SessionHandle::Node(node) = held {
+            // The node asks by its own tables and reads neither a set of links nor a node to
+            // address: it does not carry the call, and declares nothing.
+            if stated != QueryStatement::default() {
+                return Z_EUNAVAILABLE;
             }
-            // A node asks as its own face: the querier keeps the node and the options its gets
-            // start from.
-            #[cfg(feature = "router-node")]
-            SessionHandle::Node(node) => {
-                // The node asks by its own tables and reads neither a set of links nor a node to
-                // address: it does not carry the call, and declares nothing.
-                if stated != QueryStatement::default() {
-                    return Z_EUNAVAILABLE;
-                }
-                // The node holds the declarations of every face it serves, and its router tells
-                // a peer below it a declaration only for an interest it holds: so a querier asks
-                // for the queryables of its key, as the Rust API's node does.
-                let interest = crate::matching::next_interest_id();
-                node.forwarder().declare_local_interest(interest, &ke, true);
-                QuerierHandle::Node(NodeQuerier {
-                    node: Arc::clone(node),
-                    keyexpr: crate::keyexpr::DeclaredKeyexpr::new(ke),
-                    base,
-                    interest,
-                    matching: Mutex::new(None),
-                    #[cfg(all(
-                        feature = "zenoh-c-shared-memory",
-                        not(feature = "zenoh-c-no-unstable-api")
-                    ))]
-                    promotion: crate::shm::Promotion::of(held),
-                })
-            }
-        });
-        // Bind AFTER boxing — the state is at its final address only here.
-        match &mut *boxed {
-            QuerierHandle::Registry(state) => state.keyexpr.bind(),
-            #[cfg(feature = "router-node")]
-            QuerierHandle::Node(node) => node.keyexpr.bind(),
+            // The node holds the declarations of every face it serves, and its router tells a
+            // peer below it a declaration only for an interest it holds: so a querier asks for
+            // the queryables of its key, as the Rust API's node does.
+            let interest = crate::matching::next_interest_id();
+            node.forwarder().declare_local_interest(interest, &ke, true);
+            let declared = QuerierHandle::Node(NodeQuerier {
+                node: Arc::clone(node),
+                keyexpr: crate::keyexpr::DeclaredKeyexpr::new(ke),
+                base,
+                interest,
+                matching: Mutex::new(None),
+                #[cfg(all(
+                    feature = "zenoh-c-shared-memory",
+                    not(feature = "zenoh-c-no-unstable-api")
+                ))]
+                promotion: crate::shm::Promotion::of(held),
+            });
+            // SAFETY: the caller's contract; the slot was gravestoned above.
+            unsafe { hand_out(querier, declared) };
+            return Z_OK;
         }
-        let handle = Box::into_raw(boxed) as Handle;
-        // SAFETY: the caller's contract.
-        unsafe { *querier = z_owned_querier_t::from_handle(handle) };
+        // Every other querier asks through the session's engine, which it holds counted so that
+        // it can be used and dropped after the session handle has been let go of.
+        let engine = held.engine();
+        // A closed session declares no querier, whatever it asks, as zenoh's refuses one
+        // (`zenoh/src/api/session.rs` @ `fn declare_querier_inner`).
+        if engine.is_closed() {
+            return Z_EGENERIC;
+        }
+        let base = stated.apply(base);
+        // A querier that asks the peers asks them for the queryables of its key, once for the
+        // future and for what stands now, and holds the question for its life, as zenoh's
+        // declaration sends its Interest (same function); one that asks its own session alone
+        // asks nobody.
+        let interest = if base.allowed_destination.allows_remote() {
+            let asked = engine.declare_write_filter(
+                matching_plane(&base),
+                &ke,
+                &wz_capi_port::WireKey::literal(),
+                Some(wz_session_core::declare_form::InterestAsk {
+                    mapping_id: 0,
+                    suffix: Some(ke.as_str()),
+                    aggregate: false,
+                }),
+                base.allowed_destination.allows_local(),
+                None,
+            );
+            match asked {
+                Ok(declared) => Some(declared.id),
+                // No entity id left to ask by: a querier that cannot ask could never be told what
+                // matches it.
+                Err(_) => return Z_EGENERIC,
+            }
+        } else {
+            None
+        };
+        let declared = QuerierHandle::Registry(QuerierState {
+            engine,
+            interest,
+            keyexpr: crate::keyexpr::DeclaredKeyexpr::new(ke),
+            base,
+            matching: Mutex::new(None),
+            #[cfg(all(
+                feature = "zenoh-c-shared-memory",
+                not(feature = "zenoh-c-no-unstable-api")
+            ))]
+            promotion: crate::shm::Promotion::of(held),
+        });
+        // SAFETY: the caller's contract; the slot was gravestoned above.
+        unsafe { hand_out(querier, declared) };
         Z_OK
     })
+}
+
+/// Hand `declared` out through `querier`, boxed, with its key bound where the box keeps it.
+///
+/// # Safety
+/// `querier` must be valid and writable.
+unsafe fn hand_out(querier: *mut z_owned_querier_t, declared: QuerierHandle) {
+    let mut boxed = Box::new(declared);
+    // Bind AFTER boxing — the state is at its final address only here.
+    match &mut *boxed {
+        QuerierHandle::Registry(state) => state.keyexpr.bind(),
+        #[cfg(feature = "router-node")]
+        QuerierHandle::Node(node) => node.keyexpr.bind(),
+    }
+    let handle = Box::into_raw(boxed) as Handle;
+    // SAFETY: the caller's contract.
+    unsafe { *querier = z_owned_querier_t::from_handle(handle) };
 }
 
 /// Fold a `z_querier_options_t` into the query bundle every `z_querier_get`
@@ -933,15 +939,13 @@ fn owner_of(held: &QuerierHandle) -> wz_capi_port::GetsOwner {
 /// (`zenoh/src/api/session.rs` @ `// Remove all pending queries from this querier.`). Returns
 /// once no call of them runs and their closures were let go of, unless it is made from inside a
 /// callback of the session, which ends them as it ends
-/// ([`wz_capi_port::SessionEngine::cancel_gets_of`]).
+/// ([`SessionApi::cancel_gets_of`]).
 fn undeclare(held: &QuerierHandle) {
     let owner = owner_of(held);
     match held {
-        QuerierHandle::Registry(state) => {
-            SessionEngine::cancel_gets_of(&*state.engine, owner, true)
-        }
+        QuerierHandle::Registry(state) => SessionApi::cancel_gets_of(&*state.engine, owner, true),
         #[cfg(feature = "router-node")]
-        QuerierHandle::Node(node) => SessionEngine::cancel_gets_of(&*node.node, owner, true),
+        QuerierHandle::Node(node) => SessionApi::cancel_gets_of(&*node.node, owner, true),
     }
 }
 
@@ -1090,7 +1094,8 @@ mod tests {
 }
 
 /// A querier of the registry asks through the session's engine.
-#[cfg(test)]
+// The tests below open their sessions on the tokio engine's quiet peer.
+#[cfg(all(test, feature = "engine-tokio"))]
 mod engine_tests {
     use std::ffi::CString;
 

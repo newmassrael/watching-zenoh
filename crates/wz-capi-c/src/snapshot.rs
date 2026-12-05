@@ -33,7 +33,7 @@ use wz_node_time::observation::Refusal;
 use crate::abi::z_loaned_session_t;
 use crate::ffi::guarded;
 use crate::result::{ZResult, WZ_CAPI_C_E_FULL, Z_EGENERIC, Z_ENULL, Z_OK};
-use crate::session::{session_handle, SessionHandle};
+use crate::session::session_handle;
 
 /// What a source writes: the readings it has, and which of them it has.
 ///
@@ -94,15 +94,8 @@ pub unsafe extern "C" fn wz_capi_c_snapshot_poll(session: *const z_loaned_sessio
         let Some(handle) = (unsafe { session_handle(session) }) else {
             return Z_ENULL;
         };
-        // What the receive paths of the faces have counted: the registry's faces, or the faces a
-        // node holds and the ones that have gone, of which the router's tables keep a ledger.
-        ZResult::from(snapshot::poll(|| {
-            Some(match handle {
-                SessionHandle::Registry(state) => state.shared.message_reading(),
-                #[cfg(feature = "router-node")]
-                SessionHandle::Node(node) => node.forwarder().messages_view().reading(),
-            })
-        }))
+        // What the receive paths of the session's faces have counted, as its engine reads them.
+        ZResult::from(snapshot::poll(|| handle.message_reading()))
     })
 }
 

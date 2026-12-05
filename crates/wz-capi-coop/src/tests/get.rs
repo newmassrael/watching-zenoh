@@ -954,7 +954,11 @@ fn cancel_gets_of_ends_that_owners_gets_and_no_other() {
         ] {
             assert_eq!(ask_of(&engine, key, owner, tag), Ok(1));
         }
-        SessionEngine::cancel_gets_of(&*engine, wz_capi_port::GetsOwner::of_place(first), true);
+        wz_capi_port::SessionApi::cancel_gets_of(
+            &*engine,
+            wz_capi_port::GetsOwner::of_place(first),
+            true,
+        );
         let mut ended = first.ended.lock().unwrap().clone();
         ended.sort_unstable();
         assert_eq!(ended, [1, 2], "each of the owner's gets ended once");
@@ -962,11 +966,53 @@ fn cancel_gets_of_ends_that_owners_gets_and_no_other() {
             second.ended.lock().unwrap().is_empty(),
             "CONTROL: the other owner's get stands"
         );
-        SessionEngine::cancel_gets_of(&*engine, wz_capi_port::GetsOwner::of_place(second), true);
+        wz_capi_port::SessionApi::cancel_gets_of(
+            &*engine,
+            wz_capi_port::GetsOwner::of_place(second),
+            true,
+        );
         assert_eq!(
             *second.ended.lock().unwrap(),
             [3],
             "its own owner's walk ends it"
+        );
+    });
+}
+
+/// The close ends the gets of every owner, each once, by the walk an owner's cancellation ends
+/// its own by, and a cancellation after the close finds none of them left. The CONTROL is each
+/// owner's get before the close, standing. Turned red by a close whose walk picks gets by an
+/// owner (`GetsEnder::Close` in `CoopEngine::retire_gets_by`), or one made under the hold an
+/// owner's cancellation takes, which finds nothing once the close let go of the session: either
+/// leaves the gets standing and their tags unhanded.
+#[test]
+fn the_close_ends_every_owners_gets_once() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Silence);
+        let first: &'static Owner = Box::leak(Box::default());
+        let second: &'static Owner = Box::leak(Box::default());
+        for (key, owner, tag) in [("demo/g/a", first, 1), ("demo/g/b", second, 2)] {
+            assert_eq!(ask_of(&engine, key, owner, tag), Ok(1));
+        }
+        for owner in [first, second] {
+            assert!(
+                owner.ended.lock().unwrap().is_empty(),
+                "CONTROL: each get stands before the close"
+            );
+        }
+        SessionDrive::close(&*engine);
+        assert_eq!(*first.ended.lock().unwrap(), [1], "the close ends it once");
+        assert_eq!(*second.ended.lock().unwrap(), [2], "and the other owner's");
+        wz_capi_port::SessionApi::cancel_gets_of(
+            &*engine,
+            wz_capi_port::GetsOwner::of_place(first),
+            true,
+        );
+        assert_eq!(
+            *first.ended.lock().unwrap(),
+            [1],
+            "a cancellation after the close ends nothing again"
         );
     });
 }
@@ -1683,7 +1729,7 @@ fn a_get_is_told_how_it_ended_before_its_callback_is_dropped() {
         use wz_capi_port::GetOutcome;
         let sim = Sim::new(seed);
         let (router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/a", b"r"));
-        assert!(SessionEngine::tells_get_ends(&*engine));
+        assert!(wz_capi_port::SessionApi::tells_get_ends(&*engine));
 
         let (issued, answered) = ask_told(&engine, "demo/g/a", &remote_get(), None);
         assert_eq!(issued, Ok(1));

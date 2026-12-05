@@ -6,7 +6,7 @@
 //! ## Nothing below the ABI is new
 //!
 //! A token and a liveliness subscription are declared through the port
-//! ([`SessionEngine::declare_entity_on_link_set`]), as every preset declares them: the
+//! ([`wz_capi_port::SessionApi::declare_entity_on_link_set`]), as every preset declares them: the
 //! session's engine, the registry of faces or a node, keeps the SSOT and replays both onto
 //! every face as it comes up. This module is the zenoh-c
 //! SPELLING of that plane: different type footprints, different options structs,
@@ -35,7 +35,7 @@
 use std::sync::Arc;
 
 use wz_capi_port::WireKey;
-use wz_capi_port::{EntityOrder, EntityRow, LivelinessSink, Refusal, SessionEngine};
+use wz_capi_port::{EntityOrder, EntityRow, LivelinessSink, Refusal};
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 use wz_session_core::link_restriction::LinkRestriction;
 
@@ -544,7 +544,7 @@ pub unsafe extern "C" fn z_liveliness_get_options_default(this_: *mut z_liveline
 ///
 /// The request is a CURRENT liveliness `Interest`, each live token comes back as
 /// a `Declare(DeclToken)` and the snapshot ends with one `DeclFinal`. wz models
-/// that with [`wz_runtime_tokio::session::Session::liveliness_get`], whose
+/// that as the engine's get of the tokens, whose
 /// application surface is already reply-shaped — which is why this maps onto the
 /// same `z_owned_closure_reply_t` and the same `crate::get::fire_reply` marshal
 /// `z_get` uses, rather than a parallel one.
@@ -648,7 +648,13 @@ pub(crate) unsafe fn liveliness_get_on(
         let callback = crate::get::reply_callback(closure);
         // A node answers from its own tables, which read no restriction of links: the engine
         // refuses a get that states one, and asks nothing.
-        let issued = SessionEngine::get_on_link_set(held.engine_ref(), ask, links, token, callback);
+        let issued = wz_capi_port::SessionApi::get_on_link_set(
+            held.engine_ref(),
+            ask,
+            links,
+            token,
+            callback,
+        );
         crate::get::get_answer(issued)
     })
 }

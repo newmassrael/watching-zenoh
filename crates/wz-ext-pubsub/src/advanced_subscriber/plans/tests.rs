@@ -8,6 +8,7 @@ use super::*;
 #[cfg(feature = "advanced-recovery")]
 #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 use crate::advanced_contract::AdvancedContract::Zenoh;
+#[cfg(feature = "advanced-recovery")]
 #[cfg(any(feature = "contract-zenoh-pico", not(feature = "contract-zenoh")))]
 use crate::advanced_contract::AdvancedContract::ZenohPico;
 #[cfg(feature = "advanced-recovery")]
