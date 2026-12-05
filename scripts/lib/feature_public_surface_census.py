@@ -1280,7 +1280,11 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "here. `routing-regions` gates the crate-root `pub mod routing_region`, the regions and "
         "hats every routing node builds, which the tokio engine re-exports behind its "
         "`routing-accept`, and `route-instruments` the route memo's instruments inside "
-        "`route_cache`, which the tokio engine's tests turn on. Held to `AXIS_REACHABLE` below "
+        "`route_cache`, which the tokio engine's tests turn on. `transport-shm` gates the "
+        "crate-root `pub mod shm_relay`, the router's relay of shared-memory chunks, which the "
+        "tokio engine re-exports behind its `transport-shm`, and `session-extauth` the "
+        "`SessionAuth` inside `session_auth`, which the tokio engine's accept loop re-exports "
+        "behind its `session-extauth`. Held to `AXIS_REACHABLE` below "
         "rather than to this sentence",
         frozenset(
             {
@@ -1295,6 +1299,8 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "access-downsampling",
                 "access-qos-overwrite",
                 "access-quota",
+                "session-extauth",
+                "transport-shm",
             }
         ),
     ),
@@ -2041,7 +2047,9 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
     # crate-root `pub mod`s under a simple cfg, the shape the derivation probes, and each `access-*`
     # gates modules and items inside those public modules, which the submodule walk reads, so the
     # row is excused only while the axis could take it for free; `route-instruments` gates methods
-    # inside the public `route_cache`, nested, as the `access-*` items are.
+    # inside the public `route_cache`, nested, as the `access-*` items are. `transport-shm`
+    # gates the crate-root `pub mod shm_relay` behind `all(routing-peer, transport-shm)`, a
+    # compound, and `session-extauth` an item inside the public `session_auth`, nested.
     "wz-router-core": frozenset(
         {
             "routing-peer",
@@ -2055,6 +2063,8 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
             "access-downsampling",
             "access-qos-overwrite",
             "access-quota",
+            "session-extauth",
+            "transport-shm",
         }
     ),
     "wz-runtime-zephyr": frozenset({"session-slot"}),
