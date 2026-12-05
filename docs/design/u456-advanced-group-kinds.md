@@ -391,39 +391,97 @@ all in sessions.
 
 ## 4. Steps, bytes and prerequisites in one table
 
-| step | twin (est., B) | prerequisite |
-|---|---:|---|
-| U4-1 (B8a) | -300 to -700 | none (written on `adv-kind-1130`) |
-| U4-2 (U4b) | -300 to -700 | none (written on `adv-kind-1130`) |
-| U4-3 (U4g) | -300 to -700 | none (written on `adv-kind-1130`) |
-| U4-4 (S5a) | -600 to -1,200 | none |
-| U4-5 (U4a) | -400 to -800 | U4-1 |
-| U4-6 (U4c) | -800 to -1,500 | U4-5 |
-| U4-7 (U4d) | -500 to -1,200 | U4-3, U4-4 |
-| U4-8 (U4e) | -400 to -900 | U4-1 |
-| U4-9 | -800 to -1,500 | U4-8 |
-| U4-10 (U4f) | -600 to -1,200 | U4-3 |
-| U4-11 | -1,800 to -3,000 | U6-1, U4-4 |
-| U4-12 (U1 P2) | in U1 | U4-11, U1 P1 |
-| U4-13 (B8c) | 0 | U4-1 |
-| U5-1 | -3,000 to -5,000 | group-face G1, U1 K3 |
-| U5-2 | -1,500 to -2,500 | group-face G3, entity-machine E1 |
-| U5-3 | -300 to -600 | group-face G1, G3 |
-| U5-4 | -3,000 to -5,500 | U3 G1, G2, TL3; group-face G5 |
-| U5-5 | -300 to -700 | codec-forge F1 |
-| U5-6 | -5,500 to -8,500 | group-face G4, G6; U1 S1, S2 |
-| U5-7 | -200 to -400 | SCE ADR 0168 stage 1, transport-l2 TR6 |
-| U6-1 | -3,000 to -5,000 | U1 K2, P1 |
-| U6-2 | -2,000 to -3,500 | U6-1, U1 K2, one-receive-walk S2 |
-| U6-3 | -2,500 to -4,500 | U1 K1, U2 A1 |
-| U6-3b | -4,500 to -6,000 | U6-3 |
-| U6-2b | -1,500 to -2,500 | U6-3, U6-3b |
-| U6-4 | -1,200 to -2,000 | U1 K3 |
-| U6-5 | -500 to -1,000 | U6-1 |
-
+| step | twin (est., B) | prerequisite | state on main `ecad8ad83b` (4.1) |
+|---|---:|---|---|
+| U4-1 (B8a) | -300 to -700 | none (written on `adv-kind-1130`) | done (1.4) |
+| U4-2 (U4b) | -300 to -700 | none (written on `adv-kind-1130`) | done (1.4) |
+| U4-3 (U4g) | -300 to -700 | none (written on `adv-kind-1130`) | done (1.4) |
+| U4-4 (S5a) | -600 to -1,200 | none | done (1.4) |
+| U4-5 (U4a) | -400 to -800 | U4-1 | done (1.4) |
+| U4-6 (U4c) | -800 to -1,500 | U4-5 | done (1.4) |
+| U4-7 (U4d) | -500 to -1,200 | U4-3, U4-4 | done (1.4) |
+| U4-8 (U4e) | -400 to -900 | U4-1 | done (1.4) |
+| U4-9 | -800 to -1,500 | U4-8 | done (1.4) |
+| U4-10 (U4f) | -600 to -1,200 | U4-3 | done (1.4) |
+| U4-11 | -1,800 to -3,000 | U6-1, U4-4 | done (1.4) |
+| U4-12 (U1 P2) | in U1 | U4-11, U1 P1 | open |
+| U4-13 (B8c) | 0 | U4-1 | open |
+| U4-14 | not priced | none | done |
+| U4-15 | not priced | none | done |
+| U4-16 | not priced | none | done |
+| U4-17 | not priced | none | done |
+| U4-18 | not priced | U4-21 | done |
+| U4-19 | not priced | none | done |
+| U4-20 | 0 (a reading) | none | done |
+| U4-21 | not priced | none | done, (a) and (b) |
+| U4-22 to U4-29, U4-28b | not priced | U4-20 | done |
+| U5-1 | -3,000 to -5,000 | group-face G1, U1 K3 | done on the twin |
+| U5-2 | -1,500 to -2,500 | group-face G3, entity-machine E1 | partly |
+| U5-3 | -300 to -600 | group-face G1, G3 | done on the twin |
+| U5-4 | -3,000 to -5,500 | U3 G1, G2, TL3; group-face G5 | open |
+| U5-5 | -300 to -700 | codec-forge F1 | done |
+| U5-6 | -5,500 to -8,500 | group-face G4, G6; U1 S1, S2 | open |
+| U5-7 | -200 to -400 | SCE ADR 0168 stage 1, transport-l2 TR6 | open |
+| U6-1 | -3,000 to -5,000 | U1 K2, P1 | 3.3 |
+| U6-2 | -2,000 to -3,500 | U6-1, U1 K2, one-receive-walk S2 | 3.3 |
+| U6-3 | -2,500 to -4,500 | U1 K1, U2 A1 | 3.3 |
+| U6-3b | -4,500 to -6,000 | U6-3 | 3.3 |
+| U6-2b | -1,500 to -2,500 | U6-3, U6-3b | 3.3 |
+| U6-4 | -1,200 to -2,000 | U1 K3 | done with U6-4c (`59a8191cd9`, in the landing queue) |
+| U6-5 | -500 to -1,000 | U6-1 | done (3.3) |
 Totals: U4 -6,800 to -13,400 (plan -10,000; bar from this tree 16,316 by body), U5 -13,800 to -23,200
 (plan -10,000), U6 -9,200 to -16,000 (plan -6,000 in sessions; this note's sessions share -6,000 to
 -10,500). Together -29,800 to -52,600 against the plan's -26,000.
+
+### 4.1 State read on main at `ecad8ad83b` (2026-12-05)
+
+Read from the code and the tests on main; nothing was built for it. A step is **done** when the
+bodies its row deletes are gone and the tests that accept it are on main, **partly** when some are,
+**open** when none are. A test is named only where it is on main. "On the twin" means the
+cooperative engine's form; what another engine still holds is named under "left".
+
+| step | state | commit | held by | left |
+|---|---|---|---|---|
+| U4-12 | open | | | waits on U1 P2 (advanced-as-kind AS5 to AS7) |
+| U4-13 | open | | | waits on D3-4 |
+| U4-14 | done | `05c92e54e4` | `a_sporadic_beacon_is_declared_blocking_and_a_periodic_one_dropping` | nothing |
+| U4-15 | done | `8bbd3a75f5` | `a_zenoh_pico_periodic_beacon_runs_before_the_first_sample_with_the_wrapped_number`, `the_doors_periodic_beacon_beats_before_the_first_sample` | nothing: the rule is data, `heartbeat_due` takes the contract (`AdvancedContract`) the door hands |
+| U4-16 | done | `0059fb36e1` | `a_heartbeat_whose_job_is_refused_refuses_the_declaration` | nothing |
+| U4-17 | done | `7b25868280` | `zenoh_picos_keys_spell_the_zid_in_32_digits`, `zenohs_keys_spell_the_zid_in_zenohs_text` (`advanced_ke.rs`); `zenoh_picos_reader_takes_five_chunks_from_the_back_and_drops_the_rest` (a short, an uppercase, a 33-digit and an all-zero zid, eid 0, eleven digits, a two-chunk meta, no `@adv`), `zenohs_reader_takes_the_zid_text_zenoh_picos_drops`; `a_zenoh_pico_subscriber_reads_and_asks_in_zenoh_picos_text_in_each_arm` | nothing |
+| U4-18 | done | `0a393d829e` | `a_source_met_while_the_history_is_out_has_its_job_once_it_is_in`, `a_refused_source_job_leaves_the_subscriber_standing` | nothing |
+| U4-19 | done | `66182f4481` | `a_put_refused_its_time_spends_a_number_as_the_build_says` | nothing |
+| U4-20 | done | `00f875af16` | the reading of 1.4: each row is `same`, a step (U4-22 to U4-29, all done) or a limit of the build | nothing |
+| U4-21 | done | `d7bbb71650` | (a) `a_periodic_get_that_does_not_go_out_is_asked_again_the_next_period`; (b) `a_periods_list_holds_every_source_of_a_full_table` | nothing: a period's list is the fixed `PeriodicList` (`MAX_ADVANCED_SOURCES` rows), which the Rust door reads (`wz-runtime-tokio/src/advanced_subscriber.rs` @ `periodic_list(job)`); `run_periodic_tick` went with U4-28b |
+| U4-22 | done | `88a98fe75b` | `a_gap_across_the_wrap_is_a_hole_of_its_size_and_half_the_ring_ahead_is_behind` | nothing |
+| U4-23 | done | `e8bd743710` | `a_gap_is_held_past_the_history_depth_until_its_get_ends` | nothing |
+| U4-24 | done | `e8bd743710` | `a_first_sample_held_for_the_history_asks_its_source_from_no_number` | nothing |
+| U4-25 | done | `733dc7bbeb` | `a_recovery_ask_the_staging_cannot_keep_is_asked_again_by_the_next_sample` | nothing |
+| U4-26 | done | `e8bd743710` | `every_token_of_a_late_publisher_asks_its_history` | nothing |
+| U4-27 | done | `8821c8e8f2` | `a_beacon_under_the_history_makes_no_row_under_zenoh_pico` | nothing |
+| U4-28 | done | `4e5a33dce8` | `the_history_end_starts_every_zenoh_source_job_again` | nothing |
+| U4-28b | done | `71d706fcdd` | `a_machine_without_an_engine_hands_its_job_starts_and_stops_to_its_callback` | nothing |
+| U4-29 | done | `b510c23ca4` | `a_zenoh_pico_get_writes_anyke_first_and_the_age_as_printf_does` | nothing |
+| U5-1 | done on the twin | `dc5e1c3cfe`, `84d58374f7` | `every_reader_reads_the_members_in_the_order_they_came`, `each_members_departure_is_told_once`, `walking_a_groups_members_a_row_at_a_time_allocates_nothing` (`crates/wz-capi-coop/src/tests/group.rs`) | every reader of the twin walks the group face's peer rows (`next_group_member` over `peers_of`, the told changes, the history); `members_in_arrival` and the member table's own watch are gone. `FaceLinkRow::of_group_member` is gone, its tests read the peer rows (`of_group_peer`). Left: `MulticastDispatcher::depart` stays as the member table's release of a member's machine; `FaceSnapshot::of_group_member`, which the tokio engine's member snapshot reads (`crates/wz-capi-core/src/faces/multicast.rs` @ `fn member_snapshot(`), outside the twin |
+| U5-2 | partly | `bba8940932`, `1e14d6953f` | `a_members_interest_is_answered_from_the_tables_behind_a_join`, `a_members_interest_is_answered_with_nothing_in_zenohs_dialects`, `an_aggregate_interest_is_answered_entity_by_entity`, `keys_are_answered_ahead_of_the_entities_only_where_the_group_is_told_them` | the stage's answer (`answer_asks`) and `GroupFace::ask_liveliness` are gone; a member's Interest is answered by the transfer's one scan of the tables. A link's answer and a member's are one body over that scan (`replay::answer_interest`, each reach an `InterestAnswer`; `a_link_and_a_group_asked_the_same_interest_are_answered_the_same_rows_in_order`). Left: `GroupKeyexprAnswers`, kept for the tokio engine alone |
+| U5-3 | done on the twin | `d94a77ce53`, `a88d4db33e` | `a_key_held_and_let_go_is_declared_and_retracted_on_the_group_by_the_faces_walks`, `a_retraction_reaches_the_group_under_the_key_a_links_retraction_names`, `an_entity_is_retracted_from_the_group_from_its_row_as_it_goes` | a group is told a row's declaration and retraction as a link is, through `replay::told`; `GroupDeclarations::key` and `::retraction_key` are gone, and `GroupDeclarations` stays as the dialect a group reads (`names`, `announced_id`, `retracts`). Left: `retraction_key` in `crates/wz-capi-core/src/faces/multicast.rs`, which the tokio engine's retraction reads (`fn retract_on(`), outside the twin |
+| U5-4 | open | | | every body the row names is on main: `open_group` (`crates/wz-runtime-coop/src/transport/state.rs`), `fill_unspecified` (now `crates/wz-host-net/src/multicast.rs`), `unicast_addresses_of_multicast_interfaces`, `set_multicast_interface`, `ipv6_groups`, `parse_multicast_locator`. Waits on group-face G5 (partly, below) |
+| U5-5 | done | `eba13e707e` | `a_join_with_a_patch_is_read_to_the_same_member_by_every_reader` (`multicast_join.rs`) | the twin's and the MCU seed's hosts write the JOIN through the transmit state (`GroupTxCore::join_at_once`, `::write_join`) over the one encoder (`encode_join_into`, `encode_join` its `Vec` form); every reader goes through `join_decode::join_at`; `JoinIn::read_into` is gone. `decode_join_patch` is built for the tests alone (the receive reads the level off the view, `join_patch`). Left: the tokio engine's beacon writes `encode_join` into its own control queue |
+| U5-6 | open | | | `GroupStep` (`engine/group.rs`, `group_step.rs`), `GroupPlace::step`, `MulticastDispatcher::session_duties` and `perform_link_duties` are on main; the adapter traits group-face 5.2 names are not found under those names, which this reading does not settle. Waits on U1 S1 (not closed, `u1-one-session-core.md` 5.7) and G6 (below) |
+| U5-7 | open | | | the table-engine instances of `MulticastPeerPolicy` and `SessionFsmMulticastPolicy` are on main (`multicast_dispatch.rs`). Waits on SCE ADR 0168 stage 1 and TR6 |
+
+The prerequisites, read the same way: group-face G1 done (`group-face.md` 5.4;
+`a_joined_group_is_the_face_row_at_its_place_and_holds_no_link`), G2 and G4 done (5.5); G3 partly
+(`ask_groups_for_keyexprs` and `ask_group_for_keyexprs` are gone and a declaration reaches a group by
+the faces' walks, `d94a77ce53`; `send_join_on_groups` keeps a walk of its own); G5 partly (G5a's
+`66daf4573b`, `44c95ab9bd`; `group_joining`, `GroupJoining`, `GroupParts`, `GroupSessionSeed`,
+`FaceCells`, `GroupLabel`, `GroupEnd` and `GroupTurn` stand); G6 not settled (`ingest_frame_by_src_qos`
+and `ingest_fragment_by_src_qos` are gone, and no test of its acceptance was found by name); G7 open
+(`MulticastReplySink`, `ReplyTable`, `ReplySlots`, `RowReplies`, `drain_group_replies` stand); U1 S2
+partly (`step_group_row`, `poll_groups`, `read_groups` are gone; `GroupHold`, `AwaitedGroup` stand).
+
+So U4 is done but for U4-12 and U4-13, which wait on other lanes. U5-1, U5-3 and U5-5 are done on
+the twin, each with the small rest named; U5-2 is partly done; U5-4, U5-6 and U5-7 wait on G5, on
+U1 S1 and G6, and on TR6.
 
 ## 5. Interlocks
 

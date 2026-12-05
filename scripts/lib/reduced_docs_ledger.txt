@@ -369,7 +369,6 @@ wz-session-core	wz-session-core/src/metadata.rs	1	error: unresolved link to `cra
 wz-session-core	wz-session-core/src/metadata.rs	1	error: unresolved link to `crate::request_build::RequestQueryBuilder::request_qos_typed`: no item named `request_build` in module `wz_session_core`
 wz-session-core	wz-session-core/src/multicast_dispatch.rs	1	error: unresolved link to `Self::apply_namespace_ingress`: the struct `MulticastDispatcher` has no field or associated item named `apply_namespace_ingress`
 wz-session-core	wz-session-core/src/multicast_dispatch.rs	2	error: unresolved link to `Self::set_namespace`: the struct `MulticastDispatcher` has no field or associated item named `set_namespace`
-wz-session-core	wz-session-core/src/multicast_dispatch.rs	1	error: unresolved link to `crate::multicast_join::decode_join_patch`: no item named `multicast_join` in module `wz_session_core`
 wz-session-core	wz-session-core/src/multicast_dispatch.rs	3	error: unresolved link to `crate::multicast_rx`: no item named `multicast_rx` in module `wz_session_core`
 wz-session-core	wz-session-core/src/multicast_dispatch.rs	1	error: unresolved link to `crate::reassembly_dispatch::ReassemblyConfig`: no item named `reassembly_dispatch` in module `wz_session_core`
 wz-session-core	wz-session-core/src/multicast_dispatch.rs	1	error: unresolved link to `crate::reassembly_dispatch`: no item named `reassembly_dispatch` in module `wz_session_core`
