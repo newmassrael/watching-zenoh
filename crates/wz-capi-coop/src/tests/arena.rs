@@ -287,8 +287,9 @@ fn an_open_whose_arena_the_memory_refuses_dials_nothing() {
         let _router = sim.stand_in(CatchAll::None);
         let plan = sim_plan(&sim.config()).expect("the build's limits lay an arena out");
         let bytes = plan.reserved_bytes().expect("within the address space");
-        // A session of the region's form asks for its image and its arena as one block, the arena
-        // after the image on a span's alignment; one whose tables take their memory on use
+        // A session of the region's form asks for its image, its application half's rows and its
+        // arena as one block, each after the one before on a span's alignment, the rows sized by
+        // the build and none of them by the plan; one whose tables take their memory on use
         // reserves no arena, and the one block it asks the memory for is its image.
         #[cfg(wz_on_use)]
         let bytes = {
@@ -298,7 +299,11 @@ fn an_open_whose_arena_the_memory_refuses_dials_nothing() {
         #[cfg(not(wz_on_use))]
         let bytes = bytes
             + wz_session_core::bounded::Arena::span(SimEngine::IMAGE_BYTES)
-                .expect("an image within the address space");
+                .expect("an image within the address space")
+            + wz_session_core::bounded::Arena::span(crate::engine::app_row_bytes::<
+                wz_capi_port::PortCallbacks,
+            >())
+            .expect("rows within the address space");
         let refused = open_dialling(&sim, SessionLimits::defaults(), &NoMemory).err();
         assert_eq!(
             refused,
@@ -2888,8 +2893,6 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
     plan.lay_group_replies(64);
     #[cfg(wz_face_spans)]
     plan.lay_face_rows(64);
-    #[cfg(not(wz_on_use))]
-    plan.lay_app_rows(64);
     plan.settled()
         .expect("the build's limits lay the admission's and the faces' places out");
     assert_eq!(plan.rows().count(), crate::arena::ARENA_ROWS);
@@ -4035,22 +4038,6 @@ fn the_face_table_is_lent_the_engines_place_for_each_place() {
     assert_eq!(places.count, sets, "a row for each place");
     let span = |bytes| wz_session_core::bounded::Arena::span(bytes).expect("within the space");
     assert_eq!(places.entry_bytes, span(SimEngine::FACE_ROW_BYTES));
-}
-
-/// The open's plan lays the application's half's rows out as one row of the bytes its callback
-/// set's own description takes, so the region's head keeps none of them and each set's rows are
-/// its own size. Turned red by a plan that lays out no such row (`lay_out_open` without
-/// `ArenaPlan::lay_app_rows`), or one of other bytes than the half's description.
-#[cfg(not(wz_on_use))]
-#[test]
-fn the_application_half_is_lent_the_rows_its_description_lays_out() {
-    let plan = sim_plan(&client_config()).expect("lays an arena out");
-    let rows = row(&plan, "application rows");
-    assert_eq!(rows.count, 1, "one span for the half");
-    assert_eq!(
-        rows.entry_bytes,
-        crate::engine::app_row_bytes::<wz_capi_port::PortCallbacks>()
-    );
 }
 
 /// An open's plan lays out what a listed plan of the same session lays out, every sum and every

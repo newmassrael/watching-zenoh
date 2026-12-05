@@ -7,7 +7,7 @@
 //! size is its `size_of` and its layout its fields' offsets; the open takes it zeroed, the state of
 //! the session's image (`crate::image::take_with_arena`), every table of it empty
 //! (`ZeroEmpty`), and `StateRegion::place` opens its key arena, lends the application's half its
-//! rows, a span of the session's arena its plan reserved from the half's own description, by the
+//! rows, the bytes after the image's head its half's own description sizes, by the
 //! writes that description folds to, and hands its tables the key arena
 //! (`RegistryRegion::open`); a face's set lends its tables their rows where the region keeps them
 //! as it is built (the face sets' build), so nothing is planned for the state at the open.
@@ -102,10 +102,9 @@ impl<Rec: 'static, Abi: EngineCallbacks> StateRegion<Rec, Abi> {
     /// together at most the bytes `limits` state (a lowered `KEY_ARENA_BYTES` holds the arena as an
     /// arena it lends from is held), hand it to the registry's application's tables and hand it
     /// back. Every table is empty at its zero bytes; the application's half is lent its rows here,
-    /// `rows`, the span of the session's arena its plan reserves for them
-    /// (`crate::arena::ArenaPlan::lay_app_rows`) and its open's lender lent
-    /// (`RegistryRegion::open`), and held to the session's limits as it is bound
-    /// (`RegistryRegion::bind`).
+    /// `rows`, the bytes the session's image lays out after its head for them
+    /// (`crate::image::take_with_arena`), as `RegistryRegion::open` asks them, and held to the
+    /// session's limits as it is bound (`RegistryRegion::bind`).
     ///
     /// # Safety
     /// `region` points at a `StateRegion` of all zero bytes, aligned, that nothing else reaches,

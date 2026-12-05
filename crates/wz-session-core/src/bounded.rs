@@ -4095,15 +4095,6 @@ impl<'a> TableLender<'a> {
         self.arena.base
     }
 
-    /// The next span of `bytes` bytes, for an owner that writes each of its rows before it reads
-    /// it (a region's sets, by the writes of their description, [`write_laid_out`]): its first
-    /// byte, of the arena's provenance. Once the lender is refused it is the arena's next byte, no
-    /// byte of it lent, and the refusal is kept ([`Self::finish`]), so the owner reaches it only
-    /// after a finish that answers none.
-    pub fn span_of(&mut self, bytes: usize) -> NonNull<u8> {
-        self.lend_stride(1, 1, bytes).0
-    }
-
     /// The table `lend` lends from the arena; the table of no rows when it is refused or a table
     /// before it was.
     pub fn lend_with<T: Default>(
@@ -6706,32 +6697,6 @@ mod tests {
     fn a_fold_stops_at_a_tables_own_sequence() {
         let mut out = [LaidLine::EMPTY; 1];
         fold_laid_out(&[SeqPlace::of_room::<u32, 2>(0)], &mut out);
-    }
-
-    /// A span lent for an owner that writes its rows before it reads them is the arena's next
-    /// bytes, and past what the arena has left it is refused, no byte taken and the refusal kept
-    /// for the finish. Turned red by a span that is not the arena's next, by a refusal that takes
-    /// bytes, or by one the finish does not answer.
-    #[test]
-    fn a_span_of_bytes_is_the_arenas_next_or_a_kept_refusal() {
-        let span = Arena::span(24).expect("small");
-        let mut arena = arena_of(2 * span);
-        let base = arena.base;
-        let mut lend = TableLender::new(&mut arena);
-        assert_eq!(
-            lend.span_of(24),
-            base,
-            "the first span is the arena's first byte"
-        );
-        let second = lend.span_of(24);
-        assert_eq!(second.as_ptr() as usize - base.as_ptr() as usize, span);
-        let _ = lend.span_of(1);
-        assert!(lend.finish().is_err(), "a span past the arena is refused");
-        assert_eq!(
-            arena.high_water(),
-            2 * span,
-            "the refused span took nothing"
-        );
     }
 
     /// A span addresses its rows in 32 bits from its handle: an offset past them is no span, and

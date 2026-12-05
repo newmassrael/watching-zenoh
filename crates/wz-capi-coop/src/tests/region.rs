@@ -100,21 +100,18 @@ fn a_state_opens_in_its_image_with_its_arena_given_back_once() {
     static OPENED: Counted = Counted::new();
     let config = client_config();
     let region = region_of(&config);
-    let mut plan = plan_of(&region, &config).expect("the region admits its own");
-    // The open lays the application's half's rows out with its engine's holds; this lays them alone.
-    plan.lay_app_rows(crate::engine::app_row_bytes::<wz_capi_port::PortCallbacks>());
+    let plan = plan_of(&region, &config).expect("the region admits its own");
     let bytes = plan.reserved_bytes().expect("within the address space");
-    let (Taken { state, engine }, tail) =
-        crate::image::take_with_arena::<Region, ()>(bytes, &OPENED).expect("the host has it");
-    let mut arena = SessionArena::over(tail);
-    let rows = arena
-        .arena_mut()
-        .lend_span(Some(crate::engine::app_row_bytes::<
-            wz_capi_port::PortCallbacks,
-        >()))
-        .expect("the arena holds the half's rows");
-    // SAFETY: the state is a zeroed `StateRegion` this test alone reaches; no key or table of the
-    // region outlives the block, which the arena holds until it is dropped below.
+    let (Taken { state, engine }, rows, tail) = crate::image::take_with_arena::<Region, ()>(
+        crate::engine::app_row_bytes::<wz_capi_port::PortCallbacks>(),
+        bytes,
+        &OPENED,
+    )
+    .expect("the host has it");
+    let arena = SessionArena::over(tail);
+    // SAFETY: the state is a zeroed `StateRegion` this test alone reaches, its half's rows the
+    // image's after its head; no key or table of the region outlives the block, which the arena
+    // holds until it is dropped below.
     let _keys = unsafe { Region::place(state.as_ptr(), region.limits(), rows) };
     assert_eq!(
         OPENED.counts(),
@@ -186,19 +183,21 @@ fn a_state_refused_by_its_region_or_its_memory_reserves_nothing() {
     let bytes = plan.reserved_bytes().expect("within the address space");
     let head =
         Arena::span(core::mem::size_of::<ImageHead<Region, ()>>()).expect("an image in the space");
+    let rows = crate::engine::app_row_bytes::<wz_capi_port::PortCallbacks>();
     assert_eq!(
-        crate::image::take_with_arena::<Region, ()>(bytes, &NoMemory).err(),
+        crate::image::take_with_arena::<Region, ()>(rows, bytes, &NoMemory).err(),
         Some(ArenaRefused::NoMemory {
-            bytes: head + bytes,
+            bytes: head + Arena::span(rows).expect("rows in the space") + bytes,
         })
     );
 }
 
 /// An open of a session whose shape the build fixes reserves one block, and its size is the span of
-/// its image (the region and the engine's place) and the arena the open's plan lays out after it:
-/// neither asks anything apart, and the arena holds nothing the image does. Turned red by an open
-/// that reserves the region, the engine or a table apart from the block, or a block sized by
-/// anything but the two.
+/// its image (the region and the engine's place), the span of its application half's rows after
+/// it, which the build sizes, and the arena the open's plan lays out after them: none asks anything
+/// apart, and the arena holds nothing the image does. Turned red by an open that reserves the
+/// region, the engine, the rows or a table apart from the block, by a plan that counts the rows
+/// again, or a block sized by anything but the three.
 #[test]
 #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
 fn an_open_reserves_one_block_of_its_region_and_its_plan() {
@@ -233,10 +232,13 @@ fn an_open_reserves_one_block_of_its_region_and_its_plan() {
         "one block for the image and its arena"
     );
     let head = Arena::span(Engine::IMAGE_BYTES).expect("an image in the space");
+    let rows = Arena::span(crate::engine::app_row_bytes::<wz_capi_port::PortCallbacks>())
+        .expect("rows in the space");
+    assert!(rows > 0, "CONTROL: the half lays rows out");
     assert_eq!(
         BLOCK.last.load(Ordering::SeqCst),
-        head + engine.arena_bytes().max(ARENA_ALIGN),
-        "the block is the image's span and the plan's arena"
+        head + rows + engine.arena_bytes().max(ARENA_ALIGN),
+        "the block is the image's span, its half's rows and the plan's arena"
     );
 }
 

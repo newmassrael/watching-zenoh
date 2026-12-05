@@ -1381,29 +1381,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 const _: () = assert!(!core::mem::needs_drop::<RuntimePlace>());
 
 /// The plain tables of a session's state, lent by an open's one lender
-/// (`SessionRows::lent_from`): the ring of the advanced publishers' caches and the rows of the
-/// application's half; the region holds the rest (`StatePlaces::tables`). None where the tables
-/// take their memory on use, whose open lends nothing.
+/// (`SessionRows::lent_from`): the ring of the advanced publishers' caches; the region holds the
+/// rest (`StatePlaces::tables`). None where the tables take their memory on use, whose open lends
+/// nothing.
 #[cfg(not(wz_on_use))]
 struct StateTables {
     #[cfg(all(feature = "advanced-cache", not(wz_on_use)))]
     cache: Option<LentByteCells>,
-    /// The first byte of the application's half's rows, of the bytes its callback set's
-    /// description lays out (`registry::placed::app_row_bytes`): read only after the lender's
-    /// finish answers no refusal (`TableLender::span_of`).
-    app_rows: core::ptr::NonNull<u8>,
 }
 
 #[cfg(not(wz_on_use))]
 impl SessionRows {
-    /// The session's plain tables and the `app_rows` bytes of the application's half's rows,
-    /// lent by `lend`, each key at most `longest` bytes. A count past the address space is a table
-    /// the lender refuses.
-    fn lent_from(&self, lend: &mut TableLender<'_>, app_rows: usize) -> StateTables {
+    /// The session's plain tables, lent by `lend` in the order the plan laid them out, each key
+    /// at most `longest` bytes. A count past the address space is a table the lender refuses.
+    fn lent_from(&self, lend: &mut TableLender<'_>) -> StateTables {
+        // A build that asks and answers no query from the arena and caches no sample lends the
+        // state no plain table: its lender is asked nothing.
+        #[cfg(not(all(feature = "advanced-cache", not(wz_on_use))))]
+        let _ = lend;
         StateTables {
             #[cfg(all(feature = "advanced-cache", not(wz_on_use)))]
             cache: (self.cache_bytes() != 0).then(|| lend.byte_cells(self.cache_bytes(), 1)),
-            app_rows: lend.span_of(app_rows),
         }
     }
 }
@@ -1454,8 +1452,9 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: E
     };
     // The session's image, the one block the open takes, zeroed: its state (the region the build
     // lays out, which holds the registry and the key arena, or on use the state of the session's
-    // own values and its key budget) and the place its engine is written in, the arena of what the
-    // open sizes at run time after it where the build fixes the session's shape. The state's
+    // own values and its key budget) and the place its engine is written in, and, where the build
+    // fixes the session's shape, the rows its application's half's description sizes after it and
+    // the arena of what the open sizes at run time after them. The state's
     // owner, the engine's claim and the arena each hold a count of the block, so a refusal below
     // gives it back once its last holder of them lets go, whichever order they go in.
     #[cfg(not(wz_on_use))]
@@ -1464,8 +1463,10 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: E
             state,
             engine: claim,
         },
+        app_rows,
         tail,
     ) = crate::image::take_with_arena::<StateLayout<FaceRec<C, L, Abi>, Abi>, CoopEngine<L, C, Abi>>(
+        app_row_bytes::<Abi>(),
         plan.reserved_bytes().ok_or(ArenaRefused::TooLarge)?,
         memory,
     )?;
@@ -1507,8 +1508,7 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: E
     let StateTables {
         #[cfg(all(feature = "advanced-cache", not(wz_on_use)))]
         cache,
-        app_rows,
-    } = plan.session().lent_from(&mut lend, app_row_bytes::<Abi>());
+    } = plan.session().lent_from(&mut lend);
     #[cfg(not(wz_on_use))]
     let PlaceTables {
         handle,
@@ -1520,8 +1520,7 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: E
     // SAFETY: the block is a zeroed state (`StateLayout`) this open alone reaches; it neither moves
     // nor goes back before the registry and every key of it are let go of, being held after them
     // by what this hands back and then by the session's state; the application's half's rows are
-    // the arena's span lent above, the lender's finish having answered no refusal, which stands
-    // as long.
+    // the image's, after its head, of the bytes its description lays out, which stand as long.
     #[cfg(not(wz_on_use))]
     let keys = unsafe { StateLayout::place(state.as_ptr(), resolve_limits(config), app_rows) };
     // SAFETY: as above.
@@ -7160,11 +7159,6 @@ pub(crate) struct OpenHolds<'h> {
     /// place's first face.
     #[cfg(not(wz_on_use))]
     pub(crate) direct_face: usize,
-    /// The rows of the application's half, laid out from its own description
-    /// (`registry::placed::app_row_bytes`), where the arena lends them: a session whose tables
-    /// take their memory on use counts the half's rows apart.
-    #[cfg(not(wz_on_use))]
-    pub(crate) app_rows: usize,
     /// The row of one group the session joins (`group`), a row of the table of groups where the
     /// arena holds it: a session whose tables take their memory on use takes the table of the
     /// allocator at its open.
@@ -7250,8 +7244,6 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     plan.lay_admission(holds.admission);
     #[cfg(not(wz_on_use))]
     plan.lay_direct_faces(holds.direct_face);
-    #[cfg(not(wz_on_use))]
-    plan.lay_app_rows(holds.app_rows);
     #[cfg(all(feature = "group", not(wz_on_use)))]
     plan.lay_group_rows(holds.group_row);
     #[cfg(all(feature = "group", not(wz_on_use)))]
@@ -9734,8 +9726,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             admission: core::mem::size_of::<Admission<C>>(),
             #[cfg(not(wz_on_use))]
             direct_face: Self::DIRECT_FACE_BYTES,
-            #[cfg(not(wz_on_use))]
-            app_rows: app_row_bytes::<Abi>(),
             #[cfg(all(feature = "group", not(wz_on_use)))]
             group_row: Self::GROUP_ROW_BYTES,
             #[cfg(all(feature = "group", not(wz_on_use)))]

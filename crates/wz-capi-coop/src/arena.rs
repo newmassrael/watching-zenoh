@@ -306,7 +306,6 @@ pub enum ArenaPart {
     AbiValue,
     RuntimeState,
     LinkAdmissionState,
-    AppRows,
 }
 
 impl ArenaPart {
@@ -410,10 +409,6 @@ impl ArenaPart {
             Self::AbiValue => ("ABI value", ""),
             Self::RuntimeState => ("runtime state", "MAX_TASKS + MAX_TIMERS"),
             Self::LinkAdmissionState => ("link admission", ""),
-            Self::AppRows => (
-                "application rows",
-                "the build's bounds of the application's tables",
-            ),
         }
     }
 }
@@ -581,8 +576,7 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
     + ABI_VALUE_ROWS
     + CACHE_RING_ROWS
     + RUNTIME_ROWS
-    + ADMISSION_ROWS
-    + APP_ROWS;
+    + ADMISSION_ROWS;
 
 /// The flag and the place of the ABI's one value the engine keeps for its life
 /// ([`HeldPlaces::with_abi_value`]): none where the tables take their memory on use, whose value
@@ -600,10 +594,6 @@ const RUNTIME_ROWS: usize = !cfg!(wz_on_use) as usize;
 /// (`ArenaPlan::lay_admission`, `link-admission`): a build without it lays none out, nor does a
 /// session whose tables take their memory on use, whose admission lies in an allocation of its own.
 const ADMISSION_ROWS: usize = cfg!(all(feature = "link-admission", not(wz_on_use))) as usize;
-/// The rows of the application's half, laid out from its callback set's own description
-/// (`ArenaPlan::lay_app_rows`): none where the tables take their memory on use, which counts them
-/// apart.
-const APP_ROWS: usize = !cfg!(wz_on_use) as usize;
 
 pub use wz_capi_port::{EntityKind, EntityPlace, ENTITY_KINDS};
 
@@ -2952,17 +2942,6 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         self.put(ArenaPart::FaceRows, self.session.peers.sets(), place_bytes);
     }
 
-    /// Lay out the rows of the session's application half, `bytes` of them, which the engine lays
-    /// out from its callback set's own description (`engine::registry::placed::app_row_bytes`):
-    /// the region's head keeps none, so a set's rows are its own size. Nothing for a half of no
-    /// rows. Laid out once, at the open, the plan not settled.
-    #[cfg(not(wz_on_use))]
-    pub(crate) const fn lay_app_rows(&mut self, bytes: usize) {
-        if bytes > 0 {
-            self.put(ArenaPart::AppRows, 1, bytes);
-        }
-    }
-
     /// Lay out the place of `bytes` the admission of a session that listens lies in, which the
     /// session's state owns and its links' leases reach by handles that count nothing. Laid out
     /// once, at the open, the plan not settled: a refusal is kept for `Self::settled`.
@@ -4361,7 +4340,7 @@ impl SessionArena {
         bytes: usize,
         memory: &'static dyn ArenaMemory,
     ) -> Result<Self, ArenaRefused> {
-        let (_, tail) = crate::image::take_with_arena::<[u8; 0], ()>(bytes, memory)?;
+        let (_, _, tail) = crate::image::take_with_arena::<[u8; 0], ()>(0, bytes, memory)?;
         Ok(Self::over(tail))
     }
 

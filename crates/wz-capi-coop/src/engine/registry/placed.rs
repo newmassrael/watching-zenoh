@@ -3,8 +3,8 @@
 
 //! The application's half of a session whose shape the build fixes, laid out as a field of the
 //! session's region (`crate::region::StateRegion`) instead of lent from an arena: the half and the
-//! rows of the faces' sets. The application's half is lent its rows, a span of the session's
-//! arena its open's plan reserves from the half's own description ([`app_row_bytes`]), by the
+//! rows of the faces' sets. The application's half is lent its rows, the bytes the session's
+//! image lays out after its head from the half's own description ([`app_row_bytes`]), by the
 //! writes that description folds to, and handed the region's key arena at the open
 //! (`RegistryRegion::open`), and held to the session's limits as it is bound
 //! (`RegistryRegion::bind`); a face's set is written over its place and handed the
@@ -53,10 +53,11 @@ const fn app_lines<Abi: EngineCallbacks>() -> RegionLines<APP_LINE_ROOM> {
 const APP_LINE_ROOM: usize = SLOT_OBSERVER_LINES + SESSION_TABLE_LINES;
 
 /// The bytes of the rows the application's half of callback set `Abi` lays out, from its own
-/// description ([`app_lines`]): what the open's plan reserves for them in the session's arena
-/// (`crate::arena::ArenaPlan::lay_app_rows`), so each set's rows are its own size. A constant of
-/// the set's types, folded by the build: a call at run time would build and walk the whole
-/// description at every open.
+/// description ([`app_lines`]): what the session's image lays out for them after its head
+/// (`crate::image::take_with_arena`), so each set's rows are its own size. A constant of the set's
+/// types, folded by the build, so it is the image's static layout and not a row of the arena's
+/// plan, which holds only what the open's config sizes: a call at run time would build and walk
+/// the whole description at every open, and a row of the plan a lend at every open.
 #[inline(always)]
 pub(crate) const fn app_row_bytes<Abi: EngineCallbacks>() -> usize {
     const { laid_out_bytes(app_lines::<Abi>().seq_lines()) }
@@ -64,9 +65,9 @@ pub(crate) const fn app_row_bytes<Abi: EngineCallbacks>() -> usize {
 
 /// The application's half of a session of the build's shape, a field of the session's region, and,
 /// for a session of its dial role's face alone, the places of its table of faces. The half's rows
-/// lie in the session's arena (`RegistryRegion::open`); where faces come and go a face's place
-/// and its set's rows lie together in a block of the arena after the head (`wz_face_spans`,
-/// `super::Sets::face_table`), so the head keeps none of either.
+/// lie in the session's image after its head (`RegistryRegion::open`); where faces come and go a
+/// face's place and its set's rows lie together in a block of the arena after the head
+/// (`wz_face_spans`, `super::Sets::face_table`), so the region keeps none of either.
 pub(crate) struct RegistryRegion<Rec, Abi: EngineCallbacks> {
     app: MaybeUninit<AppHold<Abi>>,
     /// The places of the session's table of faces, each holding the engine's record `Rec` of its
