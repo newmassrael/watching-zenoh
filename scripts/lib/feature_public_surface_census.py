@@ -1038,6 +1038,41 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
             }
         ),
     ),
+    "wz-open-plan": (
+        "the reader of a node's configuration document and the open plan it makes, a crate with no "
+        "runtime in it; reached through the tokio runtime's re-exports at the paths it had there "
+        "(`zenoh_config`, `zenoh_config_finding`, `accept_bounds`) and through the tokio "
+        "engine's C ABI crate (`wz-capi-core`: its open plan, session defaults, dial and listen "
+        "phases, and the node's policy and authentication), whose features of the same names "
+        "forward here; it is not a surface the analyzer's diagnostic axis probes. What each "
+        "gates: `zenoh-config` (the document's reader, its findings, the gossip and scouting "
+        "plans), the four interceptor capabilities `access-acl`, `access-downsampling`, "
+        "`access-quota` and `access-qos-overwrite` (their rule types and their part of the "
+        "policy statement), `access-extauth-usrpwd` and `access-extauth-pubkey` (the dictionary "
+        "file and the RSA identity of the authentication statement), `adminspace-core` (the "
+        "first key of upstream's document the reader leaves unhonoured, which the admin space "
+        "reports), `session-defaults` (the publication QoS rules a session applies itself), "
+        "`transport-unicast` (the timeouts left to an accept, the dial phase) and `open-plan` "
+        "(the plan an open runs and the facilities it asks of the system). All but `open-plan` "
+        "are run by this crate's own lane leg of `nondefault-tests-gate.sh` at every feature it "
+        "has; `open-plan`'s modules hold no test of their own and are run through the tokio "
+        "engine's C ABI crate, whose `open-plan` turns it on",
+        frozenset(
+            {
+                "access-acl",
+                "access-downsampling",
+                "access-extauth-pubkey",
+                "access-extauth-usrpwd",
+                "access-qos-overwrite",
+                "access-quota",
+                "adminspace-core",
+                "open-plan",
+                "session-defaults",
+                "transport-unicast",
+                "zenoh-config",
+            }
+        ),
+    ),
     "wz-rest": (
         "the REST bridge: the facade re-exports the whole crate as `wz::rest` "
         "and is its ONLY workspace consumer, so the path a Rust caller names "
@@ -2119,6 +2154,10 @@ FAMILY_DIFFERENTIAL_MANIFEST = ROOT / "conformance" / "differential" / "Cargo.to
 # beside the crate root and refuses a re-export, and this crate's door modules are `#[path]` files
 # of the other crate and its view of the core an inline module re-exported at the root, so no
 # predicate above holds the row; the doors themselves are held under `wz-capi-pico`.
+#
+# `wz-open-plan` too, for the reason `wz-node-time` is: who consumes the crate (the tokio
+# runtime's re-exports and the tokio engine's C ABI crate) is a claim no predicate above holds a
+# row to.
 PROSE_ONLY: frozenset[str] = frozenset(
     {
         "wz-capi-core",
@@ -2128,6 +2167,7 @@ PROSE_ONLY: frozenset[str] = frozenset(
         "wz-host-net",
         "wz-ext-pubsub",
         "wz-node-time",
+        "wz-open-plan",
         "wz-platform",
         "wz-tls-mbedtls",
     }
