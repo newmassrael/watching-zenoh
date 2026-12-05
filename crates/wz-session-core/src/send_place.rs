@@ -60,7 +60,7 @@ use crate::runtime_cell::WordCell;
     feature = "liveliness-token"
 ))]
 use crate::send_wire_error::SendWireError;
-use crate::sn::{MulticastTxConduits, Sn};
+use crate::sn::{MulticastTxConduits, Sn, TxNumbers};
 use crate::transport_tx::GroupTxLimits;
 #[cfg(any(
     feature = "codec-push",
@@ -270,17 +270,19 @@ struct FrameHead {
     sn: Sn,
 }
 
-/// A transport's send place, its batch written where its lender `L` lends the bytes.
+/// A transport's send place, its batch written where its lender `L` lends the bytes and its
+/// frames numbered from `N`: every conduit's numbers for a place that sends on them all (a
+/// group's), one conduit's for a place that sends on one.
 #[derive(Debug)]
-pub struct SendPlace<L> {
+pub struct SendPlace<L, N = MulticastTxConduits> {
     lend: L,
     /// Whether the lender's bytes are claimed for the batch.
     claimed: bool,
     limits: GroupTxLimits,
     /// Whether a datagram the socket refuses is kept rather than waited on.
     keeps_refused: bool,
-    /// The next number of each conduit and channel.
-    sns: MulticastTxConduits,
+    /// The next number of each conduit and channel the place sends on.
+    sns: N,
     /// How many bytes of the batch are written.
     len: usize,
     /// The frame or fragment the batch holds, `None` when it holds nothing.
@@ -312,10 +314,19 @@ impl<L: BatchLend> SendPlace<L> {
     /// than the frame budget of it), every conduit numbered from 0. A datagram the socket refuses
     /// is kept where `keeps_refused` says so, and waited on otherwise.
     pub fn new(lend: L, limits: GroupTxLimits, keeps_refused: bool) -> Self {
+        let sns = MulticastTxConduits::new(limits.sn_mask);
+        Self::numbered(lend, sns, limits, keeps_refused)
+    }
+}
+
+impl<L: BatchLend, N: TxNumbers> SendPlace<L, N> {
+    /// The place framed by `limits` whose frames take their numbers from `sns`, its batch
+    /// written where `lend` lends, a refused datagram kept where `keeps_refused` says so.
+    pub fn numbered(lend: L, sns: N, limits: GroupTxLimits, keeps_refused: bool) -> Self {
         Self {
             lend,
             claimed: false,
-            sns: MulticastTxConduits::new(limits.sn_mask),
+            sns,
             limits,
             keeps_refused,
             len: 0,
@@ -341,13 +352,7 @@ impl<L: BatchLend> SendPlace<L> {
 
     /// Start every conduit and channel at `initial_sn`, the origin stated for the group's link.
     pub fn start_at(&mut self, initial_sn: u64) {
-        let sn = crate::sn::from_wire(initial_sn);
-        for wire in 0..Priority::NUM {
-            let priority = Priority::from_wire(u8::try_from(wire).unwrap_or(u8::MAX));
-            for reliable in [true, false] {
-                self.sns.set_next(priority, reliable, sn);
-            }
-        }
+        self.sns.start_at(crate::sn::from_wire(initial_sn));
     }
 
     /// The number the next frame of `(priority, reliable)` takes.
@@ -536,7 +541,7 @@ impl<L: BatchLend> SendPlace<L> {
     feature = "codec-response-final",
     feature = "liveliness-token"
 ))]
-impl<L: BatchLend> SendPlace<L> {
+impl<L: BatchLend, N: TxNumbers> SendPlace<L, N> {
     /// Write `body`, a network message of `message`'s lane, into the batch, and send the batch
     /// unless the window holds it.
     ///
@@ -1028,14 +1033,14 @@ pub fn conduit_of(per_priority: bool, priority: Priority) -> Priority {
 /// at a time: a word of the runtime's kind (`W`, an atomic where the senders are threads) marks
 /// the sender inside, and a second that comes while it is held, another thread or the same task
 /// from inside the first's wait, is answered so and does not reach the place.
-pub struct SendCell<W, B> {
+pub struct SendCell<W, B, N = MulticastTxConduits> {
     busy: W,
-    place: UnsafeCell<SendPlace<B>>,
+    place: UnsafeCell<SendPlace<B, N>>,
 }
 
-impl<W: WordCell, B> SendCell<W, B> {
+impl<W: WordCell, B, N> SendCell<W, B, N> {
     /// `place`, with no sender inside.
-    pub fn new(place: SendPlace<B>) -> Self {
+    pub fn new(place: SendPlace<B, N>) -> Self {
         Self {
             busy: W::new(0),
             place: UnsafeCell::new(place),
@@ -1044,7 +1049,7 @@ impl<W: WordCell, B> SendCell<W, B> {
 
     /// Run `f` on the place where no other sender is inside it now: `None`, and `f` not run,
     /// where one is.
-    pub fn try_with<U>(&self, f: impl FnOnce(&mut SendPlace<B>) -> U) -> Option<U> {
+    pub fn try_with<U>(&self, f: impl FnOnce(&mut SendPlace<B, N>) -> U) -> Option<U> {
         self.busy
             .compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed)
             .ok()?;
@@ -1074,7 +1079,7 @@ impl<W: WordCell> Drop for Leave<'_, W> {
 // word's compare-and-exchange, an atomic one where the word is shared between threads (`W: Sync`),
 // and whose acquire and release order each holder's writes before the next holder's reads. The
 // place itself moves between threads that way, so it is `Send`.
-unsafe impl<W: WordCell + Sync, B: Send> Sync for SendCell<W, B> {}
+unsafe impl<W: WordCell + Sync, B: Send, N: Send> Sync for SendCell<W, B, N> {}
 
 #[cfg(all(
     test,
@@ -1104,7 +1109,7 @@ mod tests {
     use crate::qos::Priority;
     use crate::send_wire_error::SendWireError;
     use crate::session_init_params::TxQueueConf;
-    use crate::sn::{mask_from_res, MulticastTxConduits};
+    use crate::sn::{mask_from_res, MulticastTxConduits, TxNumbers, TxSn};
     use crate::transport_tx::GroupTxLimits;
     use crate::tx_buf::{TxSink, WireWrite};
     use crate::tx_deadline::PushDeadline;
@@ -1225,7 +1230,7 @@ mod tests {
     }
 
     fn push(
-        place: &mut SendPlace<impl BatchLend>,
+        place: &mut SendPlace<impl BatchLend, impl TxNumbers>,
         socket: &Socket,
         message: PlaceMessage,
         bytes: &'static [u8],
@@ -1309,6 +1314,47 @@ mod tests {
             ]
         );
         assert_eq!(advertised(&place), (2, 1));
+    }
+
+    /// A place that sends on one conduit numbers its frames from that conduit's two channels, from
+    /// the origin it starts at; the CONTROL is the group's place, started at the same origin,
+    /// whose frames take the same numbers. Turned red by a place whose numbers are not its own
+    /// (`numbered` dropping them) or a start that misses a channel.
+    #[test]
+    fn a_place_over_one_conduits_numbers_takes_its_frames_numbers_there() {
+        let mut places = (
+            SendPlace::numbered(
+                OwnBatch::new(vec![0; 256]),
+                TxSn::new(mask_from_res(0x02)),
+                limits(64, 0),
+                false,
+            ),
+            place(64, false),
+        );
+        places.0.start_at(5);
+        places.1.start_at(5);
+        let one = Socket::with_room(8);
+        let every = Socket::with_room(8);
+        for (reliable, bytes) in [(true, b"a"), (false, b"b"), (true, b"c")] {
+            assert_eq!(
+                push(&mut places.0, &one, message(reliable, false), bytes),
+                PushOutcome::Pushed
+            );
+            assert_eq!(
+                push(&mut places.1, &every, message(reliable, false), bytes),
+                PushOutcome::Pushed,
+                "CONTROL"
+            );
+        }
+        let sent = [
+            frame(true, 5, &[b"a"]),
+            frame(false, 5, &[b"b"]),
+            frame(true, 6, &[b"c"]),
+        ];
+        assert_eq!(one.seen(), sent);
+        assert_eq!(every.seen(), sent, "CONTROL");
+        assert_eq!(places.0.next_sn(Priority::DEFAULT, true), 7);
+        assert_eq!(places.0.next_sn(Priority::DEFAULT, false), 6);
     }
 
     /// The conduits start where the group's link states, and the first frame takes that number.

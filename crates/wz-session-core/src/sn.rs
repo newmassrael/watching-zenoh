@@ -355,6 +355,40 @@ impl TxSn {
     }
 }
 
+/// The next numbers a transport's sender numbers its frames from, of each conduit it sends on and
+/// each channel: one conduit's two ([`TxSn`], where a sender sends on one conduit), or every
+/// conduit's ([`MulticastTxConduits`]). A number is read before the frame is written and taken
+/// once it is, so a frame refused before then takes none.
+pub trait TxNumbers {
+    /// The number the next frame of `(priority, reliable)` takes, read and not taken.
+    fn next(&self, priority: crate::qos::Priority, reliable: bool) -> Sn;
+    /// Take the number the next frame of `(priority, reliable)` takes: it is the one after.
+    fn mint(&mut self, priority: crate::qos::Priority, reliable: bool) -> Sn;
+    /// Start every conduit and channel at `sn`, the origin the transport states, on the ring.
+    fn start_at(&mut self, sn: Sn);
+}
+
+/// One conduit's numbers: the conduit a sender sends on is its own, so the priority names it and
+/// reads nothing.
+impl TxNumbers for TxSn {
+    fn next(&self, _priority: crate::qos::Priority, reliable: bool) -> Sn {
+        if reliable {
+            self.next_reliable
+        } else {
+            self.next_best_effort
+        }
+    }
+
+    fn mint(&mut self, _priority: crate::qos::Priority, reliable: bool) -> Sn {
+        TxSn::mint(self, reliable)
+    }
+
+    fn start_at(&mut self, sn: Sn) {
+        self.next_reliable = sn & self.mask;
+        self.next_best_effort = sn & self.mask;
+    }
+}
+
 /// R311ke — per-channel unicast RX SN gate state, the zenoh-pico
 /// `_z_transport_peer_unicast_t._sn_rx_reliable` / `_sn_rx_best_effort`
 /// pair (transport/peer.c:212-214 seeds both, unicast/rx.c:100-185 gates
@@ -990,6 +1024,25 @@ impl MulticastTxConduits {
     }
 }
 
+impl TxNumbers for MulticastTxConduits {
+    fn next(&self, priority: crate::qos::Priority, reliable: bool) -> Sn {
+        MulticastTxConduits::next(self, priority, reliable)
+    }
+
+    fn mint(&mut self, priority: crate::qos::Priority, reliable: bool) -> Sn {
+        MulticastTxConduits::mint(self, priority, reliable)
+    }
+
+    fn start_at(&mut self, sn: Sn) {
+        for wire in 0..crate::qos::Priority::NUM {
+            let priority = crate::qos::Priority::from_wire(u8::try_from(wire).unwrap_or(u8::MAX));
+            for reliable in [true, false] {
+                self.set_next(priority, reliable, sn);
+            }
+        }
+    }
+}
+
 /// The next numbers a member's JOIN states for one conduit's two channels: a qos JOIN's
 /// extension states one pair for each priority, from which
 /// `RxConduitWords::seed_join_per_priority` seeds the member's gates.
@@ -1002,6 +1055,37 @@ pub struct MulticastRxPair {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One conduit's numbers read and take a frame's number on its channel whatever the priority
+    /// named, and start both channels at the origin on the ring; every conduit's numbers keep each
+    /// conduit's apart. Turned red by a channel the other's mint moves, an origin left unmasked,
+    /// or a start that misses a conduit.
+    #[test]
+    fn a_senders_numbers_are_taken_on_its_channel_and_start_at_the_origin() {
+        use crate::qos::Priority;
+        let mut one = TxSn::new(0x7F);
+        TxNumbers::start_at(&mut one, 0x7F + 6);
+        assert_eq!(TxNumbers::next(&one, Priority::DEFAULT, true), 5);
+        assert_eq!(TxNumbers::mint(&mut one, Priority::RealTime, true), 5);
+        assert_eq!(TxNumbers::next(&one, Priority::Background, true), 6);
+        assert_eq!(
+            TxNumbers::next(&one, Priority::DEFAULT, false),
+            5,
+            "the other channel"
+        );
+
+        let mut every = MulticastTxConduits::new(0x7F);
+        TxNumbers::start_at(&mut every, 9);
+        assert_eq!(TxNumbers::mint(&mut every, Priority::DEFAULT, false), 9);
+        assert_eq!(TxNumbers::next(&every, Priority::DEFAULT, false), 10);
+        #[cfg(feature = "transport-qos")]
+        assert_eq!(
+            TxNumbers::next(&every, Priority::Background, false),
+            9,
+            "another conduit"
+        );
+        assert_eq!(TxNumbers::next(&every, Priority::DEFAULT, true), 9);
+    }
 
     /// The 2-bit wire codes map to the zenoh-pico `_z_sn_max` masks
     /// (utils.c: U8_MAX>>1 / U16_MAX>>2 / U32_MAX>>4 / U64_MAX>>1).
