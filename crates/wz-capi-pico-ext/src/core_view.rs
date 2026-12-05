@@ -680,6 +680,7 @@ pub mod decl_watch {
     #[repr(C)]
     pub struct zext_owned_declaration_listener_t {
         pub _handle: *mut core::ffi::c_void,
+        pub _pad: [*mut core::ffi::c_void; 2],
     }
 
     /// How a listener is declared (`zext_declaration_listener_options_t`).

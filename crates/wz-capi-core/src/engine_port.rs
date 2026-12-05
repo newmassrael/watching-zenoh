@@ -515,16 +515,8 @@ impl SessionEngine for SharedSession {
         plane: wz_capi_port::DeclPlane,
         key: wz_capi_port::DeclWatchKey<'_>,
         sink: wz_capi_port::DeclWatchSink,
-    ) -> Result<wz_capi_port::DeclWatchId, Refusal> {
-        SharedSession::declare_decl_watch(self, plane, key, sink)
-    }
-
-    #[cfg(any(
-        feature = "remote-declaration-watch",
-        feature = "declarations-synced-event"
-    ))]
-    fn undeclare_decl_watch(&self, id: wz_capi_port::DeclWatchId) -> bool {
-        SharedSession::undeclare_decl_watch(self, id)
+    ) -> Result<EntityRow, Refusal> {
+        SharedSession::declare_decl_watch(self, plane, key, sink).map(EntityRow::of_decl_watch)
     }
 
     fn linkstate_regions(&self) -> Vec<(String, String)> {
@@ -605,6 +597,14 @@ impl SessionEngine for SharedSession {
             let held = SharedSession::retract_matching_listener(self, listener, true);
             return wz_capi_port::Retraction::found(held, || SharedSession::is_closed(self));
         }
+        #[cfg(any(
+            feature = "remote-declaration-watch",
+            feature = "declarations-synced-event"
+        ))]
+        if let Some(watch) = row.as_decl_watch() {
+            let held = SharedSession::undeclare_decl_watch(self, watch, true);
+            return wz_capi_port::Retraction::found(held, || SharedSession::is_closed(self));
+        }
         let held = row
             .as_id()
             .is_some_and(|id| SharedSession::undeclare_entity(self, id));
@@ -617,6 +617,14 @@ impl SessionEngine for SharedSession {
     fn undeclare_entity_detached(&self, row: EntityRow) {
         if let Some(listener) = row.as_matching() {
             SharedSession::retract_matching_listener(self, listener, false);
+            return;
+        }
+        #[cfg(any(
+            feature = "remote-declaration-watch",
+            feature = "declarations-synced-event"
+        ))]
+        if let Some(watch) = row.as_decl_watch() {
+            SharedSession::undeclare_decl_watch(self, watch, false);
             return;
         }
         if let Some(id) = row.as_id() {

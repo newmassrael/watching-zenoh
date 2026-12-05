@@ -103,6 +103,12 @@ impl<K> Handle<K> {
         usize::from(self.index.get()).saturating_sub(1)
     }
 
+    /// The handle as the word a port names its row by ([`Self::to_bits`], widened): what a get's
+    /// key of cancellation or a key listener's id is.
+    pub fn to_word(self) -> u64 {
+        u64::from(self.to_bits().get())
+    }
+
     /// The handle as one word, for a C handle to keep: the index in the low half, the generation
     /// in the high half. Never zero.
     pub fn to_bits(self) -> NonZeroU32 {

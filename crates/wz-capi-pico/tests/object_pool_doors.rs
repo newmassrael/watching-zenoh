@@ -330,13 +330,6 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
                     preset.max_pending_liveliness_gets(),
                 )
                 + bound(
-                    cfg!(any(
-                        feature = "remote-declaration-watch",
-                        feature = "declarations-synced-event"
-                    )),
-                    preset.max_decl_watches(),
-                )
-                + bound(
                     cfg!(feature = "connectivity"),
                     preset.max_transport_events_listeners(),
                 )
@@ -352,8 +345,8 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
         // The session's handle's slot on the tokio engine (on the cooperative engine the session
         // lies in its arena and takes a row of its engine's table, no slot), the planes' (a
         // querier), the declared key expression, the config and the four payload blocks: no slot for
-        // a payload, a publisher, a subscriber, a queryable, a liveliness token or a liveliness
-        // subscriber.
+        // a payload, a publisher, a subscriber, a queryable, a liveliness token, a liveliness
+        // subscriber, a matching listener or a declaration watch.
         let reported = pooled + held_by_plane + held_at_bounds + 1 + configs_reported + 4;
         assert_eq!(slots(), reported);
         let laid: usize = classes().iter().map(|class| class.bytes).sum();

@@ -4597,14 +4597,9 @@ impl<M> RowCallback for MatchingCall<M> {
     }
 }
 
-/// The id the port names a write filter or a matching listener by: the bits of its row's handle,
-/// whose generation tells the id of an undeclared row from the row that took its slot since.
-fn row_id<K>(handle: Handle<K>) -> u64 {
-    u64::from(handle.to_bits().get())
-}
-
-/// The row `id` names, as [`row_id`] or [`row_id_of`] made it; `None` for an id no handle is
-/// made of.
+/// The row `id` names, as its handle's word (`Handle::to_word`) or [`row_id_of`] made it;
+/// `None` for an id no handle is made of. The handle's generation tells the id of an undeclared
+/// row from the row that took its slot since.
 fn row_of<K>(id: impl Into<u64>) -> Option<Handle<K>> {
     Handle::from_bits(NonZeroU32::new(u32::try_from(id.into()).ok()?)?)
 }
@@ -4615,7 +4610,7 @@ fn entity_row(row: DeclaredRow) -> EntityRow {
     EntityRow::from_bits(row.to_bits())
 }
 
-/// The bits of the handle of the row `row` names, as [`row_id`] makes them, where
+/// The bits of the handle of the row `row` names, as `Handle::to_word` makes them, where
 /// [`DeclaredRow::to_bits`] puts them: the id a write filter is named by, which fits the 32 bits
 /// of a [`FilterId`]. Read off a row whose table the caller knows, so its kind's handle is
 /// [`row_of`] the id; `0`, which names no row, for a word of no row.
@@ -12539,6 +12534,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         unwatched.is_some()
     }
 
+    /// Undeclare the declaration watch `id`, then return once its sink is let go of, as an
+    /// entity's undeclaration does. Answers whether the table held it.
+    #[cfg(any(
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    ))]
+    fn undeclare_decl_watch(&self, id: DeclWatchId) -> bool {
+        // A session a step ended keeps its watches until the program's close lets them go: the
+        // watch leaves its table all the same. A session the close released holds no watch. A
+        // call of its sink on another thread is waited for and the sink let go of here, after it
+        // (`Self::join`); from inside a delivery the call lets it go as it returns.
+        let joins = self.joins();
+        let gone = match self.unreleased() {
+            Some(mut core) => self
+                .decl_watches
+                .undeclare(&mut core.0.session.app, id, joins),
+            None => None,
+        };
+        let found = gone.is_some();
+        if let Some(gone) = gone {
+            gone.let_go(|held| self.join(held));
+        }
+        found
+    }
+
     /// Run the callback `call` was begun for on `query`, which arrived on the link of
     /// `generation`, and send what it answered: its replies go out, then the hold its arrival took
     /// on the Final is let go. A queryable undeclared since lets go of the hold all the same. The
@@ -14576,7 +14596,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 schema,
             }),
         )?;
-        // The row is the filter's: its id is the handle's bits, as `row_id` makes it.
+        // The row is the filter's: its id is the handle's bits, as `Handle::to_word` makes it.
         Ok(Declared {
             id: row_id_of(declared.id),
             key: declared.key,
@@ -15564,7 +15584,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             let link = tables(&hand.state.app)
                                 .pending_get(begun.request)
                                 .and_then(|(_, row)| row.callback().shown.link());
-                            let key = FanKey::of_row(row_id(begun.handle));
+                            let key = FanKey::of_row(begun.handle.to_word());
                             // SAFETY: the link lies in the row in the session's arena, which never
                             // moves a standing row, and stays there until the row is retired,
                             // which takes it off its token first; it is registered once, here,
@@ -16998,7 +17018,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         plane: DeclPlane,
         key: DeclWatchKey<'_>,
         sink: DeclWatchSink,
-    ) -> Result<DeclWatchId, Declined> {
+    ) -> Result<EntityRow, Declined> {
         if !decl_watch::hears(plane) {
             return Err(Declined::NotBuilt);
         }
@@ -17024,30 +17044,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             drop(guard);
             self.tell_decl_watches();
         }
-        Ok(id)
-    }
-
-    #[cfg(any(
-        feature = "remote-declaration-watch",
-        feature = "declarations-synced-event"
-    ))]
-    fn undeclare_decl_watch(&self, id: DeclWatchId) -> bool {
-        // A session a step ended keeps its watches until the program's close lets them go: the
-        // watch leaves its table all the same. A session the close released holds no watch. A
-        // call of its sink on another thread is waited for and the sink let go of here, after it
-        // (`Self::join`); from inside a delivery the call lets it go as it returns.
-        let joins = self.joins();
-        let gone = match self.unreleased() {
-            Some(mut core) => self
-                .decl_watches
-                .undeclare(&mut core.0.session.app, id, joins),
-            None => None,
-        };
-        let found = gone.is_some();
-        if let Some(gone) = gone {
-            gone.let_go(|held| self.join(held));
-        }
-        found
+        Ok(EntityRow::of_decl_watch(id))
     }
 
     fn has_transport(&self) -> bool {
@@ -17199,6 +17196,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     fn undeclare_entity(&self, row: EntityRow) -> wz_capi_port::Retraction {
+        // A declaration watch is a row of the watches' own table, named by its id.
+        #[cfg(any(
+            feature = "remote-declaration-watch",
+            feature = "declarations-synced-event"
+        ))]
+        if let Some(id) = row.as_decl_watch() {
+            return wz_capi_port::Retraction::found(self.undeclare_decl_watch(id), || {
+                SessionEngine::is_closed(self)
+            });
+        }
         // Every kind is a row of the one table of entities, whose kind `undeclare_row` reads off
         // the row, but a matching listener, a row of its own table retired as its filter's
         // callback: a write filter's row, or a word no row writes, is let be.
@@ -17499,7 +17506,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     MatchingCall { sink: Some(sink) },
                 )
             })
-            .map(row_id)
+            .map(Handle::to_word)
         }
     }
 
@@ -18687,7 +18694,7 @@ mod clock_moves_tests {
 #[cfg(test)]
 mod row_id_tests {
     //! How the port's ids of write filters and matching listeners name their rows.
-    use super::{counts_own, entity_row, plane_of, row_id, row_id_of, row_of};
+    use super::{counts_own, entity_row, plane_of, row_id_of, row_of};
     use core::num::NonZeroU32;
     use wz_capi_port::FilterPlane;
     use wz_session_core::policy::{LocalQueryable, LocalSubscriber, SessionPolicy};
@@ -18699,7 +18706,7 @@ mod row_id_tests {
     fn a_rows_id_names_its_handle_and_no_other() {
         let bits = NonZeroU32::new(0x0003_0005).expect("not zero");
         let handle = WriteFilterHandle::from_bits(bits).expect("an index");
-        let id = row_id(handle);
+        let id = handle.to_word();
         assert_eq!(id, 0x0003_0005);
         assert_eq!(row_of::<kind::WriteFilter>(id), Some(handle));
         assert_eq!(row_of::<kind::WriteFilter>(0u32), None);
@@ -18715,8 +18722,8 @@ mod row_id_tests {
         let bits = NonZeroU32::new(0x0003_0005).expect("not zero");
         let handle = WriteFilterHandle::from_bits(bits).expect("an index");
         let word = entity_row(DeclaredRow::of(handle));
-        assert_ne!(word.bits(), row_id(handle));
-        assert_eq!(u64::from(row_id_of(word)), row_id(handle));
+        assert_ne!(word.bits(), handle.to_word());
+        assert_eq!(u64::from(row_id_of(word)), handle.to_word());
         assert_eq!(row_of::<kind::WriteFilter>(row_id_of(word)), Some(handle));
     }
 

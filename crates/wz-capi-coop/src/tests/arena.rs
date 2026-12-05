@@ -2722,14 +2722,14 @@ fn a_matching_listener_keeps_no_place_beside_its_row() {
     assert_eq!(plan.tables().matching_listeners, rows);
 }
 
-/// The ABI's places of declaration watches are as many as `MAX_DECL_WATCHES` admits in a build
-/// with the watch, and none without it. Turned red by places counted by another limit, or laid
-/// out in a build that has no watch to hold.
-// The places are laid out where the arena holds them; on use each is counted by
-// `EntityPlaces::counted` (`arena::tests`).
+/// A declaration watch keeps no place of the ABI's, its handle being its engine and its row,
+/// which holds its callback: an ABI that names a place for the kind is laid out none, while the
+/// build with the watch keeps as many rows of the kind as `MAX_DECL_WATCHES` admits, and a build
+/// without it none. Turned red by places laid out for the kind, or rows no longer counted by its
+/// limit.
 #[cfg(not(wz_on_use))]
 #[test]
-fn the_places_of_declaration_watches_are_counted_by_their_limit() {
+fn a_declaration_watch_keeps_no_place_beside_its_row() {
     use crate::arena::{EntityKind, HeldPlaces};
     let place = core::alloc::Layout::new::<u64>();
     let held = HeldPlaces::default().with_entity(EntityKind::DeclWatch, place);
@@ -2738,19 +2738,18 @@ fn the_places_of_declaration_watches_are_counted_by_their_limit() {
     plan.holding(&held)
         .expect("the build's limits lay the places out");
     let rows = plan.entities().of_kind(EntityKind::DeclWatch);
-    let laid = plan
-        .rows()
-        .find(|row| row.part() == "declaration watch places")
-        .map(|row| (row.basis(), row.count));
+    assert!(
+        plan.rows()
+            .all(|row| row.basis() != "MAX_DECL_WATCHES" || !row.part().contains("place")),
+        "no place is laid out for a declaration watch"
+    );
     if cfg!(any(
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
     )) {
         assert!(rows > 0, "the build's limits admit declaration watches");
-        assert_eq!(laid, Some(("MAX_DECL_WATCHES", rows)));
     } else {
         assert_eq!(rows, 0, "a build without the watch holds none");
-        assert_eq!(laid, None, "and lays no place out for one");
     }
 }
 

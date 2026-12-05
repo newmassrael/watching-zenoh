@@ -611,6 +611,9 @@ fn a_handle_survives_its_word() {
     let _ = map.remove(a);
     let b = map.insert(2).unwrap();
     assert_eq!(Handle::<Test>::from_bits(b.to_bits()), Some(b));
+    // The port's word is the handle's bits, generation and all: a slot taken again is another.
+    assert_eq!(b.to_word(), u64::from(b.to_bits().get()));
+    assert_ne!(a.to_word(), b.to_word(), "the slot's next generation");
     // A word whose index half is zero is no handle.
     assert_eq!(
         Handle::<Test>::from_bits(NonZeroU32::new(0x0001_0000).unwrap()),

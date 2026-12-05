@@ -178,8 +178,6 @@ pub(crate) struct Counts {
     pub(crate) gets: usize,
     /// Liveliness gets each session holds pending.
     pub(crate) liveliness_gets: usize,
-    /// Declaration watches of each session.
-    pub(crate) decl_watches: usize,
     /// Transport events listeners of each session.
     pub(crate) transport_events_listeners: usize,
     /// Advanced publishers of each session.
@@ -205,7 +203,6 @@ impl Counts {
         encodings: 0,
         gets: 0,
         liveliness_gets: 0,
-        decl_watches: 0,
         transport_events_listeners: 0,
         advanced_publishers: 0,
         advanced_subscribers: 0,
@@ -458,7 +455,6 @@ pub(crate) struct Bounds {
     keyexprs: Option<usize>,
     gets: Option<usize>,
     liveliness_gets: Option<usize>,
-    decl_watches: Option<usize>,
     transport_events_listeners: Option<usize>,
     advanced_publishers: Option<usize>,
     advanced_subscribers: Option<usize>,
@@ -480,7 +476,6 @@ impl Bounds {
             liveliness_gets: each::<{ caps::MAX_PENDING_LIVELINESS_GETS }>(
                 limits.max_pending_liveliness_gets(),
             ),
-            decl_watches: each::<{ caps::MAX_DECL_WATCHES }>(limits.max_decl_watches()),
             transport_events_listeners: each::<{ caps::MAX_TRANSPORT_EVENTS_LISTENERS }>(
                 limits.max_transport_events_listeners(),
             ),
@@ -579,15 +574,6 @@ pub(crate) const fn resolve(stated: &Counts, bounds: &Bounds) -> Result<Counts, 
             sessions,
             stated.liveliness_gets,
             bounds.liveliness_gets,
-        )),
-        decl_watches: planned!(bounded(
-            cfg!(any(
-                feature = "remote-declaration-watch",
-                feature = "declarations-synced-event"
-            )),
-            sessions,
-            stated.decl_watches,
-            bounds.decl_watches,
         )),
         transport_events_listeners: planned!(bounded(
             cfg!(feature = "connectivity"),
@@ -740,17 +726,6 @@ impl Plan {
         {
             plan = plan
                 .with::<crate::get_row::GetRecord>(Kind::LivelinessGet, objects.liveliness_gets);
-        }
-        #[cfg(all(
-            feature = "engine-tokio",
-            any(
-                feature = "remote-declaration-watch",
-                feature = "declarations-synced-event"
-            )
-        ))]
-        {
-            plan =
-                plan.with::<crate::decl_watch::WatchPlace>(Kind::DeclWatch, objects.decl_watches);
         }
         #[cfg(all(feature = "engine-tokio", feature = "connectivity"))]
         {
@@ -1370,7 +1345,6 @@ const fn counts_of(limits: &SessionLimits, held: &Held) -> Result<Counts, Unplan
         liveliness_gets: each::<{ caps::MAX_PENDING_LIVELINESS_GETS }>(
             limits.max_pending_liveliness_gets(),
         ),
-        decl_watches: each::<{ caps::MAX_DECL_WATCHES }>(limits.max_decl_watches()),
         transport_events_listeners: each::<{ caps::MAX_TRANSPORT_EVENTS_LISTENERS }>(
             limits.max_transport_events_listeners(),
         ),
@@ -1399,7 +1373,6 @@ const fn counts_of(limits: &SessionLimits, held: &Held) -> Result<Counts, Unplan
         encodings,
         gets: 0,
         liveliness_gets: 0,
-        decl_watches: 0,
         transport_events_listeners: 0,
         advanced_publishers: 0,
         advanced_subscribers: 0,
@@ -1473,14 +1446,6 @@ const fn pooled_entities(limits: &SessionLimits, sessions: usize) -> Result<Coun
         liveliness_gets: planned!(entity_count::<{ caps::MAX_PENDING_LIVELINESS_GETS }>(
             cfg!(feature = "liveliness-get"),
             limits.max_pending_liveliness_gets(),
-            sessions,
-        )),
-        decl_watches: planned!(entity_count::<{ caps::MAX_DECL_WATCHES }>(
-            cfg!(any(
-                feature = "remote-declaration-watch",
-                feature = "declarations-synced-event"
-            )),
-            limits.max_decl_watches(),
             sessions,
         )),
         transport_events_listeners: planned!(entity_count::<
@@ -1638,7 +1603,6 @@ impl Counts {
             encodings,
             gets,
             liveliness_gets,
-            decl_watches,
             transport_events_listeners,
             advanced_publishers,
             advanced_subscribers,
@@ -1658,7 +1622,6 @@ impl Counts {
             encodings: each(encodings),
             gets: each(gets),
             liveliness_gets: each(liveliness_gets),
-            decl_watches: each(decl_watches),
             transport_events_listeners: each(transport_events_listeners),
             advanced_publishers: each(advanced_publishers),
             advanced_subscribers: each(advanced_subscribers),
@@ -1925,22 +1888,6 @@ const LIVELINESS_GET_POOL: usize = {
     pool
 };
 
-/// The pool of declaration watches, or none in a build without them.
-#[cfg(any(test, feature = "object-pool"))]
-const DECL_WATCH_POOL: usize = {
-    #[cfg(any(
-        feature = "remote-declaration-watch",
-        feature = "declarations-synced-event"
-    ))]
-    let pool = Kind::DeclWatch as usize;
-    #[cfg(not(any(
-        feature = "remote-declaration-watch",
-        feature = "declarations-synced-event"
-    )))]
-    let pool = POOLS;
-    pool
-};
-
 /// The pools of transport and of link events listeners, or none in a build without them.
 #[cfg(any(test, feature = "object-pool"))]
 const EVENTS_LISTENER_POOLS: [usize; 2] = {
@@ -1985,7 +1932,6 @@ pub(crate) fn pool_of_kind(number: usize) -> Result<usize, KindNotReported> {
         14 => Kind::Encoding as usize,
         15 => GET_POOL,
         16 => LIVELINESS_GET_POOL,
-        18 => DECL_WATCH_POOL,
         19 => EVENTS_LISTENER_POOLS[0],
         20 => ADVANCED_POOLS[0],
         21 => ADVANCED_POOLS[1],
@@ -2088,7 +2034,6 @@ mod tests {
             encodings: 17,
             gets: 18,
             liveliness_gets: 19,
-            decl_watches: 21,
             transport_events_listeners: 22,
             advanced_publishers: 23,
             advanced_subscribers: 24,
@@ -2109,7 +2054,6 @@ mod tests {
                 encodings: 51,
                 gets: 54,
                 liveliness_gets: 57,
-                decl_watches: 63,
                 transport_events_listeners: 66,
                 advanced_publishers: 69,
                 advanced_subscribers: 72,
@@ -2217,7 +2161,6 @@ mod tests {
         keyexprs: Some(7),
         gets: Some(8),
         liveliness_gets: Some(9),
-        decl_watches: Some(11),
         transport_events_listeners: Some(12),
         advanced_publishers: Some(10),
         advanced_subscribers: Some(11),
@@ -2229,7 +2172,6 @@ mod tests {
         keyexprs: None,
         gets: None,
         liveliness_gets: None,
-        decl_watches: None,
         transport_events_listeners: None,
         advanced_publishers: None,
         advanced_subscribers: None,
@@ -2326,7 +2268,6 @@ mod tests {
             encodings: 12,
             gets: 1,
             liveliness_gets: 1,
-            decl_watches: 1,
             transport_events_listeners: 1,
             advanced_publishers: 1,
             advanced_subscribers: 1,
@@ -2713,18 +2654,6 @@ mod tests {
             Kind::LivelinessGet,
             core::mem::size_of::<crate::get_row::GetRecord>(),
         );
-        #[cfg(all(
-            feature = "engine-tokio",
-            any(
-                feature = "remote-declaration-watch",
-                feature = "declarations-synced-event"
-            )
-        ))]
-        row(
-            "decl_watch",
-            Kind::DeclWatch,
-            core::mem::size_of::<crate::decl_watch::WatchPlace>(),
-        );
         #[cfg(all(feature = "engine-tokio", feature = "connectivity"))]
         row(
             "transport_events_listener",
@@ -2983,14 +2912,6 @@ mod tests {
         check(Kind::Get);
         #[cfg(all(feature = "engine-tokio", feature = "liveliness-get"))]
         check(Kind::LivelinessGet);
-        #[cfg(all(
-            feature = "engine-tokio",
-            any(
-                feature = "remote-declaration-watch",
-                feature = "declarations-synced-event"
-            )
-        ))]
-        check(Kind::DeclWatch);
         #[cfg(all(feature = "engine-tokio", feature = "connectivity"))]
         check(Kind::TransportEventsListener);
         #[cfg(all(feature = "engine-tokio", feature = "advanced"))]
@@ -3057,10 +2978,6 @@ mod tests {
                 limits.max_pending_liveliness_gets(),
                 caps::MAX_PENDING_LIVELINESS_GETS
             )
-        );
-        assert_eq!(
-            bounds.decl_watches,
-            bound_within(limits.max_decl_watches(), caps::MAX_DECL_WATCHES)
         );
         assert_eq!(
             bounds.transport_events_listeners,

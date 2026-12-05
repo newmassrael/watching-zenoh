@@ -8441,13 +8441,15 @@ impl SharedSession {
     /// listener is undeclared, so no event staged and not yet handed over reaches the sink. The
     /// sink is let go of outside the lock, and this returns once its last call ended and its drop
     /// ran, unless this thread delivers for the session now ([`SinkRelease::wait`]), as
-    /// zenoh-pico's undeclaration waits for its closure's dropper. `false` when no watch was
+    /// zenoh-pico's undeclaration waits for its closure's dropper; with `wait` false it returns at
+    /// once, as an entity's undeclaration that does not wait
+    /// ([`wz_capi_port::SessionEngine::undeclare_entity_detached`]). `false` when no watch was
     /// declared under `id`.
     #[cfg(any(
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
     ))]
-    pub(crate) fn undeclare_decl_watch(&self, id: DeclWatchId) -> bool {
+    pub(crate) fn undeclare_decl_watch(&self, id: DeclWatchId, wait: bool) -> bool {
         let (entry, listeners) = {
             let mut guard = self.lock();
             let at = guard.decl_watches.iter().position(|entry| entry.id == id);
@@ -8466,7 +8468,9 @@ impl SharedSession {
         let found = entry.is_some();
         if let Some(DeclWatchEntry { sink, release, .. }) = entry {
             drop(sink);
-            release.wait();
+            if wait {
+                release.wait();
+            }
         }
         found
     }

@@ -185,7 +185,10 @@ The rows using these facts:
 - The advanced subscriber declares its plain entities by `declare_by` with the same facts
   (`advanced::facts_of`).
 
-Every kind is released by the one `entity_handle::release_entity_handle`. The place, `SubscriberState`,
+Every kind is released by the one `entity_handle::release_entity_handle`, and so are a matching
+listener and a declaration listener: their doors write the same `EntityHandle`, the engine's row
+holds their C closure, and what each kind's undeclaration answers is a fact of its `TypeFacts` row
+(`UndeclareAnswer`). The place, `SubscriberState`,
 `fill_subscriber_place` and `settle_subscriber` are deleted. `token_state.rs` is the token's link-state
 door, not the old store.
 
