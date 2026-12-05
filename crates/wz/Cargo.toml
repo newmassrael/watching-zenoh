@@ -65,15 +65,18 @@ workspace = true
 # members are documented in the sets above. The lane checks the list both ways.
 [package.metadata.wz-docs]
 refused = ["domain-api", "domain-platform"]
+# The per-session slot profile (`session-lwip-fixed`) and the tokio engine refuse each other
+# (`wz-runtime-tokio`'s guards), and `api-compat-rust` reaches that engine through the zenoh
+# crate: the AP sets give up the slot profile, the MCU sets the Rust API.
 feature-sets = [
     # The AP profile with the zenoh-pico C ABI.
-    { name = "ap-pico", except = ["platform-freertos", "platform-zephyr", "platform-zephyr-fixed", "api-compat-c"] },
+    { name = "ap-pico", except = ["platform-freertos", "platform-zephyr", "platform-zephyr-fixed", "api-compat-c", "session-lwip-fixed"] },
     # The AP profile with the zenoh-c C ABI.
-    { name = "ap-c", except = ["platform-freertos", "platform-zephyr", "platform-zephyr-fixed", "api-compat-pico"] },
+    { name = "ap-c", except = ["platform-freertos", "platform-zephyr", "platform-zephyr-fixed", "api-compat-pico", "session-lwip-fixed"] },
     # The MCU profile on FreeRTOS.
-    { name = "mcu-freertos", except = ["runtime-tokio", "platform-zephyr", "platform-zephyr-fixed", "api-compat-c"] },
+    { name = "mcu-freertos", except = ["runtime-tokio", "platform-zephyr", "platform-zephyr-fixed", "api-compat-c", "api-compat-rust"] },
     # The MCU profile on Zephyr.
-    { name = "mcu-zephyr", except = ["runtime-tokio", "platform-freertos", "api-compat-c"] },
+    { name = "mcu-zephyr", except = ["runtime-tokio", "platform-freertos", "api-compat-c", "api-compat-rust"] },
 ]
 
 # R302b — wz-runtime-tokio enters the facade as an OPTIONAL dependency
@@ -653,14 +656,24 @@ runtime-coop-fixed = [
 # re-export. The MCU live-session consumer the R311ir carry awaited.
 session-lwip = [
     "runtime-coop",
-    "session-lwip-fixed",
+    "session-lwip-shell",
     "wz-session-lwip/alloc",
 ]
-# S9e — the session shell on the slot profile, with no heap (see
-# `runtime-coop-fixed`): `session-lwip` is this plus the heap.
-session-lwip-fixed = [
+# The session shell on neither memory profile: what a consumer whose heap and slot forms
+# share one base names, each form adding its own. Alone it has no task pool, as
+# `runtime-coop-fixed` has none. `session-lwip` is this plus the heap, `session-lwip-fixed`
+# this plus the per-session slot.
+session-lwip-shell = [
     "runtime-coop-fixed",
     "dep:wz-session-lwip",
+]
+# S9e — the session shell on the per-session slot profile, with no heap: the slot forms of
+# the shell, the runtime, the session core and the MCU shell (`wz-session-lwip`'s
+# `session-slot`). The forward is weak because the shell names the crate: the crate is
+# credited to `session-lwip`, the feature that configures it with the heap.
+session-lwip-fixed = [
+    "session-lwip-shell",
+    "wz-session-lwip?/session-slot",
 ]
 # Transport reassembly (Tier B) — the composable-framework atomic feature
 # that threads the `ReassemblyDispatcher` ingest + sweep into whichever
