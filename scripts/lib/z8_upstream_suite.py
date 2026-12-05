@@ -67,6 +67,7 @@ less of it, and with six shards the other rows deal to about 400 s a shard.
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import os
 import pathlib
@@ -74,7 +75,6 @@ import re
 import shutil
 import signal
 import socket
-import inspect
 import subprocess
 import sys
 import time
@@ -1777,9 +1777,17 @@ def selftest() -> int:
     assert "[patch.crates-io]" not in stock_examples and "wz-capi-core" not in stock_examples, stock_examples
     assert section("[a]\nx = 1\n[profile.release]\nlto = 1\n\n[b]\n", "profile.release") == (
         "[profile.release]\nlto = 1\n"), section("[a]\nx = 1\n[profile.release]\nlto = 1\n\n[b]\n", "profile.release")
-    # Every generator of a graph starts it from upstream's lock (`start_lock`).
-    for maker in (generate, generate_ext, generate_examples, generate_z8_examples):
-        assert "start_lock(src, " in inspect.getsource(maker), f"{maker.__name__} starts from no lock"
+    # Every generator of a graph (a top-level `generate*`) starts it from upstream's lock
+    # (`start_lock`). Read from this file's syntax rather than from the functions themselves: a
+    # selftest that held them as values would reach what they run, a clone and a build.
+    makers = [
+        node for node in ast.parse(pathlib.Path(__file__).read_text(encoding="utf-8")).body
+        if isinstance(node, ast.FunctionDef) and node.name.startswith("generate")
+    ]
+    assert makers, "no top-level generate* function: the generators were renamed"
+    for maker in makers:
+        called = {n.func.id for n in ast.walk(maker) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+        assert "start_lock" in called, f"{maker.name} starts from no lock"
     selftest_ecosystem()
     selftest_examples_bridge()
     print("z8-upstream-suite selftest: OK")
