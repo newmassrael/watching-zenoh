@@ -90,6 +90,18 @@ mod host {
     }
 }
 
+/// This engine, as a plan is read for it.
+#[cfg(feature = "config-verdict")]
+pub(super) type Build = CoopBuild;
+
+/// The link schemes a session of this build opens a link of: the host's stream links carry `tcp/`
+/// alone (`wz_runtime_posix`'s `PosixStreamLinks`, its `WindowsStreamLinks` on Windows), and
+/// refuse every other scheme as unsupported.
+#[cfg(feature = "config-verdict")]
+pub(crate) fn link_schemes() -> &'static [&'static str] {
+    &["tcp"]
+}
+
 /// The links a session of this ABI reads, as the engine composes the host's.
 type Links = <host::Counted as ComposedLinks>::Closed;
 
@@ -2530,6 +2542,51 @@ mod tests {
             );
             z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
             z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
+    /// The scheme door answers for the links this engine opens: `tcp` is listed and a peer listening
+    /// on it opens, `udp` is not and a peer told to listen on it is refused. Turned red by a door
+    /// that reads another engine's schemes, which lists `udp` where this build has no link of it.
+    #[cfg(feature = "config-verdict")]
+    #[test]
+    fn the_scheme_door_lists_what_the_sessions_links_open() {
+        use crate::abi::z_moved_session_t;
+        use crate::config_verdict::{
+            wz_capi_c_config_link_scheme, wz_capi_c_config_link_scheme_count,
+        };
+
+        let listed: Vec<String> = (0..wz_capi_c_config_link_scheme_count())
+            .map(|index| {
+                // SAFETY: an index the count bounds; the name is a static NUL-terminated string.
+                unsafe { std::ffi::CStr::from_ptr(wz_capi_c_config_link_scheme(index)) }
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        for (scheme, opens) in [("tcp", true), ("udp", false)] {
+            assert_eq!(
+                listed.contains(&scheme.to_owned()),
+                opens,
+                "{scheme} in {listed:?}"
+            );
+            let endpoint = format!(
+                "[\"{scheme}/127.0.0.1:{}\"]",
+                wz_runtime_tokio_test_support::free_port()
+            );
+            // SAFETY: the session is a local of the test's, dropped by move.
+            unsafe {
+                let (code, mut session) = open_stating(&[
+                    ("mode", "\"peer\"".to_owned()),
+                    ("listen/endpoints", endpoint),
+                ]);
+                assert_eq!(code == Z_OK, opens, "{scheme}: {code}");
+                if code == Z_OK {
+                    z_session_drop(
+                        (&mut session as *mut z_owned_session_t).cast::<z_moved_session_t>(),
+                    );
+                }
+            }
         }
     }
 

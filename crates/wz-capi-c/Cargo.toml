@@ -474,7 +474,8 @@ e2e-sender = ["dep:wz-capture", "wz-capi-core?/e2e-sender"]
 # upstream counterpart. On by default so the library exports what it did; a build that names its
 # features, a client above all, leaves them out, and with them the emitter, the validators and the
 # requirement table they alone reach. `z_open` reads its config through the plan without them.
-config-verdict = ["engine-tokio", "wz-capi-core/config-verdict"]
+# The plan and the link schemes they read are the build's engine's, so it selects neither.
+config-verdict = ["wz-capi-core?/config-verdict"]
 # The four instruments of the observation plane, and the `wz_capi_c_*` doors that drive them.
 # wz's own, which zenoh-c has not, so each is off as the reference build is: a build without one
 # links none of its doors. What each does is `wz-node-time`'s `observation`, which the pico ABI's

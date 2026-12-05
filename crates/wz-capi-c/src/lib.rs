@@ -112,7 +112,6 @@ tokio_only!(
     "transport_unixpipe",
     "transport_vsock",
     "zenoh-c-shared-memory",
-    "config-verdict",
     "transport_compression",
     "auth_usrpwd",
     "interceptors"

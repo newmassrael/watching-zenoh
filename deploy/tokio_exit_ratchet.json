@@ -176,7 +176,6 @@
         "advanced-periodic-at-declare",
         "auth_pubkey",
         "auth_usrpwd",
-        "config-verdict",
         "default",
         "engine-tokio",
         "gossip",
@@ -207,6 +206,7 @@
       ],
       "forward": [
         "clock-source",
+        "config-verdict",
         "e2e-sender",
         "event-ring",
         "lease-expiry-close",
