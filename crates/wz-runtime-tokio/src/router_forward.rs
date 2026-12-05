@@ -512,6 +512,9 @@ mod table_sharing_tests;
 mod tables_cell;
 use crate::counter::Counter;
 use crate::sync::{PlainCell, PlainMutex, PlainRwLock};
+/// The engine's locks the forwarder is written over ([`RouterLocks`]): what a part of the
+/// forwarder that is not yet a parameter of its family takes its locks from.
+pub(crate) type Locks = crate::sync::PlainLocks;
 pub use egress::{EgressBudget, EgressView};
 pub use shed::{ShedBatch, ShedRegistry};
 use tables_cell::{TablesCell, TablesRead, TablesWrite};
