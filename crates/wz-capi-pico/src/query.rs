@@ -67,7 +67,7 @@ use crate::abi::{
 use crate::ffi::{guarded, CClosure as FfiClosure};
 use crate::keyexpr::keyexpr_str;
 use crate::option_fields::field_at;
-use crate::pubsub::{SendFacts, SendParts};
+use crate::pubsub::{IgnoredLevels, SendFacts, SendParts};
 use crate::result::{
     ZResult, Z_EINVAL, Z_ERR_KEYEXPR_NOT_MATCH, Z_ERR_NULL, Z_ERR_SESSION_CLOSED,
     Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
@@ -78,9 +78,7 @@ use crate::session::{z_loaned_session_t, EngineHandle};
 // `crate::qos`. Both are documented "Deprecated: ignored, taken from query" on the
 // reply options (`~/zenoh-pico/include/zenoh-pico/api/types.h:318-321`), so the reply
 // options below carry them for layout only.
-use crate::qos::{
-    z_congestion_control_t, z_priority_t, Z_CONGESTION_CONTROL_BLOCK, Z_PRIORITY_DEFAULT,
-};
+use crate::qos::{z_congestion_control_t, z_priority_t};
 use crate::reply_keyexpr::{
     parameters_has_anyke, z_reply_keyexpr_t, Z_REPLY_KEYEXPR_ANY, Z_REPLY_KEYEXPR_MATCHING_QUERY,
 };
@@ -1291,6 +1289,7 @@ const _: () = {
 /// What `z_query_reply_options_t` sends beside a Put reply ([`SendFacts`]): no levels, which a reply
 /// takes from the query it answers but for its express bit.
 static REPLY_SEND: SendFacts = SendFacts {
+    size: core::mem::size_of::<z_query_reply_options_t>(),
     encoding: Some(field_at!(
         z_query_reply_options_t,
         encoding: *mut crate::encoding::z_moved_encoding_t
@@ -1309,24 +1308,16 @@ static REPLY_SEND: SendFacts = SendFacts {
     source_info: None,
     is_express: Some(field_at!(z_query_reply_options_t, is_express: bool)),
     levels: None,
+    ignored: Some(IgnoredLevels {
+        priority: field_at!(z_query_reply_options_t, priority: z_priority_t),
+        congestion_control: field_at!(z_query_reply_options_t, congestion_control: z_congestion_control_t),
+    }),
 };
 
 /// Fill default reply options (pico `z_query_reply_options_default`).
 #[no_mangle]
 pub unsafe extern "C" fn z_query_reply_options_default(options: *mut z_query_reply_options_t) {
-    if options.is_null() {
-        return;
-    }
-    (*options).encoding = core::ptr::null_mut();
-    (*options).congestion_control = Z_CONGESTION_CONTROL_BLOCK;
-    (*options).priority = Z_PRIORITY_DEFAULT;
-    (*options).timestamp = core::ptr::null_mut();
-    (*options).is_express = false;
-    (*options).attachment = core::ptr::null_mut();
-    #[cfg(feature = "unstable-api")]
-    {
-        (*options).source_info = core::ptr::null_mut();
-    }
+    REPLY_SEND.write_defaults(options.cast());
 }
 
 /// Del-reply options (pico `z_query_reply_del_options_t`,
@@ -1360,6 +1351,7 @@ pub struct z_query_reply_del_options_t {
 /// What `z_query_reply_del_options_t` sends beside a Del reply ([`SendFacts`]): its attachment is
 /// read so that it is spent, and the Del body carries none.
 static REPLY_DEL_SEND: SendFacts = SendFacts {
+    size: core::mem::size_of::<z_query_reply_del_options_t>(),
     encoding: None,
     attachment: Some(field_at!(z_query_reply_del_options_t, attachment: *mut z_moved_bytes_t)),
     timestamp: Some(field_at!(
@@ -1375,6 +1367,10 @@ static REPLY_DEL_SEND: SendFacts = SendFacts {
     source_info: None,
     is_express: Some(field_at!(z_query_reply_del_options_t, is_express: bool)),
     levels: None,
+    ignored: Some(IgnoredLevels {
+        priority: field_at!(z_query_reply_del_options_t, priority: z_priority_t),
+        congestion_control: field_at!(z_query_reply_del_options_t, congestion_control: z_congestion_control_t),
+    }),
 };
 
 /// Fill default del-reply options (pico `z_query_reply_del_options_default`).
@@ -1382,18 +1378,7 @@ static REPLY_DEL_SEND: SendFacts = SendFacts {
 pub unsafe extern "C" fn z_query_reply_del_options_default(
     options: *mut z_query_reply_del_options_t,
 ) {
-    if options.is_null() {
-        return;
-    }
-    (*options).congestion_control = Z_CONGESTION_CONTROL_BLOCK;
-    (*options).priority = Z_PRIORITY_DEFAULT;
-    (*options).timestamp = core::ptr::null_mut();
-    (*options).is_express = false;
-    (*options).attachment = core::ptr::null_mut();
-    #[cfg(feature = "unstable-api")]
-    {
-        (*options).source_info = core::ptr::null_mut();
-    }
+    REPLY_DEL_SEND.write_defaults(options.cast());
 }
 
 /// Err-reply options (pico `z_query_reply_err_options_t`) — `{ encoding }`.
@@ -1405,12 +1390,14 @@ pub struct z_query_reply_err_options_t {
 
 /// What `z_query_reply_err_options_t` sends beside an Err reply ([`SendFacts`]): its encoding alone.
 static REPLY_ERR_SEND: SendFacts = SendFacts {
+    size: core::mem::size_of::<z_query_reply_err_options_t>(),
     encoding: Some(field_at!(z_query_reply_err_options_t, encoding: *mut c_void)),
     attachment: None,
     timestamp: None,
     source_info: None,
     is_express: None,
     levels: None,
+    ignored: None,
 };
 
 /// Fill default err-reply options (pico `z_query_reply_err_options_default`).
@@ -1418,9 +1405,7 @@ static REPLY_ERR_SEND: SendFacts = SendFacts {
 pub unsafe extern "C" fn z_query_reply_err_options_default(
     options: *mut z_query_reply_err_options_t,
 ) {
-    if !options.is_null() {
-        (*options).encoding = core::ptr::null_mut();
-    }
+    REPLY_ERR_SEND.write_defaults(options.cast());
 }
 
 // --- queryable handle ------------------------------------------------------
@@ -3086,6 +3071,60 @@ mod tests {
             assert!(parts.timestamp.is_none() && parts.source_info.is_none());
             assert!(!parts.is_express);
             assert!(!crate::encoding::z_internal_encoding_check(&coding));
+        }
+    }
+
+    /// Each reply door's default is written by its row's one body, as pico's defaults by name: a
+    /// struct that held `0xAA` in every byte holds what a zeroed struct given pico's defaults
+    /// field by field holds, the levels a reply ignores among them (`Z_CONGESTION_CONTROL_BLOCK`,
+    /// `Z_PRIORITY_DEFAULT`), and a reply's default reads back as nothing stated. Turned red by a
+    /// default door that writes its struct itself or by another door's row, a row whose `size`
+    /// leaves a byte unwritten, or an ignored level written at another field's offset.
+    #[test]
+    fn each_reply_default_is_written_by_its_row() {
+        use crate::pubsub::send_rows::{bytes_of, defaulted};
+        use crate::qos::{Z_CONGESTION_CONTROL_BLOCK, Z_PRIORITY_DEFAULT};
+        let row = |facts: &'static SendFacts| core::ptr::from_ref(facts);
+        // SAFETY: each door fills a struct of its own type; each expected value is a zeroed
+        // struct given pico's defaults by name.
+        unsafe {
+            let (put, by) = defaulted(z_query_reply_options_default);
+            assert_eq!(
+                by,
+                row(&REPLY_SEND),
+                "z_query_reply_options_default writes by its row"
+            );
+            let mut want: z_query_reply_options_t = core::mem::zeroed();
+            want.congestion_control = Z_CONGESTION_CONTROL_BLOCK;
+            want.priority = Z_PRIORITY_DEFAULT;
+            assert_eq!(put, bytes_of(&want), "pico's reply defaults");
+
+            let (del, by) = defaulted(z_query_reply_del_options_default);
+            assert_eq!(
+                by,
+                row(&REPLY_DEL_SEND),
+                "the Del reply's default by its row"
+            );
+            let mut want: z_query_reply_del_options_t = core::mem::zeroed();
+            want.congestion_control = Z_CONGESTION_CONTROL_BLOCK;
+            want.priority = Z_PRIORITY_DEFAULT;
+            assert_eq!(del, bytes_of(&want), "pico's Del reply defaults");
+
+            let (err, by) = defaulted(z_query_reply_err_options_default);
+            assert_eq!(
+                by,
+                row(&REPLY_ERR_SEND),
+                "the Err reply's default by its row"
+            );
+            let want: z_query_reply_err_options_t = core::mem::zeroed();
+            assert_eq!(err, bytes_of(&want), "the Err reply's encoding null");
+
+            let mut put: z_query_reply_options_t = core::mem::zeroed();
+            z_query_reply_options_default(&mut put);
+            let mut parts = SendParts::of(core::ptr::from_ref(&put).cast(), &REPLY_SEND);
+            assert!(parts.take_encoding().is_none() && parts.timestamp.is_none());
+            assert!(parts.source_info.is_none() && !parts.is_express && parts.levels.is_none());
+            assert!(matches!(parts.take_attachment(), Ok(None)));
         }
     }
 
