@@ -395,6 +395,17 @@ auth-pubkey = [
     "dep:wz-auth",
     "wz-auth/pubkey",
 ]
+# The multilink extension (zenoh's `transport/unicast/max_links` above one): each link the session
+# dials or takes presents the session's ephemeral RSA key and learns its peer's
+# (`peer_links::PeerLinks`, `TransportState::peer_links`), by the session core's extension over
+# `wz-auth`'s public-key method, whose `rsa` needs a host with `std`.
+transport-multilink = [
+    "alloc",
+    "session-unicast",
+    "wz-session-core/transport-multilink",
+    "dep:wz-auth",
+    "wz-auth/pubkey",
+]
 # R311jf — keyexpr matching composition toggles, forwarded to the
 # runtime-agnostic core gate (keyexpr_match.rs). The MCU facade routes
 # the same atomic feature here; a literal-only preset (preset-mcu-

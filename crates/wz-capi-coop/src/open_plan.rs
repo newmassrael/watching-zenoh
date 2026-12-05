@@ -96,7 +96,9 @@ pub enum PlanNotOpened {
     Arena(ArenaRefused),
     /// The plan asks the session's links for a capability this build of the engine does not
     /// carry, named with the feature that would: the compression
-    /// `transport/unicast/compression/enabled` asks for, without `transport-compression`. A
+    /// `transport/unicast/compression/enabled` asks for, without `transport-compression`, or
+    /// the links to one peer `transport/unicast/max_links` asks for above one, without
+    /// `transport-multilink`. A
     /// link that offered no compression its peer was told to expect would run uncompressed, and
     /// nothing would say so. Kept in every build, so a match on the refusals is one in each.
     NotInBuild(UnsupportedCapability),
@@ -129,6 +131,16 @@ impl PlannedOpen {
             return Err(PlanNotOpened::NotInBuild(UnsupportedCapability {
                 capability: "compression",
                 feature: "transport-compression",
+            }));
+        }
+        // A count of links to one peer above one runs the multilink extension, which a build without
+        // it cannot offer: the session would hold one link where the document asked for more, and
+        // nothing would say so.
+        #[cfg(not(feature = "transport-multilink"))]
+        if plan.max_links > 1 {
+            return Err(PlanNotOpened::NotInBuild(UnsupportedCapability {
+                capability: "multilink",
+                feature: "transport-multilink",
             }));
         }
         let open_timeout_ms = millis(plan.dial.open_timeout);
@@ -205,6 +217,13 @@ impl PlannedOpen {
             // A plan read for a build without it that stated one of its keys was refused by the key.
             #[cfg(not(feature = "auth-pubkey"))]
             pubkey: None,
+            // The links to one peer the document's `transport/unicast/max_links` states, `None` for
+            // upstream's one.
+            #[cfg(feature = "transport-multilink")]
+            max_links: crate::SessionMaxLinks::new(plan.max_links),
+            // A plan read for a build without it that asked for more than one was refused above.
+            #[cfg(not(feature = "transport-multilink"))]
+            max_links: None,
         };
         Ok(Self {
             config,
@@ -580,6 +599,54 @@ mod tests {
             Some(PlanNotOpened::NotInBuild(UnsupportedCapability {
                 capability: "compression",
                 feature: "transport-compression",
+            }))
+        );
+    }
+
+    /// A document that states more than one link to a peer has the session run the multilink
+    /// extension with that count, and one that states one or nothing has it hold one link, as
+    /// upstream's default does. Turned red by a factory that leaves the count out.
+    #[cfg(feature = "transport-multilink")]
+    #[test]
+    fn the_documents_links_to_one_peer_are_the_sessions() {
+        let max_links = |document| {
+            opened(document, Some("client"), ROUTER)
+                .config
+                .max_links
+                .map(crate::SessionMaxLinks::get)
+        };
+        assert_eq!(max_links(r#"{ mode: "client" }"#), None);
+        assert_eq!(
+            max_links(r#"{ mode: "client", transport: { unicast: { max_links: 1 } } }"#),
+            None
+        );
+        assert_eq!(
+            max_links(r#"{ mode: "client", transport: { unicast: { max_links: 4 } } }"#),
+            Some(4)
+        );
+    }
+
+    /// A build without `transport-multilink` refuses a document that states more than one link to
+    /// a peer, naming the feature, and opens one that states one. Turned red by a factory that
+    /// drops the count.
+    #[cfg(not(feature = "transport-multilink"))]
+    #[test]
+    fn a_build_without_multilink_refuses_a_document_that_asks_for_more_links() {
+        let made = |document| {
+            PlannedOpen::of(
+                plan(document, Some("client"), ROUTER).expect("a document the reader reads"),
+                choices(),
+            )
+        };
+        assert!(
+            made(r#"{ mode: "client", transport: { unicast: { max_links: 1 } } }"#)
+                .is_ok_and(|open| open.config.max_links.is_none())
+        );
+        assert_eq!(
+            made(r#"{ mode: "client", transport: { unicast: { max_links: 2 } } }"#).err(),
+            Some(PlanNotOpened::NotInBuild(UnsupportedCapability {
+                capability: "multilink",
+                feature: "transport-multilink",
             }))
         );
     }

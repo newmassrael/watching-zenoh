@@ -858,6 +858,13 @@ auth-pubkey = [
     "wz-auth/pubkey",
     "wz-open-plan?/access-extauth-pubkey",
 ]
+# The multilink extension (zenoh's `transport/unicast/max_links` above one, `CoopConfig::max_links`):
+# each link the session dials or takes presents an ephemeral RSA key the open makes for the session
+# and learns its peer's, so a later link to the same peer is known by its key (the runtime's
+# `transport-multilink`, over `wz-auth`'s method, which needs a host with `std`). The open plan
+# reads the count. Off, the config's field holds no value, and a plan that asks for more than one
+# link to a peer is refused.
+transport-multilink = ["wz-runtime-coop/transport-multilink"]
 # This engine's factory of the open plan (`open_plan`): what a zenoh configuration document means
 # for an open, read for what this engine carries (`open_plan::CoopBuild`) and made into the
 # config it opens a session from (`open_plan::PlannedOpen`), as the tokio engine's is

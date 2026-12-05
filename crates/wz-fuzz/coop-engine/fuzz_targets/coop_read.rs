@@ -200,6 +200,7 @@ fn config() -> CoopConfig {
         compression: None,
         usrpwd: None,
         pubkey: None,
+        max_links: None,
     }
 }
 

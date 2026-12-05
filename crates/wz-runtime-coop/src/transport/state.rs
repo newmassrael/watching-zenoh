@@ -361,6 +361,12 @@ pub struct TransportState<T: TransportFaces> {
     /// (`auth-pubkey`).
     #[cfg(feature = "auth-pubkey")]
     pub pubkey: Option<crate::auth::PubKeyAuth>,
+    /// The multilink extension every link the session dials or takes runs with its peer, `None`
+    /// for a session that holds one link to a peer, upstream's default, whose links run none: a
+    /// fresh dispatch on each link's actions before it sends or reads anything
+    /// (`transport-multilink`).
+    #[cfg(feature = "transport-multilink")]
+    pub peer_links: Option<crate::peer_links::PeerLinks>,
     /// The one reassembly Router of the session, which its links share: its chains are keyed by
     /// their peers where its links are several peers' (`TransportFaces::Peers`), and staged in
     /// the session's buffers for them, each claimed by a chain while it is open, lent from the
@@ -1096,6 +1102,12 @@ impl<T: TransportFaces> TransportState<T> {
                     methods,
                 ));
             }
+        }
+        // The multilink extension, on its own envelope beside the authentication, its own dispatch
+        // so no two handshakes share a challenge.
+        #[cfg(feature = "transport-multilink")]
+        if let Some(links) = self.peer_links.as_ref() {
+            actions.install_multilink_dispatch(links.dispatch(role));
         }
         // One reference on the link, which its gates hold (`SharedPump::share`), read as the type
         // the stack's links are.

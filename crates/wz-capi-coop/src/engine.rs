@@ -692,6 +692,13 @@ pub struct CoopConfig<E = Vec<String>> {
     /// `None`. Always `None` in a build without `auth-pubkey`, whose [`SessionPubKey`] has no
     /// value.
     pub pubkey: Option<SessionPubKey>,
+    /// The most links the session holds to one peer when that is more than one (zenoh's
+    /// `transport/unicast/max_links`), `None` for one, upstream's default: each link the session
+    /// dials or takes then runs the multilink extension, presenting a key the open makes for the
+    /// session and learning its peer's. A host that gives the open no entropy for the key refuses
+    /// it (`OpenError::MultiLinkKey`). Always `None` in a build without `transport-multilink`,
+    /// whose [`SessionMaxLinks`] has no value.
+    pub max_links: Option<SessionMaxLinks>,
 }
 
 impl CoopConfig {
@@ -729,6 +736,7 @@ impl CoopConfig {
             compression,
             usrpwd,
             pubkey,
+            max_links,
         } = self;
         let config = CoopConfig {
             endpoints: Counted::of(endpoints.iter().map(String::as_str)),
@@ -762,6 +770,7 @@ impl CoopConfig {
             compression,
             usrpwd,
             pubkey,
+            max_links,
         };
         (config, endpoints, listen)
     }
@@ -967,6 +976,18 @@ pub type SessionPubKey = wz_runtime_coop::auth::PubKeyAuth;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionPubKey {}
 
+/// What [`CoopConfig::max_links`] holds: a count of links to one peer above one
+/// (`transport-multilink`).
+#[cfg(feature = "transport-multilink")]
+pub type SessionMaxLinks = wz_runtime_coop::peer_links::MaxLinks;
+
+/// What [`CoopConfig::max_links`] holds in a build without `transport-multilink`: the session
+/// holds one link to a peer, so the type has no value and the field is `None`, as
+/// [`SessionPubKey`] is without public-key authentication, and takes no room.
+#[cfg(not(feature = "transport-multilink"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionMaxLinks {}
+
 /// What a read of a session waits on beside its links, and the longest it then waits of `most`:
 /// the session's wake (`wake`, `Core::wake`), which the program's word that the clock moved on
 /// and a get that lowered the bookkeeping's due wake, for as long as the links' wait. Where the
@@ -1170,6 +1191,10 @@ pub enum OpenError {
     /// refused.
     #[cfg(all(feature = "transport-compression", feature = "tx-lend-only"))]
     CompressionLendOnly,
+    /// The config asks for more than one link to a peer ([`CoopConfig::max_links`]) and the host
+    /// gave no entropy for the key the multilink extension presents.
+    #[cfg(feature = "transport-multilink")]
+    MultiLinkKey,
 }
 
 /// Why the `key-wire-form` a session was opened under cannot be honoured.
@@ -10202,6 +10227,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let key_forms = key_ids.admit(&policy, resolve_limits(&config))?;
         #[cfg(not(feature = "shared-key-ids"))]
         key_ids.admit(&policy)?;
+        // The session's multilink key, made after every refusal that costs nothing, as it costs a
+        // key's generation.
+        #[cfg(feature = "transport-multilink")]
+        let peer_links = config
+            .max_links
+            .map(wz_runtime_coop::peer_links::PeerLinks::new)
+            .transpose()
+            .map_err(|_| OpenError::MultiLinkKey)?;
         // The row the engine is reached through, taken before anything is reserved: an open that
         // finds no row, the fixed table full or the heap out of room, reserves nothing.
         #[cfg(any(feature = "engine-rows", test))]
@@ -10595,6 +10628,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*transport).usrpwd).write(usrpwd);
             #[cfg(feature = "auth-pubkey")]
             addr_of_mut!((*transport).pubkey).write(pubkey);
+            #[cfg(feature = "transport-multilink")]
+            addr_of_mut!((*transport).peer_links).write(peer_links);
             // The Router lies beside the one link the read steps itself, apart from the session's
             // state (`direct`).
             addr_of_mut!((*transport).router).write(());
@@ -10719,6 +10754,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                     usrpwd: _,
                                 #[cfg(feature = "auth-pubkey")]
                                     pubkey: _,
+                                #[cfg(feature = "transport-multilink")]
+                                    peer_links: _,
                                 router: _,
                             },
                         #[cfg(any(feature = "time-base", feature = "threads"))]

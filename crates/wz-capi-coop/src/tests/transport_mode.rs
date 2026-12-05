@@ -386,15 +386,34 @@ pub(super) fn tapped_exchange(
     payload: &[u8],
     seed: u64,
 ) -> super::sim::StreamTap {
+    tapped_exchange_between(offers(), offers(), payload, seed)
+}
+
+/// [`tapped_exchange`] between a listener of `at_listener` and a client of `at_client`.
+#[cfg(all(
+    any(
+        feature = "transport-lowlatency",
+        all(feature = "transport-compression", not(feature = "tx-lend-only")),
+        feature = "transport-multilink"
+    ),
+    feature = "listen",
+    feature = "connectivity"
+))]
+pub(super) fn tapped_exchange_between(
+    at_listener: CoopConfig,
+    at_client: CoopConfig,
+    payload: &[u8],
+    seed: u64,
+) -> super::sim::StreamTap {
     let sim = Sim::new(seed);
-    let (listener, endpoint) = listener(&sim, offers());
+    let (listener, endpoint) = listener(&sim, at_listener);
     let at: std::net::SocketAddr = endpoint
         .strip_prefix("tcp/")
         .and_then(|at| at.parse().ok())
         .expect("the listener's address");
     sim.tap_streams_at(at);
     let at_lab = hear(&listener, "lab/**");
-    let client = dialler(&sim, &listener, &endpoint, offers());
+    let client = dialler(&sim, &listener, &endpoint, at_client);
     let back = hear(&client, "back/**");
     let remote = PublishOptions::put().with_locality(Locality::Remote);
     client
