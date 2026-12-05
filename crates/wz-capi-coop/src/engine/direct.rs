@@ -7911,10 +7911,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             room.put_back(back);
         }
         let mut held = self.live()?;
-        // Input the link holds is read at once, so no deadline is gathered and the clock is not
+        // Input a group holds is read at once, so no deadline is gathered and the clock is not
         // read for a wait that would be none. What falls due meanwhile is served by the look at
         // the life that follows, which reads the clock whether or not the read waited.
-        if held.0.holds_input_beside(lent) {
+        #[cfg(feature = "group")]
+        if held.0.groups_hold_input() {
             #[cfg(test)]
             self.takes.held_input_reads.fetch_add(1, Ordering::Relaxed);
             return Some(IdleWait::None);
@@ -8011,7 +8012,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// steps the session reads to know a step now has work, and a simulated world whether the
     /// session rests. Input still in the links' stack is the stack's to tell.
     pub fn holds_input(&self) -> bool {
-        self.faces_hold_input(NoRowsLent) || self.live().is_some_and(|held| held.0.holds_input())
+        self.faces_hold_input(NoRowsLent) || self.groups_hold_input()
+    }
+
+    /// Whether a group took a datagram its next step reads (`Core::groups_hold_input`): none in
+    /// a build without groups.
+    fn groups_hold_input(&self) -> bool {
+        #[cfg(feature = "group")]
+        {
+            self.live().is_some_and(|held| held.0.groups_hold_input())
+        }
+        #[cfg(not(feature = "group"))]
+        {
+            false
+        }
     }
 
     /// Whether a face's link owes its stack the rest of a frame it was handed, as its writers last

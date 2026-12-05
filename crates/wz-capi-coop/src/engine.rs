@@ -9475,22 +9475,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         )
     }
 
-    /// Whether a link of the session holds input it has already taken from its stack, or a group
-    /// took a datagram its next step reads: what makes a read's wait none ([`Self::idle_wait`]).
-    fn holds_input(&self) -> bool {
-        self.holds_input_beside(NoRowsLent)
-    }
-
-    /// [`Self::holds_input`], a face whose row is `lent` to a step on another thread passed over:
-    /// what makes the wait of a read that leads others none (`direct`).
-    fn holds_input_beside(&self, lent: impl RowsLent) -> bool {
-        #[cfg(feature = "group")]
-        if TransportState::<L, C, Abi>::group_took_input(self.engine.groups.joins()) {
-            return true;
-        }
-        self.engine
-            .transport
-            .holds_input(WaitedFaces::beside(&self.session.faces, lent))
+    /// Whether a group took a datagram its next step reads: the input the session holds beside
+    /// what each face's read told its row (`CoopEngine::faces_hold_input`), which makes a read's
+    /// wait none ([`Self::idle_wait`]).
+    #[cfg(feature = "group")]
+    fn groups_hold_input(&self) -> bool {
+        TransportState::<L, C, Abi>::group_took_input(self.engine.groups.joins())
     }
 
     /// Let go of every group the session joined (`group`): what the close does once each group's
