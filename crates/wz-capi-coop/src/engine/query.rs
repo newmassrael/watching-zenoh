@@ -142,52 +142,31 @@ impl<Q: QueryableCallback> QueryableCall<Q> {
     }
 }
 
-/// Where a query's replies go as its queryable makes them: each one onto the link the query came in
-/// on, written into the link's transmit slot under the session's lock
-/// ([`ResponseSink::send_reply_parts`](wz_session_core::response_sink::ResponseSink)), or to the
-/// session's own get. Nothing is staged outside the link's own open frame, where zenoh-pico's
-/// `z_query_reply` sends its reply at the call (`vendor/zenoh-pico/src/net/primitives.c` @
+/// The replies of one answer as its queryable makes them, written by the engine where the
+/// answer's record says its query's row came by ([`answering::Answer::at`], read off the row once
+/// for the answer): onto that place's link, into the link's transmit slot under the session's lock,
+/// or to the session's own get. Nothing is staged outside the link's own open frame, where
+/// zenoh-pico's `z_query_reply` sends its reply at the call
+/// (`vendor/zenoh-pico/src/net/primitives.c` @
 /// `if (_z_send_n_msg(zn, &z_msg, Z_RELIABILITY_RELIABLE, Z_CONGESTION_CONTROL_BLOCK, NULL) != _Z_RES_OK) {`),
 /// so a query is answered with no buffer of its replies and as many replies as its queryable makes;
 /// the payload bound the session states (`MAX_REPLY_PAYLOAD_BYTES`) still refuses a longer one.
 /// The query's Final follows when its hold is let go of ([`CoopEngine::answer`]). The first reply
-/// holds the link's replies in that frame, so the rest and the Final leave with it in one send at
-/// the end of the turn.
-pub(super) struct Onward<
-    'a,
-    L: CoopLinks + 'static,
-    C: ClockSource + Clone + 'static,
-    Abi: EngineCallbacks,
-> {
-    engine: &'a CoopEngine<L, C, Abi>,
-    generation: u64,
-    /// Whether a reply of this turn raised the hold on the link's replies: the turn's own flag,
-    /// shared by every reply of the turn, which the turn's end reads.
-    raised: &'a Cell<bool>,
-}
-
-impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
-    Onward<'a, L, C, Abi>
+/// holds the link's replies in that frame, through the record's `raised`, so the rest and the
+/// Final leave with it in one send at the end of the turn. The session core's one responder builds
+/// each reply and writes it through this ([`StagesReplies`]): the responder serves every engine,
+/// and the write is this engine's, over its links.
+struct Replying<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
 {
-    /// The replies to a query that came in under `generation`, in the turn whose flag `raised` is.
-    pub(super) fn to(
-        engine: &'a CoopEngine<L, C, Abi>,
-        generation: u64,
-        raised: &'a Cell<bool>,
-    ) -> Self {
-        Self {
-            engine,
-            generation,
-            raised,
-        }
-    }
+    engine: &'a CoopEngine<L, C, Abi>,
+    answer: &'a answering::Answer,
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> StagesReplies
-    for Onward<'_, L, C, Abi>
+    for Replying<'_, L, C, Abi>
 {
     fn stage_reply(&mut self, parts: ReplyParts<'_>) -> Result<(), ReplyError> {
-        self.engine.send_reply(self.generation, parts, self.raised)
+        self.engine.send_reply(self.answer, parts)
     }
 }
 
@@ -372,35 +351,59 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     return None;
                 }
                 let write = write.take()?;
-                let mut onward = Onward::to(self, row.generation, &answer.raised);
-                let mut responder = QueryResponder::of_facts(
-                    row.rid,
-                    key,
-                    answer.facts,
-                    answer.accept,
-                    answer.qos,
-                    &mut onward,
-                );
-                Some(write(&mut responder))
+                Some(self.write_answer(answer, key, write))
             })
             .flatten();
         if let Some(written) = in_turn {
             return Ok(written);
         }
-        let kept = self
-            .plane
-            .with_holds(|holds| holds.kept_answer(row.generation, row.rid));
-        let (Some((accept, qos)), Some(write)) = (kept, write) else {
+        // A kept query's record is made for the reply from what its keep keeps and the place its
+        // row came by, read under one hold of the plane.
+        let kept = self.plane.with_holds(|holds| {
+            let (accept, qos) = holds.kept_answer(row.generation, row.rid)?;
+            Some((accept, qos, holds.place_of(row.generation, row.rid)))
+        });
+        let (Some((accept, qos, at)), Some(write)) = (kept, write) else {
             return Err(Some(ReplyError::NoQuery));
         };
-        let raised = Cell::new(false);
-        let written = {
-            let mut onward = Onward::to(self, row.generation, &raised);
-            let mut responder = QueryResponder::borrowing(row.rid, key, accept, qos, &mut onward);
-            write(&mut responder)
+        let answer = answering::Answer {
+            engine: me,
+            generation: row.generation,
+            rid: row.rid,
+            accept,
+            qos,
+            facts: KeyFacts::of(key),
+            at,
+            raised: Cell::new(false),
         };
-        self.answer(row.generation, row.rid, Release::Turn, raised.get());
+        let written = self.write_answer(&answer, key, write);
+        self.answer(row.generation, row.rid, Release::Turn, answer.raised.get());
         Ok(written)
+    }
+
+    /// `write` into a responder built from `answer`, whose key is `key`: every reply it makes
+    /// written where the answer's record says ([`Replying`]).
+    // Out of line: a reply in its query's turn and one by a kept query each inlined the build.
+    #[inline(never)]
+    fn write_answer<R>(
+        &self,
+        answer: &answering::Answer,
+        key: &str,
+        write: impl FnOnce(&mut dyn ReplyOut) -> R,
+    ) -> R {
+        let mut replying = Replying {
+            engine: self,
+            answer,
+        };
+        let mut responder = QueryResponder::of_facts(
+            answer.rid,
+            key,
+            answer.facts,
+            answer.accept,
+            answer.qos,
+            &mut replying,
+        );
+        write(&mut responder)
     }
 
     /// The record of the answer to `query`, which came in on the link of `generation`: what each
@@ -413,6 +416,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             accept: ReplyKeyExpr::from_parameter_bytes_in(self.reply_keys, query.parameters),
             qos: query.qos,
             facts: KeyFacts::of(query.keyexpr),
+            at: self
+                .plane
+                .with_holds(|holds| holds.place_of(generation, query.rid)),
             raised: Cell::new(false),
         }
     }

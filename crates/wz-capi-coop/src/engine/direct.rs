@@ -213,6 +213,11 @@ pub(crate) trait RecordActions:
     /// reply on its key mirrors it.
     #[cfg(all(feature = "queryable", feature = "shared-key-ids"))]
     fn keep_request_keys(&self, event: &IterationEvent<'_, '_>);
+
+    /// What the face's tables read of the shared memory its peer names, as the face's link's
+    /// session holds it now (`registry::ShmStamp`); `None` for a face no handshake stamps.
+    #[cfg(feature = "transport-shm")]
+    fn shm_stamp(&self) -> Option<super::registry::ShmStamp>;
 }
 
 /// A link's records are answered by its session's actions, to its one peer.
@@ -241,6 +246,16 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> RecordActions for &LinkActio
     #[cfg(all(feature = "queryable", feature = "shared-key-ids"))]
     fn keep_request_keys(&self, event: &IterationEvent<'_, '_>) {
         self.note_requests(event);
+    }
+
+    #[cfg(feature = "transport-shm")]
+    fn shm_stamp(&self) -> Option<super::registry::ShmStamp> {
+        Some(super::registry::ShmStamp {
+            negotiated: self.is_shm(),
+            handoff: self
+                .shm_take_handoff_update()
+                .map(|update| update.map(alloc::sync::Arc::from)),
+        })
     }
 }
 
@@ -277,6 +292,12 @@ where
 
     #[cfg(all(feature = "queryable", feature = "shared-key-ids"))]
     fn keep_request_keys(&self, _event: &IterationEvent<'_, '_>) {}
+
+    // A group negotiates nothing with its members, so no handshake stamps its tables.
+    #[cfg(feature = "transport-shm")]
+    fn shm_stamp(&self) -> Option<super::registry::ShmStamp> {
+        None
+    }
 }
 
 /// The records of a face of either kind are answered as the kind the face is.
@@ -314,6 +335,14 @@ impl<A: RecordActions, G: RecordActions> RecordActions for FaceSink<A, G> {
         match self {
             FaceSink::Link(link) => link.keep_request_keys(event),
             FaceSink::Group(group) => group.keep_request_keys(event),
+        }
+    }
+
+    #[cfg(feature = "transport-shm")]
+    fn shm_stamp(&self) -> Option<super::registry::ShmStamp> {
+        match self {
+            FaceSink::Link(link) => link.shm_stamp(),
+            FaceSink::Group(group) => group.shm_stamp(),
         }
     }
 }
@@ -435,6 +464,14 @@ impl<X: RecordActions, Abi: EngineCallbacks> RecordsLent<'_, X, Abi> {
         event: IterationEvent<'_, '_>,
     ) {
         let face = self.face;
+        // A message of the link's handshake may have moved what its session negotiated of shared
+        // memory, and the records that follow it in the link are read by what it left.
+        #[cfg(feature = "transport-shm")]
+        if matches!(event, IterationEvent::Poll(DriverLoopOutcome::AdvancedFsm)) {
+            if let Some(stamp) = self.answer.shm_stamp() {
+                hand.stamp_shm(face, stamp);
+            }
+        }
         // What the declaration watches are told of this frame is this face's peer's.
         #[cfg(any(
             feature = "remote-declaration-watch",
@@ -8117,25 +8154,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// read that the place still holds the session the query came on. A Final whose place holds
     /// another session since is let go of and counted as dropped (`QueryPlane::note_stale`), as
     /// a reply there is; one its link still has no room for stays for the next walk, made after
-    /// the next step of a face or look at its life. Nothing is read where no Final was left
-    /// unsent since the last walk (`QueryPlane::take_unsent_note`).
+    /// the next step of a face or look at its life. The walk takes the plane's holds once for each
+    /// Final and once more, and reads nothing where no Final was left unsent since the last walk
+    /// (`QueryPlane::send_unsent`).
     #[cfg(wz_finals_kept)]
     #[inline(never)]
     pub(super) fn send_finals_owed(&self) {
-        if !self.plane.take_unsent_note() {
-            return;
-        }
-        while let Some(unsent) = self.plane.with_holds(|holds| holds.take_unsent()) {
-            let left = self.send_unsent_final(&unsent).unwrap_or_else(|| {
+        self.plane.send_unsent(|unsent| {
+            self.send_unsent_final(unsent).unwrap_or_else(|| {
                 self.plane.note_stale();
                 true
-            });
-            self.plane
-                .with_holds(|holds| holds.unsent_left(&unsent, left));
-        }
-        if self.plane.with_holds(|holds| holds.unsent_walked()) {
-            self.plane.note_unsent();
-        }
+            })
+        });
     }
 
     /// Send `unsent` on the link of the face its query came by, or on the group it came in on,

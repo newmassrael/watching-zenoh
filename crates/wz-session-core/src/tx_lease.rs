@@ -260,6 +260,38 @@ impl OpenSlot {
         &mut self.frame
     }
 
+    /// The slot's bytes past its headroom, up to the budget its lease was held to, to write a
+    /// frame into where it lies; how much of it is the frame is told after ([`Self::wrote`]).
+    ///
+    /// # Safety
+    ///
+    /// The slot has been neither sent nor aborted since it was lent, as for [`TxLease::pick_up`].
+    pub unsafe fn room_mut(&mut self) -> &mut [u8] {
+        let frame = &self.frame;
+        // SAFETY: `[headroom, headroom + capacity)` lies in the slot (`TxLease::lent` refuses a
+        // headroom past it), the slot is the session's alone while it is lent (the caller's part),
+        // and the borrow of the bytes is the borrow of `self`.
+        unsafe { slice::from_raw_parts_mut(frame.base.add(frame.headroom), frame.capacity()) }
+    }
+
+    /// [`Self::room_mut`], read.
+    ///
+    /// # Safety
+    ///
+    /// As [`Self::room_mut`].
+    pub unsafe fn room(&self) -> &[u8] {
+        let frame = &self.frame;
+        // SAFETY: as `Self::room_mut`.
+        unsafe { slice::from_raw_parts(frame.base.add(frame.headroom), frame.capacity()) }
+    }
+
+    /// The first `len` bytes past the headroom are the frame, written through
+    /// [`Self::room_mut`]: what a send of the slot hands the link. No more than the slot holds.
+    /// Reads and writes none of the slot's memory.
+    pub fn wrote(&mut self, len: usize) {
+        self.frame.len = core::cmp::min(len, self.frame.capacity());
+    }
+
     /// Give the slot back unsent, on `driver`, which must be the driver that lent it.
     pub fn abort<D: BoxedLinkDriver + ?Sized>(self, driver: &D) {
         driver.tx_slot_abort(self.slot);

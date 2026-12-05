@@ -768,7 +768,7 @@ fn every_kind_with_a_callback_is_let_go_by_its_last_call() {
         .row
         .is_none());
     assert!(matches!(
-        tables.retire_get(get.handle),
+        tables.cancel_get(get.handle, |_| {}),
         Some(Removal::AfterCalls)
     ));
     assert!(ended::<CClosure<u32>>(calls.0));
@@ -2019,7 +2019,7 @@ fn a_get_is_found_by_its_request_and_ended_by_its_last_leg_or_its_deadline() {
     assert_eq!(ends.len(), 2, "each ended get is found once");
     assert!(ends.contains(&(first.handle, GetEnd::Answered)));
     assert!(ends.contains(&(second.handle, GetEnd::TimedOut)));
-    match tables.retire_get(first.handle) {
+    match tables.cancel_get(first.handle, |_| {}) {
         Some(Removal::Taken(row)) => assert_eq!(row.into_callback(), 7),
         _ => panic!("a get no call runs on is handed back at once"),
     }
@@ -2110,7 +2110,7 @@ fn retiring_the_earliest_get_never_loses_the_next_due() {
         Some(50),
         "CONTROL: the earliest get is due"
     );
-    assert!(tables.retire_get(earliest).is_some());
+    assert!(tables.cancel_get(earliest, |_| {}).is_some());
     assert!(
         tables.next_get_deadline().is_some_and(|due| due <= 100),
         "the due left is never past the standing get's deadline"
@@ -2213,7 +2213,7 @@ fn a_get_stands_until_it_ends_or_is_retired() {
     );
     assert!(tables.time_out_get(timed.handle));
     assert!(!tables.add_legs(timed.handle, 0), "nor one that timed out");
-    assert!(tables.retire_get(answered.handle).is_some());
+    assert!(tables.cancel_get(answered.handle, |_| {}).is_some());
     assert!(!tables.add_legs(answered.handle, 0), "nor a retired one");
 }
 
@@ -2279,7 +2279,7 @@ fn a_request_id_names_its_get_and_no_later_get_of_its_row() {
         .unwrap();
     assert_eq!(first.request, request_of(first.handle));
     assert_ne!(first.request, 0, "no get is asked under id 0");
-    match tables.retire_get(first.handle) {
+    match tables.cancel_get(first.handle, |_| {}) {
         Some(Removal::Taken(row)) => assert_eq!(row.into_callback(), 1),
         _ => panic!("a get no call runs on is handed back at once"),
     }
@@ -2359,7 +2359,7 @@ fn a_get_retired_while_its_call_ran_is_let_go_by_the_walk_once_the_call_ended() 
         .unwrap();
     let call = tables.begin_reply(get.handle).unwrap();
     assert!(matches!(
-        tables.retire_get(get.handle),
+        tables.cancel_get(get.handle, |_| {}),
         Some(Removal::AfterCalls)
     ));
     assert!(
@@ -2416,7 +2416,7 @@ fn a_walk_finds_each_get_its_pick_names_standing_or_ended() {
     assert!(found.contains(&first));
     assert!(found.contains(&last), "the ended get too");
     assert!(!found.contains(&other));
-    assert!(tables.retire_get(first).is_some());
+    assert!(tables.cancel_get(first, |_| {}).is_some());
     assert_eq!(
         tables.next_get_of(&mut 0, |callback| *callback == 7),
         Some(last),
@@ -2610,12 +2610,22 @@ fn a_latest_get_holds_its_replies_until_they_are_taken_and_retires_with_the_rest
         true
     ));
     assert!(matches!(
-        tables.admit_reply(first.handle, GetKind::Query, ASKED_AT, &reply("a", b"one")),
+        tables.admit_reply(
+            first.handle,
+            Answering::Reply(&mut open_keys()),
+            ASKED_AT,
+            &reply("a", b"one")
+        ),
         ReplyAdmitted::Held
     ));
     assert!(
         matches!(
-            tables.admit_reply(first.handle, GetKind::Query, ASKED_AT, &reply("a", b"two")),
+            tables.admit_reply(
+                first.handle,
+                Answering::Reply(&mut open_keys()),
+                ASKED_AT,
+                &reply("a", b"two")
+            ),
             ReplyAdmitted::Held
         ),
         "two unstamped replies tie, and the later is held"
@@ -2623,7 +2633,7 @@ fn a_latest_get_holds_its_replies_until_they_are_taken_and_retires_with_the_rest
     assert!(matches!(
         tables.admit_reply(
             second.handle,
-            GetKind::Query,
+            Answering::Reply(&mut open_keys()),
             ASKED_AT,
             &reply("b", b"other")
         ),
@@ -2639,7 +2649,7 @@ fn a_latest_get_holds_its_replies_until_they_are_taken_and_retires_with_the_rest
         ("a", b"two".as_slice())
     );
     assert!(!tables.take_held_into(first.handle, &mut taken));
-    assert!(tables.retire_get(second.handle).is_some());
+    assert!(tables.cancel_get(second.handle, |_| {}).is_some());
     assert!(
         !tables.take_held_into(second.handle, &mut taken),
         "what a retired get held went with it"
@@ -2681,7 +2691,7 @@ fn a_retired_get_hands_back_every_row_it_held() {
     for key in &keys {
         let reply = ReplyRef::new(0, key, ReplyKind::Put, b"1");
         assert!(matches!(
-            tables.admit_reply(first, GetKind::Query, ASKED_AT, &reply),
+            tables.admit_reply(first, Answering::Reply(&mut open_keys()), ASKED_AT, &reply),
             ReplyAdmitted::Held
         ));
     }
@@ -2690,14 +2700,14 @@ fn a_retired_get_hands_back_every_row_it_held() {
         tables.held.lend(lend).len()
     };
     assert_eq!(held(&mut tables), keys.len(), "CONTROL: a row a key held");
-    assert!(tables.retire_get(first).is_some());
+    assert!(tables.cancel_get(first, |_| {}).is_some());
     assert_eq!(held(&mut tables), 0, "the retired get's rows are free");
     let second = begin(&mut tables, 2);
     for key in &keys {
         let reply = ReplyRef::new(0, key, ReplyKind::Put, b"2");
         assert!(
             matches!(
-                tables.admit_reply(second, GetKind::Query, ASKED_AT, &reply),
+                tables.admit_reply(second, Answering::Reply(&mut open_keys()), ASKED_AT, &reply),
                 ReplyAdmitted::Held
             ),
             "the rows the retired get held are held again: {key}"
@@ -2767,7 +2777,7 @@ fn a_reply_is_admitted_by_its_gets_gate_mode_and_standing() {
     ));
     match tables.admit_reply(
         plain.handle,
-        GetKind::Query,
+        Answering::Reply(&mut open_keys()),
         ASKED_AT,
         &reply("a/b", ReplyKind::Put),
     ) {
@@ -2781,7 +2791,7 @@ fn a_reply_is_admitted_by_its_gets_gate_mode_and_standing() {
         matches!(
             tables.admit_reply(
                 plain.handle,
-                GetKind::Query,
+                Answering::Reply(&mut open_keys()),
                 ASKED_AT,
                 &reply("c/d", ReplyKind::Put)
             ),
@@ -2791,7 +2801,7 @@ fn a_reply_is_admitted_by_its_gets_gate_mode_and_standing() {
     );
     match tables.admit_reply(
         latest.handle,
-        GetKind::Query,
+        Answering::Reply(&mut open_keys()),
         ASKED_AT,
         &reply("x", ReplyKind::Err),
     ) {
@@ -2804,7 +2814,7 @@ fn a_reply_is_admitted_by_its_gets_gate_mode_and_standing() {
     assert!(matches!(
         tables.admit_reply(
             latest.handle,
-            GetKind::Query,
+            Answering::Reply(&mut open_keys()),
             ASKED_AT,
             &reply("x", ReplyKind::Put)
         ),
@@ -2815,7 +2825,7 @@ fn a_reply_is_admitted_by_its_gets_gate_mode_and_standing() {
         matches!(
             tables.admit_reply(
                 latest.handle,
-                GetKind::Query,
+                Answering::Reply(&mut open_keys()),
                 ASKED_AT,
                 &reply("x", ReplyKind::Err)
             ),
@@ -2941,7 +2951,12 @@ fn a_reply_is_admitted_by_one_look_at_the_row_its_id_names() {
     ));
     assert_eq!(get_of_request(query.request), Some(query.handle));
     assert_eq!(get_of_request(0), None, "no handle makes the id zero");
-    match tables.admit_reply(query.handle, GetKind::Query, ASKED_AT, &reply) {
+    match tables.admit_reply(
+        query.handle,
+        Answering::Reply(&mut open_keys()),
+        ASKED_AT,
+        &reply,
+    ) {
         ReplyAdmitted::Passed(Some(call)) => {
             assert_eq!(call.call, 4);
             assert!(!ended::<CClosure<u32>>(call), "the get still stands");
@@ -2950,19 +2965,24 @@ fn a_reply_is_admitted_by_one_look_at_the_row_its_id_names() {
     }
     assert!(
         matches!(
-            tables.admit_reply(snapshot.handle, GetKind::Query, ASKED_AT, &reply),
+            tables.admit_reply(
+                snapshot.handle,
+                Answering::Reply(&mut open_keys()),
+                ASKED_AT,
+                &reply
+            ),
             ReplyAdmitted::Dropped
         ),
         "a snapshot takes no Response"
     );
     assert!(
         matches!(
-            tables.admit_reply(query.handle, GetKind::Snapshot, ASKED_AT, &reply),
+            tables.admit_reply(query.handle, Answering::Token, ASKED_AT, &reply),
             ReplyAdmitted::Dropped
         ),
         "a query takes no token"
     );
-    match tables.admit_reply(snapshot.handle, GetKind::Snapshot, ASKED_AT, &reply) {
+    match tables.admit_reply(snapshot.handle, Answering::Token, ASKED_AT, &reply) {
         ReplyAdmitted::Passed(Some(call)) => {
             assert_eq!(call.call, 5);
             assert!(!ended::<CClosure<u32>>(call), "the snapshot still stands");
@@ -2972,7 +2992,7 @@ fn a_reply_is_admitted_by_one_look_at_the_row_its_id_names() {
     let stale = query.request ^ (1 << 16);
     assert!(
         get_of_request(stale).is_none_or(|handle| matches!(
-            tables.admit_reply(handle, GetKind::Query, ASKED_AT, &reply),
+            tables.admit_reply(handle, Answering::Reply(&mut open_keys()), ASKED_AT, &reply),
             ReplyAdmitted::Dropped
         )),
         "another generation of the row is no get"
@@ -3011,19 +3031,19 @@ fn a_reply_from_a_face_whose_leg_ended_is_refused() {
     );
     assert!(
         matches!(
-            tables.admit_reply(get.handle, GetKind::Query, 0, &reply),
+            tables.admit_reply(get.handle, Answering::Reply(&mut open_keys()), 0, &reply),
             ReplyAdmitted::Dropped
         ),
         "a reply after its face's Final is refused"
     );
     assert!(
         matches!(
-            tables.admit_reply(get.handle, GetKind::Query, 2, &reply),
+            tables.admit_reply(get.handle, Answering::Reply(&mut open_keys()), 2, &reply),
             ReplyAdmitted::Dropped
         ),
         "a face the get never asked answers nothing"
     );
-    match tables.admit_reply(get.handle, GetKind::Query, 1, &reply) {
+    match tables.admit_reply(get.handle, Answering::Reply(&mut open_keys()), 1, &reply) {
         ReplyAdmitted::Passed(Some(call)) => {
             assert_eq!(call.call, 4);
             assert!(!ended::<CClosure<u32>>(call), "the get still stands");
@@ -3034,6 +3054,96 @@ fn a_reply_from_a_face_whose_leg_ended_is_refused() {
 
 /// The place of the face the admission tests' gets ask their one leg of.
 const ASKED_AT: usize = 0;
+
+/// A key gate that takes every key: what the admission tests read a Response through, so a build
+/// whose key set is closed admits their keys all the same.
+fn open_keys() -> crate::reply::ReplyReceive {
+    let mut keys = crate::reply::ReplyReceive::default();
+    keys.set_key_gate(crate::key_gate::KeyGate::open());
+    keys
+}
+
+/// A Response is read through the key gate it came through by the one admission, before the get's
+/// row: one on a key outside a closed set is refused, and counted by that gate, though its get
+/// stands and its face owes it a Final; one on a key of the set, and an error, are admitted. The
+/// CONTROL is the reply outside the set admitted through an open gate. Turned red by an admission
+/// that hands a Response to its row without its gate (`Answering::Reply` in
+/// `SessionTables::admit_reply`).
+#[cfg(feature = "key-set-closed")]
+#[test]
+fn a_reply_is_admitted_through_the_key_gate_it_came_through() {
+    use crate::get_legs::LegOwes;
+    use crate::reply_sink::{ReplyKind, ReplyRef};
+    let mut tables = latched_tables();
+    let get = tables
+        .begin_get(
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: 10,
+                told: DeadlineTold::Reply,
+            },
+            latched(4),
+        )
+        .unwrap();
+    assert!(tables.owe_leg(get.handle, ASKED_AT, LegOwes::Final, true));
+    let mut closed = crate::reply::ReplyReceive::default();
+    closed.set_key_gate(crate::key_gate::KeyGate::closed(
+        &crate::key_catalogue::tests::TABLE,
+    ));
+    let outside = ReplyRef::new(0, "a/c", ReplyKind::Put, &[]);
+    assert!(
+        matches!(
+            tables.admit_reply(
+                get.handle,
+                Answering::Reply(&mut closed),
+                ASKED_AT,
+                &outside
+            ),
+            ReplyAdmitted::Dropped
+        ),
+        "a reply outside the closed set is refused"
+    );
+    assert_eq!(
+        closed.key_gate_refused().outside_set,
+        1,
+        "counted by the gate it came through"
+    );
+    match tables.admit_reply(
+        get.handle,
+        Answering::Reply(&mut open_keys()),
+        ASKED_AT,
+        &outside,
+    ) {
+        ReplyAdmitted::Passed(Some(call)) => {
+            assert!(!ended::<CClosure<u32>>(call), "the get still stands");
+        }
+        _ => panic!("CONTROL: an open gate admits the same reply"),
+    }
+    for admitted in [
+        ReplyRef::new(0, "a/b", ReplyKind::Put, &[]),
+        ReplyRef::new(0, "", ReplyKind::Err, &[]),
+    ] {
+        match tables.admit_reply(
+            get.handle,
+            Answering::Reply(&mut closed),
+            ASKED_AT,
+            &admitted,
+        ) {
+            ReplyAdmitted::Passed(Some(call)) => {
+                assert!(!ended::<CClosure<u32>>(call), "the get still stands");
+            }
+            _ => panic!("a key of the set, and an error, are admitted"),
+        }
+    }
+    assert_eq!(
+        closed.key_gate_refused().outside_set,
+        1,
+        "and counted nothing more"
+    );
+}
 
 /// A get whose gate is longer than a fixed row keeps is refused before it takes a row, and its
 /// callback is handed back.
@@ -3994,7 +4104,7 @@ fn each_kind_of_get_is_held_to_its_own_bound_in_the_one_table() {
         (refused.why, refused.callback),
         (RegisterError::TableFull, 4)
     );
-    assert!(tables.retire_get(query.handle).is_some());
+    assert!(tables.cancel_get(query.handle, |_| {}).is_some());
     assert!(tables.has_room_for_get(GetKind::Query));
     any(&mut tables, GetKind::Query, 5).expect("the row the query gave back holds the next");
 }
@@ -8736,7 +8846,7 @@ fn an_on_use_subscriber_undeclared_while_its_callback_runs_is_let_go_by_the_last
 /// The tables count the gets an answer or a deadline ended until each is retired, so a delivery
 /// reads whether an end is owed with no walk; a get retired while it stands (its asker cancelled
 /// it) is no end owed. Turned red by an end left uncounted in `end_leg` or `time_out_get`, by
-/// `retire_get` not taking an ended get off the count, or by it taking a standing get off it.
+/// `cancel_get` not taking an ended get off the count, or by it taking a standing get off it.
 #[test]
 fn the_tables_count_the_ended_gets_until_each_is_retired() {
     let mut tables = Tables::new();
@@ -8780,7 +8890,7 @@ fn the_tables_count_the_ended_gets_until_each_is_retired() {
         )
         .unwrap();
     assert!(!tables.owes_ended_get(), "no get ended");
-    assert!(tables.retire_get(cancelled.handle).is_some());
+    assert!(tables.cancel_get(cancelled.handle, |_| {}).is_some());
     assert!(
         !tables.owes_ended_get(),
         "a get retired standing is no end owed"
@@ -8788,9 +8898,9 @@ fn the_tables_count_the_ended_gets_until_each_is_retired() {
     assert_eq!(tables.end_leg(answered.handle), Some(LegEnded::Over));
     assert!(tables.time_out_get(timed.handle));
     assert!(tables.owes_ended_get());
-    assert!(tables.retire_get(answered.handle).is_some());
+    assert!(tables.cancel_get(answered.handle, |_| {}).is_some());
     assert!(tables.owes_ended_get(), "one end is still owed");
-    assert!(tables.retire_get(timed.handle).is_some());
+    assert!(tables.cancel_get(timed.handle, |_| {}).is_some());
     assert!(!tables.owes_ended_get(), "every end was handed out");
 }
 
@@ -10341,7 +10451,7 @@ fn a_snapshots_interest_id_names_its_get_and_a_stale_one_is_dropped() {
         Err(NotPending::NotOurs)
     );
     assert!(matches!(
-        tables.retire_get(first.handle),
+        tables.cancel_get(first.handle, |_| {}),
         Some(Removal::Taken(_))
     ));
     assert_eq!(
@@ -10365,7 +10475,7 @@ fn a_snapshots_interest_id_names_its_get_and_a_stale_one_is_dropped() {
         Ok(later.handle)
     );
     assert!(matches!(
-        tables.retire_get(later.handle),
+        tables.cancel_get(later.handle, |_| {}),
         Some(Removal::Taken(_))
     ));
     let query = begun_get(&mut tables, GetKind::Query, 4);
