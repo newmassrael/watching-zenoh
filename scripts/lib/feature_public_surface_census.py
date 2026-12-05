@@ -453,6 +453,9 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "`serial-host` gates `host_serial`'s `SerialStream`, `SerialPlace`, `WithSerial` and "
         "`with_serial`, the `serial/` links every ABI composes over the host's ttys, which the "
         "crate's own `tests::host_serial` runs between two sessions over two pty pairs; "
+        "`unixpipe-host` gates `host_unixpipe`'s `PipeStream`, `PipePlace`, `WithUnixpipe` and "
+        "`with_unixpipe`, the `unixpipe/` links every ABI composes over the host's named FIFOs, "
+        "which the crate's own `tests::host_unixpipe` runs between a listener and two clients; "
         "`transport-stats` gates `CoopEngine::transport_stats`, the session's transport "
         "counters, a Rust surface neither C ABI reports, which the crate's own "
         "`tests::congestion` reads; `time-base` gates `ClockMoves`, the word of a clock the "
@@ -584,6 +587,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "transport-shm",
                 "transport-stats",
                 "udp-listen",
+                "unixpipe-host",
             }
         ),
     ),

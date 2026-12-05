@@ -96,7 +96,6 @@ tokio_only!(
     "transport_quic_datagram",
     "transport_multilink",
     "transport_serial",
-    "transport_unixpipe",
     "transport_vsock"
 );
 

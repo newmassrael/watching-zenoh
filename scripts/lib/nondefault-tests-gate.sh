@@ -992,6 +992,10 @@ session::coop_engine::tests::a_build_without_pubkey_refuses_a_config_that_states
     # the lane's thread (`offload::tests`) and a callback that blocks while the session's read task
     # goes on (`coop_engine`'s offloaded test). The filter is the shared word.
     "wz-capi-c|hook|-default,os-host,rx-callback-offload|offload"
+    # Its `unixpipe/` links on that engine (`transport_unixpipe`): a put across a FIFO pair, the
+    # request FIFO's mode, and the scheme door listing the scheme. No other leg builds it so.
+    "wz-capi-c|hook|-default,os-host,config-verdict,transport_unixpipe|unixpipe"
+    "wz-capi-c|hook|-default,os-host,config-verdict,transport_unixpipe|session::coop_engine::tests::the_scheme_door_lists_what_the_sessions_links_open"
     # The same document through the pico ABI's document door, over which its key-id doors go,
     # and against the reader the zenoh-c ABI's open reads it with (`key_ids::tests`, built with
     # `shared-key-ids` and `config-document`); and the twin of a build with the document door and
@@ -1161,6 +1165,9 @@ session::coop_engine::tests::a_build_without_pubkey_refuses_a_config_that_states
     # The host's serial links as every ABI composes them (`serial-host`): two sessions across a
     # wire of two pty pairs, and a pin pair refused. No other row builds the feature.
     "wz-capi-coop|hook|serial-host,listen,query,queryable|tests::host_serial::"
+    # The host's FIFOs as every ABI composes them (`unixpipe-host`): two clients of one listener,
+    # each over a pair of its own, and the request FIFO's mode. No other row builds the feature.
+    "wz-capi-coop|hook|unixpipe-host,listen,query,queryable|tests::host_unixpipe::"
     # The default build less `key-matching-listener`, as the pico C ABI builds the engine: a matching
     # listener declared on a key is refused as not built, its sink let go of, while one on an
     # entity's filter is taken. No other row builds without it, so this one runs the refusal.

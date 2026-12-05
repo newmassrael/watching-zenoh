@@ -1248,12 +1248,12 @@ multi-thread = ["wz-capi-coop?/threads"]
 single-thread = ["wz-host-sync?/one-thread"]
 # The `unixpipe/<path>[#file_mask=<mode>]` link, dial and accept: a pair of named FIFOs for each
 # peer, made as zenoh's unixpipe link makes them. zenoh-pico has no such link, so this is a link of
-# wz's past the pico preset, off by default. The engine opens it over the host's named FIFOs (`wz-runtime-posix`'s `unixpipe`, Linux
-# and Android) beside its sockets (`src/coop_host.rs`). Another Unix host is refused by name
-# (`src/lib.rs`); on a host with no named FIFO (Windows) the feature is inert, as upstream's
-# unixpipe link is. Without it a `unixpipe/` endpoint is a locator no link opens, and the open
-# fails.
-transport-link-unixpipe = ["wz-runtime-posix?/unixpipe"]
+# wz's past the pico preset, off by default. The engine opens it over the host's named FIFOs beside
+# its sockets, as every ABI composes them (`wz-capi-coop`'s `unixpipe-host`: `wz-runtime-posix`'s
+# `unixpipe`, Linux, Android and macOS). Another Unix host is refused by name there; on a host with
+# no named FIFO (Windows) the feature is inert, as upstream's unixpipe link is. Without it a
+# `unixpipe/` endpoint is a locator no link opens, and the open fails.
+transport-link-unixpipe = ["wz-capi-coop?/unixpipe-host"]
 
 # The `quic/` link, dial and accept, off by default. Like unixpipe, quic is no zenoh-pico link:
 # zenoh-pico has no quic scheme to dial or accept, so both sides are wz's. Its TLS is the twelve

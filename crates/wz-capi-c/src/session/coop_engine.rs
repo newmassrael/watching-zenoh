@@ -185,8 +185,8 @@ mod host {
 pub(super) type Build = CoopBuild;
 
 /// The link schemes a session of this build opens a link of: those the host's links carry, as
-/// their stack states it (`IpLinks::carries`), and `ws` where the stack wrapping them is
-/// composed (`Links`), so the list moves with the links the build gives the engine and is spelled
+/// their stack states it (`IpLinks::carries`), and `ws` and `unixpipe` where the stacks wrapping
+/// them are composed (`Links`), so the list moves with the links the build gives the engine and is spelled
 /// nowhere else.
 #[cfg(feature = "config-verdict")]
 pub(crate) fn link_schemes() -> &'static [&'static str] {
@@ -202,6 +202,8 @@ pub(crate) fn link_schemes() -> &'static [&'static str] {
         // The Unix-domain stream links stand beside the host's sockets where the build has them.
         #[cfg(all(feature = "transport_unixsock-stream", not(windows)))]
         let carried = carried.chain([wz_session_core::endpoint::Scheme::UnixsockStream.as_str()]);
+        #[cfg(all(feature = "transport_unixpipe", unix))]
+        let carried = carried.chain([wz_session_core::link::LinkKind::Unixpipe.scheme()]);
         carried.collect()
     })
 }
@@ -215,13 +217,41 @@ type SecuredLinks = <host::Counted as ComposedLinks>::WithTls<
 #[cfg(not(feature = "transport_tls"))]
 type SecuredLinks = host::Counted;
 
-/// The links a session of this ABI reads, as the engine composes the host's: [`NetLinks`], and
-/// links over the host's Unix-domain stream sockets beside them where the build has them on a
-/// POSIX host (`transport_unixsock-stream`).
+/// The place of the host's sockets, and of the two FIFOs a `unixpipe/` link holds beside them where
+/// the build opens them (`transport_unixpipe` on a Unix host). A `ws/` link runs over the host's
+/// own TCP stream, which that place holds already.
+#[cfg(all(feature = "transport_unixpipe", unix))]
+type PipePlace = wz_capi_coop::host_unixpipe::PipePlace<<SecuredLinks as ComposedLinks>::Place>;
+#[cfg(all(
+    not(all(feature = "transport_unixpipe", unix)),
+    all(feature = "transport_unixsock-stream", not(windows))
+))]
+type PipePlace = <SecuredLinks as ComposedLinks>::Place;
+
+/// [`PipePlace`], and the Unix-domain stream socket a `unixsock-stream/` link holds beside it where
+/// the build has those links on a POSIX host: every stream the stacks wrapping the host's links
+/// place, so a link of any of them is one body.
 #[cfg(all(feature = "transport_unixsock-stream", not(windows)))]
-type Links = host::WithUnixsock<NetLinks>;
-#[cfg(not(all(feature = "transport_unixsock-stream", not(windows))))]
-type Links = NetLinks;
+type Place = wz_capi_coop::OneOf<PipePlace, host::UnixsockStream>;
+#[cfg(all(
+    all(feature = "transport_unixpipe", unix),
+    not(all(feature = "transport_unixsock-stream", not(windows)))
+))]
+type Place = PipePlace;
+
+/// The host's links as the sessions read them, every link of their stack one type: placed in
+/// [`Place`] where the build has unixpipe or Unix-domain stream links, so a FIFO pair or a socket
+/// is one of their stream links.
+#[cfg(any(
+    all(feature = "transport_unixsock-stream", not(windows)),
+    all(feature = "transport_unixpipe", unix)
+))]
+type ClosedLinks = <<SecuredLinks as ComposedLinks>::Closed as ComposedLinks>::PlacedIn<Place>;
+#[cfg(not(any(
+    all(feature = "transport_unixsock-stream", not(windows)),
+    all(feature = "transport_unixpipe", unix)
+)))]
+type ClosedLinks = <SecuredLinks as ComposedLinks>::Closed;
 
 /// [`ClosedLinks`], and WebSocket links over the host's TCP beside them where the build has them
 /// (`transport_ws`), placed by that stack as its own stream links.
@@ -230,17 +260,20 @@ type NetLinks = host::WithWs<ClosedLinks>;
 #[cfg(not(feature = "transport_ws"))]
 type NetLinks = ClosedLinks;
 
-/// The place of the host's sockets and of the Unix-domain stream socket a `unixsock-stream/`
-/// link holds beside them, so a link of either is one body.
+/// [`NetLinks`], and links over the host's Unix-domain stream sockets beside them where the build
+/// has them on a POSIX host (`transport_unixsock-stream`).
 #[cfg(all(feature = "transport_unixsock-stream", not(windows)))]
-type Place = wz_capi_coop::OneOf<<SecuredLinks as ComposedLinks>::Place, host::UnixsockStream>;
-
-/// The host's links as the sessions read them: holding their sockets in [`Place`] where the
-/// build has Unix-domain stream links beside them.
-#[cfg(all(feature = "transport_unixsock-stream", not(windows)))]
-type ClosedLinks = <<SecuredLinks as ComposedLinks>::Closed as ComposedLinks>::PlacedIn<Place>;
+type SockLinks = host::WithUnixsock<NetLinks>;
 #[cfg(not(all(feature = "transport_unixsock-stream", not(windows))))]
-type ClosedLinks = <SecuredLinks as ComposedLinks>::Closed;
+type SockLinks = NetLinks;
+
+/// The links a session of this ABI reads, as the engine composes the host's: [`SockLinks`], and
+/// links over the host's named FIFOs beside them where the build has them (`transport_unixpipe`).
+/// On a host with no named FIFO (Windows) the feature is inert, as upstream's unixpipe link is.
+#[cfg(all(feature = "transport_unixpipe", unix))]
+type Links = wz_capi_coop::host_unixpipe::WithUnixpipe<SockLinks>;
+#[cfg(not(all(feature = "transport_unixpipe", unix)))]
+type Links = SockLinks;
 
 /// The engine a session's doors reach it through, as the port's `SessionApi`: the cooperative
 /// engine itself, each call to it resolved when the build is made, so no table of its functions is
@@ -889,9 +922,17 @@ fn open_planned(
         )
         .map_err(|_| NotOpened::Read(OpenRefusal::TlsMaterial))?,
     );
-    #[cfg(all(feature = "transport_unixsock-stream", not(windows)))]
+    // Every link the session reads is the one type the host's links are, a FIFO pair or a
+    // Unix-domain stream socket placed as its variant where the build opens them.
+    #[cfg(any(
+        all(feature = "transport_unixsock-stream", not(windows)),
+        all(feature = "transport_unixpipe", unix)
+    ))]
     let links: ClosedLinks = links.closed().placed_in::<Place>().waited_by_owner();
-    #[cfg(not(all(feature = "transport_unixsock-stream", not(windows))))]
+    #[cfg(not(any(
+        all(feature = "transport_unixsock-stream", not(windows)),
+        all(feature = "transport_unixpipe", unix)
+    )))]
     let links: ClosedLinks = links.closed().waited_by_owner();
     // WebSocket links run over the host's TCP beside its sockets, waited for as those are, each
     // listener answering as many opening requests at once as the session admits handshakes.
@@ -900,7 +941,11 @@ fn open_planned(
     // The Unix-domain stream links stand beside those, waited for as they are, each listener
     // holding its path as zenoh's holds it.
     #[cfg(all(feature = "transport_unixsock-stream", not(windows)))]
-    let links: Links = host::with_unixsock(links).waited_by_owner();
+    let links: SockLinks = host::with_unixsock(links).waited_by_owner();
+    // The host's named FIFOs are links beside those, waited for the same way: a `unixpipe/`
+    // locator is dialled and listened on over them.
+    #[cfg(all(feature = "transport_unixpipe", unix))]
+    let links: Links = wz_capi_coop::host_unixpipe::with_unixpipe(links).waited_by_owner();
     let engine =
         CoopEngine::open_with_key_ids(links, clock, host::entropy(), config, policy, key_ids)
             .map_err(NotOpened::Engine)?;
@@ -4536,8 +4581,9 @@ mod tests {
     }
 
     /// The scheme door answers for the links this engine opens: `tcp` is listed and a peer listening
-    /// on it opens; `udp` is listed and opens exactly in a build with `link-udp`, and `ws` in one
-    /// with `transport_ws`, and each is refused otherwise. Turned red by a door that reads another engine's schemes, or a list spelled apart
+    /// on it opens; `udp` is listed and opens exactly in a build with `link-udp`, `ws` in one
+    /// with `transport_ws` and `unixpipe` in one with `transport_unixpipe` on a Unix host, and each
+    /// is refused otherwise. Turned red by a door that reads another engine's schemes, or a list spelled apart
     /// from the links the build gives the engine.
     #[cfg(feature = "config-verdict")]
     #[test]
@@ -4571,16 +4617,22 @@ mod tests {
             ("tcp", true),
             ("udp", cfg!(feature = "link-udp")),
             ("ws", cfg!(feature = "transport_ws")),
+            ("unixpipe", cfg!(all(feature = "transport_unixpipe", unix))),
         ] {
             assert_eq!(
                 listed.contains(&scheme.to_owned()),
                 opens,
                 "{scheme} in {listed:?}"
             );
-            let endpoint = format!(
-                "[\"{scheme}/127.0.0.1:{}\"]",
-                wz_runtime_tokio_test_support::free_port()
-            );
+            // A `unixpipe/` locator names a base path, the others an address.
+            let endpoint = if scheme == "unixpipe" {
+                format!("[\"unixpipe//tmp/wzcd{}\"]", std::process::id())
+            } else {
+                format!(
+                    "[\"{scheme}/127.0.0.1:{}\"]",
+                    wz_runtime_tokio_test_support::free_port()
+                )
+            };
             // SAFETY: the session is a local of the test's, dropped by move.
             unsafe {
                 let (code, mut session) = open_stating(&[
@@ -6466,7 +6518,10 @@ mod tests {
 
     /// The open of a node in `mode` that states `endpoints` under `role` (`listen` or
     /// `connect`), and the code it answered.
-    #[cfg(feature = "transport_ws")]
+    #[cfg(any(
+        feature = "transport_ws",
+        all(feature = "transport_unixpipe", target_os = "linux")
+    ))]
     unsafe fn open_on(mode: &str, role: &str, endpoint: &str) -> (ZResult, z_owned_session_t) {
         // SAFETY: the caller's.
         unsafe {
@@ -6529,6 +6584,102 @@ mod tests {
             );
             z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
             z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
+    /// A base path for a `unixpipe/` listener no other test of this process uses.
+    #[cfg(all(feature = "transport_unixpipe", target_os = "linux"))]
+    fn pipe_base() -> String {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        format!("/tmp/wzcp{}-{n}", std::process::id())
+    }
+
+    /// A client that dials a peer's `unixpipe/` listener reaches it over a pair of named FIFOs of
+    /// its own, and its put arrives whole at the peer's subscriber. Turned red by links built
+    /// without the host's FIFOs (the endpoint is a scheme the stack does not carry and the listen
+    /// fails), or by FIFOs that drop or alter what they carry.
+    #[cfg(all(feature = "transport_unixpipe", target_os = "linux"))]
+    #[test]
+    fn a_client_reaches_a_peer_over_unixpipe() {
+        use crate::abi::{z_moved_bytes_t, z_moved_session_t, z_moved_subscriber_t};
+        use crate::abi::{z_owned_subscriber_t, z_view_keyexpr_t};
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+
+        let endpoint = format!("unixpipe/{}", pipe_base());
+        let heard: &'static Heard = Box::leak(Box::default());
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let (code, mut peer) = open_on("peer", "listen/endpoints", &endpoint);
+            assert_eq!(code, Z_OK, "the peer listens on unixpipe/");
+            let (code, mut client) = open_on("client", "connect/endpoints", &endpoint);
+            assert_eq!(code, Z_OK, "the client reaches the peer over unixpipe/");
+
+            let name = CString::new("wz/coop/pipe").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, name.as_ptr()), Z_OK);
+            let ke = z_view_keyexpr_loan(&view);
+            let mut at_peer = subscribe(&peer, ke, heard);
+            assert!(
+                send_until_heard(heard, || {
+                    let mut payload = payload_of(11);
+                    crate::put::z_put(
+                        z_session_loan(&client),
+                        ke,
+                        (&mut payload as *mut crate::abi::z_owned_bytes_t)
+                            .cast::<z_moved_bytes_t>(),
+                        std::ptr::null_mut(),
+                    )
+                }),
+                "the client's put reached the peer over unixpipe/"
+            );
+            assert_eq!(heard.bytes.load(std::sync::atomic::Ordering::SeqCst), 11);
+
+            assert_eq!(
+                crate::sub::z_undeclare_subscriber(
+                    (&mut at_peer as *mut z_owned_subscriber_t).cast::<z_moved_subscriber_t>()
+                ),
+                Z_OK
+            );
+            z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
+    /// A listener's request FIFO is its owner's alone unless the locator states a mode, and a
+    /// stated `file_mask=511` (upstream's `0o777`) is the mode it is made with, both less the
+    /// process's umask as every `mkfifo` is. Turned red by a default wider than the owner's, or a
+    /// stated mode that does not reach `mkfifo`.
+    #[cfg(all(feature = "transport_unixpipe", target_os = "linux"))]
+    #[test]
+    fn a_unixpipe_listeners_fifo_is_owner_only_unless_its_locator_states_a_mode() {
+        use crate::abi::z_moved_session_t;
+        use std::os::unix::fs::PermissionsExt;
+
+        let status = std::fs::read_to_string("/proc/self/status").expect("the process's status");
+        let umask = status
+            .lines()
+            .find_map(|line| line.strip_prefix("Umask:"))
+            .map(|mask| u32::from_str_radix(mask.trim(), 8).expect("an octal umask"))
+            .expect("the kernel states the umask");
+        for (suffix, mode) in [("", 0o600), ("#file_mask=511", 0o777)] {
+            let base = pipe_base();
+            // SAFETY: the session is a local of the test's, dropped by move.
+            unsafe {
+                let (code, mut peer) = open_on(
+                    "peer",
+                    "listen/endpoints",
+                    &format!("unixpipe/{base}{suffix}"),
+                );
+                assert_eq!(code, Z_OK, "the peer listens on unixpipe/{base}{suffix}");
+                let made = std::fs::metadata(format!("{base}_uplink"))
+                    .expect("the request FIFO is there")
+                    .permissions()
+                    .mode()
+                    & 0o777;
+                assert_eq!(made, mode & !umask, "the request FIFO of {suffix:?}");
+                z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            }
         }
     }
 

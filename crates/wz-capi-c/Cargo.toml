@@ -436,7 +436,7 @@ auth_pubkey = ["wz-capi-core?/auth_pubkey", "wz-capi-coop?/auth-pubkey"]
 # The links zenoh-c leaves out of its default set, and so does this crate: `serial/`, the
 # `unixpipe/` named pipe (Unix), and `vsock/` (Linux).
 transport_serial = ["engine-tokio", "wz-capi-core/transport-link-serial"]
-transport_unixpipe = ["engine-tokio", "wz-capi-core/transport-link-unixpipe"]
+transport_unixpipe = ["wz-capi-core?/transport-link-unixpipe", "wz-capi-coop?/unixpipe-host"]
 transport_vsock = ["engine-tokio", "wz-capi-core/transport-link-vsock"]
 # The per-link transport counters, off by default as zenoh-c's are. The counts are kept on each
 # session's link state (`SessionLinkActions::stats_report` in the runtime) and no door of this
