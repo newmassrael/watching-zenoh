@@ -20130,23 +20130,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A face's id is its key: faces are numbered as they come and keep their id while they
         // stand. A group's members are not listed here, as the tokio engine lists none:
         // `next_group_member` answers them, whatever role they announced.
-        core.0
-            .session
-            .faces
-            .placed()
-            .filter(|(_, place)| place.row.id >= from)
-            .filter_map(|(_, place)| {
-                // What the face's link said of its peer as it came up, read with no lend of it.
-                let facts = place.face.facts(place.row)?;
-                Some((
-                    place.row.id,
-                    PeerIdentity {
-                        zid: facts.peer?,
-                        whatami: facts.whatami?,
-                    },
-                ))
-            })
-            .min_by_key(|(id, _)| *id)
+        // One pass that keeps the lowest id met so far, its identity read once it is the lowest:
+        // no identity is moved through a fold for a face that is not the answer.
+        let mut next: Option<(u64, PeerIdentity)> = None;
+        for (_, place) in core.0.session.faces.placed() {
+            let id = place.row.id;
+            if id < from || next.as_ref().is_some_and(|(lowest, _)| *lowest <= id) {
+                continue;
+            }
+            // What the face's link said of its peer as it came up, read with no lend of it.
+            let Some(facts) = place.face.facts(place.row) else {
+                continue;
+            };
+            if let (Some(zid), Some(whatami)) = (facts.peer, facts.whatami) {
+                next = Some((id, PeerIdentity { zid, whatami }));
+            }
+        }
+        next
     }
 
     /// The session's [`SessionApi::has_router_peer`].
