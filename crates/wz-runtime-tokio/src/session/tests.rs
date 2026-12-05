@@ -18028,7 +18028,7 @@ fn a_default_get_does_not_consolidate_without_the_query_consolidation_feature() 
         .query(
             "hist/key",
             QueryOptions::get().with_allowed_destination(Locality::SessionLocal),
-            move |reply| seen_cb.lock().unwrap().push(reply.payload().to_vec()),
+            move |reply| seen_cb.lock().unwrap().push(reply.payload.to_vec()),
             |_| {},
         )
         .expect("query-get feature is ON in this test build");
