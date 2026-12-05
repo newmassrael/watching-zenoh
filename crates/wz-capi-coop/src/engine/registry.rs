@@ -378,9 +378,10 @@ impl Departed {
     }
 }
 
-/// Admit `reply` to the get `get` names under its standing, gate and consolidation
-/// (`SessionTables::admit_reply`): the call begun on its row for a reply let through, to make once
-/// the session is let go of; none for one held back or dropped.
+/// Admit `reply`, come from the face at place `at`, to the get `get` names under its standing,
+/// that face's leg, its gate and its consolidation (`SessionTables::admit_reply`): the call begun
+/// on its row for a reply let through, to make once the session is let go of; none for one held
+/// back or dropped.
 /// Out of line: a peer's Response, the session's own reply and a snapshot's token are admitted by
 /// this one body, the kind passed as data, not folded into a copy for each.
 #[cfg(feature = "query")]
@@ -389,9 +390,10 @@ fn admit_to(
     tables: &mut super::CoopTables,
     get: PendingGetHandle,
     answers: GetKind,
+    at: usize,
     reply: &wz_session_core::reply_sink::ReplyRef<'_>,
 ) -> Option<GetCall> {
-    match tables.admit_reply(get, answers, reply) {
+    match tables.admit_reply(get, answers, at, reply) {
         wz_session_core::session_tables::ReplyAdmitted::Passed(call) => call.map(GetCall::new),
         wz_session_core::session_tables::ReplyAdmitted::Held
         | wz_session_core::session_tables::ReplyAdmitted::Dropped => None,
@@ -1979,10 +1981,10 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
 
     /// Admit `reply`, lent (`Self::lend_reply`) or projected by [`Self::project_reply`], to the
     /// get its id names (the face's key gate, then the get's row the id carries, compared whole by
-    /// the admission), under the get's standing, gate
-    /// and consolidation (`SessionTables::admit_reply`): the call begun on the get's row for a
-    /// reply let through, to make once the session is let go of. A reply held back, dropped, or of
-    /// a face the face table no longer holds begins none.
+    /// the admission), under the get's standing, the face's leg, its gate and its consolidation
+    /// (`SessionTables::admit_reply`): the call begun on the get's row for a reply let through, to
+    /// make once the session is let go of. A reply held back, dropped, of a face the get's row
+    /// holds no leg of, or of a face the face table no longer holds begins none.
     #[cfg(feature = "query")]
     pub(super) fn admit_reply(
         &mut self,
@@ -1998,13 +2000,20 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
             false,
         )?;
         // The face's key gate, then the get the id names in the tables: every leg to a peer
-        // carries its get's one id, so no leg is read for a reply.
+        // carries its get's one id, and the row says whether this face's leg still owes it.
         if !set.replies.admits_key(reply) {
             return None;
         }
-        // The handle is read off the id, the row looked at by the admission alone.
+        // The handle is read off the id, the row and the face's leg looked at by the admission
+        // alone.
         let get = wz_session_core::session_tables::get_of_request(reply.rid)?;
-        admit_to(&mut self.state.app.tables, get, GetKind::Query, reply)
+        admit_to(
+            &mut self.state.app.tables,
+            get,
+            GetKind::Query,
+            face.at(),
+            reply,
+        )
     }
 
     /// Admit `reply`, made by one of the session's own queryables, to the get its leg on the
@@ -2017,8 +2026,14 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
         if !self.state.gets.admits_key(reply) {
             return None;
         }
-        let get = own_get_of(&self.state.app.tables, reply.rid)?;
-        admit_to(&mut self.state.app.tables, get, GetKind::Query, reply)
+        let get = wz_session_core::session_tables::get_of_request(reply.rid)?;
+        admit_to(
+            &mut self.state.app.tables,
+            get,
+            GetKind::Query,
+            LOCAL_PLACE,
+            reply,
+        )
     }
 
     /// The session's own queryables owe the leg `rid` names no more: it ends, and with it that leg
@@ -2154,8 +2169,19 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
             face,
             false,
         )?;
-        let get = snapshot_asked_of(&self.state.app.tables, interest_id, face.at())?;
-        admit_to(&mut self.state.app.tables, get, GetKind::Snapshot, reply)
+        let get = self
+            .state
+            .app
+            .tables
+            .snapshot_get(wz_session_core::wire_id::interest_id_as_read(interest_id))
+            .ok()?;
+        admit_to(
+            &mut self.state.app.tables,
+            get,
+            GetKind::Snapshot,
+            face.at(),
+            reply,
+        )
     }
 
     /// The link of face `id` was lost: every subscriber and queryable its peer declared is gone,
