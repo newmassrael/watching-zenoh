@@ -1760,6 +1760,22 @@ pub struct SessionFacts {
     pub multilink_pubkey: Option<alloc::vec::Vec<u8>>,
 }
 
+/// What the handshake told the session of its peer, read in one hold of the facts' lock
+/// ([`SessionLinkActions::peer_facts`]): the reader of several of them, as the face a link brings
+/// up is, takes the lock once where each fact's own door would take it once for each.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PeerFacts {
+    /// As [`SessionLinkActions::peer_session_zid`].
+    pub zid: Option<SessionZid>,
+    /// As [`SessionLinkActions::peer_whatami_wire`].
+    pub whatami: Option<u8>,
+    /// As [`SessionLinkActions::peer_remote_bound`].
+    pub remote_bound: Option<crate::extbound::Bound>,
+    /// The capabilities the peer's INIT carried, which
+    /// [`SessionLinkActions::negotiated_batch_mtu`] reads.
+    pub init_caps: Option<PeerInitCaps>,
+}
+
 /// One door per fact the session keeps under its lock ([`SessionFacts`]): the fact, lent to `f` for
 /// the length of the call. A caller names the fact and not the lock that guards it. `f` runs with
 /// the lock held: it must not open another door, take another lock or call out of this crate.
@@ -6337,6 +6353,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.fact_remote_peer_zid(|slot| *slot)
     }
 
+    /// What the handshake told of the peer, every fact of it in one hold of the facts' lock.
+    // Out of line: the hold and the copy of every fact are one body for each reader of them,
+    // where inlined at each they cost more than the holds they replace.
+    #[inline(never)]
+    pub fn peer_facts(&self) -> PeerFacts {
+        self.with_facts(|facts| PeerFacts {
+            zid: facts.handshake.remote_peer_zid,
+            whatami: facts.handshake.peer_whatami,
+            remote_bound: facts.handshake.peer_remote_bound,
+            init_caps: facts.handshake.inbound_peer_init_caps,
+        })
+    }
+
     /// The remote peer's zid in its sixteen-byte form, when the key of this session's link
     /// PROVED it ([`Self::peer_identity_verified`]), and `None` for a zid the peer only claims
     /// (decision D12: the commander of a lifecycle verb asked in band is this and nothing
@@ -6407,6 +6436,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // unchanged.
         let peer = self.fact_inbound_peer_init_caps(|slot| *slot);
         self.batch_mtu_for(peer, crate::reliability::Reliability::Reliable)
+    }
+
+    /// [`Self::negotiated_batch_mtu`] of the peer's facts `peer`, read already.
+    pub fn batch_mtu_of(&self, peer: &PeerFacts) -> usize {
+        self.batch_mtu_for(peer.init_caps, crate::reliability::Reliability::Reliable)
     }
 
     /// [`Self::negotiated_batch_mtu`] over a peer's caps already read, for the frames of one
@@ -8016,13 +8050,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// The one reading of that rule over a link, so every engine that ends a new face's replay
     /// with the Final decides it alike.
     pub fn meets_remote_as_peer_hat(&self) -> Option<bool> {
-        let remote = self
-            .peer_whatami_wire()
-            .and_then(crate::WhatAmI::from_wire)?;
+        self.meets_as_peer_hat(&self.peer_facts())
+    }
+
+    /// [`Self::meets_remote_as_peer_hat`] of the peer's facts `peer`, read already.
+    pub fn meets_as_peer_hat(&self, peer: &PeerFacts) -> Option<bool> {
+        let remote = peer.whatami.and_then(crate::WhatAmI::from_wire)?;
         Some(crate::extbound::sends_initial_interest_final(
             self.params.whatami,
             remote,
-            self.peer_remote_bound(),
+            peer.remote_bound,
         ))
     }
 

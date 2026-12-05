@@ -3902,10 +3902,7 @@ mod counted_gets {
 /// The session's facts are one row under one lock: what a door writes is what the whole row reads,
 /// and a reopen empties the handshake's part of it and keeps what is not the handshake's.
 mod facts_lock {
-    use super::bundle;
-    // The tests that count holds read an admitted Open (`codec-open-body`).
-    #[cfg(feature = "codec-open-body")]
-    use super::holds_in;
+    use super::{bundle, holds_in};
 
     #[test]
     fn a_fact_written_through_its_door_is_read_in_the_one_row() {
@@ -3916,6 +3913,56 @@ mod facts_lock {
             actions.with_facts(|facts| (facts.handshake.peer_whatami, facts.cookie_nonce));
         assert_eq!(whatami, Some(2), "the handshake's row");
         assert_eq!(nonce, Some(7), "the session's row");
+    }
+
+    /// What the handshake told of the peer is read in one hold, each fact as its own door reads
+    /// it, and what is read off it answers as the reads that take the lock themselves. CONTROL:
+    /// before the handshake nothing of the peer is read. Turned red by a read of the peer's facts
+    /// that takes the lock once per fact, or that reads a fact off another slot.
+    #[test]
+    fn the_peers_facts_are_read_in_one_hold() {
+        use crate::extbound::Bound;
+        use crate::peer_init_caps::PeerInitCaps;
+        use crate::session_actions::PeerFacts;
+        let (actions, _link) = bundle();
+        assert_eq!(actions.peer_facts(), PeerFacts::default(), "CONTROL");
+        let peer_role = crate::WhatAmI::Peer.to_wire();
+        actions.fact_remote_peer_zid(|slot| *slot = Some([0x0C; 4].into()));
+        actions.fact_peer_whatami(|slot| *slot = Some(peer_role));
+        actions.fact_peer_remote_bound(|slot| *slot = Some(Bound::South));
+        actions.set_peer_init_caps(Some(PeerInitCaps {
+            seq_num_res: 2,
+            req_id_res: 2,
+            batch_size: 1024,
+        }));
+        let mut peer = PeerFacts::default();
+        assert_eq!(holds_in(|| peer = actions.peer_facts()), 1, "one hold");
+        assert!(peer.zid.is_some(), "the zid the handshake told");
+        assert_eq!(peer.zid, actions.peer_session_zid(), "the zid's own door");
+        assert_eq!(peer.whatami, Some(peer_role), "the role");
+        assert_eq!(peer.remote_bound, Some(Bound::South), "the bound");
+        assert_eq!(
+            peer.init_caps,
+            actions.fact_inbound_peer_init_caps(|slot| *slot),
+            "the capabilities"
+        );
+        assert!(
+            peer.init_caps.is_some(),
+            "the capabilities the INIT carried"
+        );
+        assert_eq!(
+            actions.batch_mtu_of(&peer),
+            actions.negotiated_batch_mtu(),
+            "the budget read off the facts read already"
+        );
+        let mut hat = None;
+        assert_eq!(
+            holds_in(|| hat = actions.meets_remote_as_peer_hat()),
+            1,
+            "the role and the bound in one hold"
+        );
+        assert!(hat.is_some(), "the role arrived");
+        assert_eq!(hat, actions.meets_as_peer_hat(&peer), "the same rule");
     }
 
     #[cfg(feature = "session-reconnect")]
