@@ -666,8 +666,9 @@ pub(crate) type CReplyClosure = FfiClosure<z_closure_reply_callback_t>;
 /// The get's one callback, made of its adopted C closure: each reply a leg of the get was handed,
 /// which the get's row admitted, goes to the C function through [`hand_reply`], and its drop at
 /// the get's end runs the C `drop(context)` and then lets `then` go, the hold of whom the get
-/// was asked under (its session, or its querier), so a close or an undeclaration made from inside
-/// the closure's own callback finds that owner's place standing until the drop has run. The
+/// was asked under (its session; a querier's get holds none, the engine's row of it holding the
+/// closure), so a close made from inside the closure's own callback finds the session's place
+/// standing until the drop has run. The
 /// callback is the get's own: a get with no token and no told end is handed to the engine as it
 /// is, and lies in no place.
 pub(crate) fn reply_callback(

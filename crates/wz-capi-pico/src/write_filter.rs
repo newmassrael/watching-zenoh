@@ -49,9 +49,6 @@ use wz_capi_port::{
     EntityRow, FilterId, FilterPlane, FilteredPut, FilteredRequest, InterestRule, MatchingSink,
     Refusal,
 };
-// What a querier keeps of its key (`FilteredKey`).
-#[cfg(feature = "query")]
-use wz_capi_port::{KeyView, WireKey};
 use wz_session_core::WhatAmI;
 
 use crate::keyexpr::DeclaredKeyexpr;
@@ -327,154 +324,6 @@ impl FilterOn<'_> {
     }
 }
 
-/// A publisher's or a querier's write filter, its key as the session's record of the filter keeps
-/// it and the key as the entity names it on the wire: what both are declared with, in pico's
-/// order. The record holds the declaration the key is named by and keeps the key until the filter
-/// is undeclared, which retracts the filter's Interest before it lets the declaration go
-/// (upstream's `_z_undeclare_publisher` clears the filter, then the key): the entity keeps no
-/// copy of its key.
-#[cfg(feature = "query")]
-pub(crate) struct FilteredKey {
-    pub(crate) filter: WriteFilter,
-    /// The key as the record lent it ([`wz_capi_port::SessionEngine::declare_write_filter`]).
-    key: KeyView,
-    pub(crate) wire: WireKey,
-    /// The `eid` half of the global id the unstable API reports for the entity.
-    #[cfg(feature = "unstable-api")]
-    pub(crate) eid: wz_session_core::wire_id::EntityId,
-}
-
-#[cfg(feature = "query")]
-impl FilteredKey {
-    /// Declare the entity's key `keyexpr` (`existing` when the caller's key is that declaration
-    /// already), its id and its write filter on `plane`, by one request to the engine
-    /// ([`wz_capi_port::SessionEngine::declare_filtered`]), which keeps pico's order:
-    /// `_z_declare_publisher` and `_z_declare_querier` declare the key and take the id before the
-    /// filter is made, whose Interest takes the next id and names the key's declaration, and whose
-    /// record takes over the key's hold. `count_local` is pico's `ctx->allow_local`: the session's
-    /// own subscribers or queryables count too, which they do for an entity whose destination
-    /// admits session-local traffic in a build with the local switch
-    /// (`vendor/zenoh-pico/src/net/filtering.c` @ `_z_write_filter_session_register`).
-    ///
-    /// Refused with nothing held or declared: a refused key at the key's door; a session that has
-    /// handed out every id with `Z_ERR_GENERIC`, the code a refused declaration gets here; a
-    /// refused filter with the code pico's filter answers for the cause ([`Door::WriteFilter`]).
-    /// One body for the publisher and the querier. `links` is the set the entity's writes are
-    /// limited to, which the filter's record keeps from its declaration and its key and Interest
-    /// are told on ([`declare_filtered`]); `Any` for none.
-    #[cfg(any(
-        feature = "query",
-        all(test, not(feature = "engine-tokio"), feature = "peer")
-    ))]
-    pub(crate) fn declare(
-        session: PicoSession<'_>,
-        plane: FilterPlane,
-        keyexpr: &str,
-        existing: Option<&DeclaredKeyexpr>,
-        count_local: bool,
-        links: wz_session_core::link_restriction::LinkRestriction,
-    ) -> Result<Self, ZResult> {
-        let mut filtered = core::mem::MaybeUninit::<Self>::uninit();
-        // SAFETY: room for one, which a refusal leaves holding none.
-        unsafe {
-            Self::declare_at(
-                filtered.as_mut_ptr(),
-                session,
-                plane,
-                keyexpr,
-                existing,
-                count_local,
-                links,
-            )?;
-            Ok(filtered.assume_init())
-        }
-    }
-
-    /// [`Self::declare`], written at `at`, where its holder keeps it, so a publisher's key and
-    /// filter are not moved through the stack on their way to its place. Refused, nothing is
-    /// written there.
-    ///
-    /// # Safety
-    /// `at` is valid for the write of a `FilteredKey` and holds none.
-    pub(crate) unsafe fn declare_at(
-        at: *mut Self,
-        session: PicoSession<'_>,
-        plane: FilterPlane,
-        keyexpr: &str,
-        existing: Option<&DeclaredKeyexpr>,
-        count_local: bool,
-        links: wz_session_core::link_restriction::LinkRestriction,
-    ) -> Result<(), ZResult> {
-        let (filter, declared) = declare_filtered(
-            session,
-            plane,
-            keyexpr,
-            existing,
-            count_local,
-            None,
-            links,
-            None,
-        )?;
-        // SAFETY: the caller's: `at` is room for one, written field by field, once each.
-        unsafe {
-            core::ptr::addr_of_mut!((*at).filter).write(filter);
-            core::ptr::addr_of_mut!((*at).key).write(declared.key);
-            core::ptr::addr_of_mut!((*at).wire).write(declared.wire);
-            #[cfg(feature = "unstable-api")]
-            core::ptr::addr_of_mut!((*at).eid).write(declared.entity);
-        }
-        Ok(())
-    }
-}
-
-#[cfg(feature = "query")]
-impl FilteredKey {
-    /// The entity's key, where the session's record of its filter keeps it.
-    pub(crate) fn keyexpr(&self) -> &str {
-        // SAFETY: the record keeps the text, which was a `str` there, at one address until the
-        // filter is undeclared, which is when `self.filter` goes, and `self` with it.
-        unsafe {
-            core::str::from_utf8_unchecked(core::slice::from_raw_parts(
-                self.key.start,
-                self.key.len,
-            ))
-        }
-    }
-
-    /// The loan of the entity's key: the record's text, and `record`, written here, naming
-    /// `engine`, the session the entity is on, and the declaration
-    /// ([`crate::keyexpr::record_loan`]). `self`, `engine` and `record` must stay at their address
-    /// while the loan is read: `record` lies in the entity's state beside `self`, and `engine` is
-    /// the count the entity reaches its session through.
-    pub(crate) fn lend(
-        &self,
-        engine: &EngineHold,
-        record: &mut crate::keyexpr::RecordKey,
-    ) -> crate::abi::z_loaned_keyexpr_t {
-        *record = crate::keyexpr::RecordKey::lent(engine, self.key.own);
-        crate::keyexpr::record_loan(self.key, record)
-    }
-
-    /// The key as a message sent once on `engine`, the entity's session, names it: the record's
-    /// declaration and the rest of the key.
-    #[cfg(feature = "query")]
-    pub(crate) fn wire_once(&self, engine: &EngineHold) -> WireKey {
-        crate::keyexpr::record_wire(
-            engine,
-            self.key.own,
-            self.key.len,
-            EngineHold::as_ref(engine),
-        )
-    }
-
-    /// Retract the entity's filter from `engine` ([`WriteFilter::retract`]), which lets the
-    /// record go and the declaration it holds with it: once, by the entity's owner, before it lets
-    /// go of the entity.
-    pub(crate) fn retract(&self, engine: &EngineHold) {
-        self.filter.retract(engine);
-    }
-}
-
 /// When the entity's write filter asks the peers — pico's rule by the session's role, see the
 /// module doc: a client always, aggregated; a peer only while a router is among its peers.
 fn interest_rule(mode: WhatAmI) -> InterestRule {
@@ -530,8 +379,8 @@ mod tests {
 
     /// An entity's key is declared and named on the wire by its own declaration, its id comes off
     /// the session's counter, and the filter it gets holds back what it sends while nothing on a
-    /// session with no peer matches.
-    #[cfg(feature = "query")]
+    /// session with no peer matches. Turned red by a `declare_filtered` that answers the caller's
+    /// key rather than the record's, or a filter declared matched.
     #[test]
     fn a_filtered_key_names_its_declaration_and_starts_held_back() {
         let mut session = listening_on_loopback();
@@ -539,21 +388,30 @@ mod tests {
         let handle = unsafe { session_handle(z_session_loan(&session)) }
             .expect("an open session has its handle");
         let pico = PicoSession::of(handle);
-        let filtered = FilteredKey::declare(
+        let (filter, declared) = declare_filtered(
             pico,
             FilterPlane::Subscribers,
             "demo/filtered",
             None,
             false,
+            None,
             wz_session_core::link_restriction::LinkRestriction::Any,
+            None,
         )
         .unwrap_or_else(|code| panic!("a session with room declares the key, not {code}"));
-        assert_eq!(filtered.keyexpr(), "demo/filtered");
-        let (id, rest) = filtered.wire.names_in(filtered.keyexpr());
+        // SAFETY: the record keeps the text, a `str` there, until the filter is retracted below.
+        let keyexpr = unsafe {
+            core::str::from_utf8_unchecked(core::slice::from_raw_parts(
+                declared.key.start,
+                declared.key.len,
+            ))
+        };
+        assert_eq!(keyexpr, "demo/filtered");
+        let (id, rest) = declared.wire.names_in(keyexpr);
         assert_ne!(id, 0, "the wire names the key's own declaration");
         assert_eq!(rest, None, "the declaration names the whole key");
         assert!(
-            filtered.filter.active(pico.engine),
+            filter.active(pico.engine),
             "nothing matches on a session with no peer"
         );
         #[cfg(feature = "unstable-api")]
@@ -562,9 +420,9 @@ mod tests {
                 crate::session::EngineHold::as_ref(pico.engine),
             )
             .expect("the session has ids left");
-            assert!(next > filtered.eid, "the entity's id was taken first");
+            assert!(next > declared.entity, "the entity's id was taken first");
         }
-        filtered.retract(pico.engine);
+        filter.retract(pico.engine);
         // SAFETY: the session is live and owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }

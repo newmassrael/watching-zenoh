@@ -4059,6 +4059,8 @@ fn an_open_asked_for_a_handle_lends_its_place_from_the_sessions_arena() {
 /// is lent again, and another session's places are its own, so one session at its limit refuses
 /// nothing to the other. Turned red by places shared between sessions, or counted by anything but
 /// the session's own limit.
+// A pending get is the kind every build with gets keeps a place of beside its rows.
+#[cfg(feature = "query")]
 #[test]
 fn an_open_lends_a_place_for_each_row_of_an_entity_kind_from_its_own_arena() {
     use crate::arena::{AllocatorMemory, ArenaPlan, EntityKind, HeldPlaces};
@@ -4069,7 +4071,7 @@ fn an_open_lends_a_place_for_each_row_of_an_entity_kind_from_its_own_arena() {
     use wz_session_core::policy::SessionPolicy;
 
     let layout = Layout::from_size_align(48, 8).expect("a layout");
-    let held = HeldPlaces::NONE.with_entity(EntityKind::Querier, layout);
+    let held = HeldPlaces::NONE.with_entity(EntityKind::PendingGet, layout);
     let open = |router: &Router| {
         Engine::open_made_in(
             host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
@@ -4090,9 +4092,9 @@ fn an_open_lends_a_place_for_each_row_of_an_entity_kind_from_its_own_arena() {
     let rows = ArenaPlan::of(&config(&router), &config(&router).limits)
         .expect("a plan")
         .entities()
-        .of_kind(EntityKind::Querier);
-    assert!(rows > 0, "the session keeps queriers");
-    assert_eq!(one.place_counts(EntityKind::Querier), (0, rows));
+        .of_kind(EntityKind::PendingGet);
+    assert!(rows > 0, "the session keeps pending gets");
+    assert_eq!(one.place_counts(EntityKind::PendingGet), (0, rows));
     assert_eq!(
         one.place_counts(EntityKind::Subscriber),
         (0, 0),
@@ -4102,29 +4104,34 @@ fn an_open_lends_a_place_for_each_row_of_an_entity_kind_from_its_own_arena() {
 
     let mut lent: Vec<_> = (0..rows)
         .map(|_| {
-            one.claim_place(EntityKind::Querier)
+            one.claim_place(EntityKind::PendingGet)
                 .expect("a place for each row")
         })
         .collect();
     assert!(lent.iter().all(|place| {
-        place.kind() == EntityKind::Querier && place.as_ptr().as_ptr() as usize % ARENA_ALIGN == 0
+        place.kind() == EntityKind::PendingGet
+            && place.as_ptr().as_ptr() as usize % ARENA_ALIGN == 0
     }));
-    assert_eq!(one.claim_place(EntityKind::Querier), None, "none past them");
+    assert_eq!(
+        one.claim_place(EntityKind::PendingGet),
+        None,
+        "none past them"
+    );
     let theirs = other
-        .claim_place(EntityKind::Querier)
+        .claim_place(EntityKind::PendingGet)
         .expect("the other session's places are its own");
-    assert_eq!(other.place_counts(EntityKind::Querier), (1, rows));
+    assert_eq!(other.place_counts(EntityKind::PendingGet), (1, rows));
     let theirs = one
         .give_back_place(theirs)
         .expect_err("a session takes back no place another lent");
-    assert_eq!(other.place_counts(EntityKind::Querier), (1, rows));
+    assert_eq!(other.place_counts(EntityKind::PendingGet), (1, rows));
 
     let first = lent.pop().expect("a lent place");
     #[cfg(not(wz_on_use))]
     let at = first.as_ptr();
     assert_eq!(one.give_back_place(first), Ok(()));
     let again = one
-        .claim_place(EntityKind::Querier)
+        .claim_place(EntityKind::PendingGet)
         .expect("a place given back is lent again");
     // The arena's table lends the place again; on use a place is an allocation of its own, which
     // the allocator need not hand out at the same address.
@@ -4135,8 +4142,8 @@ fn an_open_lends_a_place_for_each_row_of_an_entity_kind_from_its_own_arena() {
         assert_eq!(one.give_back_place(place), Ok(()));
     }
     assert_eq!(other.give_back_place(theirs), Ok(()));
-    assert_eq!(one.place_counts(EntityKind::Querier), (0, rows));
-    assert_eq!(other.place_counts(EntityKind::Querier), (0, rows));
+    assert_eq!(one.place_counts(EntityKind::PendingGet), (0, rows));
+    assert_eq!(other.place_counts(EntityKind::PendingGet), (0, rows));
 }
 
 /// A place the ABI gives back on the thread that holds its session's lock (the last count of a

@@ -59,20 +59,21 @@ extern "C" {
  * not 0: bytes are no count of blocks of each size.
  *
  * THE COUNTS. The program states how many of each object it holds at once.
- * The entity counts (queriers, keyexprs, gets, liveliness_gets,
+ * The entity counts (keyexprs, gets, liveliness_gets,
  * transport_events_listeners and link_events_listeners) are per session and
  * are multiplied by sessions; the rest are for all sessions together. A
- * publisher, a subscriber, a queryable, a liveliness token, a liveliness
- * subscriber, a matching listener and a declaration watch take no slot: the
- * handle of one is its engine and its row in its session's table (a
- * publisher's, its write filter's), which MAX_PUBLISHERS, MAX_SUBSCRIPTIONS,
- * MAX_QUERYABLES, MAX_LOCAL_TOKENS, MAX_LIVELINESS_SUBSCRIPTIONS,
- * MAX_MATCHING_LISTENERS and MAX_DECL_WATCHES bound, so their counts are
- * accepted with any value and have no effect. A session's queriers, declared
- * key expressions, pending gets and liveliness gets and transport and link
- * events listeners are bounded by the limits it opens under (MAX_QUERIERS,
- * MAX_DECLARED_KEYEXPRS, MAX_PENDING_QUERIES, MAX_PENDING_LIVELINESS_GETS,
- * MAX_TRANSPORT_EVENTS_LISTENERS, MAX_LINK_EVENTS_LISTENERS): a count of
+ * publisher, a querier, a subscriber, a queryable, a liveliness token, a
+ * liveliness subscriber, a matching listener and a declaration watch take no
+ * slot: the handle of one is its engine and its row in its session's table (a
+ * publisher's and a querier's, its write filter's), which MAX_PUBLISHERS,
+ * MAX_QUERIERS, MAX_SUBSCRIPTIONS, MAX_QUERYABLES, MAX_LOCAL_TOKENS,
+ * MAX_LIVELINESS_SUBSCRIPTIONS, MAX_MATCHING_LISTENERS and MAX_DECL_WATCHES
+ * bound, so their counts are accepted with any value and have no effect. A
+ * session's declared key expressions, pending gets and liveliness gets and
+ * transport and link events listeners are bounded by the limits it opens
+ * under (MAX_DECLARED_KEYEXPRS, MAX_PENDING_QUERIES,
+ * MAX_PENDING_LIVELINESS_GETS, MAX_TRANSPORT_EVENTS_LISTENERS,
+ * MAX_LINK_EVENTS_LISTENERS): a count of
  * one of those left 0 takes its limit's bound, a count above the bound is
  * held to it, and a count left 0 whose limit holds no bound is refused. The
  * other counts are as stated, 0 being none, so a program that reserves its
@@ -126,7 +127,7 @@ typedef struct zext_object_pool_counts_t {
   size_t configs;
   size_t hellos;
   size_t payload_bytes; /* 0; any other value is refused with Z_EINVAL */
-  size_t queriers;
+  size_t queriers; /* as subscribers */
   size_t keyexprs;
   size_t encodings;
   /* Read only when struct_size holds them, 0 otherwise (THE SIZE). */
@@ -436,7 +437,6 @@ zext_internal_channel_reply_check(const zext_owned_channel_reply_t *channel);
 #define ZEXT_OBJECT_POOL_KIND_QUERY ((size_t)8)
 #define ZEXT_OBJECT_POOL_KIND_CONFIG ((size_t)10)
 #define ZEXT_OBJECT_POOL_KIND_HELLO ((size_t)11)
-#define ZEXT_OBJECT_POOL_KIND_QUERIER ((size_t)12)
 #define ZEXT_OBJECT_POOL_KIND_KEYEXPR ((size_t)13)
 #define ZEXT_OBJECT_POOL_KIND_ENCODING ((size_t)14)
 #define ZEXT_OBJECT_POOL_KIND_GET ((size_t)15)

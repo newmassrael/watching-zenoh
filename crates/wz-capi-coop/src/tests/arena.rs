@@ -2753,6 +2753,31 @@ fn a_declaration_watch_keeps_no_place_beside_its_row() {
     }
 }
 
+/// A querier keeps no place of the ABI's, its handle being its engine and its write filter, whose
+/// row keeps its key and its loan: an ABI that names a place for the kind is laid out none, while
+/// the session keeps as many rows of queriers as `MAX_QUERIERS` admits, each a write filter's.
+/// Turned red by places laid out for the kind (`EntityKind::keeps_place` or `place_parts`
+/// naming parts for it), or rows no longer counted by its limit.
+#[cfg(not(wz_on_use))]
+#[test]
+fn a_querier_keeps_no_place_beside_its_filters_row() {
+    use crate::arena::{EntityKind, HeldPlaces};
+    let place = core::alloc::Layout::new::<u64>();
+    let held = HeldPlaces::default().with_entity(EntityKind::Querier, place);
+    assert_eq!(held, HeldPlaces::default(), "the ABI names no place for it");
+    let mut plan = ArenaPlan::of(&client_config(), &SessionLimits::defaults())
+        .expect("the build's limits lay an arena out");
+    plan.holding(&held)
+        .expect("the build's limits lay the places out");
+    let rows = plan.entities().of_kind(EntityKind::Querier);
+    assert!(rows > 0, "the build's limits admit queriers");
+    assert!(
+        plan.rows()
+            .all(|row| row.basis() != "MAX_QUERIERS" || !row.part().contains("place")),
+        "no place is laid out for a querier"
+    );
+}
+
 /// The ABI's places of transport events listeners are as many as
 /// `MAX_TRANSPORT_EVENTS_LISTENERS` admits in a build with `connectivity`, and none without it.
 /// Turned red by places counted by another limit, or laid out in a build with no listener to hold.

@@ -8,7 +8,7 @@
 //! # What they hold
 //!
 //! Each kind of object has a pool of its own (`crate::object_slot::Kind`): the objects behind the
-//! owned handles (on the tokio engine its sessions and queriers, and the samples,
+//! owned handles (on the tokio engine its sessions, and the samples,
 //! replies, queries and encodings a program holds), and what a program makes before any session:
 //! its configs and the hellos it keeps. Beside them lie three pools of payload blocks: the bytes the
 //! owned payloads, strings and slices carry, each in a block of the smallest of the three whose
@@ -55,11 +55,12 @@
 //!
 //! # The counts and the limits of a session
 //!
-//! A session's entities are bounded by the limits it opens under: its queriers by
-//! `MAX_QUERIERS`, its declared keys by `MAX_DECLARED_KEYEXPRS`, and so on for each kind a pool
-//! holds. A subscriber, a queryable, a liveliness token and a liveliness subscriber take no slot
-//! here in any engine: the handle of one is its row in its session's table
-//! (`crate::entity_handle`), which the limit of its kind bounds. A count of one of those a pool holds left at zero takes the bound of its
+//! A session's entities are bounded by the limits it opens under: its declared keys by
+//! `MAX_DECLARED_KEYEXPRS`, its pending gets by `MAX_PENDING_QUERIES`, and so on for each kind a
+//! pool holds. A publisher, a querier, a subscriber, a queryable, a liveliness token and a
+//! liveliness subscriber take no slot here in any engine: the handle of one is its row in its
+//! session's table, its write filter's for a publisher and a querier (`crate::entity_handle`),
+//! which the limit of its kind bounds. A count of one of those a pool holds left at zero takes the bound of its
 //! limit, and a count stated above the bound is held to it: the session refuses the one more
 //! anyway, so a slot past it would never be used. A
 //! count left at zero whose limit holds no bound is refused, as a pool of no bound cannot be
@@ -165,8 +166,6 @@ pub(crate) struct Counts {
     pub(crate) configs: usize,
     /// Hellos a program keeps (`z_hello_clone`).
     pub(crate) hellos: usize,
-    /// Queriers of each session.
-    pub(crate) queriers: usize,
     /// Key expressions of each session a program holds declared (`z_declare_keyexpr`).
     pub(crate) keyexprs: usize,
     /// The blocks of each pool of payload blocks, small, middle and largest
@@ -197,7 +196,6 @@ impl Counts {
         queries: 0,
         configs: 0,
         hellos: 0,
-        queriers: 0,
         keyexprs: 0,
         payload_blocks: [0; PAYLOAD_CLASSES],
         encodings: 0,
@@ -451,7 +449,6 @@ pub(crate) enum Unplanned {
 #[cfg(any(test, feature = "object-pool"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Bounds {
-    queriers: Option<usize>,
     keyexprs: Option<usize>,
     gets: Option<usize>,
     liveliness_gets: Option<usize>,
@@ -470,7 +467,6 @@ impl Bounds {
     /// build's Kconfig states.
     pub(crate) fn of(limits: &SessionLimits) -> Self {
         Self {
-            queriers: each::<{ caps::MAX_QUERIERS }>(limits.max_queriers()),
             keyexprs: each::<{ caps::MAX_DECLARED_KEYEXPRS }>(limits.max_declared_keyexprs()),
             gets: each::<{ caps::MAX_PENDING_QUERIES }>(limits.max_pending_queries()),
             liveliness_gets: each::<{ caps::MAX_PENDING_LIVELINESS_GETS }>(
@@ -554,12 +550,6 @@ pub(crate) const fn resolve(stated: &Counts, bounds: &Bounds) -> Result<Counts, 
         } else {
             0
         },
-        queriers: planned!(bounded(
-            cfg!(feature = "query"),
-            sessions,
-            stated.queriers,
-            bounds.queriers,
-        )),
         keyexprs: planned!(bounded(true, sessions, stated.keyexprs, bounds.keyexprs)),
         payload_blocks: stated.payload_blocks,
         encodings: stated.encodings,
@@ -708,13 +698,6 @@ impl Plan {
         #[cfg(any(feature = "scout", feature = "scout-mcu"))]
         {
             plan = plan.with::<crate::scout::KeptHello>(Kind::Hello, objects.hellos);
-        }
-        #[cfg(all(feature = "engine-tokio", feature = "query"))]
-        {
-            plan = plan.with::<crate::object_slot::Answering<crate::querier::QuerierState>>(
-                Kind::Querier,
-                objects.queriers,
-            );
         }
         plan = plan.with::<crate::keyexpr::DeclaredKeyexpr>(Kind::Keyexpr, objects.keyexprs);
         plan = plan.with::<crate::encoding::HeldEncoding>(Kind::Encoding, objects.encodings);
@@ -1339,7 +1322,6 @@ const fn built_counts() -> Result<Counts, Unplanned> {
 const fn counts_of(limits: &SessionLimits, held: &Held) -> Result<Counts, Unplanned> {
     let Held([samples, replies, queries, encodings, hellos, small, middle, largest]) = *held;
     let bounds = Bounds {
-        queriers: each::<{ caps::MAX_QUERIERS }>(limits.max_queriers()),
         keyexprs: each::<{ caps::MAX_DECLARED_KEYEXPRS }>(limits.max_declared_keyexprs()),
         gets: each::<{ caps::MAX_PENDING_QUERIES }>(limits.max_pending_queries()),
         liveliness_gets: each::<{ caps::MAX_PENDING_LIVELINESS_GETS }>(
@@ -1367,7 +1349,6 @@ const fn counts_of(limits: &SessionLimits, held: &Held) -> Result<Counts, Unplan
         configs: caps::HELD_CONFIGS,
         hellos,
         // At the bound of their limits, as the entities above.
-        queriers: 0,
         keyexprs: 0,
         payload_blocks: [small, middle, largest],
         encodings,
@@ -1433,11 +1414,6 @@ const fn pooled_entities(limits: &SessionLimits, sessions: usize) -> Result<Coun
     };
     #[cfg(feature = "engine-tokio")]
     let entities = Counts {
-        queriers: planned!(entity_count::<{ caps::MAX_QUERIERS }>(
-            cfg!(feature = "query"),
-            limits.max_queriers(),
-            sessions,
-        )),
         gets: planned!(entity_count::<{ caps::MAX_PENDING_QUERIES }>(
             cfg!(feature = "query"),
             limits.max_pending_queries(),
@@ -1597,7 +1573,6 @@ impl Counts {
             queries,
             configs,
             hellos,
-            queriers,
             keyexprs,
             payload_blocks,
             encodings,
@@ -1616,7 +1591,6 @@ impl Counts {
             queries: each(queries),
             configs: each(configs),
             hellos: each(hellos),
-            queriers: each(queriers),
             keyexprs: each(keyexprs),
             payload_blocks: payload_blocks.map(each),
             encodings: each(encodings),
@@ -1858,16 +1832,6 @@ const SESSION_POOL: usize = {
     pool
 };
 
-/// The pool of queriers, or none in a build without them.
-#[cfg(any(test, feature = "object-pool"))]
-const QUERIER_POOL: usize = {
-    #[cfg(feature = "query")]
-    let pool = Kind::Querier as usize;
-    #[cfg(not(feature = "query"))]
-    let pool = POOLS;
-    pool
-};
-
 /// The pool of gets, or none in a build without them.
 #[cfg(any(test, feature = "object-pool"))]
 const GET_POOL: usize = {
@@ -1927,7 +1891,6 @@ pub(crate) fn pool_of_kind(number: usize) -> Result<usize, KindNotReported> {
         8 => QUERY_POOL,
         10 => Kind::Config as usize,
         11 => HELLO_POOL,
-        12 => QUERIER_POOL,
         13 => Kind::Keyexpr as usize,
         14 => Kind::Encoding as usize,
         15 => GET_POOL,
@@ -2028,7 +1991,6 @@ mod tests {
             queries: 9,
             configs: 10,
             hellos: 11,
-            queriers: 12,
             keyexprs: 13,
             payload_blocks: [14, 15, 16],
             encodings: 17,
@@ -2048,7 +2010,6 @@ mod tests {
                 queries: 27,
                 configs: 30,
                 hellos: 33,
-                queriers: 36,
                 keyexprs: 39,
                 payload_blocks: [42, 45, 48],
                 encodings: 51,
@@ -2157,7 +2118,6 @@ mod tests {
     }
 
     const BOUNDED: Bounds = Bounds {
-        queriers: Some(6),
         keyexprs: Some(7),
         gets: Some(8),
         liveliness_gets: Some(9),
@@ -2168,7 +2128,6 @@ mod tests {
     };
 
     const UNBOUNDED: Bounds = Bounds {
-        queriers: None,
         keyexprs: None,
         gets: None,
         liveliness_gets: None,
@@ -2228,7 +2187,6 @@ mod tests {
     fn an_entity_count_is_held_to_the_bound_of_its_limit_per_session() {
         let stated = Counts {
             sessions: 2,
-            queriers: 0,
             keyexprs: 9,
             gets: 2,
             ..counts()
@@ -2239,11 +2197,6 @@ mod tests {
             objects.keyexprs, 14,
             "nine held to the bound, seven, per session"
         );
-        if cfg!(feature = "query") {
-            assert_eq!(objects.queriers, 12, "the bound, six, per session");
-        } else {
-            assert_eq!(objects.queriers, 0, "a build that asks nothing holds none");
-        }
         if cfg!(feature = "query") {
             assert_eq!(objects.gets, 4, "two under the bound, per session");
         } else {
@@ -2262,7 +2215,6 @@ mod tests {
             queries: 7,
             configs: 9,
             hellos: 10,
-            queriers: 1,
             keyexprs: 1,
             payload_blocks: [11, 13, 14],
             encodings: 12,
@@ -2626,12 +2578,6 @@ mod tests {
             Kind::Hello,
             core::mem::size_of::<crate::scout::KeptHello>(),
         );
-        #[cfg(feature = "query")]
-        row(
-            "querier",
-            Kind::Querier,
-            core::mem::size_of::<crate::object_slot::Answering<crate::querier::QuerierState>>(),
-        );
         row(
             "keyexpr",
             Kind::Keyexpr,
@@ -2904,8 +2850,6 @@ mod tests {
         check(Kind::Config);
         #[cfg(any(feature = "scout", feature = "scout-mcu"))]
         check(Kind::Hello);
-        #[cfg(all(feature = "engine-tokio", feature = "query"))]
-        check(Kind::Querier);
         check(Kind::Keyexpr);
         check(Kind::Encoding);
         #[cfg(all(feature = "engine-tokio", feature = "query"))]
@@ -2960,10 +2904,6 @@ mod tests {
 
         let limits = session_limits();
         let bounds = Bounds::of(&limits);
-        assert_eq!(
-            bounds.queriers,
-            bound_within(limits.max_queriers(), caps::MAX_QUERIERS)
-        );
         assert_eq!(
             bounds.keyexprs,
             bound_within(limits.max_declared_keyexprs(), caps::MAX_DECLARED_KEYEXPRS)
@@ -3594,19 +3534,13 @@ mod tests {
         for class in 0..PAYLOAD_CLASSES {
             assert_eq!(pool_of_kind(KINDS + class), Ok(payload_pool(class)));
         }
-        for gap in [1, 2, 3, 4, 5, 9, 17, KIND_NUMBERS, usize::MAX] {
+        for gap in [1, 2, 3, 4, 5, 9, 12, 17, KIND_NUMBERS, usize::MAX] {
             assert_eq!(pool_of_kind(gap), Err(KindNotReported::NoSuchKind), "{gap}");
         }
         #[cfg(not(feature = "engine-tokio"))]
         assert_eq!(pool_of_kind(0), Err(KindNotReported::NotKept));
         #[cfg(feature = "engine-tokio")]
         assert_eq!(pool_of_kind(0), Ok(Kind::Session as usize));
-        // A querier lies in a pool on the tokio engine only; on the cooperative engine it lies in
-        // its session's arena, and a build without queries has none.
-        #[cfg(all(feature = "engine-tokio", feature = "query"))]
-        assert_eq!(pool_of_kind(12), Ok(Kind::Querier as usize));
-        #[cfg(not(all(feature = "engine-tokio", feature = "query")))]
-        assert_eq!(pool_of_kind(12), Err(KindNotReported::NotKept));
         #[cfg(feature = "query")]
         assert_eq!(pool_of_kind(7), Ok(Kind::Reply as usize));
     }

@@ -1,0 +1,11 @@
+summary = '''
+A querier keeps no place of its own any longer: its handle, the session's engine, its write filter,
+the loan of its key in the words of the filter's row and what every get through it inherits, is
+written whole into the program's `z_owned_querier_t`, whose size is unchanged. So
+`ZEXT_OBJECT_POOL_KIND_QUERIER` (12) is gone and `zext_object_pool_get_kind` answers 12 as a number
+no kind has, and the `queriers` count of `zext_object_pool_counts_t` is accepted with any value and
+has no effect, as `publishers` is. A program that names the pool kind no longer compiles, so it is
+rebuilt; no library of major 1 has been released, so the major stays.
+'''
+change = "break"
+reason = "An ABI break of the zext object pool: ZEXT_OBJECT_POOL_KIND_QUERIER went with the place the querier no longer keeps, its handle written whole into its owned block."
