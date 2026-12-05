@@ -1004,6 +1004,13 @@ files::decl_watch_doors::"
     # The sessions a host holds at once (`tests/tls_sessions.rs`, 1, compiled with the same
     # feature) starts the provider's own arena and so runs in a binary of its own.
     "wz-capi-coop|hook|advanced,connectivity,interest-answer,link-admission,listen,liveliness,liveliness-get,local-queryable,local-subscriber,query,queryable,scout,ticker,tls-mbedtls,transport-stats,udp-listen|"
+    # A peer's gossip (`gossip`, which brings `listen`): the session's core told of each face
+    # and each OAM a face reads, what it answers kept until the session's turn carries it out
+    # (`engine::gossip::tests::`, 6), and two peers that each dial a third coming to hold a face
+    # to each other in the simulated world, and staying apart where gossip introduces neither
+    # (`tests::gossip::`, 2). MEASURED: 8 passed. The core's own tests are `wz-router-core`'s
+    # row above.
+    "wz-capi-coop|hook|gossip|gossip::"
     # The same suite in the form the C library ships for pico's single-threaded arm: no `threads`,
     # so the rows count their calls on the latch of one thread, a delivery is one flag and no read
     # task starts (`row_callback::OneThread`). The tests a read task or a second thread on one
