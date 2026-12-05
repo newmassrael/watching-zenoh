@@ -194,7 +194,9 @@ import hashlib
 import io
 import json
 import os
+import multiprocessing
 import posixpath
+import queue
 import re
 import subprocess
 import sys
@@ -1809,31 +1811,145 @@ def analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
     its own legs alone; any other part runs the lane's whole text with a key set. An analysis
     made at another commit, here or in the store (`STORE`), stands for this one when what it
     read is the same here (`_carried`)."""
-    part = part if lane in runci_plan.LEG_PARTED else None
-    entry = ctx.decls.get(lane)
-    canon = b"" if entry is None else _canon(lane_decl.canonical(entry))
+    part, canon = _entry_key(ctx, lane, part)
     commit = ctx.tree.commit
     key = (commit, lane, canon, part)
-    if key in _ANALYSIS:
-        return _ANALYSIS[key]
-    found: Analysis | None = None
+    if key not in _ANALYSIS:
+        found = _held(ctx, lane, canon, part)
+        if found is None:
+            _made(commit, lane, canon, part, _analyse(ctx, lane, part))
+        else:
+            _remember(commit, lane, canon, part, found)
+    return _ANALYSIS[key]
+
+
+def analyse_all(ctx: Ctx, wanted: list[tuple[str, str | None]]) -> None:
+    """`analyse` of each (lane, part) of `wanted` at ctx's tree, ahead of the calls that ask for
+    them: the ones neither this process nor the store holds are made side by side
+    (`_make_all`), since each is a function of the tree alone and a tree the store does not
+    know needs hundreds. One that fails is left to `analyse`, which raises its error where it
+    is asked."""
+    commit = ctx.tree.commit
+    misses: dict[tuple[str, bytes, str | None], None] = {}
+    for lane, part in wanted:
+        part, canon = _entry_key(ctx, lane, part)
+        if (commit, lane, canon, part) in _ANALYSIS or (lane, canon, part) in misses:
+            continue
+        found = _held(ctx, lane, canon, part)
+        if found is None:
+            misses[(lane, canon, part)] = None
+        else:
+            _remember(commit, lane, canon, part, found)
+    made = _make_all(ctx, [(lane, part) for lane, _, part in misses])
+    for (lane, canon, part), a in zip(misses, made):
+        if a is not None:
+            _made(commit, lane, canon, part, a)
+
+
+def _entry_key(ctx: Ctx, lane: str, part: str | None) -> tuple[str | None, bytes]:
+    """(the part an analysis counts, the lane's entry as it is keyed)."""
+    entry = ctx.decls.get(lane)
+    return (part if lane in runci_plan.LEG_PARTED else None,
+            b"" if entry is None else _canon(lane_decl.canonical(entry)))
+
+
+def _held(ctx: Ctx, lane: str, canon: bytes, part: str | None) -> Analysis | None:
+    """An analysis made at another commit that stands at ctx's tree: the run's latest of the lane,
+    or else one the store holds, the one stored at this very commit first."""
+    commit = ctx.tree.commit
     latest = _LATEST.get((lane, canon, part))
     if latest is not None and _carried(ctx.tree.root, latest[0], commit, latest[1]):
-        found = latest[1]
         COUNTS["carried"] += 1
-    else:
-        # An analysis stored at this very commit first, then the others in order.
-        stored = sorted(_stored(lane, canon, part), key=lambda e: e[0] != commit)
-        found = next((a for then, a in stored if _carried(ctx.tree.root, then, commit, a)), None)
-        if found is not None:
-            COUNTS["stored"] += 1
-    if found is None:
-        found = _analyse(ctx, lane, part)
-        COUNTS["made"] += 1
-        _store(lane, canon, part, commit, found)
-    _ANALYSIS[key] = found
-    _LATEST[(lane, canon, part)] = (commit, found)
+        return latest[1]
+    stored = sorted(_stored(lane, canon, part), key=lambda e: e[0] != commit)
+    found = next((a for then, a in stored if _carried(ctx.tree.root, then, commit, a)), None)
+    if found is not None:
+        COUNTS["stored"] += 1
     return found
+
+
+def _remember(commit: str, lane: str, canon: bytes, part: str | None, a: Analysis) -> None:
+    _ANALYSIS[(commit, lane, canon, part)] = a
+    _LATEST[(lane, canon, part)] = (commit, a)
+
+
+def _made(commit: str, lane: str, canon: bytes, part: str | None, a: Analysis) -> None:
+    COUNTS["made"] += 1
+    _store(lane, canon, part, commit, a)
+    _remember(commit, lane, canon, part, a)
+
+
+#: Fewer analyses to make than this are made in this process: starting workers costs more.
+_POOL_FLOOR = 8
+
+
+def _cpus() -> int:
+    """The CPUs this process may run on."""
+    return len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
+
+
+def _make_all(ctx: Ctx, wanted: list[tuple[str, str | None]], jobs: int | None = None) -> list[Analysis | None]:
+    """`_analyse` of each (lane, part) of `wanted` at ctx's tree, None where it raises. From
+    `_POOL_FLOOR` of them on, in `jobs` forked processes (one per CPU of `_cpus` unless given),
+    each starting from this process's tree and caches and taking the next one in turn. What a
+    worker that dies held is made here."""
+    if jobs is None:
+        jobs = _cpus() if len(wanted) >= _POOL_FLOOR else 1
+    jobs = min(jobs, len(wanted))
+    if jobs < 2 or "fork" not in multiprocessing.get_all_start_methods():
+        return [_try_analyse(ctx, lane, part) for lane, part in wanted]
+    # A worker flushes the streams it was forked with as it ends: what this process holds unwritten
+    # would be written twice.
+    sys.stdout.flush()
+    sys.stderr.flush()
+    forked = multiprocessing.get_context("fork")
+    turn = forked.Value("i", 0)
+    results = forked.Queue()
+    workers = [forked.Process(target=_work, args=(ctx, wanted, turn, results), daemon=True) for _ in range(jobs)]
+    for w in workers:
+        w.start()
+    out: dict[int, Analysis | None] = {}
+    try:
+        while len(out) < len(wanted):
+            try:
+                i, fields = results.get(timeout=1.0 if any(w.is_alive() for w in workers) else 0.2)
+            except queue.Empty:
+                if any(w.is_alive() for w in workers):
+                    continue
+                # Every worker has ended and what was put is read: a worker died holding the rest.
+                break
+            out[i] = None if fields is None else Analysis(*fields)
+    finally:
+        for w in workers:
+            w.join(timeout=10)
+            if w.is_alive():
+                w.terminate()
+                w.join()
+    return [out[i] if i in out else _try_analyse(ctx, *wanted[i]) for i in range(len(wanted))]
+
+
+def _work(ctx: Ctx, wanted: list[tuple[str, str | None]], turn, results) -> None:
+    """A worker of `_make_all`: its analyses go back as plain fields, which any process reads
+    whatever module this one was loaded as."""
+    while True:
+        with turn.get_lock():
+            i = turn.value
+            turn.value += 1
+        if i >= len(wanted):
+            return
+        try:
+            a = _analyse(ctx, *wanted[i])
+        except Exception:  # noqa: BLE001 -- `analyse` makes it again where it is asked, and raises there
+            results.put((i, None))
+        else:
+            results.put((i, tuple(a)))
+
+
+def _try_analyse(ctx: Ctx, lane: str, part: str | None) -> Analysis | None:
+    try:
+        return _analyse(ctx, lane, part)
+    except (DigestError, lane_graph.GraphError):
+        return None
 
 
 # -- an analysis carried to another tree ---------------------------------------------------------
@@ -2422,6 +2538,7 @@ def lanes(root: Path, rev: str, *, tables: dict | None = None, decls_from: str |
     # Neither tree declares these, so the lane set of `decls_from` (whose own read refuses an
     # undeclared lane) holds none of them, and no comparison with it asks about them.
     units = [u for u in units if _split_id(u["name"])[0] in ctx.decls]
+    analyse_all(ctx, [_split_id(u["name"]) for u in units])
     out: list[dict] = []
     for u in units:
         lane, part = _split_id(u["name"])
@@ -2571,6 +2688,12 @@ def _moved(root: Path, base: str, head: str, units: list[dict], env_reader: EnvR
     between the two only where the toolchain channel does, and the channel is read from the
     toolchain file, whose blob the env holds too."""
     reader = env_reader or _one_machine
+    try:
+        base_ctx: Ctx | None = context(root, base, decls_from=head)
+    except DigestError:
+        base_ctx = None  # a base with no context has no analysis: each record says why (`digest`)
+    if base_ctx is not None:
+        analyse_all(base_ctx, [_split_id(u["id"]) for u in units])
     out: list[str] = []
     for u in units:
         told = _told(root, base, head, u["id"])
@@ -3519,6 +3642,15 @@ def selftest() -> int:
                told[(added, noted, "G")] is True and all(
                    t is None or t == (digest(fx3.root, a, u, env_reader=reader) != digest(fx3.root, b, u, env_reader=reader))
                    for (a, b, u), t in told.items()), told)
+        # Red if analyses made side by side differ from the ones made one by one, or a lane whose
+        # analysis fails is given one.
+        ctx3 = context(fx3.root, noted)
+        wanted3 = [(lane, None) for lane in ctx3.dispatch] + [("Nope", None)]
+        pooled = _make_all(ctx3, wanted3, jobs=2)
+        alone = [_try_analyse(ctx3, lane, part) for lane, part in wanted3]
+        expect("analyses made by workers are the ones made in this process, and a failing one is none",
+               pooled == alone and pooled[-1] is None and any(a is not None for a in pooled),
+               (pooled, alone))
         # Red if the commit a plan writes holds its time, so the next plan finds no stored analysis.
         expect("the same change on the same commit is the same commit",
                diff_commit(fx3.root, revs3[0], revs3[0], revs3[1]) == diff_commit(fx3.root, revs3[0], revs3[0], revs3[1]))

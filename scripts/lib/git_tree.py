@@ -237,11 +237,13 @@ class _CatFile:
         return data
 
 
-_CAT_FILES: dict[str, _CatFile] = {}
+#: The readers by repository and by the process that started them: a process forked from one
+#: that holds a reader starts its own, since two processes writing to one reader interleave.
+_CAT_FILES: dict[tuple[str, int], _CatFile] = {}
 
 
 def _cat_file(root: Path) -> _CatFile:
-    key = str(root)
+    key = (str(root), os.getpid())
     reader = _CAT_FILES.get(key)
     if reader is None or reader.proc.poll() is not None:
         reader = _CAT_FILES[key] = _CatFile(root)
@@ -300,7 +302,7 @@ class Fixture:
         return git(self.root, "rev-parse", "HEAD").decode().strip()
 
     def close(self) -> None:
-        reader = _CAT_FILES.pop(str(self.root), None)
+        reader = _CAT_FILES.pop((str(self.root), os.getpid()), None)
         if reader is not None:
             reader.proc.kill()
             reader.proc.wait()
