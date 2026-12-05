@@ -180,8 +180,10 @@ impl<R: SessionRuntime> PlaceWire for LinkWire<'_, '_, R> {
         self.route.tx.take_fragment_credit()
     }
 
-    /// A lend-only build has no heap to send a message past its batch from: refused, and the
-    /// refusal counted.
+    /// A lend-only build refuses a message past its batch as the link's refusal, counted with
+    /// its others; every other build without a chain answers it as the place does, a message
+    /// its batch cannot hold. No frame larger than the batch is sent, as zenoh-pico sends nothing
+    /// of such a message when its fragmentation is off.
     #[cfg(all(feature = "tx-lend-only", not(feature = "transport-fragmentation")))]
     fn past_batch(&self) -> Result<PushOutcome, SendWireError> {
         Err(SendWireError::LinkRefused(

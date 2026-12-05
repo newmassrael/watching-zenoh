@@ -2698,6 +2698,82 @@ mod lent_frame_refusal {
     }
 }
 
+/// Without fragmentation a put past the batch budget is refused as a message its batch cannot
+/// hold: nothing reaches the link, no frame larger than the batch is sent, and the next frame of
+/// the conduit carries the SN the refused one left untaken. Turned red by a build without a chain
+/// sending such a frame whole, or numbering it before it is refused.
+#[cfg(all(
+    not(feature = "transport-fragmentation"),
+    not(feature = "tx-lend-only"),
+    feature = "codec-push",
+    feature = "alloc"
+))]
+mod heap_past_the_budget {
+    use alloc::sync::Arc;
+    use alloc::vec::Vec;
+    use std::sync::Mutex;
+
+    use super::{params, PlainRuntime, StillClock};
+    use sce_forge_runtime::codec::CodecError;
+
+    use crate::link::{BoxedLinkDriver, LinkSendOutcome};
+    use crate::qos::Priority;
+    use crate::reliability::Reliability;
+    use crate::send_wire_error::SendWireError;
+    use crate::session_actions::SessionLinkActions;
+
+    /// A link that lends nothing and keeps each frame it is handed.
+    #[derive(Default)]
+    struct Plain {
+        sent: Mutex<Vec<Vec<u8>>>,
+    }
+
+    impl BoxedLinkDriver for Plain {
+        fn send_blocking(&self, bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+            self.sent.lock().expect("the sends").push(bytes.to_vec());
+            LinkSendOutcome::Sent
+        }
+
+        fn open_blocking(&self) {}
+
+        fn close_blocking(&self) {}
+    }
+
+    #[test]
+    fn a_put_past_the_budget_is_refused_and_takes_no_sequence_number() {
+        let link = Arc::new(Plain::default());
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let actions =
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
+                .expect("the heap has room");
+        actions.enter_established();
+        let (budget, _) = actions
+            .negotiated_tx_limits_for(Reliability::Reliable)
+            .expect("the limits are settled at establishment");
+        let key = crate::named_key::NamedKey::literal("home/past").expect("a key");
+        let send = super::super::SendAs {
+            reliable: true,
+            express: false,
+            priority: Priority::DEFAULT,
+        };
+        let past = alloc::vec![0x5a; budget + 1];
+        assert_eq!(
+            actions.send_plain_put_qos(key, &past, None, send),
+            Some(Err(SendWireError::Codec(CodecError::BufferOverflow)))
+        );
+        assert!(link.sent.lock().expect("the sends").is_empty());
+        assert_eq!(
+            actions.send_plain_put_qos(key, b"v", None, send),
+            Some(Ok(())),
+            "CONTROL: a put within the budget leaves"
+        );
+        let sent = link.sent.lock().expect("the sends");
+        assert_eq!(sent.len(), 1, "only the second put reached the link");
+        // A frame's second byte is its SN, one byte while it is below 128; `params` starts at 0.
+        assert_eq!(sent[0][1], 0, "the refused put took no SN");
+    }
+}
+
 /// A chain of fragments its link cuts, on a queue that does not credit its fragments (the
 /// `tx-fragment-credit` policy off, or a build without it): nothing more of the chain leaves, as
 /// zenoh-pico's chain ends at the fragment whose write failed, and the next frame of the conduit
