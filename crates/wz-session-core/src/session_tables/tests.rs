@@ -4035,28 +4035,29 @@ impl RowCallbacks for NoneKept {
     type GetLegs = crate::get_legs::OwedLegs<0, 0>;
 }
 
-/// Tables that keep none of the kinds a build may leave out are described by the key
-/// expressions', the subscribers' and the reply hold's lines alone on the lent policy, and refuse a token, a
-/// liveliness subscriber, a write filter and a get, finding none of them. The CONTROL is the same
-/// rows on tables that keep every kind, which take each declaration. Turned red by a line of a
+/// Tables that keep none of the kinds a build may leave out are described by their set's handle
+/// and the key expressions', the subscribers' and the reply hold's lines alone on the lent policy,
+/// and refuse a token, a liveliness subscriber, a write filter and a get, finding none of them.
+/// The CONTROL is the same rows on tables that keep every kind, which take each declaration. Turned red by a line of a
 /// kind the tables keep none of, or a declaration of one admitted.
 #[test]
 fn tables_that_keep_no_optional_kind_place_none_and_refuse_each() {
     let rows = small_rows();
-    // Two lines of each table's columns, and one of the held replies where the build holds any.
+    // The set's handle, two lines of each table's columns, and one of the held replies where the
+    // build holds any.
     let held = usize::from(cfg!(feature = "storage-profile"));
     assert_eq!(
         SessionTables::<NoneKept, crate::bounded::Lent>::places(0)
             .seq_lines()
             .len(),
-        2 + 2 + held,
+        1 + 2 + 2 + held,
         "the optional kinds take no line"
     );
     assert_eq!(
         SessionTables::<Calls, crate::bounded::Lent>::places(0)
             .seq_lines()
             .len(),
-        5 * 2 + held,
+        1 + 5 * 2 + held,
         "CONTROL: every kind kept takes its lines"
     );
     let (mut tables, _) = placed::<NoneKept>(&rows, 256);

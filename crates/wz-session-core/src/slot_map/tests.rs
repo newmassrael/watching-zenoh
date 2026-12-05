@@ -611,6 +611,9 @@ fn a_handle_survives_its_word() {
     let _ = map.remove(a);
     let b = map.insert(2).unwrap();
     assert_eq!(Handle::<Test>::from_bits(b.to_bits()), Some(b));
+    // The port's word is the handle's bits, generation and all: a slot taken again is another.
+    assert_eq!(b.to_word(), u64::from(b.to_bits().get()));
+    assert_ne!(a.to_word(), b.to_word(), "the slot's next generation");
     // A word whose index half is zero is no handle.
     assert_eq!(
         Handle::<Test>::from_bits(NonZeroU32::new(0x0001_0000).unwrap()),
@@ -674,7 +677,7 @@ fn a_placed_table_adds_its_free_slots_by_its_rows_stride() {
 fn a_table_made_without_rows_on_the_lent_policy_refuses_every_insert() {
     let mut map = SlotMap::<Test, u32, 4, Lent>::new();
     assert!(map.is_full());
-    assert!(map.insert(1).is_err());
+    assert!(map.lend_for_insert(SetHandle::default()).insert(1).is_err());
 }
 
 #[cfg(feature = "alloc")]
@@ -1468,23 +1471,36 @@ fn a_growable_table_held_to_a_count_keeps_the_table_contract() {
     keeps_the_table_contract(&mut map);
 }
 
-/// The lent policy hands its two columns to the body every lent table grows by, and the fixed
-/// policy keeps its own; a region table lent no rows finds no row. Turned red by a lent column
-/// that answers no lent table, which sends every growth of a lent table back to the typed path, by
-/// an inline column that answers one, or by a region table that reads rows it was not lent.
+/// The lent and the region policies keep one slot map column, the spans of its two columns from
+/// its set's handle: naming one policy's for the other compiles only so. A table of either lent no
+/// rows finds no row. Turned red (it stops compiling)
+/// by a policy that gets a column of its own again, or by a table that reads rows it was not lent.
 #[test]
-fn the_lent_policy_alone_hands_its_columns_to_the_lent_body() {
-    let mut lent = SlotMap::<Test, u32, 4, Lent>::new();
-    assert!(lent.cols.meta.as_lent().is_some() && lent.cols.rows.lent_rows().is_some());
+fn a_lent_and_a_region_slot_map_are_one_type() {
+    let one: <Lent as crate::bounded::Storage>::SlotColumns<u32, 4> =
+        <<Region as crate::bounded::Storage>::SlotColumns<u32, 4> as SlotColumns<u32>>::empty();
+    assert_eq!(one.slots(), 0);
     let mut fixed = Map::<4>::new();
-    assert!(fixed.cols.meta.as_lent().is_none() && fixed.cols.rows.lent_rows().is_none());
     let elsewhere = fixed.insert(1).unwrap();
+    let lent = SlotMap::<Test, u32, 4, Lent>::new();
     // SAFETY: a table of the region policy is `ZeroEmpty`.
     let region: SlotMap<Test, u32, 4, Region> = unsafe { core::mem::zeroed() };
-    assert_eq!(
+    for found in [
+        lent.lend_ref(SetHandle::default()).get(elsewhere),
         region.lend_ref(SetHandle::default()).get(elsewhere),
-        None,
-        "a table lent no rows finds none"
+    ] {
+        assert_eq!(found, None, "a table lent no rows finds none");
+    }
+}
+
+/// A slot map of the lent policy holds no pointer: its two columns are offsets from its set's
+/// handle and a count of slots, the region's size on every target. Turned red if a pointer returns
+/// to the lent policy's column.
+#[test]
+fn a_lent_slot_map_holds_offsets_not_a_pointer() {
+    assert_eq!(
+        core::mem::size_of::<<Lent as crate::bounded::Storage>::SlotColumns<u32, 4>>(),
+        20
     );
 }
 

@@ -97,12 +97,19 @@ SHA-256 and names it in every receipt of the call; `verify-once.sh` keeps none, 
 its receipts say null. Receipts are not deleted; removal by age is left to a later
 stage.
 
+## Plan times
+
+`verify-once.sh` keeps how long each plan took, step by step (`plan-time`), under
+`plans/<head>/<sha256>.json`; the first kept for a head is its plan at a new commit, which
+`land_flow_stats.py daily` reports by day.
+
 Usage:
     python3 scripts/lib/gate_ledger.py plan --mode changed --tier presubmit --base origin/main --head HEAD
     python3 scripts/lib/gate_ledger.py units --head HEAD --ids C1nh,C1co
     python3 scripts/lib/gate_ledger.py record --mode changed --head H \\
         --results results.jsonl --ids C1nh,C1co --started T
     python3 scripts/lib/gate_ledger.py summary --base origin/main --head HEAD
+    python3 scripts/lib/gate_ledger.py plan-time --head H --mode changed [--tier T] <step>=<seconds>...
     python3 scripts/lib/gate_ledger.py --selftest
 """
 
@@ -134,6 +141,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 STORE_DIR = "wz-receipts"
 #: Where the store keeps the log of a run, by its SHA-256 (`keep_log`).
 LOGS_DIR = "logs"
+#: Where the store keeps how long each plan of a commit took (`keep_plan_time`).
+PLANS_DIR = "plans"
 CLONE_ID = "clone-id"
 SCHEMA = 1
 MODES = ("changed", "only-red", "all")
@@ -329,6 +338,51 @@ def publish(path: Path, data: bytes) -> bool:
 
 def encode(record: dict) -> bytes:
     return (json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n").encode()
+
+
+def plan_steps(words: list[str]) -> dict[str, float]:
+    """The steps of a plan as `verify-once.sh` says them, `<step>=<seconds>` a word.
+    ValueError for a word of another shape."""
+    steps: dict[str, float] = {}
+    for word in words:
+        name, sep, secs = word.rpartition("=")
+        try:
+            value = float(secs)
+        except ValueError:
+            value = -1.0
+        if not (sep and name.strip()) or not value >= 0:
+            raise ValueError(f"{word!r} is not <step>=<seconds>")
+        steps[name.strip()] = steps.get(name.strip(), 0.0) + value
+    return steps
+
+
+def keep_plan_time(root: Path, head: str, mode: str, tier: str | None, steps: dict[str, float],
+                   at: str, ns: int) -> Path:
+    """How long one plan of `head` took, step by step, kept under `plans/<head>/` by the SHA-256
+    of its bytes: the first of a head is the plan at a new commit (`plan_times`)."""
+    rec = {"schema": SCHEMA, "head": head, "mode": mode, "tier": tier, "at": at, "recorded_ns": ns,
+           "steps": {k: round(v, 3) for k, v in sorted(steps.items())},
+           "seconds": round(sum(steps.values()), 3)}
+    data = encode(rec)
+    path = store_root(root) / PLANS_DIR / head / (hashlib.sha256(data).hexdigest() + ".json")
+    publish(path, data)
+    return path
+
+
+def plan_times(root: Path) -> list[dict]:
+    """Every sound plan time the store holds, oldest first; one whose bytes do not hash to its
+    name, or that names another head than its directory, is left out."""
+    out = []
+    for path in sorted((store_root(root) / PLANS_DIR).glob("*/*.json")):
+        data = path.read_bytes()
+        try:
+            rec = json.loads(data)
+        except ValueError:
+            continue
+        if (isinstance(rec, dict) and hashlib.sha256(data).hexdigest() == path.stem
+                and rec.get("head") == path.parent.name and isinstance(rec.get("seconds"), (int, float))):
+            out.append(rec)
+    return sorted(out, key=lambda r: int(r.get("recorded_ns") or 0))
 
 
 def keep_log(root: Path, log: Path) -> dict | None:
@@ -1103,6 +1157,27 @@ def selftest() -> int:
         expect("a receipt names the log its run kept",
                (rec.get("log_sha256"), rec.get("log_ref")) == (log_sha, f"{LOGS_DIR}/{log_sha}.log"), str(rec))
 
+        # Red when a plan's steps are not kept as said, a word of another shape is taken, or a
+        # kept time whose bytes were changed is read back.
+        steps = plan_steps(["tree=0.5", "ledger plan=12.25", "shapes=3"])
+        kept_plan = keep_plan_time(root, held, "changed", "presubmit", steps, "2026-12-05T00:00:00Z", 1)
+        keep_plan_time(root, held, "changed", "presubmit", plan_steps(["ledger plan=2"]), "2026-12-05T01:00:00Z", 2)
+        bad_words = []
+        for word in ("tree", "=1", "x=-1", "x=nan", "x=y"):
+            try:
+                plan_steps([word])
+            except ValueError:
+                continue
+            bad_words.append(word)
+        times = plan_times(root)
+        expect("a plan's time is kept by step and read back in the order made",
+               steps == {"tree": 0.5, "ledger plan": 12.25, "shapes": 3.0} and not bad_words
+               and [t["seconds"] for t in times] == [15.75, 2.0] and times[0]["head"] == held,
+               (steps, bad_words, times))
+        kept_plan.chmod(0o644)
+        kept_plan.write_bytes(kept_plan.read_bytes().replace(b"15.75", b"1.75"))
+        expect("a kept plan time whose bytes changed is not read", [t["seconds"] for t in plan_times(root)] == [2.0])
+
         # Red when the adapter lets the module's error through: the plan command would
         # die with a traceback instead of exit 2 and the module's sentence.
         try:
@@ -1159,6 +1234,11 @@ def main() -> int:
     p.add_argument("--reason")
     p.add_argument("--started", default="")
     p.add_argument("--log", type=Path, help="the run's log: kept in the store, named by every receipt")
+    p = sub.add_parser("plan-time")
+    p.add_argument("--head", required=True)
+    p.add_argument("--mode", choices=MODES, required=True)
+    p.add_argument("--tier", choices=TIERS)
+    p.add_argument("steps", nargs="+", help="<step>=<seconds>, one a word")
     p = sub.add_parser("summary")
     p.add_argument("--base", default="origin/main")
     p.add_argument("--head", default="HEAD")
@@ -1188,6 +1268,14 @@ def main() -> int:
             if args.flaky_out:
                 Path(args.flaky_out).write_text(",".join(plan.flaky()), encoding="utf-8")
             return 1 if plan.to_run() else (4 if plan.flaky() else 0)
+        if args.cmd == "plan-time":
+            try:
+                steps = plan_steps(args.steps)
+            except ValueError as exc:
+                raise LedgerError(str(exc)) from exc
+            keep_plan_time(REPO_ROOT, resolve(REPO_ROOT, args.head), args.mode, args.tier, steps, now(),
+                           recorded_ns())
+            return 0
         if args.cmd == "units":
             ids = [i for i in args.ids.split(",") if i]
             for unit in units_for_root(REPO_ROOT, provider, args.head, ids):

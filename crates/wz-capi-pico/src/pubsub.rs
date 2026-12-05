@@ -1885,7 +1885,11 @@ impl PlainPublisher {
         let encoding = declared.encoding.as_ref().map(OwnedEncoding::view);
         let bits = PublisherBits::of(declared.levels, encoding.map(|encoding| encoding.packed_id))
             .ok_or(Z_EINVAL)?;
-        let (filter, entity) = crate::write_filter::declare_filtered(
+        let crate::write_filter::Filtered {
+            filter,
+            loan,
+            declared: entity,
+        } = crate::write_filter::declare_filtered(
             session,
             FilterPlane::Subscribers,
             keyexpr,
@@ -1895,20 +1899,6 @@ impl PlainPublisher {
             links,
             node,
         )?;
-        // The key is lent from the filter's row, and an engine whose row lends no words refuses
-        // the publisher, its filter undeclared.
-        let Some(loan) = filter.key_loan(engine) else {
-            filter.retract(engine);
-            return Err(crate::result::Z_ERR_GENERIC);
-        };
-        // SAFETY: the words lie in the filter's row, which stands until the publisher is
-        // retracted, and no one reads them before the publisher is handed out; its owner holds a
-        // count of the engine the loan names while the loan is lent.
-        unsafe { crate::keyexpr::write_row_loan(loan, entity.key, engine) };
-        if let Some(words) = filter.facts(engine) {
-            // SAFETY: as the loan's: the words are the row's, written here alone, once.
-            unsafe { words.as_ptr().write([entity.entity as usize]) };
-        }
         // How a put that brings nothing of its own is sent plain, worked out once from the QoS it
         // was declared with, when a declaration names the whole key: the filter's row keeps it. A
         // publisher addressed to one node keeps none, as the plain way writes to every face.
@@ -5363,12 +5353,11 @@ mod tests {
         assert_eq!(ROW_DROPS.load(Ordering::SeqCst), 1, "the C drop ran once");
     }
 
-    /// A publisher and a querier each reach their session's engine through the count their place's
-    /// lender keeps, and take none of their own; a matching listener, a liveliness token and a
-    /// queryable hold one count in their handles: each declaration adds its one count, and each
-    /// undeclaration gives it back. Turned red by a state or a write filter that holds the engine
-    /// again (`PublisherState`, `WriteFilter`, `QuerierState`), a handle that takes more than its
-    /// one count, or an undeclaration that leaves its count.
+    /// A publisher, a querier, a matching listener, a liveliness token and a queryable each hold one
+    /// count of their session's engine in their handles, and their write filters and rows none:
+    /// each declaration adds its one count, and each undeclaration gives it back. Turned red by a
+    /// write filter that holds the engine again (`WriteFilter`), a handle that takes more than its
+    /// one count (`PublisherHandle`, `QuerierHandle`), or an undeclaration that leaves its count.
     #[cfg(all(
         not(feature = "engine-tokio"),
         feature = "peer",
@@ -5420,7 +5409,11 @@ mod tests {
                 z_declare_publisher(loaned_session, &mut publisher, &caller, core::ptr::null()),
                 Z_OK
             );
-            assert_eq!(counted(), 1, "the publisher's place alone holds the engine");
+            assert_eq!(
+                counted(),
+                1,
+                "the publisher's handle alone holds the engine"
+            );
             let mut status: z_owned_closure_matching_status_t = core::mem::zeroed();
             assert_eq!(
                 z_closure_matching_status(&mut status, Some(ignore), None, core::ptr::null_mut()),
@@ -5445,16 +5438,16 @@ mod tests {
                 z_undeclare_publisher(z_publisher_move(&mut publisher)),
                 Z_OK
             );
-            assert_eq!(counted(), 0, "the publisher gave its place's count back");
+            assert_eq!(counted(), 0, "the publisher gave its handle's count back");
 
             let mut querier: z_owned_querier_t = core::mem::zeroed();
             assert_eq!(
                 z_declare_querier(loaned_session, &mut querier, &caller, core::ptr::null_mut()),
                 Z_OK
             );
-            assert_eq!(counted(), 1, "the querier's place alone holds the engine");
+            assert_eq!(counted(), 1, "the querier's handle alone holds the engine");
             assert_eq!(z_undeclare_querier(z_querier_move(&mut querier)), Z_OK);
-            assert_eq!(counted(), 0, "the querier gave its place's count back");
+            assert_eq!(counted(), 0, "the querier gave its handle's count back");
 
             let mut token: z_owned_liveliness_token_t = core::mem::zeroed();
             assert_eq!(

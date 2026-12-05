@@ -2992,35 +2992,40 @@ mod chain_cut_without_a_stop_fragment {
         );
     }
 
-    /// A first fragment its link lends no slot for leaves nothing of the chain, and the number
-    /// the message's frame took is given back: the put is refused for want of a slot, counted
-    /// once, and the next frame carries SN 0. Turned red by the `unmint` of a chain that ends
-    /// at its first fragment taken out of `emit_fragment_chain` (the next frame on SN 1).
+    /// The first fragment of a message its frame's slot is found too small for is written in that
+    /// slot again, and asks the link for no other: a link that grants one ask lets the first
+    /// fragment leave, and the chain is cut at the second fragment's ask, whose number the next
+    /// frame carries. Turned red by `RoomLent::keep` taken out of the frame's past-the-budget
+    /// answer (the first fragment's own ask refused, nothing of the chain left).
     #[test]
-    fn a_first_fragment_with_no_slot_gives_the_frames_number_back() {
+    fn a_first_fragment_is_written_in_the_slot_its_frame_was_lent() {
         let link = CuttingLink::new(usize::MAX, usize::MAX);
         let actions = session(&link);
         let long = chain_len(&actions);
-        // The frame's slot, which the message is found past, and none for its first fragment.
+        // The frame's ask is granted and every ask after it refused.
         link.grant_only(1);
         assert_eq!(
             put(&actions, long),
             Some(Err(SendWireError::LinkRefused(LinkDropCause::NoTxSlot)))
         );
-        assert_eq!(link.held(), 0, "nothing of the chain left");
         assert_eq!(
-            actions.tx_refusals().no_slot,
+            link.held(),
             1,
-            "the refusal is counted once"
+            "the first fragment left in the frame's slot"
         );
         link.free();
         assert_eq!(put(&actions, 1), Some(Ok(())));
         let sent = link.sent.lock().expect("the sends");
-        assert_eq!(sent.len(), 1, "only the next put reached the link");
-        // The second byte of a frame is its SN while it is below 128.
         assert_eq!(
-            sent[0][1], 0,
-            "the next frame carries the number the chain gave back"
+            sent.len(),
+            2,
+            "the next put follows the first fragment with nothing between"
+        );
+        // The second byte of a frame is its SN while it is below 128.
+        assert_eq!(sent[0][1], 0, "the first fragment carries SN 0");
+        assert_eq!(
+            sent[1][1], 1,
+            "the next frame carries the cut fragment's SN"
         );
     }
 

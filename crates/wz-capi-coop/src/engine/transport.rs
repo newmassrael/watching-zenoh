@@ -48,10 +48,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(crate) const FACE_ROW_BYTES: usize =
         core::mem::size_of::<registry::FacePlace<FaceRec<C, L, Abi>>>();
 
-    /// The bytes of the session's image ahead of its arena: its count, its state (the region, which
+    /// The bytes of the head of the session's image: its count, its state (the region, which
     /// holds this engine's record of each face beside the face's row, or the session's own state
-    /// where the tables take their memory on use) and the place the engine lies in. Read by the
-    /// host's tests alone (`crate::tests`), which are built with `std`.
+    /// where the tables take their memory on use) and the place the engine lies in. Where the build
+    /// fixes the session's shape, the rows of its application's half follow it, ahead of the arena
+    /// (`crate::image::take_with_arena`). Read by the host's tests alone (`crate::tests`), which
+    /// are built with `std`.
     #[cfg(all(test, feature = "std"))]
     pub(crate) const IMAGE_BYTES: usize =
         core::mem::size_of::<crate::image::ImageHead<StateLayout<FaceRec<C, L, Abi>, Abi>, Self>>();

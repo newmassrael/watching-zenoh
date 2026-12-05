@@ -238,45 +238,6 @@ impl Lent<'_> {
     };
 }
 
-/// What a key lent from the session's record of an entity names besides its text, in slot 3 of
-/// its loan ([`record_loan`]): the session the entity is on and the declaration the record holds
-/// that the key begins with. Every kind of entity lends its key in this one shape, so a loan is
-/// read the same whatever lent it. It lies in the entity's state, beside the session handle it
-/// names, both at their address while the state stands.
-pub(crate) struct RecordKey {
-    session: *const crate::session::EngineHold,
-    own: Option<OwnKey>,
-}
-
-impl RecordKey {
-    /// No key lent yet.
-    #[cfg(feature = "query")]
-    pub(crate) const UNLENT: Self = Self {
-        session: core::ptr::null(),
-        own: None,
-    };
-
-    /// The key `session`'s record lends with `own`, `session` named where it lies in the
-    /// entity's state.
-    #[cfg(any(
-        feature = "query",
-        all(test, not(feature = "engine-tokio"), feature = "peer")
-    ))]
-    pub(crate) fn lent(session: &crate::session::EngineHold, own: Option<OwnKey>) -> Self {
-        Self { session, own }
-    }
-}
-
-/// The bit slot 3 of a key lent from the session's record carries ([`record_loan`]), the
-/// [`RecordKey`] lying at the address without it. A kept key's address never carries it: both
-/// are aligned past it.
-const RECORD_TAG: usize = 1;
-
-const _: () = assert!(
-    core::mem::align_of::<DeclaredKeyexpr>() > RECORD_TAG
-        && core::mem::align_of::<RecordKey>() > RECORD_TAG
-);
-
 /// The bits slot 3 of a key lent from an entity's row carries ([`write_row_loan`]): the words of
 /// the row past the loan, where the engine's holder lies, are at the address without them. Slot 2 of such a loan is zero, so the canon marks a view keeps there
 /// ([`PROVEN_CANON`], [`PROVEN_PICO_SAFE`]) are clear: the row's text was a `str` when it was
@@ -284,7 +245,8 @@ const _: () = assert!(
 const ROW_TAG: usize = 2;
 
 const _: () = assert!(
-    core::mem::align_of::<usize>() > (RECORD_TAG | ROW_TAG)
+    core::mem::align_of::<usize>() > ROW_TAG
+        && core::mem::align_of::<DeclaredKeyexpr>() > ROW_TAG
         && core::mem::size_of::<z_loaned_keyexpr_t>() == 4 * core::mem::size_of::<usize>()
         && core::mem::size_of::<crate::session::EngineHold>() <= 2 * core::mem::size_of::<usize>()
         && wz_session_core::session_tables::KEY_LOAN_WORDS * core::mem::size_of::<usize>()
@@ -333,77 +295,33 @@ unsafe fn lent_of<'a>(ke: *const z_loaned_keyexpr_t) -> Lent<'a> {
         return Lent::VIEW;
     }
     let state = (*ke)._state;
-    let tag = state as usize & (RECORD_TAG | ROW_TAG);
-    if tag == 0 {
+    if state as usize & ROW_TAG == 0 {
         // SAFETY: an untagged slot 3 is a kept key, live while the loan is (the caller's).
         return unsafe { &*(state as *const DeclaredKeyexpr) }.lent();
     }
-    if tag == ROW_TAG {
-        // SAFETY: slot 3 so tagged is the address of the row's words past the loan
-        // ([`write_row_loan`]): a holder's bits of the engine, which stands while the entity does
-        // and so while the loan is lent (the caller's).
-        let session = unsafe {
-            &*state
-                .cast::<u8>()
-                .wrapping_sub(ROW_TAG)
-                .cast::<crate::session::EngineHold>()
-        };
-        // The loan is the start of the row's words, by which the engine finds the row, and the
-        // declaration the key is lent with is the row's, read where the row holds it.
-        let words = core::ptr::NonNull::from(&*ke)
-            .cast::<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>();
-        // SAFETY: the loan is the start of its row's words, which stand while it is lent (the
-        // caller's).
-        let key = unsafe {
-            wz_capi_port::SessionEngine::key_of_loan(
-                crate::session::EngineHold::as_ref(session),
-                words,
-            )
-        };
-        return Lent {
-            kept: None,
-            engine: Some(session),
-            named: view_bytes((*ke)._start, (*ke)._len).unwrap_or_default(),
-            covering: key.own.map(|own| Covering::record(session, own)),
-        };
-    }
-    // SAFETY: a tagged slot 3 is the record's key the tag was added to (`record_loan`), which
-    // stands in its entity's state while the loan does (the caller's).
-    let record = unsafe {
+    // SAFETY: slot 3 so tagged is the address of the row's words past the loan
+    // ([`write_row_loan`]): a holder's bits of the engine, which stands while the entity does
+    // and so while the loan is lent (the caller's).
+    let session = unsafe {
         &*state
             .cast::<u8>()
-            .wrapping_sub(RECORD_TAG)
-            .cast::<RecordKey>()
+            .wrapping_sub(ROW_TAG)
+            .cast::<crate::session::EngineHold>()
     };
-    // SAFETY: a lent record names the session handle beside it in the same state
-    // ([`RecordKey::lent`]), which stands as long.
-    let session = unsafe { &*record.session };
+    // The loan is the start of the row's words, by which the engine finds the row, and the
+    // declaration the key is lent with is the row's, read where the row holds it.
+    let words = core::ptr::NonNull::from(&*ke)
+        .cast::<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>();
+    // SAFETY: the loan is the start of its row's words, which stand while it is lent (the
+    // caller's).
+    let key = unsafe {
+        wz_capi_port::SessionEngine::key_of_loan(crate::session::EngineHold::as_ref(session), words)
+    };
     Lent {
         kept: None,
         engine: Some(session),
         named: view_bytes((*ke)._start, (*ke)._len).unwrap_or_default(),
-        covering: record.own.map(|own| Covering::record(session, own)),
-    }
-}
-
-/// The loan of `view`, the key the session's record of an entity keeps: its text where the record
-/// keeps it, the address of the count of the declaration it names in slot 2, and `record`,
-/// tagged, in slot 3, which names the session and the declaration a key made of the loan holds.
-/// Valid while `record` stays at its address and the entity stands.
-#[cfg(any(
-    feature = "query",
-    all(test, not(feature = "engine-tokio"), feature = "peer")
-))]
-pub(crate) fn record_loan(view: KeyView, record: &RecordKey) -> z_loaned_keyexpr_t {
-    z_loaned_keyexpr_t {
-        _start: view.start,
-        _len: view.len,
-        _handle: record.own.map_or(0, |own| own.row_address()),
-        _state: (record as *const RecordKey)
-            .cast::<u8>()
-            .wrapping_add(RECORD_TAG)
-            .cast_mut()
-            .cast::<c_void>(),
+        covering: key.own.map(|own| Covering::record(session, own)),
     }
 }
 
@@ -491,22 +409,6 @@ pub(crate) unsafe fn joined_wire_key_of(
             covering.wire(joined.len(), shared, links)
         }
         _ => WireKey::literal(),
-    }
-}
-
-/// How a key of `len` bytes lent from the session's record of an entity on `session` goes on
-/// `shared`'s wire: the id of `own`, the declaration the record holds, and the rest of the key,
-/// when the entity is `shared`'s; the literal otherwise. Read off the loan: no row, no lock.
-#[cfg(feature = "query")]
-pub(crate) fn record_wire(
-    session: &crate::session::EngineHold,
-    own: Option<OwnKey>,
-    len: usize,
-    shared: &Engine,
-) -> WireKey {
-    match own {
-        Some(own) => Covering::record(session, own).wire(len, shared, RowLinks::ANY),
-        None => WireKey::literal(),
     }
 }
 
@@ -4293,15 +4195,14 @@ mod arena_key_tests {
         close(session);
     }
 
-    /// Every kind of loan is copied through one body and named on the wire through one reading: a
-    /// copy of a kept key's loan keeps its text's block and takes one count of its declaration at
-    /// the one row; a copy of a loan lent from the session's record takes one count of the
-    /// declaration the record holds and is named by it; a copy of a view holds no declaration.
-    /// Turned red by a copy that declares again (another row), by a record's loan copied without
-    /// its declaration, or by a kept key's copy whose text is a copy of its own.
+    /// Every kind of loan is copied through one body: a copy of a kept key's loan keeps its text's
+    /// block and takes one count of its declaration at the one row; a copy of a view holds no
+    /// declaration. A loan lent from an entity's row is copied by the same body
+    /// (`crate::pubsub`'s test of a publisher's lent key). Turned red by a copy that declares again
+    /// (another row), by a view's copy that holds a declaration, or by a kept key's copy whose text
+    /// is a copy of its own.
     #[test]
     fn every_kind_of_loan_is_copied_through_one_body() {
-        use crate::session::EngineHold;
         use wz_session_core::session_tables::KeyexprCount;
 
         let (session, engine) = listening();
@@ -4348,43 +4249,6 @@ mod arena_key_tests {
             );
         }
 
-        let declaration = kept.declaration.as_ref().expect("declared whole");
-        // SAFETY: the count is the head of the declaration's row, which stands while the key
-        // holds it, and the record below is read while the key does.
-        let own = unsafe {
-            KeyView::holding(
-                text,
-                declaration.hold.row().expect("a held row"),
-                text,
-                declaration.mapping_id(),
-                count,
-            )
-        }
-        .own;
-        assert!(own.is_some(), "CONTROL: the record holds the declaration");
-        let record = RecordKey::lent(&engine, own);
-        let loan = record_loan(KeyView::literal(text), &record);
-        let mut from_record = z_owned_keyexpr_t::null_value();
-        // SAFETY: `from_record` is writable, and the loan's record and text stand for the call.
-        assert_eq!(unsafe { z_keyexpr_clone(&mut from_record, &loan) }, Z_OK);
-        assert_eq!(
-            count.holds(),
-            held + 2,
-            "the record's declaration, one count more"
-        );
-        // SAFETY: the loans are live for the calls, on the session they name.
-        let named = unsafe {
-            (
-                wire_key_of(&loan, EngineHold::as_ref(&engine)).mapping_id,
-                wire_key_of(z_keyexpr_loan(&from_record), EngineHold::as_ref(&engine)).mapping_id,
-            )
-        };
-        assert_eq!(
-            named,
-            (declaration.mapping_id(), declaration.mapping_id()),
-            "the loan and its copy are named by the record's declaration"
-        );
-
         let mut view = z_view_keyexpr_t {
             _start: core::ptr::null(),
             _len: 0,
@@ -4404,14 +4268,14 @@ mod arena_key_tests {
         }
         assert_eq!(
             count.holds(),
-            held + 2,
+            held + 1,
             "a view's copy holds no declaration"
         );
         // SAFETY: `from_view` is a live owned key, whose slot 3 is the key it keeps.
         let viewed = unsafe { &*((*z_keyexpr_loan(&from_view))._state as *const DeclaredKeyexpr) };
         assert_eq!(viewed.row_address(), 0);
 
-        for owned in [&mut from_view, &mut from_record, &mut copy, &mut key] {
+        for owned in [&mut from_view, &mut copy, &mut key] {
             // SAFETY: each is a live owned key, moved out once here.
             unsafe { z_keyexpr_drop(z_keyexpr_move(owned)) };
         }

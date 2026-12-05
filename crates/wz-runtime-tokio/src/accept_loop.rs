@@ -108,7 +108,7 @@ use crate::session_glue::{
     SessionTimeouts,
 };
 use wz_session_core::driver_loop::Admission;
-use wz_session_core::face_read::RecordHand;
+use wz_session_core::driver_loop::EventSink;
 use wz_session_core::judged::JudgedFacts;
 // R311y296 — the plain (no-extra-deadline) drive is reached only by this module's
 // own tests: every drive of the node runs through the type-erased loop. `drive_face`
@@ -1136,8 +1136,8 @@ pub trait FaceForwarder {
     fn read_unit(
         &self,
         _id: FaceId,
-        host: &mut dyn RecordHand,
-        read: &mut dyn FnMut(&mut dyn RecordHand),
+        host: &mut dyn EventSink,
+        read: &mut dyn FnMut(&mut dyn EventSink),
     ) {
         read(host);
     }
@@ -2130,7 +2130,7 @@ impl<F: FaceForwarder + ?Sized> RecordIntake for FaceIntake<'_, F> {
     fn read_unit(
         &mut self,
         on_event: &mut dyn FnMut(IterationEvent<'_, '_>),
-        read: &mut dyn FnMut(&mut dyn RecordHand),
+        read: &mut dyn FnMut(&mut dyn EventSink),
     ) {
         let (forwarder, id) = (self.forwarder, self.id);
         forwarder.read_unit(id, &mut HostSink::new(on_event, self), read);

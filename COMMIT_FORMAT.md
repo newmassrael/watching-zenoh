@@ -53,8 +53,9 @@ Change-Id: I<40 hex digits>
 
 ### 3a. Trailers: the change's identity
 - The message ends with one blank line and a trailer paragraph:
-  `Change-Id: I<40 hex digits>`, and `Supersedes: I<40 hex digits>` lines
-  when there are any. A trailer anywhere else is rejected.
+  `Change-Id: I<40 hex digits>`, and `Supersedes: I<40 hex digits>` and
+  `Repays: <unit>` lines when there are any. A trailer anywhere else is
+  rejected.
 - The `commit-msg` hook writes the Change-Id (`bx-change-id`, installed with
   bx) when the message has none; do not write one by hand. Rebase,
   cherry-pick and amend keep it. A commit made where bx is not installed
@@ -65,6 +66,11 @@ Change-Id: I<40 hex digits>
 - Work taken from another branch is taken with `git cherry-pick`, which keeps
   its Change-Id. Work written again in a commit of its own names what it
   replaces: `Supersedes: <that commit's Change-Id>`.
+- A commit that repays a unit red on main (a row of `deploy/red-lanes.json`)
+  says so with `Repays: <unit>` in the same paragraph, one line per unit
+  (`C1co`, or a part, `C1cs:shard-0-of-2`). Main takes no landing that moves
+  a red unit without one, and none that names a unit that is not red
+  (pre-push gate 0t, `scripts/lib/red_lanes.py --judge`).
 - Work nobody wants is abandoned on the record (`bx-wt abandon <name>
   --reason "..." --apply`), not left as a branch.
 

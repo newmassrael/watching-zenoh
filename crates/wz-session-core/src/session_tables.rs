@@ -3634,9 +3634,10 @@ impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
 }
 
 impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
-    /// Tables of no rows, each holding at most the build's bound. On the region policy tables made
-    /// so are lent no rows and refuse every declaration; the region a session holds lends its
-    /// tables theirs by a walk of their description ([`SessionTables::places`]).
+    /// Tables of no rows, each holding at most the build's bound. On the lent and the region
+    /// policies tables made so are lent no rows and refuse every declaration; the arena or the
+    /// region a session holds lends its tables theirs by a walk of their description
+    /// ([`SessionTables::places`]).
     pub fn new() -> Self {
         Self::of(
             Default::default(),
@@ -6367,7 +6368,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     // ---- the tables, to read ---------------------------------------------------------------
 
     /// What the tables' set lends the table of the key expression declarations: its rows in the
-    /// set's [`SessionRows`] on the region policy, nothing where the table keeps them itself.
+    /// set's [`SessionRows`] on the lent and the region policies, nothing where the table keeps
+    /// them itself.
     fn keyexprs_lend(
         &self,
     ) -> SlotsLend<KeyexprRow<P::Key, P::KeyLen>, { caps::MAX_DECLARED_KEYEXPRS }, P> {

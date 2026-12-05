@@ -91,6 +91,18 @@ pub struct GroupTxCore<R: SessionRuntime, D> {
     stats: TransportStats,
 }
 
+/// What became of a reply offered to the group at once (`GroupTxCore::offer_reply`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReplyOffer {
+    /// Written to the group's send place: on the socket, or kept by the place for its next offer.
+    Taken,
+    /// Nothing written, for want of a reply's slot or of the socket's room, or ahead of the
+    /// group's first JOIN: the same reply may be offered again.
+    Refused,
+    /// Its codec refused it: nothing written, and an offer of it again is refused the same.
+    Unwritten,
+}
+
 /// What a group's transmit state counts and tells of itself in counts and a flag of its runtime's
 /// kind (`SessionRuntime::Count`, `SessionRuntime::Flag`), each at the width it holds: the one
 /// sender of the moment writes them, and a holder that sends nothing reads them with no hold of
@@ -162,14 +174,15 @@ impl<R: SessionRuntime> GroupTxCounts<R> {
         }
     }
 
-    /// One reply dropped.
+    /// One reply dropped: one its offer refused (`GroupTxCore::admit_reply`), or one its holder
+    /// could not offer, the group's send place held by another.
     #[cfg(any(
         feature = "codec-push",
         feature = "codec-response",
         feature = "codec-response-final",
         feature = "liveliness-token"
     ))]
-    fn count_reply_drop(&self) {
+    pub fn count_reply_drop(&self) {
         self.dropped.add_one(Ordering::Relaxed);
     }
 
@@ -401,34 +414,33 @@ impl<R: SessionRuntime, D: GroupWire> GroupTxCore<R, D> {
             .admits(usize::from(self.holds()).saturating_add(1))
     }
 
-    /// Send `message`, a reply whose body `body` writes, at once: counted as `count` says once
-    /// sent, and in the replies' drops when the quota or the socket refused it. A reply its codec
-    /// refuses is neither.
+    /// Offer `message`, a reply whose body `body` writes, at once: counted as `count` says once
+    /// taken, and nowhere when refused, which its caller counts or owes.
     #[cfg(any(
         feature = "codec-push",
         feature = "codec-response",
         feature = "codec-response-final",
         feature = "liveliness-token"
     ))]
-    fn admit_reply_body(
+    fn offer_reply_body(
         &self,
         message: wz_session_core::transport_tx::Outbound,
         body: &dyn wz_session_core::tx_buf::WireWrite,
         count: TxCount,
-    ) {
+    ) -> ReplyOffer {
         if !self.reply_slot() || !self.lead() {
-            self.counts.count_reply_drop();
-            return;
+            return ReplyOffer::Refused;
         }
         let conduit = conduit_of(self.params.is_qos, message.conduit.priority);
         let sent = self
             .with_place(|place, wire| place.push_at_once(wire, GroupMessage::of(&message), body));
         match sent {
-            Some(Ok(PushOutcome::Pushed)) => self.count_sent(conduit, &count),
-            Some(Ok(PushOutcome::Congested | PushOutcome::Held)) | None => {
-                self.counts.count_reply_drop();
+            Some(Ok(PushOutcome::Pushed)) => {
+                self.count_sent(conduit, &count);
+                ReplyOffer::Taken
             }
-            Some(Ok(PushOutcome::Refused(_)) | Err(_)) => {}
+            Some(Ok(PushOutcome::Congested | PushOutcome::Held)) | None => ReplyOffer::Refused,
+            Some(Ok(PushOutcome::Refused(_)) | Err(_)) => ReplyOffer::Unwritten,
         }
     }
 }
@@ -493,7 +505,7 @@ impl<R: SessionRuntime, D: GroupWire> GroupTxCore<R, D> {
     }
 
     /// Send `message`, a reply lent for the call, at once: admitted by the quota, or dropped and
-    /// counted.
+    /// counted. A reply its codec refuses is neither sent nor counted.
     #[cfg(any(
         feature = "codec-push",
         feature = "codec-response",
@@ -501,7 +513,22 @@ impl<R: SessionRuntime, D: GroupWire> GroupTxCore<R, D> {
         feature = "liveliness-token"
     ))]
     pub fn admit_reply(&self, message: &OutboundMessage<'_>) {
-        self.admit_reply_body(message.outbound, message.body, message.count);
+        if self.offer_reply(message) == ReplyOffer::Refused {
+            self.counts.count_reply_drop();
+        }
+    }
+
+    /// Offer `message`, a reply lent for the call, at once, as [`Self::admit_reply`] sends it, with
+    /// a refusal counted nowhere: what a holder that owes a refused reply and offers it again
+    /// sends by, so a reply that leaves at its second offer is never counted as dropped.
+    #[cfg(any(
+        feature = "codec-push",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "liveliness-token"
+    ))]
+    pub fn offer_reply(&self, message: &OutboundMessage<'_>) -> ReplyOffer {
+        self.offer_reply_body(message.outbound, message.body, message.count)
     }
 
     /// Hand every conduit's open frame to the driver, keeping the batch window open (zenoh-pico

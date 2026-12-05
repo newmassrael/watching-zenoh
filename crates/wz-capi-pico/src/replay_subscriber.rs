@@ -1140,9 +1140,7 @@ pub unsafe extern "C" fn zext_replay_subscriber_new(
             drop(callback);
             return declared;
         }
-        let mut watch = zext_owned_declaration_listener_t {
-            _handle: core::ptr::null_mut(),
-        };
+        let mut watch: zext_owned_declaration_listener_t = core::mem::zeroed();
         let mut declaration_closure: zext_owned_closure_declaration_event_t = core::mem::zeroed();
         // The closure door refuses only a null closure.
         zext_closure_declaration_event(

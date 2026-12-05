@@ -108,7 +108,8 @@ tx-lend-only = ["transport-tx-lend", "wz-session-core/tx-lend-only"]
 # session holds is behind a pointer to the heap. It implies the lend-only send, the
 # held receive and the reassembly slots, the other halves of the heap-free session,
 # and `wz-session-mcu`'s form of the shell (which has no admin node under it yet).
-# An image turns it on; a library crate never does.
+# An image turns it on, by name or through the facade's `session-lwip-fixed`; a library
+# crate never does.
 session-slot = [
     "tx-lend-only",
     "rx-hold",

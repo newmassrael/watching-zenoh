@@ -1,0 +1,35 @@
+{
+  "about": "The tokio engine's share of the zenoh-c ABI's size cases (docs/design/tokio-engine-exit.md, section 3.1): the code bytes of each capic case that belong to the tokio engine, only falling. Held by scripts/lib/tokio_share_gate.py; rows written with its --fill from the size gate's builds.",
+  "schema": "wz-tokio-share/1",
+  "tolerance": 0.02,
+  "cases": {
+    "capic-client": {
+      "engine_bytes": null,
+      "code_bytes": null
+    },
+    "capic-client-small": {
+      "engine_bytes": null,
+      "code_bytes": null
+    },
+    "capic-default": {
+      "engine_bytes": null,
+      "code_bytes": null
+    },
+    "capic-default-lean": {
+      "engine_bytes": null,
+      "code_bytes": null
+    },
+    "capic-peer": {
+      "engine_bytes": null,
+      "code_bytes": null
+    },
+    "capic-router-node": {
+      "engine_bytes": null,
+      "code_bytes": null
+    },
+    "capic-scout": {
+      "engine_bytes": null,
+      "code_bytes": null
+    }
+  }
+}
