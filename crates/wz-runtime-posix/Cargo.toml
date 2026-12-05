@@ -138,7 +138,8 @@ serial = ["alloc", "wz-runtime-coop/serial"]
 ws = ["alloc", "wz-runtime-coop/ws"]
 
 # The host's named FIFOs as the ends of the cooperative engine's `unixpipe/` links (`unixpipe`:
-# `PosixFifo`, opened and locked as zenoh's unixpipe link opens its own, on Linux and Android).
+# `PosixFifo`, opened and locked as zenoh's unixpipe link opens its own, on Linux, Android and
+# macOS).
 # The heap profile's, as the engine's unixpipe links are.
 unixpipe = ["alloc", "wz-runtime-coop/unixpipe"]
 # The host's Unix-domain stream sockets as the ends of the cooperative engine's `unixsock-stream/`

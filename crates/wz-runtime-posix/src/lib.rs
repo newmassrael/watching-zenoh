@@ -201,8 +201,8 @@ pub mod serial;
 pub mod slot;
 #[cfg(unix)]
 pub mod stream;
-// The host's named FIFOs as the ends of the cooperative engine's unixpipe links, on Linux and
-// Android. The heap profile's, as the engine's unixpipe links are: a slot build has none.
+// The host's named FIFOs as the ends of the cooperative engine's unixpipe links, on Linux,
+// Android and macOS. The heap profile's, as the engine's unixpipe links are: a slot build has none.
 #[cfg(all(feature = "unixpipe", not(feature = "session-slot")))]
 pub mod unixpipe;
 // The host's Unix-domain stream sockets as the ends of the cooperative engine's unixsock-stream

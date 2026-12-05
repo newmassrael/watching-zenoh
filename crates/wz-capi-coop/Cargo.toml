@@ -636,6 +636,11 @@ group-host = ["group", "dep:wz-runtime-posix"]
 # (`host_serial`): the lines of `wz-runtime-posix`'s `serial`, on Linux and Android, placed beside
 # the sockets as every ABI places them.
 serial-host = ["dep:wz-runtime-posix", "wz-runtime-posix/serial"]
+# The `unixpipe/` links an ABI composes over the host's named FIFOs beside the links of its sockets
+# (`host_unixpipe`): the FIFOs of `wz-runtime-posix`'s `unixpipe`, on Linux, Android and macOS,
+# placed beside the sockets as every ABI places them. Inert on Windows, which has no named FIFO, as
+# upstream's unixpipe link is built on Unix alone.
+unixpipe-host = ["dep:wz-runtime-posix", "wz-runtime-posix/unixpipe"]
 # `multicast-beside-unicast`: a session's groups held beside its unicast links, and more than one
 # group (wz-own). Off, as zenoh-pico's session holds one transport, a unicast one or a group
 # (`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h` @ `} _z_transport_t;`), an open
