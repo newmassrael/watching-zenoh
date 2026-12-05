@@ -1878,7 +1878,8 @@ _LATEST: dict[tuple[str, bytes, str | None], tuple[str, Analysis]] = {}
 #: parted lanes' parts run (`lanes`); and the units `told` told moved or unmoved without their
 #: records. `report` says it.
 COUNTS: dict[str, int] = dict.fromkeys(("made", "stored", "carried", "written", "unwritten", "unreadable",
-                                         "listed", "told moved", "told unmoved", "digests made", "digests read", "scanned", "records"),
+                                         "listed", "told moved", "told unmoved", "digests made", "digests read", "scanned", "records",
+                                         "records remembered"),
                        0)
 
 
@@ -2373,7 +2374,8 @@ def report() -> str:
             f"{COUNTS['unwritten']} unwritten, {COUNTS['unreadable']} unreadable; parts listed "
             f"{COUNTS['listed']} time(s); told without records {COUNTS['told moved']} moved, "
             f"{COUNTS['told unmoved']} unmoved; digests {COUNTS['digests made']} made, "
-            f"{COUNTS['digests read']} read back; records {COUNTS['records']} in {SPENT['recording']:.1f} s; "
+            f"{COUNTS['digests read']} read back; records {COUNTS['records']} in {SPENT['recording']:.1f} s, "
+            f"{COUNTS['records remembered']} remembered; "
             f"store {where}"
             + (f"\nlane_digest: made by this process {MADE_BY.get(0, 0)}, by "
                f"{len(MADE_BY) - (0 in MADE_BY)} worker(s) in {len(POOLS)} pool(s) of "
@@ -2683,11 +2685,23 @@ def _unit(ctx: Ctx, lane: str, part: str | None) -> dict:
     return runci_plan.unit(lane, _ASKS[ctx.text].get(lane, runci_plan.Asks()), part)
 
 
+#: The records made in this process, by root, commit, unit, the commit whose declaration was read
+#: and machine: a plan digests a lane and then explains it from the same two records. Nothing
+#: changes a record once made.
+_RECORDS: dict[tuple, dict] = {}
+
+
 def record(root: Path, rev: str, lane_id: str, *, env_reader: EnvReader | None = None,
            decls_from: str | None = None) -> dict:
+    key = (str(Path(root).resolve()), _commit_of(root, rev), lane_id,
+           None if decls_from is None else _commit_of(root, decls_from), env_reader)
+    if key in _RECORDS:
+        COUNTS["records remembered"] += 1
+        return _RECORDS[key]
     started = time.monotonic()
     try:
-        return _record(root, rev, lane_id, env_reader, decls_from)
+        _RECORDS[key] = _record(root, rev, lane_id, env_reader, decls_from)
+        return _RECORDS[key]
     finally:
         COUNTS["records"] += 1
         SPENT["recording"] += time.monotonic() - started
@@ -2741,7 +2755,20 @@ def _whole_tree(tree: GitTree) -> dict:
 
 def digest(root: Path, rev: str, lane_id: str, *, env_reader: EnvReader | None = None,
            decls_from: str | None = None) -> str:
-    return digest_of(record(root, rev, lane_id, env_reader=env_reader, decls_from=decls_from))
+    return _digest_of(record(root, rev, lane_id, env_reader=env_reader, decls_from=decls_from))
+
+
+#: The digest of each record `record` made, by the record's identity; the record is held with it,
+#: so an identity is never another record's.
+_RECORD_DIGESTS: dict[int, tuple[dict, str]] = {}
+
+
+def _digest_of(rec: dict) -> str:
+    held = _RECORD_DIGESTS.get(id(rec))
+    if held is None or held[0] is not rec:
+        held = (rec, digest_of(rec))
+        _RECORD_DIGESTS[id(rec)] = held
+    return held[1]
 
 
 #: The variable that names, to a copy of the tree with no checkout of its own, the checkout whose
@@ -2934,12 +2961,12 @@ def _runci_lines(before: dict, after: dict) -> list[str]:
 
 def explain(root: Path, base: str, head: str, lane_id: str, *, env_reader: EnvReader | None = None) -> str:
     after = record(root, head, lane_id, env_reader=env_reader)
-    d_after = digest_of(after)
+    d_after = _digest_of(after)
     try:
         before = record(root, base, lane_id, env_reader=env_reader, decls_from=head)
     except DigestError as err:
         return f"{lane_id}: selected -- it has no digest at {base} ({err}); D at {head} is {d_after}"
-    d_before = digest_of(before)
+    d_before = _digest_of(before)
     lent = _split_id(lane_id)[0] in context(root, base, decls_from=head).borrowed
     note = [f"  {base} has no entry for the lane in {lane_decl.DECL_PATH}: read with {head}'s"] if lent else []
     if d_before == d_after:
@@ -2958,13 +2985,15 @@ def explain(root: Path, base: str, head: str, lane_id: str, *, env_reader: EnvRe
             lines.append(f"  {part} differs in: {', '.join(changed)}")
     lines.extend(_runci_lines(before["spec"]["runci"], after["spec"]["runci"]))
     for kind in ("files", "gitlinks", "lock"):
-        old = {json.dumps(x) for x in before["inputs"][kind]}
-        new = {json.dumps(x) for x in after["inputs"][kind]}
         if kind == "lock":
+            old = {json.dumps(x) for x in before["inputs"][kind]}
+            new = {json.dumps(x) for x in after["inputs"][kind]}
             added, removed, changed_paths = sorted(new - old), sorted(old - new), []
         else:
-            old_paths = {json.loads(x)[0]: x for x in old}
-            new_paths = {json.loads(x)[0]: x for x in new}
+            # An entry is a list led by its path; compared as it stands, since a whole tree's
+            # entries are too many to encode for a plan that explains every lane it runs.
+            old_paths = {x[0]: x for x in before["inputs"][kind]}
+            new_paths = {x[0]: x for x in after["inputs"][kind]}
             added = sorted(p for p in new_paths if p not in old_paths)
             removed = sorted(p for p in old_paths if p not in new_paths)
             changed_paths = sorted(p for p in new_paths if p in old_paths and old_paths[p] != new_paths[p])
@@ -3576,8 +3605,14 @@ def selftest() -> int:
                d(cls[1], "G") == before_m and record(root, cls[1], "W", env_reader=reader)["env"]["machine"]["machine"] == "m2")
         machine["machine"] = "m1"
 
+        # Red if explaining a lane makes again the two records its digests made.
+        digest(root, dep[1], "C", env_reader=reader)
+        digest(root, dep[0], "C", env_reader=reader, decls_from=dep[1])
+        made, remembered = COUNTS["records"], COUNTS["records remembered"]
         text = explain(root, dep[0], dep[1], "C", env_reader=reader)
         expect("explain names the input that moved", "crates/core/src/lib.rs" in text and text.startswith("C: selected"), text)
+        expect("explain reads the records the digests made", COUNTS["records"] == made
+               and COUNTS["records remembered"] == remembered + 2, (made, remembered, COUNTS))
         text = explain(root, outside[0], outside[1], "C", env_reader=reader)
         expect("explain says when a lane is not selected", text.startswith("C: not selected"), text)
         sel = select(root, data[0], data[1], env_reader=reader, tables=tables)
