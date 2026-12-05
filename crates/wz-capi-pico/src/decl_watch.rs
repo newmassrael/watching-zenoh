@@ -866,10 +866,9 @@ mod tests {
             "an entity's handle fits"
         );
         assert!(align_of::<EntityHandle>() <= align_of::<zext_owned_declaration_listener_t>());
-        assert_eq!(
-            <zext_owned_declaration_listener_t>::facts().undeclare_answer(),
-            Some(crate::entity_handle::UndeclareAnswer::Found),
-            "an entity's facts"
+        assert!(
+            <zext_owned_declaration_listener_t>::facts().releases(),
+            "an entity's facts, let go of by its release"
         );
     }
 
