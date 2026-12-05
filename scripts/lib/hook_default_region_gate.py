@@ -54,8 +54,8 @@ does not run), with a backslash-continued command read as one line:
 ## 2026-10-27: only the checks that refuse often
 
 The owner's 2026-10-27 decision narrowed the ordinary push to the checks that
-refuse often, judged by how often `docs/hosted-red-acks.md` names them: the
-upstream citation form, the doc-link lane C0d, the cached count guards and the
+refuse often, judged by how often the acknowledgements of red hosted runs named
+them: the upstream citation form, the doc-link lane C0d, the cached count guards and the
 home-path range stay; the store-reason and prose-feature siblings, the C0e and
 C0f lanes, the two run-ci lints and this gate itself moved to DEFERRED, where
 the rule above (a default-region run of a deferred check is a finding) holds
@@ -168,8 +168,8 @@ REQUIRED: tuple[Required, ...] = (
 #: ordinary push: they seldom refuse, and hosted CI runs every one of them.
 _SELDOM = (
     "owner decision 2026-10-27: the push hook keeps only the checks that refuse "
-    "often, and this one is named by at most five rows of "
-    "docs/hosted-red-acks.md; hosted CI runs it"
+    "often, and this one was named by at most five acknowledgements of a red "
+    "hosted run; hosted CI runs it"
 )
 
 #: The reason shared by the rows the owner's 2026-12-05 decision moved off the
@@ -197,12 +197,6 @@ DEFERRED: tuple[Deferred, ...] = (
         "2026-12-05: local verification within minutes)",
     ),
     Deferred("scripts/audit-crossimpl-proof.sh", _HOSTED, "A4", "audit-crossimpl-proof.sh"),
-    Deferred(
-        "scripts/lib/previous-run-gate.sh",
-        "it reads the verdict of the hosted run itself, so no hosted lane is owed; under "
-        "the owner decision of 2026-12-05 a red is paid as a round of its own and holds "
-        "no push back",
-    ),
     Deferred(
         "scripts/wz-verify.sh store_reason_citation_gate",
         _SELDOM,

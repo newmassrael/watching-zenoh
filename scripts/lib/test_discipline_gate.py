@@ -7,8 +7,7 @@
 
 The citation is `no register item` because what this answers is a hosted red,
 not a register entry: the run for `dbc20e6f` (R2583) died in Layer C0 and
-Layer E on one cause, recorded in `docs/hosted-red-acks.md` and the R2585
-ledger entry.
+Layer E on one cause, recorded in the R2585 ledger entry.
 
 ## Why this is a module now
 
