@@ -19,9 +19,11 @@ use alloc::vec::Vec;
 use core::cell::Cell;
 use core::ffi::c_int;
 #[cfg(feature = "scout-survey")]
-use core::net::{IpAddr, Ipv4Addr};
+use core::net::IpAddr;
 
 use wz_capi_port::ScoutAsk;
+#[cfg(feature = "scout-survey")]
+use wz_runtime_coop::udp_link::unspecified_like;
 use wz_runtime_coop::ClockSource;
 use wz_runtime_posix::group::MulticastSocket;
 use wz_runtime_posix::scouting::{ReadableAmong, ScoutMembers};
@@ -148,7 +150,12 @@ fn members_of<S: MulticastSocket + ReadableAmong>(ask: &ScoutAsk) -> ScoutMember
         ScoutMembers::<S>::open(ask.group, ask.port, locals, ask.on_group)
     })
     .unwrap_or_else(|| {
-        ScoutMembers::<S>::open(ask.group, ask.port, core::iter::empty(), ask.on_group)
+        ScoutMembers::<S>::open(
+            ask.group,
+            ask.port,
+            core::iter::empty::<core::net::Ipv4Addr>(),
+            ask.on_group,
+        )
     })
 }
 
@@ -195,81 +202,92 @@ pub struct AskSockets<'a> {
     pub loopback: MulticastLoopback,
 }
 
-/// The sockets a survey of `ask` reads: one asking by each address [`ask_locals`] gives, each set
+/// The sockets a survey of `ask` reads: one asking by each address [`asked_by`] gives, each set
 /// as `sockets` states, and one it will not take left out.
 #[cfg(feature = "scout-survey")]
 fn survey_members<S: MulticastSocket + ReadableAmong>(
     ask: &ScoutAsk,
     sockets: &AskSockets<'_>,
 ) -> ScoutMembers<S> {
-    let walked = match sockets.interface {
-        Some(text) => Some(named_ipv4(text)),
-        None => wz_runtime_posix::interfaces::walk_multicast_interface_addresses(|locals| {
-            locals.collect::<Vec<_>>()
-        }),
-    };
     let mut members = ScoutMembers::<S>::open(
         ask.group,
         ask.port,
-        ask_locals(walked, ask.wildcard),
+        asked_by(sockets.interface, ask.group, ask.wildcard),
         ask.on_group,
     );
     members.keep_askers(|socket| takes_options(socket, sockets));
     members
 }
 
-/// The addresses a survey asks by: those `walked` found; where it found none, the family's
-/// wildcard, whose egress the system picks, when the walk could not be made at all or
-/// `wildcard` (the session's `scout-wildcard-ask` policy), as zenoh's scout asks on `[::]`
-/// (`zenoh/src/net/runtime/orchestrator.rs` @ `vec![Ipv6Addr::UNSPECIFIED.into()]`); else none,
-/// as zenoh-pico's scout finds nobody with no interface.
+/// The addresses a survey of `group` asks by. Named by `interface`, those [`named`] gives; else
+/// each interface's that is up and can carry multicast, as zenoh's `auto` asks by
+/// (`commons/zenoh-util/src/net/mod.rs` @ `pub fn get_multicast_interfaces() -> Vec<IpAddr> {`),
+/// or [`ask_locals`]'s wildcard where there are none. Only the addresses of the group's family:
+/// a group leaves by no interface of the other family, where zenoh's socket of the other family
+/// fails its send (`zenoh/src/net/runtime/orchestrator.rs` @
+/// `if let Err(err) = socket.send_multicast(wbuf.as_slice(), *mcast_addr).await {`).
 #[cfg(feature = "scout-survey")]
-fn ask_locals(walked: Option<Vec<Ipv4Addr>>, wildcard: bool) -> Vec<Ipv4Addr> {
-    match walked {
-        Some(locals) if !locals.is_empty() || !wildcard => locals,
-        _ => vec![Ipv4Addr::UNSPECIFIED],
+fn asked_by(interface: Option<&str>, group: IpAddr, wildcard: bool) -> Vec<IpAddr> {
+    match interface {
+        Some(text) => of_family(named(text), group),
+        None => ask_locals(
+            wz_runtime_posix::interfaces::walk_multicast_interface_addresses(|locals| {
+                locals.map(IpAddr::V4).collect::<Vec<_>>()
+            }),
+            group,
+            wildcard,
+        ),
     }
 }
 
-/// The IPv4 addresses `text` (`scouting/multicast/interface`) names, each comma-separated item
-/// an address or an interface's name, as zenoh reads the key
-/// (`zenoh/src/net/runtime/orchestrator.rs` @ `.filter_map(|name| match name.trim().parse::<IpAddr>() {`):
-/// a name stands for its interface's first IPv4 address. A name the host does not know names
-/// none, as zenoh's names none; so does an IPv6 address, which a survey's IPv4 ask sockets cannot
-/// leave by.
+/// The addresses of `addresses` of `group`'s family, in their order.
 #[cfg(feature = "scout-survey")]
-fn named_ipv4(text: &str) -> Vec<Ipv4Addr> {
-    text.split(',')
-        .map(str::trim)
-        .filter_map(|name| match name.parse::<IpAddr>() {
-            Ok(IpAddr::V4(address)) => Some(address),
-            Ok(IpAddr::V6(_)) => None,
-            Err(_) => first_ipv4_of(name),
-        })
+fn of_family(addresses: Vec<IpAddr>, group: IpAddr) -> Vec<IpAddr> {
+    addresses
+        .into_iter()
+        .filter(|address| address.is_ipv4() == group.is_ipv4())
         .collect()
 }
 
-/// The first IPv4 address of the interface named `name`, read from the host's list now.
-#[cfg(all(feature = "scout-survey", unix))]
-fn first_ipv4_of(name: &str) -> Option<Ipv4Addr> {
-    let mut out = [IpAddr::V4(Ipv4Addr::UNSPECIFIED)];
-    let kept = wz_runtime_posix::interfaces::unicast_addresses_of_interface(
-        name,
-        &IpAddr::is_ipv4,
-        &mut out,
-    )
-    .ok()?;
-    match out.get(..kept.len)?.first()? {
-        IpAddr::V4(address) => Some(*address),
-        IpAddr::V6(_) => None,
+/// The addresses a survey of `group` asks by from the interfaces `walked` found, those of the
+/// group's family; where there are none, the family's wildcard, whose egress the system picks,
+/// when the walk could not be made at all or `wildcard` (the session's `scout-wildcard-ask`
+/// policy), as zenoh's scout asks on `[::]`
+/// (`zenoh/src/net/runtime/orchestrator.rs` @ `vec![Ipv6Addr::UNSPECIFIED.into()]`), whose
+/// dual-stack socket reaches an IPv4 group by the system's interface too; else none, as zenoh-pico's
+/// scout finds nobody with no interface.
+#[cfg(feature = "scout-survey")]
+fn ask_locals(walked: Option<Vec<IpAddr>>, group: IpAddr, wildcard: bool) -> Vec<IpAddr> {
+    let walk_failed = walked.is_none();
+    let locals = of_family(walked.unwrap_or_default(), group);
+    if locals.is_empty() && (walk_failed || wildcard) {
+        vec![unspecified_like(group)]
+    } else {
+        locals
     }
 }
 
-/// Windows reads no interface's addresses by its name here: a name names none, and its address
-/// names it.
-#[cfg(all(feature = "scout-survey", windows))]
-fn first_ipv4_of(_name: &str) -> Option<Ipv4Addr> {
-    None
+/// The addresses `text` (`scouting/multicast/interface`) names, each comma-separated item an
+/// address of either family or an interface's name, as zenoh reads the key
+/// (`zenoh/src/net/runtime/orchestrator.rs` @ `.filter_map(|name| match name.trim().parse::<IpAddr>() {`):
+/// a name stands for its interface's first IPv4 address
+/// ([`wz_runtime_posix::interfaces::interface_ipv4_of_name`]), and one the host does not know
+/// names none, with a warning, as zenoh's names none.
+#[cfg(feature = "scout-survey")]
+fn named(text: &str) -> Vec<IpAddr> {
+    text.split(',')
+        .map(str::trim)
+        .filter_map(|name| match name.parse::<IpAddr>() {
+            Ok(address) => Some(address),
+            Err(_) => {
+                let found = wz_runtime_posix::interfaces::interface_ipv4_of_name(name);
+                if found.is_none() {
+                    wz_session_core::diag_warn!("scout: no interface {name} to ask by");
+                }
+                found.map(IpAddr::V4)
+            }
+        })
+        .collect()
 }
 
 /// Whether `socket` took the hop limit and the loopback `sockets` states.
