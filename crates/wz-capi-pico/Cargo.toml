@@ -1928,3 +1928,7 @@ wz-runtime-tokio-test-support = { path = "../wz-runtime-tokio-test-support", def
 # behind `fixtures`): the oracle the segment sender's door tests hold every piece to, which lays
 # each field by hand and computes the CRC from the model's parameters, not from a parsed profile.
 wz-app-frame = { path = "../wz-app-frame", features = ["fixtures"] }
+# The reference zenoh-pico build tree and Mbed TLS prefix the option-layout test compiles its probe
+# against (`tests/pico_abi_option_layout.rs`), through their one resolver, which grades each root's
+# provenance.
+wz-codegen-build = { path = "../wz-codegen-build" }

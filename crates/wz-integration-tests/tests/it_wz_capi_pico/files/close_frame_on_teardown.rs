@@ -240,68 +240,50 @@ fn require_delivery(reader: &mut std::fs::File, leg: &str) {
 }
 
 /// Leg 3's client: the exported C ABI opens through the relay, publishes, and
-/// closes — the same publish-then-close program `teardown_drain.rs` gates.
+/// closes — the same publish-then-close program `teardown_drain.rs` gates —
+/// through the C library a C program links (`crate::drop_in`).
 ///
 /// Driven on its own thread so a wedged `z_open` / `z_close` surfaces as this
 /// function's timeout with a named cause, rather than hanging the whole lane.
 fn capi_put_then_close(relay_port: u16) {
-    use wz_capi_pico::{
-        z_bytes_copy_from_buf, z_close, z_config_default, z_config_loan_mut, z_config_move, z_open,
-        z_owned_config_t, z_owned_session_t, z_put, z_session_drop, z_session_loan,
-        z_session_loan_mut, z_session_move, z_view_keyexpr_from_str, z_view_keyexpr_loan,
-        z_view_keyexpr_t, zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_OK,
-    };
+    use crate::drop_in::{PicoLib, Slot, Z_CONFIG_CONNECT_KEY, Z_OK};
 
     let connect = std::ffi::CString::new(format!("tcp/127.0.0.1:{relay_port}")).unwrap();
     let (tx, rx) = mpsc::channel::<()>();
-    std::thread::spawn(move || unsafe {
-        let mut session: z_owned_session_t = std::mem::zeroed();
-        let mut opened = false;
-        for _ in 0..250 {
-            let mut cfg: z_owned_config_t = std::mem::zeroed();
-            assert_eq!(z_config_default(&mut cfg), Z_OK);
+    std::thread::spawn(move || {
+        let pico = PicoLib::open();
+        // SAFETY: each export is called as the C API states; the session is let go of once.
+        unsafe {
+            let mut session = None;
+            for _ in 0..250 {
+                session = pico.open_session(Z_CONFIG_CONNECT_KEY, &connect);
+                if session.is_some() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let mut session =
+                session.expect("wz-capi-pico z_open never succeeded through the relay");
+
+            let payload = b"measuring-capi-teardown";
+            let ke = pico.keyexpr(c"demo/closeframe");
+            let mut bytes = Slot::zeroed();
             assert_eq!(
-                zp_config_insert(
-                    z_config_loan_mut(&mut cfg),
-                    Z_CONFIG_CONNECT_KEY,
-                    connect.as_ptr()
+                (pico.z_bytes_copy_from_buf)(bytes.ptr(), payload.as_ptr(), payload.len()),
+                Z_OK
+            );
+            assert_eq!(
+                (pico.z_put)(
+                    (pico.z_session_loan)(session.as_const()),
+                    (pico.z_view_keyexpr_loan)(ke.as_const()),
+                    (pico.z_bytes_move)(bytes.ptr()),
+                    std::ptr::null(),
                 ),
                 Z_OK
             );
-            if z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()) == Z_OK {
-                opened = true;
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
+
+            pico.close(&mut session);
         }
-        assert!(
-            opened,
-            "wz-capi-pico z_open never succeeded through the relay"
-        );
-
-        let payload = b"measuring-capi-teardown";
-        let mut ke: z_view_keyexpr_t = std::mem::zeroed();
-        assert_eq!(
-            z_view_keyexpr_from_str(&mut ke, c"demo/closeframe".as_ptr()),
-            Z_OK
-        );
-        let mut bytes = std::mem::zeroed();
-        assert_eq!(
-            z_bytes_copy_from_buf(&mut bytes, payload.as_ptr(), payload.len()),
-            Z_OK
-        );
-        assert_eq!(
-            z_put(
-                z_session_loan(&session),
-                z_view_keyexpr_loan(&ke),
-                wz_capi_pico::z_bytes_move(&mut bytes),
-                std::ptr::null(),
-            ),
-            Z_OK
-        );
-
-        z_close(z_session_loan_mut(&mut session), std::ptr::null());
-        z_session_drop(z_session_move(&mut session));
         let _ = tx.send(());
     });
     rx.recv_timeout(LEG_TIMEOUT + Duration::from_secs(10))

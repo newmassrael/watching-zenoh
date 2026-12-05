@@ -66,6 +66,7 @@ pub mod common {
     /// one vocabulary.
     use crate::bounded::{BoundedOutput, BoundedStatus};
     use crate::wire_tap::{Recording, Side};
+    use wz_codegen_build::assert_zenoh_pico_oracle_fresh;
 
     fn port_lock() -> &'static Mutex<()> {
         static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -899,26 +900,17 @@ pub mod common {
     /// witnesses the real deployment: a C program picks ONE `libzenohpico`-
     /// shaped library at link time.
     ///
-    /// The ENGINE the artifact runs its sessions on is a second axis of the same ABI
-    /// (`docs/capi-pico-on-coop-engine.md`): unset or `tokio`, `WZ_PICO_ENGINE` names the tokio
-    /// engine's library, and `coop` the cooperative engine's, a build of its own in
-    /// [`PICO_COOP_TARGET_DIR`] because each build is `libwz_capi_pico.so` and a shared
-    /// directory would hold whichever ran last. The programs and the header arm are the same;
-    /// only the library they link differs, which is what makes one file the witness of both.
-    /// Both are the C library's crate, `wz-capi-pico-lib` (the ABI crate is an rlib); where each
-    /// lands is [`pico_cdylib_candidates`].
+    /// The library is the C library's crate, `wz-capi-pico-lib` (the ABI crate is an rlib), built
+    /// over the cooperative engine into [`PICO_COOP_TARGET_DIR`], a directory of its own because
+    /// each build is `libwz_capi_pico.so` and a shared directory would hold whichever ran last;
+    /// where it lands is [`pico_cdylib_candidates`].
     pub fn wz_capi_pico_cdylib() -> PathBuf {
-        let coop = pico_engine_is_coop();
-        let target = artifact("crates").join(if coop { PICO_COOP_TARGET_DIR } else { "target" });
-        let features = if coop {
-            "$(python3 ../scripts/lib/wz_config.py --build-cargo-args coop)"
-        } else {
-            "$(python3 ../scripts/lib/wz_config.py --build-cargo-args tokio transport-link-tls)"
-        };
-        find_pico_cdylib(&target, coop, || {
+        let target = artifact("crates").join(PICO_COOP_TARGET_DIR);
+        let features = "$(python3 ../scripts/lib/wz_config.py --build-cargo-args coop)";
+        find_pico_cdylib(&target, || {
             format!(
                 "from crates/, run `{}`",
-                pico_cdylib_build_words(features, &target, coop)
+                pico_cdylib_build_words(features, &target)
             )
         })
     }
@@ -959,48 +951,32 @@ pub mod common {
     /// form and so does not unwind, which no other profile builds (`crates/wz-capi-pico-lib`).
     pub const PICO_NOSTD_PROFILE: &str = "capi-nostd";
 
-    /// Where a build of the pico C library into the target directory `target` puts it: the
-    /// cooperative engine's (`coop`), built by [`PICO_NOSTD_PROFILE`] for [`HOST_TARGET`], in
-    /// that one directory; the tokio engine's, built without `--target`, in either profile's.
-    pub fn pico_cdylib_candidates(target: &Path, coop: bool) -> Vec<PathBuf> {
-        if coop {
-            vec![target
-                .join(HOST_TARGET)
-                .join(PICO_NOSTD_PROFILE)
-                .join("libwz_capi_pico.so")]
-        } else {
-            vec![
-                target.join("debug/libwz_capi_pico.so"),
-                target.join("release/libwz_capi_pico.so"),
-            ]
-        }
+    /// Where a build of the pico C library into the target directory `target` puts it: built by
+    /// [`PICO_NOSTD_PROFILE`] for [`HOST_TARGET`], in that one directory.
+    pub fn pico_cdylib_candidates(target: &Path) -> Vec<PathBuf> {
+        vec![target
+            .join(HOST_TARGET)
+            .join(PICO_NOSTD_PROFILE)
+            .join("libwz_capi_pico.so")]
     }
 
     /// The cargo command, run from `crates/`, that builds the pico C library with the cargo
     /// feature words `features` into `target`, where [`pico_cdylib_candidates`] looks for it.
-    pub fn pico_cdylib_build_words(features: &str, target: &Path, coop: bool) -> String {
-        let form = if coop {
-            format!(
-                " --profile {PICO_NOSTD_PROFILE} --config .cargo/capi-nostd.toml \
-                 --target {HOST_TARGET}"
-            )
-        } else {
-            String::new()
-        };
+    pub fn pico_cdylib_build_words(features: &str, target: &Path) -> String {
         format!(
-            "cargo build -p wz-capi-pico-lib {features}{form} --target-dir {}",
+            "cargo build -p wz-capi-pico-lib {features} --profile {PICO_NOSTD_PROFILE} \
+             --config .cargo/capi-nostd.toml --target {HOST_TARGET} --target-dir {}",
             target.display()
         )
     }
 
     /// The first of [`pico_cdylib_candidates`] on disk, held not to be older than the ABI
-    /// crate's sources and to be the library of the engine `coop` asks for, as its facts note
-    /// names it; with none there, or one of another engine, a panic naming it and `how` to build
-    /// the one asked for. A plain build of the C library's crate is the cooperative engine's and
-    /// lands where the tokio engine's is read, so the file name does not say which it is.
-    fn find_pico_cdylib(target: &Path, coop: bool, how: impl FnOnce() -> String) -> PathBuf {
+    /// crate's sources and to be the cooperative engine's library, as its facts note names it;
+    /// with none there, or one its note does not name so, a panic naming it and `how` to build
+    /// it.
+    fn find_pico_cdylib(target: &Path, how: impl FnOnce() -> String) -> PathBuf {
         let crates_dir = project_root().join("crates");
-        let candidates = pico_cdylib_candidates(target, coop);
+        let candidates = pico_cdylib_candidates(target);
         let Some(found) = candidates.iter().find(|c| c.is_file()) else {
             panic!("libwz_capi_pico.so is not in {candidates:?}; {}", how());
         };
@@ -1017,33 +993,23 @@ pub mod common {
                 how()
             ),
         };
-        if let Some(refused) = pico_engine_refusal(coop, built.as_deref()) {
+        if let Some(refused) = pico_engine_refusal(built.as_deref()) {
             panic!("{}: {refused}; {}", found.display(), how());
         }
         found.clone()
     }
 
-    /// The engine `WZ_PICO_ENGINE` asks for (the cooperative one when `coop`), in the word a
-    /// library's facts note names it by.
-    fn pico_engine_word(coop: bool) -> &'static str {
-        if coop {
-            wz_abi_stamp::ENGINE_COOP
-        } else {
-            wz_abi_stamp::ENGINE_TOKIO
-        }
-    }
-
     /// Why a pico C library whose facts note lists `built` as its engine (`None` for a library
-    /// with no such list) is not the library of the engine `coop` asks for; `None` when it is.
-    pub(crate) fn pico_engine_refusal(coop: bool, built: Option<&[&str]>) -> Option<String> {
-        let asked = pico_engine_word(coop);
+    /// with no such list) is not the cooperative engine's library; `None` when it is. A library
+    /// built before the cooperative engine was the only one names another engine.
+    pub(crate) fn pico_engine_refusal(built: Option<&[&str]>) -> Option<String> {
+        let asked = wz_abi_stamp::ENGINE_COOP;
         match built {
             Some([engine]) if *engine == asked => None,
             Some([engine]) => Some(format!(
-                "it is the {engine} engine's library, and `WZ_PICO_ENGINE` asks for the {asked} \
-                 engine's (unset or `tokio` the tokio engine's, `coop` the cooperative engine's): \
-                 a program linked to it would be judged against a library it was not built for. \
-                 Rebuild it"
+                "it is the {engine} engine's library, where the library runs its sessions on the \
+                 {asked} engine: a program linked to it would be judged against a library it was \
+                 not built for. Rebuild it"
             )),
             Some(listed) => Some(format!(
                 "its facts note lists {listed:?} as its engine, where a library has one. Rebuild it"
@@ -1056,19 +1022,9 @@ pub mod common {
         }
     }
 
-    /// The target directory, under `crates/`, the cooperative engine's C library lands in.
+    /// The target directory, under `crates/`, the pico C library lands in.
     /// A tree path: read it through [`artifact`], which moves it under the artifact root.
     pub const PICO_COOP_TARGET_DIR: &str = "target/wz-capi-pico-coop";
-
-    /// Whether `WZ_PICO_ENGINE` names the cooperative engine. Unset or `tokio` is the tokio
-    /// engine; any other value is a refusal, not a guess.
-    pub fn pico_engine_is_coop() -> bool {
-        match std::env::var("WZ_PICO_ENGINE").as_deref() {
-            Ok("coop") => true,
-            Ok("tokio") | Err(_) => false,
-            Ok(other) => panic!("WZ_PICO_ENGINE is `tokio` or `coop`, not `{other}`"),
-        }
-    }
 
     /// One of the zenoh-pico header arms `scripts/build-zenoh-pico-cli.sh`
     /// configures, and the wz build a program compiled against it links. The pair
@@ -1128,25 +1084,18 @@ pub mod common {
             }
         }
 
-        /// The target directory, under `crates/`, wz's build of this arm lands in: the tokio
-        /// engine's, or with `WZ_PICO_ENGINE=coop` the cooperative engine's, a directory of its
-        /// own because each build is `libwz_capi_pico.so`. A tree path, read through [`artifact`].
-        pub fn wz_target_dir(self) -> String {
-            let tokio = match self {
-                Self::MultiThreaded => "target",
-                Self::SingleThreaded => "target/wz-capi-pico-st",
-                Self::UpstreamDefault => "target/wz-capi-pico-default",
-                Self::Local => "target/wz-capi-pico-local",
-                Self::McastDeclarations => "target/wz-capi-pico-mcdecl",
-                Self::RawEth => "target/wz-capi-pico-reth",
-                Self::Integration => "target/wz-capi-pico-integration",
-            };
-            if !pico_engine_is_coop() {
-                return tokio.to_owned();
-            }
+        /// The target directory, under `crates/`, wz's build of this arm lands in, a directory
+        /// of its own because each build is `libwz_capi_pico.so`. A tree path, read through
+        /// [`artifact`].
+        pub fn wz_target_dir(self) -> &'static str {
             match self {
-                Self::MultiThreaded => PICO_COOP_TARGET_DIR.to_owned(),
-                _ => format!("{tokio}-coop"),
+                Self::MultiThreaded => PICO_COOP_TARGET_DIR,
+                Self::SingleThreaded => "target/wz-capi-pico-st-coop",
+                Self::UpstreamDefault => "target/wz-capi-pico-default-coop",
+                Self::Local => "target/wz-capi-pico-local-coop",
+                Self::McastDeclarations => "target/wz-capi-pico-mcdecl-coop",
+                Self::RawEth => "target/wz-capi-pico-reth-coop",
+                Self::Integration => "target/wz-capi-pico-integration-coop",
             }
         }
 
@@ -1190,15 +1139,13 @@ pub mod common {
             if self == Self::MultiThreaded {
                 return wz_capi_pico_cdylib();
             }
-            let coop = pico_engine_is_coop();
             let target = artifact("crates").join(self.wz_target_dir());
-            find_pico_cdylib(&target, coop, || {
+            find_pico_cdylib(&target, || {
                 format!(
                     "this is wz's {self:?} build: from crates/, run `{}`, each feature of \
-                     `python3 ../scripts/lib/wz_config.py --features pico --engine {} {}` \
+                     `python3 ../scripts/lib/wz_config.py --features pico --engine coop {}` \
                      named through the C library's dependency on the ABI crate (`abi/<feature>`)",
-                    pico_cdylib_build_words("<those features>", &target, coop),
-                    pico_engine_word(coop),
+                    pico_cdylib_build_words("<those features>", &target),
                     zenoh_pico_generated_include_dir(self.cmake_suffix())
                         .join("zenoh-pico/config.h")
                         .display(),
@@ -1712,43 +1659,10 @@ pub mod common {
     /// pico CMake configure fails there regardless) would fail much later with a
     /// confusing message. Naming the provisioned prefix makes the dependency the
     /// same fact on every machine.
-    /// The Mbed TLS prefix `scripts/install-mbedtls.sh` provisions, graded
-    /// against the version that script pins.
-    ///
-    /// R2326 — the pin is PARSED OUT OF THE INSTALLER, never copied here. It is
-    /// the same rule `scripts/lib/oracle_pin_gate.py` states for the zenohd
-    /// version: a constant duplicated into the consumer is one fact in two
-    /// places with nothing measuring the gap, and the direction that rots is
-    /// always the copy. When the installer cannot be read the wanted token is
-    /// `None`, which is `Unverifiable` and warns rather than inventing one.
+    /// The Mbed TLS prefix `scripts/install-mbedtls.sh` provisions, graded against the version
+    /// that script pins (`wz_codegen_build::mbedtls_prefix`, the one resolver of the root).
     pub fn mbedtls_prefix() -> PathBuf {
-        let prefix = std::env::var("WZ_MBEDTLS_PREFIX")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| artifact("target/mbedtls"));
-        assert_oracle_provenance(
-            &prefix,
-            mbedtls_pinned_token().as_deref(),
-            "bash scripts/install-mbedtls.sh",
-        );
-        prefix
-    }
-
-    /// `mbedtls-<version>` for the version `scripts/install-mbedtls.sh` pins,
-    /// matching the token that script stamps. `None` when the installer cannot
-    /// be read or carries no such default.
-    fn mbedtls_pinned_token() -> Option<String> {
-        let script =
-            std::fs::read_to_string(project_root().join("scripts/install-mbedtls.sh")).ok()?;
-        // `MBEDTLS_VERSION="${MBEDTLS_VERSION:-3.6.4}"`. Anchored on the
-        // assignment's default so a mention of the variable in a comment
-        // cannot answer for the pin.
-        let needle = "MBEDTLS_VERSION=\"${MBEDTLS_VERSION:-";
-        let version = script
-            .lines()
-            .filter_map(|l| l.trim().strip_prefix(needle))
-            .find_map(|rest| rest.split_once("}\"").map(|(v, _)| v))
-            .filter(|v| !v.is_empty())?;
-        Some(format!("mbedtls-{version}"))
+        wz_codegen_build::mbedtls_prefix()
     }
 
     pub fn mbedtls_include_dir() -> PathBuf {
@@ -2097,130 +2011,10 @@ pub mod common {
         dir
     }
 
-    /// The `target/zenoh-pico-build` root `scripts/build-zenoh-pico-cli.sh`
-    /// configures — the CMake build tree, as distinct from the
-    /// `target/zenoh-pico-cli` install tree.
-    ///
-    /// Every consumer of anything under it comes through here so the provenance
-    /// question is asked once per root rather than once per caller who
-    /// remembered. Its generated `zenohpico/include/config.h` is the reason the
-    /// distinction matters: that header is what the pico ABI layout probe reads,
-    /// and it is written by CMake's CONFIGURE step from the submodule's
-    /// `CMakeLists.txt`, so it goes stale with the submodule exactly as the
-    /// binaries do.
+    /// The `target/zenoh-pico-build` root `scripts/build-zenoh-pico-cli.sh` configures, graded
+    /// fresh (`wz_codegen_build::zenoh_pico_build_root`, the one resolver of the root).
     pub fn zenoh_pico_build_root() -> PathBuf {
-        let root = artifact("target/zenoh-pico-build");
-        assert_zenoh_pico_oracle_fresh(&root);
-        root
-    }
-
-    /// R2326 (unregistered open-debt item 10) — refuse a FOREIGN ORACLE that
-    /// was provisioned from a different source state than the one this tree
-    /// carries.
-    ///
-    /// EXISTENCE WAS THE ONLY QUESTION ASKED until this round, and it is the
-    /// wrong one. Every foreign-oracle root under `target/` is untracked build
-    /// output, so it survives a submodule pin bump, a branch switch and a
-    /// rebase without changing, and nothing about a stale one looks stale: the
-    /// pico CLI answers the same handshake and prints the same lines whichever
-    /// revision built it. The failure mode is the worst kind — a wire-parity
-    /// verdict rendered against an implementation the tree no longer claims to
-    /// target, read as "wz got it wrong". R2240 measured exactly that for the
-    /// SHM zenohd oracle: the lane was GREEN against a v1.5.0 binary and goes
-    /// RED the moment the oracle is built at the pin.
-    ///
-    /// MTIME IS NOT THE QUESTION EITHER, which is why this compares STRINGS
-    /// with no clock involved. mtime says when a file was written, never what
-    /// from — move a pin backwards and a binary built yesterday is "newer" than
-    /// a pin committed last week. `bx` rsyncs this tree to build hosts without
-    /// `-t`, so mtimes there are transfer times and the defeat is the normal
-    /// case here rather than the exotic one.
-    ///
-    /// The three non-matching verdicts are NOT one verdict:
-    ///
-    /// * `Stale` is refused unconditionally. The root states which source
-    ///   state produced it and it is not this one; there is nothing to weigh.
-    /// * `Unstamped` is refused only where the oracle is declared REQUIRED
-    ///   (`WZ_PICO_REQUIRE` — hosted CI sets it, and every hosted job that
-    ///   consumes the pico oracle runs `build-zenoh-pico-cli.sh` in the same
-    ///   job with no cache in between, so a stamp is always there). Elsewhere
-    ///   it warns. On the day this lands every root in every existing tree is
-    ///   unstamped, and turning that into a hard failure would red every pico
-    ///   lane on every machine at once for a question the tree cannot yet
-    ///   answer. The arming is what keeps that from becoming an escape hatch.
-    /// * `Unverifiable` — no readable checkout, no git — warns for the reason
-    ///   `wz_codegen_build::StampVerdict` gives: a verdict that cannot be
-    ///   computed must not be invented in either direction.
-    fn assert_oracle_provenance(root: &Path, want: Option<&str>, repair: &str) {
-        use wz_codegen_build::StampVerdict;
-
-        let required = std::env::var("WZ_PICO_REQUIRE").is_ok_and(|v| !v.is_empty());
-        match wz_codegen_build::oracle_stamp_verdict(root, want) {
-            StampVerdict::Match => {}
-            StampVerdict::Stale { have, want } => panic!(
-                "foreign oracle at {} is STALE.\n\
-                 \x20 provisioned from: {have}\n\
-                 \x20 this tree carries: {want}\n\
-                 A fixture that uses it would render a wire-parity verdict against an \
-                 implementation this tree no longer carries, which reads as \"wz got it \
-                 wrong\" and sends the diagnosis somewhere else entirely (R2240 paid \
-                 exactly that for the SHM zenohd oracle).\n\
-                 Fix: {repair}",
-                root.display(),
-            ),
-            StampVerdict::Unstamped { want } => {
-                assert!(
-                    !required,
-                    "foreign oracle at {} carries NO provenance stamp, so which source \
-                     state produced it is unknown; this tree carries {want}. \
-                     WZ_PICO_REQUIRE is set, which forbids proceeding on an oracle whose \
-                     origin is not established.\nFix: {repair}",
-                    root.display(),
-                );
-                eprintln!(
-                    "oracle provenance: {} carries no stamp (predates the R2326 gate); \
-                     proceeding unverified. Run `{repair}` to establish it, or set \
-                     WZ_PICO_REQUIRE=1 to make this a failure.",
-                    root.display(),
-                );
-            }
-            StampVerdict::Unverifiable => eprintln!(
-                "oracle provenance: cannot establish what {} should have been built from \
-                 (no readable checkout, or no git); check SKIPPED.",
-                root.display(),
-            ),
-        }
-    }
-
-    /// The `vendor/zenoh-pico` source state every pico oracle root must have
-    /// been provisioned from, or `None` when git cannot answer.
-    ///
-    /// One function so the wanted token is computed the same way for the CLI
-    /// root and the build root — they are provisioned by one script run from
-    /// one checkout, and asking twice in two ways is how the two answers start
-    /// disagreeing.
-    ///
-    /// The RECIPE is part of the answer, not decoration:
-    /// `scripts/build-zenoh-pico-cli.sh` patches four vendored examples in
-    /// place and reverts them on exit, so the committed checkout alone does not
-    /// determine what the binaries embody — the script's own text does the
-    /// rest. `wz_codegen_build::vendored_recipe_token` carries the reasoning
-    /// and the measurement that forced it.
-    fn zenoh_pico_source_token() -> Option<String> {
-        let root = project_root();
-        wz_codegen_build::vendored_recipe_token(
-            &root.join("vendor/zenoh-pico"),
-            &[root.join("scripts/build-zenoh-pico-cli.sh")],
-        )
-    }
-
-    /// Grade one `target/zenoh-pico-*` root against the vendored submodule.
-    fn assert_zenoh_pico_oracle_fresh(root: &Path) {
-        assert_oracle_provenance(
-            root,
-            zenoh_pico_source_token().as_deref(),
-            "bash scripts/build-zenoh-pico-cli.sh",
-        );
+        wz_codegen_build::zenoh_pico_build_root()
     }
 
     /// Locate a zenoh-pico CLI binary under `target/zenoh-pico-cli/`.
@@ -2229,7 +2023,7 @@ pub mod common {
     /// panics with the install hint if the binary is missing.
     ///
     /// R2326 — and refuses one built from a different `vendor/zenoh-pico`
-    /// state; see `assert_oracle_provenance` for why existence was the wrong
+    /// state; see `wz_codegen_build::assert_oracle_provenance` for why existence was the wrong
     /// question. A code span rather than an intra-doc link deliberately: that
     /// function is private, and a public item linking a private one resolves
     /// only under `--document-private-items` and reds `-D warnings` otherwise.
@@ -8467,74 +8261,47 @@ mod tests {
     fn the_cooperative_pico_library_is_read_from_the_host_target_nostd_profile() {
         use super::common::{pico_cdylib_candidates, HOST_TARGET};
         assert_eq!(
-            pico_cdylib_candidates(Path::new("/t"), true),
+            pico_cdylib_candidates(Path::new("/t")),
             vec![PathBuf::from(format!(
                 "/t/{HOST_TARGET}/capi-nostd/libwz_capi_pico.so"
             ))]
         );
     }
 
-    /// A pico C library is taken only when its facts note names the engine the run asks for: one
-    /// of the other engine, one that names none and one that names two are each refused, the
-    /// refusal naming the engine the library is. Turned red by a lookup that takes whatever library
-    /// lies under the file name both engines' builds share.
+    /// A pico C library is taken only when its facts note names the cooperative engine: one of
+    /// another engine, one that names none and one that names two are each refused, the refusal
+    /// naming the engine the library is. Turned red by a lookup that takes whatever library lies
+    /// under the file name every build shares.
     #[test]
-    fn a_pico_library_of_the_other_engine_is_refused() {
+    fn a_pico_library_of_another_engine_is_refused() {
         use super::common::pico_engine_refusal;
         let (tokio, coop): (&[&str], &[&str]) = (&["tokio"], &["coop"]);
-        assert_eq!(
-            pico_engine_refusal(false, Some(tokio)),
-            None,
-            "CONTROL: tokio"
-        );
-        assert_eq!(pico_engine_refusal(true, Some(coop)), None, "CONTROL: coop");
-        let other = pico_engine_refusal(false, Some(coop)).expect("the other engine is refused");
-        assert!(other.contains("the coop engine's library"), "{other}");
-        let other = pico_engine_refusal(true, Some(tokio)).expect("the other engine is refused");
+        assert_eq!(pico_engine_refusal(Some(coop)), None, "CONTROL: coop");
+        let other = pico_engine_refusal(Some(tokio)).expect("another engine is refused");
         assert!(other.contains("the tokio engine's library"), "{other}");
         let (none, both): (&[&str], &[&str]) = (&[], &["coop", "tokio"]);
         assert!(
-            pico_engine_refusal(false, None).is_some(),
+            pico_engine_refusal(None).is_some(),
             "a library naming no engine"
         );
         assert!(
-            pico_engine_refusal(true, Some(none)).is_some(),
+            pico_engine_refusal(Some(none)).is_some(),
             "an empty engine list"
         );
-        assert!(
-            pico_engine_refusal(true, Some(both)).is_some(),
-            "two engines"
-        );
-    }
-
-    /// The tokio engine's library is built without `--target`, by either profile.
-    #[test]
-    fn the_tokio_pico_library_is_read_from_either_profile_without_a_target() {
-        assert_eq!(
-            super::common::pico_cdylib_candidates(Path::new("/t"), false),
-            vec![
-                PathBuf::from("/t/debug/libwz_capi_pico.so"),
-                PathBuf::from("/t/release/libwz_capi_pico.so"),
-            ]
-        );
+        assert!(pico_engine_refusal(Some(both)).is_some(), "two engines");
     }
 
     /// The command a missing library names builds the C library's crate into the directory the
-    /// lookup reads: for the cooperative engine with the profile, its configuration and the host
-    /// target that put it there.
+    /// lookup reads, with the profile, its configuration and the host target that put it there.
     #[test]
     fn the_pico_library_build_command_lands_where_the_lookup_reads() {
         use super::common::{pico_cdylib_build_words, HOST_TARGET};
         assert_eq!(
-            pico_cdylib_build_words("--features abi/os-host", Path::new("/t"), true),
+            pico_cdylib_build_words("--features abi/os-host", Path::new("/t")),
             format!(
                 "cargo build -p wz-capi-pico-lib --features abi/os-host --profile capi-nostd \
                  --config .cargo/capi-nostd.toml --target {HOST_TARGET} --target-dir /t"
             )
-        );
-        assert_eq!(
-            pico_cdylib_build_words("--features abi/engine-tokio", Path::new("/t"), false),
-            "cargo build -p wz-capi-pico-lib --features abi/engine-tokio --target-dir /t"
         );
     }
 

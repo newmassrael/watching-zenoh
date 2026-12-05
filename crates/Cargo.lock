@@ -4029,6 +4029,7 @@ dependencies = [
  "wz-capi-core",
  "wz-capi-port",
  "wz-codecs",
+ "wz-codegen-build",
  "wz-conformance-build",
  "wz-ext-pubsub",
  "wz-host-sync",
