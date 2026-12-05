@@ -27,6 +27,8 @@
     plan_for_paths(root, rev, paths, source=None, *, env_reader=None, tables=None) -> (list[str], int)
         `select` from `rev` to `rev` with `paths` alone changed (to their content at `source`,
         or each with a line added), with no commit a ref names; and the number of units.
+    plan_for_diff(root, rev, start, end, *, env_reader=None, tables=None) -> (list[str], int)
+        the same with the change from `start` to `end` applied to `rev`'s tree.
     parse_shell(text) -> ShellDefs
         a shell text's top-level function definitions and the code outside them, each without
         comments; ShellParseError where the text cannot be split (see "The dispatch script").
@@ -42,6 +44,9 @@
     python3 scripts/lib/lane_digest.py --plan-for-paths PATH... [--rev R] [--from F]
                                        the units a change to those paths alone moves, one a
                                        line, and how many of how many on stderr (`plan_for_paths`)
+    python3 scripts/lib/lane_digest.py --plan-for-diff A..B [--rev R]
+                                       the same for the change from A to B applied to R
+                                       (`plan_for_diff`)
     python3 scripts/lib/lane_digest.py --check      every declared lane of HEAD has a digest, and
                                                     no presubmit lane is opaque
     python3 scripts/lib/lane_digest.py --selftest
@@ -2265,19 +2270,8 @@ def plan_for_paths(root: Path, rev: str, paths: list[str], source: str | None = 
     base = git(root, "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}").decode().strip()
     tree = GitTree(root, base)
     origin = GitTree(root, source) if source is not None else None
-    with tempfile.TemporaryDirectory(prefix="wz-plan-for-paths-") as tmp:
-        env = dict(clean_env(), GIT_INDEX_FILE=str(Path(tmp) / "index"),
-                   GIT_AUTHOR_NAME="lane_digest", GIT_AUTHOR_EMAIL="lane_digest@invalid",
-                   GIT_COMMITTER_NAME="lane_digest", GIT_COMMITTER_EMAIL="lane_digest@invalid")
 
-        def run(*args: str, data: bytes | None = None) -> str:
-            done = subprocess.run(["git", "-C", str(root), *args], input=data, capture_output=True, env=env,
-                                  check=False)
-            if done.returncode != 0:
-                raise GitError(f"git {' '.join(args)} in {root}: {done.stderr.decode(errors='replace').strip()}")
-            return done.stdout.decode().strip()
-
-        run("read-tree", base)
+    def change(run: Callable[..., str]) -> None:
         for path in paths:
             now = tree.entries.get(path)
             if origin is not None:
@@ -2295,9 +2289,54 @@ def plan_for_paths(root: Path, rev: str, paths: list[str], source: str | None = 
                 content, mode = (tree.read(path) or b"") + b"\n", (now.mode if now is not None else "100644")
             oid = run("hash-object", "-w", "--stdin", data=content)
             run("update-index", "--add", "--cacheinfo", f"{mode},{oid},{path}")
-        changed = run("commit-tree", run("write-tree"), "-p", base, "-m", "lane_digest --plan-for-paths")
+
+    changed = _changed_commit(root, base, change)
     units = lanes(root, changed, tables=tables)
     return _moved(root, base, changed, units, env_reader), len(units)
+
+
+def plan_for_diff(root: Path, rev: str, start: str, end: str, *, env_reader: EnvReader | None = None,
+                  tables: dict | None = None) -> tuple[list[str], int]:
+    """Sel between the tree of `rev` and that tree with the change from `start` to `end` applied
+    to it, as `git apply` applies it: what that change would move landed on `rev`. DigestError
+    when the change is empty or does not apply there. (the unit ids it selects, the number of
+    units of the changed tree)."""
+    base = git(root, "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}").decode().strip()
+    patch = git(root, "diff", "--binary", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/",
+                start, end)
+    if not patch:
+        raise DigestError(f"no change from {start} to {end}")
+
+    def change(run: Callable[..., str]) -> None:
+        try:
+            run("apply", "--cached", "--whitespace=nowarn", "-", data=patch)
+        except GitError as err:
+            raise DigestError(f"the change from {start} to {end} does not apply to {rev}: {err}") from err
+
+    changed = _changed_commit(root, base, change)
+    units = lanes(root, changed, tables=tables)
+    return _moved(root, base, changed, units, env_reader), len(units)
+
+
+def _changed_commit(root: Path, base: str, change: Callable[[Callable[..., str]], None]) -> str:
+    """A commit, which no ref names, of the tree of `base` as `change` edits it: `change` is
+    handed a git runner over an index of its own, so neither the checkout's index nor a branch
+    moves."""
+    with tempfile.TemporaryDirectory(prefix="wz-plan-for-paths-") as tmp:
+        env = dict(clean_env(), GIT_INDEX_FILE=str(Path(tmp) / "index"),
+                   GIT_AUTHOR_NAME="lane_digest", GIT_AUTHOR_EMAIL="lane_digest@invalid",
+                   GIT_COMMITTER_NAME="lane_digest", GIT_COMMITTER_EMAIL="lane_digest@invalid")
+
+        def run(*args: str, data: bytes | None = None) -> str:
+            done = subprocess.run(["git", "-C", str(root), *args], input=data, capture_output=True, env=env,
+                                  check=False)
+            if done.returncode != 0:
+                raise GitError(f"git {' '.join(args)} in {root}: {done.stderr.decode(errors='replace').strip()}")
+            return done.stdout.decode().strip()
+
+        run("read-tree", base)
+        change(run)
+        return run("commit-tree", run("write-tree"), "-p", base, "-m", "lane_digest --plan-for-paths")
 
 
 # -- the selftest ---------------------------------------------------------------------------------
@@ -3039,6 +3078,20 @@ def selftest() -> int:
                "W" in given and "C" not in given, given)
         expect("a plan for paths moves no ref and no checkout",
                (git(fx3.root, "for-each-ref").decode(), git(fx3.root, "rev-parse", "HEAD").decode()) == where)
+        # Red if `plan_for_diff` applies the change to another tree than `rev`'s, or not at all:
+        # the change of revs3[1] (test code of a dependency) on revs3[0] moves what it moved there.
+        applied, total2 = plan_for_diff(fx3.root, revs3[0], revs3[0], revs3[1], env_reader=reader, tables=tables)
+        landed = select(fx3.root, revs3[0], revs3[1], env_reader=reader, tables=tables)
+        expect("a change applied to a tree moves what that change moves",
+               applied == landed and "W" in applied and "C" not in applied and total2 == total, (applied, landed, total2))
+        try:
+            plan_for_diff(fx3.root, revs3[0], revs3[0], revs3[0], env_reader=reader, tables=tables)
+        except DigestError:
+            cases += 1
+        else:
+            raise AssertionError("lane_digest selftest: an empty change was planned")
+        expect("a plan for a change moves no ref and no checkout",
+               (git(fx3.root, "for-each-ref").decode(), git(fx3.root, "rev-parse", "HEAD").decode()) == where)
     # Red if `tier_findings` lets an opaque lane gate a landing, or refuses an opaque postsubmit
     # lane or a presubmit lane whose inputs are declared.
     tiered = {lane: lane_decl.LaneDecl(lane, "layer_x", "D", "", (), (), (), "", tier)
@@ -3108,6 +3161,7 @@ def main() -> int:
     group.add_argument("--explain", metavar="ID")
     group.add_argument("--select", action="store_true")
     group.add_argument("--plan-for-paths", nargs="+", metavar="PATH")
+    group.add_argument("--plan-for-diff", metavar="A..B")
     args = ap.parse_args()
     if args.selftest:
         return selftest()
@@ -3132,6 +3186,15 @@ def main() -> int:
             for lane_id in moved:
                 print(lane_id)
             print(f"lane_digest: a change to {len(args.plan_for_paths)} path(s) moves {len(moved)} of {total} "
+                  f"unit(s)", file=sys.stderr)
+        elif args.plan_for_diff:
+            start, sep, end = args.plan_for_diff.partition("..")
+            if not sep or not start or not end:
+                ap.error("--plan-for-diff takes a range A..B")
+            moved, total = plan_for_diff(args.root, args.rev, start, end)
+            for lane_id in moved:
+                print(lane_id)
+            print(f"lane_digest: the change {args.plan_for_diff} on {args.rev} moves {len(moved)} of {total} "
                   f"unit(s)", file=sys.stderr)
         else:
             for lane_id in select(args.root, args.base, args.head):
