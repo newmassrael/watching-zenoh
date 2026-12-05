@@ -27,3 +27,22 @@ fn each_groups_count_is_kept_by_its_place() {
         "a freed count is taken again"
     );
 }
+
+/// A column of two words owes a place of its second word as it owes one of its first, and refuses
+/// the first place past both, with nothing changed. Turned red by a walk held to the first word (a
+/// leg of the second refused or read as owed nothing), or a place past the words taken.
+#[test]
+fn a_place_of_the_last_word_is_owed_and_the_first_past_it_is_refused() {
+    let mut owed = OwedLegs::<2, 1>::NONE;
+    assert_eq!(owed.owe(127, LegOwes::Final), Some(1));
+    assert!(owed.owes(127));
+    assert!(!owed.owes(126), "CONTROL: a place not asked");
+    assert!(!owed.is_empty());
+    assert_eq!(owed.owe(128, LegOwes::Final), None, "past the column");
+    assert!(!owed.owes(128));
+    assert_eq!(owed.take(127), 1);
+    assert!(
+        owed.is_empty(),
+        "nothing owed once the last word's leg is taken"
+    );
+}
