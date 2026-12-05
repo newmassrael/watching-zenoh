@@ -1342,7 +1342,8 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         complete: bool,
         local_matching: &dyn Fn(&Criterion) -> bool,
     ) {
-        let (peer, keys) = peer.into_parts();
+        let (peer, lent) = peer.into_lent();
+        let keys = lent.keys();
         // Consumed only by the `session-matching` re-evaluation below.
         let _ = &local_matching;
         #[cfg(feature = "alloc")]

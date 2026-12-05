@@ -60,9 +60,14 @@ impl<'a, K> SetLent<'a, K> {
         Self::new(keys, FaceLink::UNNAMED)
     }
 
+    /// The set's key handle, for an operation that reaches rows and reads no face.
+    pub(crate) const fn keys(self) -> &'a K {
+        self.keys
+    }
+
     /// The set's key handle and the link of its face, for an operation that reads both.
     pub(crate) const fn parts(self) -> (&'a K, FaceLink) {
-        (self.keys, self.face)
+        (self.keys(), self.face)
     }
 }
 
@@ -155,12 +160,7 @@ impl<'a, T: KeyedTable + ?Sized> TableViewMut<'a, T> {
         (&mut *self.table, self.lent.keys)
     }
 
-    /// [`Self::parts`] for the whole of the view's lend.
-    pub(crate) fn into_parts(self) -> (&'a mut T, &'a T::Keys) {
-        (self.table, self.lent.keys)
-    }
-
-    /// [`Self::into_parts`] with all its owner lends.
+    /// The table and all its owner lends, for the whole of the view's lend.
     pub(crate) fn into_lent(self) -> (&'a mut T, SetLent<'a, T::Keys>) {
         (self.table, self.lent)
     }
