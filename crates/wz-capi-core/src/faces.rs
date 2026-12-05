@@ -10392,6 +10392,16 @@ mod matching_aggregate_tests {
             ),
             "no subscriber, no face: sent to nobody"
         );
+        // A door that holds the session as the port's engine is answered the same.
+        assert!(
+            matches!(
+                shared
+                    .engine_ref()
+                    .put_plain_declared("wz/plain/target", mapping, b"x", &params),
+                Some(Ok(0))
+            ),
+            "the port's plain lane is the registry's"
+        );
 
         let seen = Arc::new(StdMutex::new(Vec::<Vec<u8>>::new()));
         let sink_log = seen.clone();
@@ -10411,6 +10421,13 @@ mod matching_aggregate_tests {
                 .put_plain_declared("wz/plain/target", mapping, b"y", &params)
                 .is_none(),
             "a local subscriber wants it: the general publish owns the loopback leg"
+        );
+        assert!(
+            shared
+                .engine_ref()
+                .put_plain_declared("wz/plain/target", mapping, b"y", &params)
+                .is_none(),
+            "the port steps aside for the same subscriber"
         );
         assert_eq!(
             shared.drain_local_plane(),
