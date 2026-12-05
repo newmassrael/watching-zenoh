@@ -27,6 +27,7 @@ use core::ptr::NonNull;
 use wz_runtime_coop::group_transport::{GroupSend, GroupTransport};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use wz_session_core::byte_cells::zeroed_bytes;
+use wz_session_core::qos::Priority;
 use wz_session_core::send_place::{PlaceOffer, PlaceWire, Waited};
 
 #[cfg(all(
@@ -188,7 +189,7 @@ impl<L, P> GroupLinkDriver<L, P> {
 // A failed send loses the datagram and nothing else: a group's next datagram may well leave, so
 // the place goes on and its holder counts the loss.
 impl<L: GroupPort, P: GroupTxPace> PlaceWire for GroupLinkDriver<L, P> {
-    fn offer(&self, datagram: &[u8]) -> PlaceOffer {
+    fn offer(&self, datagram: &[u8], _priority: Priority, _reliable: bool) -> PlaceOffer {
         match self.port.send_now(datagram) {
             Some(GroupSend::Sent) => PlaceOffer::Sent,
             Some(GroupSend::Full) => PlaceOffer::Full,
@@ -220,6 +221,7 @@ mod tests {
     use core::net::SocketAddr;
 
     use wz_runtime_coop::group_transport::{GroupSend, GroupTransport};
+    use wz_session_core::qos::Priority;
     use wz_session_core::send_place::{PlaceOffer, PlaceWire};
 
     use super::super::GroupTxPace;
@@ -302,18 +304,30 @@ mod tests {
     fn a_lent_port_offers_only_while_its_transport_is_lent() {
         let driver = GroupLinkDriver::over(LentPort::new(), Host::default());
         let mut wire = Wire::default();
-        assert_eq!(driver.offer(&[1]), PlaceOffer::Closed, "nothing lent yet");
-        let sent = driver.port().lend(&mut wire, || driver.offer(&[2, 3]));
+        assert_eq!(
+            driver.offer(&[1], Priority::DEFAULT, true),
+            PlaceOffer::Closed,
+            "nothing lent yet"
+        );
+        let sent = driver
+            .port()
+            .lend(&mut wire, || driver.offer(&[2, 3], Priority::DEFAULT, true));
         assert_eq!(sent, PlaceOffer::Sent);
         for (answer, offered) in [
             (GroupSend::Full, PlaceOffer::Full),
             (GroupSend::Failed, PlaceOffer::Failed),
         ] {
             wire.answer = Some(answer);
-            let got = driver.port().lend(&mut wire, || driver.offer(&[9]));
+            let got = driver
+                .port()
+                .lend(&mut wire, || driver.offer(&[9], Priority::DEFAULT, true));
             assert_eq!(got, offered);
         }
-        assert_eq!(driver.offer(&[4]), PlaceOffer::Closed, "the lend ended");
+        assert_eq!(
+            driver.offer(&[4], Priority::DEFAULT, true),
+            PlaceOffer::Closed,
+            "the lend ended"
+        );
         assert_eq!(wire.seen, [vec![2, 3]]);
     }
 
@@ -327,9 +341,14 @@ mod tests {
         let (mut outer, mut inner) = (Wire::default(), Wire::default());
         driver.port().lend(&mut outer, || {
             assert!(driver.port().send_wait(&[1]));
-            let sent = driver.port().lend(&mut inner, || driver.offer(&[2]));
+            let sent = driver
+                .port()
+                .lend(&mut inner, || driver.offer(&[2], Priority::DEFAULT, true));
             assert_eq!(sent, PlaceOffer::Sent);
-            assert_eq!(driver.offer(&[3]), PlaceOffer::Sent);
+            assert_eq!(
+                driver.offer(&[3], Priority::DEFAULT, true),
+                PlaceOffer::Sent
+            );
         });
         assert!(!driver.port().send_wait(&[4]), "nothing lent");
         assert_eq!(outer.seen, [vec![1], vec![3]]);

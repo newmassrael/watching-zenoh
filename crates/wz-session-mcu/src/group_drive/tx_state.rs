@@ -559,8 +559,8 @@ pub(super) struct TxWire<'a, R: SessionRuntime, W> {
 }
 
 impl<R: SessionRuntime, W: PlaceWire> PlaceWire for TxWire<'_, R, W> {
-    fn offer(&self, datagram: &[u8]) -> PlaceOffer {
-        let offered = self.wire.offer(datagram);
+    fn offer(&self, datagram: &[u8], priority: Priority, reliable: bool) -> PlaceOffer {
+        let offered = self.wire.offer(datagram, priority, reliable);
         #[cfg(feature = "transport-stats")]
         if offered == PlaceOffer::Sent {
             self.stats.datagram_sent(datagram.len(), 1);
