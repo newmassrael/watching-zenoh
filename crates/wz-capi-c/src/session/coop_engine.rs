@@ -484,16 +484,24 @@ mod tests {
     /// that dials as a client what it was told is a peer.
     #[test]
     fn a_config_the_engine_does_not_carry_is_refused_by_its_key() {
+        use wz_open_plan::open_plan::EngineBuild;
+
         let peer = open_config(stating(&[
             ("mode", "\"peer\""),
             ("listen/endpoints", "[\"tcp/127.0.0.1:0\"]"),
-        ]))
-        .err();
-        assert!(
-            matches!(peer, Some(NotOpened::Read(OpenRefusal::RoleNotInBuild))),
-            "{peer:?}"
-        );
-        assert_eq!(peer.map(|refused| refused.code()), Some(Z_EINVAL));
+        ]));
+        // The test build's engine listens (the dev-dependency's `listen`), the library's does not:
+        // the refusal is read where the build does not carry the role.
+        if CoopBuild::CARRIES.peer {
+            assert!(peer.is_ok(), "{:?}", peer.err());
+        } else {
+            let peer = peer.err();
+            assert!(
+                matches!(peer, Some(NotOpened::Read(OpenRefusal::RoleNotInBuild))),
+                "{peer:?}"
+            );
+            assert_eq!(peer.map(|refused| refused.code()), Some(Z_EINVAL));
+        }
         let nothing = open_config(stating(&[
             ("mode", "\"client\""),
             ("scouting/multicast/enabled", "false"),
