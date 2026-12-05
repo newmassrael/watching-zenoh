@@ -121,9 +121,6 @@ impl<J, H, M: DueMoves> PeriodicJobs<J, H, M> {
     /// engine with no periodic jobs refuses one: the job and its hold are handed back for the
     /// taker to let go of with no lock held, as a stopped one is ([`Stopped::Taken`]), since
     /// what the job holds may take the session's lock as it goes.
-    // Inline: a body of another crate reaches its engine's one call of it before code generation
-    // only by the attribute, as the engine's own body did.
-    #[inline]
     pub fn start(
         &mut self,
         id: JobId,
@@ -132,7 +129,9 @@ impl<J, H, M: DueMoves> PeriodicJobs<J, H, M> {
         hold: H,
         now_ms: u64,
     ) -> Result<(), Refused<J, H>> {
-        if self.entries.len() >= self.rows {
+        // The rows are at most the build's (`Self::reserved`): read so here, a push that passes
+        // this has room by the table's own bound as well, and no refusal of it is built.
+        if self.entries.len() >= self.rows.min(MAX_TICKERS) {
             return Err(Refused {
                 _job: Some(tick),
                 _hold: hold,
@@ -160,25 +159,29 @@ impl<J, H, M: DueMoves> PeriodicJobs<J, H, M> {
     /// let go of with no lock held, as what it holds may take the session's lock as it goes. A job
     /// that runs now is marked stopped and keeps its row until its runner has let it go
     /// ([`Self::rearm`], [`Self::let_go`]).
-    // Inline: as `Self::start`.
-    #[inline]
     pub fn stop(&mut self, id: JobId) -> Stopped<J, H> {
         self.moves.moved();
-        let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id) else {
+        // One walk: the row found is the one a waiting job is taken from.
+        let Some((at, entry)) = self
+            .entries
+            .iter_mut()
+            .enumerate()
+            .find(|(_, entry)| entry.id == id)
+        else {
             return Stopped::Not;
         };
-        if !entry.running {
-            return match self.entries.take_next_where(&mut 0, |entry| entry.id == id) {
-                Some(Entry {
-                    tick: Some(tick),
-                    hold,
-                    ..
-                }) => Stopped::Taken(tick, hold),
-                _ => Stopped::Not,
-            };
+        if entry.running {
+            entry.stopped = true;
+            return Stopped::Running;
         }
-        entry.stopped = true;
-        Stopped::Running
+        match self.entries.take(at) {
+            Some(Entry {
+                tick: Some(tick),
+                hold,
+                ..
+            }) => Stopped::Taken(tick, hold),
+            _ => Stopped::Not,
+        }
     }
 
     /// Whether job `id` still holds its row: waiting, running, or stopped and not yet let go of.
@@ -358,6 +361,24 @@ mod tests {
             "the row let go of is taken again"
         );
         assert_eq!(tickers.next_due_ms(), Some(5));
+    }
+
+    /// A stop takes the row of its id from among the others and leaves theirs, and a stop of an id
+    /// no row holds finds nothing. Turned red by a stop that takes another row than the one its
+    /// walk found.
+    #[test]
+    fn a_stop_takes_its_own_row_from_among_the_others() {
+        let mut tickers = Tickers::reserved(3);
+        for (id, period_ms) in [(1, 10), (2, 20), (3, 30)] {
+            assert!(tickers.start(id, period_ms, job(), unowned(), 0).is_ok());
+        }
+        assert!(matches!(tickers.stop(2), Stopped::Taken(..)));
+        assert!(!tickers.holds(2), "the stopped job's row is free");
+        assert!(tickers.holds(1) && tickers.holds(3), "the others stand");
+        assert!(matches!(tickers.stop(1), Stopped::Taken(..)));
+        assert_eq!(tickers.next_due_ms(), Some(30), "the last job's due stands");
+        assert!(matches!(tickers.stop(9), Stopped::Not));
+        assert!(tickers.holds(3));
     }
 
     /// A table asked for more rows than the build holds takes the build's and refuses the start
