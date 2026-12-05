@@ -4551,7 +4551,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 .map_or(RowLinks::ANY, |found| found.links),
             DeclaredTable::Interests => row
                 .handle::<kind::WriteFilter>()
-                .and_then(|handle| self.kept_write_filters()?.get(handle))
+                .and_then(|handle| self.kept_write_filter(handle))
                 .map_or(RowLinks::ANY, WriteFilterRow::links),
             _ => self
                 .entity_row(row)
@@ -4922,7 +4922,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         mut each: impl FnMut(MatchingListenerHandle, Removal<Matching<F>>),
     ) -> Option<FilterUnwatched> {
         let (interest_final, spent, own) = {
-            let row = self.kept_write_filters()?.get(handle)?;
+            let row = self.kept_write_filter(handle)?;
             let interest_final = match row.named {
                 FilterName::Asks(held) => Some(held.id),
                 FilterName::Spent(_) | FilterName::Quiet => None,
@@ -4992,10 +4992,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     ) -> Result<MatchingListenerHandle, Refused<F::Matching>> {
         let filter = row.filter;
         let handle = self.insert_matching_listener(row)?;
-        if let Some(row) = self
-            .kept_write_filters_mut()
-            .and_then(|filters| filters.into_mut(filter))
-        {
+        if let Some(row) = self.kept_write_filter_mut(filter) {
             row.listeners = row.listeners.saturating_add(1);
         }
         Ok(handle)
@@ -5070,9 +5067,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// filter, which ends none, and for a row that stands no more.
     pub fn ending_filter(&self, what: WatchedRow) -> Option<WriteFilterHandle> {
         match what {
-            WatchedRow::Filter(handle) => self.kept_write_filters()?.get(handle).map(|_| handle),
+            WatchedRow::Filter(handle) => self.kept_write_filter(handle).map(|_| handle),
             WatchedRow::Listener(handle) => {
-                let row = self.kept_matching()?.get(handle)?;
+                let row = self.kept_matching_listener(handle)?;
                 row.owns_filter().then_some(row.filter)
             }
         }
@@ -5106,7 +5103,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         handle: MatchingListenerHandle,
     ) -> Option<Unwatched<Matching<F>>> {
         let (filter, owns_filter) = {
-            let row = self.kept_matching()?.get(handle)?;
+            let row = self.kept_matching_listener(handle)?;
             (row.filter, row.owns_filter())
         };
         let removal = self.retire_matching_listener(handle)?;
@@ -5136,10 +5133,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             return None;
         }
         let removal = entry.remove()?;
-        if let Some(row) = self
-            .kept_write_filters_mut()
-            .and_then(|filters| filters.into_mut(filter))
-        {
+        if let Some(row) = self.kept_write_filter_mut(filter) {
             row.listeners = row.listeners.saturating_sub(1);
         }
         Some(removal)
@@ -5195,7 +5189,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         handle: WriteFilterHandle,
         peers: &impl PeerDeclarations,
     ) -> Option<bool> {
-        let row = self.kept_write_filters()?.get(handle)?;
+        let row = self.kept_write_filter(handle)?;
         Some(self.write_filter_row_open(row, peers))
     }
 
@@ -5496,7 +5490,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// compared, so an id of a get retired since names no later get of the same row.
     pub fn pending_get(&self, request: RequestId) -> Option<(PendingGetHandle, &PendingGet<F, P>)> {
         let handle = get_of_request(request)?;
-        let row = self.kept_pending_gets()?.get(handle)?;
+        let row = self.kept_pending_get(handle)?;
         Some((handle, row))
     }
 
@@ -5505,10 +5499,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// `u16::MAX` at once. None more is the look a caller makes before it hands one of the get's
     /// legs the count it holds itself: one body for both, at one look at the row.
     pub fn add_legs(&mut self, handle: PendingGetHandle, legs: u16) -> bool {
-        let Some(row) = self
-            .kept_pending_gets_mut()
-            .and_then(|gets| gets.into_mut(handle))
-        else {
+        let Some(row) = self.kept_pending_get_mut(handle) else {
             return false;
         };
         if row.end != GetEnd::Standing {
@@ -5588,7 +5579,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         const {
             assert!(row_may_lie_in::<F::Reply, P>(), "a callback whose calls read its row in place, on another thread, needs its row out of every &mut of the tables: in the arena, on the lent policy");
         }
-        self.kept_pending_gets()?.get(handle)?.callback.begin()
+        self.kept_pending_get(handle)?.callback.begin()
     }
 
     /// Let go of the get `handle` named, retired while a call of it ran, once that call ended
@@ -5662,7 +5653,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         handle: PendingGetHandle,
         mark: impl FnOnce(&F::Reply),
     ) -> Option<Removal<PendingGet<F, P>>> {
-        if let Some(row) = self.kept_pending_gets().and_then(|gets| gets.get(handle)) {
+        if let Some(row) = self.kept_pending_get(handle) {
             mark(&row.callback);
         }
         self.retire_get(handle)
@@ -5705,10 +5696,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         takes_asker: bool,
     ) -> bool {
         use crate::get_legs::LegColumn;
-        let Some(row) = self
-            .kept_pending_gets_mut()
-            .and_then(|gets| gets.into_mut(handle))
-        else {
+        let Some(row) = self.kept_pending_get_mut(handle) else {
             return false;
         };
         if row.end != GetEnd::Standing {
@@ -5768,10 +5756,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .kept_pending_gets()
             .and_then(|gets| gets.next_from(&mut cursor))
         {
-            let Some(row) = self
-                .kept_pending_gets_mut()
-                .and_then(|gets| gets.into_mut(handle))
-            else {
+            let Some(row) = self.kept_pending_get_mut(handle) else {
                 continue;
             };
             let owed = row.owed.take(at);
@@ -5829,10 +5814,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// The standing get `handle` names timed out, whatever its legs still owe: it takes no reply
     /// from here on, and its callback is owed a timeout after what it held. Whether it stood.
     pub fn time_out_get(&mut self, handle: PendingGetHandle) -> bool {
-        let Some(row) = self
-            .kept_pending_gets_mut()
-            .and_then(|gets| gets.into_mut(handle))
-        else {
+        let Some(row) = self.kept_pending_get_mut(handle) else {
             return false;
         };
         if row.end != GetEnd::Standing {
@@ -5851,7 +5833,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         &self,
         handle: PendingGetHandle,
     ) -> Option<crate::reply_sink::ReplyRef<'static>> {
-        let row = self.kept_pending_gets()?.get(handle)?;
+        let row = self.kept_pending_get(handle)?;
         if row.end != GetEnd::TimedOut {
             return None;
         }
@@ -6260,7 +6242,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         const {
             assert!(row_may_lie_in::<F::Matching, P>(), "a callback whose calls read its row in place, on another thread, needs its row out of every &mut of the tables: in the arena, on the lent policy");
         }
-        self.kept_matching()?.get(handle)?.callback.begin()
+        self.kept_matching_listener(handle)?.callback.begin()
     }
 
     /// Let go of the matching listener `handle` named, undeclared while a call of it ran, once that call
@@ -6525,6 +6507,45 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             <F::GetPresence as Presence>::get_mut::<PendingGets<F, P>>(&mut self.pending_gets)?
                 .lend(lend),
         )
+    }
+
+    /// The write filter `handle` names, where the tables keep them, read in one call
+    /// ([`SlotMap::get_in`]).
+    pub fn kept_write_filter(&self, handle: WriteFilterHandle) -> Option<&WriteFilterRow<P::Key>> {
+        self.write_filters_table()?
+            .get_in(self.write_filters_lend(), handle)
+    }
+
+    /// The write filter `handle` names, to change, where the tables keep them
+    /// ([`SlotMap::get_mut_in`]).
+    fn kept_write_filter_mut(
+        &mut self,
+        handle: WriteFilterHandle,
+    ) -> Option<&mut WriteFilterRow<P::Key>> {
+        let lend = self.write_filters_lend();
+        <F::FilterPresence as Presence>::get_mut::<WriteFilters<P>>(&mut self.write_filters)?
+            .get_mut_in(lend, handle)
+    }
+
+    /// The matching listener `handle` names, where the tables keep them, read in one call
+    /// ([`SlotMap::get_in`]).
+    pub fn kept_matching_listener(&self, handle: MatchingListenerHandle) -> Option<&Matching<F>> {
+        self.matching_table()?.get_in(self.matching_lend(), handle)
+    }
+
+    /// The pending get `handle` names, where the tables keep them, read in one call
+    /// ([`SlotMap::get_in`]).
+    pub fn kept_pending_get(&self, handle: PendingGetHandle) -> Option<&PendingGet<F, P>> {
+        self.pending_gets_table()?
+            .get_in(self.pending_gets_lend(), handle)
+    }
+
+    /// The pending get `handle` names, to change, where the tables keep them
+    /// ([`SlotMap::get_mut_in`]).
+    fn kept_pending_get_mut(&mut self, handle: PendingGetHandle) -> Option<&mut PendingGet<F, P>> {
+        let lend = self.pending_gets_lend();
+        <F::GetPresence as Presence>::get_mut::<PendingGets<F, P>>(&mut self.pending_gets)?
+            .get_mut_in(lend, handle)
     }
 }
 

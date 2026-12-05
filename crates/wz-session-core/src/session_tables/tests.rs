@@ -10360,3 +10360,74 @@ fn the_tables_one_call_reads_find_what_their_lends_find() {
     assert!(tables.subscriber(sub.handle).is_none());
     assert!(tables.keyexpr(key.handle).is_none());
 }
+
+/// The kept tables' one-call reads (`kept_write_filter`, `kept_matching_listener`,
+/// `kept_pending_get`) find, in place, the row a read through the table's lend finds; their changes
+/// in one call reach the same row (a filter's count of its listeners, a get's legs); and tables
+/// that keep none of those kinds find none. Turned red by a kept read or change that takes another
+/// table's lend, or that answers for a kind the tables do not keep.
+#[test]
+fn the_kept_tables_one_call_reads_find_what_their_lends_find() {
+    let mut tables = latched_tables();
+    let filter = tables
+        .declare_write_filter(Plane::Subscribers, "kept/filter", false)
+        .unwrap();
+    let listener = tables
+        .declare_matching_listener(filter.handle, latched(1))
+        .unwrap();
+    let get = tables
+        .begin_get(
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: u64::MAX,
+                told: DeadlineTold::Reply,
+            },
+            latched(2),
+        )
+        .unwrap();
+    assert!(core::ptr::eq(
+        tables.kept_write_filter(filter.handle).unwrap(),
+        tables
+            .kept_write_filters()
+            .unwrap()
+            .get(filter.handle)
+            .unwrap()
+    ));
+    assert!(core::ptr::eq(
+        tables.kept_matching_listener(listener).unwrap(),
+        tables.kept_matching().unwrap().get(listener).unwrap()
+    ));
+    assert!(core::ptr::eq(
+        tables.kept_pending_get(get.handle).unwrap(),
+        tables.kept_pending_gets().unwrap().get(get.handle).unwrap()
+    ));
+    assert_eq!(
+        tables.kept_write_filter(filter.handle).unwrap().listeners,
+        1,
+        "the listener is counted on its filter's row"
+    );
+
+    assert!(tables.add_legs(get.handle, 1));
+    assert_eq!(tables.end_leg(get.handle), Some(LegEnded::Owed(1)));
+    assert_eq!(tables.end_leg(get.handle), Some(LegEnded::Over));
+
+    assert!(tables.undeclare_matching_listener(listener).is_some());
+    assert_eq!(
+        tables.kept_write_filter(filter.handle).unwrap().listeners,
+        0,
+        "its count goes with it"
+    );
+    assert!(tables.kept_matching_listener(listener).is_none());
+    assert!(tables
+        .undeclare_write_filter(filter.handle, |_, _| {})
+        .is_some());
+    assert!(tables.kept_write_filter(filter.handle).is_none());
+
+    let (none, _) = placed::<NoneKept>(&small_rows(), 256);
+    assert!(none.kept_write_filter(filter.handle).is_none());
+    assert!(none.kept_matching_listener(listener).is_none());
+    assert!(none.kept_pending_get(get.handle).is_none());
+}
