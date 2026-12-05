@@ -95,6 +95,11 @@ pub mod linkstate_pending;
 #[cfg(feature = "routing-peer")]
 pub mod interest_broker;
 
+// What a router's tables are held in and shared through, in the form the table-sharing policy
+// names: the engine's, as publishing a version and freeing a replaced one are.
+#[cfg(feature = "routing-peer")]
+pub mod tables_hold;
+
 // The locks a router's forwarder keeps its state under: a guard held across statements, a take that
 // does not wait, and the engine's answers for a router under load, beyond a plane's closure.
 #[cfg(feature = "routing-peer")]

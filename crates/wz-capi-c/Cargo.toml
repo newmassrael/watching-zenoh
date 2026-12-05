@@ -226,8 +226,9 @@ interest-future = [
 query = ["engine-tokio", "wz-capi-core/query"]
 # `z_declare_queryable` and the replies, the answering end of a query.
 queryable = ["engine-tokio", "wz-capi-core/queryable"]
-# The liveliness token and subscriber.
-liveliness = ["engine-tokio", "wz-capi-core/liveliness"]
+# The liveliness token and subscriber, which both engines declare through the port, so it selects
+# neither.
+liveliness = ["wz-capi-port/liveliness", "wz-capi-core?/liveliness", "wz-capi-coop?/liveliness"]
 # The snapshot get of the liveliness plane; it is a query.
 liveliness-get = ["engine-tokio", "liveliness", "query", "wz-capi-core/liveliness-get"]
 # The advanced publisher and subscriber, with the plane they replay through.
