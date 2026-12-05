@@ -20,6 +20,40 @@
 
 use crate::link::SessionRuntime;
 use crate::qos::Priority;
+
+// A link's transport as a send place's wire, and the bytes one conduit's batches are written in.
+#[cfg(all(
+    feature = "codec-frame",
+    any(
+        feature = "codec-push",
+        feature = "codec-request",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "declare-interest",
+        feature = "liveliness-token",
+    )
+))]
+mod link_place;
+#[cfg(all(
+    feature = "codec-frame",
+    any(
+        feature = "codec-push",
+        feature = "codec-request",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "declare-interest",
+        feature = "liveliness-token",
+    )
+))]
+pub use link_place::{LinkLend, LinkWire};
 // The keepalive reads and clears a link's `spoke` bit in one swap, which a core without
 // compare-and-swap (`thumbv6m`) does not have: there it is portable-atomic's, which the crate
 // depends on for every core with no 64-bit atomic, and so for that one. Chosen by the target, as
@@ -422,7 +456,7 @@ impl<R: SessionRuntime> TransportTx<R> {
         // The frame carries no sequence number and may overtake what the link has queued
         // (`BoxedLinkDriver::send_urgent`); only the keepalive says so.
         urgent: bool,
-    ) {
+    ) -> bool {
         // ARCHITECTURE section 9.1 — when the caller encoded the frame into a
         // slot THIS link lent (`lent`), the frame IS that slot's bytes, `bytes`
         // is empty, and the slot is handed to the link instead of a copy of it.
@@ -567,7 +601,7 @@ impl<R: SessionRuntime> TransportTx<R> {
                 core::sync::atomic::Ordering::Relaxed,
             );
             let _ = self.refuse(crate::link::LinkDropCause::NoTxSlot);
-            return;
+            return false;
         }
         #[cfg(all(feature = "transport-compression", not(feature = "tx-lend-only")))]
         if link.compresses_batches() {
@@ -596,7 +630,7 @@ impl<R: SessionRuntime> TransportTx<R> {
             };
             count_tx_wire(wrapped.len(), outcome);
             dispose(outcome);
-            return;
+            return outcome == crate::link::LinkSendOutcome::Sent;
         }
         let wire_len = frame.len();
         let outcome = match lent {
@@ -621,6 +655,7 @@ impl<R: SessionRuntime> TransportTx<R> {
         };
         count_tx_wire(wire_len, outcome);
         dispose(outcome);
+        outcome == crate::link::LinkSendOutcome::Sent
     }
 
     /// Fixed-memory step S4 — the answer of a lend-only send the link took no slot for: the
@@ -786,7 +821,7 @@ pub struct LinkTx<R: SessionRuntime> {
     /// came from cannot be mistaken for another link's, whatever the link set of
     /// an aggregated session does meanwhile; and when the link itself goes, its
     /// drop gives back whatever it still holds, so no path leaks a slot.
-    #[cfg(all(feature = "transport-batching", feature = "transport-tx-lend"))]
+    #[cfg(feature = "transport-tx-lend")]
     pub(crate) batch_slots: [LentRecord<R::Word>; TX_CONDUITS],
     /// The frames the session handed this link that it did not write ([`Self::lost_frames`]),
     /// counted where the emit learns it (`TransportTx::emit_on_link`). The half's and not the
@@ -835,7 +870,7 @@ impl<R: SessionRuntime> LinkTx<R> {
             ),
             #[cfg(feature = "session-extshm")]
             shm_tx: R::new_mutex(None),
-            #[cfg(all(feature = "transport-batching", feature = "transport-tx-lend"))]
+            #[cfg(feature = "transport-tx-lend")]
             batch_slots: core::array::from_fn(|_| LentRecord::new()),
             #[cfg(feature = "link-loss-count")]
             lost: <R::Word as crate::runtime_cell::WordCell>::new(0),
@@ -1019,7 +1054,7 @@ impl<R: SessionRuntime> LinkTx<R> {
 /// it still holds. A session that is dropped with a batching window open, or a
 /// link dropped by its last holder, would otherwise keep those slots out of the
 /// driver's pool for good: a held slot has no driver of its own to return to.
-#[cfg(all(feature = "transport-batching", feature = "transport-tx-lend"))]
+#[cfg(feature = "transport-tx-lend")]
 impl<R: SessionRuntime> Drop for LinkTx<R> {
     fn drop(&mut self) {
         for record in &self.batch_slots {
@@ -1041,12 +1076,12 @@ impl<R: SessionRuntime> Drop for LinkTx<R> {
 /// appends, the flush, the abort of a reopen and the move off a leaving link all hold it), or by
 /// the link's drop, which has the link alone. The lock orders them, so they are `Relaxed`: no
 /// record is read by a thread that did not take that lock after the last write to it.
-#[cfg(all(feature = "transport-batching", feature = "transport-tx-lend"))]
+#[cfg(feature = "transport-tx-lend")]
 pub(crate) struct LentRecord<W: crate::runtime_cell::WordCell> {
     slot: W,
 }
 
-#[cfg(all(feature = "transport-batching", feature = "transport-tx-lend"))]
+#[cfg(feature = "transport-tx-lend")]
 impl<W: crate::runtime_cell::WordCell> LentRecord<W> {
     fn new() -> Self {
         Self { slot: W::new(0) }
@@ -1077,24 +1112,48 @@ impl<W: crate::runtime_cell::WordCell> LentRecord<W> {
     }
 
     /// Whether the link holds a slot for the conduit. Read by the send of a link's open batches
-    /// alone, which exists where a data send does.
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
+    /// alone, which exists where a data send opens windows.
+    #[cfg(all(
+        feature = "transport-batching",
+        any(
+            feature = "codec-push",
+            feature = "codec-request",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "declare-keyexpr",
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token",
+            feature = "declare-interest",
+            feature = "liveliness-token",
+        )
     ))]
     pub(crate) fn is_held(&self) -> bool {
         self.slot.load(core::sync::atomic::Ordering::Relaxed) != 0
     }
 
     /// Whether the link holds exactly `slot` for the conduit.
+    #[cfg(all(
+        feature = "transport-tx-lend",
+        any(
+            feature = "transport-batching",
+            all(
+                feature = "codec-frame",
+                any(
+                    feature = "codec-push",
+                    feature = "codec-request",
+                    feature = "codec-response",
+                    feature = "codec-response-final",
+                    feature = "declare-keyexpr",
+                    feature = "declare-subscriber",
+                    feature = "declare-queryable",
+                    feature = "declare-token",
+                    feature = "declare-interest",
+                    feature = "liveliness-token",
+                )
+            )
+        )
+    ))]
     pub(crate) fn holds(&self, slot: crate::link::TxSlot) -> bool {
         self.slot.load(core::sync::atomic::Ordering::Relaxed) == Self::word_of(slot)
     }
@@ -1298,7 +1357,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         bytes: &[u8],
         reliability: crate::reliability::Reliability,
         priority: crate::qos::Priority,
-    ) {
+    ) -> bool {
         // R311y205 (transport-multilink IMPL-2b-iii) — reliability-routed data
         // send: an AGGREGATING session (`select_link` -> Some) emits on the
         // reliability-pref link (else first alive = failover) from the shared
@@ -1319,12 +1378,12 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         // queue by (`BoxedLinkDriver::send_prioritized`).
         #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
         if let Some(target) = self.select_link(reliability, priority) {
-            self.tx
+            return self
+                .tx
                 .emit_on_link(&target.tx, bytes, None, reliability, priority, false);
-            return;
         }
         self.tx
-            .emit_on_link(self.own, bytes, None, reliability, priority, false);
+            .emit_on_link(self.own, bytes, None, reliability, priority, false)
     }
 
     /// R311y205 (transport-multilink IMPL-2b-iii) — emit on THIS binding's own
@@ -1415,7 +1474,27 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
 
     /// Whether [`Self::send_wire`] would put a `(reliability, priority)` frame
     /// on `link`: the same routing, asked as a question.
-    #[cfg(all(feature = "transport-batching", feature = "transport-tx-lend"))]
+    #[cfg(all(
+        feature = "transport-tx-lend",
+        any(
+            feature = "transport-batching",
+            all(
+                feature = "codec-frame",
+                any(
+                    feature = "codec-push",
+                    feature = "codec-request",
+                    feature = "codec-response",
+                    feature = "codec-response-final",
+                    feature = "declare-keyexpr",
+                    feature = "declare-subscriber",
+                    feature = "declare-queryable",
+                    feature = "declare-token",
+                    feature = "declare-interest",
+                    feature = "liveliness-token",
+                )
+            )
+        )
+    ))]
     pub(crate) fn conduit_routes_to(
         &self,
         link: &LinkTx<R>,
@@ -1440,7 +1519,27 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     /// binding's own link first, which is one read of its record, then (an
     /// aggregated session) every link of the set, the binding that opened the
     /// frame being free to be another one.
-    #[cfg(all(feature = "transport-batching", feature = "transport-tx-lend"))]
+    #[cfg(all(
+        feature = "transport-tx-lend",
+        any(
+            feature = "transport-batching",
+            all(
+                feature = "codec-frame",
+                any(
+                    feature = "codec-push",
+                    feature = "codec-request",
+                    feature = "codec-response",
+                    feature = "codec-response-final",
+                    feature = "declare-keyexpr",
+                    feature = "declare-subscriber",
+                    feature = "declare-queryable",
+                    feature = "declare-token",
+                    feature = "declare-interest",
+                    feature = "liveliness-token",
+                )
+            )
+        )
+    ))]
     pub(crate) fn with_batch_holder<O>(
         &self,
         idx: usize,
