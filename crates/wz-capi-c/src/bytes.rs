@@ -16,6 +16,10 @@ use crate::abi::{z_loaned_bytes_t, z_moved_bytes_t, z_owned_bytes_t, z_owned_str
 use crate::ffi::guarded;
 use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_EPARSE, Z_OK};
 use crate::string::owned_string_from;
+// The cooperative engine is its own type and answers the port's calls by the trait; the tokio
+// engine is reached as the trait's object, whose calls need no import.
+#[cfg(feature = "os-host")]
+use wz_capi_port::SessionEngine;
 
 /// The owned payload behind a bytes handle.
 ///
@@ -69,7 +73,6 @@ pub(crate) enum Payload {
     /// built; the last holder frees it.
     Counted(std::sync::Arc<Vec<u8>>),
     /// What a session received, which only the doors on the tokio engine hand out yet.
-    #[cfg(feature = "engine-tokio")]
     Shared(wz_session_core::link::RxBytes),
     /// A buffer the CALLER owns, left where they put it: the payload `z_bytes_from_buf` and
     /// `z_bytes_from_str` build. The caller's deleter runs when the last holder lets go of
@@ -156,7 +159,6 @@ impl core::ops::Deref for Payload {
         match self {
             Payload::Owned(bytes) => bytes,
             Payload::Counted(bytes) => bytes,
-            #[cfg(feature = "engine-tokio")]
             Payload::Shared(bytes) => bytes.as_slice(),
             Payload::External(buf) => buf.as_slice(),
             #[cfg(all(
@@ -183,7 +185,6 @@ impl Payload {
             Payload::Counted(bytes) => {
                 std::sync::Arc::try_unwrap(bytes).unwrap_or_else(|shared| (*shared).clone())
             }
-            #[cfg(feature = "engine-tokio")]
             Payload::Shared(bytes) => bytes.into_vec(),
             // Copied out; the buffer's deleter runs when this value (the last holder) drops.
             Payload::External(buf) => buf.as_slice().to_vec(),
@@ -245,7 +246,6 @@ impl Bounds {
     }
 
     /// Append the end of the next slice.
-    #[cfg(feature = "engine-tokio")]
     fn push(&mut self, end: usize) {
         match self {
             Bounds::Empty => *self = Bounds::One([end]),
@@ -282,7 +282,6 @@ impl BytesState {
     /// Replace the payload of a state that is kept from one sample to the next, in place:
     /// the state [`Self::of`] would build, reusing the boundary list's storage, so a
     /// subscriber's callback that takes a sample per message allocates none per message.
-    #[cfg(feature = "engine-tokio")]
     pub(crate) fn reset(&mut self, payload: Payload) {
         Self::fill_bounds(&payload, &mut self.bounds);
         self.install(payload);
@@ -290,7 +289,6 @@ impl BytesState {
 
     /// [`Self::reset`] for a payload the caller knows is ONE run of `len` bytes: its boundary
     /// is that number, with no walk of the payload to find it.
-    #[cfg(feature = "engine-tokio")]
     pub(crate) fn reset_single(&mut self, payload: Payload, len: usize) {
         if len == 0 {
             self.bounds.clear();
@@ -301,7 +299,6 @@ impl BytesState {
     }
 
     /// Hold `payload`, and let go of what was made for the one before it.
-    #[cfg(feature = "engine-tokio")]
     fn install(&mut self, payload: Payload) {
         self.payload = payload;
         if self.share.get().is_some() {
@@ -324,7 +321,6 @@ impl BytesState {
     /// arrives: [`Self::reset`] to the empty payload, without working out the boundaries of a
     /// payload that is known to be empty. A copy made for sharing, or a loan of shared memory,
     /// is let go too, as `reset` lets it go.
-    #[cfg(feature = "engine-tokio")]
     pub(crate) fn release(&mut self) {
         self.payload = Payload::Owned(Vec::new());
         self.bounds.clear();
@@ -364,7 +360,6 @@ impl BytesState {
     /// slice kept apart, none for an empty payload, one whole otherwise.
     fn fill_bounds(payload: &Payload, bounds: &mut Bounds) {
         match payload {
-            #[cfg(feature = "engine-tokio")]
             Payload::Shared(bytes) => match bytes.single_run_len() {
                 // One run, as nearly every payload is: its one boundary, with no iterator
                 // built and walked for it (an empty run has none).
@@ -409,7 +404,6 @@ impl BytesState {
     /// `ZBytes`; reading the payload as one run is what joins them.
     pub(crate) fn slice(&self, index: usize) -> Option<&[u8]> {
         // Only a received payload arrives as slices kept apart.
-        #[cfg(feature = "engine-tokio")]
         if let Payload::Shared(bytes) = &self.payload {
             if bytes.slice_count() > 1 {
                 return bytes.slices().nth(index);
@@ -548,7 +542,6 @@ pub(crate) unsafe fn take_payload(moved: *mut z_moved_bytes_t) -> Option<Vec<u8>
 /// The two put entry points take one, and so does `z_query_reply` since R3062, because those
 /// are the sends with a path that can carry a descriptor; every other consumer of a payload
 /// calls [`take_payload`] and gets the bytes whatever the payload was built from.
-#[cfg(feature = "engine-tokio")]
 pub(crate) enum Outbound {
     /// The bytes, as the payload holds them (owned, counted or received): a put reads them
     /// through `Deref`, so none of those is copied to be sent.
@@ -560,7 +553,6 @@ pub(crate) enum Outbound {
     Chunk(std::sync::Arc<wz_runtime_tokio::shm_buffer::IssuedBuffer>),
 }
 
-#[cfg(feature = "engine-tokio")]
 impl Outbound {
     /// The bytes this payload holds, whichever way it is held: what a path that cannot
     /// carry a descriptor sends, and what the descriptor stands in for on one that can.
@@ -589,7 +581,6 @@ impl Outbound {
 ///
 /// # Safety
 /// `moved` must be null or a valid moved bytes whose handle is live.
-#[cfg(feature = "engine-tokio")]
 pub(crate) unsafe fn take_outbound(moved: *mut z_moved_bytes_t) -> Option<Outbound> {
     if moved.is_null() {
         return None;
@@ -663,7 +654,6 @@ pub(crate) unsafe fn take_query_value(
 
 /// How the wire names a key: by the declaration `mapping` where the key was declared, literally
 /// otherwise.
-#[cfg(feature = "engine-tokio")]
 pub(crate) fn wire_key(mapping: Option<wz_session_core::wire_id::ExprId>) -> wz_capi_port::WireKey {
     mapping.map_or_else(
         wz_capi_port::WireKey::literal,
@@ -682,9 +672,8 @@ pub(crate) fn wire_key(mapping: Option<wz_session_core::wire_id::ExprId>) -> wz_
 /// and a chunk becomes the handle the port hands on to the local leg without a second reference,
 /// so a subscriber's callback, which runs inside this call, finds the buffer's one holder in the
 /// sample and not a second beside the put's own.
-#[cfg(feature = "engine-tokio")]
 pub(crate) fn publish_outbound(
-    engine: &wz_capi_port::PortEngine,
+    engine: &crate::session::Engine,
     keyexpr: &str,
     mapping: Option<wz_session_core::wire_id::ExprId>,
     payload: Outbound,
@@ -709,9 +698,8 @@ pub(crate) fn publish_outbound(
 
 /// Publish a Del on `keyexpr` over every face through the port, under the declared id when the
 /// key was declared (`mapping`), as a put is ([`publish_outbound`]).
-#[cfg(feature = "engine-tokio")]
 pub(crate) fn delete_outbound(
-    engine: &wz_capi_port::PortEngine,
+    engine: &crate::session::Engine,
     keyexpr: &str,
     mapping: Option<wz_session_core::wire_id::ExprId>,
     opts: &wz_session_core::publish_options::PublishOptions,
@@ -1844,7 +1832,7 @@ pub unsafe extern "C" fn z_internal_bytes_writer_null(
 /// R3124 -- a payload that arrived as several slices kept apart is several slices to the C
 /// iterator, each the page it lies in, as upstream's `z_bytes_slice_iterator` walks a `ZBytes`
 /// built from a `ZBuf`.
-#[cfg(all(test, feature = "engine-tokio"))]
+#[cfg(test)]
 mod received_slices_tests {
     use super::*;
     use std::sync::Arc;
@@ -2138,7 +2126,6 @@ mod spare_state_tests {
     /// carries nothing of the one before: not its bytes, not its slice ends, not the share a
     /// clone of it made, which would be a reference that keeps the old bytes alive for as
     /// long as the box waits.
-    #[cfg(feature = "engine-tokio")]
     #[test]
     fn a_box_a_put_emptied_carries_nothing_into_the_next_payload() {
         // SAFETY: every pointer below is a live local this test owns.

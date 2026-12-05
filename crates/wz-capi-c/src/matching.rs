@@ -35,6 +35,10 @@ use wz_capi_port::MatchId;
 use crate::abi::{z_closure_drop_callback_t, z_loaned_publisher_t};
 use crate::ffi::{guard_val, guarded, CClosure as FfiClosure};
 use crate::result::{ZResult, Z_EGENERIC, Z_ENULL, Z_OK};
+// The cooperative engine is its own type and answers the port's calls by the trait; the tokio
+// engine is reached as the trait's object, whose calls need no import.
+#[cfg(feature = "os-host")]
+use wz_capi_port::SessionEngine;
 
 /// zenoh-c `z_matching_status_t` (`zenoh_commons.h:511-516`) — one `bool`.
 ///
@@ -210,7 +214,7 @@ pub(crate) struct MatchingHold {
 /// engine of its session, the registry's or a node's, held counted so that the listener can be
 /// ended after the session handle has been let go of.
 struct MatchTarget {
-    engine: Arc<wz_capi_port::PortEngine>,
+    engine: crate::session::EngineHold,
     id: MatchId,
 }
 
@@ -223,7 +227,7 @@ impl Drop for MatchTarget {
 /// What an entity's matching is asked of: the engine of its session, what the entity counts, on
 /// which key, and whose declarations, which is where the entity sends or asks.
 pub(crate) struct MatchSubject<'a> {
-    pub(crate) engine: Arc<wz_capi_port::PortEngine>,
+    pub(crate) engine: crate::session::EngineHold,
     pub(crate) plane: wz_capi_port::FilterPlane,
     pub(crate) key: &'a str,
     pub(crate) locality: wz_session_core::locality::Locality,

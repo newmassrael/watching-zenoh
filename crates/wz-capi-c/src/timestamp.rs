@@ -35,7 +35,7 @@ use std::ffi::c_void;
 use crate::abi::z_loaned_session_t;
 use crate::ffi::{guard_val, guarded};
 use crate::result::{ZResult, Z_ENULL, Z_OK};
-use crate::session::{not_a_registry, session_handle};
+use crate::session::session_handle;
 use crate::zid::{z_id_t, Z_ID_SIZE};
 
 /// zenoh-c `z_timestamp_t` (`zenoh_opaque.h:257-259`) — 24 bytes at ALIGNMENT 8.
@@ -144,7 +144,7 @@ pub unsafe extern "C" fn z_timestamp_new(
         // The clock and the zid exist on a node as well as on the registry, so the handle is
         // read, not the registry's state.
         let Some(handle) = (unsafe { session_handle(session) }) else {
-            return unsafe { not_a_registry(session) };
+            return Z_ENULL;
         };
         let stamped = session_timestamp(&handle.node_hlc(), handle.zid());
         // SAFETY: checked non-null above.

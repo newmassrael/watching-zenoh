@@ -43,7 +43,6 @@ pub(crate) struct KeyexprState {
     ///
     /// The publish path consults it to choose between an aliased Push — the
     /// bandwidth saving a declaration exists to enable — and a literal one.
-    #[cfg(feature = "engine-tokio")]
     pub(crate) mapping: Option<wz_session_core::wire_id::ExprId>,
 }
 
@@ -52,7 +51,6 @@ impl KeyexprState {
     pub(crate) fn new(keyexpr: String) -> Self {
         Self {
             keyexpr,
-            #[cfg(feature = "engine-tokio")]
             mapping: None,
         }
     }
@@ -73,13 +71,11 @@ impl KeyexprState {
 /// lives exactly as long as the declaration — which is upstream's contract for
 /// these accessors (the borrow is valid while the subscriber / queryable /
 /// querier is).
-#[cfg(feature = "engine-tokio")]
 pub(crate) struct DeclaredKeyexpr {
     state: KeyexprState,
     loaned: z_loaned_keyexpr_t,
 }
 
-#[cfg(feature = "engine-tokio")]
 impl DeclaredKeyexpr {
     /// Build it UNBOUND. [`Self::bind`] must run once the owner is boxed.
     pub(crate) fn new(keyexpr: String) -> Self {
@@ -997,7 +993,6 @@ pub unsafe extern "C" fn z_view_keyexpr_from_substr_unchecked(
 ///
 /// # Safety
 /// `ke` must be null or a valid loaned keyexpr whose handle is live.
-#[cfg(feature = "engine-tokio")]
 pub(crate) unsafe fn keyexpr_mapping(
     ke: *const z_loaned_keyexpr_t,
 ) -> Option<wz_session_core::wire_id::ExprId> {
@@ -1176,7 +1171,6 @@ mod tests {
                 "a view's handle is the mark, not a heap block"
             );
             assert_eq!(keyexpr_str(z_view_keyexpr_loan(&view)), Some("demo/a/b"));
-            #[cfg(feature = "engine-tokio")]
             assert_eq!(keyexpr_mapping(z_view_keyexpr_loan(&view)), None);
             assert!(!z_view_keyexpr_is_empty(&view));
 
