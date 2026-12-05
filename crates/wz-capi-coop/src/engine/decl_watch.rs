@@ -39,10 +39,10 @@ use alloc::sync::Arc;
 use crate::prelude::*;
 
 use core::ptr::{addr_of_mut, NonNull};
-use wz_capi_port::DeclWatchSink;
 use wz_capi_port::Refusal as Declined;
 use wz_platform::os::{self, Mutex};
 use wz_session_core::bounded::{LendRefused, Storage};
+use wz_session_core::callbacks::DeclWatchCallback;
 use wz_session_core::caps;
 use wz_session_core::decl_sink::{BoxedDeclSink, DeclSink, DeclView, UndeclSink};
 use wz_session_core::decl_watch::{
@@ -161,26 +161,35 @@ pub(super) fn named(peer: impl FnOnce() -> Option<SessionZid>) -> Option<Session
 
 /// The sink of a watch as its row keeps it: out of the cell while a call of it runs, and gone once
 /// the watch is undeclared or the session closed.
-#[derive(Default)]
-struct Slot {
-    sink: Option<DeclWatchSink>,
+struct Slot<W> {
+    sink: Option<W>,
     gone: bool,
     /// Set as the watch goes while its sink is out for a call an undeclarer waits for: the call
     /// hands the sink back to the cell as it returns, for the undeclarer to let go of ([`Gone`]).
     joined: bool,
 }
 
+impl<W> Default for Slot<W> {
+    fn default() -> Self {
+        Self {
+            sink: None,
+            gone: false,
+            joined: false,
+        }
+    }
+}
+
 /// What a watch that went leaves its undeclarer, or the close, to let go of with no lock held: its
 /// sink, or, while a call of it runs on another thread, the cell the call hands the sink back to.
 #[must_use = "a watch that went is let go of, or its sink outlives its undeclare"]
-pub(super) struct Gone {
-    sink: Option<DeclWatchSink>,
+pub(super) struct Gone<W> {
+    sink: Option<W>,
     /// The cell of a sink out for a call the undeclarer waits for, held so the row takes no other
     /// watch until the sink is let go of.
-    joined: Option<Arc<Cell>>,
+    joined: Option<Arc<Cell<W>>>,
 }
 
-impl Gone {
+impl<W> Gone<W> {
     /// Let go of the watch's sink here, after the call that has it out returns when the
     /// undeclarer waits for it: `join` returns once what it is handed answers `false`, asked
     /// again as the engine is told the call handed the sink back. The undeclare returns after its
@@ -199,7 +208,7 @@ impl Gone {
 /// Mark the watch whose sink lies in `cell` gone: its sink is taken, or, while a call has it out,
 /// the call is waited for when the undeclarer `joins` (said in the cell, which the call reads as
 /// it returns), and otherwise left to let the sink go itself.
-fn leave(cell: &Arc<Cell>, joins: bool) -> Gone {
+fn leave<W>(cell: &Arc<Cell<W>>, joins: bool) -> Gone<W> {
     let mut slot = lock(&cell.slot);
     slot.gone = true;
     let sink = slot.sink.take();
@@ -214,11 +223,11 @@ fn leave(cell: &Arc<Cell>, joins: bool) -> Gone {
 
 /// Where a watch's sink lies for the calls the round owes it, each of which holds a count of the
 /// cell: one cell for each row, made when the session opens, so a call allocates nothing.
-struct Cell {
-    slot: Mutex<Slot>,
+struct Cell<W> {
+    slot: Mutex<Slot<W>>,
 }
 
-impl Cell {
+impl<W> Cell<W> {
     /// The cell of a row that holds no watch, its lock made where it stays.
     fn empty() -> Arc<Self> {
         let cell = Arc::<Self>::new_uninit();
@@ -240,13 +249,13 @@ impl Cell {
 /// until the call ends. Begun under the session's lock as an event reaches the watch, made with no
 /// lock held.
 #[must_use = "a call is ended, or its row is never let go of"]
-pub(crate) struct WatchCall {
-    cell: Arc<Cell>,
+pub(crate) struct WatchCall<W> {
+    cell: Arc<Cell<W>>,
 }
 
-impl WatchCall {
+impl<W: DeclWatchCallback> WatchCall<W> {
     /// A call of the watch whose sink lies in `cell`.
-    fn begun(cell: &Arc<Cell>) -> Self {
+    fn begun(cell: &Arc<Cell<W>>) -> Self {
         Self {
             cell: Arc::clone(cell),
         }
@@ -271,7 +280,7 @@ impl WatchCall {
         let Some(sink) = taken else {
             return false;
         };
-        sink.call(port_event(event));
+        sink.hand(port_event(event));
         let mut slot = lock(&self.cell.slot);
         if slot.gone && !slot.joined {
             drop(slot);
@@ -344,12 +353,12 @@ struct Watch {
 }
 
 /// A row of the table: the watch it holds, if any, and the cell its sink lies in.
-struct Row {
+struct Row<W> {
     watch: Option<Watch>,
-    cell: Arc<Cell>,
+    cell: Arc<Cell<W>>,
 }
 
-impl Row {
+impl<W> Row<W> {
     /// Whether a new watch may take the row: it holds none, and no call of the last one is owed,
     /// whose count of the cell would be the only other. Counts are taken under the table's lock
     /// alone, so one read as none stays none.
@@ -398,10 +407,10 @@ struct Hearing {
 }
 
 /// The watches and the observers they are told through.
-struct Table {
+struct Table<W> {
     /// A row for each watch the build holds at most, of which the session's limit admits the
     /// first `most`.
-    rows: [Row; caps::MAX_DECL_WATCHES],
+    rows: [Row<W>; caps::MAX_DECL_WATCHES],
     most: usize,
     observers: PlaneObservers,
     next_id: DeclWatchId,
@@ -414,10 +423,10 @@ struct Table {
     telling: bool,
 }
 
-impl Table {
+impl<W> Table<W> {
     /// A table of no watch, `most` of whose rows hold one (all of them when `most` is more).
     fn holding(most: usize) -> Self {
-        let rows: [Row; caps::MAX_DECL_WATCHES] = core::array::from_fn(|_| Row {
+        let rows: [Row<W>; caps::MAX_DECL_WATCHES] = core::array::from_fn(|_| Row {
             watch: None,
             cell: Cell::empty(),
         });
@@ -440,8 +449,8 @@ impl Table {
 
 /// What the observers and the engine reach: the table, and the round the events are held in where
 /// the links are read by a task or a listener.
-struct Shared {
-    table: Mutex<Table>,
+struct Shared<W> {
+    table: Mutex<Table<W>>,
     /// The longest key a watch is taken on, the session's `MAX_KEYEXPR_BYTES` as its limits hold
     /// it: a key no row of the session holds is refused before the table is locked.
     longest_key: Quota,
@@ -449,16 +458,23 @@ struct Shared {
 
 /// The session's declaration watches. The session's state holds it, so a link's dispatch is handed
 /// it, and the engine holds it, so its deliveries do: a clone is the same watches.
-#[derive(Clone)]
-pub(super) struct DeclWatches {
-    shared: Arc<Shared>,
+pub(super) struct DeclWatches<W> {
+    shared: Arc<Shared<W>>,
+}
+
+impl<W> Clone for DeclWatches<W> {
+    fn clone(&self) -> Self {
+        Self {
+            shared: Arc::clone(&self.shared),
+        }
+    }
 }
 
 /// The hand-out of the watches' calls, claimed by one caller ([`DeclWatches::tell`]) and let go
 /// of as it drops, so a sink that unwinds lets it go too.
-pub(super) struct Telling<'a>(&'a DeclWatches);
+pub(super) struct Telling<'a, W>(&'a DeclWatches<W>);
 
-impl Drop for Telling<'_> {
+impl<W> Drop for Telling<'_, W> {
     fn drop(&mut self) {
         lock(&self.0.shared.table).telling = false;
     }
@@ -679,7 +695,7 @@ where
 /// dispatched for the delivery after the record to hand to the watches it reaches; a group's is
 /// held for no one. One the room has no place for is counted as lost for each watch it reaches.
 /// A watch still owed its catch-up is reached by none.
-fn heard(shared: &Shared, kind: DeclEventKind, plane: DeclPlane, id: u64, keyexpr: &str) {
+fn heard<W>(shared: &Shared<W>, kind: DeclEventKind, plane: DeclPlane, id: u64, keyexpr: &str) {
     let mut table = lock(&shared.table);
     let Some(Hearing { peer }) = table.hearing else {
         return;
@@ -703,7 +719,7 @@ fn heard(shared: &Shared, kind: DeclEventKind, plane: DeclPlane, id: u64, keyexp
     }
 }
 
-impl DeclWatches {
+impl<W: DeclWatchCallback> DeclWatches<W> {
     /// No watch, and room for as many watches as the session's `MAX_DECL_WATCHES` admits under the
     /// build's.
     pub(super) fn under(limits: &SessionLimits) -> Result<Self, LendRefused> {
@@ -715,8 +731,8 @@ impl DeclWatches {
     /// at most. The table's lock is made where it stays (`os::mutex_in`): a kernel's lock may
     /// point at itself, so it is never made in a frame and moved.
     fn holding(watches: usize, longest_key: Quota) -> Self {
-        let shared = Arc::<Shared>::new_uninit();
-        let at = Arc::as_ptr(&shared).cast_mut().cast::<Shared>();
+        let shared = Arc::<Shared<W>>::new_uninit();
+        let at = Arc::as_ptr(&shared).cast_mut().cast::<Shared<W>>();
         // SAFETY: the count was just made and is the only one, so nothing else reaches the place,
         // which is valid for writes of the shared table and stays where it is until it is dropped
         // there; each field is written once.
@@ -748,7 +764,7 @@ impl DeclWatches {
     /// observer. Whatever binding `K` they have, too, as long as its observers are the watches'
     /// own ([`WatchObserver`]).
     pub(super) fn add<
-        K: ObserverSinks<Declared = WatchObserver, Undeclared = WatchObserver>,
+        K: ObserverSinks<Declared = WatchObserver<W>, Undeclared = WatchObserver<W>>,
         P: Storage,
         M: MatchingReport,
     >(
@@ -757,8 +773,8 @@ impl DeclWatches {
         plane: DeclPlane,
         key: DeclWatchKey<'_>,
         keys: &KeyStore,
-        sink: DeclWatchSink,
-    ) -> Result<DeclWatchId, (Declined, DeclWatchSink)> {
+        sink: W,
+    ) -> Result<DeclWatchId, (Declined, W)> {
         if key.keyexpr.is_some() && plane == DeclPlane::Tokens {
             return Err((Declined::NotBuilt, sink));
         }
@@ -836,7 +852,7 @@ impl DeclWatches {
     /// callers would tell one watch its events out of order. `None` while another caller holds it,
     /// whether on another thread or below on this one's stack inside a sink: that caller hands out
     /// what is owed, and looks again once it lets the claim go.
-    pub(super) fn tell(&self) -> Option<Telling<'_>> {
+    pub(super) fn tell(&self) -> Option<Telling<'_, W>> {
         let mut table = lock(&self.shared.table);
         (!core::mem::replace(&mut table.telling, true)).then(|| Telling(self))
     }
@@ -856,7 +872,7 @@ impl DeclWatches {
         &self,
         faces: impl Fn() -> I,
         told: &mut Told,
-    ) -> Option<WatchCall>
+    ) -> Option<WatchCall<W>>
     where
         I: Iterator<Item = (&'f FaceRow, Option<SessionZid>)>,
     {
@@ -915,7 +931,7 @@ impl DeclWatches {
     /// otherwise left to the calling thread, which lets the sink go as the call returns
     /// ([`WatchCall::hand`]). `None` when no watch is declared under `id`.
     pub(super) fn undeclare<
-        K: ObserverSinks<Declared = WatchObserver, Undeclared = WatchObserver>,
+        K: ObserverSinks<Declared = WatchObserver<W>, Undeclared = WatchObserver<W>>,
         P: Storage,
         M: MatchingReport,
     >(
@@ -923,7 +939,7 @@ impl DeclWatches {
         app: &mut SlotObserverOf<K, P, M>,
         id: DeclWatchId,
         joins: bool,
-    ) -> Option<Gone> {
+    ) -> Option<Gone<W>> {
         let mut table = lock(&self.shared.table);
         let row = table
             .rows
@@ -944,11 +960,11 @@ impl DeclWatches {
     /// nothing. What the caller lets go of with no lock held ([`Gone`]), each as an undeclare's
     /// that `joins` or not. The observers stay in the closed session's application layer, which
     /// dispatches nothing more.
-    pub(super) fn close(&self, joins: bool) -> impl Iterator<Item = Gone> {
+    pub(super) fn close(&self, joins: bool) -> impl Iterator<Item = Gone<W>> {
         let mut table = lock(&self.shared.table);
         table.hearing = None;
         table.room.clear();
-        let gone: [Option<Gone>; caps::MAX_DECL_WATCHES] = core::array::from_fn(|at| {
+        let gone: [Option<Gone<W>>; caps::MAX_DECL_WATCHES] = core::array::from_fn(|at| {
             let row = table.rows.get_mut(at)?;
             row.watch.take()?;
             Some(leave(&row.cell, joins))
@@ -989,19 +1005,21 @@ impl DeclWatches {
 /// The observer the application layer tells what a peer declares and retracts of one plane, which
 /// holds it for the watches: the plane and the watches, held in the row of the
 /// observer list it is installed in, so installing a pair of them for a watch allocates nothing.
-pub(super) struct WatchObserver {
+pub(super) struct WatchObserver<W> {
     plane: DeclPlane,
-    shared: Arc<Shared>,
+    shared: Arc<Shared<W>>,
 }
 
 // The arena's plan lays the observer lists out for the heap profile's boxed observers
 // (`crate::arena`), so this observer takes no more room in a row, nor a stricter alignment.
 const _: () = assert!(
-    core::mem::size_of::<WatchObserver>() <= core::mem::size_of::<BoxedDeclSink>()
-        && core::mem::align_of::<WatchObserver>() <= core::mem::align_of::<BoxedDeclSink>()
+    core::mem::size_of::<WatchObserver<core::convert::Infallible>>()
+        <= core::mem::size_of::<BoxedDeclSink>()
+        && core::mem::align_of::<WatchObserver<core::convert::Infallible>>()
+            <= core::mem::align_of::<BoxedDeclSink>()
 );
 
-impl DeclSink for WatchObserver {
+impl<W: DeclWatchCallback> DeclSink for WatchObserver<W> {
     fn on_declared(&mut self, decl: &dyn DeclView) {
         heard(
             &self.shared,
@@ -1013,7 +1031,7 @@ impl DeclSink for WatchObserver {
     }
 }
 
-impl UndeclSink for WatchObserver {
+impl<W: DeclWatchCallback> UndeclSink for WatchObserver<W> {
     // A retraction of a subscriber or a queryable names the key its declaration was made on, which
     // a keyed watch is judged by and the event carries.
     fn on_undeclared_of(&mut self, undecl: &dyn DeclView) {
@@ -1033,7 +1051,7 @@ impl UndeclSink for WatchObserver {
 }
 
 /// The observer that holds what a peer declares and retracts of `plane` for the watches.
-fn observer(plane: DeclPlane, shared: &Arc<Shared>) -> WatchObserver {
+fn observer<W>(plane: DeclPlane, shared: &Arc<Shared<W>>) -> WatchObserver<W> {
     WatchObserver {
         plane,
         shared: Arc::clone(shared),
@@ -1042,13 +1060,14 @@ fn observer(plane: DeclPlane, shared: &Arc<Shared>) -> WatchObserver {
 
 /// Install in `app` the two observers of `plane`, both or neither.
 fn install<
-    K: ObserverSinks<Declared = WatchObserver, Undeclared = WatchObserver>,
+    W: DeclWatchCallback,
+    K: ObserverSinks<Declared = WatchObserver<W>, Undeclared = WatchObserver<W>>,
     P: Storage,
     M: MatchingReport,
 >(
     app: &mut SlotObserverOf<K, P, M>,
     plane: DeclPlane,
-    shared: &Arc<Shared>,
+    shared: &Arc<Shared<W>>,
 ) -> Result<Observers, Declined> {
     let declared = observer(plane, shared);
     let undeclared = observer(plane, shared);
@@ -1108,7 +1127,8 @@ fn install<
 
 /// Take the two observers `observers` names out of `app`.
 fn uninstall<
-    K: ObserverSinks<Declared = WatchObserver, Undeclared = WatchObserver>,
+    W: DeclWatchCallback,
+    K: ObserverSinks<Declared = WatchObserver<W>, Undeclared = WatchObserver<W>>,
     P: Storage,
     M: MatchingReport,
 >(
@@ -1146,6 +1166,10 @@ fn uninstall<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wz_capi_port::DeclWatchSink;
+
+    /// The watches of the port's sink, which every test hands.
+    type Watches = DeclWatches<DeclWatchSink>;
     /// A store of keys for the watches' keys, of the form the build's tables take: a key arena of
     /// its own where they take their memory at the open, and a budget's handle with room for a
     /// watch's key where they take it on use.
@@ -1200,18 +1224,18 @@ mod tests {
     }
 
     /// No watch, and room for `rows` of them, at most the build's.
-    fn watches_of(rows: usize) -> DeclWatches {
-        DeclWatches::holding(rows, longest())
+    fn watches_of(rows: usize) -> Watches {
+        Watches::holding(rows, longest())
     }
 
     /// The watches the session's `limits` admit.
-    fn under(limits: &SessionLimits) -> Result<DeclWatches, LendRefused> {
-        DeclWatches::under(limits)
+    fn under(limits: &SessionLimits) -> Result<Watches, LendRefused> {
+        Watches::under(limits)
     }
 
     /// Hand out every call the watches are owed now, as the delivery after a record does: how
     /// many calls were made.
-    fn hand_all(watches: &DeclWatches) -> usize {
+    fn hand_all(watches: &Watches) -> usize {
         let mut told = Told::default();
         let mut calls: usize = 0;
         while let Some(call) = watches.next_call(no_faces, &mut told) {
@@ -1229,11 +1253,14 @@ mod tests {
 
     /// Watch `plane` through `sink` in a table with room for it, caught up on no face.
     fn added<
-        K: ObserverSinks<Declared = WatchObserver, Undeclared = WatchObserver>,
+        K: ObserverSinks<
+            Declared = WatchObserver<DeclWatchSink>,
+            Undeclared = WatchObserver<DeclWatchSink>,
+        >,
         P: Storage,
         M: MatchingReport,
     >(
-        watches: &DeclWatches,
+        watches: &Watches,
         app: &mut SlotObserverOf<K, P, M>,
         plane: DeclPlane,
         sink: DeclWatchSink,
@@ -1243,11 +1270,14 @@ mod tests {
 
     /// Watch `plane` on `key` through `sink` in a table with room for it, caught up on no face.
     fn added_on<
-        K: ObserverSinks<Declared = WatchObserver, Undeclared = WatchObserver>,
+        K: ObserverSinks<
+            Declared = WatchObserver<DeclWatchSink>,
+            Undeclared = WatchObserver<DeclWatchSink>,
+        >,
         P: Storage,
         M: MatchingReport,
     >(
-        watches: &DeclWatches,
+        watches: &Watches,
         app: &mut SlotObserverOf<K, P, M>,
         plane: DeclPlane,
         key: DeclWatchKey<'_>,
@@ -1262,7 +1292,7 @@ mod tests {
     }
 
     /// The declaration `id` of `plane` on `keyexpr`, told as an observer is told it.
-    fn declared(watches: &DeclWatches, plane: DeclPlane, id: u64, keyexpr: &str) {
+    fn declared(watches: &Watches, plane: DeclPlane, id: u64, keyexpr: &str) {
         observer(plane, &watches.shared).on_declared(&BorrowedDecl {
             id,
             keyexpr,
@@ -1271,13 +1301,13 @@ mod tests {
     }
 
     /// The undeclaration of `id` of a subscriber, told as an observer is told it.
-    fn undeclared(watches: &DeclWatches, id: u64) {
+    fn undeclared(watches: &Watches, id: u64) {
         observer(DeclPlane::Subscribers, &watches.shared).on_undeclared(id);
     }
 
     /// The undeclaration of the subscriber `id` declared on `keyexpr`, told as the peer's table
     /// of subscribers tells it.
-    fn retracted(watches: &DeclWatches, id: u64, keyexpr: &str) {
+    fn retracted(watches: &Watches, id: u64, keyexpr: &str) {
         observer(DeclPlane::Subscribers, &watches.shared).on_undeclared_of(&BorrowedDecl {
             id,
             keyexpr,
@@ -1519,13 +1549,64 @@ mod tests {
         );
     }
 
+    /// A row holds whatever callback its ABI's set names a watch's: a call hands it the event and
+    /// puts it back in its cell, and the watch's going lets go of it once. Turned red by a row
+    /// that holds the port's sink alone, or a call that drops the callback it was handed.
+    #[test]
+    fn a_watch_row_holds_its_sets_own_callback() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+        struct Counted {
+            calls: Arc<AtomicUsize>,
+            drops: Arc<AtomicUsize>,
+        }
+        impl DeclWatchCallback for Counted {
+            fn hand(&self, event: DeclWatchEvent<'_>) {
+                if event.lost() == Some(3) {
+                    self.calls.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+        }
+        impl Drop for Counted {
+            fn drop(&mut self) {
+                self.drops.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let calls = Arc::new(AtomicUsize::new(0));
+        let drops = Arc::new(AtomicUsize::new(0));
+        let cell = Cell::<Counted>::empty();
+        lock(&cell.slot).sink = Some(Counted {
+            calls: Arc::clone(&calls),
+            drops: Arc::clone(&drops),
+        });
+        let call = WatchCall::begun(&cell);
+        assert!(!call.hand(lost(3)), "no undeclarer waits for it");
+        assert!(!call.end());
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "the row's callback was handed it"
+        );
+        assert!(lock(&cell.slot).sink.is_some(), "and put back in its cell");
+        assert_eq!(
+            drops.load(Ordering::SeqCst),
+            0,
+            "held while the watch stands"
+        );
+        leave(&cell, false).let_go(|_| unreachable!("no call has the callback out"));
+        assert_eq!(
+            drops.load(Ordering::SeqCst),
+            1,
+            "let go of once as the watch goes"
+        );
+    }
+
     /// The watches keep no key's bytes of their own: a row is a few words and the count of the
     /// block its key lies in, which the session's store of keys holds, and the key of an event
     /// lies in the round. Turned red by a row that copies a key into itself.
     #[test]
     fn a_watch_row_holds_no_key() {
         assert!(
-            core::mem::size_of::<Row>()
+            core::mem::size_of::<Row<DeclWatchSink>>()
                 <= 6 * core::mem::size_of::<u64>() + core::mem::size_of::<Option<RowKey>>()
         );
     }

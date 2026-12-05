@@ -1027,12 +1027,12 @@ impl<Abi: EngineCallbacks> ObserverSinks for CoopSinks<Abi> {
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
     ))]
-    type Declared = WatchObserver;
+    type Declared = WatchObserver<<Abi as wz_session_core::callbacks::AbiCallbacks>::DeclWatch>;
     #[cfg(any(
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
     ))]
-    type Undeclared = WatchObserver;
+    type Undeclared = WatchObserver<<Abi as wz_session_core::callbacks::AbiCallbacks>::DeclWatch>;
     #[cfg(not(any(
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
@@ -2310,7 +2310,7 @@ pub(super) mod test_faces {
     ))]
     fn watches_beside(
         _: &RoundDelivery<wz_capi_port::PortCallbacks>,
-    ) -> crate::engine::DeclWatchesOf {
+    ) -> crate::engine::decl_watch::DeclWatches<wz_capi_port::DeclWatchSink> {
         crate::engine::decl_watch::DeclWatches::under(
             &wz_session_core::limits::SessionLimits::defaults(),
         )
@@ -2330,7 +2330,7 @@ pub(super) mod test_faces {
     ))]
     fn watches_beside(
         _: &RoundDelivery<wz_capi_port::PortCallbacks>,
-    ) -> crate::engine::DeclWatchesOf {
+    ) -> crate::engine::NoDeclWatches {
         crate::engine::NoDeclWatches
     }
 

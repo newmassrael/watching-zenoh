@@ -38,7 +38,6 @@ use wz_session_core::session_zid::SessionZid;
 use wz_session_core::wire_id::EntityId;
 
 use crate::cancellation::TokenRef;
-use crate::decl_watch::DeclWatchSink;
 use crate::declare_request::{
     DeclareRefusal, DeclareRequest, DeclaredFiltered, EntityOrder, FilterOrder, FilteredRequest,
 };
@@ -381,7 +380,7 @@ pub trait SessionEngine:
         &self,
         plane: DeclPlane,
         key: DeclWatchKey<'_>,
-        sink: DeclWatchSink,
+        sink: <Self::Callbacks as wz_session_core::callbacks::AbiCallbacks>::DeclWatch,
     ) -> Result<EntityRow, Refusal> {
         let _ = (plane, key, sink);
         Err(Refusal::NotBuilt)

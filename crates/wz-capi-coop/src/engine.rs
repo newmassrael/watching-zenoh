@@ -348,19 +348,6 @@ type AppStore<Abi> = AppHold<Abi>;
 #[cfg(not(wz_on_use))]
 type AppStore<Abi> = RegionField<AppHold<Abi>>;
 
-/// How the session's state holds the program's watches of what the peers declare: their handle
-/// where the build has them, nothing where it has not.
-#[cfg(any(
-    feature = "remote-declaration-watch",
-    feature = "declarations-synced-event"
-))]
-type DeclWatchesOf = DeclWatches;
-#[cfg(not(any(
-    feature = "remote-declaration-watch",
-    feature = "declarations-synced-event"
-)))]
-type DeclWatchesOf = NoDeclWatches;
-
 /// The declaration watches of a build that has none: nothing is held, and a dispatch tells
 /// nothing.
 #[cfg(not(any(
@@ -418,7 +405,6 @@ mod decl_watch;
 ))]
 use {
     decl_watch::DeclWatches,
-    wz_capi_port::DeclWatchSink,
     wz_session_core::decl_watch::{DeclPlane, DeclWatchId, DeclWatchKey},
 };
 
@@ -2113,7 +2099,7 @@ pub struct CoopEngine<
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
     ))]
-    decl_watches: DeclWatches,
+    decl_watches: DeclWatches<Abi::DeclWatch>,
     zid: SessionZid,
     /// The session's node clock, built by the open from [`CoopConfig::node_clock`], a disabled one
     /// for a session that asked for none: in the engine's place, so the session's block counts it,
@@ -5403,7 +5389,18 @@ impl<Rec: 'static, Abi: EngineCallbacks> SessionParts for CoopSession<Rec, Abi> 
     type Watchers = Placed<FacePlane>;
     #[cfg(not(feature = "connectivity"))]
     type Watchers = ();
-    type DeclWatches = DeclWatchesOf;
+    /// The program's watches of what the peers declare: their handle where the build has them,
+    /// nothing where it has not.
+    #[cfg(any(
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    ))]
+    type DeclWatches = DeclWatches<Abi::DeclWatch>;
+    #[cfg(not(any(
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    )))]
+    type DeclWatches = NoDeclWatches;
     type Delivery = RoundDelivery<Abi>;
     /// The tables hold each plane's write filters to its own bound: nothing is kept apart.
     type Entities = ();
@@ -8864,7 +8861,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
     ))]
-    fn next_decl_watch_call(&self, told: &mut decl_watch::Told) -> Option<decl_watch::WatchCall> {
+    fn next_decl_watch_call(
+        &self,
+        told: &mut decl_watch::Told,
+    ) -> Option<decl_watch::WatchCall<Abi::DeclWatch>> {
         let watches = &self.session.decl_watches;
         // The faces as the session's face table holds them, each beside its row: the supervisor
         // holds no face of its own.
@@ -17018,7 +17018,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         plane: DeclPlane,
         key: DeclWatchKey<'_>,
-        sink: DeclWatchSink,
+        sink: Abi::DeclWatch,
     ) -> Result<EntityRow, Declined> {
         if !decl_watch::hears(plane) {
             return Err(Declined::NotBuilt);

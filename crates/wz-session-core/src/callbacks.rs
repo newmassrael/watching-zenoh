@@ -7,6 +7,7 @@
 //! zenoh-pico (`vendor/zenoh-pico/src/session/subscription.c` @
 //! `sub_info->_callback(&sample, sub_info->_arg);`).
 
+use crate::decl_watch::DeclWatchEvent;
 use crate::declare::liveliness_sample::LivelinessSample;
 use crate::query_sink::{QueryRef, QueryRow};
 use crate::reply_sink::ReplyRef;
@@ -74,6 +75,21 @@ pub trait MatchingCallback: Send + Sync {
     fn tell(&self, matching: bool);
 }
 
+/// A declaration watch's callback as a row of the session holds it: handed what the peers of the
+/// session declare and retract, never under a lock of the session's, so it may call back into the
+/// session. With more than one link its calls may come from more than one thread, one at a time;
+/// it is let go of by its drop, once, after its last call.
+pub trait DeclWatchCallback: Send + Sync {
+    /// Hand `event` to the callback.
+    fn hand(&self, event: DeclWatchEvent<'_>);
+}
+
+impl DeclWatchCallback for core::convert::Infallible {
+    fn hand(&self, _event: DeclWatchEvent<'_>) {
+        match *self {}
+    }
+}
+
 /// The callbacks one ABI hands its session: the type of each kind a row of the session holds.
 /// A build instantiates its session with one set, so a callback is erased once, at the program's
 /// edge, and nowhere inside the library.
@@ -88,4 +104,6 @@ pub trait AbiCallbacks: 'static {
     type Queryable: QueryableCallback;
     /// A get's: [`core::convert::Infallible`] for a set whose build asks no query.
     type Reply: GetCallback;
+    /// A declaration watch's: [`core::convert::Infallible`] for a set whose build watches none.
+    type DeclWatch: DeclWatchCallback;
 }

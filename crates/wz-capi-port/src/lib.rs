@@ -626,6 +626,7 @@ impl wz_session_core::callbacks::AbiCallbacks for PortCallbacks {
     type Matching = MatchingSink;
     type Queryable = QueryableSink;
     type Reply = ReplyCallback;
+    type DeclWatch = DeclWatchSink;
 }
 
 /// An engine held as an object, over the port's callback set: what every ABI that holds its engine

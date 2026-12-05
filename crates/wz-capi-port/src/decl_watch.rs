@@ -120,6 +120,12 @@ impl DeclWatchSink {
 
     /// Hand `event` to the callback.
     pub fn call(&self, event: DeclWatchEvent<'_>) {
+        wz_session_core::callbacks::DeclWatchCallback::hand(self, event);
+    }
+}
+
+impl wz_session_core::callbacks::DeclWatchCallback for DeclWatchSink {
+    fn hand(&self, event: DeclWatchEvent<'_>) {
         match self {
             // SAFETY: the constructor's contract: the call may be made from here, now.
             Self::Plain(plain) => unsafe { (plain.marshal)(plain.call, plain.context, &event) },

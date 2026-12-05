@@ -48,6 +48,17 @@ impl AbiCallbacks for PicoCallbacks {
     // A build that asks no query keeps no get's row.
     #[cfg(not(any(feature = "query", feature = "advanced")))]
     type Reply = core::convert::Infallible;
+    #[cfg(any(
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    ))]
+    type DeclWatch = wz_capi_port::DeclWatchSink;
+    // A build that watches no peer's declarations keeps no watch's row.
+    #[cfg(not(any(
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    )))]
+    type DeclWatch = core::convert::Infallible;
 }
 
 /// A subscriber's callback as the engine's row holds it. A C program's closure is the one form of
