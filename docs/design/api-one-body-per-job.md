@@ -236,12 +236,12 @@ The slot map's and the lock's in-line copies are not in this job: their lines ar
 `slot_map`, `bounded` and `wz_host_sync`, which are the collections and system jobs. What A leaves is
 the job bodies' own size, to be cut per cluster against section 1's sub-ceilings.
 
-### 3.2 S-B: the type parameters erased (T4)
+### 3.2 S-B: the table core (T2) and the link set (T4)
 
 | step | change | deletes | est. B | waits on | lane |
 |---|---|---|---:|---|---|
 | B1 | the table core: a changing operation lends its row and runs in one call (`u1-table-core.md` 3's T1 to T4 as far as they are not already one untyped body) | the typed halves inlined at every caller | -800 to -1,800 (the main session's reading of 2026-12-06; `u1-table-core.md`'s -6,500 to -11,500 counted copies that are one instance) | none | U1 table core |
-| B2 | the slot map's `place`, `columns`, `lend_ref` and `at` one body each (not hot); `get`, `next_in`, `next_from` stay in line with their reasons | 230 + 157 + 104 + 114 copies, 14,475 B (reading A), 14 to 34 B a copy against a call's 5 to 10 | -2,000 to -5,000 (estimate, unread; to be read by one outlined family before the rest) | B1 | **unowned** |
+| B2 | withdrawn: the slot map's `place`, `columns`, `lend_ref` and `at` one body each | none | 0: an out-of-line `place` costs what its call costs, as the slot map's step 3 showed when it read +233 B and +1,313 B and was refused | | none |
 | B3 | the engine and the session not generic over the link set, the socket, the dial, the group driver or the clock: the face row's L0 column holds a closed-enum link matched in one out-of-line body (or a table of functions) | none in a build of one link set: the engine is instantiated once (T4) | about 0 (the main session's reading of 2026-12-06: 57 `CoopEngine` symbols of one argument set, 3.1 KB of copies over one instance) | U3 TL1, A7 | structure, not size; U3 |
 
 ### 3.3 S-C: the lock once, out of line (T2; the system job)
@@ -288,8 +288,8 @@ Sum: -24,700 to -38,400 on 47,562, which brings the job to 9,200 to 22,900 again
 
 ### 3.7 What the steps leave, by job (estimate)
 
-The "after" column takes each step at its range; B3 moves about 0 B in this build (T4), and B2 is
-an estimate until one outlined family is read.
+The "after" column takes each step at its range; B2 is withdrawn and B3 moves about 0 B in this
+build (T4).
 
 | job | O | after | ceiling | left |
 |---|---:|---:|---:|---:|
@@ -300,13 +300,15 @@ an estimate until one outlined family is read.
 | links, text | 44,137 | 13,000 to 21,000 (U3, LK1 to LK3, G1) | 16,753 | -3,800 to +4,300 |
 | codec | 61,596 | 32,000 to 45,000 (F1, F2) | 36,890 | -4,900 to +8,100 |
 | doors, advanced, scouting | 118,564 | 53,000 to 66,000 (edge-parity-2's targets, read before the admin space, plus its 8,400 B) | 72,068 | -19,000 to -6,000 |
-| collections, unicast, heap, keyexpr, connectivity, machines, other | 98,858 | 92,000 to 96,000 (B1, B2: the slot map's and the lent sequences' owners are the collections job's) | 94,933 | -3,000 to +1,000 |
-| **total** | **617,380** | **298,000 to 388,000** | **302,040** | **-4,000 to +86,000** |
+| collections, unicast, heap, keyexpr, connectivity, machines, other | 98,858 | 97,000 to 98,100 (B1: the slot map's and the lent sequences' owners are the collections job's) | 94,933 | +2,100 to +3,200 |
+| **total** | **617,380** | **303,000 to 390,100** | **302,040** | **+1,000 to +88,000** |
 
-The sum is 0.99x to 1.28x zenoh-pico. The favourable end reaches 1.0x with 1 % to spare, and only if
-every step lands at its favourable end. B1 and B2 no longer hold the margin the first version of this
-note gave them: the type-argument reading of 2026-12-06 shows the copies are inlining, not
-instances.
+The sum is 1.00x to 1.29x zenoh-pico. Even the favourable end, every step at its favourable end, is
+1,000 B above zenoh-pico: the plan as priced does not reach 1.0x. The table core no longer holds the
+margin the first version of this note gave it: the type-argument reading of 2026-12-06 shows the
+copies are inlining, not instances (B3 about 0), and an out-of-line slot-map body costs what its call
+does (B2 withdrawn). The bytes still missing have to come from the session job's unlisted bodies
+(A6) and the steps not yet priced.
 
 At the unfavourable end, the session job carries most of what is left. Within it, the share that no
 priced step names is A6's neighbourhood: the engine's remaining bodies that no step lists.
@@ -319,7 +321,7 @@ The ranges are this note's and the cited notes' estimates; none is a reading.
 | A1, A2, A3 | L3P E1/E2, D1 to D3b, P2; U1 S1 and S2 are their prerequisites, closed | the ceilings 9,483 / 10,129 / 758 as each step's acceptance |
 | A4 | U6-1 to U6-3b, U6-2b; U2 G1's session half | none |
 | A5, A7 | U1 R1, S3, P2 (= U4-12) | S3 judged by bytes, not by types: `CoopEngine`'s bodies gone, not its name |
-| A6, B2, C1, C2, D4, D5, E1, E2, G1 | none | new steps; each needs a lane |
+| A6, C1, C2, D4, D5, E1, E2, G1 | none | new steps; each needs a lane |
 | B3 | `u3-closed-link-set.md` TL1 | a structure step with about 0 B; it is not a reason to take a lane for size |
 | B1 | `u1-table-core.md` T1 to T4 | none |
 | D1, D2, D3 | U5-4, U5-6, U5-7 | none |
@@ -363,7 +365,7 @@ that each growth is classed as:
 
 ## 6. What this note does not claim
 
-- That the twin reaches 1.0x: section 3.7's ranges are estimates, and B2 is unread.
+- That the twin reaches 1.0x: section 3.7's ranges are estimates, and their favourable end is above it.
 - That the cited notes' ranges hold: `l3-parity.md`'s were read at 167,726 B of session job, before
   the +30,568 B since.
 - Any reading of `.text`, `.rodata`, `.data` or `.bss` separately, or of the stripped file's
