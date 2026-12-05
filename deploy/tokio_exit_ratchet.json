@@ -188,13 +188,10 @@
         "interceptors",
         "interest-answer",
         "interest-future",
-        "lease-expiry-close",
         "lifecycle-doors",
         "link-udp",
-        "liveliness",
         "liveliness-get",
         "local-queryable",
-        "local-subscriber",
         "multicast-transport",
         "peer",
         "query",
@@ -223,7 +220,11 @@
         "transport_ws",
         "zenoh-c-shared-memory"
       ],
-      "forward": []
+      "forward": [
+        "lease-expiry-close",
+        "liveliness",
+        "local-subscriber"
+      ]
     },
     "zenoh": {
       "activate": [

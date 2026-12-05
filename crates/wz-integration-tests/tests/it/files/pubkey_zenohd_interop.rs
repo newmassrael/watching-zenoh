@@ -57,12 +57,12 @@ use std::time::Duration;
 
 use tempfile::NamedTempFile;
 
+use wz_auth::pubkey::{generate_keypair, PubKeyMethod};
 use wz_integration_tests::bounded::BoundedStatus as _;
 use wz_integration_tests::common::{
     graceful_terminate, read_captured, wait_for_tcp_accept_alive, zenohd_binary, ChildGuard,
     PortReservation, ZENOHD_TCP_ACCEPT_BUDGET,
 };
-use wz_runtime_tokio::extauth_pubkey::{generate_keypair, PubKeyMethod};
 use wz_runtime_tokio::runtime_impl::TokioTime;
 use wz_runtime_tokio::session_open::{
     accept_and_open_session_with_auth, connect_and_open_session_with_auth, DialConfig, DialedLink,

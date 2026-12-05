@@ -2106,9 +2106,9 @@ mod tests {
     #[cfg(feature = "auth_pubkey")]
     #[test]
     fn a_loadable_pubkey_identity_is_held() {
-        use wz_runtime_tokio::extauth_pubkey::generate_keypair;
-        use wz_runtime_tokio::rsa::pkcs1::{EncodeRsaPrivateKey, EncodeRsaPublicKey, LineEnding};
-        use wz_runtime_tokio::rsa::RsaPublicKey;
+        use wz_auth::pubkey::generate_keypair;
+        use wz_auth::pubkey::rsa::pkcs1::{EncodeRsaPrivateKey, EncodeRsaPublicKey, LineEnding};
+        use wz_auth::pubkey::rsa::RsaPublicKey;
 
         let private = generate_keypair(512).expect("a 512-bit test key");
         let public = RsaPublicKey::from(&private)

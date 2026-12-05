@@ -80,7 +80,7 @@ const _: () = {
 ///
 /// `Drop` RETRACTS — see the module note.
 struct TokenState {
-    engine: Arc<wz_capi_port::PortEngine>,
+    engine: crate::session::EngineHold,
     row: EntityRow,
 }
 
@@ -653,7 +653,8 @@ pub(crate) unsafe fn liveliness_get_on(
     })
 }
 
-#[cfg(test)]
+// The tests read the tokio engine's registry, which only that engine's build holds.
+#[cfg(all(test, feature = "engine-tokio"))]
 mod tests {
     use super::*;
     use std::ffi::c_void;

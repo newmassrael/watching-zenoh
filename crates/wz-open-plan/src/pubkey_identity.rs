@@ -118,7 +118,7 @@ impl std::error::Error for PubKeyLoadError {}
 /// advertises it on the wire, so a mismatched pair is accepted by `from_config`
 /// and fails later — the peer encrypts its challenge under a key this node has no
 /// private half for, and the handshake dies on a decrypt error with no mention of
-/// config. wz's pubkey method (`wz_runtime_tokio::extauth_pubkey::PubKeyMethod`) DERIVES its
+/// config. wz's pubkey method (`wz_auth::pubkey::PubKeyMethod`) DERIVES its
 /// public key from its private one (`RsaPublicKey::from(&private_key)`), so the
 /// same mismatched config would otherwise be silently repaired here and diverge
 /// the other way — wz completing a handshake upstream refuses.
