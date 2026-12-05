@@ -4470,6 +4470,7 @@ dependencies = [
 name = "wz-router-core"
 version = "0.1.0"
 dependencies = [
+ "wz-admin",
  "wz-routing-graph",
  "wz-session-core",
 ]

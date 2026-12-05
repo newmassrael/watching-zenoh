@@ -175,7 +175,7 @@ fn relay_answer_for_client(
     rebuilt.ok()
 }
 
-impl RouterForwarder {
+impl<F: FaceIo> FaceRouter<F> {
     /// zenoh's `routing.interests.timeout`: how long an interest this node brokered waits for its
     /// gateway's `DeclareFinal` before the sweep abandons it and finalizes the client anyway.
     /// Takes effect for interests brokered after the call.
@@ -194,7 +194,7 @@ impl RouterForwarder {
     }
 }
 
-impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
+impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     /// R2903 — WHERE a client's interest is brokered: every gateway for a `CurrentFuture`
     /// interest, one for a `Current` one (`let dsts = if msg.mode == InterestMode::Current {`),
     /// never the face it came from.

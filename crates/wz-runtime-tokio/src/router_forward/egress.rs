@@ -108,11 +108,12 @@ use wz_session_core::session_actions::{Unsent, UnsentShared};
 
 use super::face_runtime::{FaceRuntime, SendFace};
 use super::held_route::SharedCarrier;
-use super::{peer_label, OnTables, RouterFaceState, RouterForwarder, Tables};
+use super::{peer_label, FaceRouter, OnTables, RouterFaceState, Tables};
 use crate::accept_loop::FaceId;
 use crate::counter::{Counter, Gauge};
 use crate::persistent_map::{AssignedKeyHasher, HasherFor};
 use crate::sync::{PlainGuard, PlainMutex};
+use wz_router_core::face_io::FaceIo;
 
 /// The gated faces, each with what it is gated on. Keyed by the node's own face numbers, hashed by
 /// their own bits.
@@ -343,7 +344,7 @@ impl Lane {
 /// chain being sent to it there, whatever room its link has now: a message that went past its
 /// predecessors would put one source's messages out of order. The lane is read without its lock
 /// ([`LaneQueue::holds_nothing`]): every message to every destination asks this.
-fn behind_held(face: SendFace<'_>, lane: Lane) -> bool {
+fn behind_held<F: FaceIo>(face: SendFace<'_, F>, lane: Lane) -> bool {
     !face.runtime.held.lane(lane).holds_nothing()
         || face.runtime.chain_in_flight[lane.index()].load(Ordering::SeqCst)
 }
@@ -470,9 +471,10 @@ pub(super) struct Credit {
     between_hold_and_gate: BetweenHoldAndGate,
 }
 
-/// What [`Credit::between_hold_and_gate`] holds.
+/// What [`Credit::between_hold_and_gate`] holds: the router it is handed is the one that holds
+/// the credit, as `Any` because the credit names no face type.
 #[cfg(test)]
-type BetweenHoldAndGate = PlainMutex<Option<Box<dyn FnOnce(&RouterForwarder) + Send>>>;
+type BetweenHoldAndGate = PlainMutex<Option<Box<dyn FnOnce(&dyn std::any::Any) + Send>>>;
 
 impl Default for Credit {
     fn default() -> Self {
@@ -579,7 +581,7 @@ pub(super) enum Credited {
     Refused,
 }
 
-impl RouterForwarder {
+impl<F: FaceIo> FaceRouter<F> {
     /// The lane a message is held in when it goes through the credit stage, or `None` when it
     /// keeps its send:
     ///
@@ -688,12 +690,12 @@ impl RouterForwarder {
     }
 }
 
-impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
+impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     /// Send `msg` to destination `dest` without waiting, or hold it for when there is room.
     pub(super) fn credited_send(
         &self,
         dest: FaceId,
-        face: SendFace<'_>,
+        face: SendFace<'_, F>,
         msg: NetworkMessage,
         reliable: bool,
         express: bool,
@@ -733,7 +735,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
     pub(super) fn credited_send_shared(
         &self,
         dest: FaceId,
-        face: SendFace<'_>,
+        face: SendFace<'_, F>,
         carrier: &SharedCarrier<'_>,
         encoded: &EncodedPush,
         reliable: bool,
@@ -788,7 +790,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
     /// is then sent a message of its own.
     pub(super) fn unheld_send_shared(
         &self,
-        face: SendFace<'_>,
+        face: SendFace<'_, F>,
         carrier: &SharedCarrier<'_>,
         reliable: bool,
         express: bool,
@@ -818,7 +820,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
     fn hold_and_recheck(
         &self,
         dest: FaceId,
-        face: SendFace<'_>,
+        face: SendFace<'_, F>,
         msg: NetworkMessage,
         reliable: bool,
         express: bool,
@@ -830,7 +832,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
     }
 }
 
-impl RouterForwarder {
+impl<F: FaceIo> FaceRouter<F> {
     /// Send a chain of fragments to the destination whose runtime is `runtime` off the router's
     /// threads.
     ///
@@ -847,7 +849,7 @@ impl RouterForwarder {
     /// faces.
     pub(super) fn send_chain_off_thread(
         &self,
-        runtime: &FaceRuntime,
+        runtime: &FaceRuntime<F>,
         msg: NetworkMessage,
         reliable: bool,
         express: bool,
@@ -873,7 +875,7 @@ impl RouterForwarder {
             lane,
             wake: Arc::clone(&self.credit.room_waker),
         };
-        let actions = Arc::clone(&runtime.actions);
+        let actions = runtime.actions.clone();
         let own_zid = self.own_zid;
         let kind = super::kind_label(&msg);
         let send = move || {
@@ -915,7 +917,7 @@ impl RouterForwarder {
     fn hold(
         &self,
         dest: FaceId,
-        face: SendFace<'_>,
+        face: SendFace<'_, F>,
         msg: NetworkMessage,
         reliable: bool,
         express: bool,
@@ -1015,7 +1017,7 @@ impl RouterForwarder {
     }
 }
 
-impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
+impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     /// Offer every destination that holds messages the room it may have now, in order, and
     /// release the faces whose destinations have drained.
     pub(super) fn drain_egress(&self) {
@@ -1058,7 +1060,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
     /// Offer one lane of a destination the room it may have now, oldest first, until it has none.
     /// Whether anything left. A lane whose chain is still being sent is not offered anything:
     /// what it holds waits behind the chain, and the chain's end wakes the loop for it.
-    fn drain_queue(&self, state: &RouterFaceState, lane: Lane, queue: &mut EgressQueue) -> bool {
+    fn drain_queue(&self, state: &RouterFaceState<F>, lane: Lane, queue: &mut EgressQueue) -> bool {
         let mut took = false;
         if state.runtime.chain_in_flight[lane.index()].load(Ordering::SeqCst) {
             return took;
@@ -1260,18 +1262,23 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
 
     /// Face `id`, already taken out of the table, left: drop what it held, and release and wake
     /// the faces that waited on it and the ones the pool it gave back lets go.
-    pub(super) fn forget_egress_and_release(&self, id: FaceId, state: &RouterFaceState) {
+    pub(super) fn forget_egress_and_release(&self, id: FaceId, state: &RouterFaceState<F>) {
         self.forget_egress_of(id, state);
         self.release_gates();
     }
 }
 
-impl RouterForwarder {
+impl<F: FaceIo> FaceRouter<F> {
     /// Run `between` once, in the window of the next hold of a face's data message, after its queue
     /// is let go and before its gate is asserted (see [`Credit::between_hold_and_gate`]).
     #[cfg(test)]
-    pub(super) fn between_hold_and_gate(&self, between: Box<dyn FnOnce(&RouterForwarder) + Send>) {
-        *self.credit.between_hold_and_gate.guard() = Some(between);
+    pub(super) fn between_hold_and_gate(&self, between: Box<dyn FnOnce(&FaceRouter<F>) + Send>) {
+        *self.credit.between_hold_and_gate.guard() =
+            Some(Box::new(move |fwd: &dyn std::any::Any| {
+                if let Some(fwd) = fwd.downcast_ref::<FaceRouter<F>>() {
+                    between(fwd);
+                }
+            }));
     }
 
     /// The signal a link's room raises on the loop ([`FaceForwarder::wake_signal`]).
@@ -1282,7 +1289,7 @@ impl RouterForwarder {
     /// A face left: what it held is gone with it, and it waits on nothing. The faces that waited on
     /// it are released by the caller's next [`OnTables::release_gates`], which reads a destination
     /// no longer in the table as gone ([`OnTables::forget_egress_and_release`]).
-    fn forget_egress_of(&self, id: FaceId, state: &RouterFaceState) {
+    fn forget_egress_of(&self, id: FaceId, state: &RouterFaceState<F>) {
         let (data_dropped, data_bytes) = state.runtime.held.data.guard().clear();
         let (control_dropped, control_bytes) = state.runtime.held.control.guard().clear();
         let (dropped, bytes) = (data_dropped + control_dropped, data_bytes + control_bytes);

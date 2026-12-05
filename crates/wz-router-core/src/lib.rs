@@ -12,7 +12,15 @@
 
 #![cfg_attr(not(any(test, feature = "routing-peer")), no_std)]
 
+#[cfg(feature = "routing-peer")]
+extern crate alloc;
+
 pub mod face;
+
+// A face as the router reads and writes it: the session at its other end, as a type the router is
+// generic over, so the tables name no engine.
+#[cfg(feature = "routing-peer")]
+pub mod face_io;
 
 // The router's witnesses and the route memo's: counts that rise and are read from any thread,
 // each an atomic with `Relaxed` ordering (`docs/router-task-per-face.md`, phase 1).

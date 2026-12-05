@@ -971,7 +971,7 @@ fn the_face_lookups_of_a_delivery_measured_against_the_faces_held() {
             .filter(|fan_out| *fan_out <= up)
         {
             let ids: Vec<FaceId> = (0..fan_out).map(|n| FaceId(n * up / fan_out)).collect();
-            let faces: Vec<HeldFace> = ids
+            let faces: Vec<HeldFace<TokioFace>> = ids
                 .iter()
                 .map(|id| HeldFace::of(*id, &tables.faces[id]))
                 .collect();

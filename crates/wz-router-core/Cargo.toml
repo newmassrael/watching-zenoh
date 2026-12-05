@@ -30,9 +30,28 @@ path = "src/lib.rs"
 # `routing-peer` names them: the stores keyed by face and by keyexpr, the link-state peers'
 # interest table over the topology graph's types, and the pending-query and pending-interest
 # return tables. They are written over `std`'s maps and clock today, so the feature brings `std`.
-routing-peer = ["dep:wz-routing-graph", "dep:wz-session-core", "wz-session-core/codec-declare"]
+routing-peer = [
+    "dep:wz-routing-graph",
+    "dep:wz-session-core",
+    "wz-session-core/codec-declare",
+    # The types a face is read and sent through (`face_io`): the session bundle's refusals and
+    # the encoded Push.
+    "wz-session-core/session-unicast",
+    "wz-session-core/codec-push",
+]
+# The features of the session core a method of `face_io::FaceIo` is under, so the engine that
+# turns one on asks the method of its face with it.
+resource-snapshot = ["wz-session-core?/resource-snapshot"]
+transport-stats = ["wz-session-core?/transport-stats"]
+transport-shm = ["wz-session-core?/transport-shm"]
+session-extshm = ["transport-shm", "wz-session-core?/session-extshm"]
+session-close-ingress = ["wz-session-core?/session-close-ingress"]
+# A face as an admin `sessions[]` row, which the admin space writes.
+adminspace-core = ["dep:wz-admin", "wz-admin/adminspace-core", "wz-admin/session-unicast"]
 
 [dependencies]
+# The admin space's session row (`adminspace-core`).
+wz-admin = { path = "../wz-admin", default-features = false, optional = true }
 # The link-state peers' ids and the versioned table the interest table is kept in.
 wz-routing-graph = { path = "../wz-routing-graph", optional = true }
 # The keyexpr matching, the queryable info and the request ids the tables hold.

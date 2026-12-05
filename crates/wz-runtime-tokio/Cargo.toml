@@ -278,6 +278,7 @@ query-queryable = ["codec-request", "codec-response", "wz-session-core/query-que
 adminspace-core = [
     "query-queryable",
     "dep:wz-admin",
+    "wz-router-core/adminspace-core",
     "wz-admin/adminspace-core",
     "wz-admin/session-unicast",
 ]
@@ -849,11 +850,11 @@ transport-compression = ["wz-session-core/transport-compression"]
 # wz-session-core atom (where the send_wire/dispatch_link_event seams + the
 # TransportStats struct live); the AP `OpenedSession::stats()` accessor reads
 # the snapshot. Zero extra deps. Off by default; adminspace consumer is P4.
-transport-stats = ["wz-session-core/transport-stats"]
+transport-stats = ["wz-session-core/transport-stats", "wz-router-core/transport-stats"]
 # `resource-snapshot` (the observation plane's sampled snapshot) — the session spaces the
 # transport messages it receives; `OpenedSession::message_reading()` reads the count. Forwards the
 # wz-session-core feature, where the meter and the seam that feeds it live. Zero extra deps.
-resource-snapshot = ["wz-session-core/resource-snapshot"]
+resource-snapshot = ["wz-session-core/resource-snapshot", "wz-router-core/resource-snapshot"]
 session-extcompression = ["wz-session-core/session-extcompression"]
 
 # transport-shm — the scoped same-host SHM data path: forwards the session-core
@@ -864,6 +865,7 @@ session-extcompression = ["wz-session-core/session-extcompression"]
 # and `zenoh-core` for the `Wait` its builders resolve by.
 transport-shm = [
     "wz-session-core/transport-shm",
+    "wz-router-core/transport-shm",
     "wz-ext-pubsub/transport-shm",
     "dep:zenoh-shm",
     "dep:zenoh-result",
@@ -875,7 +877,7 @@ transport-shm = [
 # `zenoh-shm`'s `StructInSHM`, as upstream's transport makes it. `getrandom` is already an
 # unconditional dep (the handshake nonce source), and the auth challenge draws from the same one
 # deliberately: a guessable challenge would make the whole exchange decorative.
-session-extshm = ["wz-session-core/session-extshm", "transport-shm"]
+session-extshm = ["wz-session-core/session-extshm", "wz-router-core/session-extshm", "transport-shm"]
 # R311h — codec-push forwards wz-codecs and pulls codec-frame as a
 # hard imply (Frame envelope is the wire carrier for every Push). When
 # the feature is off the wz-runtime-tokio Push import + N_MID_PUSH +
@@ -1790,6 +1792,7 @@ session-unicast-accept = ["wz-session-core/session-unicast-accept"]
 # `ring` (`lifecycle_seal`), so the verbs bring the verifier with them too.
 session-close-ingress = [
     "wz-session-core/session-close-ingress",
+    "wz-router-core/session-close-ingress",
     "wz-session-core/sealed-commands",
     "dep:toml",
     "dep:wz-command-seal",
