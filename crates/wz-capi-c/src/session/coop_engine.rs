@@ -2460,6 +2460,79 @@ mod tests {
         }
     }
 
+    /// A build with `stats` counts on the cooperative engine's links, as zenoh's transport does
+    /// with its `stats`: a client that put to a peer has counted what it sent, and the peer what it
+    /// received. Turned red by a build whose `stats` reaches only the tokio engine's links.
+    #[cfg(feature = "stats")]
+    #[test]
+    fn a_session_counts_what_its_links_sent_and_received() {
+        use crate::abi::{z_moved_bytes_t, z_moved_session_t, z_view_keyexpr_t};
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+
+        let endpoint = format!(
+            "[\"tcp/127.0.0.1:{}\"]",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        let heard: &'static Heard = Box::leak(Box::default());
+        let stats_of = |session: &z_owned_session_t| {
+            // SAFETY: a live session of the test's.
+            let handle = unsafe { crate::session::session_handle(z_session_loan(session)) }
+                .expect("an open session");
+            handle.engine_ref().transport_stats()
+        };
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint.clone()),
+            ]);
+            assert_eq!(code, Z_OK, "the peer listens");
+            let (code, mut client) = open_stating(&[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint),
+            ]);
+            assert_eq!(code, Z_OK, "the client reaches the peer");
+            let key = CString::new("wz/coop/stats").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let ke = z_view_keyexpr_loan(&view);
+            let mut at_peer = subscribe(&peer, ke, heard);
+            assert!(
+                send_until_heard(heard, || {
+                    let mut payload = payload_of(4);
+                    crate::put::z_put(
+                        z_session_loan(&client),
+                        ke,
+                        (&mut payload as *mut crate::abi::z_owned_bytes_t)
+                            .cast::<z_moved_bytes_t>(),
+                        std::ptr::null_mut(),
+                    )
+                }),
+                "the client's put reached the peer"
+            );
+
+            let (sent, received) = (stats_of(&client).tx, stats_of(&peer).rx);
+            assert!(
+                sent.t_msgs > 0 && sent.bytes > 0,
+                "the client's link counted what it sent"
+            );
+            assert!(
+                received.t_msgs > 0 && received.bytes > 0,
+                "the peer's link counted what it received"
+            );
+
+            assert_eq!(
+                crate::sub::z_undeclare_subscriber(
+                    (&mut at_peer as *mut crate::abi::z_owned_subscriber_t)
+                        .cast::<crate::abi::z_moved_subscriber_t>()
+                ),
+                Z_OK
+            );
+            z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
     /// A session's own get reaches its own queryable as zenoh's does, which hands a get to the
     /// session's queryables beside sending it (`zenoh/src/api/session.rs` @
     /// `if destination != Locality::Remote {`), under the zenoh-c original's `local-queryable`

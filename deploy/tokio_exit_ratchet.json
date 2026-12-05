@@ -192,7 +192,6 @@
         "rx-callback-offload",
         "scout",
         "scout-wildcard-ask",
-        "stats",
         "switch-doors",
         "transport_compression",
         "transport_multilink",
@@ -221,6 +220,7 @@
         "resource-snapshot",
         "segment-sender",
         "shared-key-ids",
+        "stats",
         "supervision",
         "time-base",
         "timestamping"

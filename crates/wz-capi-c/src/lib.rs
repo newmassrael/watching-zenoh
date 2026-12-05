@@ -111,7 +111,6 @@ tokio_only!(
     "transport_serial",
     "transport_unixpipe",
     "transport_vsock",
-    "stats",
     "zenoh-c-shared-memory",
     "config-verdict",
     "transport_compression",

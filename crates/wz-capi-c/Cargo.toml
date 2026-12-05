@@ -373,8 +373,9 @@ transport_vsock = ["engine-tokio", "wz-capi-core/transport-link-vsock"]
 # The per-link transport counters, off by default as zenoh-c's are. The counts are kept on each
 # session's link state (`SessionLinkActions::stats_report` in the runtime) and no door of this
 # ABI reads them: zenoh-c has no C surface for them either, and reports them through its admin
-# space, which this ABI does not serve.
-stats = ["engine-tokio", "wz-capi-core/transport-stats"]
+# space, which this ABI does not serve. Each engine's links count (zenoh's `stats`,
+# `zenoh/Cargo.toml` @ `stats = ["zenoh-stats", "zenoh-transport/stats"]`), so it selects neither.
+stats = ["wz-capi-core?/transport-stats", "wz-capi-coop?/transport-stats"]
 # zenoh-c's own build flags change its ABI, so wz's must be able to follow.
 # `Z_FEATURE_UNSTABLE_API` and `Z_FEATURE_SHARED_MEMORY` are INDEPENDENT axes,
 # so "zenoh-c" names one of FOUR builds; the id for each is the argument
