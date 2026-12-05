@@ -136,6 +136,36 @@ fn puts_since(pair: &EstablishedPair, before: usize) -> Vec<Vec<u8>> {
     payloads
 }
 
+/// A put of a chunk the caller gives up, as one of the node's doors makes it.
+type GiveUp =
+    fn(&SharedSession, &str, Arc<IssuedBuffer>, &PublishOptions<'_>) -> Result<usize, FanoutError>;
+
+/// The registry's own put of a chunk of this process's provider.
+fn by_the_registry(
+    shared: &SharedSession,
+    key: &str,
+    chunk: Arc<IssuedBuffer>,
+    opts: &PublishOptions<'_>,
+) -> Result<usize, FanoutError> {
+    shared.publish_shm_all(key, chunk, opts)
+}
+
+/// The port's publication of the chunk's handle, which the chunk becomes without a second
+/// reference.
+fn through_the_port(
+    shared: &SharedSession,
+    key: &str,
+    chunk: Arc<IssuedBuffer>,
+    opts: &PublishOptions<'_>,
+) -> Result<usize, FanoutError> {
+    shared.engine_ref().publish_shm_on_wire_all(
+        key,
+        &WireKey::literal(),
+        IssuedBuffer::into_send_handle(chunk),
+        opts,
+    )
+}
+
 /// What a put on `key` came to while the plane's observer was held from the moment its frame
 /// was on its way.
 struct WhileHeld {
@@ -155,7 +185,7 @@ fn put_while_the_plane_is_held(
     shared: &Arc<SharedSession>,
     face: &EstablishedPair,
     link: &Arc<GateLink>,
-    key: &'static str,
+    (key, put): (&'static str, GiveUp),
     watch: Duration,
 ) -> WhileHeld {
     let mut chunk = IssuedBuffer::alloc(BYTES.len()).expect("a POSIX segment");
@@ -171,7 +201,8 @@ fn put_while_the_plane_is_held(
         let runtime = tokio::runtime::Handle::current();
         std::thread::spawn(move || {
             let _runtime = runtime.enter();
-            let answer = shared.publish_shm_all(
+            let answer = put(
+                &shared,
                 key,
                 chunk,
                 &PublishOptions::put().with_congestion_control(CongestionControl::Block),
@@ -200,15 +231,13 @@ fn put_while_the_plane_is_held(
     }
 }
 
-/// The CONTROL first: a put that a subscriber of the node hears must take the plane's observer
-/// to deliver, so it does not return, and its chunk stays alive, while the test holds the
-/// observer; let go, it delivers. Then the put nobody here hears: it returns with the observer
-/// still held, the face has its frame, and the chunk is gone. Turned red by a fan-out that asks
-/// whether the plane hears the key only in the local leg, after the remote legs (`narrowed` in
-/// `SharedSession::publish_shm_all` left unread), where that put waited on the observer with its
-/// chunk alive.
-#[tokio::test]
-async fn an_unheard_shm_put_lets_its_chunk_go_without_waiting_on_the_local_plane() {
+/// A subscriber of the node, with what it heard: the bytes, and whether it held the chunk alone
+/// when its callback ran.
+type Heard = Arc<StdMutex<Vec<(Vec<u8>, bool)>>>;
+
+/// The node, its one face and the gate on that face's link, with a subscriber of the node on
+/// `HEARD`.
+async fn a_node_hearing_one_key() -> (Arc<SharedSession>, EstablishedPair, Arc<GateLink>, Heard) {
     let mut made = None;
     let face = establish_pair_through(
         0x09,
@@ -234,21 +263,36 @@ async fn an_unheard_shm_put_lets_its_chunk_go_without_waiting_on_the_local_plane
         .expect("test host entropy"),
     );
     assert!(shared.face_up(LISTENER_FACE_STRIDE + 1, &face.resp_actions, false));
-    let heard = Arc::new(StdMutex::new(Vec::<Vec<u8>>::new()));
+    let heard: Heard = Arc::default();
     let sink_log = Arc::clone(&heard);
     let sink: SubscriberSink = Arc::new(move || {
         let log = Arc::clone(&sink_log);
         Box::new(move |sample: &SampleRef<'_>| {
+            // Read inside the callback: whatever the put still holds is alive here.
+            let alone = sample
+                .payload_shared
+                .and_then(|bytes| bytes.shm_chunk().map(|chunk| chunk.is_unique()))
+                .unwrap_or(false);
             log.lock()
                 .expect("test mutex")
-                .push(sample.payload.to_vec());
+                .push((sample.payload.to_vec(), alone));
         })
     });
     shared
         .port_subscriber(HEARD.to_owned(), Locality::Any, sink)
         .expect("the subscriber is declared");
+    (shared, face, link, heard)
+}
 
-    let control = put_while_the_plane_is_held(&shared, &face, &link, HEARD, WAITS_FOR);
+/// The CONTROL first: a put that a subscriber of the node hears must take the plane's observer
+/// to deliver, so it does not return, and its chunk stays alive, while the test holds the
+/// observer; let go, it delivers the chunk, which the subscriber holds alone. Then the put nobody
+/// here hears: it returns with the observer still held, the face has its frame, and the chunk is
+/// gone.
+async fn an_unheard_put_lets_its_chunk_go(put: GiveUp) {
+    let (shared, face, link, heard) = a_node_hearing_one_key().await;
+
+    let control = put_while_the_plane_is_held(&shared, &face, &link, (HEARD, put), WAITS_FOR);
     assert!(
         !control.returned && control.owner_alive,
         "CONTROL: a put a subscriber here hears waits on the held observer with its chunk alive"
@@ -267,11 +311,12 @@ async fn an_unheard_shm_put_lets_its_chunk_go_without_waiting_on_the_local_plane
     shared.drain_local_plane();
     assert_eq!(
         heard.lock().expect("test mutex").as_slice(),
-        &[BYTES.to_vec()],
-        "CONTROL: the subscriber here heard the chunk's bytes once"
+        &[(BYTES.to_vec(), true)],
+        "the subscriber here heard the chunk once, and held it alone: the put gave it up"
     );
 
-    let unheard = put_while_the_plane_is_held(&shared, &face, &link, UNHEARD, RETURNS_WITHIN);
+    let unheard =
+        put_while_the_plane_is_held(&shared, &face, &link, (UNHEARD, put), RETURNS_WITHIN);
     assert_eq!(
         unheard.received,
         vec![BYTES.to_vec()],
@@ -286,4 +331,21 @@ async fn an_unheard_shm_put_lets_its_chunk_go_without_waiting_on_the_local_plane
         "a put nobody here hears still held its chunk after it returned"
     );
     assert_eq!(unheard.answer, Ok(0), "nobody here was delivered to");
+}
+
+/// The registry's own put. Turned red by a fan-out that asks whether the plane hears the key only
+/// in the local leg, after the remote legs (`narrowed` in `SharedSession::publish_shm_all` left
+/// unread), where that put waited on the observer with its chunk alive.
+#[tokio::test]
+async fn an_unheard_shm_put_lets_its_chunk_go_without_waiting_on_the_local_plane() {
+    an_unheard_put_lets_its_chunk_go(by_the_registry).await;
+}
+
+/// The port's publication of a handle, as the registry's own put. Turned red by
+/// `SharedSession::publish_shm_handle_on_wire_all` fanning out with the caller's options and not
+/// `narrowed`, or by a local leg that borrows the handle (`Session::publish_shm`), where the
+/// subscriber here found the put's handle beside its own.
+#[tokio::test]
+async fn an_unheard_handle_put_through_the_port_lets_its_chunk_go_as_the_registrys_does() {
+    an_unheard_put_lets_its_chunk_go(through_the_port).await;
 }

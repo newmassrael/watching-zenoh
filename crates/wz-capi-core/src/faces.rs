@@ -5713,6 +5713,10 @@ impl SharedSession {
     /// of a segment holds, which is how a program that supplies its own provider publishes: each
     /// face that negotiated shared memory is sent the buffer's descriptor, each that did not the
     /// bytes read back out of it, and a subscriber of this session is handed the buffer.
+    ///
+    /// `payload` is given up as [`Self::publish_shm_all`]'s is: lent to each wire leg and handed
+    /// over to the local leg, so a subscriber here holds the buffer alone when nothing else does,
+    /// and a put nobody here hears lets it go once its frames are on the links.
     #[cfg(feature = "transport-shm")]
     pub fn publish_shm_handle_on_wire_all(
         &self,
@@ -5722,27 +5726,35 @@ impl SharedSession {
         opts: &PublishOptions,
     ) -> Result<usize, FanoutError> {
         let (mapping_id, suffix) = wire.names_in(keyexpr);
+        let key = if mapping_id == 0 {
+            PutKey::Literal(keyexpr)
+        } else {
+            PutKey::Declared {
+                literal: keyexpr,
+                mapping_id,
+                suffix,
+            }
+        };
+        let narrowed = self.without_an_unheard_shm_local_leg(key, opts);
+        let opts = narrowed.as_ref().unwrap_or(opts);
+        // The key's whole text is in hand, so the local leg needs no declaration resolved.
         if mapping_id == 0 {
             self.fan_out_with(
                 None,
                 opts,
-                PutKey::Literal(keyexpr),
+                key,
                 payload,
                 |session, leg, payload| Leg::of_publish(session.publish_shm(keyexpr, payload, leg)),
                 None,
                 |session, leg, payload| {
-                    Leg::of_publish(session.publish_shm(keyexpr, &payload, leg))
+                    Leg::Delivered(session.deliver_shm_local_handle(keyexpr, payload, leg))
                 },
             )
         } else {
             self.fan_out_with(
                 None,
                 opts,
-                PutKey::Declared {
-                    literal: keyexpr,
-                    mapping_id,
-                    suffix,
-                },
+                key,
                 payload,
                 |session, leg, payload| {
                     Leg::of_alias(
@@ -5751,9 +5763,7 @@ impl SharedSession {
                 },
                 None,
                 |session, leg, payload| {
-                    Leg::of_alias(
-                        session.publish_shm_aliased_auto(mapping_id, suffix, &payload, leg),
-                    )
+                    Leg::Delivered(session.deliver_shm_local_handle(keyexpr, payload, leg))
                 },
             )
         }
