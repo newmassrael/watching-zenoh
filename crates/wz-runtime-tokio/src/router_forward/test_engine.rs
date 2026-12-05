@@ -9,7 +9,10 @@
 use std::io;
 use std::mem::MaybeUninit;
 use std::ptr::NonNull;
-use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{
+    mpsc, Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard,
+    TryLockError,
+};
 use std::time::Duration;
 
 use wz_router_core::router_engine::RouterEngine;
@@ -26,7 +29,9 @@ use wz_session_core::session_actions::SessionLinkActions;
 
 use super::{FaceId, FaceRouter, Tables, TokioFace};
 
-/// The standard library's locks, threads and channels as a router's engine.
+/// The standard library's locks, threads and channels as a router's engine. A lock a panic left is
+/// taken as it was left, as the engines' own locks are: the router's tests panic inside the tables
+/// on purpose and then read what the next holder sees.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum TestLocks {}
 
@@ -42,7 +47,7 @@ impl LockFamily for TestLocks {
     }
 
     fn with<T, R>(lock: &Mutex<T>, f: impl FnOnce(&mut T) -> R) -> R {
-        f(&mut lock.lock().unwrap())
+        f(&mut lock.lock().unwrap_or_else(PoisonError::into_inner))
     }
 }
 
@@ -58,11 +63,11 @@ impl RwLockFamily for TestLocks {
     }
 
     fn read<T, R>(lock: &RwLock<T>, f: impl FnOnce(&T) -> R) -> R {
-        f(&lock.read().unwrap())
+        f(&lock.read().unwrap_or_else(PoisonError::into_inner))
     }
 
     fn write<T, R>(lock: &RwLock<T>, f: impl FnOnce(&mut T) -> R) -> R {
-        f(&mut lock.write().unwrap())
+        f(&mut lock.write().unwrap_or_else(PoisonError::into_inner))
     }
 }
 
@@ -81,30 +86,34 @@ impl RouterLocks for TestLocks {
     }
 
     fn guard<'a, T: 'a>(lock: &'a Mutex<T>) -> MutexGuard<'a, T> {
-        lock.lock().unwrap()
+        lock.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn try_with<T, R>(lock: &Mutex<T>, f: impl FnOnce(&mut T) -> R) -> Option<R> {
-        lock.try_lock().ok().map(|mut held| f(&mut held))
+        match lock.try_lock() {
+            Ok(mut held) => Some(f(&mut held)),
+            Err(TryLockError::Poisoned(poisoned)) => Some(f(&mut poisoned.into_inner())),
+            Err(TryLockError::WouldBlock) => None,
+        }
     }
 
     fn is_held<T>(lock: &Mutex<T>) -> bool {
-        lock.try_lock().is_err()
+        matches!(lock.try_lock(), Err(TryLockError::WouldBlock))
     }
 
     fn read_guard<'a, T: 'a>(lock: &'a RwLock<T>) -> RwLockReadGuard<'a, T> {
-        lock.read().unwrap()
+        lock.read().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn write_guard<'a, T: 'a>(lock: &'a RwLock<T>) -> RwLockWriteGuard<'a, T> {
-        lock.write().unwrap()
+        lock.write().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn read_behind_a_writer_waiting<'a, T: 'a>(
         lock: &'a RwLock<T>,
         _longer_than: Duration,
     ) -> RwLockReadGuard<'a, T> {
-        lock.read().unwrap()
+        lock.read().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn contention<T>(_lock: &RwLock<T>) -> &'static str {
@@ -122,11 +131,11 @@ pub(crate) struct TestWake {
 impl TestWake {
     /// Whether a wake came within `within`, taking it.
     pub(crate) fn take(&self, within: Duration) -> bool {
-        let woken = self.woken.lock().unwrap();
+        let woken = self.woken.lock().unwrap_or_else(PoisonError::into_inner);
         let (mut woken, _) = self
             .changed
             .wait_timeout_while(woken, within, |woken| !*woken)
-            .unwrap();
+            .unwrap_or_else(PoisonError::into_inner);
         std::mem::take(&mut *woken)
     }
 }
@@ -179,7 +188,7 @@ impl RouterEngine for TestLocks {
     }
 
     fn wake(wake: &TestWake) {
-        *wake.woken.lock().unwrap() = true;
+        *wake.woken.lock().unwrap_or_else(PoisonError::into_inner) = true;
         wake.changed.notify_all();
     }
 
