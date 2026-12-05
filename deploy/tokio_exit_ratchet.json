@@ -172,7 +172,6 @@
     },
     "wz-capi-c": {
       "activate": [
-        "advanced",
         "advanced-periodic-at-declare",
         "auth_pubkey",
         "auth_usrpwd",
@@ -204,6 +203,7 @@
         "zenoh-c-shared-memory"
       ],
       "forward": [
+        "advanced",
         "clock-source",
         "config-verdict",
         "e2e-sender",

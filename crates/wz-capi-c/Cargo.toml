@@ -249,16 +249,22 @@ liveliness-get = ["liveliness", "query", "wz-capi-core?/liveliness-get", "wz-cap
 #
 # The publisher and the subscriber are the neutral `wz-ext-pubsub`'s: the publisher's composite
 # on a plane of this session and the subscriber hosted over the engine's port
-# (`docs/advanced-pubsub-on-a-neutral-core.md`), as the pico ABI's are. Its gets are the engine's
-# requesting end, which the core is built with and which exports nothing: `query` itself is the
-# C `z_get` and the querier, and `advanced` does not select them.
+# (`docs/advanced-pubsub-on-a-neutral-core.md`), as the pico ABI's are, so it selects neither
+# engine. Its gets are the engine's requesting end, which the engine is built with and which
+# exports nothing: `query` itself is the C `z_get` and the querier, and `advanced` does not
+# select them. On the cooperative engine the beacon and the subscriber's periodic gets are its
+# periodic jobs (`ticker`), and the subscriber's machine is a column of its row (`advanced`).
 advanced = [
-    "engine-tokio",
     "liveliness",
     "queryable",
     "timestamping",
-    "wz-capi-core/advanced",
-    "wz-capi-core/query",
+    "wz-capi-core?/advanced",
+    "wz-capi-core?/query",
+    "wz-capi-coop?/query",
+    "wz-capi-coop?/ticker",
+    "wz-capi-coop?/advanced",
+    # The miss listeners a C subscriber holds, any number of them, each removed by its id.
+    "wz-session-core/listener-sets",
     "dep:wz-ext-pubsub",
     "wz-ext-pubsub/engine-host",
     "wz-ext-pubsub/advanced-publisher",

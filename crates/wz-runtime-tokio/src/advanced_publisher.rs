@@ -200,7 +200,7 @@ where
         options: AdvancedPutOptions<'_>,
     ) -> Result<usize, PublishError> {
         self.block.put_with(
-            self.session.node_hlc(),
+            self.session.node_hlc().view(),
             payload,
             options,
             |payload, publish| self.session.publish(self.block.keyexpr(), payload, publish),
@@ -217,7 +217,7 @@ where
     ) -> Result<usize, PublishError> {
         let chunk: Arc<dyn ShmChunk> = Arc::clone(payload) as Arc<dyn ShmChunk>;
         self.block
-            .put_shm_with(self.session.node_hlc(), &chunk, options, |publish| {
+            .put_shm_with(self.session.node_hlc().view(), &chunk, options, |publish| {
                 self.session
                     .publish_shm(self.block.keyexpr(), payload, publish)
             })
@@ -227,7 +227,7 @@ where
     /// beside them ([`PublisherBlock::delete`]).
     pub fn delete(&self) -> Result<usize, PublishError> {
         self.block
-            .delete(self.session.node_hlc(), |payload, publish| {
+            .delete(self.session.node_hlc().view(), |payload, publish| {
                 self.session.publish(self.block.keyexpr(), payload, publish)
             })
     }

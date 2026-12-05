@@ -215,12 +215,35 @@ pub(crate) struct MatchingHold {
 /// ended after the session handle has been let go of.
 struct MatchTarget {
     engine: crate::session::EngineHold,
-    id: MatchId,
+    id: MatchRow,
+}
+
+/// What names a matching listener on its engine: its id, for one declared on a key, or its row,
+/// for one declared on an entity's write filter, which the engine retracts as an entity's.
+enum MatchRow {
+    Key(MatchId),
+    #[cfg(all(
+        feature = "os-host",
+        feature = "advanced",
+        not(feature = "zenoh-c-no-unstable-api")
+    ))]
+    Filter(wz_capi_port::EntityRow),
 }
 
 impl Drop for MatchTarget {
     fn drop(&mut self) {
-        self.engine.undeclare_matching_listener(self.id);
+        match self.id {
+            MatchRow::Key(id) => self.engine.undeclare_matching_listener(id),
+            #[cfg(all(
+                feature = "os-host",
+                feature = "advanced",
+                not(feature = "zenoh-c-no-unstable-api")
+            ))]
+            MatchRow::Filter(row) => {
+                // A listener's retraction lets go of nothing a holder waits on.
+                let _ = self.engine.undeclare_entity(row);
+            }
+        }
     }
 }
 
@@ -249,7 +272,7 @@ impl MatchSubject<'_> {
         )?;
         Ok(MatchTarget {
             engine: self.engine,
-            id,
+            id: MatchRow::Key(id),
         })
     }
 
@@ -543,23 +566,40 @@ pub unsafe extern "C" fn ze_advanced_publisher_declare_matching_listener(
         // SAFETY: as above.
         let closure = unsafe { adopt_matching_closure(callback) };
         // SAFETY: as above.
-        let Some((host, keyexpr)) =
-            (unsafe { crate::advanced::adv_pub_host_and_keyexpr(publisher) })
-        else {
+        let Some(host) = (unsafe { crate::advanced::adv_pub_match_host(publisher) }) else {
             return Z_ENULL;
         };
         let target = match host {
-            crate::advanced::AdvMatchHost::Registry(shared) => {
+            #[cfg(feature = "engine-tokio")]
+            crate::advanced::AdvMatchHost::Registry { shared, keyexpr } => {
                 let id =
                     shared.declare_matching_listener(keyexpr, shared_sink(matching_sink(closure)));
                 MatchTarget {
                     engine: shared.as_engine(),
-                    id,
+                    id: MatchRow::Key(id),
+                }
+            }
+            // The cooperative engine's session tells the listener what the write filter of the
+            // plain publisher the advanced one sends through counts, as zenoh-pico's listener is a
+            // callback of its publisher's filter; a publisher that asks nobody has none.
+            #[cfg(feature = "os-host")]
+            crate::advanced::AdvMatchHost::Session { engine, filter } => {
+                let Some(filter) = filter else {
+                    return Z_EGENERIC;
+                };
+                let Ok(row) = engine
+                    .declare_filter_matching_listener(filter, shared_sink(matching_sink(closure)))
+                else {
+                    return Z_EGENERIC;
+                };
+                MatchTarget {
+                    engine,
+                    id: MatchRow::Filter(row),
                 }
             }
             // A node's own face is told whether anything of the subscribers matches the key.
             #[cfg(feature = "router-node")]
-            crate::advanced::AdvMatchHost::Node(node) => {
+            crate::advanced::AdvMatchHost::Node { node, keyexpr } => {
                 let subject = MatchSubject {
                     engine: node.as_engine(),
                     plane: wz_capi_port::FilterPlane::Subscribers,
@@ -621,14 +661,22 @@ pub unsafe extern "C" fn ze_advanced_publisher_get_matching_status(
         // SAFETY: the caller's contract.
         unsafe { (*matching_status).matching = false };
         // SAFETY: as above.
-        let Some((host, keyexpr)) = (unsafe { crate::advanced::adv_pub_host_and_keyexpr(this_) })
-        else {
+        let Some(host) = (unsafe { crate::advanced::adv_pub_match_host(this_) }) else {
             return Z_ENULL;
         };
         let matching = match host {
-            crate::advanced::AdvMatchHost::Registry(shared) => shared.has_matching(&keyexpr),
+            #[cfg(feature = "engine-tokio")]
+            crate::advanced::AdvMatchHost::Registry { shared, keyexpr } => {
+                shared.has_matching(&keyexpr)
+            }
+            #[cfg(feature = "os-host")]
+            // The filter is active while nothing it counts is declared, and holds the writes back
+            // (zenoh-pico's `_z_write_filter_active`).
+            crate::advanced::AdvMatchHost::Session { engine, filter } => {
+                filter.is_some_and(|filter| !engine.write_filter_active(filter))
+            }
             #[cfg(feature = "router-node")]
-            crate::advanced::AdvMatchHost::Node(node) => node.matching_status(
+            crate::advanced::AdvMatchHost::Node { node, keyexpr } => node.matching_status(
                 wz_runtime_tokio::router_forward::MatchPlane::Subscribers,
                 &keyexpr,
                 wz_session_core::locality::Locality::Any,
