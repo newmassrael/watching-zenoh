@@ -49,9 +49,9 @@ impl EngineBuild for CoopBuild {
         // The RSA identity the plan reads becomes the session's public-key authentication
         // (`PlannedOpen::of`).
         auth_pubkey: cfg!(feature = "auth-pubkey"),
-        // The access control the document states becomes the config's (`PlannedOpen::of`), whose
-        // rules the session's faces judge in both directions; the other kinds of a traffic policy
-        // are refused there by their key.
+        // The traffic policy the document states becomes the config's (`PlannedOpen::of`), whose
+        // rules the session's faces judge in both directions: the access control, and the rate and
+        // size limits where the build runs them; a kind it does not run is refused there.
         interceptors: cfg!(feature = "interceptors"),
         // The shared memory `transport/shared_memory/enabled` asks for becomes the session's
         // (`PlannedOpen::of`), whose open makes its auth segment, as the tokio engine's does.
@@ -150,10 +150,10 @@ impl PlannedOpen {
             }));
         }
         #[cfg(feature = "interceptors")]
-        let access_control = access_control_of(&plan.policy).map_err(PlanNotOpened::Refused)?;
+        let traffic_policy = traffic_policy_of(&plan.policy).map_err(PlanNotOpened::Refused)?;
         // A plan read for a build without the interceptors that stated a policy was refused.
         #[cfg(not(feature = "interceptors"))]
-        let access_control = None;
+        let traffic_policy = None;
         let open_timeout_ms = millis(plan.dial.open_timeout);
         let config = CoopConfig {
             endpoints: plan.connect,
@@ -244,7 +244,7 @@ impl PlannedOpen {
             // A plan read for a build without it that asked for more than one was refused above.
             #[cfg(not(feature = "transport-multilink"))]
             max_links: None,
-            access_control,
+            traffic_policy,
             // The shared memory `transport/shared_memory/enabled` asks for, on by default upstream,
             // read through the process's reader.
             #[cfg(feature = "transport-shm")]
@@ -262,21 +262,31 @@ impl PlannedOpen {
     }
 }
 
-/// The access control `policy` states, `None` for none; refused as security when it states a
-/// kind of traffic policy this engine does not run (a downsampling, a low-pass filter or a QoS
-/// overwrite), since a node told to enforce one that opens and enforces nothing is worse than one
-/// that does not open, as an engine without the interceptors refuses every kind.
+/// The traffic policy `policy` states of the kinds this build runs, `None` for none; refused as
+/// security when it states a kind the build does not run (a QoS overwrite, or a rate or size limit
+/// without its feature), since a node told to enforce one that opens and enforces nothing is worse
+/// than one that does not open, as an engine without the interceptors refuses every kind. The
+/// reader refuses the key of a kind it was built without; this refuses one the reader of another
+/// engine in the same build reads.
 #[cfg(feature = "interceptors")]
-fn access_control_of(
+fn traffic_policy_of(
     policy: &PolicyStatement,
-) -> Result<Option<crate::SessionAccessControl>, OpenRefusal> {
-    let mut config = policy.interceptor_config();
-    let access_control = config.acl.take();
-    if config.is_inert() {
-        Ok(access_control)
-    } else {
-        Err(OpenRefusal::Security)
+) -> Result<Option<crate::SessionTrafficPolicy>, OpenRefusal> {
+    let mut stated = policy.interceptor_config();
+    let mut runs = crate::SessionTrafficPolicy::default();
+    runs.acl = stated.acl.take();
+    #[cfg(feature = "access-downsampling")]
+    {
+        runs.downsampling = core::mem::take(&mut stated.downsampling);
     }
+    #[cfg(feature = "access-quota")]
+    {
+        runs.low_pass = core::mem::take(&mut stated.low_pass);
+    }
+    if !stated.is_inert() {
+        return Err(OpenRefusal::Security);
+    }
+    Ok((!runs.is_inert()).then_some(runs))
 }
 
 /// The user-password authentication `statement` asks the session's links to run: its dictionary
@@ -839,7 +849,8 @@ mod tests {
         let access_control = |document| {
             opened(document, Some("client"), ROUTER)
                 .config
-                .access_control
+                .traffic_policy
+                .and_then(|policy| policy.acl)
         };
         assert!(access_control(r#"{ mode: "client" }"#).is_none());
         assert!(access_control(
@@ -860,33 +871,103 @@ mod tests {
         assert!(!stated.rules().is_empty(), "the document's rule");
     }
 
-    /// A document that states a kind of traffic policy this engine does not run, a downsampling
-    /// item, is refused as security, beside an access control or alone, and opens nothing: by the
-    /// reader where the graph built it without the kind, and by this factory where it reads it.
-    /// Turned red, in a graph whose reader reads the kind, by a factory that keeps the access
-    /// control and drops what it does not run (`access_control_of`).
+    /// Why `document` opens no session of this build: by the reader where the graph built it
+    /// without a kind the document states, and by this factory where it reads it.
     #[cfg(feature = "interceptors")]
-    #[test]
-    fn a_policy_kind_the_engine_does_not_run_is_refused() {
-        let refusal = |document| match plan(document, Some("client"), ROUTER) {
+    fn refusal_of(document: &str) -> OpenRefusal {
+        match plan(document, Some("client"), ROUTER) {
             Err(refusal) => refusal,
             Ok(plan) => match PlannedOpen::of(plan, choices()) {
                 Err(PlanNotOpened::Refused(refusal)) => refusal,
                 Err(other) => panic!("refused otherwise: {other:?}"),
                 Ok(_) => panic!("opened a policy it does not run: {document}"),
             },
-        };
+        }
+    }
+
+    /// A document that states a kind of traffic policy this engine does not run, a QoS overwrite,
+    /// is refused as security, beside an access control or alone, and opens nothing. Turned red, in
+    /// a graph whose reader reads the kind, by a factory that keeps the kinds it runs and drops
+    /// the rest (`traffic_policy_of`).
+    #[cfg(feature = "interceptors")]
+    #[test]
+    fn a_policy_kind_the_engine_does_not_run_is_refused() {
         for document in [
             r#"{ mode: "client",
-                 downsampling: [ { messages: ["put"],
-                                   rules: [ { key_expr: "a/**", freq: 1.0 } ] } ] }"#,
+                 qos: { network: [ { messages: ["put"], overwrite: { express: true } } ] } }"#,
             r#"{ mode: "client",
                  access_control: { enabled: true, default_permission: "deny" },
+                 qos: { network: [ { messages: ["put"], overwrite: { express: true } } ] } }"#,
+        ] {
+            assert_eq!(refusal_of(document), OpenRefusal::Security, "{document}");
+        }
+    }
+
+    /// The rate and size limits a document states are the session's, beside its access control
+    /// or alone, and a document that states none leaves the session no policy. Turned red by a
+    /// factory that keeps the access control alone (`traffic_policy_of`).
+    #[cfg(all(feature = "access-downsampling", feature = "access-quota"))]
+    #[test]
+    fn the_documents_rate_and_size_limits_are_the_sessions() {
+        let policy = |document| {
+            opened(document, Some("client"), ROUTER)
+                .config
+                .traffic_policy
+        };
+        assert!(policy(r#"{ mode: "client" }"#).is_none());
+        let stated = policy(
+            r#"{ mode: "client",
+                 downsampling: [ { messages: ["put"],
+                                   rules: [ { key_expr: "a/**", freq: 1.0 } ] } ],
+                 low_pass_filter: [ { messages: ["put"], key_exprs: ["b/**"],
+                                      size_limit: 64 } ] }"#,
+        )
+        .expect("the limits are the session's");
+        assert!(stated.acl.is_none(), "no access control was stated");
+        assert_eq!(stated.downsampling.len(), 1);
+        assert_eq!(stated.downsampling[0].key_exprs, ["a/**"]);
+        assert_eq!(stated.low_pass.len(), 1);
+        assert_eq!(stated.low_pass[0].max_payload_size, 64);
+        let beside = policy(
+            r#"{ mode: "client",
+                 access_control: { enabled: true, default_permission: "allow" },
                  downsampling: [ { messages: ["put"],
                                    rules: [ { key_expr: "a/**", freq: 1.0 } ] } ] }"#,
-        ] {
-            assert_eq!(refusal(document), OpenRefusal::Security, "{document}");
-        }
+        )
+        .expect("the policy is the session's");
+        assert!(beside.acl.is_some());
+        assert_eq!(beside.downsampling.len(), 1);
+    }
+
+    /// A build without `access-downsampling` refuses a document that states a rate limit, as
+    /// security, rather than open a session that limits nothing. Turned red by a factory that
+    /// drops the kind it does not run.
+    #[cfg(all(feature = "interceptors", not(feature = "access-downsampling")))]
+    #[test]
+    fn a_build_without_the_rate_limits_refuses_a_document_that_states_one() {
+        assert_eq!(
+            refusal_of(
+                r#"{ mode: "client",
+                     downsampling: [ { messages: ["put"],
+                                       rules: [ { key_expr: "a/**", freq: 1.0 } ] } ] }"#
+            ),
+            OpenRefusal::Security
+        );
+    }
+
+    /// A build without `access-quota` refuses a document that states a size limit, as security.
+    /// Turned red by a factory that drops the kind it does not run.
+    #[cfg(all(feature = "interceptors", not(feature = "access-quota")))]
+    #[test]
+    fn a_build_without_the_size_limits_refuses_a_document_that_states_one() {
+        assert_eq!(
+            refusal_of(
+                r#"{ mode: "client",
+                     low_pass_filter: [ { messages: ["put"], key_exprs: ["b/**"],
+                                          size_limit: 64 } ] }"#
+            ),
+            OpenRefusal::Security
+        );
     }
 
     /// A build without `interceptors` refuses a document that enables access control, by the

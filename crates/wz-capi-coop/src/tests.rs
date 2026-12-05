@@ -1526,7 +1526,7 @@ fn client_config() -> CoopConfig {
         usrpwd: None,
         pubkey: None,
         max_links: None,
-        access_control: None,
+        traffic_policy: None,
         shared_memory: None,
     }
 }
@@ -5497,6 +5497,9 @@ mod multilink_offer;
 // link sends.
 #[cfg(feature = "interceptors")]
 mod access_rules;
+// The rate and size limits of the session's traffic policy, on each face and each link.
+#[cfg(any(feature = "access-downsampling", feature = "access-quota"))]
+mod traffic_rules;
 // The shared memory a session's links negotiate, and the stamp it leaves on each face's tables.
 #[cfg(feature = "transport-shm")]
 mod shared_memory;

@@ -706,14 +706,15 @@ pub struct CoopConfig<E = Vec<String>> {
     /// it (`OpenError::MultiLinkKey`). Always `None` in a build without `transport-multilink`,
     /// whose [`SessionMaxLinks`] has no value.
     pub max_links: Option<SessionMaxLinks>,
-    /// The access-control policy of the session's faces (zenoh's `access_control`), `None` for
-    /// none: each record a face's peer sends is judged by the policy's ingress rules before it is
-    /// handed out, and one they refuse is handed nowhere; each message a link sends is judged by
-    /// its egress rules before it leaves, and one they refuse is sent nowhere, the send answering
-    /// as one that was. The open builds the session's ingress rules of it, and each link its own
-    /// egress rules when it is made. Always `None` in a build without `interceptors`, whose
-    /// [`SessionAccessControl`] has no value.
-    pub access_control: Option<SessionAccessControl>,
+    /// The traffic policy of the session's faces (zenoh's `access_control`, `downsampling` and
+    /// `low_pass_filter`), `None` for none: each record a face's peer sends is judged by the
+    /// policy's ingress rules before it is handed out, and one they refuse is handed nowhere; each
+    /// message a link sends is judged by its egress rules before it leaves, and one they refuse is
+    /// sent nowhere, the send answering as one that was. The open builds the session's ingress
+    /// rules of it, each face its own rate limits when its link first hands it a record, and each
+    /// link its own egress rules when it is made. Always `None` in a build without
+    /// `interceptors`, whose [`SessionTrafficPolicy`] has no value.
+    pub traffic_policy: Option<SessionTrafficPolicy>,
     /// The shared memory of the session's links (zenoh's `transport/shared_memory/enabled`),
     /// `None` for none: each link the session dials or takes offers it in its handshake and
     /// proves, through an auth segment the open makes for the session, that it reads this host's
@@ -760,7 +761,7 @@ impl CoopConfig {
             usrpwd,
             pubkey,
             max_links,
-            access_control,
+            traffic_policy,
             shared_memory,
         } = self;
         let config = CoopConfig {
@@ -796,7 +797,7 @@ impl CoopConfig {
             usrpwd,
             pubkey,
             max_links,
-            access_control,
+            traffic_policy,
             shared_memory,
         };
         (config, endpoints, listen)
@@ -1016,17 +1017,18 @@ pub type SessionMaxLinks = wz_runtime_coop::peer_links::MaxLinks;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionMaxLinks {}
 
-/// What [`CoopConfig::access_control`] holds: the compiled access-control policy, whose ingress
-/// rules judge what each face's peer sends (`interceptors`).
+/// What [`CoopConfig::traffic_policy`] holds: the compiled rules of each kind the build runs
+/// (`interceptors` the access control, `access-downsampling` the rate limits, `access-quota`
+/// the size limits), which judge what each face's peer sends and what each link sends.
 #[cfg(feature = "interceptors")]
-pub type SessionAccessControl = wz_router_core::interceptor::AclPolicy;
+pub type SessionTrafficPolicy = wz_router_core::interceptor::InterceptorConfig;
 
-/// What [`CoopConfig::access_control`] holds in a build without `interceptors`: the session
+/// What [`CoopConfig::traffic_policy`] holds in a build without `interceptors`: the session
 /// judges nothing its faces' peers send, so the type has no value and the field is `None`, as
 /// [`SessionMaxLinks`] is without the multilink extension, and takes no room.
 #[cfg(not(feature = "interceptors"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SessionAccessControl {}
+pub enum SessionTrafficPolicy {}
 
 /// What [`CoopConfig::shared_memory`] holds: the reader every face of the session reads a payload
 /// its peer names in shared memory through (`transport-shm`).
@@ -2371,12 +2373,12 @@ pub struct CoopEngine<
     /// off drops an Interest with the session not taken, as a build without the answer does.
     #[cfg(feature = "interest-answer")]
     answers_link_interests: bool,
-    /// The session's ingress rules (`CoopConfig::access_control`), which judge each record a
+    /// The session's ingress rules (`CoopConfig::traffic_policy`), which judge each record a
     /// face's peer sends before it is handed out: built once by the open and read with no take of
     /// its lock, as `answers_link_interests` is. Empty for a session that states no policy, whose
     /// records are not judged.
     #[cfg(feature = "interceptors")]
-    ingress: wz_router_core::interceptor::InterceptorChain,
+    ingress: ingress::IngressRules,
     /// How the session reads which reply keys a query accepts ([`CoopConfig::reply_keys`]).
     #[cfg(any(feature = "query", feature = "queryable"))]
     reply_keys: ReplyKeyDialect,
@@ -6029,6 +6031,12 @@ struct FaceUp {
     replay: Replay,
     /// What the link said of its peer when it came up, while it is up (`bring_up`).
     facts: Option<UpFacts>,
+    /// The rate limits of the session's ingress rules as this face's link runs them, each rule's
+    /// last admitted instant its own (`ingress::IngressRules::rate_admits`): made when the link
+    /// hands its first record and let go of with the link, as upstream makes a downsampler for
+    /// each transport.
+    #[cfg(feature = "access-downsampling")]
+    ingress_rate: Option<wz_router_core::interceptor::InterceptorChain>,
 }
 
 impl FaceUp {
@@ -6037,6 +6045,8 @@ impl FaceUp {
         Self {
             replay: Replay::idle(),
             facts: None,
+            #[cfg(feature = "access-downsampling")]
+            ingress_rate: None,
         }
     }
 }
@@ -8044,10 +8054,10 @@ struct LinkMaking<'a, Rec: 'static, Abi: EngineCallbacks> {
     /// ([`CoopConfig::namespace`]).
     #[cfg(feature = "routing-namespace")]
     namespace: Option<&'a SessionNamespace>,
-    /// The session's access-control policy, whose egress rules each link is given as its gate
-    /// when it is made ([`CoopConfig::access_control`]).
+    /// The session's traffic policy, whose egress rules each link is given as its gate when it is
+    /// made ([`CoopConfig::traffic_policy`]).
     #[cfg(feature = "interceptors")]
-    access_control: Option<&'a SessionAccessControl>,
+    traffic_policy: Option<&'a SessionTrafficPolicy>,
 }
 
 impl<Rec: 'static, Abi: EngineCallbacks> LinkMaking<'_, Rec, Abi> {
@@ -8063,8 +8073,8 @@ impl<Rec: 'static, Abi: EngineCallbacks> LinkMaking<'_, Rec, Abi> {
         // link declares from then on, which it reads the ids of what the link sends by, so a
         // declaration sent before it would leave every key named by its id unread, and refused.
         #[cfg(feature = "interceptors")]
-        if let Some(policy) = self.access_control {
-            actions.set_egress_gate(Some(egress::gate::<C, D>(policy)));
+        if let Some(gate) = self.traffic_policy.and_then(egress::gate::<C, D>) {
+            actions.set_egress_gate(Some(gate));
         }
         // The session keeps its declarations in its one table set and names each key it sends
         // itself, so the link keeps none and reads none; what the peer sends by the session's
@@ -10212,6 +10222,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(face) = self.transport.links.face_mut(&mut session.faces, at) {
             face.up.replay.discard();
             face.up.facts = None;
+            #[cfg(feature = "access-downsampling")]
+            {
+                face.up.ingress_rate = None;
+            }
         }
         self.rooms.forget(at);
         #[cfg(feature = "gossip")]
@@ -10669,10 +10683,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "auth-pubkey")]
         let pubkey = config.pubkey.take();
         #[cfg(feature = "interceptors")]
-        let ingress_rules = ingress::chain_of(
-            config.access_control.as_ref(),
-            wz_router_core::interceptor::InterceptorFlow::Ingress,
-        );
+        let ingress_rules = ingress::IngressRules::of(config.traffic_policy.as_ref());
         admit_sn_widths(&config)?;
         #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
         admit_transport_mode(config.transport_mode)?;
@@ -11388,8 +11399,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "node-clock")] node_clock: wz_node_time::node_clock::PlacedNodeHlc,
         #[cfg(any(feature = "listen", feature = "group"))] taken: direct::FaceSlots<L, C, Abi>,
         #[cfg(any(feature = "engine-rows", test))] row: RowClaim,
-        #[cfg(feature = "interceptors")]
-        ingress_rules: wz_router_core::interceptor::InterceptorChain,
+        #[cfg(feature = "interceptors")] ingress_rules: ingress::IngressRules,
     ) -> EngineHold<Self> {
         let this = claim.value();
         let at = this.as_ptr();
