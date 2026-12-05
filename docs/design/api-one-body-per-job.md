@@ -181,13 +181,15 @@ bytes:
 So erasure is the rule for anything carrying logic, not for a cast.
 
 wz's engine is `CoopEngine<IpLinks<PosixUdpSocket, PosixTcpDial, NoDial, HostGroups<..>, OnLent<OneFace>,
-WaitedByOwner, ClosedSet<GroupLinkDriver<..>>>, PosixClock>`: every method of it is an instance over
-the link set, the socket, the dial, the group driver and the clock. U3's closed link set
-(`u3-closed-link-set.md`) closes the set but keeps it a type parameter of the engine. T4 moves the
-match onto the face row's L0 column instead:
+WaitedByOwner, ClosedSet<GroupLinkDriver<..>>>, PosixClock>`, but it is instantiated once. A reading of
+the client library's symbols (the main session, 2026-12-06) found:
 
-- either one out-of-line body that matches the closed enum, or a table of functions as zenoh-pico's;
-- the engine and the session are not generic over it.
+- every one of its 57 `CoopEngine` symbols is of one set of type arguments;
+- the copies beyond one instance of a generic come to 3.1 KB.
+
+So the erasure of T4 is the structure's (a face row's L0 column holding the link, the engine and the
+session not generic over it, as zenoh-pico's) and moves about 0 B in a build of one link set. The size
+lever is T2's: what each body inlines, not how many times it is instantiated.
 
 **T5. One executor runs the tasks.** zenoh-pico's `_z_executor_spin` (`src/runtime/executor.c:104`) runs
 the read task of each transport and the lease and the reopen tasks:
@@ -238,9 +240,9 @@ the job bodies' own size, to be cut per cluster against section 1's sub-ceilings
 
 | step | change | deletes | est. B | waits on | lane |
 |---|---|---|---:|---|---|
-| B1 | the table core untyped: a lent sequence's push, remove, retain and cut; an id table's reads; a slot map's insert and removal; a pool's walk | the typed halves inlined at every caller | -6,500 to -11,500 (`u1-table-core.md` 3, T1 to T4) | none | U1 table core (designed, unowned since 11-30) |
-| B2 | the slot map's `place`, `columns`, `lend_ref` and `at` one body each (not hot); `get`, `next_in`, `next_from` stay in line with their reasons | 230 + 157 + 104 + 114 copies, 14,475 B (reading A) | -8,000 to -11,000 | B1 | **unowned** |
-| B3 | the engine and the session not generic over the link set, the socket, the dial, the group driver or the clock: the face row's L0 column holds a closed-enum link matched in one out-of-line body (or a table of functions) | one instance of every engine method per type stack | to be read: a build with the stack replaced by one concrete type bounds it | U3 TL1, A7 | **unowned** (U3 closes the set, not the parameter) |
+| B1 | the table core: a changing operation lends its row and runs in one call (`u1-table-core.md` 3's T1 to T4 as far as they are not already one untyped body) | the typed halves inlined at every caller | -800 to -1,800 (the main session's reading of 2026-12-06; `u1-table-core.md`'s -6,500 to -11,500 counted copies that are one instance) | none | U1 table core |
+| B2 | the slot map's `place`, `columns`, `lend_ref` and `at` one body each (not hot); `get`, `next_in`, `next_from` stay in line with their reasons | 230 + 157 + 104 + 114 copies, 14,475 B (reading A), 14 to 34 B a copy against a call's 5 to 10 | -2,000 to -5,000 (estimate, unread; to be read by one outlined family before the rest) | B1 | **unowned** |
+| B3 | the engine and the session not generic over the link set, the socket, the dial, the group driver or the clock: the face row's L0 column holds a closed-enum link matched in one out-of-line body (or a table of functions) | none in a build of one link set: the engine is instantiated once (T4) | about 0 (the main session's reading of 2026-12-06: 57 `CoopEngine` symbols of one argument set, 3.1 KB of copies over one instance) | U3 TL1, A7 | structure, not size; U3 |
 
 ### 3.3 S-C: the lock once, out of line (T2; the system job)
 
@@ -297,10 +299,13 @@ The "after" column takes each step at its range and adds nothing for B3, whose b
 | links, text | 44,137 | 13,000 to 21,000 (U3, LK1 to LK3, G1) | 16,753 | -3,800 to +4,300 |
 | codec | 61,596 | 32,000 to 45,000 (F1, F2) | 36,890 | -4,900 to +8,100 |
 | doors, advanced, scouting | 118,564 | 53,000 to 66,000 (edge-parity-2's targets, read before the admin space, plus its 8,400 B) | 72,068 | -19,000 to -6,000 |
-| collections, unicast, heap, keyexpr, connectivity, machines, other | 98,858 | 76,000 to 84,000 (B1, B2: the slot map's and the lent sequences' owners are the collections job's) | 94,933 | -19,000 to -11,000 |
-| **total** | **617,380** | **282,000 to 376,000** | **302,040** | **-20,000 to +74,000** |
+| collections, unicast, heap, keyexpr, connectivity, machines, other | 98,858 | 92,000 to 96,000 (B1, B2: the slot map's and the lent sequences' owners are the collections job's) | 94,933 | -3,000 to +1,000 |
+| **total** | **617,380** | **298,000 to 388,000** | **302,040** | **-4,000 to +86,000** |
 
-The sum is 0.93x to 1.24x zenoh-pico. That is the first plan whose favourable end reaches 1.0x.
+The sum is 0.99x to 1.28x zenoh-pico. The favourable end reaches 1.0x with 1 % to spare, and only if
+every step lands at its favourable end. B1 and B2 no longer hold the margin the first version of this
+note gave them: the type-argument reading of 2026-12-06 shows the copies are inlining, not
+instances.
 
 At the unfavourable end, the session job carries most of what is left. Within it, the share that no
 priced step names is A6's neighbourhood: the engine's remaining bodies that no step lists.
@@ -356,7 +361,7 @@ that each growth is classed as:
 
 ## 6. What this note does not claim
 
-- That the twin reaches 1.0x: section 3.7's ranges are estimates, and B3 is unpriced.
+- That the twin reaches 1.0x: section 3.7's ranges are estimates, and B2 is unread.
 - That the cited notes' ranges hold: `l3-parity.md`'s were read at 167,726 B of session job, before
   the +30,568 B since.
 - Any reading of `.text`, `.rodata`, `.data` or `.bss` separately, or of the stripped file's
