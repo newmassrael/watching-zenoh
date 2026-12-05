@@ -885,7 +885,11 @@ fn refusal_of_unbuilt_key(path: &str) -> OpenRefusal {
 ///
 /// An engine with neither certificate-bearing link ([`EngineCarries::tls`]) has nothing to read
 /// the material for: a `tls/` or `quic/` endpoint is refused by its runtime as a scheme it does
-/// not have.
+/// not have. The stated keys are left unread rather than refused because a zenoh build without
+/// those links does the same: its config section has no feature gate, and only the
+/// `transport_tls` and `transport_quic` arms ever inspect it
+/// (`io/zenoh-link/src/lib.rs` @ `insert_config(LinkKind::Tls, self.tls_inspector.inspect_config(config));`),
+/// so a build without them opens with the keys, even two that contradict each other.
 fn tls_of<E: EngineBuild>(node: &ZenohNodeConfig) -> std::io::Result<CapiTlsConfig> {
     if !E::CARRIES.tls {
         return Ok(CapiTlsConfig::default());
