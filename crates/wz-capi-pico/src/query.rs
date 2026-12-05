@@ -66,8 +66,9 @@ use crate::abi::{
 };
 use crate::ffi::{guarded, CClosure as FfiClosure};
 use crate::keyexpr::keyexpr_str;
+use crate::option_defaults::{preset, write_defaults, Defaults};
 use crate::option_fields::field_at;
-use crate::pubsub::{IgnoredLevels, SendFacts, SendParts};
+use crate::pubsub::{SendFacts, SendParts};
 use crate::result::{
     ZResult, Z_EINVAL, Z_ERR_KEYEXPR_NOT_MATCH, Z_ERR_NULL, Z_ERR_SESSION_CLOSED,
     Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
@@ -1200,18 +1201,23 @@ pub struct z_queryable_options_t {
 
 crate::locality::locality_option_field!(z_queryable_options_t, allowed_origin, "local-queryable");
 
+/// The defaults [`z_queryable_options_default`] writes: not complete, and with `local-queryable`
+/// an `allowed_origin` of `Z_LOCALITY_ANY`.
+static QUERYABLE_DEFAULTS: Defaults = Defaults::of::<z_queryable_options_t>(&[
+    #[cfg(feature = "local-queryable")]
+    preset!(
+        z_queryable_options_t,
+        allowed_origin: crate::locality::z_locality_t = crate::locality::Z_LOCALITY_ANY
+    ),
+]);
+
 /// Fill default queryable options (pico `z_queryable_options_default`):
 /// `complete = false`, the incomplete default, and with `local-queryable` an
 /// `allowed_origin` of `Z_LOCALITY_ANY`.
 #[no_mangle]
 pub unsafe extern "C" fn z_queryable_options_default(options: *mut z_queryable_options_t) {
-    if !options.is_null() {
-        (*options).complete = false;
-        #[cfg(feature = "local-queryable")]
-        {
-            (*options).allowed_origin = crate::locality::Z_LOCALITY_ANY;
-        }
-    }
+    // SAFETY: the caller's.
+    unsafe { write_defaults(options.cast(), &QUERYABLE_DEFAULTS) };
 }
 
 /// Reply options (pico `z_query_reply_options_t`, `api/types.h:327-337`).
@@ -1289,7 +1295,6 @@ const _: () = {
 /// What `z_query_reply_options_t` sends beside a Put reply ([`SendFacts`]): no levels, which a reply
 /// takes from the query it answers but for its express bit.
 static REPLY_SEND: SendFacts = SendFacts {
-    size: core::mem::size_of::<z_query_reply_options_t>(),
     encoding: Some(field_at!(
         z_query_reply_options_t,
         encoding: *mut crate::encoding::z_moved_encoding_t
@@ -1308,16 +1313,25 @@ static REPLY_SEND: SendFacts = SendFacts {
     source_info: None,
     is_express: Some(field_at!(z_query_reply_options_t, is_express: bool)),
     levels: None,
-    ignored: Some(IgnoredLevels {
-        priority: field_at!(z_query_reply_options_t, priority: z_priority_t),
-        congestion_control: field_at!(z_query_reply_options_t, congestion_control: z_congestion_control_t),
-    }),
 };
+
+/// The defaults [`z_query_reply_options_default`] writes: the levels pico writes and ignores
+/// (`vendor/zenoh-pico/src/api/api.c` @
+/// `void z_query_reply_options_default(z_query_reply_options_t *options) {`), the rest null and
+/// `false`.
+static REPLY_DEFAULTS: Defaults = Defaults::of::<z_query_reply_options_t>(&[
+    preset!(z_query_reply_options_t, priority: z_priority_t = crate::qos::Z_PRIORITY_DEFAULT),
+    preset!(
+        z_query_reply_options_t,
+        congestion_control: z_congestion_control_t = crate::qos::Z_CONGESTION_CONTROL_BLOCK
+    ),
+]);
 
 /// Fill default reply options (pico `z_query_reply_options_default`).
 #[no_mangle]
 pub unsafe extern "C" fn z_query_reply_options_default(options: *mut z_query_reply_options_t) {
-    REPLY_SEND.write_defaults(options.cast());
+    // SAFETY: the caller's.
+    unsafe { write_defaults(options.cast(), &REPLY_DEFAULTS) };
 }
 
 /// Del-reply options (pico `z_query_reply_del_options_t`,
@@ -1351,7 +1365,6 @@ pub struct z_query_reply_del_options_t {
 /// What `z_query_reply_del_options_t` sends beside a Del reply ([`SendFacts`]): its attachment is
 /// read so that it is spent, and the Del body carries none.
 static REPLY_DEL_SEND: SendFacts = SendFacts {
-    size: core::mem::size_of::<z_query_reply_del_options_t>(),
     encoding: None,
     attachment: Some(field_at!(z_query_reply_del_options_t, attachment: *mut z_moved_bytes_t)),
     timestamp: Some(field_at!(
@@ -1367,18 +1380,25 @@ static REPLY_DEL_SEND: SendFacts = SendFacts {
     source_info: None,
     is_express: Some(field_at!(z_query_reply_del_options_t, is_express: bool)),
     levels: None,
-    ignored: Some(IgnoredLevels {
-        priority: field_at!(z_query_reply_del_options_t, priority: z_priority_t),
-        congestion_control: field_at!(z_query_reply_del_options_t, congestion_control: z_congestion_control_t),
-    }),
 };
+
+/// The defaults [`z_query_reply_del_options_default`] writes: the levels pico writes and ignores,
+/// as a Put reply's, the rest null and `false`.
+static REPLY_DEL_DEFAULTS: Defaults = Defaults::of::<z_query_reply_del_options_t>(&[
+    preset!(z_query_reply_del_options_t, priority: z_priority_t = crate::qos::Z_PRIORITY_DEFAULT),
+    preset!(
+        z_query_reply_del_options_t,
+        congestion_control: z_congestion_control_t = crate::qos::Z_CONGESTION_CONTROL_BLOCK
+    ),
+]);
 
 /// Fill default del-reply options (pico `z_query_reply_del_options_default`).
 #[no_mangle]
 pub unsafe extern "C" fn z_query_reply_del_options_default(
     options: *mut z_query_reply_del_options_t,
 ) {
-    REPLY_DEL_SEND.write_defaults(options.cast());
+    // SAFETY: the caller's.
+    unsafe { write_defaults(options.cast(), &REPLY_DEL_DEFAULTS) };
 }
 
 /// Err-reply options (pico `z_query_reply_err_options_t`) — `{ encoding }`.
@@ -1390,22 +1410,24 @@ pub struct z_query_reply_err_options_t {
 
 /// What `z_query_reply_err_options_t` sends beside an Err reply ([`SendFacts`]): its encoding alone.
 static REPLY_ERR_SEND: SendFacts = SendFacts {
-    size: core::mem::size_of::<z_query_reply_err_options_t>(),
     encoding: Some(field_at!(z_query_reply_err_options_t, encoding: *mut c_void)),
     attachment: None,
     timestamp: None,
     source_info: None,
     is_express: None,
     levels: None,
-    ignored: None,
 };
+
+/// The defaults [`z_query_reply_err_options_default`] writes: a null encoding.
+static REPLY_ERR_DEFAULTS: Defaults = Defaults::of::<z_query_reply_err_options_t>(&[]);
 
 /// Fill default err-reply options (pico `z_query_reply_err_options_default`).
 #[no_mangle]
 pub unsafe extern "C" fn z_query_reply_err_options_default(
     options: *mut z_query_reply_err_options_t,
 ) {
-    REPLY_ERR_SEND.write_defaults(options.cast());
+    // SAFETY: the caller's.
+    unsafe { write_defaults(options.cast(), &REPLY_ERR_DEFAULTS) };
 }
 
 // --- queryable handle ------------------------------------------------------
@@ -3074,51 +3096,56 @@ mod tests {
         }
     }
 
-    /// Each reply door's default is written by its row's one body, as pico's defaults by name: a
-    /// struct that held `0xAA` in every byte holds what a zeroed struct given pico's defaults
-    /// field by field holds, the levels a reply ignores among them (`Z_CONGESTION_CONTROL_BLOCK`,
-    /// `Z_PRIORITY_DEFAULT`), and a reply's default reads back as nothing stated. Turned red by a
-    /// default door that writes its struct itself or by another door's row, a row whose `size`
-    /// leaves a byte unwritten, or an ignored level written at another field's offset.
+    /// Each reply door's and the queryable's default is written by its own row through the one
+    /// writer, as pico's defaults by name: a struct that held `0xAA` in every byte holds what a
+    /// zeroed struct given pico's defaults field by field holds, the levels a reply ignores among
+    /// them (`Z_CONGESTION_CONTROL_BLOCK`, `Z_PRIORITY_DEFAULT`), and a reply's default reads back
+    /// as nothing stated. Turned red by a default door that writes its struct itself or by another
+    /// door's row, a row whose size leaves a byte unwritten, or a level laid at another field's
+    /// offset.
     #[test]
     fn each_reply_default_is_written_by_its_row() {
-        use crate::option_fields::bytes_of;
-        use crate::pubsub::send_rows::defaulted;
+        use crate::option_defaults::defaulted;
+        use crate::option_fields::zeroed_with;
         use crate::qos::{Z_CONGESTION_CONTROL_BLOCK, Z_PRIORITY_DEFAULT};
-        let row = |facts: &'static SendFacts| core::ptr::from_ref(facts);
         // SAFETY: each door fills a struct of its own type; each expected value is a zeroed
         // struct given pico's defaults by name.
         unsafe {
-            let (put, by) = defaulted(z_query_reply_options_default);
-            assert_eq!(
-                by,
-                row(&REPLY_SEND),
-                "z_query_reply_options_default writes by its row"
-            );
-            let mut want: z_query_reply_options_t = core::mem::zeroed();
-            want.congestion_control = Z_CONGESTION_CONTROL_BLOCK;
-            want.priority = Z_PRIORITY_DEFAULT;
-            assert_eq!(put, bytes_of(&want), "pico's reply defaults");
+            let put = defaulted(&REPLY_DEFAULTS, |at| {
+                z_query_reply_options_default(at.cast());
+            });
+            let want = zeroed_with(|want: &mut z_query_reply_options_t| {
+                want.congestion_control = Z_CONGESTION_CONTROL_BLOCK;
+                want.priority = Z_PRIORITY_DEFAULT;
+            });
+            assert_eq!(put, want, "pico's reply defaults");
 
-            let (del, by) = defaulted(z_query_reply_del_options_default);
-            assert_eq!(
-                by,
-                row(&REPLY_DEL_SEND),
-                "the Del reply's default by its row"
-            );
-            let mut want: z_query_reply_del_options_t = core::mem::zeroed();
-            want.congestion_control = Z_CONGESTION_CONTROL_BLOCK;
-            want.priority = Z_PRIORITY_DEFAULT;
-            assert_eq!(del, bytes_of(&want), "pico's Del reply defaults");
+            let del = defaulted(&REPLY_DEL_DEFAULTS, |at| {
+                z_query_reply_del_options_default(at.cast());
+            });
+            let want = zeroed_with(|want: &mut z_query_reply_del_options_t| {
+                want.congestion_control = Z_CONGESTION_CONTROL_BLOCK;
+                want.priority = Z_PRIORITY_DEFAULT;
+            });
+            assert_eq!(del, want, "pico's Del reply defaults");
 
-            let (err, by) = defaulted(z_query_reply_err_options_default);
-            assert_eq!(
-                by,
-                row(&REPLY_ERR_SEND),
-                "the Err reply's default by its row"
-            );
-            let want: z_query_reply_err_options_t = core::mem::zeroed();
-            assert_eq!(err, bytes_of(&want), "the Err reply's encoding null");
+            let err = defaulted(&REPLY_ERR_DEFAULTS, |at| {
+                z_query_reply_err_options_default(at.cast());
+            });
+            let want = zeroed_with(|_: &mut z_query_reply_err_options_t| {});
+            assert_eq!(err, want, "the Err reply's encoding null");
+
+            let queryable = defaulted(&QUERYABLE_DEFAULTS, |at| {
+                z_queryable_options_default(at.cast());
+            });
+            #[allow(unused_variables)]
+            let want = zeroed_with(|want: &mut z_queryable_options_t| {
+                #[cfg(feature = "local-queryable")]
+                {
+                    want.allowed_origin = crate::locality::Z_LOCALITY_ANY;
+                }
+            });
+            assert_eq!(queryable, want, "an incomplete queryable from anywhere");
 
             let mut put: z_query_reply_options_t = core::mem::zeroed();
             z_query_reply_options_default(&mut put);

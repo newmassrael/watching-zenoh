@@ -261,6 +261,12 @@ unsafe fn size_into(out: *mut usize, size: Option<usize>) -> ZResult {
     code
 }
 
+/// The defaults [`zext_advanced_publisher_options_default`] writes.
+static ADVANCED_PUBLISHER_DEFAULTS: crate::option_defaults::Defaults =
+    crate::option_defaults::Defaults::sized::<zext_advanced_publisher_options_t>(&[
+        crate::option_defaults::preset!(zext_advanced_publisher_options_t, storage.overflow: zext_history_overflow_t = ZEXT_HISTORY_EVICT_OLDEST),
+    ]);
+
 /// Fill `options` with no lent bytes, no further than its `struct_size`, which is kept; nothing
 /// for a null one or a `struct_size` short of the struct.
 ///
@@ -271,10 +277,14 @@ pub unsafe extern "C" fn zext_advanced_publisher_options_default(
     options: *mut zext_advanced_publisher_options_t,
 ) {
     // SAFETY: the caller's.
-    unsafe {
-        crate::sized_options::write_default(options, &zext_advanced_publisher_options_t::DEFAULT)
-    };
+    unsafe { crate::option_defaults::write_defaults(options.cast(), &ADVANCED_PUBLISHER_DEFAULTS) };
 }
+
+/// The defaults [`zext_advanced_subscriber_options_default`] writes.
+static ADVANCED_SUBSCRIBER_DEFAULTS: crate::option_defaults::Defaults =
+    crate::option_defaults::Defaults::sized::<zext_advanced_subscriber_options_t>(&[
+        crate::option_defaults::preset!(zext_advanced_subscriber_options_t, storage.overflow: zext_history_overflow_t = ZEXT_HISTORY_EVICT_OLDEST),
+    ]);
 
 /// Fill `options` with no lent bytes, as [`zext_advanced_publisher_options_default`] does.
 ///
@@ -286,7 +296,7 @@ pub unsafe extern "C" fn zext_advanced_subscriber_options_default(
 ) {
     // SAFETY: the caller's.
     unsafe {
-        crate::sized_options::write_default(options, &zext_advanced_subscriber_options_t::DEFAULT)
+        crate::option_defaults::write_defaults(options.cast(), &ADVANCED_SUBSCRIBER_DEFAULTS)
     };
 }
 
@@ -636,12 +646,14 @@ mod tests {
                 && a.reserved == b.reserved
         };
         crate::sized_options::the_default_writes_no_further_than_its_size(
+            &ADVANCED_PUBLISHER_DEFAULTS,
             &zext_advanced_publisher_options_t::DEFAULT,
             |a, b| same(&a.storage, &b.storage),
             // SAFETY: the check's buffers hold their `struct_size` bytes, or are null.
             |at| unsafe { zext_advanced_publisher_options_default(at) },
         );
         crate::sized_options::the_default_writes_no_further_than_its_size(
+            &ADVANCED_SUBSCRIBER_DEFAULTS,
             &zext_advanced_subscriber_options_t::DEFAULT,
             |a, b| same(&a.storage, &b.storage),
             // SAFETY: as above.
