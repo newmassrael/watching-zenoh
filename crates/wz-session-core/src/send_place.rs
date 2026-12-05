@@ -777,7 +777,11 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
     /// Offer `datagram`, a transport message no frame carries (the group's JOIN, its Close), to
     /// the socket now, behind what the batch holds, which leaves first (@
     /// `// Send batch if needed`): whether the socket took it. Nothing is kept of it. It rides the
-    /// control conduit's reliable channel, as a transport message is no network message's.
+    /// control conduit's reliable channel, as a transport message is no network message's. A
+    /// compressing group sends it in a batch of its own, the `BatchHeader` in front, as upstream's
+    /// group link writes every transport message through a batch
+    /// (`io/zenoh-transport/src/multicast/link.rs` @ `let mut batch = WBatch::new(self.inner.config.batch);`):
+    /// a member of the group drops a datagram without one.
     pub fn send_unframed<W: PlaceWire + ?Sized>(&mut self, wire: &W, datagram: &[u8]) -> bool
     where
         L: BatchLend<W>,
@@ -785,6 +789,11 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
         self.flush(wire);
         if self.held {
             return false;
+        }
+        #[cfg(feature = "transport-compression")]
+        if self.limits.compresses {
+            let batch = crate::compression::compress_batch(datagram);
+            return wire.offer(&batch, Priority::Control, true) == PlaceOffer::Sent;
         }
         wire.offer(datagram, Priority::Control, true) == PlaceOffer::Sent
     }
@@ -2080,6 +2089,32 @@ mod tests {
         socket.room.set(2);
         assert!(place.send_unframed(&socket, b"join"));
         assert_eq!(socket.seen(), [frame(true, 0, &[b"a"]), b"join".to_vec()]);
+    }
+
+    /// A compressing group's transport message leaves in a batch of its own, behind a clear
+    /// `BatchHeader` where lz4 does not shorten it, the bytes upstream's group link writes for it;
+    /// a plain group's leaves as it is written (CONTROL). Turned red by a Close or a JOIN a
+    /// compressing group sends bare, which its members drop.
+    #[cfg(feature = "transport-compression")]
+    #[test]
+    fn a_compressing_groups_unframed_datagram_leaves_as_a_batch() {
+        let close = [crate::wire_const::T_MID_CLOSE, 0x00];
+        let socket = Socket::with_room(2);
+        let mut plain = place(64, false);
+        assert!(plain.send_unframed(&socket, &close));
+        let compresses = GroupTxLimits {
+            compresses: true,
+            ..limits(64, 0)
+        };
+        let mut compressing = SendPlace::new(OwnBatch::new(vec![0; 256]), compresses, false);
+        assert!(compressing.send_unframed(&socket, &close));
+        assert_eq!(
+            socket.seen(),
+            [
+                close.to_vec(),
+                [0x00, crate::wire_const::T_MID_CLOSE, 0x00].to_vec()
+            ]
+        );
     }
 
     /// In the batch window, messages of one lane join one frame; a message of another lane sends
