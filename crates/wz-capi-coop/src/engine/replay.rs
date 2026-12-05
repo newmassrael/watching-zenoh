@@ -1506,7 +1506,10 @@ trait InterestAnswer {
 /// tables in [`ORDER`] ([`Scan`]), each row `to` reaches handed to it in that order, then its
 /// end. The one body of a linked peer's answer and a group member's.
 #[cfg(any(feature = "interest-answer", feature = "group"))]
-fn answer_interest(tables: &super::CoopTables, to: &mut dyn InterestAnswer) {
+fn answer_interest<Abi: EngineCallbacks>(
+    tables: &super::CoopTables<Abi>,
+    to: &mut dyn InterestAnswer,
+) {
     let mut scan = Scan::new(tables);
     let mut place = 0;
     while let Some(declared) = scan.at(place) {
@@ -3248,7 +3251,7 @@ mod tests {
                         key,
                         Locality::Remote,
                         KeyForm::default(),
-                        super::super::SubscriberRow::new(
+                        super::super::SubscriberRow::<wz_capi_port::PortCallbacks>::new(
                             WireKey::literal().into_anchor(),
                             sink,
                             false,

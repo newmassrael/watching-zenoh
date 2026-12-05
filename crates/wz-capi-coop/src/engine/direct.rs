@@ -66,7 +66,7 @@ use wz_session_core::session_tables::DeclaredRow;
 #[cfg(any(feature = "resource-snapshot", feature = "link-facts"))]
 use wz_runtime_coop::faces::MessageCount;
 #[cfg(any(
-    wz_face_places,
+    all(wz_face_places, any(not(wz_plans), all(test, feature = "std"))),
     wz_transmit_hold,
     feature = "group",
     not(feature = "listen")

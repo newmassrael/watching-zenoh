@@ -148,6 +148,29 @@ pub const Z_ERR_TRANSPORT_OPEN_FAILED: ZResult = -102;
 /// `_Z_INFO("Dropping zenoh message because of congestion control");`).
 pub const Z_ERR_TRANSPORT_TX_FAILED: ZResult = -100;
 
+/// A `z_open` whose dialled link the far end answered out of step: a message other than the next
+/// of the handshake where its answer should come, a Close among them, as a node answers that
+/// refuses the link. Matches pico `_Z_ERR_MESSAGE_UNEXPECTED`
+/// (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @ `_Z_ERR_MESSAGE_UNEXPECTED = -117,`),
+/// which its open answers then (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+/// `_Z_ERROR_RETURN(_Z_ERR_MESSAGE_UNEXPECTED);`).
+pub const Z_ERR_MESSAGE_UNEXPECTED: ZResult = -117;
+
+/// A `z_open` whose dialled link was lost before the far end answered its handshake. Matches
+/// pico `_Z_ERR_TRANSPORT_RX_FAILED`
+/// (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @ `_Z_ERR_TRANSPORT_RX_FAILED = -99,`),
+/// which its open answers for a read of the handshake that found the link gone
+/// (`vendor/zenoh-pico/src/transport/common/rx.c` @ `return _Z_ERR_TRANSPORT_RX_FAILED;`).
+pub const Z_ERR_TRANSPORT_RX_FAILED: ZResult = -99;
+
+/// A `z_open` whose dialled link the far end held and did not answer within the open's bound.
+/// Matches pico `_Z_ERR_TRANSPORT_RX_DURATION_EXPIRED`
+/// (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @
+/// `_Z_ERR_TRANSPORT_RX_DURATION_EXPIRED = -120,`), which its open answers for a read of the
+/// handshake past its deadline (`vendor/zenoh-pico/src/transport/common/rx.c` @
+/// `ret = _Z_ERR_TRANSPORT_RX_DURATION_EXPIRED;`).
+pub const Z_ERR_TRANSPORT_RX_DURATION_EXPIRED: ZResult = -120;
+
 /// An allocation failed. Matches pico `_Z_ERR_SYSTEM_OUT_OF_MEMORY`
 /// (`utils/result.h`).
 pub const Z_ERR_SYSTEM_OUT_OF_MEMORY: ZResult = -78;
@@ -301,6 +324,7 @@ pub const ZEXT_ERR_PAYLOAD_WIRE: ZResult = -45;
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
     use std::path::{Path, PathBuf};
 
     fn crate_dir() -> &'static Path {
