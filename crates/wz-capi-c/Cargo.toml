@@ -225,7 +225,7 @@ interest-future = [
 # `z_get` and the querier, the requesting end of a query.
 query = ["engine-tokio", "wz-capi-core/query"]
 # `z_declare_queryable` and the replies, the answering end of a query.
-queryable = ["engine-tokio", "wz-capi-core/queryable"]
+queryable = ["wz-capi-core?/queryable", "wz-capi-coop?/queryable"]
 # The liveliness token and subscriber.
 liveliness = ["engine-tokio", "wz-capi-core/liveliness"]
 # The snapshot get of the liveliness plane; it is a query.

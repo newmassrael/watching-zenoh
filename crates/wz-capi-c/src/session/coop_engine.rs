@@ -814,4 +814,151 @@ mod tests {
             z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
         }
     }
+
+    #[cfg(feature = "queryable")]
+    unsafe extern "C" fn no_query(
+        _query: *mut crate::abi::z_loaned_query_t,
+        _context: *mut std::ffi::c_void,
+    ) {
+    }
+
+    /// A query closure of `no_query` whose `drop` counts into `dropped`.
+    #[cfg(feature = "queryable")]
+    fn query_closure(
+        dropped: &std::sync::atomic::AtomicUsize,
+    ) -> crate::abi::z_owned_closure_query_t {
+        // SAFETY: the closure is a local handed on by move; the context outlives the test.
+        unsafe {
+            let mut closure: crate::abi::z_owned_closure_query_t = std::mem::zeroed();
+            crate::query::z_closure_query(
+                &mut closure,
+                Some(no_query),
+                Some(count_drop),
+                (dropped as *const std::sync::atomic::AtomicUsize)
+                    .cast_mut()
+                    .cast(),
+            );
+            closure
+        }
+    }
+
+    /// The queryable doors answer a session that is not there with `Z_ENULL`, the owned and the
+    /// background form alike, each letting go of the closure it was moved once and leaving the
+    /// queryable in its gravestone state. Turned red by a door the cooperative build does not
+    /// hold, one that reads the slot of a session that is not there, or one that keeps a moved
+    /// closure.
+    #[cfg(feature = "queryable")]
+    #[test]
+    fn the_queryable_doors_answer_a_session_that_is_not_there() {
+        use crate::abi::{z_moved_closure_query_t, z_owned_queryable_t, z_view_keyexpr_t};
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use crate::query::{
+            z_declare_background_queryable, z_declare_queryable, z_internal_queryable_check,
+        };
+
+        let dropped = std::sync::atomic::AtomicUsize::new(0);
+        // SAFETY: the pointers are null or locals of the test's, live for every call.
+        unsafe {
+            let session: z_owned_session_t = std::mem::zeroed();
+            let loaned = z_session_loan(&session);
+            let key = CString::new("wz/coop/queryable").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let ke = z_view_keyexpr_loan(&view);
+
+            let mut closure = query_closure(&dropped);
+            let mut queryable: z_owned_queryable_t = std::mem::zeroed();
+            assert_eq!(
+                z_declare_queryable(
+                    loaned,
+                    &mut queryable,
+                    ke,
+                    (&mut closure as *mut crate::abi::z_owned_closure_query_t)
+                        .cast::<z_moved_closure_query_t>(),
+                    std::ptr::null_mut(),
+                ),
+                Z_ENULL
+            );
+            assert!(!z_internal_queryable_check(&queryable), "a gravestone");
+
+            let mut closure = query_closure(&dropped);
+            assert_eq!(
+                z_declare_background_queryable(
+                    loaned,
+                    ke,
+                    (&mut closure as *mut crate::abi::z_owned_closure_query_t)
+                        .cast::<z_moved_closure_query_t>(),
+                    std::ptr::null_mut(),
+                ),
+                Z_ENULL
+            );
+            assert_eq!(
+                dropped.load(std::sync::atomic::Ordering::SeqCst),
+                2,
+                "each closure was let go of once"
+            );
+        }
+    }
+
+    /// A queryable is declared on a session of the cooperative engine through the port: the
+    /// declaration answers `Z_OK` with a queryable that names its key, and its undeclaration
+    /// `Z_OK` with the handle left in its gravestone state. Turned red by a declaration that
+    /// does not reach the engine's rows (a refusal) or a queryable that keeps no key.
+    #[cfg(feature = "queryable")]
+    #[test]
+    fn a_queryable_is_declared_and_undeclared_on_a_session_of_the_engine() {
+        use crate::abi::{
+            z_moved_closure_query_t, z_moved_queryable_t, z_moved_session_t, z_owned_queryable_t,
+            z_view_keyexpr_t,
+        };
+        use crate::keyexpr::{keyexpr_str, z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use crate::query::{
+            z_declare_queryable, z_internal_queryable_check, z_queryable_keyexpr, z_queryable_loan,
+            z_undeclare_queryable,
+        };
+
+        let endpoint = format!(
+            "[\"tcp/127.0.0.1:{}\"]",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        let dropped: &'static std::sync::atomic::AtomicUsize = Box::leak(Box::default());
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint),
+            ]);
+            assert_eq!(code, Z_OK, "the peer listens");
+            let key = CString::new("wz/coop/answers").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+
+            let mut closure = query_closure(dropped);
+            let mut queryable: z_owned_queryable_t = std::mem::zeroed();
+            assert_eq!(
+                z_declare_queryable(
+                    z_session_loan(&peer),
+                    &mut queryable,
+                    z_view_keyexpr_loan(&view),
+                    (&mut closure as *mut crate::abi::z_owned_closure_query_t)
+                        .cast::<z_moved_closure_query_t>(),
+                    std::ptr::null_mut(),
+                ),
+                Z_OK
+            );
+            assert!(z_internal_queryable_check(&queryable));
+            assert_eq!(
+                keyexpr_str(z_queryable_keyexpr(z_queryable_loan(&queryable))),
+                Some("wz/coop/answers")
+            );
+            assert_eq!(
+                z_undeclare_queryable(
+                    (&mut queryable as *mut z_owned_queryable_t).cast::<z_moved_queryable_t>()
+                ),
+                Z_OK
+            );
+            assert!(!z_internal_queryable_check(&queryable), "a gravestone");
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
 }
