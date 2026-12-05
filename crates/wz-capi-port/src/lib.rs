@@ -1676,6 +1676,48 @@ impl KeyHold {
         self.mapping_id
     }
 
+    /// The hold as an object of an ABI keeps it in words of its own: the row it was taken in and
+    /// the address of the row's count ([`Self::row_address`]), still a hold, which nothing gives
+    /// back while it is apart; [`Self::from_parts`] makes it a hold again. The id is not kept: it
+    /// is read again at the row's address.
+    pub fn into_parts(
+        self,
+    ) -> (
+        Option<wz_session_core::session_tables::KeyexprHandle>,
+        usize,
+    ) {
+        let Self {
+            mapping_id: _,
+            row,
+            head,
+        } = self;
+        (row, head)
+    }
+
+    /// The hold [`Self::into_parts`] kept apart, a hold again: its id read at the row's count
+    /// ([`KeyexprFacts`](wz_session_core::session_tables::KeyexprFacts)), `0` for a hold that
+    /// names no count, which holds nothing.
+    ///
+    /// # Safety
+    /// `row` and `head` are what `into_parts` gave for a hold that has not been made one again
+    /// since, of a session that stands for the call, so a count it names lies where it was.
+    pub unsafe fn from_parts(
+        row: Option<wz_session_core::session_tables::KeyexprHandle>,
+        head: usize,
+    ) -> Self {
+        let mut hold = Self {
+            mapping_id: 0,
+            row,
+            head,
+        };
+        // SAFETY: the caller's: a count named is a row's, standing for the call.
+        if let Some(count) = unsafe { hold.head() } {
+            // SAFETY: every count lies first in its row's facts.
+            hold.mapping_id = unsafe { count.facts() }.id();
+        }
+        hold
+    }
+
     /// The row the hold was taken in, `None` when it holds nothing.
     pub fn row(&self) -> Option<wz_session_core::session_tables::KeyexprHandle> {
         self.row

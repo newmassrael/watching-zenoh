@@ -18456,11 +18456,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .map(Some)
                 .ok_or(KeyNotHeld::NoRoom),
             KeyAsk::Release(key) => {
-                // Every key this engine hands out is a copy of its own.
-                if key.is_own() {
-                    // SAFETY: a copy of its own, which its holder lets go of here, once.
-                    unsafe { key.free_own() };
-                }
+                // SAFETY: every key this engine hands out is a copy of its own, which its holder
+                // lets go of here, once.
+                unsafe { key.free_own() };
                 Ok(None)
             }
         }

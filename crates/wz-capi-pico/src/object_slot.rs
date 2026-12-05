@@ -52,8 +52,8 @@ pub(crate) enum Kind {
     Hello = 11,
     // 12 was a querier's, whose handle is its engine, its write filter and what its gets inherit
     // (`crate::querier::QuerierHandle`).
-    /// A key expression the program holds declared (`z_declare_keyexpr`).
-    Keyexpr = 13,
+    // 13 was a declared key expression's, which is the six words of the program's own
+    // `z_owned_keyexpr_t` (`crate::keyexpr::DeclaredKeyexpr`).
     /// An encoding the program holds (`z_owned_encoding_t`), its schema in the slot.
     Encoding = 14,
     /// A get the program issued, held until its last leg ends (`crate::get_row::GetRecord`).
@@ -126,7 +126,9 @@ impl<T> Slot<T> {
     }
 
     /// Put `value` in the place and hand back where it lies: the handle an owned struct holds,
-    /// which [`release`] lets go, or its owner for one [`Self::take_entity`] placed.
+    /// which [`release`] lets go, or its owner for one [`Self::take_entity`] placed. A door's
+    /// object is written where it lies ([`Self::fill_in_place`]); the tests place theirs whole.
+    #[cfg(test)]
     pub(crate) fn fill(self, value: T) -> *mut T {
         let place = self.into_place();
         // SAFETY: the place is a live allocation sized and aligned for `T`, which nothing else
@@ -136,7 +138,7 @@ impl<T> Slot<T> {
     }
 
     /// Write the object where the slot lies with `write`, for an object too large to be made on
-    /// the stack and moved into its place, and hand back where it lies, as [`Self::fill`] does.
+    /// the stack and moved into its place, and hand back where it lies.
     /// Should `write` unwind, the place is given back and nothing in it is dropped.
     ///
     /// # Safety

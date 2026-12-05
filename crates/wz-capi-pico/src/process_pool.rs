@@ -84,7 +84,9 @@ use core::ptr::NonNull;
 use wz_capi_coop::arena::ArenaMemory;
 use wz_platform::sync::Lock;
 use wz_session_core::caps;
+#[cfg(any(test, feature = "object-pool"))]
 use wz_session_core::limit_binding::Quota;
+#[cfg(any(test, feature = "object-pool"))]
 use wz_session_core::limits::SessionLimits;
 
 use crate::object_slot::Kind;
@@ -163,8 +165,6 @@ pub(crate) struct Counts {
     pub(crate) configs: usize,
     /// Hellos a program keeps (`z_hello_clone`).
     pub(crate) hellos: usize,
-    /// Key expressions of each session a program holds declared (`z_declare_keyexpr`).
-    pub(crate) keyexprs: usize,
     /// The blocks of each pool of payload blocks, small, middle and largest
     /// ([`PAYLOAD_BLOCKS`]).
     pub(crate) payload_blocks: [usize; PAYLOAD_CLASSES],
@@ -189,7 +189,6 @@ impl Counts {
         queries: 0,
         configs: 0,
         hellos: 0,
-        keyexprs: 0,
         payload_blocks: [0; PAYLOAD_CLASSES],
         encodings: 0,
         gets: 0,
@@ -429,6 +428,7 @@ const fn count_of(size: usize) -> usize {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Unplanned {
     /// A count left at zero whose limit holds no bound.
+    #[cfg(any(test, feature = "object-pool"))]
     Unbounded,
     /// More slots, or more bytes, than the address space holds.
     TooLarge,
@@ -440,7 +440,6 @@ pub(crate) enum Unplanned {
 #[cfg(any(test, feature = "object-pool"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Bounds {
-    keyexprs: Option<usize>,
     gets: Option<usize>,
     liveliness_gets: Option<usize>,
     advanced_publishers: Option<usize>,
@@ -456,7 +455,6 @@ impl Bounds {
     /// build's Kconfig states.
     pub(crate) fn of(limits: &SessionLimits) -> Self {
         Self {
-            keyexprs: each::<{ caps::MAX_DECLARED_KEYEXPRS }>(limits.max_declared_keyexprs()),
             gets: each::<{ caps::MAX_PENDING_QUERIES }>(limits.max_pending_queries()),
             liveliness_gets: each::<{ caps::MAX_PENDING_LIVELINESS_GETS }>(
                 limits.max_pending_liveliness_gets(),
@@ -483,6 +481,7 @@ macro_rules! planned {
 }
 
 /// `each` of an entity for every one of `sessions` sessions.
+#[cfg(any(test, feature = "object-pool"))]
 const fn per_session(each: usize, sessions: usize) -> Result<usize, Unplanned> {
     match each.checked_mul(sessions) {
         Some(all) => Ok(all),
@@ -493,6 +492,7 @@ const fn per_session(each: usize, sessions: usize) -> Result<usize, Unplanned> {
 /// How many of an entity the pools hold for `sessions` sessions: `stated` held to `bound`, the
 /// bound itself for a count left at zero. A build without the plane (`has` false) holds none,
 /// whatever its limit says.
+#[cfg(any(test, feature = "object-pool"))]
 const fn bounded(
     has: bool,
     sessions: usize,
@@ -533,7 +533,6 @@ pub(crate) const fn resolve(stated: &Counts, bounds: &Bounds) -> Result<Counts, 
         } else {
             0
         },
-        keyexprs: planned!(bounded(true, sessions, stated.keyexprs, bounds.keyexprs)),
         payload_blocks: stated.payload_blocks,
         encodings: stated.encodings,
         gets: planned!(bounded(
@@ -663,7 +662,6 @@ impl Plan {
         {
             plan = plan.with::<crate::scout::KeptHello>(Kind::Hello, objects.hellos);
         }
-        plan = plan.with::<crate::keyexpr::DeclaredKeyexpr>(Kind::Keyexpr, objects.keyexprs);
         plan = plan.with::<crate::encoding::HeldEncoding>(Kind::Encoding, objects.encodings);
         plan
     }
@@ -1250,7 +1248,6 @@ const fn built_counts() -> Result<Counts, Unplanned> {
 const fn counts_of(limits: &SessionLimits, held: &Held) -> Result<Counts, Unplanned> {
     let Held([samples, replies, queries, encodings, hellos, small, middle, largest]) = *held;
     let bounds = Bounds {
-        keyexprs: each::<{ caps::MAX_DECLARED_KEYEXPRS }>(limits.max_declared_keyexprs()),
         gets: each::<{ caps::MAX_PENDING_QUERIES }>(limits.max_pending_queries()),
         liveliness_gets: each::<{ caps::MAX_PENDING_LIVELINESS_GETS }>(
             limits.max_pending_liveliness_gets(),
@@ -1270,10 +1267,9 @@ const fn counts_of(limits: &SessionLimits, held: &Held) -> Result<Counts, Unplan
         queries,
         configs: caps::HELD_CONFIGS,
         hellos,
-        // At the bound of their limits, as the entities above.
-        keyexprs: 0,
         payload_blocks: [small, middle, largest],
         encodings,
+        // At the bound of their limits.
         gets: 0,
         liveliness_gets: 0,
         advanced_publishers: 0,
@@ -1282,14 +1278,12 @@ const fn counts_of(limits: &SessionLimits, held: &Held) -> Result<Counts, Unplan
     resolve(&built, &bounds)
 }
 
-/// The pools of an open under `limits` that states `held`, laid out unchecked ([`Plan::laid`]):
-/// `HELD_SESSIONS` sessions' entities ([`pooled_entities`]), the held values and `HELD_CONFIGS`
-/// configs. The build's region is this plan of the limits the library opens a session under and
-/// the build's held values ([`BUILT_PLAN`]), so a count that sizes nothing neither costs it a
-/// reading nor refuses it. Refused only by counts past the address space, or by a limit of no
-/// bound over an entity the build has a pool of.
-const fn open_plan(limits: &SessionLimits, held: &Held) -> Result<Plan, Unplanned> {
-    let entities = planned!(pooled_entities(limits, caps::HELD_SESSIONS));
+/// The pools of an open that states `held`, laid out unchecked ([`Plan::laid`]): the held values
+/// and `HELD_CONFIGS` configs. No limit a session opens under sizes a pool: an entity lies in its
+/// session's arena, and a declared key in the program's own struct. The build's region is this plan
+/// of the build's held values ([`BUILT_PLAN`]), so a count that sizes nothing neither costs it a
+/// reading nor refuses it.
+const fn open_plan(held: &Held) -> Plan {
     // Copied whole and then given the counts the open states, each in its own pool: a plan written
     // pool by pool spells out the count of every pool, the many an open leaves at none included.
     let mut plan = OPEN_FRAME;
@@ -1298,17 +1292,7 @@ const fn open_plan(limits: &SessionLimits, held: &Held) -> Result<Plan, Unplanne
         put(&mut plan.slots, row.pool, *count);
         rows = (rows_rest, counts_rest);
     }
-    // The entities' pools, which the frame leaves at none: a pool the build lays of no entity is
-    // none here too, and its count, known when the library is compiled, writes nothing.
-    let listed = Plan::listed(&entities).slots;
-    let mut pools: (&mut [usize], &[usize]) = (&mut plan.slots, &listed);
-    while let ([slot, slots_rest @ ..], [count, counts_rest @ ..]) = pools {
-        if *count != 0 {
-            *slot = *count;
-        }
-        pools = (slots_rest, counts_rest);
-    }
-    Ok(plan)
+    plan
 }
 
 /// The plan of an open before the counts it states: `HELD_SESSIONS` sessions' places and
@@ -1319,34 +1303,10 @@ const OPEN_FRAME: Plan = Plan::laid(&Counts {
     ..Counts::NONE
 });
 
-/// The entities of `sessions` sessions under `limits` that lie in the process pools, every other
-/// count none: each session's declared keys, as each session holds the rest in its own arena. Each count is as many as
-/// `limits` admit within the build's value of the limit, the bound itself where it holds one.
-const fn pooled_entities(limits: &SessionLimits, sessions: usize) -> Result<Counts, Unplanned> {
-    let entities = Counts {
-        keyexprs: planned!(entity_count::<{ caps::MAX_DECLARED_KEYEXPRS }>(
-            true,
-            limits.max_declared_keyexprs(),
-            sessions,
-        )),
-        ..Counts::NONE
-    };
-    Ok(entities)
-}
-
-/// How many of an entity `sessions` sessions hold where the build has it (`has`): as many as
-/// `value` admits within `CEILING`, the build's value of its limit, each ([`bounded`]).
-const fn entity_count<const CEILING: usize>(
-    has: bool,
-    value: Quota,
-    sessions: usize,
-) -> Result<usize, Unplanned> {
-    bounded(has, sessions, 0, each::<CEILING>(value))
-}
-
 /// How many of an entity one session holds: `value`, the limit the library opens a session under,
 /// within `CEILING`, the build's value of it, which sizes the pool; `None` where the limit holds no
 /// bound.
+#[cfg(any(test, feature = "object-pool"))]
 const fn each<const CEILING: usize>(value: Quota) -> Option<usize> {
     match value.lent_under(Quota::at_most(CEILING)) {
         Ok(each) => Some(each),
@@ -1398,14 +1358,10 @@ fn reserve_from_heap(plan: &Plan) -> Option<Pools> {
     Some(unsafe { Pools::over(base, plan, Origin::Heap(layout)) })
 }
 
-/// The plan of the build's pools ([`open_plan`] of the limits the library opens a session under
-/// and the build's held values), worked out when the library is compiled: the counts are the
-/// build's constants and the limits it opens sessions under, so nothing of it is left to the first
+/// The plan of the build's pools ([`open_plan`] of the build's held values), worked out when the
+/// library is compiled: the counts are the build's constants, so nothing of it is left to the first
 /// object a program makes, which reserves the region of it ([`Reserved::region`]).
-const BUILT_PLAN: Result<Plan, Unplanned> = match open_plan(&session_limits(), &Held::BUILD) {
-    Ok(plan) => plan.checked(),
-    Err(unplanned) => Err(unplanned),
-};
+const BUILT_PLAN: Result<Plan, Unplanned> = open_plan(&Held::BUILD).checked();
 
 /// The plan the region is reserved from when no program's door reserved one: the build's
 /// ([`BUILT_PLAN`]), read where it lies rather than copied out.
@@ -1447,7 +1403,6 @@ impl Counts {
             queries,
             configs,
             hellos,
-            keyexprs,
             payload_blocks,
             encodings,
             gets,
@@ -1463,7 +1418,6 @@ impl Counts {
             queries: each(queries),
             configs: each(configs),
             hellos: each(hellos),
-            keyexprs: each(keyexprs),
             payload_blocks: payload_blocks.map(each),
             encodings: each(encodings),
             gets: each(gets),
@@ -1554,6 +1508,7 @@ pub(crate) fn take_block(bytes: usize) -> Option<(NonNull<u8>, usize)> {
 
 /// The limits every session of this ABI opens under before its config states any: the snapshot
 /// `z_open` starts from (`crate::session::opening_limits`).
+#[cfg(any(test, feature = "object-pool"))]
 const fn session_limits() -> SessionLimits {
     crate::session::opening_limits()
 }
@@ -1734,7 +1689,8 @@ pub(crate) fn pool_of_kind(number: usize) -> Result<usize, KindNotReported> {
         8 => QUERY_POOL,
         10 => Kind::Config as usize,
         11 => HELLO_POOL,
-        13 => Kind::Keyexpr as usize,
+        // A declared key lies in the program's own struct, in no pool.
+        13 => POOLS,
         14 => Kind::Encoding as usize,
         15 => GET_POOL,
         16 => LIVELINESS_GET_POOL,
@@ -1815,7 +1771,7 @@ mod tests {
         let programs = crate::test_heap::uncounted(test_runner::threads);
         assert!(programs >= 1, "a runner runs one test at least");
         let built = BUILT_PLAN.expect("the build's counts make pools");
-        for kind in [Kind::Config, Kind::Sample, Kind::Keyexpr, Kind::Encoding] {
+        for kind in [Kind::Config, Kind::Sample, Kind::Encoding] {
             let first = first_plan().expect("the test binary's counts make pools");
             assert_eq!(
                 first.slots[kind as usize],
@@ -1830,7 +1786,6 @@ mod tests {
             queries: 9,
             configs: 10,
             hellos: 11,
-            keyexprs: 13,
             payload_blocks: [14, 15, 16],
             encodings: 17,
             gets: 18,
@@ -1847,7 +1802,6 @@ mod tests {
                 queries: 27,
                 configs: 30,
                 hellos: 33,
-                keyexprs: 39,
                 payload_blocks: [42, 45, 48],
                 encodings: 51,
                 gets: 54,
@@ -1953,7 +1907,6 @@ mod tests {
     }
 
     const BOUNDED: Bounds = Bounds {
-        keyexprs: Some(7),
         gets: Some(8),
         liveliness_gets: Some(9),
         advanced_publishers: Some(10),
@@ -1961,7 +1914,6 @@ mod tests {
     };
 
     const UNBOUNDED: Bounds = Bounds {
-        keyexprs: None,
         gets: None,
         liveliness_gets: None,
         advanced_publishers: None,
@@ -2018,16 +1970,23 @@ mod tests {
     fn an_entity_count_is_held_to_the_bound_of_its_limit_per_session() {
         let stated = Counts {
             sessions: 2,
-            keyexprs: 9,
             gets: 2,
+            liveliness_gets: 12,
             ..counts()
         };
         let objects = resolve(&stated, &BOUNDED).expect("every count is bounded");
         assert_eq!(objects.sessions, 2);
-        assert_eq!(
-            objects.keyexprs, 14,
-            "nine held to the bound, seven, per session"
-        );
+        if cfg!(feature = "liveliness-get") {
+            assert_eq!(
+                objects.liveliness_gets, 18,
+                "twelve held to the bound, nine, per session"
+            );
+        } else {
+            assert_eq!(
+                objects.liveliness_gets, 0,
+                "a build that asks nothing holds none"
+            );
+        }
         if cfg!(feature = "query") {
             assert_eq!(objects.gets, 4, "two under the bound, per session");
         } else {
@@ -2046,7 +2005,6 @@ mod tests {
             queries: 7,
             configs: 9,
             hellos: 10,
-            keyexprs: 1,
             payload_blocks: [11, 13, 14],
             encodings: 12,
             gets: 1,
@@ -2070,21 +2028,33 @@ mod tests {
         assert_eq!(objects.encodings, 12);
     }
 
-    /// A bounded count left at zero whose limit holds no bound is refused; with no session no
-    /// entity is asked for, so nothing is refused.
+    /// A bounded count left at zero whose limit holds no bound is refused, in a build that has an
+    /// entity a limit bounds; with no session no entity is asked for, so nothing is refused.
     #[test]
     fn a_count_left_at_zero_whose_limit_holds_no_bound_is_refused() {
         let stated = Counts {
             sessions: 1,
             ..counts()
         };
-        assert_eq!(resolve(&stated, &UNBOUNDED), Err(Unplanned::Unbounded));
+        let bounded_entity = cfg!(any(
+            feature = "query",
+            feature = "liveliness-get",
+            feature = "advanced"
+        ));
+        if bounded_entity {
+            assert_eq!(resolve(&stated, &UNBOUNDED), Err(Unplanned::Unbounded));
+        } else {
+            assert!(
+                resolve(&stated, &UNBOUNDED).is_ok(),
+                "no entity is asked for"
+            );
+        }
         let no_session = Counts {
             configs: 1,
             ..counts()
         };
         let objects = resolve(&no_session, &UNBOUNDED).expect("no entity is asked for");
-        assert_eq!(objects.keyexprs, 0);
+        assert_eq!(objects.gets, 0);
     }
 
     /// Counts past the address space are refused.
@@ -2092,10 +2062,17 @@ mod tests {
     fn counts_past_the_address_space_are_refused() {
         let stated = Counts {
             sessions: usize::MAX,
-            keyexprs: 2,
+            gets: 2,
             ..counts()
         };
-        assert_eq!(resolve(&stated, &BOUNDED), Err(Unplanned::TooLarge));
+        if cfg!(feature = "query") {
+            assert_eq!(resolve(&stated, &BOUNDED), Err(Unplanned::TooLarge));
+        } else {
+            assert!(
+                resolve(&stated, &BOUNDED).is_ok(),
+                "a build that asks for no get counts none"
+            );
+        }
         let plan = plan_of(&[(Kind::Config, usize::MAX, slot_bytes(CLASSES - 1))]);
         assert_eq!(plan.bytes(), Err(Unplanned::TooLarge));
     }
@@ -2402,11 +2379,6 @@ mod tests {
             core::mem::size_of::<crate::scout::KeptHello>(),
         );
         row(
-            "keyexpr",
-            Kind::Keyexpr,
-            core::mem::size_of::<crate::keyexpr::DeclaredKeyexpr>(),
-        );
-        row(
             "encoding",
             Kind::Encoding,
             core::mem::size_of::<crate::encoding::HeldEncoding>(),
@@ -2510,7 +2482,7 @@ mod tests {
     }
 
     /// A slot's bytes are its pool's whatever the counts, so a plan takes them whole from the
-    /// build's: the plan of no object, of the build's counts and of one sample and one key each
+    /// build's: the plan of no object, of the build's counts and of one sample and one config each
     /// lists the same sizes, and laying it is listing it. Turned red by a pool whose slot's bytes
     /// hang on its count, or a laid plan whose sizes are not the listing's.
     #[test]
@@ -2518,7 +2490,7 @@ mod tests {
         let built = built_counts().expect("the build's counts make pools");
         let ones = Counts {
             samples: 1,
-            keyexprs: 1,
+            configs: 1,
             ..Counts::NONE
         };
         for objects in [Counts::NONE, built, ones] {
@@ -2528,11 +2500,12 @@ mod tests {
         }
     }
 
-    /// The plan an open lays is the one every entity's count makes: reading only the limits of
-    /// the pools the build lays changes what an open reads, not what it lays. Under the limits a
+    /// The plan an open lays is the one every entity's count makes: no entity lies in the process
+    /// pools, so the limits a session opens under change nothing an open lays. Under the limits a
     /// session opens with and the build's, each held value at the build's, none or one, and an
-    /// entity limit lowered, wherever the full counts make pools. Turned red by a pool
-    /// `open_plan` sizes from a count other than its own, or one it leaves out.
+    /// entity limit lowered, the declared keys' among them, wherever the full counts make pools.
+    /// Turned red by a pool `open_plan` sizes from a count other than its own, or one it leaves
+    /// out, or by a pool an entity's limit sizes.
     #[test]
     fn an_opens_plan_is_the_one_its_full_counts_make() {
         let mut lowered = session_limits();
@@ -2556,8 +2529,8 @@ mod tests {
                     continue;
                 };
                 assert_eq!(
-                    open_plan(limits, &held),
-                    Ok(Plan::laid(&objects)),
+                    open_plan(&held),
+                    Plan::laid(&objects),
                     "{limits:?} {held:?}"
                 );
                 compared += 1;
@@ -2635,7 +2608,6 @@ mod tests {
         check(Kind::Config);
         #[cfg(any(feature = "scout", feature = "scout-mcu"))]
         check(Kind::Hello);
-        check(Kind::Keyexpr);
         check(Kind::Encoding);
         assert_eq!(pools.held(), 0);
     }
@@ -2677,10 +2649,6 @@ mod tests {
 
         let limits = session_limits();
         let bounds = Bounds::of(&limits);
-        assert_eq!(
-            bounds.keyexprs,
-            bound_within(limits.max_declared_keyexprs(), caps::MAX_DECLARED_KEYEXPRS)
-        );
         assert_eq!(
             bounds.gets,
             bound_within(limits.max_pending_queries(), caps::MAX_PENDING_QUERIES)
@@ -3286,7 +3254,6 @@ mod tests {
     fn the_doors_numbers_name_each_kinds_own_pool() {
         assert_eq!(pool_of_kind(6), Ok(Kind::Sample as usize));
         assert_eq!(pool_of_kind(10), Ok(Kind::Config as usize));
-        assert_eq!(pool_of_kind(13), Ok(Kind::Keyexpr as usize));
         assert_eq!(pool_of_kind(14), Ok(Kind::Encoding as usize));
         for class in 0..PAYLOAD_CLASSES {
             assert_eq!(pool_of_kind(KINDS + class), Ok(payload_pool(class)));
@@ -3295,6 +3262,11 @@ mod tests {
             assert_eq!(pool_of_kind(gap), Err(KindNotReported::NoSuchKind), "{gap}");
         }
         assert_eq!(pool_of_kind(0), Err(KindNotReported::NotKept));
+        assert_eq!(
+            pool_of_kind(13),
+            Err(KindNotReported::NotKept),
+            "a declared key lies in the program's own struct"
+        );
         #[cfg(feature = "query")]
         assert_eq!(pool_of_kind(7), Ok(Kind::Reply as usize));
     }
