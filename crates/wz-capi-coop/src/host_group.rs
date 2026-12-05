@@ -23,7 +23,6 @@ use core::cell::RefCell;
 use core::marker::PhantomData;
 
 use wz_runtime_coop::group_transport::{GroupBuffer, GroupJoiner, GroupRx};
-use wz_runtime_coop::session_drive::LinkOpenError;
 use wz_runtime_coop::udp_link::UDP_RX_CAPACITY;
 use wz_runtime_posix::group::MulticastSocket;
 #[cfg(feature = "multicast-locator-keys")]
@@ -33,6 +32,7 @@ use wz_runtime_posix::multicast::{
 };
 use wz_session_core::group_locator::{GroupLocator, UdpGroup};
 use wz_session_core::policy::{MulticastLoopback, SessionPolicy};
+use wz_session_core::transport_refusal::LinkOpenError;
 
 use crate::prelude::*;
 

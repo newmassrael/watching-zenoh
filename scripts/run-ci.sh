@@ -3745,6 +3745,11 @@ layer_c0_test_discipline() {
     _runci_leg zig -- bash scripts/provision-zig.sh >/dev/null
     _runci_leg capi_abi_baseline_gate.selftest --after zig -- python3 scripts/lib/capi_abi_baseline_gate.py --selftest
     _runci_leg capi_abi_baseline_gate --after capi_abi_baseline_gate.selftest -- python3 scripts/lib/capi_abi_baseline_gate.py --check
+    # The numbers those baselines record come from one register (docs/abi/capi-pico/register.toml,
+    # docs/design/abi-revision-at-landing.md): the register, the pending records, the generated
+    # files, the catalog and the token @abi-revision agree. No compiler.
+    _runci_leg abi_register.selftest -- python3 scripts/lib/abi_register.py --selftest >/dev/null
+    _runci_leg abi_register --after abi_register.selftest -- python3 scripts/lib/abi_register.py --check
     # R2213 (open-debt item 566) — and the same question asked of EVERY gate,
     # not only of the one that learned to ask it.
     #
@@ -5319,6 +5324,15 @@ layer_c0i_impact_ref_gate() {
     # is filed.
     if ! python3 -I scripts/lib/round_descriptor.py --selftest >/dev/null; then
         echo "  Layer C0i FAIL: scripts/lib/round_descriptor.py --selftest failed" >&2
+        return 1
+    fi
+    # THE STORE'S VALIDATION, ONCE PER STATE (`scripts/lib/validate_once.py`, the door
+    # both hooks validate through). Its selftest holds that a pass is replayed, that a
+    # change of any fact of the key runs the validator again, and that a failure, a
+    # pass that states no T1 total and a state the key cannot address are never
+    # recorded.
+    if ! python3 -I scripts/lib/validate_once.py --selftest >/dev/null; then
+        echo "  Layer C0i FAIL: scripts/lib/validate_once.py --selftest failed" >&2
         return 1
     fi
     if bash scripts/file-round.sh --check docs/rounds/pending/no-such-round.toml >/dev/null 2>&1; then
@@ -13759,16 +13773,19 @@ layer_c1co_pico_client_dials_a_listener() {
     # (`pico_tokio_args`) and the cooperative engine's (`os-host` with `peer`, and the
     # multi-threaded arm so its read task accepts). Each build replaces the example in the
     # target directory, so each is kept under a name of its own. The node is the one its clients
-    # dial, so the cooperative build names `interest-answer`, which the tokio engine has whatever
-    # is named: a client's publisher sends only once the node has answered its write filter's
-    # Interest, and zenoh-pico's `z_pub` waits on that answer for ever.
+    # dial, so it answers their Interests: a client's publisher sends only once the node has
+    # answered its write filter's Interest, and zenoh-pico's `z_pub` waits on that answer for
+    # ever. The answer is the session's `interest-answer` policy, off in zenoh-pico's own
+    # session (`vendor/zenoh-pico/src/session/interest.c` @ `// Nothing to do on unicast`), so
+    # each build states it on (`WZ_POLICY_INTEREST_ANSWER`), the cooperative one with the
+    # `interest-answer` feature that carries it; the tokio engine carries it whatever is named.
     local examples="$WZ_ARTIFACTS/crates/target/debug/examples"
     local tokio_args
     tokio_args="$(pico_tokio_args)" || return 1
     # shellcheck disable=SC2086 # the cargo arguments are words on purpose
-    (cd crates && cargo build -p wz-capi-pico $tokio_args --example hold_a_listener) || return 1
+    (cd crates && WZ_POLICY_INTEREST_ANSWER=on cargo build -p wz-capi-pico $tokio_args --example hold_a_listener) || return 1
     cp "$examples/hold_a_listener" "$examples/hold_a_listener-tokio" || return 1
-    (cd crates && cargo build -p wz-capi-pico --no-default-features \
+    (cd crates && WZ_POLICY_INTEREST_ANSWER=on cargo build -p wz-capi-pico --no-default-features \
         --features os-host,peer,multi-thread,link-udp,query,queryable,liveliness,interest-answer \
         --example hold_a_listener) || return 1
     cp "$examples/hold_a_listener" "$examples/hold_a_listener-coop" || return 1

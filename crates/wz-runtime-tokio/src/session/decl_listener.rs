@@ -501,7 +501,7 @@ where
                     }
                 })?;
                 if from_held {
-                    self.stage_held(obs.face_ref().remote_subscribers.iter_declared(), &cell);
+                    self.stage_held(obs.face_ref().remote.subscribers().iter_declared(), &cell);
                 }
                 Ok((d, u, self.tell_when_synced(obs, &cell)))
             })
@@ -561,7 +561,7 @@ where
                     }
                 })?;
                 if from_held {
-                    self.stage_held(obs.face_ref().remote_queryables.iter_declared(), &cell);
+                    self.stage_held(obs.face_ref().remote.queryables().iter_declared(), &cell);
                 }
                 Ok((d, u, self.tell_when_synced(obs, &cell)))
             })

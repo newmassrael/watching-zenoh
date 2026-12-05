@@ -14,9 +14,10 @@
 use core::ffi::c_int;
 use core::fmt::Debug;
 
+use crate::session_drive::SerialLocator;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::WaitOn;
-use crate::session_drive::{LinkOpenError, SerialLocator};
+use wz_session_core::transport_refusal::LinkOpenError;
 
 mod framing;
 pub use framing::SerialFraming;

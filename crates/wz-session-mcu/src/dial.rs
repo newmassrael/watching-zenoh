@@ -46,10 +46,10 @@
 //! re-dial continues the old outage's period instead of starting a fresh one.
 //! It errs towards waiting longer, never towards dialling harder.
 
-use wz_runtime_coop::session_drive::LinkOpenError;
 use wz_runtime_coop::{CoopRuntime, CoopTime};
 use wz_session_core::link::{BoxedLinkDriver, HeapRefused};
 use wz_session_core::session_actions::SessionLinkActions;
+use wz_session_core::transport_refusal::LinkOpenError;
 
 use crate::connect_manager::{DialFailed, DialRefused};
 
@@ -421,7 +421,7 @@ mod tests {
     use wz_runtime_coop::link_cells::OneTask;
     use wz_runtime_coop::owned_session::{owned_actions, spawn_owned_session, HeldKey};
     use wz_runtime_coop::session_drive::{
-        LinkOpenError, Locator, OpenedLink, SessionDriveConfig, SessionLinks, SessionRole,
+        Locator, OpenedLink, SessionDriveConfig, SessionLinks, SessionRole,
     };
     use wz_runtime_coop::session_runtime::{SessionEntropy, SessionHandle};
     use wz_runtime_coop::sync::Shared;
@@ -429,6 +429,7 @@ mod tests {
     use wz_session_core::driver_loop::DriverOutcome;
     use wz_session_core::session_init_params::SessionInitParams;
     use wz_session_core::session_timeouts::SessionTimeouts;
+    use wz_session_core::transport_refusal::LinkOpenError;
 
     use crate::connect_manager::{DialFailed, Dialer, Ended};
     use crate::memory::{MemoryEnd, MemoryLinks, MemoryNetwork};
@@ -469,7 +470,7 @@ mod tests {
             lease_ms: 10_000,
             keep_alive: wz_session_core::session_init_params::KeepAliveConf::PICO,
             initial_sn: 0,
-            cookie: vec![],
+            cookie: wz_session_core::session_init_params::cookie_bytes([]),
             tx_queue: wz_session_core::session_init_params::TxQueueConf::of_snapshot(
                 &wz_session_core::policy::SessionPolicy::defaults(),
                 &wz_session_core::limits::SessionLimits::BUILD,

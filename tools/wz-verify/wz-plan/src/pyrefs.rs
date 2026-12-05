@@ -41,6 +41,58 @@ pub fn root_vars_re() -> &'static Re {
     )
 }
 
+/// `_quoted`: one flag for each byte of a shell text, set where bash reads it inside quotes
+/// ('...', "...", $'...'). A comment that starts a word ends at its line; a heredoc body is read
+/// as code, which keeps every name in it a name.
+pub fn quoted(body: &str) -> Vec<bool> {
+    let bytes = body.as_bytes();
+    let n = bytes.len();
+    let mut mask = vec![false; n];
+    let mut quote: u8 = 0;
+    let mut i = 0;
+    while i < n {
+        let c = bytes[i];
+        if quote != 0 {
+            mask[i] = true;
+            if c == b'\\' && quote != b'\'' && i + 1 < n {
+                mask[i + 1] = true;
+                i += 2;
+                continue;
+            }
+            let close = if quote == b'$' { b'\'' } else { quote };
+            if c == close {
+                quote = 0;
+            }
+        } else if c == b'\\' {
+            i += 2;
+            continue;
+        } else if c == b'\'' {
+            quote = if i > 0 && bytes[i - 1] == b'$' {
+                b'$'
+            } else {
+                b'\''
+            };
+        } else if c == b'"' {
+            quote = b'"';
+        } else if c == b'#' && (i == 0 || b" \t\n;|&(".contains(&bytes[i - 1])) {
+            i = body[i..].find('\n').map_or(n, |nl| i + nl);
+            continue;
+        }
+        i += 1;
+    }
+    mask
+}
+
+/// `_escaped`: whether the name found at byte `at` follows a backslash that is part of the
+/// string, as a pattern's does. In a python string's value the backslash is always there; in a
+/// shell text only inside quotes, since an unquoted backslash is removed.
+pub fn escaped(text: &str, at: usize, shell: bool) -> bool {
+    if at == 0 || text.as_bytes()[at - 1] != b'\\' {
+        return false;
+    }
+    !shell || quoted(text)[at]
+}
+
 fn spawn_re() -> &'static Re {
     static RE: OnceLock<Re> = OnceLock::new();
     re(
@@ -844,11 +896,15 @@ pub fn python_refs(
             }
             K::Constant(C::Str(value)) if !bare.contains(&node) => {
                 let runs = line_runs(&t, node, &lines);
-                for tok in path_re().findall(value) {
-                    found.push((tok, runs));
+                for m in path_re().finditer(value) {
+                    if !escaped(value, m.start(), false) {
+                        found.push((m.whole().to_string(), runs));
+                    }
                 }
-                for name in sibling_re().findall(value) {
-                    found.push((name, runs));
+                for m in sibling_re().finditer(value) {
+                    if !escaped(value, m.start(), false) {
+                        found.push((m.g(1).to_string(), runs));
+                    }
                 }
             }
             _ => {}

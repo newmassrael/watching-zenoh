@@ -402,7 +402,7 @@ Open points:
 | `read_faces`, `read_direct`, `read_on_task`, `held_elsewhere`, `read_nothing`, `try_read_slot`, `read_ends` | the pump's read: wait (`wait_on_faces`, `link_wait`), for each ready face read into its buffer, `walk` until `Done`, call what is owed, `look` where the face is due |
 | `face_turn`, `life_turn`, `pump_turn`, `step_pump`, `take_held_input` | `look` (the life and the bookkeeping, session half) and `walk` (`Batch`, `Resume`, `Due`, read half) |
 | `drive_link`, `DirectLinkIo` | `look` over `FaceIo`, `carry` unchanged |
-| `open_links`, `open_turn`, `open_wait` | the pump's open: `look(dial, Open)` then the same loop as a read until the dial face is up |
+| `open_links`, `open_turn`, `open_wait` | the open: `look(dial, Open)`, then the dial role's own row turned by the one row turn (`row_turn`) after each wait of the open's own, until the dial face is up: a line of its own with no read's pass (`receive-one-reader.md` 4.6, D1.7) |
 | `begin_handshake`, `place_link_session` | L2's per-face value written in the face row's column by the core; the pump places the link driver in its column |
 | `accept_links`, `take_link`, `drop_taken` | the pump takes the connection; `look(face, Taken)` |
 | `turn_replay`, `engine/replay.rs`, `engine/told.rs` | the core's tell over the entity rows (entity-machine E1's one tell) |
@@ -1077,7 +1077,7 @@ The commits still to write, in this order:
 | S1d | `face_read::{ReadInput, Walked, RecordHand}` and `FaceRead::walk<H: RecordHand>` over L2's receive, the batch a `LentDatagram`; the cooperative read hands records through it | `DirectSink` as an `EventSink`, `take_held_input`, `step_pump`, the coop override of `walk_lent` | L3P H1's `entry_of` (moved, not rewritten: S1d is written on H1 once the main session has merged `l3-parity-1130`); MP4's direct hand |
 | S1e | the row's `transport` column: the link session (pump and records) and its Router in `FaceRead`, written in place at placement | `DirectSlot::pump`, `records`, `router`, `lend`, `RouterCell`, `place_link_session`'s slot half | TL1d (1): a row word says whether the link's actions are placed; a placement that finds them still placed (`threads`: `site_owed` parts holding the old actions until `pay_site`) keeps the link opened with its handshake owed, and the next look begins it after its pay; `take_link` pays before it takes the session's lock, and `let_go` owes the emptying rather than forgetting it. TL1d (2): the pump's actions handle is a placed reference into the row, counting nothing, not a `CellRc` |
 | S1f | `FaceLook` over `FaceIo`, the one `LinkIo` of both forms (S1f-1, built); `SessionState::look` once the face records are the core's (S1h), `carry` unchanged | `DirectLinkIo`, `RoundLinkIo` | TL1d (3): at `take_out` the record is set `Link::Idle` before the slot is cleared |
-| S1g | the pump: one wait over the rows (`FaceDue`, `FaceMarks`), `walk` until `Done`, the owed calls made with no lock, `look` where due; the read task runs it; the open: `look(dial, Open)`, then the same loop on the dial row until it is up | `open_turn`, `open_wait`, `life_turn`, `read_faces`, `read_pass`, `face_turn`, `pump_turn`, `quiet_step`, `open_links`' loop, `DirectFaces`, `DirectSlot`; the supervisor's `Face` record keeps the link and the dial only | L3P D1's hand-out (after `Walked::Owed`); MP5's blocking read; W1's read-once and W7's dequeue timed by the rows' due |
+| S1g | the pump: one wait over the rows (`FaceDue`, `FaceMarks`), `walk` until `Done`, the owed calls made with no lock, `look` where due; the read task runs it; the open: `look(dial, Open)`, then its own row turned by `row_turn` after each wait of its own, with no read's pass, until it is up (`receive-one-reader.md` 4.6, D1.7, the later and measured decision) | `open_turn`, `open_wait` (folded into `open_turns`, the open's one body), `life_turn` (into `look`), `read_faces`, `read_pass`, `face_turn`, `pump_turn` and `walk_pump` (into `walk`), `quiet_step`, `DirectFaces`, `DirectSlot`; the supervisor's `Face` record keeps the link and the dial only | L3P D1's hand-out (after `Walked::Owed`); MP5's blocking read; W1's read-once and W7's dequeue timed by the rows' due |
 | S1h | tokio's face pump on `walk` | `EventSink` and `walk_lent` where no group reads through them (the group's arms go with S2) | |
 
 What changes for the lanes that wait on S1: L3P D1 writes its owed list against S1g's pump, and its
@@ -1427,9 +1427,22 @@ what changes is who may write it.
   `FaceRead`. It is written in place when a link is placed and dropped where it lies when the
   link is let go of; nothing is moved in or lent out. The engine's `Face` record
   (`engine.rs` @ `struct Face<C: ClockSource + 'static, L: CoopLinks + 'static> {`) keeps only
-  L0's column: the link's send place and the dial under way. `replay` (the tell's cursor),
-  `facts` (`UpFacts`), `opened` and `brought_up` become columns of the core's face place,
-  under the session's lock, beside `told`.
+  L0's column: the link's send place, the dial under way, and the link a dial made until its
+  handshake begins (`opened`, with `handshake_owed`): the made link is the link's own state, so
+  it stays in the link place. `replay` (the tell's cursor), `facts` (`UpFacts`), `brought_up`,
+  the refusal and the ends' names become columns of the core's face place, under the session's
+  lock, beside `told`.
+- Done at r3b: the place's `up` column (`wz-session-core/src/face_table.rs` @
+  `pub struct FaceUp {`) holds `brought_up`, `refusal` and `names`. `SessionState::look`
+  notes a link brought up and keeps the refusal each effect leaves (a dial given up, a
+  handshake's end, the last link lost), and hands the kept refusal out with the session's end
+  (`SessionEndedBy`); a dial's or a placing's refusal is kept by the engine in the same column.
+  `drive_link` is deleted: the open and the read call `SessionState::look` and arm the life
+  from its answer (`CoopEngine::after_look`); `SessionState::look` is one body out of line.
+- `replay` (`Replay`) and `facts` (`UpFacts`) move with S3, when the engine and its cfgs go
+  (the main session's word, 2026-12-05): `wz_plans` reads the target's locks and cannot be a
+  feature of the core, and `UpFacts` holds `wz_capi_port::FaceLinkRow`, which the core cannot
+  name.
 - Deleted with the step that moves each: `DirectSlot` as a type, with its `pump`, `records`,
   `router`, `lend` and `RouterCell`; `place_link_session`'s slot half; for S1h,
   `EventSink` and `walk_lent` wherever no group reads through them.

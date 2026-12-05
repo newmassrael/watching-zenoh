@@ -2,8 +2,8 @@
 
 Status: design, 2026-12-05, branch `preflight-1204`. Owner ruling of 2026-12-05: "ignore cost,
 the most long-term correct textbook structure". The presubmit tier is this branch's; the
-postsubmit tier is another worker's (`scripts/postsubmit.sh`), and this note fixes only its
-interface. The bx changes it needs are asked in `two-tier-verification.bx-request.md`.
+postsubmit tier is another worker's (`scripts/postsubmit.sh`): section 3 fixes its interface,
+and section 10 says how it is built against it. The bx changes it needs are asked in `two-tier-verification.bx-request.md`.
 
 ## 1. The defect, measured
 
@@ -210,3 +210,87 @@ declaring its inputs is what moves it back.
 5. `two-tier-verification.bx-request.md`: a command that prints bx's estimates, timings rows
    that say how a run ended, and verdicts kept in the fleet under the caller's digest. Scheduling
    by measured duration is built in bx (RFC 0046 section 9) and asked nothing.
+
+## 10. The postsubmit tier as built
+
+`scripts/postsubmit.sh` and `scripts/lib/postsubmit.py` hold the interface of section 3; their
+docstrings say what each step decides. Where the build reads the interface more strictly, or
+does not yet hold it:
+
+- **Trigger.** The main session runs `bash scripts/postsubmit.sh` after each `scripts/land.sh`
+  that landed, in a worktree of its own with a detached HEAD. bx's `[land]` has no step after a
+  landing, and the integrator's clone does not share the submitter's receipt store; both are
+  asked in `postsubmit.bx-request.md` (1). A run is idempotent per tip: a tip with a record is
+  not judged again unless `--again` asks.
+- **Selection.** A tip's run selects every D and E lane of G(tip), both tiers, whose digest holds
+  no pass in the store, rather than comparing with the last tip it judged. The two select the
+  same lanes when every tip was judged; when one was not (a run skipped, a clone new), the
+  store still says which digests hold no verdict, so nothing between them goes unjudged.
+- **Confirmation.** A lane that fails once at the tip runs once more at the same digest in the
+  same run, as bx's queue confirms a failure (`--unit --confirm`, bx RFC 0083, 4.6). Two fails
+  are red, a fail and a pass are flaky: both runs are kept with their logs and machines, and the
+  digest is never read as a pass again, here or in a presubmit plan (`gate_ledger.standing`).
+  bx chooses the second run's machine; asking for another one is `postsubmit.bx-request.md` (2),
+  and until then a red whose two fails ran on one machine is said as `red (same host)`.
+- **Record.** Each receipt is keyed by digest with mode `postsubmit` (or `confirm`, `bisect`) and
+  names the log of its bx call, kept in the store by its SHA-256. The tip's record lists each
+  lane's outcome; the run exits 0 green, 1 red or unmeasured, 3 flaky and nothing red.
+- **Quarantine.** The tip's own `deploy/quarantine.json` is read as a presubmit plan reads the
+  branch's (`gate_ledger.quarantine_at`); a red or flaky lane an unexpired entry holds is
+  `quarantined`, printed with `gate_ledger.held_line`, and keeps the tip green.
+- **Culprit.** Section 7, step 2: `postsubmit.py culprit` walks main's first parents to the last
+  pass of the lane, keeps only the landings that moved D(L), and bisects them when more than one
+  did, the lane alone run at each step. It writes the repay round's decision, verification and
+  carry files in the store and prints the `scripts/land.sh` line that files them with the fix.
+- **Samples.** A class S lane runs as the sample its entry declares (`sample = { runs, passes }`
+  in `lanes.toml`, every run by default): its runs are units of their own in the tip's bx call,
+  one receipt holds the sample, and from there it is judged as a D or E lane's run is (confirmed,
+  red, flaky, culprit). A passing sample is not reused at another tip (RFC 0001, 5.5): there the
+  lane is deferred until a landing moves its inputs. A presubmit plan still defers every S lane.
+
+## 11. The local tier is a short list (owner decision 2026-12-05)
+
+The owner narrowed the ruling of section 3: "local verification and landing must each finish in
+under 5 minutes; heavy automated verification runs only in CI", then "except for a few important
+ones, move everything to CI". So the local tier is not a budget a planner fills with presubmit
+lanes: it is the list below, and every other check runs on hosted CI on each push to main
+(`ci.yml`), a red there paid as a round of its own (section 7). Sections 3 to 6 stand for
+`verify-once.sh` as a tool that runs a lane on demand; it is no landing step, and neither
+`scripts/land.sh` nor the queue runs a lane.
+
+| where | check | measured |
+|---|---|---|
+| pre-commit | Cargo.toml and Cargo.lock pairing, rustfmt of the staged `.rs`, schema pin, validate-workspace through `validate_once.py` | the whole hook with commit-msg: 6.0 s with the store validated, 1.6 s replayed (2026-12-05, this item's commits) |
+| pre-commit | the identity and the home paths a commit would publish, `bash -n` of each staged shell script | inside the line above; milliseconds each |
+| commit-msg | `COMMIT_FORMAT.md` | inside the line above |
+| pre-push and the landing judge | 0q, 0p, 0, 0b, 0b2, 0c (publication, one writer), 1 (schema and tool pin), 1b (no pending ABI record on main), 2 (SSOT, `validate_once.py`) | the queue's judge and push, the hook run twice: 82 s median, 204 s at the 90th percentile over 146 landings to 2026-12-05 |
+| the author, before `land.sh` | `cargo check` of the crates it touched and the tests it wrote or changed, by name | a rule of the agents, not a hook |
+
+Gates 1 and 2 are beyond the owner's first list: they judge the tree the integrator merged (the
+store's merge driver, `atomic_store_merge.py`, writes it), which no earlier hook saw, and they
+cost one or two seconds when the store is unchanged.
+
+What left the hooks, and the hosted lane that runs it:
+
+| check | was | hosted lane |
+|---|---|---|
+| upstream citation form | pre-push 2f | Z (`--resolve`), and a leg of C0 |
+| doc-link expansion | pre-push 2c2 | C0d |
+| count guards from the cache | pre-push 2c3 | the lane that owns each guard; every lane is wired (`unwired_lane_lint.py`) |
+| claim-scoped cross-impl audit | pre-push 2b | A4 |
+| the previous hosted run's verdict | pre-push 2c | none owed: it reads that run, and a red no longer holds a push back |
+| committed locks resolve | pre-commit 7 | L |
+| the pico C ABI register | pre-commit 9 | a leg of C0; the landing's `abi-file` action numbers what it finds |
+
+`hook_default_region_gate.py` (and its port) holds the list: a required row the ordinary push
+does not run, or a deferred one it does, is red, and every deferred or moved row names its hosted
+lane and a token of the check, so the gate refuses a lane `run-ci.sh` does not register, one no
+hosted workflow runs, one whose code (its function's closure, `lane_digest.function_closure`)
+does not run the check, and a check still run by the pre-commit hook it left. It runs in hosted
+Layer C0, so no check that left the local hooks is left unrun.
+
+A landing took, over the 146 landings of the queue's log to 2026-12-05 (from an item's turn to
+its push, the queue's own record): 238 s median and 487 s at the 90th percentile; the merge and
+the derive actions (`abi-file`, `file-round`) 128 s median and 364 s at the 90th percentile,
+the judge and push 82 s and 204 s. The derive phase is what passes five minutes, and it is the
+next measurement.

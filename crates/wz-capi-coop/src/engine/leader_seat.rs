@@ -28,6 +28,8 @@ use core::sync::atomic::{fence, AtomicBool, AtomicU64, Ordering};
 
 use wz_runtime_coop::faces::{LentRows, RowsLent};
 
+use wz_session_core::bounded::{rows_of, rows_of_mut};
+
 use crate::arena::FACE_SLOT_WORDS;
 
 /// The rows of the face table lent to the steps of reads that led a pass and stood up, as the
@@ -47,7 +49,7 @@ impl LentSet {
 
     /// Lend the row `at`, claimed by a read for its step.
     pub(crate) fn lend(&mut self, at: usize) {
-        if let Some(word) = self.words.get_mut(at / 64) {
+        if let Some(word) = rows_of_mut(&mut self.words).get_mut(at / 64) {
             *word |= 1 << (at % 64);
         }
     }
@@ -68,7 +70,10 @@ impl LentSet {
     /// each word swapped only where something was given back in it. Whether a row came back
     /// whose turn was not told to the seat (`ReturnedRows::give_back`'s `untold`), told once.
     pub(crate) fn fold(&mut self, returned: &ReturnedRows) -> bool {
-        for (word, back) in self.words.iter_mut().zip(&returned.words) {
+        for (word, back) in rows_of_mut(&mut self.words)
+            .iter_mut()
+            .zip(rows_of(&returned.words))
+        {
             if back.load(Ordering::Relaxed) != 0 {
                 // Acquire: the slots of the rows given back were let go of before the bits were
                 // set, so a try of their slots after this finds them free.
@@ -81,14 +86,17 @@ impl LentSet {
     /// Take the rows of `rows` out of the rows lent: given back by a read that sits in the seat,
     /// their slots let go of already.
     pub(crate) fn give_back(&mut self, rows: &LentSet) {
-        for (word, back) in self.words.iter_mut().zip(rows.words) {
+        for (word, back) in rows_of_mut(&mut self.words)
+            .iter_mut()
+            .zip(rows_of(&rows.words))
+        {
             *word &= !back;
         }
     }
 
     /// The rows lent, as a wait over the session's links passes them over.
     pub(crate) fn rows(&self) -> LentRows<'_> {
-        LentRows::of(&self.words)
+        LentRows::of(rows_of(&self.words))
     }
 }
 
@@ -119,7 +127,7 @@ impl ReturnedRows {
     /// ends where one waits with rows lent: the caller wakes it where a row given back is to be in
     /// that wait. Of this and a wait begun at once (`Self::begin_wait`), one reads the other.
     pub(crate) fn give_back(&self, rows: &LentSet, untold: bool) -> Option<u64> {
-        for (back, word) in self.words.iter().zip(rows.words) {
+        for (back, &word) in rows_of(&self.words).iter().zip(rows_of(&rows.words)) {
             if word != 0 {
                 // Release: the slots were let go of before, which a fold reads after.
                 back.fetch_or(word, Ordering::Release);
@@ -140,7 +148,7 @@ impl ReturnedRows {
     pub(crate) fn begin_wait(&self, ends_us: u64) -> bool {
         self.wait_ends_us.store(ends_us.max(1), Ordering::Relaxed);
         fence(Ordering::SeqCst);
-        self.words
+        rows_of(&self.words)
             .iter()
             .any(|word| word.load(Ordering::Relaxed) != 0)
     }

@@ -395,17 +395,10 @@ unsafe impl<O, P: crate::bounded::ZeroSeqs> crate::bounded::ZeroEmpty for HeldRe
 
 impl<O, P: crate::bounded::LaidOut> HeldReplies<O, P> {
     /// The line of a description ([`lend_seqs`](crate::bounded::lend_seqs)) of this hold's rows:
-    /// the hold at `at`, its `MAX_PENDING_REPLIES` rows standing at `rows`, the lent policy's. A
-    /// hold whose set lends it its rows (the region policy's) has none, and stops the build that
-    /// asks for it.
-    pub const fn place(at: usize, rows: usize) -> crate::bounded::SeqPlace {
-        assert!(
-            !P::ROWS_LENT_BY_SET,
-            "a hold whose set lends it its rows has no line of its own"
-        );
+    /// the hold at `at`, lent at most `MAX_PENDING_REPLIES` rows.
+    pub const fn place(at: usize) -> crate::bounded::SeqPlace {
         crate::bounded::SeqPlace::of_room::<HeldReply<O, P>, { caps::MAX_PENDING_REPLIES }>(
             at.wrapping_add(core::mem::offset_of!(Self, rows)),
-            rows,
         )
     }
 }

@@ -245,6 +245,20 @@ impl fmt::Display for RuntimeError {
 /// error composition.
 impl core::error::Error for RuntimeError {}
 
+/// Why a cooperative runtime refused a spawn: a fact of the runtime's own task table, named here
+/// so a session's refusal of an open carries it without depending on the runtime that made it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SpawnRefusal {
+    /// Every cell is taken.
+    NoTaskCell,
+    /// The future and its output do not fit a cell, or ask for more alignment than
+    /// a cell has.
+    TooLarge,
+    /// The heap refused the bytes a cell that takes them at the spawn (a grown table's, or one
+    /// an open adds) was to be given: a full heap, not a task past what a cell can hold.
+    HeapRefused,
+}
+
 #[cfg(test)]
 mod compile_time_assertions {
     use super::*;

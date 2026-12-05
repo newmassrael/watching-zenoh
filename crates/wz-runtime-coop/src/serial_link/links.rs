@@ -41,10 +41,11 @@ use crate::ip_link::PlacesStream;
 use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
 use crate::link_storage::{BufferSource, RxOf, TxOf};
 use crate::session_drive::{
-    LinkListener, LinkOpenError, ListenerBeside, Locator, OpenedLink, PendingDial, SerialLocator,
-    SessionLinks, WaitOn,
+    LinkListener, ListenerBeside, Locator, OpenedLink, PendingDial, SerialLocator, SessionLinks,
+    WaitOn,
 };
 use crate::stream_link::{StreamFlow, StreamFraming};
+use wz_session_core::transport_refusal::LinkOpenError;
 
 /// The longest a dial that waits for its handshake waits, in microseconds: the connect timeout of
 /// a zenoh-pico session, which a waiting open of a program's transport is held to as well

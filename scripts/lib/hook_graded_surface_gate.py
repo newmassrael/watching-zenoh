@@ -112,7 +112,12 @@ WORKTREE_CMD = (
     re.compile(r"cargo\s+fmt"),
     re.compile(r"cargo\s+clippy"),
     re.compile(r"mnemosyne-cli\s+validate-workspace"),
-    re.compile(r"\brustfmt\b"),
+    # The door the hooks validate the store through: it runs the line above over the
+    # checkout, or replays a pass recorded for the same checkout.
+    re.compile(r"\bvalidate_once\.py\b"),
+    # The formatter as a command, not a file named after it: Check 2 asks the INDEX
+    # for `rustfmt.toml` paths, and that query read as rustfmt over the checkout.
+    re.compile(r"\brustfmt(?![\w.-])"),
     # R3013 — Layer L resolves every committed Cargo.lock with `cargo metadata`,
     # which reads the manifests and locks of the CHECKOUT and has no index mode.
     # pre-commit Check 7 is the commit-time caller; a worktree declaration over
@@ -287,6 +292,14 @@ _CASES = [
      _sec("Check 1", "worktree", "lock_out=\"$(bash scripts/run-ci.sh --layer L 2>&1)\"\n")),
     ("worktree declared over a layer that is not the lockfile one", False,
      _sec("Check 1", "worktree", "lock_out=\"$(bash scripts/run-ci.sh --layer M 2>&1)\"\n")),
+    ("worktree declared over the store's validator door", True,
+     _sec("Check 1", "worktree", "exec python3 -I scripts/lib/validate_once.py\n")),
+    ("worktree declared over rustfmt on a checkout file", True,
+     _sec("Check 1", "worktree", "rustfmt --check --edition 2021 src/lib.rs\n")),
+    ("an index query for rustfmt config files is not rustfmt", True,
+     _sec("Check 1", "index-content",
+          "cfgs=\"$(git ls-files --cached -- '*/rustfmt.toml' '*/.rustfmt.toml')\"\n"
+          + _READ_BLOB)),
     ("not-a-file, and it really is not", True,
      _sec("Check 1", "not-a-file", _IDENT)),
     ("not-a-file while touching the index", False,

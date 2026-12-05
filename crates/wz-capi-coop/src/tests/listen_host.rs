@@ -418,7 +418,7 @@ fn a_chain_staged_in_a_quiet_faces_router_costs_the_face_no_look_a_batch() {
 /// face: the step that comes when the face's pump is due ends the chains past theirs, the
 /// chain's deadline being part of that due. CONTROL: the chain is open once staged. Turned red by
 /// a step that neither ends the chains past their deadline nor counts their deadline in the
-/// pump's due (`CoopEngine::walk_pump`), whose chain would then stand for the face's life.
+/// pump's due (`CoopEngine::walk`), whose chain would then stand for the face's life.
 #[cfg(feature = "reassembly-router")]
 #[test]
 fn a_chain_staged_in_a_quiet_faces_router_ends_at_its_deadline() {

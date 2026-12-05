@@ -103,6 +103,31 @@ impl AppLinkKind {
         matches!(self, Self::StreamListen | Self::DatagramListen)
     }
 
+    /// The longest locator the program is handed for a link of this kind: a group's endpoint,
+    /// with the socket keys it is joined by, to the group's bound, any other kind's to a
+    /// locator's.
+    pub const fn longest_locator(self) -> usize {
+        match self {
+            Self::Group => crate::caps::MAX_GROUP_ENDPOINT_LEN,
+            _ => crate::caps::MAX_LOCATOR_LEN,
+        }
+    }
+
+    /// The longest locator the program is handed for a link of any kind
+    /// ([`Self::longest_locator`]): what a port that holds every locator it is handed in one row
+    /// sizes the row by.
+    pub const LONGEST_LOCATOR: usize = {
+        let (group, other) = (
+            Self::Group.longest_locator(),
+            Self::StreamDial.longest_locator(),
+        );
+        if group > other {
+            group
+        } else {
+            other
+        }
+    };
+
     /// The kind of the links the program accepts on a listener of this kind.
     const fn accepted(self) -> Option<Self> {
         match self {

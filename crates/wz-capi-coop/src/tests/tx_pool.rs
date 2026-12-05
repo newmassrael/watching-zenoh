@@ -25,7 +25,6 @@ use std::time::{Duration, Instant};
 use wz_capi_port::{SessionDrive, SessionEngine, SubscriberSink, WireKey};
 use wz_runtime_coop::group_transport::NoGroups;
 use wz_runtime_coop::ip_stack::IpLinks;
-use wz_runtime_coop::session_drive::LinkOpenError;
 use wz_runtime_coop::stream_link::{NoDial, StreamDial};
 use wz_runtime_posix::net::PosixUdpSocket;
 use wz_runtime_posix::stream::{PosixTcpDial, PosixTcpSocket};
@@ -36,6 +35,7 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
 use wz_session_core::session_init_params::TxQueueConf;
 use wz_session_core::sink::SampleRef;
+use wz_session_core::transport_refusal::LinkOpenError;
 use wz_session_core::WhatAmI;
 
 #[cfg(feature = "threads")]

@@ -17,7 +17,7 @@ use core::ptr::NonNull;
 use wz_runtime_core::TimeSource;
 use wz_session_core::bounded::Storage;
 #[cfg(feature = "group")]
-use wz_session_core::group_locator::parse_group_locator;
+use wz_session_core::group_locator::{parse_group_locator, GroupLocator};
 use wz_session_core::link::SessionRuntime;
 #[cfg(feature = "link-admission")]
 use wz_session_core::link_admission::LinkAdmission;
@@ -33,11 +33,10 @@ use wz_session_core::session_zid::SessionZid;
 #[cfg(feature = "shared-key-ids")]
 use wz_session_core::shared_key_ids::LinkKeyForms;
 
-use super::{EndpointAt, EndpointRefusal, LinkCalls, Refusal, TransportRefusal, TransportSession};
 #[cfg(feature = "group")]
 use super::{GroupHalves, GroupRecord};
+use super::{LinkCalls, TransportSession};
 use crate::dial::Begun;
-use crate::executor::SpawnRefusal;
 #[cfg(feature = "listen")]
 use crate::faces::Accepted;
 use crate::faces::{
@@ -51,20 +50,22 @@ use crate::link_cells::{CellOwner, CellRef, OneTask, PlacedHalves};
 use crate::locator_text::parse_listen_locator;
 use crate::reassembly_rx::{ChainStore, SessionReassembly, SESSION_REASSEMBLY_SLOTS};
 use crate::session_drive::{
-    place_session_with_router, LinkOpenError, LinkWait, OpenedLink, PumpFields,
-    SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionPump, SessionRole, SharedPump,
-    WaitOn,
+    place_session_with_router, LinkWait, OpenedLink, PumpFields, SessionDatagramLink,
+    SessionDriveConfig, SessionLinks, SessionPump, SessionRole, SharedPump, WaitOn,
 };
 use crate::session_runtime::{CoopActions, EntropyCount, RowCell, SessionEntropy, SessionHandle};
 use crate::stream_link::DialPeer;
 use crate::sync::LockKind;
 use crate::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime};
+use wz_runtime_core::error::SpawnRefusal;
 use wz_session_core::caps;
 use wz_session_core::chain_staging::ChainStaging;
 use wz_session_core::due_word::DueLend;
 use wz_session_core::link_life::{Effects, LinkRole};
 use wz_session_core::reassembly_dispatch::ChainPeers;
 use wz_session_core::row_link::RowGate;
+use wz_session_core::transport_refusal::LinkOpenError;
+use wz_session_core::transport_refusal::{EndpointAt, EndpointRefusal, Refusal, TransportRefusal};
 
 /// The runtime of a link's session over the transport of `T`, read under the lock type of the
 /// values it lends the session and as sending through the type of its link's sink.
@@ -270,6 +271,32 @@ type OpenedOf<T> = OpenedLink<PumpOf<T>, CountOf<T>>;
 /// What a dial over the network of `T` answered: the link it made, the refusal, or `None` while
 /// it is under way.
 type AnswerOf<T> = DialAnswer<PumpOf<T>, CountOf<T>>;
+
+/// A group endpoint read into what its joins are opened from, once, at the session's open
+/// ([`TransportState::plan_group`]): the endpoint as written, whose text the group's fields are
+/// views of, so the plan is the group's one copy of it, and the statement made for it
+/// (`link-settings`), so no join of the group reads its text again.
+#[cfg(feature = "group")]
+#[derive(Debug, Clone)]
+pub struct GroupPlan {
+    locator: GroupLocator,
+    #[cfg(feature = "link-settings")]
+    stated: Option<LinkSettings>,
+}
+
+#[cfg(feature = "group")]
+impl GroupPlan {
+    /// The group's endpoint, read: its text as written is [`GroupLocator::endpoint`].
+    pub fn locator(&self) -> &GroupLocator {
+        &self.locator
+    }
+
+    /// The statement made for the group's endpoint, `None` where none was.
+    #[cfg(feature = "link-settings")]
+    pub fn stated(&self) -> Option<LinkSettings> {
+        self.stated
+    }
+}
 
 /// The transport of a session over the faces of [`crate::faces`]: the session's links and what
 /// their handshakes and receives are handed. What a link coming up or going does to the session's
@@ -701,27 +728,45 @@ impl<T: TransportFaces> TransportState<T> {
         place_session_with_router(place, runtime, fields, stage)
     }
 
-    /// Open the link of the group `endpoint` names (`group`), read here once for every stack
-    /// (`parse_group_locator`). A member's link is reported by the endpoint the group was joined
-    /// by, in a row of `GROUP_ROW_LEN` bytes, which holds the bound of every kind the build joins:
-    /// the reading refuses an endpoint past its kind's bound before the group is joined, so no row
-    /// of this engine is held on the heap. Refused with why; the caller, which knows which of the
-    /// config's groups it handed, names it.
+    /// Read the group endpoint `endpoint` into the plan its joins are opened from
+    /// ([`GroupPlan`]): the endpoint as written, the one copy of its text, read once for every
+    /// stack (`parse_group_locator`), and the statement made for it (`link-settings`). A member's
+    /// link is reported by the endpoint the group was joined by, in a row of `GROUP_ROW_LEN` bytes,
+    /// which holds the bound of every kind the build joins: the reading refuses an endpoint past
+    /// its kind's bound before the group is joined, so no row of this engine is held on the heap.
+    /// Refused with why; the caller, which knows which of the config's groups it handed, names it.
     #[cfg(feature = "group")]
-    // Out of line: the reading of the endpoint and the opening of the stack's sockets are the
-    // stack's, one body however the session's join that asks for them is built.
+    pub fn plan_group(&self, endpoint: &str) -> Result<GroupPlan, Refusal> {
+        let locator = parse_group_locator(endpoint).map_err(Refusal::GroupEndpoint)?;
+        Ok(GroupPlan {
+            locator,
+            #[cfg(feature = "link-settings")]
+            stated: self.link_settings.of(Some(endpoint)),
+        })
+    }
+
+    /// Open the link of the group `plan` names, read once at the session's open
+    /// ([`Self::plan_group`]): no join reads the endpoint's text again.
+    #[cfg(feature = "group")]
+    // Out of line: the opening of the stack's sockets is the stack's, one body however the
+    // session's join that asks for them is built.
     #[inline(never)]
-    pub fn open_group(&self, endpoint: &str) -> Result<GroupHalves<GroupTransportOf<T>>, Refusal> {
-        let group = parse_group_locator(endpoint).map_err(Refusal::GroupEndpoint)?;
+    pub fn open_group(
+        &self,
+        plan: &GroupPlan,
+    ) -> Result<GroupHalves<GroupTransportOf<T>>, Refusal> {
+        let endpoint = plan.locator.endpoint();
         // Over the stack its endpoint states, where the links hold more than one
         // (`link-settings`).
         #[cfg(feature = "link-settings")]
-        let joined = self
-            .links
-            .links()
-            .open_group_on(endpoint, &group, self.carrier_of(endpoint));
+        let joined = self.links.links().open_group_on(
+            endpoint,
+            &plan.locator,
+            plan.stated
+                .map_or(LinkCarrier::Config, |stated| stated.carrier),
+        );
         #[cfg(not(feature = "link-settings"))]
-        let joined = self.links.links().open_group(endpoint, &group);
+        let joined = self.links.links().open_group(endpoint, &plan.locator);
         let mut transport = joined.map_err(Refusal::Link)?;
         // A group's session answers a member inside the read that delivered the ask, and a read
         // that held the transport its answer is sent on would refuse the answer: a stack's group
@@ -1056,7 +1101,7 @@ impl<T: TransportFaces> TransportState<T> {
     ) -> Result<OpenedOf<T>, TransportRefusal> {
         answer.map_err(|refused| {
             TransportRefusal::Unreachable(EndpointRefusal::new(
-                EndpointAt::of_dial(endpoint),
+                endpoint.map_or(EndpointAt::Unnamed, EndpointAt::from),
                 Refusal::Link(refused),
             ))
         })

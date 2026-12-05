@@ -29,12 +29,17 @@ file is read by `ast`, so a source named in a comment or a string is not a reach
 A selftest REACHES a source when, from its entries, it calls one of the source's functions
 (`SOURCES`, matched on the call's dotted name with every import alias resolved), following to a
 fixed point what each unit it reaches names: a function or class of its own file, a method of its
-own file or of a file it imports, by the method's name, and a function or class of a module it
-imports from its own directory or from `scripts/lib` (`from m import f`, `import m` then `m.f`,
-`from m import *`). A class reaches what its class body and its dunder methods call, and a
+own file or of a file it imports, and a function or class of a module it imports from its own
+directory or from `scripts/lib` (`from m import f`, `import m` then `m.f`, `from m import *`).
+A method call is read by the method's name, and it reaches that method of each class of the file
+the reach has named (an object exists only once its class is named, through a call, a base or a
+value): a `.read` on a fixture tree is not the `read` of a git tree class nothing builds. A class
+reaches what its class body and its dunder methods call, and a
 subclass of a thread class is a thread; a file reached runs its top level, read as a unit of its
 own. A name a function binds itself (a parameter, an assignment, a nested function) hides the
-file's item of that name.
+file's item of that name. In a file that postpones its annotations (`from __future__ import
+annotations`), an annotation is never evaluated, so what it names is no reach: a cache annotated
+with a class that runs git when built builds nothing.
 
 The read through imports is not decoration: a selftest that drives its own judge on fixture text
 is unit, and one whose fixture tree is made by a helper of `scripts/lib` that runs git is not,
@@ -134,6 +139,24 @@ def source_of(qual: str, call: ast.Call | None) -> str | None:
     return None
 
 
+def annotations_in(root: ast.AST) -> set[int]:
+    """The ids of every node inside an annotation under `root`: of an annotated assignment, a
+    parameter, or a function's return."""
+    out: set[int] = set()
+    for n in ast.walk(root):
+        found: list[ast.AST | None] = []
+        if isinstance(n, ast.AnnAssign):
+            found.append(n.annotation)
+        elif isinstance(n, ast.arg):
+            found.append(n.annotation)
+        elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            found.append(n.returns)
+        for annotation in found:
+            if annotation is not None:
+                out.update(id(x) for x in ast.walk(annotation))
+    return out
+
+
 def bound_in(fn: ast.AST) -> set[str]:
     """The names a function binds itself: its parameters, what it assigns, what it defines."""
     names: set[str] = set()
@@ -203,6 +226,10 @@ class Script:
             self.error = str(exc)
         self.aliases: dict[str, str] = {}
         self.star: list[str] = []
+        # Whether the file postpones its annotations: then none of them is ever evaluated.
+        self.postponed = any(isinstance(stmt, ast.ImportFrom) and stmt.module == "__future__"
+                             and any(a.name == "annotations" for a in stmt.names)
+                             for stmt in tree.body)
         for n in ast.walk(tree):
             if isinstance(n, ast.Import):
                 for a in n.names:
@@ -219,7 +246,8 @@ class Script:
                         self.aliases[a.asname or a.name] = f"{n.module}.{a.name}"
         self.fns: dict[str, ast.AST] = {}
         self.classes: dict[str, ast.ClassDef] = {}
-        self.meths: dict[str, list[ast.AST]] = {}
+        # A method's name to the classes that define it, each with its definition.
+        self.meths: dict[str, dict[str, ast.AST]] = {}
         self.top: list[ast.stmt] = []
         self.branch: list[tuple[ast.AST, set[str]]] = []
         guards: list[ast.stmt] = []
@@ -230,7 +258,7 @@ class Script:
                 self.classes[stmt.name] = stmt
                 for item in stmt.body:
                     if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                        self.meths.setdefault(item.name, []).append(item)
+                        self.meths.setdefault(item.name, {})[stmt.name] = item
             elif is_main_guard(stmt):
                 guards.append(stmt)
             elif not isinstance(stmt, (ast.Import, ast.ImportFrom)):
@@ -300,7 +328,7 @@ class World:
         elif name in t.classes:
             edges.add((t.path, f"class:{name}"))
             if len(rest) > 1 and rest[1] in t.meths:
-                edges.add((t.path, f"meth:{rest[1]}"))
+                edges.add((t.path, f"call:{rest[1]}"))
         elif name in t.aliases and depth < 8:
             # A name the module imports itself and hands on.
             self.path_edges(t, t.aliases[name], edges, depth + 1)
@@ -326,8 +354,12 @@ class World:
 
     def scan(self, s: Script, root: ast.AST, local: set[str], direct: dict[str, str],
              edges: set[Unit]) -> None:
-        """What a node calls of the sources, and the units it names."""
+        """What a node calls of the sources, and the units it names. An annotation the file never
+        evaluates is skipped (see the docstring)."""
+        unevaluated = annotations_in(root) if s.postponed else set()
         for n in ast.walk(root):
+            if id(n) in unevaluated:
+                continue
             if isinstance(n, ast.Call):
                 qual = s.qualname(n.func, local)
                 source = source_of(qual, n) if qual else None
@@ -344,7 +376,7 @@ class World:
                 else:
                     for t in [s, *s.local_mods]:
                         if n.attr in t.meths:
-                            edges.add((t.path, f"meth:{n.attr}"))
+                            edges.add((t.path, f"call:{n.attr}"))
 
     @staticmethod
     def bases(s: Script, cls: ast.ClassDef, local: set[str], direct: dict[str, str]) -> None:
@@ -374,9 +406,10 @@ class World:
             if kind == "fn":
                 self.scan(s, s.fns[name], bound_in(s.fns[name]), direct, edges)
             elif kind == "meth":
-                for node in s.meths[name]:
-                    self.scan(s, node, bound_in(node), direct, edges)
-            else:
+                cls, _, meth = name.partition(".")
+                node = s.meths[meth][cls]
+                self.scan(s, node, bound_in(node), direct, edges)
+            elif kind == "class":
                 cls = s.classes[name]
                 self.bases(s, cls, set(), direct)
                 for stmt in [*cls.bases, *cls.decorator_list]:
@@ -399,8 +432,29 @@ class World:
                 parent[start] = None
                 queue.append(start)
         found: dict[str, str] = {}
+        # Per file: the classes named so far, and each method called so far with the unit that
+        # first called it (`call:`, which reaches the method of every named class that has it).
+        named: dict[str, set[str]] = {}
+        called: dict[str, dict[str, Unit]] = {}
+
+        def bind(path: str, cls: str, meth: str, call: Unit) -> None:
+            body = (path, f"meth:{cls}.{meth}")
+            if cls in self.scripts[path].meths.get(meth, {}) and body not in parent:
+                parent[body] = parent[call]
+                queue.append(body)
+
         while queue:
             u = queue.popleft()
+            path, label = u
+            kind, _, name = label.partition(":")
+            if kind == "class":
+                named.setdefault(path, set()).add(name)
+                for meth, call in called.get(path, {}).items():
+                    bind(path, name, meth, call)
+            elif kind == "call":
+                called.setdefault(path, {}).setdefault(name, u)
+                for cls in sorted(named.get(path, ())):
+                    bind(path, cls, name, u)
             direct, edges = self.unit(u)
             for source, qual in direct.items():
                 found.setdefault(source, f"{self.trail(u, parent, s.path)} -> {qual}")
@@ -420,7 +474,7 @@ class World:
                 name = "the top level"
             elif label == BRANCH:
                 name = "the --selftest branch"
-            elif label.startswith("meth:"):
+            elif label.startswith("call:"):
                 name = "." + label.partition(":")[2]
             else:
                 name = label.partition(":")[2]
@@ -590,6 +644,12 @@ class Box:
         return dial()
 """
 
+# A class that reads the clock when built, named only in annotations.
+ANNOTATED = (
+    "import time\n\n\nclass Clocked:\n    def __init__(self):\n        self.at = time.time()\n\n\n"
+    "CACHE: dict[str, Clocked] = {}\n\n\n"
+    "def selftest(given: Clocked | None = None) -> Clocked | None:\n    return given\n")
+
 FIXTURES = {
     "scripts/lib/fx_helper.py": HELPER,
     "scripts/lib/fx_stamp.py": "import time\n\nSTAMP = time.time()\n",
@@ -642,6 +702,19 @@ FIXTURES = {
     "scripts/lib/fx_unseeded.py": ("from random import Random\n\n\ndef selftest():\n"
                                    "    return Random().random()\n"),
     "scripts/lib/fx_top.py": "import fx_stamp\n\n\ndef selftest():\n    return 1\n",
+    "scripts/lib/fx_unbuilt.py": ("import fx_helper\n\n\ndef selftest(given):\n"
+                                  "    return given.open()\n"),
+    "scripts/lib/fx_dispatch.py": (
+        "import threading\nimport time\n\n\nclass Quiet:\n    def go(self):\n        return 1\n\n\n"
+        "class Loud:\n    def go(self):\n        threading.Thread(target=print).start()\n\n\n"
+        "class Late:\n    def go(self):\n        return time.time()\n\n\n"
+        "def selftest():\n    Quiet().go()\n    return Late\n"),
+    "scripts/lib/fx_inherit.py": (
+        "import threading\n\n\nclass Base:\n    def go(self):\n"
+        "        threading.Thread(target=print).start()\n\n\nclass Child(Base):\n    pass\n\n\n"
+        "def selftest():\n    Child().go()\n"),
+    "scripts/lib/fx_annotated.py": "from __future__ import annotations\n\n" + ANNOTATED,
+    "scripts/lib/fx_evaluated.py": ANNOTATED,
     "scripts/lib/test_fx.py": (
         "import time\nfrom concurrent import futures\n\n\ndef helper():\n    time.sleep(1)\n\n\n"
         "def test_pool():\n    with futures.ThreadPoolExecutor() as pool:\n"
@@ -697,6 +770,17 @@ def selftest() -> int:
     expect("a generator built with no seed draws the host's", reach["fx_unseeded.py"],
            ["random"])
     expect("an imported module's top level runs", reach["fx_top.py"], ["clock"])
+    # Red if an annotation a file postpones is read as a use of what it names; CONTROL: the same
+    # text evaluating its annotations reaches the class's dunder.
+    expect("a postponed annotation is no reach", reach["fx_annotated.py"], [])
+    # Red if a method call reaches the method of every class that has its name: Box of the
+    # helper is never named here, and Loud never in its file.
+    expect("a method of a class nothing names is no reach", reach["fx_unbuilt.py"], [])
+    expect("a method call reaches only the classes named, one named after the call too",
+           reach["fx_dispatch.py"], ["clock"])
+    expect("a method a named class inherits is reached", reach["fx_inherit.py"], ["thread"])
+    expect("CONTROL: an annotation the file evaluates is read as code", reach["fx_evaluated.py"],
+           ["clock"])
     expect("a test_ function of a test_*.py file is an entry, a helper it does not call is not",
            reach["test_fx.py"], ["thread"])
     expect("an import finds the importing file's directory first", reach["fx_bench.py"],
@@ -725,6 +809,9 @@ def selftest() -> int:
         "fx_guard.py": "pending\trandom\tdraws the host entropy",
         "fx_unseeded.py": "pending\trandom\tdraws the host entropy",
         "fx_top.py": "pending\tclock\tthe module it imports reads the wall clock",
+        "fx_evaluated.py": "pending\tclock\tits annotations name a class that reads the clock",
+        "fx_dispatch.py": "pending\tclock\treads the wall clock",
+        "fx_inherit.py": "pending\tthread\tstarts a thread",
         "test_fx.py": "pending\tthread\tstarts a pool",
         "fx_bench.py": "pending\trandom\tdraws the host entropy",
     }

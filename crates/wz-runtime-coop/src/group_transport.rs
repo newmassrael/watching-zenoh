@@ -582,9 +582,9 @@ impl GroupRx<alloc::vec::Vec<u8>> {
 ))]
 pub trait GroupSource: Copy + Default {
     /// The buffer of a group joined now: a claim of the table, where a table with none left
-    /// refuses the join as [`LinkOpenError::Exhausted`](crate::session_drive::LinkOpenError)
+    /// refuses the join as [`LinkOpenError::Exhausted`](wz_session_core::transport_refusal::LinkOpenError)
     /// before the joiner is asked.
-    fn buffer(&self) -> Result<GroupBuffer, crate::session_drive::LinkOpenError>;
+    fn buffer(&self) -> Result<GroupBuffer, wz_session_core::transport_refusal::LinkOpenError>;
 
     /// The table a group's buffer is claimed of: `None` for a source that lends none.
     fn table(&self) -> Option<&LentByteCells>;
@@ -598,12 +598,12 @@ pub trait GroupSource: Copy + Default {
     not(feature = "session-slot")
 ))]
 impl GroupSource for Option<LentByteCells> {
-    fn buffer(&self) -> Result<GroupBuffer, crate::session_drive::LinkOpenError> {
+    fn buffer(&self) -> Result<GroupBuffer, wz_session_core::transport_refusal::LinkOpenError> {
         match self {
             Some(table) => table
                 .claim()
                 .map(GroupBuffer::Lent)
-                .ok_or(crate::session_drive::LinkOpenError::Exhausted),
+                .ok_or(wz_session_core::transport_refusal::LinkOpenError::Exhausted),
             None => Ok(GroupBuffer::Unsized),
         }
     }
@@ -646,7 +646,7 @@ impl HeapGroups {
     not(feature = "session-slot")
 ))]
 impl GroupSource for HeapGroups {
-    fn buffer(&self) -> Result<GroupBuffer, crate::session_drive::LinkOpenError> {
+    fn buffer(&self) -> Result<GroupBuffer, wz_session_core::transport_refusal::LinkOpenError> {
         Ok(self.bytes.map_or(GroupBuffer::Unsized, GroupBuffer::Sized))
     }
 
@@ -984,7 +984,7 @@ impl SplitGroup for NoGroup {
 /// itself is a host's sockets: the joining is the host's (its interface table, its membership
 /// and egress options), so the links that dial and listen on the host are given it as a value,
 /// as they are given the dial of their streams. A joiner that joins no group, or not the one
-/// named, is [`LinkOpenError::Unsupported`](crate::session_drive::LinkOpenError::Unsupported).
+/// named, is [`LinkOpenError::Unsupported`](wz_session_core::transport_refusal::LinkOpenError::Unsupported).
 #[cfg(all(
     feature = "session-unicast",
     feature = "alloc",
@@ -998,16 +998,16 @@ pub trait GroupJoiner {
     /// The group `group` names, joined: the transport a group session runs over. `rx` is the
     /// buffer the transport receives into, as its session gave it ([`GroupSource::buffer`]): the
     /// session's, or the length of one of the transport's own ([`GroupRx::given`]). A buffer of
-    /// its own the heap refuses is [`LinkOpenError::Exhausted`](crate::session_drive::LinkOpenError).
+    /// its own the heap refuses is [`LinkOpenError::Exhausted`](wz_session_core::transport_refusal::LinkOpenError).
     fn join(
         &self,
         group: &wz_session_core::group_locator::GroupLocator,
         rx: GroupBuffer,
-    ) -> Result<Self::Transport, crate::session_drive::LinkOpenError>;
+    ) -> Result<Self::Transport, wz_session_core::transport_refusal::LinkOpenError>;
 }
 
 /// The joiner of links that join no group: every group endpoint is
-/// [`LinkOpenError::Unsupported`](crate::session_drive::LinkOpenError::Unsupported), what the
+/// [`LinkOpenError::Unsupported`](wz_session_core::transport_refusal::LinkOpenError::Unsupported), what the
 /// seam answers by default.
 #[cfg(all(
     feature = "session-unicast",
@@ -1029,9 +1029,9 @@ impl GroupJoiner for NoGroups {
         &self,
         group: &wz_session_core::group_locator::GroupLocator,
         rx: GroupBuffer,
-    ) -> Result<NoGroup, crate::session_drive::LinkOpenError> {
+    ) -> Result<NoGroup, wz_session_core::transport_refusal::LinkOpenError> {
         let _ = (group, rx);
-        Err(crate::session_drive::LinkOpenError::Unsupported)
+        Err(wz_session_core::transport_refusal::LinkOpenError::Unsupported)
     }
 }
 
@@ -1598,7 +1598,7 @@ mod tests {
         for rx in [GroupBuffer::Unsized, GroupBuffer::Sized(48)] {
             assert!(matches!(
                 NoGroups.join(&group, rx),
-                Err(crate::session_drive::LinkOpenError::Unsupported)
+                Err(wz_session_core::transport_refusal::LinkOpenError::Unsupported)
             ));
         }
     }

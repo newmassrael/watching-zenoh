@@ -432,6 +432,7 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `upstream_reads_the_surface` | via deepenable_audit, gate_reason_claims | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | via upstream_feature_census, upstream_switch_map, ... | TOML (via), JSON (via), MD (via) | via upstream_citation_anchor_gate, gate_reason_claims | .rs text, git (via), cargo (via), ELF tools (via) | not |
 | `upstream_release_distance` | via gate_reason_claims |  |  | JSON | via gate_reason_claims | .rs text (via), git | not |
 | `upstream_switch_map` | via gate_reason_claims | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | yes | TOML (via), JSON, MD (via) | via upstream_citation_anchor_gate, gate_reason_claims | .rs text, git (via), cargo, ELF tools (via) | not |
+| `validate_once` |  |  |  |  | yes | git | not |
 | `verdict_assertion_lint` |  |  |  |  |  | .rs text | not |
 | `verdict_leg_mutation` |  |  |  |  |  | .rs text, git, cargo | not |
 | `verdict_reason_lint` |  |  |  |  |  | .rs text | not |

@@ -7180,7 +7180,7 @@ fn querier_get_matching_status_true_after_peer_decl_with_matching_keyexpr() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_queryables.dispatch_declare(
-                face_half.remote_queryables.reborrow(),
+                face_half.remote.queryables_mut(),
                 &make_decl_queryable(42, "home/temp"),
                 &HashMap::new(),
             )
@@ -7204,7 +7204,7 @@ fn querier_get_matching_status_true_when_peer_pattern_covers_querier_literal() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_queryables.dispatch_declare(
-                face_half.remote_queryables.reborrow(),
+                face_half.remote.queryables_mut(),
                 &make_decl_queryable(43, "home/**"),
                 &HashMap::new(),
             )
@@ -7228,7 +7228,7 @@ fn querier_get_matching_status_true_when_querier_pattern_covers_peer_literal() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_queryables.dispatch_declare(
-                face_half.remote_queryables.reborrow(),
+                face_half.remote.queryables_mut(),
                 &make_decl_queryable(44, "home/door"),
                 &HashMap::new(),
             )
@@ -7252,7 +7252,7 @@ fn querier_get_matching_status_false_after_peer_undeclare() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_queryables.dispatch_declare(
-                face_half.remote_queryables.reborrow(),
+                face_half.remote.queryables_mut(),
                 &make_decl_queryable(45, "home/temp"),
                 &HashMap::new(),
             )
@@ -7268,7 +7268,7 @@ fn querier_get_matching_status_false_after_peer_undeclare() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_queryables.dispatch_declare(
-                face_half.remote_queryables.reborrow(),
+                face_half.remote.queryables_mut(),
                 &make_undecl_queryable(45),
                 &HashMap::new(),
             )
@@ -7292,7 +7292,7 @@ fn querier_get_matching_status_false_with_non_matching_peer_keyexpr() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_queryables.dispatch_declare(
-                face_half.remote_queryables.reborrow(),
+                face_half.remote.queryables_mut(),
                 &make_decl_queryable(46, "other/foo"),
                 &HashMap::new(),
             )
@@ -7313,26 +7313,26 @@ fn querier_get_matching_status_true_when_any_of_many_peer_decls_matches() {
     let mut obs = session.observer().lock().unwrap();
     obs.with_parts(|app_half, mut face_half| {
         app_half.remote_queryables.dispatch_declare(
-            face_half.remote_queryables.reborrow(),
+            face_half.remote.queryables_mut(),
             &make_decl_queryable(50, "other/foo"),
             &HashMap::new(),
         )
     });
     obs.with_parts(|app_half, mut face_half| {
         app_half.remote_queryables.dispatch_declare(
-            face_half.remote_queryables.reborrow(),
+            face_half.remote.queryables_mut(),
             &make_decl_queryable(51, "home/temp"),
             &HashMap::new(),
         )
     });
     obs.with_parts(|app_half, mut face_half| {
         app_half.remote_queryables.dispatch_declare(
-            face_half.remote_queryables.reborrow(),
+            face_half.remote.queryables_mut(),
             &make_decl_queryable(52, "a/b/c"),
             &HashMap::new(),
         )
     });
-    assert_eq!(obs.face_ref().remote_queryables.declared_count(), 3);
+    assert_eq!(obs.face_ref().remote.queryables().declared_count(), 3);
     drop(obs);
     assert_eq!(
         querier.get_matching_status(),
@@ -7362,7 +7362,7 @@ fn querier_clone_shares_matching_status_view() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_queryables.dispatch_declare(
-                face_half.remote_queryables.reborrow(),
+                face_half.remote.queryables_mut(),
                 &make_decl_queryable(60, "home/temp"),
                 &HashMap::new(),
             )
@@ -8408,7 +8408,7 @@ fn querier_aliased_get_matching_status_true_when_peer_decl_matches_base_literal(
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_queryables.dispatch_declare(
-                face_half.remote_queryables.reborrow(),
+                face_half.remote.queryables_mut(),
                 &make_decl_queryable(70, "home/temp"),
                 &HashMap::new(),
             )
@@ -8444,7 +8444,7 @@ fn querier_aliased_get_matching_status_threads_inline_suffix_into_consult() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_queryables.dispatch_declare(
-                face_half.remote_queryables.reborrow(),
+                face_half.remote.queryables_mut(),
                 &make_decl_queryable(71, "home/**"),
                 &HashMap::new(),
             )
@@ -8467,7 +8467,7 @@ fn querier_aliased_get_matching_status_threads_inline_suffix_into_consult() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_queryables.dispatch_declare(
-                face_half.remote_queryables.reborrow(),
+                face_half.remote.queryables_mut(),
                 &make_undecl_queryable(71),
                 &HashMap::new(),
             )
@@ -8478,7 +8478,7 @@ fn querier_aliased_get_matching_status_threads_inline_suffix_into_consult() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_queryables.dispatch_declare(
-                face_half.remote_queryables.reborrow(),
+                face_half.remote.queryables_mut(),
                 &make_decl_queryable(72, "home/door/**"),
                 &HashMap::new(),
             )
@@ -8511,7 +8511,7 @@ fn querier_aliased_get_matching_status_false_after_undeclared_mapping_drop() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_queryables.dispatch_declare(
-                face_half.remote_queryables.reborrow(),
+                face_half.remote.queryables_mut(),
                 &make_decl_queryable(73, "home/temp"),
                 &HashMap::new(),
             )
@@ -9122,7 +9122,7 @@ fn peer_ends_initial_declarations(session: &TokioSession) {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_subscribers.dispatch_messages(
-                face_half.remote_subscribers.reborrow(),
+                face_half.remote.subscribers_mut(),
                 &messages,
                 &HashMap::new(),
             )
@@ -9138,7 +9138,7 @@ fn peer_declares(session: &TokioSession, id: u64, key: &str) {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_subscribers.dispatch_declare(
-                face_half.remote_subscribers.reborrow(),
+                face_half.remote.subscribers_mut(),
                 &make_decl_subscriber(id, key),
                 &HashMap::new(),
             )
@@ -9206,7 +9206,7 @@ fn a_subscription_declared_after_the_final_is_written_to_from_then_on() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_subscribers.dispatch_declare(
-                face_half.remote_subscribers.reborrow(),
+                face_half.remote.subscribers_mut(),
                 &make_undecl_subscriber(7),
                 &hashbrown::HashMap::new(),
             )
@@ -9254,9 +9254,7 @@ fn a_lost_link_returns_the_peer_to_being_written_to_until_it_ends_again() {
         .with_parts(|app_half, mut face_half| {
             app_half
                 .remote_subscribers
-                .flush_declarations_on_link_loss(face_half.remote_subscribers.reborrow(), &|_| {
-                    false
-                })
+                .flush_declarations_on_link_loss(face_half.remote.subscribers_mut(), &|_| false)
         });
     assert!(
         !session.peer_wants_no_put_on("home/temp"),
@@ -9289,7 +9287,7 @@ fn publisher_get_matching_status_true_after_peer_decl_with_matching_keyexpr() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_subscribers.dispatch_declare(
-                face_half.remote_subscribers.reborrow(),
+                face_half.remote.subscribers_mut(),
                 &make_decl_subscriber(42, "home/temp"),
                 &HashMap::new(),
             )
@@ -9313,7 +9311,7 @@ fn publisher_get_matching_status_true_when_peer_pattern_covers_publisher_literal
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_subscribers.dispatch_declare(
-                face_half.remote_subscribers.reborrow(),
+                face_half.remote.subscribers_mut(),
                 &make_decl_subscriber(43, "home/**"),
                 &HashMap::new(),
             )
@@ -9538,7 +9536,7 @@ fn publisher_get_matching_status_false_after_peer_undeclare() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_subscribers.dispatch_declare(
-                face_half.remote_subscribers.reborrow(),
+                face_half.remote.subscribers_mut(),
                 &make_decl_subscriber(45, "home/temp"),
                 &HashMap::new(),
             )
@@ -9553,7 +9551,7 @@ fn publisher_get_matching_status_false_after_peer_undeclare() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_subscribers.dispatch_declare(
-                face_half.remote_subscribers.reborrow(),
+                face_half.remote.subscribers_mut(),
                 &make_undecl_subscriber(45),
                 &HashMap::new(),
             )
@@ -9577,7 +9575,7 @@ fn publisher_get_matching_status_false_with_non_matching_peer_keyexpr() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_subscribers.dispatch_declare(
-                face_half.remote_subscribers.reborrow(),
+                face_half.remote.subscribers_mut(),
                 &make_decl_subscriber(46, "other/foo"),
                 &HashMap::new(),
             )
@@ -9701,7 +9699,7 @@ fn querier_get_matching_status_ignores_a_peer_when_destination_is_session_local(
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_queryables.dispatch_declare(
-                face_half.remote_queryables.reborrow(),
+                face_half.remote.queryables_mut(),
                 &make_decl_queryable(90, "home/temp"),
                 &HashMap::new(),
             )
@@ -9830,7 +9828,7 @@ fn publisher_aliased_get_matching_status_threads_inline_suffix_into_consult() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_subscribers.dispatch_declare(
-                face_half.remote_subscribers.reborrow(),
+                face_half.remote.subscribers_mut(),
                 &make_decl_subscriber(71, "home/**"),
                 &HashMap::new(),
             )
@@ -9863,7 +9861,7 @@ fn publisher_aliased_get_matching_status_false_after_undeclared_mapping_drop() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_subscribers.dispatch_declare(
-                face_half.remote_subscribers.reborrow(),
+                face_half.remote.subscribers_mut(),
                 &make_decl_subscriber(73, "home/temp"),
                 &HashMap::new(),
             )
@@ -14249,7 +14247,7 @@ fn stage_remote_subscriber(
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_subscribers.dispatch_declare(
-                face_half.remote_subscribers.reborrow(),
+                face_half.remote.subscribers_mut(),
                 body,
                 &hashbrown::HashMap::new(),
             )
@@ -14498,7 +14496,7 @@ fn publisher_matching_listener_fires_on_transitions_only() {
             .unwrap()
             .with_parts(|app_half, mut face_half| {
                 app_half.remote_subscribers.dispatch_declare(
-                    face_half.remote_subscribers.reborrow(),
+                    face_half.remote.subscribers_mut(),
                     body,
                     &HashMap::new(),
                 )
@@ -14571,7 +14569,7 @@ fn publisher_matching_listener_delivers_true_at_registration_when_already_matchi
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_subscribers.dispatch_declare(
-                face_half.remote_subscribers.reborrow(),
+                face_half.remote.subscribers_mut(),
                 &make_decl_subscriber(7, "home/temp"),
                 &HashMap::new(),
             )
@@ -14607,7 +14605,7 @@ fn publisher_matching_listener_delivers_true_at_registration_when_already_matchi
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_subscribers.dispatch_declare(
-                face_half.remote_subscribers.reborrow(),
+                face_half.remote.subscribers_mut(),
                 &make_undecl_subscriber(7),
                 &HashMap::new(),
             )
@@ -14632,7 +14630,7 @@ fn querier_matching_listener_delivers_true_at_registration_when_already_matching
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_queryables.dispatch_declare(
-                face_half.remote_queryables.reborrow(),
+                face_half.remote.queryables_mut(),
                 &make_decl_queryable(9, "home/**"),
                 &HashMap::new(),
             )
@@ -14680,7 +14678,7 @@ fn querier_matching_listener_fires_on_remote_queryable_transitions() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_queryables.dispatch_declare(
-                face_half.remote_queryables.reborrow(),
+                face_half.remote.queryables_mut(),
                 &make_decl_queryable(7, "home/temp"),
                 &HashMap::new(),
             )
@@ -14694,7 +14692,7 @@ fn querier_matching_listener_fires_on_remote_queryable_transitions() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_queryables.dispatch_declare(
-                face_half.remote_queryables.reborrow(),
+                face_half.remote.queryables_mut(),
                 &make_undecl_queryable(7),
                 &HashMap::new(),
             )
@@ -14945,7 +14943,7 @@ fn a_session_local_publishers_watch_agrees_with_its_poll_about_a_peer() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_subscribers.dispatch_declare(
-                face_half.remote_subscribers.reborrow(),
+                face_half.remote.subscribers_mut(),
                 &make_decl_subscriber(97, "home/temp"),
                 &HashMap::new(),
             )
@@ -14988,7 +14986,7 @@ fn an_any_locality_publishers_watch_still_fires_on_the_same_peer() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_subscribers.dispatch_declare(
-                face_half.remote_subscribers.reborrow(),
+                face_half.remote.subscribers_mut(),
                 &make_decl_subscriber(98, "home/temp"),
                 &HashMap::new(),
             )
@@ -15541,7 +15539,7 @@ fn matching_listener_callback_may_reenter_session_apis() {
             .unwrap()
             .with_parts(|app_half, mut face_half| {
                 app_half.remote_subscribers.dispatch_declare(
-                    face_half.remote_subscribers.reborrow(),
+                    face_half.remote.subscribers_mut(),
                     body,
                     &HashMap::new(),
                 )
@@ -15638,7 +15636,7 @@ fn remote_subscriber_listener_delivers_decl_and_undecl_events() {
             .unwrap()
             .with_parts(|app_half, mut face_half| {
                 app_half.remote_subscribers.dispatch_declare(
-                    face_half.remote_subscribers.reborrow(),
+                    face_half.remote.subscribers_mut(),
                     body,
                     &HashMap::new(),
                 )
@@ -15702,7 +15700,7 @@ fn remote_queryable_listener_delivers_decl_and_undecl_events() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_queryables.dispatch_declare(
-                face_half.remote_queryables.reborrow(),
+                face_half.remote.queryables_mut(),
                 &make_decl_queryable(7, "home/temp"),
                 &HashMap::new(),
             )
@@ -15713,7 +15711,7 @@ fn remote_queryable_listener_delivers_decl_and_undecl_events() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_queryables.dispatch_declare(
-                face_half.remote_queryables.reborrow(),
+                face_half.remote.queryables_mut(),
                 &make_undecl_queryable(7),
                 &HashMap::new(),
             )
@@ -15758,7 +15756,7 @@ fn remote_queryable_listener_from_held_tells_what_the_peer_holds_first() {
             .unwrap()
             .with_parts(|app_half, mut face_half| {
                 app_half.remote_queryables.dispatch_declare(
-                    face_half.remote_queryables.reborrow(),
+                    face_half.remote.queryables_mut(),
                     body,
                     &HashMap::new(),
                 )
@@ -15821,7 +15819,7 @@ fn remote_subscriber_listener_from_held_tells_what_the_peer_holds_first() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_subscribers.dispatch_declare(
-                face_half.remote_subscribers.reborrow(),
+                face_half.remote.subscribers_mut(),
                 &make_decl_subscriber(8, "home/sub"),
                 &HashMap::new(),
             )
@@ -15959,7 +15957,8 @@ fn decl_listener_callback_may_reenter_session_apis() {
                 .lock()
                 .unwrap()
                 .face_ref()
-                .remote_subscribers
+                .remote
+                .subscribers()
                 .declared_count();
             assert_eq!(declared, 1, "in-callback registry consult sees the decl");
             outer_log_cb.lock().unwrap().push(event);
@@ -15988,7 +15987,7 @@ fn decl_listener_callback_may_reenter_session_apis() {
             .unwrap()
             .with_parts(|app_half, mut face_half| {
                 app_half.remote_subscribers.dispatch_declare(
-                    face_half.remote_subscribers.reborrow(),
+                    face_half.remote.subscribers_mut(),
                     body,
                     &HashMap::new(),
                 )
@@ -16726,7 +16725,8 @@ fn dispatch_iteration_event_fans_and_drains_in_one_call() {
             .lock()
             .unwrap()
             .face_ref()
-            .remote_subscribers
+            .remote
+            .subscribers()
             .declared_count(),
         1,
         "registry membership updated by the same call"
@@ -16763,7 +16763,7 @@ fn dispatch_iteration_event_with_runs_hook_under_lock_then_drains() {
             // The hook observes post-dispatch registry state under the
             // SAME lock; the deferred listener has NOT fired yet (the
             // drain runs only after this scope ends).
-            hook_saw_membership = obs.face_ref().remote_subscribers.declared_count();
+            hook_saw_membership = obs.face_ref().remote.subscribers().declared_count();
             assert!(
                 log.lock().unwrap().is_empty(),
                 "deferred fire still staged while the hook holds the lock"
@@ -16832,7 +16832,7 @@ fn liveliness_sample_callback_runs_deferred_and_may_reenter_session() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.liveliness_subscribers.dispatch_declare(
-                face_half.tokens.reborrow(),
+                face_half.remote.tokens_mut(),
                 &make_decl_token(9, "liveliness/x"),
                 &HashMap::new(),
             )
@@ -16909,7 +16909,7 @@ fn a_background_liveliness_subscriber_keeps_delivering_after_its_handle_is_gone(
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.liveliness_subscribers.dispatch_declare(
-                face_half.tokens.reborrow(),
+                face_half.remote.tokens_mut(),
                 &make_decl_token(11, "liveliness/bg"),
                 &HashMap::new(),
             )
@@ -16954,7 +16954,7 @@ fn a_channel_liveliness_subscriber_delivers_an_owned_sample_to_its_receiver() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.liveliness_subscribers.dispatch_declare(
-                face_half.tokens.reborrow(),
+                face_half.remote.tokens_mut(),
                 &make_decl_token(21, "liveliness/chan"),
                 &HashMap::new(),
             )
@@ -17045,7 +17045,7 @@ fn a_later_history_subscriber_is_replayed_a_token_the_session_already_knows() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.liveliness_subscribers.dispatch_declare(
-                face_half.tokens.reborrow(),
+                face_half.remote.tokens_mut(),
                 &make_decl_token(9, "liveliness/x"),
                 &HashMap::new(),
             )
@@ -17117,7 +17117,7 @@ fn liveliness_sample_staged_before_undeclare_is_suppressed() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.liveliness_subscribers.dispatch_declare(
-                face_half.tokens.reborrow(),
+                face_half.remote.tokens_mut(),
                 &make_decl_token(3, "liveliness/x"),
                 &HashMap::new(),
             )
@@ -17160,7 +17160,7 @@ fn liveliness_sample_reentrant_same_cell_fire_is_backlogged_not_lost() {
                         session_cb.observer().lock().unwrap().with_parts(
                             |app_half, mut face_half| {
                                 app_half.liveliness_subscribers.dispatch_declare(
-                                    face_half.tokens.reborrow(),
+                                    face_half.remote.tokens_mut(),
                                     &make_decl_token(2, "liveliness/y"),
                                     &HashMap::new(),
                                 )
@@ -17183,7 +17183,7 @@ fn liveliness_sample_reentrant_same_cell_fire_is_backlogged_not_lost() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.liveliness_subscribers.dispatch_declare(
-                face_half.tokens.reborrow(),
+                face_half.remote.tokens_mut(),
                 &make_decl_token(1, "liveliness/x"),
                 &HashMap::new(),
             )
@@ -19621,7 +19621,7 @@ fn told_by_a_named_peer(peer: &[u8]) -> Vec<DeclEvent> {
             .unwrap()
             .with_parts(|app_half, mut face_half| {
                 app_half.remote_subscribers.dispatch_declare(
-                    face_half.remote_subscribers.reborrow(),
+                    face_half.remote.subscribers_mut(),
                     body,
                     &hashbrown::HashMap::new(),
                 )

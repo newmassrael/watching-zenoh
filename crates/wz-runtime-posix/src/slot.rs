@@ -39,9 +39,10 @@ mod tests {
     use super::*;
     use core::net::{IpAddr, Ipv4Addr, SocketAddr};
     use wz_runtime_coop::link_body::LinkBody;
-    use wz_runtime_coop::session_drive::{Bind, LinkOpenError, Locator, SlotStack};
+    use wz_runtime_coop::session_drive::{Bind, Locator, SlotStack};
     use wz_runtime_coop::stream_link::StreamListen;
     use wz_session_core::byte_cells::ByteCells;
+    use wz_session_core::transport_refusal::LinkOpenError;
 
     use crate::windows::stream::WindowsTcpListener;
 

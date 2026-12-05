@@ -33,7 +33,7 @@ use wz_runtime_coop::ip_link::{owned_link, OwnedLink};
 use wz_runtime_coop::link_cells::{CellRc, OneTask};
 use wz_runtime_coop::link_storage::TxRegion;
 use wz_runtime_coop::session_drive::{
-    LinkOpenError, LinkProto, Locator, OpenedLink, SessionDatagramLink, SessionLinks,
+    LinkProto, Locator, OpenedLink, SessionDatagramLink, SessionLinks,
 };
 use wz_session_core::datagram_peer::{ForeignCounts, PeerBinding};
 use wz_session_core::link::{
@@ -42,6 +42,7 @@ use wz_session_core::link::{
 };
 use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
+use wz_session_core::transport_refusal::LinkOpenError;
 
 /// One datagram waiting at an end: who sent it and what it carries.
 struct Waiting {

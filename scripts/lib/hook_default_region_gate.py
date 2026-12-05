@@ -63,6 +63,23 @@ the move. The same decision added the row that serialises pushes to main: today
 main has one writer, the landing queue's integrator, whose clone is marked
 `wz.land-integrator`, and `scripts/land.sh` submits to that queue.
 
+## 2026-12-05: only the publication, pin and SSOT gates
+
+The owner's 2026-12-05 decision bounds local verification and a landing to five
+minutes each and gives every other check to hosted CI, run on each push to main,
+a red there paid as a round of its own. The citation form, the doc-link lane C0d,
+the cached count guards, the claim-scoped cross-impl audit and the previous run's
+verdict moved below the boundary and are DEFERRED rows; the required rows left are
+the home-path range of the pushed commits and main's one writer. The count gate's
+build-free modes stay held (`FORBIDDEN_UNLESS`) for the day a row brings it back.
+
+Each deferred row, and each check the pre-commit hook gave up on that date,
+names the `run-ci.sh` lane hosted CI runs it in and a token of the check: the
+lane must be registered, run by a hosted workflow (`runci_plan.HOSTED_WORKFLOWS`),
+and reach code that carries the token (`lane_digest.function_closure`), and a
+check moved off the pre-commit hook must be gone from it. So no check that left
+the local hooks is left unrun.
+
 ## What this does NOT claim
 
 That the listed checks are sufficient. They are the ones with a measured cost
@@ -82,6 +99,9 @@ import re
 import sys
 from pathlib import Path
 from typing import NamedTuple
+
+import lane_digest
+from runci_plan import HOSTED_WORKFLOWS
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 HOOK_REL = ".githooks/pre-push"
@@ -107,10 +127,15 @@ class Required(NamedTuple):
 
 
 class Deferred(NamedTuple):
-    """A check that stays hosted, and the written reason."""
+    """A check that stays hosted, the written reason, and where hosted CI runs it."""
 
     needle: str
     why: str
+    #: The `run-ci.sh` lane hosted CI runs this check in, or None for a check no lane
+    #: runs (`why` says why that is no gap).
+    lane: str | None = None
+    #: A token the code that lane reaches carries, which names this check.
+    runs: str = ""
 
 
 #: Seconds are one clean-tree run on the development machine at the time of
@@ -124,32 +149,6 @@ REQUIRED: tuple[Required, ...] = (
         "home-path line and a later one that removed it left the tip clean and "
         "the gate green while the blob was published; this reads each pushed "
         "commit's own blobs against its parents'",
-        judges=True,
-    ),
-    Required(
-        ("scripts/wz-verify.sh", "upstream_citation_anchor_gate"),
-        "1.7 through scripts/wz-verify.sh (the script it replaced took 10.7)",
-        "root-less citation ratchet: a README paragraph naming two upstream "
-        "source lines without a root raised it by one and hosted Layer C0 "
-        "went red, for a gate the hook named only below the boundary",
-    ),
-    Required(
-        ("scripts/run-ci.sh", "--layer C0d"),
-        "4.8",
-        "the doc-link dependent expansion, including the check that no macro "
-        "emits a doc link into another workspace crate; a macro in "
-        "wz-capi-dissect made it red on hosted CI after a green hook",
-    ),
-    Required(
-        ("scripts/lib/guarded_count_gate.py", "--cached-only"),
-        "2.0 (the selection-only report it replaced: 2.0; parsing 491 guards dominates)",
-        "the count guards this push reaches, judged from the per-clone cache "
-        "and NEVER built: a cached number that disagrees with the declared one "
-        "refuses the push (a known wrong number, free to detect); a guard with "
-        "no measurement for this tree is printed as DEFERRED and passes, "
-        "because measuring it builds one cargo target per guard (473s cold) and "
-        "hosted CI judges it. A count moved without its number reddened hosted "
-        "runs repeatedly",
         judges=True,
     ),
     Required(
@@ -172,18 +171,57 @@ _SELDOM = (
     "sweep (gate 2c2x) runs it locally"
 )
 
+#: The reason shared by the rows the owner's 2026-12-05 decision moved off the
+#: ordinary push, which had stayed on it because they refused often.
+_HOSTED = (
+    "owner decision 2026-12-05: local verification and a landing each finish "
+    "within five minutes, and every check but the publication, pin and SSOT "
+    "gates is judged by hosted CI on each push to main, a red there paid as a "
+    "round of its own; the hook's extended sweep still runs it locally"
+)
+
 DEFERRED: tuple[Deferred, ...] = (
-    Deferred("scripts/wz-verify.sh store_reason_citation_gate", _SELDOM),
-    Deferred("scripts/lib/prose_feature_gate.py", _SELDOM),
-    Deferred("scripts/run-ci.sh --layer C0e", _SELDOM),
-    Deferred("scripts/run-ci.sh --layer C0f", _SELDOM),
-    Deferred("scripts/lib/count_guard_lint.py", _SELDOM),
-    Deferred("scripts/lib/build_evidence_lint.py", _SELDOM),
+    Deferred(
+        "scripts/wz-verify.sh upstream_citation_anchor_gate",
+        _HOSTED,
+        "Z",
+        "upstream_citation_anchor_gate",
+    ),
+    Deferred("scripts/run-ci.sh --layer C0d", _HOSTED, "C0d", "doclink_dependents"),
+    Deferred(
+        "scripts/lib/guarded_count_gate.py",
+        "it predicts, from a per-clone cache, the verdicts of count guards that are lines "
+        "of the lanes owning them, and every lane runs on hosted CI "
+        "(`unwired_lane_lint.py`), so no lane of its own is owed (owner decision "
+        "2026-12-05: local verification within minutes)",
+    ),
+    Deferred("scripts/audit-crossimpl-proof.sh", _HOSTED, "A4", "audit-crossimpl-proof.sh"),
+    Deferred(
+        "scripts/lib/previous-run-gate.sh",
+        "it reads the verdict of the hosted run itself, so no hosted lane is owed; under "
+        "the owner decision of 2026-12-05 a red is paid as a round of its own and holds "
+        "no push back",
+    ),
+    Deferred(
+        "scripts/wz-verify.sh store_reason_citation_gate",
+        _SELDOM,
+        "Z",
+        "store_reason_citation_gate",
+    ),
+    Deferred("scripts/lib/prose_feature_gate.py", _SELDOM, "C0", "prose_feature_gate.py"),
+    Deferred("scripts/run-ci.sh --layer C0e", _SELDOM, "C0e", "layer_c0e_inventory_tag_reader"),
+    Deferred(
+        "scripts/run-ci.sh --layer C0f", _SELDOM, "C0f", "layer_c0f_lane_demo_feature_restore"
+    ),
+    Deferred("scripts/lib/count_guard_lint.py", _SELDOM, "C0", "count_guard_lint.py"),
+    Deferred("scripts/lib/build_evidence_lint.py", _SELDOM, "C0", "build_evidence_lint.py"),
     Deferred(
         "scripts/lib/hook_default_region_gate.py",
         "this gate grades the hook's TEXT, so only a change to the hook can move "
         "its verdict; hosted Layer C0 runs it on every push, and the hook's "
         "extended sweep runs it locally (owner decision 2026-10-27)",
+        "C0",
+        "hook_default_region_gate.py",
     ),
     Deferred(
         "scripts/run-ci.sh --layer U",
@@ -192,8 +230,25 @@ DEFERRED: tuple[Deferred, ...] = (
         "snapshot, which seldom happens; hosted CI runs it on every push. "
         "Whether upstream has published since is a fact about the world, "
         "judged by `--watch` on a schedule (upstream-watch.yml) and by no push",
+        "U",
+        "layer_u_upstream_release_distance",
     ),
 )
+
+#: The checks the pre-commit hook ran until the owner decision of 2026-12-05, held the
+#: same way: no longer run by that hook, and run by a hosted lane.
+COMMIT_HOOK_REL = ".githooks/pre-commit"
+COMMIT_MOVED: tuple[Deferred, ...] = (
+    Deferred("scripts/run-ci.sh --layer L", _HOSTED, "L", "layer_l_lockfile_freshness"),
+    Deferred(
+        "scripts/lib/abi_register.py --check", _HOSTED, "C0", "abi_register.py --check"
+    ),
+)
+
+#: A lane the dispatch script registers, and its function.
+RUN_LAYER = re.compile(r"(?m)^run_layer ([A-Za-z0-9]+) ([A-Za-z_][\w:.-]*)")
+#: A lane a hosted workflow runs (`unwired_lane_lint.py` reads the same spelling).
+WIRED = re.compile(r"--layer ([A-Za-z0-9]+)")
 
 #: A default-region use of this module is allowed ONLY with one of its
 #: companions (the two modes that never build).
@@ -330,6 +385,61 @@ def grade(src: str) -> list[str]:
     return findings
 
 
+def hosted_findings(
+    runci: str, workflows: list[str], commit_hook: str
+) -> list[str]:
+    """Every deferred or moved check that hosted CI does not run; empty means each does.
+
+    A check left the local hooks on the promise that a hosted lane runs it, so the
+    promise is held: its lane is registered in `run-ci.sh`, a hosted workflow runs that
+    lane, and the code the lane reaches (its function and every function that names,
+    `lane_digest.function_closure`) carries the row's token. A check moved off the
+    pre-commit hook must also be gone from that hook's code.
+    """
+    try:
+        funcs = lane_digest.parse_shell(runci).funcs
+    except lane_digest.ShellParseError as exc:
+        return [f"scripts/run-ci.sh cannot be read as shell: {exc}"]
+    lanes: dict[str, list[str]] = {}
+    for lane, fn in RUN_LAYER.findall(runci):
+        lanes.setdefault(lane, []).append(fn)
+    wired = {lane for text in workflows for lane in WIRED.findall(text)}
+    commit_code = [text for _, text in code_lines(commit_hook)]
+    findings: list[str] = []
+    for d in DEFERRED + COMMIT_MOVED:
+        if d.lane is None:
+            continue
+        if d.lane not in lanes:
+            findings.append(
+                f"`{d.needle}` is left to lane {d.lane}, which scripts/run-ci.sh does not "
+                "register"
+            )
+            continue
+        if d.lane not in wired:
+            findings.append(
+                f"`{d.needle}` is left to lane {d.lane}, which no hosted workflow runs"
+            )
+            continue
+        reached = lane_digest.function_closure(funcs, set(lanes[d.lane]))
+        code = "\n".join(lane_digest.executed(funcs[name]) for name in reached)
+        if d.runs not in code:
+            findings.append(
+                f"`{d.needle}` is left to lane {d.lane}, whose code does not run "
+                f"`{d.runs}`"
+            )
+    for d in COMMIT_MOVED:
+        if any(d.needle in text for text in commit_code):
+            findings.append(
+                f"`{d.needle}` still runs in {COMMIT_HOOK_REL}, which it left: {d.why}"
+            )
+    return findings
+
+
+def hosted_count() -> int:
+    """How many deferred or moved checks name the hosted lane that runs them."""
+    return sum(1 for d in DEFERRED + COMMIT_MOVED if d.lane is not None)
+
+
 def report() -> None:
     print("hook-default-region: checks an ORDINARY push (no WZ_PREPUSH_EXTENDED) must run")
     for r in REQUIRED:
@@ -347,13 +457,22 @@ def check(root: Path) -> int:
         return 1
     report()
     findings = grade(src)
+    try:
+        runci = (root / "scripts/run-ci.sh").read_text()
+        workflows = [(root / p).read_text() for p in HOSTED_WORKFLOWS]
+        commit_hook = (root / COMMIT_HOOK_REL).read_text()
+    except OSError as exc:
+        findings.append(f"cannot read what hosted CI runs: {exc}")
+    else:
+        findings += hosted_findings(runci, workflows, commit_hook)
     for f in findings:
         print(f"hook-default-region: FAIL -- {f}", file=sys.stderr)
     if findings:
         return 1
     print(
         f"hook-default-region: OK -- {len(REQUIRED)} check(s) sit above the policy "
-        f"boundary of {HOOK_REL}, {len(DEFERRED)} deferral(s) are still deferred"
+        f"boundary of {HOOK_REL}, {len(DEFERRED)} deferral(s) are still deferred, "
+        f"{hosted_count()} check(s) left to hosted lanes run there"
     )
     return 0
 
@@ -382,11 +501,85 @@ def _every_required() -> list[str]:
         elif r.needles[0].endswith(".py") and len(r.needles) == 2:
             cmds.append(f"python3 {r.needles[0]} --range x {r.needles[1]}")
         elif "/" not in r.needles[0]:
-            # a sourced shell function, called the way the hook calls it
-            cmds.append(f"if ! {r.needles[0]} 'pre-push' \"$range\"; then")
+            # a sourced shell function, called with the hook's arguments; no `; then`,
+            # so the echo row's message holding it chains nothing
+            cmds.append(f"{r.needles[0]} 'pre-push' \"$range\"")
         else:
             cmds.append(f"python3 {r.needles[0]}")
     return cmds
+
+
+def _hosted_fixture(
+    skip_register: str = "", skip_wired: str = "", skip_token: str = "", via_helper: bool = False
+) -> tuple[str, list[str]]:
+    """A dispatch script and a workflow that hold every lane-bearing row, less what is skipped."""
+    by_lane: dict[str, list[str]] = {}
+    for d in DEFERRED + COMMIT_MOVED:
+        if d.lane is not None:
+            by_lane.setdefault(d.lane, []).append(d.runs)
+    funcs: list[str] = []
+    dispatch: list[str] = []
+    wired: list[str] = []
+    for lane, tokens in sorted(by_lane.items()):
+        body = "echo " + " ".join(t for t in tokens if t != skip_token)
+        if via_helper:
+            funcs.append(f"fx_{lane}() {{\n    fx_{lane}_helper\n}}")
+            funcs.append(f"fx_{lane}_helper() {{\n    {body}\n}}")
+        else:
+            funcs.append(f"fx_{lane}() {{\n    {body}\n}}")
+        if lane != skip_register:
+            dispatch.append(f"run_layer {lane} fx_{lane} || overall=1")
+        if lane != skip_wired:
+            wired.append(f"      - run: bash scripts/run-ci.sh --layer {lane}")
+    return "\n".join(funcs + dispatch) + "\n", ["\n".join(wired) + "\n"]
+
+
+def _hosted_rows() -> list[tuple[str, tuple[str, list[str]], str, int, str]]:
+    """The hosted arm's selftest rows: label, fixture, pre-commit text, rc, a finding's words."""
+    return [
+        (
+            "every deferred or moved check on a registered, wired lane that runs it",
+            _hosted_fixture(),
+            "",
+            0,
+            "",
+        ),
+        (
+            "a lane that reaches the check through a function it calls",
+            _hosted_fixture(via_helper=True),
+            "",
+            0,
+            "",
+        ),
+        (
+            "a lane run-ci.sh does not register",
+            _hosted_fixture(skip_register="U"),
+            "",
+            1,
+            "does not register",
+        ),
+        (
+            "a lane no hosted workflow runs",
+            _hosted_fixture(skip_wired="A4"),
+            "",
+            1,
+            "no hosted workflow runs",
+        ),
+        (
+            "a lane whose code does not run the check",
+            _hosted_fixture(skip_token="doclink_dependents"),
+            "",
+            1,
+            "does not run `doclink_dependents`",
+        ),
+        (
+            "a check moved off pre-commit that still runs there",
+            _hosted_fixture(),
+            "bash scripts/run-ci.sh --layer L\n",
+            1,
+            "still runs in",
+        ),
+    ]
 
 
 def selftest() -> int:
@@ -437,24 +630,21 @@ def selftest() -> int:
             "without `--count-only`",
         ),
         (
-            "the selection-only spelling no longer stands in for the cached verdict",
+            "the count gate in its build-free spelling is deferred all the same",
             _fixture_hook(
                 [
-                    *[c for c in every if "--cached-only" not in c],
-                    "python3 scripts/lib/guarded_count_gate.py --range a..b --count-only",
+                    *every,
+                    "python3 scripts/lib/guarded_count_gate.py --range a..b --cached-only",
                 ],
                 [],
             ),
             1,
-            "not in the hook at all",
+            "records it as deferred",
         ),
         (
-            "the cached verdict spelled without the build-free flag but with --range only",
+            "the count gate spelled without a build-free flag but with --range only",
             _fixture_hook(
-                [
-                    *[c for c in every if "--cached-only" not in c],
-                    "python3 scripts/lib/guarded_count_gate.py --range a..b",
-                ],
+                [*every, "python3 scripts/lib/guarded_count_gate.py --range a..b"],
                 [],
             ),
             1,
@@ -496,12 +686,11 @@ def selftest() -> int:
             "without `--count-only` or `--cached-only`",
         ),
         (
-            "the cached verdict with its exit status discarded, the old report shape",
+            "a judging row with its exit status discarded, the old report shape",
             _fixture_hook(
                 [
-                    *[c for c in every if "--cached-only" not in c],
-                    "python3 scripts/lib/guarded_count_gate.py --range a..b "
-                    "--cached-only || true",
+                    *[c for c in every if "wz_home_path_range" not in c],
+                    "if ! wz_home_path_range 'pre-push' \"$range\" || true; then",
                 ],
                 [],
             ),
@@ -517,6 +706,14 @@ def selftest() -> int:
     ]
     for label, text, want_rc, want_msg in rows:
         got = grade(text)
+        rc = 1 if got else 0
+        if rc != want_rc:
+            failures.append(f"{label}: expected rc={want_rc}, got {rc}: {got}")
+        elif want_msg and not any(want_msg in g for g in got):
+            failures.append(f"{label}: no finding says {want_msg!r}: {got}")
+
+    for label, (runci, workflows), commit_hook, want_rc, want_msg in _hosted_rows():
+        got = hosted_findings(runci, workflows, commit_hook)
         rc = 1 if got else 0
         if rc != want_rc:
             failures.append(f"{label}: expected rc={want_rc}, got {rc}: {got}")
@@ -539,10 +736,12 @@ def selftest() -> int:
         "(also with a command wrapped by a backslash); a row only below the "
         "boundary, absent, or only in a comment is red and the first is named "
         "as the extended-only shape; no boundary and two boundaries are red; "
-        "the count gate without --count-only/--cached-only, the cached verdict "
-        "with its exit status discarded, the selection-only spelling standing in "
-        "for the verdict, and a deferred check in the ordinary region are red; "
-        "an echo naming a command neither satisfies nor trips a row"
+        "the count gate without --count-only/--cached-only, a judging row with "
+        "its exit status discarded, and a deferred check in the ordinary region, "
+        "the count gate's build-free spelling among them, are red; "
+        "an echo naming a command neither satisfies nor trips a row; a check "
+        "left to a hosted lane that is unregistered, unwired or does not run it, "
+        "or still run by the pre-commit hook it left, is red"
     )
     return 0
 

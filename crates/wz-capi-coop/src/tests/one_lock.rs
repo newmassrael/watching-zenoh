@@ -31,7 +31,7 @@ fn until_seen(what: &str, done: impl Fn() -> bool) {
 /// A Push the router sends while the test's thread holds the session's lock is not read: the read
 /// task's step of the link waits for the session, and takes the Push once the lock is let go.
 /// The CONTROL is the same Push reaching the subscriber after. Turned red by a step of the link
-/// in this form that reads its input without the session's lock (`CoopEngine::walk_pump`).
+/// in this form that reads its input without the session's lock (`CoopEngine::walk`).
 #[test]
 fn a_links_step_in_the_one_lock_form_waits_for_the_session() {
     let router = Router::start(CatchAll::None);

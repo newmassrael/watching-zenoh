@@ -19,8 +19,11 @@ Today `bx --checks ci` runs every lane of `scripts/run-ci.sh` as a fleet unit
 git config core.hooksPath .githooks
 ```
 
-- **pre-commit** -- four checks; ~0.35s for a ledger-only commit, plus
-  rustfmt when a `.rs` is staged. (1) a staged
+- **pre-commit** -- seven checks; ~0.35s for a ledger-only commit, plus
+  rustfmt when a `.rs` is staged. Checks 5, 6 and 8 refuse an identity or a
+  home path the commit would publish and a staged shell script that does not
+  parse; the lock freshness and ABI register checks left the hook on 2026-12-05
+  for hosted Layers L and C0 (owner: local verification within minutes). (1) a staged
   `crates/**/Cargo.toml` without its `crates/Cargo.lock` (R52.1);
   (2) rustfmt on the staged bytes of every `.rs` that
   `scripts/lib/rust-fmt-scope.sh` holds (any Cargo workspace's) (R311au);
@@ -41,7 +44,11 @@ git config core.hooksPath .githooks
 - **commit-msg** -- enforces `COMMIT_FORMAT.md` (subject and body
   <=72 bytes per line, no multi-line bullet wraps, no
   Co-Authored-By / "Generated with Claude Code" / emoji).
-- **pre-push** -- fast publication and SSOT checks by default. The owner's
+- **pre-push** -- by default only the publication gates (0q, 0, 0b, 0b2, 0c),
+  main's one writer (0p), the schema pin (1), no pending ABI record on main (1b)
+  and the SSOT (2) (owner, 2026-12-05: local verification and a landing each
+  within five minutes, every other check on hosted CI on each push to main; the
+  former default gates 2b, 2c, 2f, 2c2 and 2c3 run only in the extended sweep). The owner's
   2026-09-23 instruction supersedes the accumulated local-sweep requirements:
   **slow checks belong in hosted CI**, even when they only parse source files.
   One push spent over 16 minutes in static checks; the previous full hook took
@@ -67,12 +74,13 @@ git config core.hooksPath .githooks
   2 usage or a dirty tree, 3 not submitted, cancelled or not known, 4 landed but the move
   onto `origin/main` conflicted.
 
-  **Verification lanes run after the landing, not before it** (2026-11-26).
-  `land.sh` runs no lane: admission is the integrator's judgment. The lanes a
-  change moved run once, in the fleet, through `bash scripts/verify-once.sh`
-  (planner and store `scripts/lib/gate_ledger.py`): by the author when they
-  want a verdict before landing, and on `main` after a landing as the
-  post-merge run (`--base <main before it>`). It reads the lane set, each
+  **Verification lanes run after the landing, not before it** (2026-11-26,
+  2026-12-05). Neither `land.sh` nor the queue runs a lane: admission is the
+  integrator's judgment by the hook. Hosted CI runs every lane on each push to
+  main, and a red there is paid as a round of its own. `bash
+  scripts/verify-once.sh` (planner and store `scripts/lib/gate_ledger.py`)
+  re-runs lanes on demand, in the fleet, by digest: a red's repair, or a
+  verdict an author wants first; it is not a landing step. It reads the lane set, each
   lane's class and its digest D(L, t) from `scripts/lib/lane_digest.py`, which
   hashes the definitions of `run-ci.sh` the lane runs (its function, what that
   calls, the code outside functions), its environment and every tracked file it

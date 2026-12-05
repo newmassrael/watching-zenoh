@@ -467,7 +467,7 @@ mod listen {
     /// bound the connection is kept. Twin of
     /// `listen::a_connection_that_never_speaks_is_let_go_when_the_bound_passes`. Turned red by a
     /// going the read's look at the life does not carry out (`Effects::removes` in
-    /// `CoopEngine::drive_link`): the row stays taken and the client after it is closed unread.
+    /// `CoopEngine::look`): the row stays taken and the client after it is closed unread.
     #[test]
     fn a_connection_that_never_speaks_to_a_listener_of_one_thread_is_let_go_at_the_bound() {
         let (listener, endpoint) = listening(0xa1, |config| {
@@ -492,7 +492,7 @@ mod listen {
     /// A listener of one thread with room for one face takes a second client in the place of the
     /// first once it went, and hears it: the row the first face's going let go of is made anew for
     /// the next link. CONTROL: the first client is heard. Turned red by a going that keeps the
-    /// face's record (`Core::remove_face` in `CoopEngine::drive_link`), or a row whose place a
+    /// face's record (`Core::remove_face` in `CoopEngine::look`), or a row whose place a
     /// link taken after it finds still holding the last one's (`DirectFace::clear`).
     #[test]
     fn a_listener_of_one_thread_takes_a_client_in_the_place_of_one_that_went() {
@@ -882,7 +882,7 @@ mod group {
     /// period later, its new session built in the place of the read slot its first join was
     /// given: the members learn each other again and a put crosses the group joined again, and
     /// the member made one place for the group's session in all. Turned red by a join again that
-    /// gives the group's session a place of its own (`LinkRx::seat_group`). Twin of
+    /// gives the group's session a place of its own (`GroupFace::join`). Twin of
     /// `group::a_member_whose_group_link_is_lost_joins_the_group_again`.
     #[test]
     fn a_member_of_one_thread_whose_group_link_is_lost_joins_again_in_the_same_place() {

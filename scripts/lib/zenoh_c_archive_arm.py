@@ -316,6 +316,10 @@ CAPABILITY_FEATURES = frozenset({
     "local-queryable",
     "interest-answer",
     "interest-future",
+    # A Close(EXPIRED) sent to a peer whose lease expired before its link is let go, as zenoh-pico's
+    # lease task sends it: a behaviour of the session, no door and no type, so no footprint moves.
+    # Off in the default and in every arm, as zenoh's receive task sends nothing there.
+    "lease-expiry-close",
 })
 
 CAPI_C_MANIFEST = "crates/wz-capi-c/Cargo.toml"

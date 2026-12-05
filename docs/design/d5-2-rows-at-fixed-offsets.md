@@ -1,7 +1,8 @@
 # D5.2: the region form's rows at fixed offsets, reached through one image handle
 
-Status: design note for step D5.2 of `docs/design/d5-build-time-open.md` (lane PO/D5). Nothing here
-is implemented yet. The sizes are estimates; the lane's measurement decides.
+Status: design note for step D5.2 of `docs/design/d5-build-time-open.md` (lane PO/D5).
+Sections 1 to 7 were its design; section 8 is the design of its follow-up, D5.3. The sizes are
+estimates; the lane's measurement decides.
 
 ## 1. The invariant, as the code states it
 
@@ -120,7 +121,7 @@ called in the region form, and `StateRegion::DESCRIPTION`, `RegistryRegion::plac
 The lent policy (`Lent`, the spans form and `runtime-plan`) keeps `LentSeq`: there the rows'
 place is chosen at the open, so it is data. Its column could later hold a `u32` offset from the
 same handle instead of a pointer, which would make the two forms one column body; that is a
-follow-up, not part of D5.2.
+follow-up, not part of D5.2 (section 8, D5.3).
 
 ## 5. Expected bytes (estimates; the coordinator measures)
 
@@ -164,3 +165,101 @@ pointer (a test under Miri where the lane runs one).
   table set and its rows, at any point after the open.
 - A row pointer handed to a call that is derived from the table's `&mut` (the reason form 1
   lends the rows from the handle).
+
+## 8. D5.3: the lent policy's set columns are the region's
+
+Status: design, not implemented. The follow-up 4 names: a column of the lent policy holds a `u32`
+offset from its set's handle instead of a pointer, so the two policies whose sets lend their tables
+their rows (`Lent`, `Region`) keep one column body.
+
+### 8.1 What a column is then
+
+A set's column ([`Storage::VecColumn`], [`Storage::SlotColumns`]) is one generic type for both
+policies, over where its rows begin, `Storage::ColumnAt`:
+
+- `Region`: no bytes. The rows are the field of the set's rows the set lends (`lend_field`), the
+  room the build's `N`. As today.
+- `Lent`: `{ at: u32, room: u32 }`, the offset of the rows' span from the set's handle and the
+  rows the plan lent, at most `N`. Written once, by the open's walk; never moved.
+
+The list column is `{ at: ColumnAt, len: u32 }` (`RegionVec` today); the slot map's is
+`{ meta: ColumnAt, rows: ColumnAt, slots: u32 }` (`RegionSlots` today), its two spans the two lines
+a description holds for it now. The body reads a byte place from the handle and adds `at`, then
+hands `(first, len, room)` to the bodies every column shares (`take_row_at` and the rest), as the
+region's does now.
+
+`Lent::Lend<R>` becomes the handle of the arena the set's rows were lent from: its first byte
+(`Arena::base`, whole-arena provenance, as R (b) asks), all zero bytes a set lent nothing.
+`lend_field` on the lent policy hands the same handle on: a lent column's offset is its own, not
+a field of a rows type. The set holds it where the region's holds `SetRows` (`SessionTables::rows`,
+`DeclObserverPair::rows`), and the open's walk writes it: a third kind of line in `RegionLines`, the
+offset of a set's handle, beside the key lines (`join_keys`).
+
+A description's lines of set columns become column lines: the same `SeqPlace`, in their own list
+of `RegionLines`, whose writer stores `{ at, room }` where today's `write_seq` stores a
+`LentSeq`. The arena's bytes count both lists (`seq_bytes` over each). An offset past `u32` is a
+refused lend (`LendRefused`), never a truncation.
+
+### 8.2 Acceptance
+
+1. `<Lent as Storage>::VecColumn<T, N>` and `<Region as Storage>::VecColumn<T, N>` are one generic
+   type, and the same for `SlotColumns`; a test that names one for the other compiles only so.
+2. No set column of the lent policy holds a pointer: a list column is 12 B and a slot map's 20 B on
+   every target (today 16 B and 32 B on 64-bit, 12 B and 24 B on 32-bit); the region's stay 4 B.
+3. Every lent set behaves as today: each table holds its rows where its line's span lies, refuses a
+   value past its room, refuses every value where the set was lent nothing, and its set drops the
+   values its rows hold where they lie.
+4. The size matrix reads no build's text larger; the RAM change is the coordinator's measure. The
+   builds that keep lent sets today instantiate only the lent column; no current build instantiates
+   both, so the gain is the RAM of 2, the source deleted in 8.3 and one body for a build that keeps
+   both, not a text cut in today's builds.
+
+### 8.3 What is deleted
+
+- `Lent`'s arms `SlotColumns = OwnSlots<T, N, Lent>` and `VecColumn = BoundedVec<T, N, Lent>`,
+  and its no-op `lend_field`.
+- The lent branch of `OwnSlots::grow` (`lent_rows`, `as_lent`, `grow_lent_slot` there), where no
+  other policy reaches it; the slot chains' head keeps `grow_lent_slot` while it is a `LentSeq`.
+- `RegionVec`, `RegionSlots` and `RegionLent` as region-only types: they become the one column
+  and its lend guard, generic over `ColumnAt`.
+- The early return `!P::ROWS_LENT_BY_SET` no longer skips the lent policy in the sets' drops
+  (`SessionTables`, `DeclObserverPair`): `ROWS_LENT_BY_SET` is true for `Lent`.
+- `write_seq` and `seq_rows` no longer see a set column: they keep the plain sequence lines.
+
+Kept, with the reason: `LentSeq` stays `Lent::Seq`, for the sequences no set lends: those made one
+by one (`Arena::lend`, `TableLender::table`), a registry's own table (`ReplyRegistry::pending`,
+`FinalHolds::holds`, the liveliness gets' two tables), the runtime's port and group rows and the
+slot chains' head. None has an owner that hands it a base for each operation; making each a set's
+column is work per owner, not part of D5.3.
+
+### 8.4 Tests that go red if it regresses
+
+- `a_lent_and_a_region_column_are_one_type`: names each policy's column as the one generic type;
+  it stops compiling if either policy gets a column of its own again (acceptance 1).
+- `a_lent_column_holds_offsets_not_a_pointer`: the sizes of acceptance 2; red if a pointer returns.
+- `a_lent_sets_rows_lie_at_its_handle_and_each_columns_offset`: a set lent by its description from
+  an arena; each column's first row is the arena's first byte plus its `at`, inside the span its
+  line was lent; it takes its room of values and refuses the next.
+- `a_lent_set_lent_no_rows_refuses_every_value`: a set of zero bytes holds no handle; every insert
+  is refused and no room is reported.
+- `a_lent_set_drops_the_values_its_rows_hold`: values that count their drops; red if the set's drop
+  skips the lent policy.
+- `an_offset_past_32_bits_is_refused`: the offset of a span past `u32::MAX` from the base is a
+  refusal, read on addresses alone (no 4 GiB arena).
+- Unchanged, and kept green: `a_lent_pair_refuses_an_observer_past_its_rows`,
+  `a_description_lent_at_its_bounds_holds_each_tables_rows`,
+  `a_plan_lends_each_line_the_rows_its_count_states`,
+  `requesters_describe_each_registrys_table_inside_them`,
+  `a_set_names_one_key_handle_its_tables_share` and the `LaidOut` doctests (a region still has no
+  description).
+
+### 8.5 Steps, each landable alone
+
+1. D5.3a: the region's columns become the generic column over `ColumnAt`, `Region` the only one
+   to instantiate it (`Fixed`). No behaviour change.
+2. D5.3b: column lines and handle lines in `RegionLines`, their writer and their count of bytes;
+   nothing uses them yet but their tests.
+3. D5.3c: `Lent`'s list column (`VecColumn`) and handle: `DeclObserverPair` and `HeldReplies`
+   of the lent policy, the drops, their descriptions' lines.
+4. D5.3d: `Lent`'s slot map columns (`SlotColumns`): `SessionTables<F, Lent>`'s slot maps.
+5. D5.3e: delete what 8.3 names, `LaidOut`'s contract restated for the column lines.

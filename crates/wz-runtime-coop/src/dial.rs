@@ -27,9 +27,10 @@ use core::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 
 use crate::link_cells::CountKind;
 use crate::locator_text::{dial_reader, DialReader, DialTarget, NamedHost, NamedLink};
-use crate::session_drive::{LinkOpenError, LinkProto, Locator, SessionLinks};
+use crate::session_drive::{LinkProto, Locator, SessionLinks};
 use crate::stream_link::DialPeer;
-use crate::transport::Refusal;
+use wz_session_core::transport_refusal::LinkOpenError;
+use wz_session_core::transport_refusal::Refusal;
 
 /// How many of the addresses a host name resolves to a dial of it tries, one at a time, in the
 /// order the resolver answered them (RFC 6724's, as `getaddrinfo` sorts them). Fixed, so a face
@@ -285,9 +286,10 @@ mod tests {
     use core::net::SocketAddr;
 
     use super::{dial_step, DialAsk, DialCursor, LinkPlan, HOST_ADDRESSES};
-    use crate::locator_text::DialRefused;
-    use crate::session_drive::{LinkOpenError, LinkProto, Locator};
-    use crate::transport::Refusal;
+    use crate::session_drive::{LinkProto, Locator};
+    use wz_session_core::transport_refusal::DialRefused;
+    use wz_session_core::transport_refusal::LinkOpenError;
+    use wz_session_core::transport_refusal::Refusal;
 
     const HOST: &str = "tcp/router.example:7447";
 

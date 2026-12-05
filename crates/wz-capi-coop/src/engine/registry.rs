@@ -710,6 +710,7 @@ pub(super) unsafe fn make_place<Rec>(
         let wz_session_core::face_table::FacePlace {
             row: _,
             told: _,
+            up: _,
             record: _,
         } = place;
     };
@@ -722,6 +723,7 @@ pub(super) unsafe fn make_place<Rec>(
         FaceRow::write_face(RowHold::row_at(row), id, times, role, endpoints);
         super::link_sets::set_face_link(&mut *RowHold::row_at(row), link);
         core::ptr::addr_of_mut!((*at).told).write(Told::default());
+        core::ptr::addr_of_mut!((*at).up).write(wz_session_core::face_table::FaceUp::default());
         make_record(&mut *core::ptr::addr_of_mut!((*at).record).cast::<MaybeUninit<Rec>>());
     }
 }
@@ -1846,9 +1848,10 @@ impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
         // The aliases are read and the tokens written in one lend of the peer's tables.
         let wz_session_core::peer_tables::PeerTablesMut {
             subscribers,
-            mut tokens,
+            remote,
             ..
         } = face.peer.views_mut();
+        let mut tokens = remote.into_tokens();
         let spaces = subscribers
             .into_shared()
             .mapping_spaces_over(own)
@@ -3038,7 +3041,7 @@ mod tests {
         let declare = build_declare_subscriber(sub, 0, Some(key)).expect("a declaration");
         let views = peer.views_mut();
         app.remote_subscribers.dispatch_declare(
-            views.remote_subscribers,
+            views.remote.into_subscribers(),
             &declare.body,
             views.subscribers.shared().mapping_spaces(),
         );
@@ -3329,12 +3332,18 @@ mod tests {
             for token in tokens {
                 let key = std::format!("demo/{id}/{token}");
                 let declare = build_declare_token(token, 0, Some(&key)).expect("a declaration");
-                let (_, subscribers) = held.state.app.tables.liveliness_mut();
-                peer.tokens_mut().dispatch_declare_historical(
-                    subscribers,
+                let (_, mut subscribers) = held.state.app.tables.liveliness_mut();
+                let wz_session_core::peer_tables::PeerTablesMut {
+                    subscribers: aliases,
+                    remote,
+                    ..
+                } = peer.views_mut();
+                let mut tokens = remote.into_tokens();
+                tokens.dispatch_declare_historical(
+                    &mut subscribers,
                     delivery,
                     &declare.body,
-                    peer.subscribers().mapping_spaces(),
+                    aliases.into_shared().mapping_spaces(),
                     false,
                 );
             }

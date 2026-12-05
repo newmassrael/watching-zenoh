@@ -1,0 +1,691 @@
+# The numbers of the pico C ABI: each revision with its major and what it changed, and the id
+# of each capability. Written by the landing of each change (scripts/lib/abi_register.py),
+# never by hand; every file that states a number is generated from it
+# (docs/design/abi-revision-at-landing.md).
+family = "capi-pico"
+released_majors = []
+
+[[revision]]
+revision = 1
+major = 1
+summary = '''
+The first revision: the library had no revision before, so there was no earlier number to be
+compatible with.
+'''
+
+[[revision]]
+revision = 2
+major = 1
+summary = '''
+It moved to 2 when the meaning of a wz-only behaviour changed: with a registered clock
+(`zext_clock_source_register`), `z_timestamp_new` gives a program the clock's time whatever
+the clock's standing, and the `clock-quality-stamping` policy holds back only the data the node
+stamps; at 1 a `trusted-only` build gave a program no time until the clock was reported trusted.
+Also at 2, every time one session gives strictly increases, whichever clock it is read from and
+whether a program asks for it (`z_timestamp_new`) or the session's advanced publisher stamps a
+sample with it: one last time given per session, which the session's node clock learns. So a
+stamp made after a registered clock ahead of the system clock is removed goes on from the last
+one given, and a sample is never stamped at or before a time a program was given; at 1 the
+first was the system clock's reading and the two were not ordered against each other. And at 2
+an advanced put or delete that cannot be given a time is refused with
+`Z_ERR_TIMESTAMP_GENERATION_FAILED` and sends nothing, as pico refuses the put whose
+`z_timestamp_new` failed: a session with no time left, and a `trusted-only` build whose clock
+is not yet reported synchronised; at 1 the second sent the sample stamped with the system clock.
+'''
+
+[[revision]]
+revision = 3
+major = 1
+summary = '''
+It moved to 3 when a process pool's slot became its object's own size: the report of a size
+class (`zext_object_pool_class_t`) grew a `bytes` field, the bytes its slots take, and its
+`slot_bytes` became the class's largest slot rather than the size of each of its slots, so a
+program built against 2 hands the door a report too small and reads the slots' bytes wrongly.
+'''
+
+[[revision]]
+revision = 4
+major = 1
+summary = '''
+It moved to 4 when a querier and a declared key expression took a slot of a pool of their own:
+the counts a program states (`zext_object_pool_counts_t`) grew `queriers` and `keyexprs`
+after `payload_bytes`, so a program built against 3 hands the door counts too small.
+'''
+
+[[revision]]
+revision = 5
+major = 1
+summary = '''
+It moved to 5 when the structs a door reads from or writes into the program's memory took their
+own size (`crate::sized`): `struct_size` is now the first field of
+`zext_object_pool_counts_t`, `zext_object_pool_class_t`, `zext_session_memory_t`,
+`zext_session_memory_row_t`, `zext_replay_publisher_counts_t`,
+`zext_replay_subscriber_counts_t`, `zext_e2e_verdict_t` (and so of the verdict a
+`zext_replay_sample_t` carries), `zext_instance_key_t`, `zext_message_entry_t`,
+`zext_event_t` and `zext_segment_result_t`, so a program built against 4 hands structs whose
+first field the library reads as their size. The reading a program's resource source writes
+(`zext_resource_reading_t`) took one too, which the library sets before it calls the source.
+From 5 on a field is added at the end, read or written only in a struct whose `struct_size`
+holds it, so adding one does not move the revision.
+'''
+
+[[revision]]
+revision = 6
+major = 1
+summary = '''
+It moved to 6 when the bytes of payload became three pools of fixed blocks: the counts a
+program states (`zext_object_pool_counts_t`) gave `payload_bytes` up, refusing one not zero
+with `Z_EINVAL`, and took `small_payload_blocks`, `medium_payload_blocks` and
+`large_payload_blocks` at the end; and the report of a size class counts the payload blocks of
+its size among its slots. So a program built against 5 that states payload bytes has its
+counts refused.
+'''
+
+[[revision]]
+revision = 7
+major = 1
+summary = '''
+It moved to 7 when the last structs without a `size_t` size first took one: the report of a
+step (`zext_session_step_report_t`), which had none, and the two structs a callback is handed
+whose size was a 32-bit word among their fields (`zext_declaration_event_t`,
+`zext_stream_loss_t`).
+So a program built against 6 hands a report whose first field the library reads as its size,
+and reads an event or a loss at offsets they no longer have.
+'''
+
+[[revision]]
+revision = 8
+major = 1
+summary = '''
+It moved to 8 when `zext.h` named `ZEXT_ERR_NO_OWNED_ADDRESS`, the refusal of an open whose
+derived zid needs an own address the config does not name: an addition, so a program built
+against 7 keeps working and one built against 8 may test for the new code.
+'''
+
+[[revision]]
+revision = 9
+major = 1
+summary = '''
+It moved to 9 with the Windows release library's doors and the admin space's arm. `zext.h`
+named `ZEXT_ERR_KEY_OUTSIDE_SET` and `ZEXT_ERR_KEY_ROLE_UNDECLARED`, the refusals of a key a
+closed key set does not hold and of a key whose role was not declared, and declared the doors
+of options for gets and declaration watches, publication options and publisher settings, link
+sets and their reads, put retry, channels in program memory, link facts and peers, history
+storage, session regions and tasks: each an addition behind its own capability, so a program
+built against 8 keeps working and one built against 9 may call what its build carries. And the
+stamp's layout took a fifth value, `admin_space`: zenoh-pico's admin space grows the open
+options a program allocates (`z_open_options_t` gains `auto_start_admin_space`), so a library
+with it and one without are two arms of the header, and a tool that reads the stamp tells them
+apart. No arm changed: the arm the C ABI froze on 2026-12-02 (`host-peer-ext`) keeps the admin
+space off, and the arm with it is a profile of its own (`host-peer-ext-admin`).
+'''
+
+[[revision]]
+revision = 10
+major = 1
+summary = '''
+It moved to 10 when `zext.h` became an umbrella over the `zext/` headers and
+`zext/errors.h` named, as `ZEXT_ERR_*`, the eleven zenoh-pico codes a door returns that
+`zext.h` had documented only by their zenoh-pico spelling: each an alias of the same value,
+an addition, so a program built against 9 keeps working and one built against 10 may spell a
+door's refusals by the extension's own names.
+'''
+
+[[revision]]
+revision = 11
+major = 1
+summary = '''
+It moved to 11 when a pico session's outbound key gate became its policy's
+(`outbound-key-canon`, off by default as zenoh-pico): `zext_session_facts_t` appends
+`outbound_key_canon` after its members, so the extension's replay doors judge a key by the
+session's gate, and `ZEXT_INTERFACE_MINOR` moves to 5. The core writes the session facts as far
+as the caller's `struct_size` holds them, so a program built against 10 keeps working and reads
+no gate, which is off.
+'''
+
+[[revision]]
+revision = 12
+major = 1
+summary = '''
+It moved to 12 with the extension's final form, the one re-baseline before the first release
+(the owner's ruling R0, 2026-12-03; `docs/design/zext-conventions.md`). Every door, handle and
+struct of the `zext/` headers follows the conventions: functions alone under a capability's
+guard, a sized struct opened by `size_t struct_size` with no hidden padding, flags as `bool`,
+typed constants per family, `get_`/`set_` names, a closure for every callback with its
+context last, one options struct per write and get in place of the `_with_retry` and
+`_on_links` doors, a pointer type for every door and the four generic macros for every
+handle. These are breaks, not additions: no release was recorded before them, so the frozen
+baselines were rewritten once (`--rebase-before-first-release`), and a program built against
+11 is rebuilt against 12. The extension interface's minor is 6 (the time base at 5, the
+session facts' outbound key gate at 6).
+'''
+
+[[revision]]
+revision = 13
+major = 1
+summary = '''
+It moved to 13 when the doors of `zext_testing.h` went behind their own capability
+(`testing-doors`, off by default and refused in a release profile): the stamp names
+`ZEXT_FEATURE_TESTING_DOORS` and `zext/version.h` names `ZEXT_CAP_TESTING_DOORS` (104), both
+additions, so a program built against 12 keeps working and one built against 13 may ask
+whether the library carries the test doors. No release arm carries them.
+'''
+
+[[revision]]
+revision = 14
+major = 1
+summary = '''
+It moved to 14 with the transfer doors (`zext/transfer.h`): one message cut into protected
+segments and joined again whole, behind `transfer-sender` (`ZEXT_CAP_TRANSFER_SENDER`, 105)
+and `transfer-receiver` (`ZEXT_CAP_TRANSFER_RECEIVER`, 106), both off by default. Every door,
+handle and constant is an addition, so a program built against 13 keeps working.
+'''
+
+[[revision]]
+revision = 15
+major = 1
+summary = '''
+It moved to 15 when reads of one session from several threads at once took a capability of
+their own (`concurrent-reads`: a read beside the read task waits for the reader's seat and
+leads the next read): the stamp names `ZEXT_FEATURE_CONCURRENT_READS` and `zext/version.h`
+names `ZEXT_CAP_CONCURRENT_READS` (107), both additions, so a program built against 14 keeps
+working and one built against 15 may ask whether its library reads a session from several
+threads at once. No release arm carries it: a release session has one reader, as zenoh-pico's
+has.
+'''
+
+[[revision]]
+revision = 16
+major = 1
+summary = '''
+It moved to 16 when the capability macros a library's `zenoh-pico/config.h` states and the
+`zext/` headers test took the namespace of the C API they guard: `ZEXT_FEATURE_<ID>` in place
+of the core's own prefix, one name with no alias. A shipped header is the consumer's, and a
+feature macro of another prefix than the API's was the one name of the core a program had to
+spell. The old names are gone, which is a break: a program whose `#if` tests one sees every
+door it guards as absent, so it is rebuilt against the new names. No library of major 1 has
+been released (`WZ_CAPI_PICO_RELEASED_MAJORS`), so the major stays.
+'''
+
+[[revision]]
+revision = 17
+major = 1
+summary = '''
+It moved to 17 when what a session puts on the wire as its peer's lease expires took a
+capability of its own (`lease-expiry-close`: a Close carrying EXPIRED before the link is let
+go, as zenoh-pico's lease task sends): the stamp names `ZEXT_FEATURE_LEASE_EXPIRY_CLOSE` and
+`zext/version.h` names `ZEXT_CAP_LEASE_EXPIRY_CLOSE` (108), both additions, so a program built
+against 16 keeps working and one built against 17 may ask whether its library tells the peer.
+Every pico arm carries it by default, so a library built as before behaves as before; a build
+without it ends an expired link with nothing on the wire, as zenoh does.
+'''
+
+[[revision]]
+revision = 18
+major = 1
+summary = '''
+It moved to 18 when two capabilities every build came to have were retired: `tx-probe` (79),
+a blocking send that probes its links and waits for room with nothing of the session held, and
+`tx-stream-owed` (83), a stream link that keeps what its stream did not take. Neither is a
+switch any more: their `ZEXT_CAP_*` constants and `ZEXT_FEATURE_*` macros are gone, their ids
+are never given again (`zext/version.h` lists them retired), and `zext_capability_present`
+answers false for them. A program whose `#if` tests either sees it absent and is rebuilt; no
+library of major 1 has been released, so the major stays.
+'''
+
+[[revision]]
+revision = 19
+major = 1
+summary = '''
+It moved to 19 when a link's rejoining of its fragments took a capability of its own
+(`reassembly-router`: the session's pool of chain buffers shared by its faces, a quota of
+chains a face and a deadline a chain; off, a link rejoins in one buffer for each reliability, as
+zenoh-pico does): the stamp names `ZEXT_FEATURE_REASSEMBLY_ROUTER` and `zext/version.h` names
+`ZEXT_CAP_REASSEMBLY_ROUTER` (109), both additions, so a program built against 18 keeps working
+and one built against 19 may ask whether its library rejoins in the Router. No release arm
+carries it: a release library rejoins as zenoh-pico does.
+'''
+
+[[capability]]
+id = 1
+name = "link-udp"
+
+[[capability]]
+id = 2
+name = "scout"
+
+[[capability]]
+id = 3
+name = "peer"
+
+[[capability]]
+id = 4
+name = "multicast-transport"
+
+[[capability]]
+id = 5
+name = "multicast-declarations"
+
+[[capability]]
+id = 6
+name = "raweth-transport"
+
+[[capability]]
+id = 7
+name = "query"
+
+[[capability]]
+id = 8
+name = "queryable"
+
+[[capability]]
+id = 9
+name = "liveliness"
+
+[[capability]]
+id = 10
+name = "liveliness-get"
+
+[[capability]]
+id = 11
+name = "advanced"
+
+[[capability]]
+id = 12
+name = "advanced-source-retention"
+
+[[capability]]
+id = 13
+name = "advanced-node-clock"
+
+[[capability]]
+id = 14
+name = "advanced-time-grammar"
+
+[[capability]]
+id = 15
+name = "advanced-miss-self-retract"
+
+[[capability]]
+id = 16
+name = "scout-group-socket"
+
+[[capability]]
+id = 17
+name = "scout-rx-verdicts"
+
+[[capability]]
+id = 18
+name = "clock-source"
+
+[[capability]]
+id = 19
+name = "event-ring"
+
+[[capability]]
+id = 20
+name = "supervision"
+
+[[capability]]
+id = 21
+name = "resource-snapshot"
+
+[[capability]]
+id = 22
+name = "session-memory"
+
+[[capability]]
+id = 23
+name = "declarations-synced-event"
+
+[[capability]]
+id = 24
+name = "remote-declaration-watch"
+
+[[capability]]
+id = 25
+name = "gossip"
+
+[[capability]]
+id = 26
+name = "unstable-api"
+
+[[capability]]
+id = 27
+name = "connectivity"
+
+[[capability]]
+id = 28
+name = "link-event-cause"
+
+[[capability]]
+id = 29
+name = "link-facts"
+
+[[capability]]
+id = 30
+name = "admin-space"
+
+[[capability]]
+id = 31
+name = "local-subscriber"
+
+[[capability]]
+id = 32
+name = "local-queryable"
+
+[[capability]]
+id = 33
+name = "multi-thread"
+
+[[capability]]
+id = 34
+name = "session-step"
+
+[[capability]]
+id = 35
+name = "config-drive"
+
+[[capability]]
+id = 36
+name = "redeclare"
+
+[[capability]]
+id = 37
+name = "transmit-hold"
+
+[[capability]]
+id = 38
+name = "open-declared"
+
+[[capability]]
+id = 39
+name = "link-peer"
+
+[[capability]]
+id = 40
+name = "get-to-peer"
+
+[[capability]]
+id = 41
+name = "get-options"
+
+[[capability]]
+id = 42
+name = "callbacks-refused"
+
+[[capability]]
+id = 43
+name = "locality-check"
+
+[[capability]]
+id = 44
+name = "encoding-parts"
+
+[[capability]]
+id = 45
+name = "publication-options"
+
+[[capability]]
+id = 46
+name = "publisher-settings"
+
+[[capability]]
+id = 47
+name = "link-tls"
+
+[[capability]]
+id = 48
+name = "tls-mbedtls"
+
+[[capability]]
+id = 49
+name = "e2e-sender"
+
+[[capability]]
+id = 50
+name = "e2e-receiver"
+
+[[capability]]
+id = 51
+name = "e2e-sender-demux"
+
+[[capability]]
+id = 52
+name = "instance-key"
+
+[[capability]]
+id = 53
+name = "segment-sender"
+
+[[capability]]
+id = 54
+name = "e2e-supervision"
+
+[[capability]]
+id = 55
+name = "replay-cache"
+
+[[capability]]
+id = 56
+name = "message-catalog"
+
+[[capability]]
+id = 57
+name = "message-payload"
+
+[[capability]]
+id = 58
+name = "proto-text"
+
+[[capability]]
+id = 59
+name = "app-transport"
+
+[[capability]]
+id = 60
+name = "time-base"
+
+[[capability]]
+id = 61
+name = "object-pool"
+
+[[capability]]
+id = 62
+name = "object-pool-region"
+
+[[capability]]
+id = 63
+name = "placed-channels"
+
+[[capability]]
+id = 64
+name = "shared-key-ids"
+
+[[capability]]
+id = 65
+name = "link-settings"
+
+[[capability]]
+id = 66
+name = "switch-doors"
+
+[[capability]]
+id = 67
+name = "publish-retry"
+
+[[capability]]
+id = 68
+name = "keyexpr-on-links"
+
+[[capability]]
+id = 69
+name = "matching-links"
+
+[[capability]]
+id = 70
+name = "link-set-reads"
+
+[[capability]]
+id = 71
+name = "entity-link-table"
+
+[[capability]]
+id = 72
+name = "token-state"
+
+[[capability]]
+id = 73
+name = "key-set-closed"
+
+[[capability]]
+id = 74
+name = "config-policy"
+
+[[capability]]
+id = 75
+name = "conformance-digest"
+
+[[capability]]
+id = 76
+name = "capability-query"
+
+[[capability]]
+id = 77
+name = "config-document"
+
+[[capability]]
+id = 78
+name = "device-requires"
+
+[[capability]]
+id = 79
+name = "tx-probe"
+retired = 18
+
+[[capability]]
+id = 80
+name = "tx-expiry-run"
+
+[[capability]]
+id = 81
+name = "tx-fragment-credit"
+
+[[capability]]
+id = 82
+name = "tx-held-wait"
+
+[[capability]]
+id = 83
+name = "tx-stream-owed"
+retired = 18
+
+[[capability]]
+id = 84
+name = "dial-in-flight"
+
+[[capability]]
+id = 85
+name = "dial-address-reader"
+
+[[capability]]
+id = 86
+name = "config-limits"
+
+[[capability]]
+id = 87
+name = "interest-future"
+
+[[capability]]
+id = 88
+name = "interest-answer"
+
+[[capability]]
+id = 89
+name = "multicast-locator-keys"
+
+[[capability]]
+id = 90
+name = "query-replies-with-final"
+
+[[capability]]
+id = 91
+name = "multicast-send-hold"
+
+[[capability]]
+id = 92
+name = "udp-listen"
+
+[[capability]]
+id = 93
+name = "link-admission"
+
+[[capability]]
+id = 94
+name = "accept-cookie"
+
+[[capability]]
+id = 95
+name = "face-send-places"
+
+[[capability]]
+id = 96
+name = "handshake-regions"
+
+[[capability]]
+id = 97
+name = "ext-body-rules"
+
+[[capability]]
+id = 98
+name = "outbound-key-canon"
+
+[[capability]]
+id = 99
+name = "scouting-ext-read-past"
+
+[[capability]]
+id = 100
+name = "advanced-number-after-time"
+
+[[capability]]
+id = 101
+name = "advanced-periodic-at-declare"
+
+[[capability]]
+id = 102
+name = "multicast-beside-unicast"
+
+[[capability]]
+id = 103
+name = "declaration-refusal-excludes"
+
+[[capability]]
+id = 104
+name = "testing-doors"
+since = 13
+
+[[capability]]
+id = 105
+name = "transfer-sender"
+since = 14
+
+[[capability]]
+id = 106
+name = "transfer-receiver"
+since = 14
+
+[[capability]]
+id = 107
+name = "concurrent-reads"
+since = 15
+
+[[capability]]
+id = 108
+name = "lease-expiry-close"
+since = 17
+
+[[capability]]
+id = 109
+name = "reassembly-router"
+since = 19

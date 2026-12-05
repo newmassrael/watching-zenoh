@@ -58,14 +58,14 @@ use wz_runtime_coop::ip_stack::{IpLinks, IpSockets};
 use wz_runtime_coop::link_cells::OneTask;
 #[cfg(feature = "session-slot")]
 use wz_runtime_coop::session_drive::DriverPump;
-#[cfg(all(feature = "session-slot", feature = "session-unicast-accept"))]
-use wz_runtime_coop::session_drive::LinkOpenError;
 use wz_runtime_coop::stream_link::NoDial;
 #[cfg(all(feature = "session-slot", feature = "session-unicast-accept"))]
 use wz_runtime_coop::udp_lanes::{LaneHold, LaneSocket};
 use wz_runtime_coop::udp_link::{DatagramSocket, Received};
 #[cfg(feature = "session-slot")]
 use wz_session_core::byte_cells::{ByteCells, ByteSource};
+#[cfg(all(feature = "session-slot", feature = "session-unicast-accept"))]
+use wz_session_core::transport_refusal::LinkOpenError;
 
 use crate::links::{LwipLinks, StackHandle};
 
@@ -374,8 +374,8 @@ mod tests {
     use std::vec::Vec;
 
     use wz_link_lwip::lwip_test_link;
-    use wz_runtime_coop::session_drive::LinkOpenError;
     use wz_runtime_coop::udp_link::bind_refused;
+    use wz_session_core::transport_refusal::LinkOpenError;
 
     type Link = &'static LwipLink;
 

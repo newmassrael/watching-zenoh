@@ -35,7 +35,8 @@ use crate::group_transport::{
     EitherGroup, GroupBuffer, GroupJoiner, GroupReceive, GroupRx, GroupSend, GroupTransport,
     SplitGroup,
 };
-use crate::session_drive::{LinkOpenError, WaitOn};
+use crate::session_drive::WaitOn;
+use wz_session_core::transport_refusal::LinkOpenError;
 
 /// One end of a raw Ethernet medium: whole frames written to and read from one interface.
 pub trait RawEthDevice {

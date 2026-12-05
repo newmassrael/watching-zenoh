@@ -387,6 +387,71 @@ Kept, and why:
   transport chart, and U5c compiles it; until that pin the rejoin's time is the row's due (above),
   and the group row's life stays written idle and read by no one.
 
+### 5.6 G5 read against the lane tip `a544fb32af`, measured, and its acceptance
+
+Read 2026-12-03 after G4. Every name G5's row deletes is still in the tree: `group_joining`,
+`GroupJoining`, `GroupParts`, `GroupSeat`, `JoinSeat`, `seat_group`, `GroupSessionSeed`,
+`GroupPlace::build`, the read column's `group: Option<GroupPump>` beside the link's pump,
+`FaceCells`, `GroupLabel`, `GroupEnd`, `GroupTurn`. Part of 5.3's split is in: `GroupPump` is a row
+part (`GroupRowPart`: the runtime, the clock, the row's due word, the session's place, the row of
+the table of groups) and a join part (`GroupJoinPart`: the reads and the records of one join).
+
+Sizes, read by a check-time probe of the closed host links (`PosixLinks::Closed`, `std`, x86_64,
+`group,app-transport,listen`) on `a544fb32af`:
+
+| type | bytes |
+|---|---:|
+| `GroupSlot` (one group's row of the table of groups) | 13,224 |
+| of it: the member table (`MemberPlace`) | 9,592 |
+| of it: `GroupRow` (transport, transmit state, cells) | 1,544 |
+| of it: the join (`GroupFace`) | 1,104 |
+| of it: the session's place (`GroupPlace`) | 912 |
+| `GroupPump` (the read column's group handles) | 96 |
+| `DirectPump` (a link's pump, the read column) | 288 |
+| `LinkRx` (a face row's read column) | 824 |
+| `DirectFace` (one face row) | 3,360 |
+
+What that changes in G5's row: the session's place by value in the face row's pump column would grow
+every face row by 624 B (912 against the link pump's 288), paid by each of `max_faces` rows for a
+group only the group's row holds. G5 keeps the session's place in the group's row of the table of
+groups, which only a group has, and makes the column the one sum of the link's pump and the group's
+handles (`GroupPump`, 96 B), so every face row sheds the `Option<GroupPump>` it carries beside the
+link's pump. The same reading keeps the send part a handle
+(`a_group_rows_send_part_is_a_handle_on_its_transmit_state`, `direct.rs`). The rest of the row
+stands.
+
+G5's steps, each one commit that deletes the old path and keeps every test:
+
+- **G5a, the open in place and the one column, in two commits.** A join is given its row by the
+  holder of the group row's read slot and send place, where it lies: at the open by the open,
+  which takes each group row's slot before the session's lock, and at a join again by the row's
+  look (`group_look`), which holds both. The join's handles are written in the row's pump column,
+  whose variant the row's kind selects (`RowKind::Group` from the open on), and the column builds
+  the join's session in the session's place once the stack said whether it joined
+  (`GroupPump::seat`), as building it opens the link: a join the stack has not answered sends
+  nothing. Its send part is placed in the row's send place then; no join leaves anything owed to
+  the row. The first commit gives the join its row and deletes `JoinSeat`, `GroupSeat`,
+  `GroupFace::seat` and `take_seat` and the `LinkRx` seat; the second sums the column and
+  deletes `LinkRx::group` (`a_rows_read_column_holds_a_link_or_a_group_in_one_place`, red if the
+  column holds the group's handles beside the link's pump). Tests:
+  `a_join_is_built_in_its_row_and_owes_the_row_nothing` (the open's join leaves the row's column
+  written and the group's JOIN the first datagram it sends; red if a frame precedes the JOIN, or the
+  row is built by a later turn), `a_groups_row_replaces_a_join_in_place_and_closes_a_refused_joins_transport`
+  (`place_tests`, the old driver dropped before its transport; kept), and every group suite in both
+  forms.
+- **G5b, the join's parts made where they lie.** `group_joining`, `GroupJoining`, `GroupParts` and
+  `GroupSessionSeed` go: the join reads the config's group and places the transport, the transmit
+  state, the cells and the session in their places in one body. `GroupPlace::build` becomes that
+  body's write of the session. Test: the open's and a join again's parts are read in place by the
+  first step (red if a join builds a value it moves into a place).
+- **G5c, the open's adapters.** `FaceCells`, `GroupLabel`, `GroupEnd` and `GroupTurn` fold into the
+  group's row and its join: what a member's row is labelled with is read off the config's group by
+  its row; the end the read leaves is the session's place's state. Test: `connectivity`'s member
+  rows name the group's endpoint as before (red if a member row names none).
+
+The work form (`wz_round`), whose join is a task, keeps its own join through G5; what G5 deletes is
+the direct form's.
+
 ## 6. What main measures at each tip
 
 - Twin and client totals and areas (the client unchanged to the byte at every step).

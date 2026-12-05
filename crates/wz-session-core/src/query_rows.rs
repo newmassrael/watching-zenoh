@@ -304,27 +304,16 @@ impl FinalHolds<Static> {
 }
 
 impl<P: crate::bounded::LaidOut> FinalHolds<P> {
-    /// The line of a description that places this table's rows, the table at `at` and, in a
-    /// region, its [`FinalHoldRows`] at `rows`: a plan lends the queries a peer's session
-    /// answers (`RowCount::Finals`). A table is written as [`Default`] makes it before it is
-    /// placed or lent, and held to the session's quota after ([`Self::limit_to`]).
-    pub const fn place(at: usize, rows: usize) -> crate::bounded::SeqPlace {
+    /// The line of a description that lends this table, at `at`, its rows: a plan lends the queries
+    /// a peer's session answers (`RowCount::Finals`). A table is written as [`Default`] makes it
+    /// before it is placed or lent, and held to the session's quota after ([`Self::limit_to`]).
+    pub const fn place(at: usize) -> crate::bounded::SeqPlace {
         crate::bounded::SeqPlace::of_room::<FinalHold, { caps::MAX_PENDING_FINALS }>(
             at.wrapping_add(core::mem::offset_of!(Self, holds)),
-            rows.wrapping_add(core::mem::offset_of!(FinalHoldRows, rows)),
         )
         .counted(crate::bounded::RowCount::Finals)
     }
 }
-
-/// The rows of a [`FinalHolds`] of a policy a description places, which a region lays out beside
-/// the table ([`FinalHolds::place`]).
-pub struct FinalHoldRows {
-    rows: [core::mem::MaybeUninit<FinalHold>; caps::MAX_PENDING_FINALS],
-}
-
-// SAFETY: the rows are `MaybeUninit`, valid as any bytes, and hold no value until placed.
-unsafe impl crate::bounded::ZeroEmpty for FinalHoldRows {}
 
 impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
     /// [`FinalHolds::over`], the answers of the queries its engine's programs keep in `kept`.

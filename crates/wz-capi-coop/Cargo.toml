@@ -109,6 +109,8 @@ wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false, featu
     "reassembly-slots",
     "transport-batching",
 ] }
+# The runtime's refusal of a spawn, which an open that had no task for a link answers with.
+wz-runtime-core = { path = "../wz-runtime-core", default-features = false }
 # The engine's 64-bit counters (entity ids, link generations): native where the target has a
 # 64-bit atomic, a critical section where it has not (a Cortex-M7 has 32-bit atomics only). The
 # same features as wz-runtime-coop's, so the two resolve to one build of it.

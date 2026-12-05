@@ -18,8 +18,9 @@ use core::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
 use wz_runtime_core::{Runtime, RuntimeError, TimeSource};
 use wz_session_core::link::BoxedLinkDriver;
 
-use crate::executor::{yield_now, SpawnRefusal};
+use crate::executor::yield_now;
 use crate::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime, RuntimeCell};
+use wz_runtime_core::error::SpawnRefusal;
 
 /// A clock a test moves by hand. One per test, so it is a static of the test.
 struct Hand(&'static AtomicU64);

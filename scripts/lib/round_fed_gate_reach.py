@@ -165,6 +165,24 @@ SUBPROCESS_CALLS = frozenset(
 #: row whose module has left the population is a finding, and so is a row the
 #: hook turns out to run.
 DEFERRED: dict[str, str] = {
+    "preflight_shapes.py": (
+        "R4954 -- its subject is every cargo build shape of every lane of "
+        "scripts/run-ci.sh, read and compiled before the lanes by "
+        "scripts/preflight-shapes.sh, which verify-once.sh runs; it joined this "
+        "population by importing runci_plan.py. Its `check` reads the whole "
+        "lane set: 129.2s on this tree, measured, which is the cost a push "
+        "would pay. Layer C0 runs its --selftest (0.4s), and the plan it "
+        "derives is graded where it is used, before the lanes run."
+    ),
+    "unit_times.py": (
+        "R3353 -- the expected time of a unit of `bx --checks`, read from "
+        "bx's own timings file, which is machine-local and never in the tree, "
+        "so nothing it prints is a verdict; it joined this population by "
+        "importing lane_digest.py for its `tiers`. verify-once.sh calls its "
+        "plan on the machine that has the timings, and Layer C0 runs its "
+        "--selftest (0.2s), so a round that moves the lane set loses no "
+        "verdict here."
+    ),
     "debt_plane_census.py": (
         "R311y919 -- its input is the open-debt register, which lives in the "
         "agent memory outside this repository (item 454, the debt the script "
@@ -532,6 +550,11 @@ def round_fed(
 GATE_LIST_OPEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*_gates=\(\s*$")
 #: One quoted member of such a list: a bare module name, optional arguments.
 GATE_LIST_MEMBER = re.compile(r'"([A-Za-z0-9_.-]+\.py)(?:\s[^"]*)?"\s*$')
+#: A gate run as its wz-verify port (`tools/wz-verify`), by the one entry point that builds and
+#: runs it: `bash scripts/wz-verify.sh <gate> ...`. The port is that gate, so a hook running it
+#: runs the module of the same name; once a gate is ported, its module is left to the importers
+#: of what it still holds, and the hook names the port and never the file.
+WZ_VERIFY_CALL = re.compile(r"\bscripts/wz-verify\.sh\s+([A-Za-z0-9_]+)\b")
 
 
 def hook_invocations(hook_src: str) -> set[str]:
@@ -584,6 +607,7 @@ def hook_invocations(hook_src: str) -> set[str]:
             if token.endswith(".py"):
                 out.add(token)
             start = at + len(marker)
+        out |= {f"{name}.py" for name in WZ_VERIFY_CALL.findall(line)}
     return out
 
 
@@ -1116,6 +1140,12 @@ def selftest() -> int:
             {"a.py"},
         ),
         ("an array that is not a gate list opens nothing", 'other=(\n    "a.py"\n)\n', set()),
+        (
+            "a gate run as its wz-verify port is that gate",
+            "if ! bash scripts/wz-verify.sh a_gate --check; then\n",
+            {"a_gate.py"},
+        ),
+        ("a commented port run does not count", "# bash scripts/wz-verify.sh a_gate\n", set()),
     ]
     for name, src, want in hook_cases:
         got = hook_invocations(src)

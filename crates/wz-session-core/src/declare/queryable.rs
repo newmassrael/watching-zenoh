@@ -14,7 +14,7 @@
 
 // The peer's declarations, the observers and the matching watches are the one body of
 // `super::remote`, which every kind shares; this table and this peer pass the queryable's kind.
-use crate::bounded::{Profile, Static, Storage};
+use crate::bounded::{Profile, Storage};
 
 #[cfg(all(feature = "codec-declare", feature = "alloc"))]
 use crate::transport_profile::owned::DeclareOwnedVariant;
@@ -42,7 +42,7 @@ use crate::wireexpr_resolve::MappingSpaces;
 use super::remote::Criterion;
 #[cfg(any(feature = "storage-profile", feature = "alloc"))]
 use super::remote::DeclKind;
-use super::remote::{RemoteDeclPeer, RemoteDeclTable};
+use super::remote::{RemoteDeclPeer, RemoteDeclTable, RemoteQueryables};
 
 /// The kind every body of this table and this peer is passed.
 #[cfg(any(feature = "storage-profile", feature = "alloc"))]
@@ -229,12 +229,13 @@ fn querier_half<'l>(
 /// feature split.
 ///
 /// S9a — as the subscriber twin: the registry is the application's
-/// [`RemoteQueryableTable`] and one peer's [`RemoteQueryablePeer`] together, the
+/// [`RemoteQueryableTable`] and one peer's declarations ([`RemoteDeclPeer`], whose queryables
+/// it reads through [`RemoteQueryables`]) together, the
 /// shape every AP session has always had, and a process serving several sessions
 /// holds the table once and a peer side per session.
 pub struct RemoteQueryableRegistry<D: DeclSink, U: UndeclSink, P: Storage = Profile> {
     table: RemoteQueryableTable<D, U, P>,
-    peer: RemoteQueryablePeer<P>,
+    peer: RemoteDeclPeer<P>,
     /// Where the peer's rows keep their keys ([`Storage::Keys`]): the registry's one handle, lent
     /// to the peer's table on every call.
     keys: P::Keys,
@@ -249,64 +250,26 @@ pub struct RemoteQueryableTable<
     M: MatchingReport = DefaultMatchingReport,
 >(RemoteDeclTable<D, U, P, M>);
 
-/// What ONE peer has declared as queryables to this session: the table a peer
-/// writes. See [`RemoteQueryableRegistry`].
-pub struct RemoteQueryablePeer<P: Storage = Profile>(RemoteDeclPeer<P>);
-
-impl<P: Storage> Default for RemoteQueryablePeer<P> {
-    fn default() -> Self {
-        Self(RemoteDeclPeer::default())
-    }
-}
-
-// SAFETY: of a policy whose peer's tables are empty at zero bytes (`ZeroTables`), at all zero bytes:
-// the one peer side is (`RemoteDeclPeer`'s), and the kind is no byte of it.
-unsafe impl<P: crate::bounded::ZeroTables> crate::bounded::ZeroEmpty for RemoteQueryablePeer<P> {}
-
-impl RemoteQueryablePeer<Static> {
-    /// A peer of the static policy that has declared nothing. `const`, so a session
-    /// slot that holds one can be a `static`.
-    pub const fn new_static() -> Self {
-        Self(RemoteDeclPeer::new_static())
-    }
-}
-
-impl RemoteQueryablePeer<Profile> {
-    /// A peer of this build's storage profile that has declared nothing. `const` where
-    /// the profile is the static policy, so a session slot that holds one can be a
-    /// `static`.
-    #[cfg(any(not(feature = "alloc"), feature = "bounded-heapless"))]
-    pub const fn new() -> Self {
-        Self::new_static()
-    }
-
-    /// A peer of this build's storage profile that has declared nothing.
-    #[cfg(all(feature = "alloc", not(feature = "bounded-heapless")))]
-    pub fn new() -> Self {
-        Self::default()
-    }
-}
-
 #[cfg(all(
     feature = "storage-profile",
     feature = "alloc",
     target_has_atomic = "64"
 ))]
-impl RemoteQueryablePeer<crate::bounded::Heap> {
-    /// The counter that moves after every change to what this peer has declared, to be
-    /// read without this table's lock; see [`crate::declare::DeclEpoch`].
+impl RemoteQueryables<crate::bounded::Heap> {
+    /// The counter that moves after every change to what this peer has declared as queryables,
+    /// to be read without this table's lock; see [`crate::declare::DeclEpoch`].
     pub fn epoch(&self) -> crate::declare::DeclEpoch {
-        self.0.epoch()
+        const TABLED: usize = match KIND.tabled() {
+            Some(at) => at,
+            None => panic!("a table dispatches the queryables"),
+        };
+        self.0.epoch(TABLED)
     }
-}
-
-impl<P: Storage> crate::table_view::KeyedTable for RemoteQueryablePeer<P> {
-    type Keys = P::Keys;
 }
 
 /// What its set lends of the queryables the peer declared, to read: each operation lent the
 /// set's key handle.
-impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteQueryablePeer<P>> {
+impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteQueryables<P>> {
     /// Count of currently-declared peer queryables (those whose inbound `DeclQueryable` has
     /// been dispatched and whose `UndeclQueryable` has not).
     #[cfg(feature = "storage-profile")]
@@ -391,7 +354,7 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteQueryablePeer<P>> {
 }
 
 /// More of what its set lends of the queryables the peer declared, to write.
-impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteQueryablePeer<P>> {
+impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteQueryables<P>> {
     /// Drop everything the peer declared, in place; the refusal count is kept.
     /// Returns how many declarations were dropped.
     #[cfg(feature = "storage-profile")]
@@ -402,7 +365,7 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteQueryablePeer<P>>
 }
 
 /// What its set lends of the queryables the peer declared to change that reaches no row.
-impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteQueryablePeer<P>> {
+impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteQueryables<P>> {
     /// Hold the peer's table to the `MAX_REMOTE_DECLS` the creator of the session's tables
     /// resolved: a `DeclQueryable` for a NEW id that would leave more declarations than
     /// `quota` admits is refused and counted as a full table refuses it (`refusals`),
@@ -421,14 +384,7 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteQueryablePeer<P>>
     }
 }
 
-impl<P: Storage> RemoteQueryablePeer<P> {
-    /// Give this peer a vote of its own in the matching watches of a shared application half
-    /// ([`RemoteDeclPeer::vote_apart`]).
-    #[cfg(all(feature = "shared-application-half", feature = "session-matching"))]
-    pub(crate) fn vote_apart(&mut self) {
-        self.0.vote_apart();
-    }
-
+impl<P: Storage> RemoteQueryables<P> {
     /// Count of currently-declared peer queryables (those whose inbound `DeclQueryable` has
     /// been dispatched and whose `UndeclQueryable` has not).
     #[cfg(feature = "storage-profile")]
@@ -471,7 +427,7 @@ impl<P: Storage> RemoteQueryablePeer<P> {
     /// and the declarations already held are kept.
     #[cfg(feature = "storage-profile")]
     pub fn limit_to(&mut self, quota: crate::limits::MaxRemoteDeclsHeld) {
-        self.0.limit_to(quota);
+        self.0.limit_to(KIND, quota);
     }
 
     /// Hold the peer's table to the `MAX_KEYEXPR_BYTES` the creator of the session's tables
@@ -479,19 +435,19 @@ impl<P: Storage> RemoteQueryablePeer<P> {
     /// counted (`refusals`), and the declarations already held are kept.
     #[cfg(feature = "storage-profile")]
     pub fn limit_keys_to(&mut self, quota: crate::limits::MaxKeyexprBytesHeld) {
-        self.0.limit_keys_to(quota);
+        self.0.limit_keys_to(KIND, quota);
     }
 
     /// The quota the peer's declared keyexprs are held to (`MAX_KEYEXPR_BYTES`).
     #[cfg(feature = "storage-profile")]
     pub fn key_quota(&self) -> crate::limits::MaxKeyexprBytesHeld {
-        self.0.key_quota()
+        self.0.key_quota(KIND)
     }
 
     /// The quota the peer's table is held to (`MAX_REMOTE_DECLS`).
     #[cfg(feature = "storage-profile")]
     pub fn quota(&self) -> crate::limits::MaxRemoteDeclsHeld {
-        self.0.quota()
+        self.0.quota(KIND)
     }
 
     /// How many `DeclQueryable` this peer's table refused: for a NEW id because it was full
@@ -522,7 +478,7 @@ impl<P: Storage> RemoteQueryablePeer<P> {
     /// nothing and was told to no observer. Kept when the table is forgotten.
     #[cfg(feature = "storage-profile")]
     pub fn unknown_undeclares(&self) -> u32 {
-        self.0.unknown_undeclares()
+        self.0.unknown_undeclares(KIND)
     }
 
     /// Backbone for `Querier::get_matching_status`, the ordinary-target consult: whether at
@@ -598,7 +554,7 @@ impl<P: Storage> RemoteQueryablePeer<P> {
 }
 
 /// More of what its set lends of the queryables the peer declared, to write.
-impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteQueryablePeer<P>> {
+impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteQueryables<P>> {
     /// Give the rows lent through the set's handle back through it: what the owner of the keys does
     /// before the keys change or the table goes, as the table cannot reach its rows without them.
     #[cfg(feature = "storage-profile")]
@@ -608,7 +564,7 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteQueryablePeer<P>>
     }
 }
 
-impl<P: Storage> RemoteQueryablePeer<P> {
+impl<P: Storage> RemoteQueryables<P> {
     /// Give the rows lent through `keys` back through them: what the owner of the keys does
     /// before the keys change or the table goes, as the table cannot reach its rows without them.
     #[cfg(feature = "storage-profile")]
@@ -621,7 +577,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> Default for RemoteQueryableRegistry
     fn default() -> Self {
         Self {
             table: RemoteQueryableTable::default(),
-            peer: RemoteQueryablePeer::default(),
+            peer: RemoteDeclPeer::default(),
             keys: Default::default(),
         }
     }
@@ -631,7 +587,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> Default for RemoteQueryableRegistry
 #[cfg(feature = "storage-profile")]
 impl<D: DeclSink, U: UndeclSink, P: Storage> Drop for RemoteQueryableRegistry<D, U, P> {
     fn drop(&mut self) {
-        self.peer.release(&self.keys);
+        self.peer.release_all(&self.keys);
     }
 }
 
@@ -677,22 +633,22 @@ impl<D: DeclSink, U: UndeclSink> RemoteQueryableRegistry<D, U, Profile> {
 impl<D: DeclSink, U: UndeclSink, P: Storage> RemoteQueryableRegistry<D, U, P> {
     /// The peer's side of this registry, for a caller that wants its table or its
     /// counters by name.
-    pub fn peer(&self) -> crate::table_view::TableView<'_, RemoteQueryablePeer<P>> {
-        crate::table_view::TableView::new(&self.peer, &self.keys)
+    pub fn peer(&self) -> crate::table_view::TableView<'_, RemoteQueryables<P>> {
+        crate::table_view::TableView::new(self.peer.kind(), &self.keys)
     }
 
-    /// The two halves apart: the application's `RemoteQueryableTable<D, U, P>` and the peer's `RemoteQueryablePeer<P>`, for a caller
+    /// The two halves apart: the application's `RemoteQueryableTable<D, U, P>` and the peer's `RemoteQueryables<P>`, for a caller
     /// that hands the second to a method of the first, as a session whose application half is
     /// shared with other faces must.
     pub fn split_mut(
         &mut self,
     ) -> (
         &mut RemoteQueryableTable<D, U, P>,
-        crate::table_view::TableViewMut<'_, RemoteQueryablePeer<P>>,
+        crate::table_view::TableViewMut<'_, RemoteQueryables<P>>,
     ) {
         (
             &mut self.table,
-            crate::table_view::TableViewMut::new(&mut self.peer, &self.keys),
+            crate::table_view::TableViewMut::new(self.peer.kind_mut(), &self.keys),
         )
     }
 
@@ -701,58 +657,58 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> RemoteQueryableRegistry<D, U, P> {
         &self,
     ) -> (
         &RemoteQueryableTable<D, U, P>,
-        crate::table_view::TableView<'_, RemoteQueryablePeer<P>>,
+        crate::table_view::TableView<'_, RemoteQueryables<P>>,
     ) {
         (
             &self.table,
-            crate::table_view::TableView::new(&self.peer, &self.keys),
+            crate::table_view::TableView::new(self.peer.kind(), &self.keys),
         )
     }
 
-    /// [`RemoteQueryablePeer::limit_to`] for this registry's peer.
+    /// [`RemoteQueryables::limit_to`] for this registry's peer.
     #[cfg(feature = "storage-profile")]
     pub fn limit_peer_to(&mut self, quota: crate::limits::MaxRemoteDeclsHeld) {
-        self.peer.limit_to(quota);
+        self.peer.limit_to(KIND, quota);
     }
 
-    /// [`RemoteQueryablePeer::limit_keys_to`] for this registry's peer.
+    /// [`RemoteQueryables::limit_keys_to`] for this registry's peer.
     #[cfg(feature = "storage-profile")]
     pub fn limit_peer_keys_to(&mut self, quota: crate::limits::MaxKeyexprBytesHeld) {
-        self.peer.limit_keys_to(quota);
+        self.peer.limit_keys_to(KIND, quota);
     }
 
     /// R288 — count of currently-declared peer queryables; see
-    /// `RemoteQueryablePeer::declared_count`.
+    /// `RemoteQueryables::declared_count`.
     #[cfg(feature = "storage-profile")]
     pub fn declared_count(&self) -> usize {
-        self.peer.declared_count(&self.keys)
+        self.peer().declared_count()
     }
 
     /// R288 — iterate over currently-declared peer queryables; see
-    /// `RemoteQueryablePeer::iter_declared`.
+    /// `RemoteQueryables::iter_declared`.
     #[cfg(feature = "storage-profile")]
     pub fn iter_declared(&self) -> impl Iterator<Item = (u64, &str)> + '_ {
-        self.peer.iter_declared(&self.keys)
+        self.peer().iter_declared()
     }
 
-    /// R311y797 — see `RemoteQueryablePeer::iter_declared_info`.
+    /// R311y797 — see `RemoteQueryables::iter_declared_info`.
     #[cfg(feature = "storage-profile")]
     pub fn iter_declared_info(&self) -> impl Iterator<Item = (u64, &str, bool)> + '_ {
-        self.peer.iter_declared_info(&self.keys)
+        self.peer().iter_declared_info()
     }
 
     /// Backbone for `Querier::get_matching_status`; see
-    /// `RemoteQueryablePeer::has_matching`.
+    /// `RemoteQueryables::has_matching`.
     #[cfg(feature = "storage-profile")]
     pub fn has_matching(&self, query_keyexpr: &str) -> bool {
-        self.peer.has_matching(&self.keys, query_keyexpr)
+        self.peer().has_matching(query_keyexpr)
     }
 
     /// R311y797 — the criterion-aware consult; see
-    /// `RemoteQueryablePeer::has_matching_for`.
+    /// `RemoteQueryables::has_matching_for`.
     #[cfg(feature = "alloc")]
     pub fn has_matching_for(&self, criterion: &QuerierCriterion) -> bool {
-        self.peer.has_matching_for(&self.keys, criterion)
+        self.peer().has_matching_for(criterion)
     }
 
     /// R311kh — register a matching-listener watch over `keyexpr`; see
@@ -769,7 +725,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> RemoteQueryableRegistry<D, U, P> {
         sink: BoxedMatchingSink,
     ) -> Result<u64, RegisterError> {
         self.table.declare_matching_listener(
-            crate::table_view::TableView::new(&self.peer, &self.keys),
+            crate::table_view::TableView::new(self.peer.kind(), &self.keys),
             keyexpr,
             sink,
         )
@@ -785,7 +741,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> RemoteQueryableRegistry<D, U, P> {
         sink: BoxedMatchingSink,
     ) -> u64 {
         self.table.declare_matching_listener_seeded(
-            crate::table_view::TableView::new(&self.peer, &self.keys),
+            crate::table_view::TableView::new(self.peer.kind(), &self.keys),
             criterion,
             local_matching,
             sink,
@@ -800,7 +756,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> RemoteQueryableRegistry<D, U, P> {
         local_matching: &dyn Fn(&QuerierCriterion) -> bool,
     ) -> usize {
         self.table.reevaluate_matching(
-            crate::table_view::TableView::new(&self.peer, &self.keys),
+            crate::table_view::TableView::new(self.peer.kind(), &self.keys),
             local_matching,
         )
     }
@@ -813,7 +769,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> RemoteQueryableRegistry<D, U, P> {
         local_matching: &dyn Fn(&QuerierCriterion) -> bool,
     ) -> usize {
         self.table.flush_declarations_on_link_loss(
-            crate::table_view::TableViewMut::new(&mut self.peer, &self.keys),
+            crate::table_view::TableViewMut::new(self.peer.kind_mut(), &self.keys),
             local_matching,
         )
     }
@@ -827,7 +783,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> RemoteQueryableRegistry<D, U, P> {
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
     ) {
         self.table.dispatch_declare(
-            crate::table_view::TableViewMut::new(&mut self.peer, &self.keys),
+            crate::table_view::TableViewMut::new(self.peer.kind_mut(), &self.keys),
             body,
             peer_keyexpr_table,
         );
@@ -843,7 +799,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> RemoteQueryableRegistry<D, U, P> {
         local_matching: &dyn Fn(&QuerierCriterion) -> bool,
     ) {
         self.table.dispatch_declare_with_local(
-            crate::table_view::TableViewMut::new(&mut self.peer, &self.keys),
+            crate::table_view::TableViewMut::new(self.peer.kind_mut(), &self.keys),
             body,
             peer_keyexpr_table,
             local_matching,
@@ -858,7 +814,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> RemoteQueryableRegistry<D, U, P> {
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
     ) {
         self.table.dispatch_messages(
-            crate::table_view::TableViewMut::new(&mut self.peer, &self.keys),
+            crate::table_view::TableViewMut::new(self.peer.kind_mut(), &self.keys),
             messages,
             peer_keyexpr_table,
         );
@@ -873,7 +829,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> RemoteQueryableRegistry<D, U, P> {
         local_matching: &dyn Fn(&QuerierCriterion) -> bool,
     ) {
         self.table.dispatch_messages_with_local(
-            crate::table_view::TableViewMut::new(&mut self.peer, &self.keys),
+            crate::table_view::TableViewMut::new(self.peer.kind_mut(), &self.keys),
             messages,
             peer_keyexpr_table,
             local_matching,
@@ -890,7 +846,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> RemoteQueryableRegistry<D, U, P> {
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
     ) {
         self.table.dispatch_record_of_kind(
-            crate::table_view::TableViewMut::new(&mut self.peer, &self.keys),
+            crate::table_view::TableViewMut::new(self.peer.kind_mut(), &self.keys),
             record,
             peer_keyexpr_table,
             &|_| false,
@@ -920,14 +876,10 @@ unsafe impl<D: DeclSink, U: UndeclSink, P: crate::bounded::ZeroSeqs, M: Matching
 impl<D: DeclSink, U: UndeclSink, P: crate::bounded::LaidOut, M: MatchingReport>
     RemoteQueryableTable<D, U, P, M>
 {
-    /// The description of a table at `at` and its watchers'
-    /// [`DeclObserverRows`](crate::decl_sink::DeclObserverRows) standing at `rows`: its pair's
-    /// lines, the lent policy's ([`DeclObserverPair::places`](crate::decl_sink::DeclObserverPair::places)).
-    pub const fn places(
-        at: usize,
-        rows: usize,
-    ) -> crate::bounded::RegionLines<REMOTE_QUERYABLE_TABLE_LINES> {
-        RemoteDeclTable::<D, U, P, M>::places(at.wrapping_add(core::mem::offset_of!(Self, 0)), rows)
+    /// The description of a table at `at`: its watcher pair's lines, the lent policy's
+    /// ([`DeclObserverPair::places`](crate::decl_sink::DeclObserverPair::places)).
+    pub const fn places(at: usize) -> crate::bounded::RegionLines<REMOTE_QUERYABLE_TABLE_LINES> {
+        RemoteDeclTable::<D, U, P, M>::places(at.wrapping_add(core::mem::offset_of!(Self, 0)))
     }
 }
 
@@ -1005,7 +957,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
     }
 
     /// Register a matching-listener watch over `keyexpr` (pico `Z_FEATURE_MATCHING`): fires on
-    /// every verdict flip of `RemoteQueryablePeer::has_matching``(keyexpr)` an inbound
+    /// every verdict flip of `RemoteQueryables::has_matching``(keyexpr)` an inbound
     /// `DeclQueryable` / `UndeclQueryable` causes. Returns the watch id for
     /// [`Self::undeclare_matching_listener`].
     ///
@@ -1016,7 +968,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
     #[cfg(all(feature = "session-matching", feature = "alloc"))]
     pub fn declare_matching_listener<Q: Storage>(
         &mut self,
-        peer: crate::table_view::TableView<'_, RemoteQueryablePeer<Q>>,
+        peer: crate::table_view::TableView<'_, RemoteQueryables<Q>>,
         keyexpr: &str,
         sink: M,
     ) -> Result<u64, RegisterError> {
@@ -1036,7 +988,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
     #[cfg(all(feature = "session-matching", feature = "alloc"))]
     pub fn declare_matching_listener_seeded<Q: Storage>(
         &mut self,
-        peer: crate::table_view::TableView<'_, RemoteQueryablePeer<Q>>,
+        peer: crate::table_view::TableView<'_, RemoteQueryables<Q>>,
         criterion: QuerierCriterion,
         local_matching: bool,
         sink: M,
@@ -1059,7 +1011,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
     #[cfg(all(feature = "session-matching", feature = "alloc"))]
     pub fn reevaluate_matching<Q: Storage>(
         &mut self,
-        peer: crate::table_view::TableView<'_, RemoteQueryablePeer<Q>>,
+        peer: crate::table_view::TableView<'_, RemoteQueryables<Q>>,
         local_matching: &dyn Fn(&QuerierCriterion) -> bool,
     ) -> usize {
         let (peer, keys) = peer.parts();
@@ -1076,7 +1028,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn flush_declarations_on_link_loss<Q: Storage>(
         &mut self,
-        peer: crate::table_view::TableViewMut<'_, RemoteQueryablePeer<Q>>,
+        peer: crate::table_view::TableViewMut<'_, RemoteQueryables<Q>>,
         local_matching: &dyn Fn(&QuerierCriterion) -> bool,
     ) -> usize {
         let (peer, keys) = peer.into_parts();
@@ -1120,7 +1072,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
     #[cfg(all(feature = "codec-declare", feature = "alloc"))]
     pub fn dispatch_declare<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
-        peer: crate::table_view::TableViewMut<'_, RemoteQueryablePeer<Q>>,
+        peer: crate::table_view::TableViewMut<'_, RemoteQueryables<Q>>,
         body: &DeclareOwnedVariant,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
     ) {
@@ -1131,11 +1083,11 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
     /// the caller: a watch held `true` by a local queryable must not be flipped to `false` by an
     /// unrelated remote undeclaration. A `DeclQueryable` the peer's table has no room for, or
     /// whose keyexpr is longer than a row's text, is refused: counted
-    /// (`RemoteQueryablePeer::refusals`), not recorded and not announced.
+    /// (`RemoteQueryables::refusals`), not recorded and not announced.
     #[cfg(all(feature = "codec-declare", feature = "alloc"))]
     pub fn dispatch_declare_with_local<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
-        peer: crate::table_view::TableViewMut<'_, RemoteQueryablePeer<Q>>,
+        peer: crate::table_view::TableViewMut<'_, RemoteQueryables<Q>>,
         body: &DeclareOwnedVariant,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local_matching: &dyn Fn(&QuerierCriterion) -> bool,
@@ -1157,7 +1109,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn dispatch_declare_view_with_local<'a, 'f, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
-        peer: crate::table_view::TableViewMut<'_, RemoteQueryablePeer<Q>>,
+        peer: crate::table_view::TableViewMut<'_, RemoteQueryables<Q>>,
         body: &DeclareVariant<'f>,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local_matching: &dyn Fn(&QuerierCriterion) -> bool,
@@ -1178,7 +1130,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
     #[cfg(all(feature = "codec-declare", feature = "alloc"))]
     pub fn dispatch_messages<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
-        peer: crate::table_view::TableViewMut<'_, RemoteQueryablePeer<Q>>,
+        peer: crate::table_view::TableViewMut<'_, RemoteQueryables<Q>>,
         messages: &[NetworkMessage],
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
     ) {
@@ -1190,7 +1142,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
     #[cfg(all(feature = "codec-declare", feature = "alloc"))]
     pub fn dispatch_messages_with_local<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
-        peer: crate::table_view::TableViewMut<'_, RemoteQueryablePeer<Q>>,
+        peer: crate::table_view::TableViewMut<'_, RemoteQueryables<Q>>,
         messages: &[NetworkMessage],
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local_matching: &dyn Fn(&QuerierCriterion) -> bool,
@@ -1211,7 +1163,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
     #[cfg(all(feature = "codec-declare", feature = "alloc"))]
     pub fn dispatch_messages_of_kind<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
-        peer: crate::table_view::TableViewMut<'_, RemoteQueryablePeer<Q>>,
+        peer: crate::table_view::TableViewMut<'_, RemoteQueryables<Q>>,
         messages: &[NetworkMessage],
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local: &dyn Fn(&Criterion) -> bool,
@@ -1232,7 +1184,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn flush_declarations_on_link_loss_of_kind<Q: Storage>(
         &mut self,
-        peer: crate::table_view::TableViewMut<'_, RemoteQueryablePeer<Q>>,
+        peer: crate::table_view::TableViewMut<'_, RemoteQueryables<Q>>,
         local: &dyn Fn(&Criterion) -> bool,
     ) -> usize {
         let (peer, keys) = peer.into_parts();
@@ -1245,7 +1197,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn dispatch_record_of_kind<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
-        peer: crate::table_view::TableViewMut<'_, RemoteQueryablePeer<Q>>,
+        peer: crate::table_view::TableViewMut<'_, RemoteQueryables<Q>>,
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local: &dyn Fn(&Criterion) -> bool,
@@ -1551,10 +1503,11 @@ mod tests {
             "an undeclaration moves it"
         );
 
-        let mut peer = RemoteQueryablePeer::new();
-        let other = peer.epoch();
+        let mut peer = RemoteDeclPeer::<Profile>::default();
+        let queryables: &mut RemoteQueryables = peer.kind_mut();
+        let other = queryables.epoch();
         assert_eq!(other.load(Acquire), 0, "a new peer starts at zero");
-        assert_eq!(peer.forget(&keys,), 0);
+        assert_eq!(queryables.forget(&keys,), 0);
         assert!(other.load(Acquire) > 0, "forgetting the table moves it");
     }
 

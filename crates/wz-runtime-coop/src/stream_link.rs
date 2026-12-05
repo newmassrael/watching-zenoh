@@ -66,8 +66,9 @@ use crate::erased_socket::{ErasedSocket, HoldsSocket, SocketFault};
 use crate::link_storage::{RxRegion, TxRegion};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::WaitOn;
-use crate::session_drive::{LinkOpenError, LinkProto, PostedRead};
+use crate::session_drive::{LinkProto, PostedRead};
 use crate::udp_link::{ends_fit, SERVICE_WAIT_MS};
+use wz_session_core::transport_refusal::LinkOpenError;
 // The traits the docs name: a flow answers them through the link body it is a variant of.
 #[cfg(doc)]
 use crate::session_drive::SessionDatagramLink;
@@ -5071,6 +5072,7 @@ mod tests {
 
         use super::Pipe;
         use crate::ip_link::{owned_link, OwnedLink};
+        use crate::link_body::LinkBody;
         use crate::link_cells::OneTask;
         use crate::link_storage::TxRegion;
         use crate::owned_session::{owned_actions, OwnedLinkParts};
@@ -5093,7 +5095,15 @@ mod tests {
             }
         }
 
-        type Heap = StreamFlow<Pipe>;
+        type Heap = LinkBody<Pipe>;
+
+        /// What the test's pipe under `link`, made as a stream, recorded.
+        fn pipe(link: &Heap) -> &super::PipeState {
+            match link {
+                LinkBody::Stream(flow) => flow.pipe(),
+                _ => panic!("the test's link is made over a stream"),
+            }
+        }
 
         /// A session whose frames each leave at once (no batch window), with the waits above.
         fn params() -> SessionInitParams {
@@ -5106,7 +5116,7 @@ mod tests {
                 lease_ms: 10_000,
                 keep_alive: wz_session_core::session_init_params::KeepAliveConf::PICO,
                 initial_sn: 0,
-                cookie: std::vec![0u8; 16],
+                cookie: wz_session_core::session_init_params::cookie_bytes([0u8; 16]),
                 tx_queue: TxQueueConf {
                     wait_before_drop_us: DROP_WAIT_US,
                     wait_before_close_us: CLOSE_WAIT_US,
@@ -5129,11 +5139,11 @@ mod tests {
 
         /// A link over a stream that cannot write without waiting.
         fn link() -> crate::link_cells::CellRc<Heap> {
-            crate::link_cells::CellRc::try_boxed(Heap::with_buffers(
+            crate::link_cells::CellRc::try_boxed(Heap::from(StreamFlow::with_buffers(
                 Pipe::<false>::default(),
                 STREAM_RX_CAPACITY,
                 TxRegion::heap(4, 2048),
-            ))
+            )))
             .expect("the heap has room")
         }
 
@@ -5179,35 +5189,35 @@ mod tests {
             let (actions, held) = established(link(), &runtime);
             // SAFETY: the copy is read while the link's parts, which hold its sink, live.
             let link = unsafe { held.pump().reference() };
-            link.pipe().full.set(true);
+            pipe(&link).full.set(true);
             for key in ["home/owed", "home/drop"] {
                 actions
                     .send_push_literal_qos(key, b"D", true, Priority::DEFAULT)
                     .expect("a congestion drop is not the caller's error");
             }
             assert!(
-                link.pipe().writes.borrow().is_empty(),
+                pipe(&link).writes.borrow().is_empty(),
                 "nothing reached the stream"
             );
             assert!(
-                link.pipe()
+                pipe(&link)
                     .room_waits
                     .borrow()
                     .iter()
                     .all(|&wait| wait == 0),
                 "nothing waited for the stream: {:?}",
-                link.pipe().room_waits.borrow()
+                pipe(&link).room_waits.borrow()
             );
             assert!(
                 !actions.take_congestion_close(),
                 "dropping a droppable message closes nothing"
             );
-            link.pipe().full.set(false);
+            pipe(&link).full.set(false);
             actions
                 .send_push_literal_qos("home/next", b"N", true, Priority::DEFAULT)
                 .expect("a stream that takes bytes is written");
             assert_eq!(
-                link.pipe().writes.borrow().len(),
+                pipe(&link).writes.borrow().len(),
                 2,
                 "the owed message, then the next; the one behind it was dropped"
             );
@@ -5229,7 +5239,7 @@ mod tests {
             let (actions, held) = established(link(), &runtime);
             // SAFETY: the copy is read while the link's parts, which hold its sink, live.
             let link = unsafe { held.pump().reference() };
-            link.pipe().full.set(true);
+            pipe(&link).full.set(true);
             let mut push = wz_session_core::push_build::build_push_literal("home/block", b"B")
                 .expect("a literal Put encodes");
             wz_session_core::declare_ext_qos::set_push_qos(
@@ -5248,25 +5258,25 @@ mod tests {
                 )
                 .expect("the message is handed over");
             assert!(
-                link.pipe().writes.borrow().is_empty(),
+                pipe(&link).writes.borrow().is_empty(),
                 "nothing reached the stream"
             );
             assert!(
-                link.pipe()
+                pipe(&link)
                     .room_waits
                     .borrow()
                     .iter()
                     .all(|&wait| wait == 0),
                 "nothing waited for the stream: {:?}",
-                link.pipe().room_waits.borrow()
+                pipe(&link).room_waits.borrow()
             );
             assert!(!actions.take_congestion_close(), "nothing closes");
-            link.pipe().full.set(false);
+            pipe(&link).full.set(false);
             actions
                 .send_push_literal_qos("home/next", b"N", true, Priority::DEFAULT)
                 .expect("a stream that takes bytes is written");
             assert_eq!(
-                link.pipe().writes.borrow().len(),
+                pipe(&link).writes.borrow().len(),
                 2,
                 "the owed message, then the next"
             );
@@ -5283,11 +5293,11 @@ mod tests {
             use wz_session_core::link::STREAM_BATCH_LENGTH_BYTES;
             let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
             let (actions, held) = owned(
-                crate::link_cells::CellRc::try_boxed(Heap::with_buffers(
+                crate::link_cells::CellRc::try_boxed(Heap::from(StreamFlow::with_buffers(
                     Pipe::<false>::default(),
                     STREAM_RX_CAPACITY,
                     TxRegion::for_link(0, 0, 1024 + STREAM_BATCH_LENGTH_BYTES),
-                ))
+                )))
                 .expect("the heap has room"),
                 &runtime,
             );
@@ -5313,7 +5323,7 @@ mod tests {
                     .expect("a push");
             }
             actions.batch_stop().expect("the window closes");
-            let wire = link.pipe().writes.borrow().concat();
+            let wire = pipe(&link).writes.borrow().concat();
             let at = |payload: &[u8]| {
                 wire.windows(payload.len())
                     .position(|bytes| bytes == payload)

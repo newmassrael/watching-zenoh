@@ -189,7 +189,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
         }
         let mut cursor = HistoryCursor::default();
-        let mut key = [0u8; caps::MAX_KEYEXPR_BYTES];
+        // Written only as far as each key's bytes, and bounded by a room read as data: no copy of a
+        // key is compiled to the build's longest.
+        let mut key = wz_session_core::bounded::PlacedText::<{ caps::MAX_KEYEXPR_BYTES }>::new();
         let mut calls = PinnedSubscribers::<CoopRows<Abi>>::new();
         loop {
             let next = {
@@ -212,11 +214,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 ) else {
                     break;
                 };
-                let bytes = text.as_bytes();
-                let Some(room) = key.get_mut(..bytes.len()) else {
+                key.clear();
+                if key.push_str(text).is_err() {
                     break;
-                };
-                room.copy_from_slice(bytes);
+                }
                 let Some(call) = tables.begin_liveliness_subscriber(handle) else {
                     break;
                 };
@@ -224,17 +225,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if calls.put(ListenerCall::Tokens(call)).is_err() {
                     break;
                 }
-                (at, token_id, bytes.len())
+                (at, token_id)
             };
-            let (at, token_id, len) = next;
+            let (at, token_id) = next;
             cursor = at;
-            // The key was a `&str` the registry held, copied whole.
-            let Some(keyexpr) = key
-                .get(..len)
-                .and_then(|bytes| core::str::from_utf8(bytes).ok())
-            else {
-                break;
-            };
+            let keyexpr = key.as_str();
             let sample = wz_session_core::declare::liveliness_sample::LivelinessSample {
                 kind: LivelinessSampleKind::Put,
                 keyexpr,

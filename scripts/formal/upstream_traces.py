@@ -978,14 +978,9 @@ def capture_line(capture: dict | None) -> str:
             + (f", error {capture['error']}" if capture.get("error") else ""))
 
 
-def read_capture(analyzer: Path, d: Path) -> tuple[dict | None, str | None, str]:
-    """A scenario's capture read by wz-analyze: (document, why it cannot be judged, the reading).
-
-    The reading is one line naming what the capture held and what the reader
-    said of it, printed in the lane's log since the captures stay on the host
-    that ran the lane.
-    """
-    pcap = d / "capture.pcap"
+def played_of(d: Path) -> tuple[dict | None, str | None, str]:
+    """What the play left of a scenario in its directory: (the capture's summary, why there is no
+    capture to read, None when there is one, and the line naming what the capture held)."""
     meta = d / "scenario.json"
     if not meta.is_file():
         return None, "the scenario wrote no scenario.json", "no scenario.json"
@@ -993,9 +988,23 @@ def read_capture(analyzer: Path, d: Path) -> tuple[dict | None, str | None, str]
     capture = played.get("capture") if isinstance(played.get("capture"), dict) else None
     seen = capture_line(capture)
     if not played.get("played"):
-        return None, f"the scenario did not play: {played.get('error')}", seen
-    if not pcap.is_file():
-        return None, "no capture.pcap", seen
+        return capture, f"the scenario did not play: {played.get('error')}", seen
+    if not (d / "capture.pcap").is_file():
+        return capture, "no capture.pcap", seen
+    return capture, None, seen
+
+
+def read_capture(analyzer: Path, d: Path) -> tuple[dict | None, str | None, str]:
+    """A scenario's capture read by wz-analyze: (document, why it cannot be judged, the reading).
+
+    The reading is one line naming what the capture held and what the reader
+    said of it, printed in the lane's log since the captures stay on the host
+    that ran the lane.
+    """
+    capture, why, seen = played_of(d)
+    if why is not None:
+        return None, why, seen
+    pcap = d / "capture.pcap"
     proc = subprocess.run([str(analyzer), str(pcap), "--messages", "--fields", "--health", "--json"],
                           capture_output=True, text=True, timeout=300)
     (d / "dissect.json").write_text(proc.stdout, encoding="utf-8")
@@ -1322,11 +1331,27 @@ def selftest() -> int:
     except LaneError:
         pass
 
+    # What a play leaves, read from fixture directories; the analyzer's run is the lane's.
     with tempfile.TemporaryDirectory() as tmp:
         d = Path(tmp)
-        (d / "scenario.json").write_text(json.dumps({"played": False, "error": "x"}), encoding="utf-8")
-        doc, why, _ = read_capture(Path("/nonexistent"), d)
-        expect(doc is None and "did not play" in (why or ""), "an unplayed scenario is read")
+        capture, why, seen = played_of(d)
+        expect(capture is None and why == "the scenario wrote no scenario.json",
+               f"a scenario with no scenario.json is read: {why}")
+        summary = {"packets": 3, "checksum_not_ready": 3, "drops": 0, "error": None}
+        (d / "scenario.json").write_text(json.dumps({"played": False, "error": "x",
+                                                     "capture": summary}), encoding="utf-8")
+        capture, why, _ = played_of(d)
+        expect(capture == summary and "did not play: x" in (why or ""),
+               f"an unplayed scenario is read: {why}")
+        (d / "scenario.json").write_text(json.dumps({"played": True, "capture": summary}),
+                                         encoding="utf-8")
+        _, why, _ = played_of(d)
+        expect(why == "no capture.pcap", f"a played scenario with no pcap is read: {why}")
+        (d / "capture.pcap").write_bytes(pcap_header())
+        capture, why, seen = played_of(d)
+        expect(capture == summary and why is None, f"a played capture is not read: {why}")
+        expect(seen == "capture: 3 packet(s), 0 dropped, 3 left for a device to checksum",
+               f"the capture line: {seen}")
 
     # The capture: one copy of each loopback packet, TCP and UDP only, and the
     # pcap bytes of two packets as wz-analyze's reader takes them.

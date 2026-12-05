@@ -6734,12 +6734,10 @@ unsafe impl<F: RowCallbacks, P: crate::bounded::ZeroSeqs> ZeroEmpty for SessionT
 /// tables the set lends their rows), one for its held replies; and its one key arena handle.
 pub const SESSION_TABLE_LINES: usize = 11;
 
-/// The rows of a [`SessionTables`] of a policy a description places, which a region lays out beside
-/// the tables: each table's [`SlotRows`] at the build's bound of it, none of a kind the build keeps
-/// none of. The region policy's are a value of a region, which the tables are lent once
-/// ([`SessionTables::lend_rows`]) and lend each table its rows from for each operation; the lent
-/// policy's are no value, the plan lending each line's rows from an arena, and stand only for the
-/// description's region offsets.
+/// The rows of a [`SessionTables`] of the region policy, which a region lays out beside the
+/// tables: each table's [`SlotRows`] at the build's bound of it, none of a kind the build keeps
+/// none of. The tables are lent them once ([`SessionTables::lend_rows`]) and lend each table its
+/// rows from them for each operation.
 pub struct SessionRows<F: RowCallbacks, P: Storage = Region> {
     keyexprs: SlotRows<
         KeyexprRow<<P as Storage>::Key, <P as Storage>::KeyLen>,
@@ -6784,14 +6782,11 @@ impl TableRows {
 }
 
 impl<F: RowCallbacks, P: LaidOut> SessionTables<F, P> {
-    /// The description of tables at `at` and their rows, a [`SessionRows`], standing at `rows`: a
-    /// line for each column of each table the build keeps and one for the held replies, each lent
-    /// the count of [`TableRows`] that holds it, the lent policy's, and the tables' handle to the
-    /// key arena: what a plan walks to lend a session its tables
-    /// ([`lend_region`](crate::key_arena::lend_region)). On the region policy the handle alone,
-    /// which no open walks: the set lends its tables their rows and its key arena itself
-    /// ([`SessionTables::lend_rows`], [`SessionTables::keep_keys_in`]).
-    pub const fn places(at: usize, rows: usize) -> RegionLines<SESSION_TABLE_LINES> {
+    /// The description of tables at `at`: a line for each column of each table the build keeps and
+    /// one for the held replies, each lent the count of [`TableRows`] that holds it, and the
+    /// tables' handle to the key arena: what a plan walks to lend a session its tables
+    /// ([`lend_region`](crate::key_arena::lend_region)).
+    pub const fn places(at: usize) -> RegionLines<SESSION_TABLE_LINES> {
         // The one table of entities is lent the rows of every kind the tables keep, and a
         // subscriber's alone where they keep no other kind.
         let subscriber_rows = if Self::OTHER_ROWS {
@@ -6801,62 +6796,48 @@ impl<F: RowCallbacks, P: LaidOut> SessionTables<F, P> {
         };
         let mut lines =
             RegionLines::EMPTY.keys_at(at.wrapping_add(core::mem::offset_of!(Self, keys)));
-        // The tables of a set that lends them their rows ([`SessionTables::lend_rows`]) have no
-        // line of their own: their rows lie in the set's, at fixed offsets.
-        if !P::ROWS_LENT_BY_SET {
+        lines = lines
+            .seqs(&counted(
+                <Keyexprs<P>>::places(at.wrapping_add(core::mem::offset_of!(Self, keyexprs))),
+                RowCount::Keyexprs,
+            ))
+            .seqs(&counted(
+                <Subscribers<F, P>>::places(
+                    at.wrapping_add(core::mem::offset_of!(Self, subscribers)),
+                ),
+                subscriber_rows,
+            ));
+        if <F::FilterPresence as Presence>::KEPT {
             lines = lines
                 .seqs(&counted(
-                    <Keyexprs<P>>::places(
-                        at.wrapping_add(core::mem::offset_of!(Self, keyexprs)),
-                        rows.wrapping_add(core::mem::offset_of!(SessionRows<F, P>, keyexprs)),
+                    <WriteFilters<P>>::places(
+                        at.wrapping_add(core::mem::offset_of!(Self, write_filters)),
                     ),
-                    RowCount::Keyexprs,
+                    RowCount::WriteFilters,
                 ))
                 .seqs(&counted(
-                    <Subscribers<F, P>>::places(
-                        at.wrapping_add(core::mem::offset_of!(Self, subscribers)),
-                        rows.wrapping_add(core::mem::offset_of!(SessionRows<F, P>, subscribers)),
+                    <MatchingListeners<F, P>>::places(
+                        at.wrapping_add(core::mem::offset_of!(Self, matching)),
                     ),
-                    subscriber_rows,
+                    RowCount::MatchingListeners,
                 ));
-            if <F::FilterPresence as Presence>::KEPT {
-                lines = lines
-                    .seqs(&counted(
-                        <WriteFilters<P>>::places(
-                            at.wrapping_add(core::mem::offset_of!(Self, write_filters)),
-                            rows.wrapping_add(
-                                core::mem::offset_of!(SessionRows<F, P>, write_filters),
-                            ),
-                        ),
-                        RowCount::WriteFilters,
-                    ))
-                    .seqs(&counted(
-                        <MatchingListeners<F, P>>::places(
-                            at.wrapping_add(core::mem::offset_of!(Self, matching)),
-                            rows.wrapping_add(core::mem::offset_of!(SessionRows<F, P>, matching)),
-                        ),
-                        RowCount::MatchingListeners,
-                    ));
-            }
-            if <F::GetPresence as Presence>::KEPT {
-                lines = lines.seqs(&counted(
-                    <PendingGets<F, P>>::places(
-                        at.wrapping_add(core::mem::offset_of!(Self, pending_gets)),
-                        rows.wrapping_add(core::mem::offset_of!(SessionRows<F, P>, pending_gets)),
-                    ),
-                    RowCount::PendingGets,
-                ));
-            }
-            #[cfg(feature = "storage-profile")]
-            {
-                lines = lines.seq(
-                    crate::reply_hold::HeldReplies::<PendingGetHandle, P>::place(
-                        at.wrapping_add(core::mem::offset_of!(Self, held)),
-                        rows.wrapping_add(core::mem::offset_of!(SessionRows<F, P>, held)),
-                    )
-                    .counted(RowCount::HeldReplies),
-                );
-            }
+        }
+        if <F::GetPresence as Presence>::KEPT {
+            lines = lines.seqs(&counted(
+                <PendingGets<F, P>>::places(
+                    at.wrapping_add(core::mem::offset_of!(Self, pending_gets)),
+                ),
+                RowCount::PendingGets,
+            ));
+        }
+        #[cfg(feature = "storage-profile")]
+        {
+            lines = lines.seq(
+                crate::reply_hold::HeldReplies::<PendingGetHandle, P>::place(
+                    at.wrapping_add(core::mem::offset_of!(Self, held)),
+                )
+                .counted(RowCount::HeldReplies),
+            );
         }
         lines
     }

@@ -369,7 +369,7 @@ fn walking_a_groups_members_a_row_at_a_time_allocates_nothing() {
 #[cfg(feature = "multicast-beside-unicast")]
 #[test]
 fn a_group_past_the_task_cells_is_refused_for_want_of_a_task() {
-    use wz_runtime_coop::executor::SpawnRefusal;
+    use wz_runtime_core::error::SpawnRefusal;
     use wz_session_core::caps::MAX_TASKS;
 
     let network = Arc::new(Network::default());
@@ -585,6 +585,54 @@ fn a_member_whose_group_link_is_lost_joins_the_group_again() {
             .any(|payload| payload == b"after-the-loss")
     });
     assert_eq!(network.joins_of(2), 2, "joined again once, and only once");
+    SessionDrive::close(&*second);
+    SessionDrive::close(&*first);
+}
+
+/// A group's endpoint is read once, at the open, into the plan its row holds, and every join of
+/// it is opened from that plan: once the open returns the config keeps no copy of the text and the
+/// row's plan holds it as written, a member joined again is joined by the stack with the
+/// endpoint as written (the stack refuses any other), and its member's link is reported by that
+/// endpoint. Turned red by a join again that reads the config's text (`Core::group_joining`
+/// asking `TransportState::plan_group` again: the text is gone and the join is refused), by an
+/// open that keeps the config's copy beside the plan, or by a report read from another copy.
+#[test]
+fn a_group_is_joined_again_from_the_plan_its_open_read() {
+    let network = Arc::new(Network::default());
+    let redialling = |member: u8| CoopConfig {
+        redial_ms: Some(100),
+        ..member_config(member, GROUP)
+    };
+    let first = open_member(&network, 1, redialling(1)).expect("the first joins");
+    let second = open_member(&network, 2, redialling(2)).expect("the second joins");
+    assert_eq!(
+        second.group_endpoint_copies(),
+        (vec![String::new()], vec![String::from(GROUP)]),
+        "the row's plan is the one copy of the endpoint, as written"
+    );
+    SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+    SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+    until_members_know_each_other(&first, &second);
+    assert_eq!(network.joins_of(2), 1, "CONTROL: joined once at the open");
+
+    network.cut(2);
+    eventually("the second member's stack to be joined again", || {
+        network.joins_of(2) == 2
+    });
+    until_members_know_each_other(&first, &second);
+    #[cfg(feature = "connectivity")]
+    {
+        use wz_capi_port::SessionEngine;
+        let reported: Vec<Option<String>> = SessionEngine::face_snapshots(&*second)
+            .iter()
+            .flat_map(|face| face.links.iter())
+            .map(|link| link.group.as_ref().map(|group| group.endpoint.clone()))
+            .collect();
+        assert!(
+            !reported.is_empty() && reported.iter().all(|group| group.as_deref() == Some(GROUP)),
+            "each member's link is reported by the endpoint as written: {reported:?}"
+        );
+    }
     SessionDrive::close(&*second);
     SessionDrive::close(&*first);
 }
@@ -1048,6 +1096,38 @@ fn each_groups_row_is_marked_at_its_join_and_walked_by_the_groups_read() {
     );
     SessionDrive::close(&*second);
     SessionDrive::close(&*first);
+}
+
+/// The open builds each group's join in the group's row: once the open returns, before any read
+/// task, the row's read slot holds the group's session, and the first datagram the member sent on
+/// the group is its JOIN. Turned red by an open whose join leaves the row's column empty
+/// (`CoopEngine::open_groups` joining apart from `LinkRx::group_column`), or by a frame on the
+/// group before the JOIN.
+#[test]
+fn a_join_is_built_in_its_row_and_owes_the_row_nothing() {
+    use wz_session_core::join_decode::decode_join;
+    let network = Arc::new(Network::default());
+    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    let (rows, places) = member.group_rows_and_places();
+    assert_eq!(places.len(), 1, "CONTROL: the member joined one group");
+    assert_eq!(
+        rows, places,
+        "the group's row holds its session once the open returns"
+    );
+    let sent: Vec<Vec<u8>> = network
+        .datagrams
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(from, _)| *from == 1)
+        .map(|(_, datagram)| datagram.clone())
+        .collect();
+    assert!(
+        sent.first()
+            .is_some_and(|first| decode_join(first).is_some()),
+        "the first datagram the member sent on the group is its JOIN"
+    );
+    SessionDrive::close(&*member);
 }
 
 /// A group joined at the open is the row of the face table at the place after the dial role's,

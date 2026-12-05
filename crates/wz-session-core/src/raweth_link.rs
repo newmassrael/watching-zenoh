@@ -38,6 +38,8 @@
 //! rather than hidden by `tests::the_wire_order_is_picos_not_a_tidied_one`,
 //! and is why this module documents it instead of normalising it away.
 
+use crate::locator_grammar::{span_in, span_text};
+
 /// Bytes in a MAC address (`_ZP_MAC_ADDR_LENGTH`).
 pub const MAC_LEN: usize = 6;
 
@@ -461,10 +463,10 @@ struct Route {
 /// (`vendor/zenoh-pico/src/transport/raweth/link.c` @
 /// `static z_result_t _z_f_link_open_raweth(_z_link_t *self) {`).
 ///
-/// The interface name and the key of every mapping entry are substrings of the endpoint, so
-/// together they fit one text of [`RETH_ENDPOINT_LEN`] bytes; holding them end to end there,
-/// rather than each in a row as long as the longest it could be, keeps the value near the size of
-/// a UDP group's.
+/// The interface name and the key of every mapping entry are substrings of the endpoint, so the
+/// value holds the endpoint as written, in one text of [`RETH_ENDPOINT_LEN`] bytes, and each of
+/// them as a span of it: the endpoint is the one copy of its text, rather than each name in a row
+/// as long as the longest it could be.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RethLocator {
     /// The SOURCE MAC this link sends from: the endpoint's address. pico takes the address
@@ -475,20 +477,24 @@ pub struct RethLocator {
     /// `whitelist=` — the source MACs a frame is admitted from; empty (admit all) when absent
     /// or invalid.
     pub whitelist: MacWhitelist,
-    /// The interface name, then each mapping entry's key.
+    /// The endpoint as written, of which the interface name and each mapping entry's key are spans.
     text: heapless::String<RETH_ENDPOINT_LEN>,
-    /// Where the interface name ends in `text`.
-    iface_end: u16,
+    /// Where `iface=`'s value lies in `text`; `None` for an endpoint that names no interface.
+    iface: Option<(u16, u16)>,
     /// `mapping=`, never empty: an absent or invalid mapping is the one default entry.
     routes: heapless::Vec<Route, RETH_MAPPING_CAPACITY>,
 }
 
 impl RethLocator {
+    /// The endpoint the group was read from, as written.
+    pub fn endpoint(&self) -> &str {
+        &self.text
+    }
+
     /// `iface=` — the interface to bind, [`DEFAULT_INTERFACE`] when absent.
     pub fn interface(&self) -> &str {
-        self.text
-            .get(..usize::from(self.iface_end))
-            .unwrap_or_default()
+        self.iface
+            .map_or(DEFAULT_INTERFACE, |iface| span_text(&self.text, iface))
     }
 
     /// `mapping=` — where each message's frames go by its key, the first entry also being where
@@ -570,12 +576,8 @@ impl RethLocator {
 
     /// `route` with its key read out of the text.
     fn entry(&self, route: &Route) -> RawEthMapping<'_> {
-        let (start, end) = route.key;
         RawEthMapping {
-            keyexpr: self
-                .text
-                .get(usize::from(start)..usize::from(end))
-                .unwrap_or_default(),
+            keyexpr: span_text(&self.text, route.key),
             dmac: route.dmac,
             vlan: route.vlan,
         }
@@ -719,28 +721,27 @@ pub fn parse_reth_locator(locator: &str) -> Result<RethLocator, RawEthError> {
     } else {
         DEFAULT_SMAC
     };
-    // The text holds the interface and the mapping keys, substrings of the endpoint, and each row
-    // below what its length lets in, so a push that does not fit is the length check above
-    // missing a case, refused by the same name.
+    // The text is the endpoint, and each row below what its length lets in, so a push that does
+    // not fit is the length check above missing a case, refused by the same name.
     let mut text = heapless::String::new();
-    text.push_str(value_of("iface").unwrap_or(DEFAULT_INTERFACE))
-        .map_err(|()| RawEthError::TooLong)?;
-    let iface_end = text_offset(&text)?;
+    text.push_str(locator).map_err(|()| RawEthError::TooLong)?;
+    let iface = value_of("iface")
+        .map(|iface| span_in(locator, iface).ok_or(RawEthError::TooLong))
+        .transpose()?;
     let ethtype = value_of("ethtype")
         .map(strtol_hex)
         .filter(|ethtype| (*ethtype as u16).to_be() > 0x600)
         .map_or(DEFAULT_ETHTYPE, |ethtype| ethtype as u16);
     let mut routes = heapless::Vec::new();
     if let Some(list) = value_of("mapping") {
-        if !read_routes(list, &mut text, &mut routes)? {
-            text.truncate(usize::from(iface_end));
+        if !read_routes(list, locator, &mut routes)? {
             routes.clear();
         }
     }
     if routes.is_empty() {
         routes
             .push(Route {
-                key: (iface_end, iface_end),
+                key: (0, 0),
                 dmac: DEFAULT_DMAC,
                 vlan: None,
             })
@@ -756,30 +757,23 @@ pub fn parse_reth_locator(locator: &str) -> Result<RethLocator, RawEthError> {
         ethtype,
         whitelist,
         text,
-        iface_end,
+        iface,
         routes,
     })
 }
 
-/// Where `text` ends, as a [`Route`] holds it.
-fn text_offset(text: &str) -> Result<u16, RawEthError> {
-    u16::try_from(text.len()).map_err(|_| RawEthError::TooLong)
-}
-
-/// Read a `mapping` list into `routes`, each key appended to `text`; `Ok(false)` for a list
-/// with an entry pico refuses, which sends by the default entry.
+/// Read a `mapping` list, a view of `locator`, into `routes`, each key a span of `locator`;
+/// `Ok(false)` for a list with an entry pico refuses, which sends by the default entry.
 fn read_routes(
     list: &str,
-    text: &mut heapless::String<RETH_ENDPOINT_LEN>,
+    locator: &str,
     routes: &mut heapless::Vec<Route, RETH_MAPPING_CAPACITY>,
 ) -> Result<bool, RawEthError> {
     for entry in list.split(',').filter(|entry| !entry.is_empty()) {
         let Some((keyexpr, dmac, vlan)) = mapping_entry(entry) else {
             return Ok(false);
         };
-        let start = text_offset(text)?;
-        text.push_str(keyexpr).map_err(|()| RawEthError::TooLong)?;
-        let key = (start, text_offset(text)?);
+        let key = span_in(locator, keyexpr).ok_or(RawEthError::TooLong)?;
         routes
             .push(Route { key, dmac, vlan })
             .map_err(|_| RawEthError::TooLong)?;
@@ -1122,6 +1116,36 @@ mod tests {
         assert!(
             lenient.whitelist.is_empty(),
             "a whitelist with a malformed MAC"
+        );
+    }
+
+    /// The endpoint is kept as written, its address's case included, and the interface and each
+    /// mapping key read from it are views of that one text, giving what was written for each:
+    /// an interface absent is the default one and an empty `iface=` the empty name. Turned red
+    /// by a value that keeps a name apart from the endpoint and reads it back otherwise, or by an
+    /// endpoint written back in another form than it was given.
+    #[test]
+    fn the_endpoint_is_held_as_written_and_its_names_are_views_of_it() {
+        let endpoint = "reth/02:AA:BB:CC:DD:EE#iface=eth1;mapping=demo/a#11:12:13:14:15:16#,demo/b/**#01:02:03:04:05:06#0102";
+        let read = parse_reth_locator(endpoint).unwrap();
+        assert_eq!(read.endpoint(), endpoint, "the endpoint as written");
+        assert_eq!(read.smac, [0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0xee]);
+        assert_eq!(read.interface(), "eth1");
+        assert_eq!(
+            read.mapping()
+                .map(|entry| entry.keyexpr)
+                .collect::<Vec<_>>(),
+            ["demo/a", "demo/b/**"]
+        );
+        let absent = parse_reth_locator("reth/02:aa:bb:cc:dd:ee").unwrap();
+        assert_eq!(absent.endpoint(), "reth/02:aa:bb:cc:dd:ee");
+        assert_eq!(absent.interface(), DEFAULT_INTERFACE);
+        assert_eq!(absent.mapping_at(0).keyexpr, "");
+        let empty = parse_reth_locator("reth/02:aa:bb:cc:dd:ee#iface=").unwrap();
+        assert_eq!(
+            empty.interface(),
+            "",
+            "an empty `iface=` names the empty name"
         );
     }
 

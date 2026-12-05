@@ -11,14 +11,12 @@
 # (gate 0p refuses any other push to main), and the ordinary push keeps only
 # the checks that refuse often; hosted CI judges the rest.
 #
-# Default: gates 0p (one writer), 0/0b/0b2/0c (publication), 1 (schema and tool
-# pin), 2 (SSOT), 2b (claim-scoped proof audit), 2c (previous hosted verdict,
-# no waiting), 2f (upstream citation form, about 11s), 2c2 (doc-link lane C0d,
-# about 5s) and 2c3 (item 898: the count guards the push reaches, judged from
-# the measurement cache and never built, about 2s: a cached count that
-# disagrees with its declared number REFUSES the push, a guard with no
-# measurement here is printed as DEFERRED and passes). Everything after the
-# policy boundary is an OPTIONAL extended local sweep. Hosted run-ci lanes
+# Default: gates 0q (the queue's refs), 0p (one writer), 0/0b/0b2/0c
+# (publication), 1 (schema and tool pin), 1b (no pending ABI record on main)
+# and 2 (SSOT): owner decision 2026-12-05, local verification and a landing
+# each within five minutes and every other check on hosted CI. Everything
+# after the policy boundary, including the former default gates 2b, 2c, 2f,
+# 2c2 and 2c3, is an OPTIONAL extended local sweep. Hosted run-ci lanes
 # continue to own static analysis, tests, docs, formatting and build matrices;
 # `hook_default_region_gate.py` holds which checks sit above the boundary and
 # which are deferred, with the reason.
@@ -80,6 +78,7 @@ remote_sha=""
 has_work=0
 push_shas=()          # every non-delete local sha of a branch, for the per-ref schema gate
 pushes_main=0         # a non-delete ref lands on main: gate 0p's subject
+main_sha=""           # the commit that ref lands: gate 1b's subject
 queue_pushes=()       # "<kind> <remote sha> <local sha>" of each queue ref (push-refs.sh)
 # shellcheck disable=SC1091  # constant path, resolved at run time
 if ! source scripts/lib/push-refs.sh; then
@@ -103,6 +102,7 @@ while read -r _local_ref l_sha remote_ref r_sha; do
         push_shas+=("$l_sha")
         if [[ "$remote_ref" == "refs/heads/main" ]]; then
             pushes_main=1
+            main_sha="$l_sha"
         fi
     fi
 done
@@ -379,6 +379,22 @@ if ! wz_local_cli_pin_gate 'pre-push' "${push_shas[$((${#push_shas[@]} - 1))]}:"
     exit 1
 fi
 
+# ─── gate 1b — main holds no pending ABI record (docs/abi/pending) ──
+# grades: pushed-range
+# A pending record of the pico C ABI is numbered and deleted on the candidate by the landing's
+# `abi-file` action (scripts/abi-file.sh, docs/design/abi-revision-at-landing.md), so the commit
+# that lands on main holds none. One that does reached main without the filing: its change would
+# carry no revision and no baseline of its own, and the next landing would number it as its own.
+# Read from the commit being pushed to main, not from the checkout.
+if [[ $pushes_main -eq 1 ]]; then
+    sha="$main_sha"
+    if ! python3 -I -B scripts/lib/abi_register.py --landed "${sha}:"; then
+        echo "pre-push: [gate 1b] the commit for main holds a pending ABI record (above)." >&2
+        echo "          It lands through the queue, whose abi-file action files it." >&2
+        exit 1
+    fi
+fi
+
 # ─── gate 2 — SSOT integrity (validate-workspace, seconds) ──────────
 # grades: worktree
 # Fast and load-bearing: catches a bypassed typed-mutate primitive (raw
@@ -400,8 +416,10 @@ if ! command -v mnemosyne-cli >/dev/null 2>&1; then
     echo "  Bypass with \`git push --no-verify\` only for genuine hotfixes." >&2
     exit 1
 fi
+# Through scripts/lib/validate_once.py, as pre-commit Check 4: a pass recorded
+# for the same checkout, index, committed store and program is replayed.
 echo "pre-push: mnemosyne-cli validate-workspace (SSOT gate) ..."
-if ! mnemosyne-cli validate-workspace; then
+if ! python3 -I scripts/lib/validate_once.py; then
     echo "" >&2
     echo "pre-push: [gate 2] validate-workspace FAILED — fix before push." >&2
     echo "          Bypass with \`git push --no-verify\` only for genuine hotfixes." >&2
@@ -419,6 +437,31 @@ elif git rev-parse --verify --quiet origin/main >/dev/null; then
     diff_base="origin/main"
 fi
 
+# ─── local sweep policy — owner decisions, 2026-09-23, 2026-10-27, 2026-12-05 ─
+# This boundary is AFTER the publication gates (0q, 0, 0b, 0b2, 0c), main's one
+# writer (0p), the schema and tool pin (1), the ABI filing (1b) and the SSOT (2),
+# and BEFORE everything else. Owner decision 2026-12-05: local verification and a
+# landing each finish within five minutes, and every other check is judged by
+# hosted CI on each push to main, a red there paid as a round of its own. The
+# checks that had stayed here because they refused often (2b, 2c, 2f, 2c2, 2c3)
+# moved below the boundary with that decision. Exact opt-in only. Gate 2
+# records its refusal (item 742); it is settled here, before the exit 0 below
+# could let one through.
+_prepush_settle
+if [[ "${WZ_PREPUSH_EXTENDED:-0}" != "1" ]]; then
+    echo "pre-push: mandatory publication, pin and SSOT checks passed."
+    echo "pre-push: DEFERRED to hosted CI: every run-ci lane, the static gates,"
+    echo "          the citation form, doc links, count guards, the previous run's"
+    echo "          verdict, feature tests, formatting and workspace builds."
+    echo "pre-push: optional local sweep: WZ_PREPUSH_EXTENDED=1 bash scripts/land.sh"
+    exit 0
+fi
+echo "pre-push: extended local sweep explicitly requested; this may take many minutes."
+
+# The checks below until gate 2c2x ran on every push until the owner decision of
+# 2026-12-05 (see the policy boundary above); hosted CI runs each of them on every
+# push to main (Layers A4, Z, C0, C0d and the count-guard lanes), and gate 2c is
+# the reading of that run, which a red no longer holds a push back for.
 # ─── gate 2b — cross-impl proof audit, WHEN A CLAIM MOVED (R311y764) ─
 # grades: worktree
 # The narrowest gate in this file, and it exists because of a measured
@@ -684,21 +727,6 @@ else
     echo "pre-push: [gate 2c3] count guards NOT checked: no diff base (no origin/main)"
 fi
 
-# ─── local sweep policy — owner decisions, 2026-09-23 and 2026-10-27 ─
-# This boundary is AFTER every mandatory integrity/publication check, the
-# checks that refuse often (2b, 2c, 2f, 2c2, 2c3), and BEFORE everything else.
-# Exact opt-in only. The gates above recorded their refusals (item 742); they
-# are settled here, before the exit 0 below could let one through.
-_prepush_settle
-if [[ "${WZ_PREPUSH_EXTENDED:-0}" != "1" ]]; then
-    echo "pre-push: mandatory publication, pin and SSOT checks passed."
-    echo "pre-push: DEFERRED to hosted CI: corpus static gates, feature tests,"
-    echo "          formatting, changed-crate tests/docs, count-guard verdicts,"
-    echo "          Layer U and workspace builds."
-    echo "pre-push: optional local sweep: WZ_PREPUSH_EXTENDED=1 bash scripts/land.sh"
-    exit 0
-fi
-echo "pre-push: extended local sweep explicitly requested; this may take many minutes."
 
 # ─── gate 2c2x — the checks moved off the ordinary push (2026-10-27) ─
 # grades: worktree
@@ -1106,6 +1134,10 @@ round_fed_gates=(
     # crate on the runtime and their manifests. A text read and one `cargo metadata`, no build.
     "coop_critical_section_gate.py --selftest"
     "coop_critical_section_gate.py --check"
+    # Every lane of run-ci.sh that opens a leg ledger declares its legs and what each leans on.
+    # Round-fed by scripts/run-ci.sh. A text read: 0.8s, and 0.2s for the selftest, measured.
+    "runci_leg_ledger_gate.py --selftest"
+    "runci_leg_ledger_gate.py --check"
     # A crate the cooperative C ABI links holds the host's lock, never `std`'s, which macOS boxes
     # on its first take. Round-fed by the sources of every crate of that library's graph and their
     # manifests. A text read, one `cargo metadata` and one `cargo tree`, no build.

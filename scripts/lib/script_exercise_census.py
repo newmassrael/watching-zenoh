@@ -106,6 +106,12 @@ CLASS_ORDER = (RUN, SELFTESTED, IMPORTED, DECLARED_CLASS, UNCLASSIFIED)
 #: script -> (why no lane runs it, the owner action that exercises it). Removing a row is free;
 #: a row needs both strings, a script of the population, and that script in no other class.
 DECLARED: dict[str, tuple[str, str]] = {
+    "scripts/abi-file.sh": (
+        "files the pico C ABI's pending records on a landing candidate and writes its baselines "
+        "with the pinned zig, which no lane may; the filer it runs, abi_register.py, is selftested "
+        "in Layer C0",
+        "run by the landing queue's integrator as the abi-file action (bx.toml)",
+    ),
     "scripts/capture-validation.sh": (
         "captures the validation corpus of the flow verdict in docker containers, once per "
         "corpus revision; no lane has docker or the pinned release's programs",
@@ -142,6 +148,12 @@ DECLARED: dict[str, tuple[str, str]] = {
     "scripts/install-mnemosyne-mcp.sh": (
         "installs the store's MCP server for agent sessions; no lane speaks MCP",
         "run by hand when the store tool pin moves (CLAUDE.md, the stale MCP server)",
+    ),
+    "scripts/install-rust-toolchain.sh": (
+        "installs an upstream zenoh release's rust toolchain on a fleet machine that lacks it; "
+        "hosted runners install it with rustup from the release record",
+        "run by bx as the rust-upstream-zenoh tool's install (bx.toml), on a machine a lane "
+        "that builds the upstream router or zenoh-c lands on without that toolchain",
     ),
     "scripts/install-shellcheck.sh": (
         "installs the pinned shellcheck on a developer or fleet machine; hosted runners "

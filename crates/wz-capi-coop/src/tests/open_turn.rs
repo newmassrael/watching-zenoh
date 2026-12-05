@@ -79,7 +79,7 @@ fn an_open_turns_the_dial_row_with_the_slot_it_holds() {
 }
 
 /// An open returns with its link established having made no read's pass: its waits are its own
-/// (`CoopEngine::open_wait`), none a pass of the pump gathers (`Takes::pass_gathers`), and its
+/// (`CoopEngine::open_turns`), none a pass of the pump gathers (`Takes::pass_gathers`), and its
 /// turns are of the dial role's row alone. CONTROL: the open turned its face across a wait, the
 /// handshake's answers read by a turn after the one that sent its first message. Turned red by an
 /// open that waits for the handshake through a read's wait (`CoopEngine::pump_wait`).

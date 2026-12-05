@@ -61,7 +61,7 @@ use crate::session_drive::{Accept, Bind, DriverPump, SlotStack};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::{Dialled, LinkListener, OpenedLink, SessionLinks};
 #[cfg(any(feature = "session-slot", feature = "alloc"))]
-use crate::session_drive::{LinkOpenError, LinkProto, Locator};
+use crate::session_drive::{LinkProto, Locator};
 #[cfg(feature = "session-slot")]
 use crate::stream_link::link_over;
 #[cfg(feature = "session-slot")]
@@ -91,6 +91,8 @@ use crate::udp_link::UDP_RX_CAPACITY;
 use crate::udp_link::{bind_refused, datagram_ends_fit, dial_bind, DatagramFlow};
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
 use crate::udp_link::{LinkSocket, PortPeer, UdpPort};
+#[cfg(any(feature = "session-slot", feature = "alloc"))]
+use wz_session_core::transport_refusal::LinkOpenError;
 
 /// The socket of the link a `udp/` port of links of the kind `N` took for one peer: a share of a
 /// port counted as what those links share, over the memory their kind's ports keep.

@@ -27,7 +27,7 @@ use super::FaceRow;
 /// The description of a face's row from its start: the lines `FaceRow::lend_set_at` lends a
 /// face's set and `set_peer_bytes` counts.
 #[cfg(wz_face_spans)]
-pub(super) const ROW_LINES: RegionLines<FACE_ROW_LINES> = FaceRow::places(0, None);
+pub(super) const ROW_LINES: RegionLines<FACE_ROW_LINES> = FaceRow::places(0, false);
 
 /// The bytes of an arena a set's peer's tables take, `peer` rows of them: the set's description's
 /// lines of the peer's counts and the row the peer's side composes keys in, which no line names,

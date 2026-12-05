@@ -2065,7 +2065,7 @@ pub fn try_spawn_multicast_session_seeded<C, T, F, G, H, const MAX_PEERS: usize>
     on_event: F,
     next_tx: G,
     should_stop: H,
-) -> Result<CoopLocalJoinHandle<MulticastOutcome>, wz_runtime_coop::executor::SpawnRefusal>
+) -> Result<CoopLocalJoinHandle<MulticastOutcome>, wz_runtime_core::error::SpawnRefusal>
 where
     C: ClockSource + 'static,
     T: GroupTransport + 'static,
@@ -2159,7 +2159,7 @@ pub unsafe fn try_spawn_multicast_session_over<C, T, F, G, H, const MAX_PEERS: u
     on_event: F,
     next_tx: G,
     should_stop: H,
-) -> Result<CoopLocalJoinHandle<MulticastOutcome>, wz_runtime_coop::executor::SpawnRefusal>
+) -> Result<CoopLocalJoinHandle<MulticastOutcome>, wz_runtime_core::error::SpawnRefusal>
 where
     C: ClockSource + 'static,
     T: GroupTransport + 'static,
@@ -2193,7 +2193,7 @@ pub enum MulticastSpawnRefused {
     /// its group socket and gives it back to its pool.
     NoCell,
     /// The runtime's task table refused the task.
-    Task(wz_runtime_coop::executor::SpawnRefusal),
+    Task(wz_runtime_core::error::SpawnRefusal),
 }
 
 /// One cell of a [`MulticastSlots`] table: the session, the runtime handle the pump

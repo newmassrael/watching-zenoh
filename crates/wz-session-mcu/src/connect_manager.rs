@@ -132,7 +132,7 @@ impl EndpointSource for StaticEndpoints {
     }
 }
 
-pub use wz_runtime_coop::locator_text::DialRefused;
+pub use wz_session_core::transport_refusal::DialRefused;
 
 /// Why a dial did not start a session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

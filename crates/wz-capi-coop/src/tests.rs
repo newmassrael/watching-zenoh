@@ -1678,7 +1678,7 @@ fn the_router_stand_ins_link_lends_its_session_a_slot_of_its_batch() {
     assert!(
         matches!(
             host_links(LOOPBACK, PosixTcpDial).open_acceptor(0),
-            Err(wz_runtime_coop::session_drive::LinkOpenError::Exhausted)
+            Err(wz_session_core::transport_refusal::LinkOpenError::Exhausted)
         ),
         "an engine's link bound outside an open has no tables and is refused"
     );
@@ -4982,8 +4982,8 @@ fn a_build_without_groups_refuses_a_session_that_joins_one() {
 #[test]
 fn an_endpoint_refusal_reads_as_its_endpoint_and_its_reason() {
     use crate::{EndpointAt, EndpointRefusal, Refusal};
-    use wz_runtime_coop::locator_text::DialRefused;
-    use wz_runtime_coop::session_drive::LinkOpenError;
+    use wz_session_core::transport_refusal::DialRefused;
+    use wz_session_core::transport_refusal::LinkOpenError;
 
     let refusal = |endpoint: &str, why| {
         EndpointRefusal::new(EndpointAt::Dial(0), why)
@@ -5053,8 +5053,8 @@ fn an_endpoint_refusal_reads_as_its_endpoint_and_its_reason() {
 #[test]
 fn a_dial_refused_at_once_names_its_endpoint_and_its_cause() {
     use crate::{EndpointAt, EndpointRefusal, OpenError, Refusal};
-    use wz_runtime_coop::locator_text::DialRefused;
-    use wz_runtime_coop::session_drive::LinkOpenError;
+    use wz_session_core::transport_refusal::DialRefused;
+    use wz_session_core::transport_refusal::LinkOpenError;
 
     let unread = "tcp/127.0.0.1:0";
     for (endpoint, why, read) in [
@@ -5095,7 +5095,7 @@ fn a_dial_refused_at_once_names_its_endpoint_and_its_cause() {
 #[test]
 fn a_build_without_the_udp_listener_refuses_a_udp_endpoint_to_listen_on() {
     use crate::{EndpointAt, EndpointRefusal, OpenError, Refusal};
-    use wz_runtime_coop::session_drive::LinkOpenError;
+    use wz_session_core::transport_refusal::LinkOpenError;
 
     let listening_on = |endpoint: &str| CoopConfig {
         whatami: WhatAmI::Peer,

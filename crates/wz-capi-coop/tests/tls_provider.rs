@@ -34,10 +34,10 @@ use rcgen::ExtendedKeyUsagePurpose;
 use common::{library, Authority, End};
 use wz_capi_coop::tls::{HostTls, HostTlsError};
 use wz_platform::tls_material::CapiTlsConfig;
-use wz_runtime_coop::session_drive::LinkOpenError;
 use wz_runtime_coop::stream_link::{StreamDial, StreamListen, StreamSocket};
 use wz_runtime_posix::stream::PosixTcpDial;
 use wz_runtime_posix::PosixClock;
+use wz_session_core::transport_refusal::LinkOpenError;
 
 const LOOPBACK: [u8; 4] = [127, 0, 0, 1];
 

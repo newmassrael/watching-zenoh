@@ -626,8 +626,8 @@ mod under_way {
     /// holds no transport on it, until the program reports it joined; the step after that sends
     /// the group the join's first JOIN, and the session holds a transport from then. Turned red by
     /// an open that fails on a join under way (`open_port` waiting as `open_link` does for a
-    /// group), by a session seated on a join under way (`GroupFace::take_seat` not asking
-    /// `join_under_way`), whose link is not open and which ends at its first step, and by a
+    /// group), by a session built on a join under way (`GroupPump::seat` not asking
+    /// `GroupReceive::opening`), whose link is not open and which ends at its first step, and by a
     /// group under way counted as a transport (`TransportState::holds_transport` reading
     /// `joins_groups`, or `CoopEngine::has_transport` answering for any group it was told).
     #[cfg(feature = "group")]
@@ -666,8 +666,8 @@ mod under_way {
     /// persistence (`Core::group_refused` not reading `OpenPersistence::listen`), by one joined
     /// again at the redial (`Core::upkeep_group` not taking `GroupFace::take_open_again`), by a
     /// pace counted anew at each refusal (`GroupFace::carry_opening` not carrying it), whose
-    /// bound would never pass, and by one never joined again (`GroupFace::take_seat` holding
-    /// back a refused join as one under way).
+    /// bound would never pass, and by one never joined again (`GroupPump::seat` holding back a
+    /// refused join as one under way).
     #[cfg(feature = "group")]
     #[test]
     fn a_group_join_refused_after_the_open_is_joined_again_at_the_opens_pace() {
@@ -743,8 +743,8 @@ mod under_way {
     /// (`seams::group_join_answered`), once for each join and for nothing else. The CONTROL is a
     /// join whose link stays, which the session holds as a transport from the open. Turned red by
     /// a join again whose link did not open read as a lost group (`CoopEngine::group_turn` not
-    /// asking `Core::group_link_judged`, or `GroupFace::take_seat` ending the group's open at
-    /// the seat), whose next join waits a second, and by a join counted as a transport before its
+    /// asking `Core::group_link_judged`, or `GroupFace::seated` ending the group's open when
+    /// the session is built), whose next join waits a second, and by a join counted as a transport before its
     /// first step (`GroupFace::joined`).
     #[cfg(feature = "group")]
     #[test]

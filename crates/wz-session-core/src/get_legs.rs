@@ -11,6 +11,8 @@
 //! leg while that face's bit is set. How a face reads its peer's Responses (its key gate and shared
 //! memory) is the face's, not a leg's ([`crate::reply::ReplyReceive`]).
 
+use crate::bounded::{rows_of, rows_of_mut};
+
 /// The faces a pending get's legs are owed a Final by, a column of the get's row
 /// (`crate::session_tables::PendingGetRow`): a bit for each place of the session's face table,
 /// `WORDS` words of them, its caller naming the session's own queryables by one place more; and,
@@ -24,6 +26,8 @@
 /// count alone. A place past the words, or a group past `GROUPS`, is never owed, and a leg asked
 /// there is refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// Every walk of the words and the groups reads their count as data (`bounded::rows_of`), so a get's legs
+// are one body whatever the width of the engine's face table: a capacity is data, not code.
 pub struct OwedLegs<const WORDS: usize, const GROUPS: usize> {
     owed: [u64; WORDS],
     groups: [GroupFinals; GROUPS],
@@ -43,11 +47,11 @@ impl<const WORDS: usize, const GROUPS: usize> Default for OwedLegs<WORDS, GROUPS
     }
 }
 
-/// The word of place `at` and its bit there, `None` past `WORDS` words.
-fn owed_bit<const WORDS: usize>(at: usize) -> Option<(usize, u64)> {
+/// The word of place `at` and its bit there.
+fn owed_bit(at: usize) -> Option<(usize, u64)> {
     let word = at.checked_shr(u64::BITS.trailing_zeros())?;
     let shift = u32::try_from(at & (u64::BITS as usize).wrapping_sub(1)).ok()?;
-    (word < WORDS).then_some((word, 1u64.checked_shl(shift)?))
+    Some((word, 1u64.checked_shl(shift)?))
 }
 
 impl<const WORDS: usize, const GROUPS: usize> OwedLegs<WORDS, GROUPS> {
@@ -62,32 +66,60 @@ impl<const WORDS: usize, const GROUPS: usize> OwedLegs<WORDS, GROUPS> {
 
     /// Set the bit of place `at`: whether it was clear and could be set.
     fn set(&mut self, at: usize) -> bool {
-        match owed_bit::<WORDS>(at).and_then(|(word, bit)| Some((self.owed.get_mut(word)?, bit))) {
-            Some((word, bit)) if *word & bit == 0 => {
-                *word |= bit;
-                true
-            }
-            _ => false,
-        }
+        set_bit(rows_of_mut(&mut self.owed), at)
     }
 
     /// Clear the bit of place `at`: whether it was set.
     fn clear(&mut self, at: usize) -> bool {
-        match owed_bit::<WORDS>(at).and_then(|(word, bit)| Some((self.owed.get_mut(word)?, bit))) {
-            Some((word, bit)) if *word & bit != 0 => {
-                *word &= !bit;
-                true
-            }
-            _ => false,
-        }
+        clear_bit(rows_of_mut(&mut self.owed), at)
     }
 
     /// The count of the group at place `at`, while it owes Finals.
     fn group_at(&mut self, at: usize) -> Option<&mut GroupFinals> {
         let place = u16::try_from(at).ok()?;
-        self.groups
+        rows_of_mut(&mut self.groups)
             .iter_mut()
             .find(|group| group.finals > 0 && group.place == place)
+    }
+}
+
+/// Set the bit of place `at` in `owed`: whether it was clear and has a word there.
+fn set_bit(owed: &mut [u64], at: usize) -> bool {
+    match owed_bit(at).and_then(|(word, bit)| Some((owed.get_mut(word)?, bit))) {
+        Some((word, bit)) if *word & bit == 0 => {
+            *word |= bit;
+            true
+        }
+        _ => false,
+    }
+}
+
+/// The first place from `from` on whose bit `owed` sets, `None` past its words.
+fn first_bit_from(owed: &[u64], from: usize) -> Option<usize> {
+    let (mut word, bit) = owed_bit(from)?;
+    // The bits of the first word from `from`'s on, every bit of each word after it.
+    let mut from_bit = !bit.wrapping_sub(1);
+    while let Some(held) = owed.get(word) {
+        let left = held & from_bit;
+        if left != 0 {
+            return word
+                .checked_mul(u64::BITS as usize)?
+                .checked_add(left.trailing_zeros() as usize);
+        }
+        word = word.checked_add(1)?;
+        from_bit = u64::MAX;
+    }
+    None
+}
+
+/// Clear the bit of place `at` in `owed`: whether it was set.
+fn clear_bit(owed: &mut [u64], at: usize) -> bool {
+    match owed_bit(at).and_then(|(word, bit)| Some((owed.get_mut(word)?, bit))) {
+        Some((word, bit)) if *word & bit != 0 => {
+            *word &= !bit;
+            true
+        }
+        _ => false,
     }
 }
 
@@ -99,6 +131,10 @@ pub trait LegColumn: Copy + Default + core::fmt::Debug {
 
     /// Whether no face owes the get anything.
     fn is_empty(&self) -> bool;
+
+    /// The first place from `from` on whose face owes the get a Final, `None` past the last: a
+    /// walk of the places that owe, which reads the column's words and none of its width.
+    fn next_owed(&self, from: usize) -> Option<usize>;
 
     /// The Finals the members of the group at place `at` still owe the get, `0` for a place that
     /// is no group's the get was asked of.
@@ -122,17 +158,21 @@ pub trait LegColumn: Copy + Default + core::fmt::Debug {
 
 impl<const WORDS: usize, const GROUPS: usize> LegColumn for OwedLegs<WORDS, GROUPS> {
     fn owes(&self, at: usize) -> bool {
-        owed_bit::<WORDS>(at)
-            .is_some_and(|(word, bit)| self.owed.get(word).is_some_and(|held| held & bit != 0))
+        let owed = rows_of(&self.owed);
+        owed_bit(at).is_some_and(|(word, bit)| owed.get(word).is_some_and(|held| held & bit != 0))
     }
 
     fn is_empty(&self) -> bool {
-        self.owed.iter().all(|word| *word == 0)
+        rows_of(&self.owed).iter().all(|word| *word == 0)
+    }
+
+    fn next_owed(&self, from: usize) -> Option<usize> {
+        first_bit_from(rows_of(&self.owed), from)
     }
 
     fn group_finals(&self, at: usize) -> u16 {
         u16::try_from(at).map_or(0, |place| {
-            self.groups
+            rows_of(&self.groups)
                 .iter()
                 .find(|group| group.finals > 0 && group.place == place)
                 .map_or(0, |group| group.finals)
@@ -148,11 +188,13 @@ impl<const WORDS: usize, const GROUPS: usize> LegColumn for OwedLegs<WORDS, GROU
                 if self.owes(at) {
                     return None;
                 }
-                let free = self.groups.iter().position(|group| group.finals == 0)?;
+                let free = rows_of(&self.groups)
+                    .iter()
+                    .position(|group| group.finals == 0)?;
                 if !self.set(at) {
                     return None;
                 }
-                let group = self.groups.get_mut(free)?;
+                let group = rows_of_mut(&mut self.groups).get_mut(free)?;
                 *group = GroupFinals {
                     place,
                     finals: members,

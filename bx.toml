@@ -286,6 +286,43 @@ install         = "CARGO_HOME={scratch}/cargo cargo install --git https://github
 prefix_file     = "bin/mnemosyne-cli"
 needed_by       = ["file-round", ".githooks/pre-commit", ".githooks/pre-push"]
 
+# THE PINNED ZIG the `abi-file` action writes the pico C ABI's baselines with
+# (scripts/lib/capi_abi_baseline_gate.py, docs/design/abi-revision-at-landing.md). A baseline is the
+# pinned compiler's reading of the headers, so the landing that numbers an ABI change writes it on
+# the candidate, judged against the tip it lands on, and no other zig may write it. The pin is the
+# gate's own `ZIG_VERSION`; the install is the repository's hash-pinned script, into the store's
+# prefix, linked where scripts/abi-file.sh puts it first on PATH. `needed_by` is the action's
+# name, so bx places the action only on a machine that holds the pin, and a machine without it does
+# not file (fails closed); `bx-provision <alias> --apply` installs it.
+[tools.zig]
+version_file    = "scripts/lib/capi_abi_baseline_gate.py"
+version_pattern = '^ZIG_VERSION = "([0-9.]+)"'
+path            = "~/.local/share/zig/{version}/zig"
+version_args    = ["version"]
+check           = "{version}"
+prefix_link     = "~/.local/share/zig/{version}"
+install         = "ZIG_PREFIX={prefix} bash scripts/provision-zig.sh"
+install_inputs  = ["scripts/provision-zig.sh", "scripts/lib/artifact-root.sh"]
+needed_by       = ["abi-file"]
+
+# THE PINNED KCONFIGLIB the same action resolves the baseline gate's arms with: a virtual
+# environment holding kconfiglib at the version and hashes scripts/requirements-kconfig.txt pins,
+# made by the repository's own script into the store's prefix and linked where scripts/abi-file.sh
+# looks. The landing runs the filer with that environment's interpreter and installs nothing, so a
+# landing needs no network; a machine without it does not receive the action. The version is
+# asked of the environment's own pip (`pip show kconfiglib`, offline), whose `Version:` line
+# `check` reads.
+[tools.kconfiglib]
+version_file    = "scripts/requirements-kconfig.txt"
+version_pattern = '^kconfiglib==([0-9.]+)'
+path            = "~/.local/share/kconfiglib/{version}/bin/python"
+version_args    = ["-m", "pip", "show", "kconfiglib"]
+check           = "Version: {version}"
+prefix_link     = "~/.local/share/kconfiglib/{version}"
+install         = "KCONFIG_PREFIX={prefix} PIP_NO_CACHE_DIR=1 bash scripts/provision-kconfiglib.sh"
+install_inputs  = ["scripts/provision-kconfiglib.sh", "scripts/requirements-kconfig.txt", "scripts/lib/artifact-root.sh"]
+needed_by       = ["abi-file"]
+
 [commands]
 # NOT `cargo test --workspace`: this tree refuses a whole-workspace build on
 # purpose (`sce-rust-runtime` raises a `compile_error!`), so the workspace form
@@ -467,6 +504,29 @@ inputs = [
 ]
 outputs = ["out/**"]
 
+# THE PICO C ABI'S NUMBERS, filed on the candidate (docs/design/abi-revision-at-landing.md): the
+# pending records a commit carries are numbered as one revision with the register's next ids, the
+# register and the files generated from it are written, the token `@abi-revision` is replaced, the
+# baselines are written by the pinned compiler (`[tools.zig]`, with the arms resolved by
+# `[tools.kconfiglib]`) and the records deleted. A candidate with no record writes nothing and
+# runs no tool; one with a record installs nothing and reaches no network. The inputs are what the
+# baseline gate reads to resolve the arms and read the headers; the outputs are the register, the
+# records and baselines under docs/abi, the generated files and the tokens.
+[actions.abi-file]
+run = "bash scripts/abi-file.sh"
+inputs = [
+    "docs/abi/**",
+    "deploy/**",
+    "config/**",
+    "crates/**",
+    "vendor/zenoh-pico/**",
+    "scripts/abi-file.sh",
+    "scripts/provision-kconfiglib.sh",
+    "scripts/requirements-kconfig.txt",
+    "scripts/lib/**",
+]
+outputs = ["docs/abi/**", "crates/wz-capi-core/include/**", "crates/wz-capi-pico/src/**"]
+
 # THE LEDGER ROUND A COMMIT CARRIES (`scripts/file-round.sh`): a descriptor under
 # `docs/rounds/pending/` is the round's prose and impact ids without its number; the action takes the
 # number the store gives it on the candidate (last round + 1), files the round and deletes the
@@ -540,15 +600,16 @@ local = "never"
 # the whole gate (`checks = "ci"`) waits on kept verdicts; docs/verdicts-in-the-fleet.md, stage 4,
 # says why.
 #
-# `derive = ["file-round"]`: the ledger round is filed on the candidate, with the number the store
-# gives it there, and the derived commit carries the fixed message below. The message states no
-# number because the store is the one place that knows it; nothing here reads a round number from a
-# commit subject. `regen-codegen` is not derived: `scripts/land.sh` never regenerated either, and
-# each candidate would pay a whole regeneration.
+# `derive = ["abi-file", "file-round"]`: the pico C ABI's pending records and the ledger round are
+# filed on the candidate, with the numbers the register and the store give them there, and the
+# derived commit carries the fixed message below. The message states no number because the register
+# and the store are the places that know them; nothing here reads a number from a commit subject.
+# The two write disjoint files, so neither waits on the other. `regen-codegen` is not derived:
+# `scripts/land.sh` never regenerated either, and each candidate would pay a whole regeneration.
 #
-# `window_floor` and `window_max` are 1, so the integrator does not speculate: the hook is heavy
-# and the workstation's cores are shared, and a window above 1 runs several hook runs at once. Raise
-# them when the queue has measured a wait that speculation would remove (`bx --land-queue --stats`).
+# `window_max` is 1, so the integrator does not speculate: the hook is heavy and the workstation's
+# cores are shared, and a window above 1 runs several hook runs at once. Raise it when the queue
+# has measured a wait that speculation would remove (`bx --land-queue --stats`).
 #
 # `strategy = "merge"` (owner decision 2026-11-15): the integrator puts a merge commit on the tip
 # instead of replaying the item's commits. Several sessions build integration branches that merge
@@ -579,11 +640,10 @@ shared = [".debug", ".local/mn", "wz-kit-lane", ".cache/watching-zenoh/oracles/s
 [land]
 remote         = "origin"
 ref            = "main"
-derive         = ["file-round"]
+derive         = ["abi-file", "file-round"]
 derived        = "commit"
-derive_message = "docs: File the ledger round of the landed item"
+derive_message = "docs: File the ledger round and ABI numbers of the landed item"
 strategy       = "merge"
-window_floor   = 1
 window_max     = 1
 
 # THE STORE IS MERGED KEY BY KEY (bx RFC 0024, 4.5b). Under `strategy = "merge"` two items that each

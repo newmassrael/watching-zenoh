@@ -12,9 +12,9 @@ of the tree (class D), of the tree and a machine (E) or a statistic (S), and whi
 reads besides the packages it builds. This module is the one reader of that file; `lanes_gate.py`
 holds it to the dispatch table, `lane_digest.py` puts each entry into its lane's key.
 
-## Schema `wz-lanes/2` (stable; a change of shape is a new schema word)
+## Schema `wz-lanes/3` (stable; a change of shape is a new schema word)
 
-    schema = "wz-lanes/2"
+    schema = "wz-lanes/3"
 
     [[lane]]
     id       = "C1"                       the dispatch id of `run_layer <id> <fn>`, once per file
@@ -29,6 +29,15 @@ holds it to the dispatch table, `lane_digest.py` puts each entry into its lane's
     reason   = "..."                      E and S only, and required there: what the verdict
                                           depends on that the key does not hold
     nondet   = ["wall-clock"]             S only, and required there: words of NONDET
+    sample   = { runs = 5, passes = 5 }   S only: one sample of the lane is `runs` runs at one
+                                          tree, and it passes when at least `passes` of them do
+                                          (RFC 0001 section 5.5: an S lane is judged by a declared
+                                          sample after the merge). 1 <= passes <= runs <=
+                                          MAX_SAMPLE_RUNS. Read as DEFAULT_SAMPLE when absent, as
+                                          a tree from before the key holds it; `lanes_gate.py`
+                                          asks every S lane of the tree to write it out
+    sample_reason = "..."                 required when passes < runs, and only then: why the
+                                          lane's verdict tolerates a failing run
     decl     = ["docs/.atomic/**"]        optional: globs of tracked files the lane reads that
                                           neither its packages nor its scripts name
     packages = ["crates:*"]               optional: the cargo packages the lane builds when its
@@ -39,16 +48,19 @@ holds it to the dispatch table, `lane_digest.py` puts each entry into its lane's
                                           (`package|scope|features|...`) are what the lane runs
 
 Every value is on one line (the floor interpreter's reader, `wz_config.read_decl_toml`).
-`wz-lanes/2` added `tier` to `wz-lanes/1`.
+`wz-lanes/2` added `tier` to `wz-lanes/1`, `wz-lanes/3` added `sample` and `sample_reason`.
 
 ## Interface
 
-    DECL_PATH, SCHEMA, CLASSES, NONDET, TIERS
-    LaneDecl(id, fn, cls, reason, nondet, decl, packages, legs, tier)
+    DECL_PATH, SCHEMA, CLASSES, NONDET, TIERS, DEFAULT_SAMPLE, MAX_SAMPLE_RUNS
+    LaneDecl(id, fn, cls, reason, nondet, decl, packages, legs, tier, sample, sample_reason)
+    sample_rule(entry) -> (runs, passes)         an S lane's sample, DEFAULT_SAMPLE when it
+                                                 declares none; None for a D or E lane
     parse(text) -> (list[LaneDecl], list[str])   the entries that read, and one finding per
                                                  breach, each naming the entry and the field
     ids(text) -> list[str]                       every entry's id, read or not
-    canonical(entry) -> dict                     the entry as a lane's key holds it (no tier)
+    canonical(entry) -> dict                     the entry as a lane's key holds it (no tier,
+                                                 no sample)
     leg_packages(text) -> list[str]              the package of every row of a LEGS table
 
   python3 scripts/lib/lane_decl.py --selftest
@@ -67,13 +79,18 @@ from git_tree import glob_regex  # noqa: E402
 from wz_config import read_decl_toml  # noqa: E402
 
 DECL_PATH = "scripts/lib/lanes.toml"
-SCHEMA = "wz-lanes/2"
+SCHEMA = "wz-lanes/3"
 CLASSES = ("D", "E", "S")
 #: When a lane is judged: at the landing of a branch that moves it, or on main after it.
 TIERS = ("presubmit", "postsubmit")
 #: What an S lane's verdict reads that no key can hold (RFC 0001 section 5.5).
 NONDET = ("wall-clock", "host-buffers", "scheduler", "interfaces", "cores")
-_KEYS = ("id", "fn", "class", "reason", "nondet", "decl", "packages", "legs", "tier")
+#: An S lane's sample when its entry declares none: (runs, passes), every run must pass.
+DEFAULT_SAMPLE = (5, 5)
+#: The most runs one sample may ask: the stress sample of a quarantine release (RFC 0001 8.3).
+MAX_SAMPLE_RUNS = 60
+_KEYS = ("id", "fn", "class", "reason", "nondet", "decl", "packages", "legs", "tier", "sample",
+         "sample_reason")
 _ID = re.compile(r"^[A-Za-z0-9]+$")
 _FN = re.compile(r"^layer_[a-z0-9_]+$")
 _PACKAGE = re.compile(r"^(?:(?P<ws>[A-Za-z0-9_./-]+):)?(?P<name>\*|[A-Za-z0-9_-]+)$")
@@ -89,10 +106,46 @@ class LaneDecl(NamedTuple):
     packages: tuple[str, ...]
     legs: str
     tier: str
+    #: (runs, passes) as the entry declares it; None when it declares none.
+    sample: tuple[int, int] | None = None
+    sample_reason: str = ""
 
 
 def _strings(value: object) -> bool:
     return isinstance(value, list) and all(isinstance(x, str) and x for x in value)
+
+
+def _sample(value: object, cls: object, reason: object) -> tuple[tuple[int, int] | None, list[str]]:
+    """An entry's `sample` and `sample_reason` read together: the pair, and what breaks them."""
+    bad: list[str] = []
+    if not isinstance(reason, str):
+        return None, ["`sample_reason` must be a string"]
+    if value is None:
+        if reason:
+            bad.append("`sample_reason` without a `sample` that lets a run fail")
+        return None, bad
+    if cls != "S":
+        return None, ["only class S carries `sample`: a D or E verdict is one run"]
+    ints = isinstance(value, dict) and set(value) == {"runs", "passes"} and all(
+        isinstance(value[k], int) and not isinstance(value[k], bool) for k in value)
+    if not ints:
+        return None, ["`sample` must be { runs = <n>, passes = <k> }"]
+    runs, passes = value["runs"], value["passes"]
+    if not 1 <= passes <= runs <= MAX_SAMPLE_RUNS:
+        return None, [f"`sample` needs 1 <= passes <= runs <= {MAX_SAMPLE_RUNS}, got {passes} of {runs}"]
+    if passes < runs and not reason.strip():
+        bad.append(f"`sample` lets {runs - passes} of {runs} runs fail, and no `sample_reason` says why")
+    if passes == runs and reason:
+        bad.append("`sample_reason` on a sample whose every run must pass")
+    return (runs, passes), bad
+
+
+def sample_rule(entry: LaneDecl) -> tuple[int, int] | None:
+    """The sample an S lane is judged by: what it declares, else DEFAULT_SAMPLE. None for a D or
+    E lane, whose verdict is one run."""
+    if entry.cls != "S":
+        return None
+    return entry.sample if entry.sample is not None else DEFAULT_SAMPLE
 
 
 def parse(text: str) -> tuple[list[LaneDecl], list[str]]:
@@ -172,6 +225,9 @@ def parse(text: str) -> tuple[list[LaneDecl], list[str]]:
             tier = ""
         if cls == "S" and tier == "presubmit":
             bad.append("class S is never presubmit: a sample does not gate a landing")
+        sample_reason = entry.get("sample_reason", "")
+        sample, sample_bad = _sample(entry.get("sample"), cls, sample_reason)
+        bad.extend(sample_bad)
         if lane in seen:
             findings.append(f"DUPLICATE {DECL_PATH}: lane {lane} is declared by entries {seen[lane]} and {n}")
             continue
@@ -180,7 +236,7 @@ def parse(text: str) -> tuple[list[LaneDecl], list[str]]:
             findings.extend(f"FIELD {DECL_PATH}: lane {lane}: {b}" for b in bad)
             continue
         out.append(LaneDecl(entry["id"], entry["fn"], cls, reason, tuple(nondet), tuple(decl),
-                            tuple(packages), legs, tier))
+                            tuple(packages), legs, tier, sample, sample_reason))
     return out, findings
 
 
@@ -198,9 +254,11 @@ def ids(text: str) -> list[str]:
 
 
 def canonical(entry: LaneDecl) -> dict:
-    """The entry as a lane's key holds it: every field, defaults written out, but the tier. The
-    tier says when a lane runs, not what it judges, so moving a lane between tiers keeps its key
-    and the receipts filed under it."""
+    """The entry as a lane's key holds it: every field, defaults written out, but the tier and the
+    sample. The tier says when a lane runs, not what it judges, so moving a lane between tiers
+    keeps its key and the receipts filed under it. The sample says how many runs make an S lane's
+    verdict; an S lane's receipts are never reused (RFC 0001 section 5.5), so the key holds
+    nothing a change of it could make stale."""
     return {
         "id": entry.id,
         "fn": entry.fn,
@@ -250,11 +308,12 @@ def selftest() -> int:
         cases += 1
 
     good = (
-        'schema = "wz-lanes/2"\n\n'
+        'schema = "wz-lanes/3"\n\n'
         '[[lane]]\nid = "C1"\nfn = "layer_c1_x"\nclass = "D"\ntier = "presubmit"\npackages = ["crates:*"]\n\n'
         '[[lane]]\nid = "E"\nfn = "layer_e_y"\nclass = "E"\nreason = "zenohd of the machine"\n'
         'decl = ["deploy/**"]\nlegs = "scripts/lib/t.sh"\n\n'
         '[[lane]]\nid = "M"\nfn = "layer_m_z"\nclass = "S"\ntier = "postsubmit"\nreason = "multicast"\nnondet = ["interfaces"]\n'
+        'sample = { runs = 5, passes = 5 }\n'
     )
     entries, findings = parse(good)
     expect("a well-formed declaration reads whole", findings == [] and [e.id for e in entries] == ["C1", "E", "M"], findings)
@@ -276,12 +335,36 @@ def selftest() -> int:
         (good.replace('decl = ["deploy/**"]', 'decl = ["/abs/**"]'), "FIELD", "a glob must be relative"),
         (good.replace('fn = "layer_c1_x"\n', 'fn = "layer_c1_x"\nowner = "me"\n'), "FIELD", "unknown keys are refused"),
         (good.replace('id = "E"', 'id = "C1"'), "DUPLICATE", "an id declared twice"),
-        (good.replace('"wz-lanes/2"', '"wz-lanes/1"'), "FIELD", "the schema word"),
+        (good.replace('"wz-lanes/3"', '"wz-lanes/2"'), "FIELD", "the schema word"),
         (good.replace('tier = "presubmit"', 'tier = "nightly"'), "FIELD", "the tier vocabulary check"),
         (good.replace('tier = "postsubmit"', 'tier = "presubmit"'), "FIELD", "S is never presubmit"),
+        (good.replace('class = "D"\n', 'class = "D"\nsample = { runs = 5, passes = 5 }\n'), "FIELD",
+         "only S carries a sample"),
+        (good.replace("passes = 5 }", "passes = 6 }"), "FIELD", "passes above runs"),
+        (good.replace("runs = 5, passes = 5", "runs = 61, passes = 61"), "FIELD", "runs above MAX_SAMPLE_RUNS"),
+        (good.replace("runs = 5, passes = 5", "runs = 0, passes = 0"), "FIELD", "an empty sample"),
+        (good.replace("passes = 5 }", "passes = 4 }"), "FIELD", "a fail tolerated with no sample_reason"),
+        (good.replace("passes = 5 }\n", 'passes = 5 }\nsample_reason = "r"\n'), "FIELD",
+         "a sample_reason on a sample every run must pass"),
+        (good.replace("sample = { runs = 5, passes = 5 }\n", 'sample_reason = "r"\n'), "FIELD",
+         "a sample_reason with no sample"),
+        (good.replace("sample = { runs = 5, passes = 5 }", "sample = 5"), "FIELD", "a sample that is no table"),
+        (good.replace("passes = 5 }", "passes = 5, seed = 1 }"), "FIELD", "a sample key that is not runs or passes"),
     ):
         got, found = parse(broken)
         expect(f"refused: {what}", any(f.startswith(word) for f in found), found)
+    # Red if the declared sample is dropped, a widened one is refused with its reason, or an S lane
+    # that declares none is not given DEFAULT_SAMPLE.
+    expect("a declared sample is read", sample_rule(entries[2]) == (5, 5) and entries[2].sample == (5, 5), entries[2])
+    widened, found = parse(good.replace("passes = 5 }\n", 'passes = 4 }\nsample_reason = "one host in five drops multicast"\n'))
+    expect("a sample that lets a run fail reads with its reason",
+           found == [] and widened[2].sample == (5, 4) and widened[2].sample_reason.startswith("one host"), found)
+    bare, found = parse(good.replace("sample = { runs = 5, passes = 5 }\n", ""))
+    expect("an S lane with no sample is judged by the default",
+           found == [] and bare[2].sample is None and sample_rule(bare[2]) == DEFAULT_SAMPLE, found)
+    expect("a D or E lane has no sample", sample_rule(entries[0]) is None and sample_rule(entries[1]) is None)
+    # Red if `canonical` puts the sample in the key: S receipts are never reused, so it keeps nothing.
+    expect("the sample is not part of the key", canonical(entries[2]) == canonical(widened[2]))
     expect("an entry with a finding is left out", [e.id for e in parse(good.replace('class = "D"', 'class = "X"'))[0]] == ["E", "M"])
     legs = 'x\nLEGS=(\n    # a comment\n    "wz-a|hook|f1,\\\n        f2|filt"\n    "wz-b|lane||"\n)\n'
     expect("a LEGS table's rows are read across continuations", leg_packages(legs) == ["wz-a", "wz-b"], leg_packages(legs))
