@@ -7005,48 +7005,10 @@ fn a_rows_word_names_its_handle_in_its_own_table_alone() {
     assert_eq!(read.handle::<kind::Subscriber>(), None);
     assert_eq!(DeclaredRow::from_bits(0), None, "no handle's bits");
     assert_eq!(
-        DeclaredRow::from_bits((7 << 32) | u64::from(DeclaredRow::of(subscriber).row.get())),
+        DeclaredRow::from_bits((6 << 32) | u64::from(DeclaredRow::of(subscriber).row.get())),
         None,
         "a code past the last table's"
     );
-}
-
-/// A matching listener's row is named as data as an entity's is, in a table of its own: its word
-/// names it back as a matching listener and as no entity, its slot is the matching listeners'
-/// table's, and it is no row of the one table of entities. Turned red by a word that reads it as
-/// another table's (`of_code`), a table that names an entity kind for it (`listener`), or its
-/// slots read as another table's (`slots_of`).
-#[test]
-fn a_matching_listeners_row_is_named_in_its_own_table() {
-    let mut tables = Tables::new();
-    let filter = tables
-        .declare_write_filter(Plane::Subscribers, "m", false)
-        .unwrap();
-    let listener = tables.declare_matching_listener(filter.handle, 9).unwrap();
-    let row = DeclaredRow::of(listener);
-    assert_eq!(row.table, DeclaredTable::MatchingListeners);
-    assert_eq!(
-        row.table.listener(),
-        None,
-        "a matching listener is no entity kind"
-    );
-    let read = DeclaredRow::from_bits(row.to_bits()).expect("its word names a row");
-    assert_eq!(read, row);
-    assert_eq!(read.handle::<kind::MatchingListener>(), Some(listener));
-    assert_eq!(read.handle::<kind::Subscriber>(), None);
-    assert!(tables.holds_row(row), "its own table holds it");
-    assert_eq!(
-        tables
-            .slots_of(DeclaredTable::MatchingListeners)
-            .rank_of(row.row),
-        Some(0)
-    );
-    assert!(
-        tables.entity_of(row).is_none(),
-        "it is no row of the one table of entities"
-    );
-    assert!(tables.undeclare_row(row).is_none(), "nor undeclared as one");
-    assert!(tables.holds_row(row), "which leaves it standing");
 }
 
 /// A write filter that asks nothing holds a place among the Interests' slots, its row read there
