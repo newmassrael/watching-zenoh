@@ -16,15 +16,17 @@
 #   split/libwz_capi_pico.so        the core alone (`--cfg wz_additional_apart`)
 #   split/libzext_pico.so    the doors as a library of their own, which needs the core
 #   include/                        zenoh-pico's headers with the config.h of this feature list's
-#                                   arm, and zext.h: one set for both forms, which share the arm
+#                                   arm, zext.h and zext_spi.h: one set for both forms, which share
+#                                   the arm
 #   features                        the feature list, one line
 #
 # The doors' library is built with the features of that list it declares (the doors and the arm of
 # the C types they read), over its defaults, which are the arm of the core's default build. Each
 # form's exports are read back before the script ends: the core alone exports none of the doors,
-# and the doors' library exports them and nothing of the core's. And the header states what the
-# library exports: the functions zext.h declares under this list's config.h (zext-declared, one
-# per line) are the zext_ exports of the one library, and of the core and the doors' library
+# and the doors' library exports them and nothing of the core's. And the headers state what the
+# library exports: the functions zext.h and zext_spi.h (the interface the doors' library calls the
+# core through, which zext.h does not include) declare under this list's config.h (zext-declared,
+# one per line) are the zext_ exports of the one library, and of the core and the doors' library
 # together, no more and no fewer. Exit 0 when both forms were built and read back so; non-zero,
 # with the reason, otherwise.
 
@@ -140,15 +142,18 @@ has "$out/split/libwz_capi_pico.so" zext_interface_major_1 \
 if has "$out/split/libzext_pico.so" z_open; then
     fail "the doors' library exports z_open: it carries the core"
 fi
-# The header states what the library exports. zext.h declares a door only under the macro of its
+# The headers state what the library exports. zext.h declares a door only under the macro of its
 # capability in config.h, so preprocessed with this arm's config.h it names the library's zext_
 # functions: one the library leaves out and the header declares fails a program at its link rather
-# than at its compile, and one the header leaves out is an export no program can call.
+# than at its compile, and one the header leaves out is an export no program can call. The
+# interface the doors' library calls the core through is declared apart, in zext_spi.h, which a
+# program does not include and zext.h does not either: its functions are exports too, so the
+# two headers together are what the library exports.
 pp="$build/zext-preprocessed.c"
-printf '#include <zenoh-pico.h>\n#include "zext.h"\n' \
+printf '#include <zenoh-pico.h>\n#include "zext.h"\n#include "zext_spi.h"\n' \
     | "${CC:-cc}" -E -P -DZENOH_LINUX -I "$out/include" -x c - > "$pp" \
-    || fail "zext.h did not preprocess under the arm's config.h"
-"$py" - "$pp" > "$out/zext-declared" <<'PY' || fail "the functions zext.h declares could not be read"
+    || fail "zext.h and zext_spi.h did not preprocess under the arm's config.h"
+"$py" - "$pp" > "$out/zext-declared" <<'PY' || fail "the functions the zext headers declare could not be read"
 import re, sys
 text = open(sys.argv[1], encoding="utf-8").read()
 # Every brace body, innermost first, so what is left is the file scope.
@@ -176,8 +181,8 @@ same_as_declared() {
     local missing extra
     missing="$(LC_ALL=C comm -23 "$out/zext-declared" "$2" | tr '\n' ' ')"
     extra="$(LC_ALL=C comm -13 "$out/zext-declared" "$2" | tr '\n' ' ')"
-    [ -z "$missing" ] || fail "zext.h declares what $1 does not export: $missing"
-    [ -z "$extra" ] || fail "$1 exports what zext.h does not declare: $extra"
+    [ -z "$missing" ] || fail "zext.h or zext_spi.h declares what $1 does not export: $missing"
+    [ -z "$extra" ] || fail "$1 exports what neither zext.h nor zext_spi.h declares: $extra"
 }
 exports "$out/single/libwz_capi_pico.so" > "$build/single.exports"
 exports "$out/split/libwz_capi_pico.so" > "$build/core.exports"
