@@ -1134,6 +1134,9 @@ files::decl_watch_doors::"
     # The host's group in the same form: the joiner's tests run here; the engine's, which needs a
     # multicast route as its twin of `threads` does, Layer M runs with `--ignored` in this form.
     "wz-capi-coop|hook|-default,std,group-host|host_group::"
+    # The host's serial links as every ABI composes them (`serial-host`): two sessions across a
+    # wire of two pty pairs, and a pin pair refused. No other row builds the feature.
+    "wz-capi-coop|hook|serial-host,listen,query,queryable|tests::host_serial::"
     # The default build less `key-matching-listener`, as the pico C ABI builds the engine: a matching
     # listener declared on a key is refused as not built, its sink let go of, while one on an
     # entity's filter is taken. No other row builds without it, so this one runs the refusal.
