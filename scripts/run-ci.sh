@@ -3003,6 +3003,18 @@ layer_c0_test_discipline() {
     # rows against the families the no-heap test declares. The reading itself is the lane's.
     _runci_leg no_heap_ratchet_gate.selftest -- python3 scripts/lib/no_heap_ratchet_gate.py --selftest
     _runci_leg no_heap_ratchet_gate --after no_heap_ratchet_gate.selftest -- python3 scripts/lib/no_heap_ratchet_gate.py --declared
+    # The tokio engine's exit (docs/design/tokio-engine-exit.md, A1, A2, A6): the members on its two
+    # crates and the libraries' features that reach them, read off the manifests, only falling.
+    _runci_leg tokio_exit_ratchet.selftest -- python3 scripts/lib/tokio_exit_ratchet.py --selftest
+    _runci_leg tokio_exit_ratchet --after tokio_exit_ratchet.selftest -- python3 scripts/lib/tokio_exit_ratchet.py --check
+    # Its performance rule (A5): a build's default moves to the cooperative engine only with every
+    # cell of its swap measured on both engines and held.
+    _runci_leg engine_swap_perf_gate.selftest --after tokio_exit_ratchet.selftest -- python3 scripts/lib/engine_swap_perf_gate.py --selftest
+    _runci_leg engine_swap_perf_gate --after engine_swap_perf_gate.selftest -- python3 scripts/lib/engine_swap_perf_gate.py --check
+    # Its share of the zenoh-c cases' code (section 3.1): the gate's fixtures and the table's cases
+    # against the size gate's. The reading itself needs the size lane's builds (--check).
+    _runci_leg tokio_share_gate.selftest -- python3 scripts/lib/tokio_share_gate.py --selftest
+    _runci_leg tokio_share_gate --after tokio_share_gate.selftest -- python3 scripts/lib/tokio_share_gate.py --declared
     # Open-debt item 938 — the leg ledger's rules held on the text, and the
     # census of lanes whose independent gates still stop at the first red; and
     # the ledger's runtime, driven through fixture legs.

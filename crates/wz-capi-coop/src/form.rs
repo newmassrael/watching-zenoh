@@ -314,13 +314,22 @@ pub(crate) enum UnderCoreLock {}
 // path to them holds the session's `CoreLock` (the read steps each link under it, in one thread
 // and in the one-lock form, `wz_one_lock`, and lets it go only while a record is handed out, with
 // no link's value reached), the engine's drop reaches them with the lock's value owned
-// (`CoreLock::dropping`), and no handle of them is handed out of the lock. The session's runtime
-// is reached under the lock the same way (the runtime's `single-context`, which a host build
+// (`CoreLock::dropping`), and no handle of them is handed out of the lock. Their words alone are
+// read with the lock not held, by a read that works out its wait (a link's due, the bound over the
+// links' dues): where a read task runs beside the program's calls they are the target's atomic word
+// (`HeldUnderOneLock`), written under the lock and loaded from any thread, and without one the
+// read is the program's one thread. The session's runtime is reached under the lock the same way (the runtime's `single-context`, which a host build
 // selects): it and its local set are the `Core`'s.
 unsafe impl ConfinedOwner for UnderCoreLock {
     // Every place of such a runtime is reached under the session's lock too, so its lock is the
     // flag of one holder at a time.
     type PlaceLock = Flag;
+    // Where a read task waits beside the program's calls, it reads the links' dues and the
+    // session's own with nothing held: those words are the target's atomic word, every other
+    // value a cell under the lock. Without it one thread makes every read.
+    #[cfg(feature = "threads")]
+    type Holders = wz_runtime_coop::sync::HeldUnderOneLock;
+    #[cfg(not(feature = "threads"))]
     type Holders = wz_runtime_coop::sync::HeldByOneTask;
 }
 
