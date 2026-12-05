@@ -2300,11 +2300,13 @@ pub fn guard_selection(
 /// change to a crate's source (`guard_programs`), each a path and the words it is given: each
 /// reads the tree's declarations, or asks cargo about the graph, alone.
 pub const GUARD_PROGRAMS: &[&str] = &["scripts/lib/nostd_workspace_members.py"];
-/// The runs `check` holds keyed, each reading what it reads of the tree (the platform
-/// declaration, which reads crate sources): a plan reads each back while that stands.
+/// The runs `check` holds keyed, each printing what it reads of the tree's declarations (the
+/// platform declaration reads crate sources too): a plan reads each back while those stand.
 pub const GUARD_KEYED: &[&str] = &[
     "scripts/lib/wz_package.py --required-platforms",
     "scripts/lib/wz_package.py --lane-plan linux-x86_64-glibc",
+    "scripts/lib/no_allocator_link_gate.py --zephyr-build-values",
+    "scripts/lib/offline_build.py --firmware-field mcu-admin-node target",
 ];
 /// The runs `check` holds keyless: what each prints is the machine's (its environment), which no
 /// key of the tree holds.

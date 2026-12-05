@@ -612,6 +612,7 @@ pub fn py_options(text: &str) -> Option<PyOptions> {
     let mut flags: IndexMap<String, String> = IndexMap::new();
     let mut valued: BTreeSet<String> = BTreeSet::new();
     let mut others: BTreeSet<String> = BTreeSet::new();
+    let consts = module_constants(&t);
     for node in t.walk(t.root) {
         let K::Call {
             func,
@@ -632,9 +633,13 @@ pub fn py_options(text: &str) -> Option<PyOptions> {
         if attr != "add_argument" {
             continue;
         }
+        // An option string is spelled as itself or by a module constant's name.
         let names: Vec<String> = args
             .iter()
-            .filter_map(|&a| t.const_str(a).map(String::from))
+            .filter_map(|&a| match t.const_str(a) {
+                Some(s) => Some(s.to_string()),
+                None => t.name_id(a).and_then(|n| consts.get(n).cloned()),
+            })
             .collect();
         if names.is_empty() {
             continue;
@@ -726,6 +731,24 @@ fn py_reached(t: &Tree, opts: &PyOptions, given: &BTreeSet<String>) -> Option<Ve
             defs.insert(name.to_string(), s);
         }
     }
+    let consts = module_constants(t);
+    // A constant's string is bound once at the top and spelled where its name is read: in
+    // `add_argument` it declares an option, anywhere else it may run the script with it.
+    let bound: HashSet<Id> = t
+        .body()
+        .iter()
+        .filter_map(|&s| match t.kind(s) {
+            K::Assign { targets, value } if !targets.is_empty() => Some((targets[0], *value)),
+            K::AnnAssign {
+                target,
+                value: Some(value),
+                ..
+            } => Some((*target, *value)),
+            _ => None,
+        })
+        .filter(|(target, _)| t.name_id(*target).is_some_and(|n| consts.contains_key(n)))
+        .map(|(_, value)| value)
+        .collect();
     let mut on: BTreeSet<String> = given.clone();
     // While no reached code runs the script again with other options, the run is this one
     // alone: an option it is given holds, so the `else` of a test of it is not reached.
@@ -771,7 +794,14 @@ fn py_reached(t: &Tree, opts: &PyOptions, given: &BTreeSet<String>) -> Option<Ve
                 if let K::FunctionDef { body, .. } | K::ClassDef { body, .. } = t.kind(defs[n]) {
                     roots.extend(body);
                 }
-            } else if let Some(s) = t.const_str(node).filter(|_| !declared.contains(&node)) {
+            } else if let Some(s) = match t.kind(node) {
+                K::Name { id, ctx: Ctx::Load } if !declared.contains(&node) => {
+                    consts.get(id).map(String::as_str)
+                }
+                _ => t
+                    .const_str(node)
+                    .filter(|_| !declared.contains(&node) && !bound.contains(&node)),
+            } {
                 more.extend(
                     opts.flags
                         .iter()
@@ -1460,6 +1490,12 @@ pub(crate) mod tests {
             reads(&spawning, &["a"]),
             strs(&["docs/y.md", "docs/z.md", "m.py"])
         );
+        let const_moded = "import argparse\nimport subprocess\nimport sys\n\nOPT = \"--p\"\n\nparser = argparse.ArgumentParser()\nparser.add_argument(OPT, action=\"store_true\")\nparser.add_argument(\"--q\", action=\"store_true\")\nargs = parser.parse_args()\nif args.p:\n    print(\"docs/p.md\")\nelif args.q:\n    print(\"docs/q.md\")\n";
+        let respawned = format!("{const_moded}subprocess.run([sys.executable, __file__, OPT])\n");
+        // Red if an option a constant spells is not read as one, the constant's binding is read as
+        // a run of the script with it, or a read of its name that runs the script is not.
+        assert_eq!(reads(const_moded, &["q"]), strs(&["docs/q.md"]));
+        assert_eq!(reads(&respawned, &["q"]), strs(&["docs/p.md", "docs/q.md"]));
     }
 
     #[test]
