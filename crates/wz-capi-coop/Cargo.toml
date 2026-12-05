@@ -619,6 +619,10 @@ group = [
 # link are one decision for both engines. It needs no `std`: a host library without it joins a
 # group as one with it does.
 group-host = ["group", "dep:wz-runtime-posix"]
+# The `serial/` links an ABI composes over the host's ttys beside the links of its sockets
+# (`host_serial`): the lines of `wz-runtime-posix`'s `serial`, on Linux and Android, placed beside
+# the sockets as every ABI places them.
+serial-host = ["dep:wz-runtime-posix", "wz-runtime-posix/serial"]
 # `multicast-beside-unicast`: a session's groups held beside its unicast links, and more than one
 # group (wz-own). Off, as zenoh-pico's session holds one transport, a unicast one or a group
 # (`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h` @ `} _z_transport_t;`), an open
@@ -925,6 +929,8 @@ timestamping = ["node-clock", "wz-node-time/time-hlc"]
 stamp-received = ["node-clock", "wz-node-time/codec-push"]
 
 [dev-dependencies]
+# The serial wire of `tests/host_serial.rs`: two pty pairs whose masters the test pumps.
+libc = "0.2"
 # A test build with neither `std` nor `host-sys` links the runtime without a host lock, so the
 # runtime's critical sections need an implementation in the test binary: critical-section's std
 # one, as `wz-runtime-coop`'s and `wz-runtime-posix`'s own tests take. A host build's sections

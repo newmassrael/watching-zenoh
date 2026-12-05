@@ -3958,6 +3958,7 @@ name = "wz-capi-coop"
 version = "0.1.0"
 dependencies = [
  "critical-section",
+ "libc",
  "portable-atomic",
  "rcgen",
  "rustls",
