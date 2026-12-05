@@ -33,8 +33,9 @@ impl EngineBuild for CoopBuild {
         // A peer or a router listens and holds each endpoint it dials as a peer of its own.
         peer: cfg!(feature = "listen"),
         // The engine's scout is a window an ABI runs before the open (`scout`), not a
-        // session's own scouting for the nodes to connect to.
-        scout: false,
+        // session's own scouting for the nodes to connect to. A build that scouts as zenoh does
+        // (`scout-survey`) plans it, for its ABI to find a client's node with before the open.
+        scout: cfg!(feature = "scout-survey"),
         gossip: cfg!(feature = "gossip"),
         router_node: false,
         // The node clock's runtime limits are held for the session's life by reference

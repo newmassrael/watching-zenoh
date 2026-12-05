@@ -685,7 +685,10 @@ fn a_survey_asks_each_window_and_lends_each_hello_as_it_arrives() {
         },
         ask(responder.at, None, budget_ms),
         &mut buffer,
-        |hello| lent.push((hello.zid[0], PosixClock.now_us())),
+        |hello| {
+            lent.push((hello.zid[0], PosixClock.now_us()));
+            true
+        },
     );
     let after = PosixClock.now_us();
 
@@ -722,7 +725,10 @@ fn a_survey_with_no_socket_waits_out_its_budget() {
         },
         ask(SocketAddr::from((Ipv4Addr::LOCALHOST, 9)), None, 150),
         &mut [0u8; 64],
-        |_| lent += 1,
+        |_| {
+            lent += 1;
+            true
+        },
     );
     let after = PosixClock.now_us();
 
@@ -732,4 +738,34 @@ fn a_survey_with_no_socket_waits_out_its_budget() {
         "ended within {} us",
         after - before
     );
+}
+
+/// A survey ends as soon as its hand-off declines: on a clock that never moves its budget never
+/// passes, so only the decline ends it, after one Scout and with the Hello it declined at the only
+/// one lent. Turned red by a survey that went on reading, or asking, after the hand-off declined.
+#[cfg(feature = "scout-survey")]
+#[test]
+fn a_survey_ends_when_its_hand_off_declines() {
+    let responder = Responder::start(vec![
+        hello_datagram(0, &[0x11; 4], &["tcp/10.0.0.1:7447"]),
+        hello_datagram(1, &[0x22; 4], &["tcp/10.0.0.2:7447"]),
+    ]);
+    let members = ScoutMembers::asking([asking(responder.at)]);
+    let mut lent = Vec::new();
+    let mut buffer = vec![0u8; 65_507];
+    survey_over(
+        &mut HostIo {
+            members,
+            clock: &FrozenClock,
+        },
+        ask(responder.at, None, 5_000),
+        &mut buffer,
+        |hello| {
+            lent.push(hello.zid[0]);
+            false
+        },
+    );
+
+    assert_eq!(lent, [0x11], "nothing is lent after the decline");
+    assert_eq!(responder.scouts(), 1, "no Scout after the decline");
 }

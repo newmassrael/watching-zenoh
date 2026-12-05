@@ -195,7 +195,6 @@
         "resource-snapshot",
         "router-node",
         "rx-callback-offload",
-        "scout",
         "scout-wildcard-ask",
         "segment-sender",
         "shared-key-ids",
@@ -223,7 +222,8 @@
         "liveliness-get",
         "local-subscriber",
         "query",
-        "queryable"
+        "queryable",
+        "scout"
       ]
     },
     "zenoh": {

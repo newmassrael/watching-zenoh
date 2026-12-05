@@ -13,6 +13,8 @@
 //! thread, which is what a C program that calls `z_scout` expects, and what zenoh-pico's own scout
 //! does. It needs no `std`: a host library built without it scouts as the one with it does.
 
+#[cfg(feature = "scout-survey")]
+use core::cell::Cell;
 use core::ffi::c_int;
 
 use wz_capi_port::ScoutAsk;
@@ -152,15 +154,17 @@ fn members_of<S: MulticastSocket + ReadableAmong>(ask: &ScoutAsk) -> ScoutMember
 /// (`zenoh/src/net/runtime/orchestrator.rs` @ `if matcher.matches(hello.whatami) {`), a node that
 /// answers several Scouts once for each. Each datagram is read into `buffer`.
 ///
-/// It returns once the budget has passed and not before, as zenoh-c's `z_scout` sleeps its
-/// timeout whatever its scout finds: a host with no socket, or whose sockets are lost, finds
-/// nobody for the rest of it.
+/// `on_hello` answers whether the survey goes on: `false` ends it at once, as zenoh's scout ends
+/// when its callback breaks the loop (a client's lookup, once it has opened a session to the node
+/// that answered). Otherwise it returns once the budget has passed and not before, as zenoh-c's
+/// `z_scout` sleeps its timeout whatever its scout finds: a host with no socket, or whose sockets
+/// are lost, finds nobody for the rest of it.
 #[cfg(feature = "scout-survey")]
 pub fn survey<S: MulticastSocket + ReadableAmong, C: ClockSource>(
     clock: &C,
     ask: ScoutAsk,
     buffer: &mut [u8],
-    on_hello: impl FnMut(&ScoutedHello),
+    on_hello: impl FnMut(&ScoutedHello) -> bool,
 ) {
     let members = members_of::<S>(&ask);
     survey_over(&mut HostIo { members, clock }, ask, buffer, on_hello);
@@ -172,10 +176,11 @@ fn survey_over(
     io: &mut dyn ScoutIo,
     ask: ScoutAsk,
     buffer: &mut [u8],
-    mut on_hello: impl FnMut(&ScoutedHello),
+    mut on_hello: impl FnMut(&ScoutedHello) -> bool,
 ) {
     // Read rounded up, as a window reads its start, so the budget is the least time it runs.
     let deadline_ms = io.now_us().div_ceil(1000).saturating_add(ask.budget_ms);
+    let declined = Cell::new(false);
     let mut period_ms = SCOUT_INITIAL_PERIOD_MS;
     loop {
         let now_ms = io.now_us() / 1000;
@@ -192,8 +197,15 @@ fn survey_over(
                 exit_on_first: false,
             });
             window.read_verdicts(ask.rx_verdicts);
-            let mut record = Handing::new(&ask, &mut on_hello);
-            window.run(&mut *io, &mut record, buffer);
+            let mut record = Handing::new(&ask, &mut on_hello, &declined);
+            let mut until = UntilDeclined {
+                io: &mut *io,
+                declined: &declined,
+            };
+            window.run(&mut until, &mut record, buffer);
+            if declined.get() {
+                return;
+            }
         }
         // A window ends early only when its Scout could not be sent or its sockets are gone; the
         // next Scout still waits for the end of its period, as zenoh's does after a failed send.
@@ -214,19 +226,51 @@ fn sleep_until(io: &dyn ScoutIo, until_ms: u64) {
     }
 }
 
+/// A survey's sockets as one window reads them, gone once the survey's hand-off has declined, so
+/// the window ends after the round of reads it declined in.
+#[cfg(feature = "scout-survey")]
+struct UntilDeclined<'i> {
+    io: &'i mut dyn ScoutIo,
+    declined: &'i Cell<bool>,
+}
+
+#[cfg(feature = "scout-survey")]
+impl ScoutIo for UntilDeclined<'_> {
+    fn send(&mut self, scout: &[u8]) -> bool {
+        self.io.send(scout)
+    }
+
+    fn drain(&mut self, buffer: &mut [u8], on_datagram: &mut dyn FnMut(&[u8])) -> bool {
+        self.io.drain(buffer, on_datagram)
+    }
+
+    fn gone(&self) -> bool {
+        self.declined.get() || self.io.gone()
+    }
+
+    fn wait(&mut self, ms: u32) {
+        self.io.wait(ms);
+    }
+
+    fn now_us(&self) -> u64 {
+        self.io.now_us()
+    }
+}
+
 /// The record of one window of a [`survey`]: every Hello the window takes, the ones of a role
-/// asked for lent on as the window takes each.
+/// asked for lent on as the window takes each, until the hand-off declines.
 #[cfg(feature = "scout-survey")]
 struct Handing<'f, F> {
     hellos: HelloList,
     what: u8,
     handed: usize,
     on_hello: &'f mut F,
+    declined: &'f Cell<bool>,
 }
 
 #[cfg(feature = "scout-survey")]
-impl<'f, F: FnMut(&ScoutedHello)> Handing<'f, F> {
-    fn new(ask: &ScoutAsk, on_hello: &'f mut F) -> Self {
+impl<'f, F: FnMut(&ScoutedHello) -> bool> Handing<'f, F> {
+    fn new(ask: &ScoutAsk, on_hello: &'f mut F, declined: &'f Cell<bool>) -> Self {
         let mut hellos = HelloList::new();
         hellos.read_chains_by(ask.chains, ask.chain_rules);
         Self {
@@ -234,12 +278,13 @@ impl<'f, F: FnMut(&ScoutedHello)> Handing<'f, F> {
             what: ask.what,
             handed: 0,
             on_hello,
+            declined,
         }
     }
 }
 
 #[cfg(feature = "scout-survey")]
-impl<F: FnMut(&ScoutedHello)> HelloRecord for Handing<'_, F> {
+impl<F: FnMut(&ScoutedHello) -> bool> HelloRecord for Handing<'_, F> {
     fn stage(&mut self, bytes: &[u8], exit_on_first: bool) -> bool {
         self.hellos.stage(bytes, exit_on_first)
     }
@@ -248,11 +293,11 @@ impl<F: FnMut(&ScoutedHello)> HelloRecord for Handing<'_, F> {
         self.hellos.commit();
         for hello in self.hellos.hellos().iter().skip(self.handed) {
             self.handed += 1;
-            if hello
+            let asked = hello
                 .whatami
-                .is_some_and(|role| self.what & role.to_api() != 0)
-            {
-                (self.on_hello)(hello);
+                .is_some_and(|role| self.what & role.to_api() != 0);
+            if asked && !self.declined.get() && !(self.on_hello)(hello) {
+                self.declined.set(true);
             }
         }
     }

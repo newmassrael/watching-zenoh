@@ -13,11 +13,15 @@
 use wz_capi_coop::arena::ArenaRefused;
 use wz_capi_coop::open_plan::{CoopBuild, CoopChoices, PlanNotOpened, PlannedOpen};
 use wz_capi_coop::{ComposedLinks, CoopDrive, CoopEngine, OpenError};
-use wz_open_plan::open_plan::OpenRefusal;
+use wz_open_plan::open_plan::{OpenPlan, OpenRefusal};
+#[cfg(feature = "scout")]
+use wz_open_plan::scouting_plan::ScoutingPlan;
 use wz_open_plan::session_defaults::SessionDefaults;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::reply_acceptance::ReplyKeyDialect;
 use wz_session_core::session_init_params::TxQueueConf;
+#[cfg(feature = "scout")]
+use wz_session_core::WhatAmI;
 
 use super::{plan_of, refusal_code, take_config};
 use crate::abi::{z_moved_config_t, z_owned_session_t, Handle};
@@ -40,6 +44,9 @@ mod host {
     type Made = wz_runtime_posix::links::PosixStreamLinks;
     pub(super) type Clock = wz_runtime_posix::PosixClock;
     pub(super) type Entropy = wz_runtime_posix::PosixEntropy;
+    /// The host's datagram socket a scout asks and listens on.
+    #[cfg(feature = "scout")]
+    pub(super) type Multicast = wz_runtime_posix::net::PosixUdpSocket;
     /// [`Made`], counted as the engine's sessions count the parts of a link.
     #[cfg(feature = "link-udp")]
     pub(super) type Counted = wz_runtime_posix::links::PosixLinks<wz_capi_coop::LinkCount>;
@@ -79,6 +86,9 @@ mod host {
     type Made = wz_runtime_posix::windows::links::WindowsStreamLinks;
     pub(super) type Clock = wz_runtime_posix::windows::WindowsClock;
     pub(super) type Entropy = wz_runtime_posix::windows::WindowsEntropy;
+    /// See the POSIX host's.
+    #[cfg(feature = "scout")]
+    pub(super) type Multicast = wz_runtime_posix::windows::net::WindowsUdpSocket;
     /// See the POSIX host's.
     #[cfg(feature = "link-udp")]
     pub(super) type Counted =
@@ -214,6 +224,89 @@ pub(super) unsafe fn open(this_: *mut z_owned_session_t, config: *mut z_moved_co
     }
 }
 
+/// What a client's lookup scouts with: the plan's scouting, for a client that has no endpoint to
+/// dial and looks for a node, as zenoh's client does (`zenoh/src/net/runtime/orchestrator.rs` @
+/// `if listen || peers.is_empty() {`); `None` for every other open, which dials what it states.
+#[cfg(feature = "scout")]
+fn lookup_of(plan: &OpenPlan) -> Option<ScoutingPlan> {
+    plan.scouting.clone().filter(|scouting| {
+        plan.role == WhatAmI::Client && plan.connect.is_empty() && scouting.scouts()
+    })
+}
+
+/// A client's lookup: scouting for the first node it can open a session to.
+#[cfg(feature = "scout")]
+mod lookup {
+    use wz_capi_port::ScoutAsk;
+    use wz_open_plan::scouting_plan::ScoutingPlan;
+    use wz_session_core::policy::SessionPolicy;
+    use wz_session_core::scouting_host::ScoutedHello;
+
+    use super::{open_planned, plan_of, CoopBuild, NotOpened, SessionHandle};
+    use crate::config::ConfigState;
+
+    /// Scout as `scouting` says, under `policy`, and open a session to the first node that
+    /// answers and can be opened to, through the first of its locators that reaches it, as
+    /// zenoh's `connect_first` does (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `if self.connect(&hello.zid, &hello.locators).await {`); a node none of whose locators
+    /// opens, or that turns out to be another node than the one that answered, is passed over and
+    /// the lookup goes on. A lookup that outlives `scouting/timeout` fails the open, as zenoh's
+    /// does, as a session that could not be established.
+    pub(super) fn open_first(
+        cfg: &ConfigState,
+        scouting: &ScoutingPlan,
+        policy: &SessionPolicy,
+    ) -> Result<SessionHandle, NotOpened> {
+        let ask = ScoutAsk::under(
+            (scouting.group, scouting.port),
+            scouting.what(),
+            None,
+            u64::try_from(scouting.timeout.as_millis()).unwrap_or(u64::MAX),
+            policy,
+        );
+        let mut opened = None;
+        super::survey(ask, |hello| {
+            opened = open_to(cfg, hello);
+            opened.is_none()
+        });
+        opened.ok_or(NotOpened::NoneFound)
+    }
+
+    /// The session `cfg` states, opened to the node `hello` names over its locators, or `None`
+    /// when none reaches it.
+    pub(super) fn open_to(cfg: &ConfigState, hello: &ScoutedHello) -> Option<SessionHandle> {
+        if hello.locators.is_empty() {
+            return None;
+        }
+        let mut plan = plan_of::<CoopBuild>(cfg).ok()?;
+        plan.connect = hello.locators.clone();
+        let session = open_planned(plan).ok()?;
+        // zenoh opens to a scouted node expecting its zid, and closes a link another node
+        // answers (`open_transport_unicast_with_zid`); this session closes as it is dropped.
+        session
+            .peer_identities()
+            .iter()
+            .any(|(zid, _)| zid.as_slice() == hello.zid.as_slice())
+            .then_some(session)
+    }
+}
+
+/// The bytes a scout reads each datagram into: the most one UDP datagram carries.
+#[cfg(feature = "scout")]
+const SCOUT_DATAGRAM_BYTES: usize = 65_535;
+
+/// Scout as `ask` says over the host's sockets and clock, lending each Hello to `each` until it
+/// declines or the budget passes: zenoh's scout (`wz_capi_coop::scout::survey`), which
+/// `z_scout` and a client's lookup both run.
+#[cfg(feature = "scout")]
+pub(crate) fn survey(
+    ask: wz_capi_port::ScoutAsk,
+    each: impl FnMut(&wz_session_core::scouting_host::ScoutedHello) -> bool,
+) {
+    let mut buffer = vec![0u8; SCOUT_DATAGRAM_BYTES];
+    wz_capi_coop::scout::survey::<host::Multicast, _>(&host::clock(), ask, &mut buffer, each);
+}
+
 /// Why the open of a config made no session.
 #[derive(Debug)]
 enum NotOpened {
@@ -225,6 +318,9 @@ enum NotOpened {
     Engine(OpenError),
     /// The session's read task did not start.
     ReadTask,
+    /// A client's lookup found no node it could open a session to within `scouting/timeout`.
+    #[cfg(feature = "scout")]
+    NoneFound,
 }
 
 impl NotOpened {
@@ -254,6 +350,8 @@ impl NotOpened {
                 | OpenError::HeapRefused,
             )
             | Self::ReadTask => Z_ENETWORK,
+            #[cfg(feature = "scout")]
+            Self::NoneFound => Z_ENETWORK,
             Self::Engine(OpenError::Arena(ArenaRefused::Limit { .. })) => Z_EINVAL,
             Self::Engine(OpenError::Arena(_)) => Z_ENETWORK,
             Self::Engine(_) => Z_EINVAL,
@@ -262,11 +360,21 @@ impl NotOpened {
 }
 
 /// Open the session `cfg` states: everything the document decides, and every refusal, before
-/// anything is bound or dialled.
+/// anything is bound or dialled. A client with no endpoint to dial that scouts opens to the first
+/// node it finds (`scout`).
 fn open_config(cfg: Box<ConfigState>) -> Result<SessionHandle, NotOpened> {
     let plan = plan_of::<CoopBuild>(&cfg).map_err(NotOpened::Read)?;
-    drop(cfg);
     plan.admit_process_limits().map_err(NotOpened::Read)?;
+    #[cfg(feature = "scout")]
+    if let Some(scouting) = lookup_of(&plan) {
+        return lookup::open_first(&cfg, &scouting, &plan.session_policy);
+    }
+    drop(cfg);
+    open_planned(plan)
+}
+
+/// Open the session `plan` states over the host.
+fn open_planned(plan: OpenPlan) -> Result<SessionHandle, NotOpened> {
     let choices = CoopChoices {
         // zenoh's own bounded queue and waits: the plan's snapshots, as the tokio engine's open
         // takes them.
@@ -396,6 +504,120 @@ mod tests {
             "{nothing:?}"
         );
         assert_eq!(nothing.map(|refused| refused.code()), Some(Z_ENETWORK));
+    }
+
+    /// Only a client with no endpoint to dial looks for a node, and only where it scouts: one that
+    /// states an endpoint dials it, a peer listens, and a client whose scouting is off has nothing
+    /// to dial. Turned red by a lookup run for an open that states where to go.
+    #[cfg(feature = "scout")]
+    #[test]
+    fn only_a_client_with_nothing_to_dial_looks_for_a_node() {
+        let planned = |entries: &[(&str, &str)]| {
+            plan_of::<CoopBuild>(&stating(entries)).expect("the document plans")
+        };
+        assert!(lookup_of(&planned(&[("mode", "\"client\"")])).is_some());
+        assert!(lookup_of(&planned(&[
+            ("mode", "\"client\""),
+            ("connect/endpoints", "[\"tcp/127.0.0.1:7447\"]"),
+        ]))
+        .is_none());
+        assert!(lookup_of(&planned(&[
+            ("mode", "\"peer\""),
+            ("listen/endpoints", "[\"tcp/127.0.0.1:0\"]"),
+        ]))
+        .is_none());
+        assert!(plan_of::<CoopBuild>(&stating(&[
+            ("mode", "\"client\""),
+            ("scouting/multicast/enabled", "false"),
+        ]))
+        .is_err());
+    }
+
+    /// A client's lookup opens to the node that answered only through a locator that reaches that
+    /// node: a Hello naming the node at the locator opens a session to it, one naming another
+    /// node is passed over and the session it opened closed, and one with no locator opens
+    /// nothing. Turned red by a lookup that opened to whoever answered at the locator.
+    #[cfg(feature = "scout")]
+    #[test]
+    fn a_lookup_opens_to_the_node_that_answered_and_to_no_other() {
+        use wz_session_core::scouting_host::ScoutedHello;
+        use wz_session_core::session_zid::SessionZid;
+
+        let endpoint = format!(
+            "tcp/127.0.0.1:{}",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        let listed = format!("[\"{endpoint}\"]");
+        // SAFETY: the session is a local of the test's, dropped by move.
+        let (code, mut peer) = unsafe {
+            open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", listed.clone()),
+            ])
+        };
+        assert_eq!(code, Z_OK, "the peer listens");
+        // The peer's zid as a session that reaches it reads it, the form a Hello names it in.
+        let zid = open_config(stating(&[
+            ("mode", "\"client\""),
+            ("connect/endpoints", listed.as_str()),
+        ]))
+        .expect("CONTROL: a client reaches the peer at its endpoint")
+        .peer_identities()
+        .first()
+        .expect("one peer")
+        .0
+        .clone();
+        let mut other = zid.clone();
+        if let Some(last) = other.last_mut() {
+            *last ^= 0x01;
+        }
+        let hello = |zid: &[u8], locators: Vec<String>| ScoutedHello {
+            version: 0x09,
+            whatami: None,
+            zid: SessionZid::new(zid).expect("a zid"),
+            locators,
+        };
+        let cfg = stating(&[("mode", "\"client\"")]);
+        assert!(
+            lookup::open_to(&cfg, &hello(&other, vec![endpoint.clone()])).is_none(),
+            "another node answers at the locator"
+        );
+        assert!(
+            lookup::open_to(&cfg, &hello(&zid, Vec::new())).is_none(),
+            "no locator to open to"
+        );
+        let found = lookup::open_to(&cfg, &hello(&zid, vec![endpoint]))
+            .expect("the node that answered is opened to");
+        assert_eq!(found.peer_identities().len(), 1);
+        drop(found);
+        // SAFETY: the session is the test's own, dropped once.
+        unsafe {
+            z_session_drop(
+                (&mut peer as *mut z_owned_session_t).cast::<crate::abi::z_moved_session_t>(),
+            )
+        };
+    }
+
+    /// A client's lookup that finds nobody within `scouting/timeout` fails its open as a session
+    /// that could not be established, once the timeout has passed. Turned red by a lookup that
+    /// gave up early or opened a session to nothing.
+    #[cfg(feature = "scout")]
+    #[test]
+    fn a_lookup_that_finds_nobody_fails_the_open_after_the_timeout() {
+        let started = std::time::Instant::now();
+        let refused = open_config(stating(&[
+            ("mode", "\"client\""),
+            ("scouting/multicast/address", "\"239.255.77.32:7532\""),
+            ("scouting/timeout", "200"),
+        ]))
+        .err();
+        let took = started.elapsed();
+        assert!(matches!(refused, Some(NotOpened::NoneFound)), "{refused:?}");
+        assert_eq!(refused.map(|refused| refused.code()), Some(Z_ENETWORK));
+        assert!(
+            took >= std::time::Duration::from_millis(199),
+            "gave up after {took:?}"
+        );
     }
 
     /// Through the door: a refused open leaves the slot a gravestone, which reads as closed and

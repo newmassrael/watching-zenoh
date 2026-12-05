@@ -4,12 +4,11 @@
 //! The SCOUT plane — multicast peer discovery, and the `hello` a discovered
 //! peer is reported as.
 //!
-//! The DRIVE is zenoh's scout a program asks for
-//! ([`wz_capi_core::scouting_node::scout_for`], the one wz's zenoh API runs as well): a Scout on
-//! every interface the config's group can be reached by, again at upstream's cadence, each Hello
-//! handed over as it arrives, for the budget the options state. This module is only the shim —
-//! read the options and the config, map a neutral hello onto zenoh-c's types, and call the C
-//! closure.
+//! The DRIVE is zenoh's scout a program asks for, run by the engine the build runs its sessions on
+//! (`window`): a Scout on every interface the config's group can be reached by, again at
+//! upstream's cadence, each Hello handed over as it arrives, for the budget the options state. This
+//! module is only the shim — read the options and the config, map a neutral hello onto zenoh-c's
+//! types, and call the C closure.
 //!
 //! ## `whatami` is an INDEXED BITMASK, not an ordinal list
 //!
@@ -20,11 +19,10 @@
 
 use std::ffi::{c_int, c_void};
 
-use wz_capi_core::runtime::policy::SessionPolicy;
-use wz_capi_core::runtime::runtime_impl::TokioTime;
-use wz_capi_core::scouting::{SCOUTING_TIMEOUT_DEFAULT_MS, SCOUTING_WHAT_DEFAULT};
-use wz_capi_core::scouting_node::{scout_for, ScoutingPlan};
+use wz_open_plan::scouting_plan::ScoutingPlan;
 use wz_open_plan::zenoh_config::ZenohNodeConfig;
+use wz_session_core::policy::SessionPolicy;
+use wz_session_core::scouting_host::{SCOUTING_TIMEOUT_DEFAULT_MS, SCOUTING_WHAT_DEFAULT};
 
 use crate::abi::{
     z_loaned_hello_t, z_moved_closure_hello_t, z_moved_config_t, z_moved_hello_t,
@@ -80,22 +78,85 @@ fn scout_plan(cfg: &ConfigState, what: u8) -> Option<(ScoutingPlan, SessionPolic
     // The policies the config states, each one it leaves unstated at zenoh-c's own value, as an
     // open resolves them.
     let policy =
-        wz_capi_core::open_plan::resolve_policy(Some(&node), crate::session::STANDS_IN_FOR);
+        wz_open_plan::open_plan::resolve_policy(Some(&node), crate::session::STANDS_IN_FOR);
     Some((plan, policy))
 }
 
-/// The clock a scout's window is timed by, and the hold that keeps it read: the time base the
-/// scout's config names (`wz_capi_c_config_time_base`), which the window then runs on as a session
-/// opened from that config does, or the system's clock and no hold. A window is a deadline of its
-/// own, and a program that runs its sessions on its time runs their discovery on it too.
-#[cfg(feature = "time-base")]
-fn window_clock(cfg: &ConfigState) -> (TokioTime, Option<wz_node_time::time_base::TimeBaseHold>) {
-    let held = cfg.time_base.clone();
-    let clock = match &held {
-        Some(time_base) => TokioTime::on_time_base(time_base.time()),
-        None => TokioTime::new(),
-    };
-    (clock, held)
+/// The scout of the engine the build runs its sessions on, by the same rule `z_open` picks the
+/// engine with. Each runs zenoh's scout of `plan` for the roles `what` names for `budget_ms`,
+/// under `policy`, lending every Hello to `each` as it arrives, and returns once the budget has
+/// passed; `false` for a scout that could not be run.
+#[cfg(feature = "engine-tokio")]
+mod window {
+    use wz_capi_core::runtime::runtime_impl::TokioTime;
+    use wz_capi_core::scouting_node::scout_for;
+    use wz_open_plan::scouting_plan::ScoutingPlan;
+    use wz_session_core::policy::SessionPolicy;
+    use wz_session_core::scouting_host::ScoutedHello;
+
+    use crate::config::ConfigState;
+
+    /// The clock a scout's window is timed by: the time base the scout's config names
+    /// (`wz_capi_c_config_time_base`), which the window then runs on as a session opened from
+    /// that config does, or the system's clock. A window is a deadline of its own, and a program
+    /// that runs its sessions on its time runs their discovery on it too. The time base is read
+    /// while `cfg`, which holds it, lives: the caller keeps it for the window.
+    #[cfg(feature = "time-base")]
+    fn clock_of(cfg: &ConfigState) -> TokioTime {
+        match &cfg.time_base {
+            Some(time_base) => TokioTime::on_time_base(time_base.time()),
+            None => TokioTime::new(),
+        }
+    }
+
+    /// See the twin of the build with a time base.
+    #[cfg(not(feature = "time-base"))]
+    fn clock_of(_cfg: &ConfigState) -> TokioTime {
+        TokioTime::new()
+    }
+
+    pub(super) fn scout(
+        cfg: &ConfigState,
+        plan: &ScoutingPlan,
+        policy: &SessionPolicy,
+        what: u8,
+        budget_ms: u64,
+        mut each: impl FnMut(&ScoutedHello),
+    ) -> bool {
+        scout_for(plan, policy, what, clock_of(cfg), budget_ms, |hello| {
+            each(&hello)
+        })
+        .is_ok()
+    }
+}
+
+/// [`window`] of the cooperative engine: its scout on the host's sockets and clock, whose config
+/// names no time base.
+#[cfg(feature = "os-host")]
+mod window {
+    use wz_capi_port::ScoutAsk;
+    use wz_open_plan::scouting_plan::ScoutingPlan;
+    use wz_session_core::policy::SessionPolicy;
+    use wz_session_core::scouting_host::ScoutedHello;
+
+    use crate::config::ConfigState;
+
+    pub(super) fn scout(
+        _cfg: &ConfigState,
+        plan: &ScoutingPlan,
+        policy: &SessionPolicy,
+        what: u8,
+        budget_ms: u64,
+        mut each: impl FnMut(&ScoutedHello),
+    ) -> bool {
+        // Each Scout names no asker, as zenoh's scout's do.
+        let ask = ScoutAsk::under((plan.group, plan.port), what, None, budget_ms, policy);
+        crate::session::survey(ask, |hello| {
+            each(hello);
+            true
+        });
+        true
+    }
 }
 
 /// `Z_WHATAMI_ROUTER` = 1.
@@ -554,20 +615,13 @@ pub unsafe extern "C" fn z_scout(
             run_drop();
             return Z_EINVAL;
         };
-        let planned = scout_plan(&cfg, what);
-        // The window's clock. The hold keeps a time base the config names read for the whole
-        // window, after the config itself is gone.
-        #[cfg(feature = "time-base")]
-        let (clock, _held) = window_clock(&cfg);
-        #[cfg(not(feature = "time-base"))]
-        let clock = TokioTime::new();
-        drop(cfg);
-        let Some((plan, policy)) = planned else {
+        let Some((plan, policy)) = scout_plan(&cfg, what) else {
             run_drop();
             return Z_EINVAL;
         };
 
-        let scouted = scout_for(&plan, &policy, what, clock, budget_ms, |hello| {
+        // The config is kept for the window, which may run on a time base it holds.
+        let scouted = window::scout(&cfg, &plan, &policy, what, budget_ms, |hello| {
             let Some(call) = user_call else {
                 return;
             };
@@ -576,7 +630,7 @@ pub unsafe extern "C" fn z_scout(
                 hello
                     .whatami
                     .map_or(Z_WHATAMI_PEER, |w| c_int::from(w.to_api())),
-                hello.locators,
+                hello.locators.clone(),
             );
             // Bound where it stays: the callback's argument is the state itself, the first word
             // of which is its address (`crate::loan_at`).
@@ -591,9 +645,10 @@ pub unsafe extern "C" fn z_scout(
         });
 
         run_drop();
-        match scouted {
-            Ok(()) => Z_OK,
-            Err(_) => Z_EGENERIC,
+        if scouted {
+            Z_OK
+        } else {
+            Z_EGENERIC
         }
     })
 }
@@ -743,6 +798,58 @@ mod tests {
         };
         assert_eq!(rc, Z_EINVAL, "no config");
         assert_eq!(dropped.load(SeqCst), 2);
+    }
+
+    /// A scout on the cooperative engine runs for its whole budget on a group nobody answers, and
+    /// then answers `Z_OK` and drops its closure once, as zenoh-c's `z_scout` sleeps its timeout
+    /// whatever it finds. Turned red by a scout that returned before its budget, failed, or did not
+    /// drop its closure.
+    #[cfg(feature = "os-host")]
+    #[test]
+    fn a_scout_on_the_cooperative_engine_runs_its_budget_and_drops_its_closure_once() {
+        use crate::abi::{z_moved_config_t, z_owned_config_t};
+        use crate::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::atomic::Ordering::SeqCst;
+
+        let dropped = AtomicUsize::new(0);
+        // SAFETY: a zeroed owned closure is the gravestone `z_closure_hello` overwrites.
+        let mut closure: z_owned_closure_hello_t = unsafe { std::mem::zeroed() };
+        let context = &dropped as *const AtomicUsize as *mut c_void;
+        // SAFETY: a writable slot; the context is the test's counter.
+        unsafe { z_closure_hello(&mut closure, None, Some(count_drop), context) };
+        // SAFETY: a zeroed owned config is the gravestone this ABI defines.
+        let mut cfg: z_owned_config_t = unsafe { std::mem::zeroed() };
+        // SAFETY: a writable owned slot.
+        assert_eq!(unsafe { z_config_default(&mut cfg) }, Z_OK);
+        // A group of the administratively scoped range on a port nobody listens on.
+        let key = std::ffi::CString::new("scouting/multicast/address").unwrap();
+        let group = std::ffi::CString::new("\"239.255.77.31:7531\"").unwrap();
+        // SAFETY: a live config and two NUL-terminated strings.
+        let rc = unsafe {
+            zc_config_insert_json5(z_config_loan_mut(&mut cfg), key.as_ptr(), group.as_ptr())
+        };
+        assert_eq!(rc, Z_OK);
+        let options = z_scout_options_t {
+            timeout_ms: 150,
+            what: 3,
+        };
+        let started = std::time::Instant::now();
+        // SAFETY: a live config and closure, and options that outlive the call.
+        let rc = unsafe {
+            z_scout(
+                (&mut cfg as *mut z_owned_config_t).cast::<z_moved_config_t>(),
+                (&mut closure as *mut z_owned_closure_hello_t).cast::<z_moved_closure_hello_t>(),
+                &options,
+            )
+        };
+        let took = started.elapsed();
+        assert_eq!(rc, Z_OK);
+        assert_eq!(dropped.load(SeqCst), 1);
+        assert!(
+            took >= std::time::Duration::from_millis(149),
+            "returned after {took:?}"
+        );
     }
 
     /// The plan is the group, the interface and the hop limit the config states, upstream's
