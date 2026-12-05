@@ -320,58 +320,11 @@ pub const ZEXT_ERR_PAYLOAD_WIRE: ZResult = -45;
 
 // -49 to -64: not given out yet; the next domain takes -49 to -56.
 
-/// The code a `z_open` of the tokio engine answers for why it opened no session, as zenoh-pico's
-/// open answers the same reason. The core names the reason without a code
-/// (`wz_capi_core::drive::OpenError`), since the other C ABI gives the same reason another value.
-#[cfg(feature = "engine-tokio")]
-pub(crate) fn open_failure(why: &wz_capi_core::drive::OpenError) -> ZResult {
-    use wz_capi_core::drive::{HandshakeFailure, OpenError};
-    match why {
-        OpenError::DriveFailed => Z_ERR_GENERIC,
-        OpenError::LinkFailed => Z_ERR_TRANSPORT_OPEN_FAILED,
-        OpenError::SchemeUnknown => Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
-        OpenError::HandshakeFailed(HandshakeFailure::Unexpected) => Z_ERR_MESSAGE_UNEXPECTED,
-        OpenError::HandshakeFailed(HandshakeFailure::LinkLost) => Z_ERR_TRANSPORT_RX_FAILED,
-        OpenError::HandshakeFailed(HandshakeFailure::TimedOut) => {
-            Z_ERR_TRANSPORT_RX_DURATION_EXPIRED
-        }
-        // The node's clock was refused for the bound `UHLC_MAX_DELTA_MS` states: a stated value
-        // the open cannot honour, answered as a refused policy statement is.
-        OpenError::ClockRefused(_) => Z_ERR_CONFIG_INVALID_VALUE,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
 
-    /// An open that failed answers zenoh-pico's code for its reason: a link that did not open
-    /// (the control, whose code was always pico's), and a handshake the far end answered out of
-    /// step, lost or left unanswered, each with the code pico's open gives it rather than the
-    /// generic one. Turned red by a handshake's reason mapped onto another code in
-    /// `open_failure`.
-    #[cfg(feature = "engine-tokio")]
-    #[test]
-    fn an_open_that_failed_answers_the_code_pico_gives_its_reason() {
-        use wz_capi_core::drive::{HandshakeFailure, OpenError};
-        assert_eq!(
-            open_failure(&OpenError::LinkFailed),
-            Z_ERR_TRANSPORT_OPEN_FAILED
-        );
-        assert_eq!(open_failure(&OpenError::DriveFailed), Z_ERR_GENERIC);
-        for (failure, code) in [
-            (HandshakeFailure::Unexpected, -117),
-            (HandshakeFailure::LinkLost, -99),
-            (HandshakeFailure::TimedOut, -120),
-        ] {
-            assert_eq!(
-                open_failure(&OpenError::HandshakeFailed(failure)),
-                code,
-                "{failure:?}"
-            );
-        }
-    }
     use std::path::{Path, PathBuf};
 
     fn crate_dir() -> &'static Path {
