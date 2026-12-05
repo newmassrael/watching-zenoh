@@ -20,8 +20,10 @@ use std::time::Duration;
 #[cfg(feature = "router-node")]
 use wz_capi_core::drive::PeriodicJob;
 use wz_capi_core::faces::SharedSession;
+#[cfg(feature = "router-node")]
+use wz_capi_port::SessionEngine;
 use wz_capi_port::{
-    EntityRow, FilterId, FilterPlane, QueryRow, QueryableSink, SessionEngine, Tick, Ticker, WireKey,
+    EntityRow, FilterId, FilterPlane, QueryRow, QueryableSink, Tick, Ticker, WireKey,
 };
 use wz_ext_pubsub::advanced_cache::CacheStore;
 use wz_ext_pubsub::advanced_publisher::{
