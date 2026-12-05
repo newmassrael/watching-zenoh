@@ -1850,7 +1850,7 @@ trait RowWordRead {
 }
 
 #[cfg(any(feature = "listen", feature = "group"))]
-impl RowWordRead for core::sync::atomic::AtomicU64 {
+impl RowWordRead for wz_session_core::runtime_cell::AtomicWord {
     const UNLOCKED: bool = true;
 }
 
@@ -3849,53 +3849,12 @@ fn build_answered_join<
     Some(tx)
 }
 
-/// A word of a face row's read half (`ReadHalf`): an atomic where the read task and the program's
-/// reads load it from several threads, and a cell where one thread makes every read.
+/// A word of a face row's read half (`ReadHalf`): the atomic word where the read task and the
+/// program's reads load it from several threads, and a cell where one thread makes every read.
 #[cfg(feature = "threads")]
-pub(super) struct ReadAtomic(AtomicU64);
-#[cfg(feature = "threads")]
-type ReadWord = ReadAtomic;
+type ReadWord = wz_session_core::runtime_cell::AtomicWord;
 #[cfg(not(feature = "threads"))]
 type ReadWord = core::cell::Cell<u64>;
-
-#[cfg(feature = "threads")]
-impl wz_session_core::runtime_cell::WordCell for ReadAtomic {
-    #[inline]
-    fn new(value: u64) -> Self {
-        Self(AtomicU64::new(value))
-    }
-
-    #[inline]
-    fn load(&self, order: Ordering) -> u64 {
-        self.0.load(order)
-    }
-
-    #[inline]
-    fn store(&self, value: u64, order: Ordering) {
-        self.0.store(value, order);
-    }
-
-    #[inline]
-    fn fetch_add(&self, value: u64, order: Ordering) -> u64 {
-        self.0.fetch_add(value, order)
-    }
-
-    #[inline]
-    fn fetch_sub(&self, value: u64, order: Ordering) -> u64 {
-        self.0.fetch_sub(value, order)
-    }
-
-    #[inline]
-    fn compare_exchange(
-        &self,
-        current: u64,
-        new: u64,
-        success: Ordering,
-        failure: Ordering,
-    ) -> Result<u64, u64> {
-        self.0.compare_exchange(current, new, success, failure)
-    }
-}
 
 /// The read half of a face's row (`wz_session_core::face_read`), each column one owner's word that
 /// every reader loads with no lock.
