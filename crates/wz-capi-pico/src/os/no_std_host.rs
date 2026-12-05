@@ -461,12 +461,17 @@ impl PanicReport {
     }
 
     /// Append `bytes`, which the room kept free for them; bytes past the buffer are dropped
-    /// whole rather than panic inside a panic's handler.
+    /// whole rather than panic inside a panic's handler. The place is taken as `bytes`' own
+    /// length past the end, so the copy's length check is one the compiler sees hold, and no
+    /// panic of a length mismatch, whose message formats its lengths, is linked for the report.
     fn put(&mut self, bytes: &[u8]) {
-        let end = self.len.saturating_add(bytes.len());
-        if let Some(at) = self.bytes.get_mut(self.len..end) {
+        let place = self
+            .bytes
+            .get_mut(self.len..)
+            .and_then(|rest| rest.get_mut(..bytes.len()));
+        if let Some(at) = place {
             at.copy_from_slice(bytes);
-            self.len = end;
+            self.len = self.len.saturating_add(bytes.len());
         }
     }
 
