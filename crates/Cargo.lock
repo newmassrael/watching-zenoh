@@ -3933,6 +3933,7 @@ dependencies = [
  "wz-capi-port",
  "wz-capture",
  "wz-cdylib-build",
+ "wz-codecs",
  "wz-codegen-build",
  "wz-conformance-build",
  "wz-ext-pubsub",

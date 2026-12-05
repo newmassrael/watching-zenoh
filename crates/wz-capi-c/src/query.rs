@@ -2366,7 +2366,7 @@ mod tests {
     #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
     #[test]
     fn a_querys_encoding_read_as_parts_reaches_the_c_accessor() {
-        let text_plain = wz_capi_core::encoding_ids::lookup_id("text/plain")
+        let text_plain = wz_codecs::encoding_ids::lookup_id("text/plain")
             .map(|id| (id as u32) << 1)
             .expect("text/plain is in the table");
         let view = QueryRef {

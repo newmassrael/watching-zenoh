@@ -446,11 +446,11 @@ fn encoding_hint_from_wire(
     wire: Option<(u32, Option<&[u8]>)>,
 ) -> Option<wz_session_core::sample::EncodingHint> {
     let (id, schema) = wire?;
-    Some(wz_capi_core::encoding_ids::hint_from_schema_bytes(
+    Some(wz_session_core::encoding_hint::hint_from_schema_bytes(
         // The wire id is a `u16` field the codec widened; a value past `u16`
         // cannot have come off the wire, and saturating keeps this total rather
         // than adding a panic path inside a dispatch.
-        u16::try_from(id).unwrap_or(wz_capi_core::encoding_ids::ENCODING_ID_UNKNOWN),
+        u16::try_from(id).unwrap_or(wz_codecs::encoding_ids::ENCODING_ID_UNKNOWN),
         schema.unwrap_or(&[]),
     ))
 }
@@ -1988,7 +1988,7 @@ mod tests {
 
     /// The wire id of `text/plain`, what a reply's encoding names.
     fn text_plain() -> u32 {
-        wz_capi_core::encoding_ids::lookup_id("text/plain")
+        wz_codecs::encoding_ids::lookup_id("text/plain")
             .map(|id| id as u32)
             .expect("text/plain is in the table")
     }

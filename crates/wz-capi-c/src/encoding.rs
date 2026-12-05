@@ -8,7 +8,7 @@
 //! Upstream exports 53 constants (`z_encoding_text_plain`, `z_encoding_zenoh_bytes`,
 //! …) as functions returning a `const z_loaned_encoding_t*`. Each names one entry
 //! of the zenoh encoding table, and that table already lives once in
-//! [`wz_capi_core::encoding_ids::ENCODING_ID_TO_STR`], pinned entry-for-entry
+//! [`wz_codecs::encoding_ids::ENCODING_ID_TO_STR`], pinned entry-for-entry
 //! against the real `libzenohpico.so` by `wz-capi-pico`'s oracle.
 //!
 //! So `encoding_constants!` takes a function name and a table INDEX, and the
@@ -61,7 +61,7 @@ impl EncodingState {
     /// The `'static` state for table entry `id`.
     const fn constant(id: usize) -> Self {
         Self {
-            label: Cow::Borrowed(wz_capi_core::encoding_ids::ENCODING_ID_TO_STR[id]),
+            label: Cow::Borrowed(wz_codecs::encoding_ids::ENCODING_ID_TO_STR[id]),
             heap: false,
         }
     }
@@ -93,7 +93,7 @@ impl EncodingState {
         let rendered = wz_session_core::encoding_hint::parts_to_bytes_in(
             packed_id,
             schema,
-            wz_capi_core::encoding_ids::EncodingDialect::ZenohC,
+            wz_session_core::encoding_hint::EncodingDialect::ZenohC,
         );
         Self {
             label: Cow::Owned(match String::from_utf8(rendered) {
@@ -106,9 +106,9 @@ impl EncodingState {
 
     /// R311y568 — the DEFAULT encoding, which is what an absent wire E-flag
     /// means. `zenoh/bytes`, table index
-    /// [`ENCODING_ID_DEFAULT`](wz_capi_core::encoding_ids::ENCODING_ID_DEFAULT).
+    /// [`ENCODING_ID_DEFAULT`](wz_codecs::encoding_ids::ENCODING_ID_DEFAULT).
     pub(crate) fn default_encoding() -> Self {
-        Self::constant(wz_capi_core::encoding_ids::ENCODING_ID_DEFAULT as usize)
+        Self::constant(wz_codecs::encoding_ids::ENCODING_ID_DEFAULT as usize)
     }
 
     /// Whether this is the state [`Self::default_encoding`] makes: the table's own `'static`
@@ -119,8 +119,8 @@ impl EncodingState {
                 !self.heap
                     && std::ptr::eq(
                         *label,
-                        wz_capi_core::encoding_ids::ENCODING_ID_TO_STR
-                            [wz_capi_core::encoding_ids::ENCODING_ID_DEFAULT as usize],
+                        wz_codecs::encoding_ids::ENCODING_ID_TO_STR
+                            [wz_codecs::encoding_ids::ENCODING_ID_DEFAULT as usize],
                     )
             }
             Cow::Owned(_) => false,
@@ -172,7 +172,7 @@ const fn static_view(state: &'static EncodingState) -> StaticLoanedEncoding {
 /// Emit one upstream encoding constant per `(name, table index)` pair.
 ///
 /// The index is the WIRE id, so it is the whole content of each entry; the label
-/// is read out of [`wz_capi_core::encoding_ids::ENCODING_ID_TO_STR`] rather than
+/// is read out of [`wz_codecs::encoding_ids::ENCODING_ID_TO_STR`] rather than
 /// repeated here. Both the state and its view are function-local `static`s, so
 /// the pointer a caller receives is stable for the life of the process — which is
 /// what upstream documents and what a C program comparing two calls relies on.
@@ -290,9 +290,9 @@ pub(crate) unsafe fn encoding_label<'a>(this_: *const z_loaned_encoding_t) -> Op
 pub(crate) unsafe fn encoding_hint(this_: *const z_loaned_encoding_t) -> Option<EncodingHint> {
     // SAFETY: the caller's contract.
     let label = unsafe { encoding_label(this_) }?;
-    Some(wz_capi_core::encoding_ids::hint_from_str_in(
+    Some(wz_session_core::encoding_hint::hint_from_str_in(
         label,
-        wz_capi_core::encoding_ids::EncodingDialect::ZenohC,
+        wz_session_core::encoding_hint::EncodingDialect::ZenohC,
     ))
 }
 
@@ -321,9 +321,9 @@ pub(crate) unsafe fn take_moved_encoding(moved: *mut z_moved_encoding_t) -> Opti
     }
     // SAFETY: a non-null handle always points at a live `EncodingState`.
     let state = unsafe { &*(handle as *const EncodingState) };
-    let hint = wz_capi_core::encoding_ids::hint_from_str_in(
+    let hint = wz_session_core::encoding_hint::hint_from_str_in(
         &state.label,
-        wz_capi_core::encoding_ids::EncodingDialect::ZenohC,
+        wz_session_core::encoding_hint::EncodingDialect::ZenohC,
     );
     if state.heap {
         // SAFETY: `heap` is set only by `EncodingState::owned`, whose state is
@@ -429,7 +429,7 @@ pub extern "C" fn z_encoding_loan_default() -> *const z_loaned_encoding_t {
 ///
 /// Cannot fail on a non-null input: an unrecognised prefix becomes the SCHEMA
 /// under the default id, which is upstream's documented fallback and what
-/// [`hint_from_str`](wz_capi_core::encoding_ids::hint_from_str) reproduces.
+/// [`hint_from_str`](wz_session_core::encoding_hint::hint_from_str) reproduces.
 ///
 /// # Safety
 /// `this_` must be valid and writable; `s` must be null or NUL-terminated.
@@ -574,7 +574,7 @@ unsafe fn set_schema(this_: *mut z_loaned_encoding_t, schema: String) -> crate::
         // `zenoh/bytes;my_schema`, not a bare `;my_schema`.
         let prefix = unsafe { encoding_label(this_) }
             .unwrap_or(DEFAULT_ENCODING_LABEL)
-            .split(wz_capi_core::encoding_ids::SCHEMA_SEPARATOR)
+            .split(wz_codecs::encoding_ids::SCHEMA_SEPARATOR)
             .next()
             .unwrap_or("")
             .to_owned();
@@ -583,7 +583,7 @@ unsafe fn set_schema(this_: *mut z_loaned_encoding_t, schema: String) -> crate::
         } else {
             format!(
                 "{prefix}{}{schema}",
-                wz_capi_core::encoding_ids::SCHEMA_SEPARATOR
+                wz_codecs::encoding_ids::SCHEMA_SEPARATOR
             )
         };
         // SAFETY: the two types share a footprint, so the loan aliases the owned
@@ -625,7 +625,7 @@ pub unsafe extern "C" fn zc_internal_encoding_get_data(
     this_: *const z_loaned_encoding_t,
 ) -> zc_internal_encoding_data_t {
     let empty = zc_internal_encoding_data_t {
-        id: wz_capi_core::encoding_ids::ENCODING_ID_DEFAULT,
+        id: wz_codecs::encoding_ids::ENCODING_ID_DEFAULT,
         schema_ptr: std::ptr::null(),
         schema_len: 0,
     };
@@ -633,21 +633,21 @@ pub unsafe extern "C" fn zc_internal_encoding_get_data(
         // SAFETY: the caller's contract.
         let Some(label) = (unsafe { encoding_label(this_) }) else {
             return zc_internal_encoding_data_t {
-                id: wz_capi_core::encoding_ids::ENCODING_ID_DEFAULT,
+                id: wz_codecs::encoding_ids::ENCODING_ID_DEFAULT,
                 schema_ptr: std::ptr::null(),
                 schema_len: 0,
             };
         };
-        let hint = wz_capi_core::encoding_ids::hint_from_str_in(
+        let hint = wz_session_core::encoding_hint::hint_from_str_in(
             label,
-            wz_capi_core::encoding_ids::EncodingDialect::ZenohC,
+            wz_session_core::encoding_hint::EncodingDialect::ZenohC,
         );
         // The schema is a SUFFIX of the label the state already owns, so it is
         // located rather than copied — a copy would need an owner this signature
         // has nowhere to put.
         let (schema_ptr, schema_len) = match label
-            .find(wz_capi_core::encoding_ids::SCHEMA_SEPARATOR)
-            .map(|pos| &label[pos + wz_capi_core::encoding_ids::SCHEMA_SEPARATOR.len_utf8()..])
+            .find(wz_codecs::encoding_ids::SCHEMA_SEPARATOR)
+            .map(|pos| &label[pos + wz_codecs::encoding_ids::SCHEMA_SEPARATOR.len_utf8()..])
         {
             Some(schema) if !schema.is_empty() => (schema.as_ptr(), schema.len()),
             _ => (std::ptr::null(), 0),
@@ -680,17 +680,17 @@ pub unsafe extern "C" fn zc_internal_encoding_from_data(
         // A sentinel id carries the whole label in its schema, so there is no
         // table prefix to prepend — that is the shape `get_data` produced for
         // an unrecognised label and the round trip has to preserve it.
-        let prefix = wz_capi_core::encoding_ids::ENCODING_ID_TO_STR
+        let prefix = wz_codecs::encoding_ids::ENCODING_ID_TO_STR
             .get(usize::from(data.id))
             .copied()
             .unwrap_or("");
-        let known = data.id != wz_capi_core::encoding_ids::ENCODING_ID_UNKNOWN;
+        let known = data.id != wz_codecs::encoding_ids::ENCODING_ID_UNKNOWN;
         // SAFETY: the caller's contract.
         let schema = unsafe { substr_to_string(data.schema_ptr.cast(), data.schema_len) };
         let label = match schema {
             Some(schema) if !schema.is_empty() && known => format!(
                 "{prefix}{}{schema}",
-                wz_capi_core::encoding_ids::SCHEMA_SEPARATOR
+                wz_codecs::encoding_ids::SCHEMA_SEPARATOR
             ),
             Some(schema) if !schema.is_empty() => schema,
             _ => prefix.to_owned(),
@@ -767,9 +767,9 @@ pub unsafe extern "C" fn z_encoding_to_string(
         // A gravestone renders as the default encoding it stands for, as zenoh-c's does.
         let rendered = unsafe { encoding_hint(this_) }
             .map(|hint| {
-                wz_capi_core::encoding_ids::hint_to_string_in(
+                wz_session_core::encoding_hint::hint_to_string_in(
                     &hint,
-                    wz_capi_core::encoding_ids::EncodingDialect::ZenohC,
+                    wz_session_core::encoding_hint::EncodingDialect::ZenohC,
                 )
             })
             .unwrap_or_else(|| DEFAULT_ENCODING_LABEL.to_owned());
@@ -850,10 +850,10 @@ mod tests {
     /// UTF-8.
     #[test]
     fn an_encoding_read_as_parts_renders_as_its_hint() {
-        let text_plain = wz_capi_core::encoding_ids::lookup_id("text/plain")
+        let text_plain = wz_codecs::encoding_ids::lookup_id("text/plain")
             .map(|id| (id as u32) << 1)
             .expect("text/plain is in the table");
-        let unknown = (u32::from(wz_capi_core::encoding_ids::ENCODING_ID_UNKNOWN) << 1) | 1;
+        let unknown = (u32::from(wz_codecs::encoding_ids::ENCODING_ID_UNKNOWN) << 1) | 1;
         let cases: [(u32, Option<&[u8]>); 4] = [
             (text_plain, None),
             (text_plain | 1, Some(&b"utf8"[..])),
@@ -896,14 +896,14 @@ mod tests {
             let label = unsafe { encoding_label(ctor()) };
             assert_eq!(
                 label,
-                Some(wz_capi_core::encoding_ids::ENCODING_ID_TO_STR[*id]),
+                Some(wz_codecs::encoding_ids::ENCODING_ID_TO_STR[*id]),
                 "{name} claims table index {id}"
             );
             assert!(seen.insert(*id), "{name} reuses table index {id}");
         }
         assert_eq!(
             seen.len(),
-            wz_capi_core::encoding_ids::ENCODING_ID_TO_STR.len(),
+            wz_codecs::encoding_ids::ENCODING_ID_TO_STR.len(),
             "the constants must cover the whole wire table"
         );
     }
@@ -1024,7 +1024,7 @@ mod tests {
             );
             z_encoding_drop(&mut *(&mut parsed as *mut _ as *mut z_moved_encoding_t));
         }
-        let arrived = wz_capi_core::encoding_ids::hint_from_schema_bytes(4, raw);
+        let arrived = wz_session_core::encoding_hint::hint_from_schema_bytes(4, raw);
         assert_eq!(
             EncodingState::from_hint(&arrived).label,
             "text/plain;unknown(non-utf8)"
@@ -1035,7 +1035,7 @@ mod tests {
     /// prefix lookup is EXACT, so `text/pla` is its own unknown encoding
     /// rather than an alias for `text/plain`. The sibling pico ABI answers
     /// the other way and is right to — see
-    /// [`wz_capi_core::encoding_ids::EncodingDialect`].
+    /// [`wz_session_core::encoding_hint::EncodingDialect`].
     #[test]
     fn equality_compares_the_wire_projection_under_the_zenoh_c_dialect() {
         // SAFETY: local values, valid for the calls.
