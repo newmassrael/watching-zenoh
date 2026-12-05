@@ -36,9 +36,9 @@ Run `33293532416` (`d7b0d55f`), read at 2026-08-30T05:0xZ:
     gh run view … --json jobs     ->  completed 7, in_progress 12, queued 1
 
 Seven of that run's twenty jobs had already FINISHED while the run called
-itself `queued`. `previous-run-gate.sh` renders that word into "still running",
-which is true here by luck; it renders a run with zero jobs started into the
-same sentence, and that one is the state item 545 was opened over. One word,
+itself `queued`. The pre-push hook's previous-run gate rendered that word into
+"still running", which was true there by luck; it rendered a run with zero jobs
+started into the same sentence, and that one is the state item 545 was opened over. One word,
 two states, and the sentence a reader gets does not distinguish them.
 
 ## The population is the JOB LIST, and run-level status is NOT an input

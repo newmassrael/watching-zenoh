@@ -5127,6 +5127,29 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         Ok(self.publish_shm_aliased(mapping_id, inline_suffix, &loopback_keyexpr, payload, opts)?)
     }
 
+    /// transport-shm -- whether a subscriber of this session hears a publish on `keyexpr` made
+    /// with `opts`: the question the local leg of an SHM publish asks before it builds a view of
+    /// the chunk. A caller that gives its chunk up asks it before the remote legs, so that a
+    /// publish nobody here hears lets the chunk go as soon as those legs are done, and waits on
+    /// this session's observer only while nothing of the publish is on the wire yet.
+    #[cfg(feature = "transport-shm")]
+    pub fn shm_loopback_heard(&self, keyexpr: &str, opts: &PublishOptions) -> bool {
+        #[cfg(feature = "pubsub-allow-loop")]
+        {
+            opts.allowed_destination.allows_local()
+                && self.policy.local_subscriber()
+                && R::with_mutex_mut(&self.observer, |o| {
+                    o.read_app(|app| app.subscribers.has_local_matching(keyexpr))
+                })
+        }
+        // No loopback in this build: nothing in this session can hear the publish.
+        #[cfg(not(feature = "pubsub-allow-loop"))]
+        {
+            let _ = (keyexpr, opts);
+            false
+        }
+    }
+
     /// transport-shm -- the LOCAL leg of an SHM publish: any subscriber of this session that
     /// the options' locality reaches is handed the CHUNK, the page it lies on and not a copy
     /// of its bytes, with a reference of its own that goes back when it lets go
@@ -5141,13 +5164,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         payload: ShmHand<'_>,
         opts: &PublishOptions,
     ) -> usize {
-        if !opts.allowed_destination.allows_local() || !self.policy.local_subscriber() {
-            return 0;
-        }
-        let listened_to = R::with_mutex_mut(&self.observer, |o| {
-            o.read_app(|app| app.subscribers.has_local_matching(keyexpr))
-        });
-        if !listened_to {
+        if !self.shm_loopback_heard(keyexpr, opts) {
             return 0;
         }
         let mut sample = build_loopback_sample(keyexpr, payload.payload().bytes(), opts);

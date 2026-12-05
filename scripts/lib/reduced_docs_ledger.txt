@@ -60,6 +60,7 @@ wz-capi-pico	wz-capi-pico/src/matching.rs	1	error: unresolved link to `wz_capi_c
 wz-capi-pico	wz-capi-pico/src/os/mod.rs	1	refused: wz-capi-pico has no host layer for this build: a Unix or Windows host builds it with `os-host` (or the tokio engine's `engine-tokio`), a Zephyr image with `os-zephyr`, and any other system needs src/os/<host>.rs providing the names listed in src/os/mod.rs, modelled on zenoh-pico's system/<host>/system.c
 wz-capi-pico	wz-capi-pico/src/query.rs	1	error: unresolved link to `crate::pubsub::z_sample_source_info`: no item named `z_sample_source_info` in module `pubsub`
 wz-capi-pico	wz-capi-pico/src/session.rs	1	error: unresolved link to `SessionState`: no item named `SessionState` in scope
+wz-capi-pico	wz-node-time/src/lib.rs	1	refused: wz-node-time: `clock-source`, `event-ring` and `time-base` take the host's lock: name `std`, or `host-sync` for a build without it
 wz-capi-pico	wz-node-time/src/lib.rs	1	refused: wz-node-time: `time-hlc` reads the wall clock and takes a lock: name `std`, or `host-sync` for a build without it
 wz-codecs	wz-codecs/src/lib.rs	1	error: unresolved link to `FLAG_D_N`: no item named `FLAG_D_N` in scope
 wz-codecs-test-support	wz-codecs-test-support/src/lib.rs	1	error: unresolved link to `with_empty_inline_put`: no item named `with_empty_inline_put` in scope
@@ -78,7 +79,6 @@ wz-mcu-session-acceptor	wz-mcu-session-acceptor/src/lib.rs	1	error: public docum
 wz-mcu-session-acceptor	wz-mcu-session-acceptor/src/lib.rs	1	error: public documentation for `run_acceptor_e2e_on` links to private item `FRAG_SN_1`: this item is private
 wz-mcu-session-acceptor	wz-mcu-session-acceptor/src/lib.rs	1	error: unresolved link to `DataMode::FragmentChainOoo`: the enum `DataMode` has no variant or associated item named `FragmentChainOoo`
 wz-mcu-session-acceptor	wz-mcu-session-acceptor/src/lib.rs	1	error: unresolved link to `DataMode::FragmentChainStalled`: the enum `DataMode` has no variant or associated item named `FragmentChainStalled`
-wz-mcu-session-acceptor	wz-session-lwip/src/session_drive.rs	1	error[E0046]: not all trait items implemented, missing: `try_recv`: missing `try_recv` in implementation
 wz-runtime-coop	wz-runtime-coop/src/session_drive.rs	1	error: redundant explicit link target: explicit target is redundant
 wz-runtime-coop	wz-runtime-coop/src/session_drive.rs	1	error: unresolved link to `PoolStorage::owned`: no item named `PoolStorage` in scope
 wz-runtime-coop	wz-runtime-coop/src/session_drive.rs	2	error: unresolved link to `Self::with_reassembly_arena`: the struct `SessionPump` has no field or associated item named `with_reassembly_arena`
@@ -369,7 +369,6 @@ wz-session-core	wz-session-core/src/metadata.rs	1	error: unresolved link to `cra
 wz-session-core	wz-session-core/src/metadata.rs	1	error: unresolved link to `crate::request_build::RequestQueryBuilder::request_qos_typed`: no item named `request_build` in module `wz_session_core`
 wz-session-core	wz-session-core/src/multicast_dispatch.rs	1	error: unresolved link to `Self::apply_namespace_ingress`: the struct `MulticastDispatcher` has no field or associated item named `apply_namespace_ingress`
 wz-session-core	wz-session-core/src/multicast_dispatch.rs	2	error: unresolved link to `Self::set_namespace`: the struct `MulticastDispatcher` has no field or associated item named `set_namespace`
-wz-session-core	wz-session-core/src/multicast_dispatch.rs	1	error: unresolved link to `crate::multicast_join::decode_join_patch`: no item named `multicast_join` in module `wz_session_core`
 wz-session-core	wz-session-core/src/multicast_dispatch.rs	3	error: unresolved link to `crate::multicast_rx`: no item named `multicast_rx` in module `wz_session_core`
 wz-session-core	wz-session-core/src/multicast_dispatch.rs	1	error: unresolved link to `crate::reassembly_dispatch::ReassemblyConfig`: no item named `reassembly_dispatch` in module `wz_session_core`
 wz-session-core	wz-session-core/src/multicast_dispatch.rs	1	error: unresolved link to `crate::reassembly_dispatch`: no item named `reassembly_dispatch` in module `wz_session_core`

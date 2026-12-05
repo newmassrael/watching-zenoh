@@ -18,6 +18,7 @@
 use core::mem::size_of;
 use core::mem::MaybeUninit;
 use core::ptr::{addr_of_mut, NonNull};
+use wz_capi_port::EngineCallbacks;
 
 use wz_session_core::bounded::ZeroEmpty;
 use wz_session_core::key_arena::{KeySpace, LentKeys};
@@ -38,9 +39,9 @@ use crate::region::RegionField;
 /// its face beside the face's row. Where faces come and go a
 /// face's place and its set's rows lie together in a block of the arena after the head
 /// (`wz_face_spans`, `super::Sets::face_table`), so the head keeps none of either.
-struct RegistryRows<Rec> {
-    app: ObserverRegionRows<CoopSinks>,
-    tables: SessionRows<CoopRows>,
+struct RegistryRows<Rec, Abi: EngineCallbacks> {
+    app: ObserverRegionRows<CoopSinks<Abi>>,
+    tables: SessionRows<CoopRows<Abi>>,
     /// The places of the session's table of faces, each row's set columns written where it lies
     /// before the region is placed; the table writes the rest as a face takes the place
     /// (`Self::faces`).
@@ -51,19 +52,19 @@ struct RegistryRows<Rec> {
 }
 
 // SAFETY: each field is rows of `MaybeUninit` or of `ZeroEmpty` rows, holding no value until placed.
-unsafe impl<Rec> ZeroEmpty for RegistryRows<Rec> {}
+unsafe impl<Rec, Abi: EngineCallbacks> ZeroEmpty for RegistryRows<Rec, Abi> {}
 
 /// The application's half of a session of the build's shape and its rows, a field of the session's
 /// region.
-pub(crate) struct RegistryRegion<Rec> {
-    app: MaybeUninit<AppHold>,
-    rows: RegistryRows<Rec>,
+pub(crate) struct RegistryRegion<Rec, Abi: EngineCallbacks> {
+    app: MaybeUninit<AppHold<Abi>>,
+    rows: RegistryRows<Rec, Abi>,
 }
 
 // SAFETY: `MaybeUninit`s, valid as any bytes and dropped by nothing, and the rows (`ZeroEmpty`).
-unsafe impl<Rec> ZeroEmpty for RegistryRegion<Rec> {}
+unsafe impl<Rec, Abi: EngineCallbacks> ZeroEmpty for RegistryRegion<Rec, Abi> {}
 
-impl<Rec> RegistryRegion<Rec> {
+impl<Rec, Abi: EngineCallbacks> RegistryRegion<Rec, Abi> {
     /// Hand the application's tables of the zeroed registry region at `at` the region's key
     /// arena `keys`, to keep the keys of their rows in: what the region's open does before the
     /// half is bound.
@@ -75,7 +76,7 @@ impl<Rec> RegistryRegion<Rec> {
         // SAFETY: the caller's contract: the half's tables are empty at their zero bytes, and are
         // referenced alone, their rows lying apart from them.
         unsafe {
-            let app = &mut *addr_of_mut!((*at.as_ptr()).app).cast::<AppHold>();
+            let app = &mut *addr_of_mut!((*at.as_ptr()).app).cast::<AppHold<Abi>>();
             app.tables.keep_keys_in(LentKeys::from(keys));
         }
     }
@@ -92,13 +93,13 @@ impl<Rec> RegistryRegion<Rec> {
         at: NonNull<Self>,
         limits: &SessionLimits,
         tables: &TableRows,
-    ) -> RegionField<AppHold> {
+    ) -> RegionField<AppHold<Abi>> {
         // SAFETY: the caller's contract. Every field of the half holds its value already: the
         // application's tables at zero bytes. Their rows are the region's, beside the half and
         // apart from it, reached through the region's pointer and by nothing but the tables, and
         // stay where they are while the handle stands.
         unsafe {
-            let app = addr_of_mut!((*at.as_ptr()).app).cast::<AppHold>();
+            let app = addr_of_mut!((*at.as_ptr()).app).cast::<AppHold<Abi>>();
             let watchers = addr_of_mut!((*at.as_ptr()).rows.app);
             let rows = addr_of_mut!((*at.as_ptr()).rows.tables);
             let mut app = RegionField::new(NonNull::new_unchecked(app));
@@ -111,7 +112,7 @@ impl<Rec> RegistryRegion<Rec> {
     }
 }
 
-impl<Rec: 'static> RegistryRegion<Rec> {
+impl<Rec: 'static, Abi: EngineCallbacks> RegistryRegion<Rec, Abi> {
     /// The session's table of its faces over the places of the placed registry region at `at`,
     /// none held, `sets` building each face's set as the face takes a place: the dial role's face
     /// takes the first as its record is made.
@@ -165,7 +166,7 @@ mod tests {
 
     /// A region whose engine keeps a record of some bytes beside each face's row, so the dial
     /// role's set lies past a record as an engine's does.
-    type Region = StateRegion<[usize; 3]>;
+    type Region = StateRegion<[usize; 3], wz_capi_port::PortCallbacks>;
 
     /// A zeroed `Region`, given back when dropped.
     struct Block(NonNull<Region>);
@@ -264,8 +265,10 @@ mod tests {
         // SAFETY: the block is a zeroed `Region` this test alone reaches, freed after.
         unsafe { Region::place(block.0, &SessionLimits::BUILD) };
         // SAFETY: the application's half's field of the region, read through its pointer alone.
-        let app =
-            unsafe { addr_of!((*Region::registry_at(block.0).as_ptr()).app).cast::<AppHold>() };
+        let app = unsafe {
+            addr_of!((*Region::registry_at(block.0).as_ptr()).app)
+                .cast::<AppHold<wz_capi_port::PortCallbacks>>()
+        };
         // SAFETY: the application's half, a value at its placed state, referenced alone and not
         // written.
         let app = unsafe { &*app };
@@ -317,8 +320,8 @@ mod tests {
     #[test]
     fn a_head_whose_faces_come_and_go_keeps_no_place_of_a_face() {
         assert_eq!(
-            size_of::<RegistryRegion<[usize; 3]>>(),
-            size_of::<RegistryRegion<[u8; 4096]>>(),
+            size_of::<RegistryRegion<[usize; 3], wz_capi_port::PortCallbacks>>(),
+            size_of::<RegistryRegion<[u8; 4096], wz_capi_port::PortCallbacks>>(),
             "no record of a face lies in the head"
         );
     }
@@ -327,7 +330,7 @@ mod tests {
     /// The region's placed registry with its application's half bound, the sets of its places
     /// and the key arena they keep their keys in: what a test makes a face's set from.
     struct Placed {
-        app: RegionField<AppHold>,
+        app: RegionField<AppHold<wz_capi_port::PortCallbacks>>,
         sets: super::super::Sets,
         keys: KeySpace,
         block: Block,

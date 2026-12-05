@@ -2951,19 +2951,22 @@ def read_config(decl: dict, text: str) -> set[str]:
     return on
 
 
-def features_for(decl: dict, abi: str, on: set[str]) -> list[str]:
+def features_for(decl: dict, abi: str, on: set[str],
+                 by_engine: frozenset[str] = frozenset()) -> list[str]:
     """The `--features` list of `abi` for the capabilities `on`, implications included.
 
     A capability a provider brings (`provided_by`) carries no code of its own, so one asked with
     none of its providers is refused by name (C9): a pico header that states its zenoh-pico switch
     alone would otherwise build a library with the switch on and no link behind it, which the
-    crate refuses only at its compile (`compile_error!`, the last guard). A capability that rides
-    on others (`rides_on_any`) builds its code only beside one of them, so one asked with none of
-    its hosts is refused by name as well: alone it would build a library with nothing of it."""
+    crate refuses only at its compile (`compile_error!`, the last guard); `by_engine` names the
+    capabilities a named engine provides itself (`engine_provided`), which are not refused. A
+    capability that rides on others (`rides_on_any`) builds its code only beside one of them, so
+    one asked with none of its hosts is refused by name as well: alone it would build a library
+    with nothing of it."""
     have = closure(decl["caps"], on)
     for cid in decl["order"]:
         providers = decl["caps"][cid].get("provided_by")
-        if cid in have and providers and not set(providers) & have:
+        if cid in have and providers and not set(providers) & have and cid not in by_engine:
             flags, _ = pico_switches(decl, cid)
             asked = " or ".join([*flags, decl["caps"][cid]["kconfig"]])
             ways = "; ".join(f"{p}: {wz_feature_macro(p)} 1 in a pico header, "
@@ -2982,6 +2985,41 @@ def features_for(decl: dict, abi: str, on: set[str]) -> list[str]:
                               f"nothing; turn one on with it ({ways})")
     mine = [cid for cid in decl["order"] if abi in decl["caps"][cid]["abis"] and cid in have]
     return list(decl["base"][abi]) + mine
+
+
+def engine_provided(decl: dict, on: set[str], engine: str,
+                    table: dict) -> tuple[set[str], frozenset[str], list[str]]:
+    """A pico header's capabilities `on` on the named `engine`, with the provider of each provided
+    capability (`provided_by`) that the header states by its zenoh-pico switch alone: zenoh-pico
+    has one channel for such a link (`Z_FEATURE_LINK_TLS` is its TLS over Mbed TLS), and so has
+    each engine of the pico crate, `table` its feature table. On the cooperative engine the
+    provider is the one capability of `provided_by` whose build keeps that engine (`coop_features`),
+    added to the capabilities; on the tokio engine it is the one crate feature that selects that
+    engine and turns the capability on (`transport-link-tls`), and the capability is returned as
+    provided by the engine with that feature to name after the engine's own. A capability whose
+    provider is already on, or for which the engine has no provider or more than one, is left as
+    it was, for `features_for` to judge."""
+    on = set(on)
+    by_engine: set[str] = set()
+    named: list[str] = []
+    have = closure(decl["caps"], on)
+    for cid in decl["order"]:
+        providers = decl["caps"][cid].get("provided_by")
+        if cid not in have or not providers or set(providers) & have:
+            continue
+        if engine == "coop":
+            kept = [p for p in providers if p in coop_features([p], table)]
+            if len(kept) == 1:
+                on.add(kept[0])
+        elif engine == "tokio":
+            # The narrowest such feature: one that names another of them (a bundle of the
+            # crate's features, `pinning-lock`) is not the channel.
+            own = [f for f in sorted(table) if cid in table[f] and f not in coop_features([f], table)]
+            own = [f for f in own if not any(g in table[f] for g in own if g != f)]
+            if len(own) == 1:
+                by_engine.add(cid)
+                named.append(own[0])
+    return on, frozenset(by_engine), named
 
 
 def cargo_args(decl: dict, abi: str, on: set[str]) -> str:
@@ -9702,6 +9740,17 @@ Close early.
            "by name with the provider's macro, and with its provider it is built",
            "nothing provides it" in provider_refusal({"b"}) and "ZEXT_FEATURE_A 1" in provider_refusal({"b"})
            and provider_refusal({"a"}) == "" and features_for(provided_decl, "pico", {"a"})[-2:] == ["a", "b"])
+    provider_table = {"a": ["b"], "b": [], "tok": ["engine-tokio", "b"], "bundle": ["tok", "b"],
+                      "engine-tokio": []}
+    expect("a provided capability a pico header states alone is provided by the named engine: on "
+           "the cooperative one by the provider that keeps that engine, on the tokio one by the "
+           "narrowest feature that selects it (not refused there), and one whose provider is on is "
+           "left as it was",
+           engine_provided(provided_decl, {"b"}, "coop", provider_table) == ({"a", "b"}, frozenset(), [])
+           and engine_provided(provided_decl, {"b"}, "tokio", provider_table)
+           == ({"b"}, frozenset({"b"}), ["tok"])
+           and features_for(provided_decl, "pico", {"b"}, frozenset({"b"}))[-1:] == ["b"]
+           and engine_provided(provided_decl, {"a"}, "tokio", provider_table) == ({"a"}, frozenset(), []))
     # A capability that rides on another: its code is built only beside it, which it never turns on.
     riding = SAMPLE.replace("[[platform]]", '[[capability]]\nid = "b"\nkconfig = "WZ_CAP_B"\n'
                             'default = "off"\nabis = ["core", "pico"]\nupstream_off = ["zenoh-pico"]\n'
@@ -10254,14 +10303,17 @@ def main(argv: list[str]) -> int:
             print(f"  wz-config FAIL: {argv[5]}: {conflict}", file=sys.stderr)
         if conflicts:
             return 1
-        stated = features_for(decl, "pico", read_config(decl, text))
+        table = manifest_features(MANIFESTS["pico"])
+        on, by_engine, engine_named = engine_provided(decl, read_config(decl, text), argv[4], table)
+        stated = features_for(decl, "pico", on, by_engine)
         if argv[4] == "coop":
-            feats = coop_features(stated, manifest_features(MANIFESTS["pico"]))
+            feats = coop_features(stated, table)
         else:
             # The header's build on the tokio engine, which the base no longer names: a header
             # arm whose capability only that engine runs (gossip), or a leg that grades
             # the tokio engine until it leaves the C library (phase P5).
             feats = tokio_features(stated, engine_option_features(decl, "tokio"))
+            feats += [f for f in engine_named if f not in feats]
         print("--no-default-features --features " + ",".join(feats))
         return 0
     if len(argv) == 4 and argv[1] == "--features" and argv[2] in ABIS:

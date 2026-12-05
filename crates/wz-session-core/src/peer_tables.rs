@@ -16,7 +16,8 @@
 //!   session states ([`crate::peer_tables::PeerTables::limit_to`]);
 //! - what it ASKED to be told: its subscriber interests
 //!   ([`crate::caps::MAX_INBOUND_SUB_INTERESTS`]), whose answers, and those of
-//!   the liveliness plane (`TokenAnswers`), are written where they are made;
+//!   the liveliness plane (`declare::local_token::answer_record`), are written where they are
+//!   made, for the face's link;
 //! - what its queries make us OWE it: the rows of the queries answered, each
 //!   held until its `Final` leaves ([`crate::query_rows::FinalHolds`],
 //!   [`crate::caps::MAX_PENDING_FINALS`]). A reply is written where its
@@ -61,9 +62,6 @@ use crate::table_view::{SetLent, TableView, TableViewMut};
 use core::mem::MaybeUninit;
 use core::ptr::{self, addr_of_mut};
 
-#[cfg(feature = "liveliness-token")]
-use crate::declare::local_token::TokenAnswers;
-
 /// The tables of one session's peer. See the module documentation.
 ///
 /// The storage policy `P` is one choice for every table of the peer: the build's
@@ -89,9 +87,6 @@ pub struct PeerTables<P: Storage = Profile> {
     reply_bounds: ReplyBounds,
     /// What the replies to the peer's queries were refused since the tables were made, by why.
     reply_refusals: ReplyRefusals,
-    /// The answers to the peer's liveliness interests, written where each Interest is read.
-    #[cfg(feature = "liveliness-token")]
-    pub token_answers: TokenAnswers,
     /// Where every table of the peer keeps its keys and the rows the peer writes by its own choice
     /// ([`Storage::Keys`]): the session's key arena on the lent and region policies. The set's one
     /// handle, lent to each table on every call that reaches its rows; it is changed only through
@@ -168,8 +163,6 @@ impl<P: Storage> PeerTables<P> {
                 queries: _,
                 reply_bounds: _,
                 reply_refusals: _,
-                #[cfg(feature = "liveliness-token")]
-                    token_answers: _,
                 keys: _,
             } = tables;
         };
@@ -188,8 +181,6 @@ impl<P: Storage> PeerTables<P> {
             ptr::write(addr_of_mut!((*at).queries), QueryPeer::new());
             ptr::write(addr_of_mut!((*at).reply_bounds), ReplyBounds::BUILD);
             ptr::write(addr_of_mut!((*at).reply_refusals), ReplyRefusals::default());
-            #[cfg(feature = "liveliness-token")]
-            ptr::write(addr_of_mut!((*at).token_answers), TokenAnswers::default());
             ptr::write(addr_of_mut!((*at).keys), P::Keys::default());
             &mut *at
         }
@@ -209,9 +200,6 @@ pub struct PeerTablesMut<'a, P: Storage = Profile> {
     pub finals: &'a mut PeerFinals<P>,
     /// What the peer's queries are judged by ([`PeerTables::queries`]).
     pub queries: &'a mut QueryPeer,
-    /// The answers to the peer's liveliness interests ([`PeerTables::token_answers`]).
-    #[cfg(feature = "liveliness-token")]
-    pub token_answers: &'a mut TokenAnswers,
 }
 
 /// A table that keeps rows is reached only through the set, paired with the set's one key handle:
@@ -345,8 +333,6 @@ impl<P: Storage> PeerTables<P> {
             remote: TableViewMut::from_set(&mut self.remote, lent),
             finals: &mut self.finals,
             queries: &mut self.queries,
-            #[cfg(feature = "liveliness-token")]
-            token_answers: &mut self.token_answers,
         }
     }
 }
@@ -359,8 +345,6 @@ impl<P: Storage> PeerTables<P> {
     pub fn set_face_link(&mut self, face: crate::link_restriction::FaceLink) {
         self.subscribers.set_face_link(face);
         self.queries.set_face_link(face);
-        #[cfg(feature = "liveliness-token")]
-        self.token_answers.set_face_link(face);
     }
 }
 
@@ -421,8 +405,6 @@ impl PeerTables<Static> {
             reply_refusals: ReplyRefusals {
                 payload_too_large: 0,
             },
-            #[cfg(feature = "liveliness-token")]
-            token_answers: TokenAnswers::new(),
             keys: crate::bounded::InlineKeys,
         }
     }

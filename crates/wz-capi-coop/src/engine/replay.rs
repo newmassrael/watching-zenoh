@@ -51,6 +51,7 @@
 //! a client that only dials, owes no face the Final, whatever its config says.
 
 use core::ops::Range;
+use wz_capi_port::EngineCallbacks;
 
 use super::link_sets;
 use super::CoopLinks;
@@ -576,7 +577,9 @@ impl Replay {
     }
 }
 
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    Core<L, C, Abi>
+{
     /// The place of the declaration at `rank` of `table`'s slot order in the replay's order.
     /// Only a replay's cursor reads a place, so a build that reaches no pace reads none.
     pub(super) fn place(&self, table: DeclaredTable, rank: usize) -> usize {
@@ -727,7 +730,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         &mut self,
         declared: DeclaredRow,
         ask: GroupAsk<'_>,
-        legs: &mut Legs<'_, C, L>,
+        legs: &mut Legs<'_, C, L, Abi>,
     ) -> bool {
         let failed = self.announce(declared, ask, legs);
         if !failed && fails_whole(true, self.engine.config.whatami) {
@@ -757,7 +760,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         &mut self,
         declared: DeclaredRow,
         ask: GroupAsk<'_>,
-        legs: &mut Legs<'_, C, L>,
+        legs: &mut Legs<'_, C, L, Abi>,
     ) -> bool {
         let place = self.place_of(declared);
         let whatami = self.engine.config.whatami;
@@ -800,7 +803,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     pub(super) fn reannounce(
         &mut self,
         declared: DeclaredRow,
-        legs: &mut Legs<'_, C, L>,
+        legs: &mut Legs<'_, C, L, Abi>,
     ) -> Result<usize, wz_capi_port::RedeclareRefusal> {
         if super::tables(&self.session.app)
             .entity_of(declared)
@@ -877,7 +880,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         asked_groups: Option<EntityId>,
         rank: Option<usize>,
         links: RowLinks,
-        legs: &mut Legs<'_, C, L>,
+        legs: &mut Legs<'_, C, L, Abi>,
     ) {
         let Some(at) = rank else {
             return;
@@ -913,7 +916,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         place: usize,
         gone: Option<Delta<'_>>,
         links: RowLinks,
-        legs: &mut Legs<'_, C, L>,
+        legs: &mut Legs<'_, C, L, Abi>,
     ) {
         // The change's entry in a plan, made once for every group and face it is told to.
         let mut entry = None;
@@ -955,7 +958,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         change: &Delta<'_>,
         row: Option<DeclaredRow>,
         links: RowLinks,
-        legs: &mut Legs<'_, C, L>,
+        legs: &mut Legs<'_, C, L, Abi>,
         entry: &mut EntryAt,
     ) {
         let groups = self.engine.groups.joins();
@@ -965,7 +968,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     }
 }
 
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EngineHalf<L, C> {
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    EngineHalf<L, C, Abi>
+{
     /// Whether a face whose peer is a client is told a subscriber only where one of the FUTURE
     /// Interests its row keeps asks for it ([`asked_by`]): in a session that answers its links'
     /// Interests (its policy `interest-answer`) and is no client itself, as a router or a peer
@@ -977,7 +982,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EngineHalf<L, C> 
     }
 
     /// How many declarations `session` holds, which is how many a replay owes.
-    fn sequence_len(&self, session: &SessionState<FaceRec<C, L>>) -> usize {
+    fn sequence_len(&self, session: &SessionState<FaceRec<C, L, Abi>, Abi>) -> usize {
         held_before(super::tables(&session.app), None)
     }
 
@@ -989,10 +994,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EngineHalf<L, C> 
     #[cfg(not(wz_plans))]
     pub(super) fn begin_replay(
         &mut self,
-        session: &mut SessionState<FaceRec<C, L>>,
+        session: &mut SessionState<FaceRec<C, L, Abi>, Abi>,
         at: usize,
         now_ms: u64,
-        legs: &mut Legs<'_, C, L>,
+        legs: &mut Legs<'_, C, L, Abi>,
     ) -> TurnEnd {
         self.start_replay(session, at, now_ms);
         self.transfer(session, at, now_ms, legs)
@@ -1004,7 +1009,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EngineHalf<L, C> 
     /// runs is the lap's to tell, not the operation's.
     pub(super) fn start_replay(
         &mut self,
-        session: &mut SessionState<FaceRec<C, L>>,
+        session: &mut SessionState<FaceRec<C, L, Abi>, Abi>,
         at: usize,
         now_ms: u64,
     ) {
@@ -1036,10 +1041,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EngineHalf<L, C> 
     #[inline(never)]
     pub(super) fn transfer(
         &mut self,
-        session: &mut SessionState<FaceRec<C, L>>,
+        session: &mut SessionState<FaceRec<C, L, Abi>, Abi>,
         at: usize,
         now_ms: u64,
-        legs: &mut Legs<'_, C, L>,
+        legs: &mut Legs<'_, C, L, Abi>,
     ) -> TurnEnd {
         let pacing = session.replay_pacing;
         let tables = super::tables(&session.app);
@@ -1055,7 +1060,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EngineHalf<L, C> 
             return TurnEnd::Kept;
         };
         let link = link_sets::face_link(&*held.row);
-        let done = transfer_rows::<C, L>(
+        let done = transfer_rows::<C, L, Abi>(
             tables,
             TransferTo {
                 wire: face.link.wire(),
@@ -1082,7 +1087,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EngineHalf<L, C> 
     #[cfg(wz_initial_final)]
     pub(super) fn owe_link_initial_final(
         &mut self,
-        session: &mut SessionState<FaceRec<C, L>>,
+        session: &mut SessionState<FaceRec<C, L, Abi>, Abi>,
         at: usize,
         peer_hat: Option<bool>,
     ) {
@@ -1117,7 +1122,10 @@ fn fails_whole(refused: bool, whatami: WhatAmI) -> bool {
 /// of the sequence. The counts are of declarations the session holds in memory, so no sum of them
 /// reaches `usize::MAX`; were one to, it would saturate to a place past the sequence, which has
 /// nothing to send.
-fn held_before(tables: &super::CoopTables, end: Option<DeclaredTable>) -> usize {
+fn held_before<Abi: EngineCallbacks>(
+    tables: &super::CoopTables<Abi>,
+    end: Option<DeclaredTable>,
+) -> usize {
     ORDER
         .iter()
         .take_while(|&&table| Some(table) != end)
@@ -1127,8 +1135,8 @@ fn held_before(tables: &super::CoopTables, end: Option<DeclaredTable>) -> usize 
 
 /// The tables of declarations read in [`ORDER`] at rising places, each table found once as the
 /// places pass into it: the scan of a transfer.
-struct Scan<'t> {
-    tables: &'t super::CoopTables,
+struct Scan<'t, Abi: EngineCallbacks> {
+    tables: &'t super::CoopTables<Abi>,
     /// The tables after the current one.
     order: core::slice::Iter<'static, DeclaredTable>,
     /// The table the last place asked lay in; `None` past the last.
@@ -1137,8 +1145,8 @@ struct Scan<'t> {
     first: usize,
 }
 
-impl<'t> Scan<'t> {
-    fn new(tables: &'t super::CoopTables) -> Self {
+impl<'t, Abi: EngineCallbacks> Scan<'t, Abi> {
+    fn new(tables: &'t super::CoopTables<Abi>) -> Self {
         let mut order = ORDER.iter();
         let table = order.next().copied();
         Self {
@@ -1331,8 +1339,8 @@ impl Delta<'_> {
 /// by one body whichever it sends through; a build of one link's has one caller, which it is left
 /// to the compiler to inline, as a body kept apart for one caller is a call and a returned value
 /// more and no copy fewer.
-pub(super) fn declared_value<'t>(
-    tables: &'t super::CoopTables,
+pub(super) fn declared_value<'t, Abi: EngineCallbacks>(
+    tables: &'t super::CoopTables<Abi>,
     declared: DeclaredRow,
     ask: GroupAsk<'t>,
 ) -> Option<Delta<'t>> {
@@ -1460,6 +1468,79 @@ impl MemberAsk<'_> {
     }
 }
 
+/// An entity the scan of an Interest's answer met, which the answer reaches and whose key the
+/// Interest's key meets ([`answer_interest`]).
+#[cfg(any(feature = "interest-answer", feature = "group"))]
+#[derive(Clone, Copy)]
+struct Met<'t> {
+    kind: DeclaredKind,
+    id: EntityId,
+    key: &'t str,
+    /// Whether a queryable answers for the whole of its key.
+    #[cfg(any(feature = "queryable", feature = "group"))]
+    complete: bool,
+    /// The traffic the entity takes, which a group is told it by.
+    #[cfg(feature = "group")]
+    origin: Locality,
+}
+
+/// Where an Interest's answer goes, in its own terms: a linked peer's face or a group. The scan
+/// and its order are [`answer_interest`]'s; what a row is told as, and what ends the answer, are
+/// the reach's.
+#[cfg(any(feature = "interest-answer", feature = "group"))]
+trait InterestAnswer {
+    /// Whether a declaration whose links are `links` is told where the answer goes.
+    fn reaches(&self, links: RowLinks) -> bool;
+    /// Whether the Interest's key meets `key`.
+    fn meets(&self, key: &str) -> bool;
+    /// The key expression declared as `id` on `key`, which the answer reaches: told nowhere
+    /// unless the reach answers key expressions.
+    fn keyexpr(&mut self, _id: ExprId, _key: &str) {}
+    /// An entity the answer reaches and the Interest's key meets.
+    fn entity(&mut self, met: Met<'_>);
+    /// What follows the last row: what the answer gathered, then the Interest's `DeclareFinal`.
+    fn end(&mut self);
+}
+
+/// Answer an Interest from the session's tables through `to`: the transfer's one scan of the
+/// tables in [`ORDER`] ([`Scan`]), each row `to` reaches handed to it in that order, then its
+/// end. The one body of a linked peer's answer and a group member's.
+#[cfg(any(feature = "interest-answer", feature = "group"))]
+fn answer_interest(tables: &super::CoopTables, to: &mut dyn InterestAnswer) {
+    let mut scan = Scan::new(tables);
+    let mut place = 0;
+    while let Some(declared) = scan.at(place) {
+        place = place.saturating_add(1);
+        let Some(declared) = declared.filter(|declared| to.reaches(tables.links_of(*declared)))
+        else {
+            continue;
+        };
+        match declared_value(tables, declared, None) {
+            Some(Delta::Keyexpr(id, key)) => to.keyexpr(id, key),
+            Some(Delta::Entity {
+                kind,
+                id,
+                key,
+                #[cfg(any(feature = "queryable", feature = "group"))]
+                complete,
+                #[cfg(feature = "group")]
+                origin,
+                ..
+            }) if to.meets(key.text()) => to.entity(Met {
+                kind,
+                id,
+                key: key.text(),
+                #[cfg(any(feature = "queryable", feature = "group"))]
+                complete,
+                #[cfg(feature = "group")]
+                origin,
+            }),
+            _ => {}
+        }
+    }
+    to.end();
+}
+
 /// Answer a group member's Interest, `asked`, on the group `answering` names, through `replies`:
 /// the transfer's one scan of the tables in [`ORDER`] ([`Scan`]), each row the group's links
 /// reach that the Interest asks for, in the group's dialect, then the Interest's `DeclareFinal`,
@@ -1475,59 +1556,78 @@ impl MemberAsk<'_> {
 /// so a declaration made for the aggregate would stay with the member after the last entity it
 /// stood for went, while each entity's own retraction reaches the group.
 #[cfg(feature = "group")]
-pub(super) fn answer_member<Q: MulticastReplyEnqueue>(
-    tables: &super::CoopTables,
+pub(super) fn answer_member<Q: MulticastReplyEnqueue, Abi: EngineCallbacks>(
+    tables: &super::CoopTables<Abi>,
     asked: &MemberAsk<'_>,
     answering: super::group::Answering,
     replies: &MulticastReplySink<Q>,
 ) {
-    let told = answering.told;
-    let interest_id = asked.id;
-    let mut scan = Scan::new(tables);
-    let mut place = 0;
-    while let Some(declared) = scan.at(place) {
-        place = place.saturating_add(1);
-        let Some(declared) = declared.filter(|declared| {
-            super::link_sets::reaches_group(tables.links_of(*declared), answering.row)
-        }) else {
-            continue;
-        };
-        match declared_value(tables, declared, None) {
-            Some(Delta::Keyexpr(id, key))
-                if asked.keyexprs && told.declares_keyexprs() && asked.meets(key) =>
-            {
-                // A keyexpr the wire cannot carry is answered with nothing, as it was announced.
-                let carried = core::num::NonZero::new(id)
-                    .filter(|&mapping_id| declare_kexpr(mapping_id, key).is_ok());
-                if let Some(mapping_id) = carried {
-                    replies.reply(MulticastReply::Declaration(DeclarationReply::Keyexpr {
-                        interest_id,
-                        mapping_id,
-                        keyexpr: key,
-                    }));
-                }
-            }
-            Some(Delta::Entity {
-                kind,
-                id,
-                key,
-                complete,
-                origin,
-            }) if asked.names(kind.on_group(complete)) && asked.meets(key.text()) => {
-                let what = kind.on_group(complete);
-                let reply = told
-                    .announced_id(what, id, origin)
-                    .and_then(|announced| entity_reply(what, announced, key.text(), interest_id));
-                if let Some(reply) = reply {
-                    replies.reply(reply);
-                }
-            }
-            _ => {}
+    answer_interest(
+        tables,
+        &mut MemberAnswer {
+            asked,
+            answering,
+            replies,
+        },
+    );
+}
+
+/// A group member's Interest as [`answer_interest`] answers it: in the group's dialect, into the
+/// group's replies.
+#[cfg(feature = "group")]
+struct MemberAnswer<'a, 'k, Q: MulticastReplyEnqueue> {
+    asked: &'a MemberAsk<'k>,
+    answering: super::group::Answering,
+    replies: &'a MulticastReplySink<Q>,
+}
+
+#[cfg(feature = "group")]
+impl<Q: MulticastReplyEnqueue> InterestAnswer for MemberAnswer<'_, '_, Q> {
+    fn reaches(&self, links: RowLinks) -> bool {
+        super::link_sets::reaches_group(links, self.answering.row)
+    }
+
+    fn meets(&self, key: &str) -> bool {
+        self.asked.meets(key)
+    }
+
+    fn keyexpr(&mut self, id: ExprId, key: &str) {
+        let asks = self.asked.keyexprs && self.answering.told.declares_keyexprs();
+        // A keyexpr the wire cannot carry is answered with nothing, as it was announced.
+        let carried = core::num::NonZero::new(id).filter(|&mapping_id| {
+            asks && self.asked.meets(key) && declare_kexpr(mapping_id, key).is_ok()
+        });
+        if let Some(mapping_id) = carried {
+            self.replies
+                .reply(MulticastReply::Declaration(DeclarationReply::Keyexpr {
+                    interest_id: self.asked.id,
+                    mapping_id,
+                    keyexpr: key,
+                }));
         }
     }
-    replies.reply(MulticastReply::Declaration(DeclarationReply::Final {
-        interest_id,
-    }));
+
+    fn entity(&mut self, met: Met<'_>) {
+        let what = met.kind.on_group(met.complete);
+        if !self.asked.names(what) {
+            return;
+        }
+        let reply = self
+            .answering
+            .told
+            .announced_id(what, met.id, met.origin)
+            .and_then(|announced| entity_reply(what, announced, met.key, self.asked.id));
+        if let Some(reply) = reply {
+            self.replies.reply(reply);
+        }
+    }
+
+    fn end(&mut self) {
+        self.replies
+            .reply(MulticastReply::Declaration(DeclarationReply::Final {
+                interest_id: self.asked.id,
+            }));
+    }
 }
 
 /// The answer to Interest `interest_id` that declares the entity a group is told as `what`, by
@@ -1577,93 +1677,112 @@ fn entity_reply(
 /// every other kind is. A key past the bound meets no entity. Whether the aggregated subscribers
 /// were declared by a kept row's id, which then holds them as told.
 #[cfg(feature = "interest-answer")]
-pub(super) fn answer_link<S: wz_session_core::response_sink::DeclareReplySink + ?Sized>(
-    tables: &super::CoopTables,
+pub(super) fn answer_link<
+    S: wz_session_core::response_sink::DeclareReplySink + ?Sized,
+    Abi: EngineCallbacks,
+>(
+    tables: &super::CoopTables<Abi>,
     asked: &LinkInterest<'_>,
     link: FaceLink,
     sink: &S,
 ) -> bool {
-    let interest_id = asked.id;
-    let meets = |key: &str| match asked.key {
-        LinkKey::Every => true,
-        LinkKey::Key(asked) => wz_session_core::keyexpr_match::keyexpr_intersects(asked, key),
-        LinkKey::PastBound => false,
+    let mut answer = LinkAnswer {
+        asked,
+        link,
+        sink,
+        subscribers: false,
+        #[cfg(feature = "queryable")]
+        queryables: None,
+        #[cfg(feature = "liveliness")]
+        tokens: false,
     };
-    // What an AGGREGATE Interest met of each kind it asks: a subscriber, a queryable (with
-    // whether one it met is complete) and a token.
-    let mut subscribers = false;
+    answer_interest(tables, &mut answer);
+    answer.subscribers && asked.kept.is_some()
+}
+
+/// A linked peer's Interest as [`answer_interest`] answers it: through its face's actions, and,
+/// for an AGGREGATE Interest, what it met of each kind it asks: a subscriber, a queryable (with
+/// whether one it met is complete) and a token.
+#[cfg(feature = "interest-answer")]
+struct LinkAnswer<'a, 'k, S: wz_session_core::response_sink::DeclareReplySink + ?Sized> {
+    asked: &'a LinkInterest<'k>,
+    link: FaceLink,
+    sink: &'a S,
+    subscribers: bool,
     #[cfg(feature = "queryable")]
-    let mut queryables: Option<bool> = None;
+    queryables: Option<bool>,
     #[cfg(feature = "liveliness")]
-    let mut tokens = false;
-    let mut scan = Scan::new(tables);
-    let mut place = 0;
-    while let Some(declared) = scan.at(place) {
-        place = place.saturating_add(1);
-        let Some(declared) = declared.filter(|declared| tables.links_of(*declared).admits(link))
-        else {
-            continue;
-        };
-        let Some(Delta::Entity {
-            kind,
-            id,
-            key,
-            #[cfg(feature = "queryable")]
-            complete,
-            ..
-        }) = declared_value(tables, declared, None)
-        else {
-            continue;
-        };
-        let key = key.text();
-        if !meets(key) {
-            continue;
+    tokens: bool,
+}
+
+#[cfg(feature = "interest-answer")]
+impl<S: wz_session_core::response_sink::DeclareReplySink + ?Sized> InterestAnswer
+    for LinkAnswer<'_, '_, S>
+{
+    fn reaches(&self, links: RowLinks) -> bool {
+        links.admits(self.link)
+    }
+
+    fn meets(&self, key: &str) -> bool {
+        match self.asked.key {
+            LinkKey::Every => true,
+            LinkKey::Key(asked) => wz_session_core::keyexpr_match::keyexpr_intersects(asked, key),
+            LinkKey::PastBound => false,
         }
-        match kind {
+    }
+
+    fn entity(&mut self, met: Met<'_>) {
+        let asked = self.asked;
+        let (id, key) = (u64::from(met.id), met.key);
+        match met.kind {
             DeclaredKind::Subscriber if asked.subscribers => {
                 if asked.aggregate {
-                    subscribers = true;
+                    self.subscribers = true;
                 } else {
-                    sink.send_declare_subscriber_reply(u64::from(id), key, interest_id);
+                    self.sink.send_declare_subscriber_reply(id, key, asked.id);
                 }
             }
             #[cfg(feature = "queryable")]
             DeclaredKind::Queryable if asked.queryables => {
                 if asked.aggregate {
-                    queryables = Some(complete || queryables == Some(true));
+                    self.queryables = Some(met.complete || self.queryables == Some(true));
                 } else {
-                    sink.send_declare_queryable_reply(u64::from(id), key, complete, interest_id);
+                    self.sink
+                        .send_declare_queryable_reply(id, key, met.complete, asked.id);
                 }
             }
             #[cfg(feature = "liveliness")]
             DeclaredKind::Token if asked.tokens => {
                 if asked.aggregate {
-                    tokens = true;
+                    self.tokens = true;
                 } else {
-                    sink.send_declare_token_reply(u64::from(id), key, interest_id);
+                    self.sink.send_declare_token_reply(id, key, asked.id);
                 }
             }
             _ => {}
         }
     }
-    // An Interest that names no key is answered under the key every key meets.
-    let own = match asked.key {
-        LinkKey::Key(key) => key,
-        LinkKey::Every | LinkKey::PastBound => "**",
-    };
-    if subscribers {
-        sink.send_declare_subscriber_reply(asked.kept.map_or(0, u64::from), own, interest_id);
+
+    fn end(&mut self) {
+        let (asked, sink) = (self.asked, self.sink);
+        // An Interest that names no key is answered under the key every key meets.
+        let own = match asked.key {
+            LinkKey::Key(key) => key,
+            LinkKey::Every | LinkKey::PastBound => "**",
+        };
+        if self.subscribers {
+            sink.send_declare_subscriber_reply(asked.kept.map_or(0, u64::from), own, asked.id);
+        }
+        #[cfg(feature = "queryable")]
+        if let Some(complete) = self.queryables {
+            sink.send_declare_queryable_reply(0, own, complete, asked.id);
+        }
+        #[cfg(feature = "liveliness")]
+        if self.tokens {
+            sink.send_declare_token_reply(0, own, asked.id);
+        }
+        sink.send_declare_final_reply(asked.id);
     }
-    #[cfg(feature = "queryable")]
-    if let Some(complete) = queryables {
-        sink.send_declare_queryable_reply(0, own, complete, interest_id);
-    }
-    #[cfg(feature = "liveliness")]
-    if tokens {
-        sink.send_declare_token_reply(0, own, interest_id);
-    }
-    sink.send_declare_final_reply(interest_id);
-    subscribers && asked.kept.is_some()
 }
 
 /// Where a change lies in the replay's order, and which way it moves a face's replay.
@@ -1678,8 +1797,8 @@ enum Place {
 /// The face a transfer tells ([`transfer_rows`]): its place `at`, its `wire`, the `link` a
 /// declaration's links are asked to admit, and, where a peer is told only what its kept Interests
 /// ask, what it `asked`.
-struct TransferTo<'a, C: ClockSource + 'static, L: CoopLinks + 'static> {
-    wire: Option<&'a super::FaceLink<C, L>>,
+struct TransferTo<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> {
+    wire: Option<&'a super::FaceLink<C, L, Abi>>,
     at: usize,
     link: FaceLink,
     #[cfg(feature = "interest-answer")]
@@ -1698,12 +1817,12 @@ struct TransferTo<'a, C: ClockSource + 'static, L: CoopLinks + 'static> {
 /// reaches no link (`Legs::lends_no_link`), or whose face holds none, stops at its first place,
 /// where a stop at its first declaration would resume too: the places before it hold nothing to
 /// send.
-fn transfer_rows<C: ClockSource + 'static, L: CoopLinks + 'static>(
-    tables: &super::CoopTables,
-    to: TransferTo<'_, C, L>,
+fn transfer_rows<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>(
+    tables: &super::CoopTables<Abi>,
+    to: TransferTo<'_, C, L, Abi>,
     places: Range<usize>,
     mut end: Option<Delta<'static>>,
-    legs: &mut Legs<'_, C, L>,
+    legs: &mut Legs<'_, C, L, Abi>,
 ) -> Transferred {
     let TransferTo {
         wire,
@@ -1800,14 +1919,14 @@ fn transfer_rows<C: ClockSource + 'static, L: CoopLinks + 'static>(
 /// (`refusal_fails_whole`, a client's declaration): the change then goes back, so the face missed
 /// nothing that stands and stays in the view.
 #[inline(never)]
-fn fan_out<C: ClockSource + 'static, L: CoopLinks + 'static>(
-    faces: &mut impl FacePlaces<Face<C, L>, LinkCount>,
+fn fan_out<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>(
+    faces: &mut impl FacePlaces<Face<C, L, Abi>, LinkCount>,
     place: Place,
     delta: Option<&Delta<'_>>,
     links: RowLinks,
     refusal_fails_whole: bool,
-    #[cfg(feature = "interest-answer")] asked: Option<&super::CoopTables>,
-    legs: &mut Legs<'_, C, L>,
+    #[cfg(feature = "interest-answer")] asked: Option<&super::CoopTables<Abi>>,
+    legs: &mut Legs<'_, C, L, Abi>,
     entry: &mut EntryAt,
 ) -> bool {
     #[cfg(not(feature = "declaration-refusal-excludes"))]
@@ -1923,16 +2042,16 @@ impl Telling {
 /// left in `asked`'s tables meets it. An aggregate whose message was not taken stays untold, so the
 /// next subscriber, or the face's replay, tells it. A queryable and a token are told every face.
 #[cfg(feature = "interest-answer")]
-fn tell_face<C: ClockSource + 'static, L: CoopLinks + 'static>(
-    legs: &mut Legs<'_, C, L>,
+fn tell_face<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>(
+    legs: &mut Legs<'_, C, L, Abi>,
     at: usize,
-    wire: &super::FaceLink<C, L>,
+    wire: &super::FaceLink<C, L, Abi>,
     row: Option<DeclaredRow>,
     delta: &Delta<'_>,
     entry: &mut EntryAt,
     asked: Option<(
         wz_session_core::table_view::TableViewMut<'_, SubscriberPeer<crate::FacePolicy>>,
-        &super::CoopTables,
+        &super::CoopTables<Abi>,
     )>,
 ) -> Telling {
     let Some((mut peer, tables)) = asked else {
@@ -1941,7 +2060,7 @@ fn tell_face<C: ClockSource + 'static, L: CoopLinks + 'static>(
     let mut took = Some(true);
     let mut told = false;
     // An aggregate's message is its face's alone, so it takes no entry another face shares.
-    let mut tell_aggregate = |legs: &mut Legs<'_, C, L>, message: &Delta<'_>| {
+    let mut tell_aggregate = |legs: &mut Legs<'_, C, L, Abi>, message: &Delta<'_>| {
         told = true;
         let this = legs.tell(at, wire, None, message, &mut None);
         if took == Some(true) {
@@ -2020,15 +2139,19 @@ type EntryAt = Option<Option<usize>>;
 /// transfer): where the build writes plans (`wz_plans`) and the caller holds a slot, the plan of
 /// that slot, written to each face after the session's lock; otherwise each face's link, sent now
 /// through `tx`, the hold the caller took. `tx` is also what a group's row is reached through.
-pub(super) struct Legs<'a, C: ClockSource + 'static, L: CoopLinks + 'static> {
+pub(super) struct Legs<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> {
     tx: super::LinkTxOf<'a, C, L>,
+    /// The callbacks of the engine whose faces and groups are told.
+    abi: core::marker::PhantomData<fn() -> Abi>,
     #[cfg(wz_plans)]
     draft: Option<super::plan::Draft<'a>>,
     /// The operation's own message (`Self::own`), as its caller made it.
     own: Option<&'a dyn SendTo<C, SinkOf<L>>>,
 }
 
-impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static> Legs<'a, C, L> {
+impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
+    Legs<'a, C, L, Abi>
+{
     /// Sends made now, through `tx`, the operation's own message being `own`.
     pub(super) fn now(
         tx: super::LinkTxOf<'a, C, L>,
@@ -2036,6 +2159,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static> Legs<'a, C, L> {
     ) -> Self {
         Self {
             tx,
+            abi: core::marker::PhantomData,
             #[cfg(wz_plans)]
             draft: None,
             own,
@@ -2048,6 +2172,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static> Legs<'a, C, L> {
     pub(super) fn planned(tx: super::LinkTxOf<'a, C, L>, draft: super::plan::Draft<'a>) -> Self {
         Self {
             tx,
+            abi: core::marker::PhantomData,
             draft: Some(draft),
             own: None,
         }
@@ -2060,7 +2185,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static> Legs<'a, C, L> {
     pub(super) fn own(
         &mut self,
         at: usize,
-        wire: &super::FaceLink<C, L>,
+        wire: &super::FaceLink<C, L, Abi>,
         entry: &mut EntryAt,
     ) -> Option<bool> {
         #[cfg(wz_plans)]
@@ -2084,7 +2209,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static> Legs<'a, C, L> {
     #[cfg(feature = "group")]
     fn tell_group(
         &mut self,
-        group: &super::group::GroupFace<SinkOf<L>, C, super::GroupOf<L>>,
+        group: &super::group::GroupFace<SinkOf<L>, C, super::GroupOf<L>, Abi>,
         row: Option<DeclaredRow>,
         delta: &Delta<'_>,
         entry: &mut EntryAt,
@@ -2101,7 +2226,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static> Legs<'a, C, L> {
             return;
         }
         let _ = (row, entry);
-        super::through_group::<L, C>(group, self.tx, |push| group.tell(push, delta));
+        super::through_group::<L, C, Abi>(group, self.tx, |push| group.tell(push, delta));
     }
 
     /// Answer the query that came in on `group` with the operation's own message
@@ -2111,7 +2236,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static> Legs<'a, C, L> {
     #[cfg(all(feature = "group", feature = "queryable"))]
     pub(super) fn own_group(
         &mut self,
-        group: &super::group::GroupFace<SinkOf<L>, C, super::GroupOf<L>>,
+        group: &super::group::GroupFace<SinkOf<L>, C, super::GroupOf<L>, Abi>,
     ) {
         #[cfg(wz_plans)]
         if let Some(draft) = self.draft.as_mut() {
@@ -2123,7 +2248,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static> Legs<'a, C, L> {
         let Some(own) = self.own else {
             return;
         };
-        super::through_group::<L, C>(group, self.tx, |push| {
+        super::through_group::<L, C, Abi>(group, self.tx, |push| {
             push.answer(&mut |sink| own.answer_group(sink));
         });
     }
@@ -2180,7 +2305,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static> Legs<'a, C, L> {
     fn tell(
         &mut self,
         at: usize,
-        wire: &super::FaceLink<C, L>,
+        wire: &super::FaceLink<C, L, Abi>,
         row: Option<DeclaredRow>,
         delta: &Delta<'_>,
         entry: &mut EntryAt,
@@ -2678,8 +2803,8 @@ impl Told {
 /// declaration's links (`links`) do not admit is told nothing of it, now or in its replay. The
 /// cursor is read as a declaration inserted at `place` would move it, which for one standing
 /// there is whether the replay already passed it.
-fn emits_now<C: ClockSource + 'static, L: CoopLinks + 'static>(
-    face: &Face<C, L>,
+fn emits_now<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>(
+    face: &Face<C, L, Abi>,
     row: &super::registry::RowHold,
     place: usize,
     links: RowLinks,
@@ -2800,7 +2925,11 @@ mod tests {
                     "demo/g/x",
                     Locality::Remote,
                     form,
-                    super::super::SubscriberRow::new(WireKey::literal().into_anchor(), sink, false),
+                    super::super::SubscriberRow::<wz_capi_port::PortCallbacks>::new(
+                        WireKey::literal().into_anchor(),
+                        sink,
+                        false,
+                    ),
                 )
                 .map_err(|refused| refused.why)
                 .expect("the subscriber is declared");
@@ -3066,27 +3195,136 @@ mod tests {
         }
     }
 
+    /// A linked peer and a group member asked the same Interest over the same tables are answered
+    /// the same declarations in the same order, each answer ended by its `DeclareFinal`, where the
+    /// group is told each entity by its own id (`GroupDeclarations::Entities`). The CONTROL is the
+    /// link's answer, which names every subscriber in the order declared. Turned red by either
+    /// answer's scan skipping, adding or reordering a row the other hands on, as two bodies of
+    /// the scan could.
+    #[cfg(all(feature = "group", feature = "interest-answer", not(wz_on_use)))]
+    #[test]
+    fn a_link_and_a_group_asked_the_same_interest_are_answered_the_same_rows_in_order() {
+        use alloc::string::{String, ToString};
+        use alloc::vec::Vec;
+        use core::cell::RefCell;
+        use wz_capi_port::group::GroupDeclarations;
+        use wz_capi_port::{SubscriberSink, WireKey};
+        use wz_session_core::owned_send::OwnedSend;
+        use wz_session_core::session_tables::KeyForm;
+
+        /// The answers written, one line each.
+        #[derive(Default)]
+        struct Written(RefCell<Vec<String>>);
+
+        impl MulticastReplyEnqueue for &Written {
+            fn enqueue(&self, _send: OwnedSend) {
+                self.0.borrow_mut().push("owned".to_string());
+            }
+
+            fn enqueue_reply(&self, reply: MulticastReply<'_>) {
+                let line = match reply {
+                    MulticastReply::Declaration(DeclarationReply::Subscriber {
+                        interest_id,
+                        subscriber_id,
+                        keyexpr,
+                    }) => alloc::format!("subscriber {subscriber_id} {keyexpr} {interest_id}"),
+                    MulticastReply::Declaration(DeclarationReply::Final { interest_id }) => {
+                        alloc::format!("final {interest_id}")
+                    }
+                    _ => "other".to_string(),
+                };
+                self.0.borrow_mut().push(line);
+            }
+        }
+
+        with_placed_tables(|tables| {
+            let mut expected = Vec::new();
+            for key in ["demo/a", "other/b", "demo/c"] {
+                // SAFETY: `hears_nothing` reads nothing, and no context or drop is given.
+                let sink =
+                    unsafe { SubscriberSink::raw(hears_nothing, core::ptr::null_mut(), None) };
+                let declared = tables
+                    .declare_subscriber(
+                        key,
+                        Locality::Remote,
+                        KeyForm::default(),
+                        super::super::SubscriberRow::new(
+                            WireKey::literal().into_anchor(),
+                            sink,
+                            false,
+                        ),
+                    )
+                    .map_err(|refused| refused.why)
+                    .expect("the subscriber is declared");
+                expected.push(alloc::format!("subscriber {} {key} 5", declared.id));
+            }
+            expected.push("final 5".to_string());
+            let link_written = Written::default();
+            let asked = LinkInterest {
+                id: 5,
+                subscribers: true,
+                queryables: false,
+                tokens: false,
+                aggregate: false,
+                key: LinkKey::Every,
+                kept: None,
+            };
+            answer_link(
+                tables,
+                &asked,
+                FaceLink::UNNAMED,
+                &MulticastReplySink::new(&link_written),
+            );
+            let member_written = Written::default();
+            let asked = MemberAsk {
+                id: 5,
+                keyexprs: false,
+                subscribers: true,
+                queryables: false,
+                tokens: false,
+                key: None,
+            };
+            answer_member(
+                tables,
+                &asked,
+                super::super::group::Answering {
+                    row: 0,
+                    told: GroupDeclarations::Entities,
+                },
+                &MulticastReplySink::new(&member_written),
+            );
+            assert_eq!(
+                link_written.0.take(),
+                expected,
+                "CONTROL: the link's answer"
+            );
+            assert_eq!(member_written.0.take(), expected, "the group's answer");
+        });
+    }
+
     /// A session's tables of the region policy, their rows and their key arena, laid out as a
     /// region of the build's shape lays them out: tables made rowless hold no row to declare in.
     #[cfg(not(wz_on_use))]
-    struct OneTables {
-        tables: super::super::CoopTables,
-        rows: wz_session_core::session_tables::SessionRows<super::super::CoopRows>,
+    struct OneTables<Abi: EngineCallbacks> {
+        tables: super::super::CoopTables<Abi>,
+        rows: wz_session_core::session_tables::SessionRows<super::super::CoopRows<Abi>>,
         keys: wz_session_core::key_arena::KeyArena<4096>,
     }
 
     /// Run `test` on tables of a zeroed `OneTables`, lent their rows and the key arena there as a
     /// region's set lends them, dropped in place and given back after.
     #[cfg(not(wz_on_use))]
-    fn with_placed_tables(test: impl FnOnce(&mut super::super::CoopTables)) {
+    fn with_placed_tables(
+        test: impl FnOnce(&mut super::super::CoopTables<wz_capi_port::PortCallbacks>),
+    ) {
         use alloc::alloc::{alloc_zeroed, dealloc, Layout};
         use core::ptr::{addr_of_mut, NonNull};
 
-        let layout = Layout::new::<OneTables>();
+        let layout = Layout::new::<OneTables<wz_capi_port::PortCallbacks>>();
         // SAFETY: the layout is of a type of some bytes.
         let block = unsafe { alloc_zeroed(layout) };
         assert!(!block.is_null(), "the test allocator answers");
-        let at = block.cast::<OneTables>();
+        let at = block.cast::<OneTables<wz_capi_port::PortCallbacks>>();
         // SAFETY: the zeroed block is a `OneTables`, each field of which is empty at zero bytes;
         // the key arena is reached by this one reference, made before any key exists and not used
         // after `space`, and stays in the block until it is given back below.
@@ -3139,7 +3377,11 @@ mod tests {
                     "demo/a",
                     Locality::Any,
                     KeyForm::default(),
-                    super::super::SubscriberRow::new(WireKey::literal().into_anchor(), sink, false),
+                    super::super::SubscriberRow::<wz_capi_port::PortCallbacks>::new(
+                        WireKey::literal().into_anchor(),
+                        sink,
+                        false,
+                    ),
                 )
                 .map_err(|refused| refused.why)
                 .expect("the subscriber is declared");
@@ -3201,7 +3443,11 @@ mod tests {
                     "demo/a",
                     Locality::Any,
                     KeyForm::default(),
-                    super::super::SubscriberRow::new(WireKey::literal().into_anchor(), sink, false),
+                    super::super::SubscriberRow::<wz_capi_port::PortCallbacks>::new(
+                        WireKey::literal().into_anchor(),
+                        sink,
+                        false,
+                    ),
                 )
                 .map_err(|refused| refused.why)
                 .expect("the subscriber is declared");

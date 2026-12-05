@@ -64,6 +64,8 @@ fn a_counted_clock_made_of_a_placed_one_goes_on_from_its_stamps() {
 #[cfg(feature = "time-hlc")]
 #[test]
 fn a_configured_bound_is_held_to_the_builds_domain() {
+    use wz_session_core::limit_binding::LimitSpec;
+    use wz_session_core::limits::ClockMaxForwardStepMs;
     let node = |max_delta_ms| {
         PlacedNodeHlc::for_node_configured_by(
             &[0x0c],
@@ -96,24 +98,53 @@ fn a_configured_bound_is_held_to_the_builds_domain() {
         );
     }
 
-    // A build of the default alone refuses the next value; every build refuses a word past the
-    // domain's 32-bit ceiling.
-    let (refused_ms, outside) = [build_ms + 1, usize::MAX]
+    // A build of the default alone refuses the next value, and a build that allows a choice
+    // refuses a value past the domain's ceiling where a `usize` can state one: a 32-bit
+    // target's widest `usize` is the ceiling itself, so there it states nothing outside.
+    let (_, most) = ClockMaxForwardStepMs::DOMAIN
+        .integers()
+        .expect("the bound is a range of whole milliseconds");
+    let refused = [build_ms.checked_add(1), most.checked_add(1)]
         .into_iter()
+        .flatten()
         .find_map(|ms| {
             let mut probe = RuntimeLimits::BUILD;
             probe
                 .select_clock_max_forward_step_ms(ms)
                 .err()
                 .map(|why| (ms, why))
-        })
-        .expect("a value the build's domain refuses");
-    let stated = node(refused_ms);
-    assert_eq!(
-        stated.clock_refused(),
-        Some(&MaxDeltaRefused::Configured(outside))
-    );
-    assert!(!stated.view().is_stamping(), "no clock was built");
+        });
+    match refused {
+        Some((refused_ms, outside)) => {
+            let stated = node(refused_ms);
+            assert_eq!(
+                stated.clock_refused(),
+                Some(&MaxDeltaRefused::Configured(outside))
+            );
+            assert!(!stated.view().is_stamping(), "no clock was built");
+        }
+        None => {
+            assert!(
+                !ClockMaxForwardStepMs::DOMAIN.is_singleton(),
+                "a build of the default alone refuses the next value"
+            );
+            assert_eq!(
+                most,
+                usize::MAX,
+                "only a ceiling no `usize` passes leaves nothing to refuse"
+            );
+            let mut widest = RuntimeLimits::BUILD;
+            widest
+                .select_clock_max_forward_step_ms(most)
+                .expect("the ceiling is inside the domain");
+            let stated = node(most);
+            assert!(stated.clock_refused().is_none(), "the ceiling's bound");
+            assert_eq!(
+                stated.view().max_delta_word(),
+                Some(bound_of(&widest).as_word())
+            );
+        }
+    }
 }
 
 #[test]

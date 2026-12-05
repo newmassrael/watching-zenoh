@@ -165,8 +165,10 @@ the parts divide the lane between machines and each machine's cores divide its p
 Layer C0 is parted by its own leg ledger (`LEG_PARTED`). Its legs are some two hundred static
 gates, each reading the tree; a part is one set of legs joined by `--after` (a gate and its
 selftest, mostly), named by its first leg (`--leg-parts C0`). The lane hands its key to its
-ledger (`_runci_legs_open C0 "${WZ_C0_PART:-}"`), which reads the part's legs from this module
-(`--members`) and neither runs nor counts any other. A part's digest reads its own legs alone
+ledger with the part's legs (`_runci_legs_open C0 "${WZ_C0_PART:-}" "${WZ_C0_PART_LEGS:-}"`),
+which `run_lane` names (`part_legs`), and the ledger neither runs nor counts any other. The lane
+never runs this module to learn them: its tables name every lane's programs, and a lane that ran
+it would read them all. A part's digest reads its own legs alone
 (`leg_slice`, `lane_digest.py`), so a change reruns only the gates whose inputs it touched.
 
 Layer Z8 is the fourth. Run whole it read 3,675 s on the fleet and about 2,550 s of rows on a
@@ -207,6 +209,7 @@ prints how many lanes and units each tier holds.
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import os
 import re
@@ -361,6 +364,8 @@ PARTED_LANES: dict[str, tuple[str, list[str]]] = {
 #: The parted lanes whose parts are the components of their leg ledger (see "A lane in parts"): a
 #: part runs its legs alone and its digest reads them alone (`leg_slice`).
 LEG_PARTED = ("C0",)
+#: What a leg-parted lane's function reads its part's legs from, after its part key.
+PART_LEGS_SUFFIX = "_LEGS"
 _LEG_START = re.compile(r"^\s*_runci_leg\s")
 
 # A part's name as a unit's name and an argument carry it: no space and no separator of either.
@@ -405,10 +410,23 @@ def lanes(text: str) -> list[str]:
 def lane_bodies(text: str) -> dict[str, str]:
     """Each lane's function, the one the dispatch table names, from its `name() {` line to the
     first `}` in column 0. A lane whose function is not found has an empty body."""
+    bodies = _function_bodies(text)
+    return {m.group(1): bodies.get(m.group(2), "") for m in DISPATCH.finditer(text)}
+
+
+#: The first line of a function as the dispatch script writes one: `name() {` in column 0.
+_FUNCTION_HEAD = re.compile(r"^([A-Za-z0-9_]+)\(\) \{\n", re.M)
+
+
+@functools.lru_cache(maxsize=8)
+def _function_bodies(text: str) -> dict[str, str]:
+    """Each function's body by its name, from its first `name() {` line to the first `}` in
+    column 0 after it, read in one pass over the text: a search per lane is a pass per lane."""
     out: dict[str, str] = {}
-    for m in DISPATCH.finditer(text):
-        body = re.search(rf"^{re.escape(m.group(2))}\(\) \{{\n(.*?)^\}}", text, re.M | re.S)
-        out[m.group(1)] = body.group(1) if body else ""
+    for m in _FUNCTION_HEAD.finditer(text):
+        if m.group(1) not in out:
+            close = text.find("\n}", m.end() - 1)
+            out[m.group(1)] = text[m.end():close + 1] if close >= 0 else ""
     return out
 
 
@@ -664,6 +682,16 @@ def leg_parts(body: str) -> dict[str, list[str]]:
     return parts
 
 
+def part_legs(body: str, part: str) -> str:
+    """The legs of `part` of the lane whose body is `body`, space-separated, as the lane's ledger
+    reads them from its environment (the part key with `PART_LEGS_SUFFIX`). ValueError when the
+    body has no such part."""
+    parts = leg_parts(body)
+    if part not in parts:
+        raise ValueError(f"no part {part} among the legs of the lane")
+    return " ".join(parts[part])
+
+
 def leg_slice(body: str, part: str) -> str:
     """The lane body with every leg statement of another part taken out: what a run of `part`
     executes, since the ledger neither runs nor counts those legs, and so what its key reads.
@@ -703,12 +731,15 @@ def plan(
     commands: dict[str, list[str]] | None = None,
     packages_by_lane: dict[str, list[str]] | None = None,
     parted: dict[str, tuple[str, list[str]]] | None = None,
+    parts: dict[str, list[str]] | None = None,
 ) -> list[dict]:
     """The units. Raises on a lane the workflow does not run: its unit would have nothing to
     say how the hosted job runs it (`unwired_lane_lint.py` holds the same set). Raises too on
     a `commands`, `packages_by_lane` or `parted` entry for a lane the table no longer has, which
     would ask nothing of anyone, and on a parted lane whose parts cannot be planned (`read_parts`)
-    or whose function never reads its key. Their defaults are the tables above."""
+    or whose function never reads its key. Their defaults are the tables above. `parts` holds
+    the parts a caller already read (`read_parts`) for a lane of `parted`, which its lister then
+    does not list again."""
     commands = lane_commands() if commands is None else commands
     packages_by_lane = LANE_PACKAGES if packages_by_lane is None else packages_by_lane
     parted = PARTED_LANES if parted is None else parted
@@ -735,7 +766,9 @@ def plan(
     units: list[dict] = []
     for i in ids:
         if i in parted:
-            units += [unit(i, asks[i], part) for part in read_parts(i, parted[i][1])]
+            listed = (parts or {}).get(i)
+            listed = read_parts(i, parted[i][1]) if listed is None else listed
+            units += [unit(i, asks[i], part) for part in listed]
         else:
             units.append(unit(i, asks[i]))
     return units
@@ -757,10 +790,19 @@ def run_lane(lane: str, hosted: dict[str, Hosted], part: str | None = None) -> i
     if lane in PARTED_LANES:
         # A key left in the caller's environment would cut the whole lane down to a part.
         key = PARTED_LANES[lane][0]
-        base.pop(key, None)
-        lane_env.pop(key, None)
+        keys = (key, key + PART_LEGS_SUFFIX) if lane in LEG_PARTED else (key,)
+        for k in keys:
+            base.pop(k, None)
+            lane_env.pop(k, None)
         if part is not None:
             lane_env[key] = part
+        if part is not None and lane in LEG_PARTED:
+            try:
+                lane_env[key + PART_LEGS_SUFFIX] = part_legs(
+                    lane_bodies(RUNCI.read_text(encoding="utf-8")).get(lane, ""), part)
+            except ValueError as err:
+                print(f"runci_plan: lane {lane}: {err}", file=sys.stderr)
+                return 2
     for env, argv in h.prep:
         shown = " ".join([*(f"{k}={v}" for k, v in env.items() if k not in base or base[k] != v), "bash", *argv])
         print(f"runci_plan: {lane}: provisioning as the hosted job does: {shown}", flush=True)
@@ -882,6 +924,16 @@ def selftest() -> int:
         f"a part's unit is {c1_units[1]}: the lane's unit with the part on its argv"
     )
     assert a_unit["name"] == "A" and "--part" not in a_unit["argv"], a_unit
+    cases += 1
+    # Red if parts a caller already read are listed again (this lister fails), or not used.
+    _, *given = plan(table, None, hosted, commands, {}, lister("import sys; sys.exit(3)"), {"C1": ["q1", "q2"]})
+    assert [u["name"] for u in given] == ["C1:q1", "C1:q2"], given
+    cases += 1
+    # Red if a body is not cut at the first column-0 brace after its own head, or a lane whose
+    # function is missing gets another's body.
+    bodies = lane_bodies("layer_b() {\n}\nlayer_a() {\n  x\n}\n}\nrun_layer A layer_a || overall=1\n"
+                         "run_layer B layer_b || overall=1\nrun_layer C layer_c || overall=1\n")
+    assert bodies == {"A": "  x\n", "B": "", "C": ""}, bodies
     cases += 1
     for source, what in (
         ("import sys; sys.exit(3)", "a listing that fails"),
@@ -1021,6 +1073,15 @@ def selftest() -> int:
         cases += 1
     else:
         raise AssertionError("a slice of a part the lane does not have was made")
+    # Red if the legs a part's ledger is handed differ from the legs its slice keeps.
+    assert part_legs(ledger, "c.selftest") == "c.selftest d c", part_legs(ledger, "c.selftest")
+    cases += 1
+    try:
+        part_legs(ledger, "nope")
+    except ValueError:
+        cases += 1
+    else:
+        raise AssertionError("legs of a part the lane does not have were named")
     tiered = [lane_decl.LaneDecl(i, "layer_x", "D", "", (), (), (), "", t)
               for i, t in (("A", "presubmit"), ("Q", "postsubmit"), ("N", ""))]
     found, counts = tier_findings([{"name": "A"}, {"name": "Q:p1"}, {"name": "Q:p2"}, {"name": "N"},

@@ -124,11 +124,6 @@ const DECLARED: &[(&str, &str, &str)] = &[
         "run by hand on the samples kit-lane.sh writes with KIT_PROFILE_OUT set",
     ),
     (
-        "scripts/lib/previous-run-gate.sh",
-        "reads the previous hosted run's verdict, which the pre-push hook's gate 2c sourced until the owner decision of 2026-12-05 left a red to be paid as a round of its own; no hook or lane reads it now",
-        "sourced by hand in a shell at a clone's root to read that verdict",
-    ),
-    (
         "scripts/lib/schema-pin-gate.sh",
         "the store schema pin gate, sourced by the pre-commit and pre-push hooks",
         "runs on every commit and every push through the hooks",

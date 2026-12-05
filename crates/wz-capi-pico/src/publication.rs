@@ -8,8 +8,8 @@
 //! Each door is its upstream twin with one sized options struct more, the verb's own, read as
 //! `crate::sized_in` reads one, whose every member's zero is its absent value, so NULL or a
 //! zeroed struct is the twin's call. A write states a QoS laid over the write's for this write
-//! only (the bundle [`zext_qos_t`]), the set of links a put is sent on (`zext_link_set_t`), a
-//! bounded retry for links with no room ([`zext_retry_t`]), the one node it goes to, an
+//! only (the bundle `zext_qos_t`), the set of links a put is sent on (`zext_link_set_t`), a
+//! bounded retry for links with no room (`zext_retry_t`), the one node it goes to, an
 //! attachment (a delete's included) and a report of what became of it. A door is in a build
 //! with any capability one of its members needs: `publication-options` for the QoS, the node,
 //! the attachment and the report, `publish-retry` for the retry and `switch-doors` for the set.

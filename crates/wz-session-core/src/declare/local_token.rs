@@ -41,19 +41,19 @@
 //!    keyexpr a [`crate::bounded::BoundedString`]; scanned linearly
 //!    (`caps::MAX_LOCAL_TOKENS` is small). Mirror of
 //!    [`crate::declare::liveliness_subscriber`]'s slot table.
-//! 2. **Borrowed no-heap response** — [`TokenAnswers::answer_to`] writes
+//! 2. **Borrowed no-heap response** — [`answer_to`] writes
 //!    a `DeclToken` per match, then one `Final`, into the writer it is
 //!    handed ([`crate::declare_reply_sink::DeclareReplySink`]) where the
 //!    Interest is read. No codec, no heap; the caller supplies the
 //!    already-resolved Interest pattern.
-//! 3. **Owned inbound parse (alloc)** — `TokenAnswers::answer` /
-//!    `TokenAnswers::answer_messages` consume an owned `InterestOwned` +
+//! 3. **Owned inbound parse (alloc)** — `answer` /
+//!    `answer_messages` consume an owned `InterestOwned` +
 //!    resolve its keyexpr through the peer table (`alloc`), then funnel
 //!    through the no-heap borrowed SSOT.
 //!
-//! The answers are the peer's ([`TokenAnswers`], held in
-//! [`crate::peer_tables::PeerTables`]), apart from the tokens: they are
-//! written from whichever holder keeps the session's tokens ([`HeldTokens`]).
+//! The answers keep nothing: each is written for the face it is handed (the link its peer came in
+//! on, which a held token's links must admit), from whichever holder keeps the session's tokens
+//! ([`HeldTokens`]).
 //!
 //! The owned-`DeclareOwned` builders moved to the AP sink
 //! (`wz-runtime-tokio::session_glue`), which implements the borrowed
@@ -123,8 +123,7 @@ struct LocalToken<P: Storage = Profile> {
 /// of them ([`LocalTokenRegistry`]) the tables of the storage policies keep, or the session's one
 /// table set, whose tokens are rows of it (`crate::session_tables::SessionTables`). The
 /// application's tables answer which (`crate::slot_observer::ObserverTables::held_tokens`); the
-/// peer's answers are written from it (`TokenAnswers::answer_record`), which holds no token
-/// itself.
+/// peer's answers are written from it ([`answer_record`]), which holds no token itself.
 pub trait HeldTokens {
     /// Call `each` with the id and the key of every token held that the face of `to` may be told
     /// of: a token whose links do not admit it is skipped, and tokens that keep no links are told
@@ -296,208 +295,177 @@ impl<P: Storage> LocalTokenRegistry<P> {
     }
 }
 
-/// The answers to a peer's liveliness interests, each written into the writer it is handed where
-/// the Interest is read: a `DeclToken` for each matching token and the terminating `Final`.
-///
-/// It is one peer's ([`crate::peer_tables::PeerTables`]), and holds neither a token nor an answer:
-/// the tokens are handed to each answer ([`HeldTokens`]), the session's registry of them
-/// ([`LocalTokenRegistry`]) or its one table set, whichever keeps them, and the answer leaves
-/// through the writer, so nothing of it is refused or kept between two Interests.
-#[derive(Debug, Default)]
-pub struct TokenAnswers {
-    /// The link of the face whose peer's interests are answered, which a held token's links must
-    /// admit for it to be told ([`Self::set_face_link`]). Zero-sized without
-    /// `shared-application-half`.
+/// For the already-resolved Interest `pattern` (`None` = match-all, the `ke`-bit-clear tokens
+/// Interest) of the peer of the face on link `face`, write into `answers` one `DeclToken` per
+/// token of `held` the face may be told of ([`RowLinks::admits`]) whose keyexpr intersects the
+/// pattern, then the terminating `Final`, written even when no token matched.
+/// Returns the number of tokens written (the `Final` is not counted). The one answer every
+/// form of an Interest funnels into, and the no-heap one: the caller resolves the pattern.
+pub fn answer_to(
+    held: &dyn HeldTokens,
     face: FaceLink,
+    pattern: Option<&str>,
+    interest_id: u64,
+    answers: &dyn DeclareReplySink,
+) -> usize {
+    let mut written = 0usize;
+    held.each_token(face, &mut |token_id, keyexpr| {
+        if token_matches(keyexpr, pattern) {
+            answers.send_declare_token_reply(token_id, keyexpr, interest_id);
+            written = written.saturating_add(1);
+        }
+    });
+    answers.send_declare_final_reply(interest_id);
+    written
 }
 
-// SAFETY: the face's link is unnamed at all zero bytes (`FaceLink`'s zero byte).
-unsafe impl crate::bounded::ZeroEmpty for TokenAnswers {}
+/// The inbound-parse path: read an owned `InterestOwned`, resolve its keyexpr against the peer
+/// table, and write the answer from the tokens of `held` into `answers` ([`answer_to`]).
+///
+/// Answers nothing unless the Interest has the CURRENT bit and is a TOKENS-target Interest with
+/// a body. A tokens Interest that carries no keyexpr (ke bit clear) is treated as match-all;
+/// an Interest whose keyexpr references an undeclared peer mapping drops silently (same policy
+/// as the peer-side registries).
+#[cfg(feature = "alloc")]
+pub fn answer<'a, PS: Storage, OS: Storage>(
+    held: &dyn HeldTokens,
+    face: FaceLink,
+    interest: &InterestOwned,
+    peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
+    answers: &dyn DeclareReplySink,
+) {
+    answer_in(held, face, interest, peer_keyexpr_table.into(), answers);
+}
 
-impl TokenAnswers {
-    /// Answers to a face not named yet. `const`, so a session slot that holds them can be a
-    /// `static`.
-    pub const fn new() -> Self {
-        Self {
-            face: FaceLink::UNNAMED,
-        }
+/// [`answer`] with the peer's spaces resolved.
+#[cfg(feature = "alloc")]
+fn answer_in<PS: Storage, OS: Storage>(
+    held: &dyn HeldTokens,
+    face: FaceLink,
+    interest: &InterestOwned,
+    peer_keyexpr_table: MappingSpaces<'_, PS, OS>,
+    answers: &dyn DeclareReplySink,
+) {
+    if !interest.c() {
+        // No CURRENT bit (read via the generated `<sce:flags>` `c()`
+        // accessor -- the SSOT for that bit, not a hand-rolled mask):
+        // a FUTURE-only interest (live updates come from the declarer's
+        // proactive Declare(DeclToken)) or a FINAL terminator. Neither
+        // solicits a current-token replay -- zenoh gates the enumeration
+        // on `mode.current()` (hat/client/token.rs).
+        return;
     }
-
-    /// Say which link the face whose peer's interests this answers came in on: a held token is
-    /// told only through a face its links admit ([`RowLinks::admits`]).
-    #[cfg(feature = "link-sets")]
-    pub fn set_face_link(&mut self, face: FaceLink) {
-        self.face = face;
+    let Some(body) = crate::interest_build::interest_body(&interest.header_c_or_f) else {
+        // A non-final Interest with no body targets nothing
+        // resolvable; the declarer has nothing to reply with.
+        return;
+    };
+    if !body.to() {
+        // Not a tokens Interest (subscriber / queryable interest) —
+        // out of scope for the liveliness-token declarer.
+        return;
     }
+    let pattern: Option<String> = match body.keyexpr.as_option() {
+        Some(w) => match resolve_wireexpr_in(&w.body, peer_keyexpr_table) {
+            Some(p) => Some(p),
+            // Unresolvable mapping id — drop silently.
+            None => return,
+        },
+        None => None,
+    };
+    answer_to(
+        held,
+        face,
+        pattern.as_deref(),
+        interest.interest_id,
+        answers,
+    );
+}
 
-    /// The link of the face answered, [`FaceLink::UNNAMED`] until it is said.
-    pub const fn face_link(&self) -> FaceLink {
-        self.face
+/// [`answer`] for an `Interest` the in-place receive path lends
+/// ([`IterationEvent::InPlace`](crate::driver_loop::IterationEvent::InPlace)): the same reading (a CURRENT bit, a tokens body, an optional
+/// keyexpr, an unresolvable one dropping silently) over the interest as it is decoded where its
+/// frame lies, then the one answer both forms funnel into. The keyexpr is resolved by
+/// `resolve_wireexpr_viewed` into a bounded buffer; one past it can match no held token (a held
+/// token's keyexpr fits the same bound), so it is answered with the terminating `Final` alone,
+/// as the subscriber side answers it.
+#[cfg(feature = "storage-profile")]
+fn answer_view<PS: Storage, OS: Storage>(
+    held: &dyn HeldTokens,
+    face: FaceLink,
+    interest: &wz_codecs::interest::InterestView<'_>,
+    peer_keyexpr_table: MappingSpaces<'_, PS, OS>,
+    answers: &dyn DeclareReplySink,
+) {
+    if !interest.c() {
+        return;
     }
-
-    /// For the already-resolved Interest `pattern` (`None` = match-all, the `ke`-bit-clear tokens
-    /// Interest), write into `answers` one `DeclToken` per token of `held` whose keyexpr
-    /// intersects the pattern, then the terminating `Final`, written even when no token matched.
-    /// Returns the number of tokens written (the `Final` is not counted). The one answer every
-    /// form of an Interest funnels into, and the no-heap one: the caller resolves the pattern.
-    pub fn answer_to(
-        &self,
-        held: &dyn HeldTokens,
-        pattern: Option<&str>,
-        interest_id: u64,
-        answers: &dyn DeclareReplySink,
-    ) -> usize {
-        let mut written = 0usize;
-        held.each_token(self.face, &mut |token_id, keyexpr| {
-            if token_matches(keyexpr, pattern) {
-                answers.send_declare_token_reply(token_id, keyexpr, interest_id);
-                written = written.saturating_add(1);
+    let Some(body) = crate::interest_build::interest_body(&interest.header_c_or_f) else {
+        return;
+    };
+    if !body.to() {
+        return;
+    }
+    let mut composed = crate::wireexpr_resolve::KeyexprBuf::new();
+    let pattern: Option<&str> = match body.keyexpr.as_option() {
+        Some(w) => match crate::wireexpr_resolve::resolve_wireexpr_viewed(
+            &w.body,
+            peer_keyexpr_table,
+            &mut composed,
+        ) {
+            Ok(Some(p)) => Some(p),
+            // Unresolvable mapping id — drop silently.
+            Ok(None) => return,
+            Err(crate::wireexpr_resolve::KeyexprPastBound) => {
+                answers.send_declare_final_reply(interest.interest_id);
+                return;
             }
-        });
-        answers.send_declare_final_reply(interest_id);
-        written
-    }
+        },
+        None => None,
+    };
+    answer_to(held, face, pattern, interest.interest_id, answers);
+}
 
-    /// The inbound-parse path: read an owned `InterestOwned`, resolve its keyexpr against the peer
-    /// table, and write the answer from the tokens of `held` into `answers` ([`Self::answer_to`]).
-    ///
-    /// Answers nothing unless the Interest has the CURRENT bit and is a TOKENS-target Interest with
-    /// a body. A tokens Interest that carries no keyexpr (ke bit clear) is treated as match-all;
-    /// an Interest whose keyexpr references an undeclared peer mapping drops silently (same policy
-    /// as the peer-side registries).
-    #[cfg(feature = "alloc")]
-    pub fn answer<'a, PS: Storage, OS: Storage>(
-        &self,
-        held: &dyn HeldTokens,
-        interest: &InterestOwned,
-        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
-        answers: &dyn DeclareReplySink,
-    ) {
-        self.answer_in(held, interest, peer_keyexpr_table.into(), answers);
-    }
-
-    /// [`Self::answer`] with the peer's spaces resolved.
-    #[cfg(feature = "alloc")]
-    fn answer_in<PS: Storage, OS: Storage>(
-        &self,
-        held: &dyn HeldTokens,
-        interest: &InterestOwned,
-        peer_keyexpr_table: MappingSpaces<'_, PS, OS>,
-        answers: &dyn DeclareReplySink,
-    ) {
-        if !interest.c() {
-            // No CURRENT bit (read via the generated `<sce:flags>` `c()`
-            // accessor -- the SSOT for that bit, not a hand-rolled mask):
-            // a FUTURE-only interest (live updates come from the declarer's
-            // proactive Declare(DeclToken)) or a FINAL terminator. Neither
-            // solicits a current-token replay -- zenoh gates the enumeration
-            // on `mode.current()` (hat/client/token.rs).
-            return;
-        }
-        let Some(body) = crate::interest_build::interest_body(&interest.header_c_or_f) else {
-            // A non-final Interest with no body targets nothing
-            // resolvable; the declarer has nothing to reply with.
-            return;
-        };
-        if !body.to() {
-            // Not a tokens Interest (subscriber / queryable interest) —
-            // out of scope for the liveliness-token declarer.
-            return;
-        }
-        let pattern: Option<String> = match body.keyexpr.as_option() {
-            Some(w) => match resolve_wireexpr_in(&w.body, peer_keyexpr_table) {
-                Some(p) => Some(p),
-                // Unresolvable mapping id — drop silently.
-                None => return,
-            },
-            None => None,
-        };
-        self.answer_to(held, pattern.as_deref(), interest.interest_id, answers);
-    }
-
-    /// [`Self::answer`] for an `Interest` the in-place receive path lends
-    /// ([`IterationEvent::InPlace`](crate::driver_loop::IterationEvent::InPlace)): the same reading (a CURRENT bit, a tokens body, an optional
-    /// keyexpr, an unresolvable one dropping silently) over the interest as it is decoded where its
-    /// frame lies, then the one answer both forms funnel into. The keyexpr is resolved by
-    /// `resolve_wireexpr_viewed` into a bounded buffer; one past it can match no held token (a held
-    /// token's keyexpr fits the same bound), so it is answered with the terminating `Final` alone,
-    /// as the subscriber side answers it.
-    #[cfg(feature = "storage-profile")]
-    fn answer_view<PS: Storage, OS: Storage>(
-        &self,
-        held: &dyn HeldTokens,
-        interest: &wz_codecs::interest::InterestView<'_>,
-        peer_keyexpr_table: MappingSpaces<'_, PS, OS>,
-        answers: &dyn DeclareReplySink,
-    ) {
-        if !interest.c() {
-            return;
-        }
-        let Some(body) = crate::interest_build::interest_body(&interest.header_c_or_f) else {
-            return;
-        };
-        if !body.to() {
-            return;
-        }
-        let mut composed = crate::wireexpr_resolve::KeyexprBuf::new();
-        let pattern: Option<&str> = match body.keyexpr.as_option() {
-            Some(w) => match crate::wireexpr_resolve::resolve_wireexpr_viewed(
-                &w.body,
-                peer_keyexpr_table,
-                &mut composed,
-            ) {
-                Ok(Some(p)) => Some(p),
-                // Unresolvable mapping id — drop silently.
-                Ok(None) => return,
-                Err(crate::wireexpr_resolve::KeyexprPastBound) => {
-                    answers.send_declare_final_reply(interest.interest_id);
-                    return;
-                }
-            },
-            None => None,
-        };
-        self.answer_to(held, pattern, interest.interest_id, answers);
-    }
-
-    /// Answer each inbound `Interest` of `messages` into `answers`, from the tokens of `held`.
-    #[cfg(feature = "alloc")]
-    pub fn answer_messages<'a, PS: Storage, OS: Storage>(
-        &self,
-        held: &dyn HeldTokens,
-        messages: &[NetworkMessage],
-        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
-        answers: &dyn DeclareReplySink,
-    ) {
-        let peer_keyexpr_table = peer_keyexpr_table.into();
-        for message in messages {
-            if let NetworkMessage::Interest(interest) = message {
-                self.answer_in(held, interest, peer_keyexpr_table, answers);
-            }
+/// Answer each inbound `Interest` of `messages` into `answers`, from the tokens of `held` the
+/// face on link `face` may be told of.
+#[cfg(feature = "alloc")]
+pub fn answer_messages<'a, PS: Storage, OS: Storage>(
+    held: &dyn HeldTokens,
+    face: FaceLink,
+    messages: &[NetworkMessage],
+    peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
+    answers: &dyn DeclareReplySink,
+) {
+    let peer_keyexpr_table = peer_keyexpr_table.into();
+    for message in messages {
+        if let NetworkMessage::Interest(interest) = message {
+            answer_in(held, face, interest, peer_keyexpr_table, answers);
         }
     }
+}
 
-    /// One record lent where its frame lies: an Interest answered into `answers` with the tokens
-    /// of `held`; a record of any other kind is another plane's. What a dispatch that tells the
-    /// record's kind hands an Interest to.
-    // Out of line, for the stack: the observer's fan (`SlotObserverOf::dispatch_event_among`)
-    // calls each plane in turn, and each plane's temporaries stay in a frame of its own.
-    #[inline(never)]
-    #[cfg(feature = "storage-profile")]
-    pub fn answer_record<'a, PS: Storage, OS: Storage>(
-        &self,
-        held: &dyn HeldTokens,
-        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
-        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
-        answers: &dyn DeclareReplySink,
-    ) {
-        if let Some(interest) = record.interest() {
-            self.answer_view(
-                held,
-                interest,
-                MappingSpaces::from_sender(peer_keyexpr_table.into(), record.sender()),
-                answers,
-            );
-        }
+/// One record lent where its frame lies: an Interest answered into `answers` with the tokens
+/// of `held` the face on link `face` may be told of; a record of any other kind is another plane's. What a dispatch that tells the
+/// record's kind hands an Interest to.
+// Out of line, for the stack: the observer's fan (`SlotObserverOf::dispatch_event_among`)
+// calls each plane in turn, and each plane's temporaries stay in a frame of its own.
+#[inline(never)]
+#[cfg(feature = "storage-profile")]
+pub fn answer_record<'a, PS: Storage, OS: Storage>(
+    held: &dyn HeldTokens,
+    face: FaceLink,
+    record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+    peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
+    answers: &dyn DeclareReplySink,
+) {
+    if let Some(interest) = record.interest() {
+        answer_view(
+            held,
+            face,
+            interest,
+            MappingSpaces::from_sender(peer_keyexpr_table.into(), record.sender()),
+            answers,
+        );
     }
 }
 
@@ -575,7 +543,7 @@ pub fn build_final_reply(interest_id: u64) -> Declare<'static> {
 mod tests {
     //! `std` is available under `#[cfg(test)]` per the wz-codecs sibling
     //! convention; production stays no_std + (optionally) alloc. The
-    //! no-heap `TokenAnswers::answer_to` is exercised directly; the `alloc`
+    //! no-heap `answer_to` is exercised directly; the `alloc`
     //! inbound-parse path is exercised through `InterestOwned`, and its
     //! tests carry its gate: the slot profile without `alloc` compiles
     //! neither the owned Interest nor the peer map they hand it.
@@ -591,16 +559,25 @@ mod tests {
     #[cfg(feature = "alloc")]
     use hashbrown::HashMap;
 
-    /// Answer `pattern` of interest `interest_id` from `held` through `answers`: how many tokens
-    /// it wrote, and the lines written.
+    /// Answer `pattern` of interest `interest_id` from `held` for a face of no named link: how
+    /// many tokens it wrote, and the lines written.
     fn answered(
-        answers: &TokenAnswers,
+        held: &dyn HeldTokens,
+        pattern: Option<&str>,
+        interest_id: u64,
+    ) -> (usize, alloc::vec::Vec<String>) {
+        answered_on(FaceLink::UNNAMED, held, pattern, interest_id)
+    }
+
+    /// [`answered`] for the face on link `face`.
+    fn answered_on(
+        face: FaceLink,
         held: &dyn HeldTokens,
         pattern: Option<&str>,
         interest_id: u64,
     ) -> (usize, alloc::vec::Vec<String>) {
         let written = Recorder::default();
-        let count = answers.answer_to(held, pattern, interest_id, &written);
+        let count = answer_to(held, face, pattern, interest_id, &written);
         (count, written.take())
     }
 
@@ -608,7 +585,7 @@ mod tests {
     /// restricted to slot 1 is written for the face of slot 1 and not for the face of slot 2 or an
     /// unnamed one, while the unrestricted token beside it is written for each, every chain ended
     /// by its `Final`. Red on the `token.links.admits(to)` filter dropped from
-    /// `LocalTokenRegistry::each_token`, or on `answer_to` reading a face other than its own.
+    /// `LocalTokenRegistry::each_token`, or on `answer_to` reading a face other than the one handed.
     #[cfg(feature = "shared-application-half")]
     #[test]
     fn an_interest_is_answered_with_the_tokens_its_face_may_be_told_of() {
@@ -627,18 +604,41 @@ mod tests {
             (far, ["token 2 t/b 3", "final 3"].as_slice()),
             (FaceLink::UNNAMED, ["token 2 t/b 3", "final 3"].as_slice()),
         ] {
-            let mut answers = TokenAnswers::new();
-            answers.set_face_link(face);
-            assert_eq!(answers.face_link(), face);
-            assert_eq!(answered(&answers, &reg, None, 3).1, expected, "{face:?}");
+            assert_eq!(answered_on(face, &reg, None, 3).1, expected, "{face:?}");
         }
+    }
+
+    /// A face whose link a token's links do not admit is answered with the `Final` alone when
+    /// that token is the only one held: the Interest is still ended, and nothing is told past the
+    /// token's links. The CONTROL is the face of the admitted link, told the token. Red on an
+    /// answer that ignores the face it is handed (the far face is told the token), or that writes
+    /// no `Final` when no token was told.
+    #[cfg(feature = "shared-application-half")]
+    #[test]
+    fn a_face_its_tokens_links_do_not_admit_is_answered_with_the_final_alone() {
+        use crate::link_restriction::{LinkRestriction, LinkSlot};
+        let mut reg = LocalTokenRegistry::new();
+        let only_one = RowLinks::of(LinkRestriction::only([1]).expect("one slot"));
+        assert_eq!(reg.register_linked(1, "t/a", only_one), Ok(true));
+        assert_eq!(
+            answered_on(FaceLink::of(LinkSlot::new(1)), &reg, None, 4),
+            (
+                1,
+                std::vec![String::from("token 1 t/a 4"), String::from("final 4")]
+            ),
+            "CONTROL: the admitted face is told the token"
+        );
+        assert_eq!(
+            answered_on(FaceLink::of(LinkSlot::new(2)), &reg, None, 5),
+            (0, std::vec![String::from("final 5")])
+        );
     }
 
     #[test]
     fn empty_registry_writes_only_a_final() {
         let reg = LocalTokenRegistry::new();
         assert_eq!(
-            answered(&TokenAnswers::new(), &reg, Some("group1/**"), 7),
+            answered(&reg, Some("group1/**"), 7),
             (0, std::vec![String::from("final 7")])
         );
     }
@@ -649,7 +649,7 @@ mod tests {
         let mut reg = LocalTokenRegistry::new();
         assert!(reg.register(1, "group1/zenoh-pico").unwrap());
         assert_eq!(
-            answered(&TokenAnswers::new(), &reg, Some("group1/zenoh-pico"), 42),
+            answered(&reg, Some("group1/zenoh-pico"), 42),
             (
                 1,
                 std::vec![
@@ -669,13 +669,13 @@ mod tests {
         let mut reg = LocalTokenRegistry::new();
         assert!(reg.register(1, "group1/zenoh-pico").unwrap());
         assert_eq!(
-            answered(&TokenAnswers::new(), &reg, Some("group1/zenoh-pico"), 41).0,
+            answered(&reg, Some("group1/zenoh-pico"), 41).0,
             1,
             "CONTROL: the held token is announced"
         );
         assert!(reg.unregister(1));
         assert_eq!(
-            answered(&TokenAnswers::new(), &reg, Some("group1/zenoh-pico"), 42),
+            answered(&reg, Some("group1/zenoh-pico"), 42),
             (0, std::vec![String::from("final 42")]),
             "the chain's Final still terminates the peer's solicitation"
         );
@@ -688,7 +688,7 @@ mod tests {
         reg.register(2, "c/d").unwrap();
         // `None` pattern = the ke-bit-clear tokens Interest (match-all).
         assert_eq!(
-            answered(&TokenAnswers::new(), &reg, None, 5),
+            answered(&reg, None, 5),
             (
                 2,
                 std::vec![
@@ -705,7 +705,7 @@ mod tests {
         let mut reg = LocalTokenRegistry::new();
         reg.register(1, "home/temp").unwrap();
         assert_eq!(
-            answered(&TokenAnswers::new(), &reg, Some("group1/**"), 9),
+            answered(&reg, Some("group1/**"), 9),
             (0, std::vec![String::from("final 9")])
         );
     }
@@ -719,7 +719,7 @@ mod tests {
         assert!(reg.is_empty());
         assert!(!reg.unregister(1), "double-unregister is idempotent");
         assert_eq!(
-            answered(&TokenAnswers::new(), &reg, Some("group1/zenoh-pico"), 5),
+            answered(&reg, Some("group1/zenoh-pico"), 5),
             (0, std::vec![String::from("final 5")])
         );
     }
@@ -733,7 +733,7 @@ mod tests {
         reg.register(2, "group1/a").unwrap();
         reg.register(3, "other/c").unwrap();
         assert_eq!(
-            answered(&TokenAnswers::new(), &reg, Some("group1/a"), 11),
+            answered(&reg, Some("group1/a"), 11),
             (
                 2,
                 std::vec![
@@ -771,7 +771,13 @@ mod tests {
             extensions: Default::default(),
         };
         let written = Recorder::default();
-        TokenAnswers::new().answer(&reg, &interest, &HashMap::new(), &written);
+        answer(
+            &reg,
+            FaceLink::UNNAMED,
+            &interest,
+            &HashMap::new(),
+            &written,
+        );
         assert!(written.take().is_empty());
     }
 
@@ -799,7 +805,13 @@ mod tests {
             extensions: Default::default(),
         };
         let written = Recorder::default();
-        TokenAnswers::new().answer(&reg, &interest, &HashMap::new(), &written);
+        answer(
+            &reg,
+            FaceLink::UNNAMED,
+            &interest,
+            &HashMap::new(),
+            &written,
+        );
         assert!(written.take().is_empty());
     }
 
@@ -846,7 +858,13 @@ mod tests {
             extensions: Default::default(),
         };
         let written = Recorder::default();
-        TokenAnswers::new().answer(&reg, &interest, &HashMap::new(), &written);
+        answer(
+            &reg,
+            FaceLink::UNNAMED,
+            &interest,
+            &HashMap::new(),
+            &written,
+        );
         assert!(
             written.take().is_empty(),
             "FUTURE-only interest must not write a current-token replay",
@@ -888,7 +906,13 @@ mod tests {
             extensions: Default::default(),
         };
         let written = Recorder::default();
-        TokenAnswers::new().answer(&reg, &interest, &HashMap::new(), &written);
+        answer(
+            &reg,
+            FaceLink::UNNAMED,
+            &interest,
+            &HashMap::new(),
+            &written,
+        );
         assert_eq!(written.take(), ["token 1 group1/zenoh-pico 42", "final 42"]);
     }
 
@@ -930,7 +954,7 @@ mod tests {
         })];
         let peers: HashMap<u64, String> = HashMap::new();
         let written = Recorder::default();
-        TokenAnswers::new().answer_messages(&held, &frame, &peers, &written);
+        answer_messages(&held, FaceLink::UNNAMED, &frame, &peers, &written);
         assert_eq!(
             written.take(),
             ["token 3 t/a 5", "token 4 t/b 5", "final 5"],
@@ -973,7 +997,7 @@ mod tests {
         let interests = 4u64;
         let frame: alloc::vec::Vec<NetworkMessage> = (1..=interests).map(interest).collect();
         let written = Recorder::default();
-        TokenAnswers::new().answer_messages(&reg, &frame, &HashMap::new(), &written);
+        answer_messages(&reg, FaceLink::UNNAMED, &frame, &HashMap::new(), &written);
         let lines = written.take();
         assert_eq!(lines.len(), chain * interests as usize);
         for (n, answered) in lines.chunks(chain).enumerate() {
@@ -1035,8 +1059,9 @@ mod tests {
         };
 
         let written = Recorder::default();
-        TokenAnswers::new().answer(
+        answer(
             &reg,
+            FaceLink::UNNAMED,
             &interest,
             crate::wireexpr_resolve::MappingSpaces::with_own(&peer, &own),
             &written,
@@ -1089,7 +1114,7 @@ mod tests {
         };
 
         let written = Recorder::default();
-        TokenAnswers::new().answer(&reg, &interest, &peer, &written);
+        answer(&reg, FaceLink::UNNAMED, &interest, &peer, &written);
 
         assert!(
             written.take().is_empty(),

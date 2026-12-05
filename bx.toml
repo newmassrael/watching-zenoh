@@ -526,6 +526,9 @@ inputs = [
     "scripts/lib/**",
 ]
 outputs = ["docs/abi/**", "crates/wz-capi-core/include/**", "crates/wz-capi-pico/src/**"]
+# Run only when a candidate carries a pending record: with none the action files nothing, and it is
+# a recorded no-op decided before any placement (bx debt 197; 161 landings filed 0 records).
+when = ["docs/abi/pending/*.toml"]
 
 # THE LEDGER ROUND A COMMIT CARRIES (`scripts/file-round.sh`): a descriptor under
 # `docs/rounds/pending/` is the round's prose and impact ids without its number; the action takes the
@@ -550,6 +553,8 @@ inputs = [
     "scripts/lib/**",
 ]
 outputs = ["docs/.atomic/**", "docs/rounds/pending/**"]
+# Run only when a candidate carries a round descriptor; with none it is a recorded no-op.
+when = ["docs/rounds/pending/*.toml"]
 
 # THE WHOLE GATE AS A SET OF CHECKS the fleet judges unit by unit (bx RFC 0004): `bx --checks ci`.
 # A unit is one lane of `scripts/run-ci.sh`, run the way a hosted job runs it, or one part of a lane

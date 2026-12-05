@@ -29,7 +29,7 @@ use wz_platform::os;
 use wz_capi_port::column::{Column, ColumnHold, Finisher};
 use wz_capi_port::DeferredLetGo;
 
-use super::{Deliveries, SubscriberRow};
+use super::{Deliveries, LatchedRow};
 
 /// What a subscriber's callback is shown beside what it is handed: whether it sees each sample's
 /// timestamp, the subscriber's machine where its callbacks share one, and the engine's hold of a
@@ -105,7 +105,7 @@ impl SubscriberShown {
     }
 }
 
-impl SubscriberRow {
+impl<S> LatchedRow<S, SubscriberShown> {
     /// The machine the row holds as its column; none for a plain subscriber.
     pub(crate) fn column(&self) -> Option<Column> {
         // SAFETY: as `SubscriberShown`'s `Sync`.
