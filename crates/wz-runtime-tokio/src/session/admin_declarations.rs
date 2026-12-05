@@ -181,7 +181,8 @@ pub(crate) fn materialize(
         AdminEntityKind::Subscriber,
         observer
             .face_ref()
-            .remote_subscribers
+            .remote
+            .subscribers()
             .iter_declared()
             .map(|(_, ke)| ke),
         face,
@@ -192,7 +193,8 @@ pub(crate) fn materialize(
         AdminEntityKind::Queryable,
         observer
             .face_ref()
-            .remote_queryables
+            .remote
+            .queryables()
             .iter_declared()
             .map(|(_, ke)| ke),
         face,
@@ -211,7 +213,7 @@ pub(crate) fn materialize(
     #[cfg(feature = "liveliness-subscriber")]
     fold_declarations(
         AdminEntityKind::Token,
-        observer.face_ref().tokens.iter().map(|(_, ke)| ke),
+        observer.face_ref().remote.tokens().iter().map(|(_, ke)| ke),
         face,
         &mut map,
     );

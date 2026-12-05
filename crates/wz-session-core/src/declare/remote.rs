@@ -2,10 +2,10 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The subscribers, queryables and liveliness tokens a peer declares, as one row
-//! (`PeerDeclaration`), one peer
-//! side ([`RemoteDeclPeer`]) and one application side ([`RemoteDeclTable`]), each step one body
-//! over a kind given as a value ([`DeclKind`]). The `RemoteSubscriber*` and `RemoteQueryable*`
-//! types wrap these and pass their kind, so a body has one instance per storage policy.
+//! (`PeerDeclaration`), one peer side for every kind ([`RemoteDeclPeer`]) and one application
+//! side ([`RemoteDeclTable`]), each step one body over a kind given as a value ([`DeclKind`]).
+//! Each kind reaches the peer side through its view ([`KindDecls`]), which passes its kind, so a
+//! body has one instance per storage policy.
 //!
 //! The kind is passed, not held: a region's tables are made by zeroing them
 //! ([`ZeroEmpty`](crate::bounded::ZeroEmpty)), and a held kind would read as one kind in both.
@@ -65,6 +65,34 @@ pub enum DeclKind {
 }
 
 impl DeclKind {
+    /// How many kinds a peer declares: the length of what the peer side keeps for each kind.
+    pub const COUNT: usize = 3;
+
+    /// How many kinds a [`RemoteDeclTable`] dispatches ([`Self::tabled`]).
+    pub const TABLED: usize = 2;
+
+    /// Where this kind's facts lie in what the peer side keeps for each kind.
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Subscriber => 0,
+            Self::Queryable => 1,
+            Self::Token => 2,
+        }
+    }
+
+    /// Where this kind's facts lie in what the peer side keeps for the kinds a [`RemoteDeclTable`]
+    /// dispatches: the kinds whose repeat under another id is one entity told once, whose
+    /// retraction of an unknown id is counted, and whose changes a reader watches by a counter.
+    /// None for a token, whose rules are its own.
+    #[cfg(feature = "storage-profile")]
+    pub(crate) const fn tabled(self) -> Option<usize> {
+        match self {
+            Self::Subscriber => Some(0),
+            Self::Queryable => Some(1),
+            Self::Token => None,
+        }
+    }
+
     /// The slot the rows of this kind are lent.
     #[cfg(feature = "storage-profile")]
     const fn rows(self) -> PeerSlot {
@@ -198,44 +226,56 @@ where
     }
 }
 
-/// What ONE peer has declared of one kind to this session: the table a peer writes. The kind is
+/// What ONE peer has declared to this session, of every kind: the table a peer writes. The kind is
 /// passed to every method that reads or writes the rows, which are lent the kind's slots, and so
 /// are the keys of the peer's tables (`Storage::Keys`) that name where they lie: the peer's
-/// tables keep one handle for all their tables, and lend it to each call.
+/// tables keep one handle for all their tables, and lend it to each call. Each kind reaches it
+/// through its view ([`KindDecls`]), and what is kept for each kind is indexed by it
+/// ([`DeclKind::index`], [`DeclKind::tabled`]).
 pub struct RemoteDeclPeer<P: Storage = Profile> {
-    /// The peer's declarations, `{id -> (keyexpr, completeness)}`: a `HashMap` on the growable
-    /// backing and, on the fixed one, a table of [`crate::caps::MAX_REMOTE_DECLS`] rows whose full
-    /// state refuses a NEW id, counts it, and announces nothing for it.
+    /// The peer's declarations of each kind, `{id -> (keyexpr, completeness)}`: a `HashMap` on
+    /// the growable backing and, on the fixed one, a table of [`crate::caps::MAX_REMOTE_DECLS`]
+    /// rows whose full state refuses a NEW id, counts it, and announces nothing for it.
     #[cfg(feature = "storage-profile")]
-    declared: PeerDeclarations<P>,
-    /// The most declarations `declared` holds (`MAX_REMOTE_DECLS`): what the creator of the
-    /// session's tables resolved ([`Self::limit_to`]), the build's value until it does.
+    declared: [PeerDeclarations<P>; DeclKind::COUNT],
+    /// The most declarations of each kind the peer's rows hold (`MAX_REMOTE_DECLS`): what the
+    /// creator of the session's tables resolved ([`Self::limit_to`]), the build's value until it
+    /// does. Each kind is held to its own, as the presets bound each kind's map apart: tokens up to
+    /// their quota take no subscriber's room.
     #[cfg(feature = "storage-profile")]
-    quota: crate::limits::MaxRemoteDeclsHeld,
-    /// The longest keyexpr a row holds (`MAX_KEYEXPR_BYTES`): what the creator of the session's
-    /// tables resolved ([`Self::limit_keys_to`]), the build's value until it does. A declaration
-    /// whose keyexpr is longer is refused and counted in `oversize`.
+    quota: [crate::limits::MaxRemoteDeclsHeld; DeclKind::COUNT],
+    /// The longest keyexpr a row of each kind holds (`MAX_KEYEXPR_BYTES`): what the creator of
+    /// the session's tables resolved ([`Self::limit_keys_to`]), the build's value until it does.
+    /// A declaration whose keyexpr is longer is refused and counted in `oversize`.
     #[cfg(feature = "storage-profile")]
-    key_quota: crate::limits::MaxKeyexprBytesHeld,
-    /// Declarations refused because their keyexpr is longer than a row's text. Counted with the
-    /// table's own refusals.
+    key_quota: [crate::limits::MaxKeyexprBytesHeld; DeclKind::COUNT],
+    /// Declarations of each kind refused because their keyexpr is longer than a row's text.
+    /// Counted with the kind's own refusals.
     #[cfg(feature = "storage-profile")]
-    oversize: u32,
-    /// Undeclarations that named an id the table does not hold ([`Self::unknown_undeclares`]).
+    oversize: [u32; DeclKind::COUNT],
+    /// Undeclarations of each tabled kind that named an id its rows do not hold
+    /// ([`Self::unknown_undeclares`]).
     #[cfg(feature = "storage-profile")]
-    unknown_undeclares: u32,
-    /// Moves after every change to `declared`: a shared counter on a policy that can share one
-    /// ([`crate::declare::DeclEpoch`]), nothing on one that cannot.
+    unknown_undeclares: [u32; DeclKind::TABLED],
+    /// Moves after every change to a tabled kind's rows, one for each such kind: a shared counter
+    /// on a policy that can share one ([`crate::declare::DeclEpoch`]), nothing on one that cannot.
     #[cfg(feature = "storage-profile")]
-    epoch: P::Epoch,
-    /// The declarations that name an entity the peer had already declared under another id,
-    /// `{id -> the id the application was told it under}`. A peer says one entity twice when it
-    /// announces it and then answers an interest for it, and the application is told it once:
-    /// upstream's hat holds one registration per face and resource
+    epoch: [P::Epoch; DeclKind::TABLED],
+    /// For each tabled kind, the declarations that name an entity the peer had already declared
+    /// under another id, `{id -> the id the application was told it under}`. A peer says one
+    /// entity twice when it announces it and then answers an interest for it, and the application
+    /// is told it once: upstream's hat holds one registration per face and resource
     /// (`zenoh/src/net/routing/hat/peer/pubsub.rs` @ `fn register_subscriber`). A change of
     /// completeness is news and is told.
     #[cfg(feature = "alloc")]
-    aliases: crate::id_map::DeclaredAliases<P>,
+    aliases: [crate::id_map::DeclaredAliases<P>; DeclKind::TABLED],
+    /// Whether the peer has ended its initial declarations: it sent the `DeclareFinal` of the
+    /// initial interest (`crate::extbound::INITIAL_INTEREST_ID`). Until then the rows are what has
+    /// ARRIVED, not what the peer holds. One fact of the peer's, read by the subscriber view (a
+    /// write filter reads an absent subscriber as none only after it); cleared with the
+    /// subscribers when the link is lost.
+    #[cfg(feature = "storage-profile")]
+    initial_final: bool,
     /// The vote this peer's declarations give the matching watches of the application half it is
     /// dispatched with: a half several faces share counts each face's peer apart. A build that
     /// shares no half keeps none (`Self::voter`).
@@ -253,19 +293,21 @@ impl<P: Storage> Default for RemoteDeclPeer<P> {
     fn default() -> Self {
         Self {
             #[cfg(feature = "storage-profile")]
-            declared: PeerDeclarations::<P>::default(),
+            declared: core::array::from_fn(|_| PeerDeclarations::<P>::default()),
             #[cfg(feature = "storage-profile")]
-            quota: crate::limits::MaxRemoteDeclsHeld::build_default(),
+            quota: [crate::limits::MaxRemoteDeclsHeld::build_default(); DeclKind::COUNT],
             #[cfg(feature = "storage-profile")]
-            key_quota: crate::limits::MaxKeyexprBytesHeld::build_default(),
+            key_quota: [crate::limits::MaxKeyexprBytesHeld::build_default(); DeclKind::COUNT],
             #[cfg(feature = "storage-profile")]
-            oversize: 0,
+            oversize: [0; DeclKind::COUNT],
             #[cfg(feature = "storage-profile")]
-            unknown_undeclares: 0,
+            unknown_undeclares: [0; DeclKind::TABLED],
             #[cfg(feature = "storage-profile")]
-            epoch: <P::Epoch as Default>::default(),
+            epoch: core::array::from_fn(|_| <P::Epoch as Default>::default()),
             #[cfg(feature = "alloc")]
-            aliases: crate::id_map::DeclaredAliases::default(),
+            aliases: core::array::from_fn(|_| crate::id_map::DeclaredAliases::default()),
+            #[cfg(feature = "storage-profile")]
+            initial_final: false,
             #[cfg(all(feature = "shared-application-half", feature = "session-matching"))]
             voter: crate::declare::matching::MatchingVoter::next(),
             _policy: core::marker::PhantomData,
@@ -274,10 +316,10 @@ impl<P: Storage> Default for RemoteDeclPeer<P> {
 }
 
 // SAFETY: of a policy whose peer's tables are empty at zero bytes (`ZeroTables`), at all zero bytes:
-// the declarations are its ids table and the repeats its table of aliases (both `ZeroEmpty`); the
-// bounds are `Limited` (`ZeroEmpty`), bounds of nothing until the session states them; the key arena
-// handle is its key handle of none; every count is zero, the initial final not yet seen is
-// `false`, the epoch is its epoch of zero bytes and the matching voter is `MatchingVoter::SOLE`.
+// the declarations of each kind are its ids table and the repeats its table of aliases (both
+// `ZeroEmpty`); the bounds are `Limited` (`ZeroEmpty`), bounds of nothing until the session
+// states them; every count is zero, the initial final not yet seen is `false`, each epoch is its
+// epoch of zero bytes and the matching voter is `MatchingVoter::SOLE`.
 unsafe impl<P: crate::bounded::ZeroTables> crate::bounded::ZeroEmpty for RemoteDeclPeer<P> {}
 
 impl RemoteDeclPeer<Static> {
@@ -286,19 +328,24 @@ impl RemoteDeclPeer<Static> {
     pub const fn new_static() -> Self {
         Self {
             #[cfg(feature = "storage-profile")]
-            declared: Static::ids(),
+            declared: [Static::ids(), Static::ids(), Static::ids()],
             #[cfg(feature = "storage-profile")]
-            quota: crate::limits::MaxRemoteDeclsHeld::build_default(),
+            quota: [crate::limits::MaxRemoteDeclsHeld::build_default(); DeclKind::COUNT],
             #[cfg(feature = "storage-profile")]
-            key_quota: crate::limits::MaxKeyexprBytesHeld::build_default(),
+            key_quota: [crate::limits::MaxKeyexprBytesHeld::build_default(); DeclKind::COUNT],
             #[cfg(feature = "storage-profile")]
-            oversize: 0,
+            oversize: [0; DeclKind::COUNT],
             #[cfg(feature = "storage-profile")]
-            unknown_undeclares: 0,
+            unknown_undeclares: [0; DeclKind::TABLED],
             #[cfg(feature = "storage-profile")]
-            epoch: (),
+            epoch: [(); DeclKind::TABLED],
             #[cfg(feature = "alloc")]
-            aliases: crate::id_map::DeclaredAliases::new_static(),
+            aliases: [
+                crate::id_map::DeclaredAliases::new_static(),
+                crate::id_map::DeclaredAliases::new_static(),
+            ],
+            #[cfg(feature = "storage-profile")]
+            initial_final: false,
             #[cfg(all(feature = "shared-application-half", feature = "session-matching"))]
             voter: crate::declare::matching::MatchingVoter::SOLE,
             _policy: core::marker::PhantomData,
@@ -312,14 +359,28 @@ impl RemoteDeclPeer<Static> {
     target_has_atomic = "64"
 ))]
 impl RemoteDeclPeer<crate::bounded::Heap> {
-    /// The counter that moves after every change to what this peer has declared, to be read
-    /// without this table's lock; see [`crate::declare::DeclEpoch`].
-    pub fn epoch(&self) -> crate::declare::DeclEpoch {
-        self.epoch.clone()
+    /// The counter that moves after every change to what this peer has declared of the tabled
+    /// kind at `tabled` ([`DeclKind::tabled`]), to be read without this table's lock; see
+    /// [`crate::declare::DeclEpoch`].
+    pub(super) fn epoch(&self, tabled: usize) -> crate::declare::DeclEpoch {
+        self.epoch[tabled].clone()
     }
 }
 
 impl<P: Storage> RemoteDeclPeer<P> {
+    /// The view of the kind `K` names.
+    pub fn kind<K: OfKind>(&self) -> &KindDecls<K, P> {
+        // SAFETY: `KindDecls` is `repr(transparent)` over `RemoteDeclPeer<P>` (its other field is
+        // zero-sized), so a reference to one is a reference to the other.
+        unsafe { &*(self as *const Self).cast::<KindDecls<K, P>>() }
+    }
+
+    /// [`Self::kind`], to write.
+    pub fn kind_mut<K: OfKind>(&mut self) -> &mut KindDecls<K, P> {
+        // SAFETY: as `Self::kind`'s.
+        unsafe { &mut *(self as *mut Self).cast::<KindDecls<K, P>>() }
+    }
+
     /// Give this peer a vote no other peer half has: a peer of the static policy, or one laid out
     /// in zeroed bytes, starts with the voter every such peer shares, and the faces of one shared
     /// application half must be counted apart.
@@ -342,12 +403,37 @@ impl<P: Storage> RemoteDeclPeer<P> {
         }
     }
 
-    /// Move the counter: what a change to `declared` ends with, and a change to a fact a kind
-    /// keeps beside the rows (the subscriber peer's initial final).
+    /// Move the counter of `kind`: what a change to its rows ends with, and a change to a fact a
+    /// kind keeps beside the rows (the subscribers' initial final). A token keeps none.
     #[cfg(feature = "storage-profile")]
     #[inline]
-    pub(super) fn changed(&self) {
-        self.epoch.moved();
+    pub(super) fn changed(&self, kind: DeclKind) {
+        if let Some(at) = kind.tabled() {
+            self.epoch[at].moved();
+        }
+    }
+
+    /// Whether the peer has ended its initial declarations ([`Self::initial_final`]).
+    #[cfg(feature = "storage-profile")]
+    pub(super) fn initial_declarations_final(&self) -> bool {
+        self.initial_final
+    }
+
+    /// The final of the initial interest arrived, if `ended`: the peer's first declarations are
+    /// ended. The subscribers' counter moves, because an answer kept against it (a write
+    /// filter's) changes with this.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    pub(super) fn final_arrived(&mut self, ended: bool) {
+        if ended && !self.initial_final {
+            self.initial_final = true;
+            self.changed(DeclKind::Subscriber);
+        }
+    }
+
+    /// The link was lost: the peer declares again from the start, and ends it again.
+    #[cfg(feature = "storage-profile")]
+    pub(super) fn final_forgotten(&mut self) {
+        self.initial_final = false;
     }
 
     /// How many declarations of `kind` the peer holds now.
@@ -399,52 +485,54 @@ impl<P: Storage> RemoteDeclPeer<P> {
             .map(|(id, row)| (id, row.keyexpr.as_ref(), row.complete))
     }
 
-    /// Hold the peer's table to the `MAX_REMOTE_DECLS` the creator of the session's tables
-    /// resolved: a declaration of a NEW id that would leave more than `quota` admits is refused
-    /// and counted as a full table refuses it (`refusals`); those held are kept.
+    /// Hold the peer's rows of `kind` to the `MAX_REMOTE_DECLS` the creator of the session's
+    /// tables resolved: a declaration of a NEW id that would leave more than `quota` admits is
+    /// refused and counted as a full table refuses it (`refusals`); those held are kept. The
+    /// other kinds keep their own.
     #[cfg(feature = "storage-profile")]
-    pub fn limit_to(&mut self, quota: crate::limits::MaxRemoteDeclsHeld) {
-        self.quota = quota;
+    pub fn limit_to(&mut self, kind: DeclKind, quota: crate::limits::MaxRemoteDeclsHeld) {
+        self.quota[kind.index()] = quota;
     }
 
-    /// Hold the peer's table to the `MAX_KEYEXPR_BYTES` the creator of the session's tables
-    /// resolved: a declaration whose keyexpr is longer than `quota` admits is refused and counted
-    /// (`refusals`); those held are kept.
+    /// Hold the peer's rows of `kind` to the `MAX_KEYEXPR_BYTES` the creator of the session's
+    /// tables resolved: a declaration whose keyexpr is longer than `quota` admits is refused and
+    /// counted (`refusals`); those held are kept.
     #[cfg(feature = "storage-profile")]
-    pub fn limit_keys_to(&mut self, quota: crate::limits::MaxKeyexprBytesHeld) {
-        self.key_quota = quota;
+    pub fn limit_keys_to(&mut self, kind: DeclKind, quota: crate::limits::MaxKeyexprBytesHeld) {
+        self.key_quota[kind.index()] = quota;
     }
 
-    /// The quota the peer's declared keyexprs are held to (`MAX_KEYEXPR_BYTES`).
+    /// The quota the peer's declared keyexprs of `kind` are held to (`MAX_KEYEXPR_BYTES`).
     #[cfg(feature = "storage-profile")]
-    pub fn key_quota(&self) -> crate::limits::MaxKeyexprBytesHeld {
-        self.key_quota
+    pub fn key_quota(&self, kind: DeclKind) -> crate::limits::MaxKeyexprBytesHeld {
+        self.key_quota[kind.index()]
     }
 
-    /// The quota the peer's table is held to (`MAX_REMOTE_DECLS`).
+    /// The quota the peer's rows of `kind` are held to (`MAX_REMOTE_DECLS`).
     #[cfg(feature = "storage-profile")]
-    pub fn quota(&self) -> crate::limits::MaxRemoteDeclsHeld {
-        self.quota
+    pub fn quota(&self, kind: DeclKind) -> crate::limits::MaxRemoteDeclsHeld {
+        self.quota[kind.index()]
     }
 
-    /// How many declarations this peer's table refused: for a NEW id because it was full or held
-    /// its quota ([`Self::limit_to`]), for a keyexpr longer than a row's text, or for a key that
-    /// found no room. Zero on the growable backing while no quota is stated.
+    /// How many declarations of `kind` this peer's rows refused: for a NEW id because they were
+    /// full or held their quota ([`Self::limit_to`]), for a keyexpr longer than a row's text, or
+    /// for a key that found no room. Zero on the growable backing while no quota is stated.
     #[cfg(feature = "storage-profile")]
     pub(crate) fn refusals(&self, keys: &P::Keys, kind: DeclKind) -> u32 {
         Self::declared_ref(&self.declared, keys, kind)
             .refusals()
-            .saturating_add(self.oversize)
+            .saturating_add(self.oversize[kind.index()])
     }
 
-    /// How many undeclarations named an id this peer's table does not hold. Each changed nothing
-    /// and was told to no observer, as upstream drops it
+    /// How many undeclarations of `kind` named an id this peer's rows do not hold. Each changed
+    /// nothing and was told to no observer, as upstream drops it
     /// (`zenoh/src/api/session.rs` @ `Undeclare Subscriber for unknown id`;
     /// `vendor/zenoh-pico/src/session/interest.c` @ `z_result_t _z_interest_process_undeclares(`).
-    /// Kept when the table is forgotten.
+    /// Kept when the rows are forgotten; none for a token, whose retraction of an unknown id is
+    /// told by the keyexpr it carries.
     #[cfg(feature = "storage-profile")]
-    pub fn unknown_undeclares(&self) -> u32 {
-        self.unknown_undeclares
+    pub fn unknown_undeclares(&self, kind: DeclKind) -> u32 {
+        kind.tabled().map_or(0, |at| self.unknown_undeclares[at])
     }
 
     /// Whether a declaration of `kind` reaches an entity on `keyexpr` that admits peers as
@@ -487,7 +575,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
         if let Some(mut aliases) = Self::aliases_mut(&mut self.aliases, keys, kind) {
             aliases.clear();
         }
-        self.changed();
+        self.changed(kind);
         dropped
     }
 
@@ -516,54 +604,54 @@ impl<P: Storage> RemoteDeclPeer<P> {
 /// beside a view.
 #[cfg(feature = "storage-profile")]
 impl<P: Storage> RemoteDeclPeer<P> {
-    /// The declarations lent their space, to bind and unbind.
+    /// The declarations of `kind` lent their space, to bind and unbind.
     fn declared_mut<'a>(
-        declared: &'a mut PeerDeclarations<P>,
+        declared: &'a mut [PeerDeclarations<P>; DeclKind::COUNT],
         keys: &'a P::Keys,
         kind: DeclKind,
     ) -> <PeerDeclarations<P> as PeerIds<PeerDeclaration<P>, P::Keys>>::Mut<'a> {
         // SAFETY: the table's rows lie only in the space its keys name for its kind's slot, the
         // owner is passed that kind on every call, and the owner of the keys gives every row back through
         // the old keys before it changes them, so the keys lend the table the space its rows lie in.
-        unsafe { PeerIds::lend(declared, keys, kind.rows()) }
+        unsafe { PeerIds::lend(&mut declared[kind.index()], keys, kind.rows()) }
     }
 
-    /// The declarations lent their space, to read.
+    /// The declarations of `kind` lent their space, to read.
     fn declared_ref<'a>(
-        declared: &'a PeerDeclarations<P>,
+        declared: &'a [PeerDeclarations<P>; DeclKind::COUNT],
         keys: &'a P::Keys,
         kind: DeclKind,
     ) -> <PeerDeclarations<P> as PeerIds<PeerDeclaration<P>, P::Keys>>::Ref<'a> {
         // SAFETY: as `declared_mut`'s.
-        unsafe { PeerIds::lend_ref(declared, keys, kind.rows()) }
+        unsafe { PeerIds::lend_ref(&declared[kind.index()], keys, kind.rows()) }
     }
 
-    /// The repeats lent their space, to record and forget.
+    /// The repeats of `kind` lent their space, to record and forget.
     #[cfg(feature = "alloc")]
     fn aliases_mut<'a>(
-        aliases: &'a mut crate::id_map::DeclaredAliases<P>,
+        aliases: &'a mut [crate::id_map::DeclaredAliases<P>; DeclKind::TABLED],
         keys: &'a P::Keys,
         kind: DeclKind,
     ) -> Option<crate::id_map::LentAliases<'a, P>> {
-        let slot = kind.repeats()?;
+        let (at, slot) = (kind.tabled()?, kind.repeats()?);
         // SAFETY: as `declared_mut`'s.
-        Some(unsafe { aliases.lend(keys, slot) })
+        Some(unsafe { aliases[at].lend(keys, slot) })
     }
 
-    /// The repeats lent their space, to read.
+    /// The repeats of `kind` lent their space, to read.
     #[cfg(all(feature = "alloc", feature = "codec-declare"))]
     fn aliases_ref<'a>(
-        aliases: &'a crate::id_map::DeclaredAliases<P>,
+        aliases: &'a [crate::id_map::DeclaredAliases<P>; DeclKind::TABLED],
         keys: &'a P::Keys,
         kind: DeclKind,
     ) -> Option<crate::id_map::LentAliasesRef<'a, P>> {
-        let slot = kind.repeats()?;
+        let (at, slot) = (kind.tabled()?, kind.repeats()?);
         // SAFETY: as `declared_mut`'s.
-        Some(unsafe { aliases.lend_ref(keys, slot) })
+        Some(unsafe { aliases[at].lend_ref(keys, slot) })
     }
 
-    /// The rows of `kind`, to read: what another table of the peer's declarations that keeps its
-    /// own rule over them (the tokens') reads them through.
+    /// The rows of `kind`, to read: what a kind that keeps its own rule over them (the tokens')
+    /// reads them through.
     pub(super) fn rows<'a>(
         &'a self,
         keys: &'a P::Keys,
@@ -582,7 +670,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
     }
 
     /// Count a declaration of `kind` refused before it reached the rows (one a group member made
-    /// past the ids it may hold of the kind), with the table's refusals.
+    /// past the ids it may hold of the kind), with the kind's refusals.
     #[cfg(all(
         wz_lent_records,
         feature = "session-multicast",
@@ -597,16 +685,21 @@ impl<P: Storage> RemoteDeclPeer<P> {
         Self::declared_mut(&mut self.declared, keys, kind).count_refused();
     }
 
-    /// Count a declaration whose keyexpr was longer than a composed key holds, with the refusals.
+    /// Count a declaration of `kind` whose keyexpr was longer than a composed key holds, with the
+    /// kind's refusals.
     #[cfg(feature = "codec-declare")]
-    pub(super) fn count_oversize(&mut self) {
-        self.oversize = self.oversize.saturating_add(1);
+    pub(super) fn count_oversize(&mut self, kind: DeclKind) {
+        let oversize = &mut self.oversize[kind.index()];
+        *oversize = oversize.saturating_add(1);
     }
 
-    /// Bind `id` in the rows of `kind` to `resolved`, of completeness `complete`, replacing what it
-    /// held: whether it was bound. Refused and counted past the table's room or quota, for a
-    /// keyexpr longer than a row's text, and for a key the rows' key space has no room for, as
-    /// zenoh-pico drops one its heap cannot hold. The one bind of every kind's rows.
+    /// Bind `id` in the rows of `kind` to `resolved`, of completeness `complete`, by the kind's
+    /// rule: the id it is bound under, or none. A subscriber's or a queryable's replaces what the
+    /// id held; a token's is the token rule (`RemoteTokens::bound_as`), where the first
+    /// declaration of an id wins and one by keyexpr is held under an id of its own. Refused and
+    /// counted past the kind's room or quota, for a keyexpr longer than a row's text, and for a
+    /// key the rows' key space has no room for, as zenoh-pico drops one its heap cannot hold. The
+    /// one bind of every kind's rows.
     #[cfg(feature = "codec-declare")]
     #[inline(never)]
     pub(super) fn bind(
@@ -616,19 +709,25 @@ impl<P: Storage> RemoteDeclPeer<P> {
         id: u64,
         resolved: &str,
         complete: bool,
-    ) -> bool {
-        let text = match key_text_within::<P>(keys, resolved, self.key_quota) {
+    ) -> Option<u64> {
+        let id = match kind {
+            DeclKind::Subscriber | DeclKind::Queryable => id,
+            DeclKind::Token => self
+                .kind_mut::<kinds::Token>()
+                .bound_as(keys, id, resolved)?,
+        };
+        let text = match key_text_within::<P>(keys, resolved, self.key_quota[kind.index()]) {
             Ok(text) => text,
             Err(KeyUnkept::TooLong) => {
-                self.count_oversize();
-                return false;
+                self.count_oversize(kind);
+                return None;
             }
             Err(KeyUnkept::NoRoom) => {
                 Self::declared_mut(&mut self.declared, keys, kind).count_refused();
-                return false;
+                return None;
             }
         };
-        let quota = self.quota;
+        let quota = self.quota[kind.index()];
         Self::declared_mut(&mut self.declared, keys, kind)
             .bind_within(
                 id,
@@ -639,22 +738,165 @@ impl<P: Storage> RemoteDeclPeer<P> {
                 |count| quota.admits(count),
             )
             .is_ok()
+            .then_some(id)
     }
 
-    /// Give every lent row back through the keys that name its space; rows a table keeps itself
-    /// are kept. What the owner of a table of `kind` does before it drops it.
+    /// Give every lent row of `kind` back through the keys that name its space; rows a table
+    /// keeps itself are kept.
     pub(crate) fn release(&mut self, keys: &P::Keys, kind: DeclKind) {
         // SAFETY: as `declared_mut`'s.
         unsafe {
-            PeerIds::release(&mut self.declared, keys, kind.rows());
+            PeerIds::release(&mut self.declared[kind.index()], keys, kind.rows());
         }
         #[cfg(feature = "alloc")]
-        if let Some(slot) = kind.repeats() {
+        if let (Some(at), Some(slot)) = (kind.tabled(), kind.repeats()) {
             // SAFETY: as `declared_mut`'s.
             unsafe {
-                self.aliases.release(keys, slot);
+                self.aliases[at].release(keys, slot);
             }
         }
+    }
+
+    /// [`Self::release`] of every kind: what the owner of the peer side does before it drops it
+    /// or changes the keys.
+    pub(crate) fn release_all(&mut self, keys: &P::Keys) {
+        for kind in [DeclKind::Subscriber, DeclKind::Queryable, DeclKind::Token] {
+            self.release(keys, kind);
+        }
+    }
+}
+
+/// The kinds a peer declares, as types: what names the view of a peer side a kind is lent
+/// ([`KindDecls`]).
+pub mod kinds {
+    /// The subscribers a peer declared.
+    pub enum Subscriber {}
+    /// The queryables a peer declared.
+    pub enum Queryable {}
+    /// The liveliness tokens a peer declared.
+    pub enum Token {}
+}
+
+/// A kind of a peer's declarations named as a type ([`kinds`]).
+pub trait OfKind {
+    /// The kind, as the bodies of the peer side are passed it.
+    const KIND: DeclKind;
+}
+
+impl OfKind for kinds::Subscriber {
+    const KIND: DeclKind = DeclKind::Subscriber;
+}
+
+impl OfKind for kinds::Queryable {
+    const KIND: DeclKind = DeclKind::Queryable;
+}
+
+impl OfKind for kinds::Token {
+    const KIND: DeclKind = DeclKind::Token;
+}
+
+/// One peer's declarations of the kind `K` names: a view of the one peer side
+/// ([`RemoteDeclPeer`]), reached by reference from it ([`RemoteDeclPeer::kind`]) and lent like
+/// any table of the set ([`TableView`](crate::table_view::TableView)). Its methods pass the kind
+/// to the peer side's bodies; what it reads and writes is the kind's alone.
+#[repr(transparent)]
+pub struct KindDecls<K, P: Storage = Profile>(
+    pub(super) RemoteDeclPeer<P>,
+    core::marker::PhantomData<K>,
+);
+
+impl<K, P: Storage> crate::table_view::KeyedTable for KindDecls<K, P> {
+    type Keys = P::Keys;
+}
+
+/// The subscribers a peer declared: the subscriber view of its declarations.
+pub type RemoteSubscribers<P = Profile> = KindDecls<kinds::Subscriber, P>;
+/// The queryables a peer declared: the queryable view of its declarations.
+pub type RemoteQueryables<P = Profile> = KindDecls<kinds::Queryable, P>;
+/// The liveliness tokens a peer declared: the token view of its declarations.
+pub type RemoteTokens<P = Profile> = KindDecls<kinds::Token, P>;
+
+/// What its set lends of the peer's declarations, to read: each kind's view, lent the same.
+impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteDeclPeer<P>> {
+    /// The view of the kind `K` names.
+    pub fn of<K: OfKind>(self) -> crate::table_view::TableView<'v, KindDecls<K, P>> {
+        let lent = self.lent();
+        crate::table_view::TableView::from_set(self.table().kind::<K>(), lent)
+    }
+
+    /// The subscribers the peer declared.
+    pub fn subscribers(self) -> crate::table_view::TableView<'v, RemoteSubscribers<P>> {
+        self.of()
+    }
+
+    /// The queryables the peer declared.
+    pub fn queryables(self) -> crate::table_view::TableView<'v, RemoteQueryables<P>> {
+        self.of()
+    }
+
+    /// The liveliness tokens the peer declared.
+    pub fn tokens(self) -> crate::table_view::TableView<'v, RemoteTokens<P>> {
+        self.of()
+    }
+}
+
+/// What its set lends of the peer's declarations, to write: one kind's view at a time, lent the
+/// same.
+impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteDeclPeer<P>> {
+    /// The view of the kind `K` names, for the whole of this lend.
+    pub fn into_kind<K: OfKind>(self) -> crate::table_view::TableViewMut<'v, KindDecls<K, P>> {
+        let (peer, lent) = self.into_lent();
+        crate::table_view::TableViewMut::from_set(peer.kind_mut::<K>(), lent)
+    }
+
+    /// The view of the kind `K` names, for a shorter lend.
+    pub fn kind_mut<K: OfKind>(&mut self) -> crate::table_view::TableViewMut<'_, KindDecls<K, P>> {
+        self.reborrow().into_kind()
+    }
+
+    /// The subscribers the peer declared, to read.
+    pub fn subscribers(&self) -> crate::table_view::TableView<'_, RemoteSubscribers<P>> {
+        self.shared().of()
+    }
+
+    /// The subscribers the peer declared, to write.
+    pub fn subscribers_mut(&mut self) -> crate::table_view::TableViewMut<'_, RemoteSubscribers<P>> {
+        self.kind_mut()
+    }
+
+    /// The subscribers the peer declared, to write, for the whole of this lend.
+    pub fn into_subscribers(self) -> crate::table_view::TableViewMut<'v, RemoteSubscribers<P>> {
+        self.into_kind()
+    }
+
+    /// The queryables the peer declared, to read.
+    pub fn queryables(&self) -> crate::table_view::TableView<'_, RemoteQueryables<P>> {
+        self.shared().of()
+    }
+
+    /// The queryables the peer declared, to write.
+    pub fn queryables_mut(&mut self) -> crate::table_view::TableViewMut<'_, RemoteQueryables<P>> {
+        self.kind_mut()
+    }
+
+    /// The queryables the peer declared, to write, for the whole of this lend.
+    pub fn into_queryables(self) -> crate::table_view::TableViewMut<'v, RemoteQueryables<P>> {
+        self.into_kind()
+    }
+
+    /// The liveliness tokens the peer declared, to read.
+    pub fn tokens(&self) -> crate::table_view::TableView<'_, RemoteTokens<P>> {
+        self.shared().of()
+    }
+
+    /// The liveliness tokens the peer declared, to write.
+    pub fn tokens_mut(&mut self) -> crate::table_view::TableViewMut<'_, RemoteTokens<P>> {
+        self.kind_mut()
+    }
+
+    /// The liveliness tokens the peer declared, to write, for the whole of this lend.
+    pub fn into_tokens(self) -> crate::table_view::TableViewMut<'v, RemoteTokens<P>> {
+        self.into_kind()
     }
 }
 
@@ -933,7 +1175,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
             Ok(Some(s)) => s,
             Ok(None) => return,
             Err(_) => {
-                peer.oversize = peer.oversize.saturating_add(1);
+                peer.count_oversize(kind);
                 return;
             }
         };
@@ -988,7 +1230,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
             Ok(Some(s)) => s,
             Ok(None) => return,
             Err(_) => {
-                peer.oversize = peer.oversize.saturating_add(1);
+                peer.count_oversize(kind);
                 return;
             }
         };
@@ -1037,10 +1279,10 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         // A declaration of an id already held replaces it, as zenoh-pico's does. Past the room
         // or the quota it is refused and counted by the table, and announced to no observer, so
         // what they are told is what the table holds.
-        if !peer.bind(keys, kind, id, resolved, complete) {
+        if peer.bind(keys, kind, id, resolved, complete).is_none() {
             return;
         }
-        peer.changed();
+        peer.changed(kind);
         // An entity the peer already declared with this completeness is not news: the row is
         // kept for a withdrawal by either id and the application hears of it once.
         #[cfg(feature = "alloc")]
@@ -1122,10 +1364,13 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         let Some(row) =
             RemoteDeclPeer::<Q>::declared_mut(&mut peer.declared, keys, kind).unbind(id)
         else {
-            peer.unknown_undeclares = peer.unknown_undeclares.saturating_add(1);
+            if let Some(at) = kind.tabled() {
+                let unknown = &mut peer.unknown_undeclares[at];
+                *unknown = unknown.saturating_add(1);
+            }
             return;
         };
-        peer.changed();
+        peer.changed(kind);
         // Told gone when the entity's last declaration goes, under the id it was told by.
         #[cfg(feature = "alloc")]
         let report = {
@@ -1365,8 +1610,7 @@ mod tests {
 
     /// A peer's declaration of `kind` (id 1) on the `M=0` id 7, an id of OUR space the peer read
     /// off a declaration of ours, dispatched through `spaces` into a fresh table and a fresh peer
-    /// side of that kind (a peer side holds one kind): as an owned record, or as the in-place
-    /// receive lends it.
+    /// side: as an owned record, or as the in-place receive lends it.
     fn declare_on_our_id_seven(
         spaces: MappingSpaces<'_, crate::bounded::Heap>,
         kind: DeclKind,
@@ -1431,7 +1675,7 @@ mod tests {
         Left {
             rows,
             told,
-            oversize: peer.oversize,
+            oversize: peer.oversize[kind.index()],
         }
     }
 
