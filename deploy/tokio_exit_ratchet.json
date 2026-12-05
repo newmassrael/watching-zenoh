@@ -195,7 +195,6 @@
         "rx-callback-offload",
         "scout",
         "scout-wildcard-ask",
-        "segment-sender",
         "shared-key-ids",
         "stats",
         "supervision",
@@ -223,6 +222,7 @@
         "local-subscriber",
         "query",
         "queryable",
+        "segment-sender",
         "timestamping"
       ]
     },
