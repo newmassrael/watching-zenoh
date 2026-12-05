@@ -113,8 +113,9 @@ pub(crate) enum Declare {
     #[cfg(any(feature = "connectivity", test))]
     Place(DeclareKind, Option<unsafe fn(*mut c_void)>),
     /// A handle of the kind's own, which the kind writes whole into the owned block once declared
-    /// (a publisher's: its session's engine and its write filter; a querier's: its place,
-    /// [`DeclareInto`]). Not for a background door, which is handed no block.
+    /// (a publisher's and a querier's: their session's engine and their write filter, the key's
+    /// loan and the id written in the filter's row by the one body of both,
+    /// `write_filter::declare_filtered`; [`DeclareInto`]). Not for a background door, which is handed no block.
     Written(DeclareInto),
     /// An entity whose handle is its row, declared from its facts; the handle, its session's
     /// engine and its row ([`crate::entity_handle::EntityHandle`]), is written whole as the

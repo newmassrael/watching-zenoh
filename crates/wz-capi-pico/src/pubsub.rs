@@ -1885,7 +1885,11 @@ impl PlainPublisher {
         let encoding = declared.encoding.as_ref().map(OwnedEncoding::view);
         let bits = PublisherBits::of(declared.levels, encoding.map(|encoding| encoding.packed_id))
             .ok_or(Z_EINVAL)?;
-        let (filter, entity) = crate::write_filter::declare_filtered(
+        let crate::write_filter::Filtered {
+            filter,
+            loan,
+            declared: entity,
+        } = crate::write_filter::declare_filtered(
             session,
             FilterPlane::Subscribers,
             keyexpr,
@@ -1895,20 +1899,6 @@ impl PlainPublisher {
             links,
             node,
         )?;
-        // The key is lent from the filter's row, and an engine whose row lends no words refuses
-        // the publisher, its filter undeclared.
-        let Some(loan) = filter.key_loan(engine) else {
-            filter.retract(engine);
-            return Err(crate::result::Z_ERR_GENERIC);
-        };
-        // SAFETY: the words lie in the filter's row, which stands until the publisher is
-        // retracted, and no one reads them before the publisher is handed out; its owner holds a
-        // count of the engine the loan names while the loan is lent.
-        unsafe { crate::keyexpr::write_row_loan(loan, entity.key, engine) };
-        if let Some(words) = filter.facts(engine) {
-            // SAFETY: as the loan's: the words are the row's, written here alone, once.
-            unsafe { words.as_ptr().write([entity.entity as usize]) };
-        }
         // How a put that brings nothing of its own is sent plain, worked out once from the QoS it
         // was declared with, when a declaration names the whole key: the filter's row keeps it. A
         // publisher addressed to one node keeps none, as the plain way writes to every face.

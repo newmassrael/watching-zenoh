@@ -63,7 +63,7 @@ use crate::option_fields::field_at;
 #[cfg(not(feature = "engine-tokio"))]
 use crate::prelude::*;
 use crate::reply_keyexpr::z_reply_keyexpr_t;
-use crate::result::{ZResult, Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_OK};
+use crate::result::{ZResult, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_OK};
 use crate::session::{z_loaned_session_t, EngineHold};
 use crate::write_filter::{FilterOn, PicoSession, WriteFilter};
 
@@ -485,7 +485,7 @@ unsafe fn declare_querier_into(
     // filter, counting QUERYABLES; a target of `ALL_COMPLETE` counts only the ones declared
     // complete (`vendor/zenoh-pico/src/api/api.c` @
     // `querier->_val._target == Z_QUERY_TARGET_ALL_COMPLETE`).
-    let (filter, entity) = crate::write_filter::declare_filtered(
+    let crate::write_filter::Filtered { filter, loan, .. } = crate::write_filter::declare_filtered(
         session,
         FilterPlane::Queryables {
             complete_required: shape.target == crate::get::Z_QUERY_TARGET_ALL_COMPLETE,
@@ -498,20 +498,6 @@ unsafe fn declare_querier_into(
         links,
         None,
     )?;
-    // The key is lent from the filter's row, and an engine whose row lends no words refuses the
-    // querier, its filter undeclared.
-    let Some(loan) = filter.key_loan(engine) else {
-        filter.retract(engine);
-        return Err(Z_ERR_GENERIC);
-    };
-    // SAFETY: the words lie in the filter's row, which stands until the querier is released, and
-    // no one reads them before the querier is handed out; its block holds a count of the engine
-    // the loan names while the loan is lent.
-    unsafe { crate::keyexpr::write_row_loan(loan, entity.key, engine) };
-    if let Some(words) = filter.facts(engine) {
-        // SAFETY: as the loan's: the words are the row's, written here alone, once.
-        unsafe { words.as_ptr().write([entity.entity as usize]) };
-    }
     // SAFETY: the caller's: `out` is a writable block that holds a handle (the size and alignment
     // assertion of `QuerierHandle`).
     unsafe {

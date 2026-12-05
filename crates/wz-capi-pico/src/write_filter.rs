@@ -95,13 +95,27 @@ impl<'a> PicoSession<'a> {
     }
 }
 
+/// A filtered entity as its declaration left it ([`declare_filtered`]): its write filter, the
+/// words of the filter's row its key is lent from, the loan written there, and what the engine
+/// answered of it.
+pub(crate) struct Filtered {
+    /// The entity's write filter.
+    pub(crate) filter: WriteFilter,
+    /// The row's words the entity's key is lent from.
+    pub(crate) loan: core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>,
+    /// What the engine answered of the entity: its id, and its key as the record keeps it and as
+    /// the wire names it.
+    pub(crate) declared: wz_capi_port::DeclaredFiltered,
+}
+
 /// Declare an entity's key `keyexpr` (`existing` when the caller's key is that declaration
 /// already), its id and its write filter on `plane`, by one request to the engine
 /// ([`wz_capi_port::SessionEngine::declare_filtered`]), the filter's record keeping `schema`, the
-/// schema of the entity's encoding: the filter, and what the engine answered of the entity (its id,
-/// its key as the record keeps it and as the wire names it). An engine whose record lends no key
-/// refuses the entity, its filter undeclared, with `Z_ERR_GENERIC`; a refusal of the engine is
-/// answered by its cause ([`Door::WriteFilter`]). One body for the publisher and the querier;
+/// schema of the entity's encoding; then the loan of its key and its id written in the filter's
+/// row's own words, which are all its handle reads them by. An engine whose record lends no key,
+/// or whose row lends no words, refuses the entity, its filter undeclared, with `Z_ERR_GENERIC`;
+/// a refusal of the engine is answered by its cause ([`Door::WriteFilter`]). One body for the
+/// publisher and the querier;
 /// every write of the entity is limited to `links`, which its door admitted (`Any` for none),
 /// and addressed to `node` alone, which its door admitted too (`None` for every node); an engine
 /// that cannot honour a set or a node refuses the entity with `ZEXT_ERR_UNSUPPORTED`.
@@ -115,7 +129,7 @@ pub(crate) fn declare_filtered(
     schema: Option<&[u8]>,
     links: wz_session_core::link_restriction::LinkRestriction,
     node: Option<wz_session_core::session_zid::SessionZid>,
-) -> Result<(WriteFilter, wz_capi_port::DeclaredFiltered), ZResult> {
+) -> Result<Filtered, ZResult> {
     let engine = session.engine;
     // The filter's Interest names the key by the caller's declaration, which must then be told to
     // every link the Interest is asked of: the entity's set where the engine asks only the set's
@@ -140,13 +154,30 @@ pub(crate) fn declare_filtered(
     let filter = WriteFilter {
         id: declared.filter,
     };
-    // The key is lent from the filter's record, and an engine that keeps none refuses the
-    // entity, its filter undeclared.
-    if declared.key.is_absent() {
+    // The key is lent from the filter's row, and an engine that keeps none, or whose row lends no
+    // words, refuses the entity, its filter undeclared.
+    let loan = if declared.key.is_absent() {
+        None
+    } else {
+        filter.key_loan(engine)
+    };
+    let Some(loan) = loan else {
         filter.retract(engine);
         return Err(Z_ERR_GENERIC);
+    };
+    // SAFETY: the words lie in the filter's row, which stands until the entity's owner retracts
+    // it, and no one reads them before the entity's handle is handed out; that handle holds a
+    // count of the engine the loan names while the loan is lent.
+    unsafe { crate::keyexpr::write_row_loan(loan, declared.key, engine) };
+    if let Some(words) = filter.facts(engine) {
+        // SAFETY: as the loan's: the words are the row's, written here alone, once.
+        unsafe { words.as_ptr().write([declared.entity as usize]) };
     }
-    Ok((filter, declared))
+    Ok(Filtered {
+        filter,
+        loan,
+        declared,
+    })
 }
 
 #[cfg(test)]
@@ -378,9 +409,11 @@ mod tests {
     }
 
     /// An entity's key is declared and named on the wire by its own declaration, its id comes off
-    /// the session's counter, and the filter it gets holds back what it sends while nothing on a
-    /// session with no peer matches. Turned red by a `declare_filtered` that answers the caller's
-    /// key rather than the record's, or a filter declared matched.
+    /// the session's counter, the loan of its key and its id lie in its filter's row's own words,
+    /// and the filter it gets holds back what it sends while nothing on a session with no peer
+    /// matches. Turned red by a `declare_filtered` that answers the caller's key rather than the
+    /// record's, a loan or an id not written in the row (`write_row_loan` and the facts' write
+    /// there), or a filter declared matched.
     #[test]
     fn a_filtered_key_names_its_declaration_and_starts_held_back() {
         let mut session = listening_on_loopback();
@@ -388,7 +421,11 @@ mod tests {
         let handle = unsafe { session_handle(z_session_loan(&session)) }
             .expect("an open session has its handle");
         let pico = PicoSession::of(handle);
-        let (filter, declared) = declare_filtered(
+        let Filtered {
+            filter,
+            loan,
+            declared,
+        } = declare_filtered(
             pico,
             FilterPlane::Subscribers,
             "demo/filtered",
@@ -410,6 +447,26 @@ mod tests {
         let (id, rest) = declared.wire.names_in(keyexpr);
         assert_ne!(id, 0, "the wire names the key's own declaration");
         assert_eq!(rest, None, "the declaration names the whole key");
+        assert_eq!(
+            filter.key_loan(pico.engine),
+            Some(loan),
+            "the loan lies in the filter's row"
+        );
+        let lent = loan.as_ptr().cast::<crate::abi::z_loaned_keyexpr_t>();
+        // SAFETY: the words hold the loan written at the declaration, standing until the retract.
+        unsafe {
+            assert_eq!(crate::keyexpr::keyexpr_str(lent), Some("demo/filtered"));
+            assert_eq!((*lent)._start, declared.key.start, "the record's text");
+        }
+        let facts = filter
+            .facts(pico.engine)
+            .expect("the filter's row keeps facts");
+        // SAFETY: as the loan's: written at the declaration.
+        let [eid] = unsafe { facts.as_ptr().read() };
+        assert_eq!(
+            eid, declared.entity as usize,
+            "the row keeps the entity's id"
+        );
         assert!(
             filter.active(pico.engine),
             "nothing matches on a session with no peer"
