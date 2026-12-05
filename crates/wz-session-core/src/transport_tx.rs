@@ -1867,15 +1867,12 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     /// left of `deadline`, which the ask spends: free, full for the whole of it, or gone, the link
     /// retired under the half. A sender that holds the room (`reserved`, see
     /// `DispatchStage::Reserved`) asks nothing and is answered free: asking would count its own
-    /// promise against the lane and find it full when it is exactly full enough. One body for every
-    /// ask a send makes before its frame takes an SN. A build that lends slots asks it only
-    /// where no frame follows the answer (a wait for the conduit's lock); a frame's own ask takes
-    /// its slot with its room ([`LinkWire`]).
+    /// promise against the lane and find it full when it is exactly full enough. Asked only where
+    /// no frame follows the answer, by a held send waiting for the conduit's lock; a frame's own
+    /// ask is its link's, made by its send place ([`LinkWire`]).
     #[cfg(all(
-        any(
-            not(feature = "transport-tx-lend"),
-            all(feature = "alloc", feature = "tx-held-wait")
-        ),
+        feature = "alloc",
+        feature = "tx-held-wait",
         any(
             feature = "codec-push",
             feature = "codec-request",
