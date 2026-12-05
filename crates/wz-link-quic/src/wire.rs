@@ -14,9 +14,10 @@ use bytes::{Bytes, BytesMut};
 use quinn_proto::crypto::rustls::HandshakeData;
 use quinn_proto::{
     ClientConfig, ConnectError, Connection, ConnectionError, ConnectionHandle, DatagramEvent, Dir,
-    Endpoint, EndpointConfig, Event, ReadError, ServerConfig, Side, StreamId, Transmit, VarInt,
-    WriteError,
+    Endpoint, EndpointConfig, Event, ReadError, SendDatagramError, ServerConfig, Side, StreamId,
+    Transmit, VarInt, WriteError,
 };
+use wz_runtime_coop::session_drive::WaitOn;
 use wz_runtime_coop::stream_link::{StreamEnds, StreamListen, StreamSocket};
 use wz_runtime_coop::udp_link::DatagramSocket;
 use wz_session_core::link::{LostCause, STREAM_BATCH_LENGTH_BYTES};
@@ -24,7 +25,7 @@ use wz_session_core::locator::QuicAlpn;
 use wz_session_core::qos::Priority;
 use wz_session_core::transport_refusal::LinkOpenError;
 
-use crate::UNI_STREAMS;
+use crate::{MIXED_RELIABILITY_MTU, UNI_STREAMS};
 
 /// The longest datagram a socket is read into: the most a UDP datagram can carry.
 const DATAGRAM_BYTES: usize = 65_535;
@@ -66,10 +67,14 @@ enum State {
 }
 
 /// Where a read of the connection's streams stands: between frames, giving the length of a frame
-/// whose length was read off a stream, or giving its body.
+/// whose length was read off a stream, giving its body, or giving a datagram the peer sent apart
+/// (`Conn::apart_in`), its length first, `given` bytes of the two given.
 #[derive(Clone, Copy)]
 enum Cursor {
     Idle,
+    Datagram {
+        given: usize,
+    },
     Head {
         stream: StreamId,
         head: [u8; STREAM_BATCH_LENGTH_BYTES],
@@ -87,6 +92,13 @@ struct Conn {
     state: State,
     /// Whether the handshake negotiated a stream per priority.
     multistream: bool,
+    /// Whether the handshake negotiated the datagram companion.
+    mixed_rel: bool,
+    /// The datagram being read, taken from quinn's queue as the read reaches it, so what the peer
+    /// sends apart is held no longer than quinn holds it.
+    apart_in: Option<Bytes>,
+    /// When the connection last took a datagram of this end's.
+    apart_sent: Option<Instant>,
     /// The bidirectional stream: the dialer's, opened at its handshake's end; the listener's, once
     /// the dialer has written on it.
     bi: Option<StreamId>,
@@ -110,6 +122,9 @@ impl Conn {
             conn,
             state: State::Handshaking,
             multistream: false,
+            mixed_rel: false,
+            apart_in: None,
+            apart_sent: None,
             bi: None,
             uni: Vec::new(),
             peer_uni: Vec::new(),
@@ -132,10 +147,8 @@ impl Conn {
             .and_then(|data| data.downcast::<HandshakeData>().ok())
             .and_then(|data| data.protocol)
             .and_then(|token| QuicAlpn::from_token(&token));
-        self.multistream = matches!(
-            protocol,
-            Some(QuicAlpn::MultiStream | QuicAlpn::MultiStreamMixedRel)
-        );
+        self.multistream = protocol.is_some_and(QuicAlpn::is_multistream);
+        self.mixed_rel = protocol.is_some_and(QuicAlpn::is_mixed_rel);
         if self.conn.side() == Side::Client {
             self.bi = self.conn.streams().open(Dir::Bi);
         }
@@ -228,9 +241,39 @@ impl Conn {
                             given: 0,
                         };
                     }
-                    Ok(None) => break,
+                    Ok(None) => match self.next_datagram() {
+                        Some(frame) => {
+                            self.apart_in = Some(frame);
+                            self.cursor = Cursor::Datagram { given: 0 };
+                        }
+                        None => break,
+                    },
                     Err(()) => return (given, true),
                 },
+                Cursor::Datagram { given: sent } => {
+                    let Some(frame) = self.apart_in.as_ref() else {
+                        self.cursor = Cursor::Idle;
+                        continue;
+                    };
+                    // The length was checked to fit when the datagram was taken.
+                    let head = u16::try_from(frame.len()).unwrap_or(u16::MAX).to_le_bytes();
+                    let total = head.len() + frame.len();
+                    let take = (total - sent).min(buf.len() - given);
+                    for (at, byte) in (sent..sent + take).zip(&mut buf[given..given + take]) {
+                        *byte = match at.checked_sub(head.len()) {
+                            Some(body) => frame[body],
+                            None => head[at],
+                        };
+                    }
+                    given += take;
+                    let sent = sent + take;
+                    if sent == total {
+                        self.apart_in = None;
+                        self.cursor = Cursor::Idle;
+                    } else {
+                        self.cursor = Cursor::Datagram { given: sent };
+                    }
+                }
                 Cursor::Head {
                     stream,
                     head,
@@ -273,6 +316,45 @@ impl Conn {
             }
         }
         (given, false)
+    }
+
+    /// The next datagram the peer sent apart, read as a batch: one with no bytes or more than a
+    /// length can say is no batch, and is passed over.
+    fn next_datagram(&mut self) -> Option<Bytes> {
+        let mut datagrams = self.conn.datagrams();
+        loop {
+            let frame = datagrams.recv()?;
+            if !frame.is_empty() && u16::try_from(frame.len()).is_ok() {
+                return Some(frame);
+            }
+        }
+    }
+
+    /// Send `frame` on a datagram of its own: whether the connection took it. quinn queues it
+    /// without waiting and lets the oldest go when its queue is full, as upstream's companion
+    /// sends it (`drop`), which is all a best-effort batch is promised.
+    fn send_apart(&mut self, frame: &[u8], now: Instant) -> Result<bool, QuicError> {
+        if let State::Ended(error) = self.state {
+            return Err(error);
+        }
+        if !self.mixed_rel || frame.len() > MIXED_RELIABILITY_MTU {
+            return Ok(false);
+        }
+        match self
+            .conn
+            .datagrams()
+            .send(Bytes::copy_from_slice(frame), true)
+        {
+            Ok(()) => {
+                self.apart_sent = Some(now);
+                Ok(true)
+            }
+            Err(SendDatagramError::TooLarge | SendDatagramError::Blocked(_)) => Ok(false),
+            // A peer that agreed on the companion takes no datagrams: none will leave.
+            Err(SendDatagramError::UnsupportedByPeer | SendDatagramError::Disabled) => {
+                Err(QuicError::Failed)
+            }
+        }
     }
 
     /// Write what of `bytes` the stream of `lane` takes now: the stream of its priority when the
@@ -411,7 +493,7 @@ impl Wire {
                     conn.state = State::Ended(QuicError::of(&reason));
                     conn.input = true;
                 }
-                Event::Stream(_) => conn.input = true,
+                Event::Stream(_) | Event::DatagramReceived => conn.input = true,
                 _ => {}
             }
         }
@@ -434,6 +516,12 @@ impl Wire {
             .filter_map(|conn| conn.conn.poll_timeout())
             .min()
     }
+}
+
+/// The milliseconds until `due`, rounded up so a wait that long finds it come.
+fn ms_until(due: Instant) -> u64 {
+    let left = due.saturating_duration_since(Instant::now());
+    u64::try_from(left.as_micros().div_ceil(1_000)).unwrap_or(u64::MAX)
 }
 
 /// An endpoint over its socket, shared by the connections and the listener over it.
@@ -519,6 +607,12 @@ impl<U: DatagramSocket> QuicConnection<U> {
         wire.service(&self.shared.socket, Instant::now(), self.handle);
         answer
     }
+
+    /// `f` over the connection as it stands, the endpoint not driven: for what the link asks at
+    /// every send and the connection fixed at its handshake.
+    fn peek<R>(&self, f: impl FnOnce(&Conn) -> R) -> Option<R> {
+        self.shared.wire().conns.get(&self.handle).map(f)
+    }
 }
 
 impl<U: DatagramSocket> StreamSocket for QuicConnection<U> {
@@ -548,6 +642,42 @@ impl<U: DatagramSocket> StreamSocket for QuicConnection<U> {
     fn write_lane(&self, bytes: &[u8], lane: Priority) -> Result<usize, QuicError> {
         self.with(|conn| conn.write(bytes, lane))
             .unwrap_or(Err(QuicError::Closed))
+    }
+
+    fn apart_mtu(&self) -> Option<usize> {
+        self.peek(|conn| conn.mixed_rel.then_some(MIXED_RELIABILITY_MTU))
+            .flatten()
+    }
+
+    fn send_apart(&self, frame: &[u8]) -> Result<bool, QuicError> {
+        let now = Instant::now();
+        self.with(|conn| conn.send_apart(frame, now))
+            .unwrap_or(Err(QuicError::Closed))
+    }
+
+    // The host's socket, which every connection over it shares with its listener: a wait on it
+    // wakes for each.
+    fn input_wait(&self) -> Option<WaitOn> {
+        self.shared.socket.input_wait()
+    }
+
+    // What a call over another connection of the socket drove in for this one is not on the
+    // socket any more: it is due at once, as is a timer of the endpoint's that came due.
+    fn step_due_ms(&self) -> Option<u64> {
+        let mut wire = self.shared.wire();
+        if wire
+            .conns
+            .get(&self.handle)
+            .is_some_and(|conn| conn.input || matches!(conn.state, State::Ended(_)))
+        {
+            return Some(0);
+        }
+        wire.next_timer().map(ms_until)
+    }
+
+    fn ms_since_apart(&self) -> Option<u64> {
+        let sent = self.peek(|conn| conn.apart_sent).flatten()?;
+        Some(u64::try_from(sent.elapsed().as_millis()).unwrap_or(u64::MAX))
     }
 
     // Input already read off the socket into the connection's streams answers at once.
@@ -651,6 +781,26 @@ impl<U: DatagramSocket> StreamListen for QuicListener<U> {
 
     fn local(&self) -> SocketAddr {
         self.shared.socket.local()
+    }
+
+    fn input_wait(&self) -> Option<WaitOn> {
+        self.shared.socket.input_wait()
+    }
+
+    // A handshake under way sends its lost flight again when its timer comes due, which nothing on
+    // the port wakes the owner for. A handshake a call over another connection of the socket drove
+    // to its end waits to be taken, so the listener is due at once for it.
+    fn step_due_ms(&self) -> Option<u64> {
+        let mut wire = self.shared.wire();
+        let done = wire.accepted.iter().any(|handle| {
+            wire.conns
+                .get(handle)
+                .is_some_and(|conn| conn.state == State::Open)
+        });
+        if done {
+            return Some(0);
+        }
+        wire.next_timer().map(ms_until)
     }
 
     // A connection that ended before it was taken is passed over.

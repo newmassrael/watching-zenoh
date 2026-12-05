@@ -77,6 +77,8 @@ use wz_session_core::link::BoxedLinkDriver;
 
 use wz_session_core::byte_cells::CellFlag;
 use wz_session_core::byte_cells::CountCell;
+#[cfg(feature = "transport-lowlatency")]
+use wz_session_core::runtime_cell::FlagCell;
 
 /// The receive buffer of a link that takes the largest batch zenoh can negotiate: its length and
 /// the batch behind it.
@@ -135,6 +137,36 @@ pub trait StreamSocket: Sized {
     fn write_lane(&self, bytes: &[u8], lane: Priority) -> Result<usize, Self::Error> {
         let _ = lane;
         self.write(bytes)
+    }
+
+    /// The longest best-effort frame the connection carries apart from its streams, each on a
+    /// datagram of its own with no length before it ([`Self::send_apart`]), `None` for one that
+    /// carries every frame on its streams: a QUIC connection whose handshake agreed on the
+    /// datagram companion (`zenoh-mr`, `zenoh-ms-mr`) answers the size both ends batch to. The
+    /// link then sizes, writes and keeps alive its best-effort frames by it. Fixed once the
+    /// connection is made. The provided form carries none.
+    #[cfg(feature = "quic")]
+    fn apart_mtu(&self) -> Option<usize> {
+        None
+    }
+
+    /// Send `frame`, a best-effort batch whole, on a datagram of its own: `true` once the
+    /// connection took it, `false` for one it cannot carry (longer than the path takes now),
+    /// which is lost as a best-effort frame may be. A failure ends the link, as upstream ends the
+    /// pair on its companion's failed write. Asked only of a connection that carries frames apart
+    /// ([`Self::apart_mtu`]); the provided form takes none.
+    #[cfg(feature = "quic")]
+    fn send_apart(&self, frame: &[u8]) -> Result<bool, Self::Error> {
+        let _ = frame;
+        Ok(false)
+    }
+
+    /// How long ago, in milliseconds, the connection last took a frame of [`Self::send_apart`],
+    /// `None` before the first: the companion's last word, which the session keeps alive by its
+    /// own clock since the peer leases it apart. The provided form never sent one.
+    #[cfg(feature = "quic")]
+    fn ms_since_apart(&self) -> Option<u64> {
+        None
     }
 
     /// Write every byte of `bytes`, waiting for room whenever the stream takes none: for a writer
@@ -247,6 +279,16 @@ pub trait StreamSocket: Sized {
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     fn room_wait(&self) -> Option<WaitOn> {
         self.input_wait()
+    }
+
+    /// How long, in milliseconds and rounded up, until the stream is to be read whatever comes in:
+    /// a stream over a protocol with timers of its own (a QUIC connection's acknowledgement, loss
+    /// and idle timers) runs them in its calls, so an owner that waits on its input
+    /// ([`Self::input_wait`]) ends its wait by then. `None`, the provided form, for a stream that
+    /// has no timer, which input alone wakes.
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    fn step_due_ms(&self) -> Option<u64> {
+        None
     }
 }
 
@@ -402,6 +444,16 @@ pub trait StreamListen {
     fn input_wait(&self) -> Option<WaitOn> {
         None
     }
+
+    /// How long, in milliseconds and rounded up, until the listener is to be asked for a
+    /// connection whatever comes in: a listener over a protocol with timers of its own (a QUIC
+    /// endpoint, which sends a handshake's lost flight again when its timer comes due) runs them
+    /// in its calls, so an owner that waits on its input ([`Self::input_wait`]) ends its wait by
+    /// then. `None`, the provided form, for a listener that input alone wakes.
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    fn step_due_ms(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// A boxed listener is a listener, so a provider that wraps the one a [`StreamDial::listen`] hands
@@ -421,6 +473,11 @@ impl<L: StreamListen + ?Sized> StreamListen for alloc::boxed::Box<L> {
 
     fn input_wait(&self) -> Option<WaitOn> {
         (**self).input_wait()
+    }
+
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    fn step_due_ms(&self) -> Option<u64> {
+        (**self).step_due_ms()
     }
 }
 
@@ -899,6 +956,75 @@ fn seal_length(bytes: &mut [u8], start: usize) -> Option<usize> {
     Some(from)
 }
 
+/// The length the lean transport writes in front of each batch on a stream, a little-endian
+/// `u32` (`wz_session_core::stream_window::prefix_width`), as upstream's lean transport frames a
+/// streamed link (`io/zenoh-transport/src/unicast/lowlatency/link.rs` @
+/// `let mut buffer = vec![0, 0, 0, 0];`).
+#[cfg(feature = "transport-lowlatency")]
+const LEAN_LENGTH_BYTES: usize = wz_session_core::stream_window::prefix_width(true);
+
+/// The length the lean transport's head `prefix` states.
+#[cfg(feature = "transport-lowlatency")]
+fn lean_length(prefix: [u8; LEAN_LENGTH_BYTES]) -> usize {
+    usize::try_from(u32::from_le_bytes(prefix)).unwrap_or(usize::MAX)
+}
+
+/// [`front`] of a stream the lean transport frames: the batch behind a length of
+/// [`LEAN_LENGTH_BYTES`]. A length past what a buffer of `capacity` bytes holds is a unit that
+/// does not fit, as upstream refuses one past its buffer (`Batch len is invalid`), read from the
+/// head alone, before anything of the batch arrives.
+#[cfg(feature = "transport-lowlatency")]
+fn front_lean(held: &[u8], capacity: usize) -> Front {
+    let Some(&prefix) = held.first_chunk::<LEAN_LENGTH_BYTES>() else {
+        return Front::Partial {
+            need: LEAN_LENGTH_BYTES,
+        };
+    };
+    let len = lean_length(prefix);
+    let whole = len.saturating_add(LEAN_LENGTH_BYTES);
+    if whole > capacity {
+        Front::TooLong
+    } else if held.len() < whole {
+        Front::Partial { need: whole }
+    } else if len == 0 {
+        Front::Skip(whole)
+    } else {
+        Front::Batch {
+            at: LEAN_LENGTH_BYTES,
+            len,
+            used: whole,
+        }
+    }
+}
+
+/// [`StreamFraming::rest`] of a stream the lean transport frames.
+#[cfg(all(feature = "transport-lowlatency", feature = "session-unicast-accept"))]
+fn rest_lean(part: &[u8]) -> Option<usize> {
+    let whole = part
+        .first_chunk::<LEAN_LENGTH_BYTES>()
+        .map_or(LEAN_LENGTH_BYTES, |prefix| {
+            lean_length(*prefix).saturating_add(LEAN_LENGTH_BYTES)
+        });
+    whole.checked_sub(part.len()).filter(|&rest| rest > 0)
+}
+
+/// [`seal_length`] at the lean transport's length: where the bytes to write start, `None` when the
+/// room in front of the batch is shorter than the length, which a slot lent before the link framed
+/// as the lean transport does leaves, or the batch is longer than a stream's batch is.
+#[cfg(feature = "transport-lowlatency")]
+fn seal_lean(bytes: &mut [u8], start: usize) -> Option<usize> {
+    let len = bytes.len().checked_sub(start)?;
+    if len > wz_session_core::stream_window::MAX_FRAME_PAYLOAD {
+        return None;
+    }
+    let length = u32::try_from(len).ok()?;
+    let from = start.checked_sub(LEAN_LENGTH_BYTES)?;
+    bytes
+        .get_mut(from..start)?
+        .copy_from_slice(&length.to_le_bytes());
+    Some(from)
+}
+
 /// The most frames a stream link owes its stream at once: one for each slot its book can lend.
 const OWED: usize = crate::link_region::LENT_SLOTS;
 
@@ -1062,6 +1188,11 @@ pub struct StreamFlow<P, C: CellFlag = Cell<bool>> {
     /// Whether the link's owner waits on its stream ([`Self::wait_by_owner`]), so its loop does
     /// not.
     owner_waits: bool,
+    /// Whether the link's session established the lean transport, which frames each batch behind
+    /// a length of four bytes ([`SessionDatagramLink::lean_framing`]): set by the receive's lend,
+    /// read by it and by a send, which may be two threads (`transport-lowlatency`).
+    #[cfg(feature = "transport-lowlatency")]
+    lean: C,
 }
 
 /// The half of a [`StreamFlow`] a receive reaches: the buffer the stream is read into and what
@@ -1437,6 +1568,8 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
                 lost: _,
                 error: _,
                 owner_waits: _,
+                #[cfg(feature = "transport-lowlatency")]
+                    lean: _,
             } = driver;
         };
         let rx_len = rx_buf.capacity();
@@ -1466,6 +1599,8 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
             core::ptr::addr_of_mut!((*at).lost).write(Lost::standing());
             core::ptr::addr_of_mut!((*at).error).write(FirstError::none());
             core::ptr::addr_of_mut!((*at).owner_waits).write(false);
+            #[cfg(feature = "transport-lowlatency")]
+            core::ptr::addr_of_mut!((*at).lean).write(<C as FlagCell>::new(false));
             place.assume_init_mut()
         }
     }
@@ -1560,7 +1695,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
     fn room_end(&self, bytes: &[u8], held: usize, pooled: bool) -> usize {
         #[cfg(feature = "session-unicast-accept")]
         if pooled && held > 0 {
-            if let Some(rest) = self.framing.rest(bytes.get(..held).unwrap_or_default()) {
+            if let Some(rest) = self.rest(bytes.get(..held).unwrap_or_default()) {
                 return held.saturating_add(rest).min(bytes.len());
             }
         }
@@ -1742,11 +1877,51 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
     fn front_of(&self, bytes: &mut [u8], start: usize, held: usize, consume: bool) -> Front {
         #[cfg(test)]
         self.rx.fronts.set(self.rx.fronts.get() + 1);
-        self.framing.front(
-            bytes.get_mut(start..held).unwrap_or_default(),
-            self.rx.len,
-            consume,
-        )
+        let held = bytes.get_mut(start..held).unwrap_or_default();
+        #[cfg(feature = "transport-lowlatency")]
+        if self.is_lean() {
+            return front_lean(held, self.rx.len);
+        }
+        self.framing.front(held, self.rx.len, consume)
+    }
+
+    /// Whether the link frames its batches as the lean transport does ([`Self::lean_framing`]).
+    #[cfg(feature = "transport-lowlatency")]
+    #[inline(always)]
+    fn is_lean(&self) -> bool {
+        self.lean.load(Ordering::Acquire)
+    }
+
+    /// The room a send asks the session to leave in front of a batch: the framing's, or the lean
+    /// transport's length once the link frames as it does.
+    #[inline(always)]
+    fn headroom(&self) -> usize {
+        #[cfg(feature = "transport-lowlatency")]
+        if self.is_lean() {
+            return LEAN_LENGTH_BYTES;
+        }
+        self.framing.headroom()
+    }
+
+    /// [`StreamFraming::rest`], at the lean transport's length once the link frames as it does.
+    #[cfg(feature = "session-unicast-accept")]
+    #[inline(always)]
+    fn rest(&self, part: &[u8]) -> Option<usize> {
+        #[cfg(feature = "transport-lowlatency")]
+        if self.is_lean() {
+            return rest_lean(part);
+        }
+        self.framing.rest(part)
+    }
+
+    /// [`StreamFraming::seal`], at the lean transport's length once the link frames as it does.
+    #[inline(always)]
+    fn seal(&self, slot: &mut [u8], start: usize, end: usize) -> Option<(usize, usize)> {
+        #[cfg(feature = "transport-lowlatency")]
+        if self.is_lean() {
+            return seal_lean(slot.get_mut(..end)?, start).map(|from| (from, end));
+        }
+        self.framing.seal(slot, start, end)
     }
 
     /// Whether the link owes the stream anything (a frame or the rest of one, or a unit of the
@@ -1978,7 +2153,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
                 congested
             };
         }
-        match tx.region().acquire_for(self.framing.headroom(), priority) {
+        match tx.region().acquire_for(self.headroom(), priority) {
             Some(grant) => (RoomAnswer::at_once(LinkRoom::Free), Some(grant)),
             None => congested,
         }
@@ -2016,11 +2191,33 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     pub(crate) fn wait_for_room_lent(
         &self,
-        _class: Reliability,
+        class: Reliability,
         priority: Priority,
         wait: RoomWait,
     ) -> (RoomAnswer, Option<TxSlotGrant>) {
+        #[cfg(feature = "quic")]
+        if self.carries_apart(class) {
+            return self.room_apart(priority, wait, true);
+        }
+        #[cfg(not(feature = "quic"))]
+        let _ = class;
         self.room_for(priority, wait, true)
+    }
+
+    // A frame carried apart asks for the room of its own carriage, not the streams'.
+    #[cfg(feature = "quic")]
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    pub(crate) fn wait_for_room_for(
+        &self,
+        class: Reliability,
+        priority: Priority,
+        wait: RoomWait,
+    ) -> RoomAnswer {
+        if self.carries_apart(class) {
+            self.room_apart(priority, wait, false).0
+        } else {
+            self.room_for(priority, wait, false).0
+        }
     }
 
     // The session encodes a batch straight into the driver's own storage behind the room its
@@ -2035,7 +2232,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     pub(crate) fn tx_slot_acquire(&self, _want: usize, priority: Priority) -> Option<TxSlotGrant> {
         let tx = self.tx.hold();
-        let headroom = self.framing.headroom();
+        let headroom = self.headroom();
         if let Some(grant) = tx.region().acquire_for(headroom, priority) {
             return Some(grant);
         }
@@ -2056,15 +2253,22 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         slot: TxSlot,
         start: usize,
         len: usize,
-        _reliability: Reliability,
+        reliability: Reliability,
         priority: Priority,
     ) -> LinkSendOutcome {
+        #[cfg(feature = "quic")]
+        if self.carries_apart(reliability) {
+            return self.send_apart(slot, start, len);
+        }
+        #[cfg(not(feature = "quic"))]
+        let _ = reliability;
         // The framing seals the batch in the slot: its head written into the headroom and, for a
         // framing that masks, the batch masked where it lies.
         let tx = self.tx.hold();
-        match tx.region().seal(slot, start, len, |bytes, at, end| {
-            self.framing.seal(bytes, at, end)
-        }) {
+        match tx
+            .region()
+            .seal(slot, start, len, |bytes, at, end| self.seal(bytes, at, end))
+        {
             Some((from, end)) => self.send(&tx, slot, from, end, priority),
             None => {
                 tx.region().release(slot);
@@ -2144,6 +2348,103 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
     // its length, and the buffer holds both.
     pub(crate) fn link_rx_capacity(&self) -> usize {
         self.framing.rx_capacity(self.rx.len).min(DEFAULT_LINK_MTU)
+    }
+}
+
+// The frames of a class the connection carries apart (`StreamSocket::apart_mtu`): the session's
+// best-effort frames on a QUIC connection that agreed on the datagram companion, as upstream pairs
+// its QUIC link with a datagram link over the same connection
+// (`io/zenoh-links/zenoh-link-quic/src/unicast.rs` @ `Ok(LinkUnicast(NewLink::MixedReliability {`).
+// Each leaves whole, at once and with no length before it, ahead of whatever the streams owe.
+#[cfg(feature = "quic")]
+impl<P, C: CellFlag> StreamFlow<P, C> {
+    /// The longest frame of `class` the connection carries apart, `None` for a class its
+    /// streams carry.
+    fn apart_mtu(&self, class: Reliability) -> Option<usize> {
+        match class {
+            Reliability::BestEffort => self.socket.apart_mtu(),
+            Reliability::Reliable => None,
+        }
+    }
+
+    pub(crate) fn carries_apart(&self, class: Reliability) -> bool {
+        self.apart_mtu(class).is_some()
+    }
+
+    // A frame carried apart has no length, so the slot's room for one is its own bound too.
+    pub(crate) fn link_mtu_for(&self, class: Reliability) -> usize {
+        match self.apart_mtu(class) {
+            Some(mtu) => mtu.min(self.link_mtu().saturating_sub(self.framing.headroom())),
+            None => self.link_mtu(),
+        }
+    }
+
+    pub(crate) fn batch_length_prefixed_for(&self, class: Reliability) -> bool {
+        !self.carries_apart(class) && self.batch_length_prefixed()
+    }
+
+    // The streams' writes are the session's hand-overs (`StreamSocket::WRITES_NOW`); only the
+    // carriage apart has a last word of its own to report.
+    pub(crate) fn ms_since_wire_write_for(&self, class: Reliability) -> Option<u64> {
+        if self.carries_apart(class) {
+            self.socket.ms_since_apart()
+        } else {
+            None
+        }
+    }
+
+    /// The room of a frame carried apart: a slot to encode it in, whatever the streams owe, since
+    /// the connection takes the frame whole and at once. A link that has ended answers room, so
+    /// the send that follows reports the end; with `lend` the slot is taken as it is found.
+    fn room_apart(
+        &self,
+        priority: Priority,
+        wait: RoomWait,
+        lend: bool,
+    ) -> (RoomAnswer, Option<TxSlotGrant>) {
+        let congested = (RoomAnswer::at_once(LinkRoom::Congested), None);
+        let tx = if wait.is_droppable() {
+            self.tx.try_hold()
+        } else {
+            Some(self.tx.hold())
+        };
+        let Some(tx) = tx else {
+            return congested;
+        };
+        if self.lost.get().is_some() {
+            return (RoomAnswer::at_once(LinkRoom::Free), None);
+        }
+        if !lend {
+            return if tx.region().claimable_for(priority) {
+                (RoomAnswer::at_once(LinkRoom::Free), None)
+            } else {
+                congested
+            };
+        }
+        match tx.region().acquire_for(self.framing.headroom(), priority) {
+            Some(grant) => (RoomAnswer::at_once(LinkRoom::Free), Some(grant)),
+            None => congested,
+        }
+    }
+
+    /// Send the frame `start .. start + len` of `slot` apart, its slot back at once.
+    fn send_apart(&self, slot: TxSlot, start: usize, len: usize) -> LinkSendOutcome {
+        let tx = self.tx.hold();
+        if self.lost.get().is_some() {
+            tx.region().release(slot);
+            return LinkSendOutcome::Dropped(LinkDropCause::WriterGone);
+        }
+        let Some(frame) = tx.region().take(slot, start, len) else {
+            return LinkSendOutcome::Dropped(LinkDropCause::Oversize);
+        };
+        match self.socket.send_apart(frame) {
+            Ok(true) => LinkSendOutcome::Sent,
+            Ok(false) => LinkSendOutcome::Dropped(LinkDropCause::Oversize),
+            Err(error) => {
+                self.fail(&tx, error);
+                LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
+            }
+        }
     }
 }
 
@@ -2239,6 +2540,17 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         self.rx.keeping.set(true);
     }
 
+    // Only zenoh's own framing carries the lean transport's length: a framing that frames its
+    // messages itself (a WebSocket's, a serial line's) carries a lean unit as any batch, as
+    // upstream's lean transport writes a length on a streamed link alone
+    // (`io/zenoh-transport/src/unicast/lowlatency/link.rs` @ `if is_streamed {`).
+    #[cfg(feature = "transport-lowlatency")]
+    pub(crate) fn lean_framing(&self) {
+        if self.framing.length_prefixed() {
+            self.lean.store(true, Ordering::Release);
+        }
+    }
+
     // The receive buffer is written by a receive alone (`receive`: its read of the stream and the
     // move to the front before it), never by a service, which waits and writes what is owed, so
     // what a receive lent lies there until the link is next asked to receive.
@@ -2253,6 +2565,11 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         } else {
             None
         }
+    }
+
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    pub(crate) fn step_due_ms(&self) -> Option<u64> {
+        self.socket.step_due_ms()
     }
 
     // Whoever waits for input, room is the socket's alone: the driver queues nothing of its own
@@ -2812,6 +3129,111 @@ mod tests {
         let mut got = None;
         link.recv_with(&mut |bytes| got = Some(bytes.to_vec()));
         got
+    }
+
+    /// A batch as the lean transport frames it on a stream: its length in four bytes,
+    /// little-endian, then its bytes.
+    #[cfg(feature = "transport-lowlatency")]
+    fn lean_batch(bytes: &[u8]) -> Vec<u8> {
+        let mut out = (bytes.len() as u32).to_le_bytes().to_vec();
+        out.extend_from_slice(bytes);
+        out
+    }
+
+    /// Once its session established the lean transport, a link frames each batch it sends behind
+    /// a length of four bytes, and lends its slots with room for that length; a slot lent before,
+    /// with room for two, is refused at its send rather than written with a length the peer would
+    /// misread. The CONTROL is the same send before the link is lean. Turned red by a link that
+    /// keeps the two-byte length once lean.
+    #[cfg(feature = "transport-lowlatency")]
+    #[test]
+    fn a_lean_link_frames_what_it_sends_behind_a_length_of_four_bytes() {
+        let link = link();
+        assert_eq!(
+            link.send_blocking(b"abc", Reliability::Reliable),
+            LinkSendOutcome::Sent
+        );
+        let early = link.tx_slot_acquire(10, Priority::Data).expect("a slot");
+        assert_eq!(early.headroom, STREAM_BATCH_LENGTH_BYTES, "CONTROL");
+        link.lean_framing();
+        assert_eq!(
+            link.send_blocking(b"abc", Reliability::Reliable),
+            LinkSendOutcome::Sent
+        );
+        assert_eq!(
+            link.pipe().writes.borrow().as_slice(),
+            &[batch(b"abc"), lean_batch(b"abc")]
+        );
+        assert_eq!(
+            link.tx_slot_send(early.slot, 2, 3, Reliability::Reliable, Priority::Data),
+            LinkSendOutcome::Dropped(LinkDropCause::Oversize),
+            "a slot with room for the short length"
+        );
+        let grant = link.tx_slot_acquire(10, Priority::Data).expect("a slot");
+        assert_eq!(grant.headroom, LEAN_LENGTH_BYTES);
+        link.tx_slot_abort(grant.slot);
+        assert_eq!(link.pipe().writes.borrow().len(), 2, "nothing more written");
+    }
+
+    /// A lean link reads each batch behind a length of four bytes. The CONTROL is a link not lean,
+    /// which reads the same batch behind two. Turned red by a receive that reads the short length
+    /// once the link is lean.
+    #[cfg(feature = "transport-lowlatency")]
+    #[test]
+    fn a_lean_link_reads_each_batch_behind_a_length_of_four_bytes() {
+        let control = link();
+        queue(&control, &batch(b"xyz"));
+        assert_eq!(received(&control).as_deref(), Some(&b"xyz"[..]), "CONTROL");
+        let link = link();
+        link.lean_framing();
+        queue(&link, &lean_batch(b"xyz"));
+        queue(&link, &lean_batch(b"0123456789"));
+        assert_eq!(received(&link).as_deref(), Some(&b"xyz"[..]));
+        assert_eq!(received(&link).as_deref(), Some(&b"0123456789"[..]));
+        assert_eq!(received(&link), None);
+    }
+
+    /// The unit that made the link lean and the one its peer wrote behind it, read in one read:
+    /// the first is read behind the short length and the second behind the long one, the link told
+    /// from inside the lend of the first, as a session that establishes the lean transport tells
+    /// it. Turned red by a receive that reads the front of the next unit before the lend returns.
+    #[cfg(feature = "transport-lowlatency")]
+    #[test]
+    fn the_unit_behind_the_one_that_made_the_link_lean_is_read_behind_the_long_length() {
+        let link = link();
+        let mut both = batch(b"ack");
+        both.extend_from_slice(&lean_batch(b"data"));
+        queue(&link, &both);
+        let mut first = None;
+        assert!(link.recv_with(&mut |bytes| {
+            first = Some(bytes.to_vec());
+            link.lean_framing();
+        }));
+        assert_eq!(first.as_deref(), Some(&b"ack"[..]));
+        assert_eq!(received(&link).as_deref(), Some(&b"data"[..]));
+        assert_eq!(received(&link), None);
+    }
+
+    /// A long length past what the receive buffer holds is a unit the link cannot read: the link
+    /// ends, as upstream's lean read refuses a length past its buffer, read from the length alone.
+    /// Turned red by a lean front that waits for the rest of such a unit.
+    #[cfg(feature = "transport-lowlatency")]
+    #[test]
+    fn a_lean_length_past_the_buffer_ends_the_link() {
+        let link = link();
+        link.lean_framing();
+        queue(&link, &[30, 0, 0, 0, b'a']);
+        assert_eq!(
+            received(&link),
+            None,
+            "CONTROL: the part of a unit that fits"
+        );
+        assert_eq!(link.lost(), None, "CONTROL: the link stands");
+        let link = self::link();
+        link.lean_framing();
+        queue(&link, &[0, 1, 0, 0, b'a']);
+        assert_eq!(received(&link), None);
+        assert_eq!(link.lost(), Some(LostCause::PeerClosed));
     }
 
     /// A link that reads into a pool of receive buffers its session's links share.

@@ -32,7 +32,7 @@ use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::session_zid::SessionZid;
 #[cfg(feature = "shared-key-ids")]
 use wz_session_core::shared_key_ids::LinkKeyForms;
-#[cfg(feature = "transport-qos")]
+#[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
 use wz_session_core::transport_mode::SessionOffer;
 
 #[cfg(feature = "group")]
@@ -339,8 +339,9 @@ pub struct TransportState<T: TransportFaces> {
     #[cfg(feature = "link-settings")]
     pub link_settings: LinkStatements,
     /// The capabilities every link the session dials or takes offers in its handshake, staged on
-    /// the link's actions before it sends or reads anything (`transport-qos`).
-    #[cfg(feature = "transport-qos")]
+    /// the link's actions before it sends or reads anything (`transport-qos`,
+    /// `transport-lowlatency`).
+    #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
     pub offer: SessionOffer,
     /// The one reassembly Router of the session, which its links share: its chains are keyed by
     /// their peers where its links are several peers' (`TransportFaces::Peers`), and staged in
@@ -1048,7 +1049,7 @@ impl<T: TransportFaces> TransportState<T> {
         }
         // What the link offers, on its fresh actions before its handshake sends or reads anything:
         // the peer's offer is merged in as its Init is read.
-        #[cfg(feature = "transport-qos")]
+        #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
         {
             let staged = actions.apply_offer(&self.offer);
             debug_assert!(

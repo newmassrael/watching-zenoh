@@ -372,6 +372,15 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # Both sites are compound, so it was DEFERRED below as
             # `compound-cfg` beside `transport-tx-lend`, not probed; a method
             # under the bare feature since makes it `impl-method` (its own row).
+            # `ext-listeners-reentrant` gates the private call count and leaving mark of an
+            # extension's listener rows, and the `wait` parameter of `ExtListeners::retract` and
+            # `retract_owner`, which exist in every build; in public it appears only as `cfg!` in
+            # the constant `ext_listeners::BUILT_REENTRANT`, which exists in every build too.
+            "ext-listeners-reentrant",
+            # `link-peer` gates the `link_peer` field of the sample, query and reply records
+            # (`SampleRef`, `QueryRef`, `ReplyRef`) and of a held reply's row: struct fields and
+            # their initialisers, never an item with a path of its own.
+            "link-peer",
         )
     } | {
         # Decision D2 of docs/session-lifecycle-intent.md. A marker the secure-channel
@@ -1018,6 +1027,15 @@ DEFERRED: dict[str, dict[str, str]] = {
             "@defer cfg-not-twin -- every public path it gates under a simple cfg has a "
             "`cfg(not(...))` twin, so the feature swaps a storage form rather than removing a "
             "path, and the module that does disappear (`session_slot`) is behind an `all(..)`"
+        ),
+        # `retry-schedule` grows a link's retry waits by a rule its owner states. Its public
+        # type `link_life::PaceRule` and that type's `PICO` are declared twice, the rule's
+        # fields under the feature and an empty rule under `not`, and what has no twin is the
+        # METHOD `PaceRule::of`, so no path disappears for an import to probe.
+        "retry-schedule": (
+            "@defer cfg-not-twin -- its public type `PaceRule` and its `PICO` have a "
+            "`cfg(not(...))` twin, so the feature swaps the rule's shape rather than removing a "
+            "path, and the one item with no twin (`PaceRule::of`) is a METHOD"
         ),
     },
     # Moved here from the core's list with `StorageState::collect_garbage`, the method
