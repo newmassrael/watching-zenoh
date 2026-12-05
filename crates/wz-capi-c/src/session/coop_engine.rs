@@ -3456,9 +3456,14 @@ mod tests {
             assert!(send_until_heard(&heard.heard, || put(16)), "a small put");
             assert_eq!(heard.heard.bytes.load(SeqCst), 16);
             assert!(!heard.in_shm.load(SeqCst), "CONTROL: under the threshold");
-            heard.heard.samples.store(0, SeqCst);
-            assert!(send_until_heard(&heard.heard, || put(LARGE)), "a large put");
-            assert_eq!(heard.heard.bytes.load(SeqCst), LARGE);
+            // A small put sent before the subscriber was heard may still be on its way: the large
+            // one is the sample of its length, and nothing sent before it follows it on the link.
+            let stall = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while heard.heard.bytes.load(SeqCst) != LARGE {
+                assert!(std::time::Instant::now() < stall, "a large put");
+                assert_eq!(put(LARGE), Z_OK);
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
             assert!(heard.in_shm.load(SeqCst), "past the threshold");
 
             assert_eq!(
