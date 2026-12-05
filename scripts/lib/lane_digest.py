@@ -4652,7 +4652,7 @@ def selftest() -> int:
 
         def guarded(*programs: str) -> int:
             with contextlib.redirect_stderr(io.StringIO()):
-                return _guard_programs(fx4.root, ctx4, programs=programs, source="crates/core/src/inner.rs", unkeyed=(),
+                return _guard_programs(fx4.root, ctx4, programs=programs, source="crates/core/src/inner.rs", keyed=(), unkeyed=(),
                                        env_reader=reader)
 
         # Red if the guard passes a program a source line moves (one that names the directory the
@@ -4664,13 +4664,23 @@ def selftest() -> int:
 
         def unguarded(*commands: str) -> int:
             with contextlib.redirect_stderr(io.StringIO()):
-                return _guard_programs(fx4.root, ctx4, programs=(), source="crates/core/src/inner.rs", unkeyed=commands,
+                return _guard_programs(fx4.root, ctx4, programs=(), source="crates/core/src/inner.rs", keyed=(), unkeyed=commands,
                                        env_reader=reader)
 
         # Red if the guard passes a run it holds keyless that has a key, or that has none for
         # another reason than the environment it reads, or fails one that reads the environment.
         expect("the program guard holds a run that reads the environment keyless",
                [unguarded("scripts/lib/e.py"), unguarded("scripts/lib/q.py"), unguarded("scripts/lib/build.py")]
+               == [0, 1, 1])
+
+        def keyed_only(*commands: str) -> int:
+            with contextlib.redirect_stderr(io.StringIO()):
+                return _guard_programs(fx4.root, ctx4, programs=(), source="crates/core/src/inner.rs", keyed=commands,
+                                       unkeyed=(), env_reader=reader)
+
+        # Red if the guard finds a keyed run that reads a source, or passes one with no key.
+        expect("the program guard holds a run keyed whatever it reads",
+               [keyed_only("scripts/lib/d.py"), keyed_only("scripts/lib/e.py"), keyed_only("scripts/lib/build.py")]
                == [0, 1, 1])
 
         def pd(rev: str, path: str = "scripts/lib/q.py", argv: list[str] = run, **kw) -> str | None:
@@ -4801,8 +4811,10 @@ _GUARD_UNMOVED = "C0:python_floor_lint"
 #: The programs a plan runs for a value a lane captures whose output `--check` holds kept across a
 #: change to a crate's source (`_guard_programs`), each a path and the words it is given: each
 #: reads the tree's declarations, or asks cargo about the graph, alone.
-_GUARD_PROGRAMS = ("scripts/lib/nostd_workspace_members.py", "scripts/lib/wz_package.py --required-platforms",
-                   "scripts/lib/wz_package.py --lane-plan linux-x86_64-glibc")
+_GUARD_PROGRAMS = ("scripts/lib/nostd_workspace_members.py",)
+#: The runs `--check` holds keyed, each reading what it reads of the tree (the platform
+#: declaration, which reads crate sources): a plan reads each back while that stands.
+_GUARD_KEYED = ("scripts/lib/wz_package.py --required-platforms", "scripts/lib/wz_package.py --lane-plan linux-x86_64-glibc")
 #: The runs `--check` holds keyless: what each prints is the machine's (its environment), which no
 #: key of the tree holds.
 _GUARD_UNKEYED = ("scripts/lib/wz_package.py --ready",)
@@ -4810,12 +4822,13 @@ _GUARD_SOURCE = "crates/wz-session-core/src/lib.rs"
 
 
 def _guard_programs(root: Path, ctx: Ctx, *, programs: tuple[str, ...] = _GUARD_PROGRAMS,
-                    source: str = _GUARD_SOURCE, unkeyed: tuple[str, ...] = _GUARD_UNKEYED,
-                    env_reader: EnvReader | None = None) -> int:
+                    source: str = _GUARD_SOURCE, keyed: tuple[str, ...] = _GUARD_KEYED,
+                    unkeyed: tuple[str, ...] = _GUARD_UNKEYED, env_reader: EnvReader | None = None) -> int:
     """Keys a run of each of `programs` (a path and the words it is given) at ctx's commit and at
-    that commit with a line added to `source`, and each of `unkeyed` at ctx's commit; the number
-    of findings: a program of `programs` with no key or one the line moves, one of `unkeyed` with
-    a key or with none for another reason than what it reads of the environment."""
+    that commit with a line added to `source`, and each of `keyed` and `unkeyed` at ctx's
+    commit; the number of findings: a program of `programs` with no key or one the line moves,
+    one of `keyed` with no key, one of `unkeyed` with a key or with none for another reason than
+    what it reads of the environment."""
     try:
         changed = _paths_changed(root, ctx.tree.commit, [source])
     except (DigestError, GitError) as err:
@@ -4841,7 +4854,7 @@ def _guard_programs(root: Path, ctx: Ctx, *, programs: tuple[str, ...] = _GUARD_
                   f"reads the graph alone: a plan runs it again for every change (files that differ: "
                   f"{', '.join(json.loads(x)[0] for x in moved[:6]) or 'none'})", file=sys.stderr)
             findings += 1
-    for command in unkeyed:
+    for command in (*keyed, *unkeyed):
         path, *words = command.split()
         argv = ["python3", path, *words]
         try:
@@ -4850,11 +4863,17 @@ def _guard_programs(root: Path, ctx: Ctx, *, programs: tuple[str, ...] = _GUARD_
             rec, why = None, str(err)
         else:
             why = UNKEYED.get((path, tuple(argv), ""), "")
+        if command in keyed:
+            if rec is None:
+                print(f"lane_digest: FAIL -- {command} has no key ({why or 'none said'}): a plan runs it every time",
+                      file=sys.stderr)
+                findings += 1
+            continue
         if rec is not None:
             print(f"lane_digest: FAIL -- {command} has a key, and what it prints is this machine's: a plan "
                   f"would read back another machine's answer", file=sys.stderr)
             findings += 1
-        elif "of the environment" not in why:
+        elif "environment" not in why:
             print(f"lane_digest: FAIL -- {command} has no key for another reason than the machine it reads "
                   f"({why or 'none said'})", file=sys.stderr)
             findings += 1
