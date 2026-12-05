@@ -1473,7 +1473,9 @@ pub(super) struct GroupFace<
 }
 
 #[cfg(feature = "connectivity")]
-impl<L: super::CoopLinks + 'static, C: ClockSource + 'static> super::Core<L, C> {
+impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
+    super::Core<L, C, Abi>
+{
     /// `peer`, a member of the group in row `row` of the config's groups as the group's face holds
     /// it among its peers, as its row: the member's transport and its one link, labelled by the
     /// config's group read by its row. The group's endpoint is named by that row, its locator this
@@ -1504,7 +1506,9 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static> super::Core<L, C> 
     }
 }
 
-impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static> super::Core<L, C> {
+impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    super::Core<L, C, Abi>
+{
     /// Join the group the config states in row `row` as the face `face` names, whose tables the
     /// registry holds at its place, where the read steps the group's session itself, each part
     /// written where it lies by this one body: the stack joins the group; its transport, the
@@ -1523,8 +1527,8 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static> super::Cor
         &mut self,
         face: HeldFace,
         row: usize,
-        column: &mut GroupColumn<'_, super::SinkOf<L>, C, super::GroupOf<L>>,
-    ) -> Result<GroupFace<super::SinkOf<L>, C, super::GroupOf<L>>, super::OpenError> {
+        column: &mut GroupColumn<'_, super::SinkOf<L>, C, super::GroupOf<L>, Abi>,
+    ) -> Result<GroupFace<super::SinkOf<L>, C, super::GroupOf<L>, Abi>, super::OpenError> {
         use super::{EndpointAt, EndpointRefusal, OpenError};
         type Stage<L, C> = GroupCore<super::SinkOf<L>, C, super::GroupOf<L>>;
         #[cfg(all(
@@ -1676,13 +1680,17 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static> super::Cor
                 generation,
                 #[cfg(all(test, feature = "std", feature = "queryable"))]
                 after_pushes: false,
+                abi: core::marker::PhantomData,
             },
         };
         let send = GroupTx {
             stage: tx,
             declarations,
             link: Some(link),
-            slot,
+            // SAFETY: the share lies in the group's row of the session's table of groups, which
+            // stands where the open made it until the session's state goes, after every send part
+            // (`SlotRef`), and is reached through shared references alone.
+            owed: unsafe { InRow::at(core::ptr::NonNull::from(slot.replies())) },
         };
         if *column.written {
             // SAFETY: the column's handles are written while its flag holds (`GroupColumn::over`).
@@ -1739,7 +1747,13 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static> super::Cor
     }
 }
 
-impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> GroupFace<K, C, G> {
+impl<
+        K: ?Sized + DynSink,
+        C: ClockSource + 'static,
+        G: SplitGroup + 'static,
+        Abi: EngineCallbacks,
+    > GroupFace<K, C, G, Abi>
+{
     /// Whether this join waits with `pace`, the session's one pace: read where the engine's reader
     /// of it is compiled (`CoopEngine::groups_wait_with_the_sessions_pace`).
     #[cfg(all(test, feature = "std", feature = "app-transport", feature = "threads"))]
@@ -2308,9 +2322,9 @@ pub(super) struct GroupTx<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> {
     /// steps each group's session itself: let go of under that place as the session's end is read
     /// (`Self::close_link`). `None` for a join whose link went before it was seated.
     link: Option<FaceLink<G>>,
-    /// The group's row of the session's table of groups, where a JOIN the socket had no room for
-    /// is owed (`Self::join_or_owe`).
-    slot: SlotRef<K, C, G>,
+    /// The share of the replies of the group's row of the session's table of groups, where a JOIN
+    /// the socket had no room for is owed (`Self::join_or_owe`).
+    owed: InRow<ReplySlots>,
 }
 
 impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> GroupTx<K, C, G> {
@@ -2373,7 +2387,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         if self.stage.join_at_once() {
             return true;
         }
-        self.slot.replies().owe_join();
+        self.owed.owe_join();
         false
     }
 
@@ -2474,8 +2488,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
 /// What the read of a group shares with the group's face: the group's row, whose cells hold the
 /// mark of input the socket may still hold, the members, the JOIN ask and the stop, which its
 /// answers to its members' asks are sent through too, and how the group answers one.
-struct GroupReads<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> {
-    replies: RowReplies<K, C, G>,
+struct GroupReads<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup, Abi: EngineCallbacks> {
+    replies: RowReplies<K, C, G, Abi>,
     answering: Answering,
 }
 
@@ -2534,7 +2548,12 @@ impl<'a, K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup, Abi: Engi
 /// group (`GroupPump::seat`), the join's session lying unopened in the group's place till then: its
 /// own part and its send part, which the column hands the holder of the row's send place then, so
 /// no send reaches a group the stack has not joined. Held in the row, never by the join's face.
-struct PendingJoin<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup> {
+struct PendingJoin<
+    K: ?Sized + DynSink,
+    C: ClockSource + 'static,
+    G: SplitGroup,
+    Abi: EngineCallbacks,
+> {
     /// The join's own part where it is a join again, which takes the place of the join before's
     /// as the session is built, so a session of the join before that still runs is read with its
     /// own until then; `None` for the group's first join, whose part the slot holds from the start.
@@ -2783,7 +2802,9 @@ where
     }
 }
 
-impl<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> GroupReads<K, C, G> {
+impl<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup, Abi: EngineCallbacks>
+    GroupReads<K, C, G, Abi>
+{
     /// The cells of the group's current join, which its row holds.
     fn cells(&self) -> &RowCells {
         self.replies.slot.row().cells()
@@ -3146,7 +3167,13 @@ pub(super) struct GroupLent<
 
 /// One step of a group's session, lent apart from what its read hands the step's records out
 /// with ([`GroupPump::lend`]), so the read's sink holds those while the step runs.
-pub(super) struct GroupStep<'a, K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup> {
+pub(super) struct GroupStep<
+    'a,
+    K: ?Sized + DynSink,
+    C: ClockSource + 'static,
+    G: SplitGroup,
+    Abi: EngineCallbacks,
+> {
     clock: &'a CoopTime<C>,
     place: &'a mut GroupPlace<SessionLink<G>>,
     reads: &'a GroupReads<K, C, G, Abi>,
@@ -3225,9 +3252,9 @@ pub(super) struct GroupPump<
     Abi: EngineCallbacks,
 > {
     /// What the row holds for the group's life, whatever join it is at.
-    row: GroupRowPart<K, C, G>,
+    row: GroupRowPart<K, C, G, Abi>,
     /// What the join the row is at gave it (`Core::join_group`).
-    join: GroupJoinPart<K, C, G>,
+    join: GroupJoinPart<K, C, G, Abi>,
     /// The join the row is at, until the stack said whether it joined the group: its session is
     /// built, and its send part handed out, then (`Self::seat`).
     pending: Option<PendingJoin<K, C, G, Abi>>,
@@ -3367,7 +3394,7 @@ impl<
     /// Take the group's next join, `pending`, into the slot, its session written unopened in the
     /// place the last one lay in and let go of: its session opened there, and its own part taken
     /// in, once the stack said whether it joined (`Self::seat`).
-    fn rejoin(&mut self, pending: PendingJoin<K, C, G>) {
+    fn rejoin(&mut self, pending: PendingJoin<K, C, G, Abi>) {
         self.pending = Some(pending);
     }
 
