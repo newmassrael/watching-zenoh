@@ -520,8 +520,10 @@ time-base = ["wz-capi-core?/time-base", "wz-capi-coop?/time-base", "wz-node-time
 # zenoh-c built without `transport_compression` does.
 transport_compression = ["engine-tokio", "wz-capi-core/transport_compression"]
 # The user/password handshake method and the credential check of a listener that names a
-# dictionary file. Off, neither is built, as in a zenoh-c built without `auth_usrpwd`.
-auth_usrpwd = ["engine-tokio", "wz-capi-core/auth_usrpwd"]
+# dictionary file. Off, neither is built, as in a zenoh-c built without `auth_usrpwd`, and a
+# config that states one of its keys is refused by the key. Each engine runs the method on its
+# links from what the open plan read, so `auth_usrpwd` selects neither.
+auth_usrpwd = ["wz-capi-core?/auth_usrpwd", "wz-capi-coop?/auth-usrpwd"]
 # The traffic policy a node's config states (`access_control`, `low_pass_filter`, `downsampling`),
 # compiled and enforced on every face. Off, a config that states one fails the open. The runtime's
 # `access-acl` is named here as well because `wz_capi_c_config_acl_verdicts` (with `config-verdict`)

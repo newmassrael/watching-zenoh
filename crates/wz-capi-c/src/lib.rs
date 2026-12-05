@@ -112,7 +112,6 @@ tokio_only!(
     "transport_vsock",
     "zenoh-c-shared-memory",
     "transport_compression",
-    "auth_usrpwd",
     "interceptors"
 );
 
