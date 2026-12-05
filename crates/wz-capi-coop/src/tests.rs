@@ -5535,7 +5535,7 @@ mod open_turn;
 // A read task's step and its callbacks where the session's one lock keeps every value.
 #[cfg(wz_one_lock)]
 mod one_lock;
-// A link placed while the last link's parts are owed to the dial role's send place: the place is
+// A link placed while a send holds the dial role's send place: the place is
 // held by the test's thread, which only the face locks' form keeps apart from the session's lock
 // (not the one-lock form's); a lost link dialled again at once needs no departure told
 // (`connectivity`).

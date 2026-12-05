@@ -6934,17 +6934,23 @@ layer_c1b_cargo_test_alloc() {
 # only with `codec-frame` and a receive (`session-unicast`, or a group's `wz_group_frames`).
 # Without one the filter selected nothing, 0 where 6 and 10 were pinned. With it the legs
 # print 6 and 10 again: the same tests, none added or lost.
+#
+# An answer to a peer's Interest is written where the Interest is read, and what a subscription
+# table's move owes the peer where the next dispatch reads the table: no answer waits between a
+# decision and a send, so the four tests of that window have no window to measure. The module is
+# 2 tests under `declare-subscriber` and 6 with `declare-undeclare`, and the liveliness twin is
+# a token unregistered before the Interest.
 layer_c1c_cargo_test_codec_declare() {
     (cd crates && cargo test -p wz-session-core --features codec-declare --quiet) || return 1
-    _runci_guarded_test C1c 6 \
+    _runci_guarded_test C1c 2 \
         cargo test -p wz-session-core --features declare-subscriber,session-unicast \
         --lib sub_interest_reply_tests --quiet || return 1
-    _runci_guarded_test C1c 10 \
+    _runci_guarded_test C1c 6 \
         cargo test -p wz-session-core --features declare-subscriber,declare-undeclare,session-unicast \
         --lib sub_interest_reply_tests --quiet || return 1
     _runci_guarded_test C1c 1 \
         cargo test -p wz-session-core --features liveliness-token \
-        --lib a_token_unregistered_between_stage_and_drain --quiet
+        --lib a_token_unregistered_before_the_interest_is_not_announced --quiet
 }
 
 # ─── Layer C1t — SERIAL link: wz-session-core logic + wz-runtime-tokio tty ─
@@ -14848,7 +14854,10 @@ layer_c1q_multicast_glue() {
     # which landed while C1p, the step before this one, was red, so no hosted run reached this
     # guard; the build host printed `16 passed` at 5f5342ae1.
     # 16 -> 18 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
-    _runci_guarded_test C1q 18 cargo test -p wz-runtime-tokio --features transport-multicast,transport-link-udp,locator-iface --lib udp_multicast_config --quiet \
+    # 18 -> 17: `an_extra_join_makes_a_second_group_readable_on_one_socket` left this filter for
+    # the opt-in `multicast_host_roundtrip` target, whose guard counts it (2 -> 3); the command
+    # printed `17 passed`.
+    _runci_guarded_test C1q 17 cargo test -p wz-runtime-tokio --features transport-multicast,transport-link-udp,locator-iface --lib udp_multicast_config --quiet \
         || return 1
     # Debt 873 side finding -- a scouting socket goes on past a refused IPv4 membership and
     # a multicast link does not. Its own leg because the one above builds no scouting
@@ -15137,6 +15146,12 @@ layer_c1m_session_lwip() {
     # command PRINTED.
     _runci_guarded_test "C1m mcu querier" 10 \
         cargo test -p wz-session-mcu --features client-slot,query-get --lib slot_querier::tests --quiet || return 1
+    # Every leg below and in this lane that runs wz-session-lwip's lib without
+    # `session-slot` moved by -4, counted from the source and then PRINTED by each
+    # leg's lib on 196b26eac0 (filter `::`, none filtered out): the lwIP driver left
+    # with its nine tests (`driver.rs`, and under `rx-hold` its tenth), and the
+    # heap form of `datagram` brought five (its three socket tests, the heap
+    # link's and the acceptor's send before its peer; under `rx-hold` a sixth).
     # R3167 moved EVERY wz-session-lwip leg below by FIVE, and the legs that turn
     # on `codec-push` by SIX: the driver's lend tests (the datagram equals the
     # copying send's, the size written, an abandoned lend, the table of places,
@@ -15151,12 +15166,12 @@ layer_c1m_session_lwip() {
     # 11 -> 14, printed on 20ee0c0a1: three driver tests of the merged lanes (driver.rs).
     # 14 -> 16, printed on this branch: owned_links' two tests (d9cc524aa9), built wherever
     # `alloc` is and `session-slot` is not.
-    _runci_guarded_test "C1m default" 16 \
+    _runci_guarded_test "C1m default" 12 \
         cargo test -p wz-session-lwip --quiet || return 1
     # 11 -> 14, printed on 20ee0c0a1: the same three driver tests.
     # 14 -> 16, printed on this branch: owned_links' two tests (d9cc524aa9), built wherever
     # `alloc` is and `session-slot` is not.
-    _runci_guarded_test "C1m reassembly" 16 \
+    _runci_guarded_test "C1m reassembly" 12 \
         cargo test -p wz-session-lwip --features reassembly --quiet || return 1
     # R2827 — the UNICAST application layer: `app_layer::dispatch_to` wires the
     # session drive's events into the observer and drains replies through the
@@ -15174,7 +15189,7 @@ layer_c1m_session_lwip() {
     # 11 -> 14, printed on 20ee0c0a1: the same three driver tests.
     # 14 -> 16, printed on this branch: owned_links' two tests (d9cc524aa9), built wherever
     # `alloc` is and `session-slot` is not.
-    _runci_guarded_test "C1m unicast app layer" 16 \
+    _runci_guarded_test "C1m unicast app layer" 12 \
         cargo test -p wz-session-lwip \
         --features query-queryable,codec-response,codec-response-final,pubsub-put \
         --quiet || return 1
@@ -15193,7 +15208,7 @@ layer_c1m_session_lwip() {
     # 12 -> 15, printed on 20ee0c0a1: the same three driver tests.
     # 15 -> 17, printed on this branch: owned_links' two tests (d9cc524aa9), built wherever
     # `alloc` is and `session-slot` is not.
-    _runci_guarded_test "C1m adminspace-write" 17 \
+    _runci_guarded_test "C1m adminspace-write" 13 \
         cargo test -p wz-session-lwip --features adminspace-write --quiet || return 1
     # R2829 — the node ANSWERS upstream's admin GET (`admin_status`) through
     # the shared `answer_admin_query`. Alone: 2 + the lwIP GET test = 3. With
@@ -15206,7 +15221,7 @@ layer_c1m_session_lwip() {
     # 11 -> 14, printed on 20ee0c0a1: the same three driver tests.
     # 14 -> 16, printed on this branch: owned_links' two tests (d9cc524aa9), built wherever
     # `alloc` is and `session-slot` is not.
-    _runci_guarded_test "C1m adminspace-core" 16 \
+    _runci_guarded_test "C1m adminspace-core" 12 \
         cargo test -p wz-session-lwip --features adminspace-core --quiet || return 1
     # R2830 6 -> 9: the same three `connect_manager` tests.
     # R2831 9 -> 12: the same three R2831 tests.
@@ -15219,7 +15234,7 @@ layer_c1m_session_lwip() {
     # 12 -> 15, printed on 20ee0c0a1: the same three driver tests.
     # 15 -> 17, printed on this branch: owned_links' two tests (d9cc524aa9), built wherever
     # `alloc` is and `session-slot` is not.
-    _runci_guarded_test "C1m adminspace read+write" 17 \
+    _runci_guarded_test "C1m adminspace read+write" 13 \
         cargo test -p wz-session-lwip --features adminspace-core,adminspace-write --quiet || return 1
     # R2390 (transport-multicast) — each `transport-multicast` leg moved by TWO:
     # the MCU loop's link-loss arm brought a witness test and an ordering test,
@@ -15265,25 +15280,25 @@ layer_c1m_session_lwip() {
     # 24 -> 25 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
     # 25 -> 27, printed on this branch: owned_links' two tests (d9cc524aa9), built wherever
     # `alloc` is and `session-slot` is not.
-    _runci_guarded_test "C1m multicast" 27 \
+    _runci_guarded_test "C1m multicast" 23 \
         cargo test -p wz-session-lwip --features transport-multicast --quiet || return 1
     # 24 -> 27, printed on 20ee0c0a1: the same three driver tests.
     # 27 -> 28 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
     # 28 -> 31, printed on this branch: owned_links' two tests (d9cc524aa9) and session_drive's
     # Push over an owned link (60de6165d0), which `codec-push` gates.
-    _runci_guarded_test "C1m multicast+push" 31 \
+    _runci_guarded_test "C1m multicast+push" 27 \
         cargo test -p wz-session-lwip --features transport-multicast,codec-push --quiet || return 1
     # 23 -> 26, printed on 20ee0c0a1: the same three driver tests.
     # 26 -> 27 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
     # 27 -> 29, printed on this branch: owned_links' two tests (d9cc524aa9), built wherever
     # `alloc` is and `session-slot` is not.
-    _runci_guarded_test "C1m multicast+liveliness" 29 \
+    _runci_guarded_test "C1m multicast+liveliness" 25 \
         cargo test -p wz-session-lwip --features transport-multicast,liveliness-token --quiet || return 1
     # 23 -> 26, printed on 20ee0c0a1: the same three driver tests.
     # 26 -> 27 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
     # 27 -> 29, printed on this branch: owned_links' two tests (d9cc524aa9), built wherever
     # `alloc` is and `session-slot` is not.
-    _runci_guarded_test "C1m multicast+queryable" 29 \
+    _runci_guarded_test "C1m multicast+queryable" 25 \
         cargo test -p wz-session-lwip \
         --features transport-multicast,query-queryable,codec-response,codec-response-final \
         --quiet || return 1
@@ -15291,7 +15306,7 @@ layer_c1m_session_lwip() {
     # 31 -> 32 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
     # 32 -> 35, printed on this branch: owned_links' two tests (d9cc524aa9) and session_drive's
     # Push over an owned link (60de6165d0), which `codec-push` gates.
-    _runci_guarded_test "C1m multicast maximal" 35 \
+    _runci_guarded_test "C1m multicast maximal" 31 \
         cargo test -p wz-session-lwip \
         --features transport-multicast,codec-push,codec-response,codec-response-final,liveliness-token,query-queryable \
         --quiet || return 1
@@ -15299,13 +15314,13 @@ layer_c1m_session_lwip() {
     # 24 -> 25 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
     # 25 -> 27, printed on this branch: owned_links' two tests (d9cc524aa9), built wherever
     # `alloc` is and `session-slot` is not.
-    _runci_guarded_test "C1m multicast+reassembly" 27 \
+    _runci_guarded_test "C1m multicast+reassembly" 23 \
         cargo test -p wz-session-lwip --features transport-multicast,reassembly --quiet || return 1
     # 25 -> 28, printed on 20ee0c0a1: the same three driver tests.
     # 28 -> 29 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
     # 29 -> 32, printed on this branch: owned_links' two tests (d9cc524aa9) and session_drive's
     # Push over an owned link (60de6165d0), which `codec-push` gates.
-    _runci_guarded_test "C1m multicast+fragmentation" 32 \
+    _runci_guarded_test "C1m multicast+fragmentation" 28 \
         cargo test -p wz-session-lwip \
         --features transport-multicast,transport-fragmentation,codec-push --quiet || return 1
     # Open-debt item 900 — ONE program, TWO sessions: a client session to a
@@ -15321,7 +15336,7 @@ layer_c1m_session_lwip() {
     # 32 -> 33 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
     # 33 -> 36, printed on this branch: owned_links' two tests (d9cc524aa9) and session_drive's
     # Push over an owned link (60de6165d0), which `codec-push` gates.
-    _runci_guarded_test "C1m two sessions" 36 \
+    _runci_guarded_test "C1m two sessions" 32 \
         cargo test -p wz-session-lwip \
         --features transport-multicast,session-unicast-open,session-unicast-accept,codec-push \
         --quiet || return 1
@@ -15413,7 +15428,7 @@ layer_c1m_session_lwip() {
     # 12 -> 15, printed on 20ee0c0a1: the same three driver tests.
     # 15 -> 17, printed on this branch: owned_links' two tests (d9cc524aa9), built wherever
     # `alloc` is and `session-slot` is not.
-    _runci_guarded_test "C1m lib in place" 17 \
+    _runci_guarded_test "C1m lib in place" 13 \
         cargo test -p wz-session-lwip \
         --features session-unicast-open,session-unicast-accept,pubsub-put,rx-hold,reassembly-slots \
         --lib --quiet || return 1
@@ -15491,7 +15506,7 @@ layer_c1m_session_lwip() {
     # 12 -> 15, printed on 20ee0c0a1: the same three driver tests.
     # 15 -> 17, printed on this branch: owned_links' two tests (d9cc524aa9), built wherever
     # `alloc` is and `session-slot` is not.
-    _runci_guarded_test "C1m keep-alive tx pool" 17 \
+    _runci_guarded_test "C1m keep-alive tx pool" 13 \
         cargo test -p wz-session-lwip \
         --features transport-keepalive,session-unicast-open,session-unicast-accept \
         --quiet || return 1
@@ -16048,8 +16063,10 @@ layer_c1n_mcu_session_acceptor() {
     # does not cover this leg, and the honest local check is running the
     # command in the guard verbatim, which reports 5.
     # 5 -> 8 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
+    # The module is `cfg(feature = "held-sessions")` since that feature gated the held sessions
+    # (2026-12-01); without it the filter selected nothing and the guard read no summary.
     _runci_guarded_test "C1n coop cookie-nonce draw" 8 \
-        cargo test -p wz-runtime-coop --features alloc,wz-session-core/alloc,session-unicast \
+        cargo test -p wz-runtime-coop --features alloc,wz-session-core/alloc,session-unicast,held-sessions \
         --lib cookie_nonce_draw_tests:: --quiet || return 1
     # The faces of a session that listens: the ports its supervisor holds, the waits a read makes
     # on them, a face taken beside the dial role's and the node it holds. Those tests are
@@ -21474,8 +21491,8 @@ _layer_g_target() {
         fail=1
     fi
     # G.11 (Stage 4b) wz-session-lwip + facade session-lwip cross-real.
-    # The tier-clean MCU session shell — run_session sync drive loop +
-    # LwipUdpDriver (BoxedLinkDriver over LwipUdpSocket) — over the real
+    # The tier-clean MCU session shell — lwIP's UDP socket as the cooperative
+    # engine's datagram socket, its links the engine's own — over the real
     # lwIP build. Like wz-link-lwip the crate is #![cfg(lwip_real_build)]
     # (empty without WZ_LWIP_PORT), so this mirrors G.6's cross-real
     # setup: builds the crate with `reassembly` on (exercises the
@@ -22266,7 +22283,7 @@ install qemu-system-arm" || fail=1
     # mps2 machines (M3/M4/M7): the acceptor half of the unicast handshake
     # (InitSyn -> InitAck -> OpenSyn with the real round-tripped cookie ->
     # OpenAck -> Established) + a post-handshake Frame dispatch, over a live
-    # lwIP loopback, driven by the Stage 4b run_session sync loop. SYS_EXIT=0
+    # lwIP loopback, driven by the cooperative drive loop. SYS_EXIT=0
     # => the on-target handshake reached Established AND dispatched the Frame
     # (the host mirror of this exact scenario is Layer C1n). The mps2 lanes
     # (M3/M4/M7, native-atomic, MB-scale SRAM, default full-rate pool) run
@@ -22655,19 +22672,20 @@ layer_s_pico_stability() {
     # counts the allocations of the call, and then every point of it fails in a run of its own (a
     # process started from the test, `WZ_ALLOC_FAULT_JOBS` at once); and the allocations of puts
     # and gets between open sessions are counted. A heap build is held to what every build owes
-    # (no run ends but by returning or in the allocation-failure handler, no panic, nothing left
-    # behind by a call that returned) and prints its counts; a build that takes its memory at open
+    # (no run ends but by returning or in the allocation-failure handler, no panic, no block the
+    # call made live once closed after a call that returned) and prints its counts;
+    # a put is held to no allocation on either engine; a build that takes its memory at open
     # is held to a named error at every point and to traffic that allocates nothing. One test at a
     # time: each sweep runs its own processes in parallel. Count-guarded: every test is `#[ignore]`.
     wz_test_args wz-capi-pico allocation_faults
     local tokio_args
     tokio_args="$(pico_tokio_args "$features")" || return 1
     # shellcheck disable=SC2086 # the cargo arguments are words on purpose
-    _runci_guarded_test "S allocation faults, tokio engine" 8 \
+    _runci_guarded_test "S allocation faults, tokio engine" 10 \
         cargo test -p wz-capi-pico $tokio_args \
         "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1 || return 1
     wz_test_args wz-capi-pico allocation_faults
-    _runci_guarded_test "S allocation faults, cooperative engine" 8 \
+    _runci_guarded_test "S allocation faults, cooperative engine" 10 \
         cargo test -p wz-capi-pico --no-default-features \
         --features os-host,app-transport,peer,query,queryable,multi-thread \
         "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1 || return 1

@@ -34,6 +34,7 @@ use crate::e2e::{
     adopt, behind, bytes_arg, clear_refusal, locked, release, utf8_arg, write_refusal,
 };
 use crate::ffi::{guard_val, guarded};
+use crate::option_defaults::{write_defaults, Defaults};
 #[cfg(feature = "proto-text")]
 use crate::proto_file::{proto_files, zext_proto_file_t};
 use crate::result::{
@@ -327,16 +328,20 @@ fn indexed(instance: usize, last: u8) -> zext_instance_key_t {
     }
 }
 
+/// The defaults [`zext_instance_keyer_options_default`] writes.
+static KEYER_DEFAULTS: Defaults = Defaults::sized::<zext_instance_keyer_options_t>(&[]);
+
 /// Fill in the default keyer options: no last values.
 ///
 /// # Safety
 /// `this_` is null or holds `struct_size` writable bytes, which the defaults go no further than
-/// (`crate::sized_options::write_default`).
+/// (`crate::option_defaults::write_defaults`).
 #[no_mangle]
 pub unsafe extern "C" fn zext_instance_keyer_options_default(
     this_: *mut zext_instance_keyer_options_t,
 ) {
-    crate::sized_options::write_default(this_, &zext_instance_keyer_options_t::default());
+    // SAFETY: the caller's.
+    unsafe { write_defaults(this_.cast(), &KEYER_DEFAULTS) };
 }
 
 /// What the build allows one keyer.
@@ -982,6 +987,7 @@ mod tests {
     #[test]
     fn the_options_are_read_and_defaulted_no_further_than_their_size() {
         crate::sized_options::the_default_writes_no_further_than_its_size(
+            &KEYER_DEFAULTS,
             &zext_instance_keyer_options_t::default(),
             |a, b| a == b,
             // SAFETY: the check's buffers hold their `struct_size` bytes, or are null.

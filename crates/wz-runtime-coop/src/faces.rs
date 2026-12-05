@@ -50,7 +50,7 @@ use crate::session_drive::{
 #[cfg(feature = "listen")]
 use crate::session_drive::{LinkListener, Locator, PortOpen};
 use crate::stream_link::DialPeer;
-use crate::sync::{FacePlace, Lend, LockKind, PlaceHold};
+use crate::sync::{FacePlace, Lend, LockKind, NextWord, PlaceHold, PlaceNext};
 use crate::CoopLocalJoinHandle;
 use core::sync::atomic::{fence, AtomicU32, Ordering};
 #[cfg(feature = "listen")]
@@ -62,7 +62,9 @@ use wz_session_core::transport_refusal::{EndpointAt, Refusal};
 pub type FaceId = u64;
 
 /// How long a read waits, at most, before it asks a dial under way again, in milliseconds: the
-/// stack gives no wait for a connection being made, so the dial is looked at on this tick.
+/// stack gives no wait for a connection being made, so the dial is looked at on this tick. A dial
+/// answered between the session's steps is asked at each step instead
+/// ([`PendingDial::answered_between_steps`]).
 pub const DIAL_LOOK_MS: u64 = 1;
 
 /// What the driver asks of the session's half of a link.
@@ -492,7 +494,7 @@ impl<S: FaceSession, E: LinkEnd, N: CountKind> FaceWire for Wire<S, E, N> {
 /// A face's link through which the session's half of the link is lent to a send: the session
 /// itself where the face's record holds it ([`Wire`]), or a try of the place that holds it apart
 /// from the session's state ([`FaceAt`]). The send is `Send`, since the place may be one another
-/// thread lent last, and it is never waited for: what it could not send is owed ([`Self::owe`]).
+/// thread lent last, and it is never waited for.
 pub trait LendsSession: FaceWire {
     /// The session's half of the link.
     type Session;
@@ -500,9 +502,6 @@ pub trait LendsSession: FaceWire {
     /// `f` on the session when it is reached now; [`Lend::Held`], with `f` not run, while
     /// another holder has the link's place, and [`Lend::Empty`] while the place holds no session.
     fn try_session<U: Send>(&self, f: impl FnOnce(&Self::Session) -> U + Send) -> Lend<U>;
-
-    /// Owe the link's parts `debts` ([`FaceSite::owe`]): what a send found held.
-    fn owe(&self, debts: u32);
 }
 
 impl<S: FaceSession, E: LinkEnd, N: CountKind> LendsSession for Wire<S, E, N> {
@@ -511,14 +510,10 @@ impl<S: FaceSession, E: LinkEnd, N: CountKind> LendsSession for Wire<S, E, N> {
     fn try_session<U: Send>(&self, f: impl FnOnce(&S) -> U + Send) -> Lend<U> {
         Lend::Lent(f(&self.session))
     }
-
-    // The session lies in the record, under the session's lock with the caller: never held by
-    // another, so a send never owes it anything.
-    fn owe(&self, _debts: u32) {}
 }
 
 /// The parts of one face's link that the face's place holds ([`FaceSite`]), read as the link's
-/// wire while the link is up or in its handshake, and paid what handles on the link owed them.
+/// wire while the link is up or in its handshake.
 pub trait WireParts: FaceParts {
     /// The wire the parts hold.
     type Wire: FaceWire;
@@ -530,13 +525,6 @@ pub trait WireParts: FaceParts {
     /// ([`FaceAt::counted_by`]).
     #[cfg(any(feature = "resource-snapshot", feature = "link-loss-count"))]
     type Count: MessageCount;
-
-    /// Pay `owed`, debts the parts define (bits within [`PARTS_DEBTS`], never none) that were
-    /// owed to the place while it was held ([`FaceSite::owe`]), with the parts lent. Takes no
-    /// lock of the session: the place's holder may hold that lock, or wait for it while it holds
-    /// the place, so a debt that needs the session's state is marked in the parts, and the
-    /// holder that finds the mark carries it out under that lock.
-    fn pay(&mut self, owed: u32);
 }
 
 /// Parts of a face's link that a send writes through a part of their own (the actions' send path
@@ -550,34 +538,43 @@ pub trait SendParts: WireParts {
     fn tx(&mut self) -> &mut Self::Tx;
 }
 
-/// The bit of a site's debts that is its link's close: told through the wire's own close
+/// The bit of a site's next change that is its link's close: told through the wire's own close
 /// ([`FaceWire::close`]), so why the link closes is the wire's to say, and nowhere else.
-const CLOSE_OWED: u32 = 1 << 31;
+const NEXT_CLOSE: u8 = 1;
 
-/// The bits of a site's debts its parts define, and are paid ([`WireParts::pay`]).
-pub const PARTS_DEBTS: u32 = CLOSE_OWED - 1;
+/// The bit of a site's next change that lets go of the parts the place holds, as the face's link
+/// goes.
+const NEXT_EMPTY: u8 = 1 << 1;
 
-/// A face's place for the parts of its link, apart from the session's state, and what the
-/// handles on the link ([`FaceAt`]) and the session owe it: a close, and the parts' own debts,
-/// owed by whoever could not lend the place because another holder had it. Every lend of the
-/// parts goes through [`Self::lend`] or [`Self::try_lend`], which pay what is owed before they
-/// let go of the place, so a debt is paid once, by whichever holder pays it. Beside the place lie
-/// the facts of its link that are read with no lend of it ([`SiteFacts`]), cleared whenever the
-/// place is given a link or emptied of one, by whoever holds the face's read.
+/// The bits of a site's next change.
+const NEXT_CARRIED: u8 = NEXT_CLOSE | NEXT_EMPTY;
+
+/// The word a face's place locked as `K`'s are keeps its next change in ([`PlaceNext`]).
+type NextOf<K> = <<K as LockKind>::PlaceLock as PlaceNext>::Next;
+
+/// A face's place for the parts of its link, apart from the session's state, and the next change
+/// of it that a holder of a lock the place's holder may wait for (the session's) made while
+/// another held the place: the link's close, or its parts let go of. The change is written here,
+/// beside the place, and never handed to the caller to make later: whichever holder takes the
+/// place next carries it out, as it takes the place and again as it lets go, so each change is
+/// made once, by one holder, and no holder writes on a link let go of. A link's parts are put in
+/// under a hold of the place taken for that ([`Self::hold_for_placing`]), never left as a change.
+/// Beside the place lie the facts of its link that are read with no lend of it ([`SiteFacts`]),
+/// cleared whenever the place is given a link or emptied of one, by whoever holds the face's read.
 pub struct FaceSite<K: LockKind, P: WireParts> {
     place: FacePlace<K, FaceHeld<P>>,
-    /// What is owed to the parts the place holds: [`PARTS_DEBTS`] bits and [`CLOSE_OWED`].
-    owed: AtomicU32,
+    /// The place's next change: [`NEXT_CLOSE`] and [`NEXT_EMPTY`].
+    next: NextOf<K>,
     /// What the link the place holds is read to be, apart from the place.
     facts: SiteFacts,
 }
 
 impl<K: LockKind, P: WireParts> FaceSite<K, P> {
-    /// A place that holds no parts yet, owing nothing.
+    /// A place that holds no parts yet, with no change left to it.
     pub fn empty() -> Self {
         Self {
             place: FacePlace::empty(),
-            owed: AtomicU32::new(0),
+            next: NextWord::new(),
             facts: SiteFacts::new(),
         }
     }
@@ -588,93 +585,47 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     }
 
     /// Put `parts` in the place, as the face's link is made, and answer the parts it held. What
-    /// was owed to the link the place held is not the new link's, nor is what it was read to be.
+    /// was left to the link the place held is not the new link's, nor is what it was read to be.
     pub fn hold(&self, parts: FaceHeld<P>) -> Option<FaceHeld<P>> {
         self.place.with_place(|place| {
-            self.owed.store(0, Ordering::SeqCst);
+            self.next.set(0);
             self.facts.clear();
             place.replace(parts)
         })
     }
 
-    /// Put the parts `make` makes in the place, made where the place keeps them, as the face's
-    /// link is made: no value of the whole parts moves in, and the parts the place held go where
-    /// they lie rather than moving out to the caller, so a link's parts are not copied on their
-    /// way into the place. Their drop runs under the place's hold, so this is for a holder that
-    /// let go of the last link's parts first (a placement drops its last link before it places
-    /// the next): what goes here then is nothing. What was owed to the link the place held is not
-    /// the new link's, nor is what it was read to be.
-    pub fn hold_made(&self, make: impl FnOnce() -> FaceHeld<P>) {
-        self.place.with_place(|place| {
-            self.owed.store(0, Ordering::SeqCst);
-            self.facts.clear();
-            *place = Some(make());
-        });
+    /// Put the parts `make` makes in the place, as the face's link is placed, waiting for whatever
+    /// holds it now: the placing of a form whose place no other thread holds, made under the one
+    /// hold the take of the place is. The parts it held go where they lie, under the hold, and what
+    /// was left to the place goes, as does what the last link was read to be.
+    pub fn fill(&self, make: impl FnOnce() -> FaceHeld<P>) {
+        self.place.with_place(|place| self.fill_held(place, make));
+    }
+
+    /// Put the parts `make` makes in `place`, the place the caller holds ([`Self::fill`]).
+    #[inline(always)]
+    fn fill_held(&self, place: &mut Option<FaceHeld<P>>, make: impl FnOnce() -> FaceHeld<P>) {
+        self.next.set(0);
+        self.facts.clear();
+        *place = Some(make());
     }
 
     /// Take the parts out of the place, as the face goes; `None` when it held none. The facts of
-    /// the link go with it.
+    /// the link go with it, and what was left to it.
     pub fn take(&self) -> Option<FaceHeld<P>> {
         self.place.with_place(|place| {
+            self.next.set(0);
             self.facts.clear();
             place.take()
         })
     }
 
-    /// Drop the parts the place holds where they lie, as the face's link goes, waiting for whatever
-    /// holds the place now: no value of the whole parts moves out to be dropped. The drop runs as
-    /// a lend of the place ([`FacePlace::with_place_lent`]), so a part whose drop tried the place
-    /// would find it held rather than reach the parts it is a part of. The facts of the link go
-    /// with it.
-    pub fn drop_parts(&self) {
-        self.place.with_place_lent(|place| {
-            self.facts.clear();
-            *place = None;
-        });
-    }
-
-    /// [`Self::hold`] that waits for nothing: the parts the place held, or `parts` handed back
-    /// while another thread holds the place or the calling thread is inside a hold of it
-    /// ([`FacePlace::try_with_place`]). A holder of the session's lock changes a face's link
-    /// through here, since a holder of the place may wait for that lock.
-    pub fn try_hold(&self, parts: FaceHeld<P>) -> Result<Option<FaceHeld<P>>, FaceHeld<P>> {
-        let mut carried = Some(parts);
-        let held = self.place.try_with_place(|place| {
-            self.owed.store(0, Ordering::SeqCst);
-            self.facts.clear();
-            carried.take().and_then(|parts| place.replace(parts))
-        });
-        match (held, carried) {
-            // Not run: the parts are still the caller's.
-            (None, Some(parts)) => Err(parts),
-            (held, _) => Ok(held.flatten()),
-        }
-    }
-
-    /// [`Self::take`] that waits for nothing: the parts the place held, [`Lend::Empty`] when it
-    /// held none, and [`Lend::Held`] while another thread holds the place or the calling thread is
-    /// inside a hold of it ([`FacePlace::try_with_place`]).
-    pub fn try_take(&self) -> Lend<FaceHeld<P>> {
-        match self.place.try_with_place(Option::take) {
-            None => Lend::Held,
-            Some(None) => Lend::Empty,
-            Some(Some(parts)) => {
-                self.facts.clear();
-                Lend::Lent(parts)
-            }
-        }
-    }
-
-    /// Lend the parts to `f`, waiting for whatever holds the place now ([`FacePlace::lend`]),
-    /// and pay what is owed before letting go. `None`, with `f` not run, while the place holds
-    /// no parts.
+    /// Lend the parts to `f`, waiting for whatever holds the place now ([`FacePlace::with_place`]),
+    /// the change left to the place carried out as the lend takes it and as it lets go. `None`,
+    /// with `f` not run, while the place holds no parts, or the change let them go.
     pub fn lend<U>(&self, f: impl FnOnce(&mut FaceHeld<P>) -> U) -> Option<U> {
-        let answer = self.place.lend(|held| {
-            let answer = f(held);
-            self.pay(held);
-            answer
-        });
-        self.pay_after();
+        let answer = self.place.with_place(|place| self.carried_around(place, f));
+        self.after_let_go();
         answer
     }
 
@@ -690,115 +641,196 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
         }
     }
 
-    /// [`Self::lend`] that waits for nothing ([`FacePlace::try_lend`]).
+    /// [`Self::lend`] that waits for nothing ([`FacePlace::try_with_place`]).
     pub fn try_lend<U>(&self, f: impl FnOnce(&mut FaceHeld<P>) -> U) -> Lend<U> {
-        let answer = self.place.try_lend(|held| {
-            let answer = f(held);
-            self.pay(held);
-            answer
-        });
-        self.pay_after();
+        let answer = match self
+            .place
+            .try_with_place(|place| self.carried_around(place, f))
+        {
+            None => Lend::Held,
+            Some(None) => Lend::Empty,
+            Some(Some(answer)) => Lend::Lent(answer),
+        };
+        self.after_let_go();
         answer
     }
 
-    /// Owe the parts `debts`, bits within [`PARTS_DEBTS`] ([`WireParts::pay`]): paid at once
-    /// when the place is free now, else by its holder as it lets go, the calling thread's own
-    /// hold included. Debts owed again before they are paid are paid as one; debts owed to a place
-    /// that holds no parts are let go of, as there is no link to owe them to.
-    pub fn owe(&self, debts: u32) {
-        debug_assert_eq!(
-            debts & CLOSE_OWED,
-            0,
-            "a debt of the parts in the bit of the site's close"
-        );
-        self.owe_bits(debts & PARTS_DEBTS);
-    }
-
-    /// Close the link: owed, and paid at once when the place is lent now, else by its holder
-    /// as it lets go. Two closes owed before one is paid are told as one.
-    fn close_or_owe(&self) {
-        self.owe_bits(CLOSE_OWED);
-    }
-
-    /// Owe `bits` of the debt word, and pay them now when the place is free.
-    fn owe_bits(&self, bits: u32) {
-        if bits == 0 {
-            return;
-        }
-        self.owed.fetch_or(bits, Ordering::SeqCst);
-        // Paid as the try lets go, or, the place held, by the holder or by the try's look after;
-        // a place with no parts has no link to owe them to.
-        if let Lend::Empty = self.try_lend(|_| ()) {
-            self.owed.fetch_and(!bits, Ordering::SeqCst);
-        }
-    }
-
-    /// Pay what is owed through `held`, which the caller holds lent from this site: the one
-    /// place a debt is paid, so each is paid once. Every lend pays as it lets go; a holder that
-    /// acts on what its parts were paid pays first, so that it acts on the debts owed until then.
-    #[inline]
-    pub fn pay(&self, held: &mut FaceHeld<P>) {
-        let owed = self.take_owed();
-        if owed != 0 {
-            pay_held(held, owed, &self.facts);
-        }
-    }
-
-    /// What is owed, the debt word left owing nothing: a read, and only for a word that owes a
-    /// swap, or where no other thread reaches the site's values ([`FacePlace::WAITS`] false, the
-    /// kind's own contract) a write, so a lend that finds nothing owed writes nothing and takes
-    /// no read-modify-write.
-    // The read may miss a debt another thread owes as it is made: that debt came after this pay,
-    // as one owed between the pay and the let go does, and the holder's look as it lets go
-    // (`Self::pay_after`) is what pays either, its fence ordering it against the debtor's try
-    // whatever this read saw. A debt the read sees is taken by the swap whole, with any bit owed
-    // after the read.
+    /// `f` on the parts `place` holds, which the caller holds lent from this site, with the
+    /// change left to the place carried out before it, so `f` reaches no link let go of, and after
+    /// it, so a change left while `f` ran is made as the holder lets go.
     #[inline(always)]
-    fn take_owed(&self) -> u32 {
-        let owed = self.owed.load(Ordering::Relaxed);
-        if owed == 0 {
-            return 0;
-        }
-        if FacePlace::<K, FaceHeld<P>>::WAITS {
-            return self.owed.swap(0, Ordering::SeqCst);
-        }
-        self.owed.store(0, Ordering::Relaxed);
-        owed
+    fn carried_around<U>(
+        &self,
+        place: &mut Option<FaceHeld<P>>,
+        f: impl FnOnce(&mut FaceHeld<P>) -> U,
+    ) -> Option<U> {
+        self.carry_next(place);
+        let answer = place.as_mut().map(f);
+        self.carry_next(place);
+        answer
     }
 
-    /// Pay a debt that came after the holder paid and before it let go: neither the holder, which
-    /// looked before the debt, nor its debtor, whose try found the place held, would pay it.
-    #[inline]
-    fn pay_after(&self) {
-        // Orders the holder's let go before its look, and the debtor's debt before its try: one
-        // of the two sees the other's write, so a debt is never left with neither to pay it. A
-        // kind whose values no other thread reaches has its one thread's order for both, and no
-        // fence.
-        let owed = if FacePlace::<K, FaceHeld<P>>::WAITS {
-            fence(Ordering::SeqCst);
-            self.owed.load(Ordering::SeqCst)
-        } else {
-            self.owed.load(Ordering::Relaxed)
-        };
-        if owed != 0 {
-            self.pay_late();
+    /// Close the link: at once when the place is free now, else by its holder as it lets go. Two
+    /// closes left before one is made are told as one.
+    fn close_or_next(&self) {
+        self.leave(NEXT_CLOSE);
+    }
+
+    /// Let go of the parts the place holds, as the face's link goes, where the caller holds a lock
+    /// a holder of the place may wait for (the session's), so it waits for nothing: at once when
+    /// the place is free now, else by whichever holder has it, as it lets go, the calling thread's
+    /// own hold included. No holder writes on the link after: one that takes the place later lets
+    /// the parts go as it takes it. The parts are dropped where they lie, under the hold, so a part
+    /// whose drop tried the place would find it held rather than reach the parts it is part of.
+    pub fn empty_or_next(&self) {
+        self.leave(NEXT_EMPTY);
+    }
+
+    /// Leave `bits` of the next change to the place, and carry them out now where it is free.
+    fn leave(&self, bits: u8) {
+        self.next.add(bits);
+        // Made by this try where the place is free, else by its holder as it lets go: the
+        // holder's look after it let go (`Self::after_let_go`) and this try are ordered by the
+        // fence of the one and the read-modify-write of the other, so the change is never left
+        // with neither to make it. A place with no parts has no link to make it to.
+        let _ = self.place.try_with_place(|place| self.carry_next(place));
+    }
+
+    /// Whether a change is left to the place for its next holder.
+    #[cfg(test)]
+    fn holds_next(&self) -> bool {
+        self.next.get_ordered() != 0
+    }
+
+    /// The place held for a placing of a link, waiting for whatever holds it now: taken before a
+    /// lock a holder of the place may wait for (the session's), so the placing made under that
+    /// lock lets the last link's parts go and puts the next link's in with no try and no wait. The
+    /// change left to the place is carried out as it is taken.
+    pub fn hold_for_placing(&self) -> SitePlacing<'_, K, P> {
+        let mut hold = self.place.hold_place();
+        self.carry_next(&mut hold);
+        SitePlacing {
+            site: self,
+            hold: ManuallyDrop::new(hold),
         }
     }
 
-    /// The try that pays a debt found after the holder let go ([`Self::pay_after`]). Out of line
-    /// and cold: every lend of a site looks at the debt word as it lets go, and only a debt owed
-    /// in that window takes the place again, so each lend keeps inline only its look.
+    /// [`Self::hold_for_placing`] that waits for nothing: `None` while another thread holds the
+    /// place or the calling thread is inside a hold of it ([`FacePlace::try_with_place`]).
+    pub fn try_hold_for_placing(&self) -> Option<SitePlacing<'_, K, P>> {
+        let mut hold = self.place.try_hold_place()?;
+        self.carry_next(&mut hold);
+        Some(SitePlacing {
+            site: self,
+            hold: ManuallyDrop::new(hold),
+        })
+    }
+
+    /// Carry out the change left to the place, which the caller holds as `place`. Only the look
+    /// at the word is inline.
+    // The read may miss a change another thread leaves as it is made: that change came after this
+    // look, as one left between the look and the let go does, and the holder's look as it lets go
+    // (`Self::after_let_go`) is what makes either, its fence ordering it against the leaver's try
+    // whatever this read saw.
+    #[inline(always)]
+    fn carry_next(&self, place: &mut Option<FaceHeld<P>>) {
+        if self.next.get() & NEXT_CARRIED != 0 {
+            self.carry_late(place);
+        }
+    }
+
+    /// The change [`Self::carry_next`] found: the close first, through the parts' wire, then the
+    /// let go of the parts, dropped where they lie under the hold, so a part whose drop tried the
+    /// place would find it held. Out of line and cold: a change is left only where a holder of the
+    /// session's lock found the place held.
     #[cold]
     #[inline(never)]
-    fn pay_late(&self) {
-        let _ = self.place.try_lend(|held| self.pay(held));
+    fn carry_late(&self, place: &mut Option<FaceHeld<P>>) {
+        let next = self.next.take();
+        let Some(held) = place.as_mut() else {
+            return;
+        };
+        if next & NEXT_CLOSE != 0 {
+            close_held(held, &self.facts);
+        }
+        if next & NEXT_EMPTY != 0 {
+            self.facts.clear();
+            *place = None;
+        }
+    }
+
+    /// Make a change left after the holder looked and before it let go: neither the holder, which
+    /// looked before the change, nor its leaver, whose try found the place held, would make it.
+    #[inline]
+    fn after_let_go(&self) {
+        // A kind whose values no other thread reaches has no such window: the holder's own last
+        // look runs after everything its thread did under the hold, and the let go after it, so
+        // a change its thread left while it held the place was made by that look.
+        if !FacePlace::<K, FaceHeld<P>>::WAITS {
+            return;
+        }
+        // Orders the holder's let go before its look, and the leaver's change before its try: one
+        // of the two sees the other's write, so a change is never left with neither to make it.
+        fence(Ordering::SeqCst);
+        if self.next.get_ordered() & NEXT_CARRIED != 0 {
+            self.carry_after();
+        }
+    }
+
+    /// The try that makes a change found after the holder let go ([`Self::after_let_go`]). Out of
+    /// line and cold: every hold of a site looks at the word as it lets go, and only a change left
+    /// in that window takes the place again.
+    #[cold]
+    #[inline(never)]
+    fn carry_after(&self) {
+        let _ = self.place.try_with_place(|place| self.carry_next(place));
+    }
+}
+
+/// The place of a face's link held for a placing ([`FaceSite::hold_for_placing`]): the last
+/// link's parts let go of and the next link's put in under one hold, so no holder of the place
+/// reaches it between, and the change left to the place carried out as the hold lets go.
+pub struct SitePlacing<'a, K: LockKind, P: WireParts> {
+    site: &'a FaceSite<K, P>,
+    /// Let go of in the placing's drop, once the change left meanwhile is made.
+    hold: ManuallyDrop<PlaceHold<'a, K, FaceHeld<P>>>,
+}
+
+impl<K: LockKind, P: WireParts> SitePlacing<'_, K, P> {
+    /// Let go of the parts the place holds, as the last link goes: dropped where they lie, under
+    /// the hold, so a part whose drop tried the place would find it held. The facts of the link go
+    /// with it, and what was left to it.
+    pub fn empty(&mut self) {
+        self.site.next.set(0);
+        self.site.facts.clear();
+        let place: &mut Option<FaceHeld<P>> = &mut self.hold;
+        *place = None;
+    }
+
+    /// Put the parts `make` makes in the place, as the face's link is placed: the parts it held go
+    /// where they lie, and what was left to the place goes, as does what the last link was read to
+    /// be.
+    pub fn fill(&mut self, make: impl FnOnce() -> FaceHeld<P>) {
+        let place: &mut Option<FaceHeld<P>> = &mut self.hold;
+        self.site.fill_held(place, make);
+    }
+}
+
+impl<K: LockKind, P: WireParts> Drop for SitePlacing<'_, K, P> {
+    fn drop(&mut self) {
+        let place: &mut Option<FaceHeld<P>> = &mut self.hold;
+        self.site.carry_next(place);
+        // SAFETY: the hold is let go of here alone, once, and is not reached after: the placing is
+        // being dropped.
+        unsafe { ManuallyDrop::drop(&mut self.hold) };
+        self.site.after_let_go();
     }
 }
 
 impl<K: LockKind, P: SendParts> FaceSite<K, P> {
     /// A send on the link as a value ([`SiteSend`]): a hold of the parts that waits for whatever
-    /// holds the place now and pays what is owed as it drops, as a lend of them does. `None`
-    /// while the place holds no parts.
+    /// holds the place now and carries out the change left to the place as it takes it and as it
+    /// drops, as a lend of them does. `None` while the place holds no parts.
     ///
     /// # Safety
     ///
@@ -809,17 +841,23 @@ impl<K: LockKind, P: SendParts> FaceSite<K, P> {
     // publish take the place through this one body.
     #[inline(never)]
     pub unsafe fn hold_send(&self) -> Option<SiteSend<'_, K, P>> {
-        let held = ManuallyDrop::new(self.place.hold_lent()?);
+        let mut held = self.place.hold_place();
+        self.carry_next(&mut held);
+        if held.is_none() {
+            drop(held);
+            self.after_let_go();
+            return None;
+        }
         // Taken once the place is held, so the count it marks is of the writes before this one.
         let mark = self.facts.write_mark();
         Some(SiteSend {
             site: self,
-            held,
+            held: ManuallyDrop::new(held),
             mark,
         })
     }
 
-    /// [`Self::hold_send`] that waits for nothing ([`FacePlace::try_hold_lent`]): the send,
+    /// [`Self::hold_send`] that waits for nothing ([`FacePlace::try_hold_place`]): the send,
     /// [`Lend::Empty`] while the place holds no parts, and [`Lend::Held`] while another thread
     /// holds the place or the calling thread is inside a hold of it.
     ///
@@ -827,26 +865,30 @@ impl<K: LockKind, P: SendParts> FaceSite<K, P> {
     ///
     /// As [`Self::hold_send`].
     pub unsafe fn try_hold_send(&self) -> Lend<SiteSend<'_, K, P>> {
-        match self.place.try_hold_lent() {
-            Lend::Lent(held) => {
-                let mark = self.facts.write_mark();
-                Lend::Lent(SiteSend {
-                    site: self,
-                    held: ManuallyDrop::new(held),
-                    mark,
-                })
-            }
-            Lend::Empty => Lend::Empty,
-            Lend::Held => Lend::Held,
+        let Some(mut held) = self.place.try_hold_place() else {
+            return Lend::Held;
+        };
+        self.carry_next(&mut held);
+        if held.is_none() {
+            drop(held);
+            self.after_let_go();
+            return Lend::Empty;
         }
+        let mark = self.facts.write_mark();
+        Lend::Lent(SiteSend {
+            site: self,
+            held: ManuallyDrop::new(held),
+            mark,
+        })
     }
 }
 
 /// A send on a face's link held as a value ([`FaceSite::hold_send`]): the parts, held until the
-/// send drops and then paid what was owed meanwhile, as a lend of them is.
+/// send drops, and the change left to the place meanwhile carried out as it lets go, as a lend of
+/// them carries it out.
 pub struct SiteSend<'a, K: LockKind, P: SendParts> {
     site: &'a FaceSite<K, P>,
-    /// Let go of in the send's drop, once the debts owed are paid.
+    /// Let go of in the send's drop, once the change left meanwhile is made.
     held: ManuallyDrop<PlaceHold<'a, K, FaceHeld<P>>>,
     /// The count of the link's writes as the send took the place ([`FaceSite::tell_written`]).
     mark: WriteMark,
@@ -870,27 +912,29 @@ impl<K: LockKind, P: SendParts> Drop for SiteSend<'_, K, P> {
     fn drop(&mut self) {
         let place: &mut Option<FaceHeld<P>> = &mut self.held;
         if let Some(parts) = place.as_mut() {
-            self.site.pay(parts);
             self.site.tell_written(self.mark, parts);
         }
+        self.site.carry_next(place);
         // SAFETY: the hold is let go of here alone, once, and is not reached after: the send is
         // being dropped.
         unsafe { ManuallyDrop::drop(&mut self.held) };
-        self.site.pay_after();
+        self.site.after_let_go();
     }
 }
 
-/// Pay `owed`, never none, to the parts `held` holds ([`FaceSite::pay`]). Out of line and cold:
-/// a debt is owed only where a send or a close found the place held, so every lend of a site
-/// shares this one body and keeps inline only its look at the debt word.
+/// Close the link of the parts `held` holds, through their wire ([`FaceSite::carry_next`]). Out
+/// of line and cold: a close is left only where the place was found held, so every hold of a site
+/// keeps inline only its look at the word.
 #[cold]
 #[inline(never)]
-// A debt paid may write the link (a close tells its peer), so what it left owed is told to the
-// site's facts as a send's is (`FaceSite::tell_written`).
-fn pay_held<P: WireParts>(held: &mut FaceHeld<P>, owed: u32, facts: &SiteFacts) {
+// A close writes the link (it tells the peer), so what it left owed is told to the site's facts as
+// a send's is (`FaceSite::tell_written`).
+fn close_held<P: WireParts>(held: &mut FaceHeld<P>, facts: &SiteFacts) {
     let mark = facts.write_mark();
     let owes = held.lend(move |parts| {
-        pay_parts(parts, owed);
+        if let Some(wire) = parts.wire() {
+            wire.close();
+        }
         told_owes(parts)
     });
     if let Some(owes) = owes {
@@ -906,18 +950,6 @@ fn told_owes<P: WireParts>(parts: &P) -> Option<bool> {
     parts
         .wire()
         .map_or(Some(false), FaceWire::owes_write_if_free)
-}
-
-/// Pay `owed` to `parts`: their own debts, then the close, through their wire when they hold one
-/// ([`FaceWire::close`]), last, so the debts are paid to the link they were owed to.
-fn pay_parts<P: WireParts>(parts: &mut P, owed: u32) {
-    let debts = owed & PARTS_DEBTS;
-    if debts != 0 {
-        parts.pay(debts);
-    }
-    if let Some(wire) = parts.wire().filter(|_| owed & CLOSE_OWED != 0) {
-        wire.close();
-    }
 }
 
 /// What the read of a face's link tells of it ([`SiteFacts::tell`]) as it last stepped the link's
@@ -1455,10 +1487,10 @@ impl<K: LockKind, P: WireParts, E: LinkEnd> FaceSession for FaceAt<K, P, E> {
         self.site().facts().dialled()
     }
 
-    /// Told as a close ([`FaceWire::close`]): the end of an established link, owed to the
+    /// Told as a close ([`FaceWire::close`]): the end of an established link, left to the
     /// place's holder when another thread holds it.
     fn end(&self) {
-        self.site().close_or_owe();
+        self.site().close_or_next();
     }
 
     fn close_reason(&self) -> Option<CloseReason> {
@@ -1517,7 +1549,7 @@ impl<K: LockKind, P: WireParts, E: LinkEnd> FaceWire for FaceAt<K, P, E> {
     /// The establishment is read by the holder that tells the close, so a link another thread
     /// holds now is closed once it lets go, as far as it is established then.
     fn close(&self) {
-        self.site().close_or_owe();
+        self.site().close_or_next();
     }
 
     fn write_owed_now(&self) {
@@ -1558,10 +1590,6 @@ where
             (Lend::Held, _) => Lend::Held,
             _ => Lend::Empty,
         }
-    }
-
-    fn owe(&self, debts: u32) {
-        self.site().owe(debts);
     }
 }
 
@@ -3376,6 +3404,19 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         at: usize,
     ) -> Option<&'a Dial<L::Dial>> {
         faces.place(at)?.dials.as_ref()
+    }
+
+    /// Whether the dial under way of the face at `at` is answered between the session's steps
+    /// ([`PendingDial::answered_between_steps`]), so its face's life is looked at by the next
+    /// step rather than at the pace of a dial under way: `false` for a face that holds no dial
+    /// and for one past the table.
+    pub fn dial_answered_between_steps<P: FacePlaces<F, N, Dial = L::Dial>>(
+        &self,
+        faces: &P,
+        at: usize,
+    ) -> bool {
+        self.face_dial(faces, at)
+            .is_some_and(|dial| dial.pending.answered_between_steps())
     }
 
     /// Let go of the dial of the face at `at`, which is over: the endpoint it dialled, the
@@ -5519,13 +5560,28 @@ mod tests {
         type Holders = crate::sync::HeldByOneTask;
     }
 
-    /// The parts of a face's link in a face's place: its wire, while it holds one, and the sum of
-    /// the debts it was paid.
+    /// A place a flag locks keeps its next change in a plain byte, no atomic: the form of one
+    /// thread carries a change out by plain loads and stores, and keeps it all the same for a
+    /// change its thread leaves inside its own hold. Turned red by a flag's place given the
+    /// host's atomic word (`PlaceNext for Flag`), which does not build here, or by a byte that
+    /// loses what is added to it or keeps what is taken.
+    #[test]
+    fn a_flags_place_keeps_its_next_change_in_a_plain_byte() {
+        let next: crate::sync::OneHolderByte = NextOf::<crate::sync::Confined<TestOwner>>::new();
+        next.add(NEXT_EMPTY);
+        next.add(NEXT_CLOSE);
+        assert_eq!(next.get(), NEXT_CARRIED, "both changes kept");
+        assert_eq!(next.take(), NEXT_CARRIED, "taken whole");
+        assert_eq!(next.get_ordered(), 0, "nothing left after the take");
+    }
+
+    /// The parts of a face's link in a face's place: its wire, while it holds one, and the count a
+    /// test's send adds to.
     struct ApartParts(Option<ApartWire>, Ended);
 
     // SAFETY: the parts' `Rc` is reached by the thread of the test that made them alone; another
-    // thread of a test reaches the parts only to tell their wire an end or pay them a debt, which
-    // it counts in an atomic. Nothing of them is bound to a thread.
+    // thread of a test reaches the parts only to tell their wire an end or to send, which it counts
+    // in an atomic. Nothing of them is bound to a thread.
     unsafe impl FaceParts for ApartParts {}
 
     impl WireParts for ApartParts {
@@ -5537,13 +5593,9 @@ mod tests {
         fn wire(&self) -> Option<&ApartWire> {
             self.0.as_ref()
         }
-
-        fn pay(&mut self, owed: u32) {
-            self.1.fetch_add(owed, Ordering::SeqCst);
-        }
     }
 
-    /// The parts' send part: the sum their debts are paid into, which a test's send adds to too.
+    /// The parts' send part: the count a test's send adds to.
     impl SendParts for ApartParts {
         type Tx = Ended;
 
@@ -5639,11 +5691,11 @@ mod tests {
     /// Parts holding an established wire that holds input, its aborts counted in `aborted` and
     /// its ends in `ended`.
     fn held_parts(aborted: &Rc<Cell<u32>>, ended: &Ended) -> FaceHeld<ApartParts> {
-        paying_parts(aborted, ended, &Ended::default())
+        sent_parts(aborted, ended, &Ended::default())
     }
 
-    /// [`held_parts`] whose debts paid are summed in `paid`.
-    fn paying_parts(aborted: &Rc<Cell<u32>>, ended: &Ended, paid: &Ended) -> FaceHeld<ApartParts> {
+    /// [`held_parts`] whose send part is `sent`, the count a test's send adds to.
+    fn sent_parts(aborted: &Rc<Cell<u32>>, ended: &Ended, sent: &Ended) -> FaceHeld<ApartParts> {
         let parts = ApartParts(
             Some(ApartWire {
                 holds: true,
@@ -5652,161 +5704,241 @@ mod tests {
                 aborted: Rc::clone(aborted),
                 ended: alloc::sync::Arc::clone(ended),
             }),
-            alloc::sync::Arc::clone(paid),
+            alloc::sync::Arc::clone(sent),
         );
         // SAFETY: no handle on a cell of the parts lives outside them.
         unsafe { FaceHeld::gathered(parts) }
     }
 
-    /// The parts' debts are paid at once to a free place; owed while the place is held, the
-    /// calling thread's own lend included, they are paid once as it lets go, each bit once
-    /// however often it was owed, with a close owed beside them told through the wire and never
-    /// handed to the parts; a holder pays them inside its lend when it asks; and debts owed to an
-    /// empty place are not paid to the parts held after. Turned red by a debt paid twice or not
-    /// at all (`FaceSite::pay`, `owe_bits`), the close's bit handed to `WireParts::pay`, or debts
-    /// of an empty place kept for the next link.
+    /// Whether the place holds parts, read by a lend of it.
+    fn holds_parts<K: LockKind>(site: &FaceSite<K, ApartParts>) -> bool {
+        site.lend(|_| ()).is_some()
+    }
+
+    /// A close and a let go of the parts are made at once to a free place; left while the place is
+    /// held, the calling thread's own lend included, they are made once as it lets go, the close
+    /// told through the wire before the parts go, however often each was left; and a change left
+    /// to an empty place is not the next link's. Turned red by a change made twice or not at all
+    /// (`FaceSite::carry_late`, `FaceSite::leave`), one made while the place is held, or one kept
+    /// for the next link.
     #[test]
-    fn the_parts_debts_are_paid_once_by_the_holder_and_the_close_through_the_wire() {
-        let (aborted, ended, paid) = (Rc::new(Cell::new(0)), Ended::default(), Ended::default());
+    fn a_change_left_to_a_held_place_is_made_once_by_its_holder() {
+        let (aborted, ended) = (Rc::new(Cell::new(0)), Ended::default());
         let site = FaceSite::<crate::sync::Confined<TestOwner>, ApartParts>::empty();
-        assert!(site.hold(paying_parts(&aborted, &ended, &paid)).is_none());
+        assert!(site.hold(held_parts(&aborted, &ended)).is_none());
         // SAFETY: the site outlives the handle, in this frame.
         let at = unsafe { FaceAt::new(&site, Rc::new(HeldEnd::default()), None, None) };
-        site.owe(1);
-        assert_eq!(
-            paid.load(Ordering::SeqCst),
-            1,
-            "paid at once to a free place"
-        );
-        let inside = site.lend(|_| {
-            site.owe(2);
-            site.owe(2);
-            site.owe(4);
-            at.close();
-            (paid.load(Ordering::SeqCst), ended.load(Ordering::SeqCst))
-        });
-        assert_eq!(inside, Some((1, 0)), "nothing paid while the place is held");
-        assert_eq!(
-            paid.load(Ordering::SeqCst),
-            1 + 2 + 4,
-            "the parts' debts paid once each, without the close's bit"
-        );
+        at.close();
         assert_eq!(
             ended.load(Ordering::SeqCst),
             1,
-            "the close told through the wire"
+            "a close made at once to a free place"
         );
-        let asked = site.lend(|held| {
-            site.owe(8);
-            site.pay(held);
-            paid.load(Ordering::SeqCst)
-        });
-        assert_eq!(
-            asked,
-            Some(7 + 8),
-            "a holder pays when it asks, inside its lend"
-        );
-        assert_eq!(
-            paid.load(Ordering::SeqCst),
-            15,
-            "and not again as it lets go"
-        );
-        assert!(site.take().is_some());
-        site.owe(16);
-        assert_eq!(
-            site.owed.load(Ordering::SeqCst),
-            0,
-            "a debt owed to an empty place is let go of"
-        );
-        let next = Ended::default();
-        assert!(site.hold(paying_parts(&aborted, &ended, &next)).is_none());
-        assert!(site.lend(|_| ()).is_some());
-        assert_eq!(
-            next.load(Ordering::SeqCst),
-            0,
-            "a debt owed to an empty place is not the next link's"
-        );
-    }
-
-    /// A debt that came in the window after a holder paid and before it let go is paid by the
-    /// look the holder makes as it lets go, through a try of the place, which is free by then;
-    /// with nothing owed, the look takes no lend. So for a kind no other thread reaches, whose
-    /// look is made with no fence and whose pay takes no swap, and for a kind of a lock of the
-    /// value's own. Turned red by a look that leaves the debt unpaid (`FaceSite::pay_after` not
-    /// reaching `FaceSite::pay_late`, for either kind), one that pays when nothing is owed, or a
-    /// pay that leaves the word owing (`FaceSite::take_owed`).
-    #[test]
-    fn a_debt_owed_after_the_holder_paid_is_paid_as_it_lets_go() {
-        a_late_debt_is_paid_once::<crate::sync::Confined<TestOwner>>();
-        #[cfg(any(unix, windows))]
-        a_late_debt_is_paid_once::<crate::sync::Shared>();
-    }
-
-    /// [`a_debt_owed_after_the_holder_paid_is_paid_as_it_lets_go`] on a site of kind `K`.
-    fn a_late_debt_is_paid_once<K: LockKind>() {
-        let (aborted, ended, paid) = (Rc::new(Cell::new(0)), Ended::default(), Ended::default());
-        let site = FaceSite::<K, ApartParts>::empty();
-        assert!(site.hold(paying_parts(&aborted, &ended, &paid)).is_none());
-        site.pay_after();
-        assert_eq!(
-            paid.load(Ordering::SeqCst),
-            0,
-            "CONTROL: nothing owed, nothing paid"
-        );
-        // The debtor's bit, written while the holder had paid and not yet let go.
-        site.owed.store(4, Ordering::SeqCst);
-        site.pay_after();
-        assert_eq!(paid.load(Ordering::SeqCst), 4, "the late debt is paid once");
-        assert_eq!(site.owed.load(Ordering::SeqCst), 0, "and owed no more");
-    }
-
-    /// A change of a site that waits for nothing: a try of the place takes the parts out or puts
-    /// new ones in while the place is free, and finds it held inside the calling thread's own lend,
-    /// which it leaves as it found it, the parts it could not put handed back. So for a kind no
-    /// other thread reaches and for a kind of a lock of the value's own. Turned red by a try that
-    /// waits for the place (`FacePlace::try_with_place` taking the lock), reads a held place as
-    /// free, or loses the parts it could not put (`FaceSite::try_hold`).
-    #[test]
-    fn a_site_changed_by_a_try_finds_a_held_place_and_hands_the_parts_back() {
-        a_site_is_changed_by_a_try::<crate::sync::Confined<TestOwner>>();
-        #[cfg(any(unix, windows))]
-        a_site_is_changed_by_a_try::<crate::sync::Shared>();
-    }
-
-    /// [`a_site_changed_by_a_try_finds_a_held_place_and_hands_the_parts_back`] on a site of kind
-    /// `K`.
-    fn a_site_is_changed_by_a_try<K: LockKind>() {
-        let (aborted, ended, paid) = (Rc::new(Cell::new(0)), Ended::default(), Ended::default());
-        let site = FaceSite::<K, ApartParts>::empty();
-        assert!(
-            matches!(site.try_take(), Lend::Empty),
-            "an empty place gives nothing up"
-        );
-        assert!(
-            matches!(
-                site.try_hold(paying_parts(&aborted, &ended, &paid)),
-                Ok(None)
-            ),
-            "a free place takes the parts"
-        );
-        let inside = site.lend(|_| {
-            let taken = matches!(site.try_take(), Lend::Held);
-            let next = paying_parts(&aborted, &ended, &paid);
-            (taken, site.try_hold(next).is_err())
+        assert!(holds_parts(&site), "CONTROL: a close lets no parts go");
+        let inside = site.lend(|held| {
+            at.close();
+            at.close();
+            site.empty_or_next();
+            (
+                ended.load(Ordering::SeqCst),
+                held.lend(|parts| parts.0.is_some()),
+            )
         });
         assert_eq!(
             inside,
-            Some((true, true)),
-            "a place inside its own lend is found held, and the parts handed back"
+            Some((1, true)),
+            "nothing made while the place is held, its parts whole"
+        );
+        assert_eq!(
+            ended.load(Ordering::SeqCst),
+            2,
+            "the closes left told once, as the lend let go"
         );
         assert!(
-            matches!(site.try_take(), Lend::Lent(_)),
-            "a free place gives its parts up"
+            !holds_parts(&site),
+            "the parts let go of as the lend let go"
         );
+        assert!(!site.holds_next(), "nothing left after");
+        site.empty_or_next();
+        at.close();
         assert!(
-            site.take().is_none(),
-            "CONTROL: the try left the place empty"
+            !site.holds_next(),
+            "a change left to an empty place is let go of"
         );
+        let next = Ended::default();
+        assert!(site.hold(held_parts(&aborted, &next)).is_none());
+        assert!(
+            holds_parts(&site),
+            "the next link's parts are not let go of"
+        );
+        assert_eq!(next.load(Ordering::SeqCst), 0, "nor closed");
+    }
+
+    /// A change left in the window after a holder looked and before it let go is made by the look
+    /// the holder makes as it lets go, through a try of the place, which is free by then; with
+    /// nothing left, that look takes no lend. So for a kind of a lock of the value's own, whose
+    /// place another thread may hold. Turned red by a look that leaves the change unmade
+    /// (`FaceSite::after_let_go` not reaching `FaceSite::carry_after`), one that makes a change
+    /// where none was left, or one that leaves the word set.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_change_left_after_the_holder_looked_is_made_as_it_lets_go() {
+        let (aborted, ended) = (Rc::new(Cell::new(0)), Ended::default());
+        let site = FaceSite::<crate::sync::Shared, ApartParts>::empty();
+        assert!(site.hold(held_parts(&aborted, &ended)).is_none());
+        site.after_let_go();
+        assert!(holds_parts(&site), "CONTROL: nothing left, nothing made");
+        assert_eq!(ended.load(Ordering::SeqCst), 0, "CONTROL: and no close");
+        // The leaver's bits, written while the holder had looked and not yet let go.
+        site.next.set(NEXT_CLOSE | NEXT_EMPTY);
+        site.after_let_go();
+        assert_eq!(ended.load(Ordering::SeqCst), 1, "the late close told once");
+        assert!(!site.holds_next(), "and nothing left after");
+        assert!(!holds_parts(&site), "the parts let go of");
+    }
+
+    /// A kind no other thread reaches has no window between a holder's last look and its let go,
+    /// so the let go looks at nothing: a change found there waits for the place's next holder,
+    /// which makes it as it takes the place, the close told once. CONTROL: a change the holder's
+    /// own thread leaves while it holds the place is made before the lend returns. Turned red by
+    /// a let go of a one-thread place that tries the place again (`FaceSite::after_let_go`
+    /// reaching `FaceSite::carry_after` where `FacePlace::WAITS` is false), or a next holder that
+    /// leaves the change unmade.
+    #[test]
+    fn a_one_thread_place_is_let_go_of_with_no_second_look() {
+        let (aborted, ended) = (Rc::new(Cell::new(0)), Ended::default());
+        let site = FaceSite::<crate::sync::Confined<TestOwner>, ApartParts>::empty();
+        assert!(site.hold(held_parts(&aborted, &ended)).is_none());
+        let inside = site.lend(|_| site.close_or_next());
+        assert_eq!(inside, Some(()), "CONTROL: the lend ran");
+        assert_eq!(
+            ended.load(Ordering::SeqCst),
+            1,
+            "CONTROL: the close its own thread left made as the lend let go"
+        );
+        site.next.set(NEXT_CLOSE);
+        site.after_let_go();
+        assert_eq!(ended.load(Ordering::SeqCst), 1, "the let go made nothing");
+        assert!(site.holds_next(), "the change left for the next holder");
+        assert_eq!(site.lend(|_| ()), Some(()), "the parts still held");
+        assert_eq!(
+            ended.load(Ordering::SeqCst),
+            2,
+            "the next holder made the close as it took the place"
+        );
+        assert!(!site.holds_next(), "and nothing left after");
+    }
+
+    /// A hold for a placing holds the place, empty or not: its try finds a free place and holds it,
+    /// and finds the place held inside the calling thread's own lend; the parts a placing puts in
+    /// are the ones read once it lets go; a change left before a placing takes the place is made as
+    /// it takes it, and a placing's let go of the parts leaves nothing to tell again. So for a kind
+    /// no other thread reaches and for a kind of a lock of the value's own. Turned red by a try
+    /// that waits for the place or reads a held place as free (`FaceSite::try_hold_for_placing`),
+    /// a hold that leaves the change left to the place unmade (`FaceSite::hold_for_placing`), or a
+    /// fill or a let go under the hold that misses the place (`SitePlacing`).
+    #[test]
+    fn a_placing_holds_its_place_and_its_try_finds_a_held_place() {
+        a_placing_holds_its_place::<crate::sync::Confined<TestOwner>>();
+        #[cfg(any(unix, windows))]
+        a_placing_holds_its_place::<crate::sync::Shared>();
+    }
+
+    /// [`a_placing_holds_its_place_and_its_try_finds_a_held_place`] on a site of kind `K`.
+    fn a_placing_holds_its_place<K: LockKind>() {
+        let (aborted, ended, sent) = (Rc::new(Cell::new(0)), Ended::default(), Ended::default());
+        let site = FaceSite::<K, ApartParts>::empty();
+        {
+            let mut placing = site
+                .try_hold_for_placing()
+                .expect("a free empty place is held");
+            assert_eq!(
+                site.try_lend(|_| ()),
+                Lend::Held,
+                "the place held by the placing"
+            );
+            placing.fill(|| sent_parts(&aborted, &ended, &sent));
+        }
+        assert_eq!(
+            site.try_lend(|held| held.lend(|parts| parts.0.is_some())),
+            Lend::Lent(true),
+            "the parts the placing put in"
+        );
+        assert_eq!(
+            site.lend(|_| site.try_hold_for_placing().is_none()),
+            Some(true),
+            "a placing's try inside the place's own lend finds it held"
+        );
+        // A close left while the place was held, made as a placing takes it.
+        site.next.set(NEXT_CLOSE);
+        {
+            let mut placing = site.hold_for_placing();
+            assert_eq!(
+                ended.load(Ordering::SeqCst),
+                1,
+                "the close left told as the placing took the place"
+            );
+            placing.empty();
+        }
+        assert!(!holds_parts(&site), "the placing let the parts go");
+        assert_eq!(ended.load(Ordering::SeqCst), 1, "and told no close again");
+        assert!(!site.holds_next(), "nothing left after");
+    }
+
+    /// Two threads: a send holds a face's place on one while the other, as a holder of the
+    /// session's lock would, lets the link go and finds a placing's try refused, waiting for
+    /// neither; the next placing then waits for the send, takes the place once it let go and puts
+    /// the next parts in, which the next send writes on, the last parts written only while the
+    /// send held them. Turned red by a let go that waits for the send or that the send's let go
+    /// does not make (`FaceSite::empty_or_next`), a placing's try that takes a held place, or a
+    /// send after the let go that reaches the last parts.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_link_let_go_while_a_send_holds_it_is_never_written_after_and_the_next_one_is() {
+        extern crate std;
+        use std::sync::Barrier;
+        let (aborted, ended) = (Rc::new(Cell::new(0)), Ended::default());
+        let (first, second) = (Ended::default(), Ended::default());
+        let site = FaceSite::<crate::sync::Shared, ApartParts>::empty();
+        assert!(site.hold(sent_parts(&aborted, &ended, &first)).is_none());
+        let next = sent_parts(&aborted, &ended, &second);
+        let (taken, done) = (Barrier::new(2), Barrier::new(2));
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                // SAFETY: the test keeps no handle of the parts past the send.
+                let mut send = unsafe { site.hold_send() }.expect("the place holds parts");
+                taken.wait();
+                done.wait();
+                if let Some(tx) = send.tx() {
+                    tx.fetch_add(1, Ordering::SeqCst);
+                }
+            });
+            taken.wait();
+            site.empty_or_next();
+            assert!(
+                site.try_hold_for_placing().is_none(),
+                "a placing's try finds the place held and waits for nothing"
+            );
+            done.wait();
+            site.hold_for_placing().fill(move || next);
+        });
+        assert_eq!(
+            first.load(Ordering::SeqCst),
+            1,
+            "the last parts written by the send that held them"
+        );
+        // SAFETY: as above.
+        let mut send = unsafe { site.hold_send() }.expect("the parts placed");
+        send.tx()
+            .expect("the placed parts' send part")
+            .fetch_add(1, Ordering::SeqCst);
+        drop(send);
+        assert_eq!(
+            second.load(Ordering::SeqCst),
+            1,
+            "the next send writes on the parts placed"
+        );
+        assert_eq!(first.load(Ordering::SeqCst), 1, "and never on the last");
     }
 
     impl LendsSession for ApartWire {
@@ -5815,91 +5947,76 @@ mod tests {
         fn try_session<U: Send>(&self, f: impl FnOnce(&Self) -> U + Send) -> Lend<U> {
             Lend::Lent(f(self))
         }
-
-        fn owe(&self, _debts: u32) {}
     }
 
     /// A send reaches the session of a link whose parts lie in a face's place through a try of
-    /// the place: lent while the place is free, held inside the place's own lend, where what it
-    /// could not send is owed and paid as that lend lets go, and empty once the place holds no
-    /// parts. Turned red by a send that waits for the place, reads a held place as lent, or an
-    /// `owe` that does not reach the site.
+    /// the place: lent while the place is free, held inside the place's own lend, and empty once
+    /// the place holds no parts. Turned red by a send that waits for the place or reads a held
+    /// place as lent.
     #[test]
-    fn a_send_tries_the_place_of_its_link_and_owes_what_it_found_held() {
-        let (aborted, ended, paid) = (Rc::new(Cell::new(0)), Ended::default(), Ended::default());
+    fn a_send_tries_the_place_of_its_link() {
+        let (aborted, ended) = (Rc::new(Cell::new(0)), Ended::default());
         let site = FaceSite::<crate::sync::Confined<TestOwner>, ApartParts>::empty();
         // SAFETY: the site outlives the handle, in this frame.
         let at = unsafe { FaceAt::new(&site, Rc::new(HeldEnd::default()), None, None) };
         assert_eq!(at.try_session(|wire| wire.holds), Lend::Empty);
-        assert!(site.hold(paying_parts(&aborted, &ended, &paid)).is_none());
+        assert!(site.hold(held_parts(&aborted, &ended)).is_none());
         assert_eq!(at.try_session(|wire| wire.holds), Lend::Lent(true));
-        let inside = site.lend(|_| {
-            let found = at.try_session(|wire| wire.holds);
-            if found == Lend::Held {
-                at.owe(2);
-            }
-            found
-        });
+        let inside = site.lend(|_| at.try_session(|wire| wire.holds));
         assert_eq!(inside, Some(Lend::Held));
-        assert_eq!(
-            paid.load(Ordering::SeqCst),
-            2,
-            "what the send found held paid as the lend let go"
-        );
     }
 
-    /// A send held as a value reaches the parts' send part, holds the place until it drops, and
-    /// pays what was owed meanwhile as it lets go; an empty place holds none. Turned red by a held
-    /// send that leaves a debt unpaid or pays it while it holds the parts (`SiteSend`'s drop), or
-    /// a hold that leaves the place free.
+    /// A send held as a value reaches the parts' send part and holds the place until it drops; a
+    /// let go of the parts left meanwhile is made as it drops, and no send reaches them after. A
+    /// let go left before a send takes the place is made as it takes it, so the send writes
+    /// nothing. Turned red by a held send that leaves a change unmade or makes it while it holds
+    /// the parts (`SiteSend`'s drop), a hold that leaves the place free, or a send that reaches
+    /// parts left to be let go of (`FaceSite::hold_send`, `FaceSite::try_hold_send`).
     #[test]
-    fn a_send_held_as_a_value_pays_what_was_owed_as_it_drops() {
-        let (aborted, ended, paid) = (Rc::new(Cell::new(0)), Ended::default(), Ended::default());
+    fn a_send_held_as_a_value_makes_what_was_left_as_it_drops() {
+        let (aborted, ended, sent) = (Rc::new(Cell::new(0)), Ended::default(), Ended::default());
         let site = FaceSite::<crate::sync::Confined<TestOwner>, ApartParts>::empty();
         // SAFETY: the test keeps no handle of the parts past a send.
         assert!(
             unsafe { site.hold_send() }.is_none(),
             "an empty place holds no send"
         );
-        assert!(site.hold(paying_parts(&aborted, &ended, &paid)).is_none());
+        assert!(site.hold(sent_parts(&aborted, &ended, &sent)).is_none());
         {
             // SAFETY: as above.
             let mut send = unsafe { site.hold_send() }.expect("a free place is held");
             send.tx()
                 .expect("the held parts' send part")
                 .fetch_add(10, Ordering::SeqCst);
-            site.owe(2);
-            assert_eq!(
-                paid.load(Ordering::SeqCst),
-                10,
-                "nothing paid while the send holds the parts"
-            );
+            site.empty_or_next();
             assert_eq!(
                 site.try_lend(|_| ()),
                 Lend::Held,
                 "the place held meanwhile"
             );
+            assert!(
+                send.tx().is_some(),
+                "the parts whole while the send holds them"
+            );
         }
-        assert_eq!(
-            paid.load(Ordering::SeqCst),
-            12,
-            "the debt paid as the send let go"
+        assert!(
+            !holds_parts(&site),
+            "the parts let go of as the send let go"
         );
-        assert_eq!(
-            site.try_lend(|_| ()),
-            Lend::Lent(()),
-            "the place free again"
+        // SAFETY: as above.
+        assert!(
+            unsafe { site.hold_send() }.is_none(),
+            "and no send reaches them after"
         );
-    }
-
-    /// A debt of the parts in the bit of the site's close fails a debug build: the close is the
-    /// site's to tell, through the wire. Turned red by an `owe` that takes the close's bit.
-    #[cfg(debug_assertions)]
-    #[test]
-    #[should_panic(expected = "the bit of the site's close")]
-    fn a_debt_in_the_bit_of_the_close_fails_a_debug_build() {
-        let site = FaceSite::<crate::sync::Confined<TestOwner>, ApartParts>::empty();
-        site.owe(1 << 31);
+        assert!(site.hold(sent_parts(&aborted, &ended, &sent)).is_none());
+        // A let go left while another held the place, made by the next to take it.
+        site.next.set(NEXT_EMPTY);
+        // SAFETY: as above.
+        assert!(
+            matches!(unsafe { site.try_hold_send() }, Lend::Empty),
+            "a send that takes a place left to be let go of reaches no parts"
+        );
+        assert_eq!(sent.load(Ordering::SeqCst), 10, "and writes nothing");
     }
 
     /// A link whose parts lie in a face's place is read off the facts its read told the place, with
@@ -6133,8 +6250,6 @@ mod tests {
         fn wire(&self) -> Option<&ApartWire> {
             None
         }
-
-        fn pay(&mut self, _owed: u32) {}
     }
 
     /// The parts numbered `number`, counting their drops in `dropped`, made as a placement makes
@@ -6144,10 +6259,10 @@ mod tests {
         move || FaceHeld::gather(move || NumberedParts { number, dropped })
     }
 
-    /// Parts made in the place are the ones read from it, and the parts it held before go once,
-    /// as the parts placed go once the place is emptied; the facts the read told of the last link
-    /// go with it. Turned red by `FaceSite::hold_made` that leaves the last parts in the place,
-    /// drops them twice or not at all, or keeps the last link's facts.
+    /// Parts a placing makes in the place are the ones read from it, and the parts it held before
+    /// go once, as the parts placed go once the place is emptied; the facts the read told of the
+    /// last link go with it. Turned red by `SitePlacing::fill` that leaves the last parts in the
+    /// place, drops them twice or not at all, or keeps the last link's facts.
     #[test]
     fn parts_made_in_the_place_retire_the_last_once_and_are_the_ones_read() {
         let (first, second) = (Ended::default(), Ended::default());
@@ -6156,13 +6271,13 @@ mod tests {
             |site: &FaceSite<_, NumberedParts>| site.lend(|held| held.lend(|parts| parts.number));
         assert_eq!(number(&site), None, "CONTROL: an empty place lends nothing");
 
-        site.hold_made(numbered(1, &first));
+        site.hold_for_placing().fill(numbered(1, &first));
         assert_eq!(number(&site), Some(1), "the parts made in the place");
         assert_eq!(first.load(Ordering::SeqCst), 0, "placed, not dropped");
         site.facts()
             .tell_node(&SessionZid::from_array([1; 16]), false);
 
-        site.hold_made(numbered(2, &second));
+        site.hold_for_placing().fill(numbered(2, &second));
         assert_eq!(number(&site), Some(2), "the next parts are the ones read");
         assert_eq!(first.load(Ordering::SeqCst), 1, "the last parts went once");
         assert_eq!(second.load(Ordering::SeqCst), 0);
@@ -6221,15 +6336,14 @@ mod tests {
         fn wire(&self) -> Option<&ApartWire> {
             None
         }
-
-        fn pay(&mut self, _owed: u32) {}
     }
 
     /// Parts dropped where they lie find their place held if their drop tries it: the drop is a
     /// lend of the place, so a part that reached the place from its own drop is refused rather
     /// than handed the parts being dropped. The place is empty after, and its facts gone.
     /// CONTROL: parts taken out of the place and dropped after find it empty, as the drop of a
-    /// value moved out does. Turned red by `FaceSite::drop_parts` dropping the parts under an
+    /// value moved out does. So for a let go at once (`FaceSite::empty_or_next`) and one under a
+    /// placing's hold (`SitePlacing::empty`). Turned red by either dropping the parts under an
     /// unmarked hold of the place (the try lent the parts it is dropping) or leaving them.
     #[test]
     fn parts_dropped_in_place_find_their_place_held() {
@@ -6247,7 +6361,7 @@ mod tests {
         assert!(site.hold(trying(&in_place)).is_none());
         site.facts()
             .tell_node(&SessionZid::from_array([4; 16]), false);
-        site.drop_parts();
+        site.empty_or_next();
         assert_eq!(
             in_place.load(Ordering::SeqCst),
             FOUND_HELD,
@@ -6258,6 +6372,16 @@ mod tests {
             site.facts().node().is_none(),
             "the link's facts went with it"
         );
+
+        let placed = Ended::default();
+        assert!(site.hold(trying(&placed)).is_none());
+        site.hold_for_placing().empty();
+        assert_eq!(
+            placed.load(Ordering::SeqCst),
+            FOUND_HELD,
+            "the drop under a placing found it held"
+        );
+        assert!(site.take().is_none(), "the place is empty after");
 
         let moved = Ended::default();
         assert!(site.hold(trying(&moved)).is_none());
@@ -6339,11 +6463,11 @@ mod tests {
         );
     }
 
-    /// A debt paid to the parts tells the place's facts what the payment left owed on the link,
-    /// as a send does, since a close it tells writes the link. Turned red by a payment that tells
-    /// nothing (`pay_held`).
+    /// A close made by the place's holder tells the place's facts what it left owed on the link, as
+    /// a send does, since a close writes the link. Turned red by a close that tells nothing
+    /// (`close_held`).
     #[test]
-    fn a_debt_paid_tells_its_place_what_it_left_owed() {
+    fn a_close_made_by_the_holder_tells_its_place_what_it_left_owed() {
         let site = FaceSite::<crate::sync::Confined<TestOwner>, ApartParts>::empty();
         let parts = ApartParts(
             Some(ApartWire {
@@ -6360,12 +6484,14 @@ mod tests {
         assert!(site.lend(|_| ()).is_some());
         assert!(
             !site.facts().owes_write(),
-            "CONTROL: a lend that pays nothing tells nothing"
+            "CONTROL: a lend that closes nothing tells nothing"
         );
-        site.owe(1);
+        // SAFETY: the site outlives the handle, in this frame.
+        let at = unsafe { FaceAt::new(&site, Rc::new(HeldEnd::default()), None, None) };
+        at.close();
         assert!(
             site.facts().owes_write(),
-            "the debt paid at once left the link owing"
+            "the close made at once left the link owing"
         );
     }
 
@@ -6684,7 +6810,7 @@ mod tests {
 
     /// The faces ended while a read holds a face's place: the face's link is aborted at once and
     /// its close owed, told exactly once as the read lets go of the place, and not again at a
-    /// later lend. Turned red by a debt not paid (`FaceSite::pay`), paid twice, or a close told
+    /// later lend. Turned red by a close not made (`FaceSite::carry_next`), made twice, or one told
     /// through a wait on the held place (the test then never ends).
     #[cfg(any(unix, windows))]
     #[test]

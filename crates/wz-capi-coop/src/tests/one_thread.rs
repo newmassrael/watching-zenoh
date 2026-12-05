@@ -115,7 +115,7 @@ fn hearing<E, T>(
     read: fn(&SampleRef<'_>) -> T,
 ) -> Arc<std::sync::Mutex<Vec<T>>>
 where
-    E: SessionDrive + wz_capi_port::SessionEngine,
+    E: SessionDrive + wz_capi_port::SessionEngine<Callbacks = wz_capi_port::PortCallbacks>,
     T: Send + 'static,
 {
     use wz_capi_port::{SubscriberSink, WireKey};
@@ -355,6 +355,40 @@ mod listen {
                     .any(|got| got == b"to-every-face")
             })
         });
+    }
+
+    /// An operation of a listener of one thread holds no face's send place across its sends,
+    /// whether the faces share the session's lock as their one place or each keeps its own
+    /// (`face-send-places`): inside it, each face of the two clients it took is reached by a try
+    /// of that face's own place, which finds the place free. CONTROL: the listener holds both
+    /// faces. Turned red by an operation that takes the faces' places before the session's lock
+    /// (`CoopEngine::live_on_link` holding every face), which a send then reaches through a held
+    /// wire and a try finds held. Twin of
+    /// `listen::an_operation_holds_no_face_place_and_tries_each_as_it_sends`.
+    #[test]
+    fn an_operation_of_a_listener_of_one_thread_holds_no_face_place() {
+        let (listener, endpoint) = listening(0xa1, |_| {});
+        let _first = client(&endpoint, 0xc1);
+        let _second = client(&endpoint, 0xc2);
+        eventually("the listener to hold both faces", || {
+            faces_up(&listener) == 2
+        });
+        let (reached, held) = listener.call(|engine| {
+            (
+                engine.faces_reached_by_an_operation(),
+                engine.places_held_by_an_operation(),
+            )
+        });
+        assert_eq!(
+            reached,
+            (0, 2),
+            "each face is reached by a try of its own place, through no held wire"
+        );
+        assert_eq!(
+            held,
+            (0, 2),
+            "each face whose place holds a link is free inside the operation"
+        );
     }
 
     /// A node of one thread dialled twice by one peer of one thread holds the first link and
@@ -882,7 +916,7 @@ mod group {
     /// period later, its new session built in the place of the read slot its first join was
     /// given: the members learn each other again and a put crosses the group joined again, and
     /// the member made one place for the group's session in all. Turned red by a join again that
-    /// gives the group's session a place of its own (`GroupFace::join`). Twin of
+    /// gives the group's session a place of its own (`Core::join_group`). Twin of
     /// `group::a_member_whose_group_link_is_lost_joins_the_group_again`.
     #[test]
     fn a_member_of_one_thread_whose_group_link_is_lost_joins_again_in_the_same_place() {

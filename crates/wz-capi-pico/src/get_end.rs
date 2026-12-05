@@ -612,6 +612,15 @@ pub unsafe extern "C" fn zext_liveliness_get(
     })
 }
 
+/// The defaults [`zext_get_options_default`] writes.
+#[cfg(any(
+    feature = "get-options",
+    feature = "get-to-peer",
+    feature = "switch-doors"
+))]
+static GET_DEFAULTS: crate::option_defaults::Defaults =
+    crate::option_defaults::Defaults::sized::<zext_get_options_t>(&[]);
+
 /// Write the defaults of `zext_get_options_t` (none of its members set) no further than its
 /// `struct_size`.
 ///
@@ -625,8 +634,13 @@ pub unsafe extern "C" fn zext_liveliness_get(
 #[no_mangle]
 pub unsafe extern "C" fn zext_get_options_default(this_: *mut zext_get_options_t) {
     // SAFETY: the caller's.
-    unsafe { crate::sized_options::write_default(this_, &zext_get_options_t::default()) };
+    unsafe { crate::option_defaults::write_defaults(this_.cast(), &GET_DEFAULTS) };
 }
+
+/// The defaults [`zext_liveliness_get_options_default`] writes.
+#[cfg(all(feature = "get-options", feature = "liveliness-get"))]
+static LIVELINESS_GET_DEFAULTS: crate::option_defaults::Defaults =
+    crate::option_defaults::Defaults::sized::<zext_liveliness_get_options_t>(&[]);
 
 /// Write the defaults of `zext_liveliness_get_options_t` (none of its members set) no further than
 /// its `struct_size`.
@@ -639,9 +653,7 @@ pub unsafe extern "C" fn zext_liveliness_get_options_default(
     this_: *mut zext_liveliness_get_options_t,
 ) {
     // SAFETY: the caller's.
-    unsafe {
-        crate::sized_options::write_default(this_, &zext_liveliness_get_options_t::default())
-    };
+    unsafe { crate::option_defaults::write_defaults(this_.cast(), &LIVELINESS_GET_DEFAULTS) };
 }
 
 /// `zext_get`'s refusals of a member whose capability the build lacks, in each build that has the
@@ -696,6 +708,7 @@ mod members {
     #[test]
     fn the_options_keep_the_size_rule() {
         crate::sized_options::the_default_writes_no_further_than_its_size(
+            &GET_DEFAULTS,
             &zext_get_options_t::default(),
             |a, b| {
                 a.links == b.links
@@ -1031,6 +1044,7 @@ mod tests {
     #[test]
     fn the_liveliness_options_keep_the_size_rule() {
         crate::sized_options::the_default_writes_no_further_than_its_size(
+            &LIVELINESS_GET_DEFAULTS,
             &zext_liveliness_get_options_t::default(),
             |a, b| {
                 a.ended.is_none() == b.ended.is_none()
