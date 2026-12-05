@@ -52,6 +52,8 @@ directory is the tracked manifest of that name the workspace's members, its path
                                                    nothing (`cargo metadata`) reads: every
                                                    manifest, lock, pin and cargo config, and the
                                                    paths that decide each package's targets
+    graph_file(path) -> bool                       whether cargo reads what that path holds when
+                                                   it reads the graph, and not only that it is there
     resolve(spaces, spec) -> [(ws_root, key)]      a `lanes.toml` package spec or a cargo `-p`
     test_free(tree, spaces, builds, paths) -> (left_out, {path: listed_as})
                                                    of a closure's inputs, what a package built
@@ -541,6 +543,14 @@ def workspace_files(tree, ws: Workspace) -> list[str]:
 _DISCOVERED = ("build.rs", "src/lib.rs", "src/main.rs", "src/bin", "examples", "tests", "benches")
 
 
+def graph_file(path: str) -> bool:
+    """Whether cargo reads what `path` holds when it reads the package graph: a manifest, a lock,
+    a toolchain pin or a cargo configuration. Of the other paths `manifest_inputs` gives it reads
+    only whether they are there."""
+    return (posixpath.basename(path) in ("Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml")
+            or "/.cargo/" in f"/{path}")
+
+
 def manifest_inputs(tree) -> tuple[set[str], dict[str, str]]:
     """What a cargo call that reads the package graph and builds nothing (`cargo metadata`,
     `cargo tree`) reads when the caller cannot tell which workspace it asks: every tracked
@@ -551,12 +561,11 @@ def manifest_inputs(tree) -> tuple[set[str], dict[str, str]]:
     paths: set[str] = set()
     discovered: set[str] = set()
     for p in tree.entries:
-        base = posixpath.basename(p)
         if p in links:
             continue
-        if base in ("Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml") or "/.cargo/" in f"/{p}":
+        if graph_file(p):
             paths.add(p)
-        if base == "Cargo.toml":
+        if posixpath.basename(p) == "Cargo.toml":
             d = _dir_of(p)
             discovered.update(f"{d}/{rel}" if d else rel for rel in _DISCOVERED)
     for p in tree.entries:
@@ -1281,6 +1290,14 @@ def selftest() -> int:
         if not ok:
             raise AssertionError(f"lane_graph selftest: {name} FAILED {detail}")
         cases += 1
+
+    # Red if a manifest, a lock, a pin or a cargo configuration is read for its presence alone, or
+    # a path that only decides target discovery for what it holds.
+    held = ["crates/Cargo.toml", "crates/Cargo.lock", "rust-toolchain.toml", "crates/.cargo/config.toml",
+            "crates/core/src/lib.rs", "crates/core/tests/t.rs", "crates/core/build.rs"]
+    expect("graph_file reads manifests, locks, pins and cargo configurations",
+           [graph_file(p) for p in held] == [True, True, True, True, False, False, False],
+           [graph_file(p) for p in held])
 
     with Fixture() as fx:
         rev = fx.commit(FIXTURE, FIXTURE_LINKS)

@@ -1086,7 +1086,7 @@ class Evaluator:
         self.negative = False
         #: runs a python program of the tree whose output a lane captures (`Queries`); None reads
         #: none
-        self.query: Callable[[str, list[str], list[str]], str | int] | None = None
+        self.query: Callable[[str, list[str], list[str], str], str | int] | None = None
         #: whether every function the text calls is followed (the code outside the lanes), not only
         #: those that build or whose output is captured
         self.follow = False
@@ -1868,7 +1868,7 @@ class Evaluator:
         # What the lane exports reaches the program as it reaches a build; a value the text does
         # not give is left as the plan's own environment has it.
         given = [f"{k}={v}" for k, v in self.exported_words().items() if not unknowns(v)]
-        got = self.query(cwd, given + list(env), list(argv))
+        got = self.query(cwd, given + list(env), list(argv), path)
         if isinstance(got, str):
             return got
         return Unknown(f"{name}, which exited {got}")
@@ -2910,7 +2910,7 @@ Provider = Callable[[Tree, list, str], tuple[list, list]]
 def read_lanes(text: str, tree: Tree, *, only: list[str] | None = None,
                pins: dict[str, list] | None = None, providers: dict[str, Provider] | None = None,
                names: frozenset[str] = frozenset(), hosted_env: dict[str, dict[str, str]] | None = None,
-               query: Callable[[str, list[str], list[str]], str | int] | None = None
+               query: Callable[[str, list[str], list[str], str], str | int] | None = None
                ) -> tuple[dict[str, Reading], list[Unread]]:
     """The lanes of the dispatch table `text` (`only`: those named), read (see the module
     docstring). `pins` gives a lane the values of variables its text computes, one evaluation each
@@ -3136,6 +3136,8 @@ class Plan:
     spent: dict[str, float] = field(default_factory=dict)
     #: each run of a program for a captured value: (its command, its seconds)
     query_runs: list[tuple[str, float]] = field(default_factory=list)
+    #: the runs of a program for a captured value read back from the store, which ran nothing
+    query_kept: int = 0
     #: (texts the lexer read, reads answered by the texts already read)
     shell_reads: tuple[int, int] = (0, 0)
 
@@ -3277,32 +3279,59 @@ class Queries:
     """The python programs of the tree whose output a lane captures (`$(python3 x.py ...)`,
     `< <(python3 x.py ...)`), run while the plan is made: each once, in the directory of the root the
     lane runs it in, with the words the lane passes. The root's path in what one prints is read
-    back as the root, so the plan says the same on every checkout."""
+    back as the root, so the plan says the same on every checkout. What a run printed is kept by
+    the digest of what it reads (`lane_digest.program_digest`) and read back where that digest
+    stands, so a program runs again only when something it reads moved; a run whose reads the
+    reader cannot say is never kept."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, commit: str) -> None:
         self.root = root
+        self.commit = commit
         self.ran: dict[tuple, str | int] = {}
         self.seconds: dict[tuple, float] = {}
+        #: the runs read back from the store, which ran no program
+        self.kept = 0
 
-    def __call__(self, cwd: str, env: list[str], argv: list[str]) -> str | int:
+    def _digest(self, cwd: str, env: list[str], argv: list[str], path: str) -> str | None:
+        import lane_digest
+
+        try:
+            return lane_digest.program_digest(self.root, self.commit, path, argv, cwd=cwd, env=env)
+        except (lane_digest.DigestError, lane_digest.GitError, lane_digest.lane_graph.GraphError,
+                OSError, ValueError):
+            return None
+
+    def __call__(self, cwd: str, env: list[str], argv: list[str], path: str) -> str | int:
+        import lane_digest
+
         key = (cwd, tuple(env), tuple(argv))
-        if key not in self.ran:
-            real = str(self.root)
-            words = [w.replace(ROOT, real) for w in argv]
-            extra = dict(e.replace(ROOT, real).split("=", 1) for e in env)
-            started = time.monotonic()
-            try:
-                done = subprocess.run(words, cwd=self.root / cwd, env={**os.environ, **extra},
-                                      stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                                      timeout=QUERY_SECONDS, check=False)
-            except (OSError, subprocess.TimeoutExpired):
-                self.ran[key] = -1
-            else:
-                out = done.stdout
-                for path in sorted({real, str(self.root.resolve())}, key=len, reverse=True):
-                    out = out.replace(path, ROOT)
-                self.ran[key] = out if done.returncode == 0 else done.returncode
-            self.seconds[key] = time.monotonic() - started
+        if key in self.ran:
+            return self.ran[key]
+        digest = self._digest(cwd, env, argv, path)
+        held = None if digest is None else lane_digest.stored_output(digest)
+        if held is not None:
+            self.kept += 1
+            self.ran[key] = held
+            return held
+        real = str(self.root)
+        words = [w.replace(ROOT, real) for w in argv]
+        extra = dict(e.replace(ROOT, real).split("=", 1) for e in env)
+        started = time.monotonic()
+        try:
+            done = subprocess.run(words, cwd=self.root / cwd, env={**os.environ, **extra},
+                                  stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                  timeout=QUERY_SECONDS, check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            # Not the program's answer: a machine that could not start it or waited too long.
+            self.ran[key] = -1
+        else:
+            out = done.stdout
+            for prefix in sorted({real, str(self.root.resolve())}, key=len, reverse=True):
+                out = out.replace(prefix, ROOT)
+            self.ran[key] = out if done.returncode == 0 else done.returncode
+            if digest is not None:
+                lane_digest.store_output(digest, argv, self.ran[key])
+        self.seconds[key] = time.monotonic() - started
         return self.ran[key]
 
     def spent(self) -> list[tuple[str, float]]:
@@ -3361,13 +3390,14 @@ def read_plan(root: Path, only: list[str] | None = None) -> Plan:
     except RuntimeError as err:
         pins["C1bf"] = [err]
     lap("workspace")
-    queries = Queries(root)
+    queries = Queries(root, tree.commit)
     readings, top = read_lanes(text, tree, only=only, pins=pins, providers=providers, names=names,
                                hosted_env=hosted_env, query=queries)
     lap("lanes")
     plan = make_plan(readings, top, queries.report())
     plan.spent = spent
     plan.query_runs = queries.spent()
+    plan.query_kept = queries.kept
     plan.shell_reads = (SHELL_READS["lexed"] - shells["lexed"], SHELL_READS["remembered"] - shells["remembered"])
     return plan
 
@@ -3384,8 +3414,8 @@ def spent_lines(plan: Plan) -> list[str]:
     lexed, remembered = plan.shell_reads
     steps = ", ".join(f"{step} {secs:.1f} s" for step, secs in plan.spent.items())
     out = [f"{SAY} plan made in {total:.1f} s: {steps}; {len(plan.readings)} lane(s) read, "
-           f"{len(plan.query_runs)} program run(s) for a captured value in {runs:.1f} s "
-           f"({len(plan.queries)} distinct), {lexed} shell text(s) lexed and {remembered} read again "
+           f"{len(plan.query_runs)} program run(s) for a captured value in {runs:.1f} s and "
+           f"{plan.query_kept} read back from the store ({len(plan.queries)} distinct), {lexed} shell text(s) lexed and {remembered} read again "
            "from memory"]
     lanes = sorted(plan.readings.values(), key=lambda r: (-r.seconds, r.lane))[:SLOWEST]
     if lanes:
@@ -3708,11 +3738,13 @@ def selftest() -> int:
     # Where a plan's seconds went: each step, the programs run, the texts lexed, the slowest first.
     timed = Plan({}, {"A": Reading("A", seconds=2.0), "B": Reading("B", seconds=5.0)}, [],
                  [("cd . && python3 q.py", 0)], spent={"tree": 1.0, "lanes": 7.0},
-                 query_runs=[("cd . && python3 q.py", 1.0), ("cd x && python3 r.py", 3.0)], shell_reads=(4, 9))
+                 query_runs=[("cd . && python3 q.py", 1.0), ("cd x && python3 r.py", 3.0)], query_kept=3,
+                 shell_reads=(4, 9))
     said = spent_lines(timed)
     expect("the plan says where its seconds went", said == [
         f"{SAY} plan made in 8.0 s: tree 1.0 s, lanes 7.0 s; 2 lane(s) read, 2 program run(s) for a "
-        "captured value in 4.0 s (1 distinct), 4 shell text(s) lexed and 9 read again from memory",
+        "captured value in 4.0 s and 3 read back from the store (1 distinct), 4 shell text(s) lexed and 9 "
+        "read again from memory",
         f"{SAY} slowest lanes: B 5.0 s, A 2.0 s",
         f"{SAY} slowest program runs: 3.0 s cd x && python3 r.py; 1.0 s cd . && python3 q.py"], said)
 
@@ -3725,10 +3757,17 @@ def selftest() -> int:
                ("scripts/lib/p.py", "--build", "--out", UNKNOWN_WORD, PRINT_CARGO_ARGV):
                    '{"cwd":".","env":{},"argv":["cargo","build","-p","wz-g2"]}\n'}
 
-    def query(cwd: str, env: list[str], argv: list[str]) -> str | int:
+    asked: list[tuple[str, list[str]]] = []
+
+    def query(cwd: str, env: list[str], argv: list[str], path: str) -> str | int:
+        asked.append((path, argv))
         return answers.get(tuple(argv[2:]), 1) if cwd == "" and argv[:2] == ["python3", "-I"] else 1
 
     readings, top = read_lanes(_FIXTURE_RUNCI, tree, names=names, providers={}, query=query)
+    # Red if a run is asked without the tree path of the program it runs (the key of its output).
+    expect("each program run is asked with its path in the tree", asked and all(
+        path.endswith(".py") and not path.startswith(("/", ROOT)) and any(w.endswith(path) for w in argv)
+        for path, argv in asked), asked)
     expect("lanes in the table's order, a commented line none",
            list(readings) == ["A", "B", "C", "D", "E", "F", "G"], list(readings))
     expect("no top finding", top == [], top)
