@@ -20,6 +20,11 @@ pub const HOSTED_WORKFLOWS: [&str; 3] = [
     ".github/workflows/mutation.yml",
 ];
 
+/// A script's module docstring, which its port carries as a constant because Rust has no
+/// `__doc__`: prose about the gate, as the docstring was, and so no table of the gate
+/// (`gate_reason_claims` reads a port's tables, and a constant of this type is not one).
+pub type Docstring = &'static str;
+
 /// A static gate: the port of one Python gate script. Each lives in `src/gates/<module>.rs`,
 /// where `<module>` is the Python module's name, and exposes `pub const GATE: &dyn Gate`;
 /// `build.rs` finds it there, so adding a gate edits no list.

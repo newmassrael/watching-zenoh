@@ -20,6 +20,7 @@ use crate::py;
 use crate::pyre::{self, Re};
 use crate::strip::{strip, Literals};
 use crate::syntax::Syntax;
+use crate::tables::Tables;
 
 /// Why the corpus could not answer: a git command failed, a file could not be read or parsed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -158,6 +159,7 @@ pub struct SourceFile {
     stripped_literals: OnceLock<String>,
     lines: OnceLock<LineIndex>,
     syntax: OnceLock<Result<Syntax>>,
+    tables: OnceLock<Result<Tables>>,
     toml: OnceLock<Result<toml::Table>>,
     json: OnceLock<Result<serde_json::Value>>,
     sha256: OnceLock<String>,
@@ -174,6 +176,7 @@ impl SourceFile {
             stripped_literals: OnceLock::new(),
             lines: OnceLock::new(),
             syntax: OnceLock::new(),
+            tables: OnceLock::new(),
             toml: OnceLock::new(),
             json: OnceLock::new(),
             sha256: OnceLock::new(),
@@ -241,6 +244,20 @@ impl SourceFile {
         self.syntax
             .get_or_init(|| {
                 Syntax::parse(text).map_err(|e| {
+                    Error::new(format!("{}: the grammar reads no Rust: {e}", self.path))
+                })
+            })
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
+    /// What the file holds at its top level as data, and what reads it ([`Tables`]); an error
+    /// when the grammar reads no file of items in it.
+    pub fn tables(&self) -> Result<&Tables> {
+        let text = self.text()?;
+        self.tables
+            .get_or_init(|| {
+                Tables::parse(text).map_err(|e| {
                     Error::new(format!("{}: the grammar reads no Rust: {e}", self.path))
                 })
             })

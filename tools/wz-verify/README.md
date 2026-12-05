@@ -31,6 +31,8 @@ tools/wz-verify/
     xml.rs              xml.etree.ElementTree over expat: the tree, or ParseError's text
     strip.rs            comments (and literal bodies) blanked, by ra_ap_rustc_lexer
     syntax.rs           items, structs, test-only spans, module declarations, by syn
+    tables.rs           top-level const and static items, the strings they hold, and the names
+                        and calls of the code that reads them, by syn
     cfg.rs              cfg predicates, derived Default, #[path]
     modules.rs          the files only a test build compiles (module resolution)
     lines.rs            byte offset -> line

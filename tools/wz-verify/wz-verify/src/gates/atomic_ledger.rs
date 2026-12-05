@@ -25,7 +25,7 @@ use std::path::Path;
 use wz_corpus::py::{dumps, json_loads, normpath, py_str, sha256_hex, Dump, J};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Docstring, Gate, Report};
 
 /// The store's main file.
 pub const STORE: &str = "docs/.atomic/workspace.atomic.json";
@@ -51,7 +51,7 @@ const TWINS: [(&str, &str, bool); 5] = [
     ),
 ];
 
-const DOC: &str = r#"The atomic store's ledger as one mapping, read without `mnemosyne-cli`.
+const DOC: Docstring = r#"The atomic store's ledger as one mapping, read without `mnemosyne-cli`.
 
 R4403 (no register item) -- the store's ledger is sealed into segment files
 (mnemosyne Round 1344, schema v49): the main file `docs/.atomic/workspace.atomic.json`

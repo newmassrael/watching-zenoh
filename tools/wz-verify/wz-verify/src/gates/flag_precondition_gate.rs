@@ -38,7 +38,7 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus, Literals};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Docstring, Gate, Report};
 use crate::text::{py_str, py_str_list};
 
 const DEMO_SRC: &str = "crates/wz-ap-demo/src";
@@ -917,7 +917,7 @@ fn run(tree: &Tree, verbose: bool) -> Report {
 const CLI: Cli = Cli::new(&[Arg::flag(&["--verbose"], "verbose")]).description(DOC);
 
 /// The script's docstring, which its argparse prints as the description.
-const DOC: &str = r#"R2144 (no register item) — THE PRECONDITION SET, DERIVED FROM BOTH SIDES.
+const DOC: Docstring = r#"R2144 (no register item) — THE PRECONDITION SET, DERIVED FROM BOTH SIDES.
 
 The citation is `no register item` for the reason its siblings give: the item
 this closes -- unregistered open-debt item 218 -- lives in the agent-memory

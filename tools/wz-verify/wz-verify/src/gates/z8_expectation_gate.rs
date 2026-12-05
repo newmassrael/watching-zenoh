@@ -35,7 +35,7 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Docstring, Gate, Report};
 use crate::text::py_str;
 
 /// The table of the test bridge, from the root.
@@ -973,7 +973,7 @@ const CLI: Cli = Cli::new(&[
 .raw_description();
 
 /// The script's docstring, which its help prints as written.
-const DOC: &str = r##"R3934 (no register item) -- Z8 (docs/zenoh-api-on-the-engine.md, section 6): what upstream's tests,
+const DOC: Docstring = r##"R3934 (no register item) -- Z8 (docs/zenoh-api-on-the-engine.md, section 6): what upstream's tests,
 its ecosystem crate and its example programs must still do against the patched graph.
 
 `z8_upstream_suite.py` measures the graph in two bridges, and each writes a report that nobody would

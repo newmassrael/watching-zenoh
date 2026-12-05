@@ -32,7 +32,7 @@ use wz_corpus::py::{decode_replace, strip, strip_chars, universal_newlines};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Docstring, Gate, Report};
 use crate::gates::upstream_citation_anchor_gate::pinned;
 use crate::text::{py_str, py_str_list};
 
@@ -1008,7 +1008,7 @@ fn selftest_into(report: &mut Report) -> bool {
 }
 
 /// The script's docstring, which its argparse prints as the description.
-const DOC: &str = r#"R2260 (no register item) — WZ'S PER-PROTOCOL `is_streamed` / `is_reliable`
+const DOC: Docstring = r#"R2260 (no register item) — WZ'S PER-PROTOCOL `is_streamed` / `is_reliable`
 MUST BE UPSTREAM'S, BECAUSE THEY ARE UPSTREAM'S ACCESSORS.
 
 ## Why the citation says no item while the file answers for one

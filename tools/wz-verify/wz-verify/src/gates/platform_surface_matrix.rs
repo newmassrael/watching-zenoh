@@ -45,7 +45,7 @@ use wz_corpus::argparse::{Arg, Cli, Group};
 use wz_corpus::pyre::{self, Caps, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Docstring, Gate, Report};
 use crate::gates::upstream_citation_anchor_gate::pinned;
 use crate::text::{py_str, py_str_list};
 
@@ -2738,7 +2738,8 @@ pub fn check<'c>(
 // ─── the command line ────────────────────────────────────────────────────────
 
 /// The script's docstring, the description its `-h` prints as written.
-const DESCRIPTION: &str = "R2973 (no register item) — WHICH HOSTS A SURFACE RUNS ON IS UPSTREAM'S
+const DESCRIPTION: Docstring =
+    "R2973 (no register item) — WHICH HOSTS A SURFACE RUNS ON IS UPSTREAM'S
 ANSWER, AND WZ HAS TO GIVE THE SAME ONE, BUILD AND RUN.
 
 ## Why the citation says no item while the file answers for two

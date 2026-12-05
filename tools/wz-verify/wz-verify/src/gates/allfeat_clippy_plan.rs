@@ -32,7 +32,7 @@
 use wz_corpus::py::{self, J};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Docstring, Gate, Report};
 use crate::gates::doc_feature_sets::{
     clippy_arguments, ALL_FEATURES, ALL_TARGETS, METADATA_KEY, NO_DEFAULT_FEATURES,
 };
@@ -43,7 +43,7 @@ pub const COSTS: &str = "scripts/lib/allfeat_clippy_costs.txt";
 pub const UNMEASURED_SECONDS: i64 = 60;
 
 /// The script's docstring, printed on a usage error.
-pub const USAGE_DOC: &str = r#"R4491 (no register item) -- Layer C1bf: the configurations every workspace member is clippied
+pub const USAGE_DOC: Docstring = r#"R4491 (no register item) -- Layer C1bf: the configurations every workspace member is clippied
 in, and which shard runs each.
 
 THE POPULATION. Every member of the `crates` workspace, in each of its LARGEST configurations:

@@ -37,7 +37,7 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Docstring, Gate, Report};
 use crate::gates::upstream_citation_anchor_gate as cite;
 
 /// The wz side. One file: the codec is a single module by construction.
@@ -606,7 +606,7 @@ fn check_tree(cx: &Context) -> Result<Report, String> {
 }
 
 /// The script's docstring, its argparse description.
-const DESCRIPTION: &str = r#"R2362 (no register item) -- the Zenoh Serialization Format's TYPE SURFACE
+const DESCRIPTION: Docstring = r#"R2362 (no register item) -- the Zenoh Serialization Format's TYPE SURFACE
 must be derived from upstream, not listed by hand.
 
 The citation is `no register item` in the sense `gate_provenance_lint.py` uses:

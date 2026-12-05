@@ -28,7 +28,7 @@ use std::collections::BTreeSet;
 
 use wz_corpus::{git, py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Docstring, Gate, Report};
 use crate::text::{py_str, py_str_list};
 
 const LEDGER_REL: &str = "crates/wz-session-core/src/published_selector_paths.txt";
@@ -42,7 +42,7 @@ const APPEND_STAYS: &str =
 /// The ref the CI checks against.
 const CHECK_REF: &str = "origin/main";
 
-const DOC: &str = r#"R4234 (no register item) -- the registry of every fact the dissection's
+const DOC: Docstring = r#"R4234 (no register item) -- the registry of every fact the dissection's
 declared shape has published to a selector (`crates/wz-session-core/src/published_selector_paths.txt`), kept as
 the append-only ledger it is.
 

@@ -30,7 +30,7 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Docstring, Gate, Report};
 use crate::gates::rust_comments::strip_comments;
 use crate::gates::upstream_citation_anchor_gate::{pinned, Pin};
 
@@ -92,7 +92,7 @@ const ACCESSOR_WIDTHS: [(&str, u32); 4] = [
 
 const LABEL: &str = "  replication-fingerprint-recipe:";
 
-const DOC: &str = r#"R2420 (no register item) — the storage-replication CONFIG FINGERPRINT
+const DOC: Docstring = r#"R2420 (no register item) — the storage-replication CONFIG FINGERPRINT
 recipe, derived from the pinned zenoh source on BOTH sides rather than trusted
 to a literal somebody captured once.
 

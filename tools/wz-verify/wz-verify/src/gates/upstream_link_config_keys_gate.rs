@@ -50,7 +50,7 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::pyre::{self, Caps, Re};
 use wz_corpus::{py, Corpus, Literals, SourceFile};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Docstring, Gate, Report};
 use crate::gates::upstream_citation_anchor_gate as cite;
 use crate::text::py_str_list;
 
@@ -2148,7 +2148,7 @@ fn selftest() -> Report {
 // The command line.
 
 /// The script's docstring, its argparse description.
-const DESCRIPTION: &str = r#"R2363 (no register item) — EVERY LOCATOR CONFIG KEY AN UPSTREAM LINK CRATE
+const DESCRIPTION: Docstring = r#"R2363 (no register item) — EVERY LOCATOR CONFIG KEY AN UPSTREAM LINK CRATE
 DECLARES IS EITHER READ BY WZ OR NAMED AS THAT ATOM'S RESIDUAL.
 
 ## Why the citation says no item while the file answers for one

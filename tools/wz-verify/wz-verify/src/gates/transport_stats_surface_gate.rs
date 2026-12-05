@@ -38,13 +38,13 @@ use wz_corpus::argparse::{Arg, Cli, Group};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Docstring, Gate, Report};
 use crate::gates::upstream_citation_anchor_gate::{
     checkout_at_pin, env, expanduser, pathlib_str, pinned, upstream_version, Pin,
 };
 
 /// The script's docstring, its `argparse` description.
-const DOC: &str = r#"R2371 (no register item) -- the `transport-stats` COUNTER SURFACE must be
+const DOC: Docstring = r#"R2371 (no register item) -- the `transport-stats` COUNTER SURFACE must be
 upstream's, and it must stay upstream's after upstream moves.
 
 The citation is `no register item` in the sense `oracle_pin_gate.py` uses: this

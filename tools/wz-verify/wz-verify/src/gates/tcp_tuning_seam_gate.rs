@@ -38,11 +38,11 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Docstring, Gate, Report};
 use crate::gates::solo_plane_page_lint::blank_noncode;
 
 /// The script's docstring, its `--help` description.
-const DOC: &str = r#"R2355 (no register item) — a function that PRODUCES a TCP socket for a wz
+const DOC: Docstring = r#"R2355 (no register item) — a function that PRODUCES a TCP socket for a wz
 link must reach the per-link TCP tuning SSOT.
 
 Closes no register item: the defect was found while closing the

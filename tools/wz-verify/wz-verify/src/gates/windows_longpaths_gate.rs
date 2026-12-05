@@ -30,10 +30,10 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Docstring, Gate, Report};
 
 /// The script's docstring, which it prints for an argv it does not take.
-pub const DOC: &str = r#"R4796 (no register item) -- every hosted job that may run on Windows lets git write long paths
+pub const DOC: Docstring = r#"R4796 (no register item) -- every hosted job that may run on Windows lets git write long paths
 before it checks out.
 
 Git for Windows keeps the 260-character path limit unless `core.longpaths` is set, and the SCE

@@ -32,7 +32,7 @@ use wz_corpus::py::{is_space, normpath, split_ws, universal_newlines};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Docstring, Gate, Report};
 use crate::text::py_str;
 
 const RUN_CI: &str = "scripts/run-ci.sh";
@@ -155,7 +155,7 @@ const DECLARED: &[(&str, &str, &str, &str)] = &[
 ];
 
 /// What the script prints on stderr for a usage error: its docstring.
-pub const USAGE_DOC: &str = r#"R311y843 (no register item) wrote Layer C0f for one lane; this is that check for every lane,
+pub const USAGE_DOC: Docstring = r#"R311y843 (no register item) wrote Layer C0f for one lane; this is that check for every lane,
 which is item 212 in the UNREGISTERED set (no store `debt-` id): "C0f knows only
 `layer_z_zenohd_interop`, and nobody swept the other lanes for an opening/restore pair".
 

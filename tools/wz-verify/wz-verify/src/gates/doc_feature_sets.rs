@@ -30,7 +30,7 @@ use wz_corpus::py::{py_repr, strip, J};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Docstring, Gate, Report};
 use crate::text::py_str_list;
 
 pub const ALL_FEATURES: &str = "--all-features";
@@ -67,7 +67,7 @@ static BUILD_SCRIPT_FEATURE: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"CARGO_FEATURE_([A-Z0-9_]+)", pyre::NONE));
 
 /// What the script prints on stderr for a usage error: its docstring.
-pub const USAGE_DOC: &str = r#"R3768 (no register item) -- which feature configurations Layers C1bz and C1bzr document a crate
+pub const USAGE_DOC: Docstring = r#"R3768 (no register item) -- which feature configurations Layers C1bz and C1bzr document a crate
 under. The reduced configurations (C1bzr) are R3802's.
 
 THE PROBLEM. C1bz documents a crate with every feature on, because a module behind a feature that
