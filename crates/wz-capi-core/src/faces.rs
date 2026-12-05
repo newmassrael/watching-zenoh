@@ -11994,82 +11994,6 @@ mod face_up_order_tests {
         );
     }
 
-    /// The declaration each push a link was sent after its `before`-th send names its key by, `0`
-    /// for a key named whole.
-    fn pushed_key_ids_since(
-        pair: &wz_runtime_tokio_test_support::EstablishedPair,
-        before: usize,
-    ) -> Vec<wz_session_core::wire_id::ExprId> {
-        use wz_codecs::wireexpr::WireexprOwnedVariant;
-        let mut ids = Vec::new();
-        for (bytes, _) in pair.resp_driver.snapshot().sends.iter().skip(before) {
-            let Ok(InboundFrame::Frame { payload, .. }) = pair.init_actions.handle_inbound(bytes)
-            else {
-                continue;
-            };
-            for message in parse_frame_payload(&payload).expect("the frame decodes") {
-                if let NetworkMessage::Push(push) = message {
-                    ids.push(match &push.keyexpr.body {
-                        WireexprOwnedVariant::WireexprLocal(wire) => wire.id,
-                        WireexprOwnedVariant::WireexprNonlocal(wire) => wire.id,
-                    });
-                }
-            }
-        }
-        ids
-    }
-
-    /// A put through the port on the wire key of a declaration is written to every face: by the
-    /// declaration's id where the face's link holds it, and by the key whole where it does not (a
-    /// face whose declare failed mid-teardown), as zenoh names a put on each face by the best
-    /// declaration that face holds and whole without one. Turned red by a fan-out that skips the
-    /// face whose link lacks the id.
-    #[tokio::test]
-    async fn a_declared_put_names_the_key_whole_to_a_face_whose_link_lacks_the_declaration() {
-        use wz_runtime_tokio_test_support::establish_capability_pair_between;
-        let near = establish_capability_pair_between(0x01, 0x02, false, false, |_| {}).await;
-        let far = establish_capability_pair_between(0x03, 0x04, false, false, |_| {}).await;
-        let shared = SharedSession::new(
-            TokioTime::new(),
-            [0x11; 16].into(),
-            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
-        )
-        .expect("test host entropy");
-        assert!(shared.face_up(1, &near.resp_actions, false), "slot 1");
-        assert!(
-            shared.face_up(LISTENER_FACE_STRIDE + 1, &far.resp_actions, false),
-            "slot 2"
-        );
-        let id = shared
-            .declare_keyexpr("wz/declared/put".to_owned())
-            .expect("an id is free");
-        // The near link lets the declaration go, as a link whose declare failed never held it.
-        near.resp_actions.send_undeclare_kexpr(id);
-        let (near_before, far_before) = (
-            near.resp_driver.snapshot().sends.len(),
-            far.resp_driver.snapshot().sends.len(),
-        );
-        shared
-            .engine_ref()
-            .publish_on_wire_all(
-                "wz/declared/put",
-                &wz_capi_port::WireKey::aliased_whole(id),
-                b"x",
-                &PublishOptions::put(),
-            )
-            .expect("the put is taken");
-        assert_eq!(
-            pushed_key_ids_since(&near, near_before),
-            [0],
-            "named whole where the link lacks the declaration"
-        );
-        assert_eq!(
-            pushed_key_ids_since(&far, far_before),
-            [id],
-            "named by the declaration where the link holds it"
-        );
-    }
-
     /// A publish that states a retry offers the frame to each face that has room, once: the
     /// first pass queues it everywhere, so no later pass runs and nothing is written twice. The
     /// same holds on a declared key, aliased or not, with the links a publish is limited to still
@@ -13651,6 +13575,199 @@ mod face_up_order_tests {
             None
         });
         assert_eq!(faces, 0, "the first node's link is slot 1, outside the set");
+    }
+}
+
+/// A put on a declared key, sent through the port, to a face whose link does not hold the
+/// declaration: zenoh names a put on each face by the best declaration that face holds, and by
+/// the whole key without one (`zenoh/src/net/routing/dispatcher/resource.rs` @
+/// `.unwrap_or_else(|| [&self.expr, suffix].concat().into())`).
+#[cfg(test)]
+mod declared_key_put_tests {
+    use super::*;
+    use wz_runtime_tokio_test_support::{establish_capability_pair_between, EstablishedPair};
+    use wz_session_core::inbound::InboundFrame;
+    use wz_session_core::network_message::{parse_frame_payload, NetworkMessage};
+
+    /// The key every put of these tests is on; no dictionary holds it.
+    const KEY: &str = "wz/declared/put";
+
+    /// The declaration each push a link was sent after its `before`-th send names its key by, `0`
+    /// for a key named whole.
+    fn pushed_key_ids_since(pair: &EstablishedPair, before: usize) -> Vec<ExprId> {
+        use wz_codecs::wireexpr::WireexprOwnedVariant;
+        let mut ids = Vec::new();
+        for (bytes, _) in pair.resp_driver.snapshot().sends.iter().skip(before) {
+            let Ok(InboundFrame::Frame { payload, .. }) = pair.init_actions.handle_inbound(bytes)
+            else {
+                continue;
+            };
+            for message in parse_frame_payload(&payload).expect("the frame decodes") {
+                if let NetworkMessage::Push(push) = message {
+                    ids.push(match &push.keyexpr.body {
+                        WireexprOwnedVariant::WireexprLocal(wire) => wire.id,
+                        WireexprOwnedVariant::WireexprNonlocal(wire) => wire.id,
+                    });
+                }
+            }
+        }
+        ids
+    }
+
+    /// What the two links of a node were sent by a put through the port on the wire key of
+    /// `KEY`'s declaration, `opts` stated: `near`, face `near_face`, let the declaration go,
+    /// as a link whose declare failed never held it, and `far`, face `far_face`, holds it.
+    async fn ids_after_a_declared_put(
+        resources: SessionResources,
+        near_face: u64,
+        far_face: u64,
+        opts: &PublishOptions<'_>,
+    ) -> (ExprId, Vec<ExprId>, Vec<ExprId>) {
+        let near = establish_capability_pair_between(0x01, 0x02, false, false, |_| {}).await;
+        let far = establish_capability_pair_between(0x03, 0x04, false, false, |_| {}).await;
+        let shared =
+            SharedSession::new_with_resources(TokioTime::new(), [0x11; 16].into(), resources)
+                .expect("test host entropy");
+        assert!(shared.face_up(near_face, &near.resp_actions, false), "near");
+        assert!(shared.face_up(far_face, &far.resp_actions, false), "far");
+        let id = shared
+            .declare_keyexpr(KEY.to_owned())
+            .expect("an id is free");
+        near.resp_actions.send_undeclare_kexpr(id);
+        let (near_before, far_before) = (
+            near.resp_driver.snapshot().sends.len(),
+            far.resp_driver.snapshot().sends.len(),
+        );
+        shared
+            .engine_ref()
+            .publish_on_wire_all(KEY, &wz_capi_port::WireKey::aliased_whole(id), b"x", opts)
+            .expect("the put is taken");
+        (
+            id,
+            pushed_key_ids_since(&near, near_before),
+            pushed_key_ids_since(&far, far_before),
+        )
+    }
+
+    /// The resources of a node of the build's policy for zenoh-c.
+    fn zenoh_c() -> SessionResources {
+        SessionResources::under(SessionPolicy::of_original(
+            wz_session_core::policy::Original::ZenohC,
+        ))
+    }
+
+    /// A plain put: the face whose link lacks the declaration is sent the key whole, the other
+    /// the declaration's id. Turned red by a fan-out that skips the face whose link lacks the id.
+    #[tokio::test]
+    async fn a_declared_put_names_the_key_whole_to_a_face_whose_link_lacks_the_declaration() {
+        let (id, near, far) = ids_after_a_declared_put(
+            zenoh_c(),
+            1,
+            LISTENER_FACE_STRIDE + 1,
+            &PublishOptions::put(),
+        )
+        .await;
+        assert_eq!(
+            near,
+            [0],
+            "named whole where the link lacks the declaration"
+        );
+        assert_eq!(
+            far,
+            [id],
+            "named by the declaration where the link holds it"
+        );
+    }
+
+    /// A put with an attachment, which is no plain put and is built whole: named as the plain put
+    /// is on each link. Turned red by a Push built from the caller's id without asking the link
+    /// (`Session::publish_aliased` off the plain lane).
+    #[tokio::test]
+    async fn a_declared_put_with_an_attachment_names_the_key_whole_where_the_link_lacks_it() {
+        let mut opts = PublishOptions::put();
+        opts.attachment = Some(b"meta");
+        let (id, near, far) =
+            ids_after_a_declared_put(zenoh_c(), 1, LISTENER_FACE_STRIDE + 1, &opts).await;
+        assert_eq!(
+            near,
+            [0],
+            "named whole where the link lacks the declaration"
+        );
+        assert_eq!(
+            far,
+            [id],
+            "named by the declaration where the link holds it"
+        );
+    }
+
+    /// A Del, which is never the plain lane: named as a put is on each link. Turned red as the
+    /// put with an attachment is.
+    #[tokio::test]
+    async fn a_declared_del_names_the_key_whole_to_a_face_whose_link_lacks_the_declaration() {
+        let (id, near, far) = ids_after_a_declared_put(
+            zenoh_c(),
+            1,
+            LISTENER_FACE_STRIDE + 1,
+            &PublishOptions::del(),
+        )
+        .await;
+        assert_eq!(
+            near,
+            [0],
+            "named whole where the link lacks the declaration"
+        );
+        assert_eq!(
+            far,
+            [id],
+            "named by the declaration where the link holds it"
+        );
+    }
+
+    /// A node of fixed key ids, whose first listener names keys in the `shared` form, and whose
+    /// second takes the session's `declared` form: the face of the second whose link lacks the
+    /// declaration is sent a plain put and a Del by the whole key, as on a node without the ids,
+    /// and the face of the first the key whole, which no dictionary names. Turned red by a
+    /// fan-out by link form that skips the face whose link lacks the id
+    /// (`SharedSession::publish_by_link`).
+    #[cfg(feature = "shared-key-ids")]
+    #[tokio::test]
+    async fn a_node_of_key_ids_names_a_declared_key_whole_where_the_link_lacks_it() {
+        use wz_session_core::policy::KeyWireForm;
+        use wz_session_core::shared_key_ids::{KeyIds, KeyIdsAtOpen};
+        const SHARED_AT: &str = "tcp/127.0.0.1:7447";
+        const DECLARED_AT: &str = "tcp/127.0.0.1:7448";
+        let resources = || {
+            let at_open = KeyIdsAtOpen {
+                ids: Some(Arc::new(
+                    KeyIds::new([(1, "wz/other")]).expect("a valid dictionary"),
+                )),
+                links: vec![(SHARED_AT.to_owned(), KeyWireForm::Shared)],
+            };
+            let mut resources = zenoh_c();
+            resources.key_ids = KeyIdPlan::new(
+                &at_open,
+                KeyWireForm::Declared,
+                &resources.session_limits,
+                &[],
+                &[SHARED_AT.to_owned(), DECLARED_AT.to_owned()],
+            )
+            .expect("the plan is admitted");
+            resources
+        };
+        for opts in [PublishOptions::put(), PublishOptions::del()] {
+            let (_, near, far) =
+                ids_after_a_declared_put(resources(), LISTENER_FACE_STRIDE + 1, 1, &opts).await;
+            assert_eq!(
+                near,
+                [0],
+                "named whole where the declared link lacks the declaration"
+            );
+            assert_eq!(
+                far,
+                [0],
+                "named whole on the shared link, which no dictionary entry covers"
+            );
+        }
     }
 }
 
