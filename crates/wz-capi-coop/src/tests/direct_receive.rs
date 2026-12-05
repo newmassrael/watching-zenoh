@@ -16,7 +16,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use wz_capi_port::{SessionDrive, SessionEngine, SubscriberSink, WireKey};
+use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
@@ -136,6 +136,7 @@ fn a_get_its_final_ends_is_handed_out_by_the_read_that_read_the_final() {
 #[test]
 fn a_query_is_handed_to_its_queryables_by_the_read_with_the_session_free() {
     use wz_capi_port::QueryableSink;
+    use wz_capi_port::SessionApi;
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -1636,7 +1637,8 @@ fn a_redeclare_inside_the_reads_step_is_told() {
                         SubscriberSink::shared(move |_: &SampleRef<'_>| {
                             let first = handed.fetch_add(1, Ordering::SeqCst) == 0;
                             if let (true, Some(engine)) = (first, session.upgrade()) {
-                                *told.lock().unwrap() = Some(SessionEngine::redeclare(&*engine));
+                                *told.lock().unwrap() =
+                                    Some(wz_capi_port::SessionApi::redeclare(&*engine));
                             }
                         })
                     },

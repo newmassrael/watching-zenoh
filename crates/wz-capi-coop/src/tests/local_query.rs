@@ -17,7 +17,7 @@ use wz_capi_port::cancellation::{CancellationToken, TokenRef};
 use wz_capi_port::lodge::Strong;
 use wz_capi_port::{
     EntityRow, FilterPlane, MatchingSink, QueryRow, QueryableSink, Refusal, ReplyCallback,
-    SessionDrive, SessionEngine, WireKey,
+    SessionApi, SessionDrive, WireKey,
 };
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::limit_binding::Quota;

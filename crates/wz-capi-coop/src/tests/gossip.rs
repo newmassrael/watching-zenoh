@@ -12,7 +12,7 @@
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::{Arc, Mutex};
 
-use wz_capi_port::{SessionEngine, SubscriberSink, WireKey};
+use wz_capi_port::{SubscriberSink, WireKey};
 use wz_codecs::whatami::WhatAmIMatcher;
 use wz_router_core::gossip::GossipPolicy;
 use wz_session_core::locality::Locality;

@@ -30,6 +30,9 @@ mod coop_engine;
 use coop_engine as engine;
 #[cfg(feature = "os-host")]
 pub(crate) use coop_engine::{own_publication, Engine, EngineHold, SessionHandle};
+/// The link schemes a session of this build opens a link of, as its engine carries them.
+#[cfg(feature = "config-verdict")]
+pub(crate) use engine::link_schemes;
 #[cfg(feature = "engine-tokio")]
 mod tokio_engine;
 #[cfg(feature = "engine-tokio")]
@@ -202,6 +205,51 @@ fn stated_endpoints(cfg: &ConfigState) -> StatedEndpoints {
         connect: all(CONNECT_KEY),
         listen: all(LISTEN_KEY),
     }
+}
+
+/// What an open of `config` would ask of the operating system, as one JSON object with the keys of
+/// the target-build manifest (docs/target-build-contract.md T9): `requires` (what every run of it
+/// cannot go on without), `may_require` (the rest it may ask for, `null` when part of it has no
+/// name) and `unknown` (why it has none). It reads the config through the same plan [`z_open`]
+/// runs, and does not consume it.
+///
+/// A config the open would refuse returns that refusal's code, and the string names it with the
+/// keys at fault: no requirement is written for an open that would not happen.
+///
+/// A door of `config-verdict`: the requirement table it reads is linked through it alone.
+///
+/// # Safety
+/// `config` must be null or a valid loaned config; `out_requirement` must be valid and writable.
+#[cfg(feature = "config-verdict")]
+#[no_mangle]
+pub unsafe extern "C" fn wz_capi_c_config_device_requires(
+    config: *const crate::abi::z_loaned_config_t,
+    out_requirement: *mut crate::abi::z_owned_string_t,
+) -> ZResult {
+    guarded(|| {
+        if out_requirement.is_null() {
+            return Z_ENULL;
+        }
+        // SAFETY: checked non-null above.
+        unsafe { *out_requirement = crate::string::null_string() };
+        // SAFETY: the caller's contract; the config is only read.
+        let Some(cfg) = (unsafe { config_state(config.cast_mut()) }) else {
+            return Z_ENULL;
+        };
+        let (text, code) = match plan_of::<engine::Build>(cfg) {
+            Ok(plan) => (plan.device_requires().to_json(), Z_OK),
+            Err(refusal) => (
+                format!(
+                    "{refusal:?}: the open refuses this configuration ({})",
+                    refusal.key()
+                ),
+                refusal_code(refusal),
+            ),
+        };
+        // SAFETY: checked non-null above.
+        unsafe { *out_requirement = crate::string::owned_string_from(text.as_bytes()) };
+        code
+    })
 }
 
 /// The plan an open of `cfg` runs: the one reading of a config that [`open_session`] opens and
@@ -657,5 +705,37 @@ mod tests {
             }),
             Z_EINVAL
         );
+    }
+}
+
+#[cfg(all(test, feature = "config-verdict"))]
+mod device_requires_tests {
+    use super::*;
+    use crate::config_verdict::tests::ask;
+
+    #[test]
+    fn a_client_that_dials_one_address_is_told_its_open_needs_a_tcp_socket() {
+        // SAFETY: the fixture builds the config through the C insert path.
+        let (rc, text) = unsafe {
+            ask(
+                wz_capi_c_config_device_requires,
+                &[
+                    ("mode", "\"client\""),
+                    ("connect/endpoints", "[\"tcp/192.0.2.1:7447\"]"),
+                    ("scouting/multicast/enabled", "false"),
+                ],
+            )
+        };
+        assert_eq!(rc, Z_OK, "{text}");
+        assert!(text.starts_with("{\"requires\": ["), "{text}");
+        assert!(text.contains("\"sockets-tcp\""), "{text}");
+    }
+
+    #[test]
+    fn a_null_out_slot_is_refused_before_the_config_is_read() {
+        // SAFETY: both pointers are null, which the door refuses before reading either.
+        let rc =
+            unsafe { wz_capi_c_config_device_requires(std::ptr::null(), std::ptr::null_mut()) };
+        assert_eq!(rc, Z_ENULL);
     }
 }
