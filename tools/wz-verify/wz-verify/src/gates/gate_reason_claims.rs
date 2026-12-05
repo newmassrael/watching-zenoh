@@ -52,6 +52,15 @@
 //!    tables, or the value of a field of a struct row (the row's name among them, where the
 //!    script keyed the row by it); the script reads a dict's keys and the members of a set, a
 //!    list or a tuple.
+//! 10. An anchored citation of this tree, `path` @ `needle` with a path that is not upstream's,
+//!     is one claim: the needle must occur in that tracked file, read outside the anchored
+//!     citations the file carries itself, and the file must not be the one whose table cites it,
+//!     whose own text would answer it. The script resolves the two halves apart, the needle by the
+//!     crates arms, so a command, a flag or a line of another tracked file was checked by nothing.
+//! 11. The script reads a table from a plain assignment (`ast.Assign`) only, never from an
+//!     annotated one (`ast.AnnAssign`), so a script's typed table is not graded there, and the
+//!     scripts' population stays the script's here. Every table of a port is typed, and every one
+//!     is graded: which is why the ports' tables held citations no run had graded before.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -118,6 +127,9 @@ static GITMODULES_URL: LazyLock<Re> = LazyLock::new(|| Re::new(r"url\s*=\s*(\S+)
 static GIT_CLONE: LazyLock<Re> = LazyLock::new(|| Re::new(r"git\s+clone[^\n]*", pyre::NONE));
 static CLONE_URL: LazyLock<Re> = LazyLock::new(|| Re::new(r"(?:https://|git@)\S+", pyre::NONE));
 static BACKTICKED: LazyLock<Re> = LazyLock::new(|| Re::new(r"`([^`]+)`", pyre::NONE));
+/// An anchored citation: a path, then `@`, then the needle that path holds.
+static ANCHORED: LazyLock<Re> =
+    LazyLock::new(|| Re::new(r"`([^`\s]*/[^`\s]*)`\s*@\s*`([^`\n]{1,200})`", pyre::NONE));
 
 /// The gate.
 pub struct GateReasonClaims;
@@ -257,8 +269,11 @@ fn inventory_ids(corpus: &Corpus, root: Option<&Path>) -> Result<BTreeSet<String
     Ok(ids)
 }
 
-/// What a claim may be answered by, and nothing else: `scripts/**` is absent by construction.
+/// What a claim may be answered by, and nothing else: the crates arms read `crates/**`, so
+/// `scripts/**` answers none of them by construction; an anchored citation is answered by the one
+/// tracked file it names.
 pub struct Claims<'c> {
+    corpus: &'c Corpus,
     paths: HashSet<&'c str>,
     path_list: Vec<&'c str>,
     tops: HashSet<&'c str>,
@@ -307,6 +322,7 @@ impl<'c> Claims<'c> {
             );
         }
         Ok(Claims {
+            corpus,
             paths,
             path_list,
             tops,
@@ -345,6 +361,34 @@ impl<'c> Claims<'c> {
         self.per_file
             .iter()
             .any(|text| needles.iter().all(|n| n.is_match(text)))
+    }
+
+    /// Whether `needle` occurs in the tracked file at `path`, outside the anchored citations that
+    /// file carries, and `path` is not `from`, the file whose table cites it.
+    fn anchored(&self, path: &str, needle: &str, from: &str) -> bool {
+        if path == from || !self.paths.contains(path) {
+            return false;
+        }
+        let Ok(Some(text)) = self.corpus.text(path) else {
+            return false;
+        };
+        ANCHORED.sub(text, |_| String::new()).contains(needle)
+    }
+
+    /// Where `token`, met in a table of the gate at `from`, resolves, or none: an anchored needle
+    /// by its file alone, any other token by the arms of [`Claims::resolve`].
+    pub fn resolve_in(
+        &self,
+        token: &Token,
+        from: &str,
+        siblings: &BTreeSet<String>,
+    ) -> Option<&'static str> {
+        match &token.within {
+            Some(path) => self
+                .anchored(path, &token.text, from)
+                .then_some("anchored in the tree"),
+            None => self.resolve(&token.text, siblings),
+        }
     }
 
     /// Where `token` resolves, or none.
@@ -658,24 +702,53 @@ pub fn sibling_keys(tree: &Tree) -> BTreeSet<String> {
     keys
 }
 
+/// A backticked token, and the tracked file it is the needle of when it ends an anchored
+/// citation of this tree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Token {
+    pub text: String,
+    pub within: Option<String>,
+}
+
+impl Token {
+    /// A token no citation anchors.
+    pub fn bare(text: &str) -> Token {
+        Token {
+            text: text.to_string(),
+            within: None,
+        }
+    }
+}
+
 /// The backticked tokens of `text` that are this gate's to resolve. An upstream citation the
 /// anchor gate grades against the pin (a span of [`resolved_spans`]) is that gate's claim, both
-/// halves of it: the path is not a file of this tree and the needle is upstream's text.
-fn claimed_tokens(text: &str) -> Vec<String> {
+/// halves of it: the path is not a file of this tree and the needle is upstream's text. The
+/// needle of any other anchored citation is read in the file its path names.
+fn claimed_tokens(text: &str) -> Vec<Token> {
     let spans = resolved_spans(text);
+    let outside = |start: usize, end: usize| !spans.iter().any(|&(a, b)| a <= start && end <= b);
+    let anchors: Vec<(usize, String)> = ANCHORED
+        .finditer(text)
+        .iter()
+        .filter(|m| outside(m.start(), m.end()))
+        .map(|m| (m.end(), m.g(1).to_string()))
+        .collect();
     BACKTICKED
         .finditer(text)
         .iter()
-        .filter(|m| {
-            let (start, end) = (m.start() + 1, m.end() - 1);
-            !spans.iter().any(|&(a, b)| a <= start && end <= b)
+        .filter(|m| outside(m.start() + 1, m.end() - 1))
+        .map(|m| Token {
+            text: m.g(1).to_string(),
+            within: anchors
+                .iter()
+                .find(|(end, _)| *end == m.end())
+                .map(|(_, path)| path.clone()),
         })
-        .map(|m| m.g(1).to_string())
         .collect()
 }
 
 /// One table that carries backticked tokens: its name, its class and the tokens.
-pub type Table = (String, &'static str, Vec<String>);
+pub type Table = (String, &'static str, Vec<Token>);
 
 /// The tables of a module that carry backticked tokens, in the order the module first assigns
 /// them.
@@ -699,7 +772,7 @@ pub fn classify(tree: &Tree) -> Vec<Table> {
     let closure = selftest_closure(tree);
     let mut out = Vec::new();
     for (name, node) in &assigns {
-        let tokens: Vec<String> = tree
+        let tokens: Vec<Token> = tree
             .walk(assign_value(tree, *node))
             .into_iter()
             .filter_map(|sub| tree.const_str(sub))
@@ -969,7 +1042,7 @@ pub fn classify_rust(file: &Tables) -> Vec<Table> {
     let sides = Sides::new(file);
     let mut out = Vec::new();
     for table in file.tables.iter().filter(|t| pool.contains(&t.name)) {
-        let tokens: Vec<String> = table
+        let tokens: Vec<Token> = table
             .code
             .strings
             .iter()
@@ -1035,12 +1108,12 @@ pub fn survey(corpus: &Corpus, claims: &Claims) -> Survey {
                 continue;
             }
             for token in tokens {
-                match claims.resolve(&token, &siblings) {
+                match claims.resolve_in(&token, path, &siblings) {
                     None => unresolved
                         .entry(py::basename(path).to_string())
                         .or_default()
-                        .push(token),
-                    Some("declared upstream") => declared.push(token),
+                        .push(token.text),
+                    Some("declared upstream") => declared.push(token.text),
                     Some(_) => {}
                 }
             }
@@ -1267,10 +1340,20 @@ fn classifier_cases() -> Result<(), String> {
             .find(|(name, ..)| name == "TABLE")
             .map(|(_, kind, tokens)| (kind, tokens))
     });
-    if read != Some(("REASON", vec!["something".to_string()])) {
+    if read != Some(("REASON", vec![Token::bare("something")])) {
         return Err(
             "the halves of an anchored upstream citation were read as tokens of this gate"
                 .to_string(),
+        );
+    }
+    let in_tree = claimed_tokens("built by `scripts/b.sh` @ `cd $DIR` and `x`");
+    let needle = Token {
+        text: "cd $DIR".to_string(),
+        within: Some("scripts/b.sh".to_string()),
+    };
+    if in_tree != [Token::bare("scripts/b.sh"), needle, Token::bare("x")] {
+        return Err(
+            "the needle of an anchored citation of the tree was not read in its file".to_string(),
         );
     }
     let not_a_pattern = "import re\nSUBJ = 'a `token` here'\ndef main():\n    return \
@@ -1415,7 +1498,7 @@ fn rust_classifier_cases() -> Result<(), String> {
         != Some(vec![(
             "TABLE".to_string(),
             "REASON",
-            vec!["something".to_string()],
+            vec![Token::bare("something")],
         )])
     {
         return Err(
@@ -1457,6 +1540,27 @@ fn corpus_cases(corpus: &Corpus, root: Option<&Path>) -> Result<(), String> {
     let sibling = BTreeSet::from(["a sibling".to_string()]);
     if claims.resolve("a sibling", &sibling) != Some("sibling row") {
         return Err("a sibling row key did not resolve as one".to_string());
+    }
+    let anchored = |path: &str, needle: &str, from: &str| {
+        let token = Token {
+            text: needle.to_string(),
+            within: Some(path.to_string()),
+        };
+        claims.resolve_in(&token, from, &none)
+    };
+    if anchored(".gitmodules", "url = ", "scripts/lib/x.py") != Some("anchored in the tree") {
+        return Err("a needle its tracked file holds did not resolve as anchored".to_string());
+    }
+    if anchored(".gitmodules", "zzqq-not-in-the-file", "scripts/lib/x.py").is_some() {
+        return Err("a needle its file does not hold resolved as anchored".to_string());
+    }
+    if anchored("zzqq/nosuch.txt", "url = ", "scripts/lib/x.py").is_some() {
+        return Err("a needle of a file the tree does not track resolved".to_string());
+    }
+    if anchored(".gitmodules", "url = ", ".gitmodules").is_some() {
+        return Err(
+            "a citation answered by the text of the file that makes it resolved".to_string(),
+        );
     }
     if resolve("deploy/*.nosuchext").is_some() {
         return Err("a glob matching nothing resolved".to_string());
@@ -1571,7 +1675,7 @@ fn selftest_over(corpus: Result<&Corpus, String>, root: Option<&Path>) -> Report
         .and_then(|()| corpus_cases(corpus?, root));
     let mut report = Report::default();
     match result {
-        Ok(()) => report.out("gate-reason-claims: selftest OK (46 derivations driven)"),
+        Ok(()) => report.out("gate-reason-claims: selftest OK (51 derivations driven)"),
         Err(message) => {
             report.err(format!("gate-reason-claims: SELFTEST FAIL -- {message}"));
             report.code = 1;
@@ -1632,7 +1736,7 @@ mod tests {
     use super::{
         classes, classifier_cases, classify_rust, corpus_cases, pin_file_sources, run,
         rust_classifier_cases, rust_sibling_keys, selftest_over, sibling_keys, survey,
-        upstream_names, Claims, GateReasonClaims, PORTS, STORE,
+        upstream_names, Claims, GateReasonClaims, Token, PORTS, STORE,
     };
     use crate::gate::{Context, Gate};
     use std::collections::BTreeSet;
@@ -1687,7 +1791,7 @@ mod tests {
             (report.code, report.stdout.as_str(), report.stderr.as_str()),
             (
                 0,
-                "gate-reason-claims: selftest OK (46 derivations driven)\n",
+                "gate-reason-claims: selftest OK (51 derivations driven)\n",
                 ""
             )
         );
@@ -1762,10 +1866,10 @@ mod tests {
                 (
                     "EXEMPT".to_string(),
                     "REASON",
-                    vec!["something".to_string()]
+                    vec![Token::bare("something")]
                 ),
-                ("CASES".to_string(), "FIXTURE", vec!["case".to_string()]),
-                ("PAT".to_string(), "REGEX", vec!["([^".to_string()]),
+                ("CASES".to_string(), "FIXTURE", vec![Token::bare("case")]),
+                ("PAT".to_string(), "REGEX", vec![Token::bare("([^")]),
             ]
         );
         assert_eq!(
@@ -1806,6 +1910,71 @@ mod tests {
         let found = survey(&corpus, &claims);
         assert_eq!((found.tables, found.counts["REASON"]), (1, 1));
         assert!(found.unresolved.is_empty(), "{:?}", found.unresolved);
+    }
+
+    #[test]
+    fn gate_reason_claims_reads_an_anchored_needle_in_its_file_and_only_there() {
+        let port = r#"const REASONS: [(&str, &str); 5] = [
+    ("a", "built by `scripts/b.sh` @ `cd $DIR`"),
+    ("b", "`scripts/b.sh` @ `zz_crates_only`"),
+    ("c", "`scripts/c.sh` @ `zz_cited_only`"),
+    ("d", "`tools/wz-verify/wz-verify/src/gates/x_gate.rs` @ `REASONS`"),
+    ("e", "`scripts/none.sh` @ `cd $DIR`"),
+];
+pub fn check() -> usize {
+    REASONS.len()
+}
+"#;
+        let corpus = Corpus::in_memory([
+            (
+                STORE.to_string(),
+                r#"{"inventory_entries": [{"id": "platform-a"}]}"#.to_string(),
+            ),
+            (
+                ".gitmodules".to_string(),
+                "url = https://github.com/o/zenoh
+"
+                .to_string(),
+            ),
+            (
+                "crates/a/src/lib.rs".to_string(),
+                "pub fn zz_crates_only() {}
+pub fn zz_cited_only() {}
+"
+                .to_string(),
+            ),
+            (
+                "scripts/b.sh".to_string(),
+                "cd $DIR
+make
+"
+                .to_string(),
+            ),
+            (
+                "scripts/c.sh".to_string(),
+                "# see `scripts/c.sh` @ `zz_cited_only`
+"
+                .to_string(),
+            ),
+            (format!("{PORTS}/x_gate.rs"), port.to_string()),
+        ]);
+        let claims = Claims::new(&corpus, None).unwrap();
+        let found = survey(&corpus, &claims);
+        assert_eq!((found.tables, found.counts["REASON"]), (1, 10));
+        assert_eq!(
+            found.unresolved.get("x_gate.rs").map(Vec::as_slice),
+            Some(
+                [
+                    "zz_crates_only",
+                    "zz_cited_only",
+                    "REASONS",
+                    "scripts/none.sh",
+                    "cd $DIR"
+                ]
+                .map(String::from)
+                .as_slice()
+            )
+        );
     }
 
     #[test]
