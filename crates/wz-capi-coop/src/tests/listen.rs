@@ -540,6 +540,42 @@ fn a_connection_past_accept_pending_waits_on_its_port_until_a_handshake_ends() {
     });
 }
 
+/// A client's port is bound and takes no connection, as zenoh's client routes over the one face it
+/// dialled: a connection to it waits on the port past the bound a taken one is let go at, where a
+/// peer's port takes it and lets it go at that bound. CONTROL: the peer. Turned red by a hold of
+/// the ports that does not read the session's role (`Core::hold_ports_while_handshaking`).
+#[test]
+fn a_clients_port_is_bound_and_takes_no_connection() {
+    each_seed(|seed| {
+        for (whatami, takes) in [(WhatAmI::Peer, true), (WhatAmI::Client, false)] {
+            let sim = Sim::new(seed);
+            let (listener, endpoint) = world_listening(&sim, |config| {
+                config.whatami = whatami;
+                config.timeouts.accepting_inactivity_ms = 300;
+            });
+            let waiting = raw_dial(&endpoint, 3);
+            if takes {
+                sim.turns_with_time(
+                    10,
+                    "CONTROL: the peer's port to take it and let it go",
+                    || closed_by_peer(&waiting),
+                );
+            } else {
+                let mut turns = 0;
+                sim.turns_with_time(10, "a run of turns past the bound", || {
+                    turns += 1;
+                    turns > 100
+                });
+                assert!(
+                    !closed_by_peer(&waiting),
+                    "a connection to a client's port waits on it, never taken"
+                );
+            }
+            assert_eq!(listener.faces_up(), 0, "{whatami:?}: no face stands");
+        }
+    });
+}
+
 /// A connection that arrives while as many handshakes are under way as the session takes at once
 /// is taken and closed at once under the session's `accept-pending-close` policy, as zenoh closes
 /// it, and waits on its port under the policy off, as zenoh-pico's accept task leaves it queued;
