@@ -9312,7 +9312,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// How long a read of a session whose transport is its group waits in the group's receive
-    /// (`CoopEngine::group_read`), in milliseconds: at most `most_ms` and the config's bound of a
+    /// (`CoopEngine::link_wait`), in milliseconds: at most `most_ms` and the config's bound of a
     /// wait for input, and no later than what falls due other than input, `faces_due_us` as
     /// [`Self::idle_wait`] takes it; no time where the group took a datagram its next step reads.
     /// `None` where the read cannot wait there and gathers its wait as a read over links does
