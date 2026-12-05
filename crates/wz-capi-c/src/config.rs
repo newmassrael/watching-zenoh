@@ -33,7 +33,7 @@ use std::ffi::{c_char, CStr};
 use crate::abi::{z_loaned_config_t, z_moved_config_t, z_owned_config_t, Handle};
 use crate::ffi::guarded;
 use crate::result::{ZResult, Z_EGENERIC, Z_EIO, Z_ENULL, Z_EPARSE, Z_OK};
-use wz_capi_core::drive::ConfiguredZid;
+use wz_open_plan::configured_zid::ConfiguredZid;
 use wz_session_core::json5::Json5Value;
 use wz_session_core::policy_document::EXT_MEMBER;
 
@@ -1410,7 +1410,7 @@ mod tests {
     /// a test is that there is nothing to catch.
     #[test]
     fn the_flat_spelling_parses_clean_and_drops_every_path_key() {
-        use wz_runtime_tokio::zenoh_config::ZenohNodeConfig;
+        use wz_open_plan::zenoh_config::ZenohNodeConfig;
 
         let mut state = ConfigState::default();
         state.insert_value(
@@ -2081,7 +2081,7 @@ mod tests {
     /// the export reads back to the same member.
     mod wz_member {
         use super::*;
-        use wz_runtime_tokio::zenoh_config::ZenohNodeConfig;
+        use wz_open_plan::zenoh_config::ZenohNodeConfig;
         use wz_session_core::policy::{SessionPolicy, SubscriberOverload};
         use wz_session_core::policy_binding::PolicyValue;
         use wz_session_core::policy_document::{resolve_document, Origin, Resolved};

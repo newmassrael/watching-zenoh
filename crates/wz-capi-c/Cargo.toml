@@ -143,7 +143,7 @@ default = [
 # threads and runtime (`wz-capi-core` over `wz-runtime-tokio`), every capability's engine until it
 # runs on the cooperative one too, so each capability below turns it on and a build that names
 # none of them names it itself (the base of the zenoh-c ABI, `deploy/wz-config.toml`).
-engine-tokio = ["dep:wz-capi-core", "dep:wz-runtime-tokio"]
+engine-tokio = ["dep:wz-capi-core", "dep:wz-runtime-tokio", "wz-open-plan/zenoh-config"]
 # `os-host`: the cooperative engine (`wz-capi-coop`) the program's own calls step, on the host's
 # `std`. It holds the doors that reach the engine through the port (`wz-capi-port`'s
 # `SessionEngine`) and none that still name the tokio engine, so a capability that turns
@@ -498,6 +498,12 @@ wz-capi-port = { path = "../wz-capi-port", features = ["shared-sinks"] }
 wz-node-time = { path = "../wz-node-time" }
 # The encoding id table and the `zint` codec, named where they live as the node's clock is.
 wz-codecs = { path = "../wz-codecs", default-features = false }
+# The configuration doors' own reading of a document, which no engine owns: the identity a config
+# states (`configured_zid`) for every build, and, where the tokio engine opens from the document
+# (`zenoh-config`, which `engine-tokio` turns on), the reader whose keys and verdicts the doors
+# report. Already in the graph through the tokio engine; named here because the doors are this
+# crate's own and read it where it lives.
+wz-open-plan = { path = "../wz-open-plan" }
 wz-ext-pubsub = { path = "../wz-ext-pubsub", optional = true }
 # The cooperative engine (`os-host`), at its host defaults (`std`, the read task's threads).
 wz-capi-coop = { path = "../wz-capi-coop", optional = true }
@@ -610,6 +616,9 @@ wz-runtime-tokio-test-support = { path = "../wz-runtime-tokio-test-support", fea
 # itself, and two rows there use one; the stand-in stays for the rows that need a node whose zid
 # and locator are the test's to choose.) Dev-only; both are already in the graph.
 wz-runtime-tokio = { path = "../wz-runtime-tokio", features = ["scouting-responder"] }
+# The config doors' tests read the document they emit back through the reader, which a build of
+# the cooperative engine does not otherwise turn on. Dev-only; already in the graph.
+wz-open-plan = { path = "../wz-open-plan", features = ["zenoh-config"] }
 # `listener_auth` dials a listener with a usrpwd initiator (`UsrPwdMethod` from `wz-auth`,
 # `AuthDispatch` from the core), which the runtime does not re-export. Dev-only; both crates are
 # already in the graph.

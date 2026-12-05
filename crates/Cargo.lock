@@ -3939,6 +3939,7 @@ dependencies = [
  "wz-conformance-build",
  "wz-ext-pubsub",
  "wz-node-time",
+ "wz-open-plan",
  "wz-runtime-tokio",
  "wz-runtime-tokio-test-support",
  "wz-session-core",
