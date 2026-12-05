@@ -3264,9 +3264,67 @@ unsafe fn open_on_tokio(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRe
             }
             Z_OK
         }
-        // The core reports a neutral failure, which the result table maps onto zenoh-pico's code:
+        // The core reports a neutral failure, which `open_failure` maps onto zenoh-pico's code:
         // the other ABI's `int8_t` gives the same reason another value.
-        Err(why) => crate::result::open_failure(&why),
+        Err(why) => open_failure(&why),
+    }
+}
+
+/// The code a `z_open` of the tokio engine answers for why it opened no session, as zenoh-pico's
+/// open answers the same reason. The core names the reason without a code
+/// (`wz_capi_core::drive::OpenError`), since the other C ABI gives the same reason another value.
+#[cfg(feature = "engine-tokio")]
+fn open_failure(why: &wz_capi_core::drive::OpenError) -> ZResult {
+    use crate::result::{
+        Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN, Z_ERR_GENERIC,
+        Z_ERR_MESSAGE_UNEXPECTED, Z_ERR_TRANSPORT_OPEN_FAILED, Z_ERR_TRANSPORT_RX_DURATION_EXPIRED,
+        Z_ERR_TRANSPORT_RX_FAILED,
+    };
+    use wz_capi_core::drive::{HandshakeFailure, OpenError};
+    match why {
+        OpenError::DriveFailed => Z_ERR_GENERIC,
+        OpenError::LinkFailed => Z_ERR_TRANSPORT_OPEN_FAILED,
+        OpenError::SchemeUnknown => Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
+        OpenError::HandshakeFailed(HandshakeFailure::Unexpected) => Z_ERR_MESSAGE_UNEXPECTED,
+        OpenError::HandshakeFailed(HandshakeFailure::LinkLost) => Z_ERR_TRANSPORT_RX_FAILED,
+        OpenError::HandshakeFailed(HandshakeFailure::TimedOut) => {
+            Z_ERR_TRANSPORT_RX_DURATION_EXPIRED
+        }
+        // The node's clock was refused for the bound `UHLC_MAX_DELTA_MS` states: a stated value
+        // the open cannot honour, answered as a refused policy statement is.
+        OpenError::ClockRefused(_) => Z_ERR_CONFIG_INVALID_VALUE,
+    }
+}
+
+#[cfg(all(test, feature = "engine-tokio"))]
+mod open_failure_tests {
+    use super::open_failure;
+    use crate::result::{Z_ERR_GENERIC, Z_ERR_TRANSPORT_OPEN_FAILED};
+
+    /// An open that failed answers zenoh-pico's code for its reason: a link that did not open
+    /// (the control, whose code was always pico's), and a handshake the far end answered out of
+    /// step, lost or left unanswered, each with the code pico's open gives it rather than the
+    /// generic one. Turned red by a handshake's reason mapped onto another code in
+    /// `open_failure`.
+    #[test]
+    fn an_open_that_failed_answers_the_code_pico_gives_its_reason() {
+        use wz_capi_core::drive::{HandshakeFailure, OpenError};
+        assert_eq!(
+            open_failure(&OpenError::LinkFailed),
+            Z_ERR_TRANSPORT_OPEN_FAILED
+        );
+        assert_eq!(open_failure(&OpenError::DriveFailed), Z_ERR_GENERIC);
+        for (failure, code) in [
+            (HandshakeFailure::Unexpected, -117),
+            (HandshakeFailure::LinkLost, -99),
+            (HandshakeFailure::TimedOut, -120),
+        ] {
+            assert_eq!(
+                open_failure(&OpenError::HandshakeFailed(failure)),
+                code,
+                "{failure:?}"
+            );
+        }
     }
 }
 
