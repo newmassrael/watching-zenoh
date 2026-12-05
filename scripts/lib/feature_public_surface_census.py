@@ -488,11 +488,15 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "`OpenError::ClockRefused`, the session's node clock the open builds from the config's ask "
         "and keeps in the engine's place, which the pico ABI's stampers borrow through the engine "
         "and the crate's own `the_open_builds_the_node_clock_its_config_asks_for_over_the_sessions_zid` "
-        "and `an_open_whose_clock_bound_is_refused_opens_nothing` run",
+        "and `an_open_whose_clock_bound_is_refused_opens_nothing` run; `gossip` gates `GossipAsk`, "
+        "the policy the session gossips under, which the pico ABI's open resolves from the "
+        "config's document and hands the engine, and which the crate's own `tests::gossip` and "
+        "the pico ABI's `coop_gossip_mesh` run between peers that each dial a third",
         frozenset(
             {
                 "advanced-cache",
                 "app-transport",
+                "gossip",
                 "group",
                 "group-host",
                 "key-set-closed",
