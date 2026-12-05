@@ -10527,7 +10527,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(crate) fn read_as_task(&self) -> Result<(), SessionClosed> {
         #[cfg(wz_leaders)]
         {
-            self.read_on_task()
+            self.read_on_task(
+                #[cfg(feature = "read-team")]
+                self.reader_run.load(Ordering::Acquire),
+            )
         }
         #[cfg(not(wz_leaders))]
         {
