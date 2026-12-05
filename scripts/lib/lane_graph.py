@@ -61,6 +61,9 @@ directory is the tracked manifest of that name the workspace's members, its path
                                                    their test-only items (`rust_scan`)
     rust_scan(text) -> RustScan                    a Rust source's test-only items, `mod`
                                                    declarations and string literals
+    shape(tree) -> str                             a name for a commit's paths, which two commits
+                                                   with the same paths share
+    tree_dirs(tree) -> frozenset[str]              every directory of a commit's paths
 
   python3 scripts/lib/lane_graph.py --selftest
   python3 scripts/lib/lane_graph.py --check      the both-ways check on this tree (see `check`)
@@ -295,6 +298,8 @@ def _members(text: str, root: str, manifest_dirs: set[str]) -> set[str]:
 # -- the workspaces of a tree --------------------------------------------------------------------
 
 _SPACES: dict[str, tuple[dict[str, Workspace], dict[str, str]]] = {}
+#: The same readings by what they read (`_read`).
+_SPACES_BY_CONTENT: dict[tuple, tuple[dict[str, Workspace], dict[str, str]]] = {}
 
 
 def _dir_of(path: str) -> str:
@@ -321,6 +326,16 @@ def _read(tree) -> tuple[dict[str, Workspace], dict[str, str]]:
     cache_key = getattr(tree, "commit", None)
     if cache_key is not None and cache_key in _SPACES:
         return _SPACES[cache_key]
+    # What the graph reads of a tree: its paths, its manifests and locks, and its gitlinks. Two
+    # commits that agree on those (a base and a change to sources) share one reading.
+    content = None
+    if cache_key is not None:
+        content = (shape(tree), tuple(sorted((p, e.oid) for p, e in tree.entries.items()
+                                             if posixpath.basename(p) in ("Cargo.toml", "Cargo.lock"))),
+                   tuple(sorted(tree.gitlinks().items())))
+        if content in _SPACES_BY_CONTENT:
+            _SPACES[cache_key] = _SPACES_BY_CONTENT[content]
+            return _SPACES[cache_key]
     manifests = {_dir_of(p): tree.text(p) or "" for p in tree.entries if posixpath.basename(p) == "Cargo.toml"}
     names = {d: package_name(t) for d, t in manifests.items()}
     gitlinks = tree.gitlinks()
@@ -334,7 +349,7 @@ def _read(tree) -> tuple[dict[str, Workspace], dict[str, str]]:
         except GraphError as err:
             bad[root] = str(err)
     if cache_key is not None:
-        _SPACES[cache_key] = (out, bad)
+        _SPACES[cache_key] = _SPACES_BY_CONTENT[content] = (out, bad)
     return out, bad
 
 
@@ -899,7 +914,7 @@ def _manifest_strings(text: str) -> list[str]:
 #: Scans by blob, of trees that are commits (a checkout's file is not its index blob).
 _SCANS: dict[str, RustScan] = {}
 #: The places of a kept file (`_places`) by its blob and how it is read, before the tree's paths
-#: filter them, and after, by the tree's paths too (`_shape`).
+#: filter them, and after, by the tree's paths too (`shape`).
 _RAW_PLACES: dict[tuple[str, str, str | None, bool], frozenset[str]] = {}
 _PLACES: dict[tuple[str, str, str, str | None, bool], frozenset[str]] = {}
 _DIRS: dict[str, frozenset[str]] = {}
@@ -956,12 +971,25 @@ def _scan_of(tree, path: str) -> RustScan:
     return scan
 
 
-def _shape(tree) -> str:
+def shape(tree) -> str:
     """A name for the paths of a tree that is a commit: two trees with the same paths share it."""
     commit = tree.commit
     if commit not in _SHAPES:
         _SHAPES[commit] = hashlib.sha256("\0".join(sorted(tree.entries)).encode("utf-8", "surrogateescape")).hexdigest()
     return _SHAPES[commit]
+
+
+def tree_dirs(tree) -> frozenset[str]:
+    """Every directory that holds a path of a tree that is a commit, once per `shape`."""
+    name = shape(tree)
+    if name not in _DIRS:
+        dirs: set[str] = set()
+        for p in tree.entries:
+            parts = p.split("/")[:-1]
+            for i in range(1, len(parts) + 1):
+                dirs.add("/".join(parts[:i]))
+        _DIRS[name] = frozenset(dirs)
+    return _DIRS[name]
 
 
 def _owner(path: str, level: dict[str, int]) -> str | None:
@@ -982,20 +1010,13 @@ def _places(tree, path: str, owner: str | None, narrowed: bool) -> frozenset[str
     entry = tree.entries.get(path)
     if commit is None or entry is None:
         return frozenset(_raw_places(tree, path, owner, narrowed))
-    key = (_shape(tree), entry.oid, path, owner, narrowed)
+    key = (shape(tree), entry.oid, path, owner, narrowed)
     if key not in _PLACES:
         raw_key = (entry.oid, path, owner, narrowed)
         if raw_key not in _RAW_PLACES:
             _RAW_PLACES[raw_key] = frozenset(_raw_places(tree, path, owner, narrowed))
-        shape = _shape(tree)
-        if shape not in _DIRS:
-            dirs: set[str] = set()
-            for p in tree.entries:
-                parts = p.split("/")[:-1]
-                for i in range(1, len(parts) + 1):
-                    dirs.add("/".join(parts[:i]))
-            _DIRS[shape] = frozenset(dirs)
-        _PLACES[key] = frozenset(p for p in _RAW_PLACES[raw_key] if p in tree.entries or p in _DIRS[shape])
+        dirs = tree_dirs(tree)
+        _PLACES[key] = frozenset(p for p in _RAW_PLACES[raw_key] if p in tree.entries or p in dirs)
     return _PLACES[key]
 
 

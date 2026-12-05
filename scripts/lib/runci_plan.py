@@ -209,6 +209,7 @@ prints how many lanes and units each tier holds.
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import os
 import re
@@ -409,10 +410,23 @@ def lanes(text: str) -> list[str]:
 def lane_bodies(text: str) -> dict[str, str]:
     """Each lane's function, the one the dispatch table names, from its `name() {` line to the
     first `}` in column 0. A lane whose function is not found has an empty body."""
+    bodies = _function_bodies(text)
+    return {m.group(1): bodies.get(m.group(2), "") for m in DISPATCH.finditer(text)}
+
+
+#: The first line of a function as the dispatch script writes one: `name() {` in column 0.
+_FUNCTION_HEAD = re.compile(r"^([A-Za-z0-9_]+)\(\) \{\n", re.M)
+
+
+@functools.lru_cache(maxsize=8)
+def _function_bodies(text: str) -> dict[str, str]:
+    """Each function's body by its name, from its first `name() {` line to the first `}` in
+    column 0 after it, read in one pass over the text: a search per lane is a pass per lane."""
     out: dict[str, str] = {}
-    for m in DISPATCH.finditer(text):
-        body = re.search(rf"^{re.escape(m.group(2))}\(\) \{{\n(.*?)^\}}", text, re.M | re.S)
-        out[m.group(1)] = body.group(1) if body else ""
+    for m in _FUNCTION_HEAD.finditer(text):
+        if m.group(1) not in out:
+            close = text.find("\n}", m.end() - 1)
+            out[m.group(1)] = text[m.end():close + 1] if close >= 0 else ""
     return out
 
 
@@ -717,12 +731,15 @@ def plan(
     commands: dict[str, list[str]] | None = None,
     packages_by_lane: dict[str, list[str]] | None = None,
     parted: dict[str, tuple[str, list[str]]] | None = None,
+    parts: dict[str, list[str]] | None = None,
 ) -> list[dict]:
     """The units. Raises on a lane the workflow does not run: its unit would have nothing to
     say how the hosted job runs it (`unwired_lane_lint.py` holds the same set). Raises too on
     a `commands`, `packages_by_lane` or `parted` entry for a lane the table no longer has, which
     would ask nothing of anyone, and on a parted lane whose parts cannot be planned (`read_parts`)
-    or whose function never reads its key. Their defaults are the tables above."""
+    or whose function never reads its key. Their defaults are the tables above. `parts` holds
+    the parts a caller already read (`read_parts`) for a lane of `parted`, which its lister then
+    does not list again."""
     commands = lane_commands() if commands is None else commands
     packages_by_lane = LANE_PACKAGES if packages_by_lane is None else packages_by_lane
     parted = PARTED_LANES if parted is None else parted
@@ -749,7 +766,9 @@ def plan(
     units: list[dict] = []
     for i in ids:
         if i in parted:
-            units += [unit(i, asks[i], part) for part in read_parts(i, parted[i][1])]
+            listed = (parts or {}).get(i)
+            listed = read_parts(i, parted[i][1]) if listed is None else listed
+            units += [unit(i, asks[i], part) for part in listed]
         else:
             units.append(unit(i, asks[i]))
     return units
@@ -905,6 +924,16 @@ def selftest() -> int:
         f"a part's unit is {c1_units[1]}: the lane's unit with the part on its argv"
     )
     assert a_unit["name"] == "A" and "--part" not in a_unit["argv"], a_unit
+    cases += 1
+    # Red if parts a caller already read are listed again (this lister fails), or not used.
+    _, *given = plan(table, None, hosted, commands, {}, lister("import sys; sys.exit(3)"), {"C1": ["q1", "q2"]})
+    assert [u["name"] for u in given] == ["C1:q1", "C1:q2"], given
+    cases += 1
+    # Red if a body is not cut at the first column-0 brace after its own head, or a lane whose
+    # function is missing gets another's body.
+    bodies = lane_bodies("layer_b() {\n}\nlayer_a() {\n  x\n}\n}\nrun_layer A layer_a || overall=1\n"
+                         "run_layer B layer_b || overall=1\nrun_layer C layer_c || overall=1\n")
+    assert bodies == {"A": "  x\n", "B": "", "C": ""}, bodies
     cases += 1
     for source, what in (
         ("import sys; sys.exit(3)", "a listing that fails"),

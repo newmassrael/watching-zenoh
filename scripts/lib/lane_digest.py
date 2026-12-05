@@ -1327,22 +1327,29 @@ def call_modes(text: str, path: str, opts: PyOptions | None) -> frozenset[str] |
 
 #: `names_in` of a tree that is a commit, by the tree, its directory set and the arguments.
 _NAMED: dict[tuple, Named] = {}
+#: What `_names_in` reads of a tree that is a commit, by the commit: its paths and which of them
+#: are gitlinks.
+_NAMED_TREES: dict[str, tuple[str, tuple[str, ...]]] = {}
 
 
-def names_in(text: str, base: str, tree, dirs: set[str], kind: str,
+def names_in(text: str, base: str, tree, dirs: frozenset[str] | set[str], kind: str,
              given: frozenset[str] | None = None, used: frozenset[str] | None = None) -> Named:
     """What a text names, relative to the root or to `base`, the directory of its file (see
-    `_names_in`), once per tree that is a commit: the lanes of a tree read the same texts."""
+    `_names_in`), once per paths and gitlinks of trees that are commits: `_names_in` reads
+    no file's content, and the lanes of a tree, or of a base and a change to its sources, read
+    the same texts."""
     commit = getattr(tree, "commit", None)
     if commit is None:
         return _names_in(text, base, tree, dirs, kind, given, used)
-    key = (commit, id(dirs), text, base, kind, given, used)
+    if commit not in _NAMED_TREES:
+        _NAMED_TREES[commit] = (lane_graph.shape(tree), tuple(sorted(tree.gitlinks())))
+    key = (_NAMED_TREES[commit], id(dirs), text, base, kind, given, used)
     if key not in _NAMED:
         _NAMED[key] = _names_in(text, base, tree, dirs, kind, given, used)
     return _NAMED[key]
 
 
-def _names_in(text: str, base: str, tree, dirs: set[str], kind: str,
+def _names_in(text: str, base: str, tree, dirs: frozenset[str] | set[str], kind: str,
               given: frozenset[str] | None = None, used: frozenset[str] | None = None) -> Named:
     """What a text names, relative to the root or to `base`, the directory of its file.
 
@@ -1578,7 +1585,8 @@ class Ctx(NamedTuple):
     dispatch: dict[str, str]
     decls: dict[str, lane_decl.LaneDecl]
     hosted: dict[str, runci_plan.Hosted]
-    dirs: set[str]
+    #: every directory of the tree's paths (`lane_graph.tree_dirs`)
+    dirs: frozenset[str]
     spaces: dict[str, lane_graph.Workspace]
     #: the lanes whose entry is another tree's (`context(..., decls_from=...)`)
     borrowed: frozenset[str] = frozenset()
@@ -1601,14 +1609,29 @@ def _commit_of(root: Path, rev: str) -> str:
     return commit
 
 
+#: The hosted runs by the texts of the workflows (`_hosted`).
+_HOSTED: dict[tuple[str | None, ...], dict[str, runci_plan.Hosted]] = {}
+#: The dispatch script's functions by its text, and the declaration's entries by its text.
+_SHELLS: dict[str, ShellDefs] = {}
+_DECLS: dict[str, dict[str, lane_decl.LaneDecl]] = {}
+
+
 def _hosted(tree: GitTree) -> dict[str, runci_plan.Hosted]:
+    """The hosted runs of the tree's workflows, read once per text of them: a base and a change
+    that leaves them alone share one reading."""
+    texts = tuple(tree.text(path) for path in WORKFLOWS)
+    if texts not in _HOSTED:
+        _HOSTED[texts] = _read_hosted(tree, texts)
+    return _HOSTED[texts]
+
+
+def _read_hosted(tree: GitTree, texts: tuple[str | None, ...]) -> dict[str, runci_plan.Hosted]:
     try:
         import yaml  # the planner's workflows are read with PyYAML, as runci_plan reads them
     except ImportError as err:
         raise DigestError(f"PyYAML is needed to read {', '.join(WORKFLOWS)}: {err}") from err
     docs = []
-    for path in WORKFLOWS:
-        text = tree.text(path)
+    for path, text in zip(WORKFLOWS, texts):
         if text is None:
             continue
         try:
@@ -1641,21 +1664,22 @@ def _read_context(root: Path, rev: str, commit: str) -> Ctx:
     text = tree.text(RUNCI)
     if text is None:
         raise DigestError(f"{RUNCI} is not in the tree of {rev}")
-    try:
-        shell = parse_shell(text)
-    except ShellParseError as err:
-        raise DigestError(f"{RUNCI} at {commit[:12]} does not parse ({err}): no lane of it can run, "
-                          f"so none has a digest") from err
-    funcs, preamble = shell.funcs, shell.top
+    # What two trees share is read once: a change to sources leaves the script, the declaration,
+    # the workflows, the paths and the cargo graph as they were.
+    if text not in _SHELLS:
+        try:
+            _SHELLS[text] = parse_shell(text)
+        except ShellParseError as err:
+            raise DigestError(f"{RUNCI} at {commit[:12]} does not parse ({err}): no lane of it can run, "
+                              f"so none has a digest") from err
+    shell = _SHELLS[text]
     dispatch = {m.group(1): m.group(2) for m in runci_plan.DISPATCH.finditer(text)}
-    entries, _findings = lane_decl.parse(tree.text(lane_decl.DECL_PATH) or "")
-    dirs: set[str] = set()
-    for path in tree.entries:
-        parts = path.split("/")[:-1]
-        for i in range(1, len(parts) + 1):
-            dirs.add("/".join(parts[:i]))
-    return Ctx(tree, text, funcs, preamble, dispatch, {e.id: e for e in entries}, _hosted(tree), dirs,
-               lane_graph.workspaces(tree))
+    decl = tree.text(lane_decl.DECL_PATH) or ""
+    if decl not in _DECLS:
+        entries, _findings = lane_decl.parse(decl)
+        _DECLS[decl] = {e.id: e for e in entries}
+    return Ctx(tree, text, shell.funcs, shell.top, dispatch, dict(_DECLS[decl]), _hosted(tree),
+               lane_graph.tree_dirs(tree), lane_graph.workspaces(tree))
 
 
 # -- one lane's analysis -------------------------------------------------------------------------
@@ -1771,10 +1795,11 @@ _ANALYSIS: dict[tuple[str, str, bytes, str | None], Analysis] = {}
 #: The latest analysis of each (lane, entry, part), with the commit it was made at.
 _LATEST: dict[tuple[str, bytes, str | None], tuple[str, Analysis]] = {}
 #: Where this process's analyses came from: made, read from the store, carried from another
-#: commit of the run; the store files written and those that did not read back; and the units
-#: `_unmoved` told without their records. `report` says it.
+#: commit of the run; the store files written and those that did not read back; the lists of
+#: parted lanes' parts run (`lanes`); and the units `_told` told moved or unmoved without their
+#: records. `report` says it.
 COUNTS: dict[str, int] = dict.fromkeys(("made", "stored", "carried", "written", "unwritten", "unreadable",
-                                         "unmoved"), 0)
+                                         "listed", "told moved", "told unmoved"), 0)
 
 
 def analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
@@ -1973,8 +1998,9 @@ def report() -> str:
     where = STORE / _reader_version()[:16] if STORE is not None else "none (this process only)"
     return (f"lane_digest: analyses {COUNTS['made']} made, {COUNTS['stored']} from the store, "
             f"{COUNTS['carried']} carried in the run; store files {COUNTS['written']} written, "
-            f"{COUNTS['unwritten']} unwritten, {COUNTS['unreadable']} unreadable; "
-            f"{COUNTS['unmoved']} unit(s) unmoved unrecorded; store {where}")
+            f"{COUNTS['unwritten']} unwritten, {COUNTS['unreadable']} unreadable; parts listed "
+            f"{COUNTS['listed']} time(s); told without records {COUNTS['told moved']} moved, "
+            f"{COUNTS['told unmoved']} unmoved; store {where}")
 
 
 def _analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
@@ -2232,38 +2258,48 @@ def machine_reader(channel: str | None) -> dict[str, str]:
     return _MACHINE[channel]
 
 
+#: What the env reads of a tree, by its commit (`_tree_env`): the toolchain channel and the rest
+#: of the env, which every lane of the tree shares.
+_TREE_ENV: dict[str, tuple[str | None, dict]] = {}
+
+
+def _tree_env(tree: GitTree) -> tuple[str | None, dict]:
+    if tree.commit not in _TREE_ENV:
+        toolchain = tree.text(TOOLCHAIN) or ""
+        m = re.search(r'(?m)^\s*channel\s*=\s*"([^"]+)"', toolchain)
+        bx = tree.text(BX_TOML) or ""
+        tools = "\n".join(re.findall(r"(?ms)^\[tools\.[^\]]+\]\n.*?(?=^\[|\Z)", bx))
+        upstream = re.search(r"(?m)^UPSTREAM_VERSION\s*=.*$", tree.text(UPSTREAM) or "")
+        pin = tree.entries.get(ORACLE_PIN)
+        _TREE_ENV[tree.commit] = (m.group(1) if m else None, {
+            "toolchain": tree.entries[TOOLCHAIN].oid if TOOLCHAIN in tree.entries else None,
+            "tools": _sha(tools),
+            "oracle_pin": pin.oid if pin else None,
+            "upstream_version": upstream.group(0) if upstream else None,
+        })
+    return _TREE_ENV[tree.commit]
+
+
 def _env(ctx: Ctx, entry: lane_decl.LaneDecl, reader: EnvReader) -> dict:
-    tree = ctx.tree
-    toolchain = tree.text(TOOLCHAIN) or ""
-    m = re.search(r'(?m)^\s*channel\s*=\s*"([^"]+)"', toolchain)
-    channel = m.group(1) if m else None
-    bx = tree.text(BX_TOML) or ""
-    tools = "\n".join(re.findall(r"(?ms)^\[tools\.[^\]]+\]\n.*?(?=^\[|\Z)", bx))
-    upstream = re.search(r"(?m)^UPSTREAM_VERSION\s*=.*$", tree.text(UPSTREAM) or "")
-    pin = tree.entries.get(ORACLE_PIN)
+    channel, env = _tree_env(ctx.tree)
     machine = dict(reader(channel))
     if entry.cls != "E":
         machine.pop("machine", None)
-    return {
-        "toolchain": tree.entries[TOOLCHAIN].oid if TOOLCHAIN in tree.entries else None,
-        "tools": _sha(tools),
-        "oracle_pin": pin.oid if pin else None,
-        "upstream_version": upstream.group(0) if upstream else None,
-        "machine": machine,
-    }
+    return {**env, "machine": machine}
 
 
 # -- the public functions --------------------------------------------------------------------------
 
 
+#: What each lane asks of a machine, by the text of the dispatch script.
 _ASKS: dict[str, dict[str, runci_plan.Asks]] = {}
 
 
 def _unit(ctx: Ctx, lane: str, part: str | None) -> dict:
     """The planner's unit for the lane (or one part of it), as `bx --checks ci` receives it."""
-    if ctx.tree.commit not in _ASKS:
-        _ASKS[ctx.tree.commit] = runci_plan.lane_asks(ctx.text, runci_plan.lane_commands(), runci_plan.LANE_PACKAGES)
-    return runci_plan.unit(lane, _ASKS[ctx.tree.commit].get(lane, runci_plan.Asks()), part)
+    if ctx.text not in _ASKS:
+        _ASKS[ctx.text] = runci_plan.lane_asks(ctx.text, runci_plan.lane_commands(), runci_plan.LANE_PACKAGES)
+    return runci_plan.unit(lane, _ASKS[ctx.text].get(lane, runci_plan.Asks()), part)
 
 
 def record(root: Path, rev: str, lane_id: str, *, env_reader: EnvReader | None = None,
@@ -2359,13 +2395,25 @@ def lanes(root: Path, rev: str, *, tables: dict | None = None, decls_from: str |
     listing = parted if parted is not None else runci_plan.PARTED_LANES
     if not judged:
         listing = parted = own_parting(ctx.text, listing)
+    listed = {lane: got for lane, (_, argv) in listing.items()
+              if (got := _stored_parts(ctx.tree, argv)) is not None}
     with contextlib.ExitStack() as stack:
-        if listing:
+        if len(listed) < len(listing):
             where = stack.enter_context(_checkout(Path(root), ctx.tree))
             stack.enter_context(_chdir(where))
+            for lane, (_, argv) in listing.items():
+                if lane in listed:
+                    continue
+                try:
+                    listed[lane] = runci_plan.read_parts(lane, argv)
+                except ValueError:
+                    # The planner lists it again in its own order of checks and refuses the tree.
+                    continue
+                COUNTS["listed"] += 1
+                _store_parts(ctx.tree, lane, argv, listed[lane])
         try:
             units = runci_plan.plan(ctx.text, None, ctx.hosted, tables.get("commands"),
-                                    tables.get("packages"), parted)
+                                    tables.get("packages"), parted, listed)
         except ValueError as err:
             raise DigestError(f"the planner refuses the tree of {rev}: {err}") from err
     undeclared = sorted({u["name"].split(":")[0] for u in units} - set(ctx.decls))
@@ -2387,6 +2435,55 @@ def lanes(root: Path, rev: str, *, tables: dict | None = None, decls_from: str |
             "unit": u,
         })
     return out
+
+
+#: Where the parts each lister of a parted lane printed at a tree are kept between runs; None
+#: keeps none. A lister runs in a checkout of the tree (`_checkout`) and lists from its files, so
+#: what it printed at one tree it prints there again. Under the artifact root (`artifact_root.py`).
+PARTS_STORE: Path | None = artifact("target/lane-digest/parts")
+
+
+def _parts_file(tree: GitTree, argv: list[str]) -> Path | None:
+    if PARTS_STORE is None:
+        return None
+    name = hashlib.sha256(json.dumps([tree.tree, argv]).encode()).hexdigest()
+    return PARTS_STORE / _reader_version()[:16] / f"{name}.json"
+
+
+def _stored_parts(tree: GitTree, argv: list[str]) -> list[str] | None:
+    """The parts `argv` listed at `tree`, as `runci_plan.read_parts` read them; None when the
+    store has none or its file does not read as one."""
+    path = _parts_file(tree, argv)
+    if path is None:
+        return None
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        COUNTS["unreadable"] += 1
+        return None
+    parts = doc.get("parts") if isinstance(doc, dict) and doc.get("argv") == argv else None
+    if not (isinstance(parts, list) and parts and all(isinstance(p, str) for p in parts)):
+        COUNTS["unreadable"] += 1
+        return None
+    return parts
+
+
+def _store_parts(tree: GitTree, lane: str, argv: list[str], parts: list[str]) -> None:
+    path = _parts_file(tree, argv)
+    if path is None:
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps({"lane": lane, "argv": argv, "tree": tree.tree, "parts": parts}), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        # The store saves work; a run that cannot write it lists the parts itself next time.
+        COUNTS["unwritten"] += 1
+    else:
+        COUNTS["written"] += 1
 
 
 @contextlib.contextmanager
@@ -2469,42 +2566,57 @@ def select(root: Path, base: str, head: str, *, env_reader: EnvReader | None = N
 
 def _moved(root: Path, base: str, head: str, units: list[dict], env_reader: EnvReader | None) -> list[str]:
     """The ids of `units` (head's) whose digest at head differs from theirs at base, or that base
-    does not have."""
+    does not have. A unit `_told` tells is not recorded. Both records are read on one machine,
+    so without `env_reader` they read it as `_one_machine`: what a machine reports differs
+    between the two only where the toolchain channel does, and the channel is read from the
+    toolchain file, whose blob the env holds too."""
+    reader = env_reader or _one_machine
     out: list[str] = []
     for u in units:
-        if _unmoved(root, base, head, u["id"]):
+        told = _told(root, base, head, u["id"])
+        if told is not None:
+            if told:
+                out.append(u["id"])
             continue
         try:
-            before = digest(root, base, u["id"], env_reader=env_reader, decls_from=head)
+            before = digest(root, base, u["id"], env_reader=reader, decls_from=head)
         except DigestError:
             out.append(u["id"])
             continue
-        if before != digest(root, head, u["id"], env_reader=env_reader):
+        if before != digest(root, head, u["id"], env_reader=reader):
             out.append(u["id"])
     return out
+
+
+def _one_machine(channel: str | None) -> dict[str, str]:
+    """A machine that reports the same for every channel (see `_moved`)."""
+    return {"rustc": "one", "cargo": "one", "cc": "one", "python": "one", "machine": "one"}
 
 
 #: What a record reads of the tree beyond its analysis and the context (`_env`).
 _ENV_PATHS = frozenset({TOOLCHAIN, BX_TOML, UPSTREAM, ORACLE_PIN})
 
 
-def _unmoved(root: Path, base: str, head: str, lane_id: str) -> bool:
-    """Whether the unit's digest is the same at both commits without making either record: one
-    analysis stands at both (`_carried`) and no file it lists, and nothing the record's env
-    reads, differs. False when that cannot be told so, and the records decide."""
+def _told(root: Path, base: str, head: str, lane_id: str) -> bool | None:
+    """Whether the unit's digest differs between the commits, told without making either record:
+    where one analysis stands at both (`_carried`), it is not opaque and nothing the record's env
+    reads differs, the spec and the env are the same at both, and the records differ exactly
+    where a file the analysis lists with its blob does (one listed with its view, `views`, has
+    the analysis's view at both). None when that cannot be told so, and the records decide."""
     d = delta(root, base, head)
     if d is None or d.wide:
-        return False
+        return None
     lane, part = _split_id(lane_id)
     try:
         before = analyse(context(root, base, decls_from=head), lane, part)
         after = analyse(context(root, head), lane, part)
     except DigestError:
-        return False
-    unmoved = (before is after and not after.opaque and d.paths.isdisjoint(after.files)
-               and d.paths.isdisjoint(_ENV_PATHS))
-    COUNTS["unmoved"] += int(unmoved)
-    return unmoved
+        return None
+    if before is not after or after.opaque or not d.paths.isdisjoint(_ENV_PATHS):
+        return None
+    moved = any(p not in after.views for p in d.paths & after.files)
+    COUNTS["told moved" if moved else "told unmoved"] += 1
+    return moved
 
 
 def plan_for_paths(root: Path, rev: str, paths: list[str], source: str | None = None, *,
@@ -2758,10 +2870,10 @@ FIXTURE: dict[str, str] = {
 
 
 def selftest() -> int:
-    global STORE
+    global STORE, PARTS_STORE
     # The selftest's trees are its own; it keeps no analysis of them beyond the process but where
     # a case says so.
-    STORE = None
+    STORE = PARTS_STORE = None
     lane_graph.SCAN_STORE = None
     cases = 0
 
@@ -3044,6 +3156,15 @@ def selftest() -> int:
         # Red if the judged tree's deaf lane is planned instead of refused.
         expect("a judged tree whose lane function never reads its part key is refused",
                "never reads its part key" in deaf, deaf)
+        with tempfile.TemporaryDirectory(prefix="wz-lane-digest-parts-") as kept:
+            PARTS_STORE = Path(kept)
+            runs = COUNTS["listed"]
+            again = [[u["id"] for u in lanes(root, split[1], tables=split_tables)] for _ in range(2)]
+            # Red if a tree's parts are listed again where the store holds them, or read back
+            # as other parts.
+            expect("a parted lane's parts are listed once a tree and read back after",
+                   again[0] == again[1] == head_ids and COUNTS["listed"] == runs + 1, (again, COUNTS))
+            PARTS_STORE = None
     calls = cargo_calls('cd crates && cargo test -p a --features x\necho "cargo test failed"\ncargo build --manifest-path "$ROOT/deploy/x/Cargo.toml"\n# cargo test -p commented\n')
     expect("cargo calls are read from executed lines", [(c.sub, c.packages, c.manifest, c.cwd) for c in calls]
            == [("test", ("a",), None, "crates"), ("build", (), "$ROOT/deploy/x/Cargo.toml", None)], calls)
@@ -3384,11 +3505,20 @@ def selftest() -> int:
             expect("a stored analysis is read back as made and carried to a tree it did not read",
                    back == made and back is not made, (back, made))
             STORE = None
-        # Red if a unit is called unmoved where its analysis stands at both trees but a file it
-        # lists changed, or moved where nothing it lists or reads changed.
+        # Red if a unit is told unmoved where its analysis stands at both trees but a file it
+        # lists changed, or told at all where its analysis does not stand.
         expect("a unit whose analysis and listed files stand is unmoved without its records",
-               _unmoved(fx3.root, revs3[-1], quiet, "G") and not _unmoved(fx3.root, quiet, read, "G")
+               _told(fx3.root, revs3[-1], quiet, "G") is False and _told(fx3.root, quiet, read, "G") is None
                and digest(fx3.root, revs3[-1], "G", env_reader=reader) == digest(fx3.root, quiet, "G", env_reader=reader))
+        noted = fx3.commit({"docs/notes/a.md": "noted\n"}, None)
+        told = {(a, b, u): _told(fx3.root, a, b, u)
+                for a, b in ((added, noted), (revs3[-1], quiet), (quiet, read)) for u in ("C", "G", "W")}
+        # Red if a unit is told unmoved where a file its one analysis lists with its blob changed
+        # (G declares docs/notes), or any telling is not what the two records say.
+        expect("a unit whose one analysis lists a changed file is told moved, as its records say",
+               told[(added, noted, "G")] is True and all(
+                   t is None or t == (digest(fx3.root, a, u, env_reader=reader) != digest(fx3.root, b, u, env_reader=reader))
+                   for (a, b, u), t in told.items()), told)
         # Red if the commit a plan writes holds its time, so the next plan finds no stored analysis.
         expect("the same change on the same commit is the same commit",
                diff_commit(fx3.root, revs3[0], revs3[0], revs3[1]) == diff_commit(fx3.root, revs3[0], revs3[0], revs3[1]))
