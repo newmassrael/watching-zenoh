@@ -46,6 +46,13 @@ routing-peer = [
     # the encoded Push.
     "wz-session-core/session-unicast",
     "wz-session-core/codec-push",
+    # The route cores (`linkstate_routes`): the query and reply bodies they synthesize and relay,
+    # the codec error their builders answer, and the log of what they drop.
+    "wz-session-core/codec-request",
+    "wz-session-core/codec-response",
+    "wz-session-core/codec-response-final",
+    "dep:sce-forge-runtime",
+    "dep:log",
 ]
 # The regions a node serves, the hat kind of each and the filter between them
 # (`routing_region`): the structure every routing table is keyed by, which a node that only

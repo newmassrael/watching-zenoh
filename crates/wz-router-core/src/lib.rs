@@ -101,6 +101,11 @@ pub mod interest_broker;
 #[cfg(feature = "routing-peer")]
 pub mod route_cache;
 
+// The link-state route cores a region-hat forwarder computes its routes with, over one net and its
+// interest tables, and the messages a reaped or drained query owes its querier.
+#[cfg(feature = "routing-peer")]
+pub mod linkstate_routes;
+
 // The interceptor chain, its contexts and its enforcers, which no engine owns.
 #[cfg(feature = "interceptors")]
 pub mod interceptor;
