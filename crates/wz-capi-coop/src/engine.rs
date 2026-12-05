@@ -12576,9 +12576,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Undeclare the matching listener whose handle's word is `word` (`Handle::to_word`), as
     /// [`Self::undeclare_listener`] does, and answer what it found as an entity's undeclaration
     /// does.
-    // Out of line: the one undeclaration of every entity reaches it as one call, so a listener's
-    // retirement adds no body to the arms of the other kinds.
-    #[inline(never)]
+    // Inlined into its one caller, the undeclaration of every entity, so the retirement is one
+    // body there and not a second function that repeats its entry and its answer.
+    #[inline(always)]
     fn retract_listener(&self, word: u32) -> wz_capi_port::Retraction {
         // The word is the handle's own 32 bits, as its declaration wrote them, so it is read back
         // as they are, with no range to check.
