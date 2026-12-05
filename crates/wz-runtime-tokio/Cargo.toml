@@ -1166,7 +1166,7 @@ transport-link-udp-reliable = ["transport-link-quic", "transport-link-udp", "dep
 #
 # The accept loop opens the sessions it accepts, which is the machine's accept path
 # (`session-unicast-accept`), so the loop cannot be built without it.
-routing-accept = ["transport-link-tcp", "transport-unicast", "session-unicast-accept", "codec-request", "dep:futures-util"]
+routing-accept = ["transport-link-tcp", "transport-unicast", "session-unicast-accept", "codec-request", "dep:futures-util", "wz-router-core/routing-regions"]
 # R2912 — the routes a node computes: data and query routes per source, cached
 # until a table they read changes (`route_cache`, the mesh forwarders' route
 # cores). Upstream computes and caches them inside every hat, which is why this

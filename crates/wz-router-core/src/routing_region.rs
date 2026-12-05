@@ -23,6 +23,9 @@
 //! set of regions a node on the `Auto` gateway preset builds, and which kind of
 //! hat serves each one.
 
+use alloc::vec;
+use alloc::vec::Vec;
+
 use wz_session_core::extbound::{Bound, Region};
 use wz_session_core::region_partition::SouthPartition;
 use wz_session_core::WhatAmI;
