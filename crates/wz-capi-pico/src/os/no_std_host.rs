@@ -503,11 +503,19 @@ static PANIC_REPORTED: core::sync::atomic::AtomicU8 = core::sync::atomic::Atomic
 /// End the process for a panic of the C library (`c_library_runtime!`), its report written
 /// first (`end_reported`). In line in the handler, so the report's body is handed the place
 /// alone: the panic's information, which holds its arguments, reaches no call, and no panic of the
-/// image keeps the code that would format them.
-#[cfg(all(feature = "os-host", not(feature = "panic-report-formatted")))]
+/// image keeps the code that would format them. The build that formats a report
+/// (`panic-report-formatted`) hands its message on as well.
+#[cfg(feature = "os-host")]
 #[inline(always)]
 pub fn panicked(info: &core::panic::PanicInfo<'_>) -> ! {
-    reported_at(info.location())
+    #[cfg(not(feature = "panic-report-formatted"))]
+    {
+        reported_at(info.location())
+    }
+    #[cfg(feature = "panic-report-formatted")]
+    {
+        reported_formatted(info)
+    }
 }
 
 /// The report of a panic raised at `place` written, then the process ended.
@@ -518,11 +526,11 @@ fn reported_at(place: Option<&core::panic::Location<'_>>) -> ! {
     end_reported(|| PanicReport::of(place))
 }
 
-/// [`panicked`] of the build that formats a report: its message written out after its place.
+/// The report of a panic written with its message after its place, then the process ended.
 #[cfg(all(feature = "os-host", feature = "panic-report-formatted"))]
 #[cold]
 #[inline(never)]
-pub fn panicked(info: &core::panic::PanicInfo<'_>) -> ! {
+fn reported_formatted(info: &core::panic::PanicInfo<'_>) -> ! {
     end_reported(|| PanicReport::formatted(info.location(), &info.message()))
 }
 
