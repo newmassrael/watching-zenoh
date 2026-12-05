@@ -670,8 +670,8 @@ def removed_defined(definition: str, within: str | None = None,
                   if held.search(path.read_text(encoding="utf-8", errors="replace")))
 
 
-# The engine a pico build runs its sessions on (`engine-tokio` / `os-host`,
-# docs/capi-pico-on-coop-engine.md): a build of one links none of the other.
+# The two engines: the tokio engine, which the zenoh-c ABI's cases run on and no pico case may link, and
+# the cooperative one every pico case runs on (docs/capi-pico-on-coop-engine.md).
 TOKIO_ENGINE = r"wz_capi_core::|wz_runtime_tokio::"
 COOP_ENGINE = r"wz_capi_coop::"
 # The cooperative engine's listening role (`wz-capi-coop`'s `listen`): the listeners its links open
@@ -1459,7 +1459,7 @@ CASES: tuple[Case, ...] = (
               "budget follows. 1,019,354 on pc2 on 2026-10-27 with the listening role "
               "(pico-client-coop's note), +7,216 over the reading before it; moved to the pc2 "
               "reading and 5,500, an estimate the first hosted run replaces"),
-    # The cooperative peer (`peer` with no tokio engine): the client of pico-client-coop that also
+    # The cooperative peer (`peer`): the client of pico-client-coop that also
     # listens on a `tcp/` endpoint and takes each inbound link as a face of its session
     # (`docs/capi-pico-on-coop-engine.md`, step L4).
     # 2026-11-21 -- step 4b rounds 2 to 4, as pico-client's note of this day says: +15,340 on
