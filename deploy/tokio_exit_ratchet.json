@@ -194,7 +194,6 @@
         "scout-wildcard-ask",
         "stats",
         "switch-doors",
-        "time-base",
         "transport_compression",
         "transport_multilink",
         "transport_quic",
@@ -223,6 +222,7 @@
         "segment-sender",
         "shared-key-ids",
         "supervision",
+        "time-base",
         "timestamping"
       ]
     },

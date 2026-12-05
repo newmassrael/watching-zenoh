@@ -96,7 +96,15 @@ type Links = <host::Counted as ComposedLinks>::Closed;
 /// The engine a session's doors reach it through, as the port's `SessionEngine`: the cooperative
 /// engine itself, each call to it resolved when the build is made, so no table of its functions is
 /// made and the operations the build never calls are not linked.
-pub(crate) type Engine = CoopEngine<Links, host::Clock>;
+pub(crate) type Engine = CoopEngine<Links, SessionClock>;
+
+/// The clock every timer of a session reads: the host's, or the time base its config names
+/// (`wz_capi_c_config_time_base`), which moves only when the program's time does.
+#[cfg(feature = "time-base")]
+type SessionClock = wz_capi_coop::time_base::TimeBaseClock<host::Clock>;
+/// The host's clock: a build without `time-base` has no clock a program moves.
+#[cfg(not(feature = "time-base"))]
+type SessionClock = host::Clock;
 
 /// A count of the session's engine: what an entity declared on the session holds, so the engine
 /// and the arena it lies in stand while the entity does.
@@ -112,7 +120,7 @@ const READ_WAIT_MS: u32 = 100;
 /// What the slot of a session holds: the engine's drive of the session, which closes it when it
 /// is dropped.
 pub(crate) struct SessionHandle {
-    drive: CoopDrive<Links, host::Clock>,
+    drive: CoopDrive<Links, SessionClock>,
     /// What the session applies itself above its links, as its open compiled it from the
     /// configuration: the QoS `qos/publication` gives each key.
     defaults: SessionDefaults,
@@ -280,8 +288,20 @@ impl NotOpened {
 /// anything is bound or dialled.
 fn open_config(cfg: Box<ConfigState>) -> Result<SessionHandle, NotOpened> {
     let plan = plan_of::<CoopBuild>(&cfg).map_err(NotOpened::Read)?;
+    // The time base the config names, which the session's clock reads and its reads wait on the
+    // word of; the session holds it through that word, so the config's hold goes with the config.
+    #[cfg(feature = "time-base")]
+    let time_base = cfg.time_base.clone();
     drop(cfg);
     plan.admit_process_limits().map_err(NotOpened::Read)?;
+    // The program's word that its time moved on, which ends a read's wait beside the session's
+    // links; none for a session on the host's clock, which moves by itself. Its room is set aside
+    // here, so a heap that refuses it refuses the open.
+    #[cfg(feature = "time-base")]
+    let clock_moves = wz_capi_coop::time_base::clock_moves(time_base.as_ref())
+        .map_err(|_| NotOpened::Engine(OpenError::HeapRefused))?;
+    #[cfg(not(feature = "time-base"))]
+    let clock_moves = None;
     let choices = CoopChoices {
         // zenoh's own bounded queue and waits: the plan's snapshots, as the tokio engine's open
         // takes them.
@@ -290,14 +310,17 @@ fn open_config(cfg: Box<ConfigState>) -> Result<SessionHandle, NotOpened> {
         // zenoh-c's peer ends what it sends a new peer with the initial interest's Final.
         initial_interest: true,
         reply_keys: ReplyKeyDialect::Zenoh,
-        // The session runs on the host's clock, which no program moves.
-        clock_moves: None,
+        clock_moves,
     };
     let PlannedOpen {
         config,
         policy,
         session: defaults,
     } = PlannedOpen::of(plan, choices).map_err(NotOpened::Planned)?;
+    #[cfg(feature = "time-base")]
+    let clock = SessionClock::of(time_base.as_ref(), host::clock());
+    #[cfg(not(feature = "time-base"))]
+    let clock = host::clock();
     // The key ids the document's `zext/key-ids` states, which a link names keys by where its form
     // says so. A build without the capability hands none, and its engine refuses any form but
     // `declared` rather than open a session that names its keys otherwise than it was told.
@@ -307,7 +330,7 @@ fn open_config(cfg: Box<ConfigState>) -> Result<SessionHandle, NotOpened> {
     let key_ids = wz_capi_coop::OpenKeyIds::none();
     let engine = CoopEngine::open_with_key_ids(
         host::links(),
-        host::clock(),
+        clock,
         host::entropy(),
         config,
         policy,
@@ -643,10 +666,16 @@ mod tests {
     /// A session of the cooperative engine opened by `z_open` from a config stating `entries`,
     /// with the batch this build's links hold, and the code the open answered.
     unsafe fn open_stating(entries: &[(&str, String)]) -> (ZResult, z_owned_session_t) {
+        // SAFETY: the config is a local of this function's, handed on by move.
+        unsafe { open_config_of(config_stating(entries)) }
+    }
+
+    /// A config stating `entries`, with the batch this build's links hold.
+    unsafe fn config_stating(entries: &[(&str, String)]) -> z_owned_config_t {
         let batch = wz_session_core::limits::SessionLimits::defaults()
             .pico_unicast_batch_bytes()
             .to_string();
-        // SAFETY: the config and the session are locals of this function, handed on by move.
+        // SAFETY: the config is a local of this function, handed on by move.
         unsafe {
             let mut cfg: z_owned_config_t = std::mem::zeroed();
             assert_eq!(z_config_default(&mut cfg), Z_OK);
@@ -664,6 +693,14 @@ mod tests {
                     Z_OK
                 );
             }
+            cfg
+        }
+    }
+
+    /// The session `z_open` opens from `cfg`, and the code it answered.
+    unsafe fn open_config_of(mut cfg: z_owned_config_t) -> (ZResult, z_owned_session_t) {
+        // SAFETY: the config and the session are locals of this function, handed on by move.
+        unsafe {
             let mut session: z_owned_session_t = std::mem::zeroed();
             let code = z_open(
                 &mut session,
@@ -2325,6 +2362,101 @@ mod tests {
                     assert_eq!(code, Z_EINVAL, "no dictionary, no session");
                 }
             }
+        }
+    }
+
+    /// The program's time, read by the time base of
+    /// [`a_session_opened_on_a_time_base_runs_on_the_programs_time`].
+    #[cfg(feature = "time-base")]
+    unsafe extern "C" fn program_now(context: *mut std::ffi::c_void) -> u64 {
+        // SAFETY: the test's leaked counter, alive for the process.
+        unsafe {
+            (*(context as *const std::sync::atomic::AtomicU64))
+                .load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    /// A session opened from a config given a time base runs on the program's time, as the tokio
+    /// engine's session does: the engine's clock stands still while the wall clock runs, and
+    /// moves exactly as far as the program's time does. CONTROL: a session given none runs on
+    /// the host's clock, which the wall clock moves. Turned red by an open that leaves a session
+    /// on the host's clock beside a time base.
+    #[cfg(feature = "time-base")]
+    #[test]
+    fn a_session_opened_on_a_time_base_runs_on_the_programs_time() {
+        use crate::abi::z_moved_session_t;
+        use crate::time_base::{
+            wz_capi_c_config_time_base, wz_capi_c_owned_time_base_t, wz_capi_c_time_base_advanced,
+            wz_capi_c_time_base_drop, wz_capi_c_time_base_loan, wz_capi_c_time_base_move,
+            wz_capi_c_time_base_new, wz_capi_c_time_base_t,
+        };
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        // The sessions' read tasks may read the time base until they end: the time outlives them.
+        let program: &'static AtomicU64 = Box::leak(Box::new(AtomicU64::new(5_000_000_000)));
+        let now_ms = |session: &z_owned_session_t| {
+            // SAFETY: a live session of the test's.
+            let handle = unsafe { crate::session::session_handle(z_session_loan(session)) }
+                .expect("an open session");
+            SessionEngine::now_ms(handle.engine_ref())
+        };
+        let peer_entries = || {
+            [
+                ("mode", "\"peer\"".to_owned()),
+                (
+                    "listen/endpoints",
+                    format!(
+                        "[\"tcp/127.0.0.1:{}\"]",
+                        wz_runtime_tokio_test_support::free_port()
+                    ),
+                ),
+            ]
+        };
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let mut time_base: wz_capi_c_owned_time_base_t = std::mem::zeroed();
+            let calls = wz_capi_c_time_base_t {
+                context: program as *const AtomicU64 as *mut std::ffi::c_void,
+                now_ns: Some(program_now),
+                drop: None,
+            };
+            assert_eq!(wz_capi_c_time_base_new(&mut time_base, &calls), Z_OK);
+            let mut cfg = config_stating(&peer_entries());
+            assert_eq!(
+                wz_capi_c_config_time_base(
+                    crate::config::z_config_loan_mut(&mut cfg),
+                    wz_capi_c_time_base_loan(&time_base)
+                ),
+                Z_OK
+            );
+            let (code, mut on_time_base) = open_config_of(cfg);
+            assert_eq!(code, Z_OK, "the session on the time base opens");
+            let (code, mut on_host) = open_stating(&peer_entries());
+            assert_eq!(code, Z_OK, "the session on the host's clock opens");
+
+            let (opened, host_opened) = (now_ms(&on_time_base), now_ms(&on_host));
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            assert_eq!(
+                now_ms(&on_time_base),
+                opened,
+                "the wall clock moved the session's time"
+            );
+            assert!(
+                now_ms(&on_host) >= host_opened + 100,
+                "CONTROL: the host's clock moves with the wall clock"
+            );
+            program.fetch_add(1_500_000_000, Ordering::SeqCst);
+            assert_eq!(
+                wz_capi_c_time_base_advanced(wz_capi_c_time_base_loan(&time_base)),
+                Z_OK
+            );
+            assert_eq!(now_ms(&on_time_base), opened + 1_500);
+
+            z_session_drop((&mut on_host as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop(
+                (&mut on_time_base as *mut z_owned_session_t).cast::<z_moved_session_t>(),
+            );
+            wz_capi_c_time_base_drop(wz_capi_c_time_base_move(&mut time_base));
         }
     }
 
