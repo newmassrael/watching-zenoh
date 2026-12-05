@@ -3328,6 +3328,10 @@ layer_c0_test_discipline() {
     # the hook keeps the publication, pin and SSOT gates and has no opt-in sweep).
     _runci_leg hook_default_region_gate.selftest -- python3 scripts/lib/hook_default_region_gate.py --selftest
     _runci_leg hook_default_region_gate --after hook_default_region_gate.selftest -- python3 scripts/lib/hook_default_region_gate.py
+    # Pre-push gate 0m: a merge is git's re-merge of its parents outside its conflict regions.
+    # The selftest judges fixture merges (one that drops, one that is clean, one that resolves a
+    # true conflict), and the history's own where the clone holds it.
+    _runci_leg merge_keeps_parents_gate.selftest -- python3 scripts/lib/merge_keeps_parents_gate.py --selftest
     # R3353 -- the receipt store and the plans of scripts/verify-once.sh, which runs
     # the lanes a change moved, after a landing. The selftest builds a throwaway repository with a
     # lane set of its own and drives the plans, the link(2) publication, the refused
@@ -3341,6 +3345,14 @@ layer_c0_test_discipline() {
     # this leg red on its own. A text read.
     _runci_leg quarantine_gate.selftest -- python3 scripts/lib/quarantine_gate.py --selftest
     _runci_leg quarantine_gate --after quarantine_gate.selftest -- python3 scripts/lib/quarantine_gate.py --check
+    # The units red on main (deploy/red-lanes.json), each closing the landing queue to the items
+    # that move it until the postsubmit tier sees it pass: the rows against the lane declaration.
+    # A text read.
+    _runci_leg red_lanes.selftest -- python3 scripts/lib/red_lanes.py --selftest
+    _runci_leg red_lanes --after red_lanes.selftest -- python3 scripts/lib/red_lanes.py --check
+    # Where the planner keeps what it read, once for every checkout of a clone: the selftest's
+    # clone, worktree and unpacked tree are directories of its own.
+    _runci_leg plan_store.selftest -- python3 scripts/lib/plan_store.py --selftest
     # The expected time of the units verify-once --plan prints, by bx's own model of its timings;
     # the selftest is bx's cases of that model, on fixture rows.
     _runci_leg unit_times.selftest -- python3 scripts/lib/unit_times.py --selftest
