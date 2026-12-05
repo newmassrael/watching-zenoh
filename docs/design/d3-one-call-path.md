@@ -1036,3 +1036,18 @@ What section 6 lists for D3-5, against the lane's tree after D3-3b:
 | a kept reply a count | not done: `z_reply_clone` of a lent reply copies it (`clone_reply_marshal`), as zenoh-pico's clone copies; a count needs the reply's bytes held past the delivery, which no stage of L3 holds | open; it needs the coordinator's call |
 
 `wz_capi_pico::get::GetPlace` cannot go into `REMOVED` while the tokio engine defines it (`removed_defined`); it goes there with D3-9.
+
+### 11.10 D3-6 read on this tree
+
+What section 6 lists for D3-6, against the lane's tree after D3-6b:
+
+| store | state | where |
+|---|---|---|
+| `decl_watch` | its vocabulary (the event, its plane and phase, the key, the id) is L3's; a watch's callback is its ABI's own kind (`AbiCallbacks`), the pico library's row keeping the C closure; the port keeps the sink the tokio engine is handed until D3-9 | D3-6a |
+| `face_rows` | gone: the gathering of a face's rows into its snapshot is L3's (`wz_session_core::face::RowGathering`); the cooperative engine holds one under a lock in a place of its own for each watcher of snapshots (`told.rs` @ `pub(super) struct SnapshotsOfRows {`) | D3-6b |
+| `face_record` | stays: the record of an engine that tells snapshots, which only the tokio engine is; it goes with D3-9 | none |
+| `ext_listeners`, `listeners`, `observation`, `held_tick`, `held_key`, `held_slab` | not moved | open |
+
+`wz_capi_port::face_rows::` is not in `REMOVED`: a row there names the case whose reading of the
+body the step counted, and this lane holds no reading of a case that linked one (the pico library
+watches its faces by rows, through its hub, and never by snapshots).
