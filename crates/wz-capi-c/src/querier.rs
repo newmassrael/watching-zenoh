@@ -805,7 +805,7 @@ pub unsafe extern "C" fn z_querier_declare_background_matching_listener(
                     crate::matching::registry_sink(sink),
                     state.matching_needs_complete(),
                 );
-                state.attach_matching(MatchingHold::new(state.shared.clone(), id));
+                state.attach_matching(MatchingHold::new(state.shared.as_engine(), id));
             }
             // A node's own face is told whether anything of the queryables matches the key.
             #[cfg(feature = "router-node")]

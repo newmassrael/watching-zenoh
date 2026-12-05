@@ -30,12 +30,11 @@
 use std::ffi::c_void;
 use std::sync::Arc;
 
-use wz_capi_core::faces::SharedSession;
 use wz_capi_port::MatchId;
 
 use crate::abi::{z_closure_drop_callback_t, z_loaned_publisher_t};
 use crate::ffi::{guard_val, guarded, CClosure as FfiClosure};
-use crate::result::{ZResult, Z_ENULL, Z_OK};
+use crate::result::{ZResult, Z_EGENERIC, Z_ENULL, Z_OK};
 
 /// zenoh-c `z_matching_status_t` (`zenoh_commons.h:511-516`) — one `bool`.
 ///
@@ -209,9 +208,9 @@ pub(crate) struct MatchingHold {
 
 /// What a matching listener is declared on, and so what retracts it.
 enum MatchTarget {
-    /// The registry of faces: the listener is a [`MatchId`] of its SSOT.
-    Registry {
-        shared: Arc<SharedSession>,
+    /// The session's engine, the registry's: the listener is a [`MatchId`] of its SSOT.
+    Engine {
+        engine: Arc<wz_capi_port::PortEngine>,
         id: MatchId,
     },
     /// A node: the watch is held by the node's own face, which the listener holds counted so that
@@ -226,7 +225,7 @@ enum MatchTarget {
 impl Drop for MatchTarget {
     fn drop(&mut self) {
         match self {
-            Self::Registry { shared, id } => shared.undeclare_matching_listener(*id),
+            Self::Engine { engine, id } => engine.undeclare_matching_listener(*id),
             #[cfg(feature = "router-node")]
             Self::Node { node, id } => node.unwatch_matching(*id),
         }
@@ -235,9 +234,9 @@ impl Drop for MatchTarget {
 
 impl MatchingHold {
     /// Record a live listener so it is retired with its publisher.
-    pub(crate) fn new(shared: Arc<SharedSession>, id: MatchId) -> Self {
+    pub(crate) fn new(engine: Arc<wz_capi_port::PortEngine>, id: MatchId) -> Self {
         Self {
-            _target: MatchTarget::Registry { shared, id },
+            _target: MatchTarget::Engine { engine, id },
         }
     }
 
@@ -363,10 +362,10 @@ pub unsafe extern "C" fn z_publisher_declare_background_matching_listener(
         let sink = matching_sink(Arc::new(cclosure));
         match held {
             crate::publisher::PublisherHandle::Registry(state) => {
-                let id = state
-                    .shared
-                    .declare_matching_listener(state.keyexpr.keyexpr.clone(), registry_sink(sink));
-                state.attach_matching(MatchingHold::new(state.shared.clone(), id));
+                let Ok(id) = publisher_matching_listener(state, sink) else {
+                    return Z_EGENERIC;
+                };
+                state.attach_matching(MatchingHold::new(Arc::clone(&state.engine), id));
             }
             // A node's own face is told whether anything of the subscribers matches the key.
             #[cfg(feature = "router-node")]
@@ -463,6 +462,20 @@ pub(crate) fn registry_sink(sink: Arc<dyn Fn(bool) + Send + Sync>) -> wz_capi_po
     wz_capi_port::MatchingSink::Shared(sink)
 }
 
+/// The matching listener of a publisher of the registry, declared through the session's engine:
+/// told whether a subscriber a peer declared matches the publisher's key.
+fn publisher_matching_listener(
+    state: &crate::publisher::PublisherState,
+    sink: Arc<dyn Fn(bool) + Send + Sync>,
+) -> Result<MatchId, wz_capi_port::Refusal> {
+    state.engine.declare_matching_listener(
+        wz_capi_port::FilterPlane::Subscribers,
+        &state.keyexpr.keyexpr,
+        registry_sink(sink),
+        false,
+    )
+}
+
 /// Install a declared listener into the caller's owned slot.
 ///
 /// # Safety
@@ -505,13 +518,15 @@ pub unsafe extern "C" fn z_publisher_declare_matching_listener(
             return Z_ENULL;
         };
         let target = match held {
-            crate::publisher::PublisherHandle::Registry(state) => MatchTarget::Registry {
-                shared: state.shared.clone(),
-                id: state.shared.declare_matching_listener(
-                    state.keyexpr.keyexpr.clone(),
-                    registry_sink(matching_sink(closure)),
-                ),
-            },
+            crate::publisher::PublisherHandle::Registry(state) => {
+                let Ok(id) = publisher_matching_listener(state, matching_sink(closure)) else {
+                    return Z_EGENERIC;
+                };
+                MatchTarget::Engine {
+                    engine: Arc::clone(&state.engine),
+                    id,
+                }
+            }
             #[cfg(feature = "router-node")]
             crate::publisher::PublisherHandle::Node(node) => MatchTarget::Node {
                 node: Arc::clone(node.node()),
@@ -577,7 +592,10 @@ pub unsafe extern "C" fn ze_advanced_publisher_declare_matching_listener(
             crate::advanced::AdvMatchHost::Registry(shared) => {
                 let id = shared
                     .declare_matching_listener(keyexpr, registry_sink(matching_sink(closure)));
-                MatchTarget::Registry { shared, id }
+                MatchTarget::Engine {
+                    engine: shared.as_engine(),
+                    id,
+                }
             }
             // A node's own face is told whether anything of the subscribers matches the key.
             #[cfg(feature = "router-node")]
@@ -689,8 +707,8 @@ pub unsafe extern "C" fn z_querier_declare_matching_listener(
             return Z_ENULL;
         };
         let target = match held {
-            crate::querier::QuerierHandle::Registry(state) => MatchTarget::Registry {
-                shared: state.shared.clone(),
+            crate::querier::QuerierHandle::Registry(state) => MatchTarget::Engine {
+                engine: state.shared.as_engine(),
                 id: state.shared.declare_querier_matching_listener(
                     state.keyexpr.literal().to_owned(),
                     registry_sink(matching_sink(closure)),
@@ -740,9 +758,14 @@ pub unsafe extern "C" fn z_publisher_get_matching_status(
             return Z_ENULL;
         };
         let matching = match held {
-            crate::publisher::PublisherHandle::Registry(state) => {
-                state.shared.has_matching(&state.keyexpr.keyexpr)
-            }
+            crate::publisher::PublisherHandle::Registry(state) => state
+                .engine
+                .matching_status(
+                    wz_capi_port::FilterPlane::Subscribers,
+                    &state.keyexpr.keyexpr,
+                    wz_session_core::locality::Locality::Any,
+                )
+                .unwrap_or(false),
             #[cfg(feature = "router-node")]
             crate::publisher::PublisherHandle::Node(node) => node.node().matching_status(
                 wz_runtime_tokio::router_forward::MatchPlane::Subscribers,
