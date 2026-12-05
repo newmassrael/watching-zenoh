@@ -16,9 +16,12 @@
 //! crates' production code is at a site `ALLOWED` lists with its reason, or it is a finding, and a
 //! listed site that no longer reads the build is a finding too. A read of the build is
 //! `SessionPolicy::from_build()`, `defaults()` or `default()`, a value type's `default()` or
-//! `stated()`, and the `Default` of a struct that holds one, placed where the compiler takes the
-//! build's value; the value types are read from the generated module. The population is every `.rs`
-//! file under `crates/` but the generated module, the integration tests and the test-only code.
+//! `stated()`, `SessionPolicy::of_original(..)` and a value type's `of_original(..)` (the snapshot
+//! or value an ABI that stands in for an original opens at: the build's where the build states it,
+//! the build default for every policy that original has no value of), and the `Default` of a
+//! struct that holds one, placed where the compiler takes the build's value; the value types are
+//! read from the generated module. The population is every `.rs` file under `crates/` but the
+//! generated module, the integration tests and the test-only code.
 
 use std::collections::{BTreeSet, HashSet};
 use std::sync::LazyLock;
@@ -215,7 +218,7 @@ fn read_re(types: &[String]) -> Regex {
         r"<\s*(?:[\w:]*::)?(?:SessionPolicy|{alt})\s+as\s+(?:[\w:]*::)?Default\s*>\s*::\s*default"
     );
     Regex::new(&format!(
-        r"SessionPolicy\s*::\s*(?:from_build|defaults|default)\s*\(\s*\)|(?:{alt})\s*::\s*(?:default|stated)\s*\(\s*\)|{default_of}\s*\(\s*\)"
+        r"SessionPolicy\s*::\s*(?:(?:from_build|defaults|default)\s*\(\s*\)|of_original\s*\()|(?:{alt})\s*::\s*(?:(?:default|stated)\s*\(\s*\)|of_original\s*\()|{default_of}\s*\(\s*\)"
     ))
     .expect("a valid pattern")
 }
@@ -495,6 +498,9 @@ fn fixture() -> Corpus {
                 "pub fn arrayed() -> [u8; 2] {\n    let _ = SessionPolicy::defaults();\n    [0; 2]\n}\n",
                 "pub fn generic<const N: usize>(s: &'static str) -> usize {\n",
                 "    let _ = SessionPolicy::defaults();\n    N\n}\n",
+                "pub fn of_original() -> SessionPolicy {\n    SessionPolicy::of_original(\n",
+                "        Original::Zenoh,\n    )\n}\n",
+                "pub fn value_of_original() -> KeySet {\n    KeySet::of_original(Original::ZenohPico)\n}\n",
                 "// SessionPolicy::from_build() in a comment is prose.\n",
                 "pub fn quoted() -> &'static str {\n    \"SessionPolicy::from_build()\"\n}\n",
                 "pub fn snapshot(p: &SessionPolicy) -> KeySet {\n    p.key_set()\n}\n",
@@ -543,6 +549,8 @@ const FIXTURE_ALLOWED: &[Site] = &[
     Site::new("crates/a/src/lib.rs", "by_trait", "a creator"),
     Site::new("crates/a/src/lib.rs", "by_type", "a creator"),
     Site::new("crates/a/src/lib.rs", "generic", "a creator"),
+    Site::new("crates/a/src/lib.rs", "of_original", "a creator"),
+    Site::new("crates/a/src/lib.rs", "value_of_original", "a creator"),
     Site::new("crates/a/src/lib.rs", "Derived", "a creator"),
     Site::new("crates/a/src/lib.rs", "Wrapped", "a creator"),
     Site::new("crates/a/src/lib.rs", "fill", "a creator"),
@@ -564,9 +572,21 @@ fn case_reads(corpus: &Corpus) -> Vec<String> {
         .iter()
         .map(|r| (r.path.clone(), r.item.clone()))
         .collect();
+    // The snapshot or value of an original is the build's where the original has none.
     let want: BTreeSet<(String, String)> = [
-        "creator", "machine", "by_type", "by_trait", "outer", "FOLD", "arrayed", "generic",
-        "Derived", "Wrapped", "fill",
+        "creator",
+        "machine",
+        "by_type",
+        "by_trait",
+        "outer",
+        "FOLD",
+        "arrayed",
+        "generic",
+        "of_original",
+        "value_of_original",
+        "Derived",
+        "Wrapped",
+        "fill",
     ]
     .iter()
     .map(|item| ("crates/a/src/lib.rs".to_string(), item.to_string()))
@@ -731,6 +751,14 @@ mod tests {
         assert_eq!(wrapped.text, "derive(Default) of 0: KeySet");
         let fill = found.iter().find(|r| r.item == "fill").unwrap();
         assert_eq!(fill.text, "keys: Default::default()");
+        let original = found.iter().find(|r| r.item == "of_original").unwrap();
+        assert_eq!(original.line, 30);
+        assert_eq!(original.text, "SessionPolicy::of_original(");
+        let value = found
+            .iter()
+            .find(|r| r.item == "value_of_original")
+            .unwrap();
+        assert_eq!(value.text, "KeySet::of_original(");
     }
 
     #[test]
@@ -738,7 +766,7 @@ mod tests {
         let allowed = [Site::new("crates/a/src/lib.rs", "*", "every one")];
         let (findings, count) = check(&fixture(), &allowed).unwrap();
         assert!(findings.is_empty(), "{findings:?}");
-        assert_eq!(count, 11);
+        assert_eq!(count, 13);
     }
 
     #[test]

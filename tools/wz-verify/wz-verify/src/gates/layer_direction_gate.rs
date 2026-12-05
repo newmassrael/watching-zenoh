@@ -61,7 +61,11 @@ const ABOVE_CORE: [(&str, &str); 5] = [
 ];
 
 /// The crates below the core (rule 9) and the workspace members each may depend on.
-const BELOW_CORE: [(&str, &[&str]); 1] = [("wz-platform", &["wz-host-sync"])];
+const BELOW_CORE: [(&str, &[&str]); 2] = [
+    ("wz-platform", &["wz-host-sync"]),
+    // The one body of every global heap block: built on the allocator trait alone.
+    ("wz-heap", &["wz-runtime-core"]),
+];
 
 /// The server modules not yet moved: a ratchet, empty since the last one moved.
 const IN_CORE: [&str; 0] = [];
@@ -1362,8 +1366,19 @@ impl Fixture {
             })
         };
         let mut packages = vec![package(CORE, &self.core_deps)];
-        packages.push(package("wz-host-sync", &[]));
-        packages.push(package("wz-platform", &self.platform_deps));
+        // Every crate of `BELOW_CORE` and every member its rows allow, so the fixture follows the
+        // table.
+        let below: BTreeSet<&str> = BELOW_CORE
+            .iter()
+            .flat_map(|(name, allowed)| std::iter::once(*name).chain(allowed.iter().copied()))
+            .collect();
+        for name in below {
+            if name == "wz-platform" {
+                packages.push(package(name, &self.platform_deps));
+            } else {
+                packages.push(package(name, &[]));
+            }
+        }
         for (name, deps) in &self.upper {
             packages.push(package(name, deps));
         }
@@ -2234,7 +2249,7 @@ mod tests {
         assert_eq!(
             census,
             "1 server module(s) still in wz-session-core of 1 listed; 0 of 5 upper crate(s) \
-             built; 1 platform crate(s) read; 4 core Rust file(s) read"
+             built; 2 platform crate(s) read; 4 core Rust file(s) read"
         );
     }
 

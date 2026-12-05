@@ -63,7 +63,7 @@ pub const ALLOWED: &[Site] = &[
     Site::new(
         "crates/wz-session-core/src/reply_stage.rs",
         "payload_most",
-        "a reply stage of a policy that enforces its capacity sized its arena for MAX_PENDING_REPLIES replies of this payload, so it keeps the build's value beside the stated one where the profile grows and a statement could raise the bound past what that arena was sized for",
+        "the payload a reply is admitted with on a policy that enforces its capacity: what that policy holds a reply in (a held reply's row, a batch it is encoded into) is sized for the build's MAX_REPLY_PAYLOAD_BYTES, so it keeps the build's value beside the stated one where the profile grows and a statement could raise the bound past it",
     ),
     Site::new(
         "crates/wz-session-core/src/lent_control.rs",
