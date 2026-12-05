@@ -68,6 +68,10 @@ gossip = [
     "wz-session-core/alloc",
     "wz-session-core/codec-linkstate",
 ]
+# The instruments of the route memo (`route_cache`): the asks a memo answered off its version, the
+# form its changes leave routes out in, and the keys of a router of the tests. An engine's tests
+# turn it on for theirs; a build that routes never does, so a reader pays nothing for them.
+route-instruments = []
 # The features of the session core a method of `face_io::FaceIo` is under, so the engine that
 # turns one on asks the method of its face with it.
 resource-snapshot = ["wz-session-core?/resource-snapshot"]

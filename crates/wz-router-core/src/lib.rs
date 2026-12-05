@@ -95,6 +95,12 @@ pub mod linkstate_pending;
 #[cfg(feature = "routing-peer")]
 pub mod interest_broker;
 
+// The route memo of a routing node: a route per (source, keyexpr), computed once and served until
+// a table it was read from changes, upstream's `Routes<T>` on the routing `Resource`. Its locks
+// are the engine's (`plane_lock::RwLockFamily`).
+#[cfg(feature = "routing-peer")]
+pub mod route_cache;
+
 // The interceptor chain, its contexts and its enforcers, which no engine owns.
 #[cfg(feature = "interceptors")]
 pub mod interceptor;

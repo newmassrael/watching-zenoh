@@ -403,8 +403,8 @@ mod tests {
     #[test]
     fn an_alias_leg_is_served_only_with_the_memo_it_was_read_from() {
         let routes = AliasRoutes::default();
-        let memo = Arc::new(HeldClientRoutes::indexed(crate::route_cache::TEST_KEYS));
-        let other = Arc::new(HeldClientRoutes::indexed(crate::route_cache::TEST_KEYS));
+        let memo = HeldClientRoutes::indexed(crate::route_cache::TEST_KEYS);
+        let other = HeldClientRoutes::indexed(crate::route_cache::TEST_KEYS);
         let first: Arc<[HeldFace<TokioFace>]> = Arc::from([]);
         let second: Arc<[HeldFace<TokioFace>]> = Arc::from([]);
         assert!(
