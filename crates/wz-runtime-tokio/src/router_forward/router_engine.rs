@@ -30,7 +30,7 @@ impl RouterEngine for PlainLocks {
     /// this crate's alone, so the two agree on whether the engine names one.
     #[cfg(feature = "transport-shm")]
     fn shm_resolver() -> std::sync::Arc<dyn wz_session_core::extshm::ShmResolver + Send + Sync> {
-        std::sync::Arc::new(crate::shm_reader::ShmReaderResolver::global())
+        std::sync::Arc::new(wz_shm_host::shm_reader::ShmReaderResolver::global())
     }
 
     #[cfg(feature = "router-multicast-faces")]
