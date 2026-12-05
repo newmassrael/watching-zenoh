@@ -873,11 +873,14 @@ mod tests {
     #[cfg(not(feature = "transport_compression"))]
     #[test]
     fn a_build_without_compression_refuses_a_config_that_asks_for_it() {
-        let refused = open_config(stating(&[
-            ("mode", "\"client\""),
-            ("connect/endpoints", "[\"tcp/127.0.0.1:1\"]"),
-            ("transport/unicast/compression/enabled", "true"),
-        ]))
+        let refused = open_config(
+            stating(&[
+                ("mode", "\"client\""),
+                ("connect/endpoints", "[\"tcp/127.0.0.1:1\"]"),
+                ("transport/unicast/compression/enabled", "true"),
+            ]),
+            NO_SHM_CLIENTS,
+        )
         .err();
         assert!(
             matches!(
