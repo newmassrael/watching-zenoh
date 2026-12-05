@@ -64,7 +64,6 @@
         "transport_quic",
         "transport_quic_datagram",
         "transport_serial",
-        "transport_tls",
         "transport_unixpipe",
         "transport_vsock",
         "transport_ws"
@@ -101,6 +100,7 @@
         "time-base",
         "timestamping",
         "transport_compression",
+        "transport_tls",
         "transport_unixsock-stream",
         "zenoh-c-shared-memory"
       ]

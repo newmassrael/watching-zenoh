@@ -336,8 +336,17 @@ router-node = ["engine-tokio", "peer", "multicast-transport", "query", "queryabl
 # `transport/link/tls` (`root_ca_certificate`, `listen_certificate`, `listen_private_key`, each a
 # path) when it opens, and a path it cannot read fails the open; a `tls/` dial verifies the name
 # it dials against the peer's certificate, as upstream does when `verify_name_on_connect` is
-# left unstated.
-transport_tls = ["engine-tokio", "wz-runtime-tokio/transport-link-tls", "wz-capi-core/transport_tls"]
+# left unstated. On either engine: the tokio one's runtime link, and on the cooperative one
+# (`os-host`) the host's streams under rustls (`wz-capi-coop`'s `tls-rustls`), zenoh's own TLS
+# library, so the two engines' channels verify alike.
+transport_tls = [
+    # The reader of the `transport/link/tls` keys, which the plan reads the material by on
+    # either engine; without it a document that states them is refused by those keys.
+    "wz-open-plan/transport-link-tls",
+    "wz-capi-core?/transport_tls",
+    "wz-runtime-tokio?/transport-link-tls",
+    "wz-capi-coop?/tls-rustls",
+]
 # `wz_capi_c_identity_make` (`src/identity.rs`): the identity a client presents over TLS, made on
 # the computer it runs on by the contract of a declared node's `--make-identity`, answering the
 # zid a node's commander list names. OFF by default: the certificate writer it links cost the

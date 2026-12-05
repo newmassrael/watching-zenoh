@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use wz_capi_coop::arena::ArenaRefused;
 use wz_capi_coop::open_plan::{CoopBuild, CoopChoices, PlanNotOpened, PlannedOpen};
-use wz_capi_coop::{CoopDrive, CoopEngine, LeaseBesideRead, OpenError};
+use wz_capi_coop::{ComposedLinks, CoopDrive, CoopEngine, LeaseBesideRead, OpenError};
 use wz_open_plan::open_plan::{OpenPlan, OpenRefusal};
 #[cfg(feature = "scout")]
 use wz_open_plan::scouting_plan::ScoutingPlan;
@@ -34,13 +34,11 @@ use crate::result::{ZResult, Z_EINVAL, Z_ENETWORK, Z_OK};
 
 /// What the host gives the engine: its sockets as the session's links, the clock that times them
 /// and the random source a zid is minted from. `tcp/` links, `udp/` ones to dial where the build
-/// dials them (`link-udp`), and on a POSIX host `unixsock-stream/` ones where the build has them
-/// (`transport_unixsock-stream`): the doors that would carry another link are the tokio engine's
-/// until they move onto the port.
+/// dials them (`link-udp`), `tls/` ones over the same streams where the build has them, and on a
+/// POSIX host `unixsock-stream/` ones where the build has them (`transport_unixsock-stream`): the
+/// doors that would carry another link are the tokio engine's until they move onto the port.
 #[cfg(not(windows))]
 mod host {
-    use wz_capi_coop::ComposedLinks;
-
     /// The host's sockets as the engine makes its links of them: without its datagram links in a
     /// build that dials no `udp/`, which refuses such an endpoint by its scheme.
     #[cfg(feature = "link-udp")]
@@ -57,55 +55,40 @@ mod host {
     pub(super) type Counted = wz_runtime_posix::links::PosixLinks<wz_capi_coop::LinkCount>;
     #[cfg(not(feature = "link-udp"))]
     pub(super) type Counted = wz_runtime_posix::links::PosixStreamLinks<wz_capi_coop::LinkCount>;
+    /// The host's `tcp/` dial, which a `tls/` link's secure channel runs over too.
+    pub(super) type TcpDial = wz_runtime_posix::stream::PosixTcpDial;
 
-    /// The links a session reads: the host's sockets', each of the one type they are.
-    #[cfg(not(feature = "transport_unixsock-stream"))]
-    pub(super) type Links = <Counted as ComposedLinks>::Closed;
-    /// The links a session reads: the host's sockets', and links over its Unix-domain stream
-    /// sockets beside them, which `unixsock-stream/` locators are dialled and listened on with.
+    /// The links `S` with links over the host's Unix-domain stream sockets beside them, which
+    /// `unixsock-stream/` locators are dialled and listened on with.
     #[cfg(feature = "transport_unixsock-stream")]
-    pub(super) type Links =
-        wz_runtime_posix::unixsock::PosixUnixsockLinks<Placed, wz_capi_coop::LinkCount>;
-
-    /// The place every link holds its socket in: the host's sockets' and the Unix-domain stream
-    /// socket a `unixsock-stream/` link holds, so a link of either is one body.
+    pub(super) type WithUnixsock<S> =
+        wz_runtime_posix::unixsock::PosixUnixsockLinks<S, wz_capi_coop::LinkCount>;
+    /// The Unix-domain stream socket a `unixsock-stream/` link holds, in the place of the links it
+    /// wraps.
     #[cfg(feature = "transport_unixsock-stream")]
-    type Place = wz_capi_coop::OneOf<
-        <Counted as ComposedLinks>::Place,
-        wz_runtime_posix::unixsock::PosixUnixsockStream,
-    >;
+    pub(super) type UnixsockStream = wz_runtime_posix::unixsock::PosixUnixsockStream;
 
-    /// The host's sockets' links, holding their sockets in [`Place`].
-    #[cfg(feature = "transport_unixsock-stream")]
-    type Placed = <<Counted as ComposedLinks>::Closed as ComposedLinks>::PlacedIn<Place>;
-
-    /// Links bound on every IPv4 interface of the host; a dial to an IPv6 locator binds the
-    /// unspecified IPv6 address, so both families are reached.
-    #[cfg(not(feature = "transport_unixsock-stream"))]
-    pub(super) fn links() -> Links {
-        sockets().closed().waited_by_owner()
+    /// Links bound on every IPv4 interface of the host, counted as the engine's sessions count the
+    /// parts of a link; a dial to an IPv6 locator binds the unspecified IPv6 address, so both
+    /// families are reached.
+    pub(super) fn links() -> Counted {
+        Made::new(core::net::Ipv4Addr::UNSPECIFIED, tcp_dial())
+            .counted_by::<wz_capi_coop::LinkCount>()
     }
 
-    /// [`sockets`] as above, and links over the host's Unix-domain stream sockets beside them,
-    /// waited for as those are, each listener holding its path as zenoh's holds it.
+    pub(super) fn tcp_dial() -> TcpDial {
+        wz_runtime_posix::stream::PosixTcpDial
+    }
+
+    /// `links`, and links over the host's Unix-domain stream sockets beside them, each listener
+    /// holding its path as zenoh's holds it.
     #[cfg(feature = "transport_unixsock-stream")]
-    pub(super) fn links() -> Links {
-        let placed: Placed = sockets().closed().placed_in::<Place>().waited_by_owner();
+    pub(super) fn with_unixsock<S>(links: S) -> WithUnixsock<S> {
         wz_runtime_posix::unixsock::PosixUnixsockLinks::<()>::new(
             (),
             wz_runtime_posix::unixsock::PosixUnixsockOpen,
         )
-        .counted_by::<wz_capi_coop::LinkCount, Placed>(placed)
-        .waited_by_owner()
-    }
-
-    /// The host's sockets, counted as the engine's sessions count the parts of a link.
-    fn sockets() -> Counted {
-        Made::new(
-            core::net::Ipv4Addr::UNSPECIFIED,
-            wz_runtime_posix::stream::PosixTcpDial,
-        )
-        .counted_by::<wz_capi_coop::LinkCount>()
+        .counted_by::<wz_capi_coop::LinkCount, S>(links)
     }
 
     pub(super) fn clock() -> Clock {
@@ -120,8 +103,6 @@ mod host {
 /// [`host`] on Windows: Winsock's sockets, the performance counter and the system's generator.
 #[cfg(windows)]
 mod host {
-    use wz_capi_coop::ComposedLinks;
-
     /// See the POSIX host's.
     #[cfg(feature = "link-udp")]
     type Made = wz_runtime_posix::windows::links::WindowsLinks;
@@ -139,21 +120,19 @@ mod host {
     #[cfg(not(feature = "link-udp"))]
     pub(super) type Counted =
         wz_runtime_posix::windows::links::WindowsStreamLinks<wz_capi_coop::LinkCount>;
+    /// Winsock's `tcp/` dial, which a `tls/` link's secure channel runs over too.
+    pub(super) type TcpDial = wz_runtime_posix::windows::stream::WindowsTcpDial;
 
-    /// See the POSIX host's: Winsock opens no Unix-domain stream socket here, so a
-    /// `unixsock-stream/` locator is one these links do not carry.
-    pub(super) type Links = <Counted as ComposedLinks>::Closed;
+    /// Links bound on every IPv4 interface of the host, counted as the engine's sessions count the
+    /// parts of a link; a dial to an IPv6 locator binds the unspecified IPv6 address, so both
+    /// families are reached.
+    pub(super) fn links() -> Counted {
+        Made::new(core::net::Ipv4Addr::UNSPECIFIED, tcp_dial())
+            .counted_by::<wz_capi_coop::LinkCount>()
+    }
 
-    /// Links bound on every IPv4 interface of the host; a dial to an IPv6 locator binds the
-    /// unspecified IPv6 address, so both families are reached.
-    pub(super) fn links() -> Links {
-        Made::new(
-            core::net::Ipv4Addr::UNSPECIFIED,
-            wz_runtime_posix::windows::stream::WindowsTcpDial,
-        )
-        .counted_by::<wz_capi_coop::LinkCount>()
-        .closed()
-        .waited_by_owner()
+    pub(super) fn tcp_dial() -> TcpDial {
+        wz_runtime_posix::windows::stream::WindowsTcpDial
     }
 
     pub(super) fn clock() -> Clock {
@@ -179,7 +158,7 @@ pub(crate) fn link_schemes() -> &'static [&'static str] {
     SCHEMES.get_or_init(|| {
         let ip = [LinkProto::Tcp, LinkProto::Udp, LinkProto::Tls]
             .into_iter()
-            .filter(|proto| host::Counted::carries(*proto))
+            .filter(|proto| SecuredLinks::carries(*proto))
             .map(LinkProto::scheme);
         // The Unix-domain stream links stand beside the host's sockets where the build has them.
         #[cfg(all(feature = "transport_unixsock-stream", not(windows)))]
@@ -188,8 +167,32 @@ pub(crate) fn link_schemes() -> &'static [&'static str] {
     })
 }
 
+/// The host's links, whose `tls/` links run over a secure channel on the host's streams where the
+/// build has one, made of the certificate material the config names (`open_config`).
+#[cfg(feature = "transport_tls")]
+type SecuredLinks = <host::Counted as ComposedLinks>::WithTls<
+    wz_capi_coop::tls::HostTls<host::TcpDial, SessionClock>,
+>;
+#[cfg(not(feature = "transport_tls"))]
+type SecuredLinks = host::Counted;
+
 /// The links a session of this ABI reads, as the engine composes the host's.
-type Links = host::Links;
+#[cfg(all(feature = "transport_unixsock-stream", not(windows)))]
+type Links = host::WithUnixsock<ClosedLinks>;
+#[cfg(not(all(feature = "transport_unixsock-stream", not(windows))))]
+type Links = ClosedLinks;
+
+/// The place of the host's sockets and of the Unix-domain stream socket a `unixsock-stream/`
+/// link holds beside them, so a link of either is one body.
+#[cfg(all(feature = "transport_unixsock-stream", not(windows)))]
+type Place = wz_capi_coop::OneOf<<SecuredLinks as ComposedLinks>::Place, host::UnixsockStream>;
+
+/// The host's links as the sessions read them: holding their sockets in [`Place`] where the
+/// build has Unix-domain stream links beside them.
+#[cfg(all(feature = "transport_unixsock-stream", not(windows)))]
+type ClosedLinks = <<SecuredLinks as ComposedLinks>::Closed as ComposedLinks>::PlacedIn<Place>;
+#[cfg(not(all(feature = "transport_unixsock-stream", not(windows))))]
+type ClosedLinks = <SecuredLinks as ComposedLinks>::Closed;
 
 /// The engine a session's doors reach it through, as the port's `SessionApi`: the cooperative
 /// engine itself, each call to it resolved when the build is made, so no table of its functions is
@@ -732,6 +735,14 @@ fn open_planned(
     shm_clients: ShmClients,
     lease: Option<LeaseBesideRead>,
 ) -> Result<SessionHandle, NotOpened> {
+    // The certificate material the plan read, which makes the `tls/` links' channel once the
+    // session's clock is made; the engine's factory has no use for it.
+    #[cfg(feature = "transport_tls")]
+    let (plan, tls) = {
+        let mut plan = plan;
+        let tls = core::mem::take(&mut plan.tls);
+        (plan, tls)
+    };
     let ConfigKeeps {
         #[cfg(feature = "time-base")]
         time_base,
@@ -814,15 +825,32 @@ fn open_planned(
     let key_ids = wz_capi_coop::OpenKeyIds::none();
     #[cfg(any(feature = "switch-doors", feature = "rx-callback-offload"))]
     let opened_policy = policy;
-    let engine = CoopEngine::open_with_key_ids(
-        host::links(),
-        clock,
-        host::entropy(),
-        config,
-        policy,
-        key_ids,
-    )
-    .map_err(NotOpened::Engine)?;
+    let links = host::links();
+    // The `tls/` links' secure channel over the host's streams, for the dial and the listen. A
+    // material that cannot make one (a key that is not a key, roots that hold no certificate)
+    // refuses the open as material that cannot be read does, and never degrades to a session
+    // without the protection asked for. An inbound handshake is held to the session's own accept
+    // timeout, on its clock.
+    #[cfg(feature = "transport_tls")]
+    let links = links.with_tls(
+        wz_capi_coop::tls::HostTls::from_config(
+            host::tcp_dial(),
+            &tls,
+            config.timeouts.accepting_inactivity_ms,
+            &clock,
+        )
+        .map_err(|_| NotOpened::Read(OpenRefusal::TlsMaterial))?,
+    );
+    // Every link the session reads is the one type the host's links are, a Unix-domain stream
+    // socket placed as its variant where the build has those links beside them.
+    #[cfg(all(feature = "transport_unixsock-stream", not(windows)))]
+    let links: Links = host::with_unixsock(links.closed().placed_in::<Place>().waited_by_owner())
+        .waited_by_owner();
+    #[cfg(not(all(feature = "transport_unixsock-stream", not(windows))))]
+    let links: Links = links.closed().waited_by_owner();
+    let engine =
+        CoopEngine::open_with_key_ids(links, clock, host::entropy(), config, policy, key_ids)
+            .map_err(NotOpened::Engine)?;
     let drive = CoopEngine::into_drive(engine);
     // zenoh-c's runtime drives a session from its open: a session whose read task cannot start
     // is one that could not be established, and is closed as the drive drops.
@@ -4479,6 +4507,13 @@ mod tests {
             cfg!(all(feature = "transport_unixsock-stream", not(windows))),
             "unixsock-stream in {listed:?}"
         );
+        // A `tls/` listener opens only with the certificate it presents, which the
+        // `transport_tls` tests state; the scheme is listed exactly where the links carry it.
+        assert_eq!(
+            listed.contains(&"tls".to_owned()),
+            cfg!(feature = "transport_tls"),
+            "tls in {listed:?}"
+        );
         for (scheme, opens) in [("tcp", true), ("udp", cfg!(feature = "link-udp"))] {
             assert_eq!(
                 listed.contains(&scheme.to_owned()),
@@ -6167,5 +6202,208 @@ mod tests {
             z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
             z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
         }
+    }
+
+    /// A file holding `text`, for a key that names its material by path; removed as it drops.
+    fn file_of(text: &str) -> tempfile::NamedTempFile {
+        use std::io::Write as _;
+        let mut file = tempfile::NamedTempFile::new().expect("a temp file");
+        file.write_all(text.as_bytes()).expect("the file written");
+        file
+    }
+
+    /// `file`'s path as the JSON5 string a path key takes.
+    fn path_value(file: &tempfile::NamedTempFile) -> String {
+        format!("{:?}", file.path().to_str().expect("a UTF-8 path"))
+    }
+
+    /// The open of a peer that listens on `tls/127.0.0.1:port` and presents the certificate in
+    /// `cert` with its key in `key`, and the code it answered.
+    #[cfg(feature = "transport_tls")]
+    unsafe fn tls_listener(
+        port: u16,
+        cert: &tempfile::NamedTempFile,
+        key: &tempfile::NamedTempFile,
+    ) -> (ZResult, z_owned_session_t) {
+        // SAFETY: the caller's.
+        unsafe {
+            open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", format!("[\"tls/127.0.0.1:{port}\"]")),
+                ("transport/link/tls/listen_certificate", path_value(cert)),
+                ("transport/link/tls/listen_private_key", path_value(key)),
+            ])
+        }
+    }
+
+    /// The open of a client that dials `tls/localhost:port` and trusts the roots in `roots`,
+    /// checking the name it dials against the listener's certificate as zenoh-c's dial does when
+    /// `verify_name_on_connect` is left unstated.
+    #[cfg(feature = "transport_tls")]
+    unsafe fn tls_client(
+        port: u16,
+        roots: &tempfile::NamedTempFile,
+    ) -> (ZResult, z_owned_session_t) {
+        // SAFETY: the caller's.
+        unsafe {
+            open_stating(&[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", format!("[\"tls/localhost:{port}\"]")),
+                ("transport/link/tls/root_ca_certificate", path_value(roots)),
+            ])
+        }
+    }
+
+    /// A client that trusts the peer's certificate dials it over `tls/` and its put reaches the
+    /// peer's subscriber whole: the secure channel the config's material makes carries the
+    /// session. Turned red by links built without `with_tls` (the `tls/` endpoint is a scheme
+    /// the stack does not carry and neither open answers `Z_OK`), by a plan that does not read the
+    /// material for this engine (`CARRIES.tls`), or by a channel that drops what it carries.
+    #[cfg(feature = "transport_tls")]
+    #[test]
+    fn a_client_that_trusts_the_peers_certificate_reaches_it_over_tls() {
+        use crate::abi::{z_moved_bytes_t, z_moved_session_t, z_moved_subscriber_t};
+        use crate::abi::{z_owned_subscriber_t, z_view_keyexpr_t};
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+
+        let (cert, key) = wz_runtime_tokio_test_support::localhost_cert_key_pem();
+        let (cert, key) = (file_of(&cert), file_of(&key));
+        let port = wz_runtime_tokio_test_support::free_port();
+        let heard: &'static Heard = Box::leak(Box::default());
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let (code, mut peer) = tls_listener(port, &cert, &key);
+            assert_eq!(code, Z_OK, "the peer listens on tls/");
+            let (code, mut client) = tls_client(port, &cert);
+            assert_eq!(code, Z_OK, "the client reaches the peer over tls/");
+
+            let name = CString::new("wz/coop/tls").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, name.as_ptr()), Z_OK);
+            let ke = z_view_keyexpr_loan(&view);
+            let mut at_peer = subscribe(&peer, ke, heard);
+            assert!(
+                send_until_heard(heard, || {
+                    let mut payload = payload_of(7);
+                    crate::put::z_put(
+                        z_session_loan(&client),
+                        ke,
+                        (&mut payload as *mut crate::abi::z_owned_bytes_t)
+                            .cast::<z_moved_bytes_t>(),
+                        std::ptr::null_mut(),
+                    )
+                }),
+                "the client's put reached the peer over tls/"
+            );
+            assert_eq!(heard.bytes.load(std::sync::atomic::Ordering::SeqCst), 7);
+
+            assert_eq!(
+                crate::sub::z_undeclare_subscriber(
+                    (&mut at_peer as *mut z_owned_subscriber_t).cast::<z_moved_subscriber_t>()
+                ),
+                Z_OK
+            );
+            z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
+    /// A client that trusts another certificate than the one the peer presents reaches nothing:
+    /// the handshake refuses the chain, and the open answers zenoh-c's code for a session that
+    /// could not be established. Beside it, the CONTROL: a client that trusts the peer's own
+    /// certificate opens at the same port, so the refusal is the chain's and not the listener's
+    /// absence. Turned red by a dial that does not verify the chain against the roots it was
+    /// given, or that falls back to the public roots or to no channel.
+    #[cfg(feature = "transport_tls")]
+    #[test]
+    fn a_client_that_trusts_another_certificate_does_not_open() {
+        use crate::abi::z_moved_session_t;
+
+        let (cert, key) = wz_runtime_tokio_test_support::localhost_cert_key_pem();
+        let (stranger, _) = wz_runtime_tokio_test_support::localhost_cert_key_pem();
+        assert_ne!(cert, stranger, "the fixture makes a certificate of its own");
+        let (cert, key, stranger) = (file_of(&cert), file_of(&key), file_of(&stranger));
+        let port = wz_runtime_tokio_test_support::free_port();
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let (code, mut peer) = tls_listener(port, &cert, &key);
+            assert_eq!(code, Z_OK, "the peer listens on tls/");
+
+            let (code, refused) = tls_client(port, &stranger);
+            assert_eq!(
+                code, Z_ENETWORK,
+                "a dial that does not trust the chain opens nothing"
+            );
+            assert!(!crate::session::z_internal_session_check(&refused));
+
+            let (code, mut trusting) = tls_client(port, &cert);
+            assert_eq!(code, Z_OK, "CONTROL: a dial that trusts the chain opens");
+            z_session_drop((&mut trusting as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
+    /// Material that is read but makes no channel, a listener's key file that holds no key, refuses
+    /// the open by the material's key, a setting the open cannot honour, before anything is bound.
+    /// Turned red by an open that drops the channel it could not make and listens without it, or
+    /// that answers the refusal as a network failure.
+    #[cfg(feature = "transport_tls")]
+    #[test]
+    fn tls_material_that_makes_no_channel_refuses_the_open() {
+        let (cert, _) = wz_runtime_tokio_test_support::localhost_cert_key_pem();
+        let (cert, key) = (file_of(&cert), file_of("not a private key"));
+        let listen = format!(
+            "[\"tls/127.0.0.1:{}\"]",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        let (cert_path, key_path) = (path_value(&cert), path_value(&key));
+        let refused = open_config(
+            stating(&[
+                ("mode", "\"peer\""),
+                ("listen/endpoints", listen.as_str()),
+                ("transport/link/tls/listen_certificate", cert_path.as_str()),
+                ("transport/link/tls/listen_private_key", key_path.as_str()),
+            ]),
+            NO_SHM_CLIENTS,
+        )
+        .err();
+        assert!(
+            matches!(refused, Some(NotOpened::Read(OpenRefusal::TlsMaterial))),
+            "{refused:?}"
+        );
+        assert_eq!(refused.map(|refused| refused.code()), Some(Z_EINVAL));
+    }
+
+    /// A build without `transport_tls` has no reader of the `transport/link/tls` keys: a peer
+    /// told to listen on `tls/` with the certificate and key that open it in a build with the
+    /// feature is refused by those keys, a setting the open cannot honour, as the tokio engine's
+    /// build without the link refuses them, and nothing is bound. Turned red by a build that reads
+    /// the material without the feature, or one that opens with none of the links it was told to
+    /// listen on.
+    #[cfg(not(feature = "transport_tls"))]
+    #[test]
+    fn a_build_without_tls_refuses_the_tls_material_by_its_keys() {
+        let (cert, key) = wz_runtime_tokio_test_support::localhost_cert_key_pem();
+        let (cert, key) = (file_of(&cert), file_of(&key));
+        let listen = format!(
+            "[\"tls/127.0.0.1:{}\"]",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        let (cert_path, key_path) = (path_value(&cert), path_value(&key));
+        let refused = open_config(
+            stating(&[
+                ("mode", "\"peer\""),
+                ("listen/endpoints", listen.as_str()),
+                ("transport/link/tls/listen_certificate", cert_path.as_str()),
+                ("transport/link/tls/listen_private_key", key_path.as_str()),
+            ]),
+            NO_SHM_CLIENTS,
+        )
+        .err();
+        assert!(
+            matches!(refused, Some(NotOpened::Read(OpenRefusal::TlsMaterial))),
+            "{refused:?}"
+        );
+        assert_eq!(refused.map(|refused| refused.code()), Some(Z_EINVAL));
     }
 }

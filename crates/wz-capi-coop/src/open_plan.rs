@@ -52,6 +52,9 @@ impl EngineBuild for CoopBuild {
         // The RSA identity the plan reads becomes the session's public-key authentication
         // (`PlannedOpen::of`).
         auth_pubkey: cfg!(feature = "auth-pubkey"),
+        // The certificate material the plan reads makes the secure channel an ABI lays its
+        // `tls/` links over (`tls::HostTls`), with either channel the build has.
+        tls: cfg!(any(feature = "tls-mbedtls", feature = "tls-rustls")),
         // The traffic policy the document states becomes the config's (`PlannedOpen::of`), whose
         // rules the session's faces judge in both directions: the access control, and the rate and
         // size limits and the QoS overwrite where the build runs them; a kind it does not run is
@@ -63,7 +66,6 @@ impl EngineBuild for CoopBuild {
         // What follows is the zenoh-c ABI's default the engine does not take from a document yet
         // (docs/design/tokio-engine-exit.md, T4): each is refused by the key that asks for it.
         multicast_compression: false,
-        tls: false,
     };
 }
 
