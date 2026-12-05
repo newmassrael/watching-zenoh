@@ -1656,7 +1656,7 @@ impl<
         keyexpr: &str,
         wire: &WireKey,
         query: QueryParts<'_>,
-        shm: super::InShm<'_>,
+        #[cfg(feature = "transport-shm")] shm: super::InShm<'_>,
     ) -> bool {
         let key = self.declarations.names(keyexpr, wire.names_in(keyexpr));
         let Some(key) = wz_session_core::wire_key::WireKey::from_parts(key.mapping_id, key.suffix)
@@ -1668,8 +1668,6 @@ impl<
         if let Some(buffer) = shm.filter(|_| push.is_shm()) {
             return Self::ask_shm(push, parts, buffer);
         }
-        #[cfg(not(feature = "transport-shm"))]
-        let _ = shm;
         let writer = RequestWriter::new(parts);
         multicast_tx_request(&writer, query.qos, |message| push.push(message)).is_some()
     }

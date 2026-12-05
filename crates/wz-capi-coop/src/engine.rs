@@ -7208,6 +7208,7 @@ struct GetAsked<'a, 'o> {
     filtered: Option<Plane>,
     /// The buffer of shared memory a query's value lies in (`SessionEngine::get_shm_on_wire`);
     /// `None` for a value of bytes and for a snapshot.
+    #[cfg(feature = "transport-shm")]
     shm: InShm<'a>,
 }
 
@@ -7221,6 +7222,7 @@ impl<'a, 'o> GetAsked<'a, 'o> {
             told: opts.deadline_told(),
             links: link_sets::of_set(opts.links),
             filtered: None,
+            #[cfg(feature = "transport-shm")]
             shm: InShm::default(),
         }
     }
@@ -7241,6 +7243,7 @@ impl<'a, 'o> GetAsked<'a, 'o> {
             told,
             links,
             filtered: None,
+            #[cfg(feature = "transport-shm")]
             shm: InShm::default(),
         }
     }
@@ -7323,6 +7326,7 @@ struct GetSend<'a> {
     ended: core::cell::RefCell<registry::GetColumn>,
     /// The buffer the query's value lies in, which each link whose peer reads it is sent the
     /// descriptor of.
+    #[cfg(feature = "transport-shm")]
     shm: InShm<'a>,
 }
 
@@ -7520,6 +7524,7 @@ fn a_gets_message_notes_only_the_faces_whose_link_took_it() {
         passes_ended: core::cell::Cell::new(false),
         ended_now: core::cell::Cell::new(false),
         ended: core::cell::RefCell::new(registry::GetColumn::NONE),
+        #[cfg(feature = "transport-shm")]
         shm: InShm::default(),
     };
     let told = |at, took| {
@@ -7562,6 +7567,7 @@ fn a_gets_leg_written_on_no_link_is_passed_over_by_a_peer_alone() {
             passes_ended: core::cell::Cell::new(passes_ended),
             ended_now: core::cell::Cell::new(false),
             ended: core::cell::RefCell::new(registry::GetColumn::NONE),
+            #[cfg(feature = "transport-shm")]
             shm: InShm::default(),
         };
         <GetSend<'_> as SendTo<PosixClock, SinkOf<PosixLinks>>>::told_no_link(&send, 2);
@@ -15703,7 +15709,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         token: Option<TokenRef>,
         callback: Abi::Reply,
     ) -> Result<usize, Declined> {
-        self.get_on(ask, RowLinks::ANY, None, InShm::default(), token, callback)
+        self.get_on(
+            ask,
+            RowLinks::ANY,
+            None,
+            #[cfg(feature = "transport-shm")]
+            None,
+            token,
+            callback,
+        )
     }
 
     /// [`Self::get`] of a liveliness snapshot asked on the links of `snapshot_links` alone; a
@@ -15717,7 +15731,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         ask: wz_capi_port::GetAsk<'_, '_>,
         snapshot_links: RowLinks,
         filtered: Option<Plane>,
-        shm: InShm<'_>,
+        #[cfg(feature = "transport-shm")] shm: InShm<'_>,
         token: Option<TokenRef>,
         callback: Abi::Reply,
     ) -> Result<usize, Declined> {
@@ -15729,6 +15743,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let asked_for = match ask.of {
             wz_capi_port::GetOf::Query(opts) => GetAsked {
                 filtered,
+                #[cfg(feature = "transport-shm")]
                 shm,
                 ..GetAsked::query(opts)
             },
@@ -15883,6 +15898,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             passes_ended: core::cell::Cell::new(false),
             ended_now: core::cell::Cell::new(false),
             ended: core::cell::RefCell::new(registry::GetColumn::NONE),
+            #[cfg(feature = "transport-shm")]
             shm: asked_for.shm,
         };
         use wz_session_core::get_legs::LegColumn;
@@ -16217,9 +16233,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         break;
                     }
                 };
-                let written = place
-                    .tx()
-                    .is_some_and(|tx| group.ask(tx, rid, keyexpr, wire, request, asked_for.shm));
+                let written = place.tx().is_some_and(|tx| {
+                    group.ask(
+                        tx,
+                        rid,
+                        keyexpr,
+                        wire,
+                        request,
+                        #[cfg(feature = "transport-shm")]
+                        asked_for.shm,
+                    )
+                });
                 if !written {
                     // Nothing was queued: the leg goes, and with it its count on the get's row.
                     let _ = tables_mut(&mut core.session.app).unsent_leg(get, at);
@@ -16264,7 +16288,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             drop(guard);
             if let Some(asked) = asked {
                 issued = issued.saturating_add(1);
-                self.hand_own_get(asked, get.as_ref(), asked_for.shm);
+                self.hand_own_get(
+                    asked,
+                    get.as_ref(),
+                    #[cfg(feature = "transport-shm")]
+                    asked_for.shm,
+                );
             }
         }
         drop(unbegun);
@@ -16964,7 +16993,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the session's own subscriber is handed a put's buffer; a buffer that gives no view is handed
     /// its bytes.
     #[cfg(feature = "local-queryable")]
-    fn hand_own_get(&self, asked: query::Asked<Abi>, get: Option<&OwnQuery<'_>>, shm: InShm<'_>) {
+    fn hand_own_get(
+        &self,
+        asked: query::Asked<Abi>,
+        get: Option<&OwnQuery<'_>>,
+        #[cfg(feature = "transport-shm")] shm: InShm<'_>,
+    ) {
         // A callback that steps the session or asks a get from inside one of these hands out
         // nothing itself, as one inside a delivery does.
         let get = get.map(OwnQuery::record);
@@ -16975,8 +17009,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             payload_shared: view.as_ref().or(record.payload_shared),
             ..record
         });
-        #[cfg(not(feature = "transport-shm"))]
-        let _ = shm;
         self.deliveries.within(|_| {
             // A get whose Query the wire refuses asked none of them.
             let Some(get) = get else {
@@ -17989,7 +18021,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ask,
             RowLinks::ANY,
             filtered,
-            InShm::default(),
+            #[cfg(feature = "transport-shm")]
+            None,
             token,
             callback,
         )
@@ -18019,7 +18052,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ask,
             link_sets::of_set(links),
             None,
-            InShm::default(),
+            #[cfg(feature = "transport-shm")]
+            None,
             token,
             callback,
         )
