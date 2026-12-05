@@ -1050,6 +1050,38 @@ fn each_groups_row_is_marked_at_its_join_and_walked_by_the_groups_read() {
     SessionDrive::close(&*first);
 }
 
+/// The open builds each group's join in the group's row: once the open returns, before any read
+/// task, the row's read slot holds the group's session, and the first datagram the member sent on
+/// the group is its JOIN. Turned red by an open whose join leaves the row's column empty
+/// (`CoopEngine::open_groups` joining apart from `LinkRx::group_column`), or by a frame on the
+/// group before the JOIN.
+#[test]
+fn a_join_is_built_in_its_row_and_owes_the_row_nothing() {
+    use wz_session_core::join_decode::decode_join;
+    let network = Arc::new(Network::default());
+    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    let (rows, places) = member.group_rows_and_places();
+    assert_eq!(places.len(), 1, "CONTROL: the member joined one group");
+    assert_eq!(
+        rows, places,
+        "the group's row holds its session once the open returns"
+    );
+    let sent: Vec<Vec<u8>> = network
+        .datagrams
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(from, _)| *from == 1)
+        .map(|(_, datagram)| datagram.clone())
+        .collect();
+    assert!(
+        sent.first()
+            .is_some_and(|first| decode_join(first).is_some()),
+        "the first datagram the member sent on the group is its JOIN"
+    );
+    SessionDrive::close(&*member);
+}
+
 /// A group joined at the open is the row of the face table at the place after the dial role's,
 /// whose kind is a group's, holding no face record with its life `Idle`, its row of the table of
 /// groups found from that place, and a put on the group moves no row: the group is a face row

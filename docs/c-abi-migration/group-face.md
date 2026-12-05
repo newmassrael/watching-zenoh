@@ -422,14 +422,17 @@ stands.
 
 G5's steps, each one commit that deletes the old path and keeps every test:
 
-- **G5a, the open in place and the one column.** A join is built by the holder of the group row's
-  read slot and send place, where it lies: at the open by the open, which takes each group row's
-  slot before the session's lock, and at a join again by the row's look (`group_look`), which holds
-  both. The join's session is built in the session's place, its send part placed in the row's send
-  place, and its handles written in the row's pump column, whose variant the row's kind selects
-  (`RowKind::Group` from the open on); no join leaves anything owed to the row.
-  Deletes `JoinSeat`, `GroupSeat`, `GroupFace::seat` and `take_seat`, `seat_group`, the
-  `changes_send_half` arm for a seat, and `LinkRx::group`. Tests:
+- **G5a, the open in place and the one column, in two commits.** A join is given its row by the
+  holder of the group row's read slot and send place, where it lies: at the open by the open,
+  which takes each group row's slot before the session's lock, and at a join again by the row's
+  look (`group_look`), which holds both. The join's handles are written in the row's pump column,
+  whose variant the row's kind selects (`RowKind::Group` from the open on), and the column builds
+  the join's session in the session's place once the stack said whether it joined
+  (`GroupPump::seat`), as building it opens the link: a join the stack has not answered sends
+  nothing. Its send part is placed in the row's send place then; no join leaves anything owed to
+  the row. The first commit gives the join its row and deletes `JoinSeat`, `GroupSeat`,
+  `GroupFace::seat` and `take_seat` and the `LinkRx` seat; the second sums the column and
+  deletes `LinkRx::group`. Tests:
   `a_join_is_built_in_its_row_and_owes_the_row_nothing` (the open's join leaves the row's column
   written and the group's JOIN the first datagram it sends; red if a frame precedes the JOIN, or the
   row is built by a later turn), `a_groups_row_replaces_a_join_in_place_and_closes_a_refused_joins_transport`

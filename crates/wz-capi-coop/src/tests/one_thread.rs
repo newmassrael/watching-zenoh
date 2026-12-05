@@ -882,7 +882,7 @@ mod group {
     /// period later, its new session built in the place of the read slot its first join was
     /// given: the members learn each other again and a put crosses the group joined again, and
     /// the member made one place for the group's session in all. Turned red by a join again that
-    /// gives the group's session a place of its own (`LinkRx::seat_group`). Twin of
+    /// gives the group's session a place of its own (`GroupFace::join`). Twin of
     /// `group::a_member_whose_group_link_is_lost_joins_the_group_again`.
     #[test]
     fn a_member_of_one_thread_whose_group_link_is_lost_joins_again_in_the_same_place() {
