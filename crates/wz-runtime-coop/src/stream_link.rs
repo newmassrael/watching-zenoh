@@ -854,8 +854,8 @@ const OWED: usize = crate::link_region::LENT_SLOTS;
 const SERVICE_WAIT_US: u64 = SERVICE_WAIT_MS as u64 * 1_000;
 
 /// What a stream link owes its stream: bytes `from .. end` of a slot of the link's, held out of
-/// its pool until they are written. The rest of a frame the stream took only in part, or a frame
-/// handed over behind one ([`StreamFlow::write_owed`]). Every frame a stream link writes lies in
+/// its pool until they are written. Every frame handed over is owed before it is written, and
+/// written from here ([`StreamFlow::write_owed`]). Every frame a stream link writes lies in
 /// a slot it lent, a frame handed over as bytes included (`copied_send`), so what it owes is never
 /// kept anywhere else, and only the oldest is ever written in part.
 #[derive(Clone, Copy)]
@@ -1800,68 +1800,38 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
     }
 
     /// Write the frame `from .. end` of `slot`, which the session handed over, prefix included,
-    /// as far as the stream takes it now: taken whole, the slot goes back; taken in part or not at
-    /// all, the rest is owed in the slot for the next step that finds the stream room. Behind
-    /// something already owed it is owed whole, so frames leave in the order they were handed
-    /// over, and a stream that would take it only by waiting is not written. Nothing waits here.
+    /// as far as the stream takes it now. The frame is owed before a byte of it is written and
+    /// written as everything owed is (`Self::write_owed`): taken whole, the slot goes back; taken
+    /// in part or not at all, the rest is owed in the slot for the next step that finds the
+    /// stream room. So no frame is ever begun that the link has nowhere to keep, and frames leave
+    /// in the order they were handed over. Nothing waits here.
     fn send(&self, tx: &TxHold<'_, C>, slot: TxSlot, from: usize, end: usize) -> LinkSendOutcome {
-        // Where the rest that is owed starts, and how much of the frame the stream took: the frame
-        // is owed from one place, whether it waits whole or the stream took part of it.
-        let (from, taken) = if self.lost.get().is_none() && !self.write_owed(tx) {
-            (from, 0)
-        } else {
-            if self.lost.get().is_some() {
-                tx.region().release(slot);
-                return LinkSendOutcome::Dropped(LinkDropCause::WriterGone);
-            }
-            if !self.may_write() {
-                return self.owe(tx, Owed { slot, from, end }, 0);
-            }
-            // SAFETY: the session handed the slot over and the link holds it: nothing writes it.
-            let frame = unsafe { tx.region().held(slot, from, end) };
-            match self.socket.write(frame) {
-                Ok(taken) if taken >= frame.len() => {
-                    tx.region().release(slot);
-                    return LinkSendOutcome::Sent;
-                }
-                Ok(taken) => (from.saturating_add(taken), taken),
-                Err(e) => {
-                    tx.region().release(slot);
-                    self.fail(tx, e);
-                    return LinkSendOutcome::Dropped(LinkDropCause::WriterGone);
-                }
-            }
-        };
-        self.owe(tx, Owed { slot, from, end }, taken)
-    }
-
-    /// Put `owed` behind what is owed already. `skip` is how much of its frame the stream has
-    /// taken: none for a frame that waits whole behind another.
-    fn owe(&self, tx: &TxHold<'_, C>, owed: Owed, skip: usize) -> LinkSendOutcome {
-        // A queue being written takes nothing more until the write ends: the frame is refused.
-        let refused = match tx.owed().try_borrow_mut() {
-            Ok(mut queue) => queue.push(owed),
-            Err(_) => Err(owed),
-        };
-        match refused {
-            Ok(()) => LinkSendOutcome::Sent,
-            Err(owed) => {
-                tx.region().release(owed.slot);
-                self.cannot_owe(tx, skip)
-            }
+        // What is owed before the frame goes first, the framing's own units included, which are
+        // written only between frames: behind a debt the stream did not take the frame is owed
+        // whole, and the stream is not asked again in this send.
+        let paid = self.write_owed(tx);
+        if self.lost.get().is_some() {
+            tx.region().release(slot);
+            return LinkSendOutcome::Dropped(LinkDropCause::WriterGone);
         }
-    }
-
-    /// The link has nowhere to keep a frame it owes. One of which nothing was written is refused,
-    /// as a frame the link lends no slot for is. One already begun on the stream cannot be: the
-    /// stream's framing is lost with its rest, so the link ends.
-    fn cannot_owe(&self, tx: &TxHold<'_, C>, skip: usize) -> LinkSendOutcome {
-        if skip == 0 {
+        // A queue being written takes nothing more until the write ends: the frame is refused, as
+        // one the link lends no slot for is, before anything of it was written.
+        let owed = match tx.owed().try_borrow_mut() {
+            Ok(mut queue) => queue.push(Owed { slot, from, end }).is_ok(),
+            Err(_) => false,
+        };
+        if !owed {
+            tx.region().release(slot);
             return LinkSendOutcome::Dropped(LinkDropCause::NoTxSlot);
         }
-        self.end(LostCause::OsError(0));
-        self.drop_owed(tx);
-        LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
+        if paid {
+            self.write_owed(tx);
+        }
+        if self.lost.get().is_some() {
+            LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
+        } else {
+            LinkSendOutcome::Sent
+        }
     }
 
     // The question never waits: it is asked under the session's lock of the conduit, which the
@@ -4290,6 +4260,34 @@ mod tests {
         link.service();
         assert!(!link.owes());
         assert_eq!(*link.pipe().writes.borrow(), [batch(b"late")]);
+    }
+
+    /// A frame handed over behind one the stream would not take is owed whole, and the stream is
+    /// asked for room once for that send, by the write of what is owed before it: the frame is not
+    /// written after a debt left unpaid. Turned red by a send that writes the queue again after it
+    /// owes the frame whatever the first write found (`paid` not read), which asks twice.
+    #[test]
+    fn a_send_behind_a_frame_owed_asks_the_stream_for_room_once() {
+        let link = link();
+        link.pipe().full.set(true);
+        assert_eq!(
+            link.send_blocking(b"late", Reliability::Reliable),
+            LinkSendOutcome::Sent
+        );
+        assert_eq!(*link.pipe().room_waits.borrow(), [0], "CONTROL: asked once");
+        assert_eq!(
+            link.send_blocking(b"later", Reliability::Reliable),
+            LinkSendOutcome::Sent
+        );
+        assert_eq!(*link.pipe().room_waits.borrow(), [0, 0], "asked once more");
+        assert!(link.pipe().writes.borrow().is_empty(), "nothing written");
+        link.pipe().full.set(false);
+        link.service();
+        assert!(!link.owes());
+        assert_eq!(
+            *link.pipe().writes.borrow(),
+            [batch(b"late"), batch(b"later")]
+        );
     }
 
     /// A stream that takes half a frame and then would block leaves the call at once: the frame is
