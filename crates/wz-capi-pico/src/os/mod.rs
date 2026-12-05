@@ -66,9 +66,8 @@ fn micros_of(unit: Unit, count: usize) -> u64 {
 #[cfg(any(windows, test))]
 mod arith;
 
-// The Unix and Windows layers are a host's, over its C library and its own calls: the library's
-// (`os-host`, without `std`) and the tokio engine's (`engine-tokio`, with it). Which targets
-// `os-host` builds for is held in `src/lib.rs`.
+// The Unix and Windows layers are a host's, over its C library and its own calls (`os-host`, with
+// `std` only beside `host-std`). Which targets `os-host` builds for is held in `src/lib.rs`.
 #[cfg(all(feature = "os-host", unix))]
 mod unix;
 #[cfg(all(feature = "os-host", unix))]
@@ -111,7 +110,7 @@ pub(crate) use zephyr::*;
 )))]
 compile_error!(
     "wz-capi-pico has no host layer for this build: a Unix or Windows host builds it with \
-     `os-host` (or the tokio engine's `engine-tokio`), a Zephyr image with `os-zephyr`, and any other system needs src/os/<host>.rs \
+     `os-host`, a Zephyr image with `os-zephyr`, and any other system needs src/os/<host>.rs \
      providing the names listed in src/os/mod.rs, modelled on zenoh-pico's \
      system/<host>/system.c"
 );
