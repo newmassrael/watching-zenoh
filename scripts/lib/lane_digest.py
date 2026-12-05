@@ -1578,6 +1578,20 @@ class Ctx(NamedTuple):
 
 
 _CTX: dict[tuple[str, str], Ctx] = {}
+#: Commit ids already read: an id names one commit for good, a ref name does not.
+_COMMITS: set[tuple[str, str]] = set()
+_COMMIT_ID = re.compile(r"[0-9a-f]{40}")
+
+
+def _commit_of(root: Path, rev: str) -> str:
+    """The commit `rev` names. A commit id asked again is not asked of git again."""
+    key = (str(root), rev)
+    if key in _COMMITS:
+        return rev
+    commit = git(root, "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}").decode().strip()
+    if commit == rev and _COMMIT_ID.fullmatch(rev):
+        _COMMITS.add(key)
+    return commit
 
 
 def _hosted(tree: GitTree) -> dict[str, runci_plan.Hosted]:
@@ -1604,7 +1618,7 @@ def context(root: Path, rev: str, *, decls_from: str | None = None) -> Ctx:
 
     With `decls_from`, a lane the tree's own declaration has no entry for is declared by the
     entry of the tree of `decls_from` (see "Comparing two trees"); the tree's own entries stand."""
-    commit = git(root, "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}").decode().strip()
+    commit = _commit_of(root, rev)
     key = (str(Path(root).resolve()), commit)
     if key not in _CTX:
         _CTX[key] = _read_context(root, rev, commit)
@@ -2381,6 +2395,8 @@ def explain(root: Path, base: str, head: str, lane_id: str, *, env_reader: EnvRe
 
 def select(root: Path, base: str, head: str, *, env_reader: EnvReader | None = None,
            tables: dict | None = None) -> list[str]:
+    # Each tree is read by its commit id, which git is asked for once.
+    base, head = _commit_of(root, base), _commit_of(root, head)
     return _moved(root, base, head, lanes(root, head, tables=tables), env_reader)
 
 
