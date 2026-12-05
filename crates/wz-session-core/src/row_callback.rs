@@ -496,7 +496,7 @@ pub trait RowCallback {
 
     /// Whether the row, retired, has no call left running, with the tables held: the mark a walk
     /// of a table's retired rows reads to find the ones whose last call ended, so whoever ends a
-    /// call keeps no list of them (`SessionTables::release_drained_subscriber`). Asked only of a
+    /// call keeps no list of them (`SessionTables::release_drained_row`). Asked only of a
     /// row its table keeps retired; a callback no call of which outlives the tables' hold is never
     /// kept so, and answers `true`. A row an undeclaration joined ([`Self::join`]) is that
     /// undeclaration's to let go of, and answers `false`.
@@ -765,6 +765,34 @@ impl<S: RowCallback, L: RowCallback, T: RowCallback, Q: RowCallback> RowCallback
     }
 }
 
+impl<S: RowCallback, L: RowCallback, T: RowCallback, Q: RowCallback> Listener<S, L, T, Q> {
+    /// Begin a call of the row as a row of `kind`: `None` for a row of another kind and for one
+    /// no call begins on. A caller whose kind is known where it is compiled, a word of the one
+    /// table of entities naming its table, carries that kind's begin alone, where
+    /// [`RowCallback::begin`] carries every kind's.
+    #[inline]
+    pub fn begin_of(
+        &self,
+        kind: ListenerKind,
+    ) -> Option<ListenerCall<S::Call, L::Call, T::Call, Q::Call>> {
+        match (kind, self) {
+            (ListenerKind::Samples, Self::Samples(callback)) => {
+                callback.begin().map(ListenerCall::Samples)
+            }
+            (ListenerKind::Tokens, Self::Tokens(callback)) => {
+                callback.begin().map(ListenerCall::Tokens)
+            }
+            (ListenerKind::Token, Self::Token(callback)) => {
+                callback.begin().map(ListenerCall::Token)
+            }
+            (ListenerKind::Queries, Self::Queries(callback)) => {
+                callback.begin().map(ListenerCall::Queries)
+            }
+            _ => None,
+        }
+    }
+}
+
 /// The three values of a C closure (`call`, `context`, `drop`) and the latch of its calls, held
 /// by a row where it lies: the form a C program's callback takes in the tables, with no
 /// allocation. `Call` is the door's function pointer type, called by the door with arguments of
@@ -1021,6 +1049,44 @@ mod tests {
             samples.retire(),
             "no call ran on the subscriber's row: its retirer lets it go"
         );
+    }
+
+    /// A row begun as its own kind begins a call of that kind, and begun as any other kind begins
+    /// none, its latch left as it was. The CONTROL is each row begun as its own kind. Turned red by
+    /// a begin that reads the row's variant and not the kind it is asked as, or that counts a call
+    /// on a row it begins none of.
+    #[test]
+    fn a_row_begun_as_another_kind_begins_no_call() {
+        let kinds = [
+            ListenerKind::Samples,
+            ListenerKind::Tokens,
+            ListenerKind::Token,
+            ListenerKind::Queries,
+        ];
+        let rows = [
+            Listener::<Tagged, Tagged, Tagged, Tagged>::Samples(Tagged::default()),
+            Listener::Tokens(Tagged::default()),
+            Listener::Token(Tagged::default()),
+            Listener::Queries(Tagged::default()),
+        ];
+        for row in &rows {
+            for kind in kinds {
+                if kind == row.kind() {
+                    continue;
+                }
+                assert!(row.begin_of(kind).is_none(), "{:?} as {kind:?}", row.kind());
+            }
+            let call = row
+                .begin_of(row.kind())
+                .expect("CONTROL: a live row begun as its own kind");
+            assert_eq!(
+                core::mem::discriminant(&call),
+                core::mem::discriminant(&row.begin().expect("a second call begins")),
+                "the call is of the row's kind"
+            );
+            assert!(!row.retire(), "its calls run");
+            assert!(!ended(row, call));
+        }
     }
 
     /// A queryable's row of the one table of entities begins and retires its calls on its own

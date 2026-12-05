@@ -498,7 +498,10 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "`tests::namespace` runs over the simulated world; `open-plan` gates `open_plan`, this "
         "engine's factory of the open plan (`CoopBuild`, `CoopChoices`, `PlannedOpen`), which "
         "makes a zenoh document's plan into the config the engine opens a session from and which "
-        "the module's own tests run on documents of each role",
+        "the module's own tests run on documents of each role; `transport-qos` gates "
+        "`SessionTransport`, the unicast transport `CoopConfig::transport_mode` offers on each "
+        "link (an empty enum of the same name without it), which the crate's own "
+        "`tests::transport_mode` runs between two sessions of the simulated world",
         frozenset(
             {
                 "advanced-cache",
@@ -523,6 +526,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "time-base",
                 "tls-mbedtls",
                 "tls-rustls",
+                "transport-qos",
                 "transport-stats",
                 "udp-listen",
             }

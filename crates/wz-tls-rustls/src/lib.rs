@@ -23,7 +23,7 @@ mod channel;
 mod trust;
 mod verify;
 
-pub use channel::{RustlsChannel, RustlsPolicy};
+pub use channel::{QuicTls, RustlsChannel, RustlsPolicy};
 #[cfg(any(unix, windows))]
 pub use trust::WALL_CLOCK;
 pub use trust::{Clock, Identity, Roots, RustlsTrust};
