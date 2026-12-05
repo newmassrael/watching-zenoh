@@ -2330,8 +2330,9 @@ impl<'a> sce_forge_runtime::codec::ChainHook<'a, wz_codecs::query_ext_entry::Que
         feature = "codec-join",
         all(feature = "storage-profile", feature = "alloc"),
         // `read_control`'s OAM arm in a build that reads no handshake message, which has no hook
-        // of its own to show the chain to.
+        // of its own to show the chain to: `inbound`, where it lies, is the storage profile's.
         all(
+            feature = "storage-profile",
             feature = "codec-frame",
             feature = "session-unicast",
             not(any(
@@ -2521,8 +2522,9 @@ const fn keeps_chain(carrier: ExtCarrier) -> bool {
         feature = "codec-join",
         all(feature = "storage-profile", feature = "alloc"),
         // `read_control`'s OAM arm in a build that reads no handshake message, which has no hook
-        // of its own to show the chain to.
+        // of its own to show the chain to: `inbound`, where it lies, is the storage profile's.
         all(
+            feature = "storage-profile",
             feature = "codec-frame",
             feature = "session-unicast",
             not(any(
