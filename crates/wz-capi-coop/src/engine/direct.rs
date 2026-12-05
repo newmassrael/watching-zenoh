@@ -213,12 +213,6 @@ pub(crate) trait RecordActions:
     /// reply on its key mirrors it.
     #[cfg(all(feature = "queryable", feature = "shared-key-ids"))]
     fn keep_request_keys(&self, event: &IterationEvent<'_, '_>);
-
-    /// Whether a Final the face's records owe stays in its query's row, to be sent once nothing of
-    /// the session is held (`CoopEngine::send_finals_owed`): a link's, whose room a send under
-    /// the session's lock may not wait for. A group's stage is written as its records are read.
-    #[cfg(wz_finals_kept)]
-    fn keeps_finals(&self) -> bool;
 }
 
 /// A link's records are answered by its session's actions, to its one peer.
@@ -247,11 +241,6 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> RecordActions for &LinkActio
     #[cfg(all(feature = "queryable", feature = "shared-key-ids"))]
     fn keep_request_keys(&self, event: &IterationEvent<'_, '_>) {
         self.note_requests(event);
-    }
-
-    #[cfg(wz_finals_kept)]
-    fn keeps_finals(&self) -> bool {
-        true
     }
 }
 
@@ -288,11 +277,6 @@ where
 
     #[cfg(all(feature = "queryable", feature = "shared-key-ids"))]
     fn keep_request_keys(&self, _event: &IterationEvent<'_, '_>) {}
-
-    #[cfg(wz_finals_kept)]
-    fn keeps_finals(&self) -> bool {
-        false
-    }
 }
 
 /// The records of a face of either kind are answered as the kind the face is.
@@ -330,14 +314,6 @@ impl<A: RecordActions, G: RecordActions> RecordActions for FaceSink<A, G> {
         match self {
             FaceSink::Link(link) => link.keep_request_keys(event),
             FaceSink::Group(group) => group.keep_request_keys(event),
-        }
-    }
-
-    #[cfg(wz_finals_kept)]
-    fn keeps_finals(&self) -> bool {
-        match self {
-            FaceSink::Link(link) => link.keeps_finals(),
-            FaceSink::Group(group) => group.keeps_finals(),
         }
     }
 }
@@ -493,51 +469,36 @@ impl<X: RecordActions, Abi: EngineCallbacks> RecordsLent<'_, X, Abi> {
 
     /// Let go of the queries of the face whose Finals its dispatch owes, the replies it staged sent
     /// already, each Final whose query nothing else holds sent now (`QueryPlane::end_arrivals`),
-    /// or, on a link, left in its row to be sent once the session's lock is let go of
-    /// (`QueryPlane::end_arrivals_unsent`): a send under that lock may not wait for room.
+    /// or, where the build keeps Finals in their rows (`wz_finals_kept`), left there to be sent
+    /// once the session's lock is let go of (`QueryPlane::end_arrivals_unsent`), on a link and on
+    /// a group alike: a send under that lock may wait neither for a link's room nor for a group
+    /// row's send place.
     #[cfg(feature = "queryable")]
     pub(super) fn end_arrivals(&self) {
         #[cfg(wz_finals_kept)]
-        if self.answer.keeps_finals() {
-            let _ = self.plane.end_arrivals_unsent(self.generation);
-            return;
+        let _ = self.plane.end_arrivals_unsent(self.generation);
+        #[cfg(not(wz_finals_kept))]
+        {
+            let sink = self.answer.sink();
+            self.plane.end_arrivals(self.generation, |rid, qos| {
+                sink.send_response_final(rid, qos)
+            });
         }
-        let sink = self.answer.sink();
-        self.plane.end_arrivals(self.generation, |rid, qos| {
-            sink.send_response_final(rid, qos)
-        });
     }
 
     /// The walk of the query `rid` of the face owes its `Final`, of `qos`, and lets go of it: sent
     /// now when nothing holds the query, and otherwise once the last callback or kept query holding
-    /// it lets go. On a link a Final due now stays in its row, to be sent once the session's lock
-    /// is let go of, as [`Self::end_arrivals`] leaves one.
+    /// it lets go. Where the build keeps Finals in their rows, a Final due now stays in its row, to
+    /// be sent once the session's lock is let go of, as [`Self::end_arrivals`] leaves one.
     #[cfg(feature = "queryable")]
     pub(super) fn owe_final(&self, rid: wz_session_core::wire_id::RequestId, qos: QosLevel) {
-        let generation = self.generation;
         #[cfg(wz_finals_kept)]
-        if self.answer.keeps_finals() {
-            let (due, kept) = self.plane.with_holds(|holds| {
-                holds.keeping_finals(|holds| {
-                    let due = holds.end_owing(generation, rid, qos);
-                    (
-                        due,
-                        due.is_some() && holds.final_left(generation, rid, false),
-                    )
-                })
-            });
-            if kept {
-                self.plane.note_unsent();
-            } else if let Some(qos) = due {
-                // A query that holds no row is answered at once, as it always was.
-                self.answer.sink().send_response_final(rid, qos);
-            }
-            return;
-        }
-        if let Some(qos) = self
+        let due = keep_final(self.plane, self.generation, rid, qos);
+        #[cfg(not(wz_finals_kept))]
+        let due = self
             .plane
-            .with_holds(|holds| holds.end_owing(generation, rid, qos))
-        {
+            .with_holds(|holds| holds.end_owing(self.generation, rid, qos));
+        if let Some(qos) = due {
             self.answer.sink().send_response_final(rid, qos);
         }
     }
@@ -552,6 +513,35 @@ impl<X: RecordActions, Abi: EngineCallbacks> RecordsLent<'_, X, Abi> {
     /// A build without the shared key ids keeps no key form of a query.
     #[cfg(all(feature = "queryable", not(feature = "shared-key-ids")))]
     pub(super) fn note_requests(&self, _event: &IterationEvent<'_, '_>) {}
+}
+
+/// The walk of the query `rid` of a face of `generation` owes its Final, of `qos`, in a build
+/// that keeps Finals in their rows (`RecordsLent::owe_final`): one due now is left in its row,
+/// the plane told so, to be sent once the session's lock is let go of
+/// (`CoopEngine::send_finals_owed`); the QoS to send it with at once where its query holds no
+/// row. Out of line and of no kind of face: every face's records owe their Finals by this body.
+#[cfg(all(feature = "queryable", wz_finals_kept))]
+#[inline(never)]
+fn keep_final<Abi: EngineCallbacks>(
+    plane: &PlacedRef<QueryPlane<Abi>>,
+    generation: u64,
+    rid: wz_session_core::wire_id::RequestId,
+    qos: QosLevel,
+) -> Option<QosLevel> {
+    let (due, kept) = plane.with_holds(|holds| {
+        holds.keeping_finals(|holds| {
+            let due = holds.end_owing(generation, rid, qos);
+            (
+                due,
+                due.is_some() && holds.final_left(generation, rid, false),
+            )
+        })
+    });
+    if kept {
+        plane.note_unsent();
+        return None;
+    }
+    due
 }
 
 /// Whether `event` is one a face's records hand nothing for (`DirectSink::hand`): a verdict of the
@@ -643,21 +633,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             #[cfg(feature = "threads")]
             held: Some(engine.core.lock()),
         }
-    }
-
-    /// Whether a group's session queued replies while another holder had its row's send place,
-    /// which the end of its frame sends; a link's sink owes none.
-    #[cfg(all(feature = "threads", feature = "group"))]
-    fn owes_replies(&self) -> bool {
-        self.group
-            .as_ref()
-            .is_some_and(|group| group.notes.owes_replies())
-    }
-
-    /// A build that joins no group: no sink owes replies.
-    #[cfg(all(feature = "threads", not(feature = "group")))]
-    fn owes_replies(&self) -> bool {
-        false
     }
 
     /// Let go of the session's lock the step is made under: whether it was held.
@@ -899,20 +874,29 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         }
     }
 
-    /// A group member's Interest, answered on the group from the session's tables under the
-    /// session's lock and handed to no plane (`Dispatch::answer_member`): the group's place for
-    /// the answers is taken before the lock, as every send takes a face's place. A closed session
-    /// answers nothing.
+    /// A group member's Interest, answered on the group from the session's tables and handed to
+    /// no plane (`Dispatch::member_ask`): the group row's send place waited for, then the
+    /// session's lock taken, as every send on the row takes them, with the read's slot held, so
+    /// the answer is written under that place whole or up to the reply its socket refused, and
+    /// owed from there (`group::GroupNotes::answer_member`). A closed session answers nothing.
     #[cfg(feature = "group")]
     fn answer_member(&mut self, record: &InPlaceRecord<'_, '_>) -> AfterRecord {
-        if let Some(group) = &self.group {
-            let (answering, replies) = group.notes.answering();
-            if let Some(mut held) = self.engine.live() {
-                held.0
-                    .hand()
-                    .answer_member(self.records.face, record, answering, &replies);
-            }
+        let Some(group) = &self.group else {
+            return AfterRecord::NOTHING;
+        };
+        let notes = &group.notes;
+        if !notes.answers_interests() {
+            return AfterRecord::NOTHING;
         }
+        let engine = self.engine;
+        let face = self.records.face;
+        notes.hold_row(&mut |tx| {
+            if let Some(mut held) = engine.live() {
+                held.0.hand().member_ask(face, record, |tables, ask| {
+                    notes.answer_member(tx, tables, ask);
+                });
+            }
+        });
         AfterRecord::NOTHING
     }
 
@@ -1170,32 +1154,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         !self.engine.closed.load(Ordering::Acquire)
     }
 
-    // A group's frame ends as a link's does, and the replies its session queued while another
-    // holder had the row's send place are sent at its end.
+    // A group's frame ends as a link's does: a member's answer was written as its record was
+    // handed, under the row's send place, so the end owes nothing the step's lock keeps out.
     fn end_records(&mut self) {
         #[cfg(all(test, feature = "std", feature = "queryable"))]
         self.end_push_run(false);
-        // A frame whose end owes no reply a group's session queued needs nothing the step's lock
-        // keeps out, and ends with it held.
-        #[cfg(feature = "threads")]
-        if self.held.is_some() && !self.owes_replies() {
-            return;
-        }
-        #[cfg(all(feature = "group", feature = "threads", test))]
-        if self.group_held() {
-            self.engine
-                .takes
-                .group_frame_ends_let_go
-                .fetch_add(1, Ordering::Relaxed);
-        }
-        #[cfg(feature = "threads")]
-        let held = self.let_go();
-        #[cfg(feature = "group")]
-        if let Some(group) = &self.group {
-            self.engine.drain_group_replies(&group.notes);
-        }
-        #[cfg(feature = "threads")]
-        self.hold_again(held);
     }
 
     /// A run of a link's units ends once a callback closed the session.
@@ -7056,27 +7019,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 )
             }
         };
-        // What the session queued after the end of the step's last frame is sent before the slot
-        // is let go of, with the row's send place waited for and the session taken after it.
-        self.drain_group_replies(&pump.notes());
+        // An answer a member is owed is written again before the slot is let go of, after the
+        // step, which sent any JOIN its refusal asked for; then each Final left in its query's
+        // row, the group's among them.
+        self.answer_owed(&pump.notes());
+        #[cfg(wz_finals_kept)]
+        self.send_finals_owed();
         Some(ended)
     }
 
-    /// Send what the group's session queued while another holder had its row's send place, once
-    /// `notes` say it owes something: the row's place waited for, then the session taken, in the
-    /// order a send on the row takes them, with the read's slot held and nothing else. A reply
-    /// queued while another thread held the place leaves once that thread lets go of it.
+    /// Write again the answer a member of the group is owed, once `notes` say one is
+    /// (`group::GroupNotes::answer_owed`): the row's place waited for, then the session taken, in
+    /// the order a send on the row takes them, with the read's slot held and nothing else. An
+    /// answer refused while another thread held the place is written once that thread lets go.
     #[cfg(feature = "group")]
-    fn drain_group_replies(
-        &self,
-        notes: &super::group::GroupNotes<'_, SinkOf<L>, C, GroupOf<L>, Abi>,
-    ) {
-        if !notes.owes_replies() {
+    fn answer_owed(&self, notes: &super::group::GroupNotes<'_, SinkOf<L>, C, GroupOf<L>, Abi>) {
+        if !notes.owes_answer() {
             return;
         }
         notes.hold_row(&mut |tx| {
-            if let Some(_held) = self.live() {
-                notes.drain_into(tx);
+            if let Some(held) = self.live() {
+                let _ = notes.answer_owed(tx, super::tables(&held.0.session.app));
             }
         });
     }
@@ -8450,15 +8413,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Send `unsent` on the link of the face its query came by, under the face's send place:
-    /// whether the link took it, `None` where the place holds another session than the one the
-    /// query came on, or no link.
+    /// Send `unsent` on the link of the face its query came by, or on the group it came in on,
+    /// under the face's send place: whether the link or the group took it, `None` where the place
+    /// holds another session than the one the query came on, or no link.
     #[cfg(wz_finals_kept)]
     fn send_unsent_final(
         &self,
         unsent: &wz_session_core::query_plane::UnsentFinal,
     ) -> Option<bool> {
         let face = self.direct.get(unsent.place())?;
+        #[cfg(test)]
+        self.takes
+            .unsent_final_sends
+            .fetch_add(1, Ordering::Relaxed);
         // SAFETY: no handle on a cell of the link leaves the parts or comes into them: the Final
         // reaches the send part only as the link's actions, a borrow of the hold that ends before
         // it.
@@ -8468,10 +8435,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !self.live()?.0.answers_unsent(unsent) {
             return None;
         }
-        let wire = send
-            .as_mut()
-            .and_then(|send| send.tx())
-            .and_then(|tx| tx.wire())?;
+        let tx = send.as_mut().and_then(|send| send.tx())?;
+        #[cfg(feature = "group")]
+        if let Some(group) = tx.group() {
+            return Some(group.offer_final(unsent.rid(), unsent.qos()));
+        }
+        let wire = tx.wire()?;
         Some(send_final_reserved(
             &wire.actions,
             unsent.rid(),
@@ -9644,7 +9613,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if entry.told.is_own() {
                     #[cfg(feature = "queryable")]
                     if let Some(own) = own {
-                        super::group::GroupPush::answer(group, &mut |sink| own.answer_group(sink));
+                        own.answer_group(group);
                     }
                 } else if let Some(change) = entry.told.delta(plan) {
                     group.tell(&change);
@@ -10937,29 +10906,40 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Some(answer)
     }
 
-    /// How many replies the groups' sessions queued while their rows' send places were held, read
-    /// under the session's lock: what a test of a reply made while another holder has a group's
-    /// place waits for before it reads what went out. Not in the one-lock form, where no other
-    /// thread holds a place.
+    /// The drops the groups' sessions counted, summed (`GroupFace::drops_total`): what a test of a
+    /// reply the socket refused reads, to tell an answer owed from one dropped.
     #[cfg(all(
         test,
         feature = "std",
-        feature = "threads",
         feature = "group",
         feature = "app-transport",
-        feature = "query",
-        feature = "queryable",
-        not(wz_one_lock)
+        feature = "threads",
+        feature = "multicast-send-hold"
     ))]
-    pub(crate) fn group_replies_queued(&self) -> usize {
+    pub(crate) fn group_drops(&self) -> u32 {
         self.live().map_or(0, |held| {
             held.0
                 .engine
                 .groups
                 .joins()
-                .map(GroupFace::replies_queued)
+                .map(GroupFace::drops_total)
                 .sum()
         })
+    }
+
+    /// Whether a Final is left in its query's row to be sent again (`Self::send_finals_owed`):
+    /// what a test of a Final made while another holder has a group's place waits for before it
+    /// reads what went out.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "group",
+        feature = "app-transport",
+        feature = "multicast-send-hold",
+        wz_finals_kept
+    ))]
+    pub(crate) fn finals_left_unsent(&self) -> bool {
+        self.plane.with_holds(|holds| holds.has_unsent())
     }
 
     /// How many wait on the session's plans now: writers whose faces are not at their turn, and
