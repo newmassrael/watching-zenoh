@@ -386,6 +386,8 @@ fn open_config(cfg: Box<ConfigState>) -> Result<SessionHandle, NotOpened> {
 mod tests {
     use std::ffi::CString;
 
+    use wz_open_plan::open_plan::EngineBuild;
+
     use super::*;
     use crate::abi::z_owned_config_t;
     use crate::config::{z_config_default, z_config_drop};
@@ -450,20 +452,29 @@ mod tests {
     }
 
     /// A config this engine refuses by its key fails the open before anything is dialled: a peer
-    /// in a build that does not listen, and a client with nothing to dial. Turned red by an open
-    /// that dials as a client what it was told is a peer.
+    /// in a build that does not listen, and a client with nothing to dial. The library's build
+    /// holds no listener, but a test build's engine listens for the doors' tests to dial, so the
+    /// peer's case is read from what the build carries. Turned red by an open that dials as a
+    /// client what it was told is a peer, or by a build that refuses a role it carries.
     #[test]
     fn a_config_the_engine_does_not_carry_is_refused_by_its_key() {
-        let peer = open_config(stating(&[
-            ("mode", "\"peer\""),
-            ("listen/endpoints", "[\"tcp/127.0.0.1:0\"]"),
-        ]))
-        .err();
-        assert!(
-            matches!(peer, Some(NotOpened::Read(OpenRefusal::RoleNotInBuild))),
-            "{peer:?}"
-        );
-        assert_eq!(peer.map(|refused| refused.code()), Some(Z_EINVAL));
+        let peer = || {
+            stating(&[
+                ("mode", "\"peer\""),
+                ("listen/endpoints", "[\"tcp/127.0.0.1:0\"]"),
+            ])
+        };
+        if CoopBuild::CARRIES.peer {
+            let read = plan_of::<CoopBuild>(&peer()).err();
+            assert_eq!(read, None, "a peer of a build that listens is read");
+        } else {
+            let refused = open_config(peer()).err();
+            assert!(
+                matches!(refused, Some(NotOpened::Read(OpenRefusal::RoleNotInBuild))),
+                "{refused:?}"
+            );
+            assert_eq!(refused.map(|refused| refused.code()), Some(Z_EINVAL));
+        }
         let nothing = open_config(stating(&[
             ("mode", "\"client\""),
             ("scouting/multicast/enabled", "false"),
@@ -478,30 +489,36 @@ mod tests {
 
     /// Through the door: a refused open leaves the slot a gravestone, which reads as closed and
     /// drops as nothing, and no slot or no config is `Z_ENULL` with the config left to its
-    /// owner. Turned red by a handle written for a session that was not opened.
+    /// owner. The refusal is a client's with nothing to dial, which every build of this engine
+    /// refuses. Turned red by a handle written for a session that was not opened.
     #[test]
     fn a_refused_open_leaves_a_gravestone_and_a_missing_slot_is_null() {
         // SAFETY: the pointers are null or locals of the test's.
         unsafe {
             let mut cfg: z_owned_config_t = std::mem::zeroed();
             assert_eq!(z_config_default(&mut cfg), Z_OK);
-            let mode = CString::new("mode").unwrap();
-            let peer = CString::new("\"peer\"").unwrap();
-            assert_eq!(
-                crate::config::zc_config_insert_json5(
-                    crate::config::z_config_loan_mut(&mut cfg),
-                    mode.as_ptr(),
-                    peer.as_ptr()
-                ),
-                Z_OK
-            );
+            for (key, value) in [
+                ("mode", "\"client\""),
+                ("scouting/multicast/enabled", "false"),
+            ] {
+                let key = CString::new(key).unwrap();
+                let value = CString::new(value).unwrap();
+                assert_eq!(
+                    crate::config::zc_config_insert_json5(
+                        crate::config::z_config_loan_mut(&mut cfg),
+                        key.as_ptr(),
+                        value.as_ptr()
+                    ),
+                    Z_OK
+                );
+            }
             let mut session: z_owned_session_t = std::mem::zeroed();
             let code = z_open(
                 &mut session,
                 (&mut cfg as *mut z_owned_config_t).cast::<z_moved_config_t>(),
                 std::ptr::null(),
             );
-            assert_eq!(code, Z_EINVAL);
+            assert_eq!(code, Z_ENETWORK);
             assert!(session.handle.is_null(), "a gravestone");
             assert!(cfg.handle.is_null(), "the config was taken");
             assert!(z_session_is_closed(z_session_loan(&session)));
