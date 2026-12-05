@@ -17226,6 +17226,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.get_on(ask, link_sets::of_set(links), None, token, callback)
     }
 
+    // Out of line: the release of every entity of every ABI over the engine, whatever its kind,
+    // is this one body, which reads the row's word once.
+    #[inline(never)]
     fn undeclare_entity(&self, row: EntityRow) -> wz_capi_port::Retraction {
         // A declaration watch is a row of the watches' own table, named by its id.
         #[cfg(any(
@@ -17237,18 +17240,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 SessionEngine::is_closed(self)
             });
         }
-        // Every kind is a row of the one table of entities, whose kind `undeclare_row` reads off
-        // the row, but a matching listener, a row of its own table retired as its filter's
-        // callback: a write filter's row, or a word no row writes, is let be.
+        // A matching listener is a row of its own table, retired as its filter's callback and
+        // named by its handle's word; it is no declaration, so no table of declarations names it.
+        if let Some(id) = row.as_matching() {
+            let found = row_of(id).is_some_and(|listener| self.undeclare_listener(listener));
+            return wz_capi_port::Retraction::found(found, || SessionEngine::is_closed(self));
+        }
+        // Every other kind is a row of the one table of entities, whose kind `undeclare_row` reads
+        // off the row: a write filter's row, or a word no row writes, is let be.
         match DeclaredRow::from_bits(row.bits()) {
-            Some(row) => match row.handle::<kind::MatchingListener>() {
-                Some(listener) => {
-                    wz_capi_port::Retraction::found(self.undeclare_listener(listener), || {
-                        SessionEngine::is_closed(self)
-                    })
-                }
-                None => self.undeclare_row(row),
-            },
+            Some(row) => self.undeclare_row(row),
             None => wz_capi_port::Retraction::Unknown,
         }
     }
@@ -17550,7 +17551,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let handle = row_of(filter).ok_or(Declined::Closed)?;
         // The listener is a callback of the filter's row, which it reads and goes with, and asks
         // nothing of its own, as zenoh-pico's is a callback of its entity's filter. Its row is
-        // named as an entity's is, so the one undeclaration of every entity retracts it.
+        // named by its handle's word under a listener's tag, so the one undeclaration of every
+        // entity retracts it.
         self.matching_declared(|core| {
             tables_mut(&mut core.session.app)
                 .declare_matching_listener(handle, MatchingCall { sink: Some(sink) })
@@ -17559,7 +17561,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     interest: None,
                 })
         })
-        .map(|listener| entity_row(DeclaredRow::of(listener)))
+        .map(|listener| EntityRow::of_matching(listener.to_word()))
     }
 
     fn undeclare_matching_listener(&self, id: MatchId) {
