@@ -88,7 +88,7 @@ not give is passed as `@UNKNOWN@`, and the program refuses a run whose builds su
 be asked about, is read from its code. A lane is DERIVED (every build it makes is a shape), PARTIAL,
 UNDERIVED, or NO-BUILD (it makes none). `plan` prints every shape and every UNDERIVED line; `check` fails while one is left. A
 lane whose builds a planner of its own decides is read through that planner (`PROVIDERS`): the LEGS
-rows of `nondefault-tests-gate.sh`, and the configurations `allfeat_clippy_plan.py` gives Layer C1bf.
+rows of `nondefault-tests-gate.sh`, and the configurations the `allfeat_clippy_plan` gate gives Layer C1bf.
 
     preflight_shapes.py plan [--lanes L,M] [--history H]
                                             the shapes, each lane's reading, the programs run, the
@@ -3305,16 +3305,21 @@ class Workspace:
 
 
 def read_workspace(root: Path) -> Workspace:
-    """The C1bf configurations (`allfeat_clippy_plan.workspace_plan`), the members
-    `nondefault-features-gate.sh --list-members` prints and the Zephyr stand-ins
-    (`no_allocator_link_gate.ZEPHYR_BUILD_VALUES`). Runs cargo metadata and that script."""
-    import allfeat_clippy_plan
+    """The C1bf configurations (the plan of the `allfeat_clippy_plan` gate, one shard of one, as
+    Layer C1bf reads it), the members `nondefault-features-gate.sh --list-members` prints and the
+    Zephyr stand-ins (`no_allocator_link_gate.ZEPHYR_BUILD_VALUES`). Runs the gate, which runs
+    cargo metadata, and that script."""
     import no_allocator_link_gate
 
-    try:
-        listed, _ = allfeat_clippy_plan.workspace_plan(0, 1)
-    except (allfeat_clippy_plan.PlanError, SystemExit) as err:
-        raise RuntimeError(f"allfeat_clippy_plan.py could not plan: {err}") from err
+    planned = subprocess.run(["bash", "scripts/wz-verify.sh", "allfeat_clippy_plan", "plan",
+                              "--shard", "0", "--shards", "1"],
+                             cwd=root, capture_output=True, text=True, check=False)
+    if planned.returncode != 0:
+        raise RuntimeError(f"allfeat_clippy_plan could not plan: {planned.stderr.strip()}")
+    listed = [(parts[0], parts[1], parts[2:]) for parts in
+              (line.split() for line in planned.stdout.splitlines()) if len(parts) >= 2]
+    if not listed:
+        raise RuntimeError("allfeat_clippy_plan planned no configuration")
     done = subprocess.run(["bash", FEATURES_GATE, "--list-members"], cwd=root, capture_output=True,
                           text=True, check=False)
     if done.returncode != 0:
@@ -3341,7 +3346,7 @@ def features_provider(ws: Workspace) -> Provider:
             if mode == "sets":
                 if pkg not in by:
                     unread.append(Unread(f"{here} {pkg}", "the gate clippies its declared sets, and "
-                                         "allfeat_clippy_plan.py gave none for it"))
+                                         "the allfeat_clippy_plan gate gave none for it"))
                 calls += clippy_calls(FEATURES_GATE, by.get(pkg, []), ws.zephyr)
             elif mode == "lib-only":
                 calls += clippy_calls(FEATURES_GATE, [(pkg, "lib-only", ["--all-features"])], [])
@@ -3352,7 +3357,7 @@ def features_provider(ws: Workspace) -> Provider:
 
 
 def c1bf_worlds(ws: Workspace) -> list:
-    """Layer C1bf's loop over `allfeat_clippy_plan.py plan`: one evaluation per configuration, its
+    """Layer C1bf's loop over `scripts/wz-verify.sh allfeat_clippy_plan plan`: one evaluation per configuration, its
     `crate` and `args` the plan line's and `zephyr_values` the stand-ins."""
     zephyr = tuple(ws.zephyr)
     return [{"crate": [crate], "label": [label], "args": [tuple(args)], "zephyr_values": [zephyr]}
