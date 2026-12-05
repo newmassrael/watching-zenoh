@@ -15911,8 +15911,10 @@ layer_c1n_mcu_session_acceptor() {
     # does not cover this leg, and the honest local check is running the
     # command in the guard verbatim, which reports 5.
     # 5 -> 8 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
+    # The module is `cfg(feature = "held-sessions")` since that feature gated the held sessions
+    # (2026-12-01); without it the filter selected nothing and the guard read no summary.
     _runci_guarded_test "C1n coop cookie-nonce draw" 8 \
-        cargo test -p wz-runtime-coop --features alloc,wz-session-core/alloc,session-unicast \
+        cargo test -p wz-runtime-coop --features alloc,wz-session-core/alloc,session-unicast,held-sessions \
         --lib cookie_nonce_draw_tests:: --quiet || return 1
     # The faces of a session that listens: the ports its supervisor holds, the waits a read makes
     # on them, a face taken beside the dial role's and the node it holds. Those tests are
