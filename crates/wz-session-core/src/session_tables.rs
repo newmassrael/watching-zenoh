@@ -5673,6 +5673,23 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         handle: PendingGetHandle,
         mark: impl FnOnce(&F::Reply),
     ) -> Option<Removal<PendingGet<F, P>>> {
+        let mut mark = Some(mark);
+        self.retire_marked(handle, &mut |callback| {
+            if let Some(mark) = mark.take() {
+                mark(callback);
+            }
+        })
+    }
+
+    /// [`Self::cancel_get`], its mark lent.
+    // Out of line and over a lent mark: a cancellation, the hand-out of an ended get and a walk
+    // that ends many each inlined the retirement with its own mark.
+    #[inline(never)]
+    fn retire_marked(
+        &mut self,
+        handle: PendingGetHandle,
+        mark: &mut dyn FnMut(&F::Reply),
+    ) -> Option<Removal<PendingGet<F, P>>> {
         let mut entry = self.kept_pending_gets_mut()?.into_entry(handle)?;
         let row = entry.get()?;
         mark(&row.callback);
