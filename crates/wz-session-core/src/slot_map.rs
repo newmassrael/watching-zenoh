@@ -1323,27 +1323,11 @@ impl<T, const N: usize, P: SeqsGrow, R: RowColumn<Option<T>>> SlotColumns<T>
         }
     }
 
-    // Where both columns are lent tables (the lent policy) one body adds a slot to every table by
-    // its rows' stride (`grow_lent_slot`); elsewhere the columns grow by their own type. The rows'
-    // column first: a slot of the metadata column is a place of the rows' column too, so the
-    // metadata column never grows past it. Both columns' room is made before either grows, so a
-    // column that takes its memory at its first row and is refused it leaves the other as it was.
+    // The rows' column first: a slot of the metadata column is a place of the rows' column too, so
+    // the metadata column never grows past it. Both columns' room is made before either grows, so
+    // a column that takes its memory at its first row and is refused it leaves the other as it
+    // was.
     fn grow(&mut self, (): ()) -> bool {
-        if let Some(rows) = self.rows.lent_rows() {
-            if let Some(meta) = self.meta.as_lent() {
-                // SAFETY: `rows` is this table's rows column, a lent table of `Option<T>`, whose
-                // stride is its size, reached by nothing else while the columns are borrowed, and
-                // `write_none::<T>` writes a `None` of that type.
-                return unsafe {
-                    grow_lent_slot(
-                        meta,
-                        rows,
-                        core::mem::size_of::<Option<T>>(),
-                        write_none::<T>,
-                    )
-                };
-            }
-        }
         if !self.meta.make_room() || !self.rows.room_for_one() {
             return false;
         }
@@ -1529,9 +1513,9 @@ unsafe fn add_free_span_slot(
     core.adopt(meta, at);
 }
 
-/// Add a free slot's place to both columns of a table whose columns are lent tables, as
-/// [`SlotColumns::grow`] does: its row's `None` written by `write_none` and its metadata a free
-/// slot's. One body for every row type and bound. `false`, nothing added, when either is full.
+/// Add a free slot's place to both columns of a table whose columns are lent tables, as the slot
+/// chains' head grows ([`ChainSlots`]): its row's `None` written by `write_none` and its metadata
+/// a free slot's. One body for every row type and bound. `false`, nothing added, when either is full.
 ///
 /// # Safety
 /// `rows` points at the table's rows column, a [`LentSeq`] of rows of an `Option<T>` whose size

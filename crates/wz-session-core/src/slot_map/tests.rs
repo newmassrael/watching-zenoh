@@ -1470,7 +1470,7 @@ fn a_growable_table_held_to_a_count_keeps_the_table_contract() {
 
 /// The lent and the region policies keep one slot map column, the spans of its two columns from
 /// its set's handle: naming one policy's for the other compiles only so. A table of either lent no
-/// rows finds no row, and the fixed policy keeps its own columns. Turned red (it stops compiling)
+/// rows finds no row. Turned red (it stops compiling)
 /// by a policy that gets a column of its own again, or by a table that reads rows it was not lent.
 #[test]
 fn a_lent_and_a_region_slot_map_are_one_type() {
@@ -1478,7 +1478,6 @@ fn a_lent_and_a_region_slot_map_are_one_type() {
         <<Region as crate::bounded::Storage>::SlotColumns<u32, 4> as SlotColumns<u32>>::empty();
     assert_eq!(one.slots(), 0);
     let mut fixed = Map::<4>::new();
-    assert!(fixed.cols.meta.as_lent().is_none() && fixed.cols.rows.lent_rows().is_none());
     let elsewhere = fixed.insert(1).unwrap();
     let lent = SlotMap::<Test, u32, 4, Lent>::new();
     // SAFETY: a table of the region policy is `ZeroEmpty`.

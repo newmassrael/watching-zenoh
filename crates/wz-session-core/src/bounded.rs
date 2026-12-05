@@ -2635,10 +2635,12 @@ impl<T, const N: usize, P: Described> SetVec<T, N, P> {
     }
 }
 
-/// A policy whose every sequence is a [`LentSeq`], so a description of a table's sequences, written
-/// once over this bound, is what a plan lends ([`lend_seqs`]): [`Lent`]'s. [`Region`] is not
-/// one: its tables keep no row of their own ([`NoRows`]), so a description of a region's table of
-/// its own does not compile:
+/// A policy whose every table of its own, one no set lends its rows, keeps them in a [`LentSeq`], so
+/// a description of such a table's sequences, written once over this bound, is what a plan lends
+/// ([`lend_seqs`]): [`Lent`]'s. A description holds its sets' columns beside them, as the spans
+/// their handles reach ([`Described`], [`Shape::Column`]), and those lines no [`LentSeq`].
+/// [`Region`] is not one: its tables keep no row of their own ([`NoRows`]), so a description of a
+/// region's table of its own does not compile:
 ///
 /// ```compile_fail
 /// use wz_session_core::bounded::Region;
@@ -2657,7 +2659,8 @@ impl<T, const N: usize, P: Described> SetVec<T, N, P> {
 /// ```
 ///
 /// # Safety
-/// For every `T` and `N`, `Self::Seq<T, N>` is `LentSeq<T>`.
+/// For every `T` and `N`, `Self::Seq<T, N>` is `LentSeq<T>`; a set's column is no `Seq` and is
+/// described by its own line (`Described`).
 pub unsafe trait LaidOut: Storage {}
 
 // SAFETY: `Lent`'s `Storage` states its sequences as `LentSeq`.
