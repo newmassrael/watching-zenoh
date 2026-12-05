@@ -7147,12 +7147,10 @@ pub fn acl_config_with_origins(
 /// asserts that two halves agree, and they went on agreeing about a different
 /// refusal. A literal here is a classification, and this tree moves that
 /// partition most rounds.
-/// ⚠ Gated on its CALLER's condition, not on `test` alone. The caller is a
-/// `config.rs` test needing both an admin hat and this reader; a `test` gate
-/// compiles this into a `zenoh-config`-only leg where nothing calls it, and this
-/// crate denies dead code. Gate 2h names that leg, and found this twice in one
-/// round — once for the caller, once for the callee.
-#[cfg(all(test, feature = "zenoh-config", feature = "adminspace-core"))]
+/// Its caller is a test of the tokio runtime's `config.rs`, a crate away, so it is public and not
+/// behind `test`: a `test` gate compiles it only into this crate's own tests, where nothing calls
+/// it. It is behind `adminspace-core`, the caller's other condition.
+#[cfg(feature = "adminspace-core")]
 pub fn first_unhonoured_key_outside(exclude: &[&str]) -> &'static str {
     UNHONOURED_UPSTREAM_CONFIG_KEYS
         .iter()
