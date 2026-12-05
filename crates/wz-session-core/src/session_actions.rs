@@ -7937,11 +7937,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         *slot = Some(crate::extpatch::negotiate_patch(local, peer_patch));
     }
 
-    /// What an admitted Init takes of the peer's region identity and patch level, under one hold
-    /// of the facts: [`Self::admit_read_peer_region`] and then
-    /// [`Self::negotiate_patch_against_peer`]. A region that does not read refuses the Init
-    /// (`false`) before the patch is taken, so a refused Init merges neither; a session that does
-    /// not read the regions ([`Self::reads_handshake_regions`]) takes none and refuses none.
+    /// The Init `init` the session's step admitted, recorded with what its extension chain
+    /// answered, under one hold of the facts: its own facts (`Self::record_init`, as
+    /// [`Self::admit_init`] records them), the peer's region identity
+    /// ([`Self::admit_read_peer_region`]) and the patch level capped at the peer's `peer_patch`
+    /// ([`Self::negotiate_patch_against_peer`]). A region that does not read refuses the Init
+    /// (`false`) before anything of it is recorded, so a refused Init writes no fact, no region and
+    /// no patch; a session that does not read the regions ([`Self::reads_handshake_regions`])
+    /// takes none and refuses none.
+    ///
+    /// One hold where the Init's facts and its extensions took one each: what a reader of the facts
+    /// finds is the session before the Init or after the whole of it, never its facts without its
+    /// patch, and nothing it reads between the two holds was read by the admission, which judged
+    /// the region off the chain before either.
     // Called from the admission of a frame walk alone (`drive::decide_admitted`) and by the
     // bundle's tests, in the builds those compile in.
     #[cfg(all(
@@ -7955,8 +7963,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             all(test, feature = "alloc", not(feature = "session-slot"))
         )
     ))]
-    pub(crate) fn admit_init_region_and_patch(
+    pub(crate) fn admit_init_with(
         &self,
+        init: &crate::inbound::InitFacts<'_>,
         region: Result<Option<crate::extregion::RegionName>, crate::extregion::RegionNameError>,
         peer_patch: u8,
     ) -> bool {
@@ -7969,6 +7978,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             None
         };
         self.with_facts(|f| {
+            self.record_init(f, init);
             f.handshake.peer_region = region;
             Self::lower_patch_to(&mut f.handshake.negotiated_patch, peer_patch);
         });
@@ -9799,98 +9809,63 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// What an Init the session's step admitted carries, recorded: the peer's zid, role and sizing
-    /// caps, and an InitAck's cookie. Called by the admission of a handshake message
-    /// (`drive::decide_admitted`) once the machine's step is the one that takes this Init and the
-    /// accepting side's admission let it in, so an Init the step drops, a repeat under
+    /// caps, and an InitAck's cookie. The admission of a handshake message
+    /// (`drive::decide_admitted`) records it, once the machine's step is the one that takes this
+    /// Init and the accepting side's admission let it in, with what the Init's extensions answer
+    /// (`Self::admit_init_with`), so an Init the step drops, a repeat under
     /// `handshake-stray-message = ignore` among them, overwrites nothing the step recorded; the
     /// Open's facts are taken the same way (`Self::admit_open_syn`, `Self::admit_open_ack`). A host
-    /// or a test that stands a session at that step without its machine records an Init through
-    /// this as the admission would. Neither inlined nor kept apart by hand: a build whose one read
-    /// admits Inits takes it into that read, and one with several keeps one record for them.
+    /// or a test that stands a session at that step without its machine records an Init's own
+    /// facts through this.
     #[cfg(feature = "codec-init-body")]
     pub fn admit_init(&self, facts: &crate::inbound::ControlFacts<'_>) {
-        match facts {
-            #[cfg(feature = "codec-init-body")]
-            crate::inbound::ControlFacts::Init(
-                init @ crate::inbound::InitFacts { is_ack: true, .. },
-            ) => {
-                // R311qh — capture the acceptor's zid from the InitAck into the
-                // routing identity slot (NOT `inbound_peer_zid`: R86 scopes that
-                // slot to the Accepting-side cookie-HMAC capture, and
-                // `r86_handle_inbound_init_ack_does_not_overwrite_peer_zid`
-                // forbids InitAck touching it — cross-role confusion). The INIT
-                // body is wire-identical on InitSyn and InitAck (both carry
-                // `body.zid`), so this mirrors the `is_ack: false` capture below
-                // into `remote_peer_zid`, giving the routing layer the remote
-                // peer's identity for BOTH handshake directions.
-                // The zid the read made (`InitFacts::zid`): both reads refuse an INIT whose
-                // zid is no zid, and a frame built by hand that names none records none.
-                let zid = init.zid;
-                // R311kb — capture the InitAck's sizing caps too: the
-                // initiator adopts the acceptor's (already-capped) final
-                // values, mirroring zenoh-pico's client arm
-                // (unicast/transport.c `_z_unicast_transport_create` reads
-                // `param._seq_num_res` from the InitAck). Feeds
-                // [`Self::negotiated_sn_mask`] so both roles resolve the
-                // same SN ring; the packed `sn_res` byte is wire-identical
-                // on InitSyn and InitAck, so the decoder is shared.
-                let caps = PeerInitCaps::from_init_body(
-                    init.s.map(|s| s.sn_res),
-                    init.s.map(|s| s.batch_size),
-                );
-                self.with_facts(|f| {
-                    f.handshake.remote_peer_zid = zid;
-                    // R311td — capture the peer's WhatAmI role (raw 2-bit wire form)
-                    // alongside its zid. Both Init arms capture it (a face may be
-                    // opened from either side); the routing boundary maps wire -> the
-                    // graph's API-form role. The gossip-policy prerequisite ("F1").
-                    f.handshake.peer_whatami = Some(init.whatami);
-                    if let Some(cookie) = init.cookie {
-                        crate::session_init_params::store_session_bytes(
-                            &mut f.handshake.inbound_cookie,
-                            cookie,
-                        );
-                    }
-                    self.write_peer_init_caps(&mut f.handshake.inbound_peer_init_caps, Some(caps));
-                });
-            }
-            // A peer's InitSyn is recorded only by a build with the accepting role. Without it
-            // it is no event (`inbound::control_event`) and what this arm takes is the
-            // acceptor's: the zid the cookie binds and the caps its InitAck answers.
-            #[cfg(all(feature = "codec-init-body", feature = "session-unicast-accept"))]
-            crate::inbound::ControlFacts::Init(
-                init @ crate::inbound::InitFacts { is_ack: false, .. },
-            ) => {
-                // R86 — Accepting-side InitSyn arrival: capture the
-                // peer's claimed zid so the next send_init_ack_with_cookie
-                // can HMAC-bind the outbound cookie to it per RFC §5.M.
-                // As the InitAck arm's: the zid the read made.
-                let zid = init.zid;
-                // R121d — capture the peer's announced sizing caps
-                // so `init_ack_params` can enforce the wire-spec
-                // `InitAck.size <= InitSyn.size` rule on the
-                // outbound InitAck (zenoh-pico
-                // unicast/transport.c:123-140 rejection condition).
-                let caps = PeerInitCaps::from_init_body(
-                    init.s.map(|s| s.sn_res),
-                    init.s.map(|s| s.batch_size),
-                );
-                self.with_facts(|f| {
-                    f.handshake.inbound_peer_zid = zid;
-                    // R311qh — also capture it into the role-agnostic routing
-                    // identity slot (the Initiating side captures the same from the
-                    // InitAck above), so a held face exposes its remote peer's zid
-                    // regardless of which side opened it.
-                    f.handshake.remote_peer_zid = zid;
-                    // R311td — capture the peer's WhatAmI role (raw 2-bit wire form)
-                    // alongside its zid; see the InitAck arm above for why both
-                    // directions capture it (the gossip-policy "F1" prerequisite).
-                    f.handshake.peer_whatami = Some(init.whatami);
-                    self.write_peer_init_caps(&mut f.handshake.inbound_peer_init_caps, Some(caps));
-                });
-            }
-            _ => {}
+        if let crate::inbound::ControlFacts::Init(init) = facts {
+            self.with_facts(|f| self.record_init(f, init));
         }
+    }
+
+    /// The facts of the admitted Init `init` written into the session's facts `f`, which the
+    /// caller holds. A peer's InitSyn is recorded only by a build with the accepting role: without
+    /// it it is no event (`inbound::control_event`) and what it carries is the acceptor's, the
+    /// zid the cookie binds and the caps its InitAck answers.
+    #[cfg(feature = "codec-init-body")]
+    fn record_init(&self, f: &mut SessionFacts, init: &crate::inbound::InitFacts<'_>) {
+        if !init.is_ack && !cfg!(feature = "session-unicast-accept") {
+            return;
+        }
+        // The zid the read made (`InitFacts::zid`): both reads refuse an INIT whose zid is no
+        // zid, and a frame built by hand that names none records none. R311qh — it is the
+        // role-agnostic routing identity on either side, so a held face exposes its remote
+        // peer's zid whichever side opened it; R86 — on the accepting side it is also the zid the
+        // next InitAck's cookie is HMAC-bound to (RFC §5.M), a slot an InitAck never touches
+        // (`r86_handle_inbound_init_ack_does_not_overwrite_peer_zid`: cross-role confusion).
+        let zid = init.zid;
+        #[cfg(feature = "session-unicast-accept")]
+        if !init.is_ack {
+            f.handshake.inbound_peer_zid = zid;
+        }
+        f.handshake.remote_peer_zid = zid;
+        // R311td — the peer's WhatAmI role (raw 2-bit wire form) alongside its zid, off either
+        // Init (a face may be opened from either side); the routing boundary maps wire -> the
+        // graph's API-form role. The gossip-policy prerequisite ("F1").
+        f.handshake.peer_whatami = Some(init.whatami);
+        // An InitAck's cookie, echoed on the OpenSyn.
+        if let Some(cookie) = init.cookie.filter(|_| init.is_ack) {
+            crate::session_init_params::store_session_bytes(
+                &mut f.handshake.inbound_cookie,
+                cookie,
+            );
+        }
+        // The peer's sizing caps, wire-identical on InitSyn and InitAck. R311kb — the initiator
+        // adopts the acceptor's (already-capped) final values off the InitAck, as zenoh-pico's
+        // client arm does (unicast/transport.c `_z_unicast_transport_create` reads
+        // `param._seq_num_res` from the InitAck), so both roles resolve the same SN ring
+        // ([`Self::negotiated_sn_mask`]); R121d — the acceptor holds the InitSyn's, so
+        // `init_ack_params` enforces the wire-spec `InitAck.size <= InitSyn.size` rule on its
+        // InitAck (zenoh-pico unicast/transport.c:123-140 rejection condition).
+        let caps =
+            PeerInitCaps::from_init_body(init.s.map(|s| s.sn_res), init.s.map(|s| s.batch_size));
+        self.write_peer_init_caps(&mut f.handshake.inbound_peer_init_caps, Some(caps));
     }
 
     /// The RX-activity stamp at a reading of the session's clock taken here ([`ReadClock`]).

@@ -349,16 +349,48 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
         }
     }
     // The Init the step takes, admitted, is recorded here and nowhere else: the peer's zid, role
-    // and sizing caps the checks and the effects below read. An Init outside the step the machine
-    // is in (a repeat under `handshake-stray-message = ignore`, one that reaches a session past
-    // its establishment) records nothing, as the machine takes nothing from it.
+    // and sizing caps the checks and the effects below read, with its region and its patch level.
+    // An Init outside the step the machine is in (a repeat under `handshake-stray-message =
+    // ignore`, one that reaches a session past its establishment under `fail`) records nothing
+    // and merges nothing, as the machine takes nothing from it: such an Init is no negotiation,
+    // and a level lowered then would take the chain-boundary markers off a session mid-way.
+    //
+    // R311y578 — take the `min(local, peer)` protocol PATCH
+    // level off every admitted Init frame (zenoh-pico
+    // `transport.c:237-241` runs the same cap on both sides).
+    // wz has emitted its own patch ext since R121f1 and never
+    // read the peer's; the negotiated level is the sole gate
+    // on the Fragment chain-boundary markers, so a session
+    // that never took it can only ever leave them off.
+    // R2539 — admit the peer's `0x8` REGION-NAME identity off
+    // every admitted Init, and REFUSE a present-but-malformed
+    // one. Upstream validates on receipt in both roles
+    // (`io/zenoh-transport/src/unicast/establishment/ext/region_name.rs`
+    // @ `fn recv_init_syn`,
+    // @ `fn recv_init_ack`, each `ext.map(ext_to_name)
+    // .transpose()?`), so an empty, over-long or non-UTF-8 value
+    // propagates an error out of the FSM rather than reading as
+    // "no region". It is an EXTENSION failure, so it leaves
+    // through `establishment.ext_rejected` (GENERIC) like the
+    // patch above rather than `framing.error` (INVALID).
+    //
+    // Placed before the patch `min()` for the same reason that
+    // one sits after its own reject: a refused Init must not have
+    // its other extensions merged into the session first.
+    //
+    // The region is judged before anything of the Init is recorded, and what is recorded is
+    // recorded in one hold of the facts (`SessionLinkActions::admit_init_with`).
     #[cfg(feature = "codec-init-body")]
-    let admits_init = matches!(facts, crate::inbound::ControlFacts::Init(_))
-        && awaited.is_some()
-        && facts.handshake_message() == awaited;
-    #[cfg(feature = "codec-init-body")]
-    if admits_init {
-        actions.admit_init(facts);
+    if let (crate::inbound::ControlFacts::Init(init), Some(region), Some(patch)) =
+        (facts, peer_region, peer_patch)
+    {
+        if awaited.is_some()
+            && facts.handshake_message() == awaited
+            && !actions.admit_init_with(init, region, patch)
+        {
+            *to_engine = Some(E::EstablishmentExtRejected);
+            return DriverLoopOutcome::InitRegionRejected;
+        }
     }
     // R2772 — REBUILD the acceptor's negotiated state from the
     // cookie the peer just echoed. This is the half that makes the
@@ -450,40 +482,6 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     }) = facts
     {
         actions.admit_open_syn(*lease, *initial_sn);
-    }
-    // R311y578 — take the `min(local, peer)` protocol PATCH
-    // level off every admitted Init frame (zenoh-pico
-    // `transport.c:237-241` runs the same cap on both sides).
-    // wz has emitted its own patch ext since R121f1 and never
-    // read the peer's; the negotiated level is the sole gate
-    // on the Fragment chain-boundary markers, so a session
-    // that never took it can only ever leave them off.
-    // R2539 — admit the peer's `0x8` REGION-NAME identity off
-    // every admitted Init, and REFUSE a present-but-malformed
-    // one. Upstream validates on receipt in both roles
-    // (`io/zenoh-transport/src/unicast/establishment/ext/region_name.rs`
-    // @ `fn recv_init_syn`,
-    // @ `fn recv_init_ack`, each `ext.map(ext_to_name)
-    // .transpose()?`), so an empty, over-long or non-UTF-8 value
-    // propagates an error out of the FSM rather than reading as
-    // "no region". It is an EXTENSION failure, so it leaves
-    // through `establishment.ext_rejected` (GENERIC) like the
-    // patch above rather than `framing.error` (INVALID).
-    //
-    // Placed before the patch `min()` for the same reason that
-    // one sits after its own reject: a refused Init must not have
-    // its other extensions merged into the session first.
-    //
-    // Taken off the Init the step takes alone, as its facts are: an Init that passes outside the
-    // establishment (`handshake-stray-message = fail` on an established session) is no
-    // negotiation, and a level lowered then would take the chain-boundary markers off a session
-    // mid-way.
-    #[cfg(feature = "codec-init-body")]
-    if let (true, Some(region), Some(patch)) = (admits_init, peer_region, peer_patch) {
-        if !actions.admit_init_region_and_patch(region, patch) {
-            *to_engine = Some(E::EstablishmentExtRejected);
-            return DriverLoopOutcome::InitRegionRejected;
-        }
     }
     // transport-lowlatency — AND the peer's lowlatency offer into
     // the session capability on every admitted Init frame (zenoh
