@@ -265,8 +265,6 @@ pub enum ArenaPart {
     UdpPortQueue,
     DirectFaces,
     GroupRows,
-    GroupReplyHeads,
-    GroupReplyBodies,
     LinkRooms,
     ReassemblyFlags,
     ReassemblyBuffers,
@@ -338,8 +336,6 @@ impl ArenaPart {
             Self::UdpPortQueue => ("udp port queue", "UDP_PORT_SLOTS"),
             Self::DirectFaces => ("direct faces", "MAX_FACES"),
             Self::GroupRows => ("group rows", "MAX_TASKS"),
-            Self::GroupReplyHeads => ("group reply heads", "MAX_MULTICAST_REPLIES"),
-            Self::GroupReplyBodies => ("group reply bodies", "PICO_MULTICAST_BATCH_BYTES"),
             Self::LinkRooms => ("link rooms", ""),
             Self::ReassemblyFlags => ("reassembly flags", "REASSEMBLY_CHAINS"),
             Self::ReassemblyBuffers => ("reassembly buffers", "REASSEMBLY_CHAINS"),
@@ -432,11 +428,6 @@ const GROUP_RX_ROWS: usize = 2 * cfg!(all(feature = "group", not(wz_on_use))) as
 /// ([`ArenaPlan::lay_group_rows`]): none where the tables take their memory on use, whose table
 /// of groups the open takes of the allocator.
 const GROUP_ROW_ROWS: usize = cfg!(all(feature = "group", not(wz_on_use))) as usize;
-/// The heads and the bodies of the replies each group's session queues while its row's send place
-/// is held by another (`group`, where the read steps each group's session itself), laid out at
-/// the open ([`ArenaPlan::lay_group_replies`]): none where the tables take their memory on use,
-/// whose table of groups takes them of the allocator, nor where each face's session is a task.
-const GROUP_REPLY_ROWS: usize = 2 * cfg!(all(feature = "group", not(wz_on_use))) as usize;
 /// The slots of the datagrams the udp ports of a session that listens hold and their flags, and the
 /// rows of the peers the ports took and of the datagrams sorted for them (`udp-listen`): none
 /// where the tables take their memory on use, whose ports take theirs of the heap.
@@ -555,7 +546,6 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
     + DIRECT_FACE_ROWS
     + GROUP_RX_ROWS
     + GROUP_ROW_ROWS
-    + GROUP_REPLY_ROWS
     + PORT_RX_ROWS
     + HANDED_ROWS
     + ROOM_ROWS
@@ -1099,7 +1089,7 @@ impl RegionSet for OpenRegion {
 }
 
 /// The regions of a build that lays the rows of every open out from its config
-/// ([`PlanFrom::config`]): none. No value of it is made, so no open is handed
+/// (`PlanFrom::config`): none. No value of it is made, so no open is handed
 /// [`PlanFrom::Regions`] of it and an open over it holds no admission of a region in its image.
 #[derive(Debug)]
 pub enum NoRegions {}
@@ -1245,7 +1235,6 @@ pub enum ArenaLimit {
     MaxInboundSubInterests,
     SessionMaxInboundSubInterests,
     MaxReplyPayloadBytes,
-    MaxMulticastReplies,
     RxPoolBuffers,
     TxPoolSlots,
     ReassemblyChains,
@@ -1304,7 +1293,6 @@ impl ArenaLimit {
             Self::RxPoolBuffers => "RX_POOL_BUFFERS",
             Self::TxPoolSlots => "TX_POOL_SLOTS",
             Self::ReassemblyChains => "REASSEMBLY_CHAINS",
-            Self::MaxMulticastReplies => "MAX_MULTICAST_REPLIES",
             Self::LimitsDifferFromBuild => "LIMITS_DIFFER_FROM_BUILD",
             Self::ShapeDiffersFromBuild => "SHAPE_DIFFERS_FROM_BUILD",
         }
@@ -1494,10 +1482,6 @@ pub struct TransportRows {
     /// The receive buffers of the groups the session may join: how many, and the bytes of each.
     #[cfg(feature = "group")]
     group_rx: (usize, usize),
-    /// How many replies each group's session queues at most while its row's send place is held
-    /// (`MAX_MULTICAST_REPLIES`), each of a group's batch (`group_rx`).
-    #[cfg(feature = "group")]
-    group_replies: usize,
     /// The slots of the datagrams the session's udp ports hold: how many, and the bytes of each.
     #[cfg(feature = "udp-listen")]
     port_rx: (usize, usize),
@@ -1571,8 +1555,6 @@ impl TransportRows {
         handed_legs: 0,
         #[cfg(feature = "group")]
         group_rx: (0, 0),
-        #[cfg(feature = "group")]
-        group_replies: 0,
         #[cfg(feature = "udp-listen")]
         port_rx: (0, 0),
         #[cfg(feature = "udp-listen")]
@@ -2155,8 +2137,6 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             handed_legs: 0,
             #[cfg(feature = "group")]
             group_rx: (0, 0),
-            #[cfg(feature = "group")]
-            group_replies: 0,
             #[cfg(feature = "udp-listen")]
             port_rx: (0, 0),
             #[cfg(feature = "udp-listen")]
@@ -2277,14 +2257,6 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                 self.face_peer_rows(),
                 FACE_PEER_ROW_BYTES,
             );
-            // The replies a group's session queues while another holder has its row's send
-            // place, each of the groups' batch (`ArenaPlan::lay_group_replies`).
-            {
-                self.transport.group_replies = self.lent_to::<{ caps::MAX_MULTICAST_REPLIES }>(
-                    ArenaLimit::MaxMulticastReplies,
-                    limits.max_multicast_replies_held().get(),
-                );
-            }
             // Where the tables take their memory on use none is laid out: each group takes its
             // own buffer of the batch as it is joined (`TransportRows::groups_sized`).
             #[cfg(not(wz_on_use))]
@@ -2898,28 +2870,6 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         if groups > 0 {
             self.put(ArenaPart::GroupRows, groups, bytes);
         }
-    }
-
-    /// Lay out the replies each group's session queues while another holder has its row's send
-    /// place, where the arena lends them: for each group the plan counts, as many heads of
-    /// `head_bytes` as the session's `MAX_MULTICAST_REPLIES`, then as many bodies of the groups'
-    /// batch (`crate::engine::group::GroupTable`). A plan that counts no group, or no reply, lays
-    /// none out. Laid out once, at the open, right after the rows of the groups.
-    #[cfg(all(feature = "group", not(wz_on_use)))]
-    pub(crate) const fn lay_group_replies(&mut self, head_bytes: usize) {
-        let (groups, bytes) = self.transport.group_rx;
-        let slots = groups.saturating_mul(self.transport.group_replies);
-        if slots > 0 {
-            self.put(ArenaPart::GroupReplyHeads, slots, head_bytes);
-            self.put(ArenaPart::GroupReplyBodies, slots, bytes);
-        }
-    }
-
-    /// How many replies each group's session queues while another holder has its row's send
-    /// place, and the bytes of each (`Self::lay_group_replies`).
-    #[cfg(feature = "group")]
-    pub(crate) const fn group_replies(&self) -> (usize, usize) {
-        (self.transport.group_replies, self.transport.group_rx.1)
     }
 
     /// Lay out the session's table of its faces, a span of one place of `bytes` for each place, the
@@ -4332,7 +4282,7 @@ impl SessionArena {
         bytes: usize,
         memory: &'static dyn ArenaMemory,
     ) -> Result<Self, ArenaRefused> {
-        let (_, tail) = crate::image::take_with_arena::<[u8; 0], ()>(bytes, memory)?;
+        let (_, _, tail) = crate::image::take_with_arena::<[u8; 0], ()>(0, bytes, memory)?;
         Ok(Self::over(tail))
     }
 

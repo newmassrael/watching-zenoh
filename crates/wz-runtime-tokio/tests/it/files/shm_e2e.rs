@@ -388,6 +388,7 @@ fn an_unnegotiated_peer_cannot_make_this_node_map_its_segment() {
             face_half.subscribers.reborrow(),
             &wz_session_core::network_message::NetworkMessage::Push(Box::new(build_push())),
             wz_session_core::reliability::Reliability::Reliable,
+            &wz_session_core::declare_reply_sink::Unanswered,
         )
     });
     assert!(
@@ -414,6 +415,7 @@ fn an_unnegotiated_peer_cannot_make_this_node_map_its_segment() {
             face_half.subscribers.reborrow(),
             &wz_session_core::network_message::NetworkMessage::Push(Box::new(build_push())),
             wz_session_core::reliability::Reliability::Reliable,
+            &wz_session_core::declare_reply_sink::Unanswered,
         )
     });
     assert_eq!(

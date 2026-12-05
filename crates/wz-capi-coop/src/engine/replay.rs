@@ -72,9 +72,7 @@ use wz_session_core::link_restriction::{FaceLink, RowLinks};
 #[cfg(feature = "group")]
 use wz_session_core::locality::Locality;
 #[cfg(feature = "group")]
-use wz_session_core::multicast_reply_sink::{
-    MulticastReply, MulticastReplyEnqueue, MulticastReplySink,
-};
+use wz_session_core::multicast_reply_sink::MulticastReply;
 #[cfg(feature = "group")]
 use wz_session_core::multicast_tx::DeclarationReply;
 use wz_session_core::named_key::NamedKey;
@@ -83,6 +81,8 @@ use wz_session_core::pubsub::{LinkInterest, LinkKey, SubscriberPeer};
 use wz_session_core::replay_cursor::{Insertion, Removal, ReplayCursor};
 use wz_session_core::replay_pacing::{RefusalStep, ReplayPacing};
 use wz_session_core::row_callback::ListenerKind;
+#[cfg(feature = "group")]
+use wz_session_core::wireexpr_resolve::KeyexprBuf;
 // The trait of the one send that reads it, the initial interest's Final.
 #[cfg(wz_initial_final)]
 use wz_session_core::response_sink::DeclareReplySink;
@@ -199,11 +199,12 @@ pub(super) trait SendTo<C: ClockSource + 'static, D: ?Sized + DynSink> {
         self.told(at, false);
     }
 
-    /// Answer the query a group's member asked through `sink`, the group's answer sink: what the
-    /// operation's own message is where its query came in on a group (`Legs::own_group`). Nothing
-    /// by default: only an answer is told a group as an operation's own message.
+    /// Answer the query a group's member asked through `push`, the group's send part under its
+    /// row's send place: what the operation's own message is where its query came in on a group
+    /// (`Legs::own_group`). Nothing by default: only an answer is told a group as an operation's
+    /// own message.
     #[cfg(all(feature = "group", feature = "queryable"))]
-    fn answer_group(&self, _sink: &dyn wz_session_core::response_sink::ResponseSink) {}
+    fn answer_group(&self, _push: &dyn super::group::GroupPush) {}
 }
 
 impl<C: ClockSource + 'static, D: ?Sized + DynSink, F: Fn(&LinkActions<C, D>) -> bool> SendTo<C, D>
@@ -216,7 +217,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink, F: Fn(&LinkActions<C, D>) ->
 
 /// An answer to a query as the operation's own message, which reaches the query's link or the
 /// group it came in on: `link` sends it over the link's actions, `group` through the group's
-/// answer sink.
+/// send part.
 #[cfg(all(feature = "group", feature = "queryable"))]
 pub(super) struct Answer<F, G> {
     pub(super) link: F,
@@ -228,15 +229,15 @@ impl<
         C: ClockSource + 'static,
         D: ?Sized + DynSink,
         F: Fn(&LinkActions<C, D>) -> bool,
-        G: Fn(&dyn wz_session_core::response_sink::ResponseSink),
+        G: Fn(&dyn super::group::GroupPush),
     > SendTo<C, D> for Answer<F, G>
 {
     fn send_to(&self, actions: &LinkActions<C, D>) -> bool {
         (self.link)(actions)
     }
 
-    fn answer_group(&self, sink: &dyn wz_session_core::response_sink::ResponseSink) {
-        (self.group)(sink)
+    fn answer_group(&self, push: &dyn super::group::GroupPush) {
+        (self.group)(push)
     }
 }
 
@@ -1466,6 +1467,55 @@ impl MemberAsk<'_> {
         self.key
             .is_none_or(|asked| wz_session_core::keyexpr_match::keyexpr_intersects(asked, key))
     }
+
+    /// This ask kept past the frame it came in, its key copied: what a member is owed while its
+    /// answer is refused (`group::GroupNotes::answer_member`). `None` for a key longer than the
+    /// session composes one, which no row's key is.
+    pub(super) fn owed(&self) -> Option<OwedAsk> {
+        let key = match self.key {
+            Some(key) => {
+                let mut kept = KeyexprBuf::new();
+                kept.push_str(key).ok()?;
+                Some(kept)
+            }
+            None => None,
+        };
+        Some(OwedAsk {
+            id: self.id,
+            keyexprs: self.keyexprs,
+            subscribers: self.subscribers,
+            queryables: self.queryables,
+            tokens: self.tokens,
+            key,
+        })
+    }
+}
+
+/// A member's ask kept to be answered again whole ([`MemberAsk::owed`]), its key in a buffer of
+/// the build's longest key (`MAX_KEYEXPR_BYTES`).
+#[cfg(feature = "group")]
+pub(super) struct OwedAsk {
+    id: u64,
+    keyexprs: bool,
+    subscribers: bool,
+    queryables: bool,
+    tokens: bool,
+    key: Option<KeyexprBuf>,
+}
+
+#[cfg(feature = "group")]
+impl OwedAsk {
+    /// The ask it keeps, as it was asked.
+    pub(super) fn ask(&self) -> MemberAsk<'_> {
+        MemberAsk {
+            id: self.id,
+            keyexprs: self.keyexprs,
+            subscribers: self.subscribers,
+            queryables: self.queryables,
+            tokens: self.tokens,
+            key: self.key.as_ref().map(KeyexprBuf::as_str),
+        }
+    }
 }
 
 /// An entity the scan of an Interest's answer met, which the answer reaches and whose key the
@@ -1557,35 +1607,61 @@ fn answer_interest<Abi: EngineCallbacks>(
 /// (`vendor/zenoh-pico/src/session/interest.c` @
 /// `ret = _z_interest_send_decl_subscriber(zn, id, NULL, restr_key_opt);`): the group keeps nothing of an Interest,
 /// so a declaration made for the aggregate would stay with the member after the last entity it
-/// stood for went, while each entity's own retraction reaches the group.
+/// stood for went, while each entity's own retraction reaches the group. Whether it was written
+/// whole: one the group refused a reply of stops at that reply and sends no `DeclareFinal`, as a
+/// member told the Final of an answer missing a row would hold a set it believes whole.
 #[cfg(feature = "group")]
-pub(super) fn answer_member<Q: MulticastReplyEnqueue, Abi: EngineCallbacks>(
+pub(super) fn answer_member<Abi: EngineCallbacks>(
     tables: &super::CoopTables<Abi>,
     asked: &MemberAsk<'_>,
     answering: super::group::Answering,
-    replies: &MulticastReplySink<Q>,
-) {
-    answer_interest(
-        tables,
-        &mut MemberAnswer {
-            asked,
-            answering,
-            replies,
-        },
-    );
+    replies: &dyn MemberReplies,
+) -> bool {
+    let mut answer = MemberAnswer {
+        asked,
+        answering,
+        replies,
+        refused: false,
+    };
+    answer_interest(tables, &mut answer);
+    !answer.refused
+}
+
+/// Where a group member's answer is written (`answer_member`): each reply offered to the group at
+/// once, and what became of it.
+#[cfg(feature = "group")]
+pub(super) trait MemberReplies {
+    /// Offer `reply`: taken, refused for want of room, or one the wire cannot carry.
+    fn offer(&self, reply: MulticastReply<'_>) -> wz_session_mcu::group_drive::ReplyOffer;
 }
 
 /// A group member's Interest as [`answer_interest`] answers it: in the group's dialect, into the
-/// group's replies.
+/// group's replies, up to the first the group refused.
 #[cfg(feature = "group")]
-struct MemberAnswer<'a, 'k, Q: MulticastReplyEnqueue> {
+struct MemberAnswer<'a, 'k> {
     asked: &'a MemberAsk<'k>,
     answering: super::group::Answering,
-    replies: &'a MulticastReplySink<Q>,
+    replies: &'a dyn MemberReplies,
+    /// Whether the group refused a reply of the answer, which ends what it writes there.
+    refused: bool,
 }
 
 #[cfg(feature = "group")]
-impl<Q: MulticastReplyEnqueue> InterestAnswer for MemberAnswer<'_, '_, Q> {
+impl MemberAnswer<'_, '_> {
+    /// Offer `reply` unless the answer stopped at a refusal, which a refusal of it does. A reply
+    /// the wire cannot carry is answered with nothing, and the answer goes on. Out of line: each
+    /// kind of the answer's replies is offered by this one body.
+    #[inline(never)]
+    fn reply(&mut self, reply: MulticastReply<'_>) {
+        if !self.refused {
+            self.refused =
+                self.replies.offer(reply) == wz_session_mcu::group_drive::ReplyOffer::Refused;
+        }
+    }
+}
+
+#[cfg(feature = "group")]
+impl InterestAnswer for MemberAnswer<'_, '_> {
     fn reaches(&self, links: RowLinks) -> bool {
         super::link_sets::reaches_group(links, self.answering.row)
     }
@@ -1601,12 +1677,11 @@ impl<Q: MulticastReplyEnqueue> InterestAnswer for MemberAnswer<'_, '_, Q> {
             asks && self.asked.meets(key) && declare_kexpr(mapping_id, key).is_ok()
         });
         if let Some(mapping_id) = carried {
-            self.replies
-                .reply(MulticastReply::Declaration(DeclarationReply::Keyexpr {
-                    interest_id: self.asked.id,
-                    mapping_id,
-                    keyexpr: key,
-                }));
+            self.reply(MulticastReply::Declaration(DeclarationReply::Keyexpr {
+                interest_id: self.asked.id,
+                mapping_id,
+                keyexpr: key,
+            }));
         }
     }
 
@@ -1621,15 +1696,14 @@ impl<Q: MulticastReplyEnqueue> InterestAnswer for MemberAnswer<'_, '_, Q> {
             .announced_id(what, met.id, met.origin)
             .and_then(|announced| entity_reply(what, announced, met.key, self.asked.id));
         if let Some(reply) = reply {
-            self.replies.reply(reply);
+            self.reply(reply);
         }
     }
 
     fn end(&mut self) {
-        self.replies
-            .reply(MulticastReply::Declaration(DeclarationReply::Final {
-                interest_id: self.asked.id,
-            }));
+        self.reply(MulticastReply::Declaration(DeclarationReply::Final {
+            interest_id: self.asked.id,
+        }));
     }
 }
 
@@ -2251,9 +2325,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
         let Some(own) = self.own else {
             return;
         };
-        super::through_group::<L, C, Abi>(group, self.tx, |push| {
-            push.answer(&mut |sink| own.answer_group(sink));
-        });
+        super::through_group::<L, C, Abi>(group, self.tx, |push| own.answer_group(push));
     }
 
     /// Whether no send through these legs reaches a link, as the hold the caller took says before
@@ -3212,6 +3284,7 @@ mod tests {
         use core::cell::RefCell;
         use wz_capi_port::group::GroupDeclarations;
         use wz_capi_port::{SubscriberSink, WireKey};
+        use wz_session_core::multicast_reply_sink::{MulticastReplyEnqueue, MulticastReplySink};
         use wz_session_core::owned_send::OwnedSend;
         use wz_session_core::session_tables::KeyForm;
 
@@ -3225,18 +3298,14 @@ mod tests {
             }
 
             fn enqueue_reply(&self, reply: MulticastReply<'_>) {
-                let line = match reply {
-                    MulticastReply::Declaration(DeclarationReply::Subscriber {
-                        interest_id,
-                        subscriber_id,
-                        keyexpr,
-                    }) => alloc::format!("subscriber {subscriber_id} {keyexpr} {interest_id}"),
-                    MulticastReply::Declaration(DeclarationReply::Final { interest_id }) => {
-                        alloc::format!("final {interest_id}")
-                    }
-                    _ => "other".to_string(),
-                };
-                self.0.borrow_mut().push(line);
+                self.0.borrow_mut().push(answer_line(reply));
+            }
+        }
+
+        impl MemberReplies for Written {
+            fn offer(&self, reply: MulticastReply<'_>) -> wz_session_mcu::group_drive::ReplyOffer {
+                self.0.borrow_mut().push(answer_line(reply));
+                wz_session_mcu::group_drive::ReplyOffer::Taken
             }
         }
 
@@ -3287,15 +3356,15 @@ mod tests {
                 tokens: false,
                 key: None,
             };
-            answer_member(
+            assert!(answer_member(
                 tables,
                 &asked,
                 super::super::group::Answering {
                     row: 0,
                     told: GroupDeclarations::Entities,
                 },
-                &MulticastReplySink::new(&member_written),
-            );
+                &member_written,
+            ));
             assert_eq!(
                 link_written.0.take(),
                 expected,
@@ -3305,16 +3374,176 @@ mod tests {
         });
     }
 
+    /// The line a test writes for an answer's reply: a subscriber's declaration, the Final, or
+    /// another kind.
+    #[cfg(all(feature = "group", not(wz_on_use)))]
+    fn answer_line(reply: MulticastReply<'_>) -> alloc::string::String {
+        match reply {
+            MulticastReply::Declaration(DeclarationReply::Subscriber {
+                interest_id,
+                subscriber_id,
+                keyexpr,
+            }) => alloc::format!("subscriber {subscriber_id} {keyexpr} {interest_id}"),
+            MulticastReply::Declaration(DeclarationReply::Final { interest_id }) => {
+                alloc::format!("final {interest_id}")
+            }
+            _ => alloc::string::String::from("other"),
+        }
+    }
+
+    /// A member's answer the group refuses a reply of stops at that reply with no `DeclareFinal`,
+    /// and the ask kept from it (`MemberAsk::owed`), its key copied, is answered again whole, the
+    /// Final last and once. The CONTROL is the same ask answered whole at once. Turned red by an
+    /// answer that writes past a refusal or sends its Final after one (`MemberAnswer::reply`), an
+    /// answer that says it was whole when refused (`answer_member`), or a kept ask that asks
+    /// another key or other kinds (`OwedAsk::ask`).
+    #[cfg(all(feature = "group", not(wz_on_use)))]
+    #[test]
+    fn a_member_answer_stops_at_a_refusal_and_its_kept_ask_is_answered_whole() {
+        use alloc::string::String;
+        use alloc::vec::Vec;
+        use core::cell::{Cell, RefCell};
+        use wz_capi_port::group::GroupDeclarations;
+        use wz_capi_port::{SubscriberSink, WireKey};
+        use wz_session_core::session_tables::KeyForm;
+        use wz_session_mcu::group_drive::ReplyOffer;
+
+        /// What the group takes, one line each, refusing each reply once it holds `room`.
+        struct Offered {
+            lines: RefCell<Vec<String>>,
+            room: Cell<usize>,
+        }
+
+        impl MemberReplies for Offered {
+            fn offer(&self, reply: MulticastReply<'_>) -> ReplyOffer {
+                if self.lines.borrow().len() >= self.room.get() {
+                    return ReplyOffer::Refused;
+                }
+                self.lines.borrow_mut().push(answer_line(reply));
+                ReplyOffer::Taken
+            }
+        }
+
+        with_placed_tables(|tables| {
+            let mut expected = Vec::new();
+            for key in ["demo/a", "other/b", "demo/c"] {
+                // SAFETY: `hears_nothing` reads nothing, and no context or drop is given.
+                let sink =
+                    unsafe { SubscriberSink::raw(hears_nothing, core::ptr::null_mut(), None) };
+                let declared = tables
+                    .declare_subscriber(
+                        key,
+                        Locality::Remote,
+                        KeyForm::default(),
+                        super::super::SubscriberRow::<wz_capi_port::PortCallbacks>::new(
+                            WireKey::literal().into_anchor(),
+                            sink,
+                            false,
+                        ),
+                    )
+                    .map_err(|refused| refused.why)
+                    .expect("the subscriber is declared");
+                if key.starts_with("demo/") {
+                    expected.push(alloc::format!("subscriber {} {key} 7", declared.id));
+                }
+            }
+            expected.push(String::from("final 7"));
+            let answering = super::super::group::Answering {
+                row: 0,
+                told: GroupDeclarations::Entities,
+            };
+            let key = String::from("demo/*");
+            let asked = MemberAsk {
+                id: 7,
+                keyexprs: false,
+                subscribers: true,
+                queryables: false,
+                tokens: false,
+                key: Some(&key),
+            };
+            let whole = Offered {
+                lines: RefCell::new(Vec::new()),
+                room: Cell::new(usize::MAX),
+            };
+            assert!(answer_member(tables, &asked, answering, &whole));
+            assert_eq!(whole.lines.take(), expected, "CONTROL: the whole answer");
+
+            let refusing = Offered {
+                lines: RefCell::new(Vec::new()),
+                room: Cell::new(1),
+            };
+            assert!(!answer_member(tables, &asked, answering, &refusing));
+            assert_eq!(
+                refusing.lines.take(),
+                expected[..1],
+                "the answer stops at the refused reply, with no Final"
+            );
+            let owed = asked.owed().expect("the ask's key is kept");
+            drop(key);
+            refusing.room.set(usize::MAX);
+            assert!(answer_member(tables, &owed.ask(), answering, &refusing));
+            assert_eq!(
+                refusing.lines.take(),
+                expected,
+                "the kept ask is answered whole, its Final last and once"
+            );
+        });
+    }
+
+    /// An ask is kept with its key copied into a buffer of the build's longest key: a key that
+    /// fits it is kept as asked, and one the buffer refuses (past the bound of a build without a
+    /// heap, whose buffer is bounded; a heap's buffer refuses none) is not kept at all. The
+    /// CONTROL is the buffer's own verdict on the long key. Turned red by a kept ask that keeps
+    /// another key or a cut one (`MemberAsk::owed`).
+    #[cfg(feature = "group")]
+    #[test]
+    fn an_ask_is_kept_with_its_key_or_not_at_all() {
+        let ask = |key| MemberAsk {
+            id: 3,
+            keyexprs: true,
+            subscribers: false,
+            queryables: true,
+            tokens: false,
+            key,
+        };
+        let every = ask(None).owed().expect("an ask of every key is kept");
+        let kept = every.ask();
+        assert_eq!((kept.id, kept.keyexprs, kept.queryables), (3, true, true));
+        assert!(!kept.subscribers && !kept.tokens && kept.key.is_none());
+        let fits = ask(Some("demo/**")).owed().expect("a short key is kept");
+        assert_eq!(fits.ask().key, Some("demo/**"));
+        let long =
+            alloc::string::String::from("k").repeat(wz_session_core::caps::MAX_KEYEXPR_BYTES + 1);
+        let past = ask(Some(&long)).owed();
+        if KeyexprBuf::new().push_str(&long).is_err() {
+            assert!(
+                past.is_none(),
+                "a key past the bounded buffer is not kept cut"
+            );
+        } else {
+            assert_eq!(
+                past.expect("a growable buffer keeps every key").ask().key,
+                Some(long.as_str())
+            );
+        }
+    }
+
     /// The bytes of the rows a session's tables' description lays out.
     #[cfg(not(wz_on_use))]
-    const ONE_TABLE_BYTES: usize = wz_session_core::bounded::laid_out_bytes(
+    const ONE_TABLE_BYTES: usize = match wz_session_core::bounded::laid_out_bytes(
         super::super::CoopTables::<wz_capi_port::PortCallbacks>::places(0).seq_lines(),
-    );
+    ) {
+        Ok(bytes) => bytes,
+        Err(refused) => panic!("{}", refused.reason()),
+    };
 
     /// The writes of a region's open over a `OneTables`, folded from its tables' description.
     #[cfg(not(wz_on_use))]
     const ONE_TABLE_LAID: [wz_session_core::bounded::LaidLine; OneTables::LINES.seq_lines().len()] =
-        wz_session_core::bounded::laid_out(OneTables::LINES.seq_lines());
+        match wz_session_core::bounded::laid_out(OneTables::LINES.seq_lines()) {
+            Ok(laid) => laid,
+            Err(refused) => panic!("{}", refused.reason()),
+        };
 
     /// A session's tables of the region policy, their rows and their key arena, laid out as a
     /// region of the build's shape lays them out: tables made rowless hold no row to declare in.

@@ -852,49 +852,18 @@ fn a_listeners_walk_ends_at_its_last_held_row() {
     });
 }
 
-/// An operation of a listener tries the send places of the rows its reads walk and no further:
-/// with one client, the dial role's row and the client's, whatever rows the table keeps for faces
-/// to come, the client's place held. CONTROL: the table keeps a row past those two. Turned red by
-/// a hold that tries the place of every row the table made (`CoopEngine::hold_faces` walking
-/// `PumpRows::iter`), a critical section a row an operation does not send on. Run under each
-/// seed of `SEEDS`, every session handed to the world.
-#[cfg(wz_face_places)]
-#[test]
-fn an_operation_tries_the_places_of_the_walked_rows_alone() {
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let (listener, endpoint) = world_listening(&sim, |config| config.max_faces = 4);
-        let _client = world_client(&sim, &endpoint, 3, 0xc1);
-        sim.turns_until("the client's face", || listener.faces_up() == 1);
-        assert!(
-            listener.direct_faces().0 > 2,
-            "CONTROL: the table keeps rows past the dial role's and the client's"
-        );
-        assert_eq!(listener.walked_rows(), 2, "CONTROL: two rows walked");
-        assert_eq!(
-            listener.places_tried_by_an_operation(),
-            2,
-            "the dial role's place and the client's"
-        );
-        assert_eq!(
-            listener.places_held_by_an_operation(),
-            (1, 0),
-            "the client's place, which holds its link, is held"
-        );
-    });
-}
-
-/// An operation of a listener holds the send place of each face that holds a link, reaches each
-/// face through the wire its hold keeps in that face, and lets every place go as it ends: with two
-/// clients, both faces are held and reached, none by a try, and no place is held after. Turned red
-/// by a hold that keeps a face's place past the operation (`FacesMark`'s drop), skips a face
-/// (`CoopEngine::hold_faces`), or finds a face's wire by anything but the face it holds
-/// (`FacesMark::wire_of`). Run under each seed of `SEEDS`, every session handed to the world, so
-/// nothing but the operation holds a place while it runs and after.
+/// An operation of a listener holds no face's send place across its sends: each face is reached
+/// by a try of its own place, one at a time, which finds it free, and no place is held after.
+/// With two clients, neither face is reached through a held wire, both places are free inside
+/// the operation, and none is held after it. Turned red by an operation that takes a face's place
+/// before the session's lock (`CoopEngine::live_on_link` holding every face, or a decision into a
+/// plan holding a row's place), which a send then reaches through its held wire and a try finds
+/// held. Run under each seed of `SEEDS`, every session handed to the world, so nothing but the
+/// operation could hold a place while it runs and after.
 // Each face's place a lock of its own: the one-lock form holds the session's lock alone.
 #[cfg(wz_face_places)]
 #[test]
-fn an_operation_holds_every_face_with_a_link_and_lets_each_go() {
+fn an_operation_holds_no_face_place_and_tries_each_as_it_sends() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (listener, endpoint) = world_listening(&sim, |config| config.max_faces = 2);
@@ -903,106 +872,18 @@ fn an_operation_holds_every_face_with_a_link_and_lets_each_go() {
         sim.turns_until("both faces", || listener.faces_up() == 2);
         assert_eq!(
             listener.faces_reached_by_an_operation(),
-            (2, 0),
-            "each face that is up is reached through the wire the operation's hold keeps in it"
+            (0, 2),
+            "each face that is up is reached by a try of its own place"
         );
         assert_eq!(
             listener.places_held_by_an_operation(),
-            (2, 0),
-            "each face whose place holds a link is held inside the operation"
+            (0, 2),
+            "each face whose place holds a link is free inside the operation"
         );
         assert_eq!(
             listener.places_held_now(),
             0,
-            "every place let go after the operation"
-        );
-    });
-}
-
-/// The faces an operation holds name the one hold that keeps each: inside an operation, its own
-/// hold finds both faces of a listener with two clients, and a hold under another mark finds
-/// neither. Turned red by a face that answers its kept wire whatever the mark it is asked with
-/// (`KeptSend::wire_for`), which would hand another holder's place to an operation that never
-/// took it. Run under each seed of `SEEDS`, every session handed to the world.
-// Each face's place a lock of its own: the one-lock form holds the session's lock alone.
-#[cfg(wz_face_places)]
-#[test]
-fn a_face_held_by_an_operation_is_found_by_that_hold_alone() {
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let (listener, endpoint) = world_listening(&sim, |config| config.max_faces = 2);
-        let _first = world_client(&sim, &endpoint, 3, 0xc1);
-        let _second = world_client(&sim, &endpoint, 4, 0xc2);
-        sim.turns_until("both faces", || listener.faces_up() == 2);
-        assert_eq!(
-            listener.faces_found_by_an_operation_and_another_hold(),
-            (2, 0),
-            "the operation's hold finds both faces, a hold under another mark none"
-        );
-    });
-}
-
-/// A face that comes up between an operation's walk of the faces and its take of the session's
-/// lock is held by that operation all the same: its hold walks the faces again, so it reaches every
-/// face that is up through the wire it keeps, none by a try, which another sender holding the
-/// face's place would make fail and so lose what the operation tells that face. The operation runs
-/// on a thread of its own and stops after its walk (`Takes::after_faces_walked`), which found no
-/// face, while the test brings a client up: the operation holds no face's place then, so the reads
-/// that bring the client up wait for none. CONTROL: with the hook set and nothing coming up, the
-/// hold walks once. Turned red by a hold that keeps the lock it takes after its walk whatever came
-/// up between (`CoopEngine::hold_faces`), which reaches the client's face by a try, or by a face
-/// brought up uncounted (`DirectIo::bring_up`). Run under each seed of `SEEDS`, every session
-/// handed to the world.
-#[cfg(all(feature = "std", wz_face_places))]
-#[test]
-fn a_face_that_comes_up_while_an_operation_waits_for_the_lock_is_held_by_it() {
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let (listener, endpoint) = world_listening(&sim, |config| config.max_faces = 2);
-        let walked_again = || listener.takes.faces_walked_again.load(Ordering::SeqCst);
-        let set_hook = |hook: Box<dyn FnOnce() + Send>| {
-            *listener
-                .takes
-                .after_faces_walked
-                .lock()
-                .expect("the hook's lock") = Some(hook);
-        };
-
-        // CONTROL: nothing comes up after the walk.
-        let before = walked_again();
-        set_hook(Box::new(|| {}));
-        assert_eq!(
-            listener.faces_reached_by_an_operation(),
-            (0, 0),
-            "CONTROL: no face is up"
-        );
-        assert_eq!(walked_again(), before, "CONTROL: the faces are walked once");
-
-        let (tell_walked, walked) = std::sync::mpsc::channel::<()>();
-        let (go, wait_for_go) = std::sync::mpsc::channel::<()>();
-        set_hook(Box::new(move || {
-            let _ = tell_walked.send(());
-            let _ = wait_for_go.recv();
-        }));
-        let session: &IpEngine = &listener;
-        std::thread::scope(|scope| {
-            let operation = scope.spawn(move || session.faces_reached_by_an_operation());
-            walked
-                .recv()
-                .expect("the operation's thread walked the faces");
-            let _client = world_client(&sim, &endpoint, 3, 0xc1);
-            sim.turns_until("the client's face", || listener.faces_up() == 1);
-            go.send(()).expect("the operation waits for the word");
-            assert_eq!(
-                operation.join().expect("the operation's thread"),
-                (1, 0),
-                "the face that came up after the walk is reached through the hold"
-            );
-        });
-        assert_eq!(
-            walked_again() - before,
-            1,
-            "the faces are walked again once, for the face that came up"
+            "no place is held after the operation"
         );
     });
 }
@@ -1301,8 +1182,8 @@ fn a_plan_that_finds_a_faces_place_held_keeps_nothing_and_the_next_put_plans() {
 /// (`CoopEngine::on_face_legs`), so a step waits behind no send on another face; the dial role's
 /// row, which holds no link, is passed over with its place untried. Counted at the start and at
 /// the stop of a window: the takes of the session and the places tried. Turned red by a step that
-/// holds every face's place under the session's lock (`CoopEngine::live_on_link`), which tries no
-/// place alone, or one that takes the session for each face. Run under each seed of `SEEDS`,
+/// steps every face under the session's lock, which tries no place alone, or one that takes the
+/// session for each face. Run under each seed of `SEEDS`,
 /// every session handed to the world.
 #[cfg(wz_face_places)]
 #[test]
@@ -1391,11 +1272,10 @@ fn a_window_stopped_before_a_client_dials_in_leaves_its_link_unbatched() {
     });
 }
 
-/// An operation on a closed listener runs nothing, and leaves no face's place held: the places
-/// taken before the session was found closed are let go of with the hold. CONTROL: the open
-/// listener runs it. Turned red by a hold that runs the operation on a closed session
-/// (`CoopEngine::hold_faces` without `CoopEngine::live`), or that keeps the places it took. Run
-/// under each seed of `SEEDS`, every session handed to the world.
+/// An operation on a closed listener runs nothing, and leaves no face's place held. CONTROL: the
+/// open listener runs it. Turned red by an operation's take that runs on a closed session
+/// (`CoopEngine::live_on_link` or `CoopEngine::begin_plan` without `CoopEngine::live`), or
+/// that keeps a place it took. Run under each seed of `SEEDS`, every session handed to the world.
 // Each face's place a lock of its own: the one-lock form holds the session's lock alone.
 #[cfg(wz_face_places)]
 #[test]
@@ -1411,11 +1291,7 @@ fn an_operation_on_a_closed_listener_runs_nothing_and_holds_nothing() {
         );
         SessionDrive::close(&*listener);
         assert!(!listener.an_operation_runs(), "the closed session ran it");
-        assert_eq!(
-            listener.places_held_now(),
-            0,
-            "the places taken before the session was found closed are let go of"
-        );
+        assert_eq!(listener.places_held_now(), 0, "no place is left held");
     });
 }
 

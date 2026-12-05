@@ -63,9 +63,10 @@ wz-session-core = { path = "../../crates/wz-session-core", default-features = fa
     "no_std",
 ] }
 # S9c -- named only to turn the selectors on through the `fixed-memory` feature below:
-# the facade deliberately forwards neither `session-slot` nor `static-link-storage`
-# (a forward would let workspace feature unification take the heap constructors away
-# from the AP host tests), and both are the final binary's to choose. They are the SAME
+# the facade's slot profile (`session-lwip-fixed`) forwards `session-slot` alone, and its
+# shell, which every form shares, neither (a forward there would let workspace feature
+# unification take the heap constructors away from the AP host tests): both are the
+# final binary's to choose. They are the SAME
 # instances the facade pulls, so no second copy of either crate is built.
 wz-session-lwip = { path = "../../crates/wz-session-lwip", optional = true, default-features = false }
 wz-link-lwip = { path = "../../crates/wz-link-lwip", optional = true, default-features = false }

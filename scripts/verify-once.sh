@@ -153,6 +153,26 @@ if [[ $summary_only -eq 1 ]]; then
     exec python3 -I "$ledger" summary --base "$base" --head HEAD
 fi
 
+# The seconds each step of a plan took, said at its end: the plan's own lines account for the
+# ledger and the shapes, and this for the rest of the wall.
+step_started=${EPOCHREALTIME//[.,]/}
+spent=""
+plan_words=()
+lap() {
+    local now=${EPOCHREALTIME//[.,]/}
+    local us=$((now - step_started))
+    spent+="${spent:+, }$1 $((us / 1000000)).$((us / 100000 % 10)) s"
+    plan_words+=("$1=$((us / 1000000)).$(printf '%06d' $((us % 1000000)))")
+    step_started=$now
+}
+# How long this plan took, step by step, kept in the store (`gate_ledger.py plan-time`), so that
+# the plan at a new commit is measured by day (`land_flow_stats.py daily`); a time that cannot be
+# kept holds nothing back.
+keep_plan_time() {
+    python3 -I "$ledger" plan-time --head "$head" --mode "$mode" --tier "$tier" "${plan_words[@]}" \
+        || echo "verify-once: the plan's time could not be kept (above)" >&2
+}
+
 if [[ -n "$(git status --porcelain)" ]]; then
     echo "verify-once: the tree is dirty or has untracked files. Commit first: the fleet is" >&2
     echo "             sent the working state, and a receipt binds to committed bytes." >&2
@@ -160,10 +180,12 @@ if [[ -n "$(git status --porcelain)" ]]; then
     exit 2
 fi
 head="$(git rev-parse HEAD)"
+lap "tree"
 if [[ "$base" == origin/* ]]; then
     git fetch -q origin "${base#origin/}" 2>/dev/null \
         || echo "verify-once: could not fetch $base; it is judged as it is here" >&2
 fi
+lap "fetch"
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -175,8 +197,10 @@ if [[ -n "$reason" ]]; then
 fi
 plan_rc=0
 python3 -I "$ledger" "${plan_args[@]}" || plan_rc=$?
+lap "ledger plan"
 case "$plan_rc" in
 0)
+    keep_plan_time
     echo "verify-once: nothing to run; every lane the branch moved has a pass at its digest" \
         "or is quarantined (above)"
     exit 0
@@ -199,12 +223,17 @@ if [[ $plan_only -eq 1 && -s "$work/ids" ]]; then
     # The expected time is a report from this machine's timings: it never refuses a plan.
     python3 -I scripts/lib/unit_times.py plan --set ci --tier "$tier" --ids "$(cat "$work/ids")" \
         || echo "verify-once: the expected time could not be read (above)" >&2
+    lap "expected time"
     if [[ $preflight -eq 1 ]]; then
         bash scripts/preflight-shapes.sh --plan --lanes "$(cat "$work/ids")" \
             || echo "verify-once: the compile shapes could not be planned (above)" >&2
+        lap "shapes"
     fi
+    keep_plan_time
+    echo "verify-once: plan seconds: $spent" >&2
 fi
 if [[ $plan_only -eq 1 || $check_only -eq 1 ]]; then
+    [[ $plan_only -eq 1 ]] || keep_plan_time
     echo "verify-once: lanes are still to run (above); run \`bash scripts/verify-once.sh\`" >&2
     exit 1
 fi
@@ -244,7 +273,9 @@ if [[ $preflight -eq 1 ]]; then
         exit 2
         ;;
     esac
+    lap "shapes"
 fi
+keep_plan_time
 started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 started_s=$SECONDS
 echo "verify-once: running ${ids//,/ } in one \`bx --checks ci\` call"

@@ -28,8 +28,7 @@ use crate::kept;
 /// lock kind may name (`crate::sync::LockKind::Word`).
 pub struct RuntimeGates {
     cells: RowGate<core::cell::Cell<u64>>,
-    #[cfg(target_has_atomic = "64")]
-    atomics: RowGate<core::sync::atomic::AtomicU64>,
+    atomics: RowGate<wz_session_core::runtime_cell::AtomicWord>,
 }
 
 impl RuntimeGates {
@@ -37,7 +36,6 @@ impl RuntimeGates {
     fn new() -> Self {
         Self {
             cells: RowGate::empty(),
-            #[cfg(target_has_atomic = "64")]
             atomics: RowGate::empty(),
         }
     }
@@ -84,8 +82,7 @@ impl GateWord for core::cell::Cell<u64> {
     }
 }
 
-#[cfg(target_has_atomic = "64")]
-impl GateWord for core::sync::atomic::AtomicU64 {
+impl GateWord for wz_session_core::runtime_cell::AtomicWord {
     fn gate(gates: &RuntimeGates) -> &RowGate<Self> {
         &gates.atomics
     }
