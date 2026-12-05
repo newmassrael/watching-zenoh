@@ -11,10 +11,11 @@
 
 use crate::version_info::zext_capability_t;
 
-/// Each capability's id, as `zext/version.h` declares it, its name in the catalog
+/// Each capability's id, as `zext/revision.h` declares it, its name in the catalog
 /// (`deploy/wz-config.toml`), which is this crate's feature of it, and whether this build has
 /// it. An id is never reused or renumbered; a new capability takes the next number, and a retired
-/// one (`RETIRED` in the tests) leaves its gap.
+/// one (`RETIRED`) leaves its gap. The rows are generated (`capabilities_generated.rs`, from the
+/// register `docs/abi/capi-pico/register.toml`).
 macro_rules! capabilities {
     ($($id:literal $name:tt)*) => {
         const CAPABILITIES: &[(zext_capability_t, &str, bool)] =
@@ -22,115 +23,16 @@ macro_rules! capabilities {
     };
 }
 
-capabilities! {
-    1 "link-udp"
-    2 "scout"
-    3 "peer"
-    4 "multicast-transport"
-    5 "multicast-declarations"
-    6 "raweth-transport"
-    7 "query"
-    8 "queryable"
-    9 "liveliness"
-    10 "liveliness-get"
-    11 "advanced"
-    12 "advanced-source-retention"
-    13 "advanced-node-clock"
-    14 "advanced-time-grammar"
-    15 "advanced-miss-self-retract"
-    16 "scout-group-socket"
-    17 "scout-rx-verdicts"
-    18 "clock-source"
-    19 "event-ring"
-    20 "supervision"
-    21 "resource-snapshot"
-    22 "session-memory"
-    23 "declarations-synced-event"
-    24 "remote-declaration-watch"
-    25 "gossip"
-    26 "unstable-api"
-    27 "connectivity"
-    28 "link-event-cause"
-    29 "link-facts"
-    30 "admin-space"
-    31 "local-subscriber"
-    32 "local-queryable"
-    33 "multi-thread"
-    34 "session-step"
-    35 "config-drive"
-    36 "redeclare"
-    37 "transmit-hold"
-    38 "open-declared"
-    39 "link-peer"
-    40 "get-to-peer"
-    41 "get-options"
-    42 "callbacks-refused"
-    43 "locality-check"
-    44 "encoding-parts"
-    45 "publication-options"
-    46 "publisher-settings"
-    47 "link-tls"
-    48 "tls-mbedtls"
-    49 "e2e-sender"
-    50 "e2e-receiver"
-    51 "e2e-sender-demux"
-    52 "instance-key"
-    53 "segment-sender"
-    54 "e2e-supervision"
-    55 "replay-cache"
-    56 "message-catalog"
-    57 "message-payload"
-    58 "proto-text"
-    59 "app-transport"
-    60 "time-base"
-    61 "object-pool"
-    62 "object-pool-region"
-    63 "placed-channels"
-    64 "shared-key-ids"
-    65 "link-settings"
-    66 "switch-doors"
-    67 "publish-retry"
-    68 "keyexpr-on-links"
-    69 "matching-links"
-    70 "link-set-reads"
-    71 "entity-link-table"
-    72 "token-state"
-    73 "key-set-closed"
-    74 "config-policy"
-    75 "conformance-digest"
-    76 "capability-query"
-    77 "config-document"
-    78 "device-requires"
-    80 "tx-expiry-run"
-    81 "tx-fragment-credit"
-    82 "tx-held-wait"
-    84 "dial-in-flight"
-    85 "dial-address-reader"
-    86 "config-limits"
-    87 "interest-future"
-    88 "interest-answer"
-    89 "multicast-locator-keys"
-    90 "query-replies-with-final"
-    91 "multicast-send-hold"
-    92 "udp-listen"
-    93 "link-admission"
-    94 "accept-cookie"
-    95 "face-send-places"
-    96 "handshake-regions"
-    97 "ext-body-rules"
-    98 "outbound-key-canon"
-    99 "scouting-ext-read-past"
-    100 "advanced-number-after-time"
-    101 "advanced-periodic-at-declare"
-    102 "multicast-beside-unicast"
-    103 "declaration-refusal-excludes"
-    104 "testing-doors"
-    105 "transfer-sender"
-    106 "transfer-receiver"
-    107 "concurrent-reads"
-    108 "lease-expiry-close"
-    109 "reassembly-router"
+/// The ids of capabilities whose behaviour every build came to have, by name: never given again,
+/// so a test holds the table and the header to them.
+macro_rules! retired_capabilities {
+    ($($id:literal $name:tt)*) => {
+        #[cfg(test)]
+        const RETIRED: &[(zext_capability_t, &str)] = &[$(($id, $name),)*];
+    };
 }
+
+include!("capabilities_generated.rs");
 
 /// Whether this library was built with the capability `cap`; an id it does not know, 0
 /// among them, answers false. In a build with `capability-query`.
@@ -144,11 +46,7 @@ pub extern "C" fn zext_capability_present(cap: zext_capability_t) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::version_info::{header_capabilities, VERSION_H};
-
-    /// The ids of capabilities whose behaviour every build came to have, by name, as the header's
-    /// list of retired ids states them.
-    const RETIRED: &[(zext_capability_t, &str)] = &[(79, "tx-probe"), (83, "tx-stream-owed")];
+    use crate::version_info::{header_capabilities, REVISION_H};
 
     /// A retired id is in neither the table nor the header's constants, answers false as an id the
     /// library does not know, and is listed retired by the header. Turned red by a capability
@@ -167,7 +65,7 @@ mod tests {
             );
             assert!(!zext_capability_present(id), "{name}: answers false");
             assert!(
-                VERSION_H.contains(&format!(" *   {id}  {name}, revision ")),
+                REVISION_H.contains(&format!(" *   {id}  {name}, revision ")),
                 "{name}: the header lists it retired"
             );
         }
