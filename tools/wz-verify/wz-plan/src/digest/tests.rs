@@ -1367,29 +1367,76 @@ fn digest_a_dependencys_test_code_moves_no_lane_that_builds_it_as_a_dependency()
 }
 
 /// The acceptance case of a change to test code alone, on this repository's own history: two
-/// commits that changed only `#[cfg(test)]` code in nine sources of five crates. Every unit the
-/// change selects must be opaque or read one of those sources; none moves through its spec or env.
+/// commits changed only `#[cfg(test)]` code in nine sources of five crates. Their change undone
+/// on this checkout's commit selects no opaque unit, and each unit it selects moves only through
+/// those sources; a unit of static gates does not move. It reads every lane of the tree twice,
+/// so it runs by name: `cargo test -p wz-plan digest_a_test_only_change -- --ignored`.
 #[test]
+#[ignore = "reads every lane of this repository twice"]
 fn digest_a_test_only_change_of_this_repository_moves_only_through_the_sources_it_changed() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-    let (base, head) = ("73421b56fe^", "f9506de29b");
-    let known = |rev: &str| {
-        Command::new("git")
-            .arg("-C")
-            .arg(&root)
-            .args([
-                "rev-parse",
-                "--verify",
-                "--quiet",
-                &format!("{rev}^{{commit}}"),
-            ])
-            .output()
-            .is_ok_and(|o| o.status.success())
+    let raw = |args: &[&str], index: Option<&Path>, input: Option<&[u8]>| -> Option<Vec<u8>> {
+        let mut cmd = Command::new("git");
+        cmd.arg("-C").arg(&root).args(args);
+        if let Some(index) = index {
+            cmd.env("GIT_INDEX_FILE", index)
+                .env("GIT_AUTHOR_NAME", "wz-plan")
+                .env("GIT_AUTHOR_EMAIL", "wz-plan@invalid")
+                .env("GIT_COMMITTER_NAME", "wz-plan")
+                .env("GIT_COMMITTER_EMAIL", "wz-plan@invalid");
+        }
+        cmd.stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let mut child = cmd.spawn().ok()?;
+        if let Some(input) = input {
+            use std::io::Write;
+            child.stdin.take()?.write_all(input).ok()?;
+        }
+        drop(child.stdin.take());
+        let out = child.wait_with_output().ok()?;
+        out.status.success().then_some(out.stdout)
     };
-    if !known(base) || !known(head) {
-        eprintln!("this checkout does not hold {base} and {head}: the case is not read here");
+    let git = |args: &[&str], index: Option<&Path>, input: Option<&[u8]>| {
+        raw(args, index, input).map(|o| String::from_utf8_lossy(&o).trim().to_string())
+    };
+    let (done, undone) = ("f9506de29b", "73421b56fe^");
+    let Some(base) = git(
+        &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+        None,
+        None,
+    ) else {
+        eprintln!("this checkout has no commit: the case is not read here");
         return;
-    }
+    };
+    let Some(patch) = raw(
+        &[
+            "diff",
+            "--binary",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            done,
+            undone,
+        ],
+        None,
+        None,
+    ) else {
+        eprintln!("this checkout does not hold {done} and {undone}: the case is not read here");
+        return;
+    };
+    let index = std::env::temp_dir().join(format!("wz-plan-accept-{}.index", std::process::id()));
+    let head = git(&["read-tree", &base], Some(&index), None)
+        .and_then(|_| git(&["apply", "--cached", "-"], Some(&index), Some(&patch)))
+        .and_then(|_| git(&["write-tree"], Some(&index), None))
+        .and_then(|tree| {
+            git(
+                &["commit-tree", &tree, "-p", &base, "-m", "accept"],
+                Some(&index),
+                None,
+            )
+        });
+    let _ = std::fs::remove_file(&index);
+    let head = head.expect("the change undone on this checkout's commit");
     let machine: Machine = [
         ("rustc", "rustc 1.0.0 (fixture)"),
         ("cargo", "cargo 1.0.0"),
@@ -1415,33 +1462,32 @@ fn digest_a_test_only_change_of_this_repository_moves_only_through_the_sources_i
     ];
     let mut dg = Digester::new(&root);
     let units = dg
-        .lanes(head, &Tables::default(), None, true)
-        .expect("the units of the head");
+        .lanes(&head, &Tables::default(), None, true)
+        .expect("the units of the changed tree");
     let selected = dg
-        .select(base, head, Some(reader), &Tables::default())
+        .select(&base, &head, Some(reader), &Tables::default())
         .expect("a selection");
     let mut wrong = vec![];
     for id in &selected {
         let why = dg
-            .explain(base, head, id, Some(reader))
+            .explain(&base, &head, id, Some(reader))
             .expect("an explanation");
-        let opaque = why.contains("opaque");
-        let through = why
-            .lines()
-            .any(|l| l.contains("files changed") && changed.iter().any(|p| l.contains(p)));
-        let elsewhere = why.lines().any(|l| {
-            l.contains("spec differs")
-                || l.contains("env differs")
-                || l.contains("added (")
-                || l.contains("removed (")
-                || l.contains("gitlinks")
-                || l.contains("lock")
+        let moved: Vec<&str> = why.lines().skip(1).collect();
+        let through = moved.iter().all(|l| {
+            l.starts_with("  files changed (") && {
+                let named = l.split_once("): ").map_or("", |(_, rest)| rest);
+                named.split(", ").all(|p| changed.contains(&p))
+            }
         });
-        if !opaque && (!through || elsewhere) {
+        if moved.is_empty() || !through {
             wrong.push(why);
         }
     }
     eprintln!("{} of {} unit(s) selected", selected.len(), units.len());
+    assert!(
+        !selected.iter().any(|id| id == "C0:python_floor_lint"),
+        "a unit of static gates moved: {selected:?}"
+    );
     assert!(
         wrong.is_empty(),
         "{} of {} selected unit(s) move for another reason than the changed sources; the first:\n{}",
