@@ -3594,6 +3594,7 @@ dependencies = [
  "wz-auth",
  "wz-capi-port",
  "wz-codecs",
+ "wz-open-plan",
  "wz-platform",
  "wz-routing-graph",
  "wz-runtime-core",
@@ -3728,6 +3729,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-open-plan"
+version = "0.1.0"
+dependencies = [
+ "num-bigint-dig",
+ "num-integer",
+ "num-traits",
+ "pkcs1",
+ "pkcs8",
+ "wz-access-control",
+ "wz-capi-port",
+ "wz-codecs",
+ "wz-node-time",
+ "wz-platform",
+ "wz-router-core",
+ "wz-routing-graph",
+ "wz-session-core",
+ "wz-tls-pem",
+ "zeroize",
+]
+
+[[package]]
 name = "wz-platform"
 version = "0.1.0"
 dependencies = [
@@ -3741,8 +3763,10 @@ version = "0.1.0"
 dependencies = [
  "foldhash 0.1.5",
  "hashbrown 0.15.5",
+ "log",
  "siphasher",
  "wz-admin",
+ "wz-codecs",
  "wz-routing-graph",
  "wz-session-core",
 ]
@@ -3798,6 +3822,7 @@ dependencies = [
  "wz-host-net",
  "wz-link-cause",
  "wz-node-time",
+ "wz-open-plan",
  "wz-router-core",
  "wz-routing-graph",
  "wz-runtime-core",

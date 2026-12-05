@@ -1717,12 +1717,14 @@ dependencies = [
  "wz-host-sync",
  "wz-node-time",
  "wz-platform",
+ "wz-router-core",
  "wz-runtime-coop",
  "wz-runtime-core",
  "wz-runtime-posix",
  "wz-session-core",
  "wz-session-mcu",
  "wz-tls-mbedtls",
+ "wz-tls-rustls",
 ]
 
 [[package]]
@@ -1733,6 +1735,7 @@ dependencies = [
  "tokio",
  "wz-capi-port",
  "wz-codecs",
+ "wz-open-plan",
  "wz-platform",
  "wz-routing-graph",
  "wz-runtime-core",
@@ -1760,6 +1763,7 @@ dependencies = [
  "wz-msvc-runtime",
  "wz-node-time",
  "wz-platform",
+ "wz-router-core",
  "wz-runtime-posix",
  "wz-runtime-zephyr",
  "wz-session-core",
@@ -1862,6 +1866,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-open-plan"
+version = "0.1.0"
+dependencies = [
+ "wz-codecs",
+ "wz-node-time",
+ "wz-router-core",
+ "wz-routing-graph",
+ "wz-session-core",
+]
+
+[[package]]
 name = "wz-packet-socket"
 version = "0.1.0"
 dependencies = [
@@ -1881,6 +1896,9 @@ dependencies = [
 name = "wz-router-core"
 version = "0.1.0"
 dependencies = [
+ "log",
+ "wz-codecs",
+ "wz-routing-graph",
  "wz-session-core",
 ]
 
@@ -1955,6 +1973,7 @@ dependencies = [
  "wz-host-net",
  "wz-link-cause",
  "wz-node-time",
+ "wz-open-plan",
  "wz-packet-socket",
  "wz-router-core",
  "wz-routing-graph",
@@ -2036,6 +2055,17 @@ name = "wz-tls-pem"
 version = "0.1.0"
 dependencies = [
  "base64",
+]
+
+[[package]]
+name = "wz-tls-rustls"
+version = "0.1.0"
+dependencies = [
+ "rustls",
+ "webpki-roots",
+ "wz-host-sync",
+ "wz-runtime-coop",
+ "wz-session-core",
 ]
 
 [[package]]
