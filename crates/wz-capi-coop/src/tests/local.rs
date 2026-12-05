@@ -779,7 +779,7 @@ fn an_undeclare_returns_after_its_call_on_another_thread_and_the_drop() {
 }
 
 /// A column's let-go deferred behind a delivery in flight on another thread is joined by the
-/// engine's join of its let-goes (`SessionEngine::join_let_gos`), made on a third thread as a
+/// engine's join of its let-goes (`wz_capi_port::SessionApi::join_let_gos`), made on a third thread as a
 /// teardown makes it after its retractions: it returns once the delivery returned and the let-go
 /// ran where it did. The CONTROL is the undeclaration of the column's row, which returns with the
 /// let-go deferred. Turned red by a join that counts no deferred let-go (`Deliveries::defer`

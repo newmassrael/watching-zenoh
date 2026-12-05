@@ -50,7 +50,7 @@ use crate::{
 use wz_session_core::decl_watch::{DeclPlane, DeclWatchKey};
 use wz_session_core::held_key::SessionKeys;
 
-/// Why [`SessionEngine::redeclare`] told no peer anything.
+/// Why [`SessionApi::redeclare`] told no peer anything.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RedeclareRefusal {
     /// The engine keeps no record of what the session declared, so it has nothing to send again.
@@ -58,12 +58,12 @@ pub enum RedeclareRefusal {
     /// The session is closed.
     Closed,
     /// The entity was undeclared, or the row names no entity of the session
-    /// ([`SessionEngine::redeclare_entity`]).
+    /// ([`SessionApi::redeclare_entity`]).
     Undeclared,
 }
 
 /// What an undeclaration found of the entity it was asked to retract
-/// ([`SessionEngine::undeclare_entity`]), which an ABI answers its caller with.
+/// ([`SessionApi::undeclare_entity`]), which an ABI answers its caller with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Retraction {
     /// The entity stood, and this undeclaration ended it.
@@ -154,7 +154,7 @@ pub trait Tickers: Send + Sync {
 
     /// End the periodic job `id`: none of its runs starts after this returns. A run in flight on
     /// another thread is not interrupted and is waited for: this returns once that run has ended and
-    /// the job has been let go of, its drop run, as [`SessionEngine::undeclare_entity`] returns once
+    /// the job has been let go of, its drop run, as [`SessionApi::undeclare_entity`] returns once
     /// its callback has been. Made from inside that run, or where this thread delivers for this
     /// engine ([`crate::EngineDeliveries::delivers_here`]), whose call the run may be waiting for,
     /// it returns at once and the run's end lets the job go. The engine keeps this, so every ABI
@@ -306,7 +306,7 @@ pub trait SessionApi: Send + Sync + 'static {
     /// listener and asks the peers nothing more, as zenoh-pico's listener is a callback of its
     /// entity's filter; the holder stops its listeners before the filter.
     /// [`Refusal::Closed`] when `filter` names no filter, as for anything of a closed session.
-    /// Answers the listener's row, which [`SessionEngine::undeclare_entity`] retracts as it retracts an
+    /// Answers the listener's row, which [`SessionApi::undeclare_entity`] retracts as it retracts an
     /// entity's, so an ABI's handle of it is an entity's.
     fn declare_filter_matching_listener(
         &self,
@@ -324,7 +324,7 @@ pub trait SessionApi: Send + Sync + 'static {
     /// The filter's Interest takes the session's next entity id whether it is sent or not, as
     /// zenoh-pico's does (`vendor/zenoh-pico/src/net/primitives.c` @
     /// `intr._id = _z_get_entity_id(zn);`), so it is refused once the session has handed out every
-    /// id ([`SessionEngine::next_entity_id`]): a filter that could not ask would hold every write back. A
+    /// id ([`SessionApi::next_entity_id`]): a filter that could not ask would hold every write back. A
     /// refused filter answers why, with nothing held, asked or numbered. `ask` is lent: an engine
     /// copies the rest of the key it names only where it keeps one of its own.
     ///
@@ -475,9 +475,148 @@ pub trait SessionApi: Send + Sync + 'static {
     /// The set of links every write of the entity holding write filter `filter` is limited to
     /// ([`Self::limit_write_filter_links`]), read off the filter's record:
     /// [`LinkRestriction::Any`] for an entity limited to none. `None` as
-    /// [`SessionEngine::entity_link_set`] answers none, and for a filter the session does not hold.
+    /// [`SessionApi::entity_link_set`] answers none, and for a filter the session does not hold.
     fn write_filter_link_set(&self, filter: FilterId) -> Option<LinkRestriction> {
         let _ = filter;
+        None
+    }
+
+    /// Whether the session has been closed. Every operation after that answers as a closed
+    /// session does: nothing is sent and nothing is declared.
+    fn is_closed(&self) -> bool;
+
+    /// A fresh entity id, for the source info and the global id of what the C program declares,
+    /// from the one space every declaration of the session is numbered from; `None` once the
+    /// session has handed out every `u32` id, rather than an id a live entity may still hold
+    /// (`wz_session_core::wire_id::next_u32_id`).
+    fn next_entity_id(&self) -> Option<EntityId>;
+
+    /// Tell the peer of every link that is up everything the session holds again (its
+    /// subscriptions, queryables, tokens and interests), as a link that has just come up is told,
+    /// at the pace the session's snapshot states. The count of links told. An engine that keeps
+    /// no record of what it declared answers [`RedeclareRefusal::Unsupported`], the provided
+    /// answer.
+    fn redeclare(&self) -> Result<usize, RedeclareRefusal> {
+        Err(RedeclareRefusal::Unsupported)
+    }
+
+    /// Tell the peer of every link that is up, and that the entity's links admit, the
+    /// declaration of the one entity `row` names again, under its id, as [`Self::redeclare`]
+    /// tells every entity: the count of links told. A link whose own telling of the session's
+    /// declarations has not reached the entity is told it by that telling, and not counted.
+    /// [`RedeclareRefusal::Undeclared`] for an entity that no longer stands; an engine that keeps
+    /// no record of what it declared answers [`RedeclareRefusal::Unsupported`], the provided
+    /// answer.
+    fn redeclare_entity(&self, _row: EntityRow) -> Result<usize, RedeclareRefusal> {
+        Err(RedeclareRefusal::Unsupported)
+    }
+
+    /// Retract the entity `row` names, of whichever kind, which the engine reads off its own
+    /// record of the row. Returns once the callback the declaration was given has been let go of,
+    /// its drop run, as zenoh-pico's undeclare waits for the callbacks in flight
+    /// (`_z_sync_group_wait`), unless this thread delivers for this engine now
+    /// ([`crate::EngineDeliveries::delivers_here`]: inside any callback of this session), which
+    /// returns at once and leaves the callback to the call that ends last. From inside a callback of
+    /// another session it waits. The engine keeps this, so every ABI over it means the same. A
+    /// token's retraction tells the peers' liveliness subscribers it is gone. A matching listener
+    /// on a filter is retracted here too, by the row its declaration answered
+    /// ([`SessionApi::declare_filter_matching_listener`]), and so is a declaration watch
+    /// ([`SessionEngine::declare_decl_watch`]), whose sink is let go of as a callback is. Retracting one
+    /// already retracted, or one never declared, does nothing. What it found of the entity is
+    /// answered: [`Retraction::Closed`] for one a close ended, which an undeclaration made outside
+    /// any callback returns from as it does from one it ended, after the entity's last call and
+    /// its callback's drop.
+    fn undeclare_entity(&self, row: EntityRow) -> Retraction;
+
+    /// Let go of what `node` names once no delivery of this engine in flight can still reach it:
+    /// the session's own list of deferred let-goes, for what a retraction made inside a callback
+    /// of the session cannot let go of before that callback has returned. Run at once where no
+    /// delivery of the engine is in flight, and otherwise where the last one in flight returns,
+    /// with no lock of the engine held. `false`, running nothing, from an engine that keeps no
+    /// such list, the provided answer: one whose callbacks run on threads of a runtime and are
+    /// each held by a count that the last call to end lets go of (`wz-capi-core`'s registry and its
+    /// router node), where what a callback reaches is held by that count and its caller lets go by
+    /// it. The cooperative engine, whose session owns the memory its callbacks reach, keeps the list.
+    ///
+    /// # Safety
+    /// `node` stands, unmoved, until its function has run, and is deferred once; its function
+    /// may then be called on any thread.
+    unsafe fn defer_let_go(&self, node: core::ptr::NonNull<crate::DeferredLetGo>) -> bool {
+        let _ = node;
+        false
+    }
+
+    /// Return once every let-go this engine owes has run: what it deferred
+    /// ([`Self::defer_let_go`]), and a row it took out of its tables whose call or drop is still
+    /// to come on another thread (a get its deadline retired while its last call runs). What an
+    /// undeclaration made through the engine calls last, after its retractions, so it returns
+    /// after the program's drops they lead to, as zenoh-pico's undeclare returns after its
+    /// closure's dropper (`_z_sync_group_wait`). At once from inside a delivery of this engine
+    /// ([`crate::EngineDeliveries::delivers_here`]), where the delivery runs them as it returns,
+    /// as [`Self::undeclare_entity`] returns there. It may wait for the let-goes of other
+    /// entities as well, never longer than the calls on other threads they wait on. The provided
+    /// answer returns at once, for an engine that owes none: each let-go runs where its last
+    /// holder lets it go, and each holder is joined by the undeclaration that lets it go.
+    fn join_let_gos(&self) {}
+
+    /// [`Self::undeclare_entity`], returning at once: a call of the entity's callback in flight
+    /// on another thread runs to its end, and the callback is let go of as that call ends, as
+    /// zenoh's undeclare returns unless it is asked to wait for the callbacks
+    /// (`zenoh/src/api/subscriber.rs` @ `wait_callbacks: false,`); an ABI that is asked to
+    /// waits on its own. The provided answer is [`Self::undeclare_entity`]'s, which is this one
+    /// for an engine whose callbacks run on no thread but the one that retracts them.
+    fn undeclare_entity_detached(&self, row: EntityRow) {
+        let _ = self.undeclare_entity(row);
+    }
+
+    /// The key of the entity `row` names as its declaration lent it ([`Declared::key`]): its text
+    /// where the engine's record of the entity keeps it, with the declaration the record holds
+    /// that the key begins with, read where the record holds both, valid while the entity stands.
+    /// [`KeyView::ABSENT`](crate::KeyView::ABSENT) for an entity retracted and one of a closed
+    /// session; an engine whose records of a token keep no key answers it for a token, whose key
+    /// no door lends.
+    fn entity_key(&self, row: EntityRow) -> crate::KeyView;
+
+    /// The words the ABI keeps beside the entity `row` names (a key loan and what it names its
+    /// session by, [`KeyLoan`](wz_session_core::session_tables::KeyLoan)), where they lie in the
+    /// engine's record of the entity: zero until the ABI writes them, and at one address while the
+    /// entity stands, as a record holds them in place. `None` for an entity retracted and one of a
+    /// closed session; an engine whose records of a token keep no key may answer none for a token,
+    /// whose key no door lends.
+    fn entity_key_loan(
+        &self,
+        row: EntityRow,
+    ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>>;
+
+    /// The id the wire names the entity `row` names by, read off the engine's record of it: what
+    /// zenoh-pico's `z_subscriber_id` and `z_queryable_id` answer, and an advanced subscriber's
+    /// identity. `None` for an entity retracted, and for one of a closed session, which zenoh-pico
+    /// answers as the null id. The provided answer is an engine's that names its entities by
+    /// their ids ([`EntityRow::by_id`]).
+    fn entity_id_of(&self, row: EntityRow) -> Option<EntityId> {
+        if self.is_closed() {
+            return None;
+        }
+        row.as_id()
+    }
+
+    /// The set of links the entity `row` names was declared on
+    /// ([`SessionApi::declare_entity_on_link_set`]), read off the engine's record of it:
+    /// [`LinkRestriction::Any`] for one declared on none. `None` from an engine that keeps no set
+    /// in this build, which is the provided answer, for an entity retracted and for one of a closed
+    /// session.
+    fn entity_link_set(&self, row: EntityRow) -> Option<LinkRestriction> {
+        let _ = row;
+        None
+    }
+
+    /// Where the liveliness token `row` names stands with the peers of the links it may use
+    /// ([`TokenState`]): which of the links that are up told their peer of it, whether one still
+    /// owes it, and whether a refused send holds it back there. `None` from an engine with no such
+    /// record in this build, which is the provided answer, for a token retracted and for one of a
+    /// closed session.
+    fn token_state(&self, row: EntityRow) -> Option<TokenState> {
+        let _ = row;
         None
     }
 }
@@ -495,10 +634,6 @@ pub trait SessionApi: Send + Sync + 'static {
 pub trait SessionEngine:
     SessionApi + KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync + 'static
 {
-    /// Whether the session has been closed. Every operation after that answers as a closed
-    /// session does: nothing is sent and nothing is declared.
-    fn is_closed(&self) -> bool;
-
     /// The session's own zid, as its handshake carries it.
     fn session_zid(&self) -> SessionZid;
 
@@ -513,12 +648,6 @@ pub trait SessionEngine:
     /// that measures how long ago it last heard of something (a source's retention, say) reads it
     /// here and compares two readings of this one engine, never with another clock.
     fn now_ms(&self) -> u64;
-
-    /// A fresh entity id, for the source info and the global id of what the C program declares,
-    /// from the one space every declaration of the session is numbered from; `None` once the
-    /// session has handed out every `u32` id, rather than an id a live entity may still hold
-    /// (`wz_session_core::wire_id::next_u32_id`).
-    fn next_entity_id(&self) -> Option<EntityId>;
 
     /// The established peer with the least key at or past `from`, and its key: its zid and the
     /// role it announced, the role in its 2-bit wire form (0 router, 1 peer, 2 client), so the
@@ -648,7 +777,7 @@ pub trait SessionEngine:
     /// Tell `sink` what the peers of the session declare and retract of the kind `plane` names, on
     /// a key that intersects `key` (every key with none), on every link the session holds and
     /// every link that comes up later, until the row answered is retracted
-    /// ([`Self::undeclare_entity`], [`EntityRow::of_decl_watch`], [`crate::decl_watch`]).
+    /// ([`SessionApi::undeclare_entity`], [`EntityRow::of_decl_watch`], [`crate::decl_watch`]).
     /// Refused, with `sink` let go of and nothing installed: [`Refusal::NotBuilt`] by an engine
     /// that does not watch, which is the provided answer (a watch that was taken and never told
     /// anything would read as peers that declare nothing), or by one built without the plane of
@@ -705,26 +834,6 @@ pub trait SessionEngine:
     /// since every count is cumulative.
     fn message_reading(&self) -> Option<wz_session_core::resource_snapshot::BuildMessageReading> {
         None
-    }
-
-    /// Tell the peer of every link that is up everything the session holds again (its
-    /// subscriptions, queryables, tokens and interests), as a link that has just come up is told,
-    /// at the pace the session's snapshot states. The count of links told. An engine that keeps
-    /// no record of what it declared answers [`RedeclareRefusal::Unsupported`], the provided
-    /// answer.
-    fn redeclare(&self) -> Result<usize, RedeclareRefusal> {
-        Err(RedeclareRefusal::Unsupported)
-    }
-
-    /// Tell the peer of every link that is up, and that the entity's links admit, the
-    /// declaration of the one entity `row` names again, under its id, as [`Self::redeclare`]
-    /// tells every entity: the count of links told. A link whose own telling of the session's
-    /// declarations has not reached the entity is told it by that telling, and not counted.
-    /// [`RedeclareRefusal::Undeclared`] for an entity that no longer stands; an engine that keeps
-    /// no record of what it declared answers [`RedeclareRefusal::Unsupported`], the provided
-    /// answer.
-    fn redeclare_entity(&self, _row: EntityRow) -> Result<usize, RedeclareRefusal> {
-        Err(RedeclareRefusal::Unsupported)
     }
 
     /// Whether any connected peer is a ROUTER — zenoh-pico's `_z_session_has_router_peer`, the
@@ -807,7 +916,7 @@ pub trait SessionEngine:
 
     /// Declare the entity that writes through a write filter `request` names (a publisher, a
     /// querier), in zenoh-pico's order: the declaration of its whole key, as
-    /// [`Self::declare_entity`] makes it, then its own id ([`Self::next_entity_id`]), then its
+    /// [`Self::declare_entity`] makes it, then its own id ([`SessionApi::next_entity_id`]), then its
     /// write filter ([`SessionApi::declare_write_filter`]), named by that declaration, asking the peers
     /// as the request's [`InterestRule`](crate::InterestRule) says on this session now, and whose
     /// record takes over the hold the key's declaration took.
@@ -836,110 +945,21 @@ pub trait SessionEngine:
     /// (`wz_session_core::key_gate::CLOSED_BUILT`), where an open gate admits every key.
     fn admit_declared(&self, keyexpr: &str, kind: EntityKind) -> Result<(), Refusal>;
 
-    /// Retract the entity `row` names, of whichever kind, which the engine reads off its own
-    /// record of the row. Returns once the callback the declaration was given has been let go of,
-    /// its drop run, as zenoh-pico's undeclare waits for the callbacks in flight
-    /// (`_z_sync_group_wait`), unless this thread delivers for this engine now
-    /// ([`crate::EngineDeliveries::delivers_here`]: inside any callback of this session), which
-    /// returns at once and leaves the callback to the call that ends last. From inside a callback of
-    /// another session it waits. The engine keeps this, so every ABI over it means the same. A
-    /// token's retraction tells the peers' liveliness subscribers it is gone. A matching listener
-    /// on a filter is retracted here too, by the row its declaration answered
-    /// ([`SessionApi::declare_filter_matching_listener`]), and so is a declaration watch
-    /// ([`Self::declare_decl_watch`]), whose sink is let go of as a callback is. Retracting one
-    /// already retracted, or one never declared, does nothing. What it found of the entity is
-    /// answered: [`Retraction::Closed`] for one a close ended, which an undeclaration made outside
-    /// any callback returns from as it does from one it ended, after the entity's last call and
-    /// its callback's drop.
-    fn undeclare_entity(&self, row: EntityRow) -> Retraction;
-
-    /// Let go of what `node` names once no delivery of this engine in flight can still reach it:
-    /// the session's own list of deferred let-goes, for what a retraction made inside a callback
-    /// of the session cannot let go of before that callback has returned. Run at once where no
-    /// delivery of the engine is in flight, and otherwise where the last one in flight returns,
-    /// with no lock of the engine held. `false`, running nothing, from an engine that keeps no
-    /// such list, the provided answer: one whose callbacks run on threads of a runtime and are
-    /// each held by a count that the last call to end lets go of (`wz-capi-core`'s registry and its
-    /// router node), where what a callback reaches is held by that count and its caller lets go by
-    /// it. The cooperative engine, whose session owns the memory its callbacks reach, keeps the list.
-    ///
-    /// # Safety
-    /// `node` stands, unmoved, until its function has run, and is deferred once; its function
-    /// may then be called on any thread.
-    unsafe fn defer_let_go(&self, node: core::ptr::NonNull<crate::DeferredLetGo>) -> bool {
-        let _ = node;
-        false
-    }
-
-    /// Return once every let-go this engine owes has run: what it deferred
-    /// ([`Self::defer_let_go`]), and a row it took out of its tables whose call or drop is still
-    /// to come on another thread (a get its deadline retired while its last call runs). What an
-    /// undeclaration made through the engine calls last, after its retractions, so it returns
-    /// after the program's drops they lead to, as zenoh-pico's undeclare returns after its
-    /// closure's dropper (`_z_sync_group_wait`). At once from inside a delivery of this engine
-    /// ([`crate::EngineDeliveries::delivers_here`]), where the delivery runs them as it returns,
-    /// as [`Self::undeclare_entity`] returns there. It may wait for the let-goes of other
-    /// entities as well, never longer than the calls on other threads they wait on. The provided
-    /// answer returns at once, for an engine that owes none: each let-go runs where its last
-    /// holder lets it go, and each holder is joined by the undeclaration that lets it go.
-    fn join_let_gos(&self) {}
-
-    /// [`Self::undeclare_entity`], returning at once: a call of the entity's callback in flight
-    /// on another thread runs to its end, and the callback is let go of as that call ends, as
-    /// zenoh's undeclare returns unless it is asked to wait for the callbacks
-    /// (`zenoh/src/api/subscriber.rs` @ `wait_callbacks: false,`); an ABI that is asked to
-    /// waits on its own. The provided answer is [`Self::undeclare_entity`]'s, which is this one
-    /// for an engine whose callbacks run on no thread but the one that retracts them.
-    fn undeclare_entity_detached(&self, row: EntityRow) {
-        let _ = self.undeclare_entity(row);
-    }
-
-    /// The key of the entity `row` names as its declaration lent it ([`Declared::key`]): its text
-    /// where the engine's record of the entity keeps it, with the declaration the record holds
-    /// that the key begins with, read where the record holds both, valid while the entity stands.
-    /// [`KeyView::ABSENT`](crate::KeyView::ABSENT) for an entity retracted and one of a closed
-    /// session; an engine whose records of a token keep no key answers it for a token, whose key
-    /// no door lends.
-    fn entity_key(&self, row: EntityRow) -> crate::KeyView;
-
     /// The key of the entity whose record keeps the ABI's words at `words`
-    /// ([`Self::entity_key_loan`], [`SessionApi::filter_key_loan`]), as its declaration lent it
-    /// ([`Self::entity_key`]): the record found again from the words' address, so a loan handed
+    /// ([`SessionApi::entity_key_loan`], [`SessionApi::filter_key_loan`]), as its declaration lent it
+    /// ([`SessionApi::entity_key`]): the record found again from the words' address, so a loan handed
     /// out apart from the entity's handle reads its key and its declaration where the record holds
     /// them and names no record itself. [`KeyView::ABSENT`](crate::KeyView::ABSENT) for words of
     /// no standing record.
     ///
     /// # Safety
-    /// `words` are what [`Self::entity_key_loan`] or [`SessionApi::filter_key_loan`] answered of an
+    /// `words` are what [`SessionApi::entity_key_loan`] or [`SessionApi::filter_key_loan`] answered of an
     /// entity of this engine that still stands: an engine that keeps its records apart from a table
     /// of rows reads whose record they lie beside ([`IdentifiedLoan::owner_of`]).
     unsafe fn key_of_loan(
         &self,
         words: core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>,
     ) -> crate::KeyView;
-
-    /// The words the ABI keeps beside the entity `row` names (a key loan and what it names its
-    /// session by, [`KeyLoan`](wz_session_core::session_tables::KeyLoan)), where they lie in the
-    /// engine's record of the entity: zero until the ABI writes them, and at one address while the
-    /// entity stands, as a record holds them in place. `None` for an entity retracted and one of a
-    /// closed session; an engine whose records of a token keep no key may answer none for a token,
-    /// whose key no door lends.
-    fn entity_key_loan(
-        &self,
-        row: EntityRow,
-    ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>>;
-
-    /// The id the wire names the entity `row` names by, read off the engine's record of it: what
-    /// zenoh-pico's `z_subscriber_id` and `z_queryable_id` answer, and an advanced subscriber's
-    /// identity. `None` for an entity retracted, and for one of a closed session, which zenoh-pico
-    /// answers as the null id. The provided answer is an engine's that names its entities by
-    /// their ids ([`EntityRow::by_id`]).
-    fn entity_id_of(&self, row: EntityRow) -> Option<EntityId> {
-        if self.is_closed() {
-            return None;
-        }
-        row.as_id()
-    }
 
     /// Hold a declaration of `keyexpr`, declaring it if no one holds it yet: the hold, which
     /// names its mapping id and its row. Refused when the session has no id left to give
@@ -1183,7 +1203,7 @@ pub trait SessionEngine:
     /// each job the column owns, by owner, as [`ReplyCallback::owner`] and [`crate::Tick::owner`]
     /// name it), each hold let go of where the engine lets that reach go, and the last runs the
     /// let-go once, with no lock of the engine held: at once, or once no delivery of the engine in
-    /// flight can reach the place where the engine keeps that list ([`Self::defer_let_go`]). A
+    /// flight can reach the place where the engine keeps that list ([`SessionApi::defer_let_go`]). A
     /// refusal takes no hold: the place stays its caller's. The provided answer holds none: an
     /// engine without columns refuses it with [`Refusal::NotBuilt`].
     ///
@@ -1234,26 +1254,6 @@ pub trait SessionEngine:
     // no set. An engine that honours a set overrides them. The policy itself is the entry point's
     // to apply, by the session's snapshot (`LinkRestriction::admit_by`), before a set reaches an
     // engine.
-
-    /// The set of links the entity `row` names was declared on
-    /// ([`SessionApi::declare_entity_on_link_set`]), read off the engine's record of it:
-    /// [`LinkRestriction::Any`] for one declared on none. `None` from an engine that keeps no set
-    /// in this build, which is the provided answer, for an entity retracted and for one of a closed
-    /// session.
-    fn entity_link_set(&self, row: EntityRow) -> Option<LinkRestriction> {
-        let _ = row;
-        None
-    }
-
-    /// Where the liveliness token `row` names stands with the peers of the links it may use
-    /// ([`TokenState`]): which of the links that are up told their peer of it, whether one still
-    /// owes it, and whether a refused send holds it back there. `None` from an engine with no such
-    /// record in this build, which is the provided answer, for a token retracted and for one of a
-    /// closed session.
-    fn token_state(&self, row: EntityRow) -> Option<TokenState> {
-        let _ = row;
-        None
-    }
 
     /// [`Self::acquire_keyexpr`] told to the links of `links` alone: a declaration of its own,
     /// apart from one of the same key on other links or on none, whose id only the peers behind
@@ -1320,7 +1320,7 @@ impl FilterLinks {
     }
 }
 
-/// Where a liveliness token stands with the peers of its links ([`SessionEngine::token_state`]):
+/// Where a liveliness token stands with the peers of its links ([`SessionApi::token_state`]):
 /// a bit for each link that is up and whose peer was told the token, by its slot, a flag for such a
 /// link no slot names, and what a link that is up and that the token may use still owes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1456,7 +1456,7 @@ pub trait EngineHolder: Clone + Send + Sync + 'static + Deref<Target: SessionEng
     /// reply asks before anything else. A holder whose handle tells it without reaching the
     /// engine answers so; the provided answer reaches it for the length of the question.
     fn handle_closed(handle: &Self::Handle) -> bool {
-        Self::upgrade(handle).is_none_or(|engine| SessionEngine::is_closed(&*engine))
+        Self::upgrade(handle).is_none_or(|engine| SessionApi::is_closed(&*engine))
     }
 
     /// Whether the two hold the same engine.
@@ -1489,7 +1489,7 @@ impl<E: SessionEngine + ?Sized> EngineHolder for Arc<E> {
         // the one read back here is let go of without its count being given back.
         let borrowed = core::mem::ManuallyDrop::new(unsafe { Arc::from_raw(engine.as_ptr()) });
         let held = Arc::clone(&borrowed);
-        (!SessionEngine::is_closed(&*held)).then_some(held)
+        (!SessionApi::is_closed(&*held)).then_some(held)
     }
 
     fn downgrade(this: &Self) -> Weak<E> {

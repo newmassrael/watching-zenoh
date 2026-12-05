@@ -328,7 +328,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// come after the Final it was meant to keep. Refused as
     /// [`super::SessionEngine::keep_query`] says.
     pub(super) fn keep_row(&self, row: QueryRow) -> Result<Option<QueryRow>, Refusal> {
-        if super::SessionEngine::is_closed(self) {
+        if super::SessionApi::is_closed(self) {
             return Err(Refusal::Closed);
         }
         let me = core::ptr::from_ref(self) as usize;
@@ -361,7 +361,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         key: &str,
         write: impl FnOnce(&mut dyn ReplyOut) -> R,
     ) -> Result<R, Option<ReplyError>> {
-        if super::SessionEngine::is_closed(self) {
+        if super::SessionApi::is_closed(self) {
             return Err(None);
         }
         let me = core::ptr::from_ref(self) as usize;

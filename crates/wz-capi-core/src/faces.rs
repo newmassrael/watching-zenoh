@@ -343,7 +343,7 @@ impl<S> Drop for Released<S> {
 
 /// What tells when a subscriber's callback has been let go of, its drop run: the engine's half of
 /// the port's contract that an undeclare returns after it
-/// ([`wz_capi_port::SessionEngine::undeclare_entity`]).
+/// ([`wz_capi_port::SessionApi::undeclare_entity`]).
 pub struct SinkRelease {
     state: Arc<ReleaseState>,
     /// The deliveries of the session the callback was declared on.
@@ -8342,7 +8342,7 @@ impl SharedSession {
     /// [`Self::undeclare_matching_listener`], answering whether a listener `id` stood; with
     /// `wait` false it returns at once, a call running on another thread keeping the closure until
     /// it returns, as an entity's undeclaration that does not wait
-    /// ([`wz_capi_port::SessionEngine::undeclare_entity_detached`]).
+    /// ([`wz_capi_port::SessionApi::undeclare_entity_detached`]).
     pub(crate) fn retract_matching_listener(&self, id: MatchId, wait: bool) -> bool {
         let mut removed = Vec::new();
         let mut entry = None;
@@ -8427,7 +8427,7 @@ impl SharedSession {
     /// ran, unless this thread delivers for the session now ([`SinkRelease::wait`]), as
     /// zenoh-pico's undeclaration waits for its closure's dropper; with `wait` false it returns at
     /// once, as an entity's undeclaration that does not wait
-    /// ([`wz_capi_port::SessionEngine::undeclare_entity_detached`]). `false` when no watch was
+    /// ([`wz_capi_port::SessionApi::undeclare_entity_detached`]). `false` when no watch was
     /// declared under `id`.
     #[cfg(any(
         feature = "remote-declaration-watch",
@@ -8691,7 +8691,7 @@ impl SharedSession {
 
     /// Retract the entity `id` names, of whichever kind, and return once its callback has been let
     /// go of, unless this thread delivers for this session: the port's contract
-    /// ([`wz_capi_port::SessionEngine::undeclare_entity`]). An id no list holds does nothing.
+    /// ([`wz_capi_port::SessionApi::undeclare_entity`]). An id no list holds does nothing.
     /// Whether a list held it.
     pub fn undeclare_entity(&self, id: EntityId) -> bool {
         let Some(retracted) = self.retract_entity(id) else {
@@ -8705,7 +8705,7 @@ impl SharedSession {
 
     /// [`Self::undeclare_entity`], returning at once: a call of the callback in flight runs to
     /// its end, and the callback is let go of as it ends
-    /// ([`wz_capi_port::SessionEngine::undeclare_entity_detached`]).
+    /// ([`wz_capi_port::SessionApi::undeclare_entity_detached`]).
     pub(crate) fn undeclare_entity_detached(&self, id: EntityId) {
         // Nothing waits on it: the callback goes with the last call that holds it.
         let _released = self.retract_entity(id);
@@ -9338,7 +9338,7 @@ impl SharedSession {
 
     /// Retract the entity `id` through the port, of whichever kind.
     pub(crate) fn port_retract(&self, id: EntityId) {
-        wz_capi_port::SessionEngine::undeclare_entity(self, wz_capi_port::EntityRow::by_id(id));
+        wz_capi_port::SessionApi::undeclare_entity(self, wz_capi_port::EntityRow::by_id(id));
     }
 
     /// A liveliness token on `keyexpr` declared through the port, limited to the links of
@@ -9787,7 +9787,7 @@ mod matching_aggregate_tests {
             (own.row, own.mapping, own.prefix_len),
             (row, hold.mapping_id(), key.len())
         );
-        wz_capi_port::SessionEngine::undeclare_entity(&shared, entity);
+        wz_capi_port::SessionApi::undeclare_entity(&shared, entity);
         assert!(!kept(&shared), "gone with its entry");
         assert_eq!(holds(&shared), Some(1), "the entry gave its hold back");
         hold.release(&shared);
@@ -9800,7 +9800,7 @@ mod matching_aggregate_tests {
     /// (holding nothing, or past the count).
     #[test]
     fn a_declaration_whose_key_declaration_is_full_is_refused() {
-        use wz_capi_port::{Refusal, SessionEngine};
+        use wz_capi_port::Refusal;
 
         let shared = SharedSession::new(
             TokioTime::new(),
@@ -9865,7 +9865,7 @@ mod matching_aggregate_tests {
             shared.lock().tables.keyexpr(row).map(|row| row.holds()),
             Some(KeyexprHolds::MAX)
         );
-        SessionEngine::undeclare_entity(&shared, sub);
+        wz_capi_port::SessionApi::undeclare_entity(&shared, sub);
         for hold in holds {
             hold.release(&shared);
         }
@@ -14132,8 +14132,6 @@ mod sink_release_tests {
     /// declaration that keeps no release, or an undeclare that returns while the callback is held.
     #[test]
     fn the_ports_undeclare_returns_with_the_callback_let_go_of() {
-        use wz_capi_port::SessionEngine;
-
         let shared = SharedSession::new(
             TokioTime::new(),
             [0x12; 16].into(),
@@ -14154,7 +14152,7 @@ mod sink_release_tests {
         .expect("an open session declares")
         .id;
         assert!(!flag.load(Ordering::SeqCst), "held while declared");
-        SessionEngine::undeclare_entity(&shared, id);
+        wz_capi_port::SessionApi::undeclare_entity(&shared, id);
         assert!(
             flag.load(Ordering::SeqCst),
             "let go of when the undeclare returns"
@@ -14171,8 +14169,6 @@ mod sink_release_tests {
     /// release behind for a later undeclare to wait on.
     #[test]
     fn the_ports_detached_undeclare_retracts_the_subscriber() {
-        use wz_capi_port::SessionEngine;
-
         let shared = SharedSession::new(
             TokioTime::new(),
             [0x13; 16].into(),
@@ -14193,7 +14189,7 @@ mod sink_release_tests {
         .expect("an open session declares")
         .id;
         assert!(!flag.load(Ordering::SeqCst), "CONTROL: held while declared");
-        SessionEngine::undeclare_entity_detached(&shared, id);
+        wz_capi_port::SessionApi::undeclare_entity_detached(&shared, id);
         assert!(flag.load(Ordering::SeqCst), "no call held it: let go of");
         let guard = shared.lock();
         assert!(guard.subs.is_empty(), "the entry is taken");
@@ -14207,7 +14203,7 @@ mod sink_release_tests {
     /// retracts by the id from a list of another kind.
     #[test]
     fn the_ports_one_undeclare_takes_the_entity_of_the_kind_its_id_names() {
-        use wz_capi_port::{EntityOrder, SessionEngine};
+        use wz_capi_port::EntityOrder;
 
         let shared = session(0x14);
         let flag = Arc::new(AtomicBool::new(false));
@@ -14235,7 +14231,7 @@ mod sink_release_tests {
             .expect("an open session declares")
             .id;
             assert_eq!(shared.lock().tokens.len(), 1, "CONTROL: the token stands");
-            SessionEngine::undeclare_entity(&*shared, token);
+            wz_capi_port::SessionApi::undeclare_entity(&*shared, token);
             assert!(
                 shared.lock().tokens.is_empty(),
                 "the token's row takes the token"
@@ -14244,7 +14240,7 @@ mod sink_release_tests {
                 !flag.load(Ordering::SeqCst),
                 "and leaves the subscriber standing"
             );
-            SessionEngine::undeclare_entity(&*shared, token);
+            wz_capi_port::SessionApi::undeclare_entity(&*shared, token);
         }
         #[cfg(feature = "queryable")]
         {
@@ -14263,7 +14259,7 @@ mod sink_release_tests {
             .expect("an open session declares")
             .id;
             assert_eq!(shared.lock().qbls.len(), 1, "CONTROL: the queryable stands");
-            SessionEngine::undeclare_entity(&*shared, queryable);
+            wz_capi_port::SessionApi::undeclare_entity(&*shared, queryable);
             assert!(
                 shared.lock().qbls.is_empty(),
                 "the queryable's row takes the queryable"
@@ -14274,7 +14270,7 @@ mod sink_release_tests {
             );
         }
         assert_eq!(shared.lock().subs.len(), 1, "the subscriber stands");
-        SessionEngine::undeclare_entity(&*shared, subscriber);
+        wz_capi_port::SessionApi::undeclare_entity(&*shared, subscriber);
         assert!(flag.load(Ordering::SeqCst), "the subscriber's row takes it");
         assert!(shared.lock().subs.is_empty(), "its entry went with it");
     }
@@ -14392,7 +14388,7 @@ mod sink_release_tests {
                 sink: wz_capi_port::QueryableSink::shared(move |_, _| {
                     if let Some(engine) = weak.upgrade() {
                         let start = std::time::Instant::now();
-                        SessionEngine::undeclare_entity(&*engine, id);
+                        wz_capi_port::SessionApi::undeclare_entity(&*engine, id);
                         let at_return = seen_dropped.load(Ordering::SeqCst);
                         *into.lock().unwrap_or_else(|held| held.into_inner()) =
                             Some((start.elapsed(), at_return));
@@ -14440,8 +14436,6 @@ mod sink_release_tests {
     /// an undeclare that skips its wait inside any callback.
     #[test]
     fn an_undeclare_inside_another_sessions_callback_waits_for_the_call() {
-        use wz_capi_port::SessionEngine;
-
         let (one, other) = (session(0x12), session(0x13));
         let (entered, go, dropped) = (
             Arc::new(AtomicBool::new(false)),
@@ -14468,7 +14462,7 @@ mod sink_release_tests {
                 allowed_origin: Locality::Any,
                 sink: wz_capi_port::SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     if let Some(engine) = weak.upgrade() {
-                        SessionEngine::undeclare_entity(&*engine, id);
+                        wz_capi_port::SessionApi::undeclare_entity(&*engine, id);
                         let at_return = (
                             seen_go.load(Ordering::SeqCst),
                             seen_dropped.load(Ordering::SeqCst),
@@ -15467,7 +15461,7 @@ mod plane_half_tests {
         .expect("the id space has room")
         .id;
         assert_eq!(rows(), before + 1, "one row for the one queryable");
-        wz_capi_port::SessionEngine::undeclare_entity(&shared, id);
+        wz_capi_port::SessionApi::undeclare_entity(&shared, id);
         assert_eq!(rows(), before, "the undeclaration took the entry's row out");
     }
 
@@ -16935,7 +16929,7 @@ mod face_reception_tests {
 #[cfg(test)]
 mod link_set_read_tests {
     use super::*;
-    use wz_capi_port::{EntityRow, SessionEngine};
+    use wz_capi_port::EntityRow;
 
     /// Each entity reads back the set it was declared on and `Any` for one declared on none, each
     /// off its own entry; a write filter reads the set its entity was limited to; an entity
@@ -16966,7 +16960,7 @@ mod link_set_read_tests {
                 .id
         };
         let (limited, every) = (subscriber(two), subscriber(LinkRestriction::Any));
-        let read = |id| SessionEngine::entity_link_set(&shared, EntityRow::by_id(id));
+        let read = |id| wz_capi_port::SessionApi::entity_link_set(&shared, EntityRow::by_id(id));
         assert_eq!(read(limited), Some(two));
         assert_eq!(read(every), Some(LinkRestriction::Any));
         #[cfg(feature = "liveliness")]
@@ -17030,7 +17024,7 @@ mod link_set_read_tests {
         let every = shared
             .port_token("wz/state/every", LinkRestriction::Any)
             .expect("the id space has room");
-        let read = |id| SessionEngine::token_state(&shared, EntityRow::by_id(id));
+        let read = |id| wz_capi_port::SessionApi::token_state(&shared, EntityRow::by_id(id));
         assert_eq!(
             read(limited),
             Some(wz_capi_port::TokenState::default()),

@@ -1708,7 +1708,7 @@ impl PlainQueryable {
     /// Retract the queryable from `engine`, the session it was declared on: once, by its owner,
     /// which lets go of it with this.
     pub(crate) fn retract(self, engine: &crate::session::EngineHold) {
-        wz_capi_port::SessionEngine::undeclare_entity(
+        wz_capi_port::SessionApi::undeclare_entity(
             crate::session::EngineHold::as_ref(engine),
             self.row,
         );
@@ -3958,7 +3958,7 @@ mod tests {
         let row = unsafe { crate::entity_handle::entity_of(z_queryable_loan(&queryable).cast()) }
             .expect("the block holds its handle")
             .row();
-        let own = wz_capi_port::SessionEngine::entity_key(shared, row)
+        let own = wz_capi_port::SessionApi::entity_key(shared, row)
             .own
             .expect("the record holds the prefix's declaration");
         assert_eq!(

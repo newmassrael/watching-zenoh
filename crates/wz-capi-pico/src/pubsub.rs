@@ -5673,7 +5673,7 @@ mod tests {
             .expect("the block holds its handle")
             .row();
         let shared = crate::session::EngineHold::as_ref(&engine);
-        let record = wz_capi_port::SessionEngine::entity_key(shared, row);
+        let record = wz_capi_port::SessionApi::entity_key(shared, row);
         let own = record.own.expect("the record holds the own declaration");
         assert_eq!(
             wz_capi_port::KeyHolds::declared_prefix(shared, own.row, key),
@@ -5691,7 +5691,7 @@ mod tests {
             let lent = crate::session::z_subscriber_keyexpr(loaned);
             assert_eq!(
                 lent.cast::<usize>(),
-                wz_capi_port::SessionEngine::entity_key_loan(shared, row)
+                wz_capi_port::SessionApi::entity_key_loan(shared, row)
                     .expect("the row's words")
                     .as_ptr()
                     .cast::<usize>()

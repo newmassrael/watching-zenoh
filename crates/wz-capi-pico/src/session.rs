@@ -6311,7 +6311,7 @@ unsafe fn row_entity_id(loaned: *const c_void) -> crate::entity::z_entity_global
         // SAFETY: the caller's.
         unsafe { crate::entity_handle::entity_of(loaned) }.and_then(|handle| {
             let engine = handle.engine();
-            let eid = wz_capi_port::SessionEngine::entity_id_of(&**engine, handle.row())?;
+            let eid = wz_capi_port::SessionApi::entity_id_of(&**engine, handle.row())?;
             Some((engine.zid(), eid))
         }),
     )

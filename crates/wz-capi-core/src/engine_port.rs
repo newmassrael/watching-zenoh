@@ -561,13 +561,94 @@ impl wz_capi_port::SessionApi for SharedSession {
             plain.map(|(params, key)| (params, key.id)),
         )
     }
-}
 
-impl SessionEngine for SharedSession {
     fn is_closed(&self) -> bool {
         SharedSession::is_closed(self)
     }
 
+    fn next_entity_id(&self) -> Option<wz_session_core::wire_id::EntityId> {
+        SharedSession::next_entity_id(self)
+    }
+
+    // Read off the entry the id names, whose text stays where it is while the entry does.
+    fn entity_key(&self, row: EntityRow) -> wz_capi_port::KeyView {
+        row.as_id().map_or(wz_capi_port::KeyView::ABSENT, |id| {
+            SharedSession::entity_key(self, id)
+        })
+    }
+
+    // Each entry of the registry keeps the words in a box of its own, found by the entity's id.
+    fn entity_key_loan(
+        &self,
+        row: EntityRow,
+    ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>> {
+        SharedSession::entity_key_loan(self, row.as_id()?)
+    }
+
+    // The registry names its entities by their ids, which the rows it answers are. An entity no
+    // list holds is one a close let go of, on a closed session.
+    fn undeclare_entity(&self, row: EntityRow) -> wz_capi_port::Retraction {
+        if let Some(listener) = row.as_matching() {
+            let held = SharedSession::retract_matching_listener(self, listener, true);
+            return wz_capi_port::Retraction::found(held, || SharedSession::is_closed(self));
+        }
+        #[cfg(any(
+            feature = "remote-declaration-watch",
+            feature = "declarations-synced-event"
+        ))]
+        if let Some(watch) = row.as_decl_watch() {
+            let held = SharedSession::undeclare_decl_watch(self, watch, true);
+            return wz_capi_port::Retraction::found(held, || SharedSession::is_closed(self));
+        }
+        let held = row
+            .as_id()
+            .is_some_and(|id| SharedSession::undeclare_entity(self, id));
+        // A subscriber's column goes with its row.
+        #[cfg(feature = "advanced")]
+        crate::column::detach(core::ptr::from_ref(self).cast(), row);
+        wz_capi_port::Retraction::found(held, || SharedSession::is_closed(self))
+    }
+
+    fn undeclare_entity_detached(&self, row: EntityRow) {
+        if let Some(listener) = row.as_matching() {
+            SharedSession::retract_matching_listener(self, listener, false);
+            return;
+        }
+        #[cfg(any(
+            feature = "remote-declaration-watch",
+            feature = "declarations-synced-event"
+        ))]
+        if let Some(watch) = row.as_decl_watch() {
+            SharedSession::undeclare_decl_watch(self, watch, false);
+            return;
+        }
+        if let Some(id) = row.as_id() {
+            SharedSession::undeclare_entity_detached(self, id);
+        }
+        #[cfg(feature = "advanced")]
+        crate::column::detach(core::ptr::from_ref(self).cast(), row);
+    }
+
+    // The let-go a column's place owes runs where its last holder lets it go, a job's task or a
+    // walk the undeclaration did not join: waited for here. Every other let-go of this engine is
+    // joined by the undeclaration that makes it.
+    fn join_let_gos(&self) {
+        #[cfg(feature = "advanced")]
+        crate::column::join_detached(core::ptr::from_ref(self).cast(), self);
+    }
+
+    // The registry names its entities by their ids, which the rows it answers are.
+    fn entity_link_set(&self, row: EntityRow) -> Option<LinkRestriction> {
+        SharedSession::entity_link_set(self, row.as_id()?)
+    }
+
+    #[cfg(feature = "liveliness")]
+    fn token_state(&self, row: EntityRow) -> Option<wz_capi_port::TokenState> {
+        SharedSession::token_state(self, row.as_id()?)
+    }
+}
+
+impl SessionEngine for SharedSession {
     // A block of the heap the session keeps for its life (`AbiValue`).
     unsafe fn keep_abi_value(
         &self,
@@ -587,10 +668,6 @@ impl SessionEngine for SharedSession {
 
     fn now_ms(&self) -> u64 {
         SharedSession::now_ms(self)
-    }
-
-    fn next_entity_id(&self) -> Option<wz_session_core::wire_id::EntityId> {
-        SharedSession::next_entity_id(self)
     }
 
     /// A peer's key is its place among the faces, in the order of their ids.
@@ -824,13 +901,6 @@ impl SessionEngine for SharedSession {
         SharedSession::publish_shm_handle_on_wire_all(self, keyexpr, wire, payload, opts)
     }
 
-    // Read off the entry the id names, whose text stays where it is while the entry does.
-    fn entity_key(&self, row: EntityRow) -> wz_capi_port::KeyView {
-        row.as_id().map_or(wz_capi_port::KeyView::ABSENT, |id| {
-            SharedSession::entity_key(self, id)
-        })
-    }
-
     // The entry is the one the id its box keeps names.
     unsafe fn key_of_loan(
         &self,
@@ -838,66 +908,6 @@ impl SessionEngine for SharedSession {
     ) -> wz_capi_port::KeyView {
         // SAFETY: the caller's.
         unsafe { SharedSession::key_of_loan(self, words) }
-    }
-
-    // Each entry of the registry keeps the words in a box of its own, found by the entity's id.
-    fn entity_key_loan(
-        &self,
-        row: EntityRow,
-    ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>> {
-        SharedSession::entity_key_loan(self, row.as_id()?)
-    }
-
-    // The registry names its entities by their ids, which the rows it answers are. An entity no
-    // list holds is one a close let go of, on a closed session.
-    fn undeclare_entity(&self, row: EntityRow) -> wz_capi_port::Retraction {
-        if let Some(listener) = row.as_matching() {
-            let held = SharedSession::retract_matching_listener(self, listener, true);
-            return wz_capi_port::Retraction::found(held, || SharedSession::is_closed(self));
-        }
-        #[cfg(any(
-            feature = "remote-declaration-watch",
-            feature = "declarations-synced-event"
-        ))]
-        if let Some(watch) = row.as_decl_watch() {
-            let held = SharedSession::undeclare_decl_watch(self, watch, true);
-            return wz_capi_port::Retraction::found(held, || SharedSession::is_closed(self));
-        }
-        let held = row
-            .as_id()
-            .is_some_and(|id| SharedSession::undeclare_entity(self, id));
-        // A subscriber's column goes with its row.
-        #[cfg(feature = "advanced")]
-        crate::column::detach(core::ptr::from_ref(self).cast(), row);
-        wz_capi_port::Retraction::found(held, || SharedSession::is_closed(self))
-    }
-
-    fn undeclare_entity_detached(&self, row: EntityRow) {
-        if let Some(listener) = row.as_matching() {
-            SharedSession::retract_matching_listener(self, listener, false);
-            return;
-        }
-        #[cfg(any(
-            feature = "remote-declaration-watch",
-            feature = "declarations-synced-event"
-        ))]
-        if let Some(watch) = row.as_decl_watch() {
-            SharedSession::undeclare_decl_watch(self, watch, false);
-            return;
-        }
-        if let Some(id) = row.as_id() {
-            SharedSession::undeclare_entity_detached(self, id);
-        }
-        #[cfg(feature = "advanced")]
-        crate::column::detach(core::ptr::from_ref(self).cast(), row);
-    }
-
-    // The let-go a column's place owes runs where its last holder lets it go, a job's task or a
-    // walk the undeclaration did not join: waited for here. Every other let-go of this engine is
-    // joined by the undeclaration that makes it.
-    fn join_let_gos(&self) {
-        #[cfg(feature = "advanced")]
-        crate::column::join_detached(core::ptr::from_ref(self).cast(), self);
     }
 
     fn longest_key(&self) -> wz_session_core::limit_binding::Quota {
@@ -926,16 +936,6 @@ impl SessionEngine for SharedSession {
         links: LinkRestriction,
     ) -> Result<wz_capi_port::KeyHold, Refusal> {
         self.declared(|| SharedSession::acquire_keyexpr_on(self, keyexpr.to_owned(), links))
-    }
-
-    // The registry names its entities by their ids, which the rows it answers are.
-    fn entity_link_set(&self, row: EntityRow) -> Option<LinkRestriction> {
-        SharedSession::entity_link_set(self, row.as_id()?)
-    }
-
-    #[cfg(feature = "liveliness")]
-    fn token_state(&self, row: EntityRow) -> Option<wz_capi_port::TokenState> {
-        SharedSession::token_state(self, row.as_id()?)
     }
 
     fn put_plain_filtered(

@@ -472,7 +472,7 @@ mod tests {
         );
         #[cfg(feature = "unstable-api")]
         {
-            let next = wz_capi_port::SessionEngine::next_entity_id(
+            let next = wz_capi_port::SessionApi::next_entity_id(
                 crate::session::EngineHold::as_ref(pico.engine),
             )
             .expect("the session has ids left");

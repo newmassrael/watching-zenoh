@@ -4475,14 +4475,18 @@ fn a_session_redeclares_over_each_link_that_is_up_and_a_closed_one_refuses() {
     use wz_capi_port::RedeclareRefusal;
     let router = Router::start(CatchAll::None);
     let engine = open(&router);
-    assert_eq!(SessionEngine::redeclare(&*engine), Ok(1), "the dial link");
+    assert_eq!(
+        wz_capi_port::SessionApi::redeclare(&*engine),
+        Ok(1),
+        "the dial link"
+    );
     router.send(Command::Close);
     drop(router);
     until(&engine, "the session to end", || {
         SessionDrive::is_closed(&*engine)
     });
     assert_eq!(
-        SessionEngine::redeclare(&*engine),
+        wz_capi_port::SessionApi::redeclare(&*engine),
         Err(RedeclareRefusal::Closed)
     );
 }
@@ -4513,7 +4517,7 @@ fn a_subscriber_redeclared_alone_is_told_again_under_its_id() {
         router.seen(|s| s.subscribers.len() == before + 1)
     });
     assert_eq!(
-        SessionEngine::redeclare_entity(&*engine, declared.id),
+        wz_capi_port::SessionApi::redeclare_entity(&*engine, declared.id),
         Ok(1),
         "the dial link"
     );
@@ -4527,7 +4531,7 @@ fn a_subscriber_redeclared_alone_is_told_again_under_its_id() {
     );
     engine.undeclare_entity(declared.id);
     assert_eq!(
-        SessionEngine::redeclare_entity(&*engine, declared.id),
+        wz_capi_port::SessionApi::redeclare_entity(&*engine, declared.id),
         Err(RedeclareRefusal::Undeclared)
     );
     router.send(Command::Close);
@@ -4536,7 +4540,7 @@ fn a_subscriber_redeclared_alone_is_told_again_under_its_id() {
         SessionDrive::is_closed(&*engine)
     });
     assert_eq!(
-        SessionEngine::redeclare_entity(&*engine, declared.id),
+        wz_capi_port::SessionApi::redeclare_entity(&*engine, declared.id),
         Err(RedeclareRefusal::Closed)
     );
 }

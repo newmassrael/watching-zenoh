@@ -23,7 +23,7 @@ use wz_capi_port::cancellation::{TokenLink, TokenRef};
 use wz_capi_port::{
     BatchStep, EntityOrder, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut,
     FilteredWrite, LivelinessSink, MatchId, MatchingSink, PeerIdentity, QblId, QueryRow,
-    QueryableSink, Refusal, ReplyCallback, SessionEngine, StatementNotHonoured, SubId,
+    QueryableSink, Refusal, ReplyCallback, SessionApi, SessionEngine, StatementNotHonoured, SubId,
     SubscriberSink, Tick, TickerId, TokenId, WireKey,
 };
 use wz_runtime_tokio::router_forward::MatchPlane;
@@ -605,23 +605,114 @@ impl wz_capi_port::SessionApi for RouterState {
         _plain: Option<(PlainPutParams, wz_session_core::session_tables::KeyexprRef)>,
     ) {
     }
-}
 
-impl SessionEngine for RouterState {
     fn is_closed(&self) -> bool {
         RouterState::is_closed(self)
     }
 
+    fn next_entity_id(&self) -> Option<EntityId> {
+        self.engine.entity_id()
+    }
+
+    // A subscription's and a queryable's key is the text their entry keeps, which the node lends
+    // whole; no door lends a token's key.
+    fn entity_key(&self, row: EntityRow) -> wz_capi_port::KeyView {
+        let Some(id) = row.as_id() else {
+            return wz_capi_port::KeyView::ABSENT;
+        };
+        if let Some(found) = self
+            .engine
+            .subscriptions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&id)
+        {
+            return wz_capi_port::KeyView::literal(&found.key);
+        }
+        self.engine
+            .queryables
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&id)
+            .map_or(wz_capi_port::KeyView::ABSENT, |found| {
+                wz_capi_port::KeyView::literal(&found.key)
+            })
+    }
+
+    // A subscription's and a queryable's words lie in their entries' boxes; no door lends a
+    // token's key, so a token keeps none.
+    fn entity_key_loan(
+        &self,
+        row: EntityRow,
+    ) -> Option<core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>> {
+        let id = row.as_id()?;
+        if let Some(found) = self
+            .engine
+            .subscriptions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&id)
+        {
+            return Some(found.loan.words());
+        }
+        self.engine
+            .queryables
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&id)
+            .map(|found| found.loan.words())
+    }
+
+    // Returns once a subscriber's callback has been let go of after its last call, unless this
+    // thread delivers for the node now (`SinkRelease::wait`). An entity no map holds is one a
+    // close let go of, on a closed node.
+    fn undeclare_entity(&self, row: EntityRow) -> wz_capi_port::Retraction {
+        // A listener on a filter is named as an entity is, and retracted off its filter's record.
+        if let Some(listener) = row.as_matching() {
+            let held = self.engine.listener_retracted(listener);
+            self.end_matching_watch(listener);
+            return wz_capi_port::Retraction::found(held, || RouterState::is_closed(self));
+        }
+        let retracted = self.retract_entity(row);
+        let held = retracted.is_some();
+        if let Some(Some((release, key))) = retracted {
+            release.wait();
+            // The key the program was lent goes once the subscription is let go of.
+            drop(key);
+        }
+        // A subscriber's column goes with its row.
+        #[cfg(feature = "advanced")]
+        crate::column::detach(core::ptr::from_ref(self).cast(), row);
+        wz_capi_port::Retraction::found(held, || RouterState::is_closed(self))
+    }
+
+    // Returns at once: the callback goes with the last call in flight that holds it, and the key
+    // the program was lent with the retraction, which ends what the port lent it for.
+    fn undeclare_entity_detached(&self, row: EntityRow) {
+        if let Some(listener) = row.as_matching() {
+            self.engine.listener_retracted(listener);
+            self.unwatch_matching_then(listener, false);
+            return;
+        }
+        let _retracted = self.retract_entity(row);
+        #[cfg(feature = "advanced")]
+        crate::column::detach(core::ptr::from_ref(self).cast(), row);
+    }
+
+    // As the registry's: a column's let-go runs where its last holder lets it go.
+    fn join_let_gos(&self) {
+        #[cfg(feature = "advanced")]
+        crate::column::join_detached(core::ptr::from_ref(self).cast(), self);
+    }
+}
+
+impl SessionEngine for RouterState {
     fn session_zid(&self) -> wz_session_core::session_zid::SessionZid {
         *RouterState::zid(self)
     }
 
     fn now_ms(&self) -> u64 {
         u64::try_from(self.engine.epoch.elapsed().as_millis()).unwrap_or(u64::MAX)
-    }
-
-    fn next_entity_id(&self) -> Option<EntityId> {
-        self.engine.entity_id()
     }
 
     // The node's router holds no key gate: a closed key set is a session's tables', and a node
@@ -742,31 +833,6 @@ impl SessionEngine for RouterState {
             .map_err(|_| FanoutError::ExceedsCapacity)
     }
 
-    // A subscription's and a queryable's key is the text their entry keeps, which the node lends
-    // whole; no door lends a token's key.
-    fn entity_key(&self, row: EntityRow) -> wz_capi_port::KeyView {
-        let Some(id) = row.as_id() else {
-            return wz_capi_port::KeyView::ABSENT;
-        };
-        if let Some(found) = self
-            .engine
-            .subscriptions
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&id)
-        {
-            return wz_capi_port::KeyView::literal(&found.key);
-        }
-        self.engine
-            .queryables
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&id)
-            .map_or(wz_capi_port::KeyView::ABSENT, |found| {
-                wz_capi_port::KeyView::literal(&found.key)
-            })
-    }
-
     // The entry is the one the id its box keeps names, found by it as every other look does: an
     // entity's, or a filter's, whose key its record keeps whole.
     unsafe fn key_of_loan(
@@ -781,72 +847,6 @@ impl SessionEngine for RouterState {
                 .filter_record(id, |record| wz_capi_port::KeyView::literal(&record.key))
                 .unwrap_or(wz_capi_port::KeyView::ABSENT),
         }
-    }
-
-    // A subscription's and a queryable's words lie in their entries' boxes; no door lends a
-    // token's key, so a token keeps none.
-    fn entity_key_loan(
-        &self,
-        row: EntityRow,
-    ) -> Option<core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>> {
-        let id = row.as_id()?;
-        if let Some(found) = self
-            .engine
-            .subscriptions
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&id)
-        {
-            return Some(found.loan.words());
-        }
-        self.engine
-            .queryables
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&id)
-            .map(|found| found.loan.words())
-    }
-
-    // Returns once a subscriber's callback has been let go of after its last call, unless this
-    // thread delivers for the node now (`SinkRelease::wait`). An entity no map holds is one a
-    // close let go of, on a closed node.
-    fn undeclare_entity(&self, row: EntityRow) -> wz_capi_port::Retraction {
-        // A listener on a filter is named as an entity is, and retracted off its filter's record.
-        if let Some(listener) = row.as_matching() {
-            let held = self.engine.listener_retracted(listener);
-            self.end_matching_watch(listener);
-            return wz_capi_port::Retraction::found(held, || RouterState::is_closed(self));
-        }
-        let retracted = self.retract_entity(row);
-        let held = retracted.is_some();
-        if let Some(Some((release, key))) = retracted {
-            release.wait();
-            // The key the program was lent goes once the subscription is let go of.
-            drop(key);
-        }
-        // A subscriber's column goes with its row.
-        #[cfg(feature = "advanced")]
-        crate::column::detach(core::ptr::from_ref(self).cast(), row);
-        wz_capi_port::Retraction::found(held, || RouterState::is_closed(self))
-    }
-
-    // Returns at once: the callback goes with the last call in flight that holds it, and the key
-    // the program was lent with the retraction, which ends what the port lent it for.
-    fn undeclare_entity_detached(&self, row: EntityRow) {
-        if let Some(listener) = row.as_matching() {
-            self.engine.listener_retracted(listener);
-            self.unwatch_matching_then(listener, false);
-            return;
-        }
-        let _retracted = self.retract_entity(row);
-        #[cfg(feature = "advanced")]
-        crate::column::detach(core::ptr::from_ref(self).cast(), row);
-    }
-
-    // As the registry's: a column's let-go runs where its last holder lets it go.
-    fn join_let_gos(&self) {
-        #[cfg(feature = "advanced")]
-        crate::column::join_detached(core::ptr::from_ref(self).cast(), self);
     }
 
     fn longest_key(&self) -> wz_session_core::limit_binding::Quota {

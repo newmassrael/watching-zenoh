@@ -396,7 +396,7 @@ link-sets = ["wz-session-core/link-sets", "wz-session-core/publish-statements"]
 # none, as the port provides, and the build keeps no byte of the answer.
 filter-links = ["link-sets"]
 # `set-reads`: the set of links an entity, or a write filter's entity, was declared on, read off
-# its row (`SessionEngine::entity_link_set`, `wz_capi_port::SessionApi::write_filter_link_set`). Without it
+# its row (`wz_capi_port::SessionApi::entity_link_set`, `wz_capi_port::SessionApi::write_filter_link_set`). Without it
 # the engine reads none back, as the port provides.
 set-reads = ["link-sets"]
 # `admission-retry`: a publish that states a bounded retry for links with no room (policy

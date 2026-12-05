@@ -142,8 +142,8 @@ pub use wz_session_core::held_key::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};
 
 /// The entity id a subscription is declared under on the wire, of upstream's width (`EntityId`,
 /// `u32`): an engine that has handed out every one refuses the declaration
-/// ([`SessionEngine::next_entity_id`]). What an ABI's object of the subscription keeps is its row
-/// ([`EntityRow`]), the id being read off it ([`SessionEngine::entity_id_of`]).
+/// ([`crate::SessionApi::next_entity_id`]). What an ABI's object of the subscription keeps is its row
+/// ([`EntityRow`]), the id being read off it ([`crate::SessionApi::entity_id_of`]).
 pub type SubId = wz_session_core::wire_id::EntityId;
 
 /// A C-level matching-listener id, keying what an engine holds for one C declaration. Every value
@@ -1942,7 +1942,7 @@ impl Declared<wz_session_core::wire_id::EntityId> {
 /// named by the first one's, and a row of one table names nothing in another. An engine that keeps
 /// no rows names an entity by the id the wire names it by ([`Self::by_id`]). The id is read off
 /// the engine where the wire or an ABI's identity of the entity names it
-/// ([`SessionEngine::entity_id_of`]), not kept beside the row.
+/// ([`crate::SessionApi::entity_id_of`]), not kept beside the row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EntityRow(u64);
 
@@ -1984,7 +1984,7 @@ impl EntityRow {
 
     /// The row of the declaration watch `id` names: the id under the word's tag of a watch, which
     /// no entity's row and no matching listener's sets, on either engine, so the one
-    /// undeclaration of every entity retracts it ([`SessionEngine::undeclare_entity`]). An id's
+    /// undeclaration of every entity retracts it ([`crate::SessionApi::undeclare_entity`]). An id's
     /// own two top bits are not kept; an engine numbers its watches from one up and never reaches
     /// them.
     pub const fn of_decl_watch(id: DeclWatchId) -> Self {

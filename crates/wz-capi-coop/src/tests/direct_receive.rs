@@ -1636,7 +1636,8 @@ fn a_redeclare_inside_the_reads_step_is_told() {
                         SubscriberSink::shared(move |_: &SampleRef<'_>| {
                             let first = handed.fetch_add(1, Ordering::SeqCst) == 0;
                             if let (true, Some(engine)) = (first, session.upgrade()) {
-                                *told.lock().unwrap() = Some(SessionEngine::redeclare(&*engine));
+                                *told.lock().unwrap() =
+                                    Some(wz_capi_port::SessionApi::redeclare(&*engine));
                             }
                         })
                     },

@@ -17,8 +17,8 @@ use wz_capi_port::column::{Column, Entry};
 use wz_capi_port::IdentifiedLoan;
 use wz_capi_port::{
     BatchStep, EntityOrder, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut,
-    FilteredWrite, LivelinessSink, MatchId, MatchingSink, Refusal, ReplyCallback, SessionEngine,
-    SubId, SubscriberSink, Tick, TickerId, WireKey,
+    FilteredWrite, LivelinessSink, MatchId, MatchingSink, Refusal, ReplyCallback, SessionApi,
+    SessionEngine, SubId, SubscriberSink, Tick, TickerId, WireKey,
 };
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
@@ -151,7 +151,7 @@ struct Script {
     /// The listener rows of the script's subscribers ([`SessionEngine::ext_listeners`]).
     ext: ScriptRows,
     /// How many events were recorded each time the engine's let-goes were joined
-    /// ([`SessionEngine::join_let_gos`]), in order.
+    /// ([`wz_capi_port::SessionApi::join_let_gos`]), in order.
     let_gos_joined: Mutex<Vec<usize>>,
 }
 
@@ -490,57 +490,15 @@ impl wz_capi_port::SessionApi for Script {
         _plain: Option<(PlainPutParams, wz_session_core::session_tables::KeyexprRef)>,
     ) {
     }
-}
 
-impl SessionEngine for Script {
     fn is_closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
     }
-    fn session_zid(&self) -> SessionZid {
-        ZID.into()
-    }
-    fn now_ms(&self) -> u64 {
-        let pause = self.pause_now.lock().unwrap().take();
-        if let Some(pause) = pause {
-            pause.wait();
-            pause.wait();
-        }
-        self.now.load(Ordering::SeqCst)
-    }
+
     fn next_entity_id(&self) -> Option<u32> {
         u32::try_from(self.take_id()).ok()
     }
-    fn next_peer(&self, _from: u64) -> Option<(u64, wz_capi_port::PeerIdentity)> {
-        None
-    }
-    fn face_link_at(
-        &self,
-        _at: usize,
-    ) -> Option<(
-        wz_session_core::face::FaceLinkRow,
-        wz_session_core::face::LinkTexts,
-    )> {
-        None
-    }
-    fn has_router_peer(&self) -> bool {
-        false
-    }
-    fn admit_declared(
-        &self,
-        _keyexpr: &str,
-        _kind: wz_session_core::key_gate::EntityKind,
-    ) -> Result<(), Refusal> {
-        Ok(())
-    }
-    fn publish_on_wire_all(
-        &self,
-        _keyexpr: &str,
-        _wire: &WireKey,
-        _payload: &[u8],
-        _opts: &PublishOptions,
-    ) -> Result<usize, FanoutError> {
-        Ok(0)
-    }
+
     // The script ends every row it is asked to: none of its sessions closes.
     fn undeclare_entity(&self, row: EntityRow) -> wz_capi_port::Retraction {
         // The row goes first: no sample reaches a subscription's sink from here on, as an engine
@@ -588,6 +546,7 @@ impl SessionEngine for Script {
         self.event(format!("retract {}", known.unwrap_or_default()));
         wz_capi_port::Retraction::Retracted
     }
+
     fn entity_key(&self, row: EntityRow) -> wz_capi_port::KeyView {
         let Some(id) = row.as_id() else {
             return wz_capi_port::KeyView::ABSENT;
@@ -610,17 +569,7 @@ impl SessionEngine for Script {
             })
             .unwrap_or(wz_capi_port::KeyView::ABSENT)
     }
-    unsafe fn key_of_loan(
-        &self,
-        words: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
-    ) -> wz_capi_port::KeyView {
-        // SAFETY: the caller's: the words are a standing record's box's.
-        match unsafe { IdentifiedLoan::owner_of(words) } {
-            wz_capi_port::LoanOwner::Entity(id) => self.entity_key(EntityRow::by_id(id)),
-            // The script keeps no write filter's words.
-            wz_capi_port::LoanOwner::Filter(_) => wz_capi_port::KeyView::ABSENT,
-        }
-    }
+
     fn entity_key_loan(
         &self,
         row: EntityRow,
@@ -641,6 +590,67 @@ impl SessionEngine for Script {
                 .find(|s| s.0 == id)
                 .map(|s| s.4.words())
         })
+    }
+
+    fn join_let_gos(&self) {
+        let recorded = self.events.lock().unwrap().len();
+        self.let_gos_joined.lock().unwrap().push(recorded);
+    }
+}
+
+impl SessionEngine for Script {
+    fn session_zid(&self) -> SessionZid {
+        ZID.into()
+    }
+    fn now_ms(&self) -> u64 {
+        let pause = self.pause_now.lock().unwrap().take();
+        if let Some(pause) = pause {
+            pause.wait();
+            pause.wait();
+        }
+        self.now.load(Ordering::SeqCst)
+    }
+    fn next_peer(&self, _from: u64) -> Option<(u64, wz_capi_port::PeerIdentity)> {
+        None
+    }
+    fn face_link_at(
+        &self,
+        _at: usize,
+    ) -> Option<(
+        wz_session_core::face::FaceLinkRow,
+        wz_session_core::face::LinkTexts,
+    )> {
+        None
+    }
+    fn has_router_peer(&self) -> bool {
+        false
+    }
+    fn admit_declared(
+        &self,
+        _keyexpr: &str,
+        _kind: wz_session_core::key_gate::EntityKind,
+    ) -> Result<(), Refusal> {
+        Ok(())
+    }
+    fn publish_on_wire_all(
+        &self,
+        _keyexpr: &str,
+        _wire: &WireKey,
+        _payload: &[u8],
+        _opts: &PublishOptions,
+    ) -> Result<usize, FanoutError> {
+        Ok(0)
+    }
+    unsafe fn key_of_loan(
+        &self,
+        words: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
+    ) -> wz_capi_port::KeyView {
+        // SAFETY: the caller's: the words are a standing record's box's.
+        match unsafe { IdentifiedLoan::owner_of(words) } {
+            wz_capi_port::LoanOwner::Entity(id) => self.entity_key(EntityRow::by_id(id)),
+            // The script keeps no write filter's words.
+            wz_capi_port::LoanOwner::Filter(_) => wz_capi_port::KeyView::ABSENT,
+        }
     }
     fn longest_key(&self) -> wz_session_core::limit_binding::Quota {
         wz_session_core::limits::SessionLimits::defaults().max_keyexpr_bytes()
@@ -807,10 +817,6 @@ impl SessionEngine for Script {
                 walking.swap_remove(at);
             }
         }
-    }
-    fn join_let_gos(&self) {
-        let recorded = self.events.lock().unwrap().len();
-        self.let_gos_joined.lock().unwrap().push(recorded);
     }
     fn cancel_gets_of(&self, owner: wz_capi_port::GetsOwner, wait: bool) {
         // A cancellation made inside a hand-out of the owner's column waits for no call: a call of

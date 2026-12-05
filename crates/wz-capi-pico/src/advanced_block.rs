@@ -87,7 +87,7 @@ pub(crate) unsafe fn part_sets(
 ) -> [Option<LinkRestriction>; 3] {
     let entity = |row: Option<EntityRow>| {
         row.and_then(|row| {
-            wz_capi_port::SessionEngine::entity_link_set(EngineHold::as_ref(engine), row)
+            wz_capi_port::SessionApi::entity_link_set(EngineHold::as_ref(engine), row)
         })
     };
     // SAFETY: the caller's: the kept part lies in the place, read through a shared borrow.

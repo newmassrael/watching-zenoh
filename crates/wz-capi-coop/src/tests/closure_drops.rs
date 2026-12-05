@@ -16,7 +16,7 @@ use wz_capi_port::LivelinessSink;
 use wz_capi_port::QueryableSink;
 #[cfg(feature = "key-matching-listener")]
 use wz_capi_port::{FilterPlane, MatchingSink};
-use wz_capi_port::{Refusal, SessionDrive, SessionEngine, SubscriberSink, WireKey};
+use wz_capi_port::{Refusal, SessionDrive, SubscriberSink, WireKey};
 #[cfg(feature = "liveliness")]
 use wz_session_core::declare::liveliness_sample::LivelinessSample;
 use wz_session_core::limit_binding::Quota;
