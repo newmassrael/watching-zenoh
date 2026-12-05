@@ -1599,12 +1599,13 @@ fn a_tokens_get_of_a_build_without_them_is_refused_as_not_built() {
     });
 }
 
-/// What a get whose callback is told its end saw ([`ReplyCallback::raw_told`]): the end its
-/// engine noted, as `GetOutcome as usize + 1` (`0` for none), whether that came before the
-/// callback's drop, and the drops.
+/// What a get whose callback is told its end saw ([`ReplyCallback::raw_told`]): the last end its
+/// engine noted, as `GetOutcome as usize + 1` (`0` for none), how many ends were noted, whether
+/// one came after the callback's drop, and the drops.
 #[derive(Default)]
 pub(super) struct Told {
     end: AtomicUsize,
+    ends: AtomicUsize,
     pub(super) after_drop: AtomicUsize,
     dropped: AtomicUsize,
 }
@@ -1620,6 +1621,11 @@ impl Told {
     pub(super) fn dropped(&self) -> bool {
         self.dropped.load(Ordering::SeqCst) == 1
     }
+
+    /// How many ends the engine noted.
+    pub(super) fn ends(&self) -> usize {
+        self.ends.load(Ordering::SeqCst)
+    }
 }
 
 unsafe fn told_reply(_context: *mut core::ffi::c_void, _reply: &ReplyRef<'_>) {}
@@ -1631,6 +1637,7 @@ unsafe fn told_end(context: *mut core::ffi::c_void, end: wz_capi_port::GetOutcom
         told.after_drop.fetch_add(1, Ordering::SeqCst);
     }
     told.end.store(end as usize + 1, Ordering::SeqCst);
+    told.ends.fetch_add(1, Ordering::SeqCst);
 }
 
 unsafe fn told_drop(context: *mut core::ffi::c_void) {
