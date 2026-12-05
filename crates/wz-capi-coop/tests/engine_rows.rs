@@ -86,6 +86,7 @@ fn config() -> CoopConfig {
         limits,
         initial_interest: false,
         reply_keys: Default::default(),
+        namespace: None,
     }
 }
 
