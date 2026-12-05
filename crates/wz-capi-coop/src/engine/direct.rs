@@ -1567,7 +1567,7 @@ enum LegsLeft {
 }
 
 /// What a write of a plan's leg to a face by a try of its send place came to
-/// (`CoopEngine::write_leg_now`).
+/// (`CoopEngine::write_leg`).
 #[cfg(wz_plans)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LegWrite {
@@ -9177,7 +9177,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 LegsLeft::Held(at) => {
                     if let Some(face) = self.direct.get(at) {
-                        self.write_leg_waiting(face, at, slot, own, spent);
+                        let _ = self.write_leg(face, at, slot, own, spent, true);
                     }
                 }
                 LegsLeft::NotAtTurn => {
@@ -9217,7 +9217,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 continue;
             }
-            match self.write_leg_now(face, at, slot, own, spent) {
+            match self.write_leg(face, at, slot, own, spent, false) {
                 LegWrite::Written => {}
                 LegWrite::Held => {
                     if !matches!(left, LegsLeft::Held(_)) {
@@ -9246,64 +9246,41 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
-    /// Write the leg of the plan in `slot` to `face`, the face at place `at`, by a try of its send
-    /// place, its link asked for room as `spent` says (`Self::write_leg_on`): what it came to.
-    #[cfg(wz_plans)]
-    fn write_leg_now(
-        &self,
-        face: &DirectFace<L, C, Abi>,
-        at: usize,
-        slot: &PlanSlot<'_>,
-        own: Option<&dyn SendTo<C, SinkOf<L>>>,
-        spent: bool,
-    ) -> LegWrite {
-        let lent = face.site.try_lend(|parts| {
-            let mark = face.site.facts().write_mark();
-            let stopped = {
-                // SAFETY: the leg reaches the send part only as the link's actions or the group's
-                // send part, a borrow of the lend that ends before it, and what it sends is the
-                // plan's.
-                let tx = &*unsafe { parts.parts_mut() }.tx();
-                self.write_leg_on(face, at, slot, Some(tx), own, spent)
-            };
-            face.site.tell_written(mark, parts);
-            stopped
-        });
-        let wrote = match lent {
-            Lend::Lent(stopped) => LegWrite::of(stopped),
-            Lend::Empty => LegWrite::of(self.write_leg_on(face, at, slot, None, own, spent)),
-            Lend::Held => LegWrite::Held,
-        };
-        // A leg written, or one that stepped aside for want of room, passed the face's turn on.
-        if wrote != LegWrite::Held {
-            self.plans.ring();
-        }
-        wrote
-    }
-
     /// Write the leg of the plan in `slot` to `face`, the face at place `at`, under its send place,
-    /// waiting only for that face's sender, its link asked for room as `spent` says
-    /// (`Self::write_leg_on`). A leg its link had no room for steps aside and is written by the
-    /// plan's next pass.
+    /// its link asked for room as `spent` says (`Self::write_leg_on`): the place tried, or waited
+    /// for only that face's sender where `wait`. What it came to: a leg its link had no room for
+    /// steps aside and is written by the plan's next pass.
     #[cfg(wz_plans)]
     #[inline(never)]
-    fn write_leg_waiting(
+    fn write_leg(
         &self,
         face: &DirectFace<L, C, Abi>,
         at: usize,
         slot: &PlanSlot<'_>,
         own: Option<&dyn SendTo<C, SinkOf<L>>>,
         spent: bool,
-    ) {
-        #[cfg(test)]
-        self.takes.plan_place_waits.fetch_add(1, Ordering::Relaxed);
-        // SAFETY: as in `Self::write_leg_now`, of the hold.
-        let mut send = unsafe { face.site.hold_send() };
+        wait: bool,
+    ) -> LegWrite {
+        // SAFETY: the leg reaches the send part only as the link's actions or the group's send
+        // part, a borrow of the hold that ends before it, and what it sends is the plan's.
+        let held = if wait {
+            #[cfg(test)]
+            self.takes.plan_place_waits.fetch_add(1, Ordering::Relaxed);
+            unsafe { face.site.hold_send() }.map_or(Lend::Empty, Lend::Lent)
+        } else {
+            unsafe { face.site.try_hold_send() }
+        };
+        let mut send = match held {
+            Lend::Held => return LegWrite::Held,
+            Lend::Empty => None,
+            Lend::Lent(send) => Some(send),
+        };
         let tx = send.as_mut().and_then(|send| send.tx());
-        let _ = self.write_leg_on(face, at, slot, tx.as_deref(), own, spent);
+        let stopped = self.write_leg_on(face, at, slot, tx.as_deref(), own, spent);
         drop(send);
-        // Written or stepped aside, the leg passed the face's turn on.
+        // A leg written, or one that stepped aside for want of room, passed the face's turn on.
         self.plans.ring();
+        LegWrite::of(stopped)
     }
 
     /// Write the leg of the plan in `slot` to `face`, the face at place `at`, through `tx`, what its

@@ -2558,7 +2558,7 @@ pub(crate) struct Takes {
     #[cfg(wz_plans)]
     pub(crate) legs_counted: core::sync::atomic::AtomicUsize,
     /// The writers of a plan that waited for a face's send place another sender held
-    /// (`direct`'s `CoopEngine::write_leg_waiting`), counted as each began its wait.
+    /// (`direct`'s `CoopEngine::write_leg`, waiting), counted as each began its wait.
     #[cfg(wz_plans)]
     pub(crate) plan_place_waits: core::sync::atomic::AtomicUsize,
     /// The legs of a plan found at their write on a link the face holds no more, or on no link,
