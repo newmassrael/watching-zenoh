@@ -533,6 +533,9 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-ext-pubsub/src/advanced_subscriber/state.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/state/sources.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/state/tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-ext-pubsub/src/group.rs` | S6 | |
+| `crates/wz-ext-pubsub/src/group/aggregate.rs` | S6 | |
+| `crates/wz-ext-pubsub/src/group/host.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/lib.rs` | S6, S10 | |
 | `crates/wz-ext-pubsub/src/pico_time_range.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/sync.rs` | S6 | |
