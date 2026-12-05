@@ -3041,6 +3041,11 @@ PROGRAMS_STORE: Path | None = plan_store.store("lane-digest/programs")
 _PROGRAM_ENVIRON = re.compile(r"^(WZ_|CARGO|RUST)")
 
 
+#: Why each program `program_record` gave no key has none, by (path, argv, cwd): a plan runs it
+#: every time, and says why (`preflight_shapes.Queries`).
+UNKEYED: dict[tuple[str, tuple[str, ...], str], str] = {}
+
+
 def program_digest(root: Path, rev: str, path: str, argv: list[str], *, cwd: str = "",
                    env: Iterable[str] = (), env_reader: EnvReader | None = None) -> str | None:
     rec = program_record(root, rev, path, argv, cwd=cwd, env=env, env_reader=env_reader)
@@ -3061,10 +3066,13 @@ def program_record(root: Path, rev: str, path: str, argv: list[str], *, cwd: str
     is not in the digest, as it is in no lane's."""
     ctx = context(root, rev)
     tree = ctx.tree
+    refused = (path, tuple(argv), cwd)
     if path not in tree.entries:
+        UNKEYED[refused] = "it is not in the tree"
         return None
     data = tree.read(path) or b""
     if not (path.endswith(".py") or data.startswith(b"#!/usr/bin/env python")):
+        UNKEYED[refused] = "it is no python program"
         return None
     text = data.decode("utf-8", "replace")
     mode = call_modes(" ".join(argv), path, py_options(text))
@@ -3073,6 +3081,13 @@ def program_record(root: Path, rev: str, path: str, argv: list[str], *, cwd: str
     r.modes_read[(path, False)] = mode
     _walk(ctx, [(text, posixpath.dirname(path), "python", path, mode, None)], r)
     if r.unresolved or r.builds or r.runs_runci:
+        built = sorted({k for keys in r.builds.values() for k in keys})
+        UNKEYED[refused] = "; ".join(
+            ([f"{r.unresolved[0]}" + (f" (and {len(r.unresolved) - 1} more)" if len(r.unresolved) > 1 else "")]
+             if r.unresolved else [])
+            + ([f"it builds {', '.join(built[:3])}" + (f" and {len(built) - 3} more" if len(built) > 3 else "")]
+               if built else [])
+            + (["it runs a lane of the dispatch script"] if r.runs_runci else []))
         return None
     files, links = set(r.files), dict(r.links)
     gitlinks = tree.gitlinks()
@@ -4555,6 +4570,12 @@ def selftest() -> int:
         expect("a program that builds, and a path that is no python program of the tree, have no key",
                pd(base4, "scripts/lib/build.py", ["python3", "scripts/lib/build.py"]) is None
                and pd(base4, "scripts/lib/none.py") is None and pd(base4, "docs/other.md") is None)
+        # Red if a program with no key is not said why, which leaves its run every plan unexplained.
+        expect("a program with no key says why", [
+            UNKEYED.get((p, tuple(a), "")) for p, a in (("scripts/lib/build.py", ["python3", "scripts/lib/build.py"]),
+                                                       ("scripts/lib/none.py", run), ("docs/other.md", run))]
+            == ["it builds core 0.1.0", "it is not in the tree", "it is no python program"],
+            UNKEYED)
         store_output(key, run, "out\n")
         store_output(keys[1], run, 2)
         expect("a run's output and a failed run's exit are read back by its key, and by no other",

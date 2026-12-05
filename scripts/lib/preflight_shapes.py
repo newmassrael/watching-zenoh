@@ -3392,6 +3392,8 @@ class Plan:
     fact_checks: dict[str, tuple[int, float]] = field(default_factory=dict)
     #: the keys of programs a lane captures a value of made (`Queries`): (how many, seconds)
     query_keys: tuple[int, float] = (0, 0.0)
+    #: each program run with no key, which runs every plan: (its command, why it has none)
+    query_unkeyed: list[tuple[str, str]] = field(default_factory=list)
 
     def underived(self) -> list[tuple[str, Unread]]:
         out = [("<top>", u) for u in self.top]
@@ -3546,16 +3548,24 @@ class Queries:
         #: the keys made (`_digest`), and the seconds they took
         self.keyed = 0
         self.keying = 0.0
+        #: why each run with no key has none: it runs every plan
+        self.unkeyed: dict[tuple, str] = {}
 
     def _digest(self, cwd: str, env: list[str], argv: list[str], path: str) -> str | None:
         import lane_digest
 
         started = time.monotonic()
         try:
-            return lane_digest.program_digest(self.root, self.commit, path, argv, cwd=cwd, env=env)
+            got = lane_digest.program_digest(self.root, self.commit, path, argv, cwd=cwd, env=env)
         except (lane_digest.DigestError, lane_digest.GitError, lane_digest.lane_graph.GraphError,
-                OSError, ValueError):
+                OSError, ValueError) as err:
+            self.unkeyed[(cwd, tuple(env), tuple(argv))] = f"its reads could not be read: {err}"
             return None
+        else:
+            if got is None:
+                self.unkeyed[(cwd, tuple(env), tuple(argv))] = lane_digest.UNKEYED.get(
+                    (path, tuple(argv), cwd), "this reader cannot say what it reads")
+            return got
         finally:
             self.keyed += 1
             self.keying += time.monotonic() - started
@@ -3598,6 +3608,11 @@ class Queries:
         two runs."""
         return [(f"cd {cwd or '.'} && " + " ".join(argv), secs)
                 for (cwd, _, argv), secs in self.seconds.items()]
+
+    def no_keys(self) -> list[tuple[str, str]]:
+        """Each run with no key, as `spent` names it, and why it has none."""
+        return [(f"cd {cwd or '.'} && " + " ".join(argv), why)
+                for (cwd, _, argv), why in self.unkeyed.items()]
 
     def report(self) -> list[tuple[str, int]]:
         """Each program run, once whatever environment it was run under, with its exit."""
@@ -3664,6 +3679,7 @@ def read_plan(root: Path, only: list[str] | None = None) -> Plan:
     plan.readings_kept = store.kept
     plan.fact_checks = {kind: (n, secs) for kind, (n, secs) in store.checks.items()}
     plan.query_keys = (queries.keyed, queries.keying)
+    plan.query_unkeyed = queries.no_keys()
     plan.shell_reads = (SHELL_READS["lexed"] - shells["lexed"], SHELL_READS["remembered"] - shells["remembered"])
     return plan
 
@@ -3695,6 +3711,9 @@ def spent_lines(plan: Plan) -> list[str]:
         out.append(f"{SAY} facts checked: "
                    + (", ".join(f"{n} {kind} in {secs:.1f} s" for kind, (n, secs) in checks) or "none")
                    + f"; {plan.query_keys[0]} program key(s) made in {plan.query_keys[1]:.1f} s")
+    if plan.query_unkeyed:
+        out.append(f"{SAY} programs with no key, run every plan: "
+                   + "; ".join(f"{cmd} ({why})" for cmd, why in sorted(plan.query_unkeyed)))
     return out
 
 
@@ -4021,9 +4040,12 @@ def selftest() -> int:
         f"{SAY} slowest lanes: B 5.0 s, A 2.0 s",
         f"{SAY} slowest program runs: 3.0 s cd x && python3 r.py; 1.0 s cd . && python3 q.py"], said)
     timed.fact_checks, timed.query_keys = {"text": (40, 0.5), "query": (3, 2.0)}, (3, 1.5)
-    # Red if the facts a read-back costs are not said, slowest kind first, with the programs' keys.
+    timed.query_unkeyed = [("cd . && python3 q.py --x", "it builds core")]
+    # Red if the facts a read-back costs are not said, slowest kind first, with the programs' keys,
+    # or a program run every plan is not said with why it has no key.
     expect("the plan says what its facts cost", spent_lines(timed)[3:] == [
-        f"{SAY} facts checked: 3 query in 2.0 s, 40 text in 0.5 s; 3 program key(s) made in 1.5 s"],
+        f"{SAY} facts checked: 3 query in 2.0 s, 40 text in 0.5 s; 3 program key(s) made in 1.5 s",
+        f"{SAY} programs with no key, run every plan: cd . && python3 q.py --x (it builds core)"],
         spent_lines(timed))
 
     tree = DictTree({**_FIXTURE_FILES, RUNCI: _FIXTURE_RUNCI})
