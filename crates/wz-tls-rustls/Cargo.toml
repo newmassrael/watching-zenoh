@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# wz-tls-rustls -- the host's secure channel over rustls, as a stream over the cooperative
+# runtime's stream port: the channel a `tls/` link of a host library runs over when its engine is
+# the cooperative one. The stream, the dial and the listener are `wz-runtime-coop`'s
+# (`tls_stream`), written once for every library; this crate is the channel those run over and
+# the policy that makes it.
+#
+# rustls is driven through its unbuffered API, which reads and writes byte slices the caller
+# holds and never a socket, so the channel is a computation over memory as the stream asks, and
+# links no `std`: the pico C library's cooperative engine links none
+# (`docs/win-budget/std-heap.md`, S1). The crypto provider is upstream zenoh's at the pinned
+# version: `ring`, with TLS 1.2 beside TLS 1.3 (`zenoh-link-tls` 1.10.2's manifest names
+# `rustls` with `ring` and `tls12`).
+
+[package]
+name = "wz-tls-rustls"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "The host's secure channel over rustls's unbuffered API, as a stream over the cooperative runtime's stream port."
+publish = false
+
+[dependencies]
+# The TLS state machine, without `std`: upstream zenoh's provider (`ring`) and versions (TLS 1.3
+# and 1.2).
+rustls = { version = "0.23", default-features = false, features = ["ring", "tls12"] }
+# The public authorities a dial trusts beside the roots its config names, as zenoh's TLS link
+# seeds them (`zenoh-link-tls` 1.10.2 `src/utils.rs` @ `roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),`).
+webpki-roots = "1"
+# The stream port the channel runs under (`tls_stream::SealedChannel`, `ChannelPolicy`) and the
+# heap form of its task pool: a rustls session lives on the heap, so the channel has no slot form.
+wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false, features = ["session-unicast", "alloc"] }
+# This crate IS a secure channel, so it states one (`secure-channel`, decision D2), and the zid a
+# peer's key names (`credential_identity`).
+wz-session-core = { path = "../wz-session-core", default-features = false, features = ["no_std", "secure-channel"] }
+# The lock each session is held under, the host's in place, and the host's wall clock the
+# certificates' dates are read against.
+wz-host-sync = { path = "../wz-host-sync" }
+
+[dev-dependencies]
+# The certificate authorities and end certificates the tests verify, as an operator makes them.
+rcgen = "0.13"
+
+[lints]
+workspace = true

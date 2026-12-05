@@ -4788,6 +4788,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-tls-rustls"
+version = "0.1.0"
+dependencies = [
+ "rcgen",
+ "rustls",
+ "webpki-roots",
+ "wz-host-sync",
+ "wz-runtime-coop",
+ "wz-session-core",
+]
+
+[[package]]
 name = "wz-volume-abi"
 version = "0.1.0"
 
