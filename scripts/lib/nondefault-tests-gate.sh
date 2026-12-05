@@ -1629,6 +1629,10 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # it, which the session core's defaults hold and this crate takes the core without, so the
     # crate's tests over an acceptor run its stateless form as they did before it was a switch,
     # and the draw an acceptor asks of the session's source before its handshake is compiled.
+    #
+    # `posted-reads` joins: a read a socket posts into its link's buffer that completes there
+    # later, which no stack of the workspace makes yet, is compiled only with it, and so are the
+    # test sockets that post (`stream_link::tests`, `udp_link::tests`). NOT YET MEASURED.
     "wz-runtime-coop|hook|\
         accept-cookie,\
         alloc,\
@@ -1643,6 +1647,7 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         keyexpr-wildcard-double,\
         keyexpr-wildcard-single,\
         listen,\
+        posted-reads,\
         reassembly,\
         reassembly-slots,\
         resource-snapshot,\
@@ -3791,23 +3796,27 @@ a stress run of seconds, run by Layer S with --ignored (3 passed guarded); this 
     # The pico ABI's memory legs (`tests/allocation_faults.rs`, needs `app-transport`): `#[ignore]`
     # because each sweep starts a process for every point of its call, and the traffic counts read
     # the process's allocations, so a leg of this table would run none of them. Layer S runs the
-    # eight with --ignored on each engine, 8 passed guarded each time.
+    # ten with --ignored on each engine, 10 passed guarded each time.
     "wz-capi-pico|z_open_meets_a_failed_allocation_at_every_point_of_its_call|\
-a memory leg of Layer S, run by it with --ignored on each engine (8 passed guarded); this table never passes --ignored"
+a memory leg of Layer S, run by it with --ignored on each engine (10 passed guarded); this table never passes --ignored"
     "wz-capi-pico|z_declare_subscriber_meets_a_failed_allocation_at_every_point_of_its_call|\
-a memory leg of Layer S, run by it with --ignored on each engine (8 passed guarded); this table never passes --ignored"
+a memory leg of Layer S, run by it with --ignored on each engine (10 passed guarded); this table never passes --ignored"
     "wz-capi-pico|z_declare_queryable_meets_a_failed_allocation_at_every_point_of_its_call|\
-a memory leg of Layer S, run by it with --ignored on each engine (8 passed guarded); this table never passes --ignored"
+a memory leg of Layer S, run by it with --ignored on each engine (10 passed guarded); this table never passes --ignored"
     "wz-capi-pico|z_declare_publisher_meets_a_failed_allocation_at_every_point_of_its_call|\
-a memory leg of Layer S, run by it with --ignored on each engine (8 passed guarded); this table never passes --ignored"
+a memory leg of Layer S, run by it with --ignored on each engine (10 passed guarded); this table never passes --ignored"
     "wz-capi-pico|z_put_meets_a_failed_allocation_at_every_point_of_its_call|\
-a memory leg of Layer S, run by it with --ignored on each engine (8 passed guarded); this table never passes --ignored"
+a memory leg of Layer S, run by it with --ignored on each engine (10 passed guarded); this table never passes --ignored"
     "wz-capi-pico|z_get_meets_a_failed_allocation_at_every_point_of_its_call|\
-a memory leg of Layer S, run by it with --ignored on each engine (8 passed guarded); this table never passes --ignored"
+a memory leg of Layer S, run by it with --ignored on each engine (10 passed guarded); this table never passes --ignored"
     "wz-capi-pico|puts_between_open_sessions_are_counted_for_their_allocations|\
-a memory leg of Layer S, run by it with --ignored on each engine (8 passed guarded); this table never passes --ignored"
+a memory leg of Layer S, run by it with --ignored on each engine (10 passed guarded); this table never passes --ignored"
     "wz-capi-pico|gets_between_open_sessions_are_counted_for_their_allocations|\
-a memory leg of Layer S, run by it with --ignored on each engine (8 passed guarded); this table never passes --ignored"
+a memory leg of Layer S, run by it with --ignored on each engine (10 passed guarded); this table never passes --ignored"
+    "wz-capi-pico|the_left_behind_reading_counts_the_blocks_a_window_made_and_kept|\
+a memory leg of Layer S, run by it with --ignored on each engine (10 passed guarded); this table never passes --ignored"
+    "wz-capi-pico|a_declaration_that_meets_a_failed_allocation_leaves_none_of_its_blocks|\
+a memory leg of Layer S, run by it with --ignored on each engine (10 passed guarded); this table never passes --ignored"
     # The allocations after open counted per operation family (`tests/no_heap_after_open.rs`):
     # `#[ignore]` because it counts the process's allocations, which Layer C1nh reads with
     # --ignored; the leg of the target runs the test beside it.

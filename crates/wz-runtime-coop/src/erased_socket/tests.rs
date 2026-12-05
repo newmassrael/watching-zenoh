@@ -258,6 +258,32 @@ fn each_call_reaches_the_socket_it_was_made_for() {
     );
 }
 
+/// A posted read or receive of a socket that reads in the call is its read of what is queued,
+/// and none stands posted after it, as the traits provide, in a build with `posted-reads` and
+/// in one without, where the table carries no posted call. Turned red by a posted read that
+/// reaches another call of the socket, or a socket answered as one that completes into the
+/// buffer.
+#[test]
+fn a_socket_that_reads_in_the_call_posts_nothing() {
+    let journal = Journal::default();
+    let drops = Rc::new(Cell::new(0));
+    let a = ErasedSocket::<Place>::stream(Probe::new("a", 3, &journal, &drops));
+    let p = ErasedSocket::<Place>::datagram(port("p", 9, &journal, &drops));
+    let mut buf = [0u8; 4];
+    // SAFETY: the socket reads in the call, so no read stays posted into `buf`.
+    assert_eq!(unsafe { a.read_posted(&mut buf) }, Ok(Some(1)));
+    assert_eq!(buf[0], 3);
+    // SAFETY: as above, for a receive.
+    assert_eq!(unsafe { p.recv_posted(&mut buf) }, Ok(Some((1, at(9000)))));
+    assert_eq!(buf[0], 9);
+    assert_eq!(
+        (a.posted_read(), p.posted_read()),
+        (PostedRead::None, PostedRead::None)
+    );
+    assert!(!a.completes_into_buffer() && !p.completes_into_buffer());
+    assert_eq!(*journal.borrow(), [("a", "try_read"), ("p", "try_recv")]);
+}
+
 /// A socket's failure is the link's as the socket names it: a stream's always ends the link, for
 /// the cause the stream gives; a datagram socket's ends none unless the socket says so. A call of
 /// the other flow's is refused and reaches no socket. Turned red by a fault read without the
@@ -294,6 +320,22 @@ fn a_failure_carries_the_cause_its_socket_names_and_the_other_flow_is_refused() 
     assert_eq!(stream.try_recv(&mut [0u8; 1]), Err(SocketFault::WRONG_FLOW));
     assert!(stream.local().is_none() && !stream.times_out());
     assert!(journal.borrow().is_empty(), "no socket was asked");
+}
+
+/// A datagram socket that does not lend its datagrams where it queued them is asked no lend: its
+/// table refuses the lend as it refuses a call of the other flow's, and the socket's provided lend,
+/// which would answer that nothing is queued, is not reached. Turned red by a table that names the
+/// socket's own lend whatever the socket says of lending.
+#[test]
+fn a_datagram_socket_that_does_not_lend_is_asked_no_lend() {
+    let journal = Journal::default();
+    let drops = Rc::new(Cell::new(0));
+    let datagram = ErasedSocket::<Place>::datagram(port("p", 4, &journal, &drops));
+    assert!(!datagram.lends_in_place());
+    assert_eq!(
+        datagram.lend_recv(&mut |_, _| true),
+        Err(SocketFault::WRONG_FLOW)
+    );
 }
 
 /// A serial line that writes down every call, takes at most `room` bytes a write and fails a

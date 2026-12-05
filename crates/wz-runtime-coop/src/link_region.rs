@@ -23,7 +23,9 @@ use core::cell::{Cell, RefCell};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use alloc::vec::Vec;
 
-use wz_session_core::byte_cells::{ByteBuf, CellFlag, CountedBuf, CountedByteCells, LentByteCells};
+#[cfg(feature = "session-unicast-accept")]
+use wz_session_core::byte_cells::CountedByteCells;
+use wz_session_core::byte_cells::{ByteBuf, CellFlag, CountedBuf, LentByteCells};
 use wz_session_core::link::{TxSlot, TxSlotGrant, SESSION_TX_SLOTS};
 use wz_session_core::qos::Priority;
 
@@ -698,7 +700,10 @@ enum RxBytes<F: CellFlag> {
     /// zenoh-pico keeps a stream peer's partial batch in a buffer of the peer's
     /// (`vendor/zenoh-pico/src/transport/unicast/read.c` @
     /// `static z_result_t _z_unicast_handle_remaining_data(_z_transport_unicast_t *ztu, _z_transport_peer_unicast_t *peer,`)
-    /// and reads every peer into the transport's one buffer otherwise.
+    /// and reads every peer into the transport's one buffer otherwise. Only a build that accepts
+    /// links has one: a session that only dials holds its few links' buffers for their life
+    /// (`LinkTables::claim`), so none of a pool's bookkeeping is in its receive.
+    #[cfg(feature = "session-unicast-accept")]
     Pool {
         /// The pool.
         pool: CountedByteCells<F>,
@@ -711,8 +716,8 @@ enum RxBytes<F: CellFlag> {
 
 /// A link's receive memory: the one buffer it reads a batch or a datagram into, in one form for
 /// every holder of the bytes (`RxBytes`): the heap (`Self::own`), a buffer of a table
-/// ([`Self::table`], [`Self::counted`]) or a place in a pool the session's links share
-/// ([`Self::pooled`]). The facts about what the bytes are stay the link's; only the bytes are
+/// ([`Self::table`], [`Self::counted`]) or, in a build that accepts links, a place in a pool the
+/// session's links share (`Self::pooled`). The facts about what the bytes are stay the link's; only the bytes are
 /// the region's.
 pub struct RxRegion<F: CellFlag = Cell<bool>> {
     bytes: RxBytes<F>,
@@ -756,6 +761,7 @@ impl<F: CellFlag> RxRegion<F> {
     }
 
     /// A link's place in `pool`, holding no buffer yet.
+    #[cfg(feature = "session-unicast-accept")]
     pub const fn pooled(pool: CountedByteCells<F>) -> Self {
         Self {
             bytes: RxBytes::Pool {
@@ -769,11 +775,11 @@ impl<F: CellFlag> RxRegion<F> {
     /// Whether the region holds its bytes now: a place in a pool only while it holds a buffer of
     /// it, every other form always.
     pub fn holds(&self) -> bool {
-        match &self.bytes {
-            RxBytes::Pool { held, .. } => held.is_some(),
-            RxBytes::Absent => false,
-            _ => true,
+        #[cfg(feature = "session-unicast-accept")]
+        if let RxBytes::Pool { held, .. } = &self.bytes {
+            return held.is_some();
         }
+        !matches!(self.bytes, RxBytes::Absent)
     }
 
     /// The buffer's bytes and the count of their holders where a payload can share them,
@@ -785,6 +791,7 @@ impl<F: CellFlag> RxRegion<F> {
             RxBytes::Heap(bytes) => Some((bytes.as_mut_slice(), None)),
             RxBytes::Table(buf) => Some((buf.as_mut_slice(), None)),
             RxBytes::Counted(buf) => Some((buf.as_mut_slice(), None)),
+            #[cfg(feature = "session-unicast-accept")]
             RxBytes::Pool {
                 pool,
                 held,
@@ -804,8 +811,8 @@ impl<F: CellFlag> RxRegion<F> {
 }
 
 /// Where a link receives into, read by the link's receive: its own buffer, which it holds for its
-/// life, or a buffer of its session's pool ([`RxRegion::pooled`]), which it holds only while the
-/// buffer holds something of the link's own.
+/// life, or, in a build that accepts links, a buffer of its session's pool (`RxRegion::pooled`),
+/// which it holds only while the buffer holds something of the link's own.
 impl<F: CellFlag> RxRegion<F> {
     /// The length of the buffer the link receives into: the largest batch it takes whole.
     pub fn capacity(&mut self) -> usize {
@@ -815,6 +822,7 @@ impl<F: CellFlag> RxRegion<F> {
             RxBytes::Heap(bytes) => bytes.len(),
             RxBytes::Table(buf) => buf.raw().1,
             RxBytes::Counted(buf) => buf.as_slice().len(),
+            #[cfg(feature = "session-unicast-accept")]
             RxBytes::Pool { pool, .. } => pool.size(),
         }
     }
@@ -829,6 +837,7 @@ impl<F: CellFlag> RxRegion<F> {
     /// was asked to keep): a pooled buffer goes back to its pool, for any link to read into. What
     /// the last receive lent may be read until any link of the pool is next asked to receive or be
     /// serviced, which the session's step holds back while a sample lies in it.
+    #[cfg(feature = "session-unicast-accept")]
     pub fn idle(&mut self) {
         if let RxBytes::Pool { held, .. } = &mut self.bytes {
             *held = None;
@@ -837,6 +846,7 @@ impl<F: CellFlag> RxRegion<F> {
 
     /// Whether the last ask for the bytes found the pool dry and it is dry still: the link has
     /// input it cannot read until another link's buffer goes back.
+    #[cfg(feature = "session-unicast-accept")]
     pub fn starved(&self) -> bool {
         match &self.bytes {
             RxBytes::Pool { pool, starved, .. } => *starved && pool.in_use() >= pool.capacity(),
@@ -855,6 +865,7 @@ impl<F: CellFlag> RxRegion<F> {
     /// Leave a shared buffer for another of the pool, the bytes `from..to` carried to its front,
     /// the shared one left to its other holders: `false`, nothing changed, when the pool has no
     /// other buffer free or the buffer is no pool's, and the link then reads nothing until one is.
+    #[cfg(feature = "session-unicast-accept")]
     pub fn leave(&mut self, from: usize, to: usize) -> bool {
         let RxBytes::Pool {
             pool,
@@ -880,8 +891,32 @@ impl<F: CellFlag> RxRegion<F> {
 
     /// Whether the buffer is a pool's, given back when idle: what a link reads to leave out the
     /// bookkeeping of giving it back for a buffer of its own.
+    #[cfg(feature = "session-unicast-accept")]
     pub fn is_pooled(&self) -> bool {
         matches!(self.bytes, RxBytes::Pool { .. })
+    }
+}
+
+/// A build that only dials has no pool: every region's buffer is its own for its life, so none of
+/// a pool's bookkeeping is compiled into its receive.
+#[cfg(not(feature = "session-unicast-accept"))]
+impl<F: CellFlag> RxRegion<F> {
+    /// Nothing to give back: the buffer is the region's for its life.
+    pub fn idle(&mut self) {}
+
+    /// Never: a buffer of the region's own is always there.
+    pub fn starved(&self) -> bool {
+        false
+    }
+
+    /// Nothing changed: no buffer of the region's own is a pool's.
+    pub fn leave(&mut self, _from: usize, _to: usize) -> bool {
+        false
+    }
+
+    /// Never: there is no pool.
+    pub fn is_pooled(&self) -> bool {
+        false
     }
 }
 
@@ -1062,6 +1097,7 @@ mod tests {
     /// A pool's buffer is held from the first ask for the bytes until the region is idle, and a
     /// region that finds the pool dry is starved until a buffer goes back. CONTROL: a table's
     /// buffer is the region's for its life, idle or not, and never starved.
+    #[cfg(feature = "session-unicast-accept")]
     #[test]
     fn a_pooled_region_holds_a_buffer_only_until_it_is_idle() {
         let pool = counted_pool(1);
@@ -1101,6 +1137,7 @@ mod tests {
     /// A pooled region leaves a buffer a payload shares for another, the bytes it names carried
     /// to the new buffer's front, and holds the shared one no more; with no other free it keeps
     /// the one it has. A region of no pool leaves nothing.
+    #[cfg(feature = "session-unicast-accept")]
     #[test]
     fn a_pooled_region_leaves_a_shared_buffer_with_its_part() {
         let pool = counted_pool(2);
@@ -1132,6 +1169,38 @@ mod tests {
         assert!(!own.leave(0, 1));
     }
 
+    /// A buffer of a table or of the counted table is the region's for its life, in every build,
+    /// a pool's or not: it is not a pool's, stays the region's when idle, is never starved, counts
+    /// no holder and leaves nothing; it goes back to its table with the region.
+    #[test]
+    fn a_regions_own_buffer_is_held_for_its_life() {
+        let lent = table(8, 1);
+        let mut own = RxRegion::table(lent.claim().expect("a buffer"));
+        own.idle();
+        assert!(!own.is_pooled() && own.holds() && !own.starved());
+        assert_eq!(own.capacity(), 8);
+        assert_eq!(own.bytes().map(|bytes| bytes.len()), Some(8));
+        assert_eq!(lent.in_use(), 1, "a table's buffer stays the region's");
+        let (_, count) = own.bytes_watched().expect("its bytes");
+        assert!(count.is_none(), "no payload shares a table's buffer");
+        assert!(!own.leave(0, 1), "nothing to leave");
+        drop(own);
+        assert_eq!(lent.in_use(), 0, "and goes back with the region");
+
+        let counted = counted_table(1);
+        let mut kept = RxRegion::counted(counted.claim().expect("a buffer"));
+        kept.idle();
+        assert!(!kept.is_pooled() && kept.holds() && !kept.starved());
+        assert_eq!(kept.capacity(), 16);
+        assert_eq!(counted.in_use(), 1, "a counted buffer stays the region's");
+        assert!(!kept.leave(0, 1));
+        drop(kept);
+        assert_eq!(counted.in_use(), 0);
+
+        let mut none = RxRegion::<Cell<bool>>::absent();
+        assert!(!none.holds() && none.bytes().is_none() && none.capacity() == 0);
+    }
+
     /// The heap's buffer is the region's own, of the length asked, and zeroed.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     #[test]
@@ -1146,10 +1215,16 @@ mod tests {
     }
 
     /// A counted table of `count` receive buffers of 16 bytes, lent from an arena of its own.
-    fn counted_pool(count: usize) -> CountedByteCells {
+    fn counted_table(count: usize) -> wz_session_core::byte_cells::CountedByteCells {
         let bytes = Arena::counted_cells_bytes(16, count).expect("a test's pool fits");
         arena_of(bytes)
             .lend_counted_cells_of::<Cell<bool>>(16, count)
             .expect("the pool")
+    }
+
+    /// [`counted_table`] as a pool the regions share.
+    #[cfg(feature = "session-unicast-accept")]
+    fn counted_pool(count: usize) -> CountedByteCells {
+        counted_table(count)
     }
 }

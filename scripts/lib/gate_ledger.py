@@ -236,6 +236,14 @@ class LaneDigest:
         return str(self._read(
             lambda: self.module.digest(self.root, rev, lane_id, decls_from=decls_from)))
 
+    def told(self, base: str, head: str, lane_id: str) -> bool | None:
+        """Whether the lane's digest at head differs from the one at base (read with head's
+        declaration), told without making either; None where the digests must say."""
+        return self._read(lambda: self.module.told(self.root, base, head, lane_id))
+
+    def report(self) -> str:
+        return str(self.module.report())
+
     def explain(self, base: str, head: str, lane_id: str) -> str | None:
         explain = getattr(self.module, "explain", None)
         if explain is None:
@@ -496,6 +504,13 @@ def make_plan(root: Path, provider, mode: str, base: str, head: str,
                 rows.append(Row(lane, "deferred"))
             continue
         held = held_by(lane, tier)
+        # A lane whose digest is told unmoved needs neither digest: it is unchanged, and a row
+        # in that state reads no receipt.
+        told = (provider.told(base_sha, head_sha, lane_id)
+                if mode == "changed" and lane_id in base_lanes and hasattr(provider, "told") else None)
+        if told is False:
+            rows.append(Row(lane, "unchanged"))
+            continue
         digest = provider.digest(head_sha, lane_id)
         measured = [r for r in receipts(root, lane_id, digest) if r.get("verdict") in ("pass", "fail")]
         last = measured[-1] if measured else None
@@ -506,7 +521,7 @@ def make_plan(root: Path, provider, mode: str, base: str, head: str,
             if stands not in ("fail", "flaky"):
                 continue
             state = "run" if stands == "fail" else "flaky"
-        elif lane_id in base_lanes and provider.digest(base_sha, lane_id, decls_from=head_sha) == digest:
+        elif told is None and lane_id in base_lanes and provider.digest(base_sha, lane_id, decls_from=head_sha) == digest:
             state = "unchanged"
         elif stands == "flaky":
             state = "flaky"
@@ -730,6 +745,9 @@ class FakeDigest:
         self.reads: list[tuple[str, str | None]] = []
         # The revs whose lane set was read as a tree only compared with the judged one.
         self.compared: list[str] = []
+        # What `told` answers for a lane (none: the digests decide), and each (rev, lane) digested.
+        self.told_by: dict[str, bool] = {}
+        self.digested: list[tuple[str, str]] = []
 
     def lanes(self, rev: str, *, decls_from: str | None = None, judged: bool = True) -> list[dict]:
         self.reads.append((rev, decls_from))
@@ -741,9 +759,13 @@ class FakeDigest:
 
     def digest(self, rev: str, lane_id: str, *, decls_from: str | None = None) -> str:
         self.reads.append((rev, decls_from))
+        self.digested.append((rev, lane_id))
         path = self.spec[lane_id][1]
         blob = git(self.root, "rev-parse", f"{rev}:{path}", check=False).strip()
         return hashlib.sha256(f"{lane_id}\0{blob}".encode()).hexdigest()
+
+    def told(self, base: str, head: str, lane_id: str) -> bool | None:
+        return self.told_by.get(lane_id)
 
     def explain(self, base: str, head: str, lane_id: str) -> str | None:
         return f"reads {self.spec[lane_id][1]}"
@@ -820,6 +842,17 @@ def selftest() -> int:
         # the base does not would refuse the plan (lane_digest.lanes, `judged`).
         expect("the base's lane set is read as a compared tree, the tip's as the judged one",
                lanes.compared == [base], str(lanes.compared))
+        # Red when a lane told unmoved still has a digest made, or one told moved is compared
+        # with the base, or a lane nothing is told of is not.
+        lanes.told_by = {"B": False, "A": True}
+        lanes.digested.clear()
+        got = states(make_plan(root, lanes, "changed", base, c1))
+        expect("a lane told unmoved is unchanged with no digest; one told moved is not compared",
+               got == {"A": "run", "B": "unchanged", "C1:p": "unchanged", "M": "deferred"}
+               and all(lane != "B" for _, lane in lanes.digested) and (base, "A") not in lanes.digested
+               and (c1, "A") in lanes.digested and (base, "C1:p") in lanes.digested,
+               str((got, lanes.digested)))
+        lanes.told_by = {}
 
         # Red when an S lane is planned to run, or a D lane's pass is not reused.
         expect("a pass is recorded", judge("changed", c1, [("A", 0)]) == 0)
@@ -1100,9 +1133,13 @@ def main() -> int:
         if args.cmd == "plan":
             if args.reason and args.mode != "all":
                 raise LedgerError("--reason is the reason of a whole run, given with --mode all")
+            started = time.monotonic()
             plan = make_plan(REPO_ROOT, provider, args.mode, args.base, args.head, args.reason,
                              tier=args.tier)
+            planned = time.monotonic()
             print_plan(plan, provider)
+            print(f"gate-ledger: plan made in {planned - started:.1f} s, printed with its explanations "
+                  f"in {time.monotonic() - planned:.1f} s\n{provider.report()}", file=sys.stderr)
             if plan.refused:
                 return 3
             if args.ids_out:
