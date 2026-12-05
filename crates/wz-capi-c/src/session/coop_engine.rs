@@ -26,15 +26,23 @@ use crate::config::ConfigState;
 use crate::result::{ZResult, Z_EINVAL, Z_ENETWORK, Z_OK};
 
 /// What the host gives the engine: its sockets as the session's links, the clock that times them
-/// and the random source a zid is minted from. `tcp/` links: the doors that would carry another
-/// link are the tokio engine's until they move onto the port.
+/// and the random source a zid is minted from. `tcp/` links, and `udp/` ones with `link-udp`: the
+/// doors that would carry another link are the tokio engine's until they move onto the port.
 #[cfg(not(windows))]
 mod host {
     use wz_capi_coop::ComposedLinks;
 
+    #[cfg(feature = "link-udp")]
+    type Made = wz_runtime_posix::links::PosixLinks;
+    #[cfg(not(feature = "link-udp"))]
     type Made = wz_runtime_posix::links::PosixStreamLinks;
     pub(super) type Clock = wz_runtime_posix::PosixClock;
     pub(super) type Entropy = wz_runtime_posix::PosixEntropy;
+    /// The host's sockets as the session's links: without its datagram links in a build without
+    /// the unicast UDP link (`link-udp`), whose `udp/` dial and listener the links refuse.
+    #[cfg(feature = "link-udp")]
+    pub(super) type Counted = wz_runtime_posix::links::PosixLinks<wz_capi_coop::LinkCount>;
+    #[cfg(not(feature = "link-udp"))]
     pub(super) type Counted = wz_runtime_posix::links::PosixStreamLinks<wz_capi_coop::LinkCount>;
 
     /// Links bound on every IPv4 interface of the host; a dial to an IPv6 locator binds the
@@ -63,9 +71,18 @@ mod host {
 mod host {
     use wz_capi_coop::ComposedLinks;
 
+    #[cfg(feature = "link-udp")]
+    type Made = wz_runtime_posix::windows::links::WindowsLinks;
+    #[cfg(not(feature = "link-udp"))]
     type Made = wz_runtime_posix::windows::links::WindowsStreamLinks;
     pub(super) type Clock = wz_runtime_posix::windows::WindowsClock;
     pub(super) type Entropy = wz_runtime_posix::windows::WindowsEntropy;
+    /// Winsock's sockets as the session's links: without its datagram links in a build without
+    /// the unicast UDP link (`link-udp`).
+    #[cfg(feature = "link-udp")]
+    pub(super) type Counted =
+        wz_runtime_posix::windows::links::WindowsLinks<wz_capi_coop::LinkCount>;
+    #[cfg(not(feature = "link-udp"))]
     pub(super) type Counted =
         wz_runtime_posix::windows::links::WindowsStreamLinks<wz_capi_coop::LinkCount>;
 
@@ -1088,6 +1105,69 @@ mod tests {
                     Z_OK
                 );
             }
+            z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
+    /// A client of this engine dials a peer listening on `udp/` and its put reaches the peer's
+    /// subscriber whole, over the host's datagram links `link-udp` gives the engine. A build
+    /// without it neither lists nor opens `udp/` (`the_scheme_door_lists_what_the_sessions_links_open`).
+    /// Turned red by a build whose `link-udp` leaves the host's links without their datagram links,
+    /// whose dial of a `udp/` locator is refused.
+    #[cfg(feature = "link-udp")]
+    #[test]
+    fn a_client_dials_a_udp_peer_and_its_put_reaches_it() {
+        use crate::abi::{
+            z_moved_bytes_t, z_moved_session_t, z_moved_subscriber_t, z_view_keyexpr_t,
+        };
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+
+        let endpoint = format!(
+            "[\"udp/127.0.0.1:{}\"]",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        let heard: &'static Heard = Box::leak(Box::default());
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint.clone()),
+            ]);
+            assert_eq!(code, Z_OK, "the peer listens on udp/");
+            let (code, mut client) = open_stating(&[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint),
+            ]);
+            assert_eq!(code, Z_OK, "the client reaches the peer over udp/");
+
+            let key = CString::new("wz/coop/datagram").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let ke = z_view_keyexpr_loan(&view);
+            let mut at_peer = subscribe(&peer, ke, heard);
+            assert!(
+                send_until_heard(heard, || {
+                    let mut payload = payload_of(7);
+                    crate::put::z_put(
+                        z_session_loan(&client),
+                        ke,
+                        (&mut payload as *mut crate::abi::z_owned_bytes_t)
+                            .cast::<z_moved_bytes_t>(),
+                        std::ptr::null_mut(),
+                    )
+                }),
+                "the client's put reached the peer's subscriber"
+            );
+            assert_eq!(heard.bytes.load(std::sync::atomic::Ordering::SeqCst), 7);
+
+            assert_eq!(
+                crate::sub::z_undeclare_subscriber(
+                    (&mut at_peer as *mut crate::abi::z_owned_subscriber_t)
+                        .cast::<z_moved_subscriber_t>()
+                ),
+                Z_OK
+            );
             z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
             z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
         }

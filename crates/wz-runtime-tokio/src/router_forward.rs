@@ -2358,12 +2358,15 @@ pub use crate::linkstate_routes::LinkstateNetView;
 /// that only grows ([`RouterForwarder::messages_view`]).
 #[cfg(feature = "resource-snapshot")]
 #[derive(Clone)]
-pub struct RouterMessagesView<F: FaceIo = TokioFace> {
-    tables: Arc<TablesCell<F, PlainLocks>>,
+pub struct RouterMessagesView<F: FaceIo = TokioFace, L: RouterEngine = PlainLocks> {
+    tables: Arc<TablesCell<F, L>>,
 }
 
 #[cfg(feature = "resource-snapshot")]
-impl<F: FaceIo> RouterMessagesView<F> {
+impl<F: FaceIo, L: RouterEngine> RouterMessagesView<F, L>
+where
+    Tables<F, L>: Send + Sync,
+{
     /// The count of every face's receive path. Taken from one reading of the tables, in which a
     /// face's removal and the retiring of its count are one change, so a face that goes down in
     /// the middle is counted once.
@@ -2387,15 +2390,18 @@ impl<F: FaceIo> RouterMessagesView<F> {
 /// self-reference for the two graphs; this is that pattern for the third piece
 /// of live state the adminspace renders.
 #[cfg(feature = "adminspace-core")]
-pub struct RouterSessionsView<F: FaceIo = TokioFace> {
+pub struct RouterSessionsView<F: FaceIo = TokioFace, L: RouterEngine = PlainLocks> {
     /// The router's tables: the faces, and the ROUTERS-tier graph (R2637), because a session's
     /// weight is a property of the link and not of the face. One handle rather than moving the
     /// renderer back onto the forwarder: the enumeration stays ONE derivation site.
-    tables: Arc<TablesCell<F, PlainLocks>>,
+    tables: Arc<TablesCell<F, L>>,
 }
 
 #[cfg(feature = "adminspace-core")]
-impl<F: FaceIo> RouterSessionsView<F> {
+impl<F: FaceIo, L: RouterEngine> RouterSessionsView<F, L>
+where
+    Tables<F, L>: Send + Sync,
+{
     /// ONE entry per face, read LIVE — the enumeration upstream gives per transport
     /// (`zenoh/src/net/runtime/adminspace.rs` @
     /// `let transport_unicast_to_json = move |transport: &TransportUnicast| {`).
@@ -2511,12 +2517,15 @@ impl Drop for ReceivingLink {
 /// which is every link to it.
 #[cfg(feature = "session-close-ingress")]
 // The engine's own face by default, so a host names the directory its router hands it bare.
-pub struct RouterSessionDirectory<F: FaceIo = TokioFace> {
-    tables: Arc<TablesCell<F, PlainLocks>>,
+pub struct RouterSessionDirectory<F: FaceIo = TokioFace, L: RouterEngine = PlainLocks> {
+    tables: Arc<TablesCell<F, L>>,
 }
 
 #[cfg(feature = "session-close-ingress")]
-impl<F: FaceIo> RouterSessionDirectory<F> {
+impl<F: FaceIo, L: RouterEngine> RouterSessionDirectory<F, L>
+where
+    Tables<F, L>: Send + Sync,
+{
     /// Every link this router holds, primaries and joined links, handed to `f`:
     /// the one enumeration the close and the status read share.
     fn with_links<R>(
@@ -2539,7 +2548,14 @@ impl<F: FaceIo> RouterSessionDirectory<F> {
 }
 
 #[cfg(feature = "session-close-ingress")]
-impl<F: FaceIo> wz_session_core::lifecycle_query::SessionDirectory for RouterSessionDirectory<F> {
+/// Asked from any thread the lifecycle query runs on: a directory over a lock family that is not
+/// `Send` and `Sync` answers none.
+impl<F: FaceIo, L: RouterEngine> wz_session_core::lifecycle_query::SessionDirectory
+    for RouterSessionDirectory<F, L>
+where
+    Self: Send + Sync,
+    Tables<F, L>: Send + Sync,
+{
     fn order_close(&self, peer_zid: &[u8]) -> wz_session_core::lifecycle_query::CloseOrder {
         self.with_links(|links| wz_session_core::lifecycle_query::order_close_over(links, peer_zid))
     }
@@ -2564,7 +2580,7 @@ impl<F: FaceIo> wz_session_core::lifecycle_query::SessionDirectory for RouterSes
 /// alternative — one pre-merged table — would erase the tier, which is the only
 /// thing the reply body is actually about.
 #[cfg(feature = "adminspace-introspection-handlers")]
-pub struct RouterDeclarationsView<F: FaceIo = TokioFace> {
+pub struct RouterDeclarationsView<F: FaceIo = TokioFace, L: RouterEngine = PlainLocks> {
     /// The router's tables, read when a leg is asked for: each mesh region's subscriber,
     /// queryable and (under `routing-token-tables`) token tables, which fill the bucket of their
     /// own hat as the pin's dispatcher merges them (see [`subscribers`](Self::subscribers)); each
@@ -2573,11 +2589,14 @@ pub struct RouterDeclarationsView<F: FaceIo = TokioFace> {
     /// else to read it from). The `token/**` leg is folded from exactly the same trio as the
     /// other two legs, as upstream's router hat enumerates tokens like every other hat
     /// (`zenoh/src/net/routing/hat/router/token.rs` @ `fn sourced_tokens`).
-    tables: Arc<TablesCell<F, PlainLocks>>,
+    tables: Arc<TablesCell<F, L>>,
 }
 
 #[cfg(feature = "adminspace-introspection-handlers")]
-impl<F: FaceIo> RouterDeclarationsView<F> {
+impl<F: FaceIo, L: RouterEngine> RouterDeclarationsView<F, L>
+where
+    Tables<F, L>: Send + Sync,
+{
     /// The declared subscribers this ROUTER knows, bucketed by the tier the
     /// declaration arrived on (`@/<zid>/router/subscriber/**`, §5.23).
     ///
@@ -2722,7 +2741,7 @@ impl<F: FaceIo> RouterDeclarationsView<F> {
     /// Fold one plane's stored future interests into keyexpr -> `Sources`, the tier of each
     /// being the kind of hat that owns the face it came from.
     fn bucket_interests<V: Copy + PartialEq>(
-        tables: &Tables<F, PlainLocks>,
+        tables: &Tables<F, L>,
         store: &crate::future_interest::FutureInterestStore<V>,
     ) -> Vec<(String, wz_admin::adminspace::AdminSources)> {
         use wz_admin::adminspace::AdminSources;
@@ -2787,7 +2806,7 @@ impl<F: FaceIo> RouterDeclarationsView<F> {
     /// The pin appends, so a key sourced by two south hats names the node twice
     /// there; the buckets here are sets, which is what the body means.
     fn bucket_by_tier<A, B>(
-        tables: &Tables<F, PlainLocks>,
+        tables: &Tables<F, L>,
         routers: &[(Region, &LinkstatepeerInterest<A>)],
         peers: &[(Region, &LinkstatepeerInterest<B>)],
         clients: &FaceKeyexprs,
@@ -4153,8 +4172,8 @@ impl<F: FaceIo, L: RouterEngine> Tables<F, L> {
         feature = "router-connect-reconcile"
     )
 ))]
-pub(crate) struct TablesNet<F: FaceIo> {
-    tables: Arc<TablesCell<F, PlainLocks>>,
+pub(crate) struct TablesNet<F: FaceIo, L: RouterEngine> {
+    tables: Arc<TablesCell<F, L>>,
     region: Region,
 }
 
@@ -4166,7 +4185,10 @@ pub(crate) struct TablesNet<F: FaceIo> {
         feature = "router-connect-reconcile"
     )
 ))]
-impl<F: FaceIo> crate::linkstate_routes::NetHandle for TablesNet<F> {
+impl<F: FaceIo, L: RouterEngine> crate::linkstate_routes::NetHandle for TablesNet<F, L>
+where
+    Tables<F, L>: Send + Sync,
+{
     fn with_net(&self, f: &mut dyn FnMut(&LinkstateNetwork)) {
         let tables = self.tables.read();
         f(&tables.mesh(self.region).net);
@@ -4255,12 +4277,15 @@ fn linkstate_regions_of<F: FaceIo, L: RouterEngine>(
 /// GET handler the forwarder stores, which cannot borrow the forwarder.
 #[cfg(feature = "adminspace-router-linkstate")]
 #[derive(Clone)]
-pub struct LinkstateRegionsView<F: FaceIo = TokioFace> {
-    tables: Arc<TablesCell<F, PlainLocks>>,
+pub struct LinkstateRegionsView<F: FaceIo = TokioFace, L: RouterEngine = PlainLocks> {
+    tables: Arc<TablesCell<F, L>>,
 }
 
 #[cfg(feature = "adminspace-router-linkstate")]
-impl<F: FaceIo> LinkstateRegionsView<F> {
+impl<F: FaceIo, L: RouterEngine> LinkstateRegionsView<F, L>
+where
+    Tables<F, L>: Send + Sync,
+{
     /// `(region, graph)` for each region, as the tables stand now.
     pub fn regions_text(&self) -> Vec<(String, String)> {
         linkstate_regions_of(&self.tables.read())
@@ -4622,6 +4647,16 @@ macro_rules! router_entry_points {
     (tokio $($rest:tt)*) => {
         router_entry_points!(@emit [impl<F: FaceIo> FaceRouter<F>] $($rest)*);
     };
+    (cell $($rest:tt)*) => {
+        router_entry_points!(
+            @emit [
+                impl<F: FaceIo, L: RouterEngine> FaceRouter<F, L, TablesCell<F, L>>
+                where
+                    Tables<F, L>: Send + Sync,
+            ]
+            $($rest)*
+        );
+    };
     (@emit [$($head:tt)*] $guard:ident: $($(#[$attr:meta])* fn $name:ident(&self $(, $arg:ident: $ty:ty)* $(,)?) $(-> $ret:ty)?;)*) => {
         $($head)* {
             $(
@@ -4770,33 +4805,36 @@ router_entry_points! { on_tables:
 }
 
 // The views, and what is read through them, each holding the tokio engine's tables cell.
-router_entry_points! { tokio on_tables:
+router_entry_points! { cell on_tables:
     #[cfg(feature = "session-close-ingress")]
-    fn lifecycle_directory(&self) -> RouterSessionDirectory<F>;
-    #[cfg(all(
-        feature = "session-close-ingress",
-        feature = "routing-accept",
-        feature = "router-connect-reconcile"
-    ))]
-    fn node_locators(&self) -> crate::session_lifecycle_open::NodeLocators;
+    fn lifecycle_directory(&self) -> RouterSessionDirectory<F, L>;
     #[cfg(feature = "adminspace-core")]
-    fn sessions_view(&self) -> RouterSessionsView<F>;
+    fn sessions_view(&self) -> RouterSessionsView<F, L>;
     #[cfg(feature = "resource-snapshot")]
-    fn messages_view(&self) -> RouterMessagesView<F>;
+    fn messages_view(&self) -> RouterMessagesView<F, L>;
     #[cfg(feature = "adminspace-introspection-handlers")]
-    fn declarations_view(&self) -> RouterDeclarationsView<F>;
+    fn declarations_view(&self) -> RouterDeclarationsView<F, L>;
     #[cfg(feature = "adminspace-router-linkstate")]
-    fn routers_net_view(&self) -> LinkstateNetView;
-    #[cfg(feature = "adminspace-router-linkstate")]
-    fn peers_net_view(&self) -> LinkstateNetView;
-    #[cfg(feature = "adminspace-router-linkstate")]
-    fn linkstate_regions_view(&self) -> LinkstateRegionsView<F>;
+    fn linkstate_regions_view(&self) -> LinkstateRegionsView<F, L>;
     #[cfg(feature = "adminspace-core")]
     fn admin_sessions(&self) -> Vec<wz_admin::adminspace::AdminSession>;
     #[cfg(feature = "adminspace-introspection-handlers")]
     fn admin_subscribers(&self) -> Vec<(String, wz_admin::adminspace::AdminSources)>;
     #[cfg(feature = "adminspace-introspection-handlers")]
     fn admin_queryables(&self) -> Vec<(String, wz_admin::adminspace::AdminSources)>;
+}
+
+router_entry_points! { tokio on_tables:
+    #[cfg(all(
+        feature = "session-close-ingress",
+        feature = "routing-accept",
+        feature = "router-connect-reconcile"
+    ))]
+    fn node_locators(&self) -> crate::session_lifecycle_open::NodeLocators;
+    #[cfg(feature = "adminspace-router-linkstate")]
+    fn routers_net_view(&self) -> LinkstateNetView;
+    #[cfg(feature = "adminspace-router-linkstate")]
+    fn peers_net_view(&self) -> LinkstateNetView;
     fn enable_autoconnect(&self, policy: AutoConnect) -> DialIntentReceiver;
 }
 
@@ -14648,46 +14686,20 @@ impl<
 /// The views a host keeps, and what is read through them: each view holds the engine's own tables
 /// cell, so they are taken from the tokio forwarder only. With them, the autoconnect that makes the
 /// accept loop's own dial channel.
-impl<T: std::ops::Deref<Target = Tables<F, PlainLocks>>, F: FaceIo>
-    OnTables<'_, T, F, PlainLocks, TablesCell<F, PlainLocks>>
+/// The views and admin rows of a router over the tables cell, whose handles they keep.
+impl<T: std::ops::Deref<Target = Tables<F, L>>, F: FaceIo, L: RouterEngine>
+    OnTables<'_, T, F, L, TablesCell<F, L>>
+where
+    Tables<F, L>: Send + Sync,
 {
     /// A handle over the sessions this router holds, for the lifecycle queries to
     /// close them by (`wz_session_core::lifecycle_query`); see
     /// [`RouterSessionDirectory`].
     #[cfg(feature = "session-close-ingress")]
-    pub fn lifecycle_directory(&self) -> RouterSessionDirectory<F> {
+    pub fn lifecycle_directory(&self) -> RouterSessionDirectory<F, L> {
         RouterSessionDirectory {
             tables: Arc::clone(&self.fwd.tables),
         }
-    }
-
-    /// The graphs this router learns where nodes can be reached from, for the
-    /// lifecycle open: the routers region's and each peers region's. A node
-    /// advertised in any of them is a node an open can dial.
-    #[cfg(all(
-        feature = "session-close-ingress",
-        feature = "routing-accept",
-        feature = "router-connect-reconcile"
-    ))]
-    pub fn node_locators(&self) -> crate::session_lifecycle_open::NodeLocators {
-        let nets = std::iter::once(NORTH_REGION)
-            .chain(
-                self.tables
-                    .hats
-                    .iter()
-                    .filter(|(region, hat)| {
-                        is_peer_hat(*region, self.tables.node_mode) && hat.mesh().is_some()
-                    })
-                    .map(|(region, _)| region),
-            )
-            .map(|region| {
-                Arc::new(TablesNet {
-                    tables: Arc::clone(&self.fwd.tables),
-                    region,
-                }) as Arc<dyn crate::linkstate_routes::NetHandle + Send + Sync>
-            })
-            .collect();
-        crate::session_lifecycle_open::NodeLocators::new(nets)
     }
 
     /// A read-only handle over the live face set — the admin host's `sessions[]`
@@ -14696,7 +14708,7 @@ impl<T: std::ops::Deref<Target = Tables<F, PlainLocks>>, F: FaceIo>
     /// forwarder itself stores, which is why it exists rather than the handler
     /// borrowing the forwarder.
     #[cfg(feature = "adminspace-core")]
-    pub fn sessions_view(&self) -> RouterSessionsView<F> {
+    pub fn sessions_view(&self) -> RouterSessionsView<F, L> {
         RouterSessionsView {
             tables: Arc::clone(&self.fwd.tables),
         }
@@ -14706,7 +14718,7 @@ impl<T: std::ops::Deref<Target = Tables<F, PlainLocks>>, F: FaceIo>
     /// have counted ([`RouterMessagesView::reading`]). A handle and not a method, as
     /// [`sessions_view`](Self::sessions_view) is, so the snapshot service's task can hold it.
     #[cfg(feature = "resource-snapshot")]
-    pub fn messages_view(&self) -> RouterMessagesView<F> {
+    pub fn messages_view(&self) -> RouterMessagesView<F, L> {
         RouterMessagesView {
             tables: Arc::clone(&self.fwd.tables),
         }
@@ -14718,64 +14730,20 @@ impl<T: std::ops::Deref<Target = Tables<F, PlainLocks>>, F: FaceIo>
     /// exists rather than the handler borrowing the forwarder — the
     /// [`sessions_view`](Self::sessions_view) rationale, unchanged.
     #[cfg(feature = "adminspace-introspection-handlers")]
-    pub fn declarations_view(&self) -> RouterDeclarationsView<F> {
+    pub fn declarations_view(&self) -> RouterDeclarationsView<F, L> {
         RouterDeclarationsView {
             tables: Arc::clone(&self.fwd.tables),
         }
-    }
-
-    /// A read-only [`LinkstateNetView`] over the ROUTER-tier graph (`routers_net`)
-    /// — the adminspace host's DOT + `route/successor` render seam (§5.23).
-    ///
-    /// R2684 — gated with the view type itself: both are the render half of the
-    /// admin linkstate legs and have no consumer without them.
-    #[cfg(feature = "adminspace-router-linkstate")]
-    pub fn routers_net_view(&self) -> LinkstateNetView {
-        LinkstateNetView::new(Arc::new(TablesNet {
-            tables: Arc::clone(&self.fwd.tables),
-            region: NORTH_REGION,
-        }))
     }
 
     /// A read-only handle that renders `linkstate_regions_of` when it is asked: the admin
     /// host's `linkstate/<region>` render seam, held by the GET handler the forwarder itself
     /// stores, for the reason [`sessions_view`](Self::sessions_view) gives.
     #[cfg(feature = "adminspace-router-linkstate")]
-    pub fn linkstate_regions_view(&self) -> LinkstateRegionsView<F> {
+    pub fn linkstate_regions_view(&self) -> LinkstateRegionsView<F, L> {
         LinkstateRegionsView {
             tables: Arc::clone(&self.fwd.tables),
         }
-    }
-
-    /// A read-only [`LinkstateNetView`] over the PEER-tier graph
-    /// (`linkstatepeers_net`): the graph of the peers' region, the leg
-    /// `linkstate_regions_of` renders under that region's name.
-    #[cfg(feature = "adminspace-router-linkstate")]
-    pub fn peers_net_view(&self) -> LinkstateNetView {
-        // A partition with no subregion has no peers region; its view is an
-        // empty graph holding only this node.
-        let first_peers_region = self
-            .tables
-            .hats
-            .iter()
-            .find(|(region, hat)| {
-                is_peer_hat(*region, self.tables.node_mode) && hat.mesh().is_some()
-            })
-            .map(|(region, _)| region);
-        let net: Arc<dyn crate::linkstate_routes::NetHandle + Send + Sync> =
-            match first_peers_region {
-                Some(region) => Arc::new(TablesNet {
-                    tables: Arc::clone(&self.fwd.tables),
-                    region,
-                }),
-                None => {
-                    let self_zid = *self.north_net().self_zid();
-                    Arc::new(crate::sync::PlainRwLock::new(
-                        LinkstateNetwork::new_in_region(self_zid, self.tables.node_mode, true),
-                    ))
-                }
-            };
-        LinkstateNetView::new(net)
     }
 
     /// R2636 (open-debt item 748) — the router's admin `sessions[]` transport
@@ -14808,6 +14776,83 @@ impl<T: std::ops::Deref<Target = Tables<F, PlainLocks>>, F: FaceIo>
     #[cfg(feature = "adminspace-introspection-handlers")]
     pub fn admin_queryables(&self) -> Vec<(String, wz_admin::adminspace::AdminSources)> {
         self.declarations_view().queryables()
+    }
+}
+
+impl<T: std::ops::Deref<Target = Tables<F, PlainLocks>>, F: FaceIo>
+    OnTables<'_, T, F, PlainLocks, TablesCell<F, PlainLocks>>
+{
+    /// The graphs this router learns where nodes can be reached from, for the
+    /// lifecycle open: the routers region's and each peers region's. A node
+    /// advertised in any of them is a node an open can dial.
+    #[cfg(all(
+        feature = "session-close-ingress",
+        feature = "routing-accept",
+        feature = "router-connect-reconcile"
+    ))]
+    pub fn node_locators(&self) -> crate::session_lifecycle_open::NodeLocators {
+        let nets = std::iter::once(NORTH_REGION)
+            .chain(
+                self.tables
+                    .hats
+                    .iter()
+                    .filter(|(region, hat)| {
+                        is_peer_hat(*region, self.tables.node_mode) && hat.mesh().is_some()
+                    })
+                    .map(|(region, _)| region),
+            )
+            .map(|region| {
+                Arc::new(TablesNet {
+                    tables: Arc::clone(&self.fwd.tables),
+                    region,
+                }) as Arc<dyn crate::linkstate_routes::NetHandle + Send + Sync>
+            })
+            .collect();
+        crate::session_lifecycle_open::NodeLocators::new(nets)
+    }
+
+    /// A read-only [`LinkstateNetView`] over the ROUTER-tier graph (`routers_net`)
+    /// — the adminspace host's DOT + `route/successor` render seam (§5.23).
+    ///
+    /// R2684 — gated with the view type itself: both are the render half of the
+    /// admin linkstate legs and have no consumer without them.
+    #[cfg(feature = "adminspace-router-linkstate")]
+    pub fn routers_net_view(&self) -> LinkstateNetView {
+        LinkstateNetView::new(Arc::new(TablesNet {
+            tables: Arc::clone(&self.fwd.tables),
+            region: NORTH_REGION,
+        }))
+    }
+
+    /// A read-only [`LinkstateNetView`] over the PEER-tier graph
+    /// (`linkstatepeers_net`): the graph of the peers' region, the leg
+    /// `linkstate_regions_of` renders under that region's name.
+    #[cfg(feature = "adminspace-router-linkstate")]
+    pub fn peers_net_view(&self) -> LinkstateNetView {
+        // A partition with no subregion has no peers region; its view is an
+        // empty graph holding only this node.
+        let first_peers_region = self
+            .tables
+            .hats
+            .iter()
+            .find(|(region, hat)| {
+                is_peer_hat(*region, self.tables.node_mode) && hat.mesh().is_some()
+            })
+            .map(|(region, _)| region);
+        let net: Arc<dyn crate::linkstate_routes::NetHandle + Send + Sync> =
+            match first_peers_region {
+                Some(region) => Arc::new(TablesNet {
+                    tables: Arc::clone(&self.fwd.tables),
+                    region,
+                }),
+                None => {
+                    let self_zid = *self.north_net().self_zid();
+                    Arc::new(crate::sync::PlainRwLock::new(
+                        LinkstateNetwork::new_in_region(self_zid, self.tables.node_mode, true),
+                    ))
+                }
+            };
+        LinkstateNetView::new(net)
     }
 
     /// R2639 — enable gossip autoconnect on this ROUTER: install `policy` and

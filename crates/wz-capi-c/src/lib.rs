@@ -87,7 +87,6 @@ macro_rules! tokio_only {
 }
 tokio_only!(
     "peer",
-    "link-udp",
     "scout",
     "scout-wildcard-ask",
     "interest-answer",
