@@ -1507,6 +1507,11 @@ tests::arena::"
     # What a link states apart from the session's (`link-settings`): an origin past the session's
     # ring is refused at the open, before anything is dialled (`tests::redial_heap::`).
     "wz-capi-coop|hook|link-settings|tests::redial_heap::"
+    # The keep-alives of a session sent beside its read (`lease-beside-read`,
+    # `CoopEngine::lease_turn`), whose module only that feature compiles (`tests::lease_turn::`):
+    # a turn with no read sends each silent tick's KeepAlive, and a session that leaves them to
+    # its read refuses the turn.
+    "wz-capi-coop|hook|lease-beside-read,open-plan|tests::lease_turn::"
     # Links that run the RSA identity (`auth-pubkey`), alone and beside a password (`auth-usrpwd`).
     "wz-capi-coop|hook|auth-pubkey,auth-usrpwd,connectivity,listen|tests::rsa_identity::"
     # Links that run the multilink extension (`transport-multilink`) with a peer that does or not.
