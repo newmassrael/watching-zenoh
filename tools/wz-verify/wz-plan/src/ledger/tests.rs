@@ -668,6 +668,7 @@ fn ledger_a_quarantined_lane_runs_and_blocks_nothing() {
         reads: vec![],
         tiers: vec![],
         opaque: vec![],
+        compared: vec![],
     };
     git(&root, &["init", "-q", "-b", "main"], true).expect("init");
     repo.put("a.txt", "0\n");
@@ -814,6 +815,7 @@ fn ledger_a_receipt_keeps_the_host_and_retries_bx_said() {
         reads: vec![],
         tiers: vec![],
         opaque: vec![],
+        compared: vec![],
     };
     git(&root, &["init", "-q", "-b", "main"], true).expect("init");
     repo.put("a.txt", "0\n");
