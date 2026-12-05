@@ -94,10 +94,6 @@ use crate::zid::{z_id_t, Z_ID_SIZE};
 
 #[cfg(feature = "engine-tokio")]
 use wz_capi_core::faces::SharedSession;
-// The cooperative engine is its own type and answers the port's calls by the trait; the tokio
-// engine is reached as the trait's object, whose calls need no import.
-#[cfg(feature = "os-host")]
-use wz_capi_port::SessionEngine;
 use wz_capi_port::{EntityOrder, LivelinessSink, Refusal, WireKey};
 use wz_ext_pubsub::advanced_subscriber::{Delivery, EngineSubscriber, HostError};
 use wz_session_core::listener_set::ListenerSet;

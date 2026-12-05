@@ -36,6 +36,9 @@ use crate::session::session_handle;
 use crate::statement::QueryStatement;
 
 use wz_capi_port::SessionApi;
+// The cooperative engine answers the session's own facts by the session's trait.
+#[cfg(feature = "os-host")]
+use wz_capi_port::SessionEngine;
 
 /// zenoh-c `z_querier_options_t` (`zenoh_commons.h:702-728`) — 32 bytes on the
 /// no-unstable oracle, 40 with `Z_FEATURE_UNSTABLE_API`.
