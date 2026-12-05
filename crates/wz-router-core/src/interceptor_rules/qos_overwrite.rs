@@ -4,8 +4,8 @@
 //! The QoS overwrite rule (`qos/network`): which messages a rule selects (by kind, by the face
 //! they are on, by key, by the QoS they carry and by the size of their payload) and the priority,
 //! congestion control and express flag it sets on them, as the document states it. The
-//! interceptor that reads a message against the rules, in the order they are written, is an
-//! engine's.
+//! interceptor that reads a message against the rules, in the order they are written, is the
+//! router core's (`interceptor::qos_overwrite`).
 //!
 //! # Where this deliberately differs
 //!
@@ -16,6 +16,9 @@
 //! `Control`, which is the reading the range and the code's own else-branch give. A document that
 //! states a negative increment therefore does something here and nothing on a stock node; the
 //! alternative would be to port a branch that cannot be reached.
+
+use alloc::string::String;
+use alloc::vec::Vec;
 
 use wz_routing_graph::Zid;
 use wz_session_core::link::InterceptorLink;

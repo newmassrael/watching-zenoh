@@ -54,7 +54,7 @@
 //! atom's last recorded residual and are now real
 //! ([`link_protocols`](LowPassRule::link_protocols) /
 //! [`interfaces`](LowPassRule::interfaces)), resolved once at link open by
-//! [`crate::link_interfaces`] and matched through the shared
+//! the tokio runtime's `link_interfaces` and matched through the shared
 //! [`LinkSubject`] predicates the downsampler
 //! and the ACL rule use — one policy, three interceptors, so they cannot drift.
 //! The three ways this is deliberately better than upstream (no process-lifetime
@@ -76,6 +76,8 @@
 //!   wz witnesses drops with the flow-agnostic
 //!   `RouterForwarder::interceptor_dropped` counter.
 
+use alloc::vec::Vec;
+
 use wz_session_core::judged::{DataArm, JudgedFacts, JudgedKind, ReplyArm, RequestArm};
 use wz_session_core::keyexpr_match::keyexpr_includes;
 
@@ -84,7 +86,7 @@ use wz_session_core::link::LinkSubject;
 use super::{Interceptor, InterceptorContext, InterceptorFlow};
 
 // The rule is what the document states and is read with no engine; this module enforces it.
-pub use wz_open_plan::interceptor_rules::low_pass::{LowPassMessage, LowPassRule};
+pub use crate::interceptor_rules::low_pass::{LowPassMessage, LowPassRule};
 
 /// The low-pass interceptor for ONE flow — holds the rules that apply to that
 /// flow; stateless (the decision is a pure `(size, kind, keyexpr)` comparison).

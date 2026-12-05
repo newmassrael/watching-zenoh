@@ -1269,7 +1269,7 @@ type GroupRead = Option<(*const u8, usize)>;
 /// What the ends of the calls of the session's rows leave it to let go of: whether a row may wait,
 /// and the drops under way of the rows the session took ([`RowReleases::take_marked`],
 /// [`Self::releasing`]). The rows that wait are found by a walk of the session's tables, each
-/// row's latch its own mark (`SessionTables::release_drained_subscriber` and its kin), so no list
+/// row's latch its own mark (`SessionTables::release_drained_row`), so no list
 /// of them is kept and none can overflow. The round of a build that queues the calls keeps one
 /// ([`Round::releases`]); an engine that hands each record out as it is read ends each call in
 /// its own walk and keeps one of its own.
@@ -1301,7 +1301,7 @@ impl RowReleases {
 
     /// Whether a row may wait to be let go of since this was last asked: a call that was the last
     /// of a row undeclared while it ran has ended. Asking clears it, so the session walks its
-    /// tables for such rows (`SessionTables::release_drained_subscriber` and its kin) once each
+    /// tables for such rows (`SessionTables::release_drained_row`) once each
     /// time one may wait, and not at all while none does. A walk begun after the asking finds every
     /// row marked before it, its latch drained before the mark was set; a row whose last call ends
     /// after the asking sets it again, for the next walk.

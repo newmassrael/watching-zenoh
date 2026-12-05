@@ -105,6 +105,8 @@ use wz_session_core::session_tables::{
     RowCallbacks, RowKey, SessionTables, WatchedRow, Watching, WriteFilterHandle,
 };
 use wz_session_core::slot_map::Handle;
+#[cfg(feature = "transport-qos")]
+use wz_session_core::transport_mode::{SessionOffer, TransportMode, UnsupportedCapability};
 
 use wz_capi_port::EntityRow;
 use wz_capi_port::{
@@ -646,6 +648,13 @@ pub struct CoopConfig<E = Vec<String>> {
     /// gossips with nobody whatever this says. Always `None` in a build without `gossip`,
     /// whose [`GossipAsk`] has no value.
     pub gossip: Option<GossipAsk>,
+    /// The unicast transport every link of the session offers in its handshake, `None` for the
+    /// universal one: the QoS transport (zenoh's `transport/unicast/qos/enabled`, a conduit for
+    /// each priority) or the lean one (`transport/unicast/lowlatency`), one choice, as upstream
+    /// refuses the two together. What a link runs is what both ends offered. A mode the build does
+    /// not carry is refused at the open (`OpenError::TransportMode`). Always `None` in a build
+    /// without `transport-qos`, whose [`SessionTransport`] has no value.
+    pub transport_mode: Option<SessionTransport>,
 }
 
 impl CoopConfig {
@@ -679,6 +688,7 @@ impl CoopConfig {
             reply_keys,
             namespace,
             gossip,
+            transport_mode,
         } = self;
         let config = CoopConfig {
             endpoints: Counted::of(endpoints.iter().map(String::as_str)),
@@ -708,6 +718,7 @@ impl CoopConfig {
             reply_keys,
             namespace,
             gossip,
+            transport_mode,
         };
         (config, endpoints, listen)
     }
@@ -859,6 +870,19 @@ pub type GossipAsk = wz_router_core::gossip::GossipPolicy;
 #[derive(Debug, Clone, Copy)]
 pub enum GossipAsk {}
 
+/// What [`CoopConfig::transport_mode`] holds: the unicast transport the session's links offer
+/// (`transport-qos`).
+#[cfg(feature = "transport-qos")]
+pub type SessionTransport = wz_session_core::transport_mode::TransportMode;
+
+/// What [`CoopConfig::transport_mode`] holds in a build without `transport-qos`: the session's
+/// links offer the universal transport, so the type has no value and the field is `None`, as
+/// [`GossipAsk`] is without `gossip`. Uninhabited rather than left out, so a config written for
+/// one build is written for the other, and the field takes no room and no drop of the config's.
+#[cfg(not(feature = "transport-qos"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionTransport {}
+
 /// What a read of a session waits on beside its links, and the longest it then waits of `most`:
 /// the session's wake (`wake`, `Core::wake`), which the program's word that the clock moved on
 /// and a get that lowered the bookkeeping's due wake, for as long as the links' wait. Where the
@@ -897,6 +921,20 @@ fn admit_sn_widths<E>(config: &CoopConfig<E>) -> Result<(), OpenError> {
     config.groups.iter().try_for_each(|group| {
         sn_resolution_admitted(group.profile.seq_num_res).map_err(OpenError::SnResolution)
     })
+}
+
+/// Whether this build of the engine carries the transport `mode` names: the universal one and the
+/// QoS transport. The lean transport frames a stream's batches behind a length of four bytes once
+/// its link is established, which no link of this engine writes, so it is refused.
+#[cfg(feature = "transport-qos")]
+fn admit_transport_mode(mode: Option<SessionTransport>) -> Result<(), OpenError> {
+    match mode {
+        None | Some(TransportMode::Universal | TransportMode::Qos) => Ok(()),
+        Some(TransportMode::LowLatency) => Err(OpenError::TransportMode(UnsupportedCapability {
+            capability: "TransportMode::LowLatency",
+            feature: "transport-lowlatency",
+        })),
+    }
 }
 
 /// Whether the transport `config` states is one this build holds. Without
@@ -1008,6 +1046,10 @@ pub enum OpenError {
     /// a peer's id of the dictionary for a key inside it.
     #[cfg(all(feature = "routing-namespace", feature = "shared-key-ids"))]
     NamespaceKeyIds,
+    /// The config's transport mode ([`CoopConfig::transport_mode`]) is one this build of the
+    /// engine does not carry, named with the feature that would carry it.
+    #[cfg(feature = "transport-qos")]
+    TransportMode(UnsupportedCapability),
 }
 
 /// Why the `key-wire-form` a session was opened under cannot be honoured.
@@ -9999,6 +10041,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             link_settings,
         } = input;
         admit_sn_widths(&config)?;
+        #[cfg(feature = "transport-qos")]
+        admit_transport_mode(config.transport_mode)?;
+        // What every link offers in its handshake, the transport mode the open admitted.
+        #[cfg(feature = "transport-qos")]
+        let offer = SessionOffer::universal().with_mode(config.transport_mode.unwrap_or_default());
         #[cfg(feature = "link-settings")]
         link_settings
             .admit_under(config.sn_resolution)
@@ -10400,6 +10447,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*transport).key_forms).write(key_forms);
             #[cfg(feature = "link-settings")]
             addr_of_mut!((*transport).link_settings).write(link_settings);
+            #[cfg(feature = "transport-qos")]
+            addr_of_mut!((*transport).offer).write(offer);
             // The Router lies beside the one link the read steps itself, apart from the session's
             // state (`direct`).
             addr_of_mut!((*transport).router).write(());
@@ -10514,6 +10563,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                     key_forms: _,
                                 #[cfg(feature = "link-settings")]
                                     link_settings: _,
+                                #[cfg(feature = "transport-qos")]
+                                    offer: _,
                                 router: _,
                             },
                         #[cfg(any(feature = "time-base", feature = "threads"))]
@@ -14784,6 +14835,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _ = held;
     }
 
+    /// The drop of a row the close took, counted as under way until it is dropped, after the
+    /// lock, so an undeclaration of the row that waits reads it out of its table then
+    /// ([`Self::undeclare_row`]).
+    #[cfg(feature = "threads")]
+    #[inline(always)]
+    fn under_way(&self) -> wz_session_core::round::Releasing<'_> {
+        self.releases().releasing()
+    }
+
+    /// See the build with threads: where every call runs on one thread no undeclaration waits
+    /// ([`Self::join`]), so no drop is counted.
+    #[cfg(not(feature = "threads"))]
+    #[inline(always)]
+    fn under_way(&self) {}
+
     /// Return once no let-go of the session is owed on another thread ([`Deliveries::owes`]): a
     /// get its deadline or its answer retired whose last call or drop still runs, a job's hold its
     /// runner still lets go of, a column's let-go deferred behind a delivery in flight. Joined as
@@ -14855,19 +14921,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     };
                     let row = DeclaredRow { table, row };
                     let joined = joins.then(|| join_latch(tables.join_entity(row))).flatten();
-                    // A row taken now is counted as under way until it is dropped, after the
-                    // lock: an undeclaration of it that waits reads it out of its table then.
                     tables.undeclare_row(row).map(|undeclared| {
-                        let taken = undeclared
-                            .taken
-                            .map(|taken| (taken, self.releases().releasing()));
+                        let taken = undeclared.taken.map(|taken| (taken, self.under_way()));
                         (row, taken, joined)
                     })
                 };
                 match undeclared {
-                    Some((_, Some((taken, releasing)), _)) => {
+                    Some((_, Some((taken, _releasing)), _)) => {
                         drop(taken);
-                        drop(releasing);
+                        #[cfg(feature = "threads")]
+                        drop(_releasing);
                         #[cfg(feature = "threads")]
                         self.deliveries.tell_let_go();
                     }
@@ -14875,7 +14938,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         self.let_go_when_joined(joined, |tables| {
                             tables
                                 .release_entity(row)
-                                .map(|taken| (taken, self.releases().releasing()))
+                                .map(|taken| (taken, self.under_way()))
                         });
                         #[cfg(feature = "threads")]
                         self.deliveries.tell_let_go();

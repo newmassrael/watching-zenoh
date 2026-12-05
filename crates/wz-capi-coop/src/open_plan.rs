@@ -1,0 +1,406 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! This engine's factory of the open plan (docs/zenoh-api-on-the-engine.md 5.2, layer 2): what a
+//! zenoh configuration document means for an open (`wz_open_plan::open_plan::OpenPlan`), read for
+//! what this engine carries ([`CoopBuild`]), joined with the calling ABI's own choices
+//! ([`CoopChoices`]) into the config this engine opens a session from ([`PlannedOpen`]).
+//!
+//! The reading and its refusals are the reader's, one for every engine; what is this engine's is
+//! what it carries and how a plan's values become its config. Where the engine runs a value of
+//! the plan otherwise than zenoh's runtime does, the field that takes it says so.
+
+use wz_open_plan::open_plan::{EngineBuild, EngineCarries, OpenPlan, OpenRefusal};
+use wz_open_plan::session_defaults::SessionDefaults;
+use wz_open_plan::startup_phase::PhaseBudget;
+use wz_session_core::policy::SessionPolicy;
+use wz_session_core::reply_acceptance::ReplyKeyDialect;
+use wz_session_core::session_init_params::TxQueueConf;
+use wz_session_core::session_timeouts::SessionTimeouts;
+use wz_session_core::WhatAmI;
+
+use crate::arena::{admitted_faces, admitted_handshakes, ArenaRefused};
+use crate::{ClockMovesWord, CoopConfig, DialSet, OpenPersistence, OpenRetry};
+
+/// This engine, as a plan is read for it: what its build carries, stated from its own features.
+pub enum CoopBuild {}
+
+impl EngineBuild for CoopBuild {
+    const CARRIES: EngineCarries = EngineCarries {
+        // A peer or a router listens and holds each endpoint it dials as a peer of its own.
+        peer: cfg!(feature = "listen"),
+        // The engine's scout is a window an ABI runs before the open (`scout`), not a
+        // session's own scouting for the nodes to connect to.
+        scout: false,
+        gossip: cfg!(feature = "gossip"),
+        router_node: false,
+        // The node clock's runtime limits are held for the session's life by reference
+        // (`NodeClockAsk::limits`), and a plan's are its own value: a document that enables
+        // timestamping is refused by its key until the engine holds them.
+        timestamping: false,
+        namespace: cfg!(feature = "routing-namespace"),
+        // What follows is the zenoh-c ABI's default the engine does not take from a document yet
+        // (docs/design/tokio-engine-exit.md, T4): each is refused by the key that asks for it.
+        multicast_compression: false,
+        tls: false,
+        auth_usrpwd: false,
+        auth_pubkey: false,
+        interceptors: false,
+        shared_memory: false,
+    };
+}
+
+/// The decisions that belong to the calling ABI and not to the document, which join the plan in
+/// [`PlannedOpen::of`].
+pub struct CoopChoices {
+    /// The ABI's transmit model, which the transmit-queue keys the document states are laid over.
+    pub tx_queue: TxQueueConf,
+    /// The longest a read waits for its links before it steps the session, in milliseconds
+    /// ([`CoopConfig::idle_wait_ms`]).
+    pub idle_wait_ms: u32,
+    /// Whether a peer met as a peer is told the Final of the initial interest after the replay
+    /// ([`CoopConfig::initial_interest`]).
+    pub initial_interest: bool,
+    /// How the session reads which reply keys a query accepts ([`CoopConfig::reply_keys`]).
+    pub reply_keys: ReplyKeyDialect,
+    /// The program's word that a clock it moves has moved on ([`CoopConfig::clock_moves`]).
+    pub clock_moves: Option<ClockMovesWord>,
+}
+
+/// A plan made into what this engine opens: the session's config, the policies its machines run
+/// under, and what the session applies itself above its links, which the ABI that publishes
+/// through it reads.
+pub struct PlannedOpen {
+    /// The config the engine opens the session from.
+    pub config: CoopConfig,
+    /// The snapshot of the policies the plan resolved (`OpenPlan::session_policy`).
+    pub policy: SessionPolicy,
+    /// What the session applies itself above its links (`OpenPlan::session`).
+    pub session: SessionDefaults,
+}
+
+/// Why a plan was not made into an open of this engine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlanNotOpened {
+    /// The plan states something this engine's config cannot hold, named by its key.
+    Refused(OpenRefusal),
+    /// The session limits the plan resolved admit fewer of the session's places than the build's,
+    /// as the open's arena refuses them.
+    Arena(ArenaRefused),
+}
+
+impl PlannedOpen {
+    /// Make `plan`, read for this engine (`OpenPlan::resolve::<CoopBuild>`), into its open, with
+    /// the calling ABI's `choices`.
+    pub fn of(plan: OpenPlan, choices: CoopChoices) -> Result<Self, PlanNotOpened> {
+        let dial_set = dial_set(plan.role);
+        let max_faces = faces_beside_dial_role(&plan, dial_set).map_err(PlanNotOpened::Arena)?;
+        // The pending handshakes the document states, held to those the session's places admit:
+        // one past them waits on its port, as one past upstream's count is closed.
+        let accept_pending = admitted_handshakes(&plan.session_limits)
+            .map_err(PlanNotOpened::Arena)?
+            .min(plan.accept.pending);
+        #[cfg(feature = "routing-namespace")]
+        let namespace = match plan.namespace.as_deref() {
+            Some(text) => Some(
+                crate::SessionNamespace::new(text)
+                    .map_err(|_| PlanNotOpened::Refused(OpenRefusal::Namespace))?,
+            ),
+            None => None,
+        };
+        // A plan read for a build without the decorator refused a stated namespace.
+        #[cfg(not(feature = "routing-namespace"))]
+        let namespace = None;
+        let open_timeout_ms = millis(plan.dial.open_timeout);
+        let config = CoopConfig {
+            endpoints: plan.connect,
+            dial_set,
+            persistence: OpenPersistence {
+                connect: retry_of(plan.dial.policy.budget),
+                connect_required: plan.dial.policy.exit_on_failure,
+                listen: retry_of(plan.listen_phase.policy.budget),
+                listen_required: plan.listen_phase.policy.exit_on_failure,
+            },
+            whatami: plan.role,
+            zid: plan.zid.map(|zid| zid.into_wire()),
+            owned_address: plan.session.owned_address,
+            batch_size: plan.batch_size,
+            lease_ms: plan.lease_ms,
+            keep_alive: plan.keep_alive,
+            sn_resolution: plan.sn_resolution,
+            link_rx: plan.link_rx,
+            tx_queue: plan.tx_queue.over(choices.tx_queue),
+            timeouts: SessionTimeouts {
+                accepting_inactivity_ms: plan.accept.timeout_ms,
+                ..SessionTimeouts::from_build().with_open_timeout(plan.dial.open_timeout)
+            },
+            open_timeout_ms,
+            // The engine dials a lost link's endpoints again at one period, the schedule's first,
+            // where zenoh's runtime grows each wait by the schedule's factor.
+            redial_ms: plan.dial.redial.map(|schedule| schedule.period_init_ms),
+            idle_wait_ms: choices.idle_wait_ms,
+            listen: plan.listen,
+            accept_pending,
+            max_faces,
+            groups: plan.groups,
+            clock_moves: choices.clock_moves,
+            // No plan read for this engine enables timestamping (`CoopBuild`).
+            node_clock: None,
+            limits: plan.session_limits,
+            initial_interest: choices.initial_interest,
+            reply_keys: choices.reply_keys,
+            namespace,
+            #[cfg(feature = "gossip")]
+            gossip: plan.gossip,
+            // A plan read for a build without gossip holds none.
+            #[cfg(not(feature = "gossip"))]
+            gossip: None,
+            // The plan states no transport mode yet: the session offers the universal transport.
+            transport_mode: None,
+        };
+        Ok(Self {
+            config,
+            policy: plan.session_policy,
+            session: plan.session,
+        })
+    }
+}
+
+/// How a session of `role` holds the endpoints it dials: a client's are alternatives, the first
+/// that answers its link, and a peer's or a router's each a peer of its own, as zenoh's runtime
+/// connects a client by a single link and the others by one to each
+/// (`zenoh/src/net/runtime/orchestrator.rs` @ `self.connect_peers(&peers, true).await` in
+/// `start_client`, and `self.connect_peers(&peers, false).await?;` in `start_peer`).
+fn dial_set(role: WhatAmI) -> DialSet {
+    #[cfg(feature = "listen")]
+    if role != WhatAmI::Client {
+        return DialSet::Every;
+    }
+    #[cfg(not(feature = "listen"))]
+    let _ = role;
+    DialSet::FirstAnswering
+}
+
+/// The faces a session of `plan` holds besides its dial role's (`CoopConfig::max_faces`): for
+/// one that listens, every face its limits admit, less the one its dial holds when it dials; for
+/// one that listens on nothing and holds each endpoint it dials as a peer of its own, one for
+/// each endpoint besides the first, within those its limits admit; none for any other.
+fn faces_beside_dial_role(plan: &OpenPlan, dial_set: DialSet) -> Result<usize, ArenaRefused> {
+    let dials = !plan.connect.is_empty();
+    if !plan.listen.is_empty() {
+        let admitted = admitted_faces(&plan.session_limits)?;
+        return Ok(if dials {
+            admitted.saturating_sub(1)
+        } else {
+            admitted
+        });
+    }
+    #[cfg(feature = "listen")]
+    if dial_set == DialSet::Every {
+        let admitted = admitted_faces(&plan.session_limits)?;
+        return Ok(plan.connect.len().saturating_sub(1).min(admitted));
+    }
+    #[cfg(not(feature = "listen"))]
+    let _ = dial_set;
+    Ok(0)
+}
+
+/// How long the engine dials or listens again under `budget`: once for upstream's `0`, without
+/// end for its `-1`, and until the budget has passed for any other. The engine paces its tries
+/// as zenoh-pico does (`wz_session_core::link_life::RetryPace`), where zenoh's runtime paces
+/// them by the phase's `retry` schedule.
+fn retry_of(budget: PhaseBudget) -> OpenRetry {
+    match budget.deadline() {
+        Some(deadline) => OpenRetry::For {
+            ms: millis(deadline),
+        },
+        None if budget.permits_retry() => OpenRetry::Endless,
+        None => OpenRetry::Once,
+    }
+}
+
+/// `duration` in whole milliseconds, held to `u64::MAX`.
+fn millis(duration: std::time::Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wz_open_plan::open_plan::{dial_role, StatedEndpoints};
+    use wz_session_core::policy::Original;
+
+    fn choices() -> CoopChoices {
+        CoopChoices {
+            tx_queue: TxQueueConf::of_snapshot(
+                &SessionPolicy::of_original(Original::ZenohC),
+                &wz_session_core::limits::SessionLimits::defaults(),
+            ),
+            idle_wait_ms: 7,
+            initial_interest: true,
+            reply_keys: ReplyKeyDialect::Zenoh,
+            clock_moves: None,
+        }
+    }
+
+    /// The plan of `document` for this engine, in the role its `mode` names, dialling `connect`
+    /// as the ABI's store states it.
+    fn plan(document: &str, mode: Option<&str>, connect: &[&str]) -> Result<OpenPlan, OpenRefusal> {
+        OpenPlan::resolve::<CoopBuild>(
+            dial_role::<CoopBuild>(mode),
+            StatedEndpoints {
+                connect: connect.iter().map(|e| String::from(*e)).collect(),
+                listen: Vec::new(),
+            },
+            Some(document),
+            Original::ZenohC,
+        )
+    }
+
+    fn opened(document: &str, mode: Option<&str>, connect: &[&str]) -> PlannedOpen {
+        let plan = plan(document, mode, connect).expect("a document this engine reads");
+        PlannedOpen::of(plan, choices()).expect("a plan this engine opens")
+    }
+
+    const ROUTER: &[&str] = &["tcp/127.0.0.1:7447"];
+
+    #[test]
+    fn a_clients_endpoints_are_alternatives_dialled_once_and_required() {
+        let open = opened(
+            r#"{ mode: "client" }"#,
+            Some("client"),
+            &["tcp/127.0.0.1:7447", "tcp/127.0.0.1:7448"],
+        );
+        let config = &open.config;
+        assert_eq!(config.whatami, WhatAmI::Client);
+        assert_eq!(
+            config.endpoints,
+            ["tcp/127.0.0.1:7447", "tcp/127.0.0.1:7448"]
+        );
+        assert_eq!(config.dial_set, DialSet::FirstAnswering);
+        assert_eq!(config.persistence.connect, OpenRetry::Once);
+        assert!(
+            config.persistence.connect_required,
+            "zenoh's client default"
+        );
+        assert_eq!(
+            config.max_faces, 0,
+            "a client holds its dial role's face alone"
+        );
+        assert!(config.listen.is_empty());
+        assert_eq!(config.idle_wait_ms, 7, "the ABI's choice");
+        assert!(config.initial_interest, "the ABI's choice");
+    }
+
+    #[test]
+    fn the_connect_and_listen_budgets_bound_the_engines_retries() {
+        let open = opened(
+            r#"{ mode: "client", connect: { timeout_ms: 2500, exit_on_failure: false } }"#,
+            Some("client"),
+            ROUTER,
+        );
+        assert_eq!(open.config.persistence.connect, OpenRetry::For { ms: 2500 });
+        assert!(!open.config.persistence.connect_required);
+        assert_eq!(retry_of(PhaseBudget::UNBOUNDED), OpenRetry::Endless);
+        assert_eq!(retry_of(PhaseBudget::NO_RETRY), OpenRetry::Once);
+        assert_eq!(
+            retry_of(PhaseBudget::from_ms(-5)),
+            OpenRetry::Endless,
+            "every negative is upstream's unbounded"
+        );
+    }
+
+    #[test]
+    fn the_handshake_bounds_are_the_documents() {
+        let open = opened(
+            r#"{ mode: "client",
+                 transport: { unicast: { open_timeout: 3000, accept_timeout: 4000, accept_pending: 1 } } }"#,
+            Some("client"),
+            ROUTER,
+        );
+        let config = &open.config;
+        assert_eq!(config.open_timeout_ms, 3000);
+        assert_eq!(config.timeouts.opening_ms, 3000);
+        assert_eq!(config.timeouts.accepting_inactivity_ms, 4000);
+        assert_eq!(config.accept_pending, 1);
+    }
+
+    #[test]
+    fn a_namespace_the_document_states_is_the_sessions() {
+        let read = plan(
+            r#"{ mode: "client", namespace: "ns/a" }"#,
+            Some("client"),
+            ROUTER,
+        );
+        #[cfg(feature = "routing-namespace")]
+        {
+            let open = PlannedOpen::of(read.expect("a namespace this build carries"), choices())
+                .expect("a plan this engine opens");
+            assert_eq!(
+                open.config.namespace.as_ref().map(|ns| ns.as_str()),
+                Some("ns/a")
+            );
+        }
+        #[cfg(not(feature = "routing-namespace"))]
+        assert_eq!(read.err(), Some(OpenRefusal::Namespace));
+    }
+
+    #[test]
+    fn a_document_with_no_namespace_opens_under_none() {
+        let open = opened(r#"{ mode: "client" }"#, Some("client"), ROUTER);
+        assert!(open.config.namespace.is_none());
+    }
+
+    #[cfg(feature = "listen")]
+    #[test]
+    fn a_peers_endpoints_are_each_a_peer_of_its_own() {
+        let admitted = admitted_faces(&wz_session_core::limits::SessionLimits::defaults())
+            .expect("the build's limits");
+        let dialling = opened(
+            r#"{ mode: "peer", listen: { endpoints: [] } }"#,
+            Some("peer"),
+            &[
+                "tcp/127.0.0.1:7447",
+                "tcp/127.0.0.1:7448",
+                "tcp/127.0.0.1:7449",
+            ],
+        );
+        assert_eq!(dialling.config.whatami, WhatAmI::Peer);
+        assert_eq!(dialling.config.dial_set, DialSet::Every);
+        assert_eq!(dialling.config.max_faces, 2.min(admitted));
+
+        let listening = opened(
+            r#"{ mode: "peer", listen: { endpoints: ["tcp/127.0.0.1:0"] } }"#,
+            Some("peer"),
+            ROUTER,
+        );
+        assert_eq!(listening.config.listen, ["tcp/127.0.0.1:0"]);
+        assert_eq!(
+            listening.config.max_faces,
+            admitted.saturating_sub(1),
+            "the dialled peer is one of the faces the limits admit"
+        );
+    }
+
+    #[cfg(not(feature = "listen"))]
+    #[test]
+    fn a_peer_is_refused_by_a_build_that_does_not_listen() {
+        assert_eq!(
+            plan(r#"{ mode: "peer" }"#, Some("peer"), ROUTER).err(),
+            Some(OpenRefusal::RoleNotInBuild)
+        );
+    }
+
+    #[test]
+    fn what_the_engine_does_not_carry_is_refused_by_its_key() {
+        assert_eq!(
+            plan(
+                r#"{ mode: "client", timestamping: { enabled: { client: true } } }"#,
+                Some("client"),
+                ROUTER,
+            )
+            .err(),
+            Some(OpenRefusal::TimestampingNotInBuild)
+        );
+    }
+}
