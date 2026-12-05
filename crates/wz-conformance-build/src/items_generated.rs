@@ -219,6 +219,7 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
     ("HELD_SESSIONS", "WZ_LIMIT_HELD_SESSIONS", 4),
     ("CALLBACK_THREADS", "WZ_LIMIT_CALLBACK_THREADS", 8),
     ("ENGINE_ROWS", "WZ_LIMIT_ENGINE_ROWS", 256),
+    ("HOST_THREADS", "WZ_LIMIT_HOST_THREADS", 64),
     ("HELD_SAMPLES", "WZ_LIMIT_HELD_SAMPLES", 18),
     ("HELD_REPLIES", "WZ_LIMIT_HELD_REPLIES", 18),
     ("HELD_QUERIES", "WZ_LIMIT_HELD_QUERIES", 18),
@@ -517,7 +518,10 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
 pub const ZENOH_LIMITS_STATED_BY: &str = "DEP_WZ_SESSION_CORE_LIMITS_ZENOH";
 /// Each limit whose default is zenoh's own in a session core built for a zenoh preset: its
 /// environment name and that value.
-pub const ZENOH_LIMITS: &[(&str, u64)] = &[("WZ_LIMIT_PICO_UNICAST_BATCH_BYTES", 65535)];
+pub const ZENOH_LIMITS: &[(&str, u64)] = &[
+    ("WZ_LIMIT_HOST_THREADS", 1024),
+    ("WZ_LIMIT_PICO_UNICAST_BATCH_BYTES", 65535),
+];
 
 /// Each policy, the environment name a build states it by, the values it may take (`off`
 /// and `on` for a bool), and upstream's value, which a build that states none runs.

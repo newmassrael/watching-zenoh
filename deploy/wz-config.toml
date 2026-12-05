@@ -3990,6 +3990,35 @@ zenoh = "none"
 reason = "No key of upstream's configuration bounds the sessions a process opens: zenoh-pico allocates each session on its heap (`vendor/zenoh-pico/src/api/api.c` @ `(_z_session_t *)z_malloc(sizeof(_z_session_t));`) and reaches it from a weak handle there. The count binds a build on the fixed storage policy, whose table lies in static memory, two words a row under one lock (4 KiB on a 64-bit host); a build on the heap policy takes a row of the heap for an open that finds none vacant and keeps it for the next open, so nothing bounds its sessions but the heap, as zenoh-pico's. Two hundred fifty-six rows hold the sessions a host program opens at once, and the parallel run of a test suite, whose tests open their sessions side by side in one process, stays under them."
 
 [[limit]]
+id = "HOST_THREADS"
+kconfig = "WZ_LIMIT_HOST_THREADS"
+kind = "bound"
+driven = "local"
+default = 64
+storage = "capacity"
+scope = "runtime"
+binding_heap = "build"
+binding_fixed = "build"
+wire = "none"
+crate = "wz-host-sync"
+help = '''
+The threads a host process runs at once through the library: the records of
+the one pool a host's threads are started from, which lie in static memory, a
+read task of each open session among them (two each for a library whose read
+task is a team). A thread past them is refused as a system that gives no
+thread refuses it, and the open that asked for it fails. An MCU image sizes
+its own kernel's threads in its own Kconfig and holds no such pool.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration bounds the threads a process runs: zenoh runs every session of a process on the worker threads of its one runtime, and zenoh-pico starts each session's tasks on the system's threads with no count of its own. A host build holds 64 records (one word of the pool's taken bits, 88 bytes a record on a 64-bit host, about 5.6 KiB), which a program of a few sessions never reaches."
+
+[limit.zenoh_preset]
+value = 1024
+reason = "A zenoh preset bounds no sessions of a process, so its threads must not bind before the engine table does: 1024 records start the two-thread read team of 512 sessions, twice the 256 rows of ENGINE_ROWS's fixed table, so the table binds first on the fixed policy and a heap-policy program opens five hundred sessions at once. It costs 1024 records of 88 bytes and sixteen 8-byte words of taken bits, about 88 KiB of zeroed static memory, resident only as records are taken."
+
+[[limit]]
 id = "HELD_SAMPLES"
 kconfig = "WZ_LIMIT_HELD_SAMPLES"
 kind = "bound"
