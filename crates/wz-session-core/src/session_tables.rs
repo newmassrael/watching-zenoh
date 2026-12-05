@@ -346,6 +346,17 @@ pub enum GetKind {
     Snapshot,
 }
 
+/// What an answer handed to a pending get is ([`SessionTables::admit_reply`]): a Response to a
+/// query, with the key gate of what it came from (a face, or the session's own queryables), or an
+/// alive token answering a liveliness snapshot, which no key gate reads.
+#[cfg(feature = "storage-profile")]
+pub enum Answering<'g> {
+    /// A Response, read through the key gate of what it came from before any get's row is.
+    Reply(&'g mut crate::reply::ReplyReceive),
+    /// An alive token.
+    Token,
+}
+
 /// What a write filter or a matching listener counts: the subscribers, or the queryables, complete
 /// ones alone where the querier's target requires them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1739,7 +1750,7 @@ pub struct PendingGetRow<Key, Cb, L> {
 
 /// Whether a pending get still takes replies. An ended get takes none, and its row stays until
 /// the caller has handed out what it held and its end, and retires it
-/// ([`SessionTables::retire_get`]).
+/// ([`SessionTables::cancel_get`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GetEnd {
     /// Its legs still owe Finals, and its deadline has not passed.
@@ -5507,9 +5518,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     #[cfg(feature = "storage-profile")]
     /// Hand `reply`, an answer of the kind `answers` names (a Response a query's, an alive token a
     /// snapshot's) that came from the face at place `at`, to the get `handle` names, with the
-    /// tables held: refused unless the get is of that kind, stands, that face still owes it a Final
-    /// (a reply after its face's Final, or from a face it never asked, is no answer of it) and its
-    /// gate admits the reply; then its mode's consolidation holds it back,
+    /// tables held: the one admission of an answer. Refused unless a Response is on a key the gate
+    /// it came through takes (the refusal counted there, whatever get it names), the get is of
+    /// that kind, stands, that face still owes it a Final (a reply after its face's Final, or from
+    /// a face it never asked, is no answer of it) and its gate admits the reply; then its mode's
+    /// consolidation holds it back,
     /// drops it as stale, or lets it through, with a call of the get's callback begun for the
     /// caller to make once the tables are let go, as a subscriber's call is begun. An Err and every
     /// reply of a get that does not consolidate are let through; one `Latest` has no room to hold
@@ -5525,11 +5538,20 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     pub fn admit_reply(
         &mut self,
         handle: PendingGetHandle,
-        answers: GetKind,
+        answers: Answering<'_>,
         at: usize,
         reply: &crate::reply_sink::ReplyRef<'_>,
     ) -> ReplyAdmitted<<F::Reply as RowCallback>::Call> {
         use crate::get_legs::LegColumn;
+        let answers = match answers {
+            Answering::Reply(keys) => {
+                if !keys.admits_key(reply) {
+                    return ReplyAdmitted::Dropped;
+                }
+                GetKind::Query
+            }
+            Answering::Token => GetKind::Snapshot,
+        };
         const {
             assert!(row_may_lie_in::<F::Reply, P>(), "a callback whose calls read its row in place, on another thread, needs its row out of every &mut of the tables: in the arena, on the lent policy");
         }
@@ -5617,7 +5639,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// Retire the next get at or after `cursor` whose callback `picks` names, standing or ended,
     /// `mark` run on its callback first, under the same hold, so that no call of it made after
     /// reads it unmarked (a cancellation's mark): its handle and how its row left
-    /// ([`Self::retire_get`]), for a caller that ends every get of one asker (a cancellation) or
+    /// ([`Self::cancel_get`]), for a caller that ends every get of one asker (a cancellation) or
     /// of the session (its close), letting go of the session between two. A walk from cursor `0`
     /// to `None` retires each such get once and ends: the cursor moves past every get it reads,
     /// so a get is never read twice, whatever its retirement answered.
@@ -5635,20 +5657,42 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
-    /// Retire the get `handle` names, standing or ended, `mark` run on its callback first, under
-    /// the same hold, so that no call of it made after reads it unmarked (a cancellation's mark):
-    /// how its row left ([`Self::retire_get`]). `None` for a handle that names no live get, as
-    /// one whose get ended and whose row a later get took names none: the one body a cancellation
-    /// of one get and a walk that ends many share.
+    /// Retire the get `handle` names, standing or ended (its end handed out, or its asker
+    /// cancelled it, or the session is closed), `mark` run on its callback first, under the same
+    /// hold, so that no call of it made after reads it unmarked (a cancellation's mark, or the end
+    /// a hand-out notes): no call of its callback begins after this, and what it still holds back
+    /// goes with it. How its row left: handed back at once when no call runs, else the call that
+    /// ends last lets it go ([`Self::release_get`]). `None` only when `handle` names no live
+    /// get, as one whose get ended and whose row a later get took names none: a get's slot is
+    /// pinned by nothing but this retirement (no `&mut` of the gets' table leaves these tables),
+    /// and a retired get is found by no lookup, so its slot holds no pin when the one a running
+    /// call needs is taken here, and that pin is never refused. The one body a cancellation of one
+    /// get, the hand-out of an ended one and a walk that ends many share.
     pub fn cancel_get(
         &mut self,
         handle: PendingGetHandle,
         mark: impl FnOnce(&F::Reply),
     ) -> Option<Removal<PendingGet<F, P>>> {
-        if let Some(row) = self.kept_pending_get(handle) {
-            mark(&row.callback);
+        let mut entry = self.kept_pending_gets_mut()?.into_entry(handle)?;
+        let row = entry.get()?;
+        mark(&row.callback);
+        let stood = row.end == GetEnd::Standing;
+        // The row may stay pinned for a call that runs on; nothing reads its chain after this.
+        #[cfg(feature = "storage-profile")]
+        let mut held = row.held;
+        if !(row.callback.retire() || entry.pin()) {
+            return None;
         }
-        self.retire_get(handle)
+        let removed = entry.remove();
+        if !stood {
+            self.ended_gets = self.ended_gets.saturating_sub(1);
+        }
+        #[cfg(feature = "storage-profile")]
+        {
+            let lend = self.held_lend();
+            self.held.lend(lend).let_go(&mut held);
+        }
+        removed
     }
 
     /// One leg of the standing get `handle` names has its Final, or will have none (its face is
@@ -5850,39 +5894,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
-    /// Retire the get `handle` names, ended or not (its end handed out, or its asker cancelled it,
-    /// or the session is closed): no call of its callback begins after this, and what it still
-    /// holds back goes with it. Its row is handed back at once when no call runs, else the call
-    /// that ends last lets it go ([`Self::release_get`]). `None` only when `handle` names no
-    /// live get: a get's slot is pinned by nothing but this retirement (no `&mut` of the gets'
-    /// table leaves these tables), and a retired get is found by no lookup, so its slot holds no
-    /// pin when the one a running call needs is taken here, and that pin is never refused.
-    pub fn retire_get(&mut self, handle: PendingGetHandle) -> Option<Removal<PendingGet<F, P>>> {
-        let mut entry = self.kept_pending_gets_mut()?.into_entry(handle)?;
-        let row = entry.get()?;
-        let stood = row.end == GetEnd::Standing;
-        // The row may stay pinned for a call that runs on; nothing reads its chain after this.
-        #[cfg(feature = "storage-profile")]
-        let mut held = row.held;
-        if !(row.callback.retire() || entry.pin()) {
-            return None;
-        }
-        let removed = entry.remove();
-        if !stood {
-            self.ended_gets = self.ended_gets.saturating_sub(1);
-        }
-        #[cfg(feature = "storage-profile")]
-        {
-            let lend = self.held_lend();
-            self.held.lend(lend).let_go(&mut held);
-        }
-        removed
-    }
-
     #[cfg(feature = "storage-profile")]
     /// Copy the next reply the get `handle` names held back into `room`, its parts alone, for its
     /// caller to hand to the get's callback once the tables are let go, the row it lay in freed:
-    /// what a consolidating get delivers at its end, before [`Self::retire_get`] lets go of what is
+    /// what a consolidating get delivers at its end, before [`Self::cancel_get`] lets go of what is
     /// left. Whether one was copied.
     pub fn take_held_into(
         &mut self,
