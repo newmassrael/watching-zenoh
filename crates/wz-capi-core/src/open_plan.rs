@@ -65,6 +65,7 @@ use crate::scouting_node::ScoutingPlan;
 use crate::session_defaults::{
     PromotedMessages, PublicationDefaults, PublicationQos, SessionDefaults, ShmInit, ShmPromotion,
 };
+use wz_open_plan::auth_statement::AuthStatement;
 use wz_runtime_tokio::declaration_aggregation::DeclarationAggregation;
 
 /// The mode a node dials as, from the `mode` key it states.
@@ -660,7 +661,7 @@ fn zenoh_group_profile(
 ///     `auth_usrpwd` cannot hold either, so there a config that states any of the three keys
 ///     fails the open.
 ///   * `transport/auth/pubkey/*` names the node's RSA identity, presented to the peers it dials
-///     and asked of the peers it accepts (`NodeAuth::with_pubkey_config`); an identity that
+///     and asked of the peers it accepts (`AuthStatement::with_pubkey_config`); an identity that
 ///     cannot be loaded fails the open. A build without `auth_pubkey` cannot hold one, so there
 ///     a config that states any of the four keys fails the open.
 ///   * `access_control`, `low_pass_filter`, `downsampling` and `qos/network` are compiled into the
@@ -669,7 +670,9 @@ fn zenoh_group_profile(
 ///     does. A disabled `access_control` and an absent filter state no policy at all. A build
 ///     without `interceptors` cannot hold a policy, so there a config that enables
 ///     `access_control` or states a filter, a downsampling rule or a QoS overwrite fails the open.
-fn node_security_of(node: &ZenohNodeConfig) -> Result<(Option<NodeAuth>, NodePolicy), OpenRefusal> {
+fn node_security_of(
+    node: &ZenohNodeConfig,
+) -> Result<(Option<AuthStatement>, NodePolicy), OpenRefusal> {
     #[cfg(not(feature = "auth_pubkey"))]
     if node.pubkey_public_key_pem.is_some()
         || node.pubkey_private_key_pem.is_some()
@@ -686,16 +689,16 @@ fn node_security_of(node: &ZenohNodeConfig) -> Result<(Option<NodeAuth>, NodePol
         return Err(OpenRefusal::Security);
     }
     #[cfg(feature = "auth_usrpwd")]
-    let auth = NodeAuth::from_usrpwd_config(
+    let auth = AuthStatement::from_usrpwd_config(
         node.usrpwd_dictionary_file.as_deref(),
         node.usrpwd_user.as_deref(),
         node.usrpwd_password.as_ref(),
     )
     .map_err(|_| OpenRefusal::Security)?;
     #[cfg(not(feature = "auth_usrpwd"))]
-    let auth: Option<NodeAuth> = None;
+    let auth: Option<AuthStatement> = None;
     #[cfg(feature = "auth_pubkey")]
-    let auth = NodeAuth::with_pubkey_config(auth, node.pubkey_pem_config())
+    let auth = AuthStatement::with_pubkey_config(auth, node.pubkey_pem_config())
         .map_err(|_| OpenRefusal::Security)?;
     #[cfg(feature = "interceptors")]
     let policy = NodePolicy::from_node_config(node).map_err(|_| OpenRefusal::Security)?;
@@ -964,8 +967,8 @@ pub struct OpenPlan {
     pub scouting: Option<ScoutingPlan>,
     /// How the session gossips, or `None` when it does not.
     pub gossip: Option<GossipPolicy>,
-    /// The authentication the node holds.
-    pub auth: Option<NodeAuth>,
+    /// The authentication the node states, which the open builds the node's methods from.
+    pub auth: Option<AuthStatement>,
     /// The traffic policy the node holds.
     pub policy: NodePolicy,
     /// The prefix every key the session publishes carries on the wire and every key it receives
@@ -1649,7 +1652,7 @@ impl OpenPlan {
                 gossip: self.gossip,
                 listen_phase: self.listen_phase,
                 face_drive: abi.face_drive,
-                auth: self.auth,
+                auth: self.auth.as_ref().map(NodeAuth::from_statement),
                 policy: self.policy,
                 namespace: self.namespace,
                 gateway_south: self.gateway_south,
@@ -3960,7 +3963,7 @@ mod tests {
              private_key_pem: {private:?} }} }} }} }}"
         ));
         let (auth, _policy) = node_security_of(&node).expect("a loadable identity");
-        let auth = auth.expect("the identity is held");
+        let auth = NodeAuth::from_statement(&auth.expect("the identity is held"));
         assert!(auth.dial_dispatch().is_some(), "the node presents its key");
         assert!(
             auth.accept_dispatch().is_some(),

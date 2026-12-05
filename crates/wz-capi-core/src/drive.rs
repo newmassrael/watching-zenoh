@@ -59,10 +59,9 @@ use wz_runtime_tokio::session_open::{
 #[cfg(feature = "peer")]
 use wz_runtime_tokio::startup_phase::{
     drive_bind_phase_on, drive_phase_on, endpoint_policy, retry_until_bound_on, PhaseArm,
+    PhasePolicy,
 };
-use wz_runtime_tokio::startup_phase::{
-    drive_connect_phase_on, endpoint_schedule, PhaseBudget, PhasePolicy,
-};
+use wz_runtime_tokio::startup_phase::{drive_connect_phase_on, endpoint_schedule, PhaseBudget};
 
 use crate::caller_span::CallerSpan;
 #[cfg(feature = "peer")]

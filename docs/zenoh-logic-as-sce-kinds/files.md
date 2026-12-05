@@ -575,6 +575,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-oa-tc6/src/proto.rs` | S9 | |
 | `crates/wz-oa-tc6/src/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-open-plan/src/accept_bounds.rs` | S10 | |
+| `crates/wz-open-plan/src/auth_statement.rs` | S5 | |
 | `crates/wz-open-plan/src/configured_zid.rs` | S7 | |
 | `crates/wz-open-plan/src/declaration_aggregation.rs` | S4 | |
 | `crates/wz-open-plan/src/gossip_policy.rs` | S4 | |
@@ -584,8 +585,10 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-open-plan/src/pubkey_identity.rs` | S5 | |
 | `crates/wz-open-plan/src/pubkey_pem.rs` | S5 | |
 | `crates/wz-open-plan/src/scouting_plan.rs` | S7 | |
+| `crates/wz-open-plan/src/secret_text.rs` | S5 | |
 | `crates/wz-open-plan/src/session_defaults.rs` | S7 | |
 | `crates/wz-open-plan/src/startup_phase.rs` | S4 | |
+| `crates/wz-open-plan/src/usrpwd_file.rs` | S5 | |
 | `crates/wz-open-plan/src/zenoh_config.rs` | S5 | |
 | `crates/wz-open-plan/src/zenoh_config_finding.rs` | S5 | |
 | `crates/wz-packet-socket/src/lib.rs` | S9 | |

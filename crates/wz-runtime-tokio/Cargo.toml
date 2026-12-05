@@ -1810,7 +1810,7 @@ session-extauth = ["wz-session-core/session-extauth"]
 # (nonce_from_os_entropy, OpenError::AuthRejected, the drive-loop reject arm)
 # compiles; forwarding only to wz-session-core left those configured out.
 # The method itself is the `wz-auth` crate's, above the core.
-access-extauth-usrpwd = ["session-extauth", "dep:wz-auth"]
+access-extauth-usrpwd = ["session-extauth", "dep:wz-auth", "wz-open-plan/access-extauth-usrpwd"]
 # R4b pubkey — the §5.16 RSA challenge-response auth method (PubKeyMethod). Unlike
 # usrpwd (which lives in the no_std session kernel), pubkey lives HERE because
 # `rsa` needs std; it gates the local `extauth_pubkey` module + pulls `rsa` /

@@ -39,6 +39,9 @@ zenoh-config = ["dep:wz-routing-graph"]
 # session core, so the reader is built against the same core in either crate.
 access-acl = ["transport-unicast", "dep:wz-access-control", "wz-session-core/reply-egress-gate"]
 access-downsampling = []
+# The usrpwd dictionary file the document names, read by the session core's parse
+# (`usrpwd_file`, and the dictionary of `auth_statement`).
+access-extauth-usrpwd = ["wz-session-core/session-extauth"]
 # The RSA identity the document names, checked as the `rsa` crate checks a key it decodes
 # (`pubkey_identity`): the PKCS#1 encoding and the integer arithmetic, no cryptography.
 access-extauth-pubkey = [

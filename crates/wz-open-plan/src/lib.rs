@@ -8,6 +8,9 @@
 //! * `zenoh_config_finding` (with `zenoh-config`): the reader's verdicts as fields.
 //! * `declaration_aggregation`, `plugin_search_dirs`: two sections of the document, held in
 //!   every build.
+//! * `auth_statement`, `secret_text`: the authentication the document states, as data, its
+//!   credentials never printed; `usrpwd_file` (with `access-extauth-usrpwd`) reads the usrpwd
+//!   dictionary file it names.
 //! * `accept_bounds`, `configured_zid`: what an accept is given and the identity a session is
 //!   opened on, as values every engine holds.
 //! * `session_defaults` (with `session-defaults`): what a session applies itself above its
@@ -24,6 +27,7 @@
 //! (docs/design/tokio-engine-exit.md, step T1a).
 
 pub mod accept_bounds;
+pub mod auth_statement;
 pub mod configured_zid;
 pub mod declaration_aggregation;
 pub mod node_defaults;
@@ -31,9 +35,12 @@ pub mod plugin_search_dirs;
 #[cfg(feature = "access-extauth-pubkey")]
 pub mod pubkey_identity;
 pub mod pubkey_pem;
+pub mod secret_text;
 #[cfg(feature = "session-defaults")]
 pub mod session_defaults;
 pub mod startup_phase;
+#[cfg(feature = "access-extauth-usrpwd")]
+pub mod usrpwd_file;
 
 #[cfg(feature = "zenoh-config")]
 pub mod gossip_policy;
