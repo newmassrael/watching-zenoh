@@ -12,6 +12,7 @@ use crate::query_mode::{ConsolidationMode, QueryTarget};
 use crate::reply_stage::EncodingParts;
 use crate::sample::{QosLevel, SourceInfo};
 use crate::wire_key::WireKey;
+use sce_forge_runtime::codec::CodecError;
 
 /// What a query asks of the peers that answer it, apart from its request id and its key.
 ///
@@ -134,6 +135,100 @@ impl<'a> QueryParts<'a> {
     }
 }
 
+/// Whether the build composes each slot of the Query, as the owned builder's metadata path reads
+/// them. Read as constants, so whatever reads what a Query carries is the same code in every build
+/// and leaves out what the build does not compose.
+pub(crate) const PARAMETERS_RIDE: bool = cfg!(feature = "query-selector-parameters");
+pub(crate) const VALUE_RIDES: bool = cfg!(feature = "query-value");
+pub(crate) const SOURCE_INFO_RIDES: bool = cfg!(feature = "query-source-info");
+pub(crate) const ATTACHMENT_RIDES: bool = cfg!(feature = "query-attachment");
+
+/// The most bytes the codec writes of an encoding's schema.
+const SCHEMA_MAX_LEN: usize = 255;
+
+/// What the Query body carries of a query ([`QueryParts::carried`]): each slot the build composes
+/// and the query states, read as the wire carries it. The one reading of it, for the bytes a link's
+/// get is written as (`lent_request::RequestWriter`) and for what the session's own queryables
+/// are shown of the session's own get, so the two cannot be told two queries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CarriedQuery<'a> {
+    /// The parameters: the bytes stated and the flag written after them ([`QueryParts::anyke`]);
+    /// none when both are empty.
+    pub parameters: Option<(&'a [u8], &'static [u8])>,
+    /// The value: its encoding, whose id word is the one the wire writes (the id, and in the low
+    /// bit whether a schema follows), and its payload. A payload of no bytes under the zero
+    /// encoding is none, as zenoh-pico's `.body` predicate reads it.
+    pub value: Option<(EncodingParts<'a>, &'a [u8])>,
+    /// The source the query names.
+    pub source_info: Option<&'a SourceInfo>,
+    /// The attachment; none when it is empty.
+    pub attachment: Option<&'a [u8]>,
+}
+
+impl<'a> QueryParts<'a> {
+    /// What the Query body carries of this query. `LengthOutOfRange` for what the wire cannot
+    /// carry, as the owned builder refuses it: parameters, a value or an attachment past the
+    /// `u32` length upstream reads each with, a schema past the codec's 255 bytes, and a source
+    /// info whose id is not 1 to 16 bytes, the lengths the wire's nibble writes.
+    pub fn carried(&self) -> Result<CarriedQuery<'a>, CodecError> {
+        let carried = self.slots();
+        let past_u32 = |len: usize| u32::try_from(len).is_err();
+        let refused = carried.parameters.is_some_and(|(stated, flag)| {
+            stated.len().checked_add(flag.len()).is_none_or(past_u32)
+        }) || carried.value.is_some_and(|(encoding, payload)| {
+            past_u32(payload.len())
+                || encoding
+                    .schema
+                    .is_some_and(|schema| schema.len() > SCHEMA_MAX_LEN)
+        }) || carried
+            .attachment
+            .is_some_and(|attachment| past_u32(attachment.len()))
+            || carried
+                .source_info
+                .is_some_and(|info| !(1..=16).contains(&info.zid_prefix().len()));
+        if refused {
+            return Err(CodecError::LengthOutOfRange);
+        }
+        Ok(carried)
+    }
+
+    /// The slots [`Self::carried`] reads, with no bound applied.
+    pub(crate) fn slots(&self) -> CarriedQuery<'a> {
+        let flag = if self.anyke {
+            crate::selector_params::anyke_suffix(self.parameters)
+        } else {
+            &[]
+        };
+        CarriedQuery {
+            parameters: Some((self.parameters, flag)).filter(|(stated, flag)| {
+                PARAMETERS_RIDE && !(stated.is_empty() && flag.is_empty())
+            }),
+            value: self
+                .value
+                .filter(|(encoding, payload)| {
+                    VALUE_RIDES
+                        && (!payload.is_empty()
+                            || encoding.packed_id > 1
+                            || encoding.schema.is_some())
+                })
+                .map(|(encoding, payload)| {
+                    let schema_follows = u32::from(encoding.schema.is_some());
+                    let word = (encoding.packed_id & !1) | schema_follows;
+                    (
+                        EncodingParts {
+                            packed_id: word,
+                            schema: encoding.schema,
+                        },
+                        payload,
+                    )
+                }),
+            source_info: self.source_info.filter(|_| SOURCE_INFO_RIDES),
+            attachment: Some(self.attachment)
+                .filter(|attachment| ATTACHMENT_RIDES && !attachment.is_empty()),
+        }
+    }
+}
+
 /// A `get` as it goes out on one link: the request id its answers name, the key as that link
 /// names it, and what it asks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -224,5 +319,113 @@ mod tests {
         assert_eq!(back.attachment, None);
         assert_eq!(back.value, None);
         assert_eq!(back.source_info, None);
+    }
+
+    /// What a Query carries of each slot, in a build that composes it: an empty slot and a value of
+    /// no bytes under the zero encoding are none, the flag rides after the parameters (alone after
+    /// none), and the encoding's id word says whether a schema follows whatever the low bit stated.
+    /// Turned red by `slots` keeping an empty slot, by the `.body` predicate reading the id word
+    /// whole, or by a word that does not follow the schema.
+    #[test]
+    fn carried_reads_each_slot_as_the_wire_carries_it() {
+        let plain = QueryParts::PLAIN
+            .carried()
+            .expect("a plain query is carried");
+        assert_eq!(plain.parameters, None);
+        assert_eq!(plain.value, None);
+        assert_eq!(plain.source_info, None);
+        assert_eq!(plain.attachment, None);
+        let flagged = QueryParts {
+            anyke: true,
+            ..QueryParts::PLAIN
+        };
+        let flag = crate::selector_params::anyke_suffix(&[]);
+        assert_eq!(
+            flagged.carried().expect("carried").parameters,
+            PARAMETERS_RIDE.then_some((&[][..], flag))
+        );
+        let zero = EncodingParts {
+            packed_id: 1,
+            schema: None,
+        };
+        let empty_value = QueryParts {
+            value: Some((zero, b"")),
+            ..QueryParts::PLAIN
+        };
+        assert_eq!(empty_value.carried().expect("carried").value, None);
+        let info = SourceInfo::new(&[7; 4], 9, 11);
+        let full = QueryParts {
+            parameters: b"a=1",
+            value: Some((zero, b"v")),
+            source_info: Some(&info),
+            attachment: b"att",
+            ..QueryParts::PLAIN
+        };
+        let carried = full.carried().expect("carried");
+        assert_eq!(
+            carried.parameters,
+            PARAMETERS_RIDE.then_some((&b"a=1"[..], &[][..]))
+        );
+        let no_schema = EncodingParts {
+            packed_id: 0,
+            schema: None,
+        };
+        assert_eq!(
+            carried.value,
+            VALUE_RIDES.then_some((no_schema, &b"v"[..])),
+            "the low bit stated with no schema is not written"
+        );
+        assert_eq!(carried.source_info, SOURCE_INFO_RIDES.then_some(&info));
+        assert_eq!(carried.attachment, ATTACHMENT_RIDES.then_some(&b"att"[..]));
+        let schema = QueryParts {
+            value: Some((
+                EncodingParts {
+                    packed_id: 0x0A,
+                    schema: Some(b"json"),
+                },
+                b"",
+            )),
+            ..QueryParts::PLAIN
+        };
+        let word = EncodingParts {
+            packed_id: 0x0B,
+            schema: Some(&b"json"[..]),
+        };
+        assert_eq!(
+            schema.carried().expect("carried").value,
+            VALUE_RIDES.then_some((word, &b""[..]))
+        );
+    }
+
+    /// What the wire cannot carry is refused, in a build that composes the slot, and only there:
+    /// a source info naming no id and a schema past 255 bytes; a schema of 255 bytes is carried.
+    /// Turned red by a bound off by one, or by a refusal of a slot the build leaves out.
+    #[test]
+    fn carried_refuses_what_the_wire_cannot_carry() {
+        let nobody = SourceInfo::default();
+        let unnamed = QueryParts {
+            source_info: Some(&nobody),
+            ..QueryParts::PLAIN
+        };
+        assert_eq!(
+            unnamed.carried().err(),
+            SOURCE_INFO_RIDES.then_some(CodecError::LengthOutOfRange)
+        );
+        let schema = [b's'; SCHEMA_MAX_LEN + 1];
+        let with_schema = |len: usize| QueryParts {
+            value: Some((
+                EncodingParts {
+                    packed_id: 1,
+                    schema: Some(&schema[..len]),
+                },
+                b"",
+            )),
+            ..QueryParts::PLAIN
+        };
+        assert_eq!(
+            with_schema(SCHEMA_MAX_LEN + 1).carried().err(),
+            VALUE_RIDES.then_some(CodecError::LengthOutOfRange)
+        );
+        assert!(with_schema(SCHEMA_MAX_LEN).carried().is_ok());
     }
 }

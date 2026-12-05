@@ -227,13 +227,21 @@ compiler reads a source file:
    to the name the core's own entry gives the file;
 5. then the broad prefixes, in the order `mappings` proves, for what no file entry names (a build
    script's `OUT_DIR`, a file added after the list was made): the checkout, the artifact root, the
-   target directory, the cargo home and the toolchain's virtual root `/rustc/<commit>`.
+   workspace, the target directory, the cargo home, the toolchain's sysroot and its virtual root
+   `/rustc/<commit>`.
 
-A broad prefix maps to the neutral name `_`; each file to a neutral name of its own, `_` and twelve
-hex digits of the digest of its package and its path there (`ship_name`), the same on every host.
+A broad prefix maps to the token of its role, `_` and the role's word (`SHIP_ROLES`: `_checkout`,
+`_artifacts`, `_workspace`, `_target`, `_cargo-home`, `_sysroot`, `_rustc`; a second directory of
+one role takes an ordinal, `_workspace2`). A role token names no host, no user and no package: it
+says which kind of directory of the build a path was under, as every build has one. Each file maps
+to a neutral name of its own, `_` and twelve hex digits of the digest of its package and its path
+there (`ship_name`), the same on every host.
+So the rule is one to one: each name stands for one file and each token for one directory, and
+`ShipNames` reads a shipped library's paths back as the gate's rule writes them (a name or a
+token the rule did not give is refused, by name).
 One name for every file is not possible: the compiler's source map knows a file by the name it maps
 to, and with one name a crate's modules were read as one file (typenum failed to compile, 108
-errors, on the first pinned run). The toolchain's own library sources stay named under `_`
+errors, on the first pinned run). The toolchain's own library sources stay named under `_rustc`
 (`library/core/src/...`, the toolchain's public names), since the pinned toolchain has no
 `rust-src` to list them file by file; the check of 3.4 reads them as public.
 
@@ -250,14 +258,20 @@ the channel. Every build of a shipped C library takes it:
 
 - `pico_windows_package.py` `build`, release and debug;
 - `wz_package.py` for the pico row;
-- the pinning entry of 5.5.
+- the pinning entry of 5.5;
+- every size case the measurement gates build (`capability_cost_gate.case_build`, read by the size
+  gate, the size ledger, the inline-copies gate and the capacity-text gate), so the library they
+  measure is the one that ships, in one build.
 
-The measurement gates (the size gate, the size ledger, the inline-copies gate) do NOT build by it:
-they place each byte by the source path its line table names, which the rule takes away (applied to
-them on the first C1cs run, every byte read as `_/_<digest>`, owned by no area). The fact that the
-measured library is the shipped one is held instead: `capability_cost_gate.py` builds the case of
-`SHIP_EQUIVALENCE_CASES` a second time by the rule, and its code sections must be the measured
-build's bytes; another loaded section that differs is printed with its sizes.
+A case builds in a target directory of its own; the rule maps that directory as the target's
+(`_target`), and the case names its target, the host's own too, as every build of a shipped C
+library names it (`capi_library_build.target_args`), so its files are under `<target>/<profile>`
+and its bytes are those of the shipped build's. The measurement gates place each
+byte by the source path its line table names, which the rule takes away; they read the paths back
+through the rule's inverse (`ShipNames`, carried by the case's plan as `CaseBuild.names`), which
+gives the path a build by the gate's rule would hold. A name or a token the rule did not give
+refuses the reading, by name, so no byte is owned by no area. A case build whose compiler does not
+read the rule's argument file last is refused (`refuse_unshipped`).
 
 No C compiler is in the graph (M3), so no `-ffile-prefix-map` list is passed; the generator gives
 one from the same entries when a later graph has one.
@@ -287,7 +301,7 @@ UTF-16LE and refuses:
   longer list);
 - any source path left: a drive or home prefix, `registry/src`, `git/checkouts`, `crates/`,
   `scripts/`, `out/`, a file name ending `.rs`, `.py` or `.ld`, except the toolchain's library
-  sources under the neutral name (3.2) and the published crates its standard library is built from
+  sources under the toolchain root's token `_rustc` (3.2) and the published crates its standard library is built from
   under `/rust/deps/<crate>-<version>/`, the root the toolchain's own build maps them to: the
   prebuilt standard library carries them into a library with `std` (the panic hook's backtrace
   holds `rustc-demangle`'s on Windows) and no flag of this build reaches them;

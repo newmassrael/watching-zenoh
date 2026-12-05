@@ -149,7 +149,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         #[cfg(feature = "group")]
                         groups,
                     };
-                    let (row, texts) = LinkTexts::copied(&group.peer_row(&facts), &texts);
+                    let (row, texts) =
+                        LinkTexts::copied(&self.member_row(group.row(), &facts), &texts);
                     (kind, row, texts)
                 });
                 Some((stamp, change))
@@ -238,7 +239,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .flat_map(|(place, group)| {
                     faces
                         .peers_of(place)
-                        .map(move |(_, facts)| group.peer_row(facts))
+                        .map(move |(_, facts)| self.member_row(group.row(), facts))
                 })
                 .nth(at);
             if let Some(row) = member {
@@ -303,7 +304,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .flat_map(|(place, group)| {
                     faces
                         .announced_peers_of(place)
-                        .map(move |(_, facts)| group.peer_row(facts))
+                        .map(move |(_, facts)| self.member_row(group.row(), facts))
                 })
                 .nth(at);
             if let Some(row) = member {
@@ -351,7 +352,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 groups,
             };
             rows.peers_of(place).map(move |(_, facts)| {
-                let row = group.peer_row(facts);
+                let row = self.member_row(group.row(), facts);
                 let mut face = FaceSnapshot::of_face_row(&row);
                 face.links.extend(LinkSnapshot::of_row(&row, &texts));
                 face

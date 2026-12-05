@@ -90,8 +90,6 @@ pub const ZEXT_OBJECT_POOL_KIND_CONFIG: usize = 10;
 /// See [`ZEXT_OBJECT_POOL_KIND_SESSION`].
 pub const ZEXT_OBJECT_POOL_KIND_HELLO: usize = 11;
 /// See [`ZEXT_OBJECT_POOL_KIND_SESSION`].
-pub const ZEXT_OBJECT_POOL_KIND_QUERIER: usize = 12;
-/// See [`ZEXT_OBJECT_POOL_KIND_SESSION`].
 pub const ZEXT_OBJECT_POOL_KIND_KEYEXPR: usize = 13;
 /// See [`ZEXT_OBJECT_POOL_KIND_SESSION`].
 pub const ZEXT_OBJECT_POOL_KIND_ENCODING: usize = 14;
@@ -118,11 +116,10 @@ pub const ZEXT_OBJECT_POOL_KINDS: usize = process_pool::KIND_NUMBERS;
 
 /// How many of each object the program holds at once, as it states them to reserve the pools.
 ///
-/// The entity counts (`queriers`, `keyexprs`, `gets`, `liveliness_gets`,
-/// `transport_events_listeners` and `link_events_listeners`) are per session; the rest are for
-/// all sessions together, but for `publishers`, `subscribers`, `queryables`,
-/// `liveliness_tokens`, `liveliness_subscribers`, `matching_listeners`, `decl_watches` and
-/// `bytes`, which are of no effect.
+/// The entity counts (`keyexprs`, `gets`, `liveliness_gets`, `transport_events_listeners`
+/// and `link_events_listeners`) are per session; the rest are for all sessions together, but for
+/// `publishers`, `subscribers`, `queryables`, `liveliness_tokens`, `liveliness_subscribers`,
+/// `queriers`, `matching_listeners`, `decl_watches` and `bytes`, which are of no effect.
 /// Zero is read as the module says: the bound of the session's limit where one bounds
 /// the object, none where none does. Every field is a `usize`, so the struct has no padding and a
 /// count lies whole before `struct_size` or past it.
@@ -176,7 +173,9 @@ pub struct zext_object_pool_counts_t {
     /// blocks (`small_payload_blocks` and the two after it), so one not zero is refused with
     /// `Z_EINVAL` by every door that reads counts.
     pub payload_bytes: usize,
-    /// Queriers of each session, at most its `MAX_QUERIERS`.
+    /// Accepted with any value and of no effect: a querier takes no slot of the pools, its handle
+    /// being its engine and its write filter, whose row its `MAX_QUERIERS` bounds. Kept so that a
+    /// program's struct keeps its layout and a program that states it is not refused.
     pub queriers: usize,
     /// Key expressions of each session the program holds declared (`z_declare_keyexpr`), at most
     /// its `MAX_DECLARED_KEYEXPRS`.
@@ -265,7 +264,6 @@ impl zext_object_pool_counts_t {
             queries: self.queries,
             configs: self.configs,
             hellos: self.hellos,
-            queriers: self.queriers,
             keyexprs: self.keyexprs,
             payload_blocks: [
                 self.small_payload_blocks,
@@ -600,8 +598,8 @@ mod tests {
     use super::*;
 
     /// Each count a program states is read into the count of the same object, and the counts of
-    /// payloads, subscribers, queryables, liveliness tokens, liveliness subscribers and matching
-    /// listeners, which take no slot, into none.
+    /// payloads, publishers, subscribers, queryables, liveliness tokens, liveliness subscribers,
+    /// queriers, matching listeners and declaration watches, which take no slot, into none.
     #[test]
     fn every_count_the_program_states_is_read() {
         let stated = zext_object_pool_counts_t {
@@ -641,7 +639,6 @@ mod tests {
                 queries: 9,
                 configs: 11,
                 hellos: 12,
-                queriers: 14,
                 keyexprs: 15,
                 payload_blocks: [23, 24, 25],
                 encodings: 16,
@@ -656,9 +653,10 @@ mod tests {
     }
 
     /// The counts of payloads, publishers, subscribers, queryables, liveliness tokens, liveliness
-    /// subscribers, matching listeners and declaration watches are accepted whatever they are and
-    /// change nothing the counts make: none of those takes a slot. The CONTROL is the count of
-    /// queriers, which does. Turned red by a `counts` that reads any of the eight into a count.
+    /// subscribers, queriers, matching listeners and declaration watches are accepted whatever they
+    /// are and change nothing the counts make: none of those takes a slot. The CONTROL is the count
+    /// of declared key expressions, which does. Turned red by a `counts` that reads any of the nine
+    /// into a count.
     #[test]
     fn the_counts_of_objects_that_take_no_slot_change_nothing() {
         let none = zext_object_pool_counts_t {
@@ -668,6 +666,7 @@ mod tests {
             queryables: 0,
             liveliness_tokens: 0,
             liveliness_subscribers: 0,
+            queriers: 0,
             matching_listeners: 0,
             decl_watches: 0,
             ..every_count(size_of::<zext_object_pool_counts_t>())
@@ -679,17 +678,18 @@ mod tests {
             queryables: usize::MAX,
             liveliness_tokens: usize::MAX,
             liveliness_subscribers: usize::MAX,
+            queriers: usize::MAX,
             matching_listeners: usize::MAX,
             decl_watches: usize::MAX,
             ..none
         };
         assert_eq!(most.counts(), none.counts());
-        let more_queriers = zext_object_pool_counts_t {
-            queriers: none.queriers + 1,
+        let more_keyexprs = zext_object_pool_counts_t {
+            keyexprs: none.keyexprs + 1,
             ..none
         };
         assert_ne!(
-            more_queriers.counts(),
+            more_keyexprs.counts(),
             none.counts(),
             "CONTROL: a count of an object that takes a slot is read"
         );
@@ -989,13 +989,7 @@ mod tests {
         #[cfg(feature = "queryable")]
         assert_eq!(pool(ZEXT_OBJECT_POOL_KIND_QUERY), Ok(Kind::Query as usize));
         #[cfg(all(feature = "engine-tokio", feature = "query"))]
-        {
-            assert_eq!(
-                pool(ZEXT_OBJECT_POOL_KIND_QUERIER),
-                Ok(Kind::Querier as usize)
-            );
-            assert_eq!(pool(ZEXT_OBJECT_POOL_KIND_GET), Ok(Kind::Get as usize));
-        }
+        assert_eq!(pool(ZEXT_OBJECT_POOL_KIND_GET), Ok(Kind::Get as usize));
         #[cfg(all(feature = "engine-tokio", feature = "advanced"))]
         assert_eq!(
             pool(ZEXT_OBJECT_POOL_KIND_ADVANCED_PUBLISHER),
@@ -1004,7 +998,6 @@ mod tests {
         #[cfg(not(feature = "engine-tokio"))]
         for in_arena in [
             ZEXT_OBJECT_POOL_KIND_SESSION,
-            ZEXT_OBJECT_POOL_KIND_QUERIER,
             ZEXT_OBJECT_POOL_KIND_GET,
             ZEXT_OBJECT_POOL_KIND_LIVELINESS_GET,
             ZEXT_OBJECT_POOL_KIND_TRANSPORT_EVENTS_LISTENER,
@@ -1026,9 +1019,10 @@ mod tests {
             pool(ZEXT_OBJECT_POOL_KIND_HELLO),
             Ok(_) | Err(KindNotReported::NotKept)
         ));
-        // A kind whose objects take no slot any longer leaves its number a gap: a matching
-        // listener's and a declaration watch's, whose handles are their engine and their row.
-        for gap in [17, 18] {
+        // A kind whose objects take no slot any longer leaves its number a gap: a querier's, whose
+        // handle is its engine and its write filter, and a matching listener's and a declaration
+        // watch's, whose handles are their engine and their row.
+        for gap in [12, 17, 18] {
             assert_eq!(pool(gap), Err(KindNotReported::NoSuchKind), "{gap}");
         }
     }

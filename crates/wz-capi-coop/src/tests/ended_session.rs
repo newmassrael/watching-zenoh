@@ -433,8 +433,15 @@ fn an_owners_gets_cancelled_after_a_step_ended_the_session_are_ended_then() {
             .cast::<core::ffi::c_void>();
         // SAFETY: the owner stands for the process, and neither function holds a lock the engine
         // does.
-        let callback =
-            unsafe { wz_capi_port::ReplyCallback::of_owner(owner_reply, at, 7, owner_end) };
+        let callback = unsafe {
+            wz_capi_port::ReplyCallback::of_owner(
+                owner_reply,
+                at,
+                wz_capi_port::GetsOwner::of_place(at),
+                7,
+                owner_end,
+            )
+        };
         let issued = engine.get(
             wz_capi_port::GetAsk {
                 keyexpr: "demo/ended/o/a",
@@ -455,7 +462,7 @@ fn an_owners_gets_cancelled_after_a_step_ended_the_session_are_ended_then() {
             owner.ended.lock().unwrap().is_empty(),
             "CONTROL: the kept query holds the get open past the end"
         );
-        SessionEngine::cancel_gets_of(&*engine, core::ptr::from_ref(owner).cast(), true);
+        SessionEngine::cancel_gets_of(&*engine, wz_capi_port::GetsOwner::of_place(owner), true);
         assert_eq!(
             *owner.ended.lock().unwrap(),
             [7],

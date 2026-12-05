@@ -59,7 +59,10 @@ impl PieceOut for PieceSink<'_, '_> {
 /// (`vendor/zenoh-pico/src/protocol/config.c` @ `ret = _Z_ERR_SYSTEM_OUT_OF_MEMORY;`). Judged
 /// before anything is opened, by the reading the engine's text is made by ([`kept_text`]), into a
 /// locator text of the stack that is let go of here.
+// Out of line: an open judges each endpoint it was handed through it, and each judgement
+// inlined carried the reading of the scheme and the locator text of its own.
 #[cfg(not(feature = "engine-tokio"))]
+#[inline(never)]
 pub(crate) fn checked_endpoint(endpoint: &str) -> Result<(), crate::result::ZResult> {
     let scheme = read_endpoint(endpoint).scheme;
     // A text with no scheme is the engine's to refuse, as an endpoint it cannot read.
@@ -88,7 +91,7 @@ fn link_built(scheme: Scheme) -> bool {
     match scheme {
         Scheme::Tcp => true,
         Scheme::Udp => cfg!(feature = "link-udp"),
-        Scheme::Tls => cfg!(feature = "tls-mbedtls"),
+        Scheme::Tls => cfg!(any(feature = "tls-mbedtls", feature = "transport-link-tls")),
         Scheme::Serial => cfg!(feature = "transport-link-serial"),
         Scheme::Ws => cfg!(feature = "transport-link-ws"),
         Scheme::Unixpipe => cfg!(all(
@@ -139,7 +142,7 @@ fn kept_text<'a>(
     let view = read_endpoint(endpoint);
     // A `tls/` link's config is its TLS material, read with the session's into the session's
     // (`crate::tls_config`), so the engine is handed the locator alone.
-    #[cfg(feature = "tls-mbedtls")]
+    #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
     if view.scheme == Scheme::Tls {
         let read = crate::tls_config::LocatorTls::read(endpoint);
         if read.is_malformed() {

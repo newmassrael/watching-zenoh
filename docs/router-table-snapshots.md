@@ -293,7 +293,7 @@ At 2,048 faces a copy of the future subscriptions' store took 202 to 398 us and 
 subscriptions 191 to 214 us, each released in 117 to 177 us by whichever reader let the last version go;
 the face map's spine took 9 us. Those two stores were hash maps of hash maps of strings, copied whole by
 every write under B. They are now persistent maps, a hash array mapped trie written for the router
-(`crates/wz-runtime-tokio/src/persistent_map.rs`, Bagwell 2001, held by model tests against `HashMap` under
+(`crates/wz-router-core/src/persistent_map.rs`, Bagwell 2001, held by model tests against `HashMap` under
 three degenerate hashers and by a test that a write to a copy of 100,000 keys owns at most eight nodes),
 and the writers that walk them read first and write only the entries that change. The face map stays a
 hash map: it is read on every message, and its copy is the 10 us measured. On pc3 after the change:
@@ -373,7 +373,7 @@ values. Two walks made it so, and neither was the sharing's:
 - **The future interests.** A subscription tried every face's interests for one that meets its key,
   and an interest every face's subscriptions. Every interest is now held under its target, every
   pushed reply under its keyexpr and every key a client subscribes to under itself in
-  `KeyexprIndex` (`crates/wz-runtime-tokio/src/keyexpr_index.rs`), a persistent trie of the chunks
+  `KeyexprIndex` (`crates/wz-router-core/src/keyexpr_index.rs`), a persistent trie of the chunks
   of a keyexpr, path-copied like the maps of section 6.3. A question walks only the branches its
   keyexpr can meet, with `*`, `**` and `$*` on either side, and each candidate is then decided by
   the exact matcher the scan used: filter and refine (Orenstein 1986), so the answer is the scan's.
@@ -474,7 +474,7 @@ run, and not at 2,048 faces; no write of a registration reaches the tokens map, 
 is not attributed.
 
 Layer Z8 passes on the tree after both, and the store's model tests
-(`crates/wz-runtime-tokio/src/client_store.rs`) hold its index to a scan of every face.
+(`crates/wz-router-core/src/client_store.rs`) hold its index to a scan of every face.
 
 ### 6.6 The face table (round 4388)
 

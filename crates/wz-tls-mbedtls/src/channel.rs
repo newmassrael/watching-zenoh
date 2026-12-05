@@ -531,32 +531,9 @@ fn io_result(io: Io) -> c_int {
     }
 }
 
-/// Which end of the handshake a session is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Role {
-    /// The end that dialled.
-    Client,
-    /// The end that accepted.
-    Server,
-}
-
-/// A call that cannot finish until the transport moves.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Want {
-    /// The call needs bytes from the peer.
-    Read,
-    /// The call needs the transport to take bytes.
-    Write,
-}
-
-/// What a session call came to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Step<T> {
-    /// Done, with this result.
-    Done(T),
-    /// Call again once the transport can move.
-    Wait(Want),
-}
+// Which end a session is, and what a call came to: the stream over every channel names them
+// (`wz_runtime_coop::tls_stream`), so a session's calls answer in its terms.
+pub use wz_runtime_coop::tls_stream::{Role, Step, Want};
 
 /// A call's result: a count, a wait, or an error.
 fn step(rc: c_int) -> Result<Step<usize>, TlsError> {

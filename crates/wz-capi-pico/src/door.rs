@@ -113,8 +113,9 @@ pub(crate) enum Declare {
     #[cfg(any(feature = "connectivity", test))]
     Place(DeclareKind, Option<unsafe fn(*mut c_void)>),
     /// A handle of the kind's own, which the kind writes whole into the owned block once declared
-    /// (a publisher's: its session's engine and its write filter; a querier's: its place,
-    /// [`DeclareInto`]). Not for a background door, which is handed no block.
+    /// (a publisher's and a querier's: their session's engine and their write filter, the key's
+    /// loan and the id written in the filter's row by the one body of both,
+    /// `write_filter::declare_filtered`; [`DeclareInto`]). Not for a background door, which is handed no block.
     Written(DeclareInto),
     /// An entity whose handle is its row, declared from its facts; the handle, its session's
     /// engine and its row ([`crate::entity_handle::EntityHandle`]), is written whole as the
@@ -410,13 +411,23 @@ pub(crate) const fn out_bytes<T>() -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core::sync::atomic::{AtomicUsize, Ordering};
+    use core::cell::Cell;
 
     /// The place a kind answers, which the tests never read through.
     const PLACE: usize = 0x5150;
 
-    static ASKED: AtomicUsize = AtomicUsize::new(0);
-    static BACKGROUND: AtomicUsize = AtomicUsize::new(0);
+    // Each counter is the calling thread's own: the tests run at once, each on its own thread, and
+    // every kind and release below is called on the thread of the test whose door called it, so
+    // one test's reading is never moved by another's call.
+    std::thread_local! {
+        static ASKED: Cell<usize> = const { Cell::new(0) };
+        static BACKGROUND: Cell<usize> = const { Cell::new(0) };
+        static LET_GO: Cell<usize> = const { Cell::new(0) };
+        /// What the set a kind that writes its own handle was handed read: every link, the mask
+        /// of a set, or none for a refused admission.
+        static HANDED: Cell<usize> = const { Cell::new(1) };
+        static CLOSURE_DROPS: Cell<usize> = const { Cell::new(0) };
+    }
 
     /// A kind that counts it was asked, notes whether the door keeps no handle, and answers
     /// `PLACE`, or refuses for a null session.
@@ -427,18 +438,16 @@ mod tests {
         _options: *const c_void,
         background: bool,
     ) -> Result<*mut c_void, ZResult> {
-        ASKED.fetch_add(1, Ordering::SeqCst);
-        BACKGROUND.store(usize::from(background), Ordering::SeqCst);
+        ASKED.set(ASKED.get() + 1);
+        BACKGROUND.set(usize::from(background));
         if zs.is_null() {
             return Err(crate::result::Z_ERR_GENERIC);
         }
         Ok(PLACE as *mut c_void)
     }
 
-    static LET_GO: AtomicUsize = AtomicUsize::new(0);
-
     unsafe fn record_let_go(state: *mut c_void) {
-        LET_GO.store(state as usize, Ordering::SeqCst);
+        LET_GO.set(state as usize);
     }
 
     /// A stand-in for a live session: the kinds of these tests read only whether it is null.
@@ -450,10 +459,6 @@ mod tests {
         declare: Declare::Place(placing_kind, None),
         background: false,
     };
-
-    /// What the set a kind that writes its own handle was handed read: every link, the mask of a
-    /// set, or none for a refused admission.
-    static HANDED: AtomicUsize = AtomicUsize::new(1);
 
     /// A kind that writes its own handle: notes the set its door handed it, refuses with the code
     /// of a refused one, and writes `PLACE` as its handle.
@@ -470,7 +475,7 @@ mod tests {
             Ok(LinkRestriction::Only(mask)) => mask as usize,
             Err(_) => 0,
         };
-        HANDED.store(handed, Ordering::SeqCst);
+        HANDED.set(handed);
         admitted?;
         // SAFETY: the caller's: `out` is a writable block of at least a word.
         unsafe { out.cast::<usize>().write(PLACE) };
@@ -504,11 +509,7 @@ mod tests {
             )
         };
         assert_eq!(rc, Z_OK);
-        assert_eq!(
-            HANDED.load(Ordering::SeqCst),
-            usize::MAX,
-            "no set: every link"
-        );
+        assert_eq!(HANDED.get(), usize::MAX, "no set: every link");
         assert_eq!(out, [PLACE, 0, 0xAA]);
         #[cfg(feature = "switch-doors")]
         {
@@ -531,17 +532,13 @@ mod tests {
             }
             let set = DoorLinks::of(Ok(LinkRestriction::Only(0b10)));
             assert_eq!(on(&WRITTEN, set), (Z_OK, [PLACE, 0, 0xAA, 0xAA]));
-            assert_eq!(
-                HANDED.load(Ordering::SeqCst),
-                0b10,
-                "the set the door admitted"
-            );
+            assert_eq!(HANDED.get(), 0b10, "the set the door admitted");
             let off = crate::result::ZEXT_ERR_POLICY_OFF;
             assert_eq!(
                 on(&WRITTEN, DoorLinks::of(Err(off))),
                 (off, [0, 0, 0xAA, 0xAA])
             );
-            assert_eq!(HANDED.load(Ordering::SeqCst), 0, "the refusal handed on");
+            assert_eq!(HANDED.get(), 0, "the refusal handed on");
             assert_eq!(
                 on(&OWNED, set),
                 (crate::result::Z_ERR_GENERIC, [0, 0, 0, 0xAA]),
@@ -554,7 +551,7 @@ mod tests {
     /// refused before the kind is asked. Turned red by a body that asks the kind first.
     #[test]
     fn a_door_refused_for_its_arguments_asks_no_kind() {
-        let asked = ASKED.load(Ordering::SeqCst);
+        let asked = ASKED.get();
         let mut out = [0xAAusize; 4];
         // SAFETY: no pointer is read but for null.
         let (no_out, no_closure) = unsafe {
@@ -578,7 +575,7 @@ mod tests {
             )
         };
         assert_eq!((no_out, no_closure), (Z_ERR_NULL, Z_ERR_NULL));
-        assert_eq!(ASKED.load(Ordering::SeqCst), asked, "no kind asked");
+        assert_eq!(ASKED.get(), asked, "no kind asked");
         assert_eq!(
             out, [0xAAusize; 4],
             "a door refused for its arguments writes nothing"
@@ -604,11 +601,7 @@ mod tests {
             )
         };
         assert_eq!(rc, Z_OK);
-        assert_eq!(
-            BACKGROUND.load(Ordering::SeqCst),
-            0,
-            "an owned door keeps a handle"
-        );
+        assert_eq!(BACKGROUND.get(), 0, "an owned door keeps a handle");
         assert_eq!(
             out,
             [PLACE, 0, 0, 0xAA],
@@ -646,7 +639,7 @@ mod tests {
             declare: Declare::Place(placing_kind, Some(record_let_go)),
             background: true,
         };
-        LET_GO.store(0, Ordering::SeqCst);
+        LET_GO.set(0);
         // SAFETY: no out-parameter; the kind reads no pointer.
         let rc = unsafe {
             declare(
@@ -659,8 +652,8 @@ mod tests {
             )
         };
         assert_eq!(rc, Z_OK);
-        assert_eq!(BACKGROUND.load(Ordering::SeqCst), 1);
-        assert_eq!(LET_GO.load(Ordering::SeqCst), PLACE);
+        assert_eq!(BACKGROUND.get(), 1);
+        assert_eq!(LET_GO.get(), PLACE);
     }
 
     /// An order no test reaches: a door whose session refuses asks for none.
@@ -683,10 +676,8 @@ mod tests {
         order: never_ordered,
     };
 
-    static CLOSURE_DROPS: AtomicUsize = AtomicUsize::new(0);
-
     unsafe extern "C" fn count_drop(_context: *mut c_void) {
-        CLOSURE_DROPS.fetch_add(1, Ordering::SeqCst);
+        CLOSURE_DROPS.set(CLOSURE_DROPS.get() + 1);
     }
 
     unsafe extern "C" fn never_called() {}
@@ -711,7 +702,7 @@ mod tests {
             background: true,
         };
         for (row, out) in [(&owned, true), (&background, false)] {
-            let drops = CLOSURE_DROPS.load(Ordering::SeqCst);
+            let drops = CLOSURE_DROPS.get();
             let mut closure = crate::abi::ClosureBlock {
                 context: 0x30 as *mut c_void,
                 call: never_called as unsafe extern "C" fn() as *const c_void,
@@ -735,11 +726,7 @@ mod tests {
                 )
             };
             assert_eq!(rc, Z_ERR_NULL, "a null session is refused");
-            assert_eq!(
-                CLOSURE_DROPS.load(Ordering::SeqCst),
-                drops + 1,
-                "the closure dropped once"
-            );
+            assert_eq!(CLOSURE_DROPS.get(), drops + 1, "the closure dropped once");
             assert!(closure.call.is_null(), "and its block nulled");
             let expected = if out { [0, 0, 0, 0xAA] } else { [0xAA; 4] };
             assert_eq!(block, expected, "no handle written");

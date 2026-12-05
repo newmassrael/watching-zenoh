@@ -93,6 +93,7 @@ import copy
 import hashlib
 import json
 import os
+import argparse
 import pathlib
 import re
 import shlex
@@ -103,6 +104,7 @@ import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import build_normalization  # noqa: E402  (the ship rule of a shipped C library)
+import capi_library_build  # noqa: E402  (how a C library's build names its target)
 import elf_facts  # noqa: E402
 import shipped_names  # noqa: E402  (the check of what a shipped C library holds)
 import wz_config  # noqa: E402
@@ -1193,7 +1195,7 @@ def cargo_argv(platform: dict, cross: bool, row: dict, cargo_profile: str,
     elif cargo_profile == "release":
         argv += ["--release"] if row.get("input") == "node" else ["--profile", SHIP_PROFILE]
     if cross or own_profile is not None:
-        argv += ["--target", platform["triple"]]
+        argv += capi_library_build.target_args(platform["triple"])
     if cross and platform.get("std") == "build-std":
         argv += ["-Z", "build-std=std,panic_abort"]
     return argv + through_dependency(row, extra_args or [])
@@ -1222,7 +1224,7 @@ PRINT_CARGO_ARGV = "--print-cargo-argv"
 #: What that reader passes for a word the lane computes; a run it decides is refused.
 UNKNOWN_WORD = "@UNKNOWN@"
 #: The modes of `main` other than `package`: each reads, checks or prints, and none runs cargo.
-NO_BUILD_MODES = frozenset({"--ready", "--required-platforms", "--lane-plan", "--sdk-bundle-check",
+NO_BUILD_MODES = frozenset({"--sdk-bundle-check",
                             "--write-fixtures", "--check-fixtures", "--record-measured", "--selftest",
                             "--verify"})
 
@@ -2194,7 +2196,30 @@ def _selftest() -> int:
             lambda: planned_commands(decl, host, ["declared-node"], "release", None, None,
                                      pathlib.Path("x.toml"), []))
     expect("--print-cargo-argv of a mode that builds nothing prints nothing",
-           main(["--verify", "x", PRINT_CARGO_ARGV]) == 0)
+           by_words(["--verify", "x", PRINT_CARGO_ARGV]) == 0)
+
+    # The modes a lane captures, each run as a lane runs it.
+    me = [sys.executable, "-I", str(pathlib.Path(__file__).resolve())]
+
+    def mode(*words: str) -> tuple[int, str]:
+        done = subprocess.run([*me, *words], capture_output=True, text=True, check=False)
+        return done.returncode, done.stdout
+
+    host_triple = rustc_identity()[1]
+    required = [p["id"] for p in decl["platforms"]
+                if p["lane"] != "none" and "os_provides" in p and p["triple"] != host_triple]
+    expect("--required-platforms prints the platforms a lane packages for off this host",
+           mode("--required-platforms") == (0, "\n".join(required) + "\n"))
+    plain, nodes = lane_plan(decl, host)
+    expect("--lane-plan prints what a platform is packaged as",
+           mode("--lane-plan", host) == (0, "\n".join([f"artifact {a}" for a in plain] + [f"node {n}" for n in nodes]) + "\n"))
+    expect("--ready prints the platforms this machine can build",
+           mode("--ready") == (0, "\n".join(ready_platforms(decl, host_triple, dict(os.environ))) + "\n"))
+    expect("two modes, a mode with a word it takes none of, and --lane-plan with no platform are refused",
+           [mode("--ready", "--required-platforms")[0], mode("--ready", "x")[0], mode("--lane-plan")[0],
+            mode("--lane-plan", host, "x")[0]] == [2, 2, 2, 2])
+    expect("--print-cargo-argv of a mode a lane captures prints nothing",
+           [mode(flag, PRINT_CARGO_ARGV) for flag in ("--ready", "--required-platforms")] == [(0, ""), (0, "")])
 
     lacking = copy.deepcopy(decl)
     for p in lacking["platforms"]:
@@ -2784,29 +2809,61 @@ def ready_platforms(decl: dict, host: str, environ: dict[str, str]) -> list[str]
     return out
 
 
-def main(argv: list[str]) -> int:
-    printing = PRINT_CARGO_ARGV in argv
-    if printing:
-        argv = [a for a in argv if a != PRINT_CARGO_ARGV]
-        if argv[:1] and argv[0] in NO_BUILD_MODES:
-            return 0
-    if argv in (["--ready"], ["--required-platforms"]):
+def main() -> int:
+    # The modes a lane captures the output of are options a reader of this file can tell apart
+    # (`lane_digest.py`, `call_modes`): a run of one reaches its branch alone, so what it reads
+    # keys what it prints. Every other mode is read off the words that are left (`by_words`).
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    parser.add_argument("--ready", action="store_true")
+    parser.add_argument("--required-platforms", action="store_true")
+    parser.add_argument("--lane-plan", action="store_true")
+    args, rest = parser.parse_known_args()
+    # A mode is named by its option alone, here as in `add_argument`: a string spelling one where
+    # it is not declared reads, to that reader, as this script started again in that mode.
+    modes = [on for on in (args.ready, args.required_platforms, args.lane_plan) if on]
+    if modes and PRINT_CARGO_ARGV in rest:
+        return 0
+    extra = rest[1:] if args.lane_plan else rest
+    if len(modes) > 1 or (modes and extra):
+        print(f"wz-package: {'two modes are given' if len(modes) > 1 else f'unknown argument {extra[0]}'}",
+              file=sys.stderr)
+        return 2
+    if args.ready:
+        # What this machine can build: its environment and the compilers it names, so it is
+        # asked again on every run.
+        decl = wz_config.load_decl()
+        print("\n".join(ready_platforms(decl, rustc_identity()[1], dict(os.environ))))
+        return 0
+    elif args.required_platforms:
         decl = wz_config.load_decl()
         host = rustc_identity()[1]
-        if argv == ["--ready"]:
-            print("\n".join(ready_platforms(decl, host, dict(os.environ))))
-        else:
-            print("\n".join(p["id"] for p in decl["platforms"]
-                            if p["lane"] != "none" and "os_provides" in p and p["triple"] != host))
+        print("\n".join(p["id"] for p in decl["platforms"]
+                        if p["lane"] != "none" and "os_provides" in p and p["triple"] != host))
         return 0
-    if len(argv) == 2 and argv[0] == "--lane-plan":
+    elif args.lane_plan:
+        if len(rest) != 1:
+            print(__doc__.split("\n\n")[0], file=sys.stderr)
+            return 2
         try:
-            plain, nodes = lane_plan(wz_config.load_decl(), argv[1])
+            plain, nodes = lane_plan(wz_config.load_decl(), rest[0])
         except Refusal as err:
             print(f"wz-package: REFUSED -- {err}", file=sys.stderr)
             return 2
         print("\n".join([f"artifact {a}" for a in plain] + [f"node {n}" for n in nodes]))
         return 0
+    else:
+        return by_words(rest)
+
+
+def by_words(argv: list[str]) -> int:
+    """Every mode but the three `main` reads as options: each read off its words. Its name is no
+    local name of another function: a reader of this file follows a name to the definition it
+    spells (`lane_digest.py`), and a run of one of those three modes reaches none of these."""
+    printing = PRINT_CARGO_ARGV in argv
+    if printing:
+        argv = [a for a in argv if a != PRINT_CARGO_ARGV]
+        if argv[:1] and argv[0] in NO_BUILD_MODES:
+            return 0
     if len(argv) == 2 and argv[0] == "--sdk-bundle-check":
         decl = wz_config.load_decl()
         platform = next((p for p in decl["platforms"] if p["id"] == argv[1]), None)
@@ -2903,4 +2960,4 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(main())

@@ -50,6 +50,7 @@ use wz_session_core::drive::SessionEngine;
 #[cfg(not(all(feature = "session-slot", feature = "reassembly")))]
 use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::driver_loop::{DriverOutcome, EventSink};
+use wz_session_core::face_read::{FaceRead, FaceRx, ReadInput};
 use wz_session_core::link::BoxedLinkDriver;
 use wz_session_core::link::LostCause;
 #[cfg(feature = "serial")]
@@ -1901,6 +1902,15 @@ pub trait PendingDial<
     /// The link, once its connection is made; the refusal, once the other end or the stack has
     /// refused it; `None` while it is still being made, and after it has answered.
     fn poll(&mut self) -> Option<Result<OpenedLink<P, N>, LinkOpenError>>;
+
+    /// Whether the dial's answer is handed in between the session's steps, on the thread that
+    /// steps it (a program's transport bound to its drive thread): the step after the answer is
+    /// the first that can read it, so each step asks the dial, as it asks a port whose open is
+    /// under way. `false`, the default, for a dial the stack gives no word of, which is asked
+    /// at the pace of a dial under way (`faces::DIAL_LOOK_MS`).
+    fn answered_between_steps(&self) -> bool {
+        false
+    }
 }
 
 /// A dial whose link was made by the time it was begun: what a stack whose dials do not wait
@@ -2092,7 +2102,7 @@ pub struct PumpFields<
 /// deadline, keepalive deadline — is written ONCE and both drivers share
 /// it: the synchronous `run_session` loop, and `session_task`, the
 /// `!Send` future that runs the session as a task ON the cooperative
-/// executor via [`CoopLocalSet::spawn_local`].
+/// executor via `CoopLocalSet::spawn_local`.
 ///
 /// Generic over the link `L` it OWNS: the synchronous loop may hand it a
 /// borrow-backed link, while a spawned task must be `'static` and therefore
@@ -2168,7 +2178,7 @@ impl<
     /// Takes its collaborators BY VALUE. Every one of them is a cheap
     /// shared handle (`CoopRuntime` is `Arc`-backed; the action bundle is
     /// `Rc`; `CoopTime` is a clock handle), so owning them costs a refcount
-    /// and buys the `'static` that [`CoopLocalSet::spawn_local`] requires.
+    /// and buys the `'static` that `CoopLocalSet::spawn_local` requires.
     ///
     /// R2965 (open-debt item 847) — never inlined, for the caller's STACK. The
     /// engine is built here as a local and MOVED into the pump; inlined, both
@@ -2584,11 +2594,16 @@ impl<
     /// have the session drive the pool that is currently polling it, which
     /// is precisely the inversion `CoopLocalSet` exists to remove.
     ///
-    /// One iteration is [`Self::service_due`]'s work around [`Self::take_input_now`]'s, in the
-    /// order a task that is polled once a pass needs, which the transport's turn keeps
-    /// ([`UnicastTransport::begin_input`]): what falls due before input is raised, one unit is
-    /// taken, and the timers are handed the time after it, so the lease is judged after what the
-    /// peer sent last.
+    /// One iteration is the session's opening (the role's deferred activation, the end of a
+    /// finished session, a request from outside the loop, the link's own service), then the walk
+    /// of the session's receive that every read of a face walks ([`FaceRead::walk`]): the units
+    /// the link holds, each handed before the next is read, and the session's bookkeeping at its
+    /// time ([`UnicastTransport::on_time`]) after the first of them, or with none where the link
+    /// held none. The opening comes first, so no unit is read before the role is active. The
+    /// application layer's wake and the sweep of the fragment chains are part of that bookkeeping,
+    /// so they come after the first unit and not before it: one order for every walk of a face's
+    /// read, which judges the lease after what the peer sent last. A session that ends in the
+    /// walk is found final by the next step.
     pub fn step<R: RxReassembly, F: EventSink>(
         &mut self,
         transport: &mut UnicastTransport<R>,
@@ -2599,25 +2614,18 @@ impl<
             Opened::Raised => return None,
             Opened::Ready => {}
         }
-        let now_ms = self.clock.now_monotonic_ms();
-        let turn = transport.begin_input(&self.actions, now_ms, &mut *on_event);
-
         // A Router lent to the receive only for its session's step (`RxReassembly::ready`): outside
-        // the lend the step takes no input, which the link keeps for a step that can stage it.
-        if !turn.ready() {
+        // the lend the step walks nothing, and the link keeps its input for a step that can stage
+        // it.
+        if !transport.ready() {
             return None;
         }
-
-        // One unit of input at most a step. A link that is gone ends the step once the session is
-        // told: the next step finds the engine final.
-        //
-        // The session's timers are handed the time whether or not a unit was taken: a peer that
-        // sends faster than this end reads leaves a unit waiting at every step, and a step that
-        // ended on its unit would never send the keep-alive this end owes, so the peer's lease of
-        // this end would run out while its input is being read.
-        if let Some((turn, _taken)) = self.take_or_lose(turn, on_event) {
-            turn.end(&mut self.engine, &self.actions, on_event);
-        }
+        let now_ms = self.clock.now_monotonic_ms();
+        FaceRead::over(PumpRx {
+            session: self,
+            transport,
+        })
+        .walk(ReadInput::Due, now_ms, on_event);
         None
     }
 
@@ -2682,6 +2690,9 @@ impl<
     /// its chains with its owner, which sweeps it. `None` when nothing is armed. A session whose
     /// machine finished is due at once: the service that ends it is all it owes
     /// ([`Self::service_due`]), and a step that finished it by what it took serves nothing.
+    // Out of line: a link's look asks it before the walk and the walk again after, and each ask
+    // inlined is a copy of the transport's and the timers' reading.
+    #[inline(never)]
     pub fn due_ms<R: RxReassembly>(
         &mut self,
         transport: &mut UnicastTransport<R>,
@@ -2816,6 +2827,83 @@ impl<
     }
 }
 
+/// The receive of a pump's session as the walk of a face's read drives it ([`LinkSession::step`]):
+/// the session and the transport it is stepped with, its opening already made by the step that
+/// walks it, so the bookkeeping the walk serves is the time handed to the transport and nothing
+/// of the opening.
+struct PumpRx<
+    'p,
+    C: ClockSource,
+    L: SessionDatagramLink,
+    D: BoxedLinkDriver + ?Sized + 'static,
+    K: LockKind,
+    R,
+> {
+    session: &'p mut LinkSession<C, L, D, K>,
+    transport: &'p mut UnicastTransport<R>,
+}
+
+impl<
+        C: ClockSource,
+        L: SessionDatagramLink,
+        D: BoxedLinkDriver + ?Sized + 'static,
+        K: LockKind,
+        R: RxReassembly,
+    > FaceRx for PumpRx<'_, C, L, D, K, R>
+{
+    fn walk_datagram<F: EventSink>(
+        &mut self,
+        datagram: LentDatagram<'_>,
+        now_ms: u64,
+        sink: &mut F,
+    ) {
+        self.session
+            .walk_datagram(self.transport, datagram, now_ms, sink);
+    }
+
+    fn take_held<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
+        self.session.take_input_now(self.transport, now_ms, sink)
+    }
+
+    fn serve<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
+        // Judged before the time is handed, as the opening judges it: a session told its link is
+        // lost, or that read its peer's close, is handed no time.
+        if self.session.engine.is_in_final_state() {
+            return true;
+        }
+        self.transport.on_time(
+            &mut self.session.engine,
+            &self.session.actions,
+            now_ms,
+            sink,
+        );
+        false
+    }
+
+    fn time_now(&mut self) -> (u64, bool) {
+        let now_ms = self.session.now_ms();
+        // A request from outside the loop is the opening's to raise, which the walk does not
+        // make: the next step raises it, after the run of units the link already holds.
+        let due = self
+            .session
+            .due_ms(self.transport, now_ms)
+            .is_some_and(|due| due <= now_ms);
+        (now_ms, due)
+    }
+
+    fn holds_input(&self) -> bool {
+        self.session.link.holds_input() && !self.transport.rx().waits_for_chain_buffer()
+    }
+
+    fn holds_whole_unit(&self) -> bool {
+        self.session.link.holds_whole_unit() && !self.transport.rx().waits_for_chain_buffer()
+    }
+
+    fn established(&self) -> bool {
+        self.session.handshake_completed()
+    }
+}
+
 /// How the part of a pump's iteration before its clock reading ended ([`LinkSession::step`]).
 enum Opened {
     /// The session is finished.
@@ -2827,7 +2915,7 @@ enum Opened {
 }
 
 /// The MCU session AS A TASK — the `!Send` future that
-/// [`CoopLocalSet::spawn_local`] hosts.
+/// `CoopLocalSet::spawn_local` hosts.
 ///
 /// R2364. This is the MCU answer to what `TokioRuntime::spawn` gives the AP
 /// profile: the MCU action bundle is `Rc`-backed and `!Send` on purpose (that
@@ -5037,6 +5125,155 @@ mod in_place_tests {
         assert!(
             place.build(|(), _slot| None).is_none(),
             "nothing was built, and the parts are gone"
+        );
+    }
+}
+
+/// The step of a pump in the slot profile, whose role is activated by its first step.
+#[cfg(all(test, feature = "session-slot"))]
+mod slot_step_tests {
+    use core::cell::Cell;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    use wz_session_core::driver_loop::IterationEvent;
+    use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome};
+    use wz_session_core::reliability::Reliability;
+    use wz_session_core::session_init_params::{cookie_bytes, SessionInitParams};
+    use wz_session_core::session_slot::SessionSlots;
+    use wz_session_core::session_timeouts::SessionTimeouts;
+    use wz_session_core::signing_key::SigningKey;
+
+    use super::{PumpSlots, SessionDatagramLink, SessionDriveConfig, SessionRole};
+    use crate::session_runtime::new_session_in_slot;
+    use crate::{ClockSource, CoopRuntime, CoopTime, RuntimeCell};
+
+    #[derive(Clone, Copy)]
+    struct Stopped;
+    impl ClockSource for Stopped {
+        fn now_us(&self) -> u64 {
+            1_000_000
+        }
+    }
+
+    /// The times the session opened its link through its driver.
+    static OPENED: AtomicUsize = AtomicUsize::new(0);
+
+    /// A driver that counts the opens the session asks of it.
+    struct Counted;
+    impl BoxedLinkDriver for Counted {
+        fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+            LinkSendOutcome::Sent
+        }
+        fn open_blocking(&self) {
+            OPENED.fetch_add(1, Ordering::SeqCst);
+        }
+        fn close_blocking(&self) {}
+    }
+
+    /// A link that notes how often the session had opened it when the session first asked it for
+    /// a unit.
+    #[derive(Default)]
+    struct Noting {
+        asked_after: Cell<Option<usize>>,
+    }
+    impl SessionDatagramLink for Noting {
+        fn service(&self) {}
+        fn recv_with(&self, _f: &mut dyn FnMut(&[u8])) -> bool {
+            if self.asked_after.get().is_none() {
+                self.asked_after.set(Some(OPENED.load(Ordering::SeqCst)));
+            }
+            false
+        }
+    }
+
+    struct Counting(u8);
+    impl wz_session_core::entropy::EntropySource for Counting {
+        fn try_fill_bytes(
+            &mut self,
+            buf: &mut [u8],
+        ) -> Result<(), wz_session_core::entropy::EntropyUnavailable> {
+            for slot in buf.iter_mut() {
+                *slot = self.0;
+                self.0 = self.0.wrapping_add(1);
+            }
+            Ok(())
+        }
+    }
+
+    fn params() -> SessionInitParams {
+        SessionInitParams {
+            whatami: wz_session_core::WhatAmI::Peer,
+            zid: wz_session_core::session_zid::SessionZid::from_array([0x0A; 4]),
+            seq_num_res: wz_session_core::policy::SnResolution::Bits32,
+            req_id_res: 2,
+            batch_size: 1024,
+            lease_ms: 10_000,
+            keep_alive: wz_session_core::session_init_params::KeepAliveConf::PICO,
+            initial_sn: 0,
+            cookie: cookie_bytes([]),
+            tx_queue: wz_session_core::session_init_params::TxQueueConf::of_snapshot(
+                &wz_session_core::policy::SessionPolicy::defaults(),
+                &wz_session_core::limits::SessionLimits::BUILD,
+            ),
+            link_rx: wz_session_core::session_init_params::LinkRxConf::default(),
+            policy: wz_session_core::policy::SessionPolicy::defaults(),
+            limits: wz_session_core::limits::SessionLimits::BUILD,
+            cookie_signing_key: SigningKey::from_slice(&[7u8; 32]).expect("key").into(),
+            region: None,
+            key_gate: wz_session_core::session_init_params::OutboundKeyGate::Canon,
+        }
+    }
+
+    static RUNTIME: RuntimeCell<Stopped, 1, 64, 1> = RuntimeCell::new();
+    static SESSIONS: SessionSlots<
+        CoopRuntime<Stopped, Counted>,
+        CoopTime<Stopped>,
+        Counted,
+        Counting,
+        1,
+    > = SessionSlots::new();
+    static PUMPS: PumpSlots<Stopped, Noting, 1, Counted> = PumpSlots::new();
+
+    /// The first step of a dialling pump activates its role, whose machine opens its link
+    /// (`LinkOpening`'s `link_driver_open`), before the link is asked for a unit: what the link
+    /// held before the role was active is read by a session that has its role. Turned red by a
+    /// step that walks the link's input before its opening (`LinkSession::open_step`), which asks
+    /// the link while the machine has not opened it.
+    #[test]
+    fn the_first_step_asks_the_link_for_a_unit_only_once_the_role_is_active() {
+        let runtime: CoopRuntime<Stopped, Counted> =
+            RUNTIME.start(Stopped).expect("the runtime is started once");
+        let Ok(claim) = SESSIONS.claim(Counted, Counting(1)) else {
+            panic!("a session slot is free");
+        };
+        let (actions, entropy) = new_session_in_slot(claim, params, CoopTime::new(&runtime));
+        let config = SessionDriveConfig {
+            timeouts: SessionTimeouts::from_build(),
+            role: SessionRole::Initiator,
+            max_iters: None,
+        };
+        let Ok(mut pump) = PUMPS.claim(
+            runtime.clone(),
+            Noting::default(),
+            actions,
+            entropy,
+            CoopTime::new(&runtime),
+            config,
+        ) else {
+            panic!("a pump cell is free");
+        };
+        assert_eq!(
+            OPENED.load(Ordering::SeqCst),
+            0,
+            "a pump of the slot profile opens nothing when it is built"
+        );
+        assert!(pump
+            .step(&mut |_event: IterationEvent<'_, '_>| {})
+            .is_none());
+        let asked_after = pump.link().asked_after.get();
+        assert!(
+            asked_after.is_some_and(|opened| opened >= 1),
+            "the link was first asked after {asked_after:?} opens, not after the role's"
         );
     }
 }

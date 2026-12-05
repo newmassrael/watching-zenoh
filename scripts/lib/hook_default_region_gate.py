@@ -75,6 +75,11 @@ that ran below the policy boundary went with them, as a second copy of hosted CI
 so the whole hook is what a push runs and a switch that brings a sweep back is
 red. The count gate's
 build-free modes stay held (`FORBIDDEN_UNLESS`) for the day a row brings it back.
+A third required row came the same day: gate 0m, which refuses a pushed merge that
+differs from git's re-merge of its parents outside the conflict regions
+(`merge_keeps_parents_gate.py`). A fourth followed: gate 0t, which refuses a
+landing to main that moves a unit red on main without a commit that repays it, or
+that claims a repay of a unit that is not red (`red_lanes.py --judge`).
 
 Each deferred row, and each check the pre-commit hook gave up on that date,
 names the `run-ci.sh` lane hosted CI runs it in and a token of the check: the
@@ -151,6 +156,26 @@ REQUIRED: tuple[Required, ...] = (
         "home-path line and a later one that removed it left the tip clean and "
         "the gate green while the blob was published; this reads each pushed "
         "commit's own blobs against its parents'",
+        judges=True,
+    ),
+    Required(
+        ("merge_keeps_parents_gate.py",),
+        "0.0 to 0.3 a clean merge (the last 20 of main), 1 to 7 one it refuses",
+        "a merge of main into an integration branch took the branch's side of regions "
+        "git had merged, and five landed commits of run-ci.sh and part of about "
+        "twenty-five crate commits left the next landing's tree through every gate; "
+        "this refuses a pushed merge that differs from git's re-merge of its parents "
+        "outside the conflict regions",
+        judges=True,
+    ),
+    Required(
+        ("scripts/lib/red_lanes.py --judge",),
+        "0.39 (origin/main~5..origin/main, no row on main; a row adds lane_digest's "
+        "digest of that unit at both ends)",
+        "a unit red on main is a row of deploy/red-lanes.json, and a landing that moves it "
+        "would land on a red no run has judged since; this refuses a landing to main that "
+        "moves a red unit with no commit saying `Repays: <unit>`, or that claims a repay "
+        "of a unit that is not red",
         judges=True,
     ),
     Required(

@@ -233,6 +233,7 @@ import census_shard_plan  # noqa: E402  (the one cost planner of the sharded hos
 import build_normalization  # noqa: E402  (the one rule that keeps paths and time out of bytes)
 import elf_facts  # noqa: E402  (the one reader of an ELF's version needs)
 from artifact_root import artifact  # noqa: E402  (a sibling: where products are)
+import capi_library_build  # noqa: E402  (how a C library's build names its target)
 import pico_windows_package  # noqa: E402  (the Windows lane, whose cases share the ceiling table)
 import wz_package  # noqa: E402  (the shipping entry: how a release file is made from its build)
 from pico_host_ceiling import (  # noqa: E402  (the one rule of the ceiling table's rows)
@@ -278,7 +279,9 @@ PICO_BASE = ",".join(
 # builds here, hosted ubuntu-22.04 included. `gnu_ld_version` refuses a host without it by name
 # before anything is built, and `link_findings` refuses a library another linker wrote.
 GNU_LD = "-fuse-ld=bfd"
-GATE_RUSTFLAGS = ["-C", "linker=cc", "-C", f"link-arg={GNU_LD}"]
+# The symbol patterns below read names as v0 mangling demangles them (`nm -C`), so the build pins
+# that mangling: a toolchain whose default moved would otherwise move every name under them.
+GATE_RUSTFLAGS = ["-C", "linker=cc", "-C", f"link-arg={GNU_LD}", "-C", "symbol-mangling-version=v0"]
 # What `comment_linker` answers for a library whose `.comment` names no linker, as GNU ld's.
 NO_LINKER_NAMED = "no linker named in .comment"
 
@@ -378,8 +381,25 @@ SHIPPED_TARGET = TARGET / "shipped"
 # The reference's file without its debug information, under its build directory.
 SHIPPED_PICO = pathlib.Path("shipped") / "libzenohpico.so"
 
-# Planes a build without the capability must not carry, as demangled-symbol patterns. The same
-# patterns are REQUIRED of a build that has the capability.
+# Planes a build without the capability must not carry, as patterns over v0-demangled names
+# (`GATE_RUSTFLAGS`). The same patterns are REQUIRED of a build that has the capability.
+
+
+def v0_body(module: str, names: str) -> str:
+    """A body called one of `names` (an alternation) defined under `module`, as v0 names it: a
+    function of the module or of one below it (`module::m::f`), or a method of a type defined there,
+    inherent or of a trait (`<module::T<..>>::f`, `<module::T as Tr>::f`). v0 names a method by its
+    type's path alone, never by the module its impl block is written in, and the type must lead
+    the name: a type of another crate whose generic arguments name one of `module` is not it."""
+    return rf"^(?:<{module}(?:::\w+)+\b.*>|{module}(?:::\w+)*)::(?:{names})\b"
+
+
+def v0_method(type_path: str, names: str) -> str:
+    """A method called one of `names` of the one type `type_path` (`<a::T<..>>::f`), as v0
+    names it."""
+    return rf"^<{type_path}\b.*>::(?:{names})\b"
+
+
 ACCEPT = r"accept_loop::(accept_any|accept_loop_|AcceptEvent|SpawnedFaces|next_spawned)"
 RESPONDER = r"scouting_responder|ScoutingResponder"
 SCOUTING = r"scouting_glue|scouting_fanout|ScoutFanOut"
@@ -445,23 +465,23 @@ ON_USE_ROWS = r"wz_session_core::on_use::take_column"
 # pools read it (`object-pool`, docs/c-abi-migration/base-doors.md F1): the out-of-line body every
 # take and refusal ends in there. A library without those doors hands a take back as it was, so it
 # links no counting body.
-POOL_COUNTS = r"wz_capi_pico::process_pool::Pools::counted"
+POOL_COUNTS = v0_method("wz_capi_pico::process_pool::Pools", "counted")
 # The cooperative engine's settle of the links' Interests after a declaration (`interest-answer`,
 # docs/c-abi-migration/feature-parity.md FP-M1a), which docs/design/d4-declarations-once.md D4.5
 # took out of the source: a link's Interest is answered in its own arm, from the tables, and what a
 # kept one asks for is told with each declaration, so no build links a settle.
-LINK_INTEREST_ANSWER = r"wz_capi_coop::engine::Core\b.*::settle_links\b"
+LINK_INTEREST_ANSWER = v0_body("wz_capi_coop::engine", "settle_links")
 # The cooperative engine's reconcile of a face's kept Interests with what the application declared
 # since (`interest-future`, docs/c-abi-migration/feature-parity.md FP-M1b), which D4.5 took out
 # with the settle: a kept Interest filters each declaration as it is told, and nothing is
 # reconciled after it.
-KEPT_INTEREST_RECONCILE = r"wz_capi_coop::engine::registry::reconcile_face\b"
+KEPT_INTEREST_RECONCILE = v0_body("wz_capi_coop::engine::registry", "reconcile_face")
 # The cooperative engine's reads that lead and follow each other (`concurrent-reads`,
 # docs/design/receive-one-reader.md C1, Leader/Followers): the read that leads a pass in the reader's
 # seat and claims the faces it owes a turn, and the turns of those faces once it stood up, each out
 # of line by `#[inline(never)]`. Off, as in the zenoh-pico preset, the session has one reader and a
 # read beside it reads nothing, so none of it is linked.
-CONCURRENT_READS = r"wz_capi_coop::engine::direct::.*::(lead_read|step_lent)\b"
+CONCURRENT_READS = v0_method("wz_capi_coop::engine::CoopEngine", "lead_read|step_lent")
 # The cooperative engine's transfer of a link's declarations paced by the cursor
 # (`declaration-sync-pacing`, docs/design/d4-declarations-once.md 8.4): the paced turn is the one
 # transfer body itself, so what a pace links is the cursor's own code. The pico preset reaches no
@@ -494,7 +514,7 @@ HELD_OPERATION = r"HeldOperation|UnderHeldFaces"
 # R2): the turn of the one face of a build that takes no other, which every face now takes through
 # the engine's one turn body, and the face table of that one face, which is now the one table with
 # its place inline. No build links either, so none can be required.
-LINK_TURN = r"wz_capi_coop::.*::link_turn\b"
+LINK_TURN = v0_body("wz_capi_coop", "link_turn")
 ONE_FACE = r"wz_runtime_coop::faces::OneFace\b"
 # The wait of one read behind another that `concurrent-reads` linked before the reads led and
 # followed each other (docs/design/receive-one-reader.md 8.4): a read that found the seat taken slept
@@ -505,7 +525,7 @@ HAND_BACK = r"wz_capi_coop::engine::HandBack\b"
 # (docs/design/receive-one-reader.md 4.4, step D1.3): a face's change, a declaration watch's event.
 # Each producer now calls them itself once it lets the session's lock go, and the form that keeps
 # the round hands its round out in one body of its own, which no case builds.
-HAND_OUT_ENTERED = r"wz_capi_coop::engine::.*::hand_out_entered\b"
+HAND_OUT_ENTERED = v0_body("wz_capi_coop::engine", "hand_out_entered")
 # What a queryable's callback was minted with before it was handed its query's row (D3-4,
 # docs/design/d3-one-call-path.md 6.2): the holder the callback kept a query through, the id the keep
 # was named by and the cooperative engine's holder. A callback is handed the row of its query, and
@@ -514,51 +534,49 @@ QUERY_HOLDER = (r"wz_capi_port::query::(?:QueryHolder|HeldQueryId)\b"
                 r"|wz_capi_coop::.*::CoopHolder\b")
 # The engine's second way to answer and release a kept query, by the id of its keep (D3-4): a kept
 # query is answered and released by its row through the one answer every row takes.
-HELD_REPLY = r"wz_capi_port::engine::SessionEngine>?::(?:reply|release)_held\b"
+HELD_REPLY = r" as wz_capi_port::engine::SessionEngine>::(?:reply|release)_held\b"
 # The one walk of the faces that tells every face a change of the session's declarations (D4.1,
 # b4709c13a0), out of line by `#[inline(never)]`: every build of the engine links it.
-FAN_OUT = r"wz_capi_coop::engine::.*::fan_out\b"
+FAN_OUT = v0_body("wz_capi_coop::engine", "fan_out")
 # The one body of every transfer, a link brought up, a redeclare and a paced turn alike (D4.2,
 # 740b4fb735), out of line by `#[inline(never)]`. `transfer_rows` is its scan, not it.
-TRANSFER = r"wz_capi_coop::engine::.*::transfer\b"
+TRANSFER = v0_body("wz_capi_coop::engine", "transfer")
 # The exclusion of a destination whose link refused a change (`declaration-refusal-excludes`,
 # D4.4, b04f6a20df), out of line by `#[inline(never)]`: off in the zenoh-pico preset, whose peer
 # reads no peer's refusal, and on in the crate's defaults.
-REFUSAL_EXCLUDES = r"wz_capi_coop::engine::.*::exclude_refusing\b"
+REFUSAL_EXCLUDES = v0_body("wz_capi_coop::engine", "exclude_refusing")
 # The replay's turns before the lap and the paced turn were one transfer (D4.2, aade02ba9d): the
 # turn of a replay, the paced turn it ran and the initial Interest's Final it ended with. The
 # step-driven client and the session core keep a `replay_turn` of their own, so the definition is
 # read in the engine's crate alone.
-TURN_BODIES = r"wz_capi_coop::engine::replay::.*::(tell_turn|replay_turn|end_initial_interest)\b"
+TURN_BODIES = v0_body("wz_capi_coop::engine", "tell_turn|replay_turn|end_initial_interest")
 # The telling of one declaration to one face and its retraction at one place, which the one walk
 # of the faces replaced (D4.1, b4709c13a0). The tokio engine keeps an `announce_on` of its own, so
 # the definition is read in the engine's crate alone.
-ANNOUNCE_ON = r"wz_capi_coop::engine::replay::(?:.*::)?announce_on\b"
-RETRACT_AT = r"wz_capi_coop::engine::replay::(?:.*::)?retract_at\b"
+ANNOUNCE_ON = v0_body("wz_capi_coop::engine", "announce_on")
+RETRACT_AT = v0_body("wz_capi_coop::engine", "retract_at")
 # The lap that told a link the tables row by row and the read of a declaration by its place, which
 # the one scan of the tables replaced (D4.2, 740b4fb735).
-TELL_LAP = r"wz_capi_coop::engine::.*::(tell_lap|tell_in_one_lap|declared_at)\b"
+TELL_LAP = v0_body("wz_capi_coop::engine", "tell_lap|tell_in_one_lap|declared_at")
 # The group's arms that told a member a key expression and asked it by filter or for its tokens,
 # each a body of its own, which telling a group each change in its own words replaced (D4.3a,
 # f209903abd). The engine's `retract_keyexpr` is the walk of a key's retraction, which stays, and
 # the Rust API and the tokio runtime keep namesakes of two arms, so the arms are read in the
 # engine's crate and the group's retraction of a key in the group's own source alone.
-GROUP_DECLARATION_ARMS = (r"wz_capi_coop::engine::group::.*::"
-                          r"(announce_keyexpr|ask_filter|end_filter|ask_liveliness"
-                          r"|end_liveliness_ask)\b")
-GROUP_KEYEXPR_RETRACTION = r"wz_capi_coop::engine::group::.*::retract_keyexpr\b"
+GROUP_DECLARATION_ARMS = v0_body("wz_capi_coop::engine::group",
+                                 "announce_keyexpr|ask_filter|end_filter|ask_liveliness|end_liveliness_ask")
+GROUP_KEYEXPR_RETRACTION = v0_body("wz_capi_coop::engine::group", "retract_keyexpr")
 # The retraction of an entity from a group read before its row was gone, which the walk of the
 # faces tells now (D4.3b, 8d38226130).
-GROUP_RETRACTION_BEFORE_ROW = (r"wz_capi_coop::engine::replay::(?:.*::)?"
-                               r"(retract_from_group|with_group_entity)\b")
+GROUP_RETRACTION_BEFORE_ROW = v0_body("wz_capi_coop::engine::replay", "retract_from_group|with_group_entity")
 # The group's staged answer to a member's asks, which the answer from the tables replaced (D4.3c,
 # bba8940932).
-GROUP_STAGE_ANSWER = r"wz_capi_coop::engine::group::(?:.*::)?answer_asks\b"
+GROUP_STAGE_ANSWER = v0_body("wz_capi_coop::engine::group", "answer_asks")
 # The pico door's own wait for the closures an owner answers for (D3-10,
 # docs/design/d3-one-call-path.md 11.7): a second eye on the calls in flight beside the engine's. An
 # undeclaration or a close joins the let-goes the engine owes (`SessionEngine::join_let_gos`), and
 # the door's count only gives the owner's place back, so neither wait is linked.
-DOOR_CLOSURE_WAIT = r"wz_capi_pico::ffi::OpenClosures::wait_(?:none|at_most)\b"
+DOOR_CLOSURE_WAIT = v0_method("wz_capi_pico::ffi::OpenClosures", "wait_none|wait_at_most")
 
 
 @dataclass(frozen=True)
@@ -1591,13 +1609,32 @@ CASES: tuple[Case, ...] = (
          # Every extension door is on, so the case is no zenoh-pico bundle and has no win target:
          # it may not grow (owner, 2026-11-28, docs/upstream-parity.md D9 rule 10).
          ceiling_target=TARGET_RATCHET,
-         # 816 exports: `zext_session_step_report` and `zext_config_set_drive`, the report of a step
+         # 834 exports: twenty doors added, each declared in `zext/`, less the two that went. The
+         # advanced entities' lent bytes and options (`zext_declare_advanced_publisher`,
+         # `zext_declare_advanced_subscriber`, `zext_advanced_publisher_options_default`,
+         # `zext_advanced_subscriber_options_default`, `zext_history_storage_size`,
+         # `zext_advanced_subscriber_storage_size`, `zext_session_set_history_clock`;
+         # 19edab96b7, 76d421a924, final names 6578de06ed) and a subscriber's losses
+         # (`zext_advanced_subscriber_get_losses`, e4b0927875); one entity told again
+         # (`zext_subscriber_redeclare`, `zext_queryable_redeclare`,
+         # `zext_liveliness_token_redeclare`, 875a40e4ca); the read task on the program's thread
+         # (`zext_session_task_arm`, `_run`, `_cancel`, `zext_session_get_task_count`,
+         # `_get_task_name`, d2959b3142, final names 49cfdb9242); the history caches' rows
+         # (`zext_session_set_history_queryables`, d976d57048); a get that tells how it ended
+         # (`zext_get`, `zext_get_options_default`, fc63db038b); and the version
+         # (`zext_version_info`, 072e24acd7). `zext_session_step_report` went (49cfdb9242) and
+         # `zext_get_to_peer` became a field of `zext_get`'s options (5ad63a0197). Six doors
+         # took their final names in place, with no old name left exported:
+         # `zext_config_set_drive` (49cfdb9242), `zext_config_set_policy`,
+         # `zext_config_set_profile`, `zext_config_get_device_requires` (5abec6052c),
+         # `zext_callbacks_get_refused` (94fe7d68ef), `zext_session_redeclare` (24f6993cb5).
+         # 816 with `zext_session_step_report` and `zext_config_set_drive`, the report of a step
          # and the drive a config chooses (docs/design/app-driven-session.md), which the
          # multi-threaded arm has. 814 with `zext_session_step`, the step of a session opened
          # without its read task, which the multi-threaded arm has. 813 with `zext_callbacks_refused` (d80d315d1) and
          # `rust_eh_personality`, which the library without `std` defines (pico-client-coop-nostd's
          # note).
-         exports=816,
+         exports=834,
          note="every capability on: the symbol count is the drop-in's. 811 with the three pico "
               "internals clang emits calls to into every program of the unstable arm "
               "(`header_internals`: `_z_cancellation_token_clear`, "
@@ -2172,6 +2209,10 @@ class StatementCase:
     # The pico C library has no `std` and does not unwind, so it is built with the profile that
     # aborts (`capi-nostd`); a library with `std` takes the dev profile.
     profile: str = "dev"
+    # The configuration files (from `crates/`) that define a profile the workspace's manifest does
+    # not, as a size case's `cargo_configs`: `capi-nostd` is defined in `NOSTD_CONFIG` alone. Their
+    # `rustflags` tables do not reach the build, whose environment states its own (`build_env`).
+    cargo_configs: tuple[str, ...] = ()
     note: str = field(default="", compare=False)
 
 
@@ -2179,7 +2220,7 @@ STATEMENT_CASES: tuple[StatementCase, ...] = (
     StatementCase("statement-pico-stated", "wz-capi-pico", "libwz_capi_pico.so",
                   "os-host,link-udp,conformance-digest",
                   (("WZ_LIMIT_MAX_SUBSCRIPTIONS", "32"), ("WZ_POLICY_SN_RESOLUTION", "bits-16")),
-                  profile="capi-nostd",
+                  profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
                   note="the pico client on the cooperative engine (pico-client-coop-nostd's features "
                        "and the digest's door, which the pico preset leaves out) with a limit and "
                        "a policy stated off their defaults"),
@@ -2253,10 +2294,12 @@ def statement_target(case: StatementCase) -> pathlib.Path:
 
 
 def statement_cmd(case: StatementCase) -> list[str]:
-    """The cargo command (from `crates/`) that builds a statement case's C library."""
+    """The cargo command (from `crates/`) that builds a statement case's C library, naming the
+    configuration files that define its profile."""
+    configs = [arg for path in case.cargo_configs for arg in ("--config", str(CRATES / path))]
     return ["cargo", "build", "--profile", case.profile, "-p", artifact_package(case.package), "--quiet",
             "--no-default-features", "--features", artifact_features(case.package, case.features),
-            "--target-dir", str(statement_target(case))]
+            *configs, "--target-dir", str(statement_target(case))]
 
 
 def statement_profile_dir(case: StatementCase) -> str:
@@ -2691,6 +2734,9 @@ class CaseBuild:
     env: Mapping[str, str]
     lib: pathlib.Path
     link_args: tuple[str, ...]
+    #: the ship rule the library is built by, and that rule read back for the line-table readers
+    ship: ShipRule
+    names: build_normalization.ShipNames
     limits: tuple[str, ...] = ()
 
 
@@ -2732,64 +2778,78 @@ def case_target(case: Case) -> pathlib.Path:
     return CASE_TARGETS / case.id
 
 
-def case_lib(case: Case, triple: str | None,
-             target_dir: pathlib.Path | None = None) -> pathlib.Path:
+def case_lib(case: Case, triple: str, target_dir: pathlib.Path | None = None) -> pathlib.Path:
     """The library cargo leaves for `case` in `target_dir` (its own, `case_target`, when not
-    given), with its symbols: under the host's `triple` where the case names configuration files
-    and is built for that target named (`case_build`)."""
+    given), with its symbols: under `triple`, the target it is built for, named as a shipped C
+    library's build names it (`case_build`)."""
     target = case_target(case) if target_dir is None else target_dir
-    if case.cargo_configs and triple:
-        return target / triple / case.profile / case.lib
-    return target / case.profile / case.lib
+    return target / triple / case.profile / case.lib
 
 
 def case_build(case: Case, env: Mapping[str, str], triple: str | None = None,
                cfg: set[str] | None = None, limits: Mapping[str, str] | None = None,
                prefixes: build_normalization.Prefixes | None = None,
-               target_dir: pathlib.Path | None = None) -> CaseBuild:
+               target_dir: pathlib.Path | None = None, ship: ShipRule | None = None) -> CaseBuild:
     """The build of `case` in `env` (the gate's, `build_env`), under `limits` (`case_limits` when
     not given) and none of the limits and policies `env` states (`limit_env`), with its line
     tables as the shipping entry builds a release (`wz_package.ship_debug_env` of the case's
-    profile). A case that names configuration files is built for the host's own target, `triple`
-    (this host's when not given), whose `rustc --print cfg` lines are `cfg` (rustc's when not
-    given), so their flags reach the library's crates and not the build scripts. A linker they
-    name for that target goes in the variable cargo reads that key from (`target_linker_env`),
-    which outranks every configuration file, the caller's among them, as the key named with
-    `--config` would, and reaches the build scripts as the key does. The build is made in
+    profile). Every case is built for the target `triple` (this host's when not given), named as a
+    shipped C library's build names it (`capi_library_build.target_args`). A case that names
+    configuration files takes their flags for that target, whose `rustc --print cfg` lines are
+    `cfg` (rustc's when not given), so they reach the library's crates and not the build scripts.
+    A linker they name for that target goes in the variable cargo reads that key from
+    (`target_linker_env`), which outranks every configuration file, the caller's among them, as
+    the key named with `--config` would, and reaches the build scripts as the key does. The build is made in
     `target_dir`, the case's own target directory (`case_target`) when not given, whose paths read
     as `TARGET`'s under `prefixes` (the gate's, `build_env`; this host's when not given). A
     directory is given where builds run one after another and would otherwise each build every
-    dependency again (the size ledger's `--per-feature` steps)."""
+    dependency again (the size ledger's `--per-feature` steps). The library is the one that ships:
+    the compiler reads the ship rule's argument file last (`ship`, `case_ship_rule` when not
+    given), and the plan carries that rule read back (`names`), for a reader of its line tables."""
     stated = case_limits(case) if limits is None else dict(limits)
     target = case_target(case) if target_dir is None else target_dir
     cmd = ["cargo", "build", "--profile", case.profile, "-p", artifact_package(case.package), "--quiet",
            "--target-dir", str(target)]
     flags = list(GATE_RUSTFLAGS)
     linker: dict[str, str] = {}
+    # Named for every case, the host's own target too, as a shipped C library's build names it, so
+    # the library's paths are the shipped library's.
+    triple = triple or host_triple()
     if case.cargo_configs:
-        triple = triple or host_triple()
         config_flags, config_link = case_config(case, triple,
                                                 target_cfg(triple) if cfg is None else cfg)
         flags += config_flags
         if config_link is not None:
             linker[target_linker_env(triple)] = config_link
-        cmd += ["--target", triple]
         # The files themselves, for the profile they define: their flags reach the build in the
         # encoded variable below, which replaces every configured `rustflags` table.
         for path in case.cargo_configs:
             cmd += ["--config", str(CRATES / path)]
+    cmd += capi_library_build.target_args(triple)
     features = feature_list(case)
     if features is not None:
         cmd += ["--no-default-features"]
         if features:
             cmd += ["--features", artifact_features(case.package, features)]
-    placed = build_normalization.relocated_env(
-        limit_env(env, stated), str(target), str(TARGET),
-        build_normalization.resolve_prefixes() if prefixes is None else prefixes)
-    return CaseBuild(tuple(cmd), {**with_rustflags(placed, flags),
+    gate = build_normalization.resolve_prefixes() if prefixes is None else prefixes
+    placed = build_normalization.relocated_env(limit_env(env, stated), str(target), str(TARGET), gate)
+    rule = case_ship_rule(case, triple, target) if ship is None else ship
+    # After the gate's own maps, so each source file's entry is the one that applies.
+    return CaseBuild(tuple(cmd), {**with_rustflags(placed, [*flags, ship_flag(rule)]),
                                   **wz_package.ship_debug_env(case.profile), **linker},
-                     case_lib(case, triple, target), tuple(link_args(flags)),
+                     case_lib(case, triple, target), tuple(link_args(flags)), rule,
+                     build_normalization.ShipNames(list(rule.maps), gate, (str(target), str(TARGET))),
                      tuple(f"{k}={v}" for k, v in stated.items()))
+
+
+def refuse_unshipped(plan: CaseBuild) -> None:
+    """Nothing when the compiler of `plan` reads its ship rule's argument file last, as
+    `case_build` plans it; a RuntimeError otherwise: the library such a build leaves is not the
+    one that ships, so no figure read from it is the shipped library's."""
+    flags = plan.env.get(build_normalization.ENCODED_RUSTFLAGS, "").split("\x1f")
+    if flags[-1:] != [ship_flag(plan.ship)]:
+        raise RuntimeError(f"the build of {plan.lib} does not read the ship rule's argument file "
+                           f"{plan.ship.args} last, so the library it leaves is not the one that ships")
 
 
 def strip_tool() -> pathlib.Path:
@@ -2816,26 +2876,46 @@ def run_held(cmd: list[str], env: Mapping[str, str], held: list[tuple[str, str]]
 
 
 # THE SHIP RULE AND THE MEASUREMENT. A shipped C library is built by the ship rule
-# (`build_normalization.ship_remap`: every source file mapped to a neutral name), and every reading of
-# this gate, the size ledger and the inline-copies gate is of the build WITHOUT it: they place each
-# byte by the source path its line table names, which the rule takes away. One fact keeps the two the
-# same library: a case of `SHIP_EQUIVALENCE_CASES` is built a second time by the rule, in a target
-# directory of its own, and its executable sections must be the bytes of the measured build's
-# (`ship_section_findings`); the other loaded sections that differ are named, with their sizes.
-SHIP_EQUIVALENCE_CASES = ("pico-client-coop-nostd",)
-
-# The ship rule's argument file of each C library, made once a run (`ship_args`).
-_SHIP_ARGS: dict[str, pathlib.Path] = {}
+# (`build_normalization.ship_remap`: every source file mapped to a neutral name), and so is every
+# case this gate, the size ledger and the inline-copies gate measure (`case_build`): one build, the
+# one that ships. The readers that place a byte by the source path its line table names read the
+# names back through the rule's own inverse (`build_normalization.ShipNames`, `CaseBuild.names`),
+# which refuses a name it did not give rather than place the byte nowhere.
 
 
-def ship_args(package: str) -> pathlib.Path:
-    """The argument file of the ship rule (`build_normalization.ship_remap`) for the C library
-    built by `package`, made once a run, for the build of a case of `SHIP_EQUIVALENCE_CASES` by it."""
-    if package not in _SHIP_ARGS:
-        _, maps, metadata = build_normalization.ship_remap(CRATES / "Cargo.toml", package, host_triple())
-        _SHIP_ARGS[package] = build_normalization.write_ship_args(
-            maps, pathlib.Path(metadata["target_directory"]) / "wz-ship")
-    return _SHIP_ARGS[package]
+@dataclass(frozen=True)
+class ShipRule:
+    """The ship rule a case's library is built by: the argument file its compiler reads and the
+    maps the file holds (`build_normalization.ship_mappings`)."""
+
+    args: pathlib.Path
+    maps: tuple[tuple[str, str], ...]
+
+
+#: Where the argument files of the ship rule are written, each named by its text's digest.
+SHIP_ARGS_DIR = TARGET / "wz-ship"
+# The ship rule of each C library, target and target directory, read once a run.
+_SHIP_RULES: dict[tuple[str, str, str], ShipRule] = {}
+
+
+def case_ship_rule(case: Case, triple: str | None, target: pathlib.Path) -> ShipRule:
+    """The ship rule (`build_normalization.ship_remap`) of the C library `case` builds, for
+    `triple` (this host's when not given) in the target directory `target`, whose paths it maps
+    as the target directory's: a case built in a directory of its own leaves the bytes a build in
+    the workspace's leaves."""
+    package = artifact_package(case.package)
+    platform = triple or host_triple()
+    key = (package, platform, str(target))
+    if key not in _SHIP_RULES:
+        _, maps, _ = build_normalization.ship_remap(CRATES / "Cargo.toml", package, platform,
+                                                    SHIP_ARGS_DIR, target_dir=target)
+        _SHIP_RULES[key] = ShipRule(build_normalization.write_ship_args(maps, SHIP_ARGS_DIR), tuple(maps))
+    return _SHIP_RULES[key]
+
+
+def ship_flag(rule: ShipRule) -> str:
+    """The compiler flag that reads `rule`'s argument file."""
+    return f"@{rule.args}"
 
 
 def build(case: Case, env: Mapping[str, str], prefixes: build_normalization.Prefixes,
@@ -2847,6 +2927,7 @@ def build(case: Case, env: Mapping[str, str], prefixes: build_normalization.Pref
     `SHIPPED_TARGET`/<case>/; cargo's own file keeps its line tables. What cargo prints is kept in
     `held` when one is given (`run_held`)."""
     plan = case_build(case, env, limits=limits, prefixes=prefixes, target_dir=target_dir)
+    refuse_unshipped(plan)
     run_held(list(plan.cmd), plan.env, held)
     lib = SHIPPED_TARGET / case.id / plan.lib.name
     lib.parent.mkdir(parents=True, exist_ok=True)
@@ -3262,9 +3343,6 @@ class SizeRun:
     ref: Reference | None
     seconds: int
     held: tuple[tuple[str, str], ...]
-    # The findings and notes of the case built by the ship rule (`ship_equivalence`), when it is.
-    ship_findings: tuple[str, ...] = ()
-    ship_notes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -3277,69 +3355,16 @@ class StatementRun:
     held: tuple[tuple[str, str], ...]
 
 
-def loaded_sections(data: bytes) -> dict[str, tuple[bool, int, str]]:
-    """Each section of an ELF file a loader maps (SHF_ALLOC), by name: whether it is code
-    (SHF_EXECINSTR), its size and the SHA-256 of its bytes."""
-    return {s.name: (bool(s.flags & elf_facts.SHF_EXECINSTR), s.size,
-                     hashlib.sha256(elf_facts.section_bytes(data, s)).hexdigest())
-            for s in elf_facts.sections(data) if s.flags & elf_facts.SHF_ALLOC}
-
-
-def ship_section_findings(case_id: str, measured: Mapping[str, tuple[bool, int, str]],
-                          shipped: Mapping[str, tuple[bool, int, str]]) -> tuple[list[str], list[str]]:
-    """The findings and notes of a case built without the ship rule (`measured`, what the gates
-    read) and with it (`shipped`), each `loaded_sections`: a code section that is not the same
-    bytes in both, or is in one alone, is a finding, since the measured library would not be the one
-    that ships; another loaded section that differs is a note, naming its sizes."""
-    findings: list[str] = []
-    notes: list[str] = []
-    for name in sorted(set(measured) | set(shipped)):
-        was, now = measured.get(name), shipped.get(name)
-        if was == now:
-            continue
-        code = (was or now)[0]
-        if code:
-            findings.append(f"{case_id}: the code section {name} built by the ship rule is not the measured "
-                            f"build's ({was[1] if was else 'absent'} -> {now[1] if now else 'absent'} bytes): "
-                            "the library the gates read is not the one that ships")
-        else:
-            notes.append(f"{case_id}: by the ship rule {name} is {now[1] if now else 'absent'} bytes, "
-                         f"{was[1] if was else 'absent'} measured"
-                         + (" (same size, other bytes)" if was and now and was[1] == now[1] else ""))
-    return findings, notes
-
-
-def ship_equivalence(case: Case, env: Mapping[str, str], prefixes: build_normalization.Prefixes,
-                     limits: Mapping[str, str], held: list[tuple[str, str]]) -> tuple[list[str], list[str]]:
-    """Build `case` a second time by the ship rule, in a target directory of its own, take its debug
-    information off as the measured build's is, and compare the two (`ship_section_findings`)."""
-    target = CASE_TARGETS / f"{case.id}-ship"
-    plan = case_build(case, env, limits=limits, prefixes=prefixes, target_dir=target)
-    # After the gate's own maps, so each source file's entry is the one that applies.
-    run_env = with_rustflags(dict(plan.env), [f"@{ship_args(artifact_package(case.package))}"])
-    run_held(list(plan.cmd), run_env, held)
-    shipped = SHIPPED_TARGET / f"{case.id}-ship" / plan.lib.name
-    shipped.parent.mkdir(parents=True, exist_ok=True)
-    wz_package.strip_debug(plan.lib, shipped, None, strip_tool())
-    measured = SHIPPED_TARGET / case.id / case.lib
-    return ship_section_findings(case.id, loaded_sections(measured.read_bytes()),
-                                 loaded_sections(shipped.read_bytes()))
-
-
 def run_case(case: Case, env: Mapping[str, str], prefixes: build_normalization.Prefixes,
              limits: Mapping[str, str], jobs: int) -> SizeRun:
     """Build a size case and its zenoh-pico reference with `jobs` compilers at once each, their
-    output held, and, for a case of `SHIP_EQUIVALENCE_CASES`, the case by the ship rule. Its seconds
-    are read while the run's other builds run beside it."""
+    output held. Its seconds are read while the run's other builds run beside it."""
     started = time.monotonic()
     held: list[tuple[str, str]] = []
     jobs_env = {**env, "CARGO_BUILD_JOBS": str(jobs)}
     got = build(case, jobs_env, prefixes, limits, held)
     ref = case_reference(case, got, env, prefixes, jobs)
-    ship = (ship_equivalence(case, jobs_env, prefixes, limits, held)
-            if case.id in SHIP_EQUIVALENCE_CASES else ([], []))
-    return SizeRun(got, ref, round(time.monotonic() - started), tuple(held),
-                   tuple(ship[0]), tuple(ship[1]))
+    return SizeRun(got, ref, round(time.monotonic() - started), tuple(held))
 
 
 def run_statement(case: StatementCase, env: Mapping[str, str], jobs: int) -> StatementRun:
@@ -3489,9 +3514,7 @@ def cmd_check(measure_only: bool, only: list[str], shard: tuple[int, int] | None
             print(f"  capability-cost: {case.id}: {run.seconds}s")
             # In either mode: a figure read from a library that holds a path is no figure, so it is
             # neither graded against a ceiling row nor printed as one.
-            own = purity_findings(case.id, got.leaked) + link_findings(case.id, got) + list(run.ship_findings)
-            for note in run.ship_notes:
-                print(f"  capability-cost: {note}")
+            own = purity_findings(case.id, got.leaked) + link_findings(case.id, got)
             for finding in own + ref_findings:
                 print(f"  capability-cost FAIL: {finding}", file=sys.stderr)
                 rc = 1
@@ -3843,20 +3866,6 @@ def cmd_selftest() -> int:
         unknown_key = str(e)
     expect("a key this gate does not pass on is refused by its name and its table's",
            "`runner`" in unknown_key and win in unknown_key)
-    same = {".text": (True, 100, "a"), ".rodata": (False, 40, "b"), ".data": (False, 8, "c")}
-    expect("a case built by the ship rule with the measured build's sections is no finding and no note",
-           ship_section_findings("t", same, dict(same)) == ([], []))
-    moved_data = {**same, ".rodata": (False, 36, "d"), ".data": (False, 8, "e")}
-    found, noted = ship_section_findings("t", same, moved_data)
-    expect("other bytes in a loaded section that is no code are notes naming the sizes, no finding",
-           found == [] and len(noted) == 2 and ".rodata is 36 bytes, 40 measured" in noted[1]
-           and "same size, other bytes" in noted[0])
-    found, _ = ship_section_findings("t", same, {**same, ".text": (True, 100, "z"), ".init": (True, 4, "i")})
-    expect("a code section of other bytes, or in one build alone, is a finding each",
-           len(found) == 2 and any(".init" in f and "absent -> 4" in f for f in found)
-           and any(".text" in f for f in found))
-    expect("the case built a second time by the ship rule is a case of the table, of a C library",
-           set(SHIP_EQUIVALENCE_CASES) <= {case.id for case in CASES if case.package in ARTIFACT_OF_PACKAGE})
     expect("a profile a configuration defines is read past, as cargo reads it from the file named",
            read_config_tables('[profile.p]\ninherits = "release"\n[profile.p.package.x]\nopt-level = "s"\n'
                               f'[target.{win}]\nlinker = "rust-lld"\n')
@@ -4002,32 +4011,68 @@ def cmd_selftest() -> int:
            link_args(GATE_RUSTFLAGS) == [GNU_LD] and "linker=cc" in GATE_RUSTFLAGS)
     # The plan of a case's build, which the performance matrix builds its arm W by.
     here = build_normalization.Prefixes(str(ROOT), str(TARGET.parents[1]), "/opt/cargo")
-    plain = case_build(Case("t", "wz-capi-pico", "libt.so", "a,b", 1), {}, limits={},
-                       prefixes=here)
+    lib_rs = build_normalization.ship_name("wz-capi-pico-lib:src/lib.rs")
+    selftest_ship = ShipRule(SHIP_ARGS_DIR / "selftest.args",
+                             ((str(CASE_TARGETS / "t"), build_normalization.ship_role_token("target")),
+                              (str(CRATES), build_normalization.ship_role_token("workspace")),
+                              (str(CRATES / "wz-capi-pico-lib" / "src" / "lib.rs"), lib_rs)))
+    # The plan of a run, with a ship rule of its own: reading a real one runs cargo metadata.
+    built = functools.partial(case_build, ship=selftest_ship)
+
+    plain = built(Case("t", "wz-capi-pico", "libt.so", "a,b", 1), {}, "x86_64-unknown-linux-gnu",
+                  limits={}, prefixes=here)
     stands = f"{CASE_TARGETS / 't'}={build_normalization.WORKSPACE_TO}/crates/target"
-    expect("a case of no configuration file is built for the default target, by the gate's linker, "
+    expect("a case of no configuration file is built for the target named, by the gate's linker, "
            "in its own target directory read as the shared one",
            plain.cmd[:6] == ("cargo", "build", "--profile", SHIP_PROFILE, "-p", "wz-capi-pico-lib")
            and plain.cmd[-3:] == ("--no-default-features", "--features", "abi/a,abi/b")
            and plain.cmd[plain.cmd.index("--target-dir") + 1] == str(CASE_TARGETS / "t")
-           and "--target" not in plain.cmd
-           and plain.lib == CASE_TARGETS / "t" / SHIP_PROFILE / "libt.so"
+           and plain.lib == CASE_TARGETS / "t" / "x86_64-unknown-linux-gnu" / SHIP_PROFILE / "libt.so"
            and plain.link_args == (GNU_LD,)
            and plain.env == {build_normalization.ENCODED_RUSTFLAGS:
-                             "\x1f".join([f"--remap-path-prefix={stands}", *GATE_RUSTFLAGS]),
+                             "\x1f".join([f"--remap-path-prefix={stands}", *GATE_RUSTFLAGS,
+                                         f"@{selftest_ship.args}"]),
                              "CFLAGS": f"-ffile-prefix-map={stands}",
                              "CXXFLAGS": f"-ffile-prefix-map={stands}",
                              **wz_package.ship_debug_env(SHIP_PROFILE)})
+    shipped_cmd = capi_library_build.cargo_command(CRATES / "Cargo.toml", "wz-capi-pico-lib",
+                                                   "x86_64-unknown-linux-gnu", [], [])
+    expect("a case names its target as the shipped library's build names it, the host's own too, "
+           "so its library is under the target's directory as the shipped one is",
+           [plain.cmd[i:i + 2] for i, word in enumerate(plain.cmd) if word == "--target"]
+           == [tuple(capi_library_build.target_args("x86_64-unknown-linux-gnu"))]
+           == [tuple(shipped_cmd[i:i + 2]) for i, word in enumerate(shipped_cmd) if word == "--target"]
+           and plain.lib.parent.parent.name == "x86_64-unknown-linux-gnu")
+    expect("a case is built by the ship rule, its argument file read after every other flag",
+           plain.ship == selftest_ship
+           and plain.env[build_normalization.ENCODED_RUSTFLAGS].split("\x1f")[-1] == f"@{selftest_ship.args}"
+           and not any("@" in arg for arg in plain.link_args))
+    unshipped = CaseBuild(plain.cmd, {**plain.env, build_normalization.ENCODED_RUSTFLAGS: "\x1f".join(
+        plain.env[build_normalization.ENCODED_RUSTFLAGS].split("\x1f")[:-1])}, plain.lib, plain.link_args,
+        plain.ship, plain.names)
+    try:
+        refuse_unshipped(plain)
+        refuse_unshipped(unshipped)
+        expect("a build whose compiler does not read the ship rule last is refused", False)
+    except RuntimeError as e:
+        expect("a build whose compiler does not read the ship rule last is refused, naming the rule's file",
+               str(selftest_ship.args) in str(e))
+    expect("a case's line tables read back through its ship rule as its build's paths under the gate's "
+           "rule, its own target directory as the shared one",
+           plain.names.source(lib_rs)
+           == f"{build_normalization.WORKSPACE_TO}/crates/wz-capi-pico-lib/src/lib.rs"
+           and plain.names.source("_target/ship/build/x/out/g.rs")
+           == f"{build_normalization.WORKSPACE_TO}/crates/target/ship/build/x/out/g.rs")
     # A case that reads its features from a profile is planned only where the profile resolves
     # (the pinned Kconfig interpreter); its directory is its own all the same.
     planned_here = [c for c in CASES
                     if c.features_from is None or wz_config.kconfiglib_module() is not None]
     expect("two cases build in two target directories, and their libraries are apart",
            len({case_target(c) for c in CASES}) == len(CASES)
-           and len({case_build(c, {}, "x86_64-unknown-linux-gnu", linux_gnu, limits={},
+           and len({built(c, {}, "x86_64-unknown-linux-gnu", linux_gnu, limits={},
                                prefixes=here).lib for c in planned_here}) == len(planned_here))
-    stepped = case_build(Case("t+c", "wz-capi-pico", "libt.so", "a,b,c", 1), {}, limits={},
-                         prefixes=here, target_dir=CASE_TARGETS / "t")
+    stepped = built(Case("t+c", "wz-capi-pico", "libt.so", "a,b,c", 1), {}, "x86_64-unknown-linux-gnu",
+                    limits={}, prefixes=here, target_dir=CASE_TARGETS / "t")
     expect("a build given another case's directory is made there and read as that case's build is",
            stepped.cmd[stepped.cmd.index("--target-dir") + 1] == str(CASE_TARGETS / "t")
            and stepped.cmd[-1] == "abi/a,abi/b,abi/c"
@@ -4045,15 +4090,19 @@ def cmd_selftest() -> int:
            and statement_profile_dir(pico_statement) == "capi-nostd"
            and statement_cmd(capic_statement)[2:6] == ["--profile", "dev", "-p", "wz-capi-c"]
            and statement_profile_dir(capic_statement) == "debug")
+    expect("a statement case names the file that defines its profile, and one of the dev profile none",
+           statement_cmd(pico_statement)[10:12] == ["--config", str(CRATES / NOSTD_CONFIG)]
+           and "--config" not in statement_cmd(capic_statement))
     expect("each statement case builds in a target directory of its own",
            [statement_cmd(s)[-2:] for s in STATEMENT_CASES]
            == [["--target-dir", str(STATEMENT_TARGET / s.id)] for s in STATEMENT_CASES]
            and len({statement_target(s) for s in STATEMENT_CASES}) == len(STATEMENT_CASES))
     expect("a case of the crate's default features names none",
-           "--features" not in case_build(Case("t", "p", "l", None, 1), {}).cmd
-           and "--no-default-features" not in case_build(Case("t", "p", "l", None, 1), {}).cmd)
+           "--features" not in built(Case("t", "p", "l", None, 1), {}, "x86_64-unknown-linux-gnu").cmd
+           and "--no-default-features"
+           not in built(Case("t", "p", "l", None, 1), {}, "x86_64-unknown-linux-gnu").cmd)
     shell = {"WZ_LIMIT_MAX_KEYEXPR_BYTES": "999", "WZ_POLICY_SN_RESOLUTION": "bits-8", "PATH": "/p"}
-    under = case_build(Case("t", "wz-capi-pico", "libt.so", "a", 1), shell,
+    under = built(Case("t", "wz-capi-pico", "libt.so", "a", 1), shell, "x86_64-unknown-linux-gnu",
                        limits={"WZ_LIMIT_MAX_SUBSCRIPTIONS": "4"})
     expect("a case is built under the limits of its build and none the shell exported, and its "
            "plan names them",
@@ -4064,10 +4113,11 @@ def cmd_selftest() -> int:
     expect("a package that is no ABI's library has no preset, and a statement case's limits are "
            "its own",
            case_limits(Case("t", "p", "l", None, 1)) == {}
-           and case_build(Case("t", "p", "l", None, 1), shell).limits == ()
-           and "WZ_LIMIT_MAX_KEYEXPR_BYTES" not in case_build(Case("t", "p", "l", None, 1), shell).env
+           and built(Case("t", "p", "l", None, 1), shell, "x86_64-unknown-linux-gnu").limits == ()
+           and "WZ_LIMIT_MAX_KEYEXPR_BYTES"
+           not in built(Case("t", "p", "l", None, 1), shell, "x86_64-unknown-linux-gnu").env
            and all(case_limits(s) == dict(s.env) for s in STATEMENT_CASES))
-    bare_build = case_build(by_case["pico-client-coop-nostd"], {}, "x86_64-unknown-linux-gnu",
+    bare_build = built(by_case["pico-client-coop-nostd"], {}, "x86_64-unknown-linux-gnu",
                             linux_gnu, limits={})
     expect("a case of configuration files is built for the target named, their flags the library's",
            bare_build.cmd[bare_build.cmd.index("--target") + 1] == "x86_64-unknown-linux-gnu"
@@ -4086,7 +4136,7 @@ def cmd_selftest() -> int:
            and RUN_TEXT_LINK in bare_build.link_args
            and not any(RUN_TEXT_SCRIPT in arg for arg in reference_build(bare_build.link_args)[0])
            and discards_unwind_tables(reference_build(bare_build.link_args)[0]))
-    win_build = case_build(by_case["pico-client-coop-nostd"],
+    win_build = built(by_case["pico-client-coop-nostd"],
                            {target_linker_env(win): "link.exe"}, win, windows_msvc, limits={})
     expect("a case built for a target its file names a linker for is linked by it, over the caller's",
            win_build.env[target_linker_env(win)] == "rust-lld"
@@ -4098,7 +4148,7 @@ def cmd_selftest() -> int:
            not in win_build.env[build_normalization.ENCODED_RUSTFLAGS].split("\x1f"))
     gnu_linker = target_linker_env("x86_64-unknown-linux-gnu")
     expect("a caller's linker for a target no file names one for is left as cargo would leave it",
-           case_build(by_case["pico-client-coop-nostd"], {gnu_linker: "clang"},
+           built(by_case["pico-client-coop-nostd"], {gnu_linker: "clang"},
                       "x86_64-unknown-linux-gnu", linux_gnu, limits={}).env[gnu_linker] == "clang")
     expect("a case is built with its line tables by its own profile's variable, and no flag",
            bare_build.env["CARGO_PROFILE_CAPI_NOSTD_DEBUG"] == wz_package.SHIP_DEBUG
@@ -4203,92 +4253,117 @@ def cmd_selftest() -> int:
             refused = True
         expect("a removed name's scope that the checkout does not hold is refused", refused)
     expect("case ids are unique", len({c.id for c in CASES}) == len(CASES))
+    # Names of the shape `nm -C` prints for a build of `GATE_RUSTFLAGS` (v0): a method is named by
+    # its type (`<a::T<..>>::f`, `<a::T as b::Tr>::f`), never by the module its impl block is in,
+    # and no name carries a legacy hash. A pattern written against the legacy form matches none.
+    v0_names = (
+        (ACCEPT, "wz_runtime_tokio::accept_loop::accept_loop_offering_spawned"),
+        (RESPONDER, "<wz_runtime_tokio::scouting_responder::ScoutingResponder>::new"),
+        (SCOUTING, "wz_runtime_tokio::scouting_glue::drive"),
+        (GOSSIP, "<wz_runtime_tokio::gossip_plane::GossipPlane>::run"),
+        (UDP, "wz_runtime_tokio::udp_pipeline::wire_udp_socket"),
+        (UDP, "<wz_runtime_coop::udp_link::DatagramFlow<P, C>>::with_peer_in"),
+        (CLOCK, "<uhlc::HLC>::new_timestamp"),
+        (ADVANCED, "wz_runtime_tokio::advanced_publisher::put"),
+        (ZENOH_ADV_ARMS, "wz_ext_pubsub::advanced_subscriber::plans::parse_zenoh_adv_key"),
+        (PICO_ADV_ARMS, "wz_ext_pubsub::advanced_subscriber::plans::parse_pico_adv_key"),
+        (PICO_ADV_ARMS, "wz_ext_pubsub::pico_time_range::age_seconds_text"),
+        (PERIODIC_AT_DECLARE, "wz_ext_pubsub::advanced_subscriber::host::periodic_job::<H>"),
+        (THREADED, "z_mutex_init"),
+        (SINGLE_THREADED, "zp_spin_once"),
+        (CONNECTIVITY, "z_info_transports"),
+        (MULTICAST, "wz_runtime_tokio::multicast_glue::open"),
+        (STD_RUNTIME, "std::backtrace_rs::symbolize::gimli::resolve"),
+        (KECCAK, "keccak::f1600"),
+        (TOKIO_ENGINE, "<wz_capi_core::faces::SharedSession>::publish_on_wire_all"),
+        (COOP_ENGINE, "<wz_capi_coop::engine::CoopEngine<L, C>>::open"),
+        (COOP_LISTEN, "<wz_runtime_posix::stream::PosixTcpListener as "
+                      "wz_runtime_coop::stream_link::StreamListen>::accept"),
+        (COOP_SCOUT, "wz_session_core::scouting_host::read_hello"),
+        (ROUTER_NODE, "wz_capi_core::drive::router_node::run"),
+        (ACCEPT_HANDSHAKE, "wz_session_core::accept_cookie::encode_accept_cookie"),
+        (COOKIE_MAC, "wz_session_core::signing_key::compute_hmac_sha256_full"),
+        (COOKIE_MAC, "sha2::sha256::compress256"),
+        (CONFIG_VERDICT, "wz_capi_c_config_validate_topology_rows"),
+        (CONFIG_VERDICT, "wz_capi_c_config_device_requires"),
+        (CONFIG_LIMITS, "wz_capi_pico::config_limits::state_over"),
+        (ON_USE_ROWS, "wz_session_core::on_use::take_column"),
+        (CONCURRENT_READS, "<wz_capi_coop::engine::CoopEngine<L, C>>::lead_read"),
+        (CONCURRENT_READS, "<wz_capi_coop::engine::CoopEngine<L, C>>::step_lent::<F>"),
+        (HAND_BACK, "<wz_capi_coop::engine::HandBack>::wake_behind"),
+        (HAND_OUT_ENTERED, "<wz_capi_coop::engine::CoopEngine<L, C>>::hand_out_entered"),
+        (POOL_COUNTS, "<wz_capi_pico::process_pool::Pools>::counted"),
+        (LOG_FACADE, "<log::__private_api::GlobalLogger as log::Log>::log"),
+        (LOG_FACADE, "log::__private_api::log_impl"),
+        (HEAP_ABORT, "alloc::alloc::handle_alloc_error"),
+        (LINK_TURN, "<wz_capi_coop::engine::CoopEngine<L, C>>::link_turn"),
+        (ONE_FACE, "<wz_runtime_coop::faces::OneFace<F, D> as wz_runtime_coop::faces::FacePlaces<F>>::get"),
+        (HELD_OPERATION, "<wz_capi_coop::engine::direct::HeldOperation<F, U>>::run"),
+        (LINK_INTEREST_ANSWER, "<wz_capi_coop::engine::CoopEngine<L, C>>::settle_links"),
+        (KEPT_INTEREST_RECONCILE, "wz_capi_coop::engine::registry::reconcile_face"),
+        (QUERY_HOLDER, "<wz_capi_port::query::HeldQueryId>::new"),
+        (QUERY_HOLDER, "<wz_capi_coop::query::CoopHolder>::keep"),
+        (HELD_REPLY, "<wz_capi_coop::engine::CoopEngine<L, C> as "
+                     "wz_capi_port::engine::SessionEngine>::reply_held"),
+        (PACED_TRANSFER, "<wz_session_core::replay_cursor::ReplayCursor>::inserted"),
+        (FAN_OUT, "wz_capi_coop::engine::replay::fan_out::<C, L>"),
+        (FAN_OUT, "<wz_capi_coop::engine::Core<L, C, A>>::fan_out"),
+        (TRANSFER, "<wz_capi_coop::engine::EngineHalf<L, C, A>>::transfer"),
+        (REFUSAL_EXCLUDES, "wz_capi_coop::engine::replay::exclude_refusing::<F>"),
+        (TURN_BODIES, "<wz_capi_coop::engine::Core<L, C>>::tell_turn"),
+        (ANNOUNCE_ON, "wz_capi_coop::engine::replay::announce_on"),
+        (RETRACT_AT, "<wz_capi_coop::engine::Core<L, C>>::retract_at"),
+        (TELL_LAP, "wz_capi_coop::engine::replay::declared_at"),
+        (TELL_LAP, "<wz_capi_coop::engine::Core<L, C>>::tell_lap"),
+        (GROUP_DECLARATION_ARMS, "<wz_capi_coop::engine::group::GroupFace<K, C, G>>::ask_filter"),
+        (GROUP_KEYEXPR_RETRACTION, "<wz_capi_coop::engine::group::GroupFace<K, C, G>>::retract_keyexpr"),
+        (GROUP_RETRACTION_BEFORE_ROW, "wz_capi_coop::engine::replay::retract_from_group"),
+        (GROUP_STAGE_ANSWER, "wz_capi_coop::engine::group::answer_asks"),
+        (DOOR_CLOSURE_WAIT, "<wz_capi_pico::ffi::OpenClosures>::wait_none"),
+        (REASSEMBLY_ROUTER, "<wz_session_core::reassembly_dispatch::ReassemblyDispatcher<_, _, S, P>>::census"),
+        (REASSEMBLY_ROUTER, "<wz_session_core::reassembly_slot::Slot>::end"),
+        (REASSEMBLY_ROUTER, "<wz_session_core::unicast_rx::RouterLend<R, P>>::lend_alone_for"),
+        (REASSEMBLY_ROUTER, "wz_session_core::driver_loop::rejoin_fragment"),
+    )
+    # Red if an example is not v0-shaped (a legacy `<impl ..>` segment or hash), a pattern misses
+    # its own example, or a pattern a case, a removal or a pending control names has no example.
+    expect("every example name is v0-shaped",
+           not [s for _, s in v0_names if "<impl " in s or LEGACY_HASH.search(s)])
     expect("a patterned plane's own symbol matches its pattern",
-           all(re.search(p, s) for p, s in (
-               (ACCEPT, "wz_runtime_tokio::accept_loop::accept_loop_offering_spawned"),
-               (RESPONDER, "ScoutingResponder::new"),
-               (SCOUTING, "wz_runtime_tokio::scouting_glue::drive"),
-               (GOSSIP, "wz_runtime_tokio::gossip_plane::GossipPlane"),
-               (UDP, "wz_runtime_tokio::udp_pipeline::wire_udp_socket"),
-               (CLOCK, "uhlc::HLC::new_timestamp"),
-               (ADVANCED, "wz_runtime_tokio::advanced_publisher::put"),
-               (UDP, "wz_runtime_coop::udp_link::DatagramFlow<P,C>::with_peer_in"),
-               (TOKIO_ENGINE, "wz_capi_core::faces::SharedSession::publish_on_wire_all"),
-               (COOP_ENGINE, "wz_capi_coop::engine::CoopEngine<L,C>::open"),
-               (ACCEPT_HANDSHAKE, "wz_session_core::accept_cookie::encode_accept_cookie"),
-               (COOKIE_MAC, "wz_session_core::signing_key::compute_hmac_sha256_full"),
-               (COOKIE_MAC, "sha2::sha256::compress256"),
-               (CONFIG_VERDICT, "wz_capi_c_config_validate_topology_rows"),
-               (CONFIG_VERDICT, "wz_capi_c_config_device_requires"),
-               (CONFIG_LIMITS, "wz_capi_pico::config_limits::state_over"),
-               (CONCURRENT_READS, "wz_capi_coop::engine::direct::<impl wz_capi_coop::engine::"
-                                  "CoopEngine<L,C>>::lead_read"),
-               (CONCURRENT_READS, "wz_capi_coop::engine::direct::<impl wz_capi_coop::engine::"
-                                  "CoopEngine<L,C>>::step_lent"),
-               (HAND_BACK, "wz_capi_coop::engine::HandBack::wake_behind"),
-               (HAND_OUT_ENTERED, "wz_capi_coop::engine::<impl wz_capi_coop::engine::"
-                                  "CoopEngine<L,C>>::hand_out_entered"),
-               (POOL_COUNTS, "wz_capi_pico::process_pool::Pools::counted"),
-               (LOG_FACADE, "<log::__private_api::GlobalLogger as log::Log>::log"),
-               (LOG_FACADE, "log::__private_api::log_impl"),
-               (HEAP_ABORT, "alloc::alloc::handle_alloc_error"),
-               (LINK_TURN, "wz_capi_coop::engine::direct::<impl wz_capi_coop::engine::"
-                           "CoopEngine<L,C>>::link_turn"),
-               (ONE_FACE, "<wz_runtime_coop::faces::OneFace<F,D> as wz_runtime_coop::faces::"
-                          "FacePlaces<F>>::get"),
-               (HELD_OPERATION, "wz_capi_coop::engine::direct::HeldOperation<F, U>::run"),
-               (PACED_TRANSFER, "wz_session_core::replay_cursor::ReplayCursor::inserted"),
-               (FAN_OUT, "wz_capi_coop::engine::replay::fan_out"),
-               (TRANSFER, "wz_capi_coop::engine::replay::<impl wz_capi_coop::engine::replay::"
-                          "Replay>::transfer"),
-               (REFUSAL_EXCLUDES, "wz_capi_coop::engine::replay::exclude_refusing"),
-               (TURN_BODIES, "wz_capi_coop::engine::replay::<impl wz_capi_coop::engine::replay::"
-                             "Replay>::tell_turn"),
-               (ANNOUNCE_ON, "wz_capi_coop::engine::replay::announce_on"),
-               (RETRACT_AT, "wz_capi_coop::engine::replay::<impl wz_capi_coop::engine::replay::"
-                            "Replay>::retract_at"),
-               (TELL_LAP, "wz_capi_coop::engine::replay::declared_at"),
-               (GROUP_DECLARATION_ARMS, "wz_capi_coop::engine::group::<impl wz_capi_coop::engine::"
-                                        "group::JoinShared>::ask_filter"),
-               (GROUP_KEYEXPR_RETRACTION, "wz_capi_coop::engine::group::<impl wz_capi_coop::"
-                                          "engine::group::JoinShared>::retract_keyexpr"),
-               (GROUP_RETRACTION_BEFORE_ROW, "wz_capi_coop::engine::replay::retract_from_group"),
-               (GROUP_STAGE_ANSWER, "wz_capi_coop::engine::group::answer_asks"),
-               (REASSEMBLY_ROUTER, "wz_session_core::reassembly_dispatch::ReassemblyDispatcher<_,_,"
-                                   "S,P>::census"),
-               (REASSEMBLY_ROUTER, "wz_session_core::reassembly_slot::Slot::end"),
-               (REASSEMBLY_ROUTER, "wz_session_core::unicast_rx::RouterLend<R,P>::lend_alone_for"),
-               (REASSEMBLY_ROUTER, "wz_session_core::driver_loop::rejoin_fragment"))))
+           not [s for p, s in v0_names if not re.search(p, s)])
+    named = ({p for c in CASES for p in (*c.forbid, *c.require)} | set(REMOVED) | set(CONTROL_PENDING))
+    expect("every symbol pattern matches a v0 example of its own",
+           not [p for p in named if not any(q == p and re.search(p, s) for q, s in v0_names)])
     expect("a removed name matches neither the body that replaced it nor a namesake",
            not any(re.search(p, s) for p, s in (
-               (LINK_TURN, "wz_capi_coop::engine::direct::<impl wz_capi_coop::engine::"
-                           "CoopEngine<L,C>>::face_turn"),
-               (LINK_TURN, "core::ptr::drop_in_place<wz_capi_coop::engine::direct::LinkTurn>"),
+               (LINK_TURN, "<wz_capi_coop::engine::CoopEngine<L, C>>::face_turn"),
+               (LINK_TURN, "core::ptr::drop_in_place::<wz_capi_coop::engine::direct::LinkTurn>"),
                (ONE_FACE, "<wz_runtime_coop::link_cells::OneFace as "
                           "wz_runtime_coop::link_cells::CountKind>::count"),
-               (ONE_FACE, "<wz_runtime_coop::faces::FaceRows<wz_runtime_coop::faces::OneRow<F,D>> "
+               (ONE_FACE, "<wz_runtime_coop::faces::FaceRows<wz_runtime_coop::faces::OneRow<F, D>> "
                           "as wz_runtime_coop::faces::FacePlaces<F>>::get"),
-               (HELD_OPERATION, "wz_capi_coop::engine::direct::FacesHeld::parts"),
-               (HAND_OUT_ENTERED, "wz_capi_coop::engine::<impl wz_capi_coop::engine::"
-                                  "CoopEngine<L,C>>::hand_out_ended_gets"),
-               (GROUP_KEYEXPR_RETRACTION, "wz_capi_coop::engine::<impl wz_capi_coop::engine::"
-                                          "CoopEngine<L,C>>::retract_keyexpr"),
-               (GROUP_DECLARATION_ARMS, "wz_capi_coop::engine::<impl wz_capi_coop::engine::"
-                                        "CoopEngine<L,C>>::ask_liveliness_subscriber"),
-               (GROUP_STAGE_ANSWER, "wz_capi_coop::engine::group::answer_member"))))
+               (HELD_OPERATION, "<wz_capi_coop::engine::direct::FacesHeld>::parts"),
+               (HAND_OUT_ENTERED, "<wz_capi_coop::engine::CoopEngine<L, C>>::hand_out_ended_gets"),
+               (GROUP_KEYEXPR_RETRACTION, "<wz_capi_coop::engine::CoopEngine<L, C>>::retract_keyexpr"),
+               (GROUP_KEYEXPR_RETRACTION, "<wz_capi_coop::engine::CoopEngine<"
+                                          "wz_capi_coop::engine::group::Joined, C>>::retract_keyexpr"),
+               (GROUP_DECLARATION_ARMS, "<wz_capi_coop::engine::CoopEngine<L, C>>::ask_liveliness_subscriber"),
+               (GROUP_STAGE_ANSWER, "wz_capi_coop::engine::group::answer_member"),
+               (TURN_BODIES, "<wz_session_core::step_client::StepClient<C>>::replay_turn"),
+               (ANNOUNCE_ON, "wz_runtime_tokio::faces::announce_on"),
+               (DOOR_CLOSURE_WAIT, "<wz_capi_pico::ffi::OpenClosures>::wait_some"))))
     expect("the scan of a transfer is not the transfer it serves",
            not re.search(TRANSFER, "wz_capi_coop::engine::replay::transfer_rows"))
     expect("the one reader's read and the session's wait are not the reads that lead others",
            not any(re.search(CONCURRENT_READS, s) for s in (
-               "wz_capi_coop::engine::direct::<impl wz_capi_coop::engine::CoopEngine<L,C>>::"
-               "read_direct",
-               "wz_capi_coop::engine::CoreGuard<L,C>::wait",
-               "wz_capi_coop::engine::HandBack::wait")))
+               "<wz_capi_coop::engine::CoopEngine<L, C>>::read_direct",
+               "<wz_capi_coop::engine::CoreGuard<L, C>>::wait",
+               "<wz_capi_coop::engine::HandBack>::wait")))
     expect("a link's and a group member's own buffers are not the reassembly Router",
            not any(re.search(REASSEMBLY_ROUTER, s) for s in (
-               "wz_session_core::face_rejoin::RejoinPair<C>::fragment",
-               "wz_session_core::face_rejoin::MemberRejoin<_,_,_,S>::let_go",
-               "wz_session_core::chain_staging::ChainBytes::as_slice",
+               "<wz_session_core::face_rejoin::RejoinPair<C>>::fragment",
+               "<wz_session_core::face_rejoin::MemberRejoin<_, _, _, S>>::let_go",
+               "<wz_session_core::chain_staging::ChainBytes>::as_slice",
                "wz_session_core::driver_loop::walk_rejoined",
                "wz_session_core::driver_loop::ReassemblyDropReason")))
     expect("a module whose name ends in log is not the log facade",
@@ -4354,9 +4429,9 @@ def cmd_selftest() -> int:
             pico_windows_package.resolve_profile(
                 wz_config.load_decl(), pico_windows_package.LIKE_PROFILE)["features"],
             wz_config.manifest_features(wz_config.MANIFESTS["pico"]))
-        twin_build = case_build(twin, {}, "x86_64-unknown-linux-gnu", linux_gnu, limits={},
+        twin_build = built(twin, {}, "x86_64-unknown-linux-gnu", linux_gnu, limits={},
                                 prefixes=here)
-        release_build = case_build(release, {}, "x86_64-unknown-linux-gnu", linux_gnu, limits={},
+        release_build = built(release, {}, "x86_64-unknown-linux-gnu", linux_gnu, limits={},
                                    prefixes=here)
         expect("the twin is built with the features the Windows lane builds its library with, "
                "and linked as the release client is, in a directory of its own",
@@ -4424,7 +4499,7 @@ def cmd_selftest() -> int:
         expect("a pico size case is built under its ABI's own preset, the pico bounds among them",
                preset_limits == dict(line.partition("=")[::2] for line in shipped)
                and any(name.startswith("WZ_LIMIT_") for name in preset_limits)
-               and all(case_build(nostd_case, {}, "x86_64-unknown-linux-gnu", linux_gnu).env.get(k) == v
+               and all(built(nostd_case, {}, "x86_64-unknown-linux-gnu", linux_gnu).env.get(k) == v
                        for k, v in preset_limits.items()))
     # The statement cases: each states something the defaults do not, through names the build
     # script reads, and the grader tells their pass from each way of failing.
@@ -4831,7 +4906,7 @@ def cmd_selftest() -> int:
            bool(committed_one_body) and set(committed_one_body) <= set(by_case))
     expect("the one-body table reads each case's library where its build leaves it",
            all(case_lib(c, "x86_64-unknown-linux-gnu")
-               == case_build(c, {}, "x86_64-unknown-linux-gnu", linux_gnu, limits={},
+               == built(c, {}, "x86_64-unknown-linux-gnu", linux_gnu, limits={},
                              prefixes=here).lib for c in planned_here))
     print(f"  capability-cost selftest: {ok}/{ok + bad} arm(s) pass")
     return 0 if bad == 0 else 1

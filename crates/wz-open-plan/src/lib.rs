@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The reader of a node's configuration document, with no runtime in it.
+//!
+//! * `zenoh_config` (with `zenoh-config`): zenoh's JSON5 document read into wz's typed form,
+//!   the keys wz honours, and the document emitted for a stock zenoh node.
+//! * `zenoh_config_finding` (with `zenoh-config`): the reader's verdicts as fields.
+//! * `declaration_aggregation`, `plugin_search_dirs`: two sections of the document, held in
+//!   every build.
+//! * `accept_bounds`, `configured_zid`: what an accept is given and the identity a session is
+//!   opened on, as values every engine holds.
+//! * `session_defaults` (with `session-defaults`): what a session applies itself above its
+//!   links, compiled once from the document.
+//! * `gossip_policy`, `scouting_plan` (with `zenoh-config`): how a node gossips and scouts, as
+//!   its document states it.
+//! * `node_defaults`, `startup_phase`, `pubkey_pem`: what the document states where it names
+//!   nothing, the budget and the failure policy of a startup phase, and the pubkey identity's
+//!   four keys.
+//!
+//! The tokio runtime re-exports these modules at the paths it has always had
+//! (docs/design/tokio-engine-exit.md, step T1a).
+
+pub mod accept_bounds;
+pub mod configured_zid;
+pub mod declaration_aggregation;
+pub mod node_defaults;
+pub mod plugin_search_dirs;
+pub mod pubkey_pem;
+#[cfg(feature = "session-defaults")]
+pub mod session_defaults;
+pub mod startup_phase;
+
+#[cfg(feature = "zenoh-config")]
+pub mod gossip_policy;
+#[cfg(feature = "zenoh-config")]
+pub mod scouting_plan;
+#[cfg(feature = "zenoh-config")]
+pub mod zenoh_config;
+#[cfg(feature = "zenoh-config")]
+pub mod zenoh_config_finding;

@@ -484,6 +484,13 @@ where
             Self::Serial(dial) => dial.poll(),
         }
     }
+
+    fn answered_between_steps(&self) -> bool {
+        match self {
+            Self::Links(dial) => dial.answered_between_steps(),
+            Self::Serial(dial) => dial.answered_between_steps(),
+        }
+    }
 }
 
 /// A link made at once is the stack's: a serial link is made by its handshake.

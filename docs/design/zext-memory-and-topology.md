@@ -36,7 +36,6 @@ never lends a slot to another"); only the count is kept per class.
 #define ZEXT_OBJECT_POOL_KIND_QUERY 8
 #define ZEXT_OBJECT_POOL_KIND_CONFIG 10
 #define ZEXT_OBJECT_POOL_KIND_HELLO 11
-#define ZEXT_OBJECT_POOL_KIND_QUERIER 12
 #define ZEXT_OBJECT_POOL_KIND_KEYEXPR 13
 #define ZEXT_OBJECT_POOL_KIND_ENCODING 14
 #define ZEXT_OBJECT_POOL_KIND_GET 15
@@ -65,8 +64,8 @@ z_result_t zext_object_pool_get_kind(size_t kind, zext_object_pool_kind_t *out);
 
 The numbers are the library's own numbers of its kinds, which each keeps in every build; a gap is a
 kind that no longer takes a slot (a publisher, a subscriber, a queryable, a liveliness token or
-subscriber, a payload, a matching listener: each is its row in its session's table, which its limit
-bounds). The three pools of payload blocks follow the kinds.
+subscriber, a payload, a querier, a matching listener, a declaration watch: each is its row in its
+session's table, a publisher's and a querier's their write filter's, which its limit bounds). The three pools of payload blocks follow the kinds.
 
 **Answers.** `Z_OK`; `Z_ERR_NULL` for a NULL `out`; `Z_EINVAL` for a `struct_size` short of the
 struct (nothing written), a number at or past `ZEXT_OBJECT_POOL_KINDS`, or a gap;

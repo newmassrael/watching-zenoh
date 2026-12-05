@@ -403,6 +403,12 @@ impl WsFraming {
         control.from < control.len
     }
 
+    /// Whether the stream has taken part of the control frame owed, and not the rest.
+    pub(crate) fn control_begun(&self) -> bool {
+        let control = self.control.borrow();
+        control.from > 0 && control.from < control.len
+    }
+
     pub(crate) fn write_control(
         &self,
         write: &mut dyn FnMut(&[u8]) -> Result<usize, SocketFault>,

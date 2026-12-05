@@ -248,9 +248,12 @@ Tests, each with the change that turns it red:
   span cut otherwise than one chunk with more, `write_fragment` answering the bytes it kept, the
   `span.more` arm of its check dropped (a message of one chunk sent as an unended chain), or
   `fragments_after` counting otherwise than the plan cuts.
-- `bundle_tests::chain_cut_without_a_stop_fragment::a_first_fragment_with_no_slot_gives_the_frames_number_back`
-  (new; `CuttingLink` counts its grants): the `unmint` of `emit_fragment_chain`'s first-fragment
-  end removed (the next frame on SN 1), the defect 6.2 named.
+- `bundle_tests::chain_cut_without_a_stop_fragment::a_first_fragment_is_written_in_the_slot_its_frame_was_lent`
+  (`CuttingLink` counts its grants): `RoomLent::keep` taken out of the frame's past-the-budget
+  answer (the first fragment's own ask refused, nothing of the chain left). It was
+  `a_first_fragment_with_no_slot_gives_the_frames_number_back`, whose first fragment found no slot
+  after its frame's; since the first fragment is written in the frame's slot no chain reaches that
+  end with a lent frame, and the first-fragment `unmint` (defect 6.2) is held by the cap test below.
 - `bundle_tests::chain_cut_without_a_stop_fragment::a_chain_past_the_reassembly_cap_leaves_nothing_and_gives_its_number_back`
   (new): the cap taken out of `admit_chain` (the chain leaves) or the `unmint` removed.
 - `bundle_tests::lent_window::a_put_past_its_key_bound_in_a_window_is_refused_as_its_writers` (new,

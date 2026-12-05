@@ -269,7 +269,7 @@ pub mod open_source;
 pub mod scout;
 #[cfg(feature = "scout-datagram")]
 pub mod scout_datagram;
-#[cfg(feature = "tls-mbedtls")]
+#[cfg(any(feature = "tls-mbedtls", feature = "tls-rustls"))]
 pub mod tls;
 /// The session shell's links over a transport the program supplies, which an ABI opens this
 /// engine with in place of its host's sockets (`CoopEngine::open_with_policy` over

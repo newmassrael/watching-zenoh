@@ -173,11 +173,12 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import rust_comments  # noqa: E402  -- after the path insert that finds it
 from artifact_root import artifact  # noqa: E402  -- where the oracle is installed
+import config_reader_source  # noqa: E402  (the one path of the configuration reader)
 import tempfile
 import time
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
-SOURCE = REPO_ROOT / "crates" / "wz-runtime-tokio" / "src" / "zenoh_config.rs"
+SOURCE = REPO_ROOT / config_reader_source.ZENOH_CONFIG_RS
 # R2080 — the same override the test harness reads (`zenohd_binary()`), so the
 # lane and this script cannot end up asking two different binaries.
 ZENOHD = pathlib.Path(os.environ.get("WZ_ZENOHD_BIN") or artifact("target/zenohd/zenohd"))

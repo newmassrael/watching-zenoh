@@ -1163,14 +1163,28 @@ class LineRow:
     line: int
 
 
-def _full_path(name: str, directory: str | None, base: str | None) -> str:
+def _full_path(name: str, directory: str | None, base: str | None,
+               names: build_normalization.ShipNames | None = None) -> str:
     """A table's file name made absolute where its directory and the unit's directory allow, with
-    `..` resolved: an `include!` of `crates/x/../../out/y.rs` is `out/y.rs`."""
+    `..` resolved: an `include!` of `crates/x/../../out/y.rs` is `out/y.rs`. In a library built
+    by the ship rule (`names`, its inverse) a path the rule wrote whole (a file's name, a path under
+    a token) is joined to no directory, and the path is read back as the gate's rule writes it
+    before `..` is resolved, since a `..` after a token belongs to the token's directory; a name or
+    a token the rule did not give refuses the reading."""
+    def whole(path: str) -> bool:
+        return posixpath.isabs(path) or (names is not None and names.rooted(path))
+
     path = name
-    if not posixpath.isabs(path) and directory:
+    if not whole(path) and directory:
         path = posixpath.join(directory, path)
-    if not posixpath.isabs(path) and base:
+    if not whole(path) and base:
         path = posixpath.join(base, path)
+    if names is not None:
+        try:
+            path = names.source(path)
+        except build_normalization.NormalizationError as e:
+            raise DwarfError(f"a line table names {path!r}, which the library's ship rule does not "
+                             f"read back: {e}") from e
     return posixpath.normpath(path)
 
 
@@ -1184,11 +1198,14 @@ def _no_file(index: int) -> str | None:
 
 
 def line_table(data: bytes, at: int, little: bool, base: str | None,
-               sections: Mapping[str, bytes]) -> tuple[list[LineSequence], int, FileNames]:
+               sections: Mapping[str, bytes],
+               names: build_normalization.ShipNames | None = None
+               ) -> tuple[list[LineSequence], int, FileNames]:
     """The sequences of the line table at `at` of `.debug_line`, each its rows and the address it
     ends at, the offset of the next table, and the table's file names: a file index (a row's, or
     an inlined call's DW_AT_call_file) -> its path, None for an index the table has no file for.
-    `base` is the unit's compilation directory."""
+    `base` is the unit's compilation directory; `names` the inverse of the ship rule the library
+    was built by (`_full_path`), None for a build by the gate's rule."""
     cur = _Cursor(data, little, at)
     end, offsets = cur.unit()
     if end == cur.pos:
@@ -1239,7 +1256,7 @@ def line_table(data: bytes, at: int, little: bool, base: str | None,
     def source(index: int) -> str | None:
         if index not in paths:
             at_ = index - first_file
-            paths[index] = (_full_path(files[at_][0], files[at_][1], base)
+            paths[index] = (_full_path(files[at_][0], files[at_][1], base, names)
                             if 0 <= at_ < len(files) and files[at_][0] else None)
         return paths[index]
 
@@ -1308,24 +1325,26 @@ def _entries(cur: _Cursor, offsets: int, address: int,
              for content, form in formats} for _ in range(cur.uleb())]
 
 
-def line_tables(sections: Mapping[str, bytes],
-                little: bool) -> dict[int, tuple[list[LineSequence], FileNames]]:
+def line_tables(sections: Mapping[str, bytes], little: bool,
+                names: build_normalization.ShipNames | None = None
+                ) -> dict[int, tuple[list[LineSequence], FileNames]]:
     """Each line table of `.debug_line` by its offset (a unit's DW_AT_stmt_list): its sequences and
-    its file names (`line_table`)."""
+    its file names (`line_table`, under `names`)."""
     data = sections.get(".debug_line", b"")
     directories = unit_directories(sections, little)
     out: dict[int, tuple[list[LineSequence], FileNames]] = {}
     at = 0
     while at < len(data):
-        found, end, names = line_table(data, at, little, directories.get(at), sections)
-        out[at] = (found, names)
+        found, end, files = line_table(data, at, little, directories.get(at), sections, names)
+        out[at] = (found, files)
         at = end
     return out
 
 
-def line_sequences(sections: Mapping[str, bytes], little: bool) -> list[LineSequence]:
-    """Every sequence of every line table of `.debug_line`."""
-    return [sequence for found, _ in line_tables(sections, little).values() for sequence in found]
+def line_sequences(sections: Mapping[str, bytes], little: bool,
+                   names: build_normalization.ShipNames | None = None) -> list[LineSequence]:
+    """Every sequence of every line table of `.debug_line` (`line_tables`, under `names`)."""
+    return [sequence for found, _ in line_tables(sections, little, names).values() for sequence in found]
 
 
 @dataclass(frozen=True)
@@ -1837,14 +1856,15 @@ def placed_frames(frames: list[Frame], rows: list[LiveRow]) -> list[Frame]:
     return out
 
 
-def dwarf_reading(dwarf: Mapping[str, bytes], little: bool,
-                  code: list[tuple[int, int]]) -> tuple[list[Span], list[Frame]]:
+def dwarf_reading(dwarf: Mapping[str, bytes], little: bool, code: list[tuple[int, int]],
+                  names: build_normalization.ShipNames | None = None) -> tuple[list[Span], list[Frame]]:
     """The line spans of a library's code (`live_spans`) read with the frames of its functions
     (`to_frames`): inlined language runtime code goes to its caller's file and code of no source
     line to its frame's, on either side by the same rule; and the frames themselves, each placed
     in its source (`placed_frames`), which the inline copies gate reads (`frames_bytes`), so a
-    library's `.debug_info` and line tables are read once."""
-    tables = line_tables(dwarf, little)
+    library's `.debug_info` and line tables are read once. A library built by the ship rule is
+    read through its inverse (`names`), so its paths are the ones a build by the gate's rule holds."""
+    tables = line_tables(dwarf, little, names)
     rows = live_rows([sequence for found, _ in tables.values() for sequence in found], code)
     spans = [Span(start, stop, row.source) for start, stop, row in rows]
     files = {at: names for at, (_, names) in tables.items()}
@@ -1852,10 +1872,10 @@ def dwarf_reading(dwarf: Mapping[str, bytes], little: bool,
     return to_frames(spans, frames), frames
 
 
-def dwarf_spans(dwarf: Mapping[str, bytes], little: bool,
-                code: list[tuple[int, int]]) -> list[Span]:
+def dwarf_spans(dwarf: Mapping[str, bytes], little: bool, code: list[tuple[int, int]],
+                names: build_normalization.ShipNames | None = None) -> list[Span]:
     """The line spans of `dwarf_reading`."""
-    return dwarf_reading(dwarf, little, code)[0]
+    return dwarf_reading(dwarf, little, code, names)[0]
 
 
 def _section_data(data: bytes, section: elf_facts.Section) -> bytes:
@@ -1893,10 +1913,11 @@ def library_dwarf(lib: pathlib.Path) -> tuple[dict[str, bytes], bool, list[tuple
     return dwarf, data[5] == 1, code_ranges(sections)
 
 
-def read_library(lib: pathlib.Path) -> tuple[list[Span], list[Frame]]:
-    """The line spans and the frames of a library's code (`dwarf_reading`), or a DwarfError
-    saying why none."""
-    return dwarf_reading(*library_dwarf(lib))
+def read_library(lib: pathlib.Path, names: build_normalization.ShipNames | None = None
+                 ) -> tuple[list[Span], list[Frame]]:
+    """The line spans and the frames of a library's code (`dwarf_reading`, under `names` for a
+    library built by the ship rule), or a DwarfError saying why none."""
+    return dwarf_reading(*library_dwarf(lib), names)
 
 
 def library_digest(lib: pathlib.Path) -> str:
@@ -3903,7 +3924,8 @@ def read_case(case: cost.Case, env: Mapping[str, str],
     link, cflags = cost.reference_build(got.link_args)
     ref = cost.pico_reference_build(asked, env, prefixes, link, cflags)
     work, _, _ = cost.pico_reference_tree(asked, env, link, cflags)
-    wz_lib = cost.case_build(case, env, prefixes=prefixes, target_dir=target_dir).lib
+    wz_plan = cost.case_build(case, env, prefixes=prefixes, target_dir=target_dir)
+    wz_lib = wz_plan.lib
     reference = f"{case.id} (its zenoh-pico reference)"
     findings = (cost.purity_findings(case.id, got.leaked) + cost.link_findings(case.id, got)
                 + cost.purity_findings(reference, ref.leaked) + cost.link_findings(reference, ref))
@@ -3913,9 +3935,12 @@ def read_case(case: cost.Case, env: Mapping[str, str],
                         f"zenoh-pico symbol has a source")
     spans: dict[str, list[Span]] = {}
     frames: dict[str, list[Frame]] = {}
-    for side, subject, lib in (("wz", case.id, wz_lib), ("pico", reference, work / PICO_LIBRARY)):
+    # The case's library is built by the ship rule and read through its inverse; the reference
+    # is built by the gate's rule alone.
+    for side, subject, lib, names in (("wz", case.id, wz_lib, wz_plan.names),
+                                      ("pico", reference, work / PICO_LIBRARY, None)):
         try:
-            spans[side], frames[side] = read_library(lib)
+            spans[side], frames[side] = read_library(lib, names)
         except (DwarfError, elf_facts.ElfError) as e:
             findings.append(f"{subject}: the line tables of {lib} could not be read: {e}")
     held: AllocatorRead | None = None
@@ -6005,6 +6030,38 @@ def cmd_selftest() -> int:
            == [(0x10, 0x20, "a"), (0x20, 0x28, "b")])
     expect("a line table of an unknown version is refused",
            _raises(lambda: line_sequences({".debug_line": struct.pack("<IH", 2, 9)}, True)))
+    # A library built by the ship rule: its unit's directory is the workspace's token, a member's
+    # file is its name, and a build script's file is under the target directory's token.
+    lib_name = build_normalization.ship_name("a :src/lib.rs")
+    ship_head = (shape + b"_target/gen\x00\x00"
+                 + lib_name.encode() + b"\x00" + uleb(0) + b"\x00\x00"
+                 + b"out.rs\x00" + uleb(1) + b"\x00\x00" + b"\x00")
+    ship_program = at(0x1000) + b"\x01" + b"\x04\x02" + special(4, 1) + b"\x02\x04" + end_sequence
+    ship_body = struct.pack("<HI", 4, len(ship_head)) + ship_head + ship_program
+    ship_unit = struct.pack("<HIB", 4, 0, 8) + uleb(1) + struct.pack("<I", 0) + b"_workspace\x00"
+    ship_dwarf = {".debug_line": struct.pack("<I", len(ship_body)) + ship_body,
+                  ".debug_info": struct.pack("<I", len(ship_unit)) + ship_unit, ".debug_abbrev": abbrev}
+    ship_gate = build_normalization.resolve_prefixes({}, repo_root="/srv/tree", artifacts="/srv/tree",
+                                                     cargo_home="/opt/cargo")
+    ship_roots = [("/srv/tree", "_checkout"), ("/srv/tree/crates", "_workspace"),
+                  ("/srv/tree/crates/target", "_target")]
+    ship_names = build_normalization.ShipNames(
+        [*ship_roots, ("/srv/tree/crates/a/src/lib.rs", lib_name), ("a/src/lib.rs", lib_name)], ship_gate)
+    expect("a library built by the ship rule reads, through its inverse, as a build by the gate's "
+           "rule: a file's name as its file, a token's path under its directory",
+           [(r.address, r.source, r.line) for r in line_sequences(ship_dwarf, True, ship_names)[0][0]]
+           == [(0x1000, "/wz/crates/a/src/lib.rs", 1), (0x1004, "/wz/crates/target/gen/out.rs", 2)]
+           and [r.source for r in line_sequences(ship_dwarf, True)[0][0]]
+           == [f"_workspace/{lib_name}", "_workspace/_target/gen/out.rs"])
+    try:
+        line_sequences(ship_dwarf, True, build_normalization.ShipNames(ship_roots, ship_gate))
+        expect("a file name the library's ship rule did not give refuses the reading", False)
+    except DwarfError as e:
+        expect("a file name the library's ship rule did not give refuses the reading, by name",
+               lib_name in str(e))
+    expect("the frames and spans of a library built by the ship rule are read through its inverse",
+           {s.source for s in dwarf_spans(ship_dwarf, True, [(0x1000, 0x1100)], ship_names)}
+           == {"/wz/crates/a/src/lib.rs", "/wz/crates/target/gen/out.rs"})
     plain_text = b"line tables"
     packed = (struct.pack("<IIQQ", ELFCOMPRESS_ZLIB, 0, len(plain_text), 1)
               + zlib.compress(plain_text))

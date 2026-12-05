@@ -1133,9 +1133,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "session-unicast")]
-    impl crate::face_read::RecordHand for Count {}
-
     /// One step at `now_ms` of the session `step` keeps over `dispatcher` and `wire`, made of its
     /// parts as a read that walks its reads as a face's makes it: begun, its reads walked into
     /// `hand` by the face's walk, then settled, departures told `hand`.

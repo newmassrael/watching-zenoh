@@ -300,7 +300,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "runtime-coop-core",
                 "runtime-coop-fixed",
                 "runtime-tokio",
-                "session-lwip-fixed",
+                "session-lwip-shell",
                 # `transport-unicast` gates `ext::redeclare`, the door that tells a session's
                 # peers its declarations again; it is a forward of the tokio runtime's unicast
                 # transport, whose own row is where its surface is probed.
@@ -435,14 +435,15 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
     "wz-capi-coop": (
         "the cooperative engine behind a wz C ABI: a workspace-internal rlib the C ABI crate "
         "selects as its engine, with no path a C program names; its features that gate a "
-        "public items, `scout`, `scout-datagram`, `listen` and `tls-mbedtls`, are the blocking "
+        "public items, `scout`, `scout-datagram`, `listen`, `tls-mbedtls` and `tls-rustls`, are the "
+        "blocking "
         "scouting window, the window over one datagram socket of the stack the engine runs on "
         "(`scout_datagram::scout_window`, which the pico ABI's `scout-mcu` asks through, and "
         "`run_scout` and `scout_first` over it), the listening role's `CoopEngine::listening` and the host's `tls/` link "
-        "(`tls::HostTls`), and all four are run by this crate's own tests: the second by "
-        "`scout_datagram`'s unit tests, the others over loopback sockets "
-        "(`tests/tls_provider.rs` for the last, and again through the pico ABI's "
-        "`tls_coop_roundtrip`); `shared-key-ids` gates `OpenKeyIds::shared` and "
+        "(`tls::HostTls`) over Mbed TLS (`tls::MbedTls`) or rustls (`tls::RustlsTls`), and all "
+        "five are run: the second by `scout_datagram`'s unit tests, the others over loopback "
+        "sockets (`tests/tls_provider.rs` for Mbed TLS, and both channels through the pico "
+        "ABI's `tls_coop_roundtrip`, under its `tls-mbedtls` and `transport-link-tls`); `shared-key-ids` gates `OpenKeyIds::shared` and "
         "`OpenKeyIds::new`, the dictionary and the endpoints' key-wire forms an open hands the "
         "session, which `tests/shared_key_ids.rs` runs over loopback; `app-transport` gates the "
         "`app_link` re-export of the runtime's links over a transport the program supplies, "
@@ -508,6 +509,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "shared-key-ids",
                 "time-base",
                 "tls-mbedtls",
+                "tls-rustls",
                 "transport-stats",
                 "udp-listen",
             }
@@ -1160,6 +1162,13 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "this sentence",
         frozenset({"std"}),
     ),
+    "wz-router-core": (
+        "the router's tables, lifted out of the tokio engine: its one non-default feature gates "
+        "every table module at the crate root, which a consumer meets at the paths they had in "
+        "`wz-runtime-tokio`, re-exported there behind that crate's own `routing-peer`. Held to "
+        "`AXIS_REACHABLE` below rather than to this sentence",
+        frozenset({"routing-peer"}),
+    ),
     # `wz-runtime-tokio` used to sit here, carrying all 62 of its
     # public-gating features. R2194 put it ON the axis, so its features are
     # decided in `feature_gate_diagnostic`'s own tables now -- 44 probed from
@@ -1215,13 +1224,13 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
     # WORKSPACE edges into the crate, which is the facade's alone; the firmware
     # images that name these two are deploy crates outside this workspace, and the
     # predicate does not speak for them.
-    # Round 3286 -- `session-unicast-accept` and `reassembly` join. The first gates
-    # the listener and the session host of the `session-slot` profile
-    # (`pub mod listener`, `pub mod session_host`), the second the pump that carries
-    # its reassembly table in its cell: both are choices an MCU final binary makes
-    # next to the two selectors above, and the facade forwards neither, for the
-    # same reason; the sentence above about what the predicate does and does not
-    # speak for holds for them as it does for those.
+    # Round 3286 -- `session-unicast-accept` joins. It gates the listener and the
+    # session host of the `session-slot` profile (`pub mod listener`,
+    # `pub mod session_host`): a choice an MCU final binary makes next to the two
+    # selectors above, which the facade does not forward, for the same reason; the
+    # sentence above about what the predicate does and does not speak for holds for
+    # it as it does for those. `reassembly` gates no public item of the crate since
+    # its sessions run on the engine's links alone.
     "wz-session-lwip": (
         "the lwip session glue; its consumers are MCU firmware images and "
         "deploy probes built with a fixed feature set",
@@ -1236,7 +1245,6 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "codec-response",
                 "codec-response-final",
                 "liveliness-token",
-                "reassembly",
                 "session-slot",
                 "session-unicast-accept",
                 "static-link-storage",
@@ -1696,7 +1704,6 @@ FACADE_ONLY: dict[str, frozenset[str]] = {
             "codec-response",
             "codec-response-final",
             "liveliness-token",
-            "reassembly",
             "session-slot",
             "session-unicast-accept",
             "static-link-storage",
@@ -1892,6 +1899,9 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
     # `std` gates one site, `LinkCause::of_io_error`, a method inside `impl LinkCause`: nested,
     # which the second clause reads off the site, as `wz-runtime-core`'s `alloc` method is.
     "wz-link-cause": frozenset({"std"}),
+    # `routing-peer` gates crate-root `pub mod`s under a simple cfg, the shape the derivation
+    # probes, so the row is excused only while the axis could take it for free.
+    "wz-router-core": frozenset({"routing-peer"}),
     "wz-runtime-zephyr": frozenset({"session-slot"}),
     # The host profile: `session-slot` gates one crate-root `pub mod slot`, and `host-multicast`
     # three crate-root modules, the simple shape the axis names, so the row is excused only while
@@ -1929,7 +1939,7 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
             "runtime-coop-core",
             "runtime-coop-fixed",
             "runtime-tokio",
-            "session-lwip-fixed",
+            "session-lwip-shell",
             # `transport-unicast` joins with its OFF_AXIS row: its one site, `ext::redeclare`,
             # is inside `pub mod ext` behind `all(runtime-tokio, transport-unicast)`, nested and
             # compound, which the second clause reads off the site.
@@ -2268,15 +2278,20 @@ def owner(path: str, dirs: dict[str, str]) -> str | None:
     return best[1] if best else None
 
 
-def classify(following: str) -> str:
-    """Which class the item an attribute is attached to belongs to."""
+def classify(following: str, in_list: bool = False) -> str:
+    """Which class the item an attribute is attached to belongs to.
+
+    `in_list` says the attribute stands in a list of values (`in_element_list`): what it gates
+    there, past an item keyword, is an element of an array or an argument of a call, which no
+    item can be, a macro call by its path (`$crate::m!(`) as well as by its name.
+    """
     if PUBLIC_ITEM.match(following):
         return "public-item"
     if RESTRICTED_ITEM.match(following):
         return "restricted-item"
     if PRIVATE_ITEM.match(following) or EMPTY_FOREIGN_BLOCK.match(following):
         return "private-item"
-    if ASSERTION.match(following):
+    if ASSERTION.match(following) or in_list:
         return "not-an-item"
     if MACRO_CALL.match(following):
         if macro_call_is_expression(following):
@@ -2445,6 +2460,34 @@ def is_cfg_attr(text: str) -> bool:
     return text.lstrip().startswith("#[cfg_attr")
 
 
+def in_element_list(lines: list[str], start: int) -> bool:
+    """True when the attribute at `start` stands in a list of values, not among items.
+
+    A gated element of an array, `[a, #[cfg(..)] m!(..), ]`, or argument of a call follows a
+    line that opens the list (`[`, `(`) or ends the element before it (`,`); an item follows
+    the end of another item, a block's `{` or the file's start. Read from the last code line
+    above the attribute's stack, every attribute of the stack skipped whole: a macro call that
+    wraps onto lines of its own (`preset!(` with its arguments below) is no expression on its
+    line alone, so this is what says a defaults table's gated row is no item.
+    """
+    j = start - 1
+    while j >= 0:
+        s = lines[j].strip()
+        if s == "" or s.startswith("//") or s.startswith("#["):
+            j -= 1
+            continue
+        if s.endswith("]"):
+            # The last line of an attribute that spans lines: skip to the line that opens it.
+            k = j - 1
+            while k >= 0 and not lines[k].strip().startswith("#[") and j - k < 16:
+                k -= 1
+            if k >= 0 and lines[k].strip().startswith("#[") and attribute_span(lines, k)[1] == j:
+                j = k - 1
+                continue
+        return s.endswith(("[", "(", ","))
+    return False
+
+
 def attached(lines: list[str], start: int) -> str | None:
     """The source line the attribute at `start` is attached to.
 
@@ -2531,7 +2574,7 @@ def scan(
                 counts["UNCLASSIFIED"] += 1
                 unclassified.append((rel, i + 1, "<no line after the attribute>"))
                 continue
-            kind = classify(following)
+            kind = classify(following, in_element_list(lines, i))
             counts[kind] += 1
             if kind == "UNCLASSIFIED":
                 unclassified.append((rel, i + 1, following.strip()[:60]))
@@ -4801,6 +4844,35 @@ def attribute_selftest() -> int:
             print(
                 f"feature-public-surface: SELFTEST FAIL -- classify, {label}: expected "
                 f"{want!r} and got {classify(line)!r}"
+            )
+            return 1
+    listed = [
+        ("a gated row of a defaults array",
+         ["static D: [u8; 1] = [", '    #[cfg(feature = "a")]', "    preset!(", "        a", "    ),"],
+         1, True),
+        ("a row after a row", ["    m!(a),", '    #[cfg(feature = "a")]', "    $crate::m!("], 1, True),
+        ("a row behind an attribute that spans lines",
+         ["    m!(a),", "    #[cfg(any(", '        feature = "a",', '        feature = "b"', "    ))]",
+          '    #[cfg(feature = "c")]', "    m!("],
+         5, True),
+        ("an item after an item", ["fn f() {}", '#[cfg(feature = "a")]', "helper! {"], 1, False),
+        ("an item at a block's start", ["mod m {", '    #[cfg(feature = "a")]', "    helper!("], 1,
+         False),
+        ("an item at the file's start", ['#[cfg(feature = "a")]', "helper!("], 0, False),
+    ]
+    for label, lines, at, want in listed:
+        if in_element_list(lines, at) != want:
+            print(
+                f"feature-public-surface: SELFTEST FAIL -- in_element_list, {label}: expected "
+                f"{want!r}"
+            )
+            return 1
+    for line, want in (("$crate::m!(", "not-an-item"), ("preset!(", "not-an-item"),
+                       ("pub fn f() {}", "public-item")):
+        if classify(line, True) != want:
+            print(
+                f"feature-public-surface: SELFTEST FAIL -- classify in a list of values, {line!r}: "
+                f"expected {want!r} and got {classify(line, True)!r}"
             )
             return 1
     if not is_cfg_attr("#[cfg_attr(feature = \"a\", derive(Debug))]") or is_cfg_attr(

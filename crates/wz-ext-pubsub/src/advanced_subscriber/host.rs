@@ -639,10 +639,10 @@ struct Rows<E: SubscriberHost> {
     periodic: Option<TickerId>,
     #[cfg(feature = "advanced-retention")]
     retention: Option<TickerId>,
-    /// The place of the subscriber's part, which owns its gets in flight, as the engine finds them
-    /// by it, and which the teardown names to end them: an address, read as no more than a name.
-    /// None once the subscriber goes to the background, which leaves them running to their Final.
-    gets: Option<usize>,
+    /// The name of the subscriber's part as the owner of its gets in flight, which the engine
+    /// finds them by and the teardown names to end them. None once the subscriber goes to the
+    /// background, which leaves them running to their Final.
+    gets: Option<wz_capi_port::GetsOwner>,
     late_publishers: Option<EntityRow>,
     heartbeat: Option<EntityRow>,
     detection_token: Option<EntityRow>,
@@ -719,7 +719,7 @@ impl<E: SubscriberHost> Rows<E> {
             // the column's own hand-outs, where such a call may wait behind this thread; a get's
             // end after this walks a column the engine no longer holds for a row, and reaches
             // nothing, and the engine's hold of the part goes with the get.
-            engine.cancel_gets_of(owner as *const c_void, true);
+            engine.cancel_gets_of(owner, true);
         }
         if let Some(row) = self.late_publishers.take() {
             found = first_not_ended(found, engine.undeclare_entity(row));
@@ -1105,7 +1105,7 @@ impl<E: SubscriberHost> EngineSubscriber<E> {
                 return Err(refused);
             }
         };
-        rows.gets = Some(shared.place() as usize);
+        rows.gets = Some(wz_capi_port::GetsOwner::of_place(shared.place()));
         let at = place.as_mut_ptr();
         // SAFETY: each field is written once through a pointer to it, inside the place, after the
         // last step that can refuse.
@@ -1510,12 +1510,19 @@ fn issue_get<E: SubscriberHost>(
     let Some(engine) = E::upgrade(&shared.engine) else {
         return;
     };
-    let owner = shared.place();
-    // SAFETY: the owner is the part, which the engine holds for the get, its column owning it,
+    let part = shared.place();
+    // SAFETY: the context is the part, which the engine holds for the get, its column owning it,
     // until the get's end has run; a call reads the part through a shared borrow, which it admits
     // from any thread, and takes no lock the engine holds as it calls.
-    let callback =
-        unsafe { ReplyCallback::of_owner(on_reply::<E>, owner, finish.tag(), end_get::<E>) };
+    let callback = unsafe {
+        ReplyCallback::of_owner(
+            on_reply::<E>,
+            part,
+            wz_capi_port::GetsOwner::of_place(part),
+            finish.tag(),
+            end_get::<E>,
+        )
+    };
     let _ = engine.get(
         wz_capi_port::GetAsk {
             keyexpr,

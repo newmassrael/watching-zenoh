@@ -1309,13 +1309,13 @@ pub mod plugin_plane;
 // declares its subscribers and publishers under, one declaration per aggregate.
 // Held in every build; a build without `keyexpr-includes` refuses a non-empty
 // list, having no inclusion test to apply it with.
-pub mod declaration_aggregation;
+pub use wz_open_plan::declaration_aggregation;
 
 // `plugins_loading/search_dirs`: the directories a plugin named without a
 // `__path__` is searched for in, and the file name it is searched for by. Plain
 // data and file-system reads, so the config reader holds it in every build and
 // the plugin plane searches with it where a build loads plugins.
-pub mod plugin_search_dirs;
+pub use wz_open_plan::plugin_search_dirs;
 
 // R311y786 — the connection-retry SCHEDULE (zenoh's `ConnectionRetryPeriod`):
 // one transcription of the grow-then-clamp arithmetic, shared by the client
@@ -1337,14 +1337,18 @@ pub mod startup_phase;
 // starting one. `WzConfig` is how wz is configured; this is how wz configures
 // the zenoh next to it.
 #[cfg(feature = "zenoh-config")]
-pub mod zenoh_config;
+pub use wz_open_plan::zenoh_config;
+// The reader's tests that need this runtime (the scheme census, the mapping from `WzConfig`, the
+// pubkey loader).
+#[cfg(all(test, feature = "zenoh-config"))]
+mod zenoh_config_runtime_tests;
 
 // The verdicts of [`zenoh_config`] as FIELDS (a variant name, a
 // message, an endpoint, and the node and config key each defect points at)
 // for a reader that attaches a reason to the field it is about and so cannot
 // take it as a sentence.
 #[cfg(feature = "zenoh-config")]
-pub mod zenoh_config_finding;
+pub use wz_open_plan::zenoh_config_finding;
 
 /// R311y579 (G9) — the raweth (L2) link's TRANSPORT: an `AF_PACKET` socket and
 /// the `RawEthIo` seam that lets the framing above it be driven without
@@ -2524,9 +2528,9 @@ mod link_collision;
 pub mod link_registry;
 
 // What an accepting node gives an inbound link before its handshake is complete (upstream's
-// `accept_timeout` and `accept_pending`): plain configuration data that the C interfaces carry
-// for every role, so it is not behind `routing-accept` with the loop that reads it.
-pub mod accept_bounds;
+// `accept_timeout` and `accept_pending`): plain configuration data the open plan reads
+// (`wz-open-plan`), so it is not behind `routing-accept` with the loop that reads it.
+pub use wz_open_plan::accept_bounds;
 // Decision D5 of `docs/session-lifecycle-intent.md` — the peers a face loop is
 // told to hold, a node by its zid or a configured endpoint by its locator,
 // each driven by its connection machine: a planner that performs the
@@ -2671,25 +2675,29 @@ pub mod interceptor;
 // / query route by feeding the interested-peer set to `directions_toward`.
 // Gated on `routing-peer`.
 #[cfg(feature = "routing-peer")]
-pub mod linkstate_interest;
+// Lifted into `wz-router-core` (docs/design/tokio-engine-exit.md, step T1 (b)).
+pub use wz_router_core::linkstate_interest;
 
 // The client faces' declarations on one plane (subscribers, queryables, liveliness tokens), indexed
 // by key and changed only through methods that record the key they moved, so
 // [`route_cache::RouteCache::bring_to_retiring`] can leave out a route and not the whole cache.
 // Gated on `routing-router-hat`, with the forwarder that holds it.
 #[cfg(feature = "routing-router-hat")]
-pub(crate) mod client_store;
+// Lifted into `wz-router-core` (docs/design/tokio-engine-exit.md, step T1 (b)).
+pub(crate) use wz_router_core::client_store;
 // A persistent index of members by keyexpr (a trie of chunks), so that a declaration finds the
 // interests it meets without trying every face's (`docs/router-table-snapshots.md`, section 7).
 // Gated on `routing-peer`, with the stores that hold it.
 #[cfg(feature = "routing-peer")]
-pub(crate) mod keyexpr_index;
+// Lifted into `wz-router-core` (docs/design/tokio-engine-exit.md, step T1 (b)).
+pub(crate) use wz_router_core::keyexpr_index;
 // A persistent hash map (a hash array mapped trie with path copying), so that a copy of the
 // router's tables shares its stores and a write copies only the path it changes
 // (`docs/router-table-snapshots.md`, phase 6). Gated on `routing-peer`, with the stores that hold
 // it.
 #[cfg(feature = "routing-peer")]
-pub(crate) mod persistent_map;
+// Lifted into `wz-router-core` (docs/design/tokio-engine-exit.md, step T1 (b)).
+pub(crate) use wz_router_core::persistent_map;
 // R2908 — `route_cache::RouteCache`: the per-(source, keyexpr) route both
 // mesh forwarders compute once and reuse until a table it was read from
 // changes, upstream's `Routes<T>` on the routing `Resource`. Gated on
@@ -2702,7 +2710,8 @@ pub mod route_cache;
 // each an atomic with `Relaxed` ordering (`docs/router-task-per-face.md`, phase 1). Gated on
 // `routing-peer` with the tables whose work it counts.
 #[cfg(feature = "routing-peer")]
-mod counter;
+// Lifted into `wz-router-core` (docs/design/tokio-engine-exit.md, step T1 (b)).
+use wz_router_core::counter;
 
 // FUTURE-mode subscriber-interest store (R311y146) —
 // `future_interest::FutureInterestStore`: which CLIENT faces declared a FUTURE
@@ -2713,7 +2722,8 @@ mod counter;
 // zenoh's per-`FaceState` `remote_interests` + `face_hat.local_subs`, bundled per
 // face; both forwarders own one. Gated on `routing-peer`.
 #[cfg(feature = "routing-peer")]
-pub mod future_interest;
+// Lifted into `wz-router-core` (docs/design/tokio-engine-exit.md, step T1 (b)).
+pub use wz_router_core::future_interest;
 
 // P4 linkstate-peer routing (query-routing atom 3) — the pending-query return
 // table `linkstate_pending::PendingQueries`: the per-outbound-face `out qid
@@ -2723,7 +2733,8 @@ pub mod future_interest;
 // analogue of zenoh's per-`FaceState` `pending_queries`. Gated on
 // `routing-peer`.
 #[cfg(feature = "routing-peer")]
-pub mod linkstate_pending;
+// Lifted into `wz-router-core` (docs/design/tokio-engine-exit.md, step T1 (b)).
+pub use wz_router_core::linkstate_pending;
 
 // R311y512 — §5.21 `routing-interest-pending-gc`: the PENDING-CURRENT-INTEREST
 // table `interest_broker::PendingCurrentInterests` a p2p_peer-shaped broker
@@ -2737,7 +2748,8 @@ pub mod linkstate_pending;
 // `zenoh/src/net/routing/hat/peer/interests.rs` @ `fn route_interest`. Gated on
 // `routing-interest-pending-gc`, which pulls the forwarder that owns the table.
 #[cfg(feature = "routing-interest-pending-gc")]
-pub mod interest_broker;
+// Lifted into `wz-router-core` (docs/design/tokio-engine-exit.md, step T1 (b)).
+pub use wz_router_core::interest_broker;
 
 // A4b (session-reconnect) — the re-dial + re-handshake supervisor over
 // `session_open`: `open_session_with_reconnect` opens the actions bundle

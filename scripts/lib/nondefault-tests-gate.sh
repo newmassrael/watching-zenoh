@@ -164,11 +164,41 @@ LEGS=(
     #
     # `zenoh_config::` is the module the two instruments live in; the filter is
     # the module path so a test ADDED there is covered without touching this row.
-    "wz-runtime-tokio|hook|zenoh-config|zenoh_config::"
+    "wz-open-plan|hook|zenoh-config|zenoh_config::"
     # The document's `zext/key-ids`, read with the member's policies and written back by the export
     # (`zenoh_config::wz_member_tests`, its key-id tests built with `shared-key-ids`); the twin a
     # build without the capability runs is on the row above.
-    "wz-runtime-tokio|hook|zenoh-config,shared-key-ids|zenoh_config::wz_member_tests::"
+    "wz-open-plan|hook|zenoh-config,shared-key-ids|zenoh_config::wz_member_tests::"
+    # The reader's tests that need the tokio runtime (the link schemes a build binds, the typed
+    # configuration's mapping onto the document, the key loader) stay beside that runtime.
+    "wz-runtime-tokio|hook|zenoh-config|zenoh_config_runtime_tests::"
+    # The configuration reader's crate at every feature it has: the reader's tests that a capability
+    # gates (the access-control compile, the interceptor and QoS sections, the link keys, the
+    # session defaults, the gossip and scouting plans) are built by those features alone, and no
+    # other crate's leg runs a dependency's tests.
+    "wz-open-plan|lane|\
+        zenoh-config,\
+        access-acl,\
+        access-downsampling,\
+        access-extauth-pubkey,\
+        access-qos-overwrite,\
+        access-quota,\
+        adminspace-config-hotreload,\
+        adminspace-core,\
+        keyexpr-includes,\
+        plugin-dynamic-loading,\
+        routing-router-hat,\
+        runtime-zero-copy,\
+        session-defaults,\
+        shared-key-ids,\
+        transport-link-tcp,\
+        transport-link-quic,\
+        transport-link-tls,\
+        transport-link-unixpipe,\
+        transport-multilink,\
+        transport-qos,\
+        transport-stats,\
+        transport-unicast|"
     # ── the empty endpoint and locator ──
     #
     # Two tests of `zenoh-protocol` (`core::endpoint::empty_endpoint_address` and
@@ -376,7 +406,7 @@ session::tests::a_declaration_event_names_the_peer_that_was_connected_when_it_ar
     # tokio` prints them), spelled out because a leg's field is cargo features. The cooperative
     # engine's serial and unixpipe links are the legs after this one; its admin space is the
     # `resource-snapshot,peer,query,admin-space` leg's.
-    "wz-capi-pico|hook|-default,engine-tokio,serial-drive-own-thread,rx-busy-poll,link-udp,peer,\
+    "wz-capi-pico|hook|-default,engine-tokio,link-udp,peer,\
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,config-policy,conformance-digest,device-requires,config-limits,\
 admin-space,transport-link-quic,transport-link-serial,transport-link-tls,transport-link-unixpipe,\
@@ -387,7 +417,7 @@ transport-link-ws|"
     # ships. These legs run it whole with the door, on each engine, the tokio one over the list of
     # the row above; a leg that names a file of it names the door too.
     "wz-capi-pico|hook|object-pool|--test-target=it"
-    "wz-capi-pico|hook|-default,engine-tokio,serial-drive-own-thread,rx-busy-poll,link-udp,peer,\
+    "wz-capi-pico|hook|-default,engine-tokio,link-udp,peer,\
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,config-policy,conformance-digest,device-requires,config-limits,\
 admin-space,transport-link-quic,transport-link-serial,transport-link-tls,transport-link-unixpipe,\
@@ -409,33 +439,33 @@ transport-link-ws,object-pool|--test-target=it"
     # door over the default features builds none of them: each is named here over the tokio
     # engine's list of those legs, with the door its file or module requires. Each is a build of
     # its own, so they are the lane's and not the hook's.
-    "wz-capi-pico|lane|-default,engine-tokio,serial-drive-own-thread,rx-busy-poll,link-udp,peer,\
+    "wz-capi-pico|lane|-default,engine-tokio,link-udp,peer,\
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,clock-source|--test=clock_source_stamps"
-    "wz-capi-pico|lane|-default,engine-tokio,serial-drive-own-thread,rx-busy-poll,link-udp,peer,\
+    "wz-capi-pico|lane|-default,engine-tokio,link-udp,peer,\
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,remote-declaration-watch,object-pool|files::decl_watch_doors::"
-    "wz-capi-pico|lane|-default,engine-tokio,serial-drive-own-thread,rx-busy-poll,link-udp,peer,\
+    "wz-capi-pico|lane|-default,engine-tokio,link-udp,peer,\
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,time-base,object-pool|files::get_roundtrip::c_get_on_a_time_base"
-    "wz-capi-pico|lane|-default,engine-tokio,serial-drive-own-thread,rx-busy-poll,link-udp,peer,\
+    "wz-capi-pico|lane|-default,engine-tokio,link-udp,peer,\
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,shared-key-ids,object-pool|files::key_ids::"
-    "wz-capi-pico|lane|-default,engine-tokio,serial-drive-own-thread,rx-busy-poll,link-udp,peer,\
+    "wz-capi-pico|lane|-default,engine-tokio,link-udp,peer,\
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,replay-cache,config-policy,outbound-key-canon,object-pool|\
 files::replay_cache_doors::"
     # A session's outbound key policy at its door and at its faces on the tokio engine
     # (`files::outbound_key_policy_faces::`): the whole-crate legs above name neither the gate nor,
     # beside it, the policy's selection, so the file is named here with both. NOT YET MEASURED.
-    "wz-capi-pico|lane|-default,engine-tokio,serial-drive-own-thread,rx-busy-poll,link-udp,peer,\
+    "wz-capi-pico|lane|-default,engine-tokio,link-udp,peer,\
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,config-policy,outbound-key-canon,object-pool|\
 files::outbound_key_policy_faces::"
-    "wz-capi-pico|lane|-default,engine-tokio,serial-drive-own-thread,rx-busy-poll,link-udp,peer,\
+    "wz-capi-pico|lane|-default,engine-tokio,link-udp,peer,\
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,placed-channels,object-pool|placed_channel"
-    "wz-capi-pico|lane|-default,engine-tokio,serial-drive-own-thread,rx-busy-poll,link-udp,peer,\
+    "wz-capi-pico|lane|-default,engine-tokio,link-udp,peer,\
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,config-document,shared-key-ids|\
 key_ids::tests::one_document_gives_the_key_ids_the_zenoh_reader_gives"
@@ -448,13 +478,13 @@ key_ids::tests::one_document_gives_the_key_ids_the_zenoh_reader_gives"
     # engine's `transport-link-tls`: without one the material resolves to none and the test has
     # no order to hold). 2, 5 and 9 passed in 26 s, 8 s and 77 s through bx on a 32-core
     # host, the builds included (2026-12-03).
-    "wz-capi-pico|lane|-default,engine-tokio,serial-drive-own-thread,rx-busy-poll,link-udp,peer,\
+    "wz-capi-pico|lane|-default,engine-tokio,link-udp,peer,\
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,get-to-peer,object-pool|files::get_to_peer_door::"
-    "wz-capi-pico|lane|-default,engine-tokio,serial-drive-own-thread,rx-busy-poll,link-udp,peer,\
+    "wz-capi-pico|lane|-default,engine-tokio,link-udp,peer,\
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,callbacks-refused|ffi::tests::"
-    "wz-capi-pico|lane|-default,engine-tokio,serial-drive-own-thread,rx-busy-poll,link-udp,peer,\
+    "wz-capi-pico|lane|-default,engine-tokio,link-udp,peer,\
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,device-requires,app-transport,config-document,transport-link-tls|\
 device_requires::"
@@ -827,7 +857,7 @@ object-pool|files::ext_handles_across_threads::"
     # tokio engine's alone, so both of its builds are the lane's, over that engine's list: both
     # capabilities here, and the first alone with the tokio legs above (`files::decl_watch_doors::`).
     "wz-capi-pico|hook|remote-declaration-watch,declarations-synced-event|"
-    "wz-capi-pico|lane|-default,engine-tokio,serial-drive-own-thread,rx-busy-poll,link-udp,peer,\
+    "wz-capi-pico|lane|-default,engine-tokio,link-udp,peer,\
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,remote-declaration-watch,declarations-synced-event,object-pool|\
 files::decl_watch_doors::"
@@ -841,6 +871,9 @@ files::decl_watch_doors::"
     "wz-capi-pico|hook|session-memory,config-document,object-pool|session_memory_door::a_document"
     # The rows of the process's machines in the report, which follow what its runtime lends them.
     "wz-capi-pico|hook|session-memory,supervision,e2e-supervision,message-catalog|session_memory::tests::the_process_rows"
+    # The report a panic of the host's library writes, formatted whole (`panic-report-formatted`):
+    # the formatted form's tests beside the literal form's, which the default build runs.
+    "wz-capi-pico|hook|panic-report-formatted|panic_report_tests::"
     # What those doors do, once, in the port both C ABIs and both engines share
     # (`wz-capi-port`'s `observation`): the unit tests of the clock callback and of the refusals.
     "wz-capi-port|hook|clock-source,event-ring,supervision,resource-snapshot|"
@@ -892,6 +925,9 @@ files::decl_watch_doors::"
     # carries, and by its kind without one, the one test only that feature compiles. The whole
     # crate.
     "wz-link-cause|hook|std|"
+    # The router's tables (`wz-router-core`'s `routing-peer`): every table module and its unit
+    # tests, which a build without the feature compiles none of. The whole crate.
+    "wz-router-core|hook|routing-peer|"
     # The same four as the zenoh-c ABI's doors (`wz_capi_c_*`): the unit tests of each module, which
     # a build made as the reference is compiles none of.
     "wz-capi-c|hook|clock-source,event-ring,supervision,resource-snapshot,identity-make,lifecycle-doors,switch-doors,segment-sender,rx-callback-offload|"
@@ -1629,6 +1665,10 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # it, which the session core's defaults hold and this crate takes the core without, so the
     # crate's tests over an acceptor run its stateless form as they did before it was a switch,
     # and the draw an acceptor asks of the session's source before its handshake is compiled.
+    #
+    # `posted-reads` joins: a read a socket posts into its link's buffer that completes there
+    # later, which no stack of the workspace makes yet, is compiled only with it, and so are the
+    # test sockets that post (`stream_link::tests`, `udp_link::tests`). NOT YET MEASURED.
     "wz-runtime-coop|hook|\
         accept-cookie,\
         alloc,\
@@ -1643,6 +1683,7 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         keyexpr-wildcard-double,\
         keyexpr-wildcard-single,\
         listen,\
+        posted-reads,\
         reassembly,\
         reassembly-slots,\
         resource-snapshot,\
@@ -3791,23 +3832,27 @@ a stress run of seconds, run by Layer S with --ignored (3 passed guarded); this 
     # The pico ABI's memory legs (`tests/allocation_faults.rs`, needs `app-transport`): `#[ignore]`
     # because each sweep starts a process for every point of its call, and the traffic counts read
     # the process's allocations, so a leg of this table would run none of them. Layer S runs the
-    # eight with --ignored on each engine, 8 passed guarded each time.
+    # ten with --ignored on each engine, 10 passed guarded each time.
     "wz-capi-pico|z_open_meets_a_failed_allocation_at_every_point_of_its_call|\
-a memory leg of Layer S, run by it with --ignored on each engine (8 passed guarded); this table never passes --ignored"
+a memory leg of Layer S, run by it with --ignored on each engine (10 passed guarded); this table never passes --ignored"
     "wz-capi-pico|z_declare_subscriber_meets_a_failed_allocation_at_every_point_of_its_call|\
-a memory leg of Layer S, run by it with --ignored on each engine (8 passed guarded); this table never passes --ignored"
+a memory leg of Layer S, run by it with --ignored on each engine (10 passed guarded); this table never passes --ignored"
     "wz-capi-pico|z_declare_queryable_meets_a_failed_allocation_at_every_point_of_its_call|\
-a memory leg of Layer S, run by it with --ignored on each engine (8 passed guarded); this table never passes --ignored"
+a memory leg of Layer S, run by it with --ignored on each engine (10 passed guarded); this table never passes --ignored"
     "wz-capi-pico|z_declare_publisher_meets_a_failed_allocation_at_every_point_of_its_call|\
-a memory leg of Layer S, run by it with --ignored on each engine (8 passed guarded); this table never passes --ignored"
+a memory leg of Layer S, run by it with --ignored on each engine (10 passed guarded); this table never passes --ignored"
     "wz-capi-pico|z_put_meets_a_failed_allocation_at_every_point_of_its_call|\
-a memory leg of Layer S, run by it with --ignored on each engine (8 passed guarded); this table never passes --ignored"
+a memory leg of Layer S, run by it with --ignored on each engine (10 passed guarded); this table never passes --ignored"
     "wz-capi-pico|z_get_meets_a_failed_allocation_at_every_point_of_its_call|\
-a memory leg of Layer S, run by it with --ignored on each engine (8 passed guarded); this table never passes --ignored"
+a memory leg of Layer S, run by it with --ignored on each engine (10 passed guarded); this table never passes --ignored"
     "wz-capi-pico|puts_between_open_sessions_are_counted_for_their_allocations|\
-a memory leg of Layer S, run by it with --ignored on each engine (8 passed guarded); this table never passes --ignored"
+a memory leg of Layer S, run by it with --ignored on each engine (10 passed guarded); this table never passes --ignored"
     "wz-capi-pico|gets_between_open_sessions_are_counted_for_their_allocations|\
-a memory leg of Layer S, run by it with --ignored on each engine (8 passed guarded); this table never passes --ignored"
+a memory leg of Layer S, run by it with --ignored on each engine (10 passed guarded); this table never passes --ignored"
+    "wz-capi-pico|the_left_behind_reading_counts_the_blocks_a_window_made_and_kept|\
+a memory leg of Layer S, run by it with --ignored on each engine (10 passed guarded); this table never passes --ignored"
+    "wz-capi-pico|a_declaration_that_meets_a_failed_allocation_leaves_none_of_its_blocks|\
+a memory leg of Layer S, run by it with --ignored on each engine (10 passed guarded); this table never passes --ignored"
     # The allocations after open counted per operation family (`tests/no_heap_after_open.rs`):
     # `#[ignore]` because it counts the process's allocations, which Layer C1nh reads with
     # --ignored; the leg of the target runs the test beside it.

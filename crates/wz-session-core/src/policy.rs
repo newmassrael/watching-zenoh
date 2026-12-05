@@ -517,9 +517,11 @@ mod tests {
     /// A policy that turns on what a capability's code does admits `on` only in a build that
     /// carries that code (the session core's `carries-<capability>`), and there exactly where the
     /// domain the build states admits it (`STATED_DOMAIN`, generated beside the policy); `off`,
-    /// upstream's, is the whole domain of a build without it. Turned red by a domain that reads no
-    /// carrier (the default build, which states every value and carries none) or that leaves `on`
-    /// out of a build that carries it (the build with every `carries-*`).
+    /// upstream's, is the whole domain of a build without it. A policy the tokio engine runs one
+    /// way is that value alone in a build of that engine, whatever it carries. Turned red by a
+    /// domain that reads no carrier (the default build, which states every value and carries none),
+    /// that leaves `on` out of a build that carries it (the build with every `carries-*`), or that
+    /// reads no engine (the build with every feature).
     #[test]
     fn a_capabilitys_policy_admits_on_only_where_the_build_carries_it() {
         macro_rules! carried {
@@ -538,6 +540,18 @@ mod tests {
                     $feature
                 );
             }};
+            ($policy:ident, $feature:literal, fixed $runs:ident) => {{
+                if cfg!(feature = "fixed-by-engine-tokio") {
+                    assert_eq!(
+                        $policy::DOMAIN.only(),
+                        Some($policy::$runs),
+                        "{}: the engine's value alone, whatever the build carries",
+                        $feature
+                    );
+                } else {
+                    carried!($policy, $feature);
+                }
+            }};
         }
         carried!(MulticastDeclarations, "carries-multicast-declarations");
         carried!(LocalSubscriber, "carries-local-subscriber");
@@ -555,11 +569,15 @@ mod tests {
         carried!(ScoutingExtReadPast, "carries-scouting-ext-read-past");
         carried!(TxFragmentCredit, "carries-tx-fragment-credit");
         carried!(TxHeldWait, "carries-tx-held-wait");
-        carried!(DialInFlight, "carries-dial-in-flight");
-        carried!(DialAddressReader, "carries-dial-address-reader");
+        carried!(DialInFlight, "carries-dial-in-flight", fixed On);
+        carried!(DialAddressReader, "carries-dial-address-reader", fixed On);
         carried!(InterestFuture, "carries-interest-future");
         carried!(InterestAnswer, "carries-interest-answer");
-        carried!(QueryRepliesWithFinal, "carries-query-replies-with-final");
+        carried!(
+            QueryRepliesWithFinal,
+            "carries-query-replies-with-final",
+            fixed Off
+        );
         carried!(MulticastSendHold, "carries-multicast-send-hold");
         carried!(LinkAdmission, "carries-link-admission");
         carried!(HandshakeRegions, "carries-handshake-regions");

@@ -65,6 +65,13 @@
 //! is stated the same way, as the cfg `wz_interest_future`, from
 //! `DEP_WZ_SESSION_CORE_INTEREST_FUTURE`: the engine reconciles a face's kept Interests with what
 //! the application declared only where the core keeps them.
+//!
+//! And of whether the session's state owns a plane its engine reaches by a handle that counts
+//! nothing, as the cfg `wz_state_planes`: the queryables' (`queryable`), the watchers of its faces
+//! (`connectivity`) and the declaration watches (`remote-declaration-watch`,
+//! `declarations-synced-event`), each a field of the state's places (`src/engine/state_places.rs`)
+//! in every form, so the state of a session whose tables take their memory on use has places only
+//! where one of them is built.
 
 /// The environment word that withholds the face's locks a host's target would give ([`withheld`]).
 const VALUE_LOCKS: &str = "WZ_COOP_VALUE_LOCKS";
@@ -132,10 +139,13 @@ fn main() {
             println!("cargo:rustc-cfg=wz_one_send_place");
         }
     }
-    // An operation decides what it sends under the session's lock and writes it to each face after
-    // the lock (`src/engine/plan.rs`) where another thread may be kept waiting for that lock by a
-    // face's write: one thread has no one behind it, and in the one-lock form the write is made
-    // under that lock.
+    // One form of an operation's writes for each form of the locks. Where a writer can stand behind
+    // the session's lock (another thread, each face's place a lock of its own), an operation
+    // decides what it sends under that lock and writes it to each face after it
+    // (`src/engine/plan.rs`). Where none can, it writes to each face under the session's lock,
+    // one face's place at a time, none held across faces: one thread has no one behind the lock,
+    // so a plan buys nothing there and would cost its room in every session of an image without
+    // a heap; in the one-lock form the write is made under that lock.
     if threads && !one_lock {
         println!("cargo:rustc-cfg=wz_plans");
         if set("CARGO_FEATURE_QUERYABLE") {
@@ -183,6 +193,18 @@ fn main() {
     // A face's records are lent with what answers them only where a record is answered or names
     // the face's peer; a build of neither drops a linked peer's Interest unread and replies to
     // nothing.
+    println!("cargo:rustc-check-cfg=cfg(wz_state_planes)");
+    if [
+        "CARGO_FEATURE_QUERYABLE",
+        "CARGO_FEATURE_CONNECTIVITY",
+        "CARGO_FEATURE_REMOTE_DECLARATION_WATCH",
+        "CARGO_FEATURE_DECLARATIONS_SYNCED_EVENT",
+    ]
+    .into_iter()
+    .any(set)
+    {
+        println!("cargo:rustc-cfg=wz_state_planes");
+    }
     println!("cargo:rustc-check-cfg=cfg(wz_record_answers)");
     if [
         "CARGO_FEATURE_QUERYABLE",
