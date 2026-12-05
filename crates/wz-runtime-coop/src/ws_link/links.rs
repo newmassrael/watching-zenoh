@@ -296,6 +296,13 @@ where
             Self::Ws(dial) => dial.poll(),
         }
     }
+
+    fn answered_between_steps(&self) -> bool {
+        match self {
+            Self::Links(dial) => dial.answered_between_steps(),
+            Self::Ws(dial) => dial.answered_between_steps(),
+        }
+    }
 }
 
 /// A link made at once is the stack's: a WebSocket link is made by its handshake.
