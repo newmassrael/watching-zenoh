@@ -1817,9 +1817,14 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         let Some(slot) = lent.as_mut() else {
             return Lend::NoSlot;
         };
-        if let Err(why) = write.write_lent(slot.frame_mut()) {
+        // Written through the buffer the send places write their batches with, so a build has one
+        // writer of lent bytes.
+        let mut frame = crate::tx_buf::SliceTxBuf::new(slot.rest_mut());
+        if let Err(why) = write.write_lent(&mut frame) {
             return Lend::Refused(why);
         }
+        let written = crate::tx_buf::TxBuf::len(&frame);
+        slot.advance(written);
         self.tx
             .emit_on_link(link, &[], Some(slot), reliability, priority, false);
         Lend::Sent
