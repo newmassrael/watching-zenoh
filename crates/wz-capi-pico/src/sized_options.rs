@@ -1,56 +1,44 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The options structs of the doors, each sized by the program (`crate::sized_in`): the defaults a
-//! `*_default` door writes into one. A door reads one with `crate::sized_in::read_in`.
+//! The options structs of the doors, each sized by the program (`crate::sized_in`): the row of the
+//! defaults a `*_default` door writes into one ([`Defaults::sized`]). A door reads one with
+//! `crate::sized_in::read_in`.
 //!
-//! A `*_default` door writes the library's defaults no further than the program's `struct_size`,
-//! the bytes it writes being those of this build's struct; it leaves `struct_size` as the program
-//! set it, and the program's bytes past this build's struct as they were: a program zeroes its
-//! struct before it asks for the defaults, so a door handed the struct reads a field this library
-//! does not have as unset, and refuses it when the program has set it. A struct shorter than its
-//! base is written nothing, and the door it is then handed to refuses it.
+//! A `*_default` door writes the library's defaults no further than the program's `struct_size`
+//! and this build's struct (`crate::option_defaults::write_defaults`); it leaves `struct_size` as
+//! the program set it, and the program's bytes past this build's struct as they were: a program
+//! zeroes its struct before it asks for the defaults, so a door handed the struct reads a field
+//! this library does not have as unset, and refuses it when the program has set it. A struct
+//! shorter than its base is written nothing, and the door it is then handed to refuses it.
 
+#[cfg(test)]
 use core::mem::size_of;
+#[cfg(test)]
 use core::ptr;
 
+use crate::option_defaults::{Defaults, Preset};
 use crate::sized_in::SizedIn;
 
-/// Write `defaults` into the program's options at `at`, no further than its `struct_size` and this
-/// build's struct, `struct_size` kept as the program set it; nothing for a null `at` or a
-/// `struct_size` under the base.
-///
-/// # Safety
-/// `at` is null or points at a struct whose first field is `struct_size`, with that many bytes
-/// writable. No alignment is assumed.
-pub(crate) unsafe fn write_default<T: SizedIn>(at: *mut T, defaults: &T) {
-    if at.is_null() {
-        return;
-    }
-    // SAFETY: the caller's: `struct_size` is the first word, read alone since the struct may be
-    // shorter than this build's.
-    let declared = unsafe { at.cast::<usize>().read_unaligned() };
-    if declared < T::BASE {
-        return;
-    }
-    // SAFETY: `declared.min(size_of::<T>())` bytes are writable at `at` (the caller's) and readable
-    // in `defaults`; the first word is written back to what the program declared.
-    unsafe {
-        ptr::copy_nonoverlapping(
-            ptr::from_ref(defaults).cast::<u8>(),
-            at.cast::<u8>(),
-            declared.min(size_of::<T>()),
-        );
-        at.cast::<usize>().write_unaligned(declared);
+impl Defaults {
+    /// The defaults of `T`, a struct the program sizes: zero, and `set` laid over the zeroes, no
+    /// further than the `struct_size` the program declares and nothing below `T::BASE`.
+    pub(crate) const fn sized<T: SizedIn>(set: &'static [Preset]) -> Self {
+        Self {
+            base: Some(T::BASE),
+            ..Self::of::<T>(set)
+        }
     }
 }
 
-/// The checks every `*_default` door is held to: a struct of this build's size has every field
-/// written to `defaults` (`same` compares the fields, padding being no field); a longer one has
-/// those fields written, its `struct_size` kept and its bytes past this build's struct left as the
-/// program set them; one a byte under the base, and 0, are written nothing; a null one is let be.
+/// The checks every `*_default` door is held to: it writes by its own `row`; a struct of this
+/// build's size has every field written to `defaults` (`same` compares the fields, padding being
+/// no field); a longer one has those fields written, its `struct_size` kept and its bytes past
+/// this build's struct left as the program set them; one a byte under the base, and 0, are written
+/// nothing; a null one is let be.
 #[cfg(test)]
 pub(crate) fn the_default_writes_no_further_than_its_size<T: SizedIn>(
+    row: &'static Defaults,
     defaults: &T,
     same: impl Fn(&T, &T) -> bool,
     door: impl Fn(*mut T),
@@ -71,6 +59,11 @@ pub(crate) fn the_default_writes_no_further_than_its_size<T: SizedIn>(
     };
     let mut whole = program(own, own);
     door(whole.as_mut_ptr().cast());
+    assert_eq!(
+        crate::option_defaults::rows::last(),
+        ptr::from_ref(row),
+        "the door writes by its own row"
+    );
     assert_eq!(size_of_written(&whole), own, "the size is kept");
     let mut expected = read(&whole);
     assert!(

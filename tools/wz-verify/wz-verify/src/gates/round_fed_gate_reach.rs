@@ -72,6 +72,10 @@ static GATE_LIST_OPEN: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"[A-Za-z_][A-Za-z0-9_]*_gates=\(\s*$", pyre::NONE));
 static GATE_LIST_MEMBER: LazyLock<Re> =
     LazyLock::new(|| Re::new(r#""([A-Za-z0-9_.-]+\.py)(?:\s[^"]*)?"\s*$"#, pyre::NONE));
+/// A gate run as its wz-verify port, by the one entry point that builds and runs it: the port is
+/// that gate, so a text running it runs the module of the same name.
+static WZ_VERIFY_CALL: LazyLock<Re> =
+    LazyLock::new(|| Re::new(r"\bscripts/wz-verify\.sh\s+([A-Za-z0-9_]+)\b", pyre::NONE));
 /// A shell script sourced: a constant path under `scripts/`, at any depth.
 static SOURCED: LazyLock<Re> = LazyLock::new(|| {
     Re::new(
@@ -193,8 +197,8 @@ pub fn round_fed(
     population
 }
 
-/// Which `scripts/lib` modules a shell text names: on an invocation line, or bare inside a
-/// `*_gates=( .. )` list.
+/// Which `scripts/lib` modules a shell text names: on an invocation line, bare inside a
+/// `*_gates=( .. )` list, or as the gate a `scripts/wz-verify.sh` line runs.
 pub fn invocations(text: &str) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     let marker = format!("{LIB_REL}/");
@@ -230,6 +234,12 @@ pub fn invocations(text: &str) -> BTreeSet<String> {
             }
             start = at + marker.len();
         }
+        out.extend(
+            WZ_VERIFY_CALL
+                .findall(line)
+                .into_iter()
+                .map(|name| format!("{name}.py")),
+        );
     }
     out
 }
@@ -885,6 +895,16 @@ fn text_arms() -> Vec<Arm> {
             "other=(\n    \"a.py\"\n)\n",
             &[],
         ),
+        (
+            "a gate run as its wz-verify port is that gate",
+            "if ! bash scripts/wz-verify.sh a_gate --check; then\n",
+            &["a_gate.py"],
+        ),
+        (
+            "a commented port run does not count",
+            "# bash scripts/wz-verify.sh a_gate\n",
+            &[],
+        ),
     ];
     cases
         .iter()
@@ -1201,7 +1221,7 @@ mod tests {
         assert_eq!(report.code, 0, "{}", report.stdout);
         assert!(report
             .stdout
-            .ends_with("round-fed-gate-reach selftest: 42/42 arm(s) pass\n"));
+            .ends_with("round-fed-gate-reach selftest: 44/44 arm(s) pass\n"));
     }
 
     #[test]
@@ -1211,6 +1231,24 @@ mod tests {
         assert!(DEFERRED
             .iter()
             .all(|(name, why)| name.ends_with(".py") && !why.is_empty()));
+    }
+
+    #[test]
+    fn round_fed_gate_reach_reads_a_port_run_as_its_gate() {
+        let corpus = Corpus::in_memory([
+            ("scripts/run-ci.sh", "bash scripts/wz-verify.sh a --check\n"),
+            (
+                "scripts/lib/a.py",
+                "STORE = \"docs/.atomic/workspace.atomic.json\"\n",
+            ),
+        ]);
+        let report = run(&corpus);
+        assert!(report.stdout.starts_with(
+            "round-fed-gate-reach: 1 gate(s) are fed by what a round changes, 1 run in scripts/run-ci.sh"
+        ));
+        assert!(!report
+            .stderr
+            .contains("`a.py` is fed by what a round changes"));
     }
 
     #[test]

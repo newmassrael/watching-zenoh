@@ -8,8 +8,8 @@
 //! Each door is its upstream twin with one sized options struct more, the verb's own, read as
 //! `crate::sized_in` reads one, whose every member's zero is its absent value, so NULL or a
 //! zeroed struct is the twin's call. A write states a QoS laid over the write's for this write
-//! only (the bundle [`zext_qos_t`]), the set of links a put is sent on (`zext_link_set_t`), a
-//! bounded retry for links with no room ([`zext_retry_t`]), the one node it goes to, an
+//! only (the bundle `zext_qos_t`), the set of links a put is sent on (`zext_link_set_t`), a
+//! bounded retry for links with no room (`zext_retry_t`), the one node it goes to, an
 //! attachment (a delete's included) and a report of what became of it. A door is in a build
 //! with any capability one of its members needs: `publication-options` for the QoS, the node,
 //! the attachment and the report, `publish-retry` for the retry and `switch-doors` for the set.
@@ -1108,8 +1108,17 @@ fn retry_shaped(retry: zext_retry_t) -> DoorRetry {
     }
 }
 
+/// The defaults [`zext_put_options_default`] writes.
+#[cfg(any(
+    feature = "publication-options",
+    feature = "publish-retry",
+    feature = "switch-doors"
+))]
+static PUT_DEFAULTS: crate::option_defaults::Defaults =
+    crate::option_defaults::Defaults::sized::<zext_put_options_t>(&[]);
+
 /// Fill in the default put options, nothing stated, no further than the program's
-/// `struct_size` (`crate::sized_options::write_default`).
+/// `struct_size` (`crate::option_defaults::write_defaults`).
 ///
 /// # Safety
 /// `options` is null or holds `struct_size` writable bytes.
@@ -1121,8 +1130,13 @@ fn retry_shaped(retry: zext_retry_t) -> DoorRetry {
 #[no_mangle]
 pub unsafe extern "C" fn zext_put_options_default(options: *mut zext_put_options_t) {
     // SAFETY: the caller's.
-    unsafe { crate::sized_options::write_default(options, &zext_put_options_t::default()) };
+    unsafe { crate::option_defaults::write_defaults(options.cast(), &PUT_DEFAULTS) };
 }
+
+/// The defaults [`zext_delete_options_default`] writes.
+#[cfg(any(feature = "publication-options", feature = "publish-retry"))]
+static DELETE_DEFAULTS: crate::option_defaults::Defaults =
+    crate::option_defaults::Defaults::sized::<zext_delete_options_t>(&[]);
 
 /// Fill in the default delete options, nothing stated, no further than the program's
 /// `struct_size`.
@@ -1133,8 +1147,13 @@ pub unsafe extern "C" fn zext_put_options_default(options: *mut zext_put_options
 #[no_mangle]
 pub unsafe extern "C" fn zext_delete_options_default(options: *mut zext_delete_options_t) {
     // SAFETY: the caller's.
-    unsafe { crate::sized_options::write_default(options, &zext_delete_options_t::default()) };
+    unsafe { crate::option_defaults::write_defaults(options.cast(), &DELETE_DEFAULTS) };
 }
+
+/// The defaults [`zext_publisher_put_options_default`] writes.
+#[cfg(any(feature = "publication-options", feature = "publish-retry"))]
+static PUBLISHER_PUT_DEFAULTS: crate::option_defaults::Defaults =
+    crate::option_defaults::Defaults::sized::<zext_publisher_put_options_t>(&[]);
 
 /// Fill in the default options of a publisher's put, nothing stated, no further than the
 /// program's `struct_size`.
@@ -1147,10 +1166,13 @@ pub unsafe extern "C" fn zext_publisher_put_options_default(
     options: *mut zext_publisher_put_options_t,
 ) {
     // SAFETY: the caller's.
-    unsafe {
-        crate::sized_options::write_default(options, &zext_publisher_put_options_t::default());
-    };
+    unsafe { crate::option_defaults::write_defaults(options.cast(), &PUBLISHER_PUT_DEFAULTS) };
 }
+
+/// The defaults [`zext_publisher_delete_options_default`] writes.
+#[cfg(any(feature = "publication-options", feature = "publish-retry"))]
+static PUBLISHER_DELETE_DEFAULTS: crate::option_defaults::Defaults =
+    crate::option_defaults::Defaults::sized::<zext_publisher_delete_options_t>(&[]);
 
 /// Fill in the default options of a publisher's delete, nothing stated, no further than the
 /// program's `struct_size`.
@@ -1163,9 +1185,7 @@ pub unsafe extern "C" fn zext_publisher_delete_options_default(
     options: *mut zext_publisher_delete_options_t,
 ) {
     // SAFETY: the caller's.
-    unsafe {
-        crate::sized_options::write_default(options, &zext_publisher_delete_options_t::default());
-    };
+    unsafe { crate::option_defaults::write_defaults(options.cast(), &PUBLISHER_DELETE_DEFAULTS) };
 }
 
 /// `z_put` with `ext` stated beside its options: its QoS over the options' for this put, the set
@@ -1455,8 +1475,13 @@ unsafe fn declared_on(
     }
 }
 
+/// The defaults [`zext_publisher_options_default`] writes.
+#[cfg(any(feature = "publication-options", feature = "switch-doors"))]
+static PUBLISHER_DEFAULTS: crate::option_defaults::Defaults =
+    crate::option_defaults::Defaults::sized::<zext_publisher_options_t>(&[]);
+
 /// Fill in the default publisher options, nothing stated, no further than the program's
-/// `struct_size` (`crate::sized_options::write_default`).
+/// `struct_size` (`crate::option_defaults::write_defaults`).
 ///
 /// # Safety
 /// `options` is null or holds `struct_size` writable bytes.
@@ -1464,7 +1489,7 @@ unsafe fn declared_on(
 #[no_mangle]
 pub unsafe extern "C" fn zext_publisher_options_default(options: *mut zext_publisher_options_t) {
     // SAFETY: the caller's.
-    unsafe { crate::sized_options::write_default(options, &zext_publisher_options_t::default()) };
+    unsafe { crate::option_defaults::write_defaults(options.cast(), &PUBLISHER_DEFAULTS) };
 }
 
 /// `z_declare_publisher` with `ext` stated beside its options. A set of links limits every put
@@ -1663,6 +1688,7 @@ mod members {
     fn the_put_options_keep_the_size_rule() {
         crate::sized_in::the_size_rule_holds(&zext_put_options_t::default(), Z_OK, answer_at);
         crate::sized_options::the_default_writes_no_further_than_its_size(
+            &PUT_DEFAULTS,
             &zext_put_options_t::default(),
             |a, b| {
                 (a.struct_size, a.qos, a.links.slots, a.retry)
@@ -1693,6 +1719,7 @@ mod members {
     fn the_other_write_options_keep_the_size_rule() {
         crate::sized_in::the_size_rule_holds(&zext_delete_options_t::default(), Z_OK, answer_at);
         crate::sized_options::the_default_writes_no_further_than_its_size(
+            &DELETE_DEFAULTS,
             &zext_delete_options_t::default(),
             |a, b| a.struct_size == b.struct_size && same_write(a.members(), b.members()),
             |at| {
@@ -1706,6 +1733,7 @@ mod members {
             answer_at,
         );
         crate::sized_options::the_default_writes_no_further_than_its_size(
+            &PUBLISHER_PUT_DEFAULTS,
             &zext_publisher_put_options_t::default(),
             |a, b| a.struct_size == b.struct_size && same_write(a.members(), b.members()),
             |at| {
@@ -1719,6 +1747,7 @@ mod members {
             answer_at,
         );
         crate::sized_options::the_default_writes_no_further_than_its_size(
+            &PUBLISHER_DELETE_DEFAULTS,
             &zext_publisher_delete_options_t::default(),
             |a, b| a.struct_size == b.struct_size && same_write(a.members(), b.members()),
             |at| {
@@ -1749,6 +1778,7 @@ mod members {
     fn the_publisher_options_keep_the_size_rule() {
         crate::sized_in::the_size_rule_holds(&zext_publisher_options_t::default(), Z_OK, declared);
         crate::sized_options::the_default_writes_no_further_than_its_size(
+            &PUBLISHER_DEFAULTS,
             &zext_publisher_options_t::default(),
             |a, b| {
                 (a.struct_size, a.links.slots, a.destination)

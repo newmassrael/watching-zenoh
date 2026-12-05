@@ -667,7 +667,10 @@ pub(crate) unsafe fn open_session(
 /// answers a document that states one ([`refusal_code`]): `Z_EINVAL`.
 fn open_failure(error: OpenError) -> ZResult {
     match error {
-        OpenError::DriveFailed | OpenError::LinkFailed | OpenError::SchemeUnknown => Z_ENETWORK,
+        OpenError::DriveFailed
+        | OpenError::LinkFailed
+        | OpenError::SchemeUnknown
+        | OpenError::HandshakeFailed(_) => Z_ENETWORK,
         OpenError::ClockRefused(_) => Z_EINVAL,
     }
 }
@@ -1098,6 +1101,13 @@ mod policy_document_tests {
         };
         assert_eq!(open_failure(OpenError::ClockRefused(refused)), Z_EINVAL);
         assert_eq!(open_failure(OpenError::DriveFailed), Z_ENETWORK);
+        assert_eq!(
+            open_failure(OpenError::HandshakeFailed(
+                wz_capi_core::drive::HandshakeFailure::Unexpected
+            )),
+            Z_ENETWORK,
+            "a handshake the far end refused is a session that could not be established"
+        );
     }
 
     /// A value of `subscriber-overload` other than the build default that the build's domain

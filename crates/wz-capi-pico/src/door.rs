@@ -97,6 +97,15 @@ pub(crate) struct EntityFacts {
     pub(crate) order: OrderOf,
 }
 
+impl EntityFacts {
+    /// The key the kind is announced on: the caller's, which `callers` makes, for a kind announced
+    /// on it; none for a kind announced on its own declaration. Every declaration of a kind reads
+    /// its announce rule here, from its own facts.
+    pub(crate) fn announced_on(&self, callers: impl FnOnce() -> WireKey) -> Option<WireKey> {
+        self.on_callers_key.then(callers)
+    }
+}
+
 /// How a kind's declaration hands the door what its owned block holds.
 pub(crate) enum Declare {
     /// A place of the session's arena, written as the block's handle; for a background door let
@@ -319,7 +328,7 @@ unsafe fn declare_entity(
     let order = unsafe { (facts.order)(callback, options, engine, then) };
     // The caller's key names the entity by its declaration only where that was told every link
     // the entity is told to.
-    let announced_on = facts.on_callers_key.then(|| {
+    let announced_on = facts.announced_on(|| {
         // SAFETY: the caller's: `keyexpr` is a live loan, which the prologue read.
         unsafe {
             crate::keyexpr::wire_key_on(
@@ -826,6 +835,236 @@ mod tests {
         drop(engine);
         // SAFETY: the session is live and owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
+    /// Each door of a kind whose handle is its row names its own kind's facts, and each kind reads
+    /// its announce rule from them: a subscriber is announced on the caller's key, as pico announces
+    /// one, and a queryable, a liveliness subscriber and a token on their own declaration; every
+    /// kind but the token lends its key. Turned red by a door row that names another kind's facts,
+    /// a kind's rule written as another's, or an announce rule read from a row other than the
+    /// kind's own.
+    #[test]
+    fn each_declaring_door_reads_its_own_kinds_rules() {
+        let rows: &[(&str, &DeclareRow, &EntityFacts, bool, bool)] = &[
+            (
+                "z_declare_subscriber",
+                &crate::pubsub::SUBSCRIBER,
+                &crate::pubsub::SUBSCRIBER_FACTS,
+                true,
+                true,
+            ),
+            (
+                "z_declare_background_subscriber",
+                &crate::pubsub::BACKGROUND_SUBSCRIBER,
+                &crate::pubsub::SUBSCRIBER_FACTS,
+                true,
+                true,
+            ),
+            #[cfg(feature = "queryable")]
+            (
+                "z_declare_queryable",
+                &crate::query::QUERYABLE,
+                &crate::query::QUERYABLE_FACTS,
+                false,
+                true,
+            ),
+            #[cfg(feature = "queryable")]
+            (
+                "z_declare_background_queryable",
+                &crate::query::BACKGROUND_QUERYABLE,
+                &crate::query::QUERYABLE_FACTS,
+                false,
+                true,
+            ),
+            #[cfg(all(feature = "queryable", feature = "replay-cache"))]
+            (
+                "a history cache's queryable",
+                &crate::query::HISTORY_QUERYABLE,
+                &crate::query::HISTORY_QUERYABLE_FACTS,
+                false,
+                true,
+            ),
+            #[cfg(feature = "liveliness")]
+            (
+                "z_liveliness_declare_subscriber",
+                &crate::liveliness::LIVELINESS_SUBSCRIBER,
+                &crate::liveliness::LIVELINESS_SUBSCRIBER_FACTS,
+                false,
+                true,
+            ),
+            #[cfg(feature = "liveliness")]
+            (
+                "the background liveliness subscriber",
+                &crate::liveliness::BACKGROUND_LIVELINESS_SUBSCRIBER,
+                &crate::liveliness::LIVELINESS_SUBSCRIBER_FACTS,
+                false,
+                true,
+            ),
+            #[cfg(feature = "liveliness")]
+            (
+                "z_liveliness_declare_token",
+                &crate::liveliness::TOKEN,
+                &crate::liveliness::TOKEN_FACTS,
+                false,
+                false,
+            ),
+        ];
+        for &(door, row, kind, on_callers_key, lends_key) in rows {
+            let Declare::Entity(facts) = &row.declare else {
+                panic!("{door}: a kind whose handle is its row is declared from its facts");
+            };
+            assert!(
+                core::ptr::eq(*facts, kind),
+                "{door} names its own kind's facts"
+            );
+            assert_eq!(
+                (facts.on_callers_key, facts.lends_key),
+                (on_callers_key, lends_key),
+                "{door}: its kind's announce rule and loan"
+            );
+            assert_eq!(
+                facts.announced_on(WireKey::literal).is_some(),
+                on_callers_key,
+                "{door} is announced on the caller's key by its own facts alone"
+            );
+        }
+    }
+
+    /// The one body lends a declared handle its key by the kind's own facts: a subscriber's, a
+    /// queryable's and a liveliness subscriber's handle lends the key it was declared on, and a
+    /// token's lends none. Turned red by a body that reads the loan rule from another kind's facts
+    /// (the token would lend its key, or the others none).
+    #[cfg(all(
+        not(feature = "engine-tokio"),
+        feature = "peer",
+        feature = "liveliness",
+        feature = "queryable"
+    ))]
+    #[test]
+    fn each_kind_lends_its_key_by_its_own_facts() {
+        use crate::liveliness::{
+            z_liveliness_declare_subscriber, z_liveliness_declare_token, z_liveliness_token_move,
+            z_liveliness_undeclare_token, z_owned_liveliness_token_t,
+        };
+        use crate::pubsub::{
+            z_closure_sample, z_closure_sample_move, z_declare_subscriber,
+            z_owned_closure_sample_t, z_owned_subscriber_t, z_subscriber_drop, z_subscriber_move,
+        };
+        use crate::query::{
+            z_closure_query, z_closure_query_move, z_declare_queryable, z_owned_closure_query_t,
+            z_owned_queryable_t, z_queryable_drop, z_queryable_move,
+        };
+        use crate::session::{
+            listening_on_loopback, z_session_drop, z_session_loan, z_session_move,
+        };
+
+        /// The length of the key the handle in `block` lends, zero for none or for a row that keeps
+        /// no loan.
+        ///
+        /// # Safety
+        /// `block` is a live entity's owned block.
+        unsafe fn lent_len<T>(block: &T) -> usize {
+            // SAFETY: the caller's.
+            let handle =
+                unsafe { crate::entity_handle::entity_of(core::ptr::from_ref(block).cast()) }
+                    .expect("a declared entity's block holds its handle");
+            let loan = handle.key_loan();
+            if loan.is_null() {
+                return 0;
+            }
+            // SAFETY: a standing entity's row keeps its loan's words, zero for no key.
+            unsafe { (*loan)._len }
+        }
+
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let loaned = unsafe { z_session_loan(&session) };
+        let key = "demo/d1/*";
+        let caller = z_loaned_keyexpr_t::borrowed(key.as_ptr(), key.len());
+        let token_key = "demo/d1/token";
+        let token_caller = z_loaned_keyexpr_t::borrowed(token_key.as_ptr(), token_key.len());
+        // SAFETY: owned blocks of zero bits are null.
+        let mut subscriber: z_owned_subscriber_t = unsafe { core::mem::zeroed() };
+        // SAFETY: as above.
+        let mut liveliness: z_owned_subscriber_t = unsafe { core::mem::zeroed() };
+        // SAFETY: as above.
+        let mut queryable: z_owned_queryable_t = unsafe { core::mem::zeroed() };
+        // SAFETY: as above.
+        let mut token: z_owned_liveliness_token_t = unsafe { core::mem::zeroed() };
+        // SAFETY: every pointer is to a live value of this frame; the closures call nothing; null
+        // options are pico's defaults; each entity is let go of once at the end.
+        unsafe {
+            let mut sample: z_owned_closure_sample_t = core::mem::zeroed();
+            assert_eq!(
+                z_closure_sample(&mut sample, None, None, core::ptr::null_mut()),
+                Z_OK
+            );
+            assert_eq!(
+                z_declare_subscriber(
+                    loaned,
+                    &mut subscriber,
+                    &caller,
+                    z_closure_sample_move(&mut sample),
+                    core::ptr::null(),
+                ),
+                Z_OK
+            );
+            assert_eq!(
+                z_closure_sample(&mut sample, None, None, core::ptr::null_mut()),
+                Z_OK
+            );
+            assert_eq!(
+                z_liveliness_declare_subscriber(
+                    loaned,
+                    &mut liveliness,
+                    &caller,
+                    z_closure_sample_move(&mut sample),
+                    core::ptr::null_mut(),
+                ),
+                Z_OK
+            );
+            let mut query: z_owned_closure_query_t = core::mem::zeroed();
+            assert_eq!(
+                z_closure_query(&mut query, None, None, core::ptr::null_mut()),
+                Z_OK
+            );
+            assert_eq!(
+                z_declare_queryable(
+                    loaned,
+                    &mut queryable,
+                    &caller,
+                    z_closure_query_move(&mut query),
+                    core::ptr::null(),
+                ),
+                Z_OK
+            );
+            assert_eq!(
+                z_liveliness_declare_token(loaned, &mut token, &token_caller, core::ptr::null()),
+                Z_OK
+            );
+
+            assert_eq!(
+                lent_len(&subscriber),
+                key.len(),
+                "a subscriber lends its key"
+            );
+            assert_eq!(lent_len(&queryable), key.len(), "a queryable lends its key");
+            assert_eq!(
+                lent_len(&liveliness),
+                key.len(),
+                "a liveliness subscriber lends its key"
+            );
+            assert_eq!(lent_len(&token), 0, "a token lends none");
+
+            z_subscriber_drop(z_subscriber_move(&mut subscriber));
+            z_subscriber_drop(z_subscriber_move(&mut liveliness));
+            z_queryable_drop(z_queryable_move(&mut queryable));
+            assert_eq!(
+                z_liveliness_undeclare_token(z_liveliness_token_move(&mut token)),
+                Z_OK
+            );
+            z_session_drop(z_session_move(&mut session));
+        }
     }
 
     /// The retraction rule of each kind: a token names its key in every role, a liveliness

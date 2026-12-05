@@ -2328,7 +2328,9 @@ pub(super) mod test_faces {
             all(feature = "std", feature = "liveliness", feature = "listen")
         )
     ))]
-    fn watches_beside(_: &RoundDelivery) -> crate::engine::DeclWatchesOf {
+    fn watches_beside(
+        _: &RoundDelivery<wz_capi_port::PortCallbacks>,
+    ) -> crate::engine::DeclWatchesOf {
         crate::engine::NoDeclWatches
     }
 
@@ -2484,7 +2486,7 @@ pub(super) mod test_faces {
         state: &mut super::super::SessionState<(), wz_capi_port::PortCallbacks>,
         face: HeldFace,
     ) {
-        state.departed.remove_face(
+        state.departed.remove_face::<wz_capi_port::PortCallbacks>(
             #[cfg(feature = "query")]
             &mut state.app.tables,
             &MatchingRead::default(),
@@ -2503,7 +2505,7 @@ pub(super) mod test_faces {
     ) {
         let owed = state.faces.get(face.at()).is_some_and(super::place_is_owed);
         assert!(owed, "a face still owed keeps its place");
-        state.departed.remove_face(
+        state.departed.remove_face::<wz_capi_port::PortCallbacks>(
             #[cfg(feature = "query")]
             &mut state.app.tables,
             &MatchingRead::default(),
@@ -2808,10 +2810,10 @@ mod tests {
     #[test]
     fn without_the_watches_an_observer_list_holds_nothing_to_drop() {
         assert!(!core::mem::needs_drop::<
-            <CoopSinks as ObserverSinks>::Declared,
+            <CoopSinks<wz_capi_port::PortCallbacks> as ObserverSinks>::Declared,
         >());
         assert!(!core::mem::needs_drop::<
-            <CoopSinks as ObserverSinks>::Undeclared,
+            <CoopSinks<wz_capi_port::PortCallbacks> as ObserverSinks>::Undeclared,
         >());
     }
 

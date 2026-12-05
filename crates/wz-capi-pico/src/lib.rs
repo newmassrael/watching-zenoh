@@ -679,6 +679,8 @@ pub mod open_declared;
 // Where an object a program holds outside a session is placed and let go: a slot of the process
 // pools where the build has them, the heap's otherwise.
 mod object_slot;
+// The one writer of every options struct's defaults, and the rows the doors hand it.
+mod option_defaults;
 mod option_fields;
 mod os;
 // Channels for samples, queries and replies laid out over memory the program hands over, with a

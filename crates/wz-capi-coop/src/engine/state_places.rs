@@ -231,7 +231,7 @@ pub(crate) struct OwnState<Rec: 'static, Abi: EngineCallbacks> {
     #[cfg(any(feature = "queryable", feature = "connectivity"))]
     places: StatePlaces<Rec, Abi>,
     #[cfg(not(any(feature = "queryable", feature = "connectivity")))]
-    record: PhantomData<fn() -> Rec>,
+    record: PhantomData<fn() -> (Rec, Abi)>,
     /// The budget the session's keys are counted against, written by the open ([`Self::place`]):
     /// a key is an allocation of its own, which points at its budget, so the budget lies where it
     /// never moves while a key of it lives.

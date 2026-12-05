@@ -38,7 +38,6 @@ use crate::result::{
 };
 use crate::sized::{Out, SizedOut};
 use crate::sized_in::{read_in, SizedIn};
-use crate::sized_options::write_default;
 
 /// What a channel with every place held does with the next element.
 pub type zext_channel_full_t = u8;
@@ -831,6 +830,14 @@ unsafe fn get_counts(
     }
 }
 
+/// The defaults [`zext_channel_options_default`] writes.
+static CHANNEL_DEFAULTS: crate::option_defaults::Defaults = crate::option_defaults::Defaults::sized::<
+    zext_channel_options_t,
+>(&[
+    crate::option_defaults::preset!(zext_channel_options_t, capacity: usize = DEFAULT_CAPACITY),
+    crate::option_defaults::preset!(zext_channel_options_t, full: zext_channel_full_t = ZEXT_CHANNEL_FULL_REFUSE),
+]);
+
 /// The defaults of a channel's options: 256 places, refusing when full.
 ///
 /// # Safety
@@ -839,15 +846,7 @@ unsafe fn get_counts(
 pub unsafe extern "C" fn zext_channel_options_default(options: *mut zext_channel_options_t) {
     // SAFETY: the caller's.
     guard_val(|| unsafe {
-        write_default(
-            options,
-            &zext_channel_options_t {
-                reserved: [0; 7],
-                struct_size: size_of::<zext_channel_options_t>(),
-                capacity: DEFAULT_CAPACITY,
-                full: ZEXT_CHANNEL_FULL_REFUSE,
-            },
-        );
+        crate::option_defaults::write_defaults(options.cast(), &CHANNEL_DEFAULTS)
     });
 }
 
@@ -1130,6 +1129,7 @@ mod tests {
     fn the_options_default_writes_no_further_than_its_size() {
         let defaults = options(DEFAULT_CAPACITY, ZEXT_CHANNEL_FULL_REFUSE);
         crate::sized_options::the_default_writes_no_further_than_its_size(
+            &CHANNEL_DEFAULTS,
             &defaults,
             |a, b| a.struct_size == b.struct_size && a.capacity == b.capacity && a.full == b.full,
             // SAFETY: the helper hands a sized struct of its own, or null.

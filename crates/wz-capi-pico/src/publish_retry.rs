@@ -81,66 +81,12 @@ pub(crate) unsafe fn admitted_on(zs: *const z_loaned_session_t, retry: zext_retr
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::abi::{z_loaned_keyexpr_t, z_moved_bytes_t};
-    use crate::publication::{
-        zext_delete, zext_delete_options_t, zext_publisher_delete, zext_publisher_delete_options_t,
-        zext_publisher_put, zext_publisher_put_options_t, zext_put, zext_put_options_t,
-    };
-    use crate::pubsub::{
-        z_delete_options_t, z_loaned_publisher_t, z_publisher_delete_options_t,
-        z_publisher_put_options_t, z_put_options_t,
-    };
-    use crate::result::Z_OK;
+    use crate::publication::{zext_publisher_delete, zext_publisher_delete_options_t};
+    use crate::pubsub::{z_loaned_publisher_t, z_publisher_delete_options_t};
 
     /// A retry of `attempts` further passes `delay_ms` apart.
     fn retry(attempts: u32, delay_ms: u32) -> zext_retry_t {
         zext_retry_t { attempts, delay_ms }
-    }
-
-    /// `zext_put` with the retry at `retry` alone, NULL options for a null one.
-    unsafe fn put_retried(
-        zs: *const z_loaned_session_t,
-        keyexpr: *const z_loaned_keyexpr_t,
-        payload: *mut z_moved_bytes_t,
-        options: *const z_put_options_t,
-        retry: *const zext_retry_t,
-    ) -> ZResult {
-        let ext = retry.as_ref().map(|retry| zext_put_options_t {
-            retry: *retry,
-            ..zext_put_options_t::default()
-        });
-        let ext = ext.as_ref().map_or(core::ptr::null(), core::ptr::from_ref);
-        zext_put(zs, keyexpr, payload, options, ext)
-    }
-
-    /// `zext_delete` with the retry at `retry` alone, NULL options for a null one.
-    unsafe fn delete_retried(
-        zs: *const z_loaned_session_t,
-        keyexpr: *const z_loaned_keyexpr_t,
-        options: *const z_delete_options_t,
-        retry: *const zext_retry_t,
-    ) -> ZResult {
-        let ext = retry.as_ref().map(|retry| zext_delete_options_t {
-            retry: *retry,
-            ..zext_delete_options_t::default()
-        });
-        let ext = ext.as_ref().map_or(core::ptr::null(), core::ptr::from_ref);
-        zext_delete(zs, keyexpr, options, ext)
-    }
-
-    /// `zext_publisher_put` with the retry at `retry` alone, NULL options for a null one.
-    unsafe fn publisher_put_retried(
-        publisher: *const z_loaned_publisher_t,
-        payload: *mut z_moved_bytes_t,
-        options: *const z_publisher_put_options_t,
-        retry: *const zext_retry_t,
-    ) -> ZResult {
-        let ext = retry.as_ref().map(|retry| zext_publisher_put_options_t {
-            retry: *retry,
-            ..zext_publisher_put_options_t::default()
-        });
-        let ext = ext.as_ref().map_or(core::ptr::null(), core::ptr::from_ref);
-        zext_publisher_put(publisher, payload, options, ext)
     }
 
     /// `zext_publisher_delete` with the retry at `retry` alone, NULL options for a null one.
@@ -245,13 +191,18 @@ mod tests {
         use std::time::{Duration, Instant};
 
         use super::*;
+        use crate::abi::{z_loaned_keyexpr_t, z_moved_bytes_t};
         use crate::config_policy::zext_config_set_policy;
-        use crate::pubsub::{
-            z_declare_publisher, z_delete, z_owned_publisher_t, z_owned_subscriber_t,
-            z_publisher_delete, z_publisher_loan, z_publisher_move, z_publisher_put,
-            z_undeclare_publisher,
+        use crate::publication::{
+            zext_delete, zext_delete_options_t, zext_publisher_put, zext_publisher_put_options_t,
+            zext_put, zext_put_options_t,
         };
-        use crate::result::{ZEXT_ERR_UNSUPPORTED, Z_ERR_TRANSPORT_NOT_AVAILABLE};
+        use crate::pubsub::{
+            z_declare_publisher, z_delete, z_delete_options_t, z_owned_publisher_t,
+            z_owned_subscriber_t, z_publisher_delete, z_publisher_loan, z_publisher_move,
+            z_publisher_put, z_publisher_put_options_t, z_put_options_t, z_undeclare_publisher,
+        };
+        use crate::result::{ZEXT_ERR_UNSUPPORTED, Z_ERR_TRANSPORT_NOT_AVAILABLE, Z_OK};
         use crate::{
             z_bytes_copy_from_str, z_bytes_move, z_close, z_closure_sample, z_closure_sample_move,
             z_config_default, z_config_loan_mut, z_config_move, z_declare_subscriber, z_open,
@@ -259,6 +210,52 @@ mod tests {
             z_session_drop, z_session_loan, z_session_loan_mut, z_session_move, z_subscriber_drop,
             z_subscriber_move, zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY,
         };
+
+        /// `zext_put` with the retry at `retry` alone, NULL options for a null one.
+        unsafe fn put_retried(
+            zs: *const z_loaned_session_t,
+            keyexpr: *const z_loaned_keyexpr_t,
+            payload: *mut z_moved_bytes_t,
+            options: *const z_put_options_t,
+            retry: *const zext_retry_t,
+        ) -> ZResult {
+            let ext = retry.as_ref().map(|retry| zext_put_options_t {
+                retry: *retry,
+                ..zext_put_options_t::default()
+            });
+            let ext = ext.as_ref().map_or(core::ptr::null(), core::ptr::from_ref);
+            zext_put(zs, keyexpr, payload, options, ext)
+        }
+
+        /// `zext_delete` with the retry at `retry` alone, NULL options for a null one.
+        unsafe fn delete_retried(
+            zs: *const z_loaned_session_t,
+            keyexpr: *const z_loaned_keyexpr_t,
+            options: *const z_delete_options_t,
+            retry: *const zext_retry_t,
+        ) -> ZResult {
+            let ext = retry.as_ref().map(|retry| zext_delete_options_t {
+                retry: *retry,
+                ..zext_delete_options_t::default()
+            });
+            let ext = ext.as_ref().map_or(core::ptr::null(), core::ptr::from_ref);
+            zext_delete(zs, keyexpr, options, ext)
+        }
+
+        /// `zext_publisher_put` with the retry at `retry` alone, NULL options for a null one.
+        unsafe fn publisher_put_retried(
+            publisher: *const z_loaned_publisher_t,
+            payload: *mut z_moved_bytes_t,
+            options: *const z_publisher_put_options_t,
+            retry: *const zext_retry_t,
+        ) -> ZResult {
+            let ext = retry.as_ref().map(|retry| zext_publisher_put_options_t {
+                retry: *retry,
+                ..zext_publisher_put_options_t::default()
+            });
+            let ext = ext.as_ref().map_or(core::ptr::null(), core::ptr::from_ref);
+            zext_publisher_put(publisher, payload, options, ext)
+        }
 
         /// A session opened from a config that names `locator` under `key`, its
         /// `publisher-admission-retry` stated `value`, which the test build's domain holds both

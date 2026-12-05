@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use wz_capi_port::cancellation::{CancellableFan, TokenRef};
+use wz_capi_port::cancellation::{TokenLink, TokenRef};
 use wz_capi_port::{
     BatchStep, EntityOrder, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut,
     FilteredWrite, HeldSlab, LivelinessSink, MatchId, MatchingSink, PeerIdentity, QblId, QueryRow,
@@ -918,7 +918,7 @@ impl SessionEngine for RouterState {
         // The get's fan, registered on its token before any leg is asked, as upstream's session
         // registers a query's cancellation before it sends it, and held by the get's callback,
         // which is all the node keeps of a get.
-        let token_fan = wz_capi_port::cancellation::fan_on(token)?;
+        let token_fan = wz_capi_port::cancellation::fan_on(token, crate::fan_undo::canceller())?;
         let fan = token_fan.as_deref();
         match ask.of {
             wz_capi_port::GetOf::Query(opts) => {
@@ -1006,7 +1006,7 @@ impl SessionEngine for RouterState {
         StatementNotHonoured::of_query(opts)?;
         // Registered on its token, and given a fan of its own when it is an owner's, as a query's
         // `get` is.
-        let token_fan = wz_capi_port::cancellation::fan_on(token)?;
+        let token_fan = wz_capi_port::cancellation::fan_on(token, crate::fan_undo::canceller())?;
         let fan = token_fan.as_deref();
         let (own, callback) = crate::fan_undo::owned_get(fan, callback);
         let callback = crate::fan_undo::holding_fan(token_fan.clone(), callback);
@@ -1106,7 +1106,7 @@ impl RouterState {
         &self,
         keyexpr: &str,
         opts: &QueryOptionsOf<'_>,
-        fan: Option<&CancellableFan>,
+        fan: Option<&TokenLink>,
         callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
         // A get limited to some links or addressed to one node is refused by that statement: the
@@ -1143,7 +1143,7 @@ impl RouterState {
     fn tokens_get(
         &self,
         keyexpr: &str,
-        fan: Option<&CancellableFan>,
+        fan: Option<&TokenLink>,
         callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
         // One leg: the node's own face tells the tokens the router's tables hold and the ones the

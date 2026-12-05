@@ -136,6 +136,19 @@ mod sized_in;
 ))]
 #[path = "../../wz-capi-pico/src/sized_options.rs"]
 mod sized_options;
+// The one writer of an options struct's defaults and the rows the doors hand it, compiled here as
+// the core compiles them. Which of them a build uses is its doors' choice, so one it does not use
+// is not a defect.
+#[allow(dead_code, unused_imports, unused_macros)]
+#[cfg(any(
+    feature = "e2e-sender",
+    feature = "e2e-receiver",
+    feature = "instance-key",
+    feature = "message-payload",
+    feature = "replay-cache"
+))]
+#[path = "../../wz-capi-pico/src/option_defaults.rs"]
+mod option_defaults;
 #[cfg(feature = "e2e-supervision")]
 #[path = "../../wz-capi-pico/src/stream_supervision.rs"]
 pub mod stream_supervision;

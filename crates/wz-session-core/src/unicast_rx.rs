@@ -30,8 +30,6 @@ use crate::drive::{DatagramPath, DatagramReader, Refused};
 use crate::driver_loop::EventSink;
 #[cfg(feature = "reassembly")]
 use crate::driver_loop::IterationEvent;
-#[cfg(all(feature = "alloc", feature = "rx-in-place"))]
-use crate::link::LinkEvent;
 #[cfg(feature = "rx-in-place")]
 use crate::link::SessionRuntime;
 #[cfg(feature = "reassembly")]
@@ -435,38 +433,6 @@ impl<Router: RxReassembly> UnicastRx<Router> {
     #[inline(never)]
     pub fn sweep<F: EventSink + ?Sized>(&mut self, now_ms: u64, on_event: &mut F) {
         self.router.sweep_chains(now_ms, on_event);
-    }
-
-    /// One event of a link that hands its datagrams up as frames, at `now_ms`: a datagram
-    /// dispatched where the frame holds it ([`Self::dispatch_datagram`]), or the session told its
-    /// link opened or is gone, the outcome handed to `on_event`.
-    #[cfg(all(feature = "alloc", feature = "rx-in-place"))]
-    #[inline(never)]
-    pub fn dispatch_event<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>(
-        &mut self,
-        event: LinkEvent,
-        actions: &SessionLinkActions<R, T>,
-        engine: &mut SessionEngine<R, T>,
-        now_ms: u64,
-        on_event: &mut F,
-    ) {
-        match event {
-            LinkEvent::Rx(frame) => {
-                #[cfg(feature = "rx-shared-bytes")]
-                let datagram = crate::drive::LentDatagram::frame(&frame.bytes);
-                #[cfg(not(feature = "rx-shared-bytes"))]
-                let datagram = crate::drive::LentDatagram::bytes(&frame.bytes);
-                self.dispatch_datagram(datagram, actions, engine, now_ms, on_event);
-            }
-            LinkEvent::Ready => {
-                let outcome = crate::drive::dispatch_link_ready(engine);
-                on_event.event(crate::driver_loop::IterationEvent::Poll(&outcome));
-            }
-            LinkEvent::Lost { cause } => {
-                let outcome = crate::drive::dispatch_link_lost(engine, cause);
-                on_event.event(crate::driver_loop::IterationEvent::Poll(&outcome));
-            }
-        }
     }
 
     /// One datagram dispatched where the link holds it, record by record, its fragments staged

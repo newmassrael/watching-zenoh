@@ -47,10 +47,7 @@ use wz_capi_port::FilterPlane;
 use crate::abi::{handle_at, impl_handle_ownership7, z_loaned_keyexpr_t, z_moved_bytes_t};
 use crate::ffi::guarded;
 use crate::get::{z_moved_closure_reply_t, GetFacts, GetFrom, GetShape, GetSource, ShapeFacts};
-use crate::get::{
-    z_query_consolidation_t, z_query_target_t, Z_CONSOLIDATION_MODE_AUTO,
-    Z_QUERY_TARGET_BEST_MATCHING,
-};
+use crate::get::{z_query_consolidation_t, z_query_target_t};
 use crate::keyexpr::declared_of;
 use crate::matching::{
     declare_on_filter, z_matching_status_t, z_moved_closure_matching_status_t,
@@ -58,11 +55,11 @@ use crate::matching::{
 };
 // A build of one engine calls the engine through its own type, so the port's trait is in scope.
 use crate::object_slot::{entity_engine, Answering};
+use crate::option_defaults::{write_defaults, Defaults};
 use crate::option_fields::field_at;
 #[cfg(not(feature = "engine-tokio"))]
 use crate::prelude::*;
-use crate::qos::{Z_CONGESTION_CONTROL_BLOCK, Z_PRIORITY_DEFAULT};
-use crate::reply_keyexpr::{z_reply_keyexpr_t, Z_REPLY_KEYEXPR_MATCHING_QUERY};
+use crate::reply_keyexpr::z_reply_keyexpr_t;
 use crate::result::{ZResult, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_OK};
 use crate::session::z_loaned_session_t;
 use crate::write_filter::{FilterOn, FilteredKey, PicoSession};
@@ -165,48 +162,29 @@ const _: () = {
     assert!(core::mem::offset_of!(z_querier_get_options_t, source_info) == 4 * WORD);
 };
 
+/// The defaults [`z_querier_options_default`] writes: a get's shape at pico's defaults, as
+/// [`z_get_options_default`](crate::get::z_get_options_default) writes it, the encoding null.
+pub(crate) static QUERIER_DEFAULTS: Defaults =
+    Defaults::of::<z_querier_options_t>(&crate::get::shape_defaults!(z_querier_options_t));
+
 /// Default querier options (pico `z_querier_options_default`,
 /// `src/api/api.c`). Mirrors `z_get_options_default` field for field — the two
 /// describe the same query, so a divergence between them would make
 /// `z_querier_get` and `z_get` behave differently for the same program.
 #[no_mangle]
 pub unsafe extern "C" fn z_querier_options_default(options: *mut z_querier_options_t) {
-    if options.is_null() {
-        return;
-    }
-    *options = z_querier_options_t {
-        encoding: core::ptr::null_mut(),
-        target: Z_QUERY_TARGET_BEST_MATCHING,
-        consolidation: z_query_consolidation_t {
-            mode: Z_CONSOLIDATION_MODE_AUTO,
-        },
-        congestion_control: Z_CONGESTION_CONTROL_BLOCK,
-        is_express: false,
-        #[cfg(feature = "local-queryable")]
-        allowed_destination: crate::locality::Z_LOCALITY_ANY,
-        priority: Z_PRIORITY_DEFAULT,
-        // 0 means "use the library default", never "infinite" — the same
-        // convention `z_get_options_default` documents.
-        timeout_ms: 0,
-        accept_replies: Z_REPLY_KEYEXPR_MATCHING_QUERY,
-    };
+    // SAFETY: the caller's.
+    unsafe { write_defaults(options.cast(), &QUERIER_DEFAULTS) };
 }
+
+/// The defaults [`z_querier_get_options_default`] writes: every moved field null.
+pub(crate) static QUERIER_GET_DEFAULTS: Defaults = Defaults::of::<z_querier_get_options_t>(&[]);
 
 /// Default per-get options (pico `z_querier_get_options_default`).
 #[no_mangle]
 pub unsafe extern "C" fn z_querier_get_options_default(options: *mut z_querier_get_options_t) {
-    if options.is_null() {
-        return;
-    }
-    *options = z_querier_get_options_t {
-        payload: core::ptr::null_mut(),
-        encoding: core::ptr::null_mut(),
-        attachment: core::ptr::null_mut(),
-        #[cfg(feature = "unstable-api")]
-        cancellation_token: core::ptr::null_mut(),
-        #[cfg(feature = "unstable-api")]
-        source_info: core::ptr::null_mut(),
-    };
+    // SAFETY: the caller's.
+    unsafe { write_defaults(options.cast(), &QUERIER_GET_DEFAULTS) };
 }
 
 /// Where `z_querier_options_t` holds the shape every get of the querier is asked with, which

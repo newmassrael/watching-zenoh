@@ -66,6 +66,9 @@ use crate::abi::{
 };
 use crate::ffi::{guarded, CClosure as FfiClosure};
 use crate::keyexpr::keyexpr_str;
+use crate::option_defaults::{preset, write_defaults, Defaults};
+use crate::option_fields::field_at;
+use crate::pubsub::{SendFacts, SendParts};
 use crate::result::{
     ZResult, Z_EINVAL, Z_ERR_KEYEXPR_NOT_MATCH, Z_ERR_NULL, Z_ERR_SESSION_CLOSED,
     Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
@@ -76,9 +79,7 @@ use crate::session::{z_loaned_session_t, EngineHandle};
 // `crate::qos`. Both are documented "Deprecated: ignored, taken from query" on the
 // reply options (`~/zenoh-pico/include/zenoh-pico/api/types.h:318-321`), so the reply
 // options below carry them for layout only.
-use crate::qos::{
-    z_congestion_control_t, z_priority_t, Z_CONGESTION_CONTROL_BLOCK, Z_PRIORITY_DEFAULT,
-};
+use crate::qos::{z_congestion_control_t, z_priority_t};
 use crate::reply_keyexpr::{
     parameters_has_anyke, z_reply_keyexpr_t, Z_REPLY_KEYEXPR_ANY, Z_REPLY_KEYEXPR_MATCHING_QUERY,
 };
@@ -1200,18 +1201,23 @@ pub struct z_queryable_options_t {
 
 crate::locality::locality_option_field!(z_queryable_options_t, allowed_origin, "local-queryable");
 
+/// The defaults [`z_queryable_options_default`] writes: not complete, and with `local-queryable`
+/// an `allowed_origin` of `Z_LOCALITY_ANY`.
+static QUERYABLE_DEFAULTS: Defaults = Defaults::of::<z_queryable_options_t>(&[
+    #[cfg(feature = "local-queryable")]
+    preset!(
+        z_queryable_options_t,
+        allowed_origin: crate::locality::z_locality_t = crate::locality::Z_LOCALITY_ANY
+    ),
+]);
+
 /// Fill default queryable options (pico `z_queryable_options_default`):
 /// `complete = false`, the incomplete default, and with `local-queryable` an
 /// `allowed_origin` of `Z_LOCALITY_ANY`.
 #[no_mangle]
 pub unsafe extern "C" fn z_queryable_options_default(options: *mut z_queryable_options_t) {
-    if !options.is_null() {
-        (*options).complete = false;
-        #[cfg(feature = "local-queryable")]
-        {
-            (*options).allowed_origin = crate::locality::Z_LOCALITY_ANY;
-        }
-    }
+    // SAFETY: the caller's.
+    unsafe { write_defaults(options.cast(), &QUERYABLE_DEFAULTS) };
 }
 
 /// Reply options (pico `z_query_reply_options_t`, `api/types.h:327-337`).
@@ -1286,56 +1292,46 @@ const _: () = {
     assert!(core::mem::size_of::<z_query_reply_del_options_t>() == 32);
 };
 
-// A reply's options are its encoding followed by a Del's options, field for field, so the doors'
-// one body reads the sample options of both where a Del's lie (`z_query_reply`).
-const _: () = {
-    use core::mem::{offset_of, size_of};
-    const TAIL: usize = offset_of!(z_query_reply_options_t, congestion_control);
-    assert!(TAIL == size_of::<*mut crate::encoding::z_moved_encoding_t>());
-    assert!(offset_of!(z_query_reply_del_options_t, congestion_control) == 0);
-    assert!(
-        offset_of!(z_query_reply_options_t, priority)
-            == TAIL.wrapping_add(offset_of!(z_query_reply_del_options_t, priority))
-    );
-    assert!(
-        offset_of!(z_query_reply_options_t, timestamp)
-            == TAIL.wrapping_add(offset_of!(z_query_reply_del_options_t, timestamp))
-    );
-    assert!(
-        offset_of!(z_query_reply_options_t, is_express)
-            == TAIL.wrapping_add(offset_of!(z_query_reply_del_options_t, is_express))
-    );
-    assert!(
-        offset_of!(z_query_reply_options_t, attachment)
-            == TAIL.wrapping_add(offset_of!(z_query_reply_del_options_t, attachment))
-    );
+/// What `z_query_reply_options_t` sends beside a Put reply ([`SendFacts`]): no levels, which a reply
+/// takes from the query it answers but for its express bit.
+static REPLY_SEND: SendFacts = SendFacts {
+    encoding: Some(field_at!(
+        z_query_reply_options_t,
+        encoding: *mut crate::encoding::z_moved_encoding_t
+    )),
+    attachment: Some(field_at!(z_query_reply_options_t, attachment: *mut z_moved_bytes_t)),
+    timestamp: Some(field_at!(
+        z_query_reply_options_t,
+        timestamp: *mut crate::pubsub::z_timestamp_t
+    )),
     #[cfg(feature = "unstable-api")]
-    assert!(
-        offset_of!(z_query_reply_options_t, source_info)
-            == TAIL.wrapping_add(offset_of!(z_query_reply_del_options_t, source_info))
-    );
-    assert!(
-        size_of::<z_query_reply_options_t>()
-            == TAIL.wrapping_add(size_of::<z_query_reply_del_options_t>())
-    );
+    source_info: Some(field_at!(
+        z_query_reply_options_t,
+        source_info: *mut crate::pubsub::z_source_info_t
+    )),
+    #[cfg(not(feature = "unstable-api"))]
+    source_info: None,
+    is_express: Some(field_at!(z_query_reply_options_t, is_express: bool)),
+    levels: None,
 };
+
+/// The defaults [`z_query_reply_options_default`] writes: the levels pico writes and ignores
+/// (`vendor/zenoh-pico/src/api/api.c` @
+/// `void z_query_reply_options_default(z_query_reply_options_t *options) {`), the rest null and
+/// `false`.
+static REPLY_DEFAULTS: Defaults = Defaults::of::<z_query_reply_options_t>(&[
+    preset!(z_query_reply_options_t, priority: z_priority_t = crate::qos::Z_PRIORITY_DEFAULT),
+    preset!(
+        z_query_reply_options_t,
+        congestion_control: z_congestion_control_t = crate::qos::Z_CONGESTION_CONTROL_BLOCK
+    ),
+]);
 
 /// Fill default reply options (pico `z_query_reply_options_default`).
 #[no_mangle]
 pub unsafe extern "C" fn z_query_reply_options_default(options: *mut z_query_reply_options_t) {
-    if options.is_null() {
-        return;
-    }
-    (*options).encoding = core::ptr::null_mut();
-    (*options).congestion_control = Z_CONGESTION_CONTROL_BLOCK;
-    (*options).priority = Z_PRIORITY_DEFAULT;
-    (*options).timestamp = core::ptr::null_mut();
-    (*options).is_express = false;
-    (*options).attachment = core::ptr::null_mut();
-    #[cfg(feature = "unstable-api")]
-    {
-        (*options).source_info = core::ptr::null_mut();
-    }
+    // SAFETY: the caller's.
+    unsafe { write_defaults(options.cast(), &REPLY_DEFAULTS) };
 }
 
 /// Del-reply options (pico `z_query_reply_del_options_t`,
@@ -1366,27 +1362,43 @@ pub struct z_query_reply_del_options_t {
     pub source_info: *mut crate::pubsub::z_source_info_t,
 }
 
-crate::option_fields::unstable_option_fields!(z_query_reply_del_options_t {
-    source_info: *mut crate::pubsub::z_source_info_t = core::ptr::null_mut(),
-});
+/// What `z_query_reply_del_options_t` sends beside a Del reply ([`SendFacts`]): its attachment is
+/// read so that it is spent, and the Del body carries none.
+static REPLY_DEL_SEND: SendFacts = SendFacts {
+    encoding: None,
+    attachment: Some(field_at!(z_query_reply_del_options_t, attachment: *mut z_moved_bytes_t)),
+    timestamp: Some(field_at!(
+        z_query_reply_del_options_t,
+        timestamp: *mut crate::pubsub::z_timestamp_t
+    )),
+    #[cfg(feature = "unstable-api")]
+    source_info: Some(field_at!(
+        z_query_reply_del_options_t,
+        source_info: *mut crate::pubsub::z_source_info_t
+    )),
+    #[cfg(not(feature = "unstable-api"))]
+    source_info: None,
+    is_express: Some(field_at!(z_query_reply_del_options_t, is_express: bool)),
+    levels: None,
+};
+
+/// The defaults [`z_query_reply_del_options_default`] writes: the levels pico writes and ignores,
+/// as a Put reply's, the rest null and `false`.
+static REPLY_DEL_DEFAULTS: Defaults = Defaults::of::<z_query_reply_del_options_t>(&[
+    preset!(z_query_reply_del_options_t, priority: z_priority_t = crate::qos::Z_PRIORITY_DEFAULT),
+    preset!(
+        z_query_reply_del_options_t,
+        congestion_control: z_congestion_control_t = crate::qos::Z_CONGESTION_CONTROL_BLOCK
+    ),
+]);
 
 /// Fill default del-reply options (pico `z_query_reply_del_options_default`).
 #[no_mangle]
 pub unsafe extern "C" fn z_query_reply_del_options_default(
     options: *mut z_query_reply_del_options_t,
 ) {
-    if options.is_null() {
-        return;
-    }
-    (*options).congestion_control = Z_CONGESTION_CONTROL_BLOCK;
-    (*options).priority = Z_PRIORITY_DEFAULT;
-    (*options).timestamp = core::ptr::null_mut();
-    (*options).is_express = false;
-    (*options).attachment = core::ptr::null_mut();
-    #[cfg(feature = "unstable-api")]
-    {
-        (*options).source_info = core::ptr::null_mut();
-    }
+    // SAFETY: the caller's.
+    unsafe { write_defaults(options.cast(), &REPLY_DEL_DEFAULTS) };
 }
 
 /// Err-reply options (pico `z_query_reply_err_options_t`) — `{ encoding }`.
@@ -1396,14 +1408,26 @@ pub struct z_query_reply_err_options_t {
     pub encoding: *mut c_void,
 }
 
+/// What `z_query_reply_err_options_t` sends beside an Err reply ([`SendFacts`]): its encoding alone.
+static REPLY_ERR_SEND: SendFacts = SendFacts {
+    encoding: Some(field_at!(z_query_reply_err_options_t, encoding: *mut c_void)),
+    attachment: None,
+    timestamp: None,
+    source_info: None,
+    is_express: None,
+    levels: None,
+};
+
+/// The defaults [`z_query_reply_err_options_default`] writes: a null encoding.
+static REPLY_ERR_DEFAULTS: Defaults = Defaults::of::<z_query_reply_err_options_t>(&[]);
+
 /// Fill default err-reply options (pico `z_query_reply_err_options_default`).
 #[no_mangle]
 pub unsafe extern "C" fn z_query_reply_err_options_default(
     options: *mut z_query_reply_err_options_t,
 ) {
-    if !options.is_null() {
-        (*options).encoding = core::ptr::null_mut();
-    }
+    // SAFETY: the caller's.
+    unsafe { write_defaults(options.cast(), &REPLY_ERR_DEFAULTS) };
 }
 
 // --- queryable handle ------------------------------------------------------
@@ -1524,7 +1548,7 @@ unsafe fn queryable_asks(
 /// unlike the subscriber, which announces on the caller's key. Measured: `DeclKexpr =
 /// demo/kd/qbl` then `DeclQueryable on K + "/*/x"`. A peer or router-hat session retracts the
 /// queryable naming its key (`_z_undeclare_queryable`), the announced one.
-static QUERYABLE_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
+pub(crate) static QUERYABLE_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
     own: wz_capi_port::OwnPrefix::NonWild,
     on_callers_key: false,
     retraction: crate::door::Retraction::ByRole,
@@ -1687,7 +1711,7 @@ pub(crate) static QUERYABLE: crate::door::DeclareRow = crate::door::DeclareRow {
 /// door's facts, its order marked a cache's, so it takes a row the session's open kept for caches
 /// while the session's share of them has one (`MAX_HISTORY_QUERYABLES`).
 #[cfg(feature = "replay-cache")]
-static HISTORY_QUERYABLE_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
+pub(crate) static HISTORY_QUERYABLE_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
     own: wz_capi_port::OwnPrefix::NonWild,
     on_callers_key: false,
     retraction: crate::door::Retraction::ByRole,
@@ -1717,7 +1741,7 @@ unsafe fn history_queryable_order(
 
 /// The row of the door a history cache's queryable is declared by.
 #[cfg(feature = "replay-cache")]
-static HISTORY_QUERYABLE: crate::door::DeclareRow = crate::door::DeclareRow {
+pub(crate) static HISTORY_QUERYABLE: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_queryable_t>(),
     declare: crate::door::Declare::Entity(&HISTORY_QUERYABLE_FACTS),
@@ -1751,7 +1775,7 @@ pub(crate) unsafe fn declare_history_queryable(
 }
 
 /// The background queryable door's row.
-static BACKGROUND_QUERYABLE: crate::door::DeclareRow = crate::door::DeclareRow {
+pub(crate) static BACKGROUND_QUERYABLE: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_queryable_t>(),
     // No handle will undeclare it: the row keeps the closure until the session's close lets it go.
@@ -1910,16 +1934,14 @@ pub unsafe extern "C" fn z_query_reply(
     payload: *mut z_moved_bytes_t,
     options: *const z_query_reply_options_t,
 ) -> ZResult {
-    let (encoding, sample) = match options.as_ref() {
-        // SAFETY: a reply's options are its encoding followed by a Del's options, field for field
-        // (asserted beside the two structs), so the tail is read as a Del's.
-        Some(options) => (
-            options.encoding.cast::<c_void>(),
-            core::ptr::addr_of!(options.congestion_control).cast::<z_query_reply_del_options_t>(),
-        ),
-        None => (core::ptr::null_mut(), core::ptr::null()),
-    };
-    send_reply(ReplyKind::Put, query, keyexpr, payload, encoding, sample)
+    send_reply(
+        ReplyKind::Put,
+        query,
+        keyexpr,
+        payload,
+        options.cast(),
+        &REPLY_SEND,
+    )
 }
 
 /// Reply to a query with a Del (pico `z_query_reply_del`). Consumes the moved
@@ -1945,8 +1967,8 @@ pub unsafe extern "C" fn z_query_reply_del(
         query,
         keyexpr,
         core::ptr::null_mut(),
-        core::ptr::null_mut(),
-        options,
+        options.cast(),
+        &REPLY_DEL_SEND,
     )
 }
 
@@ -1958,61 +1980,55 @@ pub unsafe extern "C" fn z_query_reply_err(
     payload: *mut z_moved_bytes_t,
     options: *const z_query_reply_err_options_t,
 ) -> ZResult {
-    let encoding = options
-        .as_ref()
-        .map_or(core::ptr::null_mut(), |options| options.encoding);
     send_reply(
         ReplyKind::Err,
         query,
         core::ptr::null(),
         payload,
-        encoding,
-        core::ptr::null(),
+        options.cast(),
+        &REPLY_ERR_SEND,
     )
 }
 
 /// The one body of the three reply doors, zenoh-pico's `_z_send_reply` and `_z_send_reply_err`,
 /// over the reply's `kind`: what the door was moved is consumed first, on every path (pico's
-/// "z_move consumes on all paths"), the payload, the options' encoding (`encoding`, a moved
-/// encoding or null) and, of the options a sample carries (`sample`, a Del's or a Put's tail),
-/// its attachment, timestamp, source identity and express bit; then the query the reply answers,
-/// refused on a closed session, the key a sample names judged in canon form and against the
-/// query's, and the reply handed to the query's responder. An Err names no key (`keyexpr` is not
-/// read) and goes out under the query's own. A Del carries no attachment, as a Del body encodes
+/// "z_move consumes on all paths"), the payload and what the options moved in, read with their
+/// stamps and express bit through the door's row of [`SendFacts`] ([`SendParts::of`]); then the
+/// query the reply answers, refused on a closed session, the key a sample names judged in canon
+/// form and against the query's, and the reply handed to the query's responder. An Err names no
+/// key (`keyexpr` is not read) and goes out under the query's own. A Del carries no attachment,
+/// as a Del body encodes
 /// none (`vendor/zenoh-pico/src/protocol/codec/message.c` @ `has_attachment`): the caller's is
 /// taken and dropped, as pico's is. Out of line so that no door holds a copy of it.
 ///
 /// # Safety
 /// `query` is null or a query this crate handed to a callback, or a copy of one, used by its
 /// callback or by the holder of the copy; `keyexpr` is null or a live loaned keyexpr; `payload`
-/// is null or a moved payload; `encoding` is null or a moved encoding; `sample` is null or a
-/// Del's options, or a Put's read as one.
+/// is null or a moved payload; `options` is null or the options struct `facts` was written for.
 #[inline(never)]
 unsafe fn send_reply(
     kind: ReplyKind,
     query: *const z_loaned_query_t,
     keyexpr: *const z_loaned_keyexpr_t,
     payload: *mut z_moved_bytes_t,
-    encoding: *mut c_void,
-    sample: *const z_query_reply_del_options_t,
+    options: *const c_void,
+    facts: &'static SendFacts,
 ) -> ZResult {
     guarded(|| {
         let payload = crate::pubsub::take_moved_bytes(payload);
-        let mut meta = ReplyMetaOwned {
-            encoding: crate::encoding::take_moved_encoding(encoding),
-            ..ReplyMetaOwned::default()
+        let mut parts = SendParts::of(options, facts);
+        let meta = ReplyMetaOwned {
+            encoding: parts.take_encoding(),
+            timestamp: parts.timestamp.take(),
+            source_info: parts.source_info.take(),
+            express: parts.is_express,
         };
-        let mut attachment = Ok(None);
-        if let Some(sample) = sample.as_ref() {
-            if kind == ReplyKind::Put {
-                attachment = crate::pubsub::take_moved_bytes(sample.attachment);
-            } else {
-                crate::pubsub::drop_moved_bytes(sample.attachment);
-            }
-            meta.timestamp = crate::pubsub::timestamp_hint_of(sample.timestamp);
-            meta.source_info = crate::pubsub::source_info_hint_of(sample.source_info());
-            meta.express = sample.is_express;
-        }
+        // A Del's attachment is let go with the parts: its body carries none.
+        let attachment = if kind == ReplyKind::Put {
+            parts.take_attachment()
+        } else {
+            Ok(None)
+        };
         // A payload or an attachment moved out of a callback's sample is copied; with no room for
         // the copy the reply is refused, every moved argument consumed all the same.
         let payload = match payload {
@@ -2919,10 +2935,10 @@ mod tests {
         }
     }
 
-    /// The one body reads a Put's sample options where a Del's lie: a Put's attachment is moved
-    /// into its reply, and a Del's is consumed and carried by none, as a Del body encodes none.
-    /// Turned red by a Put's options read at another offset than its own (its attachment lost) or
-    /// a Del that carries or leaks the caller's attachment.
+    /// Each reply door reads its options through its own row: a Put's attachment is moved into its
+    /// reply, and a Del's is consumed and carried by none, as a Del body encodes none. Turned red
+    /// by a Put's options read at another offset than its own (its attachment lost) or a Del that
+    /// carries or leaks the caller's attachment.
     #[test]
     fn a_puts_attachment_rides_its_reply_and_a_dels_is_consumed() {
         let view = FakeQuery {
@@ -2972,6 +2988,249 @@ mod tests {
             tap.seen,
             vec![("put", Some(b"att".to_vec())), ("del", None)]
         );
+    }
+
+    /// Each reply door's row reads its own options struct: values written into each field by name
+    /// are read back through the one body at that row, and a field the struct has none of is read
+    /// as nothing. Turned red by a row whose offset names another field than the struct holds the
+    /// value in (`REPLY_SEND`, `REPLY_DEL_SEND`, `REPLY_ERR_SEND`).
+    #[test]
+    fn every_reply_row_reads_its_own_struct() {
+        use crate::encoding::{z_encoding_from_str, z_encoding_move, z_owned_encoding_t};
+        let encoding = || {
+            let mut owned = z_owned_encoding_t::null_value();
+            // SAFETY: `owned` is a live, writable struct and the text NUL-terminated.
+            assert_eq!(
+                unsafe { z_encoding_from_str(&mut owned, c"text/plain".as_ptr()) },
+                Z_OK
+            );
+            owned
+        };
+        let bytes = |text: &core::ffi::CStr| {
+            let mut owned = crate::abi::z_owned_bytes_t::null_value();
+            // SAFETY: `owned` is a live, writable struct and the text NUL-terminated.
+            assert_eq!(
+                unsafe { crate::bytes::z_bytes_copy_from_str(&mut owned, text.as_ptr()) },
+                Z_OK
+            );
+            owned
+        };
+        let stamp = |time: u64| crate::pubsub::z_timestamp_t {
+            valid: true,
+            id: crate::zid::z_id_t {
+                id: [7; crate::zid::Z_ID_SIZE],
+            },
+            time,
+        };
+        #[cfg(feature = "unstable-api")]
+        let source = |eid: u32| crate::pubsub::z_source_info_t {
+            _source_id: crate::entity::z_entity_global_id_t {
+                zid: crate::zid::z_id_t {
+                    id: [0xa1; crate::zid::Z_ID_SIZE],
+                },
+                eid,
+            },
+            _source_sn: 1,
+        };
+        // SAFETY: each options struct is a live local; the values moved into it live in this frame.
+        unsafe {
+            let (mut attachment, mut coding, mut ts) = (bytes(c"put"), encoding(), stamp(11));
+            let mut put: z_query_reply_options_t = core::mem::zeroed();
+            z_query_reply_options_default(&mut put);
+            put.attachment = crate::bytes::z_bytes_move(&mut attachment);
+            put.encoding = z_encoding_move(&mut coding);
+            put.timestamp = &mut ts;
+            put.is_express = true;
+            #[cfg(feature = "unstable-api")]
+            let mut info = source(0x11);
+            #[cfg(feature = "unstable-api")]
+            {
+                put.source_info = &mut info;
+            }
+            let mut parts = SendParts::of(core::ptr::from_ref(&put).cast(), &REPLY_SEND);
+            let kept = parts.take_attachment().ok().flatten();
+            assert_eq!(kept.as_ref().map(|b| b.as_slice()), Some(&b"put"[..]));
+            assert!(parts.take_encoding().is_some(), "the Put reply's encoding");
+            assert_eq!(parts.timestamp.as_ref().map(|ts| ts.time), Some(11));
+            assert!(parts.is_express);
+            assert!(parts.levels.is_none(), "a reply's levels are the query's");
+            #[cfg(feature = "unstable-api")]
+            assert_eq!(parts.source_info.as_ref().map(|info| info.eid), Some(0x11));
+            assert!(!crate::bytes::z_internal_bytes_check(&attachment));
+            assert!(!crate::encoding::z_internal_encoding_check(&coding));
+
+            let (mut attachment, mut ts) = (bytes(c"del"), stamp(22));
+            let mut del: z_query_reply_del_options_t = core::mem::zeroed();
+            z_query_reply_del_options_default(&mut del);
+            del.attachment = crate::bytes::z_bytes_move(&mut attachment);
+            del.timestamp = &mut ts;
+            del.is_express = true;
+            #[cfg(feature = "unstable-api")]
+            let mut info = source(0x22);
+            #[cfg(feature = "unstable-api")]
+            {
+                del.source_info = &mut info;
+            }
+            let mut parts = SendParts::of(core::ptr::from_ref(&del).cast(), &REPLY_DEL_SEND);
+            assert!(
+                parts.take_encoding().is_none(),
+                "a Del reply has no encoding"
+            );
+            assert_eq!(parts.timestamp.as_ref().map(|ts| ts.time), Some(22));
+            assert!(parts.is_express);
+            #[cfg(feature = "unstable-api")]
+            assert_eq!(parts.source_info.as_ref().map(|info| info.eid), Some(0x22));
+            let kept = parts.take_attachment().ok().flatten();
+            assert_eq!(kept.as_ref().map(|b| b.as_slice()), Some(&b"del"[..]));
+            assert!(!crate::bytes::z_internal_bytes_check(&attachment));
+
+            let mut coding = encoding();
+            let mut err: z_query_reply_err_options_t = core::mem::zeroed();
+            z_query_reply_err_options_default(&mut err);
+            err.encoding = z_encoding_move(&mut coding).cast();
+            let mut parts = SendParts::of(core::ptr::from_ref(&err).cast(), &REPLY_ERR_SEND);
+            assert!(parts.take_encoding().is_some(), "the Err reply's encoding");
+            assert!(parts.timestamp.is_none() && parts.source_info.is_none());
+            assert!(!parts.is_express);
+            assert!(!crate::encoding::z_internal_encoding_check(&coding));
+        }
+    }
+
+    /// Each reply door's and the queryable's default is written by its own row through the one
+    /// writer, as pico's defaults by name: a struct that held `0xAA` in every byte holds what a
+    /// zeroed struct given pico's defaults field by field holds, the levels a reply ignores among
+    /// them (`Z_CONGESTION_CONTROL_BLOCK`, `Z_PRIORITY_DEFAULT`), and a reply's default reads back
+    /// as nothing stated. Turned red by a default door that writes its struct itself or by another
+    /// door's row, a row whose size leaves a byte unwritten, or a level laid at another field's
+    /// offset.
+    #[test]
+    fn each_reply_default_is_written_by_its_row() {
+        use crate::option_defaults::defaulted;
+        use crate::option_fields::zeroed_with;
+        use crate::qos::{Z_CONGESTION_CONTROL_BLOCK, Z_PRIORITY_DEFAULT};
+        // SAFETY: each door fills a struct of its own type; each expected value is a zeroed
+        // struct given pico's defaults by name.
+        unsafe {
+            let put = defaulted(&REPLY_DEFAULTS, |at| {
+                z_query_reply_options_default(at.cast());
+            });
+            let want = zeroed_with(|want: &mut z_query_reply_options_t| {
+                want.congestion_control = Z_CONGESTION_CONTROL_BLOCK;
+                want.priority = Z_PRIORITY_DEFAULT;
+            });
+            assert_eq!(put, want, "pico's reply defaults");
+
+            let del = defaulted(&REPLY_DEL_DEFAULTS, |at| {
+                z_query_reply_del_options_default(at.cast());
+            });
+            let want = zeroed_with(|want: &mut z_query_reply_del_options_t| {
+                want.congestion_control = Z_CONGESTION_CONTROL_BLOCK;
+                want.priority = Z_PRIORITY_DEFAULT;
+            });
+            assert_eq!(del, want, "pico's Del reply defaults");
+
+            let err = defaulted(&REPLY_ERR_DEFAULTS, |at| {
+                z_query_reply_err_options_default(at.cast());
+            });
+            let want = zeroed_with(|_: &mut z_query_reply_err_options_t| {});
+            assert_eq!(err, want, "the Err reply's encoding null");
+
+            let queryable = defaulted(&QUERYABLE_DEFAULTS, |at| {
+                z_queryable_options_default(at.cast());
+            });
+            #[allow(unused_variables)]
+            let want = zeroed_with(|want: &mut z_queryable_options_t| {
+                #[cfg(feature = "local-queryable")]
+                {
+                    want.allowed_origin = crate::locality::Z_LOCALITY_ANY;
+                }
+            });
+            assert_eq!(queryable, want, "an incomplete queryable from anywhere");
+
+            let mut put: z_query_reply_options_t = core::mem::zeroed();
+            z_query_reply_options_default(&mut put);
+            let mut parts = SendParts::of(core::ptr::from_ref(&put).cast(), &REPLY_SEND);
+            assert!(parts.take_encoding().is_none() && parts.timestamp.is_none());
+            assert!(parts.source_info.is_none() && !parts.is_express && parts.levels.is_none());
+            assert!(matches!(parts.take_attachment(), Ok(None)));
+        }
+    }
+
+    /// Each reply door hands the one body its own row: the row the body last read after a door's
+    /// call is that door's, and what the options moved in is spent through it even when the query
+    /// is refused. Turned red by a door that reads its options through a body of its own (the body
+    /// would read no row) or hands over another door's row.
+    #[test]
+    fn each_reply_door_reads_its_options_through_its_row() {
+        use crate::pubsub::send_rows::last;
+        let row = |facts: &'static SendFacts| core::ptr::from_ref(facts);
+        let bytes = |text: &core::ffi::CStr| {
+            let mut owned = crate::abi::z_owned_bytes_t::null_value();
+            // SAFETY: `owned` is a live, writable struct and the text NUL-terminated.
+            assert_eq!(
+                unsafe { crate::bytes::z_bytes_copy_from_str(&mut owned, text.as_ptr()) },
+                Z_OK
+            );
+            owned
+        };
+        // SAFETY: each options struct is a live local; the values moved into it live in this
+        // frame; a null query is refused by every door.
+        unsafe {
+            let (mut payload, mut attachment) = (bytes(c"p"), bytes(c"a"));
+            let mut put: z_query_reply_options_t = core::mem::zeroed();
+            z_query_reply_options_default(&mut put);
+            put.attachment = crate::bytes::z_bytes_move(&mut attachment);
+            assert_eq!(
+                z_query_reply(
+                    core::ptr::null(),
+                    core::ptr::null(),
+                    crate::bytes::z_bytes_move(&mut payload),
+                    &put
+                ),
+                Z_EINVAL
+            );
+            assert_eq!(last(), row(&REPLY_SEND), "z_query_reply reads by its row");
+            assert!(!crate::bytes::z_internal_bytes_check(&attachment));
+
+            let mut attachment = bytes(c"a");
+            let mut del: z_query_reply_del_options_t = core::mem::zeroed();
+            z_query_reply_del_options_default(&mut del);
+            del.attachment = crate::bytes::z_bytes_move(&mut attachment);
+            assert_eq!(
+                z_query_reply_del(core::ptr::null(), core::ptr::null(), &del),
+                Z_EINVAL
+            );
+            assert_eq!(
+                last(),
+                row(&REPLY_DEL_SEND),
+                "z_query_reply_del reads by its row"
+            );
+            assert!(!crate::bytes::z_internal_bytes_check(&attachment));
+
+            let mut payload = bytes(c"e");
+            let mut coding = crate::encoding::z_owned_encoding_t::null_value();
+            assert_eq!(
+                crate::encoding::z_encoding_from_str(&mut coding, c"text/plain".as_ptr()),
+                Z_OK
+            );
+            let mut err: z_query_reply_err_options_t = core::mem::zeroed();
+            z_query_reply_err_options_default(&mut err);
+            err.encoding = crate::encoding::z_encoding_move(&mut coding).cast();
+            assert_eq!(
+                z_query_reply_err(
+                    core::ptr::null(),
+                    crate::bytes::z_bytes_move(&mut payload),
+                    &err
+                ),
+                Z_EINVAL
+            );
+            assert_eq!(
+                last(),
+                row(&REPLY_ERR_SEND),
+                "z_query_reply_err reads by its row"
+            );
+            assert!(!crate::encoding::z_internal_encoding_check(&coding));
+        }
     }
 
     /// A query whose value carries an encoding with a schema.

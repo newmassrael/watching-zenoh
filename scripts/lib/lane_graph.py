@@ -52,6 +52,8 @@ directory is the tracked manifest of that name the workspace's members, its path
                                                    nothing (`cargo metadata`) reads: every
                                                    manifest, lock, pin and cargo config, and the
                                                    paths that decide each package's targets
+    graph_file(path) -> bool                       whether cargo reads what that path holds when
+                                                   it reads the graph, and not only that it is there
     resolve(spaces, spec) -> [(ws_root, key)]      a `lanes.toml` package spec or a cargo `-p`
     test_free(tree, spaces, builds, paths) -> (left_out, {path: listed_as})
                                                    of a closure's inputs, what a package built
@@ -61,6 +63,12 @@ directory is the tracked manifest of that name the workspace's members, its path
                                                    their test-only items (`rust_scan`)
     rust_scan(text) -> RustScan                    a Rust source's test-only items, `mod`
                                                    declarations and string literals
+    scan_of(tree, path) -> RustScan                `rust_scan` of a commit's blob, made once and
+                                                   kept in the store
+    scan_known(tree, path) -> bool                 whether `scan_of` would read it, not make it
+    reads_alike(old, new, path, viewed) -> bool    whether `test_free` reads a source of two
+                                                   trees alike
+    know_scan(tree, path, scan)                    holds a scan another process made
     shape(tree) -> str                             a name for a commit's paths, which two commits
                                                    with the same paths share
     tree_dirs(tree) -> frozenset[str]              every directory of a commit's paths
@@ -326,13 +334,18 @@ def _read(tree) -> tuple[dict[str, Workspace], dict[str, str]]:
     cache_key = getattr(tree, "commit", None)
     if cache_key is not None and cache_key in _SPACES:
         return _SPACES[cache_key]
-    # What the graph reads of a tree: its paths, its manifests and locks, and its gitlinks. Two
-    # commits that agree on those (a base and a change to sources) share one reading.
+    # What the graph reads of a tree: its manifests and locks, and its gitlinks (`_workspace` asks
+    # the paths only which locks there are). Two commits that agree on those (a base and a change
+    # to sources) share one reading, here and in the store.
     content = None
     if cache_key is not None:
-        content = (shape(tree), tuple(sorted((p, e.oid) for p, e in tree.entries.items()
-                                             if posixpath.basename(p) in ("Cargo.toml", "Cargo.lock"))),
+        content = (tuple(sorted((p, e.oid) for p, e in tree.entries.items()
+                                if posixpath.basename(p) in ("Cargo.toml", "Cargo.lock"))),
                    tuple(sorted(tree.gitlinks().items())))
+        if content not in _SPACES_BY_CONTENT:
+            stored = _stored_spaces(content)
+            if stored is not None:
+                _SPACES_BY_CONTENT[content] = stored
         if content in _SPACES_BY_CONTENT:
             _SPACES[cache_key] = _SPACES_BY_CONTENT[content]
             return _SPACES[cache_key]
@@ -350,7 +363,60 @@ def _read(tree) -> tuple[dict[str, Workspace], dict[str, str]]:
             bad[root] = str(err)
     if cache_key is not None:
         _SPACES[cache_key] = _SPACES_BY_CONTENT[content] = (out, bad)
+        _store_spaces(content, out, bad)
     return out, bad
+
+
+#: Where readings of the graph are kept between runs, one file per what they read (`_read`), under
+#: the artifact root; None keeps them in this process only. The reader's code is the key's other
+#: half (`_scanner_version`).
+SPACES_STORE: Path | None = artifact("target/lane-digest/spaces")
+
+
+def _spaces_file(content: tuple) -> Path | None:
+    if SPACES_STORE is None:
+        return None
+    name = hashlib.sha256(json.dumps(content).encode("utf-8", "surrogateescape")).hexdigest()
+    return SPACES_STORE / _scanner_version() / f"{name}.json"
+
+
+def _stored_spaces(content: tuple) -> tuple[dict[str, Workspace], dict[str, str]] | None:
+    path = _spaces_file(content)
+    if path is None:
+        return None
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        spaces = {
+            root: Workspace(w["root"],
+                            {k: Package(p[0], p[1], p[2], p[3], p[4], tuple(p[5]), tuple(p[6]), p[7])
+                             for k, p in w["packages"].items()},
+                            {k: frozenset(v) for k, v in w["edges"].items()},
+                            {k: frozenset(v) for k, v in w["dev_only"].items()},
+                            tuple(w["members"]), tuple(w["manifests"]))
+            for root, w in doc["spaces"].items()}
+        return spaces, dict(doc["broken"])
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        return None
+
+
+def _store_spaces(content: tuple, spaces: dict[str, Workspace], broken: dict[str, str]) -> None:
+    path = _spaces_file(content)
+    if path is None:
+        return
+    doc = {"spaces": {root: {"root": w.root, "packages": {k: list(p) for k, p in w.packages.items()},
+                             "edges": {k: sorted(v) for k, v in w.edges.items()},
+                             "dev_only": {k: sorted(v) for k, v in w.dev_only.items()},
+                             "members": list(w.members), "manifests": list(w.manifests)}
+                      for root, w in spaces.items()},
+           "broken": broken}
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(doc), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        # The store saves work; a run that cannot write it reads the graph itself next time.
+        pass
 
 
 def _workspace(tree, root: str, manifests: dict[str, str], names: dict[str, str | None],
@@ -477,6 +543,14 @@ def workspace_files(tree, ws: Workspace) -> list[str]:
 _DISCOVERED = ("build.rs", "src/lib.rs", "src/main.rs", "src/bin", "examples", "tests", "benches")
 
 
+def graph_file(path: str) -> bool:
+    """Whether cargo reads what `path` holds when it reads the package graph: a manifest, a lock,
+    a toolchain pin or a cargo configuration. Of the other paths `manifest_inputs` gives it reads
+    only whether they are there."""
+    return (posixpath.basename(path) in ("Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml")
+            or "/.cargo/" in f"/{path}")
+
+
 def manifest_inputs(tree) -> tuple[set[str], dict[str, str]]:
     """What a cargo call that reads the package graph and builds nothing (`cargo metadata`,
     `cargo tree`) reads when the caller cannot tell which workspace it asks: every tracked
@@ -487,12 +561,11 @@ def manifest_inputs(tree) -> tuple[set[str], dict[str, str]]:
     paths: set[str] = set()
     discovered: set[str] = set()
     for p in tree.entries:
-        base = posixpath.basename(p)
         if p in links:
             continue
-        if base in ("Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml") or "/.cargo/" in f"/{p}":
+        if graph_file(p):
             paths.add(p)
-        if base == "Cargo.toml":
+        if posixpath.basename(p) == "Cargo.toml":
             d = _dir_of(p)
             discovered.update(f"{d}/{rel}" if d else rel for rel in _DISCOVERED)
     for p in tree.entries:
@@ -971,6 +1044,33 @@ def _scan_of(tree, path: str) -> RustScan:
     return scan
 
 
+def scan_known(tree, path: str) -> bool:
+    """Whether the scan of a Rust source of a tree that is a commit is in this process, read from
+    the store into it if it is there: what `scan_of` of it would not make."""
+    entry = tree.entries.get(path)
+    if entry is None or getattr(tree, "commit", None) is None:
+        return False
+    if entry.oid not in _SCANS:
+        stored = _stored_scan(entry.oid)
+        if stored is None:
+            return False
+        _SCANS[entry.oid] = stored
+    return True
+
+
+def scan_of(tree, path: str) -> RustScan:
+    """The scan of a Rust source (`rust_scan`), made once per blob and kept in the store."""
+    return _scan_of(tree, path)
+
+
+def know_scan(tree, path: str, scan: RustScan) -> None:
+    """Holds a scan another process made of a Rust source of a tree that is a commit, as
+    `scan_of` of it in this process would."""
+    entry = tree.entries.get(path)
+    if entry is not None and getattr(tree, "commit", None) is not None:
+        _SCANS[entry.oid] = scan
+
+
 def shape(tree) -> str:
     """A name for the paths of a tree that is a commit: two trees with the same paths share it."""
     commit = tree.commit
@@ -1087,6 +1187,17 @@ def test_free(tree, spaces: dict[str, Workspace], builds: dict[str, set[str]],
                     views[p] = TEST_FREE + free
     return dropped, views
 
+def reads_alike(old, new, path: str, viewed: bool) -> bool:
+    """Whether `test_free` reads the Rust source `path` of two trees that are commits, with the
+    same paths and graph, alike: it reads a source only through its scan, and of `free` only
+    whether there is one, but for a source it lists with a view (`viewed`, at `old`), whose view
+    is `free` itself."""
+    was, now = _scan_of(old, path), _scan_of(new, path)
+    if was._replace(free=None) != now._replace(free=None):
+        return False
+    return was.free == now.free if viewed else (was.free is None) == (now.free is None)
+
+
 def owners(spaces: dict[str, Workspace], path: str) -> list[tuple[str, str]]:
     """The local packages a tracked path belongs to: the deepest package directory holding it, in
     every workspace that has that package; a path in a submodule belongs to the packages there."""
@@ -1168,10 +1279,10 @@ FIXTURE_LINKS = {"vendor/sub": "1" * 40}
 
 
 def selftest() -> int:
-    global SCAN_STORE
+    global SCAN_STORE, SPACES_STORE
     # The selftest's blobs are its own; it keeps no scan of them beyond the process but where a
     # case says so.
-    SCAN_STORE = None
+    SCAN_STORE = SPACES_STORE = None
     cases = 0
 
     def expect(name: str, ok: bool, detail: object = "") -> None:
@@ -1180,11 +1291,31 @@ def selftest() -> int:
             raise AssertionError(f"lane_graph selftest: {name} FAILED {detail}")
         cases += 1
 
+    # Red if a manifest, a lock, a pin or a cargo configuration is read for its presence alone, or
+    # a path that only decides target discovery for what it holds.
+    held = ["crates/Cargo.toml", "crates/Cargo.lock", "rust-toolchain.toml", "crates/.cargo/config.toml",
+            "crates/core/src/lib.rs", "crates/core/tests/t.rs", "crates/core/build.rs"]
+    expect("graph_file reads manifests, locks, pins and cargo configurations",
+           [graph_file(p) for p in held] == [True, True, True, True, False, False, False],
+           [graph_file(p) for p in held])
+
     with Fixture() as fx:
         rev = fx.commit(FIXTURE, FIXTURE_LINKS)
         tree = GitTree(fx.root, rev)
         spaces = workspaces(tree)
         expect("every lock beside a manifest is a workspace", sorted(spaces) == ["crates", "tool"], sorted(spaces))
+        with tempfile.TemporaryDirectory(prefix="wz-lane-graph-spaces-") as kept:
+            SPACES_STORE = Path(kept)
+            _SPACES.clear()
+            _SPACES_BY_CONTENT.clear()
+            made = _read(tree)
+            _SPACES.clear()
+            _SPACES_BY_CONTENT.clear()
+            back = _read(tree)
+            # Red if the store loses a field of a workspace, or a reading is not read back from it.
+            expect("a reading of the graph is stored and read back as made",
+                   back == made and back is not made and back[0] == spaces, (back, made))
+            SPACES_STORE = None
         ws = spaces["crates"]
         names = lambda keys: sorted(ws.packages[k].name for k in keys)  # noqa: E731
         app = ws.find("app")
@@ -1322,7 +1453,36 @@ def selftest() -> int:
         # Red if the store writes no scan of the blob, or reads one back without a field of it.
         expect("a stored scan is read back as made", _scan_of(tree, "src/lib.rs") == made == rust_scan(source)
                and any(Path(store).rglob(f"{tree.entries['src/lib.rs'].oid}.json")), made)
+        _SCANS.clear()
+        # Red if a scan the store holds is not known, or one it does not hold is.
+        expect("a scan in the store is known; one nowhere is not",
+               scan_known(tree, "src/lib.rs") and not scan_known(tree, "src/none.rs"))
+        body = "mod kept;\n#[cfg(test)]\nmod t {\n    fn t() {}\n}\n"
+        alike = fx.commit({"src/a.rs": body, "src/b.rs": "fn f() {}\n"})
+        commits = {name: GitTree(fx.root, fx.commit(change, None)) for name, change in (
+            ("body", {"src/a.rs": body.replace("fn t() {}", "fn t() { f(); }")}),
+            ("kept line", {"src/a.rs": "fn g() {}\n" + body}),
+            ("mod", {"src/a.rs": "mod other;\n" + body}),
+            ("string", {"src/b.rs": 'fn f() { g("x"); }\n'}),
+            ("plain", {"src/b.rs": "fn f() { g(); }\n"}),
+            ("test item", {"src/b.rs": "fn f() {}\n#[cfg(test)]\nmod t {}\n"}))}
+        first = GitTree(fx.root, alike)
+        # Red if a test body or a kept line reads apart where no view lists the source, a kept line
+        # reads alike where a view does, or a new module, string or test item reads alike.
+        alikes = [reads_alike(first, commits[name], path, viewed) for name, path, viewed in (
+            ("body", "src/a.rs", False), ("body", "src/a.rs", True), ("kept line", "src/a.rs", False),
+            ("kept line", "src/a.rs", True), ("mod", "src/a.rs", False), ("string", "src/b.rs", False),
+            ("plain", "src/b.rs", True), ("test item", "src/b.rs", False))]
+        expect("a source reads alike where its scan does, and its free text where viewed",
+               alikes == [True, True, True, False, False, False, True, False], alikes)
         SCAN_STORE = None
+        _SCANS.clear()
+        other = rust_scan("mod elsewhere;\n")
+        know_scan(tree, "src/lib.rs", other)
+        # Red if a scan another process made is not held as this one's.
+        expect("a scan another process made is held", scan_known(tree, "src/lib.rs")
+               and scan_of(tree, "src/lib.rs") is other, scan_of(tree, "src/lib.rs"))
+        _SCANS.clear()
     print(f"lane_graph selftest: {cases} cases pass")
     return 0
 

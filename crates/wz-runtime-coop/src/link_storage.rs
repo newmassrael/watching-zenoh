@@ -31,7 +31,7 @@ use wz_session_core::transport_refusal::LinkOpenError;
 /// outbound buffer, or its place, when it opens and gives it back when it is dropped, so a link
 /// the tables have none left for is not opened, and the stack answers that it is exhausted; it
 /// takes a receive buffer of the pool only while that buffer holds something of its own
-/// ([`RxRegion::pooled`]). The session's links take what its arena holds and no link allocates a buffer.
+/// (`RxRegion::pooled`). The session's links take what its arena holds and no link allocates a buffer.
 ///
 /// A handle, as the tables are: copies name the same buffers. The tables' memory is the session's
 /// arena, which is given back once every link of the session is gone.

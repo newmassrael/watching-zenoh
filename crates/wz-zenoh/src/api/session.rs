@@ -1786,7 +1786,10 @@ impl Engine {
                         // The registry's door is handed the query's fan, registered on its token
                         // before any leg is asked, as the port's is, and held by the query's one
                         // callback, after it. Each face's leg holds a count of that callback.
-                        let token_fan = wz_capi_port::cancellation::fan_on(token)?;
+                        let token_fan = wz_capi_port::cancellation::fan_on(
+                            token,
+                            wz_capi_core::fan_undo::canceller(),
+                        )?;
                         let fan = token_fan.as_deref();
                         let reply = Arc::new(wz_capi_core::fan_undo::holding_fan(
                             token_fan.clone(),
@@ -3442,8 +3445,9 @@ mod tokio_engine {
         // registers one, and held by the query's callback, after it; and the fan of its owner's,
         // which the owner's end cancels, as the port's get gives one. Either cancel ends the
         // router's query by the id the router asked it under.
-        let token_fan = wz_capi_port::cancellation::fan_on(query_token)
-            .map_err(|refused| zerror!("the engine refused the query: {refused}"))?;
+        let token_fan =
+            wz_capi_port::cancellation::fan_on(query_token, wz_capi_core::fan_undo::canceller())
+                .map_err(|refused| zerror!("the engine refused the query: {refused}"))?;
         let (own, on_reply) = wz_capi_core::fan_undo::owned_get(
             token_fan.as_deref(),
             reply_callback(callback, consolidation).asked_for(owner.0),

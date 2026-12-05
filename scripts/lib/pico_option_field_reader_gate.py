@@ -70,8 +70,10 @@ A struct read through a FACTS TABLE is read where the table names its fields: a
 `static` whose type is a `*Facts` table (`static GET_SHAPE: ShapeFacts = ShapeFacts {
 .. }`) holds the offset of each field one body reads where it lies, written
 `field_at!(z_get_options_t, target: z_query_target_t)` or `offset_of!(T, f)`, and
-each field so named in the static's initializer is read. An `offset_of!` anywhere
-else, a layout pin's `const _: () = assert!(..)` among them, reads nothing.
+each field so named in the static's initializer is read. A default's row
+(`static PUT_DEFAULTS: Defaults = ..`, `crate::option_defaults`) is no facts table: it
+names the fields a default WRITES, and reads nothing. An `offset_of!` anywhere else, a
+layout pin's `const _: () = assert!(..)` among them, reads nothing.
 
 A struct read through a TRAIT is read where the trait's methods are called on it:
 
@@ -88,6 +90,19 @@ A struct read through a TRAIT is read where the trait's methods are called on it
     fixpoint. A method of the struct's impl of a trait no bound names, or one the
     generic function never calls, reads nothing; neither does a generic function
     the door does not hand the parameter to.
+
+## The one writer of a default
+
+A door named `*_options_default` writes its struct's defaults, and a default written by
+hand is where a door's default and the read of the same struct part: a field written at
+another offset, a level forgotten in one door of a family and written in the next. So
+every such door hands its struct to the one writer (`write_defaults`,
+`crates/wz-capi-pico/src/option_defaults.rs`) with its row, and does nothing else to it:
+its body calls `write_defaults(..)` as a function (not a method of the same name), and
+holds no assignment, no raw write (`write`, `write_bytes`, `copy_nonoverlapping`, ...,
+`as_mut()`) and no call of another `*_default` door that would fill a part of it. A
+null check and the result a pico door answers (`return Z_ERR_NULL`, `Z_OK`) are no
+write. The crate defines `fn write_defaults` once: a second one is a second writer.
 
 An UNREAD field must be in `UNREAD_WITH_REASON`, each with the reason nothing
 reads it. The table is checked in BOTH directions: an unread field that is not
@@ -119,8 +134,10 @@ fixtures, each axis on its own.
 
 ## Exit codes
 
-  0  every options field is read or listed
-  1  a field is unread and unlisted, or a listed field is read or absent
+  0  every options field is read or listed, and every options default door hands its
+     struct to the one writer
+  1  a field is unread and unlisted, or a listed field is read or absent, or an options
+     default door writes by hand, or the crate has not exactly one writer
   2  the source could not be read, or the population is below its floor
 """
 import os
@@ -144,6 +161,7 @@ REASONS_READ_AT = "1.10.2"
 # The floors. A parse that finds fewer has stopped reading the crate.
 MIN_STRUCTS = 25
 MIN_FUNCTIONS = 400
+MIN_DEFAULT_DOORS = 50
 
 # Every unread field and WHY nothing reads it. Checked both ways.
 UNREAD_WITH_REASON = {
@@ -654,8 +672,6 @@ FACTS_STATIC_RE = re.compile(r"\bstatic\s+\w+\s*:\s*(?:\w+\s*::\s*)*\w*Facts\s*=
 FACTS_FIELD_RE = re.compile(
     r"\b(?:field_at|offset_of)\s*!\s*\(\s*(?:\w+\s*::\s*)*(\w+_options_t)\s*,\s*(\w+)"
 )
-
-
 def analyse(sources):
     """(structs, functions, unread) over `{path: source text}`.
 
@@ -837,6 +853,48 @@ def analyse(sources):
     return structs, fns, unread
 
 
+# A door that writes an options struct's defaults, the one writer it hands the struct to (called
+# as a function: a method of the same name is another writer), and what a body that writes by
+# hand holds.
+DEFAULT_DOOR_RE = re.compile(r"_options_default$")
+DEFAULT_WRITER = "write_defaults"
+WRITER_CALL_RE = re.compile(r"(?<![\w.])(?:\w+\s*::\s*)*" + DEFAULT_WRITER + r"\s*\(")
+HAND_WRITES = (
+    ("an assignment", re.compile(r"(?<![=!<>])=(?![=>])")),
+    (
+        "a raw write",
+        re.compile(
+            r"\b(?:write|write_unaligned|write_volatile|write_bytes|copy|copy_nonoverlapping"
+            r"|copy_from_slice|set_field|as_mut)\s*\("
+        ),
+    ),
+    ("another default door", re.compile(r"\b\w+_default\s*\(")),
+)
+
+
+def default_doors(fns):
+    """(findings, doors judged) for the options default doors among `fns`: each door whose body
+    does not call the one writer, or writes a field of its struct itself, is a finding, and so is
+    a crate with no writer or with two."""
+    findings = []
+    doors = 0
+    for fname, _params, body in fns:
+        if not DEFAULT_DOOR_RE.search(fname):
+            continue
+        doors += 1
+        if not WRITER_CALL_RE.search(body):
+            findings.append(f"{fname} writes its defaults by hand: it does not call `{DEFAULT_WRITER}`")
+            continue
+        for what, rx in HAND_WRITES:
+            if rx.search(body):
+                findings.append(f"{fname} writes by hand beside `{DEFAULT_WRITER}`: {what}")
+                break
+    writers = sum(1 for fname, _, _ in fns if fname == DEFAULT_WRITER)
+    if writers != 1:
+        findings.append(f"the crate defines `fn {DEFAULT_WRITER}` {writers} time(s), not once")
+    return findings, doors
+
+
 def judge(structs, unread, exceptions):
     """Findings as a list of strings; empty means the tree is answered."""
     findings = []
@@ -896,7 +954,17 @@ def check():
         return 2
     findings = judge(structs, unread, UNREAD_WITH_REASON)
     pin_findings = pin_binding_findings(REASONS_READ_AT, urd.submodule_pins(), PICO_REPO)
-    for f in findings + pin_findings:
+    door_findings, doors = default_doors(fns)
+    print(f"pico-option-field-readers: {doors} options default door(s) judged for the one writer")
+    if doors < MIN_DEFAULT_DOORS:
+        print(
+            f"pico-option-field-readers: INPUT ERROR: {doors} options default door(s) (floor "
+            f"{MIN_DEFAULT_DOORS}); the parse has stopped finding the doors, so the writer rule "
+            "measured nothing",
+            file=sys.stderr,
+        )
+        return 2
+    for f in findings + pin_findings + door_findings:
         print(f"  FAIL {f}")
     if findings:
         print(
@@ -909,9 +977,18 @@ def check():
             "pico-option-field-readers: FAIL -- the reasons in UNREAD_WITH_REASON are claims about "
             "one pico release. A reason carried across a pin bump is one nobody re-read."
         )
-    if findings or pin_findings:
+    if door_findings:
+        print(
+            "pico-option-field-readers: FAIL -- an options default written by hand is one a door's "
+            "read can part from. Give the struct a row (`crate::option_defaults::Defaults`) and "
+            f"hand it to `{DEFAULT_WRITER}`, which is the crate's one writer."
+        )
+    if findings or pin_findings or door_findings:
         return 1
-    print("pico-option-field-readers: OK -- every options field is read or carries its reason")
+    print(
+        "pico-option-field-readers: OK -- every options field is read or carries its reason, and "
+        "every options default door hands its struct to the one writer"
+    )
     return 0
 
 
@@ -1208,10 +1285,74 @@ def selftest():
     """
     _, _, unread = analyse({"f.rs": facts})
     assert unread == {"a_options_t.z"}, f"a facts static reads what it names, a pin nothing: {unread}"
+    defaults_row = facts.replace("y: Some(core::mem::offset_of!(a_options_t, y)),", "") + """
+        static A_DEFAULTS: Defaults = Defaults::of::<a_options_t>(&[
+            preset!(a_options_t, y: i32 = 1),
+            crate::option_defaults::preset!(a_options_t, z: i32 = 2),
+        ]);
+    """
+    _, _, unread = analyse({"f.rs": defaults_row})
+    assert unread == {"a_options_t.y", "a_options_t.z"}, (
+        f"a default's row names the fields it writes, and reads none: {unread}"
+    )
     _, _, unread = analyse({"f.rs": facts.replace("static A: GetFacts", "static A: Table")})
     assert unread == {"a_options_t.x", "a_options_t.c", "a_options_t.y", "a_options_t.z"}, (
         f"a static of no facts type reads nothing: {unread}"
     )
+
+    # Every options default door hands its struct to the one writer and writes nothing itself; the
+    # crate has that writer once. Each red arm is one way a default is written by hand.
+    writer = "pub(crate) unsafe fn write_defaults(options: *mut c_void, row: &'static Defaults) {}\n"
+    by_row = """
+        pub unsafe extern "C" fn a_options_default(o: *mut a_options_t) {
+            unsafe { crate::option_defaults::write_defaults(o.cast(), &A_DEFAULTS) };
+        }
+        pub unsafe extern "C" fn b_options_default(o: *mut b_options_t) -> z_result_t {
+            guarded(|| {
+                if o.is_null() {
+                    return Z_ERR_NULL;
+                }
+                unsafe { write_defaults(o.cast(), &B_DEFAULTS) };
+                Z_OK
+            })
+        }
+        pub unsafe extern "C" fn z_config_default(c: *mut z_owned_config_t) { (*c).x = 1; }
+    """
+    found, doors = default_doors(parse_functions(strip_code(writer + by_row)))
+    assert (found, doors) == ([], 2), (
+        f"a door that hands its struct to the one writer is green, and a default door of no options "
+        f"struct is not judged: {found} {doors}"
+    )
+    for name, body, why in [
+        ("a field written", "(*o).y = 0;", "it does not call"),
+        ("the whole struct written", "*o = a_options_t { x: 0, y: 1 };", "it does not call"),
+        (
+            "a field written beside the writer",
+            "write_defaults(o.cast(), &A_DEFAULTS); (*o).y += 1;",
+            "an assignment",
+        ),
+        (
+            "a raw write beside the writer",
+            "write_defaults(o.cast(), &A_DEFAULTS); o.cast::<u8>().write_bytes(0, 1);",
+            "a raw write",
+        ),
+        (
+            "a part filled by another door",
+            "c_options_default(&mut (*o).c); write_defaults(o.cast(), &A_DEFAULTS);",
+            "another default door",
+        ),
+        ("a method of the writer's name", "A_DEFAULTS.write_defaults(o.cast());", "it does not call"),
+    ]:
+        door = f"pub unsafe extern \"C\" fn a_options_default(o: *mut a_options_t) {{ {body} }}"
+        found, doors = default_doors(parse_functions(strip_code(writer + door)))
+        assert doors == 1 and len(found) == 1 and why in found[0], f"{name} is red: {found}"
+    in_comment = 'pub unsafe extern "C" fn a_options_default(o: *mut a_options_t) { /* write_defaults( */ }'
+    found, _ = default_doors(parse_functions(strip_code(writer + in_comment)))
+    assert len(found) == 1, f"a writer named in a comment is no call: {found}"
+    found, _ = default_doors(parse_functions(strip_code(by_row)))
+    assert found == ["the crate defines `fn write_defaults` 0 time(s), not once"], found
+    found, _ = default_doors(parse_functions(strip_code(writer + writer + by_row)))
+    assert found == ["the crate defines `fn write_defaults` 2 time(s), not once"], found
 
     # The judge, in both directions and on an unlisted field.
     structs, _, unread = analyse({"a.rs": base})
@@ -1243,6 +1384,8 @@ def selftest():
     real_structs, real_fns, _ = analyse(read_sources())
     assert len(real_structs) >= MIN_STRUCTS, len(real_structs)
     assert len(real_fns) >= MIN_FUNCTIONS, len(real_fns)
+    _, real_doors = default_doors(real_fns)
+    assert real_doors >= MIN_DEFAULT_DOORS, real_doors
     print("pico-option-field-readers: selftest OK")
     return 0
 

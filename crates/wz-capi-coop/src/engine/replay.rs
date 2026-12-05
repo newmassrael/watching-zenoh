@@ -1468,6 +1468,82 @@ impl MemberAsk<'_> {
     }
 }
 
+/// An entity the scan of an Interest's answer met, which the answer reaches and whose key the
+/// Interest's key meets ([`answer_interest`]).
+#[cfg(any(feature = "interest-answer", feature = "group"))]
+#[derive(Clone, Copy)]
+struct Met<'t> {
+    kind: DeclaredKind,
+    id: EntityId,
+    key: &'t str,
+    /// Whether a queryable answers for the whole of its key.
+    #[cfg(any(feature = "queryable", feature = "group"))]
+    complete: bool,
+    /// The traffic the entity takes, which a group is told it by.
+    #[cfg(feature = "group")]
+    origin: Locality,
+}
+
+/// Where an Interest's answer goes, in its own terms: a linked peer's face or a group. The scan
+/// and its order are [`answer_interest`]'s; what a row is told as, and what ends the answer, are
+/// the reach's.
+#[cfg(any(feature = "interest-answer", feature = "group"))]
+trait InterestAnswer {
+    /// Whether a declaration whose links are `links` is told where the answer goes.
+    fn reaches(&self, links: RowLinks) -> bool;
+    /// Whether the Interest's key meets `key`.
+    fn meets(&self, key: &str) -> bool;
+    /// The key expression declared as `id` on `key`, which the answer reaches: told nowhere
+    /// unless the reach answers key expressions.
+    fn keyexpr(&mut self, _id: ExprId, _key: &str) {}
+    /// An entity the answer reaches and the Interest's key meets.
+    fn entity(&mut self, met: Met<'_>);
+    /// What follows the last row: what the answer gathered, then the Interest's `DeclareFinal`.
+    fn end(&mut self);
+}
+
+/// Answer an Interest from the session's tables through `to`: the transfer's one scan of the
+/// tables in [`ORDER`] ([`Scan`]), each row `to` reaches handed to it in that order, then its
+/// end. The one body of a linked peer's answer and a group member's.
+#[cfg(any(feature = "interest-answer", feature = "group"))]
+fn answer_interest<Abi: EngineCallbacks>(
+    tables: &super::CoopTables<Abi>,
+    to: &mut dyn InterestAnswer,
+) {
+    let mut scan = Scan::new(tables);
+    let mut place = 0;
+    while let Some(declared) = scan.at(place) {
+        place = place.saturating_add(1);
+        let Some(declared) = declared.filter(|declared| to.reaches(tables.links_of(*declared)))
+        else {
+            continue;
+        };
+        match declared_value(tables, declared, None) {
+            Some(Delta::Keyexpr(id, key)) => to.keyexpr(id, key),
+            Some(Delta::Entity {
+                kind,
+                id,
+                key,
+                #[cfg(any(feature = "queryable", feature = "group"))]
+                complete,
+                #[cfg(feature = "group")]
+                origin,
+                ..
+            }) if to.meets(key.text()) => to.entity(Met {
+                kind,
+                id,
+                key: key.text(),
+                #[cfg(any(feature = "queryable", feature = "group"))]
+                complete,
+                #[cfg(feature = "group")]
+                origin,
+            }),
+            _ => {}
+        }
+    }
+    to.end();
+}
+
 /// Answer a group member's Interest, `asked`, on the group `answering` names, through `replies`:
 /// the transfer's one scan of the tables in [`ORDER`] ([`Scan`]), each row the group's links
 /// reach that the Interest asks for, in the group's dialect, then the Interest's `DeclareFinal`,
@@ -1489,53 +1565,72 @@ pub(super) fn answer_member<Q: MulticastReplyEnqueue, Abi: EngineCallbacks>(
     answering: super::group::Answering,
     replies: &MulticastReplySink<Q>,
 ) {
-    let told = answering.told;
-    let interest_id = asked.id;
-    let mut scan = Scan::new(tables);
-    let mut place = 0;
-    while let Some(declared) = scan.at(place) {
-        place = place.saturating_add(1);
-        let Some(declared) = declared.filter(|declared| {
-            super::link_sets::reaches_group(tables.links_of(*declared), answering.row)
-        }) else {
-            continue;
-        };
-        match declared_value(tables, declared, None) {
-            Some(Delta::Keyexpr(id, key))
-                if asked.keyexprs && told.declares_keyexprs() && asked.meets(key) =>
-            {
-                // A keyexpr the wire cannot carry is answered with nothing, as it was announced.
-                let carried = core::num::NonZero::new(id)
-                    .filter(|&mapping_id| declare_kexpr(mapping_id, key).is_ok());
-                if let Some(mapping_id) = carried {
-                    replies.reply(MulticastReply::Declaration(DeclarationReply::Keyexpr {
-                        interest_id,
-                        mapping_id,
-                        keyexpr: key,
-                    }));
-                }
-            }
-            Some(Delta::Entity {
-                kind,
-                id,
-                key,
-                complete,
-                origin,
-            }) if asked.names(kind.on_group(complete)) && asked.meets(key.text()) => {
-                let what = kind.on_group(complete);
-                let reply = told
-                    .announced_id(what, id, origin)
-                    .and_then(|announced| entity_reply(what, announced, key.text(), interest_id));
-                if let Some(reply) = reply {
-                    replies.reply(reply);
-                }
-            }
-            _ => {}
+    answer_interest(
+        tables,
+        &mut MemberAnswer {
+            asked,
+            answering,
+            replies,
+        },
+    );
+}
+
+/// A group member's Interest as [`answer_interest`] answers it: in the group's dialect, into the
+/// group's replies.
+#[cfg(feature = "group")]
+struct MemberAnswer<'a, 'k, Q: MulticastReplyEnqueue> {
+    asked: &'a MemberAsk<'k>,
+    answering: super::group::Answering,
+    replies: &'a MulticastReplySink<Q>,
+}
+
+#[cfg(feature = "group")]
+impl<Q: MulticastReplyEnqueue> InterestAnswer for MemberAnswer<'_, '_, Q> {
+    fn reaches(&self, links: RowLinks) -> bool {
+        super::link_sets::reaches_group(links, self.answering.row)
+    }
+
+    fn meets(&self, key: &str) -> bool {
+        self.asked.meets(key)
+    }
+
+    fn keyexpr(&mut self, id: ExprId, key: &str) {
+        let asks = self.asked.keyexprs && self.answering.told.declares_keyexprs();
+        // A keyexpr the wire cannot carry is answered with nothing, as it was announced.
+        let carried = core::num::NonZero::new(id).filter(|&mapping_id| {
+            asks && self.asked.meets(key) && declare_kexpr(mapping_id, key).is_ok()
+        });
+        if let Some(mapping_id) = carried {
+            self.replies
+                .reply(MulticastReply::Declaration(DeclarationReply::Keyexpr {
+                    interest_id: self.asked.id,
+                    mapping_id,
+                    keyexpr: key,
+                }));
         }
     }
-    replies.reply(MulticastReply::Declaration(DeclarationReply::Final {
-        interest_id,
-    }));
+
+    fn entity(&mut self, met: Met<'_>) {
+        let what = met.kind.on_group(met.complete);
+        if !self.asked.names(what) {
+            return;
+        }
+        let reply = self
+            .answering
+            .told
+            .announced_id(what, met.id, met.origin)
+            .and_then(|announced| entity_reply(what, announced, met.key, self.asked.id));
+        if let Some(reply) = reply {
+            self.replies.reply(reply);
+        }
+    }
+
+    fn end(&mut self) {
+        self.replies
+            .reply(MulticastReply::Declaration(DeclarationReply::Final {
+                interest_id: self.asked.id,
+            }));
+    }
 }
 
 /// The answer to Interest `interest_id` that declares the entity a group is told as `what`, by
@@ -1594,87 +1689,103 @@ pub(super) fn answer_link<
     link: FaceLink,
     sink: &S,
 ) -> bool {
-    let interest_id = asked.id;
-    let meets = |key: &str| match asked.key {
-        LinkKey::Every => true,
-        LinkKey::Key(asked) => wz_session_core::keyexpr_match::keyexpr_intersects(asked, key),
-        LinkKey::PastBound => false,
+    let mut answer = LinkAnswer {
+        asked,
+        link,
+        sink,
+        subscribers: false,
+        #[cfg(feature = "queryable")]
+        queryables: None,
+        #[cfg(feature = "liveliness")]
+        tokens: false,
     };
-    // What an AGGREGATE Interest met of each kind it asks: a subscriber, a queryable (with
-    // whether one it met is complete) and a token.
-    let mut subscribers = false;
+    answer_interest(tables, &mut answer);
+    answer.subscribers && asked.kept.is_some()
+}
+
+/// A linked peer's Interest as [`answer_interest`] answers it: through its face's actions, and,
+/// for an AGGREGATE Interest, what it met of each kind it asks: a subscriber, a queryable (with
+/// whether one it met is complete) and a token.
+#[cfg(feature = "interest-answer")]
+struct LinkAnswer<'a, 'k, S: wz_session_core::response_sink::DeclareReplySink + ?Sized> {
+    asked: &'a LinkInterest<'k>,
+    link: FaceLink,
+    sink: &'a S,
+    subscribers: bool,
     #[cfg(feature = "queryable")]
-    let mut queryables: Option<bool> = None;
+    queryables: Option<bool>,
     #[cfg(feature = "liveliness")]
-    let mut tokens = false;
-    let mut scan = Scan::new(tables);
-    let mut place = 0;
-    while let Some(declared) = scan.at(place) {
-        place = place.saturating_add(1);
-        let Some(declared) = declared.filter(|declared| tables.links_of(*declared).admits(link))
-        else {
-            continue;
-        };
-        let Some(Delta::Entity {
-            kind,
-            id,
-            key,
-            #[cfg(feature = "queryable")]
-            complete,
-            ..
-        }) = declared_value(tables, declared, None)
-        else {
-            continue;
-        };
-        let key = key.text();
-        if !meets(key) {
-            continue;
+    tokens: bool,
+}
+
+#[cfg(feature = "interest-answer")]
+impl<S: wz_session_core::response_sink::DeclareReplySink + ?Sized> InterestAnswer
+    for LinkAnswer<'_, '_, S>
+{
+    fn reaches(&self, links: RowLinks) -> bool {
+        links.admits(self.link)
+    }
+
+    fn meets(&self, key: &str) -> bool {
+        match self.asked.key {
+            LinkKey::Every => true,
+            LinkKey::Key(asked) => wz_session_core::keyexpr_match::keyexpr_intersects(asked, key),
+            LinkKey::PastBound => false,
         }
-        match kind {
+    }
+
+    fn entity(&mut self, met: Met<'_>) {
+        let asked = self.asked;
+        let (id, key) = (u64::from(met.id), met.key);
+        match met.kind {
             DeclaredKind::Subscriber if asked.subscribers => {
                 if asked.aggregate {
-                    subscribers = true;
+                    self.subscribers = true;
                 } else {
-                    sink.send_declare_subscriber_reply(u64::from(id), key, interest_id);
+                    self.sink.send_declare_subscriber_reply(id, key, asked.id);
                 }
             }
             #[cfg(feature = "queryable")]
             DeclaredKind::Queryable if asked.queryables => {
                 if asked.aggregate {
-                    queryables = Some(complete || queryables == Some(true));
+                    self.queryables = Some(met.complete || self.queryables == Some(true));
                 } else {
-                    sink.send_declare_queryable_reply(u64::from(id), key, complete, interest_id);
+                    self.sink
+                        .send_declare_queryable_reply(id, key, met.complete, asked.id);
                 }
             }
             #[cfg(feature = "liveliness")]
             DeclaredKind::Token if asked.tokens => {
                 if asked.aggregate {
-                    tokens = true;
+                    self.tokens = true;
                 } else {
-                    sink.send_declare_token_reply(u64::from(id), key, interest_id);
+                    self.sink.send_declare_token_reply(id, key, asked.id);
                 }
             }
             _ => {}
         }
     }
-    // An Interest that names no key is answered under the key every key meets.
-    let own = match asked.key {
-        LinkKey::Key(key) => key,
-        LinkKey::Every | LinkKey::PastBound => "**",
-    };
-    if subscribers {
-        sink.send_declare_subscriber_reply(asked.kept.map_or(0, u64::from), own, interest_id);
+
+    fn end(&mut self) {
+        let (asked, sink) = (self.asked, self.sink);
+        // An Interest that names no key is answered under the key every key meets.
+        let own = match asked.key {
+            LinkKey::Key(key) => key,
+            LinkKey::Every | LinkKey::PastBound => "**",
+        };
+        if self.subscribers {
+            sink.send_declare_subscriber_reply(asked.kept.map_or(0, u64::from), own, asked.id);
+        }
+        #[cfg(feature = "queryable")]
+        if let Some(complete) = self.queryables {
+            sink.send_declare_queryable_reply(0, own, complete, asked.id);
+        }
+        #[cfg(feature = "liveliness")]
+        if self.tokens {
+            sink.send_declare_token_reply(0, own, asked.id);
+        }
+        sink.send_declare_final_reply(asked.id);
     }
-    #[cfg(feature = "queryable")]
-    if let Some(complete) = queryables {
-        sink.send_declare_queryable_reply(0, own, complete, interest_id);
-    }
-    #[cfg(feature = "liveliness")]
-    if tokens {
-        sink.send_declare_token_reply(0, own, interest_id);
-    }
-    sink.send_declare_final_reply(interest_id);
-    subscribers && asked.kept.is_some()
 }
 
 /// Where a change lies in the replay's order, and which way it moves a face's replay.
@@ -3087,13 +3198,141 @@ mod tests {
         }
     }
 
+    /// A linked peer and a group member asked the same Interest over the same tables are answered
+    /// the same declarations in the same order, each answer ended by its `DeclareFinal`, where the
+    /// group is told each entity by its own id (`GroupDeclarations::Entities`). The CONTROL is the
+    /// link's answer, which names every subscriber in the order declared. Turned red by either
+    /// answer's scan skipping, adding or reordering a row the other hands on, as two bodies of
+    /// the scan could.
+    #[cfg(all(feature = "group", feature = "interest-answer", not(wz_on_use)))]
+    #[test]
+    fn a_link_and_a_group_asked_the_same_interest_are_answered_the_same_rows_in_order() {
+        use alloc::string::{String, ToString};
+        use alloc::vec::Vec;
+        use core::cell::RefCell;
+        use wz_capi_port::group::GroupDeclarations;
+        use wz_capi_port::{SubscriberSink, WireKey};
+        use wz_session_core::owned_send::OwnedSend;
+        use wz_session_core::session_tables::KeyForm;
+
+        /// The answers written, one line each.
+        #[derive(Default)]
+        struct Written(RefCell<Vec<String>>);
+
+        impl MulticastReplyEnqueue for &Written {
+            fn enqueue(&self, _send: OwnedSend) {
+                self.0.borrow_mut().push("owned".to_string());
+            }
+
+            fn enqueue_reply(&self, reply: MulticastReply<'_>) {
+                let line = match reply {
+                    MulticastReply::Declaration(DeclarationReply::Subscriber {
+                        interest_id,
+                        subscriber_id,
+                        keyexpr,
+                    }) => alloc::format!("subscriber {subscriber_id} {keyexpr} {interest_id}"),
+                    MulticastReply::Declaration(DeclarationReply::Final { interest_id }) => {
+                        alloc::format!("final {interest_id}")
+                    }
+                    _ => "other".to_string(),
+                };
+                self.0.borrow_mut().push(line);
+            }
+        }
+
+        with_placed_tables(|tables| {
+            let mut expected = Vec::new();
+            for key in ["demo/a", "other/b", "demo/c"] {
+                // SAFETY: `hears_nothing` reads nothing, and no context or drop is given.
+                let sink =
+                    unsafe { SubscriberSink::raw(hears_nothing, core::ptr::null_mut(), None) };
+                let declared = tables
+                    .declare_subscriber(
+                        key,
+                        Locality::Remote,
+                        KeyForm::default(),
+                        super::super::SubscriberRow::<wz_capi_port::PortCallbacks>::new(
+                            WireKey::literal().into_anchor(),
+                            sink,
+                            false,
+                        ),
+                    )
+                    .map_err(|refused| refused.why)
+                    .expect("the subscriber is declared");
+                expected.push(alloc::format!("subscriber {} {key} 5", declared.id));
+            }
+            expected.push("final 5".to_string());
+            let link_written = Written::default();
+            let asked = LinkInterest {
+                id: 5,
+                subscribers: true,
+                queryables: false,
+                tokens: false,
+                aggregate: false,
+                key: LinkKey::Every,
+                kept: None,
+            };
+            answer_link(
+                tables,
+                &asked,
+                FaceLink::UNNAMED,
+                &MulticastReplySink::new(&link_written),
+            );
+            let member_written = Written::default();
+            let asked = MemberAsk {
+                id: 5,
+                keyexprs: false,
+                subscribers: true,
+                queryables: false,
+                tokens: false,
+                key: None,
+            };
+            answer_member(
+                tables,
+                &asked,
+                super::super::group::Answering {
+                    row: 0,
+                    told: GroupDeclarations::Entities,
+                },
+                &MulticastReplySink::new(&member_written),
+            );
+            assert_eq!(
+                link_written.0.take(),
+                expected,
+                "CONTROL: the link's answer"
+            );
+            assert_eq!(member_written.0.take(), expected, "the group's answer");
+        });
+    }
+
+    /// The bytes of the rows a session's tables' description lays out.
+    #[cfg(not(wz_on_use))]
+    const ONE_TABLE_BYTES: usize = wz_session_core::bounded::laid_out_bytes(
+        super::super::CoopTables::<wz_capi_port::PortCallbacks>::places(0).seq_lines(),
+    );
+
+    /// The writes of a region's open over a `OneTables`, folded from its tables' description.
+    #[cfg(not(wz_on_use))]
+    const ONE_TABLE_LAID: [wz_session_core::bounded::LaidLine; OneTables::LINES.seq_lines().len()] =
+        wz_session_core::bounded::laid_out(OneTables::LINES.seq_lines());
+
     /// A session's tables of the region policy, their rows and their key arena, laid out as a
     /// region of the build's shape lays them out: tables made rowless hold no row to declare in.
     #[cfg(not(wz_on_use))]
-    struct OneTables<Abi: EngineCallbacks> {
-        tables: super::super::CoopTables<Abi>,
-        rows: wz_session_core::session_tables::SessionRows<super::super::CoopRows<Abi>>,
+    struct OneTables {
+        tables: super::super::CoopTables<wz_capi_port::PortCallbacks>,
+        rows: wz_session_core::bounded::LaidRows<ONE_TABLE_BYTES>,
         keys: wz_session_core::key_arena::KeyArena<4096>,
+    }
+
+    #[cfg(not(wz_on_use))]
+    impl OneTables {
+        /// The lines of its tables' description.
+        const LINES: wz_session_core::bounded::RegionLines<
+            { wz_session_core::session_tables::SESSION_TABLE_LINES },
+        > = super::super::CoopTables::<wz_capi_port::PortCallbacks>::places(core::mem::offset_of!(
+            OneTables, tables
+        ));
     }
 
     /// Run `test` on tables of a zeroed `OneTables`, lent their rows and the key arena there as a
@@ -3105,11 +3344,11 @@ mod tests {
         use alloc::alloc::{alloc_zeroed, dealloc, Layout};
         use core::ptr::{addr_of_mut, NonNull};
 
-        let layout = Layout::new::<OneTables<wz_capi_port::PortCallbacks>>();
+        let layout = Layout::new::<OneTables>();
         // SAFETY: the layout is of a type of some bytes.
         let block = unsafe { alloc_zeroed(layout) };
         assert!(!block.is_null(), "the test allocator answers");
-        let at = block.cast::<OneTables<wz_capi_port::PortCallbacks>>();
+        let at = block.cast::<OneTables>();
         // SAFETY: the zeroed block is a `OneTables`, each field of which is empty at zero bytes;
         // the key arena is reached by this one reference, made before any key exists and not used
         // after `space`, and stays in the block until it is given back below.
@@ -3117,12 +3356,21 @@ mod tests {
             (*addr_of_mut!((*at).keys))
                 .space(wz_session_core::limits::SessionLimits::defaults().max_keyexpr_bytes_held())
         };
+        // SAFETY: the tables of the zeroed block, which hold nothing, lent the rows field of the
+        // block, apart from them, of zero bytes and aligned as a `LaidRows`; the block stays until
+        // the tables are dropped below, and every pointer is the block's, made of no reference.
+        unsafe {
+            wz_session_core::bounded::write_laid_out(
+                NonNull::new_unchecked(block),
+                &ONE_TABLE_LAID,
+                wz_session_core::bounded::LaidRows::first(NonNull::new_unchecked(addr_of_mut!(
+                    (*at).rows
+                ))),
+            );
+        }
         // SAFETY: the tables field alone; the rows and the key arena are reached only through the
         // tables from here on.
         let tables = unsafe { &mut *addr_of_mut!((*at).tables) };
-        // SAFETY: the rows field of the block, apart from the tables, of zero bytes; the block stays
-        // until the tables are dropped below, and the pointer is the block's, made of no reference.
-        unsafe { tables.lend_rows(NonNull::new_unchecked(addr_of_mut!((*at).rows))) };
         tables.keep_keys_in(wz_session_core::key_arena::LentKeys::from(keys));
         test(tables);
         // SAFETY: the tables are dropped once, in place, while the key arena their keys lie in is

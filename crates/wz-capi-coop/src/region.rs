@@ -6,10 +6,10 @@
 //! their keys lie in. Its
 //! size is its `size_of` and its layout its fields' offsets; the open takes it zeroed, the state of
 //! the session's image (`crate::image::take_with_arena`), every table of it empty
-//! (`ZeroEmpty`), and `StateRegion::place` opens its key arena and hands it to the application's
-//! tables; each set lends its tables their rows where the region keeps them as it is bound or
-//! built (`RegistryRegion::bind`, the face sets' build), so nothing is planned, lent or walked for
-//! the state at the open.
+//! (`ZeroEmpty`), and `StateRegion::place` opens its key arena, lends the application's half its
+//! rows by one walk of its description and hands its tables the key arena
+//! (`RegistryRegion::open`); a face's set lends its tables their rows where the region keeps them
+//! as it is built (the face sets' build), so nothing is planned for the state at the open.
 //!
 //! A region is reached through a pointer to it, never by a reference to the whole: the tables'
 //! rows and the key arena lie in it beside the tables, reached through the tables, and a unique
@@ -100,8 +100,9 @@ impl<Rec: 'static, Abi: EngineCallbacks> StateRegion<Rec, Abi> {
     /// Open the key arena of the zeroed region at `region`, its keys at most `limits` long and
     /// together at most the bytes `limits` state (a lowered `KEY_ARENA_BYTES` holds the arena as an
     /// arena it lends from is held), hand it to the registry's application's tables and hand it
-    /// back. Every table is empty at its zero bytes, each bound one of nothing until the registry is
-    /// bound (`RegistryRegion::bind`), which lends the tables their rows.
+    /// back. Every table is empty at its zero bytes; the application's half is lent its rows here
+    /// (`RegistryRegion::open`) and held to the session's limits as it is bound
+    /// (`RegistryRegion::bind`).
     ///
     /// # Safety
     /// `region` points at a `StateRegion` of all zero bytes, aligned, that nothing else reaches,
@@ -118,9 +119,10 @@ impl<Rec: 'static, Abi: EngineCallbacks> StateRegion<Rec, Abi> {
                 limits.max_keyexpr_bytes_held(),
             )
         };
-        // SAFETY: the registry of the caller's region, zeroed, which nothing else reaches; the key
-        // arena stays in the region for as long as the tables do.
-        unsafe { RegistryRegion::keep_keys_in(Self::registry_at(region), keys) };
+        // SAFETY: the registry of the caller's region, zeroed, which nothing else reaches and which
+        // neither moves nor is given back while its half stands; the key arena stays in the region
+        // for as long as the tables do.
+        unsafe { RegistryRegion::open(Self::registry_at(region), keys) };
         keys
     }
 

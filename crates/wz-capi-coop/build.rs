@@ -132,10 +132,13 @@ fn main() {
             println!("cargo:rustc-cfg=wz_one_send_place");
         }
     }
-    // An operation decides what it sends under the session's lock and writes it to each face after
-    // the lock (`src/engine/plan.rs`) where another thread may be kept waiting for that lock by a
-    // face's write: one thread has no one behind it, and in the one-lock form the write is made
-    // under that lock.
+    // One form of an operation's writes for each form of the locks. Where a writer can stand behind
+    // the session's lock (another thread, each face's place a lock of its own), an operation
+    // decides what it sends under that lock and writes it to each face after it
+    // (`src/engine/plan.rs`). Where none can, it writes to each face under the session's lock,
+    // one face's place at a time, none held across faces: one thread has no one behind the lock,
+    // so a plan buys nothing there and would cost its room in every session of an image without
+    // a heap; in the one-lock form the write is made under that lock.
     if threads && !one_lock {
         println!("cargo:rustc-cfg=wz_plans");
         if set("CARGO_FEATURE_QUERYABLE") {

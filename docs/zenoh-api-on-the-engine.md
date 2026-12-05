@@ -701,8 +701,8 @@ Each lands whole with its surface lines, tests and faults in one round.
     the queryables plane, which keeps the interest in the queryables of its key and asks the peers
     for them as upstream's declaration does; the session lists its queriers beside its
     publishers and lets go of them at close. A get of a querier is `Session::query` with the id
-    of the querier and a notifier of its callback group: the query holds a fan (the port's
-    `CancellableFan`) for as long as it is under way, the session keeps a `Weak` of it with the
+    of the querier and a notifier of its callback group: the query holds a link (the port's
+    `TokenLink`) for as long as it is under way, the session keeps a `Weak` of it with the
     querier, and an undeclaration cancels what is still there, so the queries of a querier end
     with it and their channels close, as upstream removes them from its table; the wait of the
     undeclaration on the callbacks holds for a callback that is running. What the querier's

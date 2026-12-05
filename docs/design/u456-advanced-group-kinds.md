@@ -346,8 +346,8 @@ landed. U1 K2 (a get's legs a relation chained by face) is a prerequisite here, 
 | a get issued | `crates/wz-capi-pico/src/get.rs` @ `pub(crate) unsafe fn get_door(`, then @ `pub(crate) fn issue_get(`, then @ `pub(crate) fn fan_get(`, then `crates/wz-capi-coop/src/engine.rs` @ `fn get_on_wire(`, then @ `fn ask_get_legs(`, then `session_tables.rs` @ `pub fn begin_get(`; and the advanced host's own `issue_get` (1.1) | **U6-1** (sessions half), U2 G1 (doors half) |
 | a reply owed to a get's callback | `crates/wz-session-core/src/reply_hold.rs` @ `pub struct HeldReplies<`, `reply_stage.rs` @ `pub struct ReplyStage<`, `crates/wz-capi-coop/src/engine/query.rs` @ `pub(super) struct Onward<`, the door's `keep_reply_copy` (the observer's drains are the answering side's: `receive-one-reader.md` 8.8) | **U6-2** |
 | a query being answered | the door's `crates/wz-capi-pico/src/query.rs` @ `pub(crate) struct QueryMarshal {` and its copies (@ `unsafe fn clone_query_marshal(`, `abi.rs` @ `pub(crate) unsafe fn keep_copy(`), the engine's held query (`engine/query.rs` @ `fn keep_query(`, `crates/wz-capi-port/src/held_slab.rs` @ `pub fn keep(`), the session core's `crates/wz-session-core/src/query.rs` @ `pub struct QueryResponder<'a> {` | **U6-3** |
-| a peer's tokens | `crates/wz-session-core/src/declare/liveliness_subscriber.rs` @ `pub struct PeerTokens<` beside `declare/remote.rs` @ `pub struct RemoteDeclPeer<` (Token rows since E2); a lost face's tokens in `liveliness_subscriber.rs` @ `pub struct FaceToken<` and @ `pub struct OwedTokens<`, `Registry::owe_tokens_of`; the session's own tokens answered by `declare/local_token.rs` @ `pub struct TokenAnswers<` over `LocalTokenRegistry` beside the entity table's Token rows | **U6-4** |
-| a get's cancellation | `crates/wz-capi-port/src/cancellation.rs` @ `pub struct CancellableFan {` in the door's place, listing the get, beside the get row | **U6-5** |
+| a peer's tokens | `crates/wz-session-core/src/declare/liveliness_subscriber.rs` @ `pub struct PeerTokens<` beside `declare/remote.rs` @ `pub struct RemoteDeclPeer<` (Token rows since E2); a lost face's tokens in `liveliness_subscriber.rs` @ `pub struct FaceToken<` and @ `pub struct OwedTokens<`, `Registry::owe_tokens_of`; the session's own tokens answered by `declare/local_token.rs` @ `pub fn answer_record<`, handed the face's link and holding nothing per peer: from the entity table's Token rows on the cooperative engine (`replay::answer_link`), from `LocalTokenRegistry` on the observer engines (U1's residual row T1, `u1-one-session-core.md` section 5) | **U6-4** (done) |
+| a get's cancellation | `crates/wz-capi-port/src/cancellation.rs` @ `pub struct TokenLink {`, which lies in the cooperative engine's get row and names the engine and that row from its `register`; the row's `cancelled` flag is the one cancelled state | **U6-5** (done) |
 
 ### 3.2 The end state, one owner per fact
 
@@ -375,7 +375,7 @@ the gap lying in the get's issue, the reply's staging and the query object.
 | **U6-2b** (owner ruling) | a get's legs a face bitset column of its row: `owed: FaceBits` and `group_finals: u16`, the leg count derived (the bits set plus `group_finals`), not stored. An answer is one handle lookup and a bit test; a Final clears its face's bit or takes one from `group_finals`; a face lost walks the pending gets (at most `MAX_PENDING_QUERIES`) and clears its bit; a reply on a face whose bit is clear is refused by the one admission. A snapshot's Interest id need only be unique on each face: one id per snapshot, and where a session-wide id cannot be shown never to collide with a link's own allocator, the link's id is kept as a column of the row. The `GetLeg` relation and its snapshot copy go (`crates/wz-session-core/src/get_legs.rs`, `Legs::forget`, the leg read of `take_lent_answer`, `forget_unsent_leg`, the legs of `Departed::remove_face`) | `Legs::forget` 1,167, `take_lent_answer` 818, `forget_unsent_leg` 651, `Departed::remove_face` 206 (2,842), and the leg half of `hold_leg` (2,944 whole) | -1,500 to -2,500 | U6-3, U6-3b (taken after them) | the `get_legs.rs` tests become the row's; `a_latest_get_of_two_legs_hands_one_reply_of_a_key_over_both`; new: a reply on a face whose bit is clear is refused (red if it is admitted), a face lost clears its bit on every pending get and ends the get whose last leg it was, and a group's Finals counted down to none end its leg (red if the first Final ends it) |
 | **U6-3** (K6) | a query is a held row: the door's marshal a view of it, a clone a count of it, a reply written from the row by one body over its kind; the copies and their seven drops go | `z_owned_query_t::keep_copy` 1,681, `QueryMarshal::reply` 1,654, `CoopHolder as QueryHolder::keep_query` 784, `QueryMarshal::bind` 151, `z_query_reply` 878, `z_query_reply_err` 412, `z_query_reply_del` 289, `send_reply` 644, `QueryResponder::stage` 600, `::borrowing` 463 (7,556), and the responder's 19 reply bodies (2,126) | -2,500 to -4,500 (doors and sessions). **Closed, measured: -2,592** on the gated pico `.text`: -1,424 before `a50fbd4108`, then 607,660 at `a50fbd4108` to 604,364 at `d8196a85ef` (-3,296, of which -2,128 is the transport-chain hook merged in with it): -1,136 for a reply's key judged once, by the core's responder in the dialect of the API that asked, and -32 for the marshal's `anyke` flag. Rejected after measuring: `z_query_accepts_replies` through `ReplyKeyExpr::from_parameter_bytes_in` (+32), `parameters_has_anyke` out of line (+64) | U1 K1; U2 A1 (the accessors read the row) | `a_query_is_answered_and_its_final_follows_the_reply`, `a_kept_query_holds_its_final_until_it_is_dropped`, `a_query_kept_past_its_session_holds_none_of_it`, `keeping_answering_and_letting_go_of_a_query_allocate_nothing` (`crates/wz-capi-coop/src/tests/queryable.rs`), `queryable_roundtrip.rs`, `reply_options_roundtrip.rs`; the key judgement's: `each_dialect_accepts_exactly_the_lists_its_api_does` (`crates/wz-session-core/src/reply_acceptance.rs`, 3,906 lists against zenoh-pico's own scan and zenoh's reading), `the_door_answers_the_responders_verdict_as_pico_does` (`crates/wz-capi-pico/src/query.rs`); new: a cloned query's final leaves once, after the last clone is dropped (red if a clone's drop sends a final) |
 | **U6-3b** (U6-3's delivery half) | one query row owns its Final and its route: an arriving Request is one row of a query table (its face's handle, its rid, its QoS, its acceptance and a count) whose sink is resolved once; each call pinned and each keep adds one to the count, each release takes one, and the release that leaves none writes the Final through the row's sink. The four records that a query owes its Final (`crates/wz-session-core/src/query_plane.rs` @ `pub struct FinalHolds<`, `reply_stage.rs` @ `pub struct FinalStage<`, the per-call hold of `query_plane.rs` @ `pub fn admit_call(`, the engine's held-query slab) and the route derived again from the query's generation (`crates/wz-capi-coop/src/engine.rs` @ `fn send_reply(` and `answer`) go, with `owe_finals`, `take_pending_final_rids` and the per-generation dispatch. A full table still refuses before the callback and sends no Final. The row is wz-session-core's, the one model every engine reads, in this order of commits: (1) the row, the coop engine moved onto it (the caller still hands the sink a Final is written through); (2) the row's sink resolved once at arrival and held in the row, so the route derived again from the generation, the per-generation dispatch and `take_pending_final_rids` are deleted. The route names the link SESSION the Request came on, not the face alone: the querier's request id lives in that session, so the row keeps the face's place and that session's generation (a group's slot and its join generation), and a reply or Final whose place now holds another session is dropped and counted. A put's leg is the other rule: it follows its face onto the face's new link; (3) to (5) the tokio engine, wz-admin and the generic observer, each in a commit of its own; (6) `FinalStage` and the `FinalStaging` trait deleted; every dispatch arrives at the one row table (`crates/wz-session-core/src/query_rows.rs` @ `pub struct FinalHolds<`) through `RequestFinals`, kept by ruling as the seam of three keepers that reach the rows differently (directly, `LinkRows`; behind the coop plane's lock, `Arrivals`; with the tokio runtime's release staged behind the handlers, `ArrivingQueries`), and each request a dispatch takes is an `Arrival` it must owe or close: one dropped with neither is counted, owed a Final of the default QoS and stops a debug build. One table per session, sized by `MAX_PENDING_FINALS`, in every engine; the slot's row is 16 B against the stage's 8 B (+64 B per slot, accepted). zenoh-pico keeps one counted query per Request and writes its Final as the last clone drops (`vendor/zenoh-pico/src/session/queryable.c` @ `_z_query_rc_t query = _z_query_rc_new_undefined();`, `vendor/zenoh-pico/src/net/query.c` @ `void _z_query_clear(_z_query_t *q) {`), about 2.4 KB | `DirectSink::hand_request` 2,441, `call_queryables` 2,569, `pin_queryables` 1,039, `answer`'s closures 1,252, `owe_final` 1,700, `take_pending_final_rids` 411 (9,412) | -4,500 to -6,000 | U6-3 (the query a held row) | `a_query_is_answered_and_its_final_follows_the_reply`, `a_kept_query_holds_its_final_until_it_is_dropped` (`crates/wz-capi-coop/src/tests/queryable.rs`); new: a query refused for want of a row calls no queryable and sends no Final (red if a Final follows the refusal), and a query answered by two queryables, one of which keeps it, sends its Final once, after the kept one is dropped (red if the first release sends it) |
-| **U6-4** (K3's rest) | a peer's tokens are the Token rows of its remote declarations alone: `PeerTokens` goes, a lost face's tokens are read off its peer rows, the session's own tokens answered from the entity table | `PeerTokens::news_undeclared` 703, `::bind_declared` 560, `::take_lost` 541, `::sourced_id` 311, `Registry::owe_tokens_of` 282, `TokenAnswers::answer_record` 818 and its closure 123, `LivelinessRegistry::dispatch_record_unclaimed` 340, `SessionTables as HeldTokens::each_token` 183 (3,861) | -1,200 to -2,000 | U1 K3 (a lost face's rows by its peer chain); E2 (landed). RS3 has landed (`1619838bb5`, `3a7d21de04`), so nothing blocks it. **U6-4a** (`3bae72d7ff`): a peer's token is read by one body, `PeerTokens::read_token_view`, for both the fan to the subscribers and the news a caller hands out; the two copies of that reading (`apply_token_*`, `news_*`) went. U6-4b (the `PeerTokens` type) and U6-4c (the session's own tokens) wait on the session-core tables' key handle. **Reachability, to read against `nm`:** the cooperative engine answers a link's Interest in its own arm (`engine/direct.rs` @ `RecordKind::Interest =>`, then `replay::answer_link`) and hands no record to `SlotObserverOf::dispatch_event` or `::dispatch_interest_record`, so `TokenAnswers::answer_record` and `drain_declare_replies` look unreachable on the twin, and the 818 + 123 B above may be a reading of an older base | `a_peer_token_is_a_row_of_the_peers_remote_declarations`, `a_repeated_decl_token_for_a_known_id_fires_no_second_put`, `undecl_token_dispatches_delete_sample_using_remembered_keyexpr`, `link_loss_flushes_every_remote_token_as_a_delete`, `the_tokens_of_faces_that_went_are_owed_as_one_relation_of_tokens`, `a_lost_link_takes_the_routers_tokens_and_a_new_one_is_told_the_sessions` (`crates/wz-capi-coop/src/tests/liveliness.rs`), `liveliness_face_death.rs` |
+| **U6-4** (K3's rest; done) | a peer's tokens are the Token rows of its remote declarations alone: `PeerTokens` goes, a lost face's tokens are read off its peer rows, the session's own tokens answered from the entity table | `PeerTokens::news_undeclared` 703, `::bind_declared` 560, `::take_lost` 541, `::sourced_id` 311, `Registry::owe_tokens_of` 282, `TokenAnswers::answer_record` 818 and its closure 123, `LivelinessRegistry::dispatch_record_unclaimed` 340, `SessionTables as HeldTokens::each_token` 183 (3,861) | -1,200 to -2,000 | U1 K3 (a lost face's rows by its peer chain); E2 (landed). RS3 has landed (`1619838bb5`, `3a7d21de04`), so nothing blocks it. **U6-4a** (`3bae72d7ff`): a peer's token is read by one body, `PeerTokens::read_token_view`, for both the fan to the subscribers and the news a caller hands out; the two copies of that reading (`apply_token_*`, `news_*`) went. U6-4b (the `PeerTokens` type) and U6-4c (the session's own tokens) wait on the session-core tables' key handle. **Reachability, to read against `nm`:** the cooperative engine answers a link's Interest in its own arm (`engine/direct.rs` @ `RecordKind::Interest =>`, then `replay::answer_link`) and hands no record to `SlotObserverOf::dispatch_event` or `::dispatch_interest_record`, so `TokenAnswers::answer_record` and `drain_declare_replies` look unreachable on the twin, and the 818 + 123 B above may be a reading of an older base. **Done.** U6-4b: `b620a9cc84` (a peer's declarations one record; `PeerTokens`, `FaceToken`, `OwedTokens` and `owe_tokens_of` are gone). U6-4c, the twin half: `TokenAnswers` and the peer tables' field that held it went; the answers are free functions of `declare/local_token.rs` handed the face's link (`answer_to`, `answer_record`), so a peer's tables keep no copy of their face's link for them. **The code saving was already realised before U6-4c:** `nm` of pico-client-coop-nostd on main shows no `TokenAnswers`, `LocalTokenRegistry` or `answer_record` symbol, so the 818 + 123 B were an older base's reading; U6-4c saves state (one face link per peer table under `link-sets`) and no code on the twin. The observer engines (tokio, lwip) still answer from `LocalTokenRegistry`; moving them onto the entity table is one session core's, U1's residual row T1 | `a_peer_token_is_a_row_of_the_peers_remote_declarations`, `a_repeated_decl_token_for_a_known_id_fires_no_second_put`, `undecl_token_dispatches_delete_sample_using_remembered_keyexpr`, `link_loss_flushes_every_remote_token_as_a_delete`, `the_tokens_of_faces_that_went_are_owed_as_one_relation_of_tokens`, `a_lost_link_takes_the_routers_tokens_and_a_new_one_is_told_the_sessions` (`crates/wz-capi-coop/src/tests/liveliness.rs`), `liveliness_face_death.rs` |
 | **U6-5** | a get's cancellation is its row's end: the fan in the door's place names the get row, no list of its own | `CancellationToken::cancel_without_waiting` 713, `CancellableFan as Drop::drop` 499, `::register` 331, `::attach` 92, `CoopEngine as FanCanceller::cancel_fan` 557 (2,192) | -500 to -1,000 | U6-1 | `a_cancelled_get_ends_without_a_step`, `a_get_cancelled_before_its_answer_is_handed_nothing_after_the_cancel`, `a_fan_cancelled_inside_its_issue_is_ended_by_the_issue` |
 
 Sum U6-1 to U6-5: **-9,200 to -16,000**, sessions about -6,000 to -10,500, the rest in doors. The doors half
@@ -391,39 +391,97 @@ all in sessions.
 
 ## 4. Steps, bytes and prerequisites in one table
 
-| step | twin (est., B) | prerequisite |
-|---|---:|---|
-| U4-1 (B8a) | -300 to -700 | none (written on `adv-kind-1130`) |
-| U4-2 (U4b) | -300 to -700 | none (written on `adv-kind-1130`) |
-| U4-3 (U4g) | -300 to -700 | none (written on `adv-kind-1130`) |
-| U4-4 (S5a) | -600 to -1,200 | none |
-| U4-5 (U4a) | -400 to -800 | U4-1 |
-| U4-6 (U4c) | -800 to -1,500 | U4-5 |
-| U4-7 (U4d) | -500 to -1,200 | U4-3, U4-4 |
-| U4-8 (U4e) | -400 to -900 | U4-1 |
-| U4-9 | -800 to -1,500 | U4-8 |
-| U4-10 (U4f) | -600 to -1,200 | U4-3 |
-| U4-11 | -1,800 to -3,000 | U6-1, U4-4 |
-| U4-12 (U1 P2) | in U1 | U4-11, U1 P1 |
-| U4-13 (B8c) | 0 | U4-1 |
-| U5-1 | -3,000 to -5,000 | group-face G1, U1 K3 |
-| U5-2 | -1,500 to -2,500 | group-face G3, entity-machine E1 |
-| U5-3 | -300 to -600 | group-face G1, G3 |
-| U5-4 | -3,000 to -5,500 | U3 G1, G2, TL3; group-face G5 |
-| U5-5 | -300 to -700 | codec-forge F1 |
-| U5-6 | -5,500 to -8,500 | group-face G4, G6; U1 S1, S2 |
-| U5-7 | -200 to -400 | SCE ADR 0168 stage 1, transport-l2 TR6 |
-| U6-1 | -3,000 to -5,000 | U1 K2, P1 |
-| U6-2 | -2,000 to -3,500 | U6-1, U1 K2, one-receive-walk S2 |
-| U6-3 | -2,500 to -4,500 | U1 K1, U2 A1 |
-| U6-3b | -4,500 to -6,000 | U6-3 |
-| U6-2b | -1,500 to -2,500 | U6-3, U6-3b |
-| U6-4 | -1,200 to -2,000 | U1 K3 |
-| U6-5 | -500 to -1,000 | U6-1 |
-
+| step | twin (est., B) | prerequisite | state on main `ecad8ad83b` (4.1) |
+|---|---:|---|---|
+| U4-1 (B8a) | -300 to -700 | none (written on `adv-kind-1130`) | done (1.4) |
+| U4-2 (U4b) | -300 to -700 | none (written on `adv-kind-1130`) | done (1.4) |
+| U4-3 (U4g) | -300 to -700 | none (written on `adv-kind-1130`) | done (1.4) |
+| U4-4 (S5a) | -600 to -1,200 | none | done (1.4) |
+| U4-5 (U4a) | -400 to -800 | U4-1 | done (1.4) |
+| U4-6 (U4c) | -800 to -1,500 | U4-5 | done (1.4) |
+| U4-7 (U4d) | -500 to -1,200 | U4-3, U4-4 | done (1.4) |
+| U4-8 (U4e) | -400 to -900 | U4-1 | done (1.4) |
+| U4-9 | -800 to -1,500 | U4-8 | done (1.4) |
+| U4-10 (U4f) | -600 to -1,200 | U4-3 | done (1.4) |
+| U4-11 | -1,800 to -3,000 | U6-1, U4-4 | done (1.4) |
+| U4-12 (U1 P2) | in U1 | U4-11, U1 P1 | open |
+| U4-13 (B8c) | 0 | U4-1 | open |
+| U4-14 | not priced | none | done |
+| U4-15 | not priced | none | done |
+| U4-16 | not priced | none | done |
+| U4-17 | not priced | none | done |
+| U4-18 | not priced | U4-21 | done |
+| U4-19 | not priced | none | done |
+| U4-20 | 0 (a reading) | none | done |
+| U4-21 | not priced | none | done, (a) and (b) |
+| U4-22 to U4-29, U4-28b | not priced | U4-20 | done |
+| U5-1 | -3,000 to -5,000 | group-face G1, U1 K3 | done on the twin |
+| U5-2 | -1,500 to -2,500 | group-face G3, entity-machine E1 | partly |
+| U5-3 | -300 to -600 | group-face G1, G3 | done on the twin |
+| U5-4 | -3,000 to -5,500 | U3 G1, G2, TL3; group-face G5 | open |
+| U5-5 | -300 to -700 | codec-forge F1 | done |
+| U5-6 | -5,500 to -8,500 | group-face G4, G6; U1 S1, S2 | open |
+| U5-7 | -200 to -400 | SCE ADR 0168 stage 1, transport-l2 TR6 | open |
+| U6-1 | -3,000 to -5,000 | U1 K2, P1 | 3.3 |
+| U6-2 | -2,000 to -3,500 | U6-1, U1 K2, one-receive-walk S2 | 3.3 |
+| U6-3 | -2,500 to -4,500 | U1 K1, U2 A1 | 3.3 |
+| U6-3b | -4,500 to -6,000 | U6-3 | 3.3 |
+| U6-2b | -1,500 to -2,500 | U6-3, U6-3b | 3.3 |
+| U6-4 | -1,200 to -2,000 | U1 K3 | done with U6-4c (`59a8191cd9`, in the landing queue) |
+| U6-5 | -500 to -1,000 | U6-1 | done (3.3) |
 Totals: U4 -6,800 to -13,400 (plan -10,000; bar from this tree 16,316 by body), U5 -13,800 to -23,200
 (plan -10,000), U6 -9,200 to -16,000 (plan -6,000 in sessions; this note's sessions share -6,000 to
 -10,500). Together -29,800 to -52,600 against the plan's -26,000.
+
+### 4.1 State read on main at `ecad8ad83b` (2026-12-05)
+
+Read from the code and the tests on main; nothing was built for it. A step is **done** when the
+bodies its row deletes are gone and the tests that accept it are on main, **partly** when some are,
+**open** when none are. A test is named only where it is on main. "On the twin" means the
+cooperative engine's form; what another engine still holds is named under "left".
+
+| step | state | commit | held by | left |
+|---|---|---|---|---|
+| U4-12 | open | | | waits on U1 P2 (advanced-as-kind AS5 to AS7) |
+| U4-13 | open | | | waits on D3-4 |
+| U4-14 | done | `05c92e54e4` | `a_sporadic_beacon_is_declared_blocking_and_a_periodic_one_dropping` | nothing |
+| U4-15 | done | `8bbd3a75f5` | `a_zenoh_pico_periodic_beacon_runs_before_the_first_sample_with_the_wrapped_number`, `the_doors_periodic_beacon_beats_before_the_first_sample` | nothing: the rule is data, `heartbeat_due` takes the contract (`AdvancedContract`) the door hands |
+| U4-16 | done | `0059fb36e1` | `a_heartbeat_whose_job_is_refused_refuses_the_declaration` | nothing |
+| U4-17 | done | `7b25868280` | `zenoh_picos_keys_spell_the_zid_in_32_digits`, `zenohs_keys_spell_the_zid_in_zenohs_text` (`advanced_ke.rs`); `zenoh_picos_reader_takes_five_chunks_from_the_back_and_drops_the_rest` (a short, an uppercase, a 33-digit and an all-zero zid, eid 0, eleven digits, a two-chunk meta, no `@adv`), `zenohs_reader_takes_the_zid_text_zenoh_picos_drops`; `a_zenoh_pico_subscriber_reads_and_asks_in_zenoh_picos_text_in_each_arm` | nothing |
+| U4-18 | done | `0a393d829e` | `a_source_met_while_the_history_is_out_has_its_job_once_it_is_in`, `a_refused_source_job_leaves_the_subscriber_standing` | nothing |
+| U4-19 | done | `66182f4481` | `a_put_refused_its_time_spends_a_number_as_the_build_says` | nothing |
+| U4-20 | done | `00f875af16` | the reading of 1.4: each row is `same`, a step (U4-22 to U4-29, all done) or a limit of the build | nothing |
+| U4-21 | done | `d7bbb71650` | (a) `a_periodic_get_that_does_not_go_out_is_asked_again_the_next_period`; (b) `a_periods_list_holds_every_source_of_a_full_table` | nothing: a period's list is the fixed `PeriodicList` (`MAX_ADVANCED_SOURCES` rows), which the Rust door reads (`wz-runtime-tokio/src/advanced_subscriber.rs` @ `periodic_list(job)`); `run_periodic_tick` went with U4-28b |
+| U4-22 | done | `88a98fe75b` | `a_gap_across_the_wrap_is_a_hole_of_its_size_and_half_the_ring_ahead_is_behind` | nothing |
+| U4-23 | done | `e8bd743710` | `a_gap_is_held_past_the_history_depth_until_its_get_ends` | nothing |
+| U4-24 | done | `e8bd743710` | `a_first_sample_held_for_the_history_asks_its_source_from_no_number` | nothing |
+| U4-25 | done | `733dc7bbeb` | `a_recovery_ask_the_staging_cannot_keep_is_asked_again_by_the_next_sample` | nothing |
+| U4-26 | done | `e8bd743710` | `every_token_of_a_late_publisher_asks_its_history` | nothing |
+| U4-27 | done | `8821c8e8f2` | `a_beacon_under_the_history_makes_no_row_under_zenoh_pico` | nothing |
+| U4-28 | done | `4e5a33dce8` | `the_history_end_starts_every_zenoh_source_job_again` | nothing |
+| U4-28b | done | `71d706fcdd` | `a_machine_without_an_engine_hands_its_job_starts_and_stops_to_its_callback` | nothing |
+| U4-29 | done | `b510c23ca4` | `a_zenoh_pico_get_writes_anyke_first_and_the_age_as_printf_does` | nothing |
+| U5-1 | done on the twin | `dc5e1c3cfe`, `84d58374f7` | `every_reader_reads_the_members_in_the_order_they_came`, `each_members_departure_is_told_once`, `walking_a_groups_members_a_row_at_a_time_allocates_nothing` (`crates/wz-capi-coop/src/tests/group.rs`) | every reader of the twin walks the group face's peer rows (`next_group_member` over `peers_of`, the told changes, the history); `members_in_arrival` and the member table's own watch are gone. `FaceLinkRow::of_group_member` is gone, its tests read the peer rows (`of_group_peer`). Left: `MulticastDispatcher::depart` stays as the member table's release of a member's machine; `FaceSnapshot::of_group_member`, which the tokio engine's member snapshot reads (`crates/wz-capi-core/src/faces/multicast.rs` @ `fn member_snapshot(`), outside the twin |
+| U5-2 | partly | `bba8940932`, `1e14d6953f` | `a_members_interest_is_answered_from_the_tables_behind_a_join`, `a_members_interest_is_answered_with_nothing_in_zenohs_dialects`, `an_aggregate_interest_is_answered_entity_by_entity`, `keys_are_answered_ahead_of_the_entities_only_where_the_group_is_told_them` | the stage's answer (`answer_asks`) and `GroupFace::ask_liveliness` are gone; a member's Interest is answered by the transfer's one scan of the tables. A link's answer and a member's are one body over that scan (`replay::answer_interest`, each reach an `InterestAnswer`; `a_link_and_a_group_asked_the_same_interest_are_answered_the_same_rows_in_order`). Left: `GroupKeyexprAnswers`, kept for the tokio engine alone |
+| U5-3 | done on the twin | `d94a77ce53`, `a88d4db33e` | `a_key_held_and_let_go_is_declared_and_retracted_on_the_group_by_the_faces_walks`, `a_retraction_reaches_the_group_under_the_key_a_links_retraction_names`, `an_entity_is_retracted_from_the_group_from_its_row_as_it_goes` | a group is told a row's declaration and retraction as a link is, through `replay::told`; `GroupDeclarations::key` and `::retraction_key` are gone, and `GroupDeclarations` stays as the dialect a group reads (`names`, `announced_id`, `retracts`). Left: `retraction_key` in `crates/wz-capi-core/src/faces/multicast.rs`, which the tokio engine's retraction reads (`fn retract_on(`), outside the twin |
+| U5-4 | open | | | every body the row names is on main: `open_group` (`crates/wz-runtime-coop/src/transport/state.rs`), `fill_unspecified` (now `crates/wz-host-net/src/multicast.rs`), `unicast_addresses_of_multicast_interfaces`, `set_multicast_interface`, `ipv6_groups`, `parse_multicast_locator`. Waits on group-face G5 (partly, below) |
+| U5-5 | done | `eba13e707e` | `a_join_with_a_patch_is_read_to_the_same_member_by_every_reader` (`multicast_join.rs`) | the twin's and the MCU seed's hosts write the JOIN through the transmit state (`GroupTxCore::join_at_once`, `::write_join`) over the one encoder (`encode_join_into`, `encode_join` its `Vec` form); every reader goes through `join_decode::join_at`; `JoinIn::read_into` is gone. `decode_join_patch` is built for the tests alone (the receive reads the level off the view, `join_patch`). Left: the tokio engine's beacon writes `encode_join` into its own control queue |
+| U5-6 | open | | | `GroupStep` (`engine/group.rs`, `group_step.rs`), `GroupPlace::step`, `MulticastDispatcher::session_duties` and `perform_link_duties` are on main; the adapter traits group-face 5.2 names are not found under those names, which this reading does not settle. Waits on U1 S1 (not closed, `u1-one-session-core.md` 5.7) and G6 (below) |
+| U5-7 | open | | | the table-engine instances of `MulticastPeerPolicy` and `SessionFsmMulticastPolicy` are on main (`multicast_dispatch.rs`). Waits on SCE ADR 0168 stage 1 and TR6 |
+
+The prerequisites, read the same way: group-face G1 done (`group-face.md` 5.4;
+`a_joined_group_is_the_face_row_at_its_place_and_holds_no_link`), G2 and G4 done (5.5); G3 partly
+(`ask_groups_for_keyexprs` and `ask_group_for_keyexprs` are gone and a declaration reaches a group by
+the faces' walks, `d94a77ce53`; `send_join_on_groups` keeps a walk of its own); G5 partly (G5a's
+`66daf4573b`, `44c95ab9bd`; `group_joining`, `GroupJoining`, `GroupParts`, `GroupSessionSeed`,
+`FaceCells`, `GroupLabel`, `GroupEnd` and `GroupTurn` stand); G6 not settled (`ingest_frame_by_src_qos`
+and `ingest_fragment_by_src_qos` are gone, and no test of its acceptance was found by name); G7 open
+(`MulticastReplySink`, `ReplyTable`, `ReplySlots`, `RowReplies`, `drain_group_replies` stand); U1 S2
+partly (`step_group_row`, `poll_groups`, `read_groups` are gone; `GroupHold`, `AwaitedGroup` stand).
+
+So U4 is done but for U4-12 and U4-13, which wait on other lanes. U5-1, U5-3 and U5-5 are done on
+the twin, each with the small rest named; U5-2 is partly done; U5-4, U5-6 and U5-7 wait on G5, on
+U1 S1 and G6, and on TR6.
 
 ## 5. Interlocks
 

@@ -88,7 +88,7 @@ impl UnsentFinal {
     }
 
     /// Whether the query came on the link of `generation`, as far as a row tells it
-    /// ([`generation_key`]): a place that holds a link of another generation never asked it.
+    /// (`generation_key`): a place that holds a link of another generation never asked it.
     pub const fn is_of(&self, generation: u64) -> bool {
         self.generation == generation_key(generation)
     }

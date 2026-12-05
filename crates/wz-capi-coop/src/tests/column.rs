@@ -73,10 +73,7 @@ pub(super) fn counted_life() -> (
 }
 
 /// A subscriber of `engine`'s on `keyexpr` whose own callback is never handed anything here.
-fn declared<E: SessionEngine<Callbacks = wz_capi_port::PortCallbacks>>(
-    engine: &impl core::ops::Deref<Target = E>,
-    keyexpr: &str,
-) -> EntityRow {
+fn declared(engine: &Engine, keyexpr: &str) -> EntityRow {
     engine
         .declare_entity_on_wire(
             keyexpr,
