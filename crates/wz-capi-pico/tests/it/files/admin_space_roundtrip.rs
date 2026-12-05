@@ -253,6 +253,15 @@ fn a_peer_reads_the_admin_space_while_it_runs_and_not_before_or_after() {
             root_doc.contains(&format!("\"peers\":[{peer_doc}]")),
             "the dialler is the transport's one peer: {root_doc}"
         );
+        // The whole document, byte for byte as pico writes it, whichever engine reads the faces.
+        let expected_root = format!(
+            "{{\"session\":{{\"zid\":\"{listener_zid}\",\"whatami\":\"peer\",\"transports\":[{{\
+             \"type\":\"unicast\",\"link\":{{\"type\":\"tcp\",\"endpoint\":{{\"locator\":{{\
+             \"metadata\":{{}},\"protocol\":\"tcp\",\"address\":\"127.0.0.1:{port}\"}},\
+             \"config\":{{}}}},\"capabilities\":{{\"transport\":\"unicast\",\"flow\":\"stream\",\
+             \"is_reliable\":true}}}},\"peers\":[{peer_doc}]}}]}}}}"
+        );
+        assert_eq!(*root_doc, expected_root);
         let (_, peer_reply, _) = replies
             .iter()
             .find(|(key, _, _)| *key == peer_key)

@@ -169,6 +169,19 @@ pub(crate) struct Seen {
     pub(crate) fired: bool,
 }
 
+/// Stop counting, the window's counts kept, until `resume_window` is handed what this returns:
+/// whether a window was open. What a round does that is no part of the operation it measures.
+pub(crate) fn pause_window() -> bool {
+    WINDOW_OPEN.swap(false, Ordering::SeqCst)
+}
+
+/// Count again after `pause_window`, when the window was open as it paused.
+pub(crate) fn resume_window(was_open: bool) {
+    if was_open {
+        WINDOW_OPEN.store(true, Ordering::SeqCst);
+    }
+}
+
 pub(crate) fn close_window() -> Seen {
     WINDOW_OPEN.store(false, Ordering::SeqCst);
     FAIL_AT.store(0, Ordering::SeqCst);
@@ -246,6 +259,15 @@ pub(crate) struct Pipe {
     connecting: Mutex<u64>,
     connect_wake: Condvar,
     stopping: AtomicBool,
+    /// Whether a dial is refused, as an endpoint nothing listens on refuses it: what keeps a
+    /// session whose link a test let end from dialling it again at once.
+    refusing: AtomicBool,
+    /// Whether every send is taken and carried nowhere, as a link whose peer went silent: what
+    /// lets a test have each side's lease of the other expire, which a side that still heard the
+    /// other's keepalive would not.
+    muted: AtomicBool,
+    /// The sends taken while muted, by each side.
+    swallowed: [AtomicUsize; 2],
     /// The transports whose drop has run.
     drops: AtomicUsize,
 }
@@ -299,6 +321,29 @@ impl Pipe {
         self.transports.call(side.index(), f)
     }
 
+    /// Refuse every dial from now on when `refuse`, or answer them again.
+    pub(crate) fn refuse_dials(&self, refuse: bool) {
+        self.refusing.store(refuse, Ordering::SeqCst);
+    }
+
+    /// Carry no send from now on when `mute`, each taken whole, or carry them again.
+    pub(crate) fn mute(&self, mute: bool) {
+        self.muted.store(mute, Ordering::SeqCst);
+    }
+
+    /// The sends taken while muted, the listening side's and the dialling side's.
+    pub(crate) fn swallowed(&self) -> [usize; 2] {
+        [
+            self.swallowed[0].load(Ordering::SeqCst),
+            self.swallowed[1].load(Ordering::SeqCst),
+        ]
+    }
+
+    /// Whether the two ends are paired: no side has closed its end since the last dial.
+    pub(crate) fn paired(&self) -> bool {
+        self.ends.iter().all(|end| end.load(Ordering::SeqCst) != 0)
+    }
+
     /// Forget the pair `link` is an end of and tell the other end it closed.
     fn unpair(&self, side: Side, link: u64) {
         if self.ends[side.index()]
@@ -343,6 +388,9 @@ unsafe extern "C" fn on_open(
             pipe.listener.store(link, Ordering::SeqCst);
             ZEXT_LINK_OK
         }
+        (Side::Dialling, ZEXT_LINK_STREAM_DIAL) if pipe.refusing.load(Ordering::SeqCst) => {
+            ZEXT_LINK_CLOSED
+        }
         (Side::Dialling, ZEXT_LINK_STREAM_DIAL) => {
             // The listening program accepts the dial, and the two ends are paired before the
             // dial is answered, so neither side sends into nothing.
@@ -384,6 +432,11 @@ unsafe extern "C" fn on_send(
     let peer = pipe.ends[side.other().index()].load(Ordering::SeqCst);
     if peer == 0 {
         return ZEXT_LINK_CLOSED;
+    }
+    if pipe.muted.load(Ordering::SeqCst) {
+        pipe.swallowed[side.index()].fetch_add(1, Ordering::SeqCst);
+        *written = len;
+        return ZEXT_LINK_OK;
     }
     // Registered before the bytes are handed over, so a drain that follows a full refusal at
     // once finds the sender waiting.
@@ -855,7 +908,7 @@ impl Pair {
     }
 
     /// Put from the dialler until the listener hears one, then ask until a get is answered.
-    unsafe fn converge(&self) {
+    pub(crate) unsafe fn converge(&self) {
         let deadline = Instant::now() + WAIT_BOUND;
         let heard = self.counts.heard.load(Ordering::SeqCst);
         while self.counts.heard.load(Ordering::SeqCst) == heard {

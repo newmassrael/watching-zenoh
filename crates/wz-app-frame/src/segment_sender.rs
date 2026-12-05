@@ -64,8 +64,12 @@
 //! sender writes each piece's index, which a reader scales by that size. A
 //! profile's `last` field holds 1 on the last piece and 0 on the others.
 //!
-//! [`SegmentSender::split_into`] writes each piece into an area the caller
-//! holds and allocates nothing; [`SegmentSender::split`] makes that area.
+//! [`SegmentSender::split_parts`] hands each piece out as its header and its
+//! chunk and allocates nothing: the header is written in the sender's own
+//! room, taken when it is made, and the chunk is the message's.
+//! [`SegmentSender::split_into`] writes each whole piece into an area the
+//! caller holds and allocates nothing either; [`SegmentSender::split`] makes
+//! that area.
 
 use alloc::format;
 use alloc::string::String;
@@ -205,6 +209,8 @@ pub struct SegmentSender {
     /// A header with every field the profile and the caller fix written in,
     /// and zero in the transfer, total, offset and CRC fields.
     template: Vec<u8>,
+    /// The header of the piece being handed out, the template's length.
+    header: Vec<u8>,
     /// The number the sender was made with, which [`Rollover::Restart`] goes
     /// back to.
     first: u64,
@@ -234,9 +240,11 @@ impl SegmentSender {
     ) -> Result<Self, Refusal> {
         let profile = SegmentProfile::parse(profile_text).map_err(Refusal::Profile)?;
         let template = template(&profile, values_text).map_err(Refusal::Values)?;
+        let header = template.clone();
         Ok(Self {
             profile,
             template,
+            header,
             first: first_transfer,
             next: Some(first_transfer),
             rollover,
@@ -308,8 +316,7 @@ impl SegmentSender {
         area: &mut [u8],
         mut emit: impl FnMut(&[u8]) -> Result<(), E>,
     ) -> Result<Split, SplitError<E>> {
-        let transfer = self
-            .admit(message, chunk_bytes)
+        self.admit(message, chunk_bytes)
             .map_err(SplitError::Refused)?;
         let need = self.piece_bytes(chunk_bytes.min(message.len()));
         if area.len() < need {
@@ -318,6 +325,31 @@ impl SegmentSender {
                 have: area.len(),
             }));
         }
+        self.split_parts(message, chunk_bytes, |header, chunk| {
+            let (head, rest) = area.split_at_mut(header.len());
+            head.copy_from_slice(header);
+            rest[..chunk.len()].copy_from_slice(chunk);
+            emit(&area[..header.len() + chunk.len()])
+        })
+    }
+
+    /// [`Self::split`], each piece handed to `emit` as its header and its
+    /// chunk, the two parts a reader reads one after the other: nothing is
+    /// allocated, the header being written in the sender's own room and the
+    /// chunk lent from `message`. Both are valid only during the call.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::split`].
+    pub fn split_parts<E>(
+        &mut self,
+        message: &[u8],
+        chunk_bytes: usize,
+        mut emit: impl FnMut(&[u8], &[u8]) -> Result<(), E>,
+    ) -> Result<Split, SplitError<E>> {
+        let transfer = self
+            .admit(message, chunk_bytes)
+            .map_err(SplitError::Refused)?;
         self.next = self.after(transfer);
 
         let pieces = message.len().div_ceil(chunk_bytes);
@@ -326,8 +358,7 @@ impl SegmentSender {
             message,
             chunk_bytes,
             transfer,
-            area,
-            &mut |piece| match emit(piece) {
+            &mut |header, chunk| match emit(header, chunk) {
                 Ok(()) => true,
                 Err(error) => {
                     failed = Some(error);
@@ -346,42 +377,42 @@ impl SegmentSender {
         }
     }
 
-    /// Write the pieces of `message` into `area` and hand each to `emit` in
-    /// order, until `emit` answers `false`: how many it accepted. Not generic,
-    /// so the emitters of every caller share one body; [`Self::split_into`] is
-    /// the shell that keeps the caller's error. `area` holds the largest piece.
+    /// Write the header of each piece of `message` and hand it and its chunk
+    /// to `emit` in order, until `emit` answers `false`: how many it
+    /// accepted. Not generic, so the emitters of every caller share one body;
+    /// [`Self::split_parts`] is the shell that keeps the caller's error.
     fn write_pieces(
-        &self,
+        &mut self,
         message: &[u8],
         chunk_bytes: usize,
         transfer: u64,
-        area: &mut [u8],
-        emit: &mut dyn FnMut(&[u8]) -> bool,
+        emit: &mut dyn FnMut(&[u8], &[u8]) -> bool,
     ) -> usize {
-        let p = &self.profile;
-        let header_bytes = p.header_bytes();
+        let Self {
+            profile: p,
+            template,
+            header,
+            ..
+        } = self;
         let fields = p.fields();
         let pieces = message.len().div_ceil(chunk_bytes);
         for (sent, chunk) in message.chunks(chunk_bytes).enumerate() {
-            let piece = &mut area[..header_bytes + chunk.len()];
-            piece[..header_bytes].copy_from_slice(&self.template);
-            fields[p.transfer()].write(piece, transfer);
-            fields[p.total()].write(piece, message.len() as u64);
+            header.copy_from_slice(template);
+            fields[p.transfer()].write(header, transfer);
+            fields[p.total()].write(header, message.len() as u64);
             let offset = match p.offset_unit() {
                 OffsetUnit::Bytes => sent * chunk_bytes,
                 OffsetUnit::Segments => sent,
             };
-            fields[p.offset()].write(piece, offset as u64);
+            fields[p.offset()].write(header, offset as u64);
             if let Some(last) = p.last() {
-                fields[last].write(piece, u64::from(sent + 1 == pieces));
+                fields[last].write(header, u64::from(sent + 1 == pieces));
             }
-            piece[header_bytes..].copy_from_slice(chunk);
             if let Some(spec) = p.crc() {
-                let (header, body) = piece.split_at(header_bytes);
-                let crc = crc_over(p, spec, header, body);
-                fields[spec.field].write(piece, crc);
+                let crc = crc_over(p, spec, header, chunk);
+                fields[spec.field].write(header, crc);
             }
-            if !emit(piece) {
+            if !emit(header, chunk) {
                 return sent;
             }
         }
@@ -659,6 +690,68 @@ mod tests {
             .is_ok());
         assert_eq!(tx.admit(b"ab", 0), Err(Refusal::ZeroChunk));
         assert_eq!(tx.admit(b"ab", 4), Ok(9));
+    }
+
+    /// Turned red by parts that join to other pieces than `split` writes, a
+    /// chunk copied rather than lent from the message, or an emitter's refusal
+    /// that does not stop the split with the number consumed.
+    #[test]
+    fn split_parts_hands_out_each_piece_as_its_header_and_a_lent_chunk() {
+        let message = *b"abcdefghij";
+        let mut tx = sender("");
+        let expected = pieces(&mut tx, &message, 4);
+        tx.set(7);
+        let mut seen = Vec::new();
+        let split = tx
+            .split_parts(&message, 4, |header, chunk| {
+                assert_eq!(header.len(), tx_header_bytes());
+                assert!(
+                    message.as_ptr_range().contains(&chunk.as_ptr()),
+                    "the chunk is the message's own bytes"
+                );
+                let mut piece = header.to_vec();
+                piece.extend_from_slice(chunk);
+                seen.push(piece);
+                Ok::<(), ()>(())
+            })
+            .expect("split");
+        assert_eq!(
+            split,
+            Split {
+                transfer: 7,
+                pieces: 3
+            }
+        );
+        assert_eq!(seen, expected);
+
+        let mut calls = 0;
+        assert_eq!(
+            tx.split_parts(&message, 4, |_, _| {
+                calls += 1;
+                if calls == 2 {
+                    Err(9)
+                } else {
+                    Ok(())
+                }
+            }),
+            Err(SplitError::Emit {
+                error: 9,
+                transfer: 8,
+                sent: 1,
+                pieces: 3
+            })
+        );
+        assert_eq!(
+            tx.next(),
+            Some(9),
+            "a message that began went out under its number"
+        );
+    }
+
+    /// The header bytes of the senders of `profile`: a mark, a number, a size,
+    /// an offset and a last flag.
+    fn tx_header_bytes() -> usize {
+        1 + 1 + 2 + 2 + 1
     }
 
     /// Turned red by a values text allowed to state the last field.

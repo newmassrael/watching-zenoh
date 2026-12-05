@@ -337,7 +337,7 @@ enum StandingHome {
     /// source the application owns (`NodeClock::for_node_over_source_by`).
     Own(alloc::boxed::Box<crate::standing_cell::StandingCell>),
     #[cfg(feature = "clock-source")]
-    Shared(&'static crate::clock_registry::ClockRegistry),
+    Shared(&'static dyn crate::clock_registry::ClockSources),
 }
 
 #[cfg(feature = "time-hlc")]
@@ -655,7 +655,7 @@ impl PlacedNodeHlc {
         zid: &[u8],
         whatami: WhatAmI,
         enabled: TimestampingEnabled,
-        registry: &'static crate::clock_registry::ClockRegistry,
+        registry: &'static dyn crate::clock_registry::ClockSources,
         policy: &SessionPolicy,
         limits: &RuntimeLimits,
     ) -> Self {
@@ -860,7 +860,7 @@ impl NodeHlc {
         zid: &[u8],
         whatami: WhatAmI,
         enabled: TimestampingEnabled,
-        registry: &'static crate::clock_registry::ClockRegistry,
+        registry: &'static dyn crate::clock_registry::ClockSources,
         policy: &SessionPolicy,
         limits: &RuntimeLimits,
     ) -> Self {

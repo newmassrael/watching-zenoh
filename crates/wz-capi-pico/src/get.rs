@@ -134,11 +134,16 @@ use wz_capi_port::lodge::Strong;
 
 use wz_capi_port::cancellation::{CancellationToken, TokenRef};
 use wz_capi_port::{Refusal, ReplyCallback};
+// The cooperative engine is its own type, so its operations are the trait's methods in scope; the
+// tokio engine is a trait object, whose methods need no import.
+#[cfg(not(feature = "engine-tokio"))]
+use wz_capi_port::SessionEngine as _;
 use wz_session_core::link_restriction::LinkRestriction;
 use wz_session_core::locality::Locality;
 use wz_session_core::query_mode::{ConsolidationMode, QueryTarget};
 use wz_session_core::query_options::QueryOptionsOf;
 use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
+use wz_session_core::session_zid::SessionZid;
 
 use crate::abi::{z_loaned_bytes_t, z_loaned_keyexpr_t, z_moved_bytes_t};
 use crate::door_links::DoorLinks;
@@ -1466,7 +1471,7 @@ pub(crate) enum GetFrom {
         zs: *const z_loaned_session_t,
         keyexpr: *const z_loaned_keyexpr_t,
         options: *mut z_get_options_t,
-        addressed: Result<Option<Vec<u8>>, ZResult>,
+        addressed: Result<Option<SessionZid>, ZResult>,
         links: DoorLinks,
     },
     Querier {
@@ -1518,7 +1523,7 @@ pub(crate) struct GetFor {
     /// querier undeclaration ends its pending queries (`SessionEngine::cancel_gets_of`). Null for
     /// a get of the session.
     pub(crate) owner: *const c_void,
-    pub(crate) target_peer: Option<Vec<u8>>,
+    pub(crate) target_peer: Option<SessionZid>,
     pub(crate) filter: Option<wz_capi_port::FilterId>,
     pub(crate) links: LinkRestriction,
 }
@@ -1707,7 +1712,7 @@ pub(crate) unsafe fn session_source<'a>(
     zs: *const z_loaned_session_t,
     keyexpr: *const z_loaned_keyexpr_t,
     asks: Asks<'a>,
-    addressed: Result<Option<Vec<u8>>, ZResult>,
+    addressed: Result<Option<SessionZid>, ZResult>,
     links: DoorLinks,
     closure: CReplyClosure,
 ) -> Result<GetSource<'a>, ZResult> {

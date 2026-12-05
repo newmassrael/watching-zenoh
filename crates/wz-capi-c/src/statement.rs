@@ -17,6 +17,8 @@
 use wz_runtime_tokio::session::PublishOptions;
 use wz_session_core::admission_retry::AdmissionRetry;
 use wz_session_core::link_restriction::LinkRestriction;
+#[cfg(feature = "query")]
+use wz_session_core::session_zid::SessionZid;
 
 /// What a publish states: the links it may be sent on, a retry for the case where no link had
 /// room, and whether it reaches every link it may use or none. The default states nothing.
@@ -50,7 +52,7 @@ impl PublishStatement {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct QueryStatement {
     pub(crate) links: LinkRestriction,
-    pub(crate) target_peer: Option<Vec<u8>>,
+    pub(crate) target_peer: Option<SessionZid>,
 }
 
 #[cfg(feature = "query")]
@@ -148,18 +150,18 @@ mod tests {
         let only_second = LinkRestriction::only([1]).expect("one slot");
         let applied = QueryStatement {
             links: only_second,
-            target_peer: Some(vec![0xc7, 0xd1]),
+            target_peer: Some(SessionZid::from([0xc7, 0xd1])),
         }
         .apply(QueryOptions::default());
         assert_eq!(applied.links, only_second);
-        assert_eq!(applied.target_peer, Some(vec![0xc7, 0xd1]));
+        assert_eq!(applied.target_peer, Some(SessionZid::from([0xc7, 0xd1])));
 
         let target_only = QueryStatement {
-            target_peer: Some(vec![0x01]),
+            target_peer: Some(SessionZid::from([0x01])),
             ..QueryStatement::default()
         }
         .apply(QueryOptions::default());
         assert_eq!(target_only.links, LinkRestriction::Any);
-        assert_eq!(target_only.target_peer, Some(vec![0x01]));
+        assert_eq!(target_only.target_peer, Some(SessionZid::from([0x01])));
     }
 }

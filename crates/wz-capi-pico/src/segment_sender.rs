@@ -43,7 +43,7 @@ use wz_app_frame::segment_sender::{Rollover, SegmentSender, Split, SplitError};
 use wz_host_sync::{Mutex, MutexGuard};
 
 use crate::abi::{z_moved_bytes_t, z_owned_bytes_t, z_owned_string_t};
-use crate::bytes::{store_owned_string, z_bytes_copy_from_buf};
+use crate::bytes::{bytes_copy_from_parts, store_owned_string, ByteBuf};
 use crate::ffi::{guard_val, guarded};
 use crate::prelude::{format, Box, ToString};
 use crate::pubsub::{
@@ -329,7 +329,7 @@ unsafe fn split_reporting(
     chunk_bytes: usize,
     result: Option<&Out<zext_segment_result_t>>,
     refusal: *mut z_owned_string_t,
-    emit: impl FnMut(&[u8]) -> Result<(), ZResult>,
+    emit: impl FnMut(&[u8], &[u8]) -> Result<(), ZResult>,
 ) -> ZResult {
     clear_refusal(refusal);
     if let Some(result) = result {
@@ -342,7 +342,7 @@ unsafe fn split_reporting(
         return Z_ERR_NULL;
     }
     let message = message_arg(message, len);
-    let (code, report) = match locked(sender).split(message, chunk_bytes, emit) {
+    let (code, report) = match locked(sender).split_parts(message, chunk_bytes, emit) {
         Ok(Split { transfer, pieces }) => (
             Z_OK,
             zext_segment_result_t {
@@ -448,9 +448,9 @@ pub unsafe extern "C" fn zext_segment_sender_put(
                 return code;
             }
         };
-        let put = |piece: &[u8]| -> Result<(), ZResult> {
+        let put = |header: &[u8], chunk: &[u8]| -> Result<(), ZResult> {
             let mut payload = z_owned_bytes_t::null_value();
-            let copied = z_bytes_copy_from_buf(&mut payload, piece.as_ptr(), piece.len());
+            let copied = bytes_copy_from_parts(&mut payload, &[header, chunk]);
             if copied != Z_OK {
                 return Err(copied);
             }
@@ -483,6 +483,8 @@ pub unsafe extern "C" fn zext_segment_sender_put(
 /// Returns `Z_OK` when `emit` accepted every piece; `Z_EINVAL` when the message was refused before
 /// any piece (`refusal` says why, and no transfer number was used); what `emit` returned, after
 /// `result.sent` pieces, when it returned anything but `Z_OK` (the transfer number is used);
+/// `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, after `result.sent` pieces, when there was no room to join the
+/// next piece where payloads are kept (the transfer number is used);
 /// `Z_ERR_NULL` for a null sender or `emit`, the gravestone, or a null message with a length. A
 /// `result` whose `struct_size` is short of the struct is refused with `Z_EINVAL` before any piece,
 /// with nothing written to it and `refusal` left the gravestone.
@@ -518,7 +520,12 @@ pub unsafe extern "C" fn zext_segment_sender_split(
             }
             return Z_ERR_NULL;
         };
-        let hand = |piece: &[u8]| -> Result<(), ZResult> {
+        let hand = |header: &[u8], chunk: &[u8]| -> Result<(), ZResult> {
+            // The piece is joined where a payload's bytes are kept, so the door takes no area of
+            // its own for the largest piece a caller's chunk could make.
+            let piece =
+                ByteBuf::copy_of_parts(&[header, chunk]).map_err(|no_room| no_room.code())?;
+            let piece = piece.as_slice();
             match emit(piece.as_ptr(), piece.len(), context) {
                 Z_OK => Ok(()),
                 code => Err(code),

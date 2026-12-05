@@ -399,6 +399,26 @@ impl SessionEngine for SharedSession {
         all
     }
 
+    // Each unicast face's row is read off its session's actions where the face keeps them, then
+    // each joined group's member's where the group keeps it, in the order `face_snapshots` lists
+    // them: no face is snapshotted to read one row.
+    fn face_link_at(
+        &self,
+        at: usize,
+    ) -> Option<(
+        wz_session_core::face::FaceLinkRow,
+        wz_session_core::face::LinkTexts,
+    )> {
+        let mut names = wz_session_core::face::EndNames::default();
+        match SharedSession::unicast_link_at(self, at, &mut names) {
+            Ok((_, row)) => Some(wz_session_core::face::LinkTexts::copied(&row, &names)),
+            #[cfg(feature = "multicast-transport")]
+            Err(rest) => self.group_member_link_at(rest),
+            #[cfg(not(feature = "multicast-transport"))]
+            Err(_) => None,
+        }
+    }
+
     // Each unicast face's facts are read off its session's actions as its row is: the role its
     // establishment noted, both sides of its declarations, and what the link at the row's place
     // among the session's links did not write. A group's member is one by its row.
@@ -412,46 +432,35 @@ impl SessionEngine for SharedSession {
         wz_capi_port::LinkFacts,
     )> {
         use wz_capi_port::{LinkFacts, LinkRole};
-        use wz_session_core::face::{FaceLinkRow, FaceSnapshot};
-        let mut at = at;
-        for session in SharedSession::face_sessions(self) {
-            let actions = session.actions();
-            let Some(face) = FaceSnapshot::of_actions(actions) else {
-                continue;
-            };
-            match at.checked_sub(face.links.len()) {
-                Some(rest) => at = rest,
-                None => {
-                    let (row, texts) = FaceLinkRow::of_snapshot(&face, at)?;
-                    let facts = LinkFacts {
-                        role: if actions.link_accepted() {
-                            LinkRole::Accepted
-                        } else {
-                            LinkRole::Dialled
-                        },
-                        declarations_synced: LinkFacts::synced(
-                            actions.declarations_synced(),
-                            actions.meets_remote_as_peer_hat(),
-                            actions.peer_declarations_settled(),
-                        ),
-                        lost_frames: actions.link_lost_frames_at(at),
-                    };
-                    return Some((row, texts, facts));
-                }
+        use wz_session_core::face::{EndNames, LinkTexts};
+        let mut names = EndNames::default();
+        match SharedSession::unicast_link_at(self, at, &mut names) {
+            Ok((session, row)) => {
+                let actions = session.actions();
+                let facts = LinkFacts {
+                    role: if actions.link_accepted() {
+                        LinkRole::Accepted
+                    } else {
+                        LinkRole::Dialled
+                    },
+                    declarations_synced: LinkFacts::synced(
+                        actions.declarations_synced(),
+                        actions.meets_remote_as_peer_hat(),
+                        actions.peer_declarations_settled(),
+                    ),
+                    lost_frames: actions.link_lost_frames_at(row.link),
+                };
+                let (row, texts) = LinkTexts::copied(&row, &names);
+                Some((row, texts, facts))
             }
+            #[cfg(feature = "multicast-transport")]
+            Err(rest) => self.group_member_link_at(rest).map(|(row, texts)| {
+                let facts = LinkFacts::unstated(&row);
+                (row, texts, facts)
+            }),
+            #[cfg(not(feature = "multicast-transport"))]
+            Err(_) => None,
         }
-        #[cfg(feature = "multicast-transport")]
-        for face in self.group_member_snapshots() {
-            match at.checked_sub(face.links.len()) {
-                Some(rest) => at = rest,
-                None => {
-                    let (row, texts) = FaceLinkRow::of_snapshot(&face, at)?;
-                    let facts = LinkFacts::unstated(&row);
-                    return Some((row, texts, facts));
-                }
-            }
-        }
-        None
     }
 
     // Every watch of the port is the record's, which watches the registry once: the registry tells

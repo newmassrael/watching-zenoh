@@ -4655,6 +4655,13 @@ router_entry_points! { on_tables_mut:
 
 router_entry_points! { on_tables:
     fn face_snapshots(&self) -> Vec<FaceSnapshot>;
+    fn face_link_at(
+        &self,
+        at: usize,
+    ) -> Option<(
+        wz_session_core::face::FaceLinkRow,
+        wz_session_core::face::LinkTexts,
+    )>;
     fn matching(
         &self,
         plane: MatchPlane,
@@ -13113,6 +13120,35 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
             .into_iter()
             .filter_map(|(_, state)| FaceSnapshot::of_actions(&state.runtime.actions))
             .collect()
+    }
+
+    /// The row at cursor `at` of the links of the faces [`face_snapshots`](Self::face_snapshots)
+    /// lists, in its order, read off the one face's session where it keeps them, with its texts
+    /// copied out; `None` past the last. The table holds its faces by id in no order, so their
+    /// ids are put in order for the read, a word each: no face is snapshotted to read one row.
+    pub fn face_link_at(
+        &self,
+        at: usize,
+    ) -> Option<(
+        wz_session_core::face::FaceLinkRow,
+        wz_session_core::face::LinkTexts,
+    )> {
+        let mut ids: Vec<FaceId> = self.tables.faces.iter().map(|(id, _)| *id).collect();
+        ids.sort_unstable();
+        let mut at = at;
+        let mut names = wz_session_core::face::EndNames::default();
+        for id in ids {
+            let actions = &self.tables.faces[&id].runtime.actions;
+            match wz_session_core::face::FaceLinkRow::at_of_actions(actions, at, &mut names) {
+                Some(Ok(row)) => {
+                    return Some(wz_session_core::face::LinkTexts::copied(&row, &names));
+                }
+                // A face with no link `at` holds fewer: the cursor moves on by them.
+                Some(Err(links)) => at -= links,
+                None => {}
+            }
+        }
+        None
     }
 
     /// The keys of the liveliness tokens alive on the others' faces and in the mesh that meet

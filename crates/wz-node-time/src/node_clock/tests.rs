@@ -451,7 +451,23 @@ fn the_policy_trusted_only_stamps_nothing_until_a_reference_is_reported_and_afte
 #[test]
 fn a_node_reads_a_source_registered_after_it_was_built_and_none_it_stamps_nothing() {
     use crate::clock_registry::ClockRegistry;
-    let registry: &'static ClockRegistry = Box::leak(Box::new(ClockRegistry::new(2)));
+    // The two clocks the test registers in turn, as one type a registry holds in place.
+    enum Registered {
+        Ahead(AheadEpoch),
+        Unset(UnsetEpoch),
+    }
+    impl wz_session_core::epoch::EpochSource for Registered {
+        fn try_since_epoch(
+            &self,
+        ) -> Result<wz_session_core::epoch::SinceEpoch, wz_session_core::epoch::EpochUnavailable>
+        {
+            match self {
+                Self::Ahead(clock) => clock.try_since_epoch(),
+                Self::Unset(clock) => clock.try_since_epoch(),
+            }
+        }
+    }
+    let registry: &'static ClockRegistry<Registered, 2> = Box::leak(Box::new(ClockRegistry::new()));
     let node = NodeHlc::for_node_with_registry_by(
         &[0x05],
         WhatAmI::Router,
@@ -481,7 +497,7 @@ fn a_node_reads_a_source_registered_after_it_was_built_and_none_it_stamps_nothin
         }
     }
     let id = registry
-        .register(Box::new(AheadEpoch))
+        .register(Registered::Ahead(AheadEpoch))
         .expect("room for one source");
     let stamp = node.stamp().expect("the registered source answers");
     assert_eq!(
@@ -492,7 +508,9 @@ fn a_node_reads_a_source_registered_after_it_was_built_and_none_it_stamps_nothin
 
     // A registered clock that does not know the date leaves the node without one.
     registry.unregister(id);
-    registry.register(Box::new(UnsetEpoch)).expect("room");
+    registry
+        .register(Registered::Unset(UnsetEpoch))
+        .expect("room");
     assert!(
         node.stamp().is_none(),
         "the system clock is not the fallback of a clock the application chose"
@@ -503,7 +521,7 @@ fn a_node_reads_a_source_registered_after_it_was_built_and_none_it_stamps_nothin
 #[test]
 fn nodes_over_one_registry_share_its_standing_and_the_host_reports_through_either() {
     use crate::clock_registry::ClockRegistry;
-    let registry: &'static ClockRegistry = Box::leak(Box::new(ClockRegistry::new(1)));
+    let registry: &'static ClockRegistry<UnsetEpoch, 1> = Box::leak(Box::new(ClockRegistry::new()));
     let build = |zid: u8| {
         NodeHlc::for_node_with_registry_by(
             &[zid],

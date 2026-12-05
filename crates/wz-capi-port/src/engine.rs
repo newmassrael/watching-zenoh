@@ -285,19 +285,11 @@ pub trait SessionEngine:
     /// two calls. A face that comes up or goes down between
     /// two calls may be skipped or met twice: a reader that must miss none watches the faces
     /// ([`Self::watch_faces`]) before it walks them, and the watch's events cover the difference.
-    /// The provided answer reads [`Self::face_snapshots`] for each row; an engine that reserves
-    /// its memory answers from its faces in place.
-    fn face_link_at(&self, at: usize) -> Option<(FaceLinkRow, LinkTexts)> {
-        let mut at = at;
-        for face in self.face_snapshots() {
-            // Past this face's links the cursor moves on by them; within them it is the row.
-            match at.checked_sub(face.links.len()) {
-                Some(rest) => at = rest,
-                None => return FaceLinkRow::of_snapshot(&face, at),
-            }
-        }
-        None
-    }
+    /// Every engine answers it from its faces where it keeps them, one row read and nothing else:
+    /// a reader walks every row, so a row read through a snapshot of every face made a walk cost
+    /// the square of the faces. No answer is provided, so no engine falls back to one. An engine
+    /// built without the connectivity plane lists none.
+    fn face_link_at(&self, at: usize) -> Option<(FaceLinkRow, LinkTexts)>;
 
     /// [`Self::face_link_at`], with what the engine says of the link beside its row
     /// ([`crate::LinkFacts`]), read in the same hold. The provided answer states no fact

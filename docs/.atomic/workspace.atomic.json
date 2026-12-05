@@ -13942,6 +13942,62 @@
         "The Zephyr board hook that reads errno is built only in a Zephyr image; its Qzk lanes judge it on the hosted run",
         "A slim receive profile (slot 256) now drops a datagram over 256 bytes and counts it, where it used to cut it"
       ]
+    },
+    "Round 4967": {
+      "decision_summary": "A release build allocates nothing after open: every door of the release profiles is measured for allocation after open, in both threading arms and off a Windows package, and the no-heap ratchet locks each release family at zero, lease-expiry-close included. Every allocation the measurement found was taken out at its source instead of being allowed: clock sources, admin space documents, a get's target peer, a segment piece, a face row read and the name of a link to the program are now held in place.",
+      "changes_bullets": [
+        "wz-capi-pico no_heap_after_open: every release door and family measured after open, both threading arms; the ratchet locks them at zero",
+        "node-time, session-core, app-frame, capi-pico, capi-port, app-transport: six allocations after open taken out at their source",
+        "package and CI: the no-heap families read off a Windows package; the no-heap C program built from the release profiles"
+      ],
+      "verification_bullets": [
+        "clippy -D warnings --all-targets rc 0: wz-capi-pico (default, tokio), wz-runtime-coop, wz-session-core, wz-node-time, wz-app-frame",
+        "tests pass: wz-session-core, wz-app-frame, wz-ext-pubsub, wz-capi-core, wz-node-time lib, session-core app_transport, runtime-coop, capi-coop",
+        "Layer C1nh rc 0 with lease-expiry-close locked at zero allocations; 20 static gates rc 0 after the census fix"
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "W05 and W04 are measured again on the Windows host once this lands; their deploy rows are filled from that reading"
+      ]
+    },
+    "Round 4968": {
+      "decision_summary": "Let wz-verify read and build a tree that is not a checkout. verify-once --plan extracts the base tree with git archive when the tree is not HEAD, and the parted lanes list their parts there; wz-verify.sh found its root with git rev-parse and built under the checkout, so both failed in the extract. The script now names its own tree with --root and the corpus reads a directory from disk; a copy builds under the planner's checkout, in a target keyed by the sha256 of its sources, which the planner names with WZ_VERIFY_BUILD_CHECKOUT, and a copy with no such name is refused rather than built in a place that is not a build directory. This lands before the branch that wires the lanes to wz-verify, because the plan applies a branch's lane tables to the base tree and so the base tree's tooling must already take the new form.",
+      "changes_bullets": [
+        "scripts/wz-verify.sh: --root of its own tree; a copy builds by WZ_VERIFY_BUILD_CHECKOUT",
+        "tools/wz-verify: Corpus::directory; gate Context reads it; the planner passes build_checkout",
+        "scripts/lib/lane_digest.py: the extract names its build checkout"
+      ],
+      "verification_bullets": [
+        "wz-verify.sh on the checkout and on a git-archive copy lists the same parts for the five parted lanes, a second copy run reuses its build, and a copy with WZ_VERIFY_BUILD_CHECKOUT unset is refused with 2; main moved none of the files this item changes while it waited."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 4969": {
+      "decision_summary": "Land the two-tier verification structure on its own, ahead of the batch whose lanes it judges. presubmit becomes verify-once's default: only the lanes a change's declared inputs move, with their cargo build shapes compiled first by one bx --checks preflight call, so a compile red shows in minutes rather than after the lane runs. postsubmit judges every lane once per new tip of main by digest, confirms a red with a second run, names the landing that turned it red by bisection, and a dated quarantine entry held by a gate lets a flaky lane run without blocking a landing. Layer C0 is parted by its leg ledger and Z8 into shards, each tier's units are counted, and pre-commit parses every staged shell script and holds every workspace's Rust sources to rustfmt.",
+      "changes_bullets": [
+        "verify-once: presubmit tier by lane digest, preflight shapes first",
+        "postsubmit: per-tip judgement, flaky confirm, culprit, quarantine",
+        "lanes.toml tiers; C0 parted by legs, Z8 sharded",
+        "pre-commit Check 8 bash -n; Check 2 rustfmt over every workspace"
+      ],
+      "verification_bullets": [
+        "The selftests of runci_plan (31), gate_ledger, preflight_shapes (60), quarantine_gate, postsubmit, lane_digest (113), unit_times (19) and lanes_gate (14) passed, and runci_plan --check planned 444 units: presubmit 152 lanes (156 units), postsubmit 44 lanes (288 units). wz-plan's cargo tests ran through bx. The first full preflight on the batch tree compiled 1414 shapes and found 378 real or harness failures, which the batch and ad100cc63b repaid."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {

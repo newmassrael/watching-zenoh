@@ -154,24 +154,14 @@ impl<'k> Reach<'k> {
 
     /// This reach of a get asked with `opts`: narrowed to the face of the node they address, to
     /// no group and to none of the session's own queryables, where they address one; as it is
-    /// otherwise, and in a build that asks no addressed get. A target that is no node's identity
-    /// was refused before the get was asked (`link_sets::refused_of_query`), so none is read
-    /// here as every node.
+    /// otherwise, and in a build that asks no addressed get. A target is a zid by its type, so
+    /// none is read here as every node.
     #[cfg(feature = "query")]
     pub(super) fn of_query(self, opts: &QueryOptionsOf<'_>) -> Self {
         #[cfg(feature = "get-to-peer")]
         {
-            let node = opts
-                .target_peer
-                .as_deref()
-                .and_then(|zid| SessionZid::new(zid).ok());
-            debug_assert_eq!(
-                node.is_some(),
-                opts.target_peer.is_some(),
-                "a target that names no node is refused before its get is asked"
-            );
             Self {
-                node: node.or(self.node),
+                node: opts.target_peer.or(self.node),
                 ..self
             }
         }

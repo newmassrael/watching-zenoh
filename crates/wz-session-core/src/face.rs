@@ -930,6 +930,38 @@ impl FaceLinkRow {
         Some(first.row_of(face))
     }
 
+    /// The row of link `at` of the face `actions` is the end of, counting every link, the names of
+    /// its ends kept in `names`: `Ok` with it, or `Err` with how many links the face has when it
+    /// has no link `at`, which a walk of the faces' rows moves past; `None` for a half-open face.
+    /// The links are walked once and no row is built for any other, so an engine reads one row of
+    /// its faces where the face keeps it, with nothing cloned.
+    pub fn at_of_actions<R: SessionRuntime, T: TimeSource>(
+        actions: &SessionLinkActions<R, T>,
+        at: usize,
+        names: &mut EndNames,
+    ) -> Option<Result<Self, usize>> {
+        let face = Self::face_of_actions(actions)?;
+        let mut ends = None;
+        let mut links = 0usize;
+        actions.visit_link_ends(|link| {
+            if links == at {
+                ends = Some(names.keep(link));
+            }
+            // As `FirstLink::see` counts: a saturated count would still be a bound.
+            links = links.saturating_add(1);
+            true
+        });
+        Some(match ends {
+            Some(ends) => Ok(Self {
+                link: at,
+                links,
+                ends,
+                ..face
+            }),
+            None => Err(links),
+        })
+    }
+
     /// The facts of the face `actions` is the end of, with its transport's kind of link and MTU,
     /// in a row of no link yet (`links` `0`, empty ends); `None` for a half-open face, whose
     /// INIT has not populated the identity slots.

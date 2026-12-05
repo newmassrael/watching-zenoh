@@ -6761,6 +6761,28 @@ impl SharedSession {
             .collect()
     }
 
+    /// The row at cursor `at` of the links of the unicast faces, in the order
+    /// [`Self::face_snapshots`] lists them (a half-open face is none), read off the one face's
+    /// session where it keeps them, its ends named in `names`: `Ok` with the face's session and
+    /// the row, `Err` with what is left of `at` past the last of them. The faces are the shared
+    /// list a sender reads ([`Self::face_set`]), so no face is copied to read one row.
+    pub fn unicast_link_at(
+        &self,
+        at: usize,
+        names: &mut wz_session_core::face::EndNames,
+    ) -> Result<(TokioSession, wz_session_core::face::FaceLinkRow), usize> {
+        let mut at = at;
+        for session in self.face_set().iter() {
+            match wz_session_core::face::FaceLinkRow::at_of_actions(session.actions(), at, names) {
+                Some(Ok(row)) => return Ok((session.clone(), row)),
+                // A face with no link `at` holds fewer: the cursor moves on by them.
+                Some(Err(links)) => at -= links,
+                None => {}
+            }
+        }
+        Err(at)
+    }
+
     /// R2259 (open-debt item 593) — register a face-lifecycle observer, and get
     /// back the id that undeclares it.
     ///

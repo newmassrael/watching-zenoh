@@ -2090,7 +2090,7 @@ mod tokio_engine {
         matching::{MatchingStatus, MatchingStatusType},
         query::{Reply, ReplyError},
         queryable::{Answer, Query, QueryInner, Replier},
-        sample::{peer_bytes, Locality, QoS, Sample, SampleKind, TargetPeer},
+        sample::{peer_zid, Locality, QoS, Sample, SampleKind, TargetPeer},
         Id,
     };
     #[cfg(feature = "unstable")]
@@ -3506,7 +3506,7 @@ mod tokio_engine {
     /// engine takes the identity as the bytes the node's link handshake gave it.
     pub(super) fn with_peer(options: QueryOptions, peer: TargetPeer) -> QueryOptions {
         match peer {
-            Some(zid) => options.with_target_peer(peer_bytes(zid)),
+            Some(zid) => options.with_target_peer(peer_zid(zid)),
             None => options,
         }
     }

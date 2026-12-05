@@ -40,24 +40,24 @@ use wz_session_core::policy::TargetedQuery;
 use wz_session_core::policy_binding::PolicyValue;
 
 #[cfg(feature = "get-to-peer")]
-use crate::prelude::Vec;
-#[cfg(feature = "get-to-peer")]
 use crate::result::{ZResult, ZEXT_ERR_POLICY_OFF, Z_EINVAL, Z_ERR_NULL};
 #[cfg(feature = "get-to-peer")]
 use crate::session::z_loaned_session_t;
 #[cfg(feature = "get-to-peer")]
 use crate::zid::{z_id_t, Z_ID_SIZE};
+#[cfg(feature = "get-to-peer")]
+use wz_session_core::session_zid::SessionZid;
 
 /// The bytes a link names its node by: the id with its trailing zero bytes cut, as the wire
 /// carries it and a face records it, so a padded `z_id_t` and a short wire id match. An id of no
 /// non-zero byte has none.
 #[cfg(feature = "get-to-peer")]
-fn wire_bytes(id: &[u8; Z_ID_SIZE]) -> Vec<u8> {
+fn wire_bytes(id: &[u8; Z_ID_SIZE]) -> &[u8] {
     let mut bytes = id.as_slice();
     while let [kept @ .., 0] = bytes {
         bytes = kept;
     }
-    bytes.to_vec()
+    bytes
 }
 
 /// Whether the build's domain allows the `targeted-query` policy on: whether any session's
@@ -89,13 +89,14 @@ pub(crate) fn targeted_by(policy: &SessionPolicy) -> bool {
 /// the code the door answers: `Z_ERR_NULL` for no id, `ZEXT_ERR_POLICY_OFF` with the policy
 /// off, `Z_EINVAL` for an id that names no node.
 #[cfg(feature = "get-to-peer")]
-fn addressed(peer: Option<&z_id_t>, enabled: bool) -> Result<Option<Vec<u8>>, ZResult> {
+fn addressed(peer: Option<&z_id_t>, enabled: bool) -> Result<Option<SessionZid>, ZResult> {
     let Some(peer) = peer else {
         return Err(Z_ERR_NULL);
     };
     let zid = wire_bytes(&peer.id);
-    match peer_target::admit(Some(&zid), enabled, TargetPolicy::Query) {
-        Ok(()) => Ok(Some(zid)),
+    match peer_target::admit(Some(zid), enabled, TargetPolicy::Query) {
+        // Cut at its last non-zero byte, an id of any byte is not all zero: a zid.
+        Ok(()) => SessionZid::new(zid).map(Some).map_err(|_| Z_EINVAL),
         Err(PeerTargetError::PolicyOff(_)) => Err(ZEXT_ERR_POLICY_OFF),
         Err(PeerTargetError::Empty | PeerTargetError::TooLong(_)) => Err(Z_EINVAL),
     }
@@ -111,7 +112,7 @@ fn addressed(peer: Option<&z_id_t>, enabled: bool) -> Result<Option<Vec<u8>>, ZR
 pub(crate) unsafe fn target_of(
     zs: *const z_loaned_session_t,
     peer: Option<&z_id_t>,
-) -> Result<Option<Vec<u8>>, ZResult> {
+) -> Result<Option<SessionZid>, ZResult> {
     // The target is admitted by the snapshot of the session it is asked on; with no session
     // there is no snapshot.
     match crate::session::session_handle(zs) {
@@ -132,18 +133,18 @@ mod tests {
 
     #[test]
     fn a_node_is_named_by_its_id_without_the_trailing_zero_bytes() {
-        assert_eq!(
-            wire_bytes(&id(&[0xc7, 0x00, 0x11]).id),
-            vec![0xc7, 0x00, 0x11]
-        );
-        assert_eq!(wire_bytes(&id(&[0x5a; 16]).id), vec![0x5a; 16]);
-        assert_eq!(wire_bytes(&id(&[]).id), Vec::<u8>::new());
+        assert_eq!(wire_bytes(&id(&[0xc7, 0x00, 0x11]).id), [0xc7, 0x00, 0x11]);
+        assert_eq!(wire_bytes(&id(&[0x5a; 16]).id), [0x5a; 16]);
+        assert!(wire_bytes(&id(&[]).id).is_empty());
     }
 
     #[test]
     fn a_target_is_admitted_only_with_the_policy_on_and_a_node_named() {
         let node = id(&[0xc7, 0xd1]);
-        assert_eq!(addressed(Some(&node), true), Ok(Some(vec![0xc7, 0xd1])));
+        assert_eq!(
+            addressed(Some(&node), true),
+            Ok(Some(SessionZid::from([0xc7, 0xd1])))
+        );
         assert_eq!(
             addressed(Some(&node), false),
             Err(ZEXT_ERR_POLICY_OFF),

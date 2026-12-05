@@ -19,7 +19,11 @@ A site is a source line that names a heap type or makes one (`Vec`, `String`, `B
 That over-counts (a type in a signature counts as an allocation does, and a file that holds both
 storage policies counts its heap half) and it is a map of where to look, not a measurement. The
 measurement is the allocator count of the P2 ratchet (`no_heap_ratchet_gate.py`), which counts
-what a call allocates and not what a file names.
+what a call allocates and not what a file names. The library without `std` is counted by a C
+program (`crates/wz-capi-pico/tests/c/pico_no_heap_after_open.c`) in front of glibc's allocator on
+Linux and in the slots of the DLL's import address table on Windows, so on Windows what a system
+DLL allocates inside a call the library makes of it (Winsock's own bookkeeping) is the system's and
+is not counted, where on Linux the C library's own allocations are.
 
 Read on the tree of this note (base `c72460b306`): **2,595 site lines in 186 files.** By crate:
 `wz-session-core` 1,520 in 90 files, `wz-capi-pico` 443 in 47, `wz-capi-coop` 323 in 15,
