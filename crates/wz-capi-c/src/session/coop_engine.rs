@@ -759,11 +759,12 @@ fn open_planned(
         // zenoh-c's peer ends what it sends a new peer with the initial interest's Final.
         initial_interest: true,
         reply_keys: ReplyKeyDialect::Zenoh,
-        // zenoh's session answers its own liveliness gets with its own tokens, as the tokio
-        // engine's open states it; a build without the get has no snapshot to answer.
-        #[cfg(feature = "liveliness-get")]
+        // zenoh's session tells its own liveliness subscribers its own tokens and answers its own
+        // liveliness gets with them, as the tokio engine's open states it; a build without the
+        // liveliness plane has no token to tell.
+        #[cfg(feature = "liveliness")]
         liveliness_to_self: Some(wz_capi_coop::LivelinessToSelf),
-        #[cfg(not(feature = "liveliness-get"))]
+        #[cfg(not(feature = "liveliness"))]
         liveliness_to_self: None,
         clock_moves,
         lease_beside_read: lease,
@@ -3436,6 +3437,113 @@ mod tests {
                 z_liveliness_undeclare_token(
                     (&mut elsewhere as *mut z_owned_liveliness_token_t)
                         .cast::<z_moved_liveliness_token_t>()
+                ),
+                Z_OK
+            );
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
+    /// A session's own liveliness subscriber hears the session's own token on its key appear and
+    /// go, inside the calls that declare and retract it, as zenoh's session tells it, and nothing of
+    /// its token off the key. Turned red by an open that states the cooperative engine's
+    /// `liveliness_to_self` off, or an engine that tells its own subscribers nothing.
+    #[cfg(feature = "liveliness")]
+    #[test]
+    fn a_sessions_liveliness_subscriber_hears_its_own_token_come_and_go() {
+        use crate::abi::{
+            z_moved_closure_sample_t, z_moved_liveliness_token_t, z_moved_session_t,
+            z_moved_subscriber_t, z_owned_closure_sample_t, z_owned_liveliness_token_t,
+            z_owned_subscriber_t, z_view_keyexpr_t,
+        };
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use crate::liveliness::{
+            z_liveliness_declare_subscriber, z_liveliness_declare_token,
+            z_liveliness_undeclare_token,
+        };
+        use std::sync::atomic::Ordering::SeqCst;
+
+        let endpoint = format!(
+            "[\"tcp/127.0.0.1:{}\"]",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        let heard: &'static Heard = Box::leak(Box::default());
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move;
+        // the closure's context is 'static.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint),
+            ]);
+            assert_eq!(code, Z_OK, "the peer listens");
+            let view_of = |text: &CString| {
+                let mut view: z_view_keyexpr_t = std::mem::zeroed();
+                assert_eq!(z_view_keyexpr_from_str(&mut view, text.as_ptr()), Z_OK);
+                view
+            };
+            let (on, off, watched) = (
+                CString::new("wz/coop/own/a").unwrap(),
+                CString::new("wz/coop/elsewhere").unwrap(),
+                CString::new("wz/coop/own/**").unwrap(),
+            );
+            let (on, off, watched) = (view_of(&on), view_of(&off), view_of(&watched));
+
+            let mut closure: z_owned_closure_sample_t = std::mem::zeroed();
+            crate::sub::z_closure_sample(
+                &mut closure,
+                Some(hear),
+                None,
+                (heard as *const Heard).cast_mut().cast(),
+            );
+            let mut watcher: z_owned_subscriber_t = std::mem::zeroed();
+            assert_eq!(
+                z_liveliness_declare_subscriber(
+                    z_session_loan(&peer),
+                    &mut watcher,
+                    z_view_keyexpr_loan(&watched),
+                    (&mut closure as *mut z_owned_closure_sample_t)
+                        .cast::<z_moved_closure_sample_t>(),
+                    std::ptr::null_mut(),
+                ),
+                Z_OK
+            );
+            let declare = |view: &z_view_keyexpr_t| {
+                let mut token: z_owned_liveliness_token_t = std::mem::zeroed();
+                assert_eq!(
+                    z_liveliness_declare_token(
+                        z_session_loan(&peer),
+                        &mut token,
+                        z_view_keyexpr_loan(view),
+                        std::ptr::null()
+                    ),
+                    Z_OK
+                );
+                token
+            };
+            let undeclare = |mut token: z_owned_liveliness_token_t| {
+                assert_eq!(
+                    z_liveliness_undeclare_token(
+                        (&mut token as *mut z_owned_liveliness_token_t)
+                            .cast::<z_moved_liveliness_token_t>()
+                    ),
+                    Z_OK
+                );
+            };
+            let token = declare(&on);
+            assert_eq!(heard.samples.load(SeqCst), 1, "the token on the key came");
+            let elsewhere = declare(&off);
+            undeclare(token);
+            assert_eq!(heard.samples.load(SeqCst), 2, "and went");
+            undeclare(elsewhere);
+            assert_eq!(
+                heard.samples.load(SeqCst),
+                2,
+                "CONTROL: the token off the key is heard neither coming nor going"
+            );
+
+            assert_eq!(
+                crate::sub::z_undeclare_subscriber(
+                    (&mut watcher as *mut z_owned_subscriber_t).cast::<z_moved_subscriber_t>()
                 ),
                 Z_OK
             );

@@ -1071,7 +1071,8 @@ session::coop_engine::tests::a_build_without_interceptors_refuses_a_config_that_
     # the pinned Mbed TLS from its submodules, which is why the feature is a leg of its own cost.
     # The sessions a host holds at once (`tests/tls_sessions.rs`, 1, compiled with the same
     # feature) starts the provider's own arena and so runs in a binary of its own.
-    # A session's own tokens answer its own liveliness get as zenoh's do (`liveliness-to-self`,
+    # A session's own tokens are told to its own liveliness subscribers and answer its own
+    # liveliness get as zenoh's do (`liveliness-to-self`, `tests::liveliness::`,
     # `tests::snapshot::`), which the zenoh-pico preset's rows below leave off.
     "wz-capi-coop|hook|advanced,connectivity,interest-answer,link-admission,listen,liveliness,liveliness-get,liveliness-to-self,local-queryable,local-subscriber,query,queryable,scout,ticker,tls-mbedtls,transport-stats,udp-listen|"
     # A peer's gossip (`gossip`, which brings `listen`): the session's core told of each face
