@@ -108,12 +108,12 @@ fn a_put_on_a_joined_link_is_routed_as_the_primary_faces() {
 #[cfg(feature = "session-extshm")]
 mod shared_memory {
     use super::*;
-    use crate::shm_buffer::IssuedBuffer;
     use std::sync::Mutex;
     use wz_session_core::extshm::{
         encode_shm_init_syn_body, encode_shm_open_syn_body, encode_shm_zbuf_ext, ShmAuthenticator,
         ShmHandoff, ShmHandoffCounters, SHM_PRIORITY_BANDS,
     };
+    use wz_shm_host::shm_buffer::IssuedBuffer;
 
     /// The segment the peer of every link here names in its InitSyn, and the challenge read out
     /// of it.

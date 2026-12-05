@@ -104,9 +104,9 @@ and it is the one `Session::get_shm_provider` hands out.
 |---|---|---|
 | descriptor, body marker, establishment codecs, `ShmAuthDispatch` | `wz_session_core::extshm` | the no_std half: the wire and the state machine of section 3, and the seams `ShmSendBuffer`, `ShmReservation`, `ShmResolver`, `ShmHandoff` |
 | receive state of a registry | `wz_session_core::extshm::ShmReceiveState` | the negotiated flag, the resolver, the handoff, the drop counters, the un-swap of a Put, a value and a reply |
-| auth segment and handoff counters | `wz_runtime_tokio::shm_auth_segment` | the transport's own segment and the counters; their poll runs on the reactor of `shm_buffer` |
-| the engine's buffers | `wz_runtime_tokio::shm_buffer` | the one send buffer over `zenoh-shm`'s `ShmBufInner` (`ShmBuffer`), the owner of a buffer a provider of the process issued (`IssuedBuffer`), which keeps that provider while a receiver still holds the buffer, and the transport's copy (`transport_copy`) |
-| the reader of the process | `wz_runtime_tokio::shm_reader` (`ShmReaderResolver`) | `zenoh-shm`'s `ShmReader` over a `ShmClientStorage`, as the engine's `ShmResolver`: what every session reads a descriptor with, the engine's, the C ABI's (whose client storages are `ShmClientStorage`s of `ShmClient`s, as zenoh-c's are) and the top crate's |
+| auth segment and handoff counters | `wz_shm_host::shm_auth_segment` | the transport's own segment and the counters; their poll runs on the reactor of `shm_buffer` |
+| the engines' buffers | `wz_shm_host::shm_buffer` | the one send buffer over `zenoh-shm`'s `ShmBufInner` (`ShmBuffer`), the owner of a buffer a provider of the process issued (`IssuedBuffer`), which keeps that provider while a receiver still holds the buffer, and the transport's copy (`transport_copy`) |
+| the reader of the process | `wz_shm_host::shm_reader` (`ShmReaderResolver`) | `zenoh-shm`'s `ShmReader` over a `ShmClientStorage`, as the engine's `ShmResolver`: what every session reads a descriptor with, the engine's, the C ABI's (whose client storages are `ShmClientStorage`s of `ShmClient`s, as zenoh-c's are) and the top crate's |
 | the router's relay pass | `wz_runtime_tokio::shm_relay` | holds the chunks of a message while it is routed and re-expresses them per face |
 | `zenoh-shm` | `crates/wz-zenoh-shm` | upstream's crate, by its name and surface: the segments, metadata, watchdog, providers (the Rust API's and the C ABI's `z_shm_provider_*`), buffers, and the reader and client storage of the process |
 | the top crate's holder | `zenoh::api::shm::transport` (`crates/wz-zenoh/src/api/shm.rs`) | a `ZBytes` slice as the holder of the engine's `ShmBuffer`, handed back to a receiver of the session as itself, and `Promoter`, which asks for the engine's `transport_copy` of a put, a query value and a reply into the session's provider; its sessions read with the reader of the process, and a received buffer is handed to the application as the `ZShm` it is |
@@ -207,7 +207,8 @@ for that link.
 | `zenoh` (wz-zenoh) | `shared-memory` | `zenoh-shm`, the adapter, the engine's handshake (`wz-capi-core/session-extshm`) |
 | `zenoh` (wz-zenoh) | `unstable` with `shared-memory` | the provider of the session (`get_shm_provider`) and `Promoter`; the two keys of the optimisation it acts on |
 | `wz-capi-core` | `transport-shm`, `session-extshm` | the data path, and the handshake with the reader of the host |
-| `wz-runtime-tokio` | `transport-shm`, `session-extshm` | the POSIX segments, the relay pass, the auth segment and counters |
+| `wz-runtime-tokio` | `transport-shm`, `session-extshm` | the relay pass, and the engine's use of the two crates below |
+| `wz-shm-host` | default, `session-extshm` | the buffers and the reader of the process; with the feature, the auth segment and counters |
 | `wz-session-core` | `transport-shm`, `session-extshm` | the descriptors and the receive state, and the establishment codec |
 
 A build without them offers nothing in the handshake, answers an offer plain, and refuses a message
@@ -272,7 +273,7 @@ The order, each step landing whole with its tests:
    `.text` is 9,267,456 (+135,696): `zenoh-shm`'s reader is linked beside the engine's provider,
    allocator and watchdog until steps 3 and 4 take those out.
 2. The reader: the engine's resolver becomes `ShmReader` over `ShmClientStorage`; `shm_clients` goes.
-   Landed: `wz_runtime_tokio::shm_reader` is the one `ShmResolver`, the engine's, the C ABI's and the
+   Landed: `wz_shm_host::shm_reader` is the one `ShmResolver`, the engine's, the C ABI's and the
    top crate's, and a session not given a storage reads through the process's global one. The
    repairs the engine's reader had are made in `zenoh-shm`'s: the generation is checked before the
    header is touched, the reference is given back on every failure once it is the reader's, and a
