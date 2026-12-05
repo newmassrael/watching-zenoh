@@ -5543,6 +5543,9 @@ mod group_stack;
 mod held_keys;
 #[cfg(feature = "group-host")]
 mod host_group;
+// Two sessions over a serial wire of two pty pairs, the line's links composed as every ABI's are.
+#[cfg(all(feature = "serial-host", feature = "listen", target_os = "linux"))]
+mod host_serial;
 mod in_place;
 // The joins of a teardown made on a host thread while a step lets a place go on another.
 #[cfg(all(
