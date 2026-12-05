@@ -189,7 +189,7 @@ pub unsafe extern "C" fn zext_snapshot_poll(session: *const z_loaned_session_t) 
             return Z_ERR_NULL;
         };
         ZResult::from(snapshot::poll(|| {
-            wz_capi_port::SessionEngine::message_reading(handle.drive.engine_ref())
+            wz_capi_port::SessionApi::message_reading(handle.drive.engine_ref())
         }))
     })
 }

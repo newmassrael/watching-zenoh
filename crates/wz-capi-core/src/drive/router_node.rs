@@ -52,7 +52,7 @@ pub struct RouterState {
     /// Counted, so that what ends a query of the node (the cancellation the port's `get`
     /// records) can hold the face on its own.
     liveliness: Arc<LocalLiveliness>,
-    /// What the node keeps to be the port's engine (`SessionEngine`): its clock, its ids, the
+    /// What the node keeps to be the port's engine (`SessionApi`): its clock, its ids, the
     /// subscriptions and the periodic jobs it holds for the program.
     engine: engine::EngineState,
     /// The request ids the node's own face gives its queries, so that the replies the router
