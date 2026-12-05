@@ -10221,6 +10221,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // The link a dial made and no handshake took goes with the dial.
                 face.let_go_opened();
             });
+        // The ports go with the links, not with the engine: an entity the program keeps past the
+        // close holds the engine, and a port held for it would refuse the next bind of its address.
+        #[cfg(feature = "listen")]
+        self.engine.transport.links.end_ports();
         // Every place but the dial role's went with its face's record, its row with it.
         for at in 1..self.session.faces.places() {
             self.session.faces.let_go(at);
@@ -12301,6 +12305,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     (subscribers.shm_negotiated(), subscribers.has_shm_handoff())
                 })
                 .collect()
+        })
+    }
+
+    /// Whether a face the session dialled to its own endpoint in `row` has a link that is up, whose
+    /// handshake has completed: the dial role's, or one dialled beside it. What an open that waits
+    /// for the endpoints it connects behind it asks of each.
+    pub fn endpoint_up(&self, row: usize) -> bool {
+        use wz_session_core::link_life::LinkRole;
+        self.live().is_some_and(|core| {
+            core.0.session.faces.placed().any(|(_, place)| {
+                let life = &place.row.life;
+                let dialled = match life.role() {
+                    LinkRole::Dial => life.endpoint_row() == row,
+                    LinkRole::Added { row: added } => usize::from(added) == row,
+                    LinkRole::Taken => false,
+                };
+                dialled && place.face.facts(place.row).is_some()
+            })
         })
     }
 

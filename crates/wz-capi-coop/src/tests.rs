@@ -5587,6 +5587,9 @@ mod link_sets;
     feature = "threads"
 ))]
 mod listen;
+// A session's ports end at its close, not with its engine.
+#[cfg(all(feature = "listen", feature = "std"))]
+mod close_ports;
 // What a listener's read task does on a thread of its own, timed by the wall clock: the quiet read
 // a build whose read steps every face itself enters, under the face's locks or, in the one-lock
 // form, under the session's.

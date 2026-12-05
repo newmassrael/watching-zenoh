@@ -4267,6 +4267,17 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         }
     }
 
+    /// Let go of every port the session listens on, as a closed session is reached at none: zenoh's
+    /// close deletes each listener before it closes its transports
+    /// (`io/zenoh-transport/src/unicast/manager.rs` @ `let _ = pl.del_listener(ep).await;`).
+    #[cfg(feature = "listen")]
+    pub fn end_ports(&mut self) {
+        if !self.listeners.is_empty() {
+            self.moved();
+            self.listeners.clear();
+        }
+    }
+
     /// Let go of every dial under way, whose connection is then not made, and of every port.
     pub fn end_dials_and_ports<P: FacePlaces<F, N, Dial = L::Dial>>(&mut self, faces: &mut P) {
         self.moved();
