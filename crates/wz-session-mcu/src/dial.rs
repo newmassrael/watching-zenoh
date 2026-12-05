@@ -469,7 +469,7 @@ mod tests {
             lease_ms: 10_000,
             keep_alive: wz_session_core::session_init_params::KeepAliveConf::PICO,
             initial_sn: 0,
-            cookie: vec![],
+            cookie: wz_session_core::session_init_params::cookie_bytes([]),
             tx_queue: wz_session_core::session_init_params::TxQueueConf::of_snapshot(
                 &wz_session_core::policy::SessionPolicy::defaults(),
                 &wz_session_core::limits::SessionLimits::BUILD,

@@ -3307,12 +3307,17 @@ mod tests {
             for token in tokens {
                 let key = std::format!("demo/{id}/{token}");
                 let declare = build_declare_token(token, 0, Some(&key)).expect("a declaration");
-                let (_, subscribers) = held.state.app.tables.liveliness_mut();
-                peer.tokens_mut().dispatch_declare_historical(
-                    subscribers,
+                let (_, mut subscribers) = held.state.app.tables.liveliness_mut();
+                let wz_session_core::peer_tables::PeerTablesMut {
+                    subscribers: aliases,
+                    mut tokens,
+                    ..
+                } = peer.views_mut();
+                tokens.dispatch_declare_historical(
+                    &mut subscribers,
                     delivery,
                     &declare.body,
-                    peer.subscribers().mapping_spaces(),
+                    aliases.into_shared().mapping_spaces(),
                     false,
                 );
             }
