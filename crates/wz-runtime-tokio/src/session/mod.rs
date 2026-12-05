@@ -5241,28 +5241,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         }
     }
 
-    /// transport-shm -- [`Self::deliver_shm_local_owned`] on a DECLARED keyexpr: the loopback
-    /// literal is resolved from the outbound mapping table, as
-    /// [`Self::publish_shm_aliased_auto`] does. An id no prior declaration registered fires
-    /// nothing.
-    #[cfg(feature = "transport-shm")]
-    pub fn deliver_shm_local_aliased_owned(
-        &self,
-        mapping_id: wz_session_core::wire_id::ExprId,
-        inline_suffix: Option<&str>,
-        payload: std::sync::Arc<crate::shm_buffer::IssuedBuffer>,
-        opts: PublishOptions,
-    ) -> Result<usize, PublishAliasError> {
-        let mut loopback_keyexpr = self
-            .actions()
-            .resolve_outbound_mapping(mapping_id)
-            .ok_or(PublishAliasError::UnknownMapping(mapping_id))?;
-        if let Some(suffix) = inline_suffix {
-            loopback_keyexpr.push_str(suffix);
-        }
-        Ok(self.deliver_shm_local_owned(&loopback_keyexpr, payload, opts))
-    }
-
     // R311mn (B2) — `observer` / `drain_deferred_fires` are
     // transport-agnostic and now live in the ungated impl block above.
 

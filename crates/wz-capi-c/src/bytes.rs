@@ -701,15 +701,12 @@ pub(crate) fn wire_key(mapping: Option<wz_session_core::wire_id::ExprId>) -> wz_
 /// payload is a chunk and a face negotiated shared memory.
 ///
 /// The one place the put entry points decide how a payload goes out, so a declared key
-/// and a payload in shared memory are both honoured wherever they meet. The port carries it,
-/// but for a chunk on the registry, which the registry still sends by its own calls: they hand
-/// a subscriber of the session the chunk's one holder, where the port's hand it a second beside
-/// the put's own.
+/// and a payload in shared memory are both honoured wherever they meet. The port carries it.
 ///
 /// R3069 -- the payload is CONSUMED, because the put is: `z_put` takes its payload by move
-/// and a chunk is handed on to the local leg, whose subscriber's callback runs inside this
-/// call and must find the buffer's one holder in the sample and not a second beside the put's
-/// own.
+/// and a chunk becomes the handle the port hands on to the local leg without a second reference,
+/// so a subscriber's callback, which runs inside this call, finds the buffer's one holder in the
+/// sample and not a second beside the put's own.
 #[cfg(feature = "engine-tokio")]
 pub(crate) fn publish_outbound(
     via: Publishing<'_>,
@@ -727,19 +724,12 @@ pub(crate) fn publish_outbound(
             feature = "zenoh-c-shared-memory",
             not(feature = "zenoh-c-no-unstable-api")
         ))]
-        Outbound::Chunk(chunk) => match via {
-            Publishing::Registry(shared) => match mapping {
-                Some(mapping) => shared.publish_shm_aliased_all(mapping, None, chunk, opts),
-                None => shared.publish_shm_all(keyexpr, chunk, opts),
-            },
-            #[cfg(feature = "router-node")]
-            Publishing::Node(_) => via.engine().publish_shm_on_wire_all(
-                keyexpr,
-                &wire_key(mapping),
-                chunk.send_handle(),
-                opts,
-            ),
-        },
+        Outbound::Chunk(chunk) => via.engine().publish_shm_on_wire_all(
+            keyexpr,
+            &wire_key(mapping),
+            wz_runtime_tokio::shm_buffer::IssuedBuffer::into_send_handle(chunk),
+            opts,
+        ),
     }
 }
 
@@ -2266,5 +2256,102 @@ mod spare_state_tests {
                 "the last one emptied is the one kept"
             );
         }
+    }
+}
+
+/// A put of a chunk of shared memory goes through the port whatever names its key, and the chunk
+/// is the handle the port sends, not a second holder beside it.
+#[cfg(all(
+    test,
+    feature = "zenoh-c-shared-memory",
+    not(feature = "zenoh-c-no-unstable-api"),
+    target_os = "linux"
+))]
+mod outbound_chunk_tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+    use wz_capi_core::faces::SharedSession;
+    use wz_capi_port::{EntityOrder, SubscriberSink, WireKey};
+    use wz_runtime_tokio::runtime_impl::TokioTime;
+    use wz_runtime_tokio::shm_buffer::IssuedBuffer;
+    use wz_session_core::link_restriction::LinkRestriction;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::policy::SessionPolicy;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::sink::SampleRef;
+
+    /// The key every put of the test is on.
+    const KEY: &str = "wz/outbound/chunk";
+
+    /// A chunk of its own segment, written.
+    fn chunk() -> Arc<IssuedBuffer> {
+        let mut chunk = IssuedBuffer::alloc(5).expect("a POSIX segment");
+        chunk.write(b"chunk");
+        Arc::new(chunk)
+    }
+
+    /// A put of a chunk the program gave up, on the key as it is and on a declaration of it,
+    /// hands the session's own subscriber the chunk as its one holder; a put of a chunk the
+    /// program still holds elsewhere does not. Turned red by a put that sends a clone of the
+    /// chunk's `Arc` (`IssuedBuffer::send_handle`) and keeps the original until the port returns,
+    /// where the callback runs inside the put, as zenoh-c's does.
+    #[test]
+    fn a_put_of_a_chunk_hands_the_sessions_subscriber_its_one_holder() {
+        let shared = Arc::new(
+            SharedSession::new(
+                TokioTime::new(),
+                [0x5b; 16].into(),
+                SessionPolicy::of_original(crate::session::STANDS_IN_FOR),
+            )
+            .expect("test host entropy"),
+        );
+        let alone: Arc<Mutex<Vec<bool>>> = Arc::default();
+        let log = Arc::clone(&alone);
+        shared
+            .as_engine()
+            .declare_entity_on_link_set(
+                KEY,
+                WireKey::literal(),
+                LinkRestriction::Any,
+                None,
+                EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        let unique = sample
+                            .payload_shared
+                            .and_then(|bytes| bytes.shm_chunk().map(|view| view.is_unique()))
+                            .unwrap_or(false);
+                        log.lock().expect("test mutex").push(unique);
+                    }),
+                },
+            )
+            .expect("an open session with ids left declares");
+        let declared = shared
+            .declare_keyexpr(KEY.to_owned())
+            .expect("an id is free");
+        let put = |mapping, payload| {
+            publish_outbound(
+                Publishing::Registry(&shared),
+                KEY,
+                mapping,
+                Outbound::Chunk(payload),
+                &PublishOptions::put(),
+            )
+            .expect("the put is taken");
+            // Run whatever the put staged; a session that runs the fire inside the put has none.
+            shared.drain_local_plane();
+        };
+
+        put(None, chunk());
+        put(Some(declared), chunk());
+        let kept = chunk();
+        put(None, Arc::clone(&kept));
+
+        assert_eq!(
+            *alone.lock().expect("test mutex"),
+            vec![true, true, false],
+            "one holder on the key and on its declaration; not while the program holds another"
+        );
+        drop(kept);
     }
 }

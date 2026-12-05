@@ -5176,36 +5176,6 @@ impl SharedSession {
         )
     }
 
-    /// [`Self::publish_aliased_all`] for a payload that lives in shared memory: the key is
-    /// named on the wire by the declared id, and the payload is the descriptor where a face
-    /// negotiated shared memory.
-    #[cfg(feature = "transport-shm")]
-    pub fn publish_shm_aliased_all(
-        &self,
-        mapping_id: ExprId,
-        suffix: Option<&str>,
-        payload: Arc<wz_runtime_tokio::shm_buffer::IssuedBuffer>,
-        opts: &PublishOptions,
-    ) -> Result<usize, FanoutError> {
-        let key = PutKey::Alias { mapping_id, suffix };
-        let narrowed = self.without_an_unheard_shm_local_leg(key, opts);
-        self.fan_out_with(
-            None,
-            narrowed.as_ref().unwrap_or(opts),
-            key,
-            payload,
-            |session, leg, payload| {
-                Leg::of_alias(session.publish_shm_aliased_auto(mapping_id, suffix, payload, leg))
-            },
-            None,
-            |session, leg, payload| {
-                Leg::of_alias(
-                    session.deliver_shm_local_aliased_owned(mapping_id, suffix, payload, leg),
-                )
-            },
-        )
-    }
-
     /// The options a publish of a chunk of shared memory the caller gives up is fanned out with
     /// when they are not `opts`: `opts` narrowed to the remote legs, when they reach both and no
     /// subscriber of this node hears the key.
