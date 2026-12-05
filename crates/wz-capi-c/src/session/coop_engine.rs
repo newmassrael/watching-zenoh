@@ -560,6 +560,106 @@ mod tests {
         );
     }
 
+    /// Two sessions whose config turns `transport/unicast/compression/enabled` on open through
+    /// `z_open` and carry a compressible publication whole. Turned red by a build whose engine
+    /// does not carry the compression its config asks for, which refuses the open (`Z_EINVAL`),
+    /// and by a link that offers compression and then sends or reads its batches otherwise than
+    /// it agreed.
+    #[cfg(feature = "transport_compression")]
+    #[test]
+    fn two_sessions_that_ask_for_compression_open_and_carry_a_publication() {
+        use crate::abi::{
+            z_moved_bytes_t, z_moved_session_t, z_moved_subscriber_t, z_view_keyexpr_t,
+        };
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+
+        let endpoint = format!(
+            "[\"tcp/127.0.0.1:{}\"]",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        let compressed = ("transport/unicast/compression/enabled", "true".to_owned());
+        let heard: &'static Heard = Box::leak(Box::default());
+        // Half a batch of one repeated byte: a value the compressor shrinks, carried in one batch
+        // the peer reads whole.
+        let len = wz_session_core::limits::SessionLimits::defaults().pico_unicast_batch_bytes() / 2;
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint.clone()),
+                compressed.clone(),
+            ]);
+            assert_eq!(code, Z_OK, "the peer that asks for compression listens");
+            let (code, mut client) = open_stating(&[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint),
+                compressed,
+            ]);
+            assert_eq!(
+                code, Z_OK,
+                "the client that asks for compression reaches the peer"
+            );
+
+            let key = CString::new("wz/coop/compressed").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let ke = z_view_keyexpr_loan(&view);
+            let mut at_peer = subscribe(&peer, ke, heard);
+            assert!(
+                send_until_heard(heard, || {
+                    let mut payload = payload_of(len);
+                    crate::put::z_put(
+                        z_session_loan(&client),
+                        ke,
+                        (&mut payload as *mut crate::abi::z_owned_bytes_t)
+                            .cast::<z_moved_bytes_t>(),
+                        std::ptr::null_mut(),
+                    )
+                }),
+                "the client's put reached the peer's subscriber"
+            );
+            assert_eq!(heard.bytes.load(std::sync::atomic::Ordering::SeqCst), len);
+
+            assert_eq!(
+                crate::sub::z_undeclare_subscriber(
+                    (&mut at_peer as *mut crate::abi::z_owned_subscriber_t)
+                        .cast::<z_moved_subscriber_t>()
+                ),
+                Z_OK
+            );
+            z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
+    /// A build without `transport_compression` refuses a config that turns compression on, by the
+    /// capability its engine does not carry, `Z_EINVAL`, before anything is dialled, rather than
+    /// open links that run uncompressed. Turned red by a build whose engine says it carries the
+    /// compression without carrying it.
+    #[cfg(not(feature = "transport_compression"))]
+    #[test]
+    fn a_build_without_compression_refuses_a_config_that_asks_for_it() {
+        let refused = open_config(stating(&[
+            ("mode", "\"client\""),
+            ("connect/endpoints", "[\"tcp/127.0.0.1:1\"]"),
+            ("transport/unicast/compression/enabled", "true"),
+        ]))
+        .err();
+        assert!(
+            matches!(
+                refused,
+                Some(NotOpened::Planned(PlanNotOpened::NotInBuild(
+                    wz_session_core::transport_mode::UnsupportedCapability {
+                        capability: "compression",
+                        ..
+                    }
+                )))
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(refused.map(|refused| refused.code()), Some(Z_EINVAL));
+    }
+
     /// A closure context that counts how often its `drop` ran.
     unsafe extern "C" fn count_drop(context: *mut std::ffi::c_void) {
         // SAFETY: every context handed to this is a live `AtomicUsize` of the test's.
