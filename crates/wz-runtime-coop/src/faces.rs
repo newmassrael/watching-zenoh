@@ -782,6 +782,14 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
         if !FacePlace::<K, FaceHeld<P>>::WAITS {
             return;
         }
+        self.look_after_let_go();
+    }
+
+    /// The look of [`Self::after_let_go`] of a kind whose values other threads reach. Out of line:
+    /// every hold of a site makes it as it lets go, and the fence it begins with outweighs the
+    /// call, which keeps one body rather than one in each lend.
+    #[inline(never)]
+    fn look_after_let_go(&self) {
         // Orders the holder's let go before its look, and the leaver's change before its try: one
         // of the two sees the other's write, so a change is never left with neither to make it.
         fence(Ordering::SeqCst);
@@ -3870,7 +3878,9 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     }
 
     /// Have every face's link write what it owes its stack, as far as the stack takes it now, so
-    /// a link whose stack has room by now gives back the outbound slot its frame held.
+    /// a link whose stack has room by now gives back the outbound slot its frame held. Out of
+    /// line: a publish's write plan and its put on the faces each ask it.
+    #[inline(never)]
     pub fn write_owed_now<P: FacePlaces<F, N>>(&self, faces: &P) {
         for wire in faces
             .placed()
@@ -3882,7 +3892,8 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
 
     /// What a publish that waits for an outbound slot waits on: each face's link that owes its
     /// stack the rest of a frame, for its room and its input. A link whose stack gives no wait is
-    /// not in it.
+    /// not in it. Out of line: a publish's write plan and its put on the faces each wait on it.
+    #[inline(never)]
     pub fn owing_waits<P: FacePlaces<F, N>>(&self, faces: &P) -> OwingWaits {
         let mut waits = OwingWaits::new_static();
         let owing = faces
