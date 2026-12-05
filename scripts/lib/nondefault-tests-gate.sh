@@ -594,6 +594,10 @@ object-pool|files::ext_handles_across_threads::"
     # The refusal of an open whose document asks for the program's transport while the config is
     # handed none: it needs the document reader and the program's transport together.
     "wz-capi-pico|hook|config-document,app-transport|config_policy::tests::an_open_without_the_program_transport_its_document_asks_for_is_refused"
+    # A peer's gossip on the cooperative engine (`gossip`): the policy the open resolves for the
+    # session's role (`gossip::tests::`) from the `scouting/gossip` keys of the config's document,
+    # which only the document door reads (`config_policy::tests::gossip::`).
+    "wz-capi-pico|hook|gossip,config-document|gossip::"
     # The cooperative engine's dispatch in a build with the program's transport: the host's links
     # and the program's are one type of links, so the engine is built once
     # (`session::static_dispatch_tests::`, its transport test behind `app-transport`).

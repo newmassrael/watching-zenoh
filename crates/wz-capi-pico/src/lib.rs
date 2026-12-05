@@ -147,11 +147,16 @@ compile_error!(
 // `wz-capi-coop`'s `tx-lend-only`, which they select), and the tokio engine refuses to be built beside those, so a build that names
 // both is refused here by name. A capability only the tokio engine runs selects it, and is named
 // on its own, so the program is told which feature to drop rather than which engine it pulled in.
-#[cfg(all(feature = "gossip", any(feature = "os-host", feature = "os-zephyr")))]
+// Gossip is the cooperative engine's (decision Q7): the tokio engine's library would link it and
+// never start it, so that build is refused it by name.
+#[cfg(all(
+    feature = "gossip",
+    not(any(feature = "os-host", feature = "os-zephyr"))
+))]
 compile_error!(
-    "wz-capi-pico: `gossip` runs only on the tokio engine, \
-     and this build names a cooperative one (`os-host` or `os-zephyr`): drop it from the cooperative library, or build the tokio engine's without the \
-     cooperative feature"
+    "wz-capi-pico: `gossip` runs on the cooperative engine, \
+     and this build names none (`os-host` or `os-zephyr`): drop it from the tokio engine's \
+     library, or build the cooperative one"
 );
 // The cooperative engine's `reth/` groups run over the host's raw packet sockets
 // (`wz-runtime-posix`'s `raweth`), which it opens on Linux, where pico has the transport; another
@@ -278,7 +283,6 @@ compile_error!(
     feature = "engine-tokio",
     any(feature = "os-host", feature = "os-zephyr"),
     not(any(
-        feature = "gossip",
         feature = "rx-busy-poll",
         feature = "serial-drive-own-thread",
         feature = "transport-link-quic",
@@ -589,6 +593,10 @@ mod get_row;
 // session's `targeted-query` policy is off.
 #[cfg(feature = "query")]
 mod get_to_peer;
+// How a session gossips: the policy the document's `scouting/gossip` keys resolve to at the open,
+// which the cooperative engine runs.
+#[cfg(feature = "gossip")]
+mod gossip;
 pub mod handlers;
 // The pico internals the unstable arm's headers call from code clang emits into every program
 // that includes them (`_z_pending_query_cancellation_data_clear`).

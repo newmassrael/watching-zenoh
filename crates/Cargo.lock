@@ -4024,6 +4024,7 @@ dependencies = [
  "wz-msvc-runtime",
  "wz-node-time",
  "wz-platform",
+ "wz-router-core",
  "wz-runtime-posix",
  "wz-runtime-tokio-test-support",
  "wz-runtime-zephyr",

@@ -31,16 +31,18 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use alloc::{format, vec};
 
-use wz_codecs::whatami::WhatAmIMatcher;
-use wz_routing_graph::{
-    AutoConnect, AutoConnectStrategies, LinkId, LinkstateNetwork, WhatAmI, Zid,
-};
+use wz_routing_graph::{AutoConnect, LinkId, LinkstateNetwork, WhatAmI, Zid};
 use wz_session_core::extbound::{region_and_bound_of, Bound};
 use wz_session_core::linkstate_oam::{
     build_linkstate_oam_owned, try_parse_linkstate_oam, LinkstateOam,
 };
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::transport_profile::owned::{LinkstateListOwned, OamOwned};
+
+/// The types a policy is written in, named here so that a reader of a configuration resolves one
+/// with this crate alone.
+pub use wz_codecs::whatami::WhatAmIMatcher;
+pub use wz_routing_graph::{AutoConnectStrategies, AutoConnectStrategy};
 
 /// The roles a node of role `whatami` gossips to: `scouting/gossip/target`'s shipped default
 /// (`commons/zenoh-config/src/defaults.rs` @ `pub mod gossip {`), a router or a peer for a

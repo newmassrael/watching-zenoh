@@ -51,7 +51,6 @@
     "wz-capi-pico": {
       "activate": [
         "engine-tokio",
-        "gossip",
         "pinning-lock",
         "rx-busy-poll",
         "serial-drive-own-thread",
@@ -96,6 +95,7 @@
         "face-send-places",
         "get-options",
         "get-to-peer",
+        "gossip",
         "handshake-regions",
         "instance-key",
         "interest-answer",
