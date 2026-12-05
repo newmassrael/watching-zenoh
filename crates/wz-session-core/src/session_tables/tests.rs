@@ -1791,8 +1791,14 @@ fn a_write_filter_keeps_the_peers_answer_until_their_tables_change() {
     assert_eq!(tables.write_filter_open(filter, &peers), None);
 }
 
+/// The session's own subscribers count for a filter that asks, where their origin admits them and
+/// the build carries the session's own delivery to its subscribers (`carries-local-subscriber`);
+/// a build without it counts none of them, whatever the filter asked. Turned red by a filter that
+/// counts them where it did not ask, where their origin refuses, or in a build that does not carry
+/// them (`CountsOwn`).
 #[test]
 fn the_sessions_own_subscribers_count_only_where_the_filter_asks_and_their_origin_admits() {
+    let carried = cfg!(feature = "carries-local-subscriber");
     let mut tables = Tables::new();
     let counting = tables
         .declare_write_filter(Plane::Subscribers, "k", true)
@@ -1802,16 +1808,27 @@ fn the_sessions_own_subscribers_count_only_where_the_filter_asks_and_their_origi
         .declare_write_filter(Plane::Subscribers, "k", false)
         .unwrap()
         .handle;
+    assert_eq!(
+        tables.write_filters().get(counting).unwrap().count_local(),
+        carried,
+        "the row keeps what it asked where the build carries it"
+    );
+    assert!(!tables.write_filters().get(blind).unwrap().count_local());
     let remote_only = subscribe(&mut tables, "k", Locality::Remote, 1);
     assert_eq!(tables.write_filter_open(counting, &NoPeers), Some(false));
     let _ = tables.undeclare_subscriber(remote_only.handle);
     subscribe(&mut tables, "k", Locality::Any, 2);
-    assert_eq!(tables.write_filter_open(counting, &NoPeers), Some(true));
+    assert_eq!(tables.write_filter_open(counting, &NoPeers), Some(carried));
     assert_eq!(tables.write_filter_open(blind, &NoPeers), Some(false));
 }
 
+/// Where the build carries the session's own delivery to its queryables
+/// (`carries-local-queryable`), one counts, and only a complete one where completeness is
+/// required; a build without it counts none of them. Turned red by a partial queryable counted
+/// where completeness is required, or by one counted in a build that does not carry them.
 #[test]
 fn only_a_complete_queryable_counts_where_completeness_is_required() {
+    let carried = cfg!(feature = "carries-local-queryable");
     let mut tables = Tables::new();
     let complete = Plane::Queryables {
         complete_required: true,
@@ -1822,18 +1839,23 @@ fn only_a_complete_queryable_counts_where_completeness_is_required() {
     let partial = tables
         .declare_queryable("k", Locality::Any, false, KeyForm::default(), 1)
         .unwrap();
-    assert!(tables.matches(any, "k", true, &NoPeers));
+    assert_eq!(tables.matches(any, "k", true, &NoPeers), carried);
     assert!(!tables.matches(complete, "k", true, &NoPeers));
     let _ = tables.undeclare_queryable(partial.handle);
     tables
         .declare_queryable("k", Locality::Any, true, KeyForm::default(), 2)
         .unwrap();
-    assert!(tables.matches(complete, "k", true, &NoPeers));
+    assert_eq!(tables.matches(complete, "k", true, &NoPeers), carried);
     assert!(!tables.matches(complete, "k", false, &NoPeers));
 }
 
+/// A listener is told each change of its filter's status once: the session's own subscriber's,
+/// where the build carries the session's own delivery to its subscribers
+/// (`carries-local-subscriber`), and a peer's in every build. Turned red by a change told twice,
+/// or by the session's own subscriber told in a build that does not carry it.
 #[test]
 fn a_matching_listener_is_told_each_change_once() {
+    let carried = cfg!(feature = "carries-local-subscriber");
     let mut tables = Tables::new();
     let filter = tables
         .declare_write_filter(Plane::Subscribers, "k", true)
@@ -1852,17 +1874,20 @@ fn a_matching_listener_is_told_each_change_once() {
     let mut cursor = 0;
     assert_eq!(
         tables.next_matching_change(&mut cursor, &NoPeers),
-        Some((filter, true))
+        carried.then_some((filter, true))
     );
     assert_eq!(tables.next_matching_change(&mut cursor, &NoPeers), None);
     let mut cursor = 0;
     assert_eq!(tables.next_matching_change(&mut cursor, &NoPeers), None);
-    assert!(tables.write_filters().get(filter).unwrap().matching());
+    assert_eq!(
+        tables.write_filters().get(filter).unwrap().matching(),
+        carried
+    );
     let _ = tables.undeclare_subscriber(sub.handle);
     let mut cursor = 0;
     assert_eq!(
         tables.next_matching_change(&mut cursor, &NoPeers),
-        Some((filter, false))
+        carried.then_some((filter, false))
     );
     // A peer's declaration counts too, read once the peers' tables moved.
     let peers = Peers::default();
@@ -6976,11 +7001,13 @@ fn a_write_filters_row_takes_over_the_hold_its_caller_hands() {
 
 /// A listener declared on a key opens an Interest of its own on the key whole, apart from a filter
 /// on the same key and kind, and its undeclaration hands back that Interest's Final; it is told
-/// its changes as one on a filter is. Turned red by a listener that takes the filter's Interest,
-/// or keeps its own open once it is gone.
+/// its changes as one on a filter is, the session's own subscriber's where the build carries them
+/// (`carries-local-subscriber`). Turned red by a listener that takes the filter's Interest, or
+/// keeps its own open once it is gone.
 #[cfg(feature = "key-matching-listener")]
 #[test]
 fn a_listener_on_a_key_opens_an_interest_of_its_own() {
+    let carried = cfg!(feature = "carries-local-subscriber");
     let mut tables = Tables::new();
     let alone = tables
         .declare_matching_listener_on(Plane::Subscribers, "m", true, 6)
@@ -7012,7 +7039,7 @@ fn a_listener_on_a_key_opens_an_interest_of_its_own() {
     let mut cursor = 0;
     assert_eq!(
         tables.next_matching_change(&mut cursor, &NoPeers),
-        Some((own, true)),
+        carried.then_some((own, true)),
         "the listener's own filter is read; the entity's, with no listener, is not"
     );
     let _ = tables.undeclare_subscriber(sub.handle);
@@ -7106,7 +7133,12 @@ fn a_key_listeners_filter_is_held_to_the_key_listeners_rows() {
 /// subscriber while it stands, whatever its origin, and without it nothing. It is held to the key listeners' rows, as
 /// one that counts the peers is. Turned red by a local listener's filter that reads the peers,
 /// holds an Interest, counts its own without `count_local`, or is bound apart from the others.
-#[cfg(feature = "key-matching-listener")]
+/// A build that carries the session's own delivery to its subscribers counts them
+/// (`carries-local-subscriber`); the one that does not is the next test's.
+#[cfg(all(
+    feature = "key-matching-listener",
+    feature = "carries-local-subscriber"
+))]
 #[test]
 fn a_local_key_listener_counts_the_sessions_own_entities_alone() {
     let mut tables = Tables::new();
@@ -7175,6 +7207,46 @@ fn a_local_key_listener_counts_the_sessions_own_entities_alone() {
         RegisterError::TableFull,
         "a local listener's filter is held to the key listeners' rows"
     );
+}
+
+/// A build that does not carry the session's own delivery to its subscribers
+/// (`carries-local-subscriber`) counts none of them for a key listener that asks to: nothing the
+/// session sends reaches them, as zenoh-pico's write filter counts none of its own without
+/// the feature (`vendor/zenoh-pico/src/net/filtering.c` @ `#if Z_FEATURE_LOCAL_SUBSCRIBER == 1`).
+/// The session's subscriber stands and matches the key, so the silence is the build's. Turned red
+/// by a `CountsOwn` that keeps what was asked where nothing is carried.
+#[cfg(all(
+    feature = "key-matching-listener",
+    not(feature = "carries-local-subscriber")
+))]
+#[test]
+fn a_local_key_listener_counts_none_of_its_own_where_the_build_carries_no_own_delivery() {
+    let mut tables = Tables::new();
+    let local = tables
+        .declare_local_matching_listener_on(Plane::Subscribers, "k", true, 1)
+        .unwrap();
+    let filter = tables
+        .matching_listeners()
+        .get(local.handle)
+        .unwrap()
+        .filter();
+    assert!(
+        !tables.write_filters().get(filter).unwrap().count_local(),
+        "what it asked is not kept"
+    );
+    let sub = subscribe(&mut tables, "k", Locality::Any, 1);
+    assert!(
+        tables.local_matches(Plane::Subscribers, "k"),
+        "CONTROL: the session's own subscriber matches the key"
+    );
+    let mut cursor = 0;
+    assert_eq!(
+        tables.next_matching_change(&mut cursor, &NoPeers),
+        None,
+        "the listener is told nothing of it"
+    );
+    assert!(!tables.write_filters().get(filter).unwrap().matching());
+    let _ = tables.undeclare_subscriber(sub.handle);
 }
 
 /// An Interest keeps the rest of the key it names as a range of its own key: the tail where the
@@ -11023,7 +11095,8 @@ fn an_aggregate_is_told_as_a_subscriber_and_its_subscribers_are_untold_but_hear(
 /// # Control
 ///
 /// An entity's filter on the same key that counts the session's own: open on the session's
-/// subscriber. An `FilterOwner::Aggregate` arm of `write_filter_row_open` that read the
+/// subscriber where the build carries its own delivery to it (`carries-local-subscriber`), shut
+/// where it does not. An `FilterOwner::Aggregate` arm of `write_filter_row_open` that read the
 /// session's own reds `counts none`; an `is_entitys` that held it as an entity's reds
 /// `no entity`; a filter put without its Interest reds `interest`.
 #[cfg(feature = "declaration-aggregation")]
@@ -11053,5 +11126,8 @@ fn an_aggregate_filter_holds_the_shared_interest_and_counts_none_of_the_sessions
         .declare_write_filter(Plane::Subscribers, "a/**", true)
         .unwrap()
         .handle;
-    assert_eq!(tables.write_filter_open(control, &NoPeers), Some(true));
+    assert_eq!(
+        tables.write_filter_open(control, &NoPeers),
+        Some(cfg!(feature = "carries-local-subscriber"))
+    );
 }

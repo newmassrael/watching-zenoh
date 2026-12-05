@@ -1602,6 +1602,65 @@ struct KeptName {
     suffix: Option<(u16, u16)>,
 }
 
+/// Whether a write filter counts the session's own entities: what its declaration asked, kept
+/// only where the build carries the session's own delivery to the entities of the filter's plane
+/// (`carries-local-subscriber`, `carries-local-queryable`). Elsewhere nothing the session sends
+/// reaches its own entities, so the flag holds no byte and reads false, and a filter's answer
+/// compiles no walk over them.
+#[derive(Debug, Clone, Copy)]
+struct CountsOwn {
+    #[cfg(any(
+        feature = "carries-local-subscriber",
+        feature = "carries-local-queryable"
+    ))]
+    asked: bool,
+}
+
+impl CountsOwn {
+    /// What a filter of `plane` whose declaration `asked` for the session's own entities keeps.
+    fn new(plane: Plane, asked: bool) -> Self {
+        #[cfg(any(
+            feature = "carries-local-subscriber",
+            feature = "carries-local-queryable"
+        ))]
+        {
+            let carried = match plane {
+                Plane::Subscribers => cfg!(feature = "carries-local-subscriber"),
+                Plane::Queryables { .. } => cfg!(feature = "carries-local-queryable"),
+            };
+            Self {
+                asked: asked && carried,
+            }
+        }
+        #[cfg(not(any(
+            feature = "carries-local-subscriber",
+            feature = "carries-local-queryable"
+        )))]
+        {
+            let _ = (plane, asked);
+            Self {}
+        }
+    }
+
+    /// Whether the session's own entities count.
+    fn get(self) -> bool {
+        #[cfg(any(
+            feature = "carries-local-subscriber",
+            feature = "carries-local-queryable"
+        ))]
+        {
+            self.asked
+        }
+        #[cfg(not(any(
+            feature = "carries-local-subscriber",
+            feature = "carries-local-queryable"
+        )))]
+        {
+            false
+        }
+    }
+}
+
 /// A publisher's or a querier's write filter: whether a put or a get is sent at all.
 #[derive(Debug)]
 pub struct WriteFilterRow<Key: KeyBacking> {
@@ -1613,7 +1672,7 @@ pub struct WriteFilterRow<Key: KeyBacking> {
     /// The declaration the entity's key is named by, which the row holds as an entity's row holds
     /// its own ([`EntityKey::named`]), so the entity keeps no hold of its key; `None` for none.
     own: Option<KeyexprHandle>,
-    count_local: bool,
+    count_local: CountsOwn,
     /// Who it is declared for: an entity, or a matching listener declared on a key, which owns it,
     /// counts apart from the publishers' and the queriers' bounds, and takes it with it.
     owner: FilterOwner,
@@ -1876,7 +1935,7 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
 
     /// Whether the session's own entities count.
     pub fn count_local(&self) -> bool {
-        self.count_local
+        self.count_local.get()
     }
 
     /// Whether it matched when it was last read for its listeners.
@@ -5420,7 +5479,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             },
             key: key.key,
             own: key.prefix,
-            count_local,
+            count_local: CountsOwn::new(plane, count_local),
             owner,
             listeners: 0,
             loan: KeyLoan::zero(),
@@ -5746,7 +5805,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// Whether what `plane` counts on `key` is declared: by a peer, or with `count_local` by
-    /// the session itself.
+    /// the session itself where the build carries its own delivery to `plane`'s entities
+    /// (`CountsOwn`).
     pub fn matches(
         &self,
         plane: Plane,
@@ -5754,7 +5814,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         count_local: bool,
         peers: &impl PeerDeclarations,
     ) -> bool {
-        (count_local && self.local_declares(plane, key)) || peers.declares(plane, key)
+        (CountsOwn::new(plane, count_local).get() && self.local_declares(plane, key))
+            || peers.declares(plane, key)
     }
 
     /// Whether the write filter `handle` names lets a put or a get through: what the peers
@@ -5784,14 +5845,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let node = row.node();
         // A write addressed to one node reaches none of the session's own subscribers.
         let entity_local = |tables: &Self| {
-            node.is_none() && row.count_local && tables.local_declares(row.plane, key)
+            node.is_none() && row.count_local.get() && tables.local_declares(row.plane, key)
         };
         // A listener on a key reads what zenoh's matching status reads: the session's own
         // entities whatever their origin, and the peers' only where it counts them.
         #[cfg(feature = "key-matching-listener")]
         let (local, asks_peers) = match row.owner {
             FilterOwner::KeyListener { peers: counted } => (
-                row.count_local && self.local_matches(row.plane, key),
+                row.count_local.get() && self.local_matches(row.plane, key),
                 counted,
             ),
             FilterOwner::Entity => (entity_local(self), true),
