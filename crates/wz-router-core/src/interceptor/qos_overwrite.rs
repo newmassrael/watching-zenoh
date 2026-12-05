@@ -33,13 +33,16 @@
 //! # Where this deliberately differs
 //!
 //! **A priority increment is applied in both directions**, where upstream's moves only toward
-//! `Background`. The rule holds the reasoning (`wz_open_plan::interceptor_rules::qos_overwrite`).
+//! `Background`. The rule holds the reasoning (`crate::interceptor_rules::qos_overwrite`).
 //!
 //! # Not covered, and why it is not a gap in this interceptor
 //!
 //! Upstream installs no QoS overwrite on a multicast transport (`new_transport_multicast` and
 //! `new_peer_multicast` answer none), and neither does this: a group's traffic is not rewritten
 //! whatever `govern_multicast` says.
+
+use alloc::string::String;
+use alloc::vec::Vec;
 
 use sce_forge_runtime::codec::CodecError;
 use wz_session_core::declare_ext_qos::{set_push_qos, set_request_qos};
@@ -52,7 +55,7 @@ use wz_session_core::sample::QosLevel;
 use super::{Interceptor, InterceptorContext, InterceptorFlow, InterceptorKind};
 
 // The rule is what the document states and is read with no engine; this module enforces it.
-pub use wz_open_plan::interceptor_rules::qos_overwrite::{
+pub use crate::interceptor_rules::qos_overwrite::{
     PayloadRange, PriorityUpdate, QosFilter, QosOverwriteMessage, QosOverwriteRule, QosOverwrites,
 };
 

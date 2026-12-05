@@ -12,7 +12,8 @@
 //!   credentials never printed; `usrpwd_file` (with `access-extauth-usrpwd`) reads the usrpwd
 //!   dictionary file it names.
 //! * `policy_statement`: the traffic policy the document states, as data, compiled into the rules
-//!   of `interceptor_rules` (each kind with its `access-*` feature) that an engine enforces.
+//!   of `interceptor_rules` (the router core's, each kind with its `access-*` feature) and, with
+//!   `interceptors`, into the router core's interceptor configuration.
 //! * `accept_bounds`, `configured_zid`: what an accept is given and the identity a session is
 //!   opened on, as values every engine holds.
 //! * `session_defaults` (with `session-defaults`): what a session applies itself above its
@@ -36,7 +37,8 @@ pub mod accept_bounds;
 pub mod auth_statement;
 pub mod configured_zid;
 pub mod declaration_aggregation;
-pub mod interceptor_rules;
+// The rules are the router core's, where their enforcers are; the reader names them here.
+pub use wz_router_core::interceptor_rules;
 pub mod node_defaults;
 pub mod node_role;
 #[cfg(feature = "open-plan")]

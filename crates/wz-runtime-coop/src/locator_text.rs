@@ -33,6 +33,8 @@ use crate::session_drive::{SerialLine, SerialLocator, SerialPath};
 use crate::session_drive::{UnixpipeLocator, UnixpipePath};
 use wz_session_core::address_text::{read_socket_addr_v4, read_socket_addr_v6};
 use wz_session_core::endpoint::{read_endpoint, EndpointView, Scheme};
+#[cfg(feature = "quic")]
+use wz_session_core::locator::QuicStreams;
 #[cfg(feature = "serial")]
 use wz_session_core::locator_grammar::{read_serial_locator, SerialAddress, SerialTextError};
 #[cfg(feature = "unixpipe")]
@@ -72,6 +74,9 @@ pub enum NamedLink {
     /// A WebSocket link.
     #[cfg(feature = "ws")]
     Ws,
+    /// A QUIC link that offers these streams.
+    #[cfg(feature = "quic")]
+    Quic(QuicStreams),
 }
 
 impl NamedLink {
@@ -85,6 +90,9 @@ impl NamedLink {
             NamedLink::Ip(_) => false,
             #[cfg(feature = "ws")]
             NamedLink::Ws => true,
+            // Its TLS handshake is handed the name written, as a `tls/` channel's is.
+            #[cfg(feature = "quic")]
+            NamedLink::Quic(_) => false,
         }
     }
 
@@ -94,6 +102,8 @@ impl NamedLink {
             NamedLink::Ip(proto) => Locator::ip(proto, at),
             #[cfg(feature = "ws")]
             NamedLink::Ws => Locator::ws(at),
+            #[cfg(feature = "quic")]
+            NamedLink::Quic(streams) => Locator::quic(at, streams),
         }
     }
 }
@@ -371,6 +381,21 @@ fn reading(endpoint: &str) -> Reading<'_> {
         Scheme::Serial => return Reading::Read(serial_endpoint(endpoint)),
         #[cfg(feature = "unixpipe")]
         Scheme::Unixpipe => return Reading::Read(unixpipe_endpoint(endpoint)),
+        // A QUIC link is reached at a socket address as a TCP one is; its `?metadata` keys are
+        // read here and the address behind them by the IP reader, which refuses any part left.
+        #[cfg(feature = "quic")]
+        Scheme::Quic => {
+            return match quic_streams(&view) {
+                Ok(streams) => Reading::Ip(
+                    NamedLink::Quic(streams),
+                    EndpointView {
+                        tail: false,
+                        ..view
+                    },
+                ),
+                Err(refused) => Reading::Read(Err(refused)),
+            }
+        }
         _ => return Reading::Read(Err(DialRefused::Unsupported)),
     };
     Reading::Ip(link, view)
@@ -410,6 +435,35 @@ fn socket_addr<const IPV6: bool>(
         return Err(DialRefused::BadAddress);
     }
     Ok(at)
+}
+
+/// The streams a `quic/` endpoint's text asks its link to offer, read off its `?metadata` span
+/// as upstream's QUIC link reads it
+/// (`io/zenoh-link-commons/src/quic/unicast.rs` @ `fn compute_alpn_protocols(`): `multistream`
+/// and `mixed_rel`, each `0`, `1` or `auto`, and `rel=1`, which names the streamed link this
+/// is. `rel=0` names upstream's link of QUIC datagrams alone, which this engine does not carry,
+/// and any other key no link here honours: both [`DialRefused::Unsupported`], as is a `#config`
+/// span, whose TLS material reaches the dial apart from the text. A value upstream refuses is
+/// [`DialRefused::BadAddress`], the text naming no link either reads.
+#[cfg(feature = "quic")]
+fn quic_streams(view: &EndpointView<'_>) -> Result<QuicStreams, DialRefused> {
+    use wz_session_core::locator::{config_span_keys, config_span_value};
+    if !view.config.is_empty() {
+        return Err(DialRefused::Unsupported);
+    }
+    if config_span_keys(view.metadata)
+        .any(|key| !matches!(key, "multistream" | "mixed_rel" | "rel"))
+    {
+        return Err(DialRefused::Unsupported);
+    }
+    // Upstream parses `rel` as a `u8` and compares it with its two classes
+    // (`commons/zenoh-protocol/src/core/mod.rs` @ `impl FromStr for Reliability {`).
+    match config_span_value(view.metadata, "rel").map(str::parse::<u8>) {
+        None | Some(Ok(1)) => {}
+        Some(Ok(0)) => return Err(DialRefused::Unsupported),
+        Some(_) => return Err(DialRefused::BadAddress),
+    }
+    QuicStreams::from_metadata(view.metadata).map_err(|_| DialRefused::BadAddress)
 }
 
 /// A `serial/` endpoint's text read into its locator. A line that cannot be read, or a device path
@@ -566,7 +620,7 @@ mod tests {
             ("tcp/127.0.0.256:7447", DialRefused::BadAddress),
             ("tcp/localhost:7447?prio=1", DialRefused::Unsupported),
             ("tcp/localhost:7447#iface=eth0", DialRefused::Unsupported),
-            ("quic/localhost:7447", DialRefused::Unsupported),
+            ("quicx/localhost:7447", DialRefused::Unsupported),
         ] {
             std::assert_eq!(read_dial_target(text, true), Err(why), "{text}");
         }
@@ -669,7 +723,7 @@ mod tests {
             ("tcp/router\u{0}.example:7447", DialRefused::BadAddress),
             ("tcp/127.0.0.1:7447?prio=1", DialRefused::Unsupported),
             ("tcp/[::1]:7447#iface=eth0", DialRefused::Unsupported),
-            ("quic/127.0.0.1:7447", DialRefused::Unsupported),
+            ("quicx/127.0.0.1:7447", DialRefused::Unsupported),
         ] {
             std::assert_eq!(hands_on(text), Err(why), "{text}");
         }
@@ -787,7 +841,7 @@ mod tests {
         // Whether a stack carries the secure channel is the stack's to say, not the parser's.
         std::assert_eq!(parse_locator("tls/127.0.0.1:7447"), Ok(Locator::tls(at)));
         for (text, why) in [
-            ("quic/127.0.0.1:7447", DialRefused::Unsupported),
+            ("quicx/127.0.0.1:7447", DialRefused::Unsupported),
             ("tlsx/127.0.0.1:7447", DialRefused::Unsupported),
             ("tls/127.0.0.1:7447?prio=1", DialRefused::Unsupported),
             ("tcp/127.0.0.1:7447?prio=1", DialRefused::Unsupported),
@@ -959,6 +1013,140 @@ mod tests {
         ] {
             std::assert_eq!(parse_locator(text), Err(why), "{text}");
         }
+    }
+
+    /// A `quic/` locator is read at a socket address with the streams its keys choose, writes
+    /// back a text that reads to it again, and is no IP locator. Turned red by a key read apart
+    /// from the session core's reader, by a writer that drops a key or writes a default, or by a
+    /// `quic/` text read as another kind.
+    #[cfg(feature = "quic")]
+    #[test]
+    fn a_quic_locator_is_read_with_its_streams_and_written_back() {
+        use wz_session_core::locator::QuicStreamChoice::{Auto, Disabled, Enabled};
+        let at = SocketAddr::from(([127, 0, 0, 1], 7447));
+        for (text, multistream, mixed_rel, written) in [
+            ("quic/127.0.0.1:7447", Auto, Disabled, "quic/127.0.0.1:7447"),
+            (
+                "quic/127.0.0.1:7447?rel=1",
+                Auto,
+                Disabled,
+                "quic/127.0.0.1:7447",
+            ),
+            (
+                "quic/127.0.0.1:7447?multistream=auto;mixed_rel=0",
+                Auto,
+                Disabled,
+                "quic/127.0.0.1:7447",
+            ),
+            (
+                "quic/127.0.0.1:7447?mixed_rel=1;multistream=0",
+                Disabled,
+                Enabled,
+                "quic/127.0.0.1:7447?multistream=0;mixed_rel=1",
+            ),
+            (
+                "quic/127.0.0.1:7447?mixed_rel=auto",
+                Auto,
+                Auto,
+                "quic/127.0.0.1:7447?mixed_rel=auto",
+            ),
+        ] {
+            let streams = QuicStreams {
+                multistream,
+                mixed_rel,
+            };
+            std::assert_eq!(
+                parse_locator(text),
+                Ok(Locator::quic(at, streams)),
+                "{text}"
+            );
+            let read = parse_locator(text).expect("a quic locator");
+            std::assert_eq!(read.text().finish(), Ok(written), "{text}");
+            std::assert_eq!(parse_locator(written), Ok(read), "{written}");
+            std::assert_eq!(read.as_ip(), None, "{text}");
+            std::assert_eq!(read.kind(), crate::session_drive::LocatorKind::Quic);
+        }
+        std::assert_eq!(
+            parse_listen_locator("quic/[::1]:0"),
+            Ok(Locator::quic(
+                SocketAddr::from((core::net::Ipv6Addr::LOCALHOST, 0)),
+                QuicStreams::DEFAULT
+            ))
+        );
+        std::assert_eq!(
+            parse_locator_for("quic/[::1]:7447", false),
+            Err(DialRefused::Unsupported)
+        );
+    }
+
+    /// A `quic/` text that names what this engine's QUIC link does not carry is refused, never
+    /// opened without it: upstream's link of datagrams alone (`rel=0`), a key no link here
+    /// honours, a config part, and a value upstream refuses. Turned red by a reader that opens
+    /// a streamed link for any of them.
+    #[cfg(feature = "quic")]
+    #[test]
+    fn a_quic_text_this_link_does_not_carry_is_refused() {
+        for (text, why) in [
+            ("quic/127.0.0.1:7447?rel=0", DialRefused::Unsupported),
+            ("quic/127.0.0.1:7447?prio=1", DialRefused::Unsupported),
+            (
+                "quic/127.0.0.1:7447?rel=1;prio=1-5",
+                DialRefused::Unsupported,
+            ),
+            (
+                "quic/127.0.0.1:7447#root_ca_certificate=x",
+                DialRefused::Unsupported,
+            ),
+            ("quic/127.0.0.1:7447?rel=2", DialRefused::BadAddress),
+            ("quic/127.0.0.1:7447?rel=yes", DialRefused::BadAddress),
+            (
+                "quic/127.0.0.1:7447?multistream=yes",
+                DialRefused::BadAddress,
+            ),
+            ("quic/127.0.0.1:7447?mixed_rel=2", DialRefused::BadAddress),
+            ("quic/127.0.0.1:0", DialRefused::BadAddress),
+            ("quic/router.local:7447", DialRefused::BadAddress),
+        ] {
+            std::assert_eq!(parse_locator(text), Err(why), "{text}");
+        }
+    }
+
+    /// A `quic/` host name is read as a `tls/` one is, its handshake checking the name written,
+    /// with the streams its keys choose; a refused key refuses the name before any resolver.
+    #[cfg(all(feature = "quic", feature = "dial-address-reader"))]
+    #[test]
+    fn a_quic_host_name_is_handed_on_with_its_streams() {
+        let Ok(DialTarget::Named(name)) =
+            read_dial_target("quic/router.example:7447?multistream=0", true)
+        else {
+            panic!("a quic host name is handed to the resolver");
+        };
+        std::assert_eq!((name.host(), name.port()), ("router.example", 7447));
+        let streams = QuicStreams {
+            multistream: wz_session_core::locator::QuicStreamChoice::Disabled,
+            ..QuicStreams::DEFAULT
+        };
+        std::assert_eq!(name.link(), NamedLink::Quic(streams));
+        std::assert!(!name.link().names_peer_by_address());
+        std::assert_eq!(
+            read_dial_target("quic/router.example:7447?rel=0", true),
+            Err(DialRefused::Unsupported)
+        );
+        std::assert_eq!(
+            read_dial_host("quic/router.example:7447?multistream=x"),
+            Err(DialRefused::BadAddress)
+        );
+    }
+
+    /// A build without QUIC links carries no `quic/` scheme. Turned red by a `quic` reader that
+    /// escapes its feature.
+    #[cfg(not(feature = "quic"))]
+    #[test]
+    fn a_build_without_quic_links_refuses_the_scheme() {
+        std::assert_eq!(
+            parse_locator("quic/127.0.0.1:7447"),
+            Err(DialRefused::Unsupported)
+        );
     }
 
     /// A build without WebSocket links carries no `ws/` scheme: the text is refused as one it

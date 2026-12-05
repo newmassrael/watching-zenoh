@@ -280,6 +280,7 @@ fn read(endpoint: &str, role: Role) -> Result<EndpointReading, Refused> {
         LocatorKind::Ip(LinkProto::Tcp) => Proto::Tcp,
         LocatorKind::Ip(LinkProto::Tls) => Proto::Tls,
         LocatorKind::Ws => Proto::Ws,
+        LocatorKind::Quic => Proto::Quic,
         LocatorKind::Unixpipe => return Ok(Ok(Endpoint::UnixPipe)),
         LocatorKind::Serial => return Ok(wz_session_core::facilities::serial_reading(endpoint)),
     };

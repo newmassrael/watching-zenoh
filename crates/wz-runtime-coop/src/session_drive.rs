@@ -815,6 +815,9 @@ pub enum Locator {
     /// A link over a pair of named FIFOs on this host: `unixpipe/` to a base path.
     #[cfg(feature = "unixpipe")]
     Unixpipe(UnixpipeLocator),
+    /// A QUIC connection: `quic/` to an address and a port, with the streams it offers.
+    #[cfg(feature = "quic")]
+    Quic(QuicLocator),
 }
 
 /// The kind of link a [`Locator`] names, with none of the end it reaches: what a reader that answers
@@ -830,6 +833,8 @@ pub enum LocatorKind {
     Ws,
     /// A pair of named FIFOs on this host.
     Unixpipe,
+    /// A QUIC connection over UDP.
+    Quic,
 }
 
 /// The locator of a link over IP: a protocol and the end it reaches, an IPv4 or an IPv6 address
@@ -1008,6 +1013,80 @@ impl UnixpipeLocator {
     }
 }
 
+/// The locator of a QUIC link, as zenoh's QUIC link reads one:
+/// `quic/<address>:<port>[?multistream=<v>;mixed_rel=<v>]`, the socket address the connection is
+/// made to and the two keys that choose the application protocols it offers
+/// (`io/zenoh-link-commons/src/quic/unicast.rs` @ `fn compute_alpn_protocols(`). The keys are the
+/// session core's to read (`QuicStreams::from_metadata`), so this engine and the heap profile's
+/// reader take the same values.
+#[cfg(feature = "quic")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QuicLocator {
+    /// The end the link reaches.
+    pub at: SocketAddr,
+    /// The streams the link offers to carry, as its keys chose them.
+    pub streams: wz_session_core::locator::QuicStreams,
+}
+
+#[cfg(feature = "quic")]
+impl QuicLocator {
+    /// Write zenoh's text of the locator into `out`: the IP form under the `quic` scheme, and
+    /// each key whose value is not its default, in the order upstream reads them, so a locator
+    /// read back from its text offers what this one offers.
+    fn write<W: TextOut>(&self, out: &mut W) {
+        use wz_session_core::locator::{QuicStreamChoice, QuicStreams};
+        wz_session_core::link::LinkEnds::ip(
+            wz_session_core::link::LinkKind::Quic,
+            self.at,
+            self.at,
+        )
+        .write_src(out);
+        let value = |choice: QuicStreamChoice| match choice {
+            QuicStreamChoice::Disabled => "0",
+            QuicStreamChoice::Enabled => "1",
+            QuicStreamChoice::Auto => "auto",
+        };
+        let keys = [
+            (
+                "multistream",
+                self.streams.multistream,
+                QuicStreams::DEFAULT.multistream,
+            ),
+            (
+                "mixed_rel",
+                self.streams.mixed_rel,
+                QuicStreams::DEFAULT.mixed_rel,
+            ),
+        ];
+        let mut separator = "?";
+        for (key, choice, default) in keys {
+            if choice != default {
+                out.push_str(separator);
+                out.push_str(key);
+                out.push_str("=");
+                out.push_str(value(choice));
+                separator = ";";
+            }
+        }
+    }
+}
+
+/// Whether both ends of a QUIC link from `local` to `peer` are written in the bound the build's
+/// reader keeps them in ([`LinkEndpoints::BOUND`](wz_session_core::link::LinkEndpoints::BOUND)),
+/// as [`crate::udp_link::ends_fit`] asks of an IP link's: the ends a link reports carry no keys.
+#[cfg(feature = "quic")]
+pub fn quic_ends_fit(local: SocketAddr, peer: SocketAddr) -> bool {
+    wz_session_core::link::LinkEndpoints::BOUND.is_none_or(|bound| {
+        bound >= LONGEST_QUIC_ENDS_LEN
+            || [local, peer].into_iter().all(|at| {
+                let mut text = FixedText::<LONGEST_QUIC_ENDS_LEN>::new();
+                wz_session_core::link::LinkEnds::ip(wz_session_core::link::LinkKind::Quic, at, at)
+                    .write_src(&mut text);
+                text.demanded() <= bound
+            })
+    })
+}
+
 #[cfg(feature = "serial")]
 impl SerialLocator {
     /// The line as the grammar writes it.
@@ -1054,6 +1133,12 @@ impl Locator {
         Self::Ws(WsLocator { at })
     }
 
+    /// A QUIC locator that offers `streams`.
+    #[cfg(feature = "quic")]
+    pub const fn quic(at: SocketAddr, streams: wz_session_core::locator::QuicStreams) -> Self {
+        Self::Quic(QuicLocator { at, streams })
+    }
+
     /// The kind of link this locator names, with none of the end it reaches.
     pub const fn kind(self) -> LocatorKind {
         match self {
@@ -1064,6 +1149,8 @@ impl Locator {
             Self::Ws(_) => LocatorKind::Ws,
             #[cfg(feature = "unixpipe")]
             Self::Unixpipe(_) => LocatorKind::Unixpipe,
+            #[cfg(feature = "quic")]
+            Self::Quic(_) => LocatorKind::Quic,
         }
     }
 
@@ -1078,6 +1165,8 @@ impl Locator {
             Self::Ws(_) => None,
             #[cfg(feature = "unixpipe")]
             Self::Unixpipe(_) => None,
+            #[cfg(feature = "quic")]
+            Self::Quic(_) => None,
         }
     }
 
@@ -1108,6 +1197,15 @@ impl Locator {
         }
     }
 
+    /// The locator of a QUIC link, or `None` for a link of another kind.
+    #[cfg(feature = "quic")]
+    pub const fn as_quic(self) -> Option<QuicLocator> {
+        match self {
+            Self::Quic(quic) => Some(quic),
+            _ => None,
+        }
+    }
+
     /// zenoh's text of the locator, the [`Display`](core::fmt::Display) text, written without
     /// `core::fmt` into text that holds the longest locator of every kind the build carries.
     pub fn text(&self) -> FixedText<LONGEST_LOCATOR_LEN> {
@@ -1120,6 +1218,8 @@ impl Locator {
             Self::Ws(ws) => ws.write(&mut text),
             #[cfg(feature = "unixpipe")]
             Self::Unixpipe(unixpipe) => unixpipe.write(&mut text),
+            #[cfg(feature = "quic")]
+            Self::Quic(quic) => quic.write(&mut text),
         }
         text
     }
@@ -1151,6 +1251,19 @@ pub const LONGEST_SERIAL_LOCATOR_LEN: usize = SERIAL_SCHEME.len()
 pub const LONGEST_UNIXPIPE_LOCATOR_LEN: usize =
     UNIXPIPE_SCHEME.len() + 1 + UNIXPIPE_PATH_LEN + "#file_mask=4294967295".len();
 
+/// The longest text of a QUIC link's end, `quic/` and the widest IPv6 end: one letter longer than
+/// an IP link's, its scheme being four.
+#[cfg(feature = "quic")]
+pub const LONGEST_QUIC_ENDS_LEN: usize =
+    "quic/[ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff%4294967295]:65535".len();
+
+/// The longest QUIC locator text: the widest end and both keys at their widest written value. A
+/// key at its default is not written, so `multistream`, whose default is `auto`, is written at
+/// most as one digit.
+#[cfg(feature = "quic")]
+pub const LONGEST_QUIC_LOCATOR_LEN: usize =
+    LONGEST_QUIC_ENDS_LEN + "?multistream=0;mixed_rel=auto".len();
+
 /// The longest locator text of every kind of link the build carries, which [`Locator::text`]
 /// writes into.
 pub const LONGEST_LOCATOR_LEN: usize = longest(&[
@@ -1159,6 +1272,8 @@ pub const LONGEST_LOCATOR_LEN: usize = longest(&[
     LONGEST_SERIAL_LOCATOR_LEN,
     #[cfg(feature = "unixpipe")]
     LONGEST_UNIXPIPE_LOCATOR_LEN,
+    #[cfg(feature = "quic")]
+    LONGEST_QUIC_LOCATOR_LEN,
 ]);
 
 /// The largest of `lens`, for the constants above.
@@ -5297,5 +5412,49 @@ mod locator_kind_tests {
     fn a_websocket_locator_is_its_own_kind() {
         let at = SocketAddr::from(([192, 0, 2, 1], 7447));
         assert_eq!(Locator::ws(at).kind(), LocatorKind::Ws);
+    }
+
+    /// A QUIC locator is its own kind and no IP locator, and its widest text, the widest IPv6
+    /// end with both keys written at their widest, is the bound it is written in, whole. Turned
+    /// red by a bound shorter than a text the writer writes, or by a writer that writes a key at
+    /// its default.
+    #[cfg(feature = "quic")]
+    #[test]
+    fn a_quic_locator_is_its_own_kind_and_its_widest_text_is_written_whole() {
+        use super::{quic_ends_fit, LONGEST_QUIC_ENDS_LEN, LONGEST_QUIC_LOCATOR_LEN};
+        use core::net::{Ipv6Addr, SocketAddrV6};
+        use wz_session_core::locator::{QuicStreamChoice, QuicStreams};
+        let at = SocketAddr::from(([192, 0, 2, 1], 7447));
+        let plain = Locator::quic(at, QuicStreams::DEFAULT);
+        assert_eq!(plain.kind(), LocatorKind::Quic);
+        assert_eq!(plain.as_ip(), None);
+        assert_eq!(plain.text().finish(), Ok("quic/192.0.2.1:7447"));
+        let widest = SocketAddr::V6(SocketAddrV6::new(
+            Ipv6Addr::new(
+                0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff,
+            ),
+            65535,
+            0,
+            u32::MAX,
+        ));
+        let streams = QuicStreams {
+            multistream: QuicStreamChoice::Disabled,
+            mixed_rel: QuicStreamChoice::Auto,
+        };
+        let text = Locator::quic(widest, streams).text();
+        assert_eq!(
+            text.finish().map(str::len),
+            Ok(LONGEST_QUIC_LOCATOR_LEN),
+            "{:?}",
+            text.finish()
+        );
+        assert_eq!(
+            Locator::quic(widest, QuicStreams::DEFAULT)
+                .text()
+                .finish()
+                .map(str::len),
+            Ok(LONGEST_QUIC_ENDS_LEN)
+        );
+        assert!(quic_ends_fit(at, at));
     }
 }
