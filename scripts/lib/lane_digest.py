@@ -2645,6 +2645,7 @@ def selftest() -> int:
     # The selftest's trees are its own; it keeps no analysis of them beyond the process but where
     # a case says so.
     STORE = None
+    lane_graph.SCAN_STORE = None
     cases = 0
 
     def expect(name: str, ok: bool, detail: object = "") -> None:

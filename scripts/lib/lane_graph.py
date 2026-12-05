@@ -68,14 +68,19 @@ directory is the tracked manifest of that name the workspace's members, its path
 
 from __future__ import annotations
 
+import functools
 import hashlib
+import json
+import os
 import posixpath
 import re
 import sys
+import tempfile
 from pathlib import Path
 from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from artifact_root import artifact  # noqa: E402
 from git_tree import Fixture, GitTree, glob_regex  # noqa: E402
 
 
@@ -893,8 +898,47 @@ def _manifest_strings(text: str) -> list[str]:
 
 #: Scans by blob, of trees that are commits (a checkout's file is not its index blob).
 _SCANS: dict[str, RustScan] = {}
-_PLACES: dict[tuple[str, str, str | None, bool], frozenset[str]] = {}
+#: The places of a kept file (`_places`) by its blob and how it is read, before the tree's paths
+#: filter them, and after, by the tree's paths too (`_shape`).
+_RAW_PLACES: dict[tuple[str, str, str | None, bool], frozenset[str]] = {}
+_PLACES: dict[tuple[str, str, str, str | None, bool], frozenset[str]] = {}
 _DIRS: dict[str, frozenset[str]] = {}
+_SHAPES: dict[str, str] = {}
+
+#: Where scans are kept between runs, one file per blob, under the artifact root
+#: (`artifact_root.py`); None keeps them in this process only. A blob names its text, and the
+#: scanner's own code is the key's other half (`_scanner_version`).
+SCAN_STORE: Path | None = artifact("target/lane-digest/rust-scan")
+
+
+@functools.lru_cache(maxsize=None)
+def _scanner_version() -> str:
+    return hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:16]
+
+
+def _stored_scan(oid: str) -> RustScan | None:
+    if SCAN_STORE is None:
+        return None
+    try:
+        doc = json.loads((SCAN_STORE / _scanner_version() / oid[:2] / f"{oid}.json").read_text(encoding="utf-8"))
+        return RustScan(doc["free"], tuple((n, p) for n, p in doc["test_mods"]), tuple(doc["mods"]),
+                        tuple(doc["kept_strings"]), tuple(doc["strings"]))
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _store_scan(oid: str, scan: RustScan) -> None:
+    if SCAN_STORE is None:
+        return
+    path = SCAN_STORE / _scanner_version() / oid[:2] / f"{oid}.json"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(scan._asdict()), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        # The store saves work; a run that cannot write it scans the blob itself next time.
+        pass
 
 
 def _scan_of(tree, path: str) -> RustScan:
@@ -902,10 +946,22 @@ def _scan_of(tree, path: str) -> RustScan:
     cached = entry is not None and getattr(tree, "commit", None) is not None
     if cached and entry.oid in _SCANS:
         return _SCANS[entry.oid]
-    scan = rust_scan(tree.text(path) or "")
+    scan = _stored_scan(entry.oid) if cached else None
+    if scan is None:
+        scan = rust_scan(tree.text(path) or "")
+        if cached:
+            _store_scan(entry.oid, scan)
     if cached:
         _SCANS[entry.oid] = scan
     return scan
+
+
+def _shape(tree) -> str:
+    """A name for the paths of a tree that is a commit: two trees with the same paths share it."""
+    commit = tree.commit
+    if commit not in _SHAPES:
+        _SHAPES[commit] = hashlib.sha256("\0".join(sorted(tree.entries)).encode("utf-8", "surrogateescape")).hexdigest()
+    return _SHAPES[commit]
 
 
 def _owner(path: str, level: dict[str, int]) -> str | None:
@@ -923,9 +979,27 @@ def _places(tree, path: str, owner: str | None, narrowed: bool) -> frozenset[str
     and its `mod` declarations, and the strings of a dependency's manifest. Only the places the
     tree has are kept, which no left-out file or its directory can differ from."""
     commit = getattr(tree, "commit", None)
-    key = (commit, path, owner, narrowed)
-    if commit is not None and key in _PLACES:
-        return _PLACES[key]
+    entry = tree.entries.get(path)
+    if commit is None or entry is None:
+        return frozenset(_raw_places(tree, path, owner, narrowed))
+    key = (_shape(tree), entry.oid, path, owner, narrowed)
+    if key not in _PLACES:
+        raw_key = (entry.oid, path, owner, narrowed)
+        if raw_key not in _RAW_PLACES:
+            _RAW_PLACES[raw_key] = frozenset(_raw_places(tree, path, owner, narrowed))
+        shape = _shape(tree)
+        if shape not in _DIRS:
+            dirs: set[str] = set()
+            for p in tree.entries:
+                parts = p.split("/")[:-1]
+                for i in range(1, len(parts) + 1):
+                    dirs.add("/".join(parts[:i]))
+            _DIRS[shape] = frozenset(dirs)
+        _PLACES[key] = frozenset(p for p in _RAW_PLACES[raw_key] if p in tree.entries or p in _DIRS[shape])
+    return _PLACES[key]
+
+
+def _raw_places(tree, path: str, owner: str | None, narrowed: bool) -> set[str]:
     base = posixpath.dirname(path) if owner is None else owner
     out: set[str] = set()
     if path.endswith(".rs"):
@@ -938,18 +1012,7 @@ def _places(tree, path: str, owner: str | None, narrowed: bool) -> frozenset[str
     elif narrowed and posixpath.basename(path) == "Cargo.toml":
         for s in _manifest_strings(tree.text(path) or ""):
             _string_places(path, base, s, out)
-    if commit is None:
-        return frozenset(out)
-    if commit not in _DIRS:
-        dirs: set[str] = set()
-        for p in tree.entries:
-            parts = p.split("/")[:-1]
-            for i in range(1, len(parts) + 1):
-                dirs.add("/".join(parts[:i]))
-        _DIRS[commit] = frozenset(dirs)
-    got = frozenset(p for p in out if p in tree.entries or p in _DIRS[commit])
-    _PLACES[key] = got
-    return got
+    return out
 
 
 def test_free(tree, spaces: dict[str, Workspace], builds: dict[str, set[str]],
@@ -1084,6 +1147,10 @@ FIXTURE_LINKS = {"vendor/sub": "1" * 40}
 
 
 def selftest() -> int:
+    global SCAN_STORE
+    # The selftest's blobs are its own; it keeps no scan of them beyond the process but where a
+    # case says so.
+    SCAN_STORE = None
     cases = 0
 
     def expect(name: str, ok: bool, detail: object = "") -> None:
@@ -1225,6 +1292,16 @@ def selftest() -> int:
                          "const D: char = '\\u{1F600}';\nfn e<'a>() -> &'a str { \"q\\\"r\" }\n")
     # Red if a character literal, a byte literal or a raw string's quote is read as a string's.
     expect("literals are read as rustc reads them", literals.strings == ("x\"#y", "q\\\"r"), literals.strings)
+    with tempfile.TemporaryDirectory(prefix="wz-lane-graph-scans-") as store, Fixture() as fx:
+        SCAN_STORE = Path(store)
+        source = "#[cfg(test)]\nmod unit;\nmod kept;\nconst P: &str = \"data/x.bin\";\n"
+        tree = GitTree(fx.root, fx.commit({"src/lib.rs": source}))
+        made = _scan_of(tree, "src/lib.rs")
+        _SCANS.clear()
+        # Red if the store writes no scan of the blob, or reads one back without a field of it.
+        expect("a stored scan is read back as made", _scan_of(tree, "src/lib.rs") == made == rust_scan(source)
+               and any(Path(store).rglob(f"{tree.entries['src/lib.rs'].oid}.json")), made)
+        SCAN_STORE = None
     print(f"lane_graph selftest: {cases} cases pass")
     return 0
 
