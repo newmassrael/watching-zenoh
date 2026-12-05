@@ -2442,16 +2442,7 @@ impl_handle_ownership7!(
 pub(crate) unsafe fn take_moved_bytes(
     payload: *mut z_moved_bytes_t,
 ) -> Result<Option<ByteBuf>, NoRoom> {
-    let Some(moved) = read_moved_bytes(payload) else {
-        return Ok(None);
-    };
-    let moved = core::mem::ManuallyDrop::new(moved);
-    match &*moved {
-        MovedBytes::Lent(buf) => buf.try_clone().map(Some),
-        // SAFETY: `moved` is never dropped, so the caller's payload read out of it is let go once,
-        // by the holder it is handed to.
-        MovedBytes::Owned(buf) => Ok(Some(core::ptr::read(&**buf))),
-    }
+    read_moved_bytes(payload).map(MovedBytes::kept).transpose()
 }
 
 /// A moved payload as a call that only reads it holds it, for the length of that call: a copy of
@@ -2470,6 +2461,21 @@ impl core::ops::Deref for MovedBytes {
     fn deref(&self) -> &ByteBuf {
         match self {
             Self::Lent(buf) | Self::Owned(buf) => buf,
+        }
+    }
+}
+
+impl MovedBytes {
+    /// The payload as a holder that keeps it past the call holds it: the caller's, handed over
+    /// as it is; a borrow's, a copy, which can be refused for want of room.
+    #[cfg(any(feature = "advanced", feature = "query", feature = "queryable"))]
+    pub(crate) fn kept(self) -> Result<ByteBuf, NoRoom> {
+        let moved = core::mem::ManuallyDrop::new(self);
+        match &*moved {
+            MovedBytes::Lent(buf) => buf.try_clone(),
+            // SAFETY: `moved` is never dropped, so the caller's payload read out of it is let go
+            // once, by the holder it is handed to.
+            MovedBytes::Owned(buf) => Ok(unsafe { core::ptr::read(&**buf) }),
         }
     }
 }
@@ -2514,22 +2520,10 @@ pub(crate) unsafe fn read_moved_bytes(payload: *mut z_moved_bytes_t) -> Option<M
     })
 }
 
-/// Consume a moved payload without reading it, nulling the source: what an option whose bytes the
-/// wire does not carry is owed. A borrowed payload is its marshal's, and is left to it.
-///
-/// # Safety
-/// As [`read_moved_bytes`].
-// Only a Del reply's options carry bytes the wire does not, so only a build that answers queries
-// has a caller.
-#[cfg(feature = "queryable")]
-pub(crate) unsafe fn drop_moved_bytes(payload: *mut z_moved_bytes_t) {
-    drop(read_moved_bytes(payload));
-}
-
 /// Where the options struct of a write or reply door holds what the door sends beside its payload
 /// ([`crate::option_fields::field_at`]), each field's offset or `None` where the struct has none:
-/// one row a door (`PUT_SEND`, `DELETE_SEND`, `PUBLISHER_PUT_SEND`, `PUBLISHER_DELETE_SEND`), all
-/// read by [`SendParts::of`].
+/// one row a door (`PUT_SEND`, `DELETE_SEND`, `PUBLISHER_PUT_SEND`, `PUBLISHER_DELETE_SEND`, and
+/// the replies' in `crate::query`), all read by [`SendParts::of`].
 pub(crate) struct SendFacts {
     /// A moved encoding's pointer.
     pub(crate) encoding: Option<usize>,
@@ -2673,6 +2667,21 @@ impl SendParts {
     }
 }
 
+/// What a reply keeps of its parts past the call, which a write only borrows for the call.
+#[cfg(feature = "queryable")]
+impl SendParts {
+    /// The moved attachment as the reply keeps it ([`MovedBytes::kept`]); nothing is left to let
+    /// go with the parts.
+    pub(crate) fn take_attachment(&mut self) -> Result<Option<ByteBuf>, NoRoom> {
+        self.attachment.take().map(MovedBytes::kept).transpose()
+    }
+
+    /// The moved encoding, handed over.
+    pub(crate) fn take_encoding(&mut self) -> Option<OwnedEncoding> {
+        self.encoding.take()
+    }
+}
+
 impl Drop for SendParts {
     /// One body for every way out of every write and reply door: with the fields dropped by the
     /// compiler, each return of each door held its own copy of both releases.
@@ -2739,17 +2748,17 @@ mod put_options_tests {
     };
     use crate::abi::{z_moved_bytes_t, z_owned_bytes_t};
 
-    /// A moved payload of \`bytes\`, owned by the caller.
+    /// A moved payload of `bytes`, owned by the caller.
     fn moved(bytes: &[u8]) -> z_moved_bytes_t {
         let mut owned = z_owned_bytes_t::null_value();
-        // SAFETY: \`owned\` is writable and \`bytes\` readable for its length.
+        // SAFETY: `owned` is writable and `bytes` readable for its length.
         let copied =
             unsafe { crate::bytes::z_bytes_copy_from_buf(&mut owned, bytes.as_ptr(), bytes.len()) };
         assert_eq!(copied, crate::result::Z_OK);
         z_moved_bytes_t { _this: owned }
     }
 
-    /// A timestamp of \`time\`.
+    /// A timestamp of `time`.
     fn stamp(time: u64) -> z_timestamp_t {
         z_timestamp_t {
             valid: true,
@@ -2760,10 +2769,10 @@ mod put_options_tests {
         }
     }
 
-    /// What the options \`options\` state, read by the one body through \`facts\`.
+    /// What the options `options` state, read by the one body through `facts`.
     ///
     /// # Safety
-    /// As [\`SendParts::of\`]'s.
+    /// As [`SendParts::of`]'s.
     unsafe fn parts_of<T>(options: &T, facts: &'static SendFacts) -> SendParts {
         // SAFETY: the caller's.
         unsafe { SendParts::of(core::ptr::from_ref(options).cast(), facts) }
@@ -2777,8 +2786,8 @@ mod put_options_tests {
     /// Each write door's row reads its own options struct: values written into each field by name
     /// are read back through the one body at that row, and a field the struct has none of is
     /// read as nothing. Turned red by a row whose offset names another field than the struct
-    /// holds the value in (\`PUT_SEND\`, \`DELETE_SEND\`, \`PUBLISHER_PUT_SEND\`,
-    /// \`PUBLISHER_DELETE_SEND\`), or a body that reads a field from another row's offsets.
+    /// holds the value in (`PUT_SEND`, `DELETE_SEND`, `PUBLISHER_PUT_SEND`,
+    /// `PUBLISHER_DELETE_SEND`), or a body that reads a field from another row's offsets.
     #[test]
     fn every_write_row_reads_its_own_struct() {
         use super::QosLevels;
@@ -2786,7 +2795,7 @@ mod put_options_tests {
         use crate::qos::{Z_CONGESTION_CONTROL_BLOCK, Z_CONGESTION_CONTROL_DROP};
         let encoding = || {
             let mut owned = z_owned_encoding_t::null_value();
-            // SAFETY: \`owned\` is a live, writable struct and the text NUL-terminated.
+            // SAFETY: `owned` is a live, writable struct and the text NUL-terminated.
             assert_eq!(
                 unsafe { z_encoding_from_str(&mut owned, c"text/plain".as_ptr()) },
                 crate::result::Z_OK
@@ -3518,7 +3527,7 @@ mod put_options_tests {
         let mut bytes = *b"held";
         let released = AtomicUsize::new(0);
         let context = &released as *const AtomicUsize as *mut c_void;
-        // SAFETY: \`bytes\` and \`released\` outlive the payload made over them, and every pointer
+        // SAFETY: `bytes` and `released` outlive the payload made over them, and every pointer
         // handed over is null or points at a live value of its type.
         unsafe {
             let mut owned = z_owned_bytes_t::null_value();
