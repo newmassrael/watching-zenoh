@@ -135,6 +135,9 @@ import re
 import sys
 import tempfile
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import config_reader_source  # noqa: E402  (the one path of the configuration reader)
+
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 #: The atomic store, read (never written) for the inventory reasons.
@@ -537,7 +540,7 @@ def wz_pico_macro_reads(root: pathlib.Path | None = None) -> set[str]:
 
 def wz_honoured_config_keys(root: pathlib.Path | None = None) -> set[str]:
     """`HONOURED_CONFIG_KEYS` in wz's zenoh-config reader, the SSOT that reader tests."""
-    path = (root or ROOT) / "crates" / "wz-runtime-tokio" / "src" / "zenoh_config.rs"
+    path = (root or ROOT) / config_reader_source.ZENOH_CONFIG_RS
     if not path.is_file():
         return set()
     code = _code(path)

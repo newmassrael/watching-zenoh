@@ -135,6 +135,8 @@ wz-session-mcu = { path = "../wz-session-mcu", default-features = false, feature
 wz-runtime-posix = { path = "../wz-runtime-posix", optional = true, features = ["host-multicast"] }
 # The secure channel (`tls-mbedtls` below): Mbed TLS, built from the pinned submodules.
 wz-tls-mbedtls = { path = "../wz-tls-mbedtls", optional = true }
+# The secure channel (`tls-rustls` below): rustls on upstream zenoh's provider, without `std`.
+wz-tls-rustls = { path = "../wz-tls-rustls", optional = true }
 # The flag a build of one thread holds its session's state behind (`in_place::Mutex<T, Flag>`),
 # made of `core` on a target with no host; and the host's own calls the secure channel's host glue
 # takes without `std` (`tls-mbedtls`): its one start (`OnceLock`) and the wall clock a chain's
@@ -631,10 +633,16 @@ multicast-declarations = ["group", "wz-session-core/carries-multicast-declaratio
 # carries it as it carries every other link; selecting `std` here put `std`'s panic handler
 # beside the library's own.
 tls-mbedtls = ["host-sys", "dep:wz-tls-mbedtls", "wz-tls-mbedtls/vendored", "wz-tls-mbedtls/host-lock", "wz-tls-mbedtls/rsa"]
+# The `tls/` link on a host (`tls::HostTls`) sealed by rustls (`wz-tls-rustls`): zenoh's own TLS
+# library and provider, verifying as zenoh's TLS link does, its dial trusting the public
+# authorities beside the roots a config names. A host's link like `tls-mbedtls`, it links no
+# `std`: rustls runs through its unbuffered API, and its lock and wall clock are `wz-host-sync`'s.
+# Beside `tls-mbedtls` the two are built and Mbed TLS is the one `tls::HostTls` names unless told.
+tls-rustls = ["host-sys", "dep:wz-tls-rustls"]
 # The node's event log (`wz-capi-port`'s `event-ring`), so that a `tls/` listener tells it when it
 # ended a connection without a stream (`tls::HostTls`): a handshake the arena or the key store had
 # no room for is otherwise a closed connection to the peer and nothing to the program. Without
-# `tls-mbedtls` there is no listener to tell it, and the feature adds only the log.
+# `tls-mbedtls` or `tls-rustls` there is no listener to tell it, and the feature adds only the log.
 event-ring = ["wz-capi-port/event-ring"]
 # Delivery of the session's own get to the session's own queryables (`Z_FEATURE_LOCAL_QUERYABLE`),
 # carried into the build: a session whose `local-queryable` policy is on has a get reach the

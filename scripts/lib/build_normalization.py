@@ -297,6 +297,13 @@ def relocated_env(base: Mapping[str, str], directory: str, standing: str,
     bytes, so one case measured in two directories would read two sizes. The map comes after the
     rule's, so it is the one that matches below `directory`. Refused when `standing` is under no
     prefix of the rule: the build would then read as a path of this host."""
+    src, dst = relocated_mappings(directory, standing, p)[-1]
+    return _added(base, [f"--remap-path-prefix={src}={dst}"], [f"-ffile-prefix-map={src}={dst}"])
+
+
+def relocated_mappings(directory: str, standing: str, p: Prefixes) -> list[tuple[str, str]]:
+    """`mappings` of `p` and, last, the map of `relocated_env`: `directory` to what `standing`
+    becomes under the rule. Refused when `standing` is under no prefix of the rule."""
     src = _clean(directory, "build directory")
     stand = _clean(standing, "directory a build directory stands for")
     maps = mappings(p)
@@ -304,8 +311,7 @@ def relocated_env(base: Mapping[str, str], directory: str, standing: str,
         raise NormalizationError(
             f"the directory {stand!r} is under none of the prefixes the rule maps, so a build "
             f"made in {src!r} and mapped to it would carry a path of this host")
-    dst = _remapped(stand, maps)
-    return _added(base, [f"--remap-path-prefix={src}={dst}"], [f"-ffile-prefix-map={src}={dst}"])
+    return [*maps, (src, _remapped(stand, maps))]
 
 
 def env_lines(base: Mapping[str, str], env: Mapping[str, str]) -> list[str]:
@@ -574,15 +580,16 @@ def ship_role_token(role: str, nth: int = 0) -> str:
 
 
 def ship_prefixes(metadata: Mapping, env: Mapping[str, str], sysroot: str | None,
-                  rustc_commit: str | None) -> list[tuple[str, str]]:
+                  rustc_commit: str | None, target_dir: str | None = None) -> list[tuple[str, str]]:
     """The broad prefixes of the ship rule, for what no file entry names, each with its role
-    (`SHIP_ROLES`): this checkout, the artifact root, the build's workspace and target directory,
-    the cargo home, the toolchain's sysroot and its virtual root `/rustc/<commit>`. Each directory
-    once, under the first role that names it."""
+    (`SHIP_ROLES`): this checkout, the artifact root, the build's workspace and target directory
+    (`target_dir`, the workspace's when not given), the cargo home, the toolchain's sysroot and its
+    virtual root `/rustc/<commit>`. Each directory once, under the first role that names it."""
     cargo_home = env.get("CARGO_HOME") or os.path.join(
         env.get("HOME") or env.get("USERPROFILE") or os.path.expanduser("~"), ".cargo")
     found = (("checkout", str(CHECKOUT)), ("artifacts", str(artifact_root(dict(env), CHECKOUT))),
-             ("workspace", str(metadata["workspace_root"])), ("target", str(metadata["target_directory"])),
+             ("workspace", str(metadata["workspace_root"])),
+             ("target", str(metadata["target_directory"]) if target_dir is None else target_dir),
              ("cargo-home", cargo_home), ("sysroot", sysroot or ""),
              ("rustc", f"/rustc/{rustc_commit}" if rustc_commit else ""))
     roles: dict[str, str] = {}
@@ -651,10 +658,13 @@ class ShipNames:
     a name of its own (`ship_mappings` refuses two identities of one name) and each broad prefix a
     token of its own (`ship_role_token`), so a name reads back as its file, by its absolute
     spelling folded, and a token as its directory, the rest of the path kept. A map whose TO is
-    neither, a token of two directories and a name with no absolute spelling are refused."""
+    neither, a token of two directories and a name with no absolute spelling are refused. A build
+    made in a directory of its own that stands for another (`relocated`, as `relocated_env` takes
+    them) reads as a build made in the other, as under the gate's rule."""
 
-    def __init__(self, maps: list[tuple[str, str]], prefixes: Prefixes) -> None:
-        self._gate = mappings(prefixes)
+    def __init__(self, maps: list[tuple[str, str]], prefixes: Prefixes,
+                 relocated: tuple[str, str] | None = None) -> None:
+        self._gate = mappings(prefixes) if relocated is None else relocated_mappings(*relocated, prefixes)
         self._roots: dict[str, str] = {}
         self._files: dict[str, str] = {}
         named: set[str] = set()
@@ -762,12 +772,14 @@ def rustc_facts(cwd: pathlib.Path) -> tuple[str | None, str | None]:
 
 
 def ship_remap(manifest: pathlib.Path, package: str, target: str,
-               directory: pathlib.Path | None = None, env: Mapping[str, str] | None = None
+               directory: pathlib.Path | None = None, env: Mapping[str, str] | None = None,
+               target_dir: pathlib.Path | None = None
                ) -> tuple[pathlib.Path, list[tuple[str, str]], dict]:
     """The ship rule for the library `package` of the workspace of `manifest` built for
-    `target`: the configuration file a build names with `--config` (written into `directory`,
-    the workspace's target directory's `wz-ship` when not given), the mappings it gives, and the
-    metadata they were read from."""
+    `target` in `target_dir` (the workspace's target directory when not given): the
+    configuration file a build names with `--config` (written into `directory`, the workspace's
+    target directory's `wz-ship` when not given), the mappings it gives, and the metadata they
+    were read from."""
     env = os.environ if env is None else env
     proc = subprocess.run(["cargo", "metadata", "--format-version", "1", "--all-features",
                            "--filter-platform", target, "--manifest-path", str(manifest)],
@@ -777,7 +789,9 @@ def ship_remap(manifest: pathlib.Path, package: str, target: str,
                                  f"{proc.stderr.strip()[-400:]}")
     metadata = json.loads(proc.stdout)
     sysroot, commit = rustc_facts(manifest.parent)
-    maps = ship_mappings(ship_sources(metadata, package), ship_prefixes(metadata, env, sysroot, commit))
+    maps = ship_mappings(ship_sources(metadata, package),
+                         ship_prefixes(metadata, env, sysroot, commit,
+                                       None if target_dir is None else str(target_dir)))
     where = pathlib.Path(metadata["target_directory"]) / "wz-ship" if directory is None else directory
     return write_ship_config(maps, where, target), maps, metadata
 
@@ -1160,6 +1174,11 @@ def selftest() -> int:
                and roles.get(str(crates / "target")) == "target" and roles.get("/opt/cargo") == "cargo-home"
                and roles.get("/opt/rust") == "sysroot" and roles.get("/rustc/abc123") == "rustc"
                and len(prefixes) == len(roles))
+        own_target = dict(ship_prefixes(metadata, {"CARGO_HOME": "/opt/cargo"}, None, None,
+                                        str(crates / "target" / "case")))
+        expect("a build made in a target directory of its own names that one as the target's",
+               own_target.get("target") == str(crates / "target" / "case")
+               and str(crates / "target") not in own_target.values())
         expect("a toolchain that states no commit adds no virtual root",
                not any(p.startswith("/rustc/") for _, p in ship_prefixes(metadata, {"CARGO_HOME": "/c"},
                                                                         None, None)))
@@ -1178,6 +1197,15 @@ def selftest() -> int:
                                           ("cargo-home", str(top / "home" / ".cargo"))])
         names = ShipNames(shipped, gate)
         lib_rs = _remapped(str(pathlib.Path("a", "src", "lib.rs")), shipped)
+        case_dir = str(crates / "target" / "case")
+        in_case = ShipNames(ship_mappings(sources, [("workspace", str(crates)), ("target", case_dir)]),
+                            gate, (case_dir, str(crates / "target")))
+        expect("a build made in a directory standing for another reads as made in the other, as "
+               "relocated_env writes it",
+               in_case.source("_target/release/build/x/out/g.rs")
+               == _remapped(case_dir + "/release/build/x/out/g.rs",
+                            relocated_mappings(case_dir, str(crates / "target"), gate))
+               == f"{WORKSPACE_TO}/crates/target/release/build/x/out/g.rs")
         expect("a file's name reads back as the file under the gate's rule",
                names.source(lib_rs) == f"{WORKSPACE_TO}/crates/a/src/lib.rs"
                and names.source(_remapped(str(registry / "src" / "lib.rs"), shipped))

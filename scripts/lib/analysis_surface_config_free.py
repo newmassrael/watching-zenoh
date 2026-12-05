@@ -123,6 +123,7 @@ import sys
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import analysis_surface_parity as parity  # noqa: E402
+import config_reader_source  # noqa: E402  (the one path of the configuration reader)
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
@@ -560,7 +561,7 @@ def fail(message: str) -> int:
 def selftest() -> int:
     cases: list[tuple[str, list[str]]] = []
 
-    ssot = "crates/wz-runtime-tokio/src/zenoh_config.rs"
+    ssot = config_reader_source.ZENOH_CONFIG_RS
     keys = ["mode", "connect/endpoints", "scouting/multicast/enabled"]
 
     cases.append(("binding, entry gone", arm_binding({1: "something else"}, ssot)[0]))

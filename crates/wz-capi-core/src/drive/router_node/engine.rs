@@ -285,12 +285,17 @@ impl EngineState {
         true
     }
 
-    /// Take the matching listener `listener` off the record of the filter it is on, if any.
-    fn listener_retracted(&self, listener: MatchId) {
+    /// Take the matching listener `listener` off the record of the filter it is on, if any:
+    /// whether one held it.
+    fn listener_retracted(&self, listener: MatchId) -> bool {
         let mut filters = self.filters.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = false;
         for record in filters.values_mut() {
+            let before = record.listeners.len();
             record.listeners.retain(|&on| on != listener);
+            held |= record.listeners.len() != before;
         }
+        held
     }
 
     /// Filter `id` undeclared: its record goes, the key with it, and is answered with the
@@ -656,6 +661,12 @@ impl SessionEngine for RouterState {
     // thread delivers for the node now (`SinkRelease::wait`). An entity no map holds is one a
     // close let go of, on a closed node.
     fn undeclare_entity(&self, row: EntityRow) -> wz_capi_port::Retraction {
+        // A listener on a filter is named as an entity is, and retracted off its filter's record.
+        if let Some(listener) = row.as_matching() {
+            let held = self.engine.listener_retracted(listener);
+            self.end_matching_watch(listener);
+            return wz_capi_port::Retraction::found(held, || RouterState::is_closed(self));
+        }
         let retracted = self.retract_entity(row);
         let held = retracted.is_some();
         if let Some(Some((release, key))) = retracted {
@@ -672,6 +683,11 @@ impl SessionEngine for RouterState {
     // Returns at once: the callback goes with the last call in flight that holds it, and the key
     // the program was lent with the retraction, which ends what the port lent it for.
     fn undeclare_entity_detached(&self, row: EntityRow) {
+        if let Some(listener) = row.as_matching() {
+            self.engine.listener_retracted(listener);
+            self.unwatch_matching_then(listener, false);
+            return;
+        }
         let _retracted = self.retract_entity(row);
         #[cfg(feature = "advanced")]
         crate::column::detach(core::ptr::from_ref(self).cast(), row);
@@ -749,7 +765,7 @@ impl SessionEngine for RouterState {
         &self,
         filter: FilterId,
         sink: MatchingSink,
-    ) -> Result<MatchId, Refusal> {
+    ) -> Result<EntityRow, Refusal> {
         // What the filter's record counts, on its key, as a listener of the key would; the record
         // then holds it, and retires it with the filter, as zenoh-pico's filter takes its
         // callbacks with it.
@@ -760,7 +776,7 @@ impl SessionEngine for RouterState {
             self.end_matching_watch(id);
             return Err(Refusal::Closed);
         }
-        Ok(id)
+        Ok(EntityRow::of_matching(id))
     }
 
     fn undeclare_matching_listener(&self, id: MatchId) {
@@ -984,7 +1000,7 @@ impl SessionEngine for RouterState {
     }
 
     // The fans the owner's gets were given ([`crate::fan_undo::owned_get`]), cancelled.
-    fn cancel_gets_of(&self, owner: *const core::ffi::c_void, wait: bool) {
+    fn cancel_gets_of(&self, owner: wz_capi_port::GetsOwner, wait: bool) {
         crate::fan_undo::cancel_owned(owner, wait, self);
     }
 

@@ -102,9 +102,10 @@ import test_sources  # noqa: E402
 # if that script is reshaped, which is the acceptable direction.
 import deepenable_audit  # noqa: E402
 import feature_closure  # noqa: E402  -- the one reader of run-ci.sh's builds
+import config_reader_source  # noqa: E402  (the one path of the configuration reader)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-KEY_SOURCE = REPO_ROOT / "crates" / "wz-runtime-tokio" / "src" / "zenoh_config.rs"
+KEY_SOURCE = REPO_ROOT / config_reader_source.ZENOH_CONFIG_RS
 # The fixture test, wherever its crate keeps its test files (`tests/<name>.rs` or, once merged, a
 # module of `tests/<target>/files/`): `scripts/lib/test_sources.py`. A file that is in neither
 # place keeps the plain path, which the reads below report as missing.

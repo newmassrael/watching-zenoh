@@ -32,7 +32,7 @@ const SECTION_HEADING: &str = "## External references";
 
 /// The Rust constants that state the pin as data a door hands out: (file, name).
 const RUST_PINS: &[(&str, &str)] = &[(
-    "crates/wz-runtime-tokio/src/zenoh_config.rs",
+    crate::pylib::config_reader_source::ZENOH_CONFIG_RS,
     "ZENOH_LAYOUT_VERSION",
 )];
 
@@ -624,7 +624,7 @@ mod tests {
                 (CENSUS, "UPSTREAM_VERSION: str = \"1.10.2\"\n".to_string()),
                 ("CLAUDE.md", claude.to_string()),
                 (
-                    "crates/wz-runtime-tokio/src/zenoh_config.rs",
+                    crate::pylib::config_reader_source::ZENOH_CONFIG_RS,
                     rust.to_string(),
                 ),
             ])

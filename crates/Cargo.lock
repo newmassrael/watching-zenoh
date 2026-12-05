@@ -3964,6 +3964,7 @@ dependencies = [
  "wz-session-core",
  "wz-session-mcu",
  "wz-tls-mbedtls",
+ "wz-tls-rustls",
 ]
 
 [[package]]
@@ -3978,6 +3979,7 @@ dependencies = [
  "wz-auth",
  "wz-capi-port",
  "wz-codecs",
+ "wz-open-plan",
  "wz-platform",
  "wz-routing-graph",
  "wz-runtime-core",
@@ -4407,6 +4409,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-open-plan"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+ "wz-access-control",
+ "wz-codecs",
+ "wz-node-time",
+ "wz-routing-graph",
+ "wz-session-core",
+]
+
+[[package]]
 name = "wz-packet-fixtures"
 version = "0.1.0"
 
@@ -4582,6 +4596,7 @@ dependencies = [
  "wz-host-net",
  "wz-link-cause",
  "wz-node-time",
+ "wz-open-plan",
  "wz-packet-socket",
  "wz-plugin-abi",
  "wz-router-core",
@@ -4798,6 +4813,18 @@ dependencies = [
  "rustls",
  "wz-capture",
  "wz-packet-fixtures",
+]
+
+[[package]]
+name = "wz-tls-rustls"
+version = "0.1.0"
+dependencies = [
+ "rcgen",
+ "rustls",
+ "webpki-roots",
+ "wz-host-sync",
+ "wz-runtime-coop",
+ "wz-session-core",
 ]
 
 [[package]]

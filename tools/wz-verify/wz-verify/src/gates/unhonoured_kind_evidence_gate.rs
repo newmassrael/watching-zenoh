@@ -36,7 +36,7 @@ use wz_corpus::{py, strip, Literals};
 use crate::gate::{prog, Context, Gate, Report};
 use crate::text::{py_str, py_str_list};
 
-const SOURCE: &str = "crates/wz-runtime-tokio/src/zenoh_config.rs";
+const SOURCE: &str = crate::pylib::config_reader_source::ZENOH_CONFIG_RS;
 const WHOLE: &str = "UNHONOURED_UPSTREAM_CONFIG_KEYS";
 const BEYOND: &str = "UNHONOURED_BEYOND_WZ";
 const READER_GAP: &str = "UNHONOURED_READER_GAP";

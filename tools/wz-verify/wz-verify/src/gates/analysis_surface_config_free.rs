@@ -572,7 +572,7 @@ fn set(items: &[&str]) -> BTreeSet<String> {
 pub fn selftest() -> Report {
     let report = Report::default();
     let mut cases: Vec<(&str, Vec<String>)> = Vec::new();
-    let ssot = "crates/wz-runtime-tokio/src/zenoh_config.rs";
+    let ssot = crate::pylib::config_reader_source::ZENOH_CONFIG_RS;
     let keys = strings(&["mode", "connect/endpoints", "scouting/multicast/enabled"]);
 
     cases.push((
