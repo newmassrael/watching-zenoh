@@ -2796,6 +2796,259 @@ mod tests {
         }
     }
 
+    /// A publisher and a querier that send to their own session alone are matched by what that
+    /// session declares, as zenoh's status of one reads that session's subscribers and queryables
+    /// (`zenoh/src/api/session.rs` @ `fn matching_status_local(`): false while only the client's
+    /// subscriber (queryable) stands, though a publisher (querier) to the peers on the same key
+    /// matches it, the CONTROL that the client's declaration arrived; true, by the status and the
+    /// listener, once the session declares its own; false again once that one goes. Turned red by
+    /// an engine that answers no matching asked by key, or one whose answer for the session alone
+    /// counts a peer's declaration.
+    #[cfg(feature = "local-subscriber")]
+    #[test]
+    fn an_entity_to_its_own_session_alone_is_matched_by_that_sessions_own_declarations() {
+        use crate::abi::{
+            z_moved_publisher_t, z_moved_session_t, z_moved_subscriber_t, z_owned_publisher_t,
+            z_view_keyexpr_t,
+        };
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use crate::matching::{
+            z_closure_matching_status, z_matching_status_t, z_moved_closure_matching_status_t,
+            z_moved_matching_listener_t, z_owned_closure_matching_status_t,
+            z_owned_matching_listener_t, z_publisher_declare_matching_listener,
+            z_publisher_get_matching_status, z_undeclare_matching_listener,
+        };
+        use crate::publisher::{
+            z_publisher_loan, z_publisher_options_default, z_publisher_options_t, zc_locality_t,
+            ZC_LOCALITY_REMOTE, ZC_LOCALITY_SESSION_LOCAL,
+        };
+        use std::sync::atomic::Ordering::SeqCst;
+
+        /// A publisher of `ke` on `session` that sends to `destination`.
+        unsafe fn publisher_to(
+            session: &z_owned_session_t,
+            ke: *const crate::abi::z_loaned_keyexpr_t,
+            destination: zc_locality_t,
+        ) -> z_owned_publisher_t {
+            // SAFETY: the options and the publisher are locals handed on.
+            unsafe {
+                let mut options: z_publisher_options_t = std::mem::zeroed();
+                z_publisher_options_default(&mut options);
+                options.allowed_destination = destination;
+                let mut publisher: z_owned_publisher_t = std::mem::zeroed();
+                assert_eq!(
+                    crate::publisher::z_declare_publisher(
+                        z_session_loan(session),
+                        &mut publisher,
+                        ke,
+                        &mut options
+                    ),
+                    Z_OK
+                );
+                publisher
+            }
+        }
+
+        /// Whether `publisher` matches now.
+        unsafe fn publisher_matches(publisher: &z_owned_publisher_t) -> bool {
+            let mut status = z_matching_status_t { matching: false };
+            // SAFETY: the publisher is the test's, loaned for the call.
+            unsafe {
+                assert_eq!(
+                    z_publisher_get_matching_status(z_publisher_loan(publisher), &mut status),
+                    Z_OK
+                );
+            }
+            status.matching
+        }
+
+        let endpoint = format!(
+            "[\"tcp/127.0.0.1:{}\"]",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        let heard: &'static Heard = Box::leak(Box::default());
+        let own_heard: &'static Heard = Box::leak(Box::default());
+        let matched: &'static Heard = Box::leak(Box::default());
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint.clone()),
+            ]);
+            assert_eq!(code, Z_OK, "the peer listens");
+            let (code, mut client) = open_stating(&[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint),
+            ]);
+            assert_eq!(code, Z_OK, "the client reaches the peer");
+            let key = CString::new("wz/coop/own-matching").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let ke = z_view_keyexpr_loan(&view);
+
+            let mut own = publisher_to(&peer, ke, ZC_LOCALITY_SESSION_LOCAL);
+            let mut remote = publisher_to(&peer, ke, ZC_LOCALITY_REMOTE);
+            let mut on_match: z_owned_closure_matching_status_t = std::mem::zeroed();
+            z_closure_matching_status(
+                &mut on_match,
+                Some(count_matched),
+                None,
+                (matched as *const Heard).cast_mut().cast(),
+            );
+            let mut listener: z_owned_matching_listener_t = std::mem::zeroed();
+            assert_eq!(
+                z_publisher_declare_matching_listener(
+                    z_publisher_loan(&own),
+                    &mut listener,
+                    (&mut on_match as *mut z_owned_closure_matching_status_t)
+                        .cast::<z_moved_closure_matching_status_t>(),
+                ),
+                Z_OK,
+                "the session alone takes a listener on the key"
+            );
+            assert!(!publisher_matches(&own));
+
+            let mut theirs = subscribe(&client, ke, heard);
+            assert!(
+                settle_until(|| publisher_matches(&remote)),
+                "control: the client's subscriber reached the peer"
+            );
+            assert!(
+                !publisher_matches(&own),
+                "a peer's subscriber does not match a publisher to its own session alone"
+            );
+            assert_eq!(matched.samples.load(SeqCst), 0);
+
+            let mut ours = subscribe(&peer, ke, own_heard);
+            assert!(
+                settle_until(|| publisher_matches(&own)),
+                "the session's own subscriber matches it"
+            );
+            assert!(
+                settle_until(|| matched.samples.load(SeqCst) > 0),
+                "the listener is told it matches"
+            );
+            for subscriber in [&mut ours, &mut theirs] {
+                assert_eq!(
+                    crate::sub::z_undeclare_subscriber(
+                        (subscriber as *mut crate::abi::z_owned_subscriber_t)
+                            .cast::<z_moved_subscriber_t>()
+                    ),
+                    Z_OK
+                );
+            }
+            assert!(
+                settle_until(|| !publisher_matches(&own)),
+                "it matches nothing once the session's own subscriber goes"
+            );
+            assert_eq!(
+                z_undeclare_matching_listener(
+                    (&mut listener as *mut z_owned_matching_listener_t)
+                        .cast::<z_moved_matching_listener_t>()
+                ),
+                Z_OK
+            );
+            for publisher in [&mut own, &mut remote] {
+                assert_eq!(
+                    crate::publisher::z_undeclare_publisher(
+                        (publisher as *mut z_owned_publisher_t).cast::<z_moved_publisher_t>()
+                    ),
+                    Z_OK
+                );
+            }
+
+            #[cfg(all(feature = "query", feature = "queryable", feature = "local-queryable"))]
+            {
+                use crate::abi::{z_moved_querier_t, z_moved_queryable_t, z_owned_querier_t};
+                use crate::querier::{
+                    z_querier_loan, z_querier_options_default, z_querier_options_t,
+                };
+
+                /// A querier of `ke` on `session` that asks `destination`.
+                unsafe fn querier_to(
+                    session: &z_owned_session_t,
+                    ke: *const crate::abi::z_loaned_keyexpr_t,
+                    destination: zc_locality_t,
+                ) -> z_owned_querier_t {
+                    // SAFETY: the options and the querier are locals handed on.
+                    unsafe {
+                        let mut options: z_querier_options_t = std::mem::zeroed();
+                        z_querier_options_default(&mut options);
+                        options.allowed_destination = destination;
+                        let mut querier: z_owned_querier_t = std::mem::zeroed();
+                        assert_eq!(
+                            crate::querier::z_declare_querier(
+                                z_session_loan(session),
+                                &mut querier,
+                                ke,
+                                &mut options
+                            ),
+                            Z_OK
+                        );
+                        querier
+                    }
+                }
+
+                /// Whether `querier` matches now.
+                unsafe fn querier_matches(querier: &z_owned_querier_t) -> bool {
+                    let mut status = z_matching_status_t { matching: false };
+                    // SAFETY: the querier is the test's, loaned for the call.
+                    unsafe {
+                        assert_eq!(
+                            crate::matching::z_querier_get_matching_status(
+                                z_querier_loan(querier),
+                                &mut status
+                            ),
+                            Z_OK
+                        );
+                    }
+                    status.matching
+                }
+
+                static LEN: usize = 3;
+                let mut own = querier_to(&peer, ke, ZC_LOCALITY_SESSION_LOCAL);
+                let mut remote = querier_to(&peer, ke, ZC_LOCALITY_REMOTE);
+                let mut theirs = answer_on(&client, ke, &LEN);
+                assert!(
+                    settle_until(|| querier_matches(&remote)),
+                    "control: the client's queryable reached the peer"
+                );
+                assert!(
+                    !querier_matches(&own),
+                    "a peer's queryable does not match a querier of its own session alone"
+                );
+                let mut ours = answer_on(&peer, ke, &LEN);
+                assert!(
+                    settle_until(|| querier_matches(&own)),
+                    "the session's own queryable matches it"
+                );
+                for queryable in [&mut ours, &mut theirs] {
+                    assert_eq!(
+                        crate::query::z_undeclare_queryable(
+                            (queryable as *mut crate::abi::z_owned_queryable_t)
+                                .cast::<z_moved_queryable_t>()
+                        ),
+                        Z_OK
+                    );
+                }
+                assert!(
+                    settle_until(|| !querier_matches(&own)),
+                    "it matches nothing once the session's own queryable goes"
+                );
+                for querier in [&mut own, &mut remote] {
+                    assert_eq!(
+                        crate::querier::z_undeclare_querier(
+                            (querier as *mut z_owned_querier_t).cast::<z_moved_querier_t>()
+                        ),
+                        Z_OK
+                    );
+                }
+            }
+            z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
     /// The lengths of the payloads an advanced subscriber's closure was handed, in order.
     #[cfg(all(feature = "advanced", not(feature = "zenoh-c-no-unstable-api")))]
     #[derive(Default)]

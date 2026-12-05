@@ -17893,6 +17893,60 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    // An entity that sends or asks the peers alone is told what they declare, and one that sends
+    // to both what either does, by the listener on a key. One that sends to its own session alone
+    // is told what that session declares, as zenoh's status of it reads that session's
+    // subscribers and queryables (`zenoh/src/api/session.rs` @
+    // `Locality::SessionLocal => Ok(self.matching_status_local(key_expr, matching_type)),`): a
+    // filter of its own that asks the peers nothing, counting what the session delivers to
+    // itself (`counts_own`), so nothing where its policy delivers nothing locally.
+    #[cfg(feature = "key-matching-listener")]
+    fn declare_matching_listener_in(
+        &self,
+        plane: FilterPlane,
+        keyexpr: &str,
+        sink: Abi::Matching,
+        locality: Locality,
+    ) -> Result<MatchId, Declined> {
+        if locality.allows_remote() {
+            return self.declare_matching_listener(plane, keyexpr, sink, locality.allows_local());
+        }
+        if !counts(plane) {
+            return Err(Declined::NotBuilt);
+        }
+        self.matching_declared(|core| {
+            tables_mut(&mut core.session.app).declare_local_matching_listener_on(
+                plane_of(plane),
+                keyexpr,
+                counts_own(plane, true, &core.engine.policy),
+                MatchingCall { sink: Some(sink) },
+            )
+        })
+    }
+
+    // Read as its listener reads it (`Self::declare_matching_listener_in`): the session's own
+    // entities where `locality` admits them and the session delivers to itself, and what the
+    // peers declared to it where `locality` admits them. zenoh's reads its own first and the
+    // peers' only where its own match nothing (`zenoh/src/api/session.rs` @
+    // `let local_match = self.matching_status_local(key_expr, matching_type);`).
+    #[cfg(feature = "key-matching-listener")]
+    fn matching_status(
+        &self,
+        plane: FilterPlane,
+        keyexpr: &str,
+        locality: Locality,
+    ) -> Option<bool> {
+        use wz_session_core::session_tables::PeerDeclarations;
+        if !counts(plane) {
+            return None;
+        }
+        let guard = self.live()?;
+        let core = &guard.0;
+        let own = counts_own(plane, locality.allows_local(), &core.engine.policy)
+            && tables(&core.session.app).local_declares(plane_of(plane), keyexpr);
+        Some(own || (locality.allows_remote() && core.peers().declares(plane_of(plane), keyexpr)))
+    }
+
     #[inline(never)]
     fn declare_filter_matching_listener(
         &self,

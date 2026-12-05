@@ -6799,6 +6799,71 @@ fn a_key_listeners_filter_is_held_to_the_key_listeners_rows() {
     );
 }
 
+/// A matching listener declared on a key for the session's own entities alone asks the peers
+/// nothing and counts none of their declarations: with `count_local` it matches the session's own
+/// subscriber while it stands, and without it nothing. It is held to the key listeners' rows, as
+/// one that counts the peers is. Turned red by a local listener's filter that reads the peers,
+/// holds an Interest, counts its own without `count_local`, or is bound apart from the others.
+#[cfg(feature = "key-matching-listener")]
+#[test]
+fn a_local_key_listener_counts_the_sessions_own_entities_alone() {
+    let mut tables = Tables::new();
+    let peers = Peers::default();
+    peers.declares.set(true);
+    let local = tables
+        .declare_local_matching_listener_on(Plane::Subscribers, "k", true, 1)
+        .unwrap();
+    let blind = tables
+        .declare_local_matching_listener_on(Plane::Subscribers, "k", false, 2)
+        .unwrap();
+    assert!(local.interest.is_none() && blind.interest.is_none());
+    assert_eq!(held_interests(&tables), 0, "neither asks the peers");
+    let filter_of =
+        |tables: &Tables, handle| tables.matching_listeners().get(handle).unwrap().filter();
+    let (local_filter, blind_filter) = (
+        filter_of(&tables, local.handle),
+        filter_of(&tables, blind.handle),
+    );
+    let mut cursor = 0;
+    assert_eq!(
+        tables.next_matching_change(&mut cursor, &peers),
+        None,
+        "a peer's declaration counts for neither"
+    );
+    assert_eq!(peers.asked.get(), 0, "neither reads the peers");
+    let sub = subscribe(&mut tables, "k", Locality::Any, 1);
+    let mut cursor = 0;
+    assert_eq!(
+        tables.next_matching_change(&mut cursor, &peers),
+        Some((local_filter, true))
+    );
+    assert_eq!(tables.next_matching_change(&mut cursor, &peers), None);
+    assert!(!tables.write_filters().get(blind_filter).unwrap().matching());
+    let _ = tables.undeclare_subscriber(sub.handle);
+    let mut cursor = 0;
+    assert_eq!(
+        tables.next_matching_change(&mut cursor, &peers),
+        Some((local_filter, false))
+    );
+
+    let mut bound = Tables::new();
+    bound.limit_to(&TableRows {
+        key_listeners: 1,
+        ..rows()
+    });
+    assert!(bound
+        .declare_local_matching_listener_on(Plane::Subscribers, "m", true, 3)
+        .is_ok());
+    assert_eq!(
+        bound
+            .declare_matching_listener_on(Plane::Subscribers, "n", true, 4)
+            .unwrap_err()
+            .why,
+        RegisterError::TableFull,
+        "a local listener's filter is held to the key listeners' rows"
+    );
+}
+
 /// An Interest keeps the rest of the key it names as a range of its own key: the tail where the
 /// rest ends the key, the place inside the key where it lies elsewhere, and the key whole by no
 /// declaration where it lies nowhere in the key, which names the same key. Turned red by a rest
@@ -7495,7 +7560,7 @@ fn plane_bounds_of_zero_bind_nothing_and_bounds_of_rows_bind_each_plane() {
     );
     #[cfg(feature = "key-matching-listener")]
     assert_eq!(
-        unbound.of_filter(Plane::Subscribers, FilterOwner::KeyListener),
+        unbound.of_filter(Plane::Subscribers, FilterOwner::KeyListener { peers: true }),
         usize::MAX
     );
     let rows = TableRows {
@@ -7517,7 +7582,7 @@ fn plane_bounds_of_zero_bind_nothing_and_bounds_of_rows_bind_each_plane() {
     );
     #[cfg(feature = "key-matching-listener")]
     assert_eq!(
-        bound.of_filter(Plane::Subscribers, FilterOwner::KeyListener),
+        bound.of_filter(Plane::Subscribers, FilterOwner::KeyListener { peers: true }),
         1
     );
 }
