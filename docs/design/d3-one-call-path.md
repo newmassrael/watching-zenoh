@@ -1039,7 +1039,7 @@ What section 6 lists for D3-5, against the lane's tree after D3-3b:
 
 ### 11.10 D3-6 read on this tree
 
-What section 6 lists for D3-6, against the lane's tree after D3-6c:
+What section 6 lists for D3-6, against the lane's tree after D3-6d:
 
 | store | state | where |
 |---|---|---|
@@ -1048,7 +1048,10 @@ What section 6 lists for D3-6, against the lane's tree after D3-6c:
 | `face_record` | stays: the record of an engine that tells snapshots, which only the tokio engine is; it goes with D3-9 | none |
 | `ext_listeners` | the rows, their callback and their walk are L3's (`wz_session_core::ext_listeners`, features `ext-listeners` and `ext-listeners-reentrant`), laid out as before (the table's own `PlacedRows` in the engine's place, the growing blocks a heap engine's); the port's feature answers the core's table (`SessionEngine::ext_listeners`), and whether a thread delivers for an engine (`EngineDeliveries`) is the core's question, which the port re-exports | D3-6c |
 | `listeners` | the set of a C program's listeners on one entity is L3's (`wz_session_core::listener_set`, feature `listener-sets`), which only the zenoh-c ABI's engine names and re-exports where it was | D3-6c |
-| `observation`, `held_tick`, `held_key`, `held_slab` | not moved | open |
+| `observation` | went to the node's time layer, not to L3: the four instruments are the node's and not a session's, and the clock registry and the event log they act on are `wz-node-time`'s, which stands on the session core, so L3 cannot hold them without turning the layers round; the doors of both C ABIs name `wz_node_time::observation`, and the port has no observation feature left | D3-6d |
+| `held_key` | the key an object outside the session's lock keeps and its one door are L3's (`wz_session_core::held_key`, beside the key arena), which the port re-exports under the names its engines use | D3-6d |
+| `held_slab` | the queries kept on the heap are L3's (`wz_session_core::held_slab`, feature `held-slab`), which only the tokio engine names; the bit of a callback's row lies beside `QueryRow` (`query_sink::CALL_ROWS`), and a full slab is `SlabFull`, which that engine turns into its refusal | D3-6d |
+| `held_tick` | a periodic job's holder is L3's (`wz_session_core::held_tick`, feature `held-tick`), generic over the core's `PeriodicJob`, which the port's `Tick` is; only the tokio engine names it | D3-6d |
 
 `wz_capi_port::face_rows::` is not in `REMOVED`: a row there names the case whose reading of the
 body the step counted, and this lane holds no reading of a case that linked one (the pico library
