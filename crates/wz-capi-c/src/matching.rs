@@ -805,13 +805,11 @@ pub unsafe extern "C" fn z_querier_get_matching_status(
             return Z_ENULL;
         };
         let matching = match held {
+            // Counted where the querier asks, as zenoh's querier asks its session
+            // (`zenoh/src/api/querier.rs` @ `fn matching_status`).
             crate::querier::QuerierHandle::Registry(state) => state
                 .engine
-                .matching_status(
-                    state.plane(),
-                    state.keyexpr.literal(),
-                    wz_session_core::locality::Locality::Any,
-                )
+                .matching_status(state.plane(), state.keyexpr.literal(), state.destination())
                 .unwrap_or(false),
             #[cfg(feature = "router-node")]
             crate::querier::QuerierHandle::Node(node) => node.node().matching_status(

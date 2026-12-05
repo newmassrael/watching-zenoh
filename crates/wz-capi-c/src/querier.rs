@@ -248,6 +248,11 @@ fn matching_plane(base: &QueryOptions) -> wz_capi_port::FilterPlane {
 }
 
 impl QuerierState {
+    /// Where the querier's gets go: its peers, its own session, or both.
+    pub(crate) fn destination(&self) -> wz_session_core::locality::Locality {
+        self.base.allowed_destination
+    }
+
     /// What the querier's matching counts: the queryables, only the complete ones when its
     /// target is `ALL_COMPLETE`.
     pub(crate) fn plane(&self) -> wz_capi_port::FilterPlane {
@@ -1234,6 +1239,57 @@ mod engine_tests {
                 );
                 close(session);
             }
+        }
+    }
+
+    /// A querier's matching status counts the queryables where it asks: a queryable of its own
+    /// session matches a querier that asks both or the session alone, and not one that asks the
+    /// peers alone.
+    #[test]
+    fn a_querier_is_matched_only_where_it_asks() {
+        use crate::matching::{z_matching_status_t, z_querier_get_matching_status};
+        use wz_capi_port::{EntityOrder, QueryableSink, WireKey};
+        use wz_session_core::link_restriction::LinkRestriction;
+        use wz_session_core::locality::Locality;
+
+        // SAFETY: a session, a queryable and queriers this test declares, loaned for each call.
+        unsafe {
+            let session = open();
+            let engine = session_handle(z_session_loan(&session))
+                .expect("an open session")
+                .engine();
+            let row = engine
+                .declare_entity_on_link_set(
+                    KEY,
+                    WireKey::literal(),
+                    LinkRestriction::Any,
+                    None,
+                    EntityOrder::Queryable {
+                        complete: true,
+                        history: false,
+                        allowed_origin: Locality::Any,
+                        sink: QueryableSink::shared(|_, _| {}),
+                    },
+                )
+                .expect("an open session with ids left declares")
+                .id;
+            for (destination, matched) in [
+                (crate::publisher::ZC_LOCALITY_ANY, true),
+                (crate::publisher::ZC_LOCALITY_SESSION_LOCAL, true),
+                (crate::publisher::ZC_LOCALITY_REMOTE, false),
+            ] {
+                let mut querier: z_owned_querier_t = std::mem::zeroed();
+                assert_eq!(declare(&session, &mut querier, destination), Z_OK);
+                let mut status = z_matching_status_t { matching: !matched };
+                assert_eq!(
+                    z_querier_get_matching_status(z_querier_loan(&querier), &mut status),
+                    Z_OK
+                );
+                assert_eq!(status.matching, matched, "destination {destination}");
+                undeclare(&mut querier);
+            }
+            engine.undeclare_entity(row);
+            close(session);
         }
     }
 }
