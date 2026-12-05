@@ -284,8 +284,6 @@ pub enum ArenaPart {
     LinkCells,
     SessionHandleFlag,
     SessionHandle,
-    QuerierPlaceFlags,
-    QuerierPlaces,
     TransportEventsListenerPlaceFlags,
     TransportEventsListenerPlaces,
     AdvancedPublisherPlaceFlags,
@@ -353,8 +351,6 @@ impl ArenaPart {
             Self::LinkCells => ("link cells", LINK_BASIS),
             Self::SessionHandleFlag => ("session handle flag", ""),
             Self::SessionHandle => ("session handle", ""),
-            Self::QuerierPlaceFlags => ("querier place flags", "MAX_QUERIERS"),
-            Self::QuerierPlaces => ("querier places", "MAX_QUERIERS"),
             Self::TransportEventsListenerPlaceFlags => (
                 "transport events listener place flags",
                 "MAX_TRANSPORT_EVENTS_LISTENERS",
@@ -581,9 +577,9 @@ const fn place_parts(kind: EntityKind) -> Option<[ArenaPart; 2]> {
         | EntityKind::LivelinessSubscriber
         | EntityKind::PendingGet
         | EntityKind::PendingLivelinessGet
+        | EntityKind::Querier
         | EntityKind::MatchingListener
         | EntityKind::DeclWatch => return None,
-        EntityKind::Querier => [ArenaPart::QuerierPlaceFlags, ArenaPart::QuerierPlaces],
         EntityKind::TransportEventsListener => [
             ArenaPart::TransportEventsListenerPlaceFlags,
             ArenaPart::TransportEventsListenerPlaces,
@@ -4558,9 +4554,10 @@ mod tests {
         assert!(
             !EntityKind::Publisher.keeps_place()
                 && !EntityKind::Querier.keeps_place()
-                && EntityKind::PendingGet.keeps_place(),
-            "CONTROL: a publisher's and a querier's handles are their filter's row, a pending get \
-             keeps a place"
+                && !EntityKind::PendingGet.keeps_place()
+                && EntityKind::AdvancedPublisher.keeps_place(),
+            "CONTROL: a publisher's and a querier's handles are their filter's row, a pending get's \
+             is its row, an advanced publisher keeps a place"
         );
         assert_eq!(LAST.entities[ENTITY_KINDS - 1], Some(PLACE));
         assert_eq!(LAST.entities[..ENTITY_KINDS - 1], [None; ENTITY_KINDS - 1]);
@@ -4581,7 +4578,7 @@ mod tests {
             None,
             None,
             None,
-            Some("querier places"),
+            None,
             None,
             None,
             None,
@@ -4626,8 +4623,7 @@ mod tests {
     #[cfg(not(wz_on_use))]
     #[test]
     fn the_places_of_each_kind_named_are_laid_out_and_lent_past_the_kinds_with_none() {
-        const NAMED: [EntityKind; 3] = [
-            EntityKind::Querier,
+        const NAMED: [EntityKind; 2] = [
             EntityKind::AdvancedPublisher,
             EntityKind::LinkEventsListener,
         ];
@@ -4642,8 +4638,6 @@ mod tests {
         plan.holding(&held).expect("the places fit");
         let parts: alloc::vec::Vec<_> = plan.rows().map(ArenaRow::part).collect();
         let named = [
-            "querier place flags",
-            "querier places",
             "advanced publisher place flags",
             "advanced publisher places",
             "link events listener place flags",
@@ -4661,9 +4655,9 @@ mod tests {
 
         let wide = Layout::from_size_align(ARENA_ALIGN * 2, ARENA_ALIGN * 2).expect("a layout");
         let mut plan = empty_plan();
-        plan.session.entities.kinds[EntityKind::PendingGet as usize] = 1;
+        plan.session.entities.kinds[EntityKind::AdvancedPublisher as usize] = 1;
         let held = HeldPlaces::NONE
-            .with_entity(EntityKind::PendingGet, place)
+            .with_entity(EntityKind::AdvancedPublisher, place)
             .with_entity(EntityKind::AdvancedSubscriber, wide);
         assert_eq!(plan.holding(&held), Err(ArenaRefused::TooLarge));
     }
@@ -4775,15 +4769,15 @@ mod tests {
             assert!(zeroed.claim(kind).is_none(), "{kind:?} names no place");
         }
         let mut rows = EntityRows::NONE;
-        rows.kinds[EntityKind::PendingGet as usize] = 1;
+        rows.kinds[EntityKind::AdvancedPublisher as usize] = 1;
         let lowered = naming_each(EntityPlaces::counted(&PlaceRows::default(), rows));
-        assert_eq!(lowered.counts(EntityKind::PendingGet), (0, 1));
+        assert_eq!(lowered.counts(EntityKind::AdvancedPublisher), (0, 1));
         // SAFETY: as above.
         let mut in_place: EntityPlaces = unsafe { core::mem::zeroed() };
         in_place.count_to(&PlaceRows::default(), rows);
         let in_place = naming_each(in_place);
         assert_eq!(
-            in_place.counts(EntityKind::PendingGet),
+            in_place.counts(EntityKind::AdvancedPublisher),
             (0, 1),
             "a zeroed table counted where it lies"
         );
@@ -4805,40 +4799,47 @@ mod tests {
     #[test]
     fn an_on_use_plan_holds_the_abis_places_and_lends_each_of_its_own() {
         let mut plan = empty_plan();
-        plan.session.entities.kinds[EntityKind::PendingGet as usize] = 2;
+        plan.session.entities.kinds[EntityKind::AdvancedPublisher as usize] = 2;
         let place = Layout::new::<[u64; 3]>();
         let held = HeldPlaces::handle(place)
-            .with_entity(EntityKind::PendingGet, place)
+            .with_entity(EntityKind::AdvancedPublisher, place)
             .with_entity(EntityKind::Token, place);
         plan.holding(&held).expect("the places fit");
         assert_eq!(plan.rows().count(), 0, "no row is laid out for them");
         assert_eq!(plan.handle_bytes(), place.size());
-        assert_eq!(plan.entity_bytes(EntityKind::PendingGet), place.size());
+        assert_eq!(
+            plan.entity_bytes(EntityKind::AdvancedPublisher),
+            place.size()
+        );
 
         let places = EntityPlaces::counted(plan.places(), plan.entities());
-        assert_eq!(places.counts(EntityKind::PendingGet), (0, 2));
+        assert_eq!(places.counts(EntityKind::AdvancedPublisher), (0, 2));
         assert_eq!(places.counts(EntityKind::Token), (0, 0), "a kind of no row");
         assert!(places.claim(EntityKind::Token).is_none());
-        let first = places.claim(EntityKind::PendingGet).expect("a place");
-        let second = places.claim(EntityKind::PendingGet).expect("another place");
+        let first = places
+            .claim(EntityKind::AdvancedPublisher)
+            .expect("a place");
+        let second = places
+            .claim(EntityKind::AdvancedPublisher)
+            .expect("another place");
         assert!(
-            places.claim(EntityKind::PendingGet).is_none(),
+            places.claim(EntityKind::AdvancedPublisher).is_none(),
             "none past the rows"
         );
         assert_eq!(first.as_ptr().as_ptr() as usize % ARENA_ALIGN, 0);
-        assert_eq!(places.counts(EntityKind::PendingGet), (2, 2));
+        assert_eq!(places.counts(EntityKind::AdvancedPublisher), (2, 2));
         let other = EntityPlaces::counted(plan.places(), plan.entities());
         let first = other
             .give_back(first)
             .expect_err("a table takes back no place another lent");
         assert_eq!(places.give_back(first), Ok(()));
-        assert_eq!(places.counts(EntityKind::PendingGet), (1, 2));
+        assert_eq!(places.counts(EntityKind::AdvancedPublisher), (1, 2));
         let again = places
-            .claim(EntityKind::PendingGet)
+            .claim(EntityKind::AdvancedPublisher)
             .expect("a place given back is lent again");
         assert_eq!(places.give_back(again), Ok(()));
         assert_eq!(places.give_back(second), Ok(()));
-        assert_eq!(places.counts(EntityKind::PendingGet), (0, 2));
+        assert_eq!(places.counts(EntityKind::AdvancedPublisher), (0, 2));
 
         let handle = OwnHandle::taken(plan.handle_bytes())
             .expect("the allocator answers")

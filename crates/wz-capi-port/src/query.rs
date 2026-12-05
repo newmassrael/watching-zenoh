@@ -617,7 +617,13 @@ impl wz_session_core::callbacks::GetCallback for ReplyCallback {
 pub trait PortReply: wz_session_core::callbacks::GetCallback {
     /// The owner the get was asked for, which [`crate::SessionEngine::cancel_gets_of`] finds it
     /// by; `None` for a get of no owner.
-    fn owner(&self) -> Option<*const core::ffi::c_void> {
+    fn owner(&self) -> Option<GetsOwner> {
+        None
+    }
+
+    /// The context an owner's get ([`MadeReply::of_owner`]) calls its functions with, which an
+    /// engine keeps standing while the get does; `None` for any other form.
+    fn owned_context(&self) -> Option<*const core::ffi::c_void> {
         None
     }
 
@@ -634,8 +640,12 @@ pub trait PortReply: wz_session_core::callbacks::GetCallback {
 }
 
 impl PortReply for ReplyCallback {
-    fn owner(&self) -> Option<*const core::ffi::c_void> {
+    fn owner(&self) -> Option<GetsOwner> {
         ReplyCallback::owner(self)
+    }
+
+    fn owned_context(&self) -> Option<*const core::ffi::c_void> {
+        ReplyCallback::owned_context(self)
     }
 
     fn accept(&self) {
@@ -658,27 +668,30 @@ impl PortReply for core::convert::Infallible {}
 /// of an owner the engine finds its gets by. What the advanced subscriber's host asks of its
 /// engine's set, as [`crate::MadeSample`].
 pub trait MadeReply: PortReply + Sized {
-    /// A get of `owner`, as [`ReplyCallback::of_owner`] makes it.
+    /// A get of `owner` whose functions are called with `context`, as
+    /// [`ReplyCallback::of_owner`] makes it.
     ///
     /// # Safety
     /// [`ReplyCallback::of_owner`]'s.
     unsafe fn of_owner(
-        call: unsafe fn(owner: *mut core::ffi::c_void, reply: &ReplyRef<'_>),
-        owner: *mut core::ffi::c_void,
+        call: unsafe fn(context: *mut core::ffi::c_void, reply: &ReplyRef<'_>),
+        context: *mut core::ffi::c_void,
+        owner: GetsOwner,
         tag: u64,
-        end: unsafe fn(owner: *mut core::ffi::c_void, tag: u64),
+        end: unsafe fn(context: *mut core::ffi::c_void, tag: u64),
     ) -> Self;
 }
 
 impl MadeReply for ReplyCallback {
     unsafe fn of_owner(
-        call: unsafe fn(owner: *mut core::ffi::c_void, reply: &ReplyRef<'_>),
-        owner: *mut core::ffi::c_void,
+        call: unsafe fn(context: *mut core::ffi::c_void, reply: &ReplyRef<'_>),
+        context: *mut core::ffi::c_void,
+        owner: GetsOwner,
         tag: u64,
-        end: unsafe fn(owner: *mut core::ffi::c_void, tag: u64),
+        end: unsafe fn(context: *mut core::ffi::c_void, tag: u64),
     ) -> Self {
         // SAFETY: the caller's, which is this constructor's.
-        unsafe { ReplyCallback::of_owner(call, owner, tag, end) }
+        unsafe { ReplyCallback::of_owner(call, context, owner, tag, end) }
     }
 }
 

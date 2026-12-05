@@ -1527,8 +1527,15 @@ fn issue_get<E: SubscriberHost>(
     // SAFETY: the context is the part, which the engine holds for the get, its column owning it,
     // until the get's end has run; a call reads the part through a shared borrow, which it admits
     // from any thread, and takes no lock the engine holds as it calls.
-    let callback =
-        unsafe { ReplyOf::<E>::of_owner(on_reply::<E>, owner, finish.tag(), end_get::<E>) };
+    let callback = unsafe {
+        ReplyOf::<E>::of_owner(
+            on_reply::<E>,
+            part,
+            wz_capi_port::GetsOwner::of_place(part),
+            finish.tag(),
+            end_get::<E>,
+        )
+    };
     let _ = engine.get(
         wz_capi_port::GetAsk {
             keyexpr,

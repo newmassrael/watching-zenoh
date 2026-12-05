@@ -595,20 +595,22 @@ pub(crate) enum PicoReply {
     Owned(OwnedReply),
 }
 
-/// A C program's reply closure and whom the get was asked for, null for none.
+/// A C program's reply closure and whom the get was asked for, if anyone.
 #[cfg(feature = "query")]
 pub(crate) struct CReply {
     parts: CParts,
-    owner: *const c_void,
+    owner: Option<wz_capi_port::GetsOwner>,
 }
 
-/// A get of an owner the engine finds its gets by, with the tag its end hands back.
+/// A get of an owner the engine finds its gets by: its functions, the context they are called
+/// with, the owner and the tag its end hands back.
 #[cfg(feature = "advanced")]
 pub(crate) struct OwnedReply {
-    call: unsafe fn(owner: *mut c_void, reply: &ReplyRef<'_>),
-    owner: *mut c_void,
+    call: unsafe fn(context: *mut c_void, reply: &ReplyRef<'_>),
+    context: *mut c_void,
+    owner: wz_capi_port::GetsOwner,
     tag: u64,
-    end: unsafe fn(owner: *mut c_void, tag: u64),
+    end: unsafe fn(context: *mut c_void, tag: u64),
 }
 
 #[cfg(any(feature = "query", feature = "advanced"))]
@@ -636,7 +638,7 @@ impl PicoReply {
                 drop,
                 then,
             },
-            owner: core::ptr::null(),
+            owner: None,
         })
     }
 
@@ -669,11 +671,11 @@ impl PicoReply {
     /// as `wz_capi_port::ReplyCallback::asked_for` asks one. An owner's get names its owner
     /// already, and is handed back as it is.
     #[cfg(feature = "query")]
-    pub(crate) fn asked_for(mut self, owner: *const c_void) -> Self {
+    pub(crate) fn asked_for(mut self, owner: wz_capi_port::GetsOwner) -> Self {
         match &mut self {
-            Self::C(c) => c.owner = owner,
+            Self::C(c) => c.owner = Some(owner),
             #[cfg(feature = "get-options")]
-            Self::Told { reply, .. } => reply.owner = owner,
+            Self::Told { reply, .. } => reply.owner = Some(owner),
             #[cfg(feature = "advanced")]
             Self::Owned(_) => {}
         }
@@ -719,21 +721,33 @@ impl wz_session_core::callbacks::GetCallback for PicoReply {
             }
             // SAFETY: `MadeReply::of_owner`'s contract: the call may be made from here, now.
             #[cfg(feature = "advanced")]
-            Self::Owned(owned) => unsafe { (owned.call)(owned.owner, reply) },
+            Self::Owned(owned) => unsafe { (owned.call)(owned.context, reply) },
         }
     }
 }
 
 #[cfg(any(feature = "query", feature = "advanced"))]
 impl wz_capi_port::PortReply for PicoReply {
-    fn owner(&self) -> Option<*const c_void> {
+    fn owner(&self) -> Option<wz_capi_port::GetsOwner> {
         match self {
             #[cfg(feature = "query")]
-            Self::C(c) => (!c.owner.is_null()).then_some(c.owner),
+            Self::C(c) => c.owner,
             #[cfg(all(feature = "query", feature = "get-options"))]
-            Self::Told { reply, .. } => (!reply.owner.is_null()).then_some(reply.owner),
+            Self::Told { reply, .. } => reply.owner,
             #[cfg(feature = "advanced")]
-            Self::Owned(owned) => Some(owned.owner.cast_const()),
+            Self::Owned(owned) => Some(owned.owner),
+        }
+    }
+
+    // Only an owner's get calls its functions with a place the engine keeps standing.
+    #[cfg(feature = "advanced")]
+    fn owned_context(&self) -> Option<*const c_void> {
+        match self {
+            Self::Owned(owned) => Some(owned.context.cast_const()),
+            #[cfg(feature = "query")]
+            Self::C(_) => None,
+            #[cfg(all(feature = "query", feature = "get-options"))]
+            Self::Told { .. } => None,
         }
     }
 
@@ -759,13 +773,15 @@ impl wz_capi_port::PortReply for PicoReply {
 #[cfg(feature = "advanced")]
 impl wz_capi_port::MadeReply for PicoReply {
     unsafe fn of_owner(
-        call: unsafe fn(owner: *mut c_void, reply: &ReplyRef<'_>),
-        owner: *mut c_void,
+        call: unsafe fn(context: *mut c_void, reply: &ReplyRef<'_>),
+        context: *mut c_void,
+        owner: wz_capi_port::GetsOwner,
         tag: u64,
-        end: unsafe fn(owner: *mut c_void, tag: u64),
+        end: unsafe fn(context: *mut c_void, tag: u64),
     ) -> Self {
         Self::Owned(OwnedReply {
             call,
+            context,
             owner,
             tag,
             end,
@@ -794,7 +810,7 @@ impl Drop for PicoReply {
 impl Drop for OwnedReply {
     fn drop(&mut self) {
         // SAFETY: `MadeReply::of_owner`'s contract: this is its one end, with the tag it kept.
-        unsafe { (self.end)(self.owner, self.tag) };
+        unsafe { (self.end)(self.context, self.tag) };
     }
 }
 

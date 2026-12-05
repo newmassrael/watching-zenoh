@@ -1597,7 +1597,7 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: E
     ))]
     let decl_watches = {
         let limits = resolve_limits(config);
-        let rows = DeclWatches::rows(limits).map_err(ArenaRefused::Lend)?;
+        let rows = DeclWatches::<Abi::DeclWatch>::rows(limits).map_err(ArenaRefused::Lend)?;
         // SAFETY: as above, for the watches' field: the watches are held by their owner in the
         // session's state, and reached by the engine and the observers by handles they read only
         // while that state stands (`DeclWatches`).
@@ -2112,7 +2112,7 @@ pub struct CoopEngine<
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
     ))]
-    decl_watches: DeclWatches<Abi::DeclWatch>,
+    decl_watches: PlacedRef<DeclWatches<Abi::DeclWatch>>,
     zid: SessionZid,
     /// The session's node clock, built by the open from [`CoopConfig::node_clock`], a disabled one
     /// for a session that asked for none: in the engine's place, so the session's block counts it,
@@ -5402,13 +5402,13 @@ impl<Rec: 'static, Abi: EngineCallbacks> SessionParts for CoopSession<Rec, Abi> 
     type Watchers = Placed<FacePlane>;
     #[cfg(not(feature = "connectivity"))]
     type Watchers = ();
-    /// The program's watches of what the peers declare: their handle where the build has them,
-    /// nothing where it has not.
+    /// The program's watches of what the peers declare: the owner of the watches placed in the
+    /// session's state where the build has them, nothing where it has not.
     #[cfg(any(
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
     ))]
-    type DeclWatches = DeclWatches<Abi::DeclWatch>;
+    type DeclWatches = Placed<DeclWatches<Abi::DeclWatch>>;
     #[cfg(not(any(
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
@@ -10886,7 +10886,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 feature = "remote-declaration-watch",
                 feature = "declarations-synced-event"
             ))]
-            core::ptr::from_ref::<DeclWatches>(&self.decl_watches).cast::<u8>(),
+            core::ptr::from_ref::<DeclWatches<Abi::DeclWatch>>(&self.decl_watches).cast::<u8>(),
         ]
         .to_vec()
     }
@@ -15968,7 +15968,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn matching_declared(
         &self,
         declare: impl FnOnce(&mut Core<L, C, Abi>) -> MatchingDeclared<Abi::Matching>,
-    ) -> Result<MatchingListenerHandle, Declined> {
+    ) -> Result<MatchId, Declined> {
         // The listener's callback the tables refuse, let go of once neither is held: the
         // declaration answers only why, so its answer carries no callback.
         let mut refused_call = None;

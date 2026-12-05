@@ -2306,11 +2306,16 @@ pub(super) mod test_faces {
     ))]
     fn watches_beside(
         _: &RoundDelivery<wz_capi_port::PortCallbacks>,
-    ) -> crate::engine::decl_watch::DeclWatches<wz_capi_port::DeclWatchSink> {
-        crate::engine::decl_watch::DeclWatches::under(
-            &wz_session_core::limits::SessionLimits::defaults(),
-        )
-        .expect("the defaults admit the build's watches")
+    ) -> wz_session_core::placed::Placed<
+        crate::engine::decl_watch::DeclWatches<wz_capi_port::DeclWatchSink>,
+    > {
+        type Watches = crate::engine::decl_watch::DeclWatches<wz_capi_port::DeclWatchSink>;
+        let limits = wz_session_core::limits::SessionLimits::defaults();
+        let rows = Watches::rows(&limits).expect("the defaults admit the build's watches");
+        let at = core::ptr::NonNull::from(Watches::leaked(rows, limits.max_keyexpr_bytes()));
+        // SAFETY: the watches were made whole in a block that is never given back, and this owner
+        // is the one that drops them.
+        unsafe { wz_session_core::placed::Placed::written_at(at, |_| {}) }
     }
 
     /// No declaration watch: the build watches none.

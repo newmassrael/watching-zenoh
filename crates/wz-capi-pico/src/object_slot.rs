@@ -127,7 +127,7 @@ impl<T> Slot<T> {
     /// The lender is written in the place as it is lent, so the slot is the place alone and its
     /// fill writes the object only.
     #[cfg(not(feature = "engine-tokio"))]
-    #[cfg(any(feature = "query", feature = "connectivity", feature = "advanced"))]
+    #[cfg(any(feature = "connectivity", feature = "advanced", test))]
     pub(crate) fn take_entity(engine: &crate::session::EngineHold, kind: Kind) -> Option<Self> {
         let place = Lender::lend_into(
             engine,
@@ -227,7 +227,7 @@ impl Lender {
     /// and the lender's offset are values, and no declare carries a copy of the take or moves the
     /// lender to its object's fill.
     #[inline(never)]
-    #[cfg(any(feature = "query", feature = "connectivity", feature = "advanced"))]
+    #[cfg(any(feature = "connectivity", feature = "advanced", test))]
     fn lend_into(
         engine: &crate::session::EngineHold,
         kind: Kind,
@@ -288,13 +288,7 @@ struct InSession<T> {
 #[cfg(not(feature = "engine-tokio"))]
 impl<T> InSession<T> {
     /// The layout a place of the session's arena is laid out by for a `T`.
-    #[cfg(any(
-        feature = "query",
-        feature = "liveliness-get",
-        feature = "connectivity",
-        feature = "advanced",
-        test
-    ))]
+    #[cfg(any(feature = "connectivity", feature = "advanced", test))]
     const LAYOUT: core::alloc::Layout = core::alloc::Layout::new::<Self>();
     /// How many bytes past the start of the place its lender lies.
     const LENDER_AT: usize = core::mem::offset_of!(InSession<T>, lender);
@@ -397,14 +391,9 @@ pub(crate) unsafe fn entity_engine<'a, T: SessionEntity + 'a>(
 /// ([`Slot::take_entity`]) read. `None` for a kind that is no entity.
 #[cfg(not(feature = "engine-tokio"))]
 const fn entity_place(kind: Kind) -> Option<(wz_capi_port::EntityKind, core::alloc::Layout)> {
-    #[cfg(any(feature = "query", feature = "connectivity", feature = "advanced"))]
+    #[cfg(any(feature = "connectivity", feature = "advanced"))]
     use wz_capi_port::EntityKind;
     match kind {
-        #[cfg(feature = "query")]
-        Kind::Querier => Some((
-            EntityKind::Querier,
-            InSession::<Answering<crate::querier::QuerierState>>::LAYOUT,
-        )),
         #[cfg(feature = "connectivity")]
         Kind::TransportEventsListener => Some((
             EntityKind::TransportEventsListener,
@@ -429,10 +418,6 @@ const fn entity_place(kind: Kind) -> Option<(wz_capi_port::EntityKind, core::all
     }
 }
 
-#[cfg(all(not(feature = "engine-tokio"), feature = "query"))]
-const QUERIER: Option<Kind> = Some(Kind::Querier);
-#[cfg(all(not(feature = "engine-tokio"), not(feature = "query")))]
-const QUERIER: Option<Kind> = None;
 #[cfg(all(not(feature = "engine-tokio"), feature = "connectivity"))]
 const CONNECTIVITY: [Option<Kind>; 2] = [
     Some(Kind::TransportEventsListener),
@@ -464,7 +449,7 @@ const BUILT_KINDS: [Option<Kind>; wz_capi_port::ENTITY_KINDS] = {
         None,
         None,
         None,
-        QUERIER,
+        None,
         None,
         None,
         None,
@@ -975,7 +960,7 @@ unsafe fn release_laid(object: *mut u8, drop_value: DropObject, layout: core::al
     test,
     not(feature = "engine-tokio"),
     feature = "peer",
-    feature = "query"
+    feature = "connectivity"
 ))]
 pub(crate) unsafe fn release_entity<T>(object: *mut T) {
     // SAFETY: the caller's: a live `T` in an `InSession<T>` whose lender lies `LENDER_AT` in.
@@ -992,7 +977,7 @@ pub(crate) unsafe fn release_entity<T>(object: *mut T) {
     test,
     not(feature = "engine-tokio"),
     feature = "peer",
-    feature = "query"
+    feature = "connectivity"
 ))]
 #[inline(never)]
 unsafe fn release_lent(object: *mut u8, drop_value: DropObject, lender_at: usize) {
@@ -1211,7 +1196,11 @@ mod tests {
     /// An object that does not fit the place its kind is laid out with, by size or by alignment, is
     /// lent none. The CONTROL is a word, which fits. Turned red by a take that hands out a place
     /// for whatever object asks.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer", feature = "query"))]
+    #[cfg(all(
+        not(feature = "engine-tokio"),
+        feature = "peer",
+        feature = "connectivity"
+    ))]
     #[test]
     fn an_object_larger_or_stricter_than_its_kinds_place_is_lent_none() {
         use crate::session::{
@@ -1219,7 +1208,7 @@ mod tests {
             z_session_move,
         };
 
-        const PAST_THE_PLACE: usize = match entity_place(Kind::Get) {
+        const PAST_THE_PLACE: usize = match entity_place(Kind::TransportEventsListener) {
             Some((_, laid)) => laid.size() + 1,
             None => 1,
         };
@@ -1231,16 +1220,17 @@ mod tests {
         let handle = unsafe { session_handle(z_session_loan(&session)) };
         let engine = engine_held(handle.expect("an open session has its handle")).clone();
         assert!(
-            Slot::<[u8; PAST_THE_PLACE]>::take_entity(&engine, Kind::Get).is_none(),
+            Slot::<[u8; PAST_THE_PLACE]>::take_entity(&engine, Kind::TransportEventsListener)
+                .is_none(),
             "larger than the place"
         );
         assert!(
-            Slot::take_entity(&engine, Kind::Get)
+            Slot::take_entity(&engine, Kind::TransportEventsListener)
                 .map(|slot| slot.fill(Strict))
                 .is_none(),
             "aligned past the place"
         );
-        let word = Slot::<u64>::take_entity(&engine, Kind::Get);
+        let word = Slot::<u64>::take_entity(&engine, Kind::TransportEventsListener);
         assert!(word.is_some(), "CONTROL: a word fits");
         drop((word, engine));
         // SAFETY: the session is live and owned here, and given up by this call.
@@ -1252,7 +1242,11 @@ mod tests {
     /// untouched by it, a released object's place and an unfilled slot's go back to the session
     /// that lent them, and a kind that is no entity is lent none. Turned red by entities placed in
     /// a pool the sessions share, which a session at its limit spends for the other.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer", feature = "query"))]
+    #[cfg(all(
+        not(feature = "engine-tokio"),
+        feature = "peer",
+        feature = "connectivity"
+    ))]
     #[test]
     fn a_session_lends_its_entities_places_and_spends_none_of_anothers() {
         use crate::session::{
@@ -1260,10 +1254,13 @@ mod tests {
             z_session_move,
         };
 
-        // How many pending get places `engine` has free: each claimed, then all given back.
+        // How many transport events listener places `engine` has free: each claimed, then all
+        // given back.
         let free = |engine: &crate::session::EngineHold| {
-            let claimed: Vec<Slot<u64>> =
-                core::iter::from_fn(|| Slot::<u64>::take_entity(engine, Kind::Get)).collect();
+            let claimed: Vec<Slot<u64>> = core::iter::from_fn(|| {
+                Slot::<u64>::take_entity(engine, Kind::TransportEventsListener)
+            })
+            .collect();
             claimed.len()
         };
         let open = || {
@@ -1276,7 +1273,10 @@ mod tests {
         let (mut one, one_engine) = open();
         let (mut other, other_engine) = open();
         let places = free(&one_engine);
-        assert!(places > 0, "the session's limit admits gets");
+        assert!(
+            places > 0,
+            "the session's limit admits transport events listeners"
+        );
         assert_eq!(
             free(&one_engine),
             places,
@@ -1286,16 +1286,16 @@ mod tests {
         let drops = core::cell::Cell::new(0);
         let held: Vec<*mut Counted<'_>> = (0..places)
             .map(|_| {
-                Slot::take_entity(&one_engine, Kind::Get)
+                Slot::take_entity(&one_engine, Kind::TransportEventsListener)
                     .expect("a place for each the limit admits")
                     .fill(Counted(&drops))
             })
             .collect();
         assert!(
-            Slot::<Counted<'_>>::take_entity(&one_engine, Kind::Get).is_none(),
+            Slot::<Counted<'_>>::take_entity(&one_engine, Kind::TransportEventsListener).is_none(),
             "none past the session's limit"
         );
-        let theirs = Slot::take_entity(&other_engine, Kind::Get)
+        let theirs = Slot::take_entity(&other_engine, Kind::TransportEventsListener)
             .expect("another session's places are its own")
             .fill(Counted(&drops));
         assert_eq!(
@@ -1313,8 +1313,8 @@ mod tests {
         assert_eq!(free(&one_engine), places);
         assert_eq!(free(&other_engine), places);
 
-        let unfilled =
-            Slot::<u64>::take_entity(&one_engine, Kind::Get).expect("a place given back");
+        let unfilled = Slot::<u64>::take_entity(&one_engine, Kind::TransportEventsListener)
+            .expect("a place given back");
         assert_eq!(free(&one_engine), places - 1);
         drop(unfilled);
         assert_eq!(free(&one_engine), places);
@@ -1610,14 +1610,9 @@ mod tests {
         #[cfg(feature = "connectivity")]
         let walked = crate::session_ext::held_hub(walked);
         assert_eq!(HELD, walked);
-        // A publisher's and a subscriber's handles are their rows: a build of pub/sub alone holds
-        // no entity place, and one with a kind that keeps a place holds it.
-        let keeps_a_place = cfg!(any(
-            feature = "query",
-            feature = "liveliness-get",
-            feature = "connectivity",
-            feature = "advanced"
-        ));
+        // A publisher's, a subscriber's, a querier's and a get's handles are their rows: a build of
+        // those alone holds no entity place, and one with a kind that keeps a place holds it.
+        let keeps_a_place = cfg!(any(feature = "connectivity", feature = "advanced"));
         assert_eq!(
             HELD != HeldPlaces::handle(HANDLE),
             keeps_a_place,
@@ -1629,8 +1624,8 @@ mod tests {
     /// and a declaration watch keep no place of the session's arena: their handles are their
     /// engine and their row ([`crate::entity_handle::EntityHandle`]), so the open lays none out
     /// for them and no kind of the build names their entity kinds; nor do a publisher and a
-    /// querier, whose handles name their filter's row. The CONTROL is a pending get, which keeps
-    /// one. Turned red by a place laid out for any of the eight.
+    /// querier, whose handles name their filter's row. The CONTROL is a transport events
+    /// listener, which keeps one. Turned red by a place laid out for any of the eight.
     #[cfg(not(feature = "engine-tokio"))]
     #[test]
     fn a_kind_whose_handle_is_its_row_keeps_no_place() {
@@ -1640,10 +1635,10 @@ mod tests {
             .flatten()
             .filter_map(|kind| Some(entity_place(kind)?.0))
             .collect();
-        #[cfg(feature = "query")]
+        #[cfg(feature = "connectivity")]
         assert!(
-            placed.contains(&EntityKind::PendingGet),
-            "CONTROL: a pending get keeps a place"
+            placed.contains(&EntityKind::TransportEventsListener),
+            "CONTROL: a transport events listener keeps a place"
         );
         for kind in [
             EntityKind::Publisher,
@@ -1723,10 +1718,12 @@ mod tests {
             .flatten()
             .filter_map(|kind| Some((kind, entity_place(kind)?.0)))
             .collect();
-        #[cfg(feature = "query")]
+        #[cfg(feature = "connectivity")]
         assert!(
-            built.iter().any(|(kind, _)| *kind == Kind::Get),
-            "CONTROL: a build with gets has their places"
+            built
+                .iter()
+                .any(|(kind, _)| *kind == Kind::TransportEventsListener),
+            "CONTROL: a build with transport events listeners has their places"
         );
         for (kind, entity) in &built {
             assert!(
@@ -1778,7 +1775,11 @@ mod tests {
     /// where the take wrote it, and a filled one goes back at its release: the path a declaration
     /// the engine refuses takes. Turned red by an unfilled lent slot given back as a pool's place,
     /// or by a fill or a release that does not find the lender the take wrote.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer", feature = "query"))]
+    #[cfg(all(
+        not(feature = "engine-tokio"),
+        feature = "peer",
+        feature = "connectivity"
+    ))]
     #[test]
     fn a_refused_fill_gives_the_lent_place_back_to_its_session() {
         use crate::session::{
@@ -1786,10 +1787,13 @@ mod tests {
             z_session_move,
         };
 
-        // How many pending get places `engine` has free: each claimed, then all given back.
+        // How many transport events listener places `engine` has free: each claimed, then all
+        // given back.
         let free = |engine: &crate::session::EngineHold| {
-            let claimed: Vec<Slot<u64>> =
-                core::iter::from_fn(|| Slot::<u64>::take_entity(engine, Kind::Get)).collect();
+            let claimed: Vec<Slot<u64>> = core::iter::from_fn(|| {
+                Slot::<u64>::take_entity(engine, Kind::TransportEventsListener)
+            })
+            .collect();
             claimed.len()
         };
         let mut session = listening_on_loopback();
@@ -1797,9 +1801,13 @@ mod tests {
         let handle = unsafe { session_handle(z_session_loan(&session)) };
         let engine = engine_held(handle.expect("an open session has its handle")).clone();
         let places = free(&engine);
-        assert!(places > 0, "the session's limit admits gets");
+        assert!(
+            places > 0,
+            "the session's limit admits transport events listeners"
+        );
 
-        let slot = Slot::<u64>::take_entity(&engine, Kind::Get).expect("a place");
+        let slot =
+            Slot::<u64>::take_entity(&engine, Kind::TransportEventsListener).expect("a place");
         assert_eq!(free(&engine), places - 1, "the slot holds its place");
         // SAFETY: the refused write writes nothing.
         let refused = unsafe { slot.try_fill_in_place(|_| Err::<(), i32>(7)) };
@@ -1807,7 +1815,7 @@ mod tests {
         assert_eq!(free(&engine), places, "a refused fill gives the place back");
 
         let drops = core::cell::Cell::new(0);
-        let object = Slot::take_entity(&engine, Kind::Get)
+        let object = Slot::take_entity(&engine, Kind::TransportEventsListener)
             .expect("a place")
             .fill(Counted(&drops));
         assert_eq!(free(&engine), places - 1, "a filled place stays lent");

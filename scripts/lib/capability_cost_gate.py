@@ -4329,6 +4329,7 @@ def cmd_selftest() -> int:
         (REASSEMBLY_ROUTER, "<wz_session_core::reassembly_slot::Slot>::end"),
         (REASSEMBLY_ROUTER, "<wz_session_core::unicast_rx::RouterLend<R, P>>::lend_alone_for"),
         (REASSEMBLY_ROUTER, "wz_session_core::driver_loop::rejoin_fragment"),
+        (PORT_SINKS, "<wz_capi_port::query::ReplyCallback as core::ops::drop::Drop>::drop"),
     )
     # Red if an example is not v0-shaped (a legacy `<impl ..>` segment or hash), a pattern misses
     # its own example, or a pattern a case, a removal or a pending control names has no example.
@@ -4361,24 +4362,23 @@ def cmd_selftest() -> int:
            not re.search(TRANSFER, "wz_capi_coop::engine::replay::transfer_rows"))
     expect("the one reader's read and the session's wait are not the reads that lead others",
            not any(re.search(CONCURRENT_READS, s) for s in (
-               "wz_capi_coop::engine::direct::<impl wz_capi_coop::engine::CoopEngine<L,C>>::"
-               "read_direct",
-               "wz_capi_coop::engine::CoreGuard<L,C>::wait",
-               "wz_capi_coop::engine::HandBack::wait")))
+               "<wz_capi_coop::engine::CoopEngine<L, C>>::read_direct",
+               "<wz_capi_coop::engine::CoreGuard<L, C>>::wait",
+               "<wz_capi_coop::engine::HandBack>::wait")))
     expect("each of the port's sinks and the plain callback they share is the port's",
            all(re.search(PORT_SINKS, s) for s in (
-               "core::ptr::drop_in_place<wz_capi_port::SubscriberSink>",
+               "core::ptr::drop_in_place::<wz_capi_port::SubscriberSink>",
                "<wz_capi_port::LivelinessSink as wz_capi_port::PortLiveliness>::column_route",
                "<wz_capi_port::MatchingSink as core::ops::drop::Drop>::drop",
-               "wz_capi_port::query::QueryableSink::call",
+               "<wz_capi_port::query::QueryableSink>::call",
                "<wz_capi_port::query::ReplyCallback as core::ops::drop::Drop>::drop",
                "<wz_capi_port::PlainCallback<M> as core::ops::drop::Drop>::drop")))
     expect("the session core's namesakes and this ABI's own callbacks are not the port's sinks",
            not any(re.search(PORT_SINKS, s) for s in (
-               "wz_session_core::declare::matching::MatchingSink::matching_status",
-               "wz_capi_core::pending_gets::ReplyCallbacks::take",
+               "<wz_session_core::declare::matching::MatchingSink>::matching_status",
+               "<wz_capi_core::pending_gets::ReplyCallbacks>::take",
                "<wz_capi_pico::callbacks::PicoReply as wz_capi_port::query::PortReply>::owner",
-               "wz_capi_port::query::ToldState::told")))
+               "<wz_capi_port::query::ToldState>::told")))
     expect("a link's and a group member's own buffers are not the reassembly Router",
            not any(re.search(REASSEMBLY_ROUTER, s) for s in (
                "<wz_session_core::face_rejoin::RejoinPair<C>>::fragment",

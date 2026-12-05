@@ -38,7 +38,7 @@ pub(crate) struct GetShown {
     /// it is made, with no lock held.
     cancelled: AtomicBool,
     /// The engine's hold of the place of the column that owns the get
-    /// ([`PortReply::owner`]), let go of with the row, after the callback, whose drop is the
+    /// ([`PortReply::owned_context`]), let go of with the row, after the callback, whose drop is the
     /// get's end.
     #[cfg(feature = "advanced")]
     _hold: Option<wz_capi_port::column::ColumnHold>,

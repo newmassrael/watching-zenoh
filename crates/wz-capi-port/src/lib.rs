@@ -129,16 +129,16 @@ pub use peers::{
     each_group_member, each_known_node, each_peer, KnownNode, PeerIdentity, PeerLists,
 };
 pub use query::{
-    CQueryCallback, CQueryMarshal, CReplyCallback, CReplyMarshal, GetOutcome, MadeReply, PortReply,
-    QblId, QueryRow, QueryableSink, RawQueryCallback, RawQueryFn, ReplyCallback, SessionWord,
-    SharedQueryFn, ToldState, CALL_ROWS,
+    CQueryCallback, CQueryMarshal, CReplyCallback, CReplyMarshal, GetOutcome, GetsOwner, MadeReply,
+    PortReply, QblId, QueryRow, QueryableSink, RawQueryCallback, RawQueryFn, ReplyCallback,
+    SessionWord, SharedQueryFn, ToldState, CALL_ROWS,
 };
 pub use refusal::Refusal;
-pub use wz_session_core::held_key::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};
+pub use scout_ask::ScoutAsk;
 // Whether a thread delivers for an engine is the session core's question; the port's engines and
 // its doors name it here as they did before it moved.
-pub use scout_ask::ScoutAsk;
 pub use wz_session_core::callbacks::EngineDeliveries;
+pub use wz_session_core::held_key::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};
 
 /// The entity id a subscription is declared under on the wire, of upstream's width (`EntityId`,
 /// `u32`): an engine that has handed out every one refuses the declaration
