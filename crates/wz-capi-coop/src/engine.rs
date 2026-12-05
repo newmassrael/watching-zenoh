@@ -8260,6 +8260,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Give back one hold of the declaration `row` names, the last retracting it: its place read
     /// while it stands, then its row let go of, then the links told. The one body of a key's
     /// release, for a holder the program keeps and for a write filter's row alike.
+    // Out of line: a key's release, a filter's unwatch and a refused declaration's give-back each
+    // let go of a hold through this one body.
+    #[inline(never)]
     fn let_go_of_keyexpr(&mut self, row: KeyexprHandle, legs: &mut Legs<'_, C, L, Abi>) {
         let place = self.prefix_retraction(Some(row));
         let retracted = tables_mut(&mut self.session.app).undeclare_keyexpr(row);
