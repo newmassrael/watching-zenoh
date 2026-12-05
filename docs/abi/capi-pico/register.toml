@@ -304,6 +304,18 @@ have no effect, as `matching_listeners` is. A program that names either pool kin
 compiles, so it is rebuilt; no library of major 1 has been released, so the major stays.
 '''
 
+[[revision]]
+revision = 23
+major = 1
+records = ["panic-report-formatted"]
+summary = '''
+The capability `panic-report-formatted` is numbered: a build that names it reports a panic of the
+host's C library with its message formatted from its arguments, for a debug build, and one that
+does not reports the place the panic was raised and its message where that is a literal, a marker
+where it is formatted, with no formatting linked for it. No door, type or value changed; a program
+asks whether the library was built with it by its id, as it asks of every other capability.
+'''
+
 [[capability]]
 id = 1
 name = "link-udp"
@@ -747,3 +759,8 @@ since = 17
 id = 109
 name = "reassembly-router"
 since = 19
+
+[[capability]]
+id = 110
+name = "panic-report-formatted"
+since = 23

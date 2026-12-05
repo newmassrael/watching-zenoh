@@ -351,6 +351,11 @@ pub struct TransportState<T: TransportFaces> {
         feature = "transport-compression"
     ))]
     pub offer: SessionOffer,
+    /// The user-password authentication every link the session dials presents and every link it
+    /// takes asks of its peer, `None` for none, a fresh dispatch on each link's actions before it
+    /// sends or reads anything (`auth-usrpwd`).
+    #[cfg(feature = "auth-usrpwd")]
+    pub usrpwd: Option<crate::auth::UsrPwdAuth>,
     /// The one reassembly Router of the session, which its links share: its chains are keyed by
     /// their peers where its links are several peers' (`TransportFaces::Peers`), and staged in
     /// the session's buffers for them, each claimed by a chain while it is open, lent from the
@@ -1068,6 +1073,12 @@ impl<T: TransportFaces> TransportState<T> {
                 staged.is_ok(),
                 "the open admits only an offer its build carries: {staged:?}"
             );
+        }
+        // The authentication of the link's side, its own dispatch so no two handshakes share a
+        // challenge, installed before its InitSyn is sent or read.
+        #[cfg(feature = "auth-usrpwd")]
+        if let Some(dispatch) = self.usrpwd.as_ref().and_then(|auth| auth.dispatch(role)) {
+            actions.install_auth_dispatch(dispatch);
         }
         // One reference on the link, which its gates hold (`SharedPump::share`), read as the type
         // the stack's links are.

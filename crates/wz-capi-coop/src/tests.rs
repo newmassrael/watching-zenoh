@@ -1527,6 +1527,7 @@ fn client_config() -> CoopConfig {
         gossip: None,
         transport_mode: None,
         compression: None,
+        usrpwd: None,
     }
 }
 
@@ -5477,6 +5478,10 @@ mod transport_mode;
 // The compression a session's links offer, and the build that refuses it.
 #[cfg(feature = "transport-compression")]
 mod compression;
+// The user-password authentication a session's links run, and the peers it refuses. Not
+// `usrpwd`: a store reason cites `wz-auth`'s method by that file name alone.
+#[cfg(feature = "auth-usrpwd")]
+mod user_password;
 // Two ends over a stream of the simulated world, each handed to it.
 #[cfg(all(feature = "link-facts", feature = "listen"))]
 mod link_facts;

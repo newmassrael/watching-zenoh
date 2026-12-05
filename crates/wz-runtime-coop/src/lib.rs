@@ -158,6 +158,11 @@ pub mod session_runtime;
 #[cfg(feature = "session-unicast")]
 pub mod session_drive;
 
+// The user-password authentication a session's links run in their handshake, built for each link
+// by its side. Documented in its own `//!`.
+#[cfg(feature = "auth-usrpwd")]
+pub mod auth;
+
 // An endpoint's text read into the locator a link opens towards, for every engine over this
 // runtime that dials or listens. Documented in its own `//!`.
 #[cfg(feature = "session-unicast")]
