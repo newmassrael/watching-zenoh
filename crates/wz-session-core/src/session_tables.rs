@@ -1424,16 +1424,6 @@ enum FilterOwner {
 }
 
 impl FilterOwner {
-    /// Whether what the peers declare counts for the filter: for every filter but the one of a
-    /// key listener of the session's own entities alone.
-    fn counts_peers(self) -> bool {
-        match self {
-            Self::Entity => true,
-            #[cfg(feature = "key-matching-listener")]
-            Self::KeyListener { peers } => peers,
-        }
-    }
-
     /// Whether a filter of `self`'s and one of `other`'s are held to the same bound: an entity's
     /// to the entities', every key listener's to the key listeners', whatever it counts.
     fn bound_with(self, other: Self) -> bool {
@@ -5034,8 +5024,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// Declare a matching listener of what `plane` counts on `key` among the session's own
-    /// entities alone, with `count_local`, and of nothing without it: it owns a filter of its own
-    /// that holds no Interest and counts no peer's declaration, as zenoh's status of an entity
+    /// entities alone, whatever their origin ([`Self::local_matches`]), with `count_local`, and of
+    /// nothing without it: it owns a filter of its own that holds no Interest and counts no peer's
+    /// declaration, as zenoh's status of an entity
     /// that sends to its own session alone reads that session's subscribers and queryables
     /// (`zenoh/src/api/session.rs` @ `fn matching_status_local(`). It starts as not matching, as
     /// [`Self::declare_matching_listener_on`]'s does, and is refused as that one is, but for an id,
@@ -5220,6 +5211,27 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
+    /// Whether the session's own entities of `plane` reach `key`, whatever their origin, as
+    /// zenoh's matching status counts its own session's (`zenoh/src/api/session.rs` @
+    /// `fn matching_status_local(`): a subscriber whose key meets `key`, a queryable as
+    /// [`answers`] reads it. [`Self::local_declares`] counts only those that hear what the
+    /// session itself sends, which is what a write reads to know whether it is delivered.
+    #[cfg(feature = "key-matching-listener")]
+    pub fn local_matches(&self, plane: Plane, key: &str) -> bool {
+        match plane {
+            Plane::Subscribers => self.subscribers().iter().any(|(_, row)| {
+                row.callback.samples().is_some() && keyexpr_intersects(text(&row.key.key), key)
+            }),
+            // Tables that keep no queryable walk none.
+            Plane::Queryables { complete_required } => {
+                Self::QUERYABLE_ROWS
+                    && self.queryables().iter().any(|(_, row)| {
+                        answers(text(&row.key.key), row.complete, key, complete_required)
+                    })
+            }
+        }
+    }
+
     /// Whether what `plane` counts on `key` is declared: by a peer, or with `count_local` by
     /// the session itself.
     pub fn matches(
@@ -5275,12 +5287,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// addressed to alone where it is ([`Self::address_write_filter`]).
     fn row_matches(&self, row: &WriteFilterRow<P::Key>, peers: &impl PeerDeclarations) -> bool {
         let key = text(&row.key);
-        match row.node() {
-            Some(node) => peers.declares_at(row.plane, key, node.as_slice()),
-            None if !row.owner.counts_peers() => {
-                row.count_local && self.local_declares(row.plane, key)
+        match (row.node(), row.owner) {
+            (Some(node), _) => peers.declares_at(row.plane, key, node.as_slice()),
+            // A listener on a key reads what zenoh's matching status reads: the session's own
+            // entities whatever their origin, and the peers' where it counts them.
+            #[cfg(feature = "key-matching-listener")]
+            (None, FilterOwner::KeyListener { peers: counted }) => {
+                (row.count_local && self.local_matches(row.plane, key))
+                    || (counted && peers.declares(row.plane, key))
             }
-            None => self.matches(row.plane, key, row.count_local, peers),
+            (None, FilterOwner::Entity) => self.matches(row.plane, key, row.count_local, peers),
         }
     }
 

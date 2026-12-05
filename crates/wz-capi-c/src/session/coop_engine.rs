@@ -2801,9 +2801,10 @@ mod tests {
     /// (`zenoh/src/api/session.rs` @ `fn matching_status_local(`): false while only the client's
     /// subscriber (queryable) stands, though a publisher (querier) to the peers on the same key
     /// matches it, the CONTROL that the client's declaration arrived; true, by the status and the
-    /// listener, once the session declares its own; false again once that one goes. Turned red by
-    /// an engine that answers no matching asked by key, or one whose answer for the session alone
-    /// counts a peer's declaration.
+    /// listener, once the session declares its own, of whatever origin; false again once that one
+    /// goes. Turned red by an engine that answers no matching asked by key, one whose answer for
+    /// the session alone counts a peer's declaration, or one that leaves out a subscriber of its
+    /// own that hears the peers alone.
     #[cfg(feature = "local-subscriber")]
     #[test]
     fn an_entity_to_its_own_session_alone_is_matched_by_that_sessions_own_declarations() {
@@ -2941,6 +2942,43 @@ mod tests {
                 settle_until(|| !publisher_matches(&own)),
                 "it matches nothing once the session's own subscriber goes"
             );
+
+            // A subscriber of the session's own that hears only the peers matches it all the
+            // same, as zenoh's status counts each of its own whatever its origin.
+            let mut sub_options: crate::sub::z_subscriber_options_t = std::mem::zeroed();
+            crate::sub::z_subscriber_options_default(&mut sub_options);
+            sub_options.allowed_origin = ZC_LOCALITY_REMOTE;
+            let mut closure: crate::abi::z_owned_closure_sample_t = std::mem::zeroed();
+            crate::sub::z_closure_sample(
+                &mut closure,
+                Some(hear),
+                None,
+                (own_heard as *const Heard).cast_mut().cast(),
+            );
+            let mut remote_only: crate::abi::z_owned_subscriber_t = std::mem::zeroed();
+            assert_eq!(
+                crate::sub::z_declare_subscriber(
+                    z_session_loan(&peer),
+                    &mut remote_only,
+                    ke,
+                    (&mut closure as *mut crate::abi::z_owned_closure_sample_t)
+                        .cast::<crate::abi::z_moved_closure_sample_t>(),
+                    &mut sub_options,
+                ),
+                Z_OK
+            );
+            assert!(
+                settle_until(|| publisher_matches(&own)),
+                "the session's own subscriber of the peers alone matches it"
+            );
+            assert_eq!(
+                crate::sub::z_undeclare_subscriber(
+                    (&mut remote_only as *mut crate::abi::z_owned_subscriber_t)
+                        .cast::<z_moved_subscriber_t>()
+                ),
+                Z_OK
+            );
+            assert!(settle_until(|| !publisher_matches(&own)));
             assert_eq!(
                 z_undeclare_matching_listener(
                     (&mut listener as *mut z_owned_matching_listener_t)

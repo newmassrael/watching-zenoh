@@ -6801,7 +6801,7 @@ fn a_key_listeners_filter_is_held_to_the_key_listeners_rows() {
 
 /// A matching listener declared on a key for the session's own entities alone asks the peers
 /// nothing and counts none of their declarations: with `count_local` it matches the session's own
-/// subscriber while it stands, and without it nothing. It is held to the key listeners' rows, as
+/// subscriber while it stands, whatever its origin, and without it nothing. It is held to the key listeners' rows, as
 /// one that counts the peers is. Turned red by a local listener's filter that reads the peers,
 /// holds an Interest, counts its own without `count_local`, or is bound apart from the others.
 #[cfg(feature = "key-matching-listener")]
@@ -6845,6 +6845,17 @@ fn a_local_key_listener_counts_the_sessions_own_entities_alone() {
         tables.next_matching_change(&mut cursor, &peers),
         Some((local_filter, false))
     );
+    // A subscriber of the session's own that hears only the peers counts all the same, as
+    // zenoh's status counts each of its own whatever its origin; it hears no put of the session.
+    let remote_only = subscribe(&mut tables, "k", Locality::Remote, 2);
+    assert!(!tables.local_declares(Plane::Subscribers, "k"));
+    assert!(tables.local_matches(Plane::Subscribers, "k"));
+    let mut cursor = 0;
+    assert_eq!(
+        tables.next_matching_change(&mut cursor, &peers),
+        Some((local_filter, true))
+    );
+    let _ = tables.undeclare_subscriber(remote_only.handle);
 
     let mut bound = Tables::new();
     bound.limit_to(&TableRows {

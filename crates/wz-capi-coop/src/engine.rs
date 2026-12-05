@@ -17350,7 +17350,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The session's [`SessionApi::matching_status`].
     // Read as its listener reads it (`Self::declare_matching_listener_in`): the session's own
-    // entities where `locality` admits them and the session delivers to itself, and what the
+    // entities, whatever their origin, where `locality` admits them and the session delivers to
+    // itself, and what the
     // peers declared to it where `locality` admits them. zenoh's reads its own first and the
     // peers' only where its own match nothing (`zenoh/src/api/session.rs` @
     // `let local_match = self.matching_status_local(key_expr, matching_type);`).
@@ -17368,7 +17369,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let guard = self.live()?;
         let core = &guard.0;
         let own = counts_own(plane, locality.allows_local(), &core.engine.policy)
-            && tables(&core.session.app).local_declares(plane_of(plane), keyexpr);
+            && tables(&core.session.app).local_matches(plane_of(plane), keyexpr);
         Some(own || (locality.allows_remote() && core.peers().declares(plane_of(plane), keyexpr)))
     }
 
