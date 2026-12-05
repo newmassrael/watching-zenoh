@@ -1330,6 +1330,13 @@ engine::sending_on_tests::a_droppable_put_is_judged_on_each_group_row_alone"
     # nothing, and a bound the build does not allow opens nothing. One build for the two tests.
     "wz-capi-coop|hook|node-clock|tests::the_open_builds_the_node_clock_its_config_asks_for_over_the_sessions_zid"
     "wz-capi-coop|hook|node-clock|tests::an_open_whose_clock_bound_is_refused_opens_nothing"
+    # A document's `timestamping` made into the config's clock ask by the plan read for this engine
+    # (`timestamping`, which turns on the clock that stamps; `open-plan` reads the document): the
+    # roles it enables and the limits the plan resolved, and zenoh's default map when it states none.
+    "wz-capi-coop|hook|open-plan,timestamping|open_plan::tests::a_documents_timestamping_is_the_clock_ask"
+    # A bare Put the session receives, stamped off its node clock where the clock stamps for the
+    # session's role and handed as it came where it does not (`stamp-received`).
+    "wz-capi-coop|hook|stamp-received|tests::timestamps::a_bare_put_received_is_stamped_where_the_sessions_role_stamps"
     # The advanced publishers' and subscribers' places in the session's arena and the ring their
     # caches keep their samples in (`advanced`, which turns on `advanced-cache`): a plan with every
     # row lays out their places and the ring beside the key arena (`tests::arena::`), and an open
