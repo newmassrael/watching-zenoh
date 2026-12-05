@@ -291,6 +291,8 @@ access-extauth-pubkey = [
     "wz-runtime-tokio/routing-accept",
     "wz-runtime-tokio/access-extauth-pubkey",
     "wz-session-core/session-extauth",
+    "dep:wz-auth",
+    "wz-auth/pubkey",
 ]
 # The zenoh-c switches that are capabilities (`deploy/wz-config.toml`), under zenoh-c's own
 # names, each the link kind or the handshake method above.
@@ -948,8 +950,8 @@ wz-codecs = { path = "../wz-codecs", default-features = false }
 # node keep past their handlers (`faces`, `drive::router_node`); `held-tick` for the periodic jobs
 # its engines run in tasks of their own (`held_job`).
 wz-session-core = { path = "../wz-session-core", default-features = false, features = ["alloc", "south-subregions", "publish-statements", "process-runtime", "listener-sets", "held-slab", "held-tick"] }
-# The usrpwd auth method a node's config asks for (`NodeAuth`). Optional — pulled only by
-# `access-extauth-usrpwd`.
+# The usrpwd and pubkey auth methods a node's config asks for (`NodeAuth`). Optional — pulled by
+# `access-extauth-usrpwd` and `access-extauth-pubkey`.
 wz-auth = { path = "../wz-auth", optional = true }
 # The vocabulary a C ABI and its engine both name (the subscriber and matching factories, the ids,
 # a key's wire form, the write filter's plane and answer), which `faces` re-exports: this crate is
