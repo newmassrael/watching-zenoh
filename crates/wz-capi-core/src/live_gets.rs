@@ -122,7 +122,8 @@ struct Counted {
     _live: Live,
 }
 
-#[cfg(test)]
+// Every test asks a get, which a build without `query` has none of.
+#[cfg(all(test, feature = "query"))]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -131,7 +132,6 @@ mod tests {
     /// A join returns at once with nothing counted, and after the last counted callback was let
     /// go of, its drop over by then; an owner's get is not counted. Turned red by a count let go
     /// of before the callback's drop (`Counted`'s field order), or one that counts an owner's get.
-    #[cfg(feature = "query")]
     #[test]
     fn a_join_returns_after_the_last_counted_callback_was_let_go_of() {
         struct Ends(Arc<AtomicBool>);
@@ -182,7 +182,6 @@ mod tests {
     /// after it reaches nothing, the join returns at once, and the leg's own let-go later ends
     /// nothing more. Turned red by an end that leaves the callback to the leg (`Self::end_all`
     /// taking nothing), or a get that calls its callback after its end.
-    #[cfg(feature = "query")]
     #[test]
     fn the_end_of_the_sessions_gets_lets_go_of_a_callback_a_leg_still_holds() {
         use std::sync::atomic::AtomicUsize;

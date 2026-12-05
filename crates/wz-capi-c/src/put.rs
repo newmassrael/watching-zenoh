@@ -22,8 +22,8 @@
 
 use std::ffi::c_void;
 
-use wz_runtime_tokio::session::PublishOptions;
 use wz_session_core::locality::Locality;
+use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sample::SampleKind;
 
 use crate::abi::{z_loaned_keyexpr_t, z_loaned_session_t, z_moved_bytes_t, z_moved_encoding_t};
@@ -408,7 +408,7 @@ pub(crate) unsafe fn put_stated(
     not(feature = "zenoh-c-no-unstable-api")
 ))]
 pub(crate) fn publish_promoted(
-    engine: &wz_capi_port::PortEngine,
+    engine: &crate::session::Engine,
     keyexpr: &str,
     mapping: Option<wz_session_core::wire_id::ExprId>,
     handle: wz_session_core::extshm::ShmSendHandle,

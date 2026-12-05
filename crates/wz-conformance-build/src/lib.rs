@@ -21,7 +21,9 @@
 //! - a capability is supported when the package's cargo feature of that id is on
 //!   (`CARGO_FEATURE_<ID>`, which cargo sets from the same resolution as `cfg(feature)`);
 //! - a limit is the decimal `WZ_LIMIT_<NAME>` the build's environment states, else its default,
-//!   read by the rule `wz-session-core`'s `limit` reads it with;
+//!   read by the rule `wz-session-core`'s `limit` reads it with: zenoh's own value of a limit a
+//!   zenoh preset takes it of, where the session core states it was built for one
+//!   (`items::ZENOH_LIMITS_STATED_BY`), and the declared default otherwise;
 //! - a policy is the `WZ_POLICY_<NAME>` value the environment states, else upstream's, read by
 //!   the rule of `policy_choice` and `policy_bool`.
 //!
@@ -255,6 +257,7 @@ pub fn of_build(
         || items::POLICY_SELECTION_FEATURES
             .iter()
             .any(|&feature| has_feature(feature));
+    let zenoh = zenoh_preset(stated(items::ZENOH_LIMITS_STATED_BY).as_deref());
     let defaults_only = match stated(items::POLICY_DOMAINS_ENV).as_deref() {
         None => platform != "host" || !selects,
         Some("full") => false,
@@ -284,9 +287,10 @@ pub fn of_build(
         limits: items::LIMITS
             .iter()
             .map(|(id, env_name, default)| {
+                let unstated = zenoh_default(env_name, zenoh).unwrap_or(*default);
                 (
                     *id,
-                    limit_value(env_name, stated(env_name).as_deref(), *default),
+                    limit_value(env_name, stated(env_name).as_deref(), unstated),
                 )
             })
             .collect(),
@@ -311,6 +315,29 @@ pub fn of_build(
             })
             .collect(),
     }
+}
+
+/// Whether the session core states it was built for a zenoh preset (`limits-zenoh`): `1` it
+/// was, `0` or nothing it was not. Any other word is refused, as a statement the core never
+/// makes would describe a build that cannot exist.
+fn zenoh_preset(stated: Option<&str>) -> bool {
+    match stated {
+        None | Some("0") => false,
+        Some("1") => true,
+        Some(other) => panic!(
+            "{} is neither `0` nor `1` ({other})",
+            items::ZENOH_LIMITS_STATED_BY
+        ),
+    }
+}
+
+/// zenoh's own value of the limit stated by `env_name` in a core built for a zenoh preset
+/// (`items::ZENOH_LIMITS`); `None` where the core was not, or zenoh's preset keeps the default.
+fn zenoh_default(env_name: &str, zenoh: bool) -> Option<u64> {
+    items::ZENOH_LIMITS
+        .iter()
+        .find(|&&(name, _)| zenoh && name == env_name)
+        .map(|&(_, value)| value)
 }
 
 /// The own value of the policy stated by `env_name` in the original `abi` stands in for
@@ -421,6 +448,11 @@ pub fn emit(abi: &'static str) {
     }
     // What decides whether a build's domain holds an original's own value (`original_value`).
     println!("cargo:rerun-if-env-changed={}", items::POLICY_DOMAINS_ENV);
+    // What decides which default a zenoh preset's limits were compiled with (`zenoh_default`).
+    println!(
+        "cargo:rerun-if-env-changed={}",
+        items::ZENOH_LIMITS_STATED_BY
+    );
     for (env_name, _, own) in items::ORIGINAL_DEFAULTS {
         println!("cargo:rerun-if-env-changed={}", allows_name(env_name, own));
     }
@@ -763,6 +795,54 @@ mod tests {
         assert!(moved.limits.contains(&(limit_id, default + 1)));
         assert!(moved.policies.contains(&(policy_id, other.to_owned())));
         assert_ne!(base.digest(), moved.digest());
+    }
+
+    /// A core that states it was built for a zenoh preset takes zenoh's own value of each limit
+    /// the preset takes it of, a statement of the limit over it is read as stated, and a core
+    /// that states nothing or `0` keeps every default. Red on a reading that ignores the core's
+    /// statement, or lets it outrank what the environment states.
+    #[test]
+    fn a_core_built_for_a_zenoh_preset_states_zenohs_own_limits() {
+        let &(env_name, zenoh) = items::ZENOH_LIMITS
+            .first()
+            .expect("the declaration has a limit a zenoh preset takes zenoh's value of");
+        let &(id, _, default) = items::LIMITS
+            .iter()
+            .find(|&&(_, name, _)| name == env_name)
+            .expect("a limit of the declaration");
+        assert_ne!(zenoh, default);
+        let value = |s: &Statement<'_>| {
+            s.limits
+                .iter()
+                .find(|(of, _)| *of == id)
+                .map(|&(_, value)| value)
+        };
+        let core = |word: &'static str| {
+            move |name: &str| (name == items::ZENOH_LIMITS_STATED_BY).then(|| word.to_owned())
+        };
+        let built = of_build("c", |_| false, core("1"));
+        assert_eq!(value(&built), Some(zenoh));
+        assert_eq!(value(&of_build("c", |_| false, core("0"))), Some(default));
+        assert_eq!(value(&of_build("c", |_| false, |_| None)), Some(default));
+        assert_ne!(built.digest(), of_build("c", |_| false, |_| None).digest());
+        let stated = of_build(
+            "c",
+            |_| false,
+            |name| {
+                if name == items::ZENOH_LIMITS_STATED_BY {
+                    Some("1".to_owned())
+                } else {
+                    (name == env_name).then(|| default.to_string())
+                }
+            },
+        );
+        assert_eq!(value(&stated), Some(default));
+    }
+
+    #[test]
+    #[should_panic(expected = "is neither `0` nor `1`")]
+    fn a_core_statement_in_no_word_of_it_is_refused() {
+        zenoh_preset(Some("2"));
     }
 
     #[test]

@@ -678,6 +678,13 @@ pub struct CoopConfig<E = Vec<String>> {
     /// (`OpenError::CompressionLendOnly`). Always `None` in a build without
     /// `transport-compression`, whose [`SessionCompression`] has no value.
     pub compression: Option<SessionCompression>,
+    /// The user-password authentication of the session's links (zenoh's
+    /// `transport/auth/usrpwd`), `None` for none: a dictionary makes each link the session takes
+    /// admit only a peer that presents a user of it, and a user and a password are presented on
+    /// each link the session dials to a peer that asks. The open takes it into the session's
+    /// transport, so the config the engine keeps holds `None`. Always `None` in a build without
+    /// `auth-usrpwd`, whose [`SessionUsrPwd`] has no value.
+    pub usrpwd: Option<SessionUsrPwd>,
 }
 
 impl CoopConfig {
@@ -713,6 +720,7 @@ impl CoopConfig {
             gossip,
             transport_mode,
             compression,
+            usrpwd,
         } = self;
         let config = CoopConfig {
             endpoints: Counted::of(endpoints.iter().map(String::as_str)),
@@ -744,6 +752,7 @@ impl CoopConfig {
             gossip,
             transport_mode,
             compression,
+            usrpwd,
         };
         (config, endpoints, listen)
     }
@@ -924,6 +933,18 @@ pub enum SessionCompression {
 #[cfg(not(feature = "transport-compression"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionCompression {}
+
+/// What [`CoopConfig::usrpwd`] holds: the dictionary the session's links ask of the peers they
+/// take and the user and password they present to the peers they dial (`auth-usrpwd`).
+#[cfg(feature = "auth-usrpwd")]
+pub type SessionUsrPwd = wz_runtime_coop::auth::UsrPwdAuth;
+
+/// What [`CoopConfig::usrpwd`] holds in a build without `auth-usrpwd`: the session's links run no
+/// authentication, so the type has no value and the field is `None`, as [`SessionCompression`]
+/// is without compression, and takes no room.
+#[cfg(not(feature = "auth-usrpwd"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionUsrPwd {}
 
 /// What a read of a session waits on beside its links, and the longest it then waits of `most`:
 /// the session's wake (`wake`, `Core::wake`), which the program's word that the clock moved on
@@ -10121,6 +10142,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "link-settings")]
             link_settings,
         } = input;
+        // The authentication goes to the transport, which builds each link's dispatch from it; the
+        // config the engine keeps holds no password.
+        #[cfg(feature = "auth-usrpwd")]
+        let (config, usrpwd) = {
+            let mut config = config;
+            let usrpwd = config.usrpwd.take();
+            (config, usrpwd)
+        };
         admit_sn_widths(&config)?;
         #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
         admit_transport_mode(config.transport_mode)?;
@@ -10541,6 +10570,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 feature = "transport-compression"
             ))]
             addr_of_mut!((*transport).offer).write(offer);
+            #[cfg(feature = "auth-usrpwd")]
+            addr_of_mut!((*transport).usrpwd).write(usrpwd);
             // The Router lies beside the one link the read steps itself, apart from the session's
             // state (`direct`).
             addr_of_mut!((*transport).router).write(());
@@ -10661,6 +10692,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                     feature = "transport-compression"
                                 ))]
                                     offer: _,
+                                #[cfg(feature = "auth-usrpwd")]
+                                    usrpwd: _,
                                 router: _,
                             },
                         #[cfg(any(feature = "time-base", feature = "threads"))]

@@ -379,6 +379,11 @@ transport-lowlatency = ["dep:wz-session-core", "wz-session-core/transport-lowlat
 # dials or takes offers it in its handshake (`TransportState::offer`), and once both ends offered it
 # the session core wraps each batch it writes behind a header of one byte and inflates each it reads.
 transport-compression = ["dep:wz-session-core", "wz-session-core/session-extcompression"]
+# The user-password authentication (zenoh's `transport/auth/usrpwd`): each link the session takes
+# asks its peer for a user of the session's dictionary, and each it dials presents the session's
+# user and password (`auth::UsrPwdAuth`, `TransportState::usrpwd`), by `wz-auth`'s method over
+# the session core's `session-extauth`.
+auth-usrpwd = ["session-unicast", "wz-session-core/session-extauth", "dep:wz-auth"]
 # R311jf — keyexpr matching composition toggles, forwarded to the
 # runtime-agnostic core gate (keyexpr_match.rs). The MCU facade routes
 # the same atomic feature here; a literal-only preset (preset-mcu-
@@ -499,6 +504,8 @@ wz-heap = { path = "../wz-heap", optional = true }
 # registries bound to CoopRuntime), more capabilities flow across this
 # same edge.
 wz-session-core = { path = "../wz-session-core", default-features = false, optional = true }
+# The methods of the session's authentication (`auth-usrpwd`), no_std with alloc as this runtime is.
+wz-auth = { path = "../wz-auth", optional = true }
 # The lock of a face's place (`sync::FacePlace`: a flag of one thread, or the host's lock), with
 # `session-unicast`.
 wz-host-sync = { path = "../wz-host-sync", optional = true }

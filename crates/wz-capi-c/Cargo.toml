@@ -150,12 +150,17 @@ engine-tokio = ["dep:wz-capi-core", "dep:wz-runtime-tokio", "wz-open-plan/zenoh-
 # `engine-tokio` on is refused beside it by name (`src/lib.rs`), and so is a build that names both.
 # A session opens from zenoh's document through the engine's factory of the open plan
 # (`open-plan`, its opens from a config at `runtime-plan`), over the host's sockets and clock
-# (`wz-runtime-posix`).
+# (`wz-runtime-posix`). Its limits are zenoh's where zenoh's document states them
+# (`wz-session-core/limits-zenoh`), so the default document's batch opens.
 os-host = [
     "dep:wz-capi-coop",
     "wz-capi-coop/open-plan",
     "wz-capi-coop/runtime-plan",
     "dep:wz-runtime-posix",
+    "wz-session-core/limits-zenoh",
+    # A put's and a publisher's source info, which zenoh-c's options carry and the tokio engine's
+    # runtime turns on for its build.
+    "wz-session-core/pubsub-source-info",
 ]
 # The roles beyond the client: a listener, a router or a peer, and the gossip that introduces
 # the nodes of a mesh. A build without them opens a client session to the endpoints it dials.
@@ -636,6 +641,10 @@ wz-open-plan = { path = "../wz-open-plan", features = ["zenoh-config"] }
 # already in the graph.
 wz-session-core = { path = "../wz-session-core", default-features = false, features = ["session-extauth"] }
 wz-auth = { path = "../wz-auth" }
+# A cooperative session that listens, which the doors' tests on that engine dial with another (a
+# peer and a client of one engine; the doors against another implementation are the zenohd
+# lane's). The library's `os-host` holds no listener; only the test build's engine does.
+wz-capi-coop = { path = "../wz-capi-coop", features = ["listen"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros"] }
 # R2300 (open-debt item 631) — for `config_verdict_zenohd_interop`, which has to
 # hand a real zenohd a config FILE: zenoh dispatches its parser on the file

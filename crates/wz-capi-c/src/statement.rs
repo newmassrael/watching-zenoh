@@ -14,9 +14,9 @@
 //! The carrier is kept apart from the doors so that the bodies shared with the `z_*` functions
 //! compile in every build.
 
-use wz_runtime_tokio::session::PublishOptions;
 use wz_session_core::admission_retry::AdmissionRetry;
 use wz_session_core::link_restriction::LinkRestriction;
+use wz_session_core::publish_options::PublishOptions;
 #[cfg(feature = "query")]
 use wz_session_core::session_zid::SessionZid;
 

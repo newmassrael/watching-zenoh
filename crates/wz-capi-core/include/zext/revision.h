@@ -6,9 +6,8 @@
  * revision and the id of each capability, whose meaning zext/version.h
  * states.
  *
- * GENERATED from docs/abi/capi-pico/register.toml by
- * scripts/lib/abi_register.py; do not edit. The landing of each change
- * numbers it (docs/design/abi-revision-at-landing.md).
+ * GENERATED from the register of the ABI; do not edit. The landing of
+ * each change numbers it.
  *
  * Part of zext.h, whose opening comment states the rules every declaration
  * here follows; a program includes zext.h after zenoh-pico.h.
@@ -18,7 +17,7 @@
 #define INCLUDE_ZEXT_REVISION_H
 
 #define ZEXT_ABI_MAJOR 1
-#define ZEXT_ABI_REVISION 22
+#define ZEXT_ABI_REVISION 23
 
 /* The retired capability ids, each with the revision that retired it:
  *   79  tx-probe, revision 18
@@ -130,5 +129,6 @@
 #define ZEXT_CAP_CONCURRENT_READS ((zext_capability_t)107)
 #define ZEXT_CAP_LEASE_EXPIRY_CLOSE ((zext_capability_t)108)
 #define ZEXT_CAP_REASSEMBLY_ROUTER ((zext_capability_t)109)
+#define ZEXT_CAP_PANIC_REPORT_FORMATTED ((zext_capability_t)110)
 
 #endif /* INCLUDE_ZEXT_REVISION_H */
