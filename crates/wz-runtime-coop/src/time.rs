@@ -123,6 +123,8 @@ impl<C: ClockSource> CoopTime<C> {
 
     /// What [`TimeSource::now_monotonic_ms`] reads at the clock's reading `now_us`: for a caller
     /// that has read the clock once and measures on this instance's epoch by that reading.
+    // One body: each reading of the session's clock inlined the subtraction and the division.
+    #[inline(never)]
     pub fn ms_at(&self, now_us: u64) -> u64 {
         // Saturating, so a clock that momentarily reports a past time does not wrap into a huge
         // millisecond value.

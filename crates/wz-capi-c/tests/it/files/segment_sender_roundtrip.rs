@@ -18,7 +18,6 @@
 #![cfg(feature = "segment-sender")]
 
 use std::ffi::{c_void, CString};
-use std::sync::{Arc, Mutex};
 
 use wz_capi_c::abi::{z_moved_string_t, z_owned_string_t};
 use wz_capi_c::result::{ZResult, Z_EINVAL, Z_ENULL, Z_EPARSE, Z_OK};
@@ -309,6 +308,7 @@ fn a_callback_that_stops_the_split_has_used_the_number() {
 ))]
 #[test]
 fn the_put_door_puts_every_piece_in_order_with_one_timestamp() {
+    use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
     use wz_capi_c::abi::{

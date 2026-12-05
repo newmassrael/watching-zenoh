@@ -20,19 +20,19 @@ use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use wz_runtime_coop::group_transport::{GroupSend, GroupTransport};
-use wz_session_core::group_send::{conduit_of, GroupMessage, GroupWire};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::link::SessionRuntime;
 use wz_session_core::multicast_params::MulticastParams;
 use wz_session_core::multicast_reply_sink::MulticastReplyEnqueue;
 use wz_session_core::owned_send::{with_send, OwnedSend};
+use wz_session_core::send_place::{conduit_of, PlaceMessage, PlaceWire};
 use wz_session_core::transport_tx::OutboundMessage;
 use wz_session_core::tx_deadline::PushOutcome;
 
 use super::driver::{try_batch, GroupBatch};
 use super::{GroupDriver, GroupPort, GroupTxCore, GroupTxPace};
 
-impl<R: SessionRuntime, D: GroupWire> GroupTxCore<R, D> {
+impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
     /// Send `message`, a message of the session lent for the call (its body written by its
     /// encoder where the frame is built), within the message's own wait for room: pushed, it is
     /// counted as one network message of its count's class; congested, or dropped at once behind
@@ -51,7 +51,7 @@ impl<R: SessionRuntime, D: GroupWire> GroupTxCore<R, D> {
         // codec, which a group with no reassembly bound does not meet, is lost with the message.
         let outcome = self
             .with_place(|place, wire| {
-                place.push(wire, GroupMessage::of(&message.outbound), message.body)
+                place.push(wire, PlaceMessage::of(&message.outbound), message.body)
             })
             .unwrap_or(Ok(PushOutcome::Held))
             .unwrap_or(PushOutcome::Pushed);
@@ -132,7 +132,7 @@ impl<T: GroupTransport + 'static, P: GroupTxPace + 'static> ReadyDriver<T, P> {
 }
 
 // A group's replies are sent through its transmit state at once (`GroupTxCore::admit_reply`).
-impl<R: SessionRuntime, D: GroupWire> MulticastReplyEnqueue for GroupTxCore<R, D> {
+impl<R: SessionRuntime, D: PlaceWire> MulticastReplyEnqueue for GroupTxCore<R, D> {
     // Framed as a link frames its owned sends (`owned_send::with_send`).
     fn enqueue(&self, send: OwnedSend) {
         let _ = with_send(&send, |message| self.admit_reply(&message));
@@ -381,7 +381,7 @@ mod tests {
     use wz_session_core::wire_const::T_MID_JOIN;
     use wz_session_core::WhatAmI;
 
-    use wz_session_core::group_send::GroupWire;
+    use wz_session_core::send_place::PlaceWire;
 
     use super::{
         GroupDriver, GroupLink, GroupLinkCell, GroupSender, GroupTxCore, GroupTxPace, ReadyDriver,
@@ -581,7 +581,7 @@ mod tests {
 
     /// Send a put of `payload` on the group's test key, written from its parts, as the group's
     /// publish sends one.
-    fn push_put<D: GroupWire>(stage: &GroupTxCore<Rt, D>, payload: &str) -> PushOutcome {
+    fn push_put<D: PlaceWire>(stage: &GroupTxCore<Rt, D>, payload: &str) -> PushOutcome {
         wz_session_core::multicast_tx::multicast_tx_publication(
             wz_session_core::declare_form::GroupKey::literal("demo/stage"),
             wz_session_core::sample::SampleKind::Put,
@@ -612,7 +612,7 @@ mod tests {
     }
 
     /// The next reliable number the JOIN encoded from what `stage` advertises reads.
-    fn advertised<D: GroupWire>(stage: &GroupTxCore<Rt, D>) -> u64 {
+    fn advertised<D: PlaceWire>(stage: &GroupTxCore<Rt, D>) -> u64 {
         let params = params();
         let mut on = MulticastTxConduits::new(sn::mask_from_res(params.seq_num_res));
         stage.advertised(&mut on);

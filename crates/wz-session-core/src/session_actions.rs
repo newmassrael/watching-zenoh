@@ -229,7 +229,7 @@ mod take_u32_id_tests {
 // R311y215 — Priority threads through the Frame SN mint / conduit select and
 // the ext_qos wire. A cheap Copy value type from the unconditional `qos`
 // module, so it is always in scope even when `transport-qos` does not compile
-// (the `FrameTxConduits` non-qos variant ignores it — no cfg-skew on the
+// (a non-qos build's one conduit ignores it — no cfg-skew on the
 // mint/dispatch signatures).
 use crate::qos::Priority;
 #[cfg(any(
@@ -1758,6 +1758,22 @@ pub struct SessionFacts {
     /// completes (or on a non-multilink session).
     #[cfg(feature = "transport-multilink")]
     pub multilink_pubkey: Option<alloc::vec::Vec<u8>>,
+}
+
+/// What the handshake told the session of its peer, read in one hold of the facts' lock
+/// ([`SessionLinkActions::peer_facts`]): the reader of several of them, as the face a link brings
+/// up is, takes the lock once where each fact's own door would take it once for each.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PeerFacts {
+    /// As [`SessionLinkActions::peer_session_zid`].
+    pub zid: Option<SessionZid>,
+    /// As [`SessionLinkActions::peer_whatami_wire`].
+    pub whatami: Option<u8>,
+    /// As [`SessionLinkActions::peer_remote_bound`].
+    pub remote_bound: Option<crate::extbound::Bound>,
+    /// The capabilities the peer's INIT carried, which
+    /// [`SessionLinkActions::negotiated_batch_mtu`] reads.
+    pub init_caps: Option<PeerInitCaps>,
 }
 
 /// One door per fact the session keeps under its lock ([`SessionFacts`]): the fact, lent to `f` for
@@ -6337,6 +6353,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.fact_remote_peer_zid(|slot| *slot)
     }
 
+    /// What the handshake told of the peer, every fact of it in one hold of the facts' lock.
+    // Out of line: the hold and the copy of every fact are one body for each reader of them,
+    // where inlined at each they cost more than the holds they replace.
+    #[inline(never)]
+    pub fn peer_facts(&self) -> PeerFacts {
+        self.with_facts(|facts| PeerFacts {
+            zid: facts.handshake.remote_peer_zid,
+            whatami: facts.handshake.peer_whatami,
+            remote_bound: facts.handshake.peer_remote_bound,
+            init_caps: facts.handshake.inbound_peer_init_caps,
+        })
+    }
+
     /// The remote peer's zid in its sixteen-byte form, when the key of this session's link
     /// PROVED it ([`Self::peer_identity_verified`]), and `None` for a zid the peer only claims
     /// (decision D12: the commander of a lifecycle verb asked in band is this and nothing
@@ -6407,6 +6436,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // unchanged.
         let peer = self.fact_inbound_peer_init_caps(|slot| *slot);
         self.batch_mtu_for(peer, crate::reliability::Reliability::Reliable)
+    }
+
+    /// [`Self::negotiated_batch_mtu`] of the peer's facts `peer`, read already.
+    pub fn batch_mtu_of(&self, peer: &PeerFacts) -> usize {
+        self.batch_mtu_for(peer.init_caps, crate::reliability::Reliability::Reliable)
     }
 
     /// [`Self::negotiated_batch_mtu`] over a peer's caps already read, for the frames of one
@@ -6749,7 +6783,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(feature = "codec-open-body")]
     fn reseed_tx_sn(&self, initial_sn: Option<crate::sn::Sn>) -> Option<crate::sn::Sn> {
         if let Some(initial_sn) = initial_sn {
-            self.tx.frame_sn.reset(crate::sn::to_wire(initial_sn));
+            self.tx.start_at(crate::sn::to_wire(initial_sn));
         }
         initial_sn
     }
@@ -8016,13 +8050,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// The one reading of that rule over a link, so every engine that ends a new face's replay
     /// with the Final decides it alike.
     pub fn meets_remote_as_peer_hat(&self) -> Option<bool> {
-        let remote = self
-            .peer_whatami_wire()
-            .and_then(crate::WhatAmI::from_wire)?;
+        self.meets_as_peer_hat(&self.peer_facts())
+    }
+
+    /// [`Self::meets_remote_as_peer_hat`] of the peer's facts `peer`, read already.
+    pub fn meets_as_peer_hat(&self, peer: &PeerFacts) -> Option<bool> {
+        let remote = peer.whatami.and_then(crate::WhatAmI::from_wire)?;
         Some(crate::extbound::sends_initial_interest_final(
             self.params.whatami,
             remote,
-            self.peer_remote_bound(),
+            peer.remote_bound,
         ))
     }
 
@@ -10460,22 +10497,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// (both channels are seeded by `new_session_actions`; a conforming
     /// `initial_sn` is already on the ring, so the announced
     /// OpenSyn/OpenAck origin and the first wire SN agree); subsequent
-    /// calls return successive ring positions. Masking the returned
-    /// value of a raw monotonic `fetch_add` IS the ring walk:
-    /// consecutive counter values project to ring-consecutive masked
-    /// values, across both the mask seam and the `u64` wrap.
-    ///
-    /// Atomic `SeqCst` is the textbook default for cross-task
-    /// monotonicity. The hot path is one outbound Frame per
-    /// application-layer batch — the atomic cost is in the noise
-    /// vs. the codec encode + TCP write below it.
+    /// calls return successive ring positions. Masking a raw monotonic
+    /// count IS the ring walk: consecutive counts project to
+    /// ring-consecutive masked values, across both the mask seam and the
+    /// `u64` wrap. Minted under the conduit's lock, as a send mints.
     pub fn next_outbound_frame_sn(
         &self,
         priority: Priority,
         reliable: bool,
         sn_mask: crate::sn::Sn,
     ) -> crate::sn::Sn {
-        self.tx.frame_sn.mint(priority, reliable, sn_mask)
+        self.tx.mint(priority, reliable, sn_mask)
     }
 
     /// R311y215 (transport-qos) / R3122 -- the EFFECTIVE priority a message is routed on: the
