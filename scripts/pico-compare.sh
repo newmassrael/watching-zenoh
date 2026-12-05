@@ -126,8 +126,7 @@
 # (`thr`, `nodrop`, `nodrop-c`, `profile`, `tids`, `subprofile`, `opprofile`), each unset one from the topology,
 # PICO_CMP_WZ_ENV (extra `VAR=value` words put in front of every wz process,
 # for example WZ_CAPI_RX_BUSY_POLL_US=10), PICO_CMP_NO_BUILD=1 (use the libraries already built), PICO_CMP_ENGINE
-# (`tokio` or `coop`: the engine the wz library is built on, to compare the two; unset, the one the package for a
-# host ships on, which its profile configs/profiles/host-peer-ext-admin.conf chooses). `rtt`, `thr`, `nodrop`, `profile`,
+# (`coop`, the pico ABI's one engine, which is also the engine when unset). `rtt`, `thr`, `nodrop`, `profile`,
 # `tids`, `perf`, `run-text` and `batch` build the wz library on that engine and print it with their readings;
 # `parity` builds each original's preset and `nodrop-c` the zenoh-c family, which have one engine each.
 # PICO_CMP_STDLIB (`std` or `nostd`, `perf` and `run-text` only): the standard library the wz library is built

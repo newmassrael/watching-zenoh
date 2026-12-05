@@ -15,9 +15,6 @@ pub const FORMAT_VERSION: u32 = 4;
 /// The declaration's `catalog_version`.
 pub const CATALOG_VERSION: u32 = 2;
 
-/// The features of the pico ABI's crate that run its sessions on the cooperative engine, when
-/// the tokio engine is not in the build; every other build runs them on the tokio engine.
-pub const COOP_ENGINE_FEATURES: &[&str] = &["os-host", "os-zephyr"];
 /// The features that build a library for a platform other than a host, each with its word.
 pub const PLATFORM_FEATURES: &[(&str, &str)] = &[("os-zephyr", "zephyr")];
 
@@ -910,15 +907,6 @@ pub const CARRIED: &[(&str, &str)] = &[
     ("WZ_POLICY_OUTBOUND_KEY_CANON", "outbound-key-canon"),
 ];
 
-/// Each policy an engine runs one way whatever is stated: its environment name, the ABI and
-/// the engine, and that value. A build of that ABI on that engine states the value, and
-/// refuses another.
-pub const ENGINE_FIXED: &[(&str, &str, &str, &str)] = &[
-    ("WZ_POLICY_DIAL_IN_FLIGHT", "pico", "tokio", "on"),
-    ("WZ_POLICY_DIAL_ADDRESS_READER", "pico", "tokio", "on"),
-    ("WZ_POLICY_QUERY_REPLIES_WITH_FINAL", "pico", "tokio", "off"),
-];
-
 /// Each ABI and the original it stands in for, whose own value of a policy its sessions
 /// open at where the build states none and its domain holds it.
 pub const ORIGINALS: &[(&str, &str)] =
@@ -941,8 +929,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_INTEREST_ANSWER", "zenoh", "on"),
 ];
 
-/// The features through which a build on the cooperative engine selects a policy after
-/// it; a build on the tokio engine always does.
+/// The features through which a pico build selects a policy after it; a build of the
+/// other ABIs always does.
 pub const POLICY_SELECTION_FEATURES: &[&str] = &["config-policy"];
 /// The variable that forces the rule an allowance the build does not state follows.
 pub const POLICY_DOMAINS_ENV: &str = "WZ_POLICY_DOMAINS";

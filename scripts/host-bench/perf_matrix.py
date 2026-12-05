@@ -15,7 +15,7 @@ committed rows.
         (`pico_windows_package.RELEASE_STDLIBS`), so a run reads what ships unless told another
     perf_matrix.py reference --out DIR --engine ENGINE --stdlib STDLIB
         zenoh-pico built as the same build as wz-capi-pico for zenoh-pico's preset
-        (configs/zenoh-pico_defconfig, `wz_config.preset_features`) on ENGINE (tokio or coop, what
+        (configs/zenoh-pico_defconfig, `wz_config.preset_features`) on ENGINE (coop, what
         `wz_config.py --bench-engine` resolved) with STDLIB (`bench-stdlib`): the build the capability
         cost gate measures
         (`capability_cost_gate.pico_reference_tree` under the gate's `build_env`, its switches from
@@ -2406,14 +2406,10 @@ def cmd_preset_arm(out: pathlib.Path, original: str, stdlib: str) -> int:
     if wz_config.BASE_ABI.get(original) != "pico":
         print(f"perf-matrix: NOT-MEASURED, `{original}` is no original built through the pico ABI", flush=True)
         return 2
-    table = wz_config.manifest_features(wz_config.MANIFESTS["pico"])
     decl = wz_config.load_decl()
     try:
         named = wz_config.resolved_features(decl, "pico", wz_config.configuration_of("pico", []))
-        engine = wz_config.statement_engine("pico", wz_config.enabled_features(table, named))
-        if engine != "coop":
-            raise Refused(f"configs/{original}_defconfig builds the {engine} engine, and arm W is built in a "
-                          "form of the cooperative one")
+        engine = wz_config.statement_engine("pico")
         wz_config.engine_stdlib(engine, stdlib)
         case = bench_case("W", engine, stdlib, named)
         env, _ = cost.build_env()
@@ -3143,7 +3139,7 @@ def windows_plan(manifest: dict, statement: dict, table: dict, decl: dict,
     engine = statement.get("engine")
     if engine not in ENGINES:
         raise Refused(f"the package's build statement names no engine of the pico ABI ({engine!r})")
-    runs_on = wz_config.statement_engine("pico", enabled)
+    runs_on = wz_config.statement_engine("pico")
     if runs_on != engine:
         raise Refused(f"the package's statement says the {engine} engine, and its features run the {runs_on} one")
     try:
@@ -4633,7 +4629,8 @@ def cmd_selftest() -> int:
            and isinstance(pwp.MANIFEST, str) and isinstance(pwp.STATEMENT, str)
            and callable(getattr(pwp, "extract_zip", None)) and callable(getattr(pwp, "verify_findings", None)))
     import wz_config
-    expect("the engines a table names are the ones a bench builds on", ENGINES == wz_config.PICO_ENGINES)
+    expect("every engine a bench builds on is one a table names",
+           set(wz_config.PICO_ENGINES) <= set(ENGINES))
     print(f"  perf-matrix selftest: {ok}/{ok + bad} arm(s) pass")
     return 0 if bad == 0 else 1
 
