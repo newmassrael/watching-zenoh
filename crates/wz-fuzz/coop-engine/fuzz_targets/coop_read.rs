@@ -201,6 +201,7 @@ fn config() -> CoopConfig {
         usrpwd: None,
         pubkey: None,
         max_links: None,
+        access_control: None,
     }
 }
 

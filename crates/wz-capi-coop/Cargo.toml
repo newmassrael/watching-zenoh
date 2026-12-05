@@ -865,6 +865,12 @@ auth-pubkey = [
 # reads the count. Off, the config's field holds no value, and a plan that asks for more than one
 # link to a peer is refused.
 transport-multilink = ["wz-runtime-coop/transport-multilink"]
+# The access control of the session's faces (zenoh's `access_control`, `CoopConfig::access_control`):
+# each record a face's peer sends is judged by the policy's ingress rules before it is handed out,
+# and one they refuse is handed nowhere (`wz-router-core`'s chain over the policy engine). A
+# group's member is judged by no rule, as upstream governs no multicast transport. Off, the
+# config's field holds no value.
+interceptors = ["dep:wz-router-core", "wz-router-core/access-acl"]
 # This engine's factory of the open plan (`open_plan`): what a zenoh configuration document means
 # for an open, read for what this engine carries (`open_plan::CoopBuild`) and made into the
 # config it opens a session from (`open_plan::PlannedOpen`), as the tokio engine's is

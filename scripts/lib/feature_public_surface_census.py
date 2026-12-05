@@ -519,7 +519,10 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "the simulated world; `transport-multilink` gates `SessionMaxLinks`, the count of links "
         "to one peer `CoopConfig::max_links` runs the multilink extension under (an empty enum of "
         "the same name without it), which the crate's own `tests::multilink_offer` runs between "
-        "two sessions of the simulated world",
+        "two sessions of the simulated world; `interceptors` gates `SessionAccessControl`, the "
+        "access-control policy `CoopConfig::access_control` judges each record a face's peer "
+        "sends by (an empty enum of the same name without it), which the crate's own "
+        "`tests::access_control` runs between two sessions of the simulated world",
         frozenset(
             {
                 "advanced-cache",
@@ -529,6 +532,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "gossip",
                 "group",
                 "group-host",
+                "interceptors",
                 "key-set-closed",
                 "link-peer",
                 "listen",

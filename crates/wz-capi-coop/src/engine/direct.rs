@@ -213,6 +213,11 @@ pub(crate) trait RecordActions:
     /// reply on its key mirrors it.
     #[cfg(all(feature = "queryable", feature = "shared-key-ids"))]
     fn keep_request_keys(&self, event: &IterationEvent<'_, '_>);
+
+    /// The face's peer as the session's ingress rules read it, `None` for a face they do not
+    /// govern.
+    #[cfg(feature = "interceptors")]
+    fn ingress_peer(&self) -> Option<&dyn super::ingress::IngressPeer>;
 }
 
 /// A link's records are answered by its session's actions, to its one peer.
@@ -241,6 +246,11 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> RecordActions for &LinkActio
     #[cfg(all(feature = "queryable", feature = "shared-key-ids"))]
     fn keep_request_keys(&self, event: &IterationEvent<'_, '_>) {
         self.note_requests(event);
+    }
+
+    #[cfg(feature = "interceptors")]
+    fn ingress_peer(&self) -> Option<&dyn super::ingress::IngressPeer> {
+        Some(*self)
     }
 }
 
@@ -277,6 +287,12 @@ where
 
     #[cfg(all(feature = "queryable", feature = "shared-key-ids"))]
     fn keep_request_keys(&self, _event: &IterationEvent<'_, '_>) {}
+
+    // Upstream installs no access control on a multicast transport.
+    #[cfg(feature = "interceptors")]
+    fn ingress_peer(&self) -> Option<&dyn super::ingress::IngressPeer> {
+        None
+    }
 }
 
 /// The records of a face of either kind are answered as the kind the face is.
@@ -314,6 +330,14 @@ impl<A: RecordActions, G: RecordActions> RecordActions for FaceSink<A, G> {
         match self {
             FaceSink::Link(link) => link.keep_request_keys(event),
             FaceSink::Group(group) => group.keep_request_keys(event),
+        }
+    }
+
+    #[cfg(feature = "interceptors")]
+    fn ingress_peer(&self) -> Option<&dyn super::ingress::IngressPeer> {
+        match self {
+            FaceSink::Link(link) => link.ingress_peer(),
+            FaceSink::Group(group) => group.ingress_peer(),
         }
     }
 }
@@ -1148,6 +1172,40 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.hand_record(record);
         #[cfg(feature = "threads")]
         self.hold_again(held);
+    }
+
+    // A record is judged where the session states ingress rules; a group's step hands its
+    // members' records unjudged, as upstream governs no multicast transport.
+    #[cfg(feature = "interceptors")]
+    fn judges(&self) -> bool {
+        #[cfg(feature = "group")]
+        if self.group.is_some() {
+            return false;
+        }
+        !self.engine.ingress.is_empty()
+    }
+
+    // Judged under the session's lock, which the face's key is read under: the hold the step is
+    // made under where it has one, else a take of its own.
+    #[cfg(feature = "interceptors")]
+    fn admit(
+        &mut self,
+        facts: &wz_session_core::judged::JudgedFacts<'_>,
+    ) -> wz_session_core::driver_loop::Admission {
+        let Some(peer) = self.records.answer.ingress_peer() else {
+            return wz_session_core::driver_loop::Admission::Deliver;
+        };
+        let face = self.records.face;
+        let chain = &self.engine.ingress;
+        #[cfg(feature = "threads")]
+        if let Some(held) = self.held.as_mut() {
+            return super::ingress::admission(chain, &mut held.0, face, facts, peer);
+        }
+        match self.engine.live() {
+            Some(mut held) => super::ingress::admission(chain, &mut held.0, face, facts, peer),
+            // A closed session hands no record out.
+            None => wz_session_core::driver_loop::Admission::Drop,
+        }
     }
 
     // No plane reads a fragment, and the chain it completes is handed out as records. Handed to

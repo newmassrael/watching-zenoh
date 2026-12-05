@@ -283,6 +283,9 @@ use ledger::{Due, Ledger, Seen};
 // A build without a read task, or whose read task reaches each value under a lock of its own
 // (`build.rs`): the read steps each face's link session itself (`direct`).
 mod direct;
+// The judgement of what a face's peer sends by the session's ingress rules.
+#[cfg(feature = "interceptors")]
+mod ingress;
 // The seat of the session's one reader, which holds the buffer its waits are gathered in.
 mod seat;
 // The one wait of a send that may not be dropped for its links' room, made with nothing held.
@@ -699,6 +702,12 @@ pub struct CoopConfig<E = Vec<String>> {
     /// it (`OpenError::MultiLinkKey`). Always `None` in a build without `transport-multilink`,
     /// whose [`SessionMaxLinks`] has no value.
     pub max_links: Option<SessionMaxLinks>,
+    /// The access-control policy of the session's faces (zenoh's `access_control`), `None` for
+    /// none: each record a face's peer sends is judged by the policy's ingress rules before it is
+    /// handed out, and one they refuse is handed nowhere. The open builds the session's rules of
+    /// it, so the config the engine keeps holds `None`. Always `None` in a build without
+    /// `interceptors`, whose [`SessionAccessControl`] has no value.
+    pub access_control: Option<SessionAccessControl>,
 }
 
 impl CoopConfig {
@@ -737,6 +746,7 @@ impl CoopConfig {
             usrpwd,
             pubkey,
             max_links,
+            access_control,
         } = self;
         let config = CoopConfig {
             endpoints: Counted::of(endpoints.iter().map(String::as_str)),
@@ -771,6 +781,7 @@ impl CoopConfig {
             usrpwd,
             pubkey,
             max_links,
+            access_control,
         };
         (config, endpoints, listen)
     }
@@ -988,6 +999,18 @@ pub type SessionMaxLinks = wz_runtime_coop::peer_links::MaxLinks;
 #[cfg(not(feature = "transport-multilink"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionMaxLinks {}
+
+/// What [`CoopConfig::access_control`] holds: the compiled access-control policy, whose ingress
+/// rules judge what each face's peer sends (`interceptors`).
+#[cfg(feature = "interceptors")]
+pub type SessionAccessControl = wz_router_core::interceptor::AclPolicy;
+
+/// What [`CoopConfig::access_control`] holds in a build without `interceptors`: the session
+/// judges nothing its faces' peers send, so the type has no value and the field is `None`, as
+/// [`SessionMaxLinks`] is without the multilink extension, and takes no room.
+#[cfg(not(feature = "interceptors"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionAccessControl {}
 
 /// What a read of a session waits on beside its links, and the longest it then waits of `most`:
 /// the session's wake (`wake`, `Core::wake`), which the program's word that the clock moved on
@@ -2287,6 +2310,12 @@ pub struct CoopEngine<
     /// off drops an Interest with the session not taken, as a build without the answer does.
     #[cfg(feature = "interest-answer")]
     answers_link_interests: bool,
+    /// The session's ingress rules (`CoopConfig::access_control`), which judge each record a
+    /// face's peer sends before it is handed out: built once by the open and read with no take of
+    /// its lock, as `answers_link_interests` is. Empty for a session that states no policy, whose
+    /// records are not judged.
+    #[cfg(feature = "interceptors")]
+    ingress: wz_router_core::interceptor::InterceptorChain,
     /// How the session reads which reply keys a query accepts ([`CoopConfig::reply_keys`]).
     #[cfg(any(feature = "query", feature = "queryable"))]
     reply_keys: ReplyKeyDialect,
@@ -10234,12 +10263,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } = input;
         // The authentication goes to the transport, which builds each link's dispatch from it; the
         // config the engine keeps holds no password and no private key.
-        #[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
+        #[cfg(any(
+            feature = "auth-usrpwd",
+            feature = "auth-pubkey",
+            feature = "interceptors"
+        ))]
         let mut config = config;
         #[cfg(feature = "auth-usrpwd")]
         let usrpwd = config.usrpwd.take();
         #[cfg(feature = "auth-pubkey")]
         let pubkey = config.pubkey.take();
+        #[cfg(feature = "interceptors")]
+        let ingress_rules = ingress::ingress_chain(config.access_control.take());
         admit_sn_widths(&config)?;
         #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
         admit_transport_mode(config.transport_mode)?;
@@ -10908,6 +10943,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             taken,
             #[cfg(any(feature = "engine-rows", test))]
             row,
+            #[cfg(feature = "interceptors")]
+            ingress_rules,
         ))
     }
 
@@ -10918,8 +10955,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`lend_session`); put in the row `row` the open claimed for it, which reaches it without
     /// holding it (`EngineHandle`, in a build that keeps the table), with the reader's room
     /// (`room`), and the Router of the dial role's link (`router`) or the rows of the faces' read
-    /// slots (`taken`) where they lie inline in the engine. Out of line, so the open's measure
-    /// shows it apart.
+    /// slots (`taken`) where they lie inline in the engine, and the session's ingress rules
+    /// (`ingress_rules`). Out of line, so the open's measure shows it apart.
     #[inline(never)]
     fn engine_of(
         claim: SharedClaim<Self>,
@@ -10933,6 +10970,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "node-clock")] node_clock: wz_node_time::node_clock::PlacedNodeHlc,
         #[cfg(any(feature = "listen", feature = "group"))] taken: direct::FaceSlots<L, C, Abi>,
         #[cfg(any(feature = "engine-rows", test))] row: RowClaim,
+        #[cfg(feature = "interceptors")]
+        ingress_rules: wz_router_core::interceptor::InterceptorChain,
     ) -> EngineHold<Self> {
         let this = claim.value();
         let at = this.as_ptr();
@@ -11080,6 +11119,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).local_queryables).write(local_queryables);
             #[cfg(feature = "interest-answer")]
             addr_of_mut!((*at).answers_link_interests).write(answers_link_interests);
+            #[cfg(feature = "interceptors")]
+            addr_of_mut!((*at).ingress).write(ingress_rules);
             #[cfg(any(feature = "query", feature = "queryable"))]
             addr_of_mut!((*at).reply_keys).write(reply_keys);
             addr_of_mut!((*at).sending_on).write(AtomicU64::new(Holder::Step.mark()));
@@ -11185,6 +11226,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     local_queryables: _,
                 #[cfg(feature = "interest-answer")]
                     answers_link_interests: _,
+                #[cfg(feature = "interceptors")]
+                    ingress: _,
                 #[cfg(any(feature = "query", feature = "queryable"))]
                     reply_keys: _,
                 sending_on: _,

@@ -1528,6 +1528,7 @@ fn client_config() -> CoopConfig {
         usrpwd: None,
         pubkey: None,
         max_links: None,
+        access_control: None,
     }
 }
 
@@ -5490,6 +5491,9 @@ mod rsa_identity;
 // The multilink extension a session's links run when it holds more than one link to a peer.
 #[cfg(feature = "transport-multilink")]
 mod multilink_offer;
+// The access control of the session's faces, judging what each face's peer sends.
+#[cfg(feature = "interceptors")]
+mod access_control;
 // Two ends over a stream of the simulated world, each handed to it.
 #[cfg(all(feature = "link-facts", feature = "listen"))]
 mod link_facts;

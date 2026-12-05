@@ -211,6 +211,8 @@ fn main() {
         "CARGO_FEATURE_INTEREST_ANSWER",
         "CARGO_FEATURE_REMOTE_DECLARATION_WATCH",
         "CARGO_FEATURE_DECLARATIONS_SYNCED_EVENT",
+        // The ingress rules read the face's peer off its actions.
+        "CARGO_FEATURE_INTERCEPTORS",
     ]
     .into_iter()
     .any(set)

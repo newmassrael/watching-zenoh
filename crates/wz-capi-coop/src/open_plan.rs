@@ -232,6 +232,9 @@ impl PlannedOpen {
             // A plan read for a build without it that asked for more than one was refused above.
             #[cfg(not(feature = "transport-multilink"))]
             max_links: None,
+            // This engine carries no access control yet (`CARRIES.interceptors`), so a plan that
+            // states a policy was refused.
+            access_control: None,
         };
         Ok(Self {
             config,
