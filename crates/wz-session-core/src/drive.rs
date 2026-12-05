@@ -353,10 +353,11 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     // is in (a repeat under `handshake-stray-message = ignore`, one that reaches a session past
     // its establishment) records nothing, as the machine takes nothing from it.
     #[cfg(feature = "codec-init-body")]
-    if matches!(facts, crate::inbound::ControlFacts::Init(_))
+    let admits_init = matches!(facts, crate::inbound::ControlFacts::Init(_))
         && awaited.is_some()
-        && facts.handshake_message() == awaited
-    {
+        && facts.handshake_message() == awaited;
+    #[cfg(feature = "codec-init-body")]
+    if admits_init {
         actions.admit_init(facts);
     }
     // R2772 — REBUILD the acceptor's negotiated state from the
@@ -472,8 +473,13 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     // Placed before the patch `min()` for the same reason that
     // one sits after its own reject: a refused Init must not have
     // its other extensions merged into the session first.
+    //
+    // Taken off the Init the step takes alone, as its facts are: an Init that passes outside the
+    // establishment (`handshake-stray-message = fail` on an established session) is no
+    // negotiation, and a level lowered then would take the chain-boundary markers off a session
+    // mid-way.
     #[cfg(feature = "codec-init-body")]
-    if let (Some(region), Some(patch)) = (peer_region, peer_patch) {
+    if let (true, Some(region), Some(patch)) = (admits_init, peer_region, peer_patch) {
         if !actions.admit_init_region_and_patch(region, patch) {
             *to_engine = Some(E::EstablishmentExtRejected);
             return DriverLoopOutcome::InitRegionRejected;
