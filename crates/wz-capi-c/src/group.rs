@@ -55,7 +55,7 @@ use std::time::Duration;
 use wz_capi_core::faces::SharedSession;
 use wz_capi_core::group::{GroupAggregate, GroupError, GroupId, MemberLiveliness};
 use wz_runtime_tokio::group::{GroupEvent, Member};
-use wz_runtime_tokio::qos::Priority;
+use wz_session_core::qos::Priority;
 
 use crate::abi::{
     z_closure_drop_callback_t, z_loaned_keyexpr_t, z_loaned_session_t, z_moved_string_t,
@@ -229,7 +229,7 @@ pub unsafe extern "C" fn wz_capi_c_member_new(
         let Some(mid) = (unsafe { keyexpr_str(id) }) else {
             return Z_ENULL;
         };
-        if wz_runtime_tokio::keyexpr_match::is_wild(mid) {
+        if wz_session_core::keyexpr_match::is_wild(mid) {
             return Z_EINVAL;
         }
         let mut defaults = wz_capi_c_member_options_t {

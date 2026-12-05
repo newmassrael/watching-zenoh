@@ -488,11 +488,14 @@ impl IssuedBuffer {
 
     /// This buffer as a staged message carries it. Cheap: a clone of the `Arc`.
     pub fn send_handle(self: &Arc<Self>) -> ShmSendHandle {
-        ShmBuffer::new(
-            Arc::clone(self) as Arc<dyn ShmBufHolder>,
-            ReceiverView::Held,
-        )
-        .into_handle()
+        Self::into_send_handle(Arc::clone(self))
+    }
+
+    /// [`Self::send_handle`] for a caller that gives its `Arc` up: the handle is then a holder
+    /// in its place and not beside it, so a receiver of the sending session handed the buffer
+    /// after the handle is dropped holds it alone.
+    pub fn into_send_handle(self: Arc<Self>) -> ShmSendHandle {
+        ShmBuffer::new(self as Arc<dyn ShmBufHolder>, ReceiverView::Held).into_handle()
     }
 }
 

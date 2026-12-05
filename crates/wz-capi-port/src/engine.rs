@@ -461,6 +461,23 @@ pub trait SessionEngine:
         opts: &PublishOptions,
     ) -> Result<usize, FanoutError>;
 
+    /// Send a plain Put on `keyexpr`, which the session's declaration `mapping_id` names whole,
+    /// from `params`, to every link with no write filter asked: the plain way of an entity whose
+    /// writes no filter holds back, as zenoh-c's publisher's are. `None`, nothing sent, when the
+    /// put is not plain on this session (one of its own subscribers wants it, or a link stamps or
+    /// judges what it sends); the caller then sends it the general way
+    /// ([`Self::publish_on_wire_all`]), which answers what `Some` would have. The provided answer
+    /// is `None`, for an engine whose general way is its only one.
+    fn put_plain_declared(
+        &self,
+        _keyexpr: &str,
+        _mapping_id: wz_session_core::wire_id::ExprId,
+        _payload: &[u8],
+        _params: &PlainPutParams,
+    ) -> Option<Result<usize, FanoutError>> {
+        None
+    }
+
     /// Whether some peer negotiated shared memory, so that a payload put into shared memory is
     /// sent to someone as a descriptor. The provided answer is no, which is right for an engine
     /// with none.

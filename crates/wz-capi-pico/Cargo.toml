@@ -487,8 +487,8 @@ session-memory = ["unstable-api", "wz-capi-core?/session-memory"]
 # its message where that is a literal, a marker where it is formatted, written by the handler's own
 # digit writer, so no formatting is linked for it. wz's own, off as zenoh-pico's reference build
 # is. Only the handler `os-host` defines reads it; a Zephyr image's is its board's, and the tokio
-# engine's library takes `std`'s.
-panic-report-formatted = ["wz-capi-core?/panic-report-formatted"]
+# engine's library takes `std`'s, so it hands that engine nothing and does not forward to it.
+panic-report-formatted = []
 # `segment-sender`: the sending side of a declared segment profile and the doors that drive it
 # (`zext_segment_sender_*`): one message of the application's own cut into the pieces the
 # profile's header describes, put on a publisher or handed to a callback. wz's own, which zenoh-pico

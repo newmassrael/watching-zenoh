@@ -157,7 +157,9 @@ limit and binds the name the code uses to the generated value.
   1. Each generated file equals what `--emit` prints now.
   2. For each ABI crate (pico, c): every capability the declaration gives it is a feature, and
      the capability-to-capability edges of that feature are EXACTLY the declared `implies`
-     restricted to the capabilities the crate has; it forwards `wz-capi-core/<id>`.
+     restricted to the capabilities the crate has; it forwards `wz-capi-core/<id>` unless the
+     core carries only the capability's name (`core_names_only`): such a forward hands the tokio
+     engine nothing, and a new line naming that engine is what `tokio_exit_ratchet.py` refuses.
   3. For the core: the same capabilities are features, their edges are a SUBSET of the declared
      `implies` (the core is the model; it does not repeat an ABI's rule), and the default set
      is the base plus every capability that is on by default.
@@ -766,6 +768,26 @@ def provider_findings(cap: dict, caps: dict) -> list[str]:
 # lib.rs: all(feature = "<it>", any(feature = "<host>", ...)), the hosts the declaration states.
 RIDER_CFG_RE = re.compile(r'#\[cfg\(all\(\s*feature\s*=\s*"([a-z0-9-]+)"\s*,\s*any\(([^()]*)\)\s*,?\s*\)\)\]')
 FEATURE_NAME_RE = re.compile(r'feature\s*=\s*"([a-z0-9-]+)"')
+
+
+def core_sources() -> dict[str, str]:
+    """The Rust sources of the core crate's library and build script, by path from the root, as the
+    tree holds them."""
+    crate = MANIFESTS["core"].parent
+    paths = sorted((crate / "src").rglob("*.rs")) + [p for p in [crate / "build.rs"] if p.is_file()]
+    return {str(p.relative_to(ROOT)): p.read_text(encoding="utf-8") for p in paths}
+
+
+def core_names_only(decl: dict, core_feats: dict, sources: dict[str, str]) -> set[str]:
+    """The capabilities the core (`wz-capi-core`, the tokio engine) carries only the name of: its
+    feature of the capability names nothing but other capabilities, and none of its `sources`
+    reads that feature. An ABI crate's feature of such a capability need not forward to the core:
+    the forward would hand the tokio engine nothing (docs/design/tokio-engine-exit.md, A6). A
+    capability the core implies one with code of forwards that one through the ABI's own edge."""
+    caps = decl["caps"]
+    read = {name for text in sources.values() for name in FEATURE_NAME_RE.findall(text)}
+    return {cid for cid in caps
+            if cid in core_feats and cid not in read and all(edge in caps for edge in core_feats[cid])}
 
 
 def abi_lib_sources(abis: list[str]) -> dict[str, str]:
@@ -5976,7 +5998,10 @@ def package_features(manifest: pathlib.Path) -> dict:
     raise KeyError(f"{manifest} names no package of its workspace")
 
 
-def check_manifest(decl: dict, abi: str, feats: dict) -> list[str]:
+def check_manifest(decl: dict, abi: str, feats: dict,
+                   names_only: set[str] | frozenset[str] = frozenset()) -> list[str]:
+    """The capability features of `abi`'s manifest (`feats`) against the declaration, rules 2 to 5;
+    `names_only` is what the core carries only the name of (`core_names_only`)."""
     out: list[str] = []
     caps = decl["caps"]
     mine = {cid for cid, c in caps.items() if abi in c["abis"]}
@@ -5994,8 +6019,10 @@ def check_manifest(decl: dict, abi: str, feats: dict) -> list[str]:
             out.append(f"{abi}: `{cid}` implies {sorted(edges)}, declared {sorted(declared)}")
         # A capability both of a pico build's engines have forwards WEAKLY
         # (`wz-capi-core?/<cid>`): to the tokio engine when the build has it, and selecting no
-        # engine (docs/capi-pico-on-coop-engine.md). It is a forward all the same.
-        if abi != "core" and not ({f"wz-capi-core/{cid}", f"wz-capi-core?/{cid}"} & set(feats[cid])):
+        # engine (docs/capi-pico-on-coop-engine.md). It is a forward all the same. One the core
+        # carries only the name of has nothing to hand on.
+        if (abi != "core" and cid not in names_only
+                and not ({f"wz-capi-core/{cid}", f"wz-capi-core?/{cid}"} & set(feats[cid]))):
             out.append(f"{abi}: `{cid}` does not forward wz-capi-core/{cid}")
     others = set(caps) - mine
     for cid in sorted(others & set(feats)):
@@ -6820,13 +6847,18 @@ def cmd_check() -> int:
     findings += release_test_door_findings(
         decl, {name: path.read_text(encoding="utf-8")
                for name, path in release_profiles.items() if path.is_file()})
+    try:
+        names_only = core_names_only(decl, manifest_features(MANIFESTS["core"]), core_sources())
+    except (KeyError, OSError) as exc:
+        print(f"  wz-config FAIL: core: {exc}", file=sys.stderr)
+        return 1
     for abi, path in MANIFESTS.items():
         try:
             feats = manifest_features(path)
         except (KeyError, OSError) as exc:
             print(f"  wz-config FAIL: {abi}: {exc}", file=sys.stderr)
             return 1
-        findings += check_manifest(decl, abi, feats)
+        findings += check_manifest(decl, abi, feats, names_only)
     try:
         core_feats = manifest_features(LIMIT_SNAPSHOTS_MANIFEST)
         findings += check_limit_reader_features(decl, core_feats)
@@ -7502,7 +7534,17 @@ def cmd_selftest() -> int:
            all(f"config {c['kconfig']}\n" in kconfig for c in caps.values()))
     # The manifest check must be able to fail: a manifest that loses an edge, or gains a feature.
     good = manifest_features(MANIFESTS["pico"])
-    expect("the shipped pico manifest passes", check_manifest(decl, "pico", good) == [])
+    names_only = core_names_only(decl, manifest_features(MANIFESTS["core"]), core_sources())
+    expect("the shipped pico manifest passes", check_manifest(decl, "pico", good, names_only) == [])
+    # The core carries only a name when its feature names no more than capabilities and no source
+    # of it reads the feature: a dependency, or a cfg that reads it, is something to hand on.
+    expect("the core carries only the name of a capability with no code and no reader",
+           core_names_only({"caps": {"a": {}, "b": {}, "c": {}, "d": {}, "e": {}}},
+                           {"a": [], "b": ["dep:x"], "c": [], "d": ["a"], "e": ["runtime-x"],
+                            "not-a-capability": []},
+                           {"crates/k/src/x.rs": '#[cfg(feature = "c")]'}) == {"a", "d"})
+    expect("the core carries code of query and none of the formatted panic report",
+           "query" not in names_only and "panic-report-formatted" in names_only)
     # The cooperative list is the arm's with the engine changed: the base's tokio features and a
     # capability that selects the tokio engine (gossip) are out, what the engines share stays
     # (the raw Ethernet group and the multicast group it implies among them), and the engine is
@@ -7915,15 +7957,18 @@ def cmd_selftest() -> int:
     lost = dict(good)
     lost["peer"] = [x for x in good["peer"] if x != "scout"]
     expect("a manifest that forgets peer -> scout is a finding",
-           any("peer" in f for f in check_manifest(decl, "pico", lost)))
+           any("peer" in f for f in check_manifest(decl, "pico", lost, names_only)))
     extra = dict(good)
     extra["group"] = ["wz-capi-core/group"]
     expect("a feature the ABI does not have is a finding",
-           any("group" in f for f in check_manifest(decl, "pico", extra)))
+           any("group" in f for f in check_manifest(decl, "pico", extra, names_only)))
     nofwd = dict(good)
-    nofwd["query"] = []
+    nofwd["query"] = [x for x in good["query"] if not x.startswith("wz-capi-core")]
     expect("a missing forward to the core is a finding",
-           any("forward" in f for f in check_manifest(decl, "pico", nofwd)))
+           check_manifest(decl, "pico", nofwd, names_only)
+           == ["pico: `query` does not forward wz-capi-core/query"])
+    expect("a missing forward to a core that carries only the name is none",
+           check_manifest(decl, "pico", nofwd, names_only | {"query"}) == [])
     # The Kconfig path reaches the very builds the size gate grades: a config that selects
     # nothing derives the features of `pico-client` and of `capic-client`, and one that selects
     # `peer` those of `pico-peer` and `capic-peer`. Were the two to part, the budget would grade

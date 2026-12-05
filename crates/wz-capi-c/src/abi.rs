@@ -154,7 +154,9 @@ pub(crate) type Handle = *mut c_void;
 /// by a const assertion, so a wrong pad count is a compile error rather than a
 /// struct that merely looks right.
 macro_rules! define_opaque {
-    ($Owned:ident, $Loaned:ident, $Moved:ident, $size:expr) => {
+    // `#[$doors]` gates the owned type's constructors where only some builds hold the doors that
+    // make one: the cooperative build holds a family's type before its doors (T3).
+    ($(#[$doors:meta])? $Owned:ident, $Loaned:ident, $Moved:ident, $size:expr) => {
         /// Owned value: our handle in slot 0, zero padding to the C size.
         #[repr(C)]
         pub struct $Owned {
@@ -183,6 +185,7 @@ macro_rules! define_opaque {
         // has to be BUILT, and the alternative is hand-writing the same two
         // functions per type with the pad arithmetic re-derived each time — the
         // shape a const assertion catches only after someone gets it wrong.
+        $(#[$doors])?
         impl $Owned {
             /// The gravestone value: a null handle and zeroed padding.
             #[inline]
@@ -255,9 +258,9 @@ macro_rules! define_opaque {
 // in ITS OWN module, so this re-export is what lets `crate::define_opaque!`
 // resolve elsewhere.
 // Gated on the ONE consumer: `events` is the only module outside this one that
-// expands it, and that module is absent on the no-unstable arms, where an
-// ungated re-export is an unused import and `-D warnings` is right to say so.
-#[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+// expands it, and that module is absent on the no-unstable arms and on the cooperative engine,
+// where an ungated re-export is an unused import and `-D warnings` is right to say so.
+#[cfg(all(feature = "engine-tokio", not(feature = "zenoh-c-no-unstable-api")))]
 pub(crate) use define_opaque;
 
 /// `z_owned_sample_t` / `z_owned_query_t` / `z_owned_reply_t` are all
@@ -266,7 +269,8 @@ pub(crate) use define_opaque;
 /// straight at its own marshal (see [`z_loaned_sample_t`]). Emitting a loaned
 /// blob for them too would define a type nothing constructs.
 macro_rules! define_opaque_owned {
-    ($Owned:ident, $Moved:ident, $size:expr) => {
+    // `#[$doors]` as `define_opaque!`'s.
+    ($(#[$doors:meta])? $Owned:ident, $Moved:ident, $size:expr) => {
         /// Owned value: our handle in slot 0, zero padding to the C size.
         #[repr(C)]
         pub struct $Owned {
@@ -281,6 +285,7 @@ macro_rules! define_opaque_owned {
             pub(crate) _this: $Owned,
         }
 
+        $(#[$doors])?
         impl $Owned {
             /// The gravestone value: a null handle and zeroed padding.
             #[inline]
@@ -309,7 +314,13 @@ macro_rules! define_opaque_owned {
     };
 }
 
-define_opaque!(z_owned_session_t, z_loaned_session_t, z_moved_session_t, 8);
+define_opaque!(
+    #[cfg(feature = "engine-tokio")]
+    z_owned_session_t,
+    z_loaned_session_t,
+    z_moved_session_t,
+    8
+);
 // `z_owned_bytes_t` moves with SHARED-MEMORY, not with unstable — 32 without,
 // 40 with, on both unstable arms. The 40 the two-arm split here used to
 // attribute to `Z_FEATURE_UNSTABLE_API` was real; it was the SHM number. A `//`
@@ -321,12 +332,19 @@ define_opaque!(
     z_moved_bytes_t,
     BYTES_SIZE
 );
-define_opaque!(z_owned_config_t, z_loaned_config_t, z_moved_config_t, 2064);
+define_opaque!(
+    #[cfg(feature = "engine-tokio")]
+    z_owned_config_t,
+    z_loaned_config_t,
+    z_moved_config_t,
+    2064
+);
 // The subscriber family — align 8, and `z_sub.c` stack-allocates the owned one,
 // so this is a size the C side genuinely depends on. Unlike `z_owned_bytes_t`
 // it moves with NEITHER axis (measured on all four generated tables), which is
 // why the size is a literal here and carries no composition row.
 define_opaque!(
+    #[cfg(feature = "engine-tokio")]
     z_owned_subscriber_t,
     z_loaned_subscriber_t,
     z_moved_subscriber_t,
@@ -353,6 +371,7 @@ define_opaque!(
 // `z_pong.c` / `z_pub_thr.c` all stack-allocate the owned one, so this is the
 // largest size the C side depends on outside the config.
 define_opaque!(
+    #[cfg(feature = "engine-tokio")]
     z_owned_publisher_t,
     z_loaned_publisher_t,
     z_moved_publisher_t,
@@ -373,7 +392,12 @@ define_opaque!(
 // `z_loaned_sample_t` aims at, so every existing sample accessor serves the
 // owned form with no second path. `z_pull.c` / `z_storage.c` stack-allocate it,
 // so the size is a size the C side genuinely depends on.
-define_opaque_owned!(z_owned_sample_t, z_moved_sample_t, SAMPLE_SIZE);
+define_opaque_owned!(
+    #[cfg(feature = "engine-tokio")]
+    z_owned_sample_t,
+    z_moved_sample_t,
+    SAMPLE_SIZE
+);
 // The queryable family; `z_queryable.c` stack-allocates the owned one.
 #[cfg(feature = "queryable")]
 define_opaque!(
@@ -463,6 +487,7 @@ define_opaque!(
     8
 );
 define_opaque!(
+    #[cfg(feature = "engine-tokio")]
     z_owned_ring_handler_sample_t,
     z_loaned_ring_handler_sample_t,
     z_moved_ring_handler_sample_t,
@@ -473,6 +498,7 @@ define_opaque!(
 // three were symbols a C program could name and not link. All 8 bytes, measured
 // by a C probe against the installed header like their siblings.
 define_opaque!(
+    #[cfg(feature = "engine-tokio")]
     z_owned_fifo_handler_sample_t,
     z_loaned_fifo_handler_sample_t,
     z_moved_fifo_handler_sample_t,
@@ -866,6 +892,8 @@ pub struct z_moved_closure_sample_t {
     pub(crate) _this: z_owned_closure_sample_t,
 }
 
+// The sample closure's constructors, for the channels and the doors that hand a sample to one.
+#[cfg(feature = "engine-tokio")]
 impl z_owned_closure_sample_t {
     /// Build one from its parts, with the channel drop already wired. See the
     /// query family's twin for why the channel macros need this.
@@ -1011,6 +1039,7 @@ impl z_view_keyexpr_t {
 
 impl z_loaned_keyexpr_t {
     /// The gravestone value.
+    #[cfg(feature = "engine-tokio")]
     #[inline]
     pub(crate) fn null_value() -> Self {
         Self {
@@ -1021,6 +1050,7 @@ impl z_loaned_keyexpr_t {
 
     /// Borrow the `KeyexprState` behind `handle` — its lifetime is the caller's
     /// obligation. This is how a `SampleMarshal` publishes the keyexpr it owns.
+    #[cfg(feature = "engine-tokio")]
     #[inline]
     pub(crate) fn from_handle(handle: Handle) -> Self {
         Self {
@@ -1206,7 +1236,7 @@ pub const WZ_CAPI_C_LAYOUT_NAMES_BASE: &[&str] = &[
 ];
 
 /// The `Z_FEATURE_UNSTABLE_API`-only half of the table — the `ze_advanced_*`
-/// plane [`crate::advanced`] declares. Empty on the no-unstable arm, where
+/// plane `crate::advanced` declares. Empty on the no-unstable arm, where
 /// upstream declares none of these types.
 #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
 pub const WZ_CAPI_C_LAYOUT_NAMES_UNSTABLE: &[&str] = &[
@@ -1354,6 +1384,7 @@ pub const WZ_CAPI_C_LAYOUT_NAMES_SHM: &[&str] = &[];
 
 /// The full name table for THIS build: base half, then unstable, then the capabilities built
 /// (scout, liveliness, query, queryable, advanced), then SHM.
+#[cfg(feature = "engine-tokio")]
 pub fn layout_names() -> Vec<&'static str> {
     WZ_CAPI_C_LAYOUT_NAMES_BASE
         .iter()
@@ -1370,6 +1401,7 @@ pub fn layout_names() -> Vec<&'static str> {
 }
 
 /// This build's footprint table, in [`layout_names`] order.
+#[cfg(feature = "engine-tokio")]
 fn layout_values() -> Vec<usize> {
     use std::mem::{align_of, size_of};
     #[allow(unused_mut)]
@@ -1514,6 +1546,7 @@ fn layout_values() -> Vec<usize> {
 ///
 /// # Safety
 /// Takes no pointers; the returned pointer is `'static` and must not be freed.
+#[cfg(feature = "engine-tokio")]
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_layout_name(index: usize) -> *const std::ffi::c_char {
     use std::sync::OnceLock;
@@ -1569,7 +1602,7 @@ pub extern "C" fn wz_capi_c_abi_version() -> i32 {
 /// literal — a gate that read this line would be pinning the text an author had
 /// just edited.
 ///
-/// R2797 moves it to 2: [`wz_capi_c_config_disposition`] is a new door, and a
+/// R2797 moves it to 2: `wz_capi_c_config_disposition` is a new door, and a
 /// new door under the old revision is a library whose version cannot answer
 /// the only question a new door raises.
 ///
@@ -1628,8 +1661,8 @@ pub extern "C" fn wz_capi_c_abi_version() -> i32 {
 /// symbols (seven `wz_capi_c_segment_sender_*`, `wz_capi_c_segment_put_options_default` and the two
 /// internal doors) and the structs they take, in a build with `segment-sender` (off by default).
 ///
-/// It moves to 15 with no new symbol: [`wz_capi_c_config_disposition`] has a fourth answer,
-/// [`WZ_CAPI_C_CONFIG_NOT_IN_BUILD`], and [`wz_capi_c_config_honoured`] lists the keys THIS
+/// It moves to 15 with no new symbol: `wz_capi_c_config_disposition` has a fourth answer,
+/// `WZ_CAPI_C_CONFIG_NOT_IN_BUILD`, and `wz_capi_c_config_honoured` lists the keys THIS
 /// library honours, which leaves out the keys of a capability it was built without (the traffic
 /// policy's in a build without `interceptors`, for one).
 ///
@@ -1688,6 +1721,7 @@ wz_abi_stamp::stamp!(
 ///
 /// # Safety
 /// `out` must be null, or valid and writable for `cap` `usize`s.
+#[cfg(feature = "engine-tokio")]
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_layout(out: *mut usize, cap: usize) -> usize {
     let values = layout_values();
@@ -1769,6 +1803,7 @@ pub unsafe extern "C" fn wz_capi_c_layout(out: *mut usize, cap: usize) -> usize 
 ///
 /// # Safety
 /// None; takes no arguments and touches no memory.
+#[cfg(feature = "engine-tokio")]
 #[no_mangle]
 pub extern "C" fn wz_capi_c_config_honoured_count() -> usize {
     wz_runtime_tokio::zenoh_config::honoured_config_keys_in_build().count()
@@ -1797,6 +1832,7 @@ pub extern "C" fn wz_capi_c_config_honoured_count() -> usize {
 ///
 /// # Safety
 /// Takes no pointers; the returned pointer is `'static` and must not be freed.
+#[cfg(feature = "engine-tokio")]
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_config_honoured(index: usize) -> *const std::ffi::c_char {
     use std::sync::OnceLock;
@@ -1821,17 +1857,21 @@ pub unsafe extern "C" fn wz_capi_c_config_honoured(index: usize) -> *const std::
 /// against, so adding one is a `WZ_CAPI_C_ABI_REVISION` event (the fourth,
 /// [`WZ_CAPI_C_CONFIG_NOT_IN_BUILD`], moved it to 15) and renumbering them is a
 /// breaking one.
+#[cfg(feature = "engine-tokio")]
 pub const WZ_CAPI_C_CONFIG_HONOURED: i32 = 0;
 /// See [`WZ_CAPI_C_CONFIG_HONOURED`]. This build does not act on the key AND
 /// SAYS SO ON PURPOSE.
+#[cfg(feature = "engine-tokio")]
 pub const WZ_CAPI_C_CONFIG_DECLARED_UNHONOURED: i32 = 1;
 /// See [`WZ_CAPI_C_CONFIG_HONOURED`]. This build has NO STATEMENT about the
 /// key — a misspelling, or surface upstream grew after this build was cut.
+#[cfg(feature = "engine-tokio")]
 pub const WZ_CAPI_C_CONFIG_UNKNOWN: i32 = 2;
 /// See [`WZ_CAPI_C_CONFIG_HONOURED`]. wz honours the key in a library built with the capability
 /// its reader belongs to, and THIS library was built without it: a configuration that states an
 /// instruction there does not open, and one that states upstream's default opens and applies
 /// nothing.
+#[cfg(feature = "engine-tokio")]
 pub const WZ_CAPI_C_CONFIG_NOT_IN_BUILD: i32 = 3;
 
 /// R2797 — WHAT THIS BUILD SAYS ABOUT ONE CONFIG KEY, ASKED BY NAME.
@@ -1883,6 +1923,7 @@ pub const WZ_CAPI_C_CONFIG_NOT_IN_BUILD: i32 = 3;
 /// # Safety
 /// `path` must be null or a valid NUL-terminated string; `out` must be null or
 /// valid and writable.
+#[cfg(feature = "engine-tokio")]
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_config_disposition(
     path: *const std::ffi::c_char,
@@ -1927,6 +1968,7 @@ pub unsafe extern "C" fn wz_capi_c_config_disposition(
 /// unhonoured; a shared-memory key in a library built without shared memory is not in the
 /// build, and a configuration that states it opens and applies nothing, as upstream's library
 /// built so does. `None` for any other key.
+#[cfg(feature = "engine-tokio")]
 fn session_key_answer(path: &str) -> Option<i32> {
     use wz_capi_core::open_plan::{session_key_state, KeyState, TokioEngine};
     Some(

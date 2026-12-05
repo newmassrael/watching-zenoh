@@ -4,10 +4,12 @@
 //! The SCOUT plane — multicast peer discovery, and the `hello` a discovered
 //! peer is reported as.
 //!
-//! The DRIVE is [`wz_capi_core::scouting`], shared with the zenoh-pico ABI: bind
-//! the group, cycle the scouting FSM until the budget is spent, report each
-//! distinct peer once. This module is only the shim — read the config, map a
-//! neutral hello onto zenoh-c's types, and call the C closure.
+//! The DRIVE is zenoh's scout a program asks for
+//! ([`wz_capi_core::scouting_node::scout_for`], the one wz's zenoh API runs as well): a Scout on
+//! every interface the config's group can be reached by, again at upstream's cadence, each Hello
+//! handed over as it arrives, for the budget the options state. This module is only the shim —
+//! read the options and the config, map a neutral hello onto zenoh-c's types, and call the C
+//! closure.
 //!
 //! ## `whatami` is an INDEXED BITMASK, not an ordinal list
 //!
@@ -17,14 +19,12 @@
 //! invisible to a test that only checks the two single-bit values.
 
 use std::ffi::{c_int, c_void};
-use std::net::SocketAddr;
 
-use wz_capi_core::runtime::config::scout_multicast_socket;
+use wz_capi_core::runtime::policy::SessionPolicy;
 use wz_capi_core::runtime::runtime_impl::TokioTime;
-use wz_capi_core::scouting::{
-    run_scout, ScoutAsk, SCOUTING_TIMEOUT_DEFAULT_MS, SCOUTING_WHAT_DEFAULT,
-};
-use wz_session_core::session_zid::SessionZid;
+use wz_capi_core::runtime::zenoh_config::ZenohNodeConfig;
+use wz_capi_core::scouting::{SCOUTING_TIMEOUT_DEFAULT_MS, SCOUTING_WHAT_DEFAULT};
+use wz_capi_core::scouting_node::{scout_for, ScoutingPlan};
 
 use crate::abi::{
     z_loaned_hello_t, z_moved_closure_hello_t, z_moved_config_t, z_moved_hello_t,
@@ -32,60 +32,56 @@ use crate::abi::{
 };
 use crate::config::ConfigState;
 use crate::ffi::{guard_val, guarded};
-use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_OK};
+use crate::result::{ZResult, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_OK};
 use crate::string::view_string_over;
 use crate::string_array::StringArrayState;
 use crate::zid::z_id_t;
 
-/// What `z_scout` reads before it scouts: the roles asked for, the budget, the
-/// group, and the asker its Scout names.
+/// What `z_scout` reads of its options before it scouts: the roles asked for and the budget.
+#[derive(Debug, PartialEq, Eq)]
 struct ScoutRequest {
     what: u8,
     budget_ms: u64,
-    /// The group `scouting/multicast/address` names, read as the open reads it; `None` for text
-    /// that names no socket, which the scout refuses rather than scouting elsewhere.
-    group: Option<SocketAddr>,
-    asker: Option<SessionZid>,
 }
 
 impl ScoutRequest {
-    /// Read off the config and the options.
-    ///
-    /// A missing `options` falls back to the CONFIG, then to upstream's
-    /// defaults — not straight to the defaults. `z_scout.c` passes its own
-    /// options, but a program that configured `scouting/timeout` and passed
-    /// NULL means that timeout, and ignoring it would scout for the wrong
-    /// budget while looking like it worked.
-    ///
-    /// The Scout names no asker, whatever `id` the config states: the scout
-    /// zenoh-c wraps writes `zid: None` (`zenoh/src/net/runtime/orchestrator.rs`
-    /// @ `zid: None,`, in `pub(crate) async fn scout`). An `id` the reader
-    /// refuses never reaches here: the config's insert doors refuse it.
-    ///
-    /// The group is the socket `scouting/multicast/address` names in zenoh's
-    /// form, by the one reader the open's scouting reads the key with
-    /// (`scout_multicast_socket`), and not a zenoh-pico locator.
-    fn read(cfg: Option<&ConfigState>, options: Option<&z_scout_options_t>) -> Self {
-        let cfg_get = |key: &str| -> Option<String> {
-            cfg.and_then(|c| c.first(key)).map(|s| s.trim().to_string())
-        };
-        let (what, budget_ms) = match options {
-            Some(options) => (options.what as u8, options.timeout_ms),
-            None => (
-                SCOUTING_WHAT_DEFAULT,
-                cfg_get(crate::config::SCOUTING_TIMEOUT_KEY)
-                    .and_then(|s| s.parse::<u64>().ok())
-                    .unwrap_or(SCOUTING_TIMEOUT_DEFAULT_MS),
+    /// Read off the options, or off their defaults when there are none, as zenoh-c reads them
+    /// (`src/scouting.rs` @ `let options = options.cloned().unwrap_or_default();`): the config's
+    /// `scouting/timeout` is a session's, which upstream's scout does not read. `None` for a
+    /// `what` that names no set of roles once it is read as a byte, as zenoh-c reads it
+    /// (`WhatAmIMatcher::try_from(options.what as u8)`), which the scout refuses.
+    fn read(options: Option<&z_scout_options_t>) -> Option<Self> {
+        let (what, budget_ms) = options.map_or(
+            (
+                c_int::from(SCOUTING_WHAT_DEFAULT),
+                SCOUTING_TIMEOUT_DEFAULT_MS,
             ),
-        };
-        Self {
-            what,
-            budget_ms,
-            group: scout_multicast_socket(cfg_get(crate::config::MULTICAST_ADDRESS_KEY).as_deref())
-                .ok(),
-            asker: None,
-        }
+            |options| (options.what, options.timeout_ms),
+        );
+        // Cut to its low byte, as zenoh-c's cast cuts it.
+        let what = what as u8;
+        (what <= ALL_ROLES).then_some(Self { what, budget_ms })
     }
+}
+
+/// Every role's bit: the largest `what` a scout takes.
+const ALL_ROLES: u8 = (Z_WHATAMI_ROUTER | Z_WHATAMI_PEER | Z_WHATAMI_CLIENT) as u8;
+
+/// The plan a scout of `cfg` for the roles `what` names runs, and the policies its sockets are
+/// opened under: the group, the interface and the hop limit the config states, read by the reader
+/// an open reads it with, and nothing else of it, as upstream's scout reads its config
+/// ([`ScoutingPlan::for_scout`]). `None` for a config that reader refuses or whose
+/// `scouting/multicast/address` is not a socket address in zenoh's form, which the scout refuses
+/// rather than scouting somewhere the config did not name.
+fn scout_plan(cfg: &ConfigState, what: u8) -> Option<(ScoutingPlan, SessionPolicy)> {
+    let document = cfg.render_nested().ok()?;
+    let node = ZenohNodeConfig::from_json5(&document).ok()?.config;
+    let plan = ScoutingPlan::for_scout(&node, what).ok()?;
+    // The policies the config states, each one it leaves unstated at zenoh-c's own value, as an
+    // open resolves them.
+    let policy =
+        wz_capi_core::open_plan::resolve_policy(Some(&node), crate::session::STANDS_IN_FOR);
+    Some((plan, policy))
 }
 
 /// The clock a scout's window is timed by, and the hold that keeps it read: the time base the
@@ -93,13 +89,8 @@ impl ScoutRequest {
 /// opened from that config does, or the system's clock and no hold. A window is a deadline of its
 /// own, and a program that runs its sessions on its time runs their discovery on it too.
 #[cfg(feature = "time-base")]
-fn window_clock(
-    cfg: Option<&ConfigState>,
-) -> (
-    TokioTime,
-    Option<wz_capi_core::runtime::time_base::TimeBaseHold>,
-) {
-    let held = cfg.and_then(|cfg| cfg.time_base.clone());
+fn window_clock(cfg: &ConfigState) -> (TokioTime, Option<wz_node_time::time_base::TimeBaseHold>) {
+    let held = cfg.time_base.clone();
     let clock = match &held {
         Some(time_base) => TokioTime::on_time_base(time_base.time()),
         None => TokioTime::new(),
@@ -486,10 +477,16 @@ pub unsafe extern "C" fn z_closure_hello_drop(closure_: *mut z_moved_closure_hel
 ///
 /// BLOCKS for the whole budget, which is upstream's contract: `z_scout.c` calls
 /// it and then prints its summary line, so returning early would reorder that
-/// program's output.
+/// program's output. Each Hello reaches the closure as it arrives, a node that
+/// answers several Scouts or on several interfaces once for each, as upstream's
+/// scout hands them over.
 ///
 /// The closure's `drop` runs exactly ONCE, AFTER the last callback — that is the
 /// signal `z_scout.c` prints "Dropping scout" on.
+///
+/// Refused with `Z_EINVAL`, as zenoh-c refuses them: a `what` that names no set
+/// of roles, which leaves the config the caller's; no config; and a config whose
+/// scouting group is not a socket address.
 ///
 /// # Safety
 /// `config` must be null or a valid moved config, which is consumed;
@@ -528,6 +525,15 @@ pub unsafe extern "C" fn z_scout(
             }
         };
 
+        // The options are read before the config is taken, as zenoh-c reads them: a `what` it
+        // refuses leaves the config the caller's.
+        // SAFETY: the caller's contract: `options` is null or a valid struct.
+        let Some(ScoutRequest { what, budget_ms }) =
+            ScoutRequest::read(unsafe { options.as_ref() })
+        else {
+            run_drop();
+            return Z_EINVAL;
+        };
         // Consume the config: read what we need, then release the handle.
         let cfg: Option<Box<ConfigState>> = if config.is_null() {
             None
@@ -543,34 +549,25 @@ pub unsafe extern "C" fn z_scout(
                 }
             }
         };
-        // SAFETY: the caller's contract: `options` is null or a valid struct.
-        let request = ScoutRequest::read(cfg.as_deref(), unsafe { options.as_ref() });
+        // A scout of no config is refused, as zenoh-c refuses it ("Config not provided").
+        let Some(cfg) = cfg else {
+            run_drop();
+            return Z_EINVAL;
+        };
+        let planned = scout_plan(&cfg, what);
         // The window's clock. The hold keeps a time base the config names read for the whole
         // window, after the config itself is gone.
         #[cfg(feature = "time-base")]
-        let (clock, _held) = window_clock(cfg.as_deref());
+        let (clock, _held) = window_clock(&cfg);
         #[cfg(not(feature = "time-base"))]
         let clock = TokioTime::new();
         drop(cfg);
-        let ScoutRequest {
-            what,
-            budget_ms,
-            group,
-            asker,
-        } = request;
-
-        let Some(group) = group else {
+        let Some((plan, policy)) = planned else {
             run_drop();
             return Z_EINVAL;
         };
 
-        // The scout's snapshot, resolved as an open resolves its own: the scout reads no node
-        // document of its config, so the open's resolution of none.
-        let policy = wz_capi_core::open_plan::resolve_policy(None, crate::session::STANDS_IN_FOR);
-        // What the window does beyond zenoh's scout is the scout's policies' to turn on, as the
-        // pico ABI's: off, it asks by the interfaces alone.
-        let ask = ScoutAsk::under((group.ip(), group.port()), what, asker, budget_ms, &policy);
-        run_scout(clock, ask, &policy, |hello| {
+        let scouted = scout_for(&plan, &policy, what, clock, budget_ms, |hello| {
             let Some(call) = user_call else {
                 return;
             };
@@ -579,7 +576,7 @@ pub unsafe extern "C" fn z_scout(
                 hello
                     .whatami
                     .map_or(Z_WHATAMI_PEER, |w| c_int::from(w.to_api())),
-                hello.locators.clone(),
+                hello.locators,
             );
             // Bound where it stays: the callback's argument is the state itself, the first word
             // of which is its address (`crate::loan_at`).
@@ -594,7 +591,10 @@ pub unsafe extern "C" fn z_scout(
         });
 
         run_drop();
-        Z_OK
+        match scouted {
+            Ok(()) => Z_OK,
+            Err(_) => Z_EGENERIC,
+        }
     })
 }
 
@@ -606,101 +606,176 @@ mod tests {
         z_string_array_drop, z_string_array_get, z_string_array_len, z_string_array_loan,
     };
 
-    /// A scout names no asker, with an `id` in its config and without one, as
-    /// the scout zenoh-c wraps writes `zid: None` whatever its config states
-    /// (`zenoh/src/net/runtime/orchestrator.rs` @ `zid: None,`, in
-    /// `pub(crate) async fn scout`). The config is built through the C doors,
-    /// so the stated `id` is one the insert accepted.
-    #[test]
-    fn a_scout_names_no_asker_whatever_id_its_config_states() {
+    /// A config built through the C doors from `entries`, each a key and its json5 text, which
+    /// `f` reads; dropped after.
+    fn with_config<R>(entries: &[(&str, &str)], f: impl FnOnce(&ConfigState) -> R) -> R {
         use crate::abi::{z_moved_config_t, z_owned_config_t};
         use crate::config::{
             config_state, z_config_default, z_config_drop, z_config_loan_mut,
             zc_config_insert_json5,
         };
 
-        let asker_of = |id: Option<&str>| {
-            // SAFETY: a zeroed owned config is the gravestone this ABI defines.
-            let mut cfg: z_owned_config_t = unsafe { std::mem::zeroed() };
-            // SAFETY: a writable owned slot.
-            assert_eq!(unsafe { z_config_default(&mut cfg) }, Z_OK);
-            if let Some(id) = id {
-                let key = std::ffi::CString::new("id").expect("no NUL");
-                let value = std::ffi::CString::new(format!("\"{id}\"")).expect("no NUL");
-                // SAFETY: a live config and two NUL-terminated strings.
-                let rc = unsafe {
-                    zc_config_insert_json5(
-                        z_config_loan_mut(&mut cfg),
-                        key.as_ptr(),
-                        value.as_ptr(),
-                    )
-                };
-                assert_eq!(rc, Z_OK, "the insert takes the id `{id}`");
-            }
-            // SAFETY: a live config.
-            let state = unsafe { config_state(z_config_loan_mut(&mut cfg)) }.expect("a config");
-            let asker = ScoutRequest::read(Some(&*state), None).asker;
-            // SAFETY: the owned config is live and dropped once.
-            unsafe {
-                z_config_drop((&mut cfg as *mut z_owned_config_t).cast::<z_moved_config_t>())
+        // SAFETY: a zeroed owned config is the gravestone this ABI defines.
+        let mut cfg: z_owned_config_t = unsafe { std::mem::zeroed() };
+        // SAFETY: a writable owned slot.
+        assert_eq!(unsafe { z_config_default(&mut cfg) }, Z_OK);
+        for (key, value) in entries {
+            let key = std::ffi::CString::new(*key).expect("no NUL");
+            let value = std::ffi::CString::new(*value).expect("no NUL");
+            // SAFETY: a live config and two NUL-terminated strings.
+            let rc = unsafe {
+                zc_config_insert_json5(z_config_loan_mut(&mut cfg), key.as_ptr(), value.as_ptr())
             };
-            asker
-        };
-        assert!(asker_of(None).is_none(), "no id stated");
-        assert!(asker_of(Some("c11e47c11e49")).is_none(), "an id stated");
-        assert!(ScoutRequest::read(None, None).asker.is_none(), "no config");
+            assert_eq!(rc, Z_OK, "the insert takes {value:?}");
+        }
+        // SAFETY: a live config.
+        let state = unsafe { config_state(z_config_loan_mut(&mut cfg)) }.expect("a config");
+        let read = f(state);
+        // SAFETY: the owned config is live and dropped once.
+        unsafe { z_config_drop((&mut cfg as *mut z_owned_config_t).cast::<z_moved_config_t>()) };
+        read
     }
 
-    /// The group is the socket the config's `scouting/multicast/address` names in zenoh's form,
-    /// upstream's default where it names none, and no group (which `z_scout` refuses with
-    /// `Z_EINVAL`) for a zenoh-pico locator or a group with no port. The config is built through
-    /// the C doors, which take every one of these texts.
+    /// The options are read as zenoh-c reads them: their defaults where there are none, whatever
+    /// the config states of `scouting/timeout`, and a `what` cut to its low byte, refused once
+    /// that byte names a bit no role has.
     #[test]
-    fn a_scout_reads_its_group_as_the_socket_zenohs_config_names() {
-        use crate::abi::{z_moved_config_t, z_owned_config_t};
-        use crate::config::{
-            config_state, z_config_default, z_config_drop, z_config_loan_mut,
-            zc_config_insert_json5,
+    fn a_scout_reads_its_options_as_zenoh_c_does() {
+        let options = |what: c_int| z_scout_options_t {
+            timeout_ms: 25,
+            what,
         };
+        assert_eq!(
+            ScoutRequest::read(None),
+            Some(ScoutRequest {
+                what: 3,
+                budget_ms: 1000
+            }),
+            "no options: zenoh-c's defaults"
+        );
+        assert_eq!(
+            ScoutRequest::read(Some(&options(7))),
+            Some(ScoutRequest {
+                what: 7,
+                budget_ms: 25
+            })
+        );
+        assert_eq!(
+            ScoutRequest::read(Some(&options(0))),
+            Some(ScoutRequest {
+                what: 0,
+                budget_ms: 25
+            }),
+            "no role is a set of roles"
+        );
+        assert_eq!(
+            ScoutRequest::read(Some(&options(0x102))).map(|request| request.what),
+            Some(2),
+            "the low byte"
+        );
+        assert_eq!(ScoutRequest::read(Some(&options(8))), None);
+        assert_eq!(ScoutRequest::read(Some(&options(-1))), None);
+    }
+
+    /// How many times the closure of a refusal test was dropped.
+    unsafe extern "C" fn count_drop(context: *mut c_void) {
+        // SAFETY: the context is the test's counter, alive for the scout.
+        unsafe {
+            (*(context as *const std::sync::atomic::AtomicUsize))
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        };
+    }
+
+    /// A scout zenoh-c refuses is refused with `Z_EINVAL` and its closure dropped once: a `what`
+    /// that names a bit no role has, which leaves the config the caller's, and no config at all.
+    #[test]
+    fn a_scout_zenoh_c_refuses_is_refused_and_drops_its_closure() {
+        use crate::abi::{z_moved_config_t, z_owned_config_t};
+        use crate::config::{z_config_default, z_config_drop, z_internal_config_check};
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::atomic::Ordering::SeqCst;
+
+        let dropped = AtomicUsize::new(0);
+        let closure = || {
+            // SAFETY: a zeroed owned closure is the gravestone `z_closure_hello` overwrites.
+            let mut closure: z_owned_closure_hello_t = unsafe { std::mem::zeroed() };
+            let context = &dropped as *const AtomicUsize as *mut c_void;
+            // SAFETY: a writable slot; the context is the test's counter.
+            unsafe { z_closure_hello(&mut closure, None, Some(count_drop), context) };
+            closure
+        };
+        let refused = z_scout_options_t {
+            timeout_ms: 25,
+            what: 8,
+        };
+        // SAFETY: a zeroed owned config is the gravestone this ABI defines.
+        let mut cfg: z_owned_config_t = unsafe { std::mem::zeroed() };
+        // SAFETY: a writable owned slot.
+        assert_eq!(unsafe { z_config_default(&mut cfg) }, Z_OK);
+        let mut first = closure();
+        // SAFETY: a live config and closure, and options that outlive the call.
+        let rc = unsafe {
+            z_scout(
+                (&mut cfg as *mut z_owned_config_t).cast::<z_moved_config_t>(),
+                (&mut first as *mut z_owned_closure_hello_t).cast::<z_moved_closure_hello_t>(),
+                &refused,
+            )
+        };
+        assert_eq!(rc, Z_EINVAL, "a what of no roles");
+        assert_eq!(dropped.load(SeqCst), 1);
+        // SAFETY: the owned config, read and then dropped once.
+        unsafe {
+            assert!(
+                z_internal_config_check(&cfg),
+                "a refused what leaves the config the caller's"
+            );
+            z_config_drop((&mut cfg as *mut z_owned_config_t).cast::<z_moved_config_t>());
+        }
+
+        let mut second = closure();
+        // SAFETY: no config, a live closure and no options.
+        let rc = unsafe {
+            z_scout(
+                std::ptr::null_mut(),
+                (&mut second as *mut z_owned_closure_hello_t).cast::<z_moved_closure_hello_t>(),
+                std::ptr::null(),
+            )
+        };
+        assert_eq!(rc, Z_EINVAL, "no config");
+        assert_eq!(dropped.load(SeqCst), 2);
+    }
+
+    /// The plan is the group, the interface and the hop limit the config states, upstream's
+    /// default group where it names none, and none (which `z_scout` refuses with `Z_EINVAL`) for
+    /// a zenoh-pico locator or a group with no port. The config is built through the C doors,
+    /// which take every one of these texts.
+    #[test]
+    fn a_scout_plans_on_the_group_interface_and_hop_limit_its_config_states() {
+        use std::net::IpAddr;
 
         let group_of = |address: Option<&str>| {
-            // SAFETY: a zeroed owned config is the gravestone this ABI defines.
-            let mut cfg: z_owned_config_t = unsafe { std::mem::zeroed() };
-            // SAFETY: a writable owned slot.
-            assert_eq!(unsafe { z_config_default(&mut cfg) }, Z_OK);
-            if let Some(address) = address {
-                let key = std::ffi::CString::new("scouting/multicast/address").expect("no NUL");
-                let value = std::ffi::CString::new(format!("\"{address}\"")).expect("no NUL");
-                // SAFETY: a live config and two NUL-terminated strings.
-                let rc = unsafe {
-                    zc_config_insert_json5(
-                        z_config_loan_mut(&mut cfg),
-                        key.as_ptr(),
-                        value.as_ptr(),
-                    )
-                };
-                assert_eq!(rc, Z_OK, "the insert takes `{address}`");
-            }
-            // SAFETY: a live config.
-            let state = unsafe { config_state(z_config_loan_mut(&mut cfg)) }.expect("a config");
-            let group = ScoutRequest::read(Some(&*state), None).group;
-            // SAFETY: the owned config is live and dropped once.
-            unsafe {
-                z_config_drop((&mut cfg as *mut z_owned_config_t).cast::<z_moved_config_t>())
-            };
-            group
+            let quoted = address.map(|address| format!("\"{address}\""));
+            let entries: Vec<(&str, &str)> = quoted
+                .iter()
+                .map(|value| ("scouting/multicast/address", value.as_str()))
+                .collect();
+            with_config(&entries, |cfg| {
+                scout_plan(cfg, 3).map(|(plan, _)| (plan.group, plan.port))
+            })
         };
-        let socket = |text: &str| text.parse::<SocketAddr>().expect("a socket");
-        let default = Some(socket("224.0.0.224:7446"));
-        assert_eq!(group_of(None), default, "upstream's default");
-        assert_eq!(ScoutRequest::read(None, None).group, default, "no config");
+        let ip = |text: &str| text.parse::<IpAddr>().expect("an address");
+        assert_eq!(
+            group_of(None),
+            Some((ip("224.0.0.224"), 7446)),
+            "upstream's default"
+        );
         assert_eq!(
             group_of(Some("224.0.0.231:7493")),
-            Some(socket("224.0.0.231:7493"))
+            Some((ip("224.0.0.231"), 7493))
         );
         assert_eq!(
             group_of(Some("[ff05::231]:7493")),
-            Some(socket("[ff05::231]:7493"))
+            Some((ip("ff05::231"), 7493))
         );
         assert_eq!(
             group_of(Some("udp/224.0.0.231:7493")),
@@ -708,6 +783,20 @@ mod tests {
             "a zenoh-pico locator"
         );
         assert_eq!(group_of(Some("224.0.0.231")), None, "a group with no port");
+
+        let (plan, _) = with_config(
+            &[
+                ("scouting/multicast/interface", "\"lo\""),
+                ("scouting/multicast/ttl", "3"),
+            ],
+            |cfg| scout_plan(cfg, 1),
+        )
+        .expect("a config that states an interface and a hop limit plans");
+        assert_eq!(plan.interface.as_deref(), Some("lo"));
+        assert_eq!(plan.ttl, Some(3));
+        let (plan, _) = with_config(&[], |cfg| scout_plan(cfg, 1)).expect("a default config");
+        assert_eq!(plan.interface, None, "upstream's `auto`");
+        assert_eq!(plan.ttl, None);
     }
 
     /// The whatami map is an INDEXED BITMASK: 3 is "router|peer", not a third
@@ -779,17 +868,16 @@ mod tests {
     /// over the declared default rather than the ABI's original (`crate::session::STANDS_IN_FOR`).
     #[test]
     fn a_scout_asks_on_the_wildcard_as_zenoh_cs_where_the_build_holds_it() {
-        use wz_session_core::policy::{ScoutWildcardAsk, SessionPolicy};
-        let policy = wz_capi_core::open_plan::resolve_policy(None, crate::session::STANDS_IN_FOR);
-        let group = std::net::IpAddr::from([224, 0, 0, 224]);
-        let ask = ScoutAsk::under((group, 7446), 3, None, 100, &policy);
+        use wz_session_core::policy::ScoutWildcardAsk;
+        let (_, policy) =
+            with_config(&[], |cfg| scout_plan(cfg, 3)).expect("a default config plans");
         let holds_on = SessionPolicy::defaults()
             .select_scout_wildcard_ask(ScoutWildcardAsk::On)
             .is_ok();
         #[cfg(not(feature = "scout-wildcard-ask"))]
         assert!(!holds_on, "a build without the capability holds only off");
         if !ScoutWildcardAsk::STATED {
-            assert_eq!(ask.wildcard, holds_on);
+            assert_eq!(policy.scout_wildcard_ask(), holds_on);
         }
     }
 }

@@ -28,13 +28,13 @@
 //! - ARITHMETIC types are FIXED-WIDTH LITTLE-ENDIAN. `int32` is four bytes,
 //!   `uint64` is eight, `float` is its IEEE-754 bit pattern in four.
 //! - LENGTHS — a sequence length, and the length prefixing a string — are VLE
-//!   (`zint`), which is [`wz_capi_core::codec`], the same encoder the zenoh-pico
+//!   (`zint`), which is [`wz_codecs::vle`], the same encoder the zenoh-pico
 //!   ABI serializes with. One implementation, both ABIs, because both are read
 //!   by the same foreign peers.
 
 use std::ffi::{c_char, CStr};
 
-use wz_capi_core::codec::{decode_zint, encode_zint, VLE_LEN};
+use wz_codecs::vle::{decode_zint, encode_zint, VLE_LEN};
 
 use crate::abi::{
     z_loaned_bytes_t, z_loaned_string_t, z_owned_bytes_t, z_owned_string_t, ze_loaned_serializer_t,
