@@ -210,6 +210,16 @@ pub mod unixpipe;
 // links. The heap profile's, as the engine's unixsock-stream links are: a slot build has none.
 #[cfg(all(feature = "unixsock-stream", not(feature = "session-slot")))]
 pub mod unixsock;
+// The host's connected sockets of every family other than IP's, which the cooperative engine's
+// links of those families hold.
+#[cfg(all(
+    any(feature = "unixsock-stream", feature = "vsock"),
+    not(feature = "session-slot")
+))]
+pub mod sock_stream;
+// The host's vsock sockets as the ends of the cooperative engine's vsock links, on Linux.
+#[cfg(all(feature = "vsock", not(feature = "session-slot")))]
+pub mod vsock;
 #[cfg(windows)]
 pub mod windows;
 // The host's TCP connections, clock and entropy as what the cooperative engine's WebSocket links

@@ -498,26 +498,36 @@ pub fn stream_ends_fit<S: StreamSocket>(stream: &S) -> bool {
 
 /// The family of a connected socket a stream link runs over besides IP's: the scheme its ends
 /// are written under and the kind of link it reports.
-#[cfg(feature = "unixsock-stream")]
+#[cfg(any(feature = "unixsock-stream", feature = "vsock"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SockFamily {
     /// A Unix-domain stream socket on this host (`unixsock-stream/`).
+    #[cfg(feature = "unixsock-stream")]
     UnixsockStream,
+    /// A vsock socket (`vsock/`).
+    #[cfg(feature = "vsock")]
+    Vsock,
 }
 
-#[cfg(feature = "unixsock-stream")]
+#[cfg(any(feature = "unixsock-stream", feature = "vsock"))]
 impl SockFamily {
     /// The kind of link a socket of the family carries.
     pub const fn kind(self) -> wz_session_core::link::LinkKind {
         match self {
+            #[cfg(feature = "unixsock-stream")]
             Self::UnixsockStream => wz_session_core::link::LinkKind::UnixsockStream,
+            #[cfg(feature = "vsock")]
+            Self::Vsock => wz_session_core::link::LinkKind::Vsock,
         }
     }
 
     /// The scheme the ends of the family's links are written under.
     pub const fn scheme(self) -> &'static str {
         match self {
+            #[cfg(feature = "unixsock-stream")]
             Self::UnixsockStream => crate::session_drive::UNIXSOCK_STREAM_SCHEME,
+            #[cfg(feature = "vsock")]
+            Self::Vsock => crate::session_drive::VSOCK_SCHEME,
         }
     }
 
@@ -526,12 +536,23 @@ impl SockFamily {
     #[cfg(feature = "alloc")]
     pub fn subject(self) -> &'static wz_session_core::link::LinkSubject {
         use wz_session_core::link::{LinkKind, LinkSubject};
-        static UNIXSOCK: LinkSubject = LinkSubject {
-            kind: Some(LinkKind::UnixsockStream),
-            ..LinkSubject::UNKNOWN
-        };
         match self {
-            Self::UnixsockStream => &UNIXSOCK,
+            #[cfg(feature = "unixsock-stream")]
+            Self::UnixsockStream => {
+                static UNIXSOCK: LinkSubject = LinkSubject {
+                    kind: Some(LinkKind::UnixsockStream),
+                    ..LinkSubject::UNKNOWN
+                };
+                &UNIXSOCK
+            }
+            #[cfg(feature = "vsock")]
+            Self::Vsock => {
+                static VSOCK: LinkSubject = LinkSubject {
+                    kind: Some(LinkKind::Vsock),
+                    ..LinkSubject::UNKNOWN
+                };
+                &VSOCK
+            }
         }
     }
 }
@@ -565,7 +586,7 @@ pub enum StreamEnds<'a> {
     /// as upstream names a unixsock-stream link's two ends
     /// (`io/zenoh-links/zenoh-link-unixsock_stream/src/unicast.rs`
     /// @ `fn new(socket: UnixStream, src_path: &str, dst_path: &str) -> LinkUnicastUnixSocketStream {`).
-    #[cfg(feature = "unixsock-stream")]
+    #[cfg(any(feature = "unixsock-stream", feature = "vsock"))]
     Socket {
         /// The socket's family.
         family: SockFamily,
@@ -589,7 +610,7 @@ pub enum StreamEnds<'a> {
         datagrams: bool,
     },
     /// No value: it holds the lifetime of the branches a build without them does not carry.
-    #[cfg(not(any(feature = "unixpipe", feature = "unixsock-stream")))]
+    #[cfg(not(any(feature = "unixpipe", feature = "unixsock-stream", feature = "vsock")))]
     #[doc(hidden)]
     Never(core::convert::Infallible, core::marker::PhantomData<&'a ()>),
 }
@@ -604,7 +625,7 @@ impl<'a> StreamEnds<'a> {
             Self::Unixpipe { local, peer } => {
                 LinkEnds::named(wz_session_core::link::LinkKind::Unixpipe, local, peer)
             }
-            #[cfg(feature = "unixsock-stream")]
+            #[cfg(any(feature = "unixsock-stream", feature = "vsock"))]
             Self::Socket {
                 family,
                 local,
@@ -616,7 +637,7 @@ impl<'a> StreamEnds<'a> {
                 peer,
                 datagrams,
             } => crate::session_drive::quic_ends(datagrams, local, peer),
-            #[cfg(not(any(feature = "unixpipe", feature = "unixsock-stream")))]
+            #[cfg(not(any(feature = "unixpipe", feature = "unixsock-stream", feature = "vsock")))]
             Self::Never(never, _) => match never {},
         }
     }
@@ -635,7 +656,7 @@ impl<'a> StreamEnds<'a> {
                     .saturating_add(path.len())
                     <= wz_session_core::caps::MAX_LOCATOR_LEN
             }),
-            #[cfg(feature = "unixsock-stream")]
+            #[cfg(any(feature = "unixsock-stream", feature = "vsock"))]
             Self::Socket {
                 family,
                 local,
@@ -654,7 +675,7 @@ impl<'a> StreamEnds<'a> {
                 peer,
                 datagrams,
             } => crate::session_drive::quic_ends_fit(datagrams, local, peer),
-            #[cfg(not(any(feature = "unixpipe", feature = "unixsock-stream")))]
+            #[cfg(not(any(feature = "unixpipe", feature = "unixsock-stream", feature = "vsock")))]
             Self::Never(never, _) => match never {},
         }
     }
@@ -666,11 +687,11 @@ impl<'a> StreamEnds<'a> {
             Self::Ip { local, peer, .. } => Some((local, peer)),
             #[cfg(feature = "unixpipe")]
             Self::Unixpipe { .. } => None,
-            #[cfg(feature = "unixsock-stream")]
+            #[cfg(any(feature = "unixsock-stream", feature = "vsock"))]
             Self::Socket { .. } => None,
             #[cfg(feature = "quic")]
             Self::Quic { local, peer, .. } => Some((local, peer)),
-            #[cfg(not(any(feature = "unixpipe", feature = "unixsock-stream")))]
+            #[cfg(not(any(feature = "unixpipe", feature = "unixsock-stream", feature = "vsock")))]
             Self::Never(never, _) => match never {},
         }
     }
@@ -682,11 +703,11 @@ impl<'a> StreamEnds<'a> {
             Self::Ip { local, peer, .. } => Self::Ip { proto, local, peer },
             #[cfg(feature = "unixpipe")]
             unixpipe @ Self::Unixpipe { .. } => unixpipe,
-            #[cfg(feature = "unixsock-stream")]
+            #[cfg(any(feature = "unixsock-stream", feature = "vsock"))]
             socket @ Self::Socket { .. } => socket,
             #[cfg(feature = "quic")]
             quic @ Self::Quic { .. } => quic,
-            #[cfg(not(any(feature = "unixpipe", feature = "unixsock-stream")))]
+            #[cfg(not(any(feature = "unixpipe", feature = "unixsock-stream", feature = "vsock")))]
             Self::Never(never, _) => match never {},
         }
     }
@@ -706,7 +727,7 @@ impl<'a> StreamEnds<'a> {
                 };
                 &UNIXPIPE
             }
-            #[cfg(feature = "unixsock-stream")]
+            #[cfg(any(feature = "unixsock-stream", feature = "vsock"))]
             Self::Socket { family, .. } => family.subject(),
             #[cfg(feature = "quic")]
             Self::Quic { datagrams, .. } => {
@@ -725,7 +746,7 @@ impl<'a> StreamEnds<'a> {
                     &QUIC
                 }
             }
-            #[cfg(not(any(feature = "unixpipe", feature = "unixsock-stream")))]
+            #[cfg(not(any(feature = "unixpipe", feature = "unixsock-stream", feature = "vsock")))]
             Self::Never(never, _) => match never {},
         }
     }

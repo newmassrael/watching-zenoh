@@ -61,8 +61,7 @@
         "router-node",
         "transport_multilink",
         "transport_quic",
-        "transport_quic_datagram",
-        "transport_vsock"
+        "transport_quic_datagram"
       ],
       "forward": [
         "advanced",
@@ -101,6 +100,7 @@
         "transport_tls",
         "transport_unixpipe",
         "transport_unixsock-stream",
+        "transport_vsock",
         "transport_ws",
         "zenoh-c-shared-memory"
       ]

@@ -35,9 +35,9 @@ use crate::result::{ZResult, Z_EINVAL, Z_ENETWORK, Z_OK};
 /// What the host gives the engine: its sockets as the session's links, the clock that times them
 /// and the random source a zid is minted from. `tcp/` links, `udp/` ones to dial where the build
 /// dials them (`link-udp`), `tls/` and `ws/` ones over the same streams where the build has them,
-/// and on a POSIX host `unixsock-stream/` ones where the build has them
-/// (`transport_unixsock-stream`): the doors that would carry another link are the tokio engine's
-/// until they move onto the port.
+/// on a POSIX host `unixsock-stream/` ones where the build has them (`transport_unixsock-stream`),
+/// and on Linux `vsock/` ones (`transport_vsock`): the doors that would carry another link are the
+/// tokio engine's until they move onto the port.
 #[cfg(not(windows))]
 mod host {
     /// The host's sockets as the engine makes its links of them: without its datagram links in a
@@ -64,10 +64,18 @@ mod host {
     #[cfg(feature = "transport_unixsock-stream")]
     pub(super) type WithUnixsock<S> =
         wz_runtime_posix::unixsock::PosixUnixsockLinks<S, wz_capi_coop::LinkCount>;
-    /// The Unix-domain stream socket a `unixsock-stream/` link holds, in the place of the links it
-    /// wraps.
-    #[cfg(feature = "transport_unixsock-stream")]
-    pub(super) type UnixsockStream = wz_runtime_posix::unixsock::PosixUnixsockStream;
+    /// The links `S` with links over the host's vsock sockets beside them, which `vsock/`
+    /// locators are dialled and listened on with.
+    #[cfg(all(feature = "transport_vsock", target_os = "linux"))]
+    pub(super) type WithVsock<S> =
+        wz_runtime_posix::vsock::PosixVsockLinks<S, wz_capi_coop::LinkCount>;
+    /// The socket a link of another family than IP's holds (`unixsock-stream/`, `vsock/`), one
+    /// type for every family, in the place of the links it wraps.
+    #[cfg(any(
+        feature = "transport_unixsock-stream",
+        all(feature = "transport_vsock", target_os = "linux")
+    ))]
+    pub(super) type SockStream = wz_runtime_posix::sock_stream::PosixSockStream;
 
     /// Links bound on every IPv4 interface of the host, counted as the engine's sessions count the
     /// parts of a link; a dial to an IPv6 locator binds the unspecified IPv6 address, so both
@@ -88,6 +96,17 @@ mod host {
         wz_runtime_posix::unixsock::PosixUnixsockLinks::<()>::new(
             (),
             wz_runtime_posix::unixsock::PosixUnixsockOpen,
+        )
+        .counted_by::<wz_capi_coop::LinkCount, S>(links)
+    }
+
+    /// `links`, and links over the host's vsock sockets beside them, which `vsock/` locators are
+    /// dialled and listened on with.
+    #[cfg(all(feature = "transport_vsock", target_os = "linux"))]
+    pub(super) fn with_vsock<S>(links: S) -> WithVsock<S> {
+        wz_runtime_posix::vsock::PosixVsockLinks::<()>::new(
+            (),
+            wz_runtime_posix::vsock::PosixVsockOpen,
         )
         .counted_by::<wz_capi_coop::LinkCount, S>(links)
     }
@@ -206,6 +225,9 @@ pub(crate) fn link_schemes() -> &'static [&'static str] {
         let carried = carried.chain([wz_session_core::link::LinkKind::Serial.scheme()]);
         #[cfg(all(feature = "transport_unixpipe", unix))]
         let carried = carried.chain([wz_session_core::link::LinkKind::Unixpipe.scheme()]);
+        // So do the vsock links, on Linux, where the host has the family.
+        #[cfg(all(feature = "transport_vsock", target_os = "linux"))]
+        let carried = carried.chain([wz_session_core::endpoint::Scheme::Vsock.as_str()]);
         carried.collect()
     })
 }
@@ -231,7 +253,10 @@ type TtyPlace = wz_capi_coop::OneOf<
     not(feature = "transport_serial"),
     any(
         all(feature = "transport_unixpipe", unix),
-        all(feature = "transport_unixsock-stream", not(windows))
+        any(
+            all(feature = "transport_unixsock-stream", not(windows)),
+            all(feature = "transport_vsock", target_os = "linux")
+        )
     )
 ))]
 type TtyPlace = <SecuredLinks as ComposedLinks>::Place;
@@ -244,22 +269,32 @@ type PipePlace = wz_capi_coop::host_unixpipe::PipePlace<TtyPlace>;
     not(all(feature = "transport_unixpipe", unix)),
     any(
         feature = "transport_serial",
-        all(feature = "transport_unixsock-stream", not(windows))
+        any(
+            all(feature = "transport_unixsock-stream", not(windows)),
+            all(feature = "transport_vsock", target_os = "linux")
+        )
     )
 ))]
 type PipePlace = TtyPlace;
 
-/// [`PipePlace`], and the Unix-domain stream socket a `unixsock-stream/` link holds beside it where
-/// the build has those links on a POSIX host: every stream the stacks wrapping the host's links
-/// place, so a link of any of them is one body.
-#[cfg(all(feature = "transport_unixsock-stream", not(windows)))]
-type Place = wz_capi_coop::OneOf<PipePlace, host::UnixsockStream>;
+/// [`PipePlace`], and the socket a link of another family holds beside it where the build has
+/// those links (`unixsock-stream/` on a POSIX host, `vsock/` on Linux), one type for every
+/// family: every stream the stacks wrapping the host's links place, so a link of any of them is
+/// one body.
+#[cfg(any(
+    all(feature = "transport_unixsock-stream", not(windows)),
+    all(feature = "transport_vsock", target_os = "linux")
+))]
+type Place = wz_capi_coop::OneOf<PipePlace, host::SockStream>;
 #[cfg(all(
     any(
         feature = "transport_serial",
         all(feature = "transport_unixpipe", unix)
     ),
-    not(all(feature = "transport_unixsock-stream", not(windows)))
+    not(any(
+        all(feature = "transport_unixsock-stream", not(windows)),
+        all(feature = "transport_vsock", target_os = "linux")
+    ))
 ))]
 type Place = PipePlace;
 
@@ -269,13 +304,19 @@ type Place = PipePlace;
 #[cfg(any(
     feature = "transport_serial",
     all(feature = "transport_unixpipe", unix),
-    all(feature = "transport_unixsock-stream", not(windows))
+    any(
+        all(feature = "transport_unixsock-stream", not(windows)),
+        all(feature = "transport_vsock", target_os = "linux")
+    )
 ))]
 type ClosedLinks = <<SecuredLinks as ComposedLinks>::Closed as ComposedLinks>::PlacedIn<Place>;
 #[cfg(not(any(
     feature = "transport_serial",
     all(feature = "transport_unixpipe", unix),
-    all(feature = "transport_unixsock-stream", not(windows))
+    any(
+        all(feature = "transport_unixsock-stream", not(windows)),
+        all(feature = "transport_vsock", target_os = "linux")
+    )
 )))]
 type ClosedLinks = <SecuredLinks as ComposedLinks>::Closed;
 
@@ -300,13 +341,20 @@ type SockLinks = host::WithUnixsock<TtyLinks>;
 #[cfg(not(all(feature = "transport_unixsock-stream", not(windows))))]
 type SockLinks = TtyLinks;
 
-/// The links a session of this ABI reads, as the engine composes the host's: [`SockLinks`], and
+/// [`SockLinks`], and links over the host's vsock sockets beside them where the build has them on
+/// Linux (`transport_vsock`).
+#[cfg(all(feature = "transport_vsock", target_os = "linux"))]
+type FamLinks = host::WithVsock<SockLinks>;
+#[cfg(not(all(feature = "transport_vsock", target_os = "linux")))]
+type FamLinks = SockLinks;
+
+/// The links a session of this ABI reads, as the engine composes the host's: [`FamLinks`], and
 /// links over the host's named FIFOs beside them where the build has them (`transport_unixpipe`).
 /// On a host with no named FIFO (Windows) the feature is inert, as upstream's unixpipe link is.
 #[cfg(all(feature = "transport_unixpipe", unix))]
-type Links = wz_capi_coop::host_unixpipe::WithUnixpipe<SockLinks>;
+type Links = wz_capi_coop::host_unixpipe::WithUnixpipe<FamLinks>;
 #[cfg(not(all(feature = "transport_unixpipe", unix)))]
-type Links = SockLinks;
+type Links = FamLinks;
 
 /// The engine a session's doors reach it through, as the port's `SessionApi`: the cooperative
 /// engine itself, each call to it resolved when the build is made, so no table of its functions is
@@ -956,17 +1004,23 @@ fn open_planned(
         .map_err(|_| NotOpened::Read(OpenRefusal::TlsMaterial))?,
     );
     // Every link the session reads is the one type the host's links are, a line, a FIFO pair or a
-    // Unix-domain stream socket placed as its variant where the build opens them.
+    // socket of another family placed as its variant where the build opens them.
     #[cfg(any(
         feature = "transport_serial",
         all(feature = "transport_unixpipe", unix),
-        all(feature = "transport_unixsock-stream", not(windows))
+        any(
+            all(feature = "transport_unixsock-stream", not(windows)),
+            all(feature = "transport_vsock", target_os = "linux")
+        )
     ))]
     let links: ClosedLinks = links.closed().placed_in::<Place>().waited_by_owner();
     #[cfg(not(any(
         feature = "transport_serial",
         all(feature = "transport_unixpipe", unix),
-        all(feature = "transport_unixsock-stream", not(windows))
+        any(
+            all(feature = "transport_unixsock-stream", not(windows)),
+            all(feature = "transport_vsock", target_os = "linux")
+        )
     )))]
     let links: ClosedLinks = links.closed().waited_by_owner();
     // WebSocket links run over the host's TCP beside its sockets, waited for as those are, each
@@ -981,6 +1035,9 @@ fn open_planned(
     // holding its path as zenoh's holds it.
     #[cfg(all(feature = "transport_unixsock-stream", not(windows)))]
     let links: SockLinks = host::with_unixsock(links).waited_by_owner();
+    // The vsock links stand beside those, on Linux, waited for as they are.
+    #[cfg(all(feature = "transport_vsock", target_os = "linux"))]
+    let links: FamLinks = host::with_vsock(links).waited_by_owner();
     // The host's named FIFOs are links beside those, waited for the same way: a `unixpipe/`
     // locator is dialled and listened on over them.
     #[cfg(all(feature = "transport_unixpipe", unix))]
@@ -2617,6 +2674,101 @@ mod tests {
             std::fs::symlink_metadata(&path).is_err(),
             "no listener bound the path"
         );
+    }
+
+    /// A vsock port of this test process alone, on the machine's own context.
+    #[cfg(target_os = "linux")]
+    fn vsock_endpoint(tag: u32) -> String {
+        format!(
+            "[\"vsock/VMADDR_CID_LOCAL:{}\"]",
+            40_000 + (std::process::id() % 10_000) * 4 + tag
+        )
+    }
+
+    /// A client of the cooperative engine dials a `vsock/` endpoint where the build has the link
+    /// (`transport_vsock`), and a put it makes over that link reaches the subscriber of the peer
+    /// that listens there whole. It runs over the kernel's loopback transport (`vsock_loopback`),
+    /// without which it fails by its name. Turned red by host links without the vsock links beside
+    /// them, which refuse the endpoint by its scheme, or by a listener the peer's open cannot bind.
+    #[cfg(all(feature = "transport_vsock", target_os = "linux"))]
+    #[test]
+    fn a_client_reaches_a_peer_over_vsock() {
+        use crate::abi::{
+            z_moved_bytes_t, z_moved_session_t, z_moved_subscriber_t, z_view_keyexpr_t,
+        };
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+
+        let endpoint = vsock_endpoint(0);
+        let heard: &'static Heard = Box::leak(Box::default());
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint.clone()),
+            ]);
+            assert_eq!(
+                code, Z_OK,
+                "the peer listens on vsock/ (the host needs vsock_loopback)"
+            );
+            let (code, mut client) = open_stating(&[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint),
+            ]);
+            assert_eq!(code, Z_OK, "the client reaches the peer over vsock/");
+
+            let key = CString::new("wz/coop/vsock").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let ke = z_view_keyexpr_loan(&view);
+            let mut at_peer = subscribe(&peer, ke, heard);
+            assert!(
+                send_until_heard(heard, || {
+                    let mut payload = payload_of(9);
+                    crate::put::z_put(
+                        z_session_loan(&client),
+                        ke,
+                        (&mut payload as *mut crate::abi::z_owned_bytes_t)
+                            .cast::<z_moved_bytes_t>(),
+                        std::ptr::null_mut(),
+                    )
+                }),
+                "the client's put reached the peer's subscriber"
+            );
+            assert_eq!(heard.bytes.load(std::sync::atomic::Ordering::SeqCst), 9);
+            assert_eq!(
+                crate::sub::z_undeclare_subscriber(
+                    (&mut at_peer as *mut crate::abi::z_owned_subscriber_t)
+                        .cast::<z_moved_subscriber_t>()
+                ),
+                Z_OK
+            );
+            z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
+    /// A build without the link (`transport_vsock` off) refuses a `vsock/` endpoint at the open,
+    /// to listen on and to dial alike, as a scheme its links do not carry. The CONTROL is the build
+    /// with it, which reaches a peer there (`a_client_reaches_a_peer_over_vsock`).
+    #[cfg(all(not(feature = "transport_vsock"), target_os = "linux"))]
+    #[test]
+    fn a_build_without_vsock_refuses_a_vsock_endpoint() {
+        let endpoint = vsock_endpoint(1);
+        for (mode, key) in [
+            ("peer", "listen/endpoints"),
+            ("client", "connect/endpoints"),
+        ] {
+            // SAFETY: the session is a local of the test's, dropped by move.
+            unsafe {
+                let (code, mut session) =
+                    open_stating(&[("mode", format!("\"{mode}\"")), (key, endpoint.clone())]);
+                assert_ne!(code, Z_OK, "the vsock/ endpoint is refused to {key}");
+                z_session_drop(
+                    (&mut session as *mut z_owned_session_t)
+                        .cast::<crate::abi::z_moved_session_t>(),
+                );
+            }
+        }
     }
 
     #[cfg(feature = "queryable")]
@@ -4659,6 +4811,14 @@ mod tests {
             listed.contains(&"serial".to_owned()),
             cfg!(feature = "transport_serial"),
             "serial in {listed:?}"
+        );
+        // A `vsock/` listener opens only where the host has the family, which
+        // `a_client_reaches_a_peer_over_vsock` states; the scheme is listed exactly where the
+        // links carry it.
+        assert_eq!(
+            listed.contains(&"vsock".to_owned()),
+            cfg!(all(feature = "transport_vsock", target_os = "linux")),
+            "vsock in {listed:?}"
         );
         for (scheme, opens) in [
             ("tcp", true),

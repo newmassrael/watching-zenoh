@@ -95,7 +95,6 @@ tokio_only!(
     "transport_quic",
     "transport_quic_datagram",
     "transport_multilink",
-    "transport_vsock"
 );
 
 pub mod abi;

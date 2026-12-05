@@ -282,6 +282,12 @@ unixpipe = ["alloc", "session-unicast"]
 # `unixsock-stream/` endpoint is a scheme the build does not carry.
 unixsock-stream = ["alloc", "session-unicast"]
 
+# Links over a vsock socket (`vsock/` locators): the locator of one, its context and port read as
+# zenoh's grammar reads them and written as numbers. The link over the socket is the heap
+# profile's, as `unixsock-stream`'s is. Without it a `vsock/` endpoint is a scheme the build does
+# not carry.
+vsock = ["alloc", "session-unicast"]
+
 # QUIC links (`quic/` locators): the locator of one, read at the socket address a TCP link is
 # reached at with the `multistream` and `mixed_rel` keys the session core reads, and written under
 # its own scheme. The connection is a host's (std): a QUIC stack over this engine's sockets is the

@@ -437,7 +437,9 @@ auth_pubkey = ["wz-capi-core?/auth_pubkey", "wz-capi-coop?/auth-pubkey"]
 # `unixpipe/` named pipe (Unix), and `vsock/` (Linux).
 transport_serial = ["wz-capi-core?/transport-link-serial", "wz-capi-coop?/serial-host"]
 transport_unixpipe = ["wz-capi-core?/transport-link-unixpipe", "wz-capi-coop?/unixpipe-host"]
-transport_vsock = ["engine-tokio", "wz-capi-core/transport-link-vsock"]
+# Both engines carry the `vsock/` link, the cooperative one over the host's vsock sockets
+# (`wz-runtime-posix`'s `vsock`), so it selects neither.
+transport_vsock = ["wz-capi-core?/transport-link-vsock", "wz-runtime-posix?/vsock"]
 # The per-link transport counters, off by default as zenoh-c's are. The counts are kept on each
 # session's link state (`SessionLinkActions::stats_report` in the runtime) and no door of this
 # ABI reads them: zenoh-c has no C surface for them either, and reports them through its admin
