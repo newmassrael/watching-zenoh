@@ -202,6 +202,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 from pathlib import Path
 from typing import Callable, Iterator, NamedTuple
 
@@ -1817,7 +1818,10 @@ def analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
     if key not in _ANALYSIS:
         found = _held(ctx, lane, canon, part)
         if found is None:
-            _made(commit, lane, canon, part, _analyse(ctx, lane, part))
+            start = time.monotonic()
+            made = _analyse(ctx, lane, part)
+            _note((lane, part), time.monotonic() - start, 0)
+            _made(commit, lane, canon, part, made)
         else:
             _remember(commit, lane, canon, part, found)
     return _ANALYSIS[key]
@@ -1890,59 +1894,84 @@ def _cpus() -> int:
 
 def _make_all(ctx: Ctx, wanted: list[tuple[str, str | None]], jobs: int | None = None) -> list[Analysis | None]:
     """`_analyse` of each (lane, part) of `wanted` at ctx's tree, None where it raises. From
-    `_POOL_FLOOR` of them on, in `jobs` forked processes (one per CPU of `_cpus` unless given),
-    each starting from this process's tree and caches and taking the next one in turn. What a
-    worker that dies held is made here."""
+    `_POOL_FLOOR` of them on, the first is made here and the rest in `jobs` forked processes (one
+    per CPU of `_cpus` unless given), each starting from this process's tree and caches and
+    taking the next one in turn. What a worker that dies held is made here."""
     if jobs is None:
         jobs = _cpus() if len(wanted) >= _POOL_FLOOR else 1
-    jobs = min(jobs, len(wanted))
+    jobs = min(jobs, len(wanted) - 1)
     if jobs < 2 or "fork" not in multiprocessing.get_all_start_methods():
-        return [_try_analyse(ctx, lane, part) for lane, part in wanted]
+        return [_timed(ctx, lane, part, 0)[0] for lane, part in wanted]
+    # The first reads what every lane reads, the planner and the modules it imports: made here,
+    # those readings are in every worker's caches from the fork on, and read once.
+    out: dict[int, Analysis | None] = {0: _timed(ctx, *wanted[0], 0)[0]}
     # A worker flushes the streams it was forked with as it ends: what this process holds unwritten
     # would be written twice.
     sys.stdout.flush()
     sys.stderr.flush()
     forked = multiprocessing.get_context("fork")
-    turn = forked.Value("i", 0)
+    turn = forked.Value("i", 1)
     results = forked.Queue()
     workers = [forked.Process(target=_work, args=(ctx, wanted, turn, results), daemon=True) for _ in range(jobs)]
     for w in workers:
         w.start()
-    out: dict[int, Analysis | None] = {}
     try:
         while len(out) < len(wanted):
             try:
-                i, fields = results.get(timeout=1.0 if any(w.is_alive() for w in workers) else 0.2)
+                i, fields, pid, seconds = results.get(timeout=1.0 if any(w.is_alive() for w in workers) else 0.2)
             except queue.Empty:
                 if any(w.is_alive() for w in workers):
                     continue
                 # Every worker has ended and what was put is read: a worker died holding the rest.
                 break
             out[i] = None if fields is None else Analysis(*fields)
+            _note(wanted[i], seconds, pid)
     finally:
         for w in workers:
             w.join(timeout=10)
             if w.is_alive():
                 w.terminate()
                 w.join()
-    return [out[i] if i in out else _try_analyse(ctx, *wanted[i]) for i in range(len(wanted))]
+    return [out[i] if i in out else _timed(ctx, *wanted[i], 0)[0] for i in range(len(wanted))]
 
 
 def _work(ctx: Ctx, wanted: list[tuple[str, str | None]], turn, results) -> None:
     """A worker of `_make_all`: its analyses go back as plain fields, which any process reads
-    whatever module this one was loaded as."""
+    whatever module this one was loaded as, with this worker's pid and the seconds each took."""
     while True:
         with turn.get_lock():
             i = turn.value
             turn.value += 1
         if i >= len(wanted):
             return
+        start = time.monotonic()
         try:
             a = _analyse(ctx, *wanted[i])
         except Exception:  # noqa: BLE001 -- `analyse` makes it again where it is asked, and raises there
-            results.put((i, None))
+            results.put((i, None, os.getpid(), time.monotonic() - start))
         else:
-            results.put((i, tuple(a)))
+            results.put((i, tuple(a), os.getpid(), time.monotonic() - start))
+
+
+#: The analyses made, by the process that made them (0 for this one), and the slowest ones made
+#: with their seconds: what `report` says of where a cold plan's time goes.
+MADE_BY: dict[int, int] = {}
+SLOWEST: list[tuple[float, str]] = []
+
+
+def _note(wanted: tuple[str, str | None], seconds: float, pid: int) -> None:
+    MADE_BY[pid] = MADE_BY.get(pid, 0) + 1
+    SLOWEST.append((seconds, wanted[0] if wanted[1] is None else f"{wanted[0]}:{wanted[1]}"))
+    SLOWEST.sort(reverse=True)
+    del SLOWEST[5:]
+
+
+def _timed(ctx: Ctx, lane: str, part: str | None, pid: int) -> tuple[Analysis | None, float]:
+    start = time.monotonic()
+    a = _try_analyse(ctx, lane, part)
+    seconds = time.monotonic() - start
+    _note((lane, part), seconds, pid)
+    return a, seconds
 
 
 def _try_analyse(ctx: Ctx, lane: str, part: str | None) -> Analysis | None:
@@ -2015,20 +2044,32 @@ def _carried(root: Path, then: str | None, now: str, a: Analysis) -> bool:
     return d is not None and not d.wide and d.paths.isdisjoint(a.reads)
 
 
+#: Where the reader's version is kept with the size and modification time of each file it was
+#: hashed from, one file per checkout of the reader; None keeps none. Under the artifact root.
+READER_STORE: Path | None = artifact("target/lane-digest/reader")
+
+
 @functools.lru_cache(maxsize=None)
 def _reader_version() -> str:
     """sha256 of the schema and of the reader's code: this file and every file of its directory
     it imports, followed through their imports. Read from the files and not from the modules this
     process holds, so a run under a profiler, through `runpy` or as an imported module keys the
-    store alike."""
-    found: set[Path] = set()
+    store alike. Kept (`READER_STORE`) with each file's size and modification time, and read back
+    while every file still has both: parsing the files costs more than a plan the store knows."""
+    kept = _kept_reader_version()
+    if kept is not None:
+        return kept
+    found: dict[Path, tuple[os.stat_result, bytes]] = {}
     stack = [_SELF]
     while stack:
         path = stack.pop()
         if path in found:
             continue
-        found.add(path)
-        for node in ast.walk(ast.parse(path.read_bytes(), filename=str(path))):
+        # Stat before reading: a file written in between is kept with a time it no longer has.
+        stat = path.stat()
+        data = path.read_bytes()
+        found[path] = (stat, data)
+        for node in ast.walk(ast.parse(data, filename=str(path))):
             if isinstance(node, ast.Import):
                 names = [alias.name for alias in node.names]
             elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
@@ -2042,8 +2083,49 @@ def _reader_version() -> str:
     h = hashlib.sha256(SCHEMA.encode())
     for path in sorted(found):
         h.update(f"\0{path.name}\0".encode())
-        h.update(path.read_bytes())
-    return h.hexdigest()
+        h.update(found[path][1])
+    version = h.hexdigest()
+    _keep_reader_version({str(p): (s.st_size, s.st_mtime_ns) for p, (s, _) in found.items()}, version)
+    return version
+
+
+def _reader_file() -> Path | None:
+    if READER_STORE is None:
+        return None
+    return READER_STORE / f"{_sha(str(_SELF))[:16]}.json"
+
+
+def _kept_reader_version() -> str | None:
+    """The kept version, when every file it was hashed from has the size and time it had then."""
+    path = _reader_file()
+    if path is None:
+        return None
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        files, version = doc["files"], doc["version"]
+        if not (isinstance(version, str) and isinstance(files, dict) and files):
+            return None
+        for name, (size, mtime) in files.items():
+            stat = os.stat(name)
+            if (stat.st_size, stat.st_mtime_ns) != (size, mtime):
+                return None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return version
+
+
+def _keep_reader_version(files: dict[str, tuple[int, int]], version: str) -> None:
+    path = _reader_file()
+    if path is None:
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps({"files": files, "version": version}, sort_keys=True), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        # Kept to save work; a run that cannot keep it hashes the files itself next time.
+        COUNTS["unwritten"] += 1
 
 
 def _store_file(lane: str, canon: bytes, part: str | None) -> Path | None:
@@ -2116,7 +2198,11 @@ def report() -> str:
             f"{COUNTS['carried']} carried in the run; store files {COUNTS['written']} written, "
             f"{COUNTS['unwritten']} unwritten, {COUNTS['unreadable']} unreadable; parts listed "
             f"{COUNTS['listed']} time(s); told without records {COUNTS['told moved']} moved, "
-            f"{COUNTS['told unmoved']} unmoved; store {where}")
+            f"{COUNTS['told unmoved']} unmoved; store {where}"
+            + (f"\nlane_digest: made by this process {MADE_BY.get(0, 0)}, by "
+               f"{len(MADE_BY) - (0 in MADE_BY)} worker(s) "
+               f"{' '.join(str(n) for pid, n in sorted(MADE_BY.items()) if pid) or '-'}; slowest "
+               f"{', '.join(f'{name} {seconds:.1f} s' for seconds, name in SLOWEST)}" if MADE_BY else ""))
 
 
 def _analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
@@ -2725,9 +2811,12 @@ def _told(root: Path, base: str, head: str, lane_id: str) -> bool | None:
     where one analysis stands at both (`_carried`), it is not opaque and nothing the record's env
     reads differs, the spec and the env are the same at both, and the records differ exactly
     where a file the analysis lists with its blob does (one listed with its view, `views`, has
-    the analysis's view at both). None when that cannot be told so, and the records decide."""
+    the analysis's view at both). Where either analysis is opaque and anything differs, the unit
+    is moved: an opaque record lists every blob and gitlink of its tree, and the other record is
+    either opaque too, so one of those differs, or not, so its `opaque` does. None when it cannot
+    be told so, and the records decide."""
     d = delta(root, base, head)
-    if d is None or d.wide:
+    if d is None:
         return None
     lane, part = _split_id(lane_id)
     try:
@@ -2735,7 +2824,10 @@ def _told(root: Path, base: str, head: str, lane_id: str) -> bool | None:
         after = analyse(context(root, head), lane, part)
     except DigestError:
         return None
-    if before is not after or after.opaque or not d.paths.isdisjoint(_ENV_PATHS):
+    if (before.opaque or after.opaque) and d.paths:
+        COUNTS["told moved"] += 1
+        return True
+    if d.wide or before is not after or after.opaque or not d.paths.isdisjoint(_ENV_PATHS):
         return None
     moved = any(p not in after.views for p in d.paths & after.files)
     COUNTS["told moved" if moved else "told unmoved"] += 1
@@ -2993,10 +3085,10 @@ FIXTURE: dict[str, str] = {
 
 
 def selftest() -> int:
-    global STORE, PARTS_STORE
+    global STORE, PARTS_STORE, READER_STORE
     # The selftest's trees are its own; it keeps no analysis of them beyond the process but where
     # a case says so.
-    STORE = PARTS_STORE = None
+    STORE = PARTS_STORE = READER_STORE = None
     lane_graph.SCAN_STORE = None
     cases = 0
 
@@ -3635,11 +3727,12 @@ def selftest() -> int:
                and digest(fx3.root, revs3[-1], "G", env_reader=reader) == digest(fx3.root, quiet, "G", env_reader=reader))
         noted = fx3.commit({"docs/notes/a.md": "noted\n"}, None)
         told = {(a, b, u): _told(fx3.root, a, b, u)
-                for a, b in ((added, noted), (revs3[-1], quiet), (quiet, read)) for u in ("C", "G", "W")}
+                for a, b in ((added, noted), (revs3[-1], quiet), (quiet, read)) for u in ("C", "G", "O", "W")}
         # Red if a unit is told unmoved where a file its one analysis lists with its blob changed
-        # (G declares docs/notes), or any telling is not what the two records say.
+        # (G declares docs/notes), an opaque one is not told moved by any change, or any telling
+        # is not what the two records say.
         expect("a unit whose one analysis lists a changed file is told moved, as its records say",
-               told[(added, noted, "G")] is True and all(
+               told[(added, noted, "G")] is True and told[(added, noted, "O")] is True and all(
                    t is None or t == (digest(fx3.root, a, u, env_reader=reader) != digest(fx3.root, b, u, env_reader=reader))
                    for (a, b, u), t in told.items()), told)
         # Red if analyses made side by side differ from the ones made one by one, or a lane whose
@@ -3664,6 +3757,26 @@ def selftest() -> int:
                    runs[0]["made"] > 0 and runs[0]["written"] > 0 and runs[1]["made"] == 0
                    and runs[1]["stored"] > 0 and runs[0]["moved"] == runs[1]["moved"] == applied
                    and runs[0]["version"] == runs[1]["version"] == _reader_version(), runs)
+    with tempfile.TemporaryDirectory(prefix="wz-lane-digest-reader-") as kept_dir:
+        READER_STORE = Path(kept_dir)
+        _reader_version.cache_clear()
+        fresh = _reader_version()
+        kept_file = _reader_file()
+        assert kept_file is not None
+        doc = json.loads(kept_file.read_text(encoding="utf-8"))
+        kept_file.write_text(json.dumps({**doc, "version": "kept"}), encoding="utf-8")
+        _reader_version.cache_clear()
+        back = _reader_version()
+        doc["files"][str(_SELF)][0] += 1
+        kept_file.write_text(json.dumps({**doc, "version": "kept"}), encoding="utf-8")
+        _reader_version.cache_clear()
+        stale = _reader_version()
+        # Red if the kept version is not read back while the files keep their size and time, or
+        # is read back after one of them changed.
+        expect("the reader's version is read back while its files stand, and hashed again after",
+               back == "kept" and stale == fresh and str(_SELF) in doc["files"], (fresh, back, stale))
+        READER_STORE = None
+        _reader_version.cache_clear()
     # Red if `tier_findings` lets an opaque lane gate a landing, or refuses an opaque postsubmit
     # lane or a presubmit lane whose inputs are declared.
     tiered = {lane: lane_decl.LaneDecl(lane, "layer_x", "D", "", (), (), (), "", tier)
@@ -3729,6 +3842,7 @@ def check(root: Path) -> int:
         return 1
     failed = 0
     opaque: list[str] = []
+    analyse_all(ctx, [(lane, None) for lane in ctx.dispatch])
     for lane in ctx.dispatch:
         try:
             rec = record(root, "HEAD", lane, env_reader=fixed)
@@ -3773,7 +3887,10 @@ def main() -> int:
     if args.selftest:
         return selftest()
     if args.check:
-        return check(args.root)
+        try:
+            return check(args.root)
+        finally:
+            print(report(), file=sys.stderr)
     if not any((args.selftest, args.check, args.lanes, args.digest, args.record, args.explain, args.select,
                 args.plan_for_paths, args.plan_for_diff)):
         ap.error("say what to do: --selftest, --check, --lanes, --digest, --record, --explain, --select, "
