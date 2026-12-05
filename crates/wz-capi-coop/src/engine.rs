@@ -5891,8 +5891,21 @@ impl UpFacts {
     fn of_actions<C: ClockSource + 'static, D: ?Sized + DynSink>(
         actions: &LinkActions<C, D>,
     ) -> Self {
-        // Every fact of the peer in one hold of the session's facts, which each read below shares.
+        // With the face's row the peer's facts are read several times over (the row reads them
+        // again): every one in one hold of the session's facts, which each read below shares.
+        #[cfg(feature = "connectivity")]
         let peer = actions.peer_facts();
+        // Without it two or three are read, each by its own door, the one body the session's
+        // other readers share: a hold that copies every fact would be a body of its own, larger
+        // than the holds it saves.
+        #[cfg(not(feature = "connectivity"))]
+        let peer = wz_session_core::session_actions::PeerFacts {
+            zid: actions.peer_session_zid(),
+            whatami: actions.peer_whatami_wire(),
+            #[cfg(any(feature = "gossip", wz_initial_final))]
+            remote_bound: actions.peer_remote_bound(),
+            ..Default::default()
+        };
         #[cfg(feature = "connectivity")]
         let mut names = EndNames::default();
         #[cfg(feature = "connectivity")]
