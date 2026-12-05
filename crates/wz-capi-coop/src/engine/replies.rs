@@ -17,17 +17,20 @@
 //! pump's, which the read holds through the delivery (`pinned`).
 
 use super::*;
+use wz_capi_port::EngineCallbacks;
 
 #[cfg(feature = "liveliness-get")]
 use wz_session_core::declare::liveliness_get::token_reply;
 
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> {
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    CoopEngine<L, C, Abi>
+{
     /// Hand `reply`, read under `held` for face `face`, to the get it answers: admitted to the
     /// get's row under the lock, and handed to its callback by the call that admission began once
     /// the lock is let go of.
     pub(super) fn hand_reply(
         &self,
-        mut held: LiveCore<'_, L, C>,
+        mut held: LiveCore<'_, L, C, Abi>,
         face: HeldFace,
         reply: &ReplyRef<'_>,
     ) {
@@ -49,7 +52,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// reaching one get's row at most. Nothing for a reply its get held back or dropped.
     // Out of line: both kinds of reply a get is handed reach it through this one body.
     #[inline(never)]
-    fn hand_admitted(&self, held: LiveCore<'_, L, C>, call: Option<GetCall>, reply: &ReplyRef<'_>) {
+    fn hand_admitted(
+        &self,
+        held: LiveCore<'_, L, C, Abi>,
+        call: Option<GetCall>,
+        reply: &ReplyRef<'_>,
+    ) {
         drop(held);
         if let Some(call) = call {
             // A read a callback makes reads nothing, so no record is handed out inside the call.
@@ -66,7 +74,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg(feature = "liveliness-get")]
     pub(super) fn hand_token(
         &self,
-        mut held: LiveCore<'_, L, C>,
+        mut held: LiveCore<'_, L, C, Abi>,
         face: HeldFace,
         interest_id: u64,
         keyexpr: &str,

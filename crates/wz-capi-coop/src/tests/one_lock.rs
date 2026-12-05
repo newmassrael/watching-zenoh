@@ -150,8 +150,8 @@ mod rows {
 
     /// A subscriber's row handing what it hears to `sink`, the timestamp shown when `expose`,
     /// boxed so it lies where it is while a call of it runs.
-    fn row(sink: SubscriberSink, expose: bool) -> Box<SubscriberRow> {
-        Box::new(SubscriberRow::new(
+    fn row(sink: SubscriberSink, expose: bool) -> Box<SubscriberRow<wz_capi_port::PortCallbacks>> {
+        Box::new(SubscriberRow::<wz_capi_port::PortCallbacks>::new(
             WireKey::literal().into_anchor(),
             sink,
             expose,
@@ -159,7 +159,7 @@ mod rows {
     }
 
     /// Hand `sample` to `row` by a call begun as the session's dispatch begins one, and end it.
-    fn hand(row: &SubscriberRow, sample: &SampleRef<'_>) {
+    fn hand(row: &SubscriberRow<wz_capi_port::PortCallbacks>, sample: &SampleRef<'_>) {
         let call = SubscriberCall::new(row.begin().expect("a live row begins a call"));
         call.hand_pinned(sample);
         assert!(

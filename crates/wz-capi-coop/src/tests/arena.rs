@@ -3149,7 +3149,7 @@ fn an_open_refused_at_its_ports_book_gives_its_arena_back_once() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let recorded = Recorded::leaked();
-        let refused = crate::CoopEngine::open_made_in(
+        let refused = crate::CoopEngine::<_, _>::open_made_in(
             BookRefused(sim.links()),
             sim.clock(),
             sim.entropy(),

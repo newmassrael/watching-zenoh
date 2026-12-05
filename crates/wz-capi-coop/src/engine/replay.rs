@@ -51,6 +51,7 @@
 //! a client that only dials, owes no face the Final, whatever its config says.
 
 use core::ops::Range;
+use wz_capi_port::EngineCallbacks;
 
 use super::link_sets;
 use super::CoopLinks;
@@ -544,7 +545,9 @@ impl Replay {
     }
 }
 
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    Core<L, C, Abi>
+{
     /// The place of the declaration at `rank` of `table`'s slot order in the replay's order.
     /// Only a replay's cursor reads a place, so a build that reaches no pace reads none.
     pub(super) fn place(&self, table: DeclaredTable, rank: usize) -> usize {
@@ -914,12 +917,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     fn tell_groups(&self, change: &Delta<'_>, links: RowLinks, legs: &Legs<'_, C, L>) {
         let groups = self.engine.groups.joins();
         for group in groups.filter(|group| link_sets::reaches_group(links, group.row())) {
-            super::through_group::<L, C>(group, legs.tx(), |push| group.tell(push, change));
+            super::through_group::<L, C, Abi>(group, legs.tx(), |push| group.tell(push, change));
         }
     }
 }
 
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EngineHalf<L, C> {
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    EngineHalf<L, C, Abi>
+{
     /// Whether a face whose peer is a client is told a subscriber only where one of the FUTURE
     /// Interests its row keeps asks for it ([`asked_by`]): in a session that answers its links'
     /// Interests (its policy `interest-answer`) and is no client itself, as a router or a peer
@@ -931,7 +936,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EngineHalf<L, C> 
     }
 
     /// How many declarations `session` holds, which is how many a replay owes.
-    fn sequence_len(&self, session: &SessionState<FaceRec<C, L>>) -> usize {
+    fn sequence_len(&self, session: &SessionState<FaceRec<C, L, Abi>, Abi>) -> usize {
         held_before(super::tables(&session.app), None)
     }
 
@@ -943,7 +948,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EngineHalf<L, C> 
     #[cfg(not(wz_plans))]
     pub(super) fn begin_replay(
         &mut self,
-        session: &mut SessionState<FaceRec<C, L>>,
+        session: &mut SessionState<FaceRec<C, L, Abi>, Abi>,
         at: usize,
         now_ms: u64,
         legs: &mut Legs<'_, C, L>,
@@ -958,7 +963,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EngineHalf<L, C> 
     /// runs is the lap's to tell, not the operation's.
     pub(super) fn start_replay(
         &mut self,
-        session: &mut SessionState<FaceRec<C, L>>,
+        session: &mut SessionState<FaceRec<C, L, Abi>, Abi>,
         at: usize,
         now_ms: u64,
     ) {
@@ -990,7 +995,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EngineHalf<L, C> 
     #[inline(never)]
     pub(super) fn transfer(
         &mut self,
-        session: &mut SessionState<FaceRec<C, L>>,
+        session: &mut SessionState<FaceRec<C, L, Abi>, Abi>,
         at: usize,
         now_ms: u64,
         legs: &mut Legs<'_, C, L>,
@@ -1009,7 +1014,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EngineHalf<L, C> 
             return TurnEnd::Kept;
         };
         let link = link_sets::face_link(&*held.row);
-        let done = transfer_rows::<C, L>(
+        let done = transfer_rows::<C, L, Abi>(
             tables,
             TransferTo {
                 wire: face.link.wire(),
@@ -1035,7 +1040,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EngineHalf<L, C> 
     #[cfg(wz_initial_final)]
     pub(super) fn owe_link_initial_final(
         &mut self,
-        session: &mut SessionState<FaceRec<C, L>>,
+        session: &mut SessionState<FaceRec<C, L, Abi>, Abi>,
         at: usize,
         peer_hat: Option<bool>,
     ) {
@@ -1070,7 +1075,10 @@ fn fails_whole(refused: bool, whatami: WhatAmI) -> bool {
 /// of the sequence. The counts are of declarations the session holds in memory, so no sum of them
 /// reaches `usize::MAX`; were one to, it would saturate to a place past the sequence, which has
 /// nothing to send.
-fn held_before(tables: &super::CoopTables, end: Option<DeclaredTable>) -> usize {
+fn held_before<Abi: EngineCallbacks>(
+    tables: &super::CoopTables<Abi>,
+    end: Option<DeclaredTable>,
+) -> usize {
     ORDER
         .iter()
         .take_while(|&&table| Some(table) != end)
@@ -1080,8 +1088,8 @@ fn held_before(tables: &super::CoopTables, end: Option<DeclaredTable>) -> usize 
 
 /// The tables of declarations read in [`ORDER`] at rising places, each table found once as the
 /// places pass into it: the scan of a transfer.
-struct Scan<'t> {
-    tables: &'t super::CoopTables,
+struct Scan<'t, Abi: EngineCallbacks> {
+    tables: &'t super::CoopTables<Abi>,
     /// The tables after the current one.
     order: core::slice::Iter<'static, DeclaredTable>,
     /// The table the last place asked lay in; `None` past the last.
@@ -1090,8 +1098,8 @@ struct Scan<'t> {
     first: usize,
 }
 
-impl<'t> Scan<'t> {
-    fn new(tables: &'t super::CoopTables) -> Self {
+impl<'t, Abi: EngineCallbacks> Scan<'t, Abi> {
+    fn new(tables: &'t super::CoopTables<Abi>) -> Self {
         let mut order = ORDER.iter();
         let table = order.next().copied();
         Self {
@@ -1267,8 +1275,8 @@ impl Delta<'_> {
 /// by one body whichever it sends through; a build of one link's has one caller, which it is left
 /// to the compiler to inline, as a body kept apart for one caller is a call and a returned value
 /// more and no copy fewer.
-pub(super) fn declared_value<'t>(
-    tables: &'t super::CoopTables,
+pub(super) fn declared_value<'t, Abi: EngineCallbacks>(
+    tables: &'t super::CoopTables<Abi>,
     declared: DeclaredRow,
     ask: GroupAsk<'t>,
 ) -> Option<Delta<'t>> {
@@ -1411,8 +1419,8 @@ impl MemberAsk<'_> {
 /// so a declaration made for the aggregate would stay with the member after the last entity it
 /// stood for went, while each entity's own retraction reaches the group.
 #[cfg(feature = "group")]
-pub(super) fn answer_member<Q: MulticastReplyEnqueue>(
-    tables: &super::CoopTables,
+pub(super) fn answer_member<Q: MulticastReplyEnqueue, Abi: EngineCallbacks>(
+    tables: &super::CoopTables<Abi>,
     asked: &MemberAsk<'_>,
     answering: super::group::Answering,
     replies: &MulticastReplySink<Q>,
@@ -1513,8 +1521,11 @@ fn entity_reply(
 /// every other kind is. A key past the bound meets no entity. Whether the aggregated subscribers
 /// were declared by a kept row's id, which then holds them as told.
 #[cfg(feature = "interest-answer")]
-pub(super) fn answer_link<S: wz_session_core::response_sink::DeclareReplySink + ?Sized>(
-    tables: &super::CoopTables,
+pub(super) fn answer_link<
+    S: wz_session_core::response_sink::DeclareReplySink + ?Sized,
+    Abi: EngineCallbacks,
+>(
+    tables: &super::CoopTables<Abi>,
     asked: &LinkInterest<'_>,
     link: FaceLink,
     sink: &S,
@@ -1614,8 +1625,8 @@ enum Place {
 /// The face a transfer tells ([`transfer_rows`]): its place `at`, its `wire`, the `link` a
 /// declaration's links are asked to admit, and, where a peer is told only what its kept Interests
 /// ask, what it `asked`.
-struct TransferTo<'a, C: ClockSource + 'static, L: CoopLinks + 'static> {
-    wire: Option<&'a super::FaceLink<C, L>>,
+struct TransferTo<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> {
+    wire: Option<&'a super::FaceLink<C, L, Abi>>,
     at: usize,
     link: FaceLink,
     #[cfg(feature = "interest-answer")]
@@ -1634,9 +1645,9 @@ struct TransferTo<'a, C: ClockSource + 'static, L: CoopLinks + 'static> {
 /// reaches no link (`Legs::lends_no_link`), or whose face holds none, stops at its first place,
 /// where a stop at its first declaration would resume too: the places before it hold nothing to
 /// send.
-fn transfer_rows<C: ClockSource + 'static, L: CoopLinks + 'static>(
-    tables: &super::CoopTables,
-    to: TransferTo<'_, C, L>,
+fn transfer_rows<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>(
+    tables: &super::CoopTables<Abi>,
+    to: TransferTo<'_, C, L, Abi>,
     places: Range<usize>,
     mut end: Option<Delta<'static>>,
     legs: &mut Legs<'_, C, L>,
@@ -1736,13 +1747,13 @@ fn transfer_rows<C: ClockSource + 'static, L: CoopLinks + 'static>(
 /// (`refusal_fails_whole`, a client's declaration): the change then goes back, so the face missed
 /// nothing that stands and stays in the view.
 #[inline(never)]
-fn fan_out<C: ClockSource + 'static, L: CoopLinks + 'static>(
-    faces: &mut impl FacePlaces<Face<C, L>, LinkCount>,
+fn fan_out<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>(
+    faces: &mut impl FacePlaces<Face<C, L, Abi>, LinkCount>,
     place: Place,
     delta: Option<&Delta<'_>>,
     links: RowLinks,
     refusal_fails_whole: bool,
-    #[cfg(feature = "interest-answer")] asked: Option<&super::CoopTables>,
+    #[cfg(feature = "interest-answer")] asked: Option<&super::CoopTables<Abi>>,
     legs: &mut Legs<'_, C, L>,
 ) -> bool {
     #[cfg(not(feature = "declaration-refusal-excludes"))]
@@ -1858,16 +1869,16 @@ impl Telling {
 /// left in `asked`'s tables meets it. An aggregate whose message was not taken stays untold, so the
 /// next subscriber, or the face's replay, tells it. A queryable and a token are told every face.
 #[cfg(feature = "interest-answer")]
-fn tell_face<C: ClockSource + 'static, L: CoopLinks + 'static>(
+fn tell_face<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>(
     legs: &mut Legs<'_, C, L>,
     at: usize,
-    wire: &super::FaceLink<C, L>,
+    wire: &super::FaceLink<C, L, Abi>,
     row: Option<DeclaredRow>,
     delta: &Delta<'_>,
     entry: &mut EntryAt,
     asked: Option<(
         wz_session_core::table_view::TableViewMut<'_, SubscriberPeer<crate::FacePolicy>>,
-        &super::CoopTables,
+        &super::CoopTables<Abi>,
     )>,
 ) -> Telling {
     let Some((mut peer, tables)) = asked else {
@@ -1992,10 +2003,10 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static> Legs<'a, C, L> {
     /// its caller handed (`CoopEngine::planned_with`): whether it took it, `Some(true)` for a leg
     /// of the plan; `None` while the face holds no wire, the plan has no room for it, or the
     /// operation has no message of its own. `entry` keeps its entry for the next face.
-    pub(super) fn own(
+    pub(super) fn own<Abi: EngineCallbacks>(
         &mut self,
         at: usize,
-        wire: &super::FaceLink<C, L>,
+        wire: &super::FaceLink<C, L, Abi>,
         entry: &mut EntryAt,
     ) -> Option<bool> {
         #[cfg(wz_plans)]
@@ -2066,10 +2077,10 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static> Legs<'a, C, L> {
     /// plan, whose refusal at its write is answered there; `None` while the face holds no wire, or
     /// the plan has no room for it. `entry` keeps the change's entry in the plan for the next face
     /// it is told to.
-    fn tell(
+    fn tell<Abi: EngineCallbacks>(
         &mut self,
         at: usize,
-        wire: &super::FaceLink<C, L>,
+        wire: &super::FaceLink<C, L, Abi>,
         row: Option<DeclaredRow>,
         delta: &Delta<'_>,
         entry: &mut EntryAt,
@@ -2387,8 +2398,8 @@ impl Told {
 /// declaration's links (`links`) do not admit is told nothing of it, now or in its replay. The
 /// cursor is read as a declaration inserted at `place` would move it, which for one standing
 /// there is whether the replay already passed it.
-fn emits_now<C: ClockSource + 'static, L: CoopLinks + 'static>(
-    face: &Face<C, L>,
+fn emits_now<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>(
+    face: &Face<C, L, Abi>,
     row: &super::registry::RowHold,
     place: usize,
     links: RowLinks,
@@ -2509,7 +2520,11 @@ mod tests {
                     "demo/g/x",
                     Locality::Remote,
                     form,
-                    super::super::SubscriberRow::new(WireKey::literal().into_anchor(), sink, false),
+                    super::super::SubscriberRow::<wz_capi_port::PortCallbacks>::new(
+                        WireKey::literal().into_anchor(),
+                        sink,
+                        false,
+                    ),
                 )
                 .map_err(|refused| refused.why)
                 .expect("the subscriber is declared");
@@ -2650,24 +2665,26 @@ mod tests {
     /// A session's tables of the region policy, their rows and their key arena, laid out as a
     /// region of the build's shape lays them out: tables made rowless hold no row to declare in.
     #[cfg(not(wz_on_use))]
-    struct OneTables {
-        tables: super::super::CoopTables,
-        rows: wz_session_core::session_tables::SessionRows<super::super::CoopRows>,
+    struct OneTables<Abi: EngineCallbacks> {
+        tables: super::super::CoopTables<Abi>,
+        rows: wz_session_core::session_tables::SessionRows<super::super::CoopRows<Abi>>,
         keys: wz_session_core::key_arena::KeyArena<4096>,
     }
 
     /// Run `test` on tables of a zeroed `OneTables`, lent their rows and the key arena there as a
     /// region's set lends them, dropped in place and given back after.
     #[cfg(not(wz_on_use))]
-    fn with_placed_tables(test: impl FnOnce(&mut super::super::CoopTables)) {
+    fn with_placed_tables(
+        test: impl FnOnce(&mut super::super::CoopTables<wz_capi_port::PortCallbacks>),
+    ) {
         use alloc::alloc::{alloc_zeroed, dealloc, Layout};
         use core::ptr::{addr_of_mut, NonNull};
 
-        let layout = Layout::new::<OneTables>();
+        let layout = Layout::new::<OneTables<wz_capi_port::PortCallbacks>>();
         // SAFETY: the layout is of a type of some bytes.
         let block = unsafe { alloc_zeroed(layout) };
         assert!(!block.is_null(), "the test allocator answers");
-        let at = block.cast::<OneTables>();
+        let at = block.cast::<OneTables<wz_capi_port::PortCallbacks>>();
         // SAFETY: the zeroed block is a `OneTables`, each field of which is empty at zero bytes;
         // the key arena is reached by this one reference, made before any key exists and not used
         // after `space`, and stays in the block until it is given back below.
@@ -2720,7 +2737,11 @@ mod tests {
                     "demo/a",
                     Locality::Any,
                     KeyForm::default(),
-                    super::super::SubscriberRow::new(WireKey::literal().into_anchor(), sink, false),
+                    super::super::SubscriberRow::<wz_capi_port::PortCallbacks>::new(
+                        WireKey::literal().into_anchor(),
+                        sink,
+                        false,
+                    ),
                 )
                 .map_err(|refused| refused.why)
                 .expect("the subscriber is declared");
@@ -2782,7 +2803,11 @@ mod tests {
                     "demo/a",
                     Locality::Any,
                     KeyForm::default(),
-                    super::super::SubscriberRow::new(WireKey::literal().into_anchor(), sink, false),
+                    super::super::SubscriberRow::<wz_capi_port::PortCallbacks>::new(
+                        WireKey::literal().into_anchor(),
+                        sink,
+                        false,
+                    ),
                 )
                 .map_err(|refused| refused.why)
                 .expect("the subscriber is declared");

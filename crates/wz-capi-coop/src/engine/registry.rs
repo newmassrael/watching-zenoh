@@ -53,6 +53,7 @@ use wz_session_core::bounded::{Arena, LendRefused};
 use wz_session_core::driver_loop::InPlaceRecord;
 
 use crate::RowPolicy;
+use wz_capi_port::EngineCallbacks;
 use wz_session_core::driver_loop::IterationEvent;
 #[cfg(any(wz_face_spans, not(wz_on_use)))]
 use wz_session_core::key_arena::KeySpace;
@@ -166,8 +167,8 @@ pub(super) type OwnReplies = wz_session_core::reply::ReplyReceive;
 /// answers: the row the id names, while its column holds [`LOCAL_PLACE`]. `None` for an id that
 /// names no live get, or one the session's own queryables owe nothing.
 #[cfg(feature = "local-queryable")]
-pub(super) fn own_get_of(
-    tables: &super::CoopTables,
+pub(super) fn own_get_of<Abi: EngineCallbacks>(
+    tables: &super::CoopTables<Abi>,
     rid: wz_session_core::wire_id::RequestId,
 ) -> Option<PendingGetHandle> {
     use wz_session_core::get_legs::LegColumn;
@@ -179,8 +180,8 @@ pub(super) fn own_get_of(
 /// a Final: what a token or a DeclFinal of that face answers. `None` for an id that names no
 /// pending snapshot, or one that face was not asked.
 #[cfg(feature = "liveliness-get")]
-fn snapshot_asked_of(
-    tables: &super::CoopTables,
+fn snapshot_asked_of<Abi: EngineCallbacks>(
+    tables: &super::CoopTables<Abi>,
     interest_id: u64,
     at: usize,
 ) -> Option<PendingGetHandle> {
@@ -385,8 +386,8 @@ impl Departed {
 /// this one body, the kind passed as data, not folded into a copy for each.
 #[cfg(feature = "query")]
 #[inline(never)]
-fn admit_to(
-    tables: &mut super::CoopTables,
+fn admit_to<Abi: EngineCallbacks>(
+    tables: &mut super::CoopTables<Abi>,
     get: PendingGetHandle,
     answers: GetKind,
     reply: &wz_session_core::reply_sink::ReplyRef<'_>,
@@ -1001,19 +1002,20 @@ pub(super) const LOCAL_FACE: FaceId = u64::MAX;
 /// the session's own subscribers and queryables, which are rows of the session's one table set,
 /// each row's callback the engine's whole record of it ([`SubscriberRow`], the queryable's row),
 /// not a closure over the engine's own.
-pub(super) struct CoopSinks;
+pub(super) struct CoopSinks<Abi>(core::marker::PhantomData<fn() -> Abi>);
 
-impl ObserverSinks for CoopSinks {
-    type Subscriber = SubscriberRow;
+impl<Abi: EngineCallbacks> ObserverSinks for CoopSinks<Abi> {
+    type Subscriber = SubscriberRow<Abi>;
     type SubscriberId = wz_session_core::session_tables::SubscriberHandle;
     type QueryableId = wz_session_core::session_tables::QueryableHandle;
     type LivelinessSubscriber =
-        <super::CoopRows as wz_session_core::session_tables::RowCallbacks>::LivelinessSubscriber;
+        <super::CoopRows<Abi> as wz_session_core::session_tables::RowCallbacks>::LivelinessSubscriber;
     type LivelinessSubscriberId = wz_session_core::session_tables::LivelinessSubscriberHandle;
-    type Delivery = RoundDelivery;
+    type Delivery = RoundDelivery<Abi>;
     type Tables<P: wz_session_core::bounded::Storage> =
-        wz_session_core::session_tables::SessionTables<super::CoopRows, P>;
-    type Queryable = <super::CoopRows as wz_session_core::session_tables::RowCallbacks>::Queryable;
+        wz_session_core::session_tables::SessionTables<super::CoopRows<Abi>, P>;
+    type Queryable =
+        <super::CoopRows<Abi> as wz_session_core::session_tables::RowCallbacks>::Queryable;
     // The program's watches of what the peers declare are the only observers this engine installs
     // (`decl_watch`), each held in its row of an observer list; a build without them holds none,
     // so its observer lists are of a sink that cannot be made and hold nothing to drop or free.
@@ -1055,7 +1057,7 @@ impl MatchingSink for NoWatch {
 
 /// What the application registered on the session: its tables' rows lent from the session's
 /// arena at its open, each as many as the limit the open resolved.
-pub(super) type App = SlotObserverOf<CoopSinks, RowPolicy, NoWatch>;
+pub(super) type App<Abi> = SlotObserverOf<CoopSinks<Abi>, RowPolicy, NoWatch>;
 
 /// The application's half of the session as its state holds it ([`App`]): a field of the state
 /// of its own, dropped after the faces' records, whose sets read the keys it holds, and before
@@ -1064,25 +1066,25 @@ pub(super) type App = SlotObserverOf<CoopSinks, RowPolicy, NoWatch>;
 /// the application's tables, the most of that glue, are let go of by one body of this crate instead
 /// ([`let_go`]). A `Drop` of the hold alone would not do it: the glue of its field would still
 /// follow it in the dropping crate, so the tables are held in `ManuallyDrop`.
-pub(super) struct AppHold {
-    app: ManuallyDrop<App>,
+pub(super) struct AppHold<Abi: EngineCallbacks> {
+    app: ManuallyDrop<App<Abi>>,
 }
 
-impl core::ops::Deref for AppHold {
-    type Target = App;
+impl<Abi: EngineCallbacks> core::ops::Deref for AppHold<Abi> {
+    type Target = App<Abi>;
 
-    fn deref(&self) -> &App {
+    fn deref(&self) -> &App<Abi> {
         &self.app
     }
 }
 
-impl core::ops::DerefMut for AppHold {
-    fn deref_mut(&mut self) -> &mut App {
+impl<Abi: EngineCallbacks> core::ops::DerefMut for AppHold<Abi> {
+    fn deref_mut(&mut self) -> &mut App<Abi> {
         &mut self.app
     }
 }
 
-impl Drop for AppHold {
+impl<Abi: EngineCallbacks> Drop for AppHold<Abi> {
     fn drop(&mut self) {
         // SAFETY: the hold is being dropped: its tables are not read again, and this is the one
         // place they are dropped.
@@ -1094,14 +1096,14 @@ impl Drop for AppHold {
 /// half, gets, departed part, declaration watches and delivery it reaches, borrowed for the
 /// dispatch: one borrow, however many of the state's parts it reads. One type, the engine's own
 /// state's, so its methods are compiled once, in this crate.
-pub(super) struct Dispatch<'a, Rec: 'static> {
+pub(super) struct Dispatch<'a, Rec: 'static, Abi: EngineCallbacks> {
     /// The session's state.
-    pub(super) state: &'a mut super::SessionState<Rec>,
+    pub(super) state: &'a mut super::SessionState<Rec, Abi>,
 }
 
-impl<'a, Rec: 'static> Dispatch<'a, Rec> {
+impl<'a, Rec: 'static, Abi: EngineCallbacks> Dispatch<'a, Rec, Abi> {
     /// The dispatch of the session's state `state`.
-    pub(super) fn over(state: &'a mut super::SessionState<Rec>) -> Self {
+    pub(super) fn over(state: &'a mut super::SessionState<Rec, Abi>) -> Self {
         Self { state }
     }
 }
@@ -1135,7 +1137,9 @@ pub(super) struct Peers<'a> {
 impl<'a> Peers<'a> {
     /// What the peers of the faces the session's state `state` holds declared, read at its count of
     /// the faces' writes.
-    pub(super) fn of<Rec: 'static>(state: &'a super::SessionState<Rec>) -> Self {
+    pub(super) fn of<Rec: 'static, Abi: EngineCallbacks>(
+        state: &'a super::SessionState<Rec, Abi>,
+    ) -> Self {
         Self {
             matching: &state.matching,
             faces: &state.faces,
@@ -1349,9 +1353,9 @@ impl Departed {
         feature = "listen",
         all(test, feature = "group", any(wz_face_spans, wz_on_use))
     ))]
-    pub(super) fn remove_face(
+    pub(super) fn remove_face<Abi: EngineCallbacks>(
         &mut self,
-        #[cfg(feature = "query")] tables: &mut super::CoopTables,
+        #[cfg(feature = "query")] tables: &mut super::CoopTables<Abi>,
         matching: &MatchingRead,
         face: HeldFace,
     ) {
@@ -1366,10 +1370,10 @@ impl Departed {
     /// Every face but the dial role's went with its record, its tables with it: nothing they owed is
     /// owed any more, and no get's column keeps the places `gone` names; the dial role's and the
     /// session's own stay.
-    pub(super) fn faces_ended(
+    pub(super) fn faces_ended<Abi: EngineCallbacks>(
         &mut self,
         #[cfg(all(feature = "query", any(feature = "listen", feature = "group")))]
-        tables: &mut super::CoopTables,
+        tables: &mut super::CoopTables<Abi>,
         #[cfg(all(feature = "query", any(feature = "listen", feature = "group")))]
         gone: core::ops::Range<usize>,
         matching: &MatchingRead,
@@ -1416,10 +1420,10 @@ pub(super) fn peer_link(
 /// What a dispatch of one face does with the parts [`Dispatch::with_face`] hands it: the
 /// application's part, the delivery, the face's set, what the observer's fan reads of the session's
 /// gets on that face and the sets of the faces beside it.
-type WithFace<'w> =
-    dyn FnMut(&mut App, &mut RoundDelivery, &mut FaceRow, &mut FaceAsks, &dyn OtherSets) + 'w;
+type WithFace<'w, Abi> = dyn FnMut(&mut App<Abi>, &mut RoundDelivery<Abi>, &mut FaceRow, &mut FaceAsks, &dyn OtherSets)
+    + 'w;
 
-impl<Rec: 'static> Dispatch<'_, Rec> {
+impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
     /// What the declaration watches are told after a dispatch of face `face`: that its peer ended
     /// its initial declarations, when it had not before the dispatch (`was_final`) and has now,
     /// and that what they are told next is a group's until a link's frame says otherwise, so a
@@ -1465,7 +1469,7 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
     /// One body for every plane's dispatch: its work is the face table's lookup and a call through
     /// `with`, already out of line, so a copy at each caller repeated the lookup and nothing more.
     #[inline(never)]
-    fn with_face(&mut self, face: HeldFace, written: bool, with: &mut WithFace<'_>) -> bool {
+    fn with_face(&mut self, face: HeldFace, written: bool, with: &mut WithFace<'_, Abi>) -> bool {
         if written {
             self.state.matching.wrote();
         }
@@ -1479,7 +1483,7 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
             delivery,
             ..
         } = &mut *self.state;
-        let app: &mut App = app;
+        let app: &mut App<Abi> = app;
         faces.split_with(face, &mut |set, others| {
             #[cfg(feature = "liveliness-get")]
             let mut asks = SnapshotAsks;
@@ -2175,8 +2179,8 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
 /// `None` once every face is read. A face that came up since is read in its turn, and one that
 /// went down is passed over.
 #[cfg(feature = "liveliness")]
-pub(super) fn next_history_token<'a>(
-    app: &'a App,
+pub(super) fn next_history_token<'a, Abi: EngineCallbacks>(
+    app: &'a App<Abi>,
     faces: &'a dyn FaceSets,
     id: u64,
     cursor: HistoryCursor,
@@ -2239,7 +2243,7 @@ fn next_face_id(faces: &dyn FaceSets, above: Option<FaceId>) -> Option<FaceId> {
 ///
 /// The tables are not used, or dropped, again.
 #[inline(never)]
-unsafe fn let_go(app: &mut ManuallyDrop<App>) {
+unsafe fn let_go<Abi: EngineCallbacks>(app: &mut ManuallyDrop<App<Abi>>) {
     // SAFETY: the caller's contract.
     unsafe { ManuallyDrop::drop(app) };
 }
@@ -2275,7 +2279,9 @@ pub(super) mod test_faces {
             all(feature = "std", feature = "liveliness", feature = "listen")
         )
     ))]
-    fn watches_beside(_: &RoundDelivery) -> crate::engine::DeclWatchesOf {
+    fn watches_beside(
+        _: &RoundDelivery<wz_capi_port::PortCallbacks>,
+    ) -> crate::engine::DeclWatchesOf {
         crate::engine::decl_watch::DeclWatches::under(
             &wz_session_core::limits::SessionLimits::defaults(),
         )
@@ -2307,12 +2313,12 @@ pub(super) mod test_faces {
         all(feature = "std", feature = "liveliness", feature = "listen")
     ))]
     pub(in crate::engine) fn state_of(
-        app: super::super::AppStore,
+        app: super::super::AppStore<wz_capi_port::PortCallbacks>,
         departed: Departed,
         faces: FaceTable<()>,
         keys: super::super::KeyStore,
         gets: super::super::GetsStore,
-    ) -> super::super::SessionState<()> {
+    ) -> super::super::SessionState<(), wz_capi_port::PortCallbacks> {
         #[cfg(feature = "queryable")]
         let plane = {
             let at = core::ptr::NonNull::from(alloc::boxed::Box::leak(
@@ -2323,6 +2329,7 @@ pub(super) mod test_faces {
             unsafe { wz_session_core::placed::Placed::written_at(at, |_| {}) }
         };
         let delivery = RoundDelivery {
+            abi: core::marker::PhantomData,
             // SAFETY: as the round's, the plane's field being after the delivery's too.
             #[cfg(feature = "queryable")]
             plane: unsafe { plane.share() },
@@ -2396,7 +2403,7 @@ pub(super) mod test_faces {
         all(feature = "std", feature = "liveliness", feature = "listen")
     ))]
     pub(in crate::engine) fn put_in(
-        state: &mut super::super::SessionState<()>,
+        state: &mut super::super::SessionState<(), wz_capi_port::PortCallbacks>,
         at: usize,
         id: FaceId,
     ) -> HeldFace {
@@ -2434,7 +2441,7 @@ pub(super) mod test_faces {
         all(feature = "std", feature = "liveliness", feature = "listen")
     ))]
     pub(in crate::engine) fn add_in(
-        state: &mut super::super::SessionState<()>,
+        state: &mut super::super::SessionState<(), wz_capi_port::PortCallbacks>,
         id: FaceId,
     ) -> Option<HeldFace> {
         let at = (0..state.faces.places()).find(|at| state.faces.kind(*at).is_none())?;
@@ -2444,7 +2451,10 @@ pub(super) mod test_faces {
     /// The face `face` names goes from `state`'s table of faces, as the engine takes a face out
     /// that is owed nothing: its place with its row.
     #[cfg(all(wz_face_spans, any(feature = "listen", feature = "group")))]
-    pub(in crate::engine) fn remove_in(state: &mut super::super::SessionState<()>, face: HeldFace) {
+    pub(in crate::engine) fn remove_in(
+        state: &mut super::super::SessionState<(), wz_capi_port::PortCallbacks>,
+        face: HeldFace,
+    ) {
         state.departed.remove_face(
             #[cfg(feature = "query")]
             &mut state.app.tables,
@@ -2458,7 +2468,10 @@ pub(super) mod test_faces {
     /// The face `face` names goes from `state`'s table of faces as the engine takes out a face
     /// still owed (`EngineHalf::keep_departed`): its place kept, departed, with its set.
     #[cfg(all(feature = "std", feature = "liveliness", feature = "listen"))]
-    pub(in crate::engine) fn depart_in(state: &mut super::super::SessionState<()>, face: HeldFace) {
+    pub(in crate::engine) fn depart_in(
+        state: &mut super::super::SessionState<(), wz_capi_port::PortCallbacks>,
+        face: HeldFace,
+    ) {
         let owed = state.faces.get(face.at()).is_some_and(super::place_is_owed);
         assert!(owed, "a face still owed keeps its place");
         state.departed.remove_face(
@@ -2476,7 +2489,7 @@ pub(super) mod test_faces {
     /// departed face's owed nothing (`EngineHalf::let_go_if_spent`): whether it was.
     #[cfg(all(feature = "std", feature = "liveliness", feature = "listen"))]
     pub(in crate::engine) fn let_go_if_spent_in(
-        state: &mut super::super::SessionState<()>,
+        state: &mut super::super::SessionState<(), wz_capi_port::PortCallbacks>,
         at: usize,
     ) -> bool {
         let spent = state.faces.get(at).is_some_and(super::place_is_spent);
@@ -2551,7 +2564,7 @@ pub(super) mod test_faces {
         #[cfg(any(feature = "listen", feature = "group"))]
         pub(in crate::engine) fn remove(&mut self, departed: &mut Departed, face: HeldFace) {
             // A test's gets are rows of tables of its own, apart from what its faces hold.
-            departed.remove_face(
+            departed.remove_face::<wz_capi_port::PortCallbacks>(
                 #[cfg(feature = "query")]
                 &mut super::super::CoopTables::new(),
                 &MatchingRead::default(),
@@ -2788,18 +2801,20 @@ mod tests {
     /// lie in. Where the tables lie in a region, its block last: the state's handles let go of
     /// what lies in it first.
     struct Held {
-        state: super::super::SessionState<()>,
+        state: super::super::SessionState<(), wz_capi_port::PortCallbacks>,
         arena: SessionArena,
         _block: RegionMemory,
     }
 
     /// A zeroed region of a session whose engine keeps no record beside a face's row, given back
     /// when dropped.
-    struct RegionMemory(NonNull<crate::region::StateRegion<()>>);
+    struct RegionMemory(NonNull<crate::region::StateRegion<(), wz_capi_port::PortCallbacks>>);
 
     impl RegionMemory {
         fn zeroed() -> Self {
-            let layout = core::alloc::Layout::new::<crate::region::StateRegion<()>>();
+            let layout = core::alloc::Layout::new::<
+                crate::region::StateRegion<(), wz_capi_port::PortCallbacks>,
+            >();
             // SAFETY: the layout is of a type of some bytes.
             let at = unsafe { alloc::alloc::alloc_zeroed(layout) };
             Self(NonNull::new(at.cast()).expect("the test allocator answers"))
@@ -2815,7 +2830,9 @@ mod tests {
                 core::ptr::drop_in_place(self.0.as_ptr());
                 alloc::alloc::dealloc(
                     self.0.as_ptr().cast::<u8>(),
-                    core::alloc::Layout::new::<crate::region::StateRegion<()>>(),
+                    core::alloc::Layout::new::<
+                        crate::region::StateRegion<(), wz_capi_port::PortCallbacks>,
+                    >(),
                 );
             }
         }
@@ -3009,7 +3026,12 @@ mod tests {
 
     /// Declare a subscriber `sub` on `key` in `set`, a face's set, as its peer's declaration is
     /// dispatched against the application's half `app`.
-    fn declare_on(app: &mut App, set: &mut FaceRow, sub: u64, key: &str) {
+    fn declare_on(
+        app: &mut App<wz_capi_port::PortCallbacks>,
+        set: &mut FaceRow,
+        sub: u64,
+        key: &str,
+    ) {
         use wz_session_core::declare_build::build_declare_subscriber;
 
         let peer = &mut set.peer;

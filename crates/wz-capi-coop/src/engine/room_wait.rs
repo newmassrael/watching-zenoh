@@ -10,8 +10,11 @@
 //! go of itself.
 
 use super::*;
+use wz_capi_port::EngineCallbacks;
 
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> {
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    CoopEngine<L, C, Abi>
+{
     /// Send by `pass` until its links had room or its wait is spent: each pass asks every link
     /// for room once, with no wait (`RoomAsk::Tries`), and puts the place of each face that had
     /// none in the set it is handed, numbered at `mark`; it is handed too the set the pass before

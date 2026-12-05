@@ -565,7 +565,7 @@ fn open_counted(source: impl OpenSource) -> u64 {
     let mut refused = None;
     let rows_before = RowClaim::rows_taken_here();
     let allocations = counted(|| {
-        refused = CoopEngine::open_made_in(
+        refused = CoopEngine::<_, _>::open_made_in(
             refusing(),
             PosixClock,
             PosixEntropy,
@@ -684,7 +684,7 @@ fn an_open_refused_at_its_dials_leaves_nothing_of_the_heap_held() {
 fn an_open_takes_its_links_waits_once_for_its_wake_and_its_rooms() {
     let links = refusing();
     let (dials, waits_taken) = (links.dials.clone(), links.waits_taken.clone());
-    let refused = CoopEngine::open(
+    let refused = CoopEngine::<_, _>::open(
         links,
         PosixClock,
         PosixEntropy,
@@ -730,7 +730,7 @@ fn links_without_a_resolver_refuse_a_host_name_before_any_dial() {
     };
     assert!(!resolves::<Refusals>(), "these links have no resolver");
     let endpoint = "tcp/router.example:7447";
-    let refused = CoopEngine::open(
+    let refused = CoopEngine::<_, _>::open(
         links,
         PosixClock,
         PosixEntropy,
@@ -807,7 +807,7 @@ fn an_origin_past_the_sessions_ring_is_refused_before_anything_is_dialled() {
             )
             .expect("an origin of no width of its own is judged at the open");
         let dials = Arc::new(AtomicUsize::new(0));
-        let refused = CoopEngine::open_made_in(
+        let refused = CoopEngine::<_, _>::open_made_in(
             Refusals {
                 inner: host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
                 dials: dials.clone(),

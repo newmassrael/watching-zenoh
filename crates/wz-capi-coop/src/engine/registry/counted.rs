@@ -10,6 +10,7 @@
 //! its tables' first rows, and its going gives them back.
 
 use core::ptr::{addr_of_mut, NonNull};
+use wz_capi_port::EngineCallbacks;
 
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::on_use::BudgetKeys;
@@ -18,7 +19,7 @@ use wz_session_core::session_tables::TableRows;
 use super::{App, AppHold, FacePlaceStore, FaceTable};
 use crate::arena::{ArenaRefused, FacePeers};
 
-impl AppHold {
+impl<Abi: EngineCallbacks> AppHold<Abi> {
     /// The application's half of a session that holds nothing and has been told nothing, counted
     /// at `at`, where the image the open took zero holds it: its tables of the rows `tables`
     /// counts, each holding no row until its first and held to `limits`, every key counted against
@@ -37,7 +38,7 @@ impl AppHold {
         // SAFETY: the caller's; the hold's one field is a `ManuallyDrop<App>`, an `App`'s bytes
         // (`repr(transparent)`), inside the hold and so not null.
         unsafe {
-            App::count_at(
+            App::<Abi>::count_at(
                 NonNull::new_unchecked(addr_of_mut!((*at.as_ptr()).app)).cast(),
                 keys,
                 tables,
@@ -132,7 +133,8 @@ mod tests {
         // key of them.
         let keys = unsafe { budget.keys() };
         let rows = plan.tables();
-        let app = AppHold::counted(keys, rows, &limits).expect("the build's limits admit its own");
+        let app = AppHold::<wz_capi_port::PortCallbacks>::counted(keys, rows, &limits)
+            .expect("the build's limits admit its own");
         let mut sets = super::super::Sets::counted(keys, &plan.peers(), &limits);
         let tables = &app.tables;
         assert_eq!(tables.keyexprs_table().capacity(), rows.keyexprs);
@@ -210,7 +212,11 @@ mod tests {
         keys: BudgetKeys,
         faces: usize,
         dial: bool,
-    ) -> (AppHold, super::super::Departed, super::super::Sets) {
+    ) -> (
+        AppHold<wz_capi_port::PortCallbacks>,
+        super::super::Departed,
+        super::super::Sets,
+    ) {
         let peers = FacePeers {
             rows: PeerRows { finals: 1 },
             tables: faces,
@@ -234,7 +240,11 @@ mod tests {
     /// Whether a subscriber the peer declares on `key` is held in `set`, a face's set, once its
     /// declaration is dispatched against the application's half `app`.
     #[cfg(any(feature = "listen", feature = "group"))]
-    fn declares_on(app: &mut App, set: &mut FaceRow, key: &str) -> bool {
+    fn declares_on(
+        app: &mut App<wz_capi_port::PortCallbacks>,
+        set: &mut FaceRow,
+        key: &str,
+    ) -> bool {
         use wz_session_core::declare_build::build_declare_subscriber;
         let peer = &mut set.peer;
         let declare = build_declare_subscriber(1, 0, Some(key)).expect("a declaration");

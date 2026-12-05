@@ -17,6 +17,7 @@
 
 use super::*;
 use wz_capi_port::group::GroupJoin;
+use wz_capi_port::EngineCallbacks;
 use wz_session_core::face::{EndNames, EndpointId, LinkTexts, NumberedRow, RowTexts, TextId};
 use wz_session_core::face_plane::{Announced, UntoldChange};
 
@@ -54,7 +55,9 @@ fn full_for_untold(held: usize, untold: impl FnOnce() -> usize, max_faces: usize
 /// A change of a face as its place told it, the row with the texts it names copied out.
 type Untaken = (FaceEventKind, FaceLinkRow, LinkTexts);
 
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    Core<L, C, Abi>
+{
     /// The first change of the session's faces their places hold untold, in the order the face
     /// table made them: each face's place, then each peer row of a group's face, a member, the change
     /// of the lowest stamp taken out of its place or its row. An arrival is told by the row the face came up with, read off
@@ -186,7 +189,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     fn face_link_saying<T>(
         &self,
         at: usize,
-        face_says: impl FnOnce(&Face<C, L>, &registry::RowHold, &UpFacts) -> T,
+        face_says: impl FnOnce(&Face<C, L, Abi>, &registry::RowHold, &UpFacts) -> T,
         member_says: impl FnOnce(&FaceLinkRow) -> T,
     ) -> Option<(FaceLinkRow, LinkTexts, T)> {
         let mut at = at;
