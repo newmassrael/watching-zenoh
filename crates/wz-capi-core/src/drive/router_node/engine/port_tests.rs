@@ -42,7 +42,7 @@ use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
 use super::*;
 use crate::drive::{FaceDrive, NodeRole};
 use crate::faces::no_shm_clients;
-use crate::open_plan::{AbiChoices, OpenPlan, StatedEndpoints};
+use crate::open_plan::{AbiChoices, IntoArguments, OpenPlan, StatedEndpoints, TokioEngine};
 use wz_capi_port::{PeerLists, QueryRow};
 
 const WAIT: Duration = Duration::from_secs(15);
@@ -119,7 +119,7 @@ fn plan_stating(
 ) -> OpenPlan {
     let document =
         format!(r#"{{ mode: "{mode}", scouting: {{ multicast: {{ enabled: false }} }}{more} }}"#);
-    OpenPlan::resolve(
+    OpenPlan::resolve::<TokioEngine>(
         whatami,
         StatedEndpoints { connect, listen },
         Some(&document),
@@ -214,7 +214,7 @@ fn a_node_holds_the_snapshot_its_open_hands_it() {
         // The build allows one face drive: there is no other snapshot to hand.
         return;
     }
-    let plan = OpenPlan::resolve_under(
+    let plan = OpenPlan::resolve_under::<TokioEngine>(
         WhatAmI::Router,
         StatedEndpoints {
             connect: Vec::new(),
@@ -861,7 +861,7 @@ fn a_matching_listener_through_the_port_follows_a_subscriber_of_the_other_node()
 
 /// A router node on loopback opened under `handed`, listening on a port it chooses.
 fn open_node_under(handed: wz_session_core::policy::SessionPolicy) -> Arc<RouterState> {
-    let plan = OpenPlan::resolve_under(
+    let plan = OpenPlan::resolve_under::<TokioEngine>(
         WhatAmI::Router,
         StatedEndpoints {
             connect: Vec::new(),

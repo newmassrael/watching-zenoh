@@ -24,6 +24,10 @@
 //! * `node_defaults`, `startup_phase`, `pubkey_pem`: what the document states where it names
 //!   nothing, the budget and the failure policy of a startup phase, and the pubkey identity's
 //!   four keys.
+//! * `node_role`: the role a forwarding node runs as.
+//! * `open_plan`, `open_facilities` (with `open-plan`): what a document means for an open,
+//!   read for what the opening engine carries, refused by the key that asks what it does not, and
+//!   what a run of it asks of the operating system.
 //!
 //! The tokio runtime re-exports these modules at the paths it has always had
 //! (docs/design/tokio-engine-exit.md, step T1a).
@@ -34,6 +38,11 @@ pub mod configured_zid;
 pub mod declaration_aggregation;
 pub mod interceptor_rules;
 pub mod node_defaults;
+pub mod node_role;
+#[cfg(feature = "open-plan")]
+pub mod open_facilities;
+#[cfg(feature = "open-plan")]
+pub mod open_plan;
 pub mod plugin_search_dirs;
 pub mod policy_statement;
 #[cfg(feature = "access-extauth-pubkey")]

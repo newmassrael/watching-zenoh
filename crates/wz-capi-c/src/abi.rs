@@ -1928,9 +1928,9 @@ pub unsafe extern "C" fn wz_capi_c_config_disposition(
 /// build, and a configuration that states it opens and applies nothing, as upstream's library
 /// built so does. `None` for any other key.
 fn session_key_answer(path: &str) -> Option<i32> {
-    use wz_capi_core::open_plan::{session_key_state, KeyState};
+    use wz_capi_core::open_plan::{session_key_state, KeyState, TokioEngine};
     Some(
-        match session_key_state(path, crate::session::SESSION_REACH)? {
+        match session_key_state::<TokioEngine>(path, crate::session::SESSION_REACH)? {
             KeyState::Mapped => WZ_CAPI_C_CONFIG_HONOURED,
             KeyState::Unmapped => WZ_CAPI_C_CONFIG_DECLARED_UNHONOURED,
             KeyState::Inert => WZ_CAPI_C_CONFIG_NOT_IN_BUILD,

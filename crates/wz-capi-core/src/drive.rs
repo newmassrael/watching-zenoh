@@ -4721,21 +4721,6 @@ fn accept_over(cfg: AcceptConfig, _app: &AppSlot) -> AcceptConfig {
     cfg
 }
 
-/// Open-debt item 913 — whether `endpoint` names a multicast group in zenoh's sense: a `udp/`
-/// locator whose address is a multicast one (`io/zenoh-links/zenoh-link-udp/src/lib.rs` @
-/// `.any(|x| x.ip().is_multicast());`). zenoh's runtime opens a multicast transport for such
-/// an endpoint in `listen/endpoints` and refuses one in `connect/endpoints`.
-///
-/// An address this parser does not read as an IP is no group, where zenoh resolves a name
-/// first; a name that resolves to a group address is therefore listened on as a unicast
-/// endpoint, and its bind fails.
-pub fn names_a_group(endpoint: &str) -> bool {
-    use wz_runtime_tokio::locator::{parse_locator, Proto};
-
-    parse_locator(endpoint)
-        .is_ok_and(|parsed| parsed.proto == Proto::Udp && parsed.addr.ip().is_multicast())
-}
-
 /// Open-debt item 913 — the multicast groups a session joins, as the calling ABI states them:
 /// the port's (`wz_capi_port::group`), which the cooperative engine reads too, so the two
 /// engines judge a group by one set of rules. Named here as well, where the open's types are.

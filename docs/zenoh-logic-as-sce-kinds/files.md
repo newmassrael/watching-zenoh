@@ -309,7 +309,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-core/src/live_gets.rs` | S7 | |
 | `crates/wz-capi-core/src/node_auth.rs` | S7 | |
 | `crates/wz-capi-core/src/node_policy.rs` | S7 | |
-| `crates/wz-capi-core/src/open_facilities.rs` | S7 | |
 | `crates/wz-capi-core/src/open_plan.rs` | S7 | |
 | `crates/wz-capi-core/src/pending_gets.rs` | S7 | |
 | `crates/wz-capi-core/src/scouting.rs` | S7 | |
@@ -585,6 +584,9 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-open-plan/src/interceptor_rules/qos_overwrite.rs` | S4 | |
 | `crates/wz-open-plan/src/lib.rs` | S5 | |
 | `crates/wz-open-plan/src/node_defaults.rs` | S5 | |
+| `crates/wz-open-plan/src/node_role.rs` | S7 | |
+| `crates/wz-open-plan/src/open_facilities.rs` | S7 | |
+| `crates/wz-open-plan/src/open_plan.rs` | S7 | |
 | `crates/wz-open-plan/src/plugin_search_dirs.rs` | S5 | |
 | `crates/wz-open-plan/src/policy_statement.rs` | S4 | |
 | `crates/wz-open-plan/src/pubkey_identity.rs` | S5 | |

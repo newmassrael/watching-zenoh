@@ -1,0 +1,2340 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! What a configuration document means for an open, as a value: the [`OpenPlan`].
+//!
+//! Opening a session from a zenoh configuration is three separate things:
+//!
+//! 1. **Reading** the document: which role the node takes, which endpoints it dials and binds,
+//!    how long and how often it tries, what its links offer at the handshake, which identity and
+//!    which security it holds. This is a function of the document and of what the engine that
+//!    opens it carries ([`EngineCarries`]).
+//! 2. **Refusing** the documents the open cannot carry out, each refusal naming the key that
+//!    caused it ([`OpenRefusal::key`]).
+//! 3. **Running** the open: sockets, threads, clocks.
+//!
+//! This module is the first two, one reading for every engine (docs/design/tokio-engine-exit.md,
+//! step T1a). [`OpenPlan::resolve`] performs no network, thread or clock work; the only I/O it
+//! does is reading the credential and certificate files the document names, which is where an
+//! unreadable one is refused. Its result is a plain value that can be compared and described
+//! ([`OpenPlan::describe`]), so the reading is testable without a socket and the same for every
+//! client of an engine: the C ABI maps a refusal to `z_result_t`, a Rust API maps it to its own
+//! error, and neither re-reads a key.
+//!
+//! The third part is the engine's. It joins the plan with the decisions that belong to an ABI and
+//! not to the document (the transmit model, whether a read task runs, who runs the callbacks of a
+//! local delivery, how faces are driven, the shared-memory reader), so the plan itself is the
+//! same for every ABI.
+//!
+//! What an engine carries is a constant of its build ([`EngineBuild::CARRIES`]), and the reading
+//! takes the engine as a type: the refusal of a capability it does not carry and the reading of
+//! one it does are each compiled into the engine they belong to and folded out of the other. The
+//! features of this crate are the union of those of every engine built beside it, so they cannot
+//! say what one engine carries.
+//!
+//! The refusals are produced in a fixed order, which is the order the C ABI has always answered
+//! in: a document that would be refused for two reasons reports the earlier. The order is held by
+//! the characterization table in `wz-capi-c` (`tests/open_refusals.rs`).
+
+use wz_capi_port::group::{GroupDeclarations, GroupJoin, GroupProfile};
+use wz_node_time::node_clock::TimestampingEnabled;
+use wz_platform::tls_material::CapiTlsConfig;
+use wz_session_core::ext_member;
+use wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr;
+use wz_session_core::limits::{RuntimeLimits, SessionLimits};
+use wz_session_core::policy::{Original, SessionPolicy, SnResolution};
+use wz_session_core::policy_document::Resolved;
+use wz_session_core::process_limits::ProcessStatement;
+use wz_session_core::region_partition::SouthPartition;
+use wz_session_core::reliability::Reliability;
+use wz_session_core::retry_period::RetryPolicy;
+use wz_session_core::session_init_params::{KeepAliveConf, LinkRxConf, TxQueueConf};
+use wz_session_core::transport_mode::{SessionOffer, TransportMode};
+use wz_session_core::WhatAmI;
+use wz_tls_pem::read_pem_file;
+
+use crate::accept_bounds::AcceptBounds;
+use crate::auth_statement::AuthStatement;
+use crate::configured_zid::ConfiguredZid;
+use crate::declaration_aggregation::DeclarationAggregation;
+use crate::gossip_policy::GossipPolicy;
+use crate::node_defaults::{DEFAULT_BATCH_SIZE, DEFAULT_LEASE_MS};
+use crate::node_role::NodeRole;
+use crate::policy_statement::PolicyStatement;
+use crate::scouting_plan::ScoutingPlan;
+use crate::session_defaults::{
+    PromotedMessages, PublicationDefaults, PublicationQos, SessionDefaults, ShmInit, ShmPromotion,
+};
+use crate::startup_phase::{DialPhase, ListenPhase, PhasePolicy};
+use crate::zenoh_config::{
+    admit_connect_list, config_key_in_build, default_listen_endpoint, honours_config_key,
+    ConfigIngestError, ShmInitMode, ZenohConfigIngest, ZenohNodeConfig, HONOURED_CONFIG_KEYS,
+    UNHONOURED_READER_GAP, UNHONOURED_UPSTREAM_CONFIG_KEYS, UPSTREAM_INERT_CONFIG_KEYS,
+    WZ_EXTENSION_CONFIG_KEYS,
+};
+
+/// What the engine that opens a plan carries of the capabilities a document can ask for. A
+/// document that asks for one the engine does not carry is refused by the key that asks
+/// ([`OpenRefusal`]), or, where upstream's own build without it does nothing with the key, read
+/// as that build reads it.
+///
+/// Each engine states its own from its own features ([`EngineBuild`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EngineCarries {
+    /// The peer and router roles. Without them the engine is a client's: a document that names no
+    /// mode dials as a client ([`dial_role`]), and one that asks for a listener or another role is
+    /// [`OpenRefusal::RoleNotInBuild`].
+    pub peer: bool,
+    /// A session's own multicast scouting for the nodes it should connect to. Without it the
+    /// session does not scout, whatever the document says.
+    pub scout: bool,
+    /// The gossip of a peer's or a router's links. Without it the session holds no gossip policy.
+    pub gossip: bool,
+    /// A node that forwards between its faces ([`NodeRole`]), which is what carries out a south
+    /// kept apart (`gateway/south`, [`OpenPlan::carries_south`]).
+    pub router_node: bool,
+    /// The node clock that stamps a session's samples. Without it a document that enables
+    /// timestamping for the role is [`OpenRefusal::TimestampingNotInBuild`].
+    pub timestamping: bool,
+    /// The decorator that prefixes a session's keys with the document's `namespace`. Without it a
+    /// stated namespace is [`OpenRefusal::Namespace`].
+    pub namespace: bool,
+    /// The compression of a group's batches. Without it a node that joins a group with
+    /// `transport/multicast/compression/enabled` is
+    /// [`OpenRefusal::MulticastCompressionNotInBuild`].
+    pub multicast_compression: bool,
+    /// A `tls/` or a `quic/` link, whose certificate material the plan reads from the files
+    /// `transport/link/tls` names. Without either the plan reads none.
+    pub tls: bool,
+    /// The usrpwd authentication. Without it a document that states one of its keys is
+    /// [`OpenRefusal::Security`].
+    pub auth_usrpwd: bool,
+    /// The pubkey authentication. Without it a document that states one of its keys is
+    /// [`OpenRefusal::Security`].
+    pub auth_pubkey: bool,
+    /// The interceptors that enforce a traffic policy. Without them a document that states one
+    /// (an enabled `access_control`, a filter, a downsampling rule, a QoS overwrite) is
+    /// [`OpenRefusal::Security`].
+    pub interceptors: bool,
+    /// The shared-memory transport, whose subsystem the engine's open makes when a session asks
+    /// for it (`transport/shared_memory/mode`, [`session_key_state`]).
+    pub shared_memory: bool,
+}
+
+impl EngineCarries {
+    /// An engine that carries none of them: a client that dials what it is told, with no security,
+    /// no clock and no shared memory.
+    pub const NOTHING: Self = Self {
+        peer: false,
+        scout: false,
+        gossip: false,
+        router_node: false,
+        timestamping: false,
+        namespace: false,
+        multicast_compression: false,
+        tls: false,
+        auth_usrpwd: false,
+        auth_pubkey: false,
+        interceptors: false,
+        shared_memory: false,
+    };
+
+    /// An engine that carries every one of them.
+    pub const EVERYTHING: Self = Self {
+        peer: true,
+        scout: true,
+        gossip: true,
+        router_node: true,
+        timestamping: true,
+        namespace: true,
+        multicast_compression: true,
+        tls: true,
+        auth_usrpwd: true,
+        auth_pubkey: true,
+        interceptors: true,
+        shared_memory: true,
+    };
+}
+
+/// An engine's build, named by a type so that what it carries is a constant wherever a plan is
+/// read for it: the reading's branches of what the engine does not carry are folded at compile
+/// time, in that engine's build and in no other.
+pub trait EngineBuild {
+    /// What the engine's build carries, stated from its own features.
+    const CARRIES: EngineCarries;
+}
+
+/// Open-debt item 913 — whether `endpoint` names a multicast group in zenoh's sense: a `udp/`
+/// locator whose address is a multicast one (`io/zenoh-links/zenoh-link-udp/src/lib.rs` @
+/// `.any(|x| x.ip().is_multicast());`). zenoh's runtime opens a multicast transport for such
+/// an endpoint in `listen/endpoints` and refuses one in `connect/endpoints`.
+///
+/// An address this parser does not read as an IP is no group, where zenoh resolves a name
+/// first; a name that resolves to a group address is therefore listened on as a unicast
+/// endpoint, and its bind fails.
+pub fn names_a_group(endpoint: &str) -> bool {
+    use wz_session_core::locator::{parse_locator, Proto};
+
+    parse_locator(endpoint)
+        .is_ok_and(|parsed| parsed.proto == Proto::Udp && parsed.addr.ip().is_multicast())
+}
+
+/// The mode a node dials as, from the `mode` key it states.
+///
+/// Default PEER, which is zenoh's own default when the key is absent
+/// (`commons/zenoh-config/src/defaults.rs` @ `pub const mode: WhatAmI = WhatAmI::Peer;`).
+/// It said CLIENT until R2948 while claiming to match zenoh, and a config that named no mode
+/// dialled with a client's one-attempt budget where zenoh-c's peer keeps trying behind the open.
+///
+/// An engine that does not carry the peer role ([`EngineCarries::peer`]) has no peer role to
+/// default to, so a config that names no mode is the client's there; one that names `peer` or
+/// `router` is still read as such, and is refused by [`OpenPlan::resolve`] as a role the engine
+/// does not have.
+///
+/// The role is read before the document because several keys are mode-dependent upstream: the
+/// document is rendered or parsed for the role the node dials as.
+pub fn dial_role<E: EngineBuild>(mode: Option<&str>) -> WhatAmI {
+    match mode {
+        Some("client") => WhatAmI::Client,
+        Some("router") => WhatAmI::Router,
+        Some("peer") => WhatAmI::Peer,
+        _ if E::CARRIES.peer => WhatAmI::Peer,
+        _ => WhatAmI::Client,
+    }
+}
+
+/// What the engine does with one key of a configuration document.
+///
+/// Every leaf key of a zenoh configuration is in exactly one of three states (decision D6 of
+/// `docs/zenoh-api-on-the-engine.md`), kept beside the lists of the runtime's reader that say it
+/// ([`key_state`]). The plan reports the keys a document states that are not [`Self::Mapped`]
+/// ([`OpenPlan::ignored`]), and what an open does with them is its client's: the C ABI accepts them,
+/// as the reference library's own C binding accepts a key it does nothing with, and the Rust API
+/// refuses the ones that are [`Self::Unmapped`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyState {
+    /// The engine acts on the key.
+    Mapped,
+    /// Upstream itself does nothing with the key (it declares and serialises it and no code reads it,
+    /// or it parses and discards it), so stating it changes nothing here either.
+    Inert,
+    /// Upstream acts on the key and this engine does not yet: stating it with a value other than its
+    /// default asks for something that will not happen.
+    Unmapped,
+}
+
+/// What a session applies itself of the keys only a session applies
+/// ([`SESSION_HONOURED_KEYS`](crate::zenoh_config::SESSION_HONOURED_KEYS)), which the
+/// reader of the engine cannot know: it is the build of the
+/// session's own crate that says whether it has shared memory and a provider to copy into. Each
+/// client of the engine states its own, so that [`key_state`] answers for the session asking and
+/// not for the best build of wz.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SessionReach {
+    /// The session gives its publications the QoS `qos/publication` names for their keys.
+    pub publication_qos: bool,
+    /// The session's build has shared memory. Upstream's built without it reads the three
+    /// shared-memory keys and does nothing with them, so they are inert in such a build.
+    pub shared_memory: bool,
+    /// The messages whose large payload the session copies into its provider.
+    pub promotion: PromotedMessages,
+}
+
+/// The state of the key `path` (`transport/link/tx/threads`) for a session of the engine `E` that
+/// reaches `reach`,
+/// or `None` for a key no list of the runtime's reader knows: one a bump of the pinned upstream
+/// added, which has no state until it is given one, and which a test over the default
+/// configuration fails on until then.
+pub fn key_state<E: EngineBuild>(path: &str, reach: SessionReach) -> Option<KeyState> {
+    if let Some(state) = session_key_state::<E>(path, reach) {
+        return Some(state);
+    }
+    if NODE_KEYS_THE_ENGINE_DOES_NOT_ACT_ON.contains(&path) {
+        Some(KeyState::Unmapped)
+    } else if honours_config_key(path) {
+        // A key whose reader is a capability this build was made without is acted on by a build
+        // with it, and not by this one.
+        Some(if config_key_in_build(path) {
+            KeyState::Mapped
+        } else {
+            KeyState::Unmapped
+        })
+    } else if UPSTREAM_INERT_CONFIG_KEYS.contains(&path) || WZ_EXTENSION_CONFIG_KEYS.contains(&path)
+    {
+        Some(KeyState::Inert)
+    } else if UNHONOURED_UPSTREAM_CONFIG_KEYS.contains(&path)
+        || UNHONOURED_READER_GAP.contains(&path)
+        || INLINE_CERTIFICATE_KEYS.contains(&path)
+    {
+        Some(KeyState::Unmapped)
+    } else {
+        None
+    }
+}
+
+/// Keys the runtime's reader honours for a wz NODE whose effect lives in a part of that node this
+/// engine does not have: the plugin plane of the storage host searches
+/// `plugins_loading/search_dirs`, and the node's stats registry hands `stats/filters` to the
+/// sessions it counts, which this engine does not install. Stating one here asks for something
+/// that will not happen, so it is [`KeyState::Unmapped`] and reported among [`OpenPlan::ignored`]
+/// although the reader read it.
+///
+/// `aggregation/*` is not here: the registry of faces gives every session it holds the
+/// aggregates ([`SessionDefaults::aggregation`]), and an open that runs as a node, which does not
+/// carry them, is refused by name (`OpenArguments::router_refusal`).
+pub const NODE_KEYS_THE_ENGINE_DOES_NOT_ACT_ON: &[&str] =
+    &["plugins_loading/search_dirs", "stats/filters"];
+
+/// The state of `path` for a session that reaches `reach` when it is a key only a session applies
+/// ([`SESSION_HONOURED_KEYS`](crate::zenoh_config::SESSION_HONOURED_KEYS)), and `None`
+/// for any other key.
+///
+/// A shared-memory key the session does not act on is [`KeyState::Inert`] in a build without
+/// shared memory, as upstream's built so ignores it, and [`KeyState::Unmapped`] in one with it,
+/// where upstream acts on it. `messages` is acted on only by a session that copies every kind of
+/// message it can name: one that copies some kinds and not others would leave a kind the
+/// document names uncopied.
+pub fn session_key_state<E: EngineBuild>(path: &str, reach: SessionReach) -> Option<KeyState> {
+    let acted_on = match path {
+        "qos/publication" => {
+            return Some(if reach.publication_qos {
+                KeyState::Mapped
+            } else {
+                KeyState::Unmapped
+            })
+        }
+        // The subsystem is made by the engine's open, which has it where the engine carries the
+        // shared-memory transport.
+        "transport/shared_memory/mode" => E::CARRIES.shared_memory && reach.shared_memory,
+        "transport/shared_memory/transport_optimization/message_size_threshold" => {
+            reach.promotion.any()
+        }
+        "transport/shared_memory/transport_optimization/messages" => reach.promotion.all(),
+        _ => return None,
+    };
+    Some(if acted_on {
+        KeyState::Mapped
+    } else if reach.shared_memory {
+        KeyState::Unmapped
+    } else {
+        KeyState::Inert
+    })
+}
+
+/// What a session applies itself above its links (`SESSION_HONOURED_KEYS` and `aggregation/*`),
+/// compiled from the reading of its document: the one place the C ABI and the Rust API take it
+/// from, carried into the session by the arguments each engine makes of the plan.
+///
+/// An aggregate that is not a key expression, or one stated in a build without the inclusion test
+/// that applies it, is [`OpenRefusal::Aggregation`]. The reader refuses both first, so only a
+/// reading built by hand reaches it; a session that declared each entity as its own key instead
+/// would put on the wire what it was told not to.
+pub fn session_defaults_of(node: &ZenohNodeConfig) -> Result<SessionDefaults, OpenRefusal> {
+    let aggregation = DeclarationAggregation::new(
+        node.aggregation_subscribers.clone(),
+        node.aggregation_publishers.clone(),
+    )
+    .map_err(|_| OpenRefusal::Aggregation)?;
+    let publication_qos = PublicationQos::new(node.publication_qos.iter().map(|item| {
+        let conf = item.config;
+        (
+            item.key_exprs.clone(),
+            PublicationDefaults {
+                congestion_control: conf.congestion_control,
+                priority: conf.priority,
+                express: conf.express,
+                reliability: conf.reliable.map(Reliability::from_reliable_bool),
+                allowed_destination: conf.allowed_destination,
+            },
+        )
+    }));
+    let listed = |message: &str| {
+        node.shm_optimised_messages
+            .iter()
+            .any(|named| named == message)
+    };
+    Ok(SessionDefaults {
+        publication_qos,
+        shm_init: match node.shm_init_mode {
+            ShmInitMode::Lazy => ShmInit::Lazy,
+            ShmInitMode::Init => ShmInit::Init,
+        },
+        shm_promotion: ShmPromotion {
+            threshold: usize::try_from(node.shm_message_size_threshold).unwrap_or(usize::MAX),
+            messages: PromotedMessages {
+                put: listed("put"),
+                query: listed("query"),
+                reply: listed("reply"),
+            },
+        },
+        aggregation,
+        // The key ids the document's `zext/key-ids` states, read with its policies.
+        #[cfg(feature = "shared-key-ids")]
+        key_ids: node.key_ids.clone(),
+        // The node's own address the document's `zext/owned-address` states, read with its
+        // policies.
+        owned_address: node.owned_address,
+    })
+}
+
+/// The five keys that give a certificate or a key of the `tls/` and `quic/` links inline, base64
+/// encoded, where the keys `tls_of` reads name a file.
+///
+/// Upstream declares them as options with no default, so a running zenohd's resolved configuration
+/// does not carry them and the lists of the runtime's reader, which are adjudicated against that
+/// resolved configuration, do not name them; they are named here, so that stating one is refused as
+/// an instruction the engine does not carry out and not taken for a key nobody has a state for.
+pub const INLINE_CERTIFICATE_KEYS: &[&str] = &[
+    "transport/link/tls/root_ca_certificate_base64",
+    "transport/link/tls/listen_private_key_base64",
+    "transport/link/tls/listen_certificate_base64",
+    "transport/link/tls/connect_private_key_base64",
+    "transport/link/tls/connect_certificate_base64",
+];
+
+/// Whether `path` is not a leaf but a section that holds keys with a state (`gateway`, which holds
+/// `gateway/south`): the configuration lists a section as a key when it is an option that holds
+/// nothing, and such a key has no state of its own.
+pub fn is_section_of_keys_with_a_state(path: &str) -> bool {
+    let prefix = format!("{path}/");
+    [
+        HONOURED_CONFIG_KEYS,
+        UPSTREAM_INERT_CONFIG_KEYS,
+        WZ_EXTENSION_CONFIG_KEYS,
+        UNHONOURED_UPSTREAM_CONFIG_KEYS,
+        UNHONOURED_READER_GAP,
+        INLINE_CERTIFICATE_KEYS,
+    ]
+    .iter()
+    .any(|list| list.iter().any(|key| key.starts_with(&prefix)))
+}
+
+/// The endpoint lists the caller's own reading of the configuration states, before the document is
+/// consulted.
+///
+/// The C ABI keeps its configuration as a flat store of keys and reads `connect/endpoints` and
+/// `listen/endpoints` from it; a caller that reads both from the document hands them over the same
+/// way. An empty `listen` states nothing, and the plan then asks the document, and then the role's
+/// default (see [`OpenPlan::resolve`]). `connect` is dialled as stated and has no default.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StatedEndpoints {
+    /// `connect/endpoints`, in the order stated: each is dialled on its own schedule.
+    pub connect: Vec<String>,
+    /// `listen/endpoints`, in the order stated, or empty when the caller read none.
+    pub listen: Vec<String>,
+}
+
+/// Why a document cannot be opened. Each refusal names the key that caused it, and none is a
+/// fallback: a document that asked for something the open cannot do is never run as if it had not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenRefusal {
+    /// The document could not be rendered, or [`ZenohNodeConfig`]'s reader refused it (a key zenoh
+    /// does not have, two keys that cannot both be nested, a value out of range). Reported after
+    /// every refusal that needs no document, which is where the C ABI has always reported it.
+    DocumentUnreadable,
+    /// An authentication or traffic-policy mechanism the document names cannot be held: a
+    /// credential file that cannot be read or holds no user, a user without a password, an
+    /// identity that cannot be loaded, a policy the compiler refuses, or a build without the
+    /// mechanism. A node told to demand credentials that starts and admits everyone is worse than
+    /// one that does not start.
+    Security,
+    /// A certificate or key file `transport/link/tls` names cannot be read, or the document
+    /// states `transport/link/tls` in a build with neither a `tls/` nor a `quic/` link.
+    TlsMaterial,
+    /// `id` is not text zenoh accepts as an identity. A config that named an identity and got
+    /// another would be a silent fallback.
+    ZenohId,
+    /// Both `transport/unicast/qos` and `transport/unicast/lowlatency` are enabled: upstream's
+    /// transport manager refuses them when it is built (`'qos' and 'lowlatency' options are
+    /// incompatible`).
+    QosWithLowlatency,
+    /// Multicast scouting is configured with a group this host cannot scout on.
+    Scouting,
+    /// The document asks for a listener or a role other than the client's, of an engine that does
+    /// not carry the peer role ([`EngineCarries::peer`]).
+    RoleNotInBuild,
+    /// The document enables a clock for this role, for an engine without one
+    /// ([`EngineCarries::timestamping`]).
+    TimestampingNotInBuild,
+    /// The document enables `transport/multicast/compression/enabled` for a node that joins a
+    /// group, for an engine without the compression ([`EngineCarries::multicast_compression`]).
+    /// A group whose other members compress
+    /// reads this node's uncompressed datagrams as noise, and the reverse; there is no handshake
+    /// to settle it, so the open does not run as the uncompressed member it was not asked to be.
+    MulticastCompressionNotInBuild,
+    /// The gossip target for this role names `client`, which upstream refuses at open
+    /// (`"client" is not allowed as gossip target`).
+    GossipTarget,
+    /// A client with no endpoint to dial and no scouting to find one (zenoh's `start_client` bails
+    /// "No peer specified and multicast scouting deactivated!").
+    NothingToDial,
+    /// A peer or a router is told to dial a multicast group, which upstream refuses
+    /// (`Forbidden multicast endpoint in connect list!`).
+    GroupInConnect,
+    /// A client's only endpoints are multicast groups, which no unicast link can dial.
+    NoDialableEndpoint,
+    /// An endpoint to listen on or dial names a protocol that `transport/link/protocols` leaves
+    /// out. Upstream's transport manager refuses it when it makes the link manager
+    /// (`Unsupported protocol: {}. Supported protocols are: {:?}`); an open that listened on it
+    /// anyway would be a node that ignores the whitelist it was given.
+    UnsupportedProtocol,
+    /// The document states a `namespace` the open cannot carry out: it is not a key expression a
+    /// prefix can be (it holds a wildcard, or is empty), or the engine has no decorator to install
+    /// it with ([`EngineCarries::namespace`]).
+    /// A session told to prefix every key it publishes that opens and does not is worse than one
+    /// that does not open: its keys leave unprefixed and nothing says so.
+    Namespace,
+    /// The document keeps a south apart (`gateway/south` names subregions) and the open has no node
+    /// to carry that out: the engine places a remote in a region only where it runs as a node
+    /// ([`OpenPlan::refuse_uncarried_south`] says which opens do). Upstream gives every such node
+    /// its regions whatever links it holds; an open that accepted the key and ran as the registry
+    /// of faces would hold a south it never partitions, and nothing would say so.
+    GatewayNotCarried,
+    /// The document configures a part of the links this build does not have: the FIFO mode of
+    /// `transport/link/unixpipe` in a build without a `unixpipe/` link, or the per-link RX pool
+    /// of `transport/link/rx/buffer_size` in a build whose links read into the node's shared
+    /// table. Told how to make a link in a way it has no means of, the open refuses rather than
+    /// accept an instruction it could only drop.
+    LinkNotInBuild,
+    /// The document turns on `plugins_loading/enabled`, the by-name lookup of plugins, in a
+    /// build with no plugin host to look one up in. A node told to load the plugins its
+    /// section names that opens and loads none would be doing less than it was told.
+    PluginHostNotInBuild,
+    /// An aggregate of `aggregation/subscribers` or `aggregation/publishers` is not a key
+    /// expression, or the build has no inclusion test to tell which entities an aggregate holds.
+    Aggregation,
+    /// The document lists `stats/filters` in a build without `transport-stats`, which keeps no
+    /// counter to count a payload under a filter in.
+    StatsNotInBuild,
+    /// The document's `zext` member is refused
+    /// ([`ConfigIngestError::PoliciesRefused`], whose text names each refusal): a policy, a value,
+    /// a profile or a limit the build does not have, a value its domain leaves out, a limit only
+    /// the build decides, a member of `zext` it does not read. Reported before every refusal that
+    /// reads the rest of the document, as the reader refuses the whole document: a session is
+    /// never opened on part of the policies or the limits it was given, nor on the build defaults
+    /// in their place.
+    Policies,
+    /// The endpoints to dial are more than the node's runtime limits admit (`MAX_STATIC_CONNECT`
+    /// as `zext/limits` states it, [`ConfigIngestError::ConnectPastLimit`]). A node bounded to
+    /// fewer peers does not open on a part of the list.
+    ConnectPastLimit,
+    /// `zext/limits` states a limit of the process's machines (`SUPERVISION_CHECKPOINTS`,
+    /// `MESSAGE_CATALOG_ENTRIES`, `E2E_SUPERVISED_STREAMS`) over the build's value, which a stage
+    /// after the build may only lower.
+    ProcessLimitOverBuild {
+        /// The limit's id.
+        limit: &'static str,
+    },
+    /// `zext/limits` states a limit of the process's machines other than the one a machine of the
+    /// process was made under ([`OpenPlan::admit_process_limits`]). The process has one runtime,
+    /// so a session that opened on another would state two.
+    ProcessLimitsTaken,
+}
+
+impl OpenRefusal {
+    /// The configuration key or keys the refusal is about, as a zenoh user writes them.
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::DocumentUnreadable => "(the configuration document)",
+            Self::Security => {
+                "transport/auth, access_control, low_pass_filter, downsampling, qos/network"
+            }
+            Self::TlsMaterial => "transport/link/tls",
+            Self::ZenohId => "id",
+            Self::QosWithLowlatency => "transport/unicast/qos, transport/unicast/lowlatency",
+            Self::Scouting => "scouting/multicast",
+            Self::RoleNotInBuild => "mode, listen/endpoints",
+            Self::TimestampingNotInBuild => "timestamping/enabled",
+            Self::MulticastCompressionNotInBuild => "transport/multicast/compression/enabled",
+            Self::GossipTarget => "scouting/gossip/target",
+            Self::UnsupportedProtocol => "transport/link/protocols",
+            Self::NothingToDial => "connect/endpoints, scouting/multicast/enabled",
+            Self::GroupInConnect | Self::NoDialableEndpoint => "connect/endpoints",
+            Self::Namespace => "namespace",
+            Self::GatewayNotCarried => "gateway/south",
+            Self::LinkNotInBuild => "transport/link/unixpipe, transport/link/rx/buffer_size",
+            Self::PluginHostNotInBuild => "plugins_loading/enabled",
+            Self::Aggregation => "aggregation/subscribers, aggregation/publishers",
+            Self::StatsNotInBuild => "stats/filters",
+            Self::Policies => concat!(
+                ext_member!("profile"),
+                ", ",
+                ext_member!("policies"),
+                ", ",
+                ext_member!("limits")
+            ),
+            Self::ConnectPastLimit => {
+                concat!(
+                    "connect/endpoints, ",
+                    ext_member!("limits/MAX_STATIC_CONNECT")
+                )
+            }
+            Self::ProcessLimitOverBuild { limit } => match limit.as_bytes() {
+                b"SUPERVISION_CHECKPOINTS" => ext_member!("limits/SUPERVISION_CHECKPOINTS"),
+                b"MESSAGE_CATALOG_ENTRIES" => ext_member!("limits/MESSAGE_CATALOG_ENTRIES"),
+                b"E2E_SUPERVISED_STREAMS" => ext_member!("limits/E2E_SUPERVISED_STREAMS"),
+                _ => ext_member!("limits"),
+            },
+            Self::ProcessLimitsTaken => concat!(
+                ext_member!("limits/SUPERVISION_CHECKPOINTS"),
+                ", ",
+                ext_member!("limits/MESSAGE_CATALOG_ENTRIES"),
+                ", ",
+                ext_member!("limits/E2E_SUPERVISED_STREAMS")
+            ),
+        }
+    }
+}
+
+/// How a session's bind phase treats an endpoint it cannot bind: `listen/timeout_ms` and
+/// `listen/exit_on_failure` over upstream's listen defaults, which are the same for every role
+/// (no retry, and a failure fails the open), paced by `listen/retry`.
+///
+/// R3089 -- the bind twin of [`dial_phase`], read from the same document. R3076 read only the
+/// exit value; the budget and the schedule were read by the node config and used by no C session.
+fn listen_phase_of(node: &ZenohNodeConfig) -> ListenPhase {
+    let default = PhasePolicy::LISTEN_DEFAULT;
+    ListenPhase {
+        policy: PhasePolicy {
+            budget: node.listen_timeout_ms.unwrap_or(default.budget),
+            exit_on_failure: node
+                .listen_exit_on_failure
+                .unwrap_or(default.exit_on_failure),
+        },
+        schedule: node.listen_retry.unwrap_or(RetryPolicy::ZENOH_DEFAULT),
+    }
+}
+
+/// How the dial keeps trying, read from the config the way a zenoh node reads it.
+///
+/// `connect/timeout_ms` and `connect/exit_on_failure` are mode-dependent upstream, and so are
+/// their defaults: a client makes ONE attempt, a peer or router retries without bound. Both are
+/// resolved for the role this session DIALS as, which is why the document is read with that role
+/// stated. `connect/retry` paces the attempts and falls back to upstream's 1s / 2s / 4s.
+fn dial_phase(node: &ZenohNodeConfig, whatami: WhatAmI) -> DialPhase {
+    let default = PhasePolicy::connect_default_for(whatami);
+    let schedule = node.connect_retry.unwrap_or(RetryPolicy::ZENOH_DEFAULT);
+    DialPhase {
+        policy: PhasePolicy {
+            budget: node.connect_timeout_ms.unwrap_or(default.budget),
+            exit_on_failure: node
+                .connect_exit_on_failure
+                .unwrap_or(default.exit_on_failure),
+        },
+        schedule,
+        // R2948 — zenoh re-dials a lost session's endpoints on the same
+        // `connect/retry` block, with no budget.
+        redial: Some(schedule),
+        // R2950 — a peer's open waits `scouting/delay` for its background
+        // endpoints unless `open/return_conditions/connect_scouted` is false;
+        // upstream's defaults are 500 ms and true.
+        start_window: node
+            .open_connect_scouted
+            .unwrap_or(true)
+            .then(|| std::time::Duration::from_millis(node.scouting_delay_ms.unwrap_or(500))),
+        // R3125 -- and a router's open is held for the same delay in full, unconditionally
+        // (`start_router` sleeps it), where a peer's ends when its start conditions are met.
+        router_hold: std::time::Duration::from_millis(node.scouting_delay_ms.unwrap_or(500)),
+        // `open/return_conditions/declares`, which a peer's open honours as it does
+        // `connect_scouted`: it waits for the initial declarations of the peers it met.
+        // Upstream's default is true.
+        wait_declares: node.open_declares.unwrap_or(true),
+        // `transport/unicast/open_timeout`, upstream's ten seconds unless the document states
+        // another.
+        open_timeout: std::time::Duration::from_millis(node.open_timeout_ms),
+    }
+}
+
+/// What this session's links offer at their handshake, read from its config the way zenoh's
+/// transport manager reads it, WITHOUT the shared-memory half (see [`OpenPlan::shared_memory`]).
+///
+/// Upstream builds the unicast half from three keys
+/// (`io/zenoh-transport/src/unicast/manager.rs` @
+/// `self = self.qos(*config.transport().unicast().qos().enabled());`, the lowlatency line after
+/// it, and the compression line behind `transport_compression`, which zenoh-c's default build
+/// carries). Both the dialling and the accepting side read the same manager config, so one value
+/// serves both.
+///
+/// The defaults are upstream's, and QoS is ON: an unconfigured zenoh-c session offers it. A
+/// session that offered nothing — what this ABI did until R2970 — agreed on no QoS with another
+/// zenoh-c session, where two real ones do.
+///
+/// QoS and lowlatency together are refused, as upstream's manager refuses them when it is built,
+/// which is inside `zenoh::open` and so reaches a caller as an open failure.
+fn session_offer(node: &ZenohNodeConfig) -> Result<SessionOffer, OpenRefusal> {
+    let mode = match (node.qos, node.lowlatency) {
+        (true, true) => return Err(OpenRefusal::QosWithLowlatency),
+        (true, false) => TransportMode::Qos,
+        (false, true) => TransportMode::LowLatency,
+        (false, false) => TransportMode::Universal,
+    };
+    let offer = SessionOffer::universal()
+        .with_mode(mode)
+        .with_compression(node.compression);
+    // The region the node names itself, announced by each of its sessions. The reader checked
+    // the name, so one that does not convert is a config built by hand, and its document is
+    // unreadable as the reader's would have been.
+    match node
+        .region_name
+        .as_deref()
+        .map(wz_session_core::extregion::RegionName::new)
+    {
+        None => Ok(offer),
+        Some(Ok(name)) => Ok(offer.with_region(&name)),
+        Some(Err(_)) => Err(OpenRefusal::DocumentUnreadable),
+    }
+}
+
+/// The endpoint this session listens on: the one its config states, or, when the config says
+/// nothing about `listen/endpoints`, the one a zenoh node of its role binds on its own.
+///
+/// R3071 -- before this a session with no stated listener bound nothing, though a real peer binds
+/// `tcp/[::]:0` and a real router `tcp/[::]:7447` (`default_listen_endpoint`, MEASURED against a
+/// running zenohd at R2091b), so a node that scouts could answer and be found and still hand its
+/// finder nothing to dial. A key the config NAMES suppresses the default, as an explicitly empty
+/// list does on the real library, and so does a mode table that names no row for this role. A
+/// client has no default, and its absence is the instruction.
+///
+/// R3076 -- EVERY endpoint the config states, in its order, and not the first of them: the real
+/// library binds each (MEASURED with two tcp endpoints, a client connected to either is accepted,
+/// and wz bound only the first). A key stated as a mode table is the row for this node's role,
+/// which the reader resolved; a table with no row for it states nothing for it.
+fn listen_endpoints(
+    stated: Vec<String>,
+    ingest: Option<&ZenohConfigIngest>,
+    whatami: WhatAmI,
+) -> Vec<String> {
+    if !stated.is_empty() {
+        return stated;
+    }
+    if let Some(ingest) = ingest {
+        if ingest.named.contains(&"listen/endpoints") {
+            return ingest.config.listen.clone();
+        }
+        if ingest.stated_for_other_modes.contains(&"listen/endpoints") {
+            return Vec::new();
+        }
+    }
+    default_listen_endpoint(whatami)
+        .map(str::to_owned)
+        .into_iter()
+        .collect()
+}
+
+/// The largest batch zenoh puts on a multicast link, whatever its config states
+/// (`commons/zenoh-protocol/src/transport/mod.rs` @ `pub const MULTICAST: BatchSize = 8_192;`).
+const ZENOH_MULTICAST_BATCH: u16 = 8_192;
+
+/// Open-debt item 913 — what a zenoh session's JOIN advertises on a group, as zenoh's multicast
+/// transport fills it (`io/zenoh-transport/src/multicast/transport.rs` @
+/// `join_interval: self.manager.config.multicast.join_interval,`, beside the batch capped at
+/// `batch_size::MULTICAST`): the link lease of `transport/link/tx/lease`, the beacon interval of
+/// `transport/multicast/join_interval`, the default resolution of both sequence numbers and
+/// request ids (32 bits; `transport/link/tx/sequence_number_resolution`, or the build's
+/// `sn-resolution` policy, states another width of the sequence number), the session's batch size held to the multicast cap (the UDP link's own
+/// MTU is above it on every target zenoh names), per-priority conduits when
+/// `transport/multicast/qos/enabled` asks for them, and batch compression when
+/// `transport/multicast/compression/enabled` does. Beside the beacon, the cap on the group's
+/// members of `transport/multicast/max_sessions`, which zenoh's multicast manager holds every
+/// group to (`io/zenoh-transport/src/multicast/manager.rs` @
+/// `self = self.max_sessions(config.transport().multicast().max_sessions().unwrap());`).
+fn zenoh_group_profile(
+    node: &ZenohNodeConfig,
+    batch_size: u16,
+    sn_resolution: SnResolution,
+) -> GroupProfile {
+    // The 2-bit code of a 32-bit resolution, zenoh's default for the request id.
+    const BITS_32: u8 = 0x02;
+    GroupProfile {
+        lease_ms: node.lease_ms,
+        join_interval_ms: node.multicast_join_interval_ms,
+        // zenoh holds every group to its multicast manager's cap, 1000 unless the document
+        // states another, so a zenoh session always has one.
+        max_sessions: Some(node.multicast_max_sessions),
+        seq_num_res: sn_resolution,
+        req_id_res: BITS_32,
+        batch_size: batch_size.min(ZENOH_MULTICAST_BATCH),
+        is_qos: node.multicast_qos,
+        compression: node.multicast_compression,
+        // A document of zenoh's configuration is read for the zenoh presets, whose group follows
+        // zenoh's rule.
+        join_rule: wz_session_core::multicast_params::GroupJoinRule::Zenoh,
+    }
+}
+
+/// The authentication and the traffic policy a config asks the node to hold, or an
+/// [`OpenRefusal::Security`] for a config that names a security mechanism (authentication or
+/// access control) the engine `E` cannot hold.
+///
+/// A config that names a security mechanism is never opened as if it did not.
+///
+///   * `transport/auth/usrpwd/dictionary_file` makes the node a responder over that dictionary;
+///     a file that cannot be read, or that holds no user, fails the open.
+///   * `transport/auth/usrpwd/user` and `password` make the node an initiator that presents
+///     them when it dials; one stated without the other fails the open. An engine without the
+///     method ([`EngineCarries::auth_usrpwd`]) cannot hold either, so there a config that states
+///     any of the three keys fails the open.
+///   * `transport/auth/pubkey/*` names the node's RSA identity, presented to the peers it dials
+///     and asked of the peers it accepts (`AuthStatement::with_pubkey_config`); an identity that
+///     cannot be loaded fails the open. An engine without the method
+///     ([`EngineCarries::auth_pubkey`]) cannot hold one, so there a config that states any of the
+///     four keys fails the open.
+///   * `access_control`, `low_pass_filter`, `downsampling` and `qos/network` are compiled into the
+///     node's traffic policy and enforced on every face in both directions; a subtree the compiler
+///     refuses (a policy naming a rule that does not exist) fails the open, as zenoh's start
+///     does. A disabled `access_control` and an absent filter state no policy at all. An engine
+///     without the interceptors ([`EngineCarries::interceptors`]) cannot hold a policy, so there a
+///     config that enables `access_control` or states a filter, a downsampling rule or a QoS
+///     overwrite fails the open.
+fn node_security_of<E: EngineBuild>(
+    node: &ZenohNodeConfig,
+) -> Result<(Option<AuthStatement>, PolicyStatement), OpenRefusal> {
+    // A method is held where the engine carries it and the reader was built to read it: the
+    // reader's features are those of every engine built beside this one.
+    let usrpwd = E::CARRIES.auth_usrpwd && cfg!(feature = "access-extauth-usrpwd");
+    let pubkey = E::CARRIES.auth_pubkey && cfg!(feature = "access-extauth-pubkey");
+    if !pubkey
+        && (node.pubkey_public_key_pem.is_some()
+            || node.pubkey_private_key_pem.is_some()
+            || node.pubkey_public_key_file.is_some()
+            || node.pubkey_private_key_file.is_some())
+    {
+        return Err(OpenRefusal::Security);
+    }
+    if !usrpwd
+        && (node.usrpwd_dictionary_file.is_some()
+            || node.usrpwd_user.is_some()
+            || node.usrpwd_password.is_some())
+    {
+        return Err(OpenRefusal::Security);
+    }
+    let auth: Option<AuthStatement> = None;
+    #[cfg(feature = "access-extauth-usrpwd")]
+    let auth = if usrpwd {
+        AuthStatement::from_usrpwd_config(
+            node.usrpwd_dictionary_file.as_deref(),
+            node.usrpwd_user.as_deref(),
+            node.usrpwd_password.as_ref(),
+        )
+        .map_err(|_| OpenRefusal::Security)?
+    } else {
+        auth
+    };
+    #[cfg(feature = "access-extauth-pubkey")]
+    let auth = if pubkey {
+        AuthStatement::with_pubkey_config(auth, node.pubkey_pem_config())
+            .map_err(|_| OpenRefusal::Security)?
+    } else {
+        auth
+    };
+    let policy = if E::CARRIES.interceptors {
+        PolicyStatement::from_node_config(node).map_err(|_| OpenRefusal::Security)?
+    } else if !node.low_pass_filter.is_empty()
+        || !node.downsampling.is_empty()
+        || !node.qos_network.is_empty()
+        || node.access_control.enabled
+    {
+        // An engine without the interceptors cannot hold a traffic policy, and a node told to
+        // enforce one that starts and enforces nothing is worse than one that does not start.
+        return Err(OpenRefusal::Security);
+    } else {
+        PolicyStatement::default()
+    };
+    Ok((auth, policy))
+}
+
+/// The refusal of a document that states an instruction to `path`, a key whose reader the runtime
+/// was built without ([`ConfigIngestError::NotInBuild`]): the refusal a build that read the key and
+/// could not hold its mechanism gives, so the open answers the same code whichever half is missing.
+/// The traffic policy's keys are [`OpenRefusal::Security`], as [`node_security_of`] refuses them;
+/// the certificate material of a build with no `tls/` or `quic/` link is
+/// [`OpenRefusal::TlsMaterial`]; a south kept apart in a build with no region hat is
+/// [`OpenRefusal::GatewayNotCarried`], as [`OpenPlan::refuse_uncarried_south`] refuses it; the
+/// configuration of a part of the links the build does not have is
+/// [`OpenRefusal::LinkNotInBuild`]; an aggregate in a build with no inclusion test is
+/// [`OpenRefusal::Aggregation`], as [`session_defaults_of`] refuses it; a statistics filter in a
+/// build with no counters is [`OpenRefusal::StatsNotInBuild`].
+fn refusal_of_unbuilt_key(path: &str) -> OpenRefusal {
+    match path {
+        "low_pass_filter" | "downsampling" | "qos/network" => OpenRefusal::Security,
+        _ if path.starts_with("access_control/") => OpenRefusal::Security,
+        _ if path.starts_with("transport/link/tls/") => OpenRefusal::TlsMaterial,
+        _ if path.starts_with("transport/link/unixpipe/") => OpenRefusal::LinkNotInBuild,
+        "transport/link/rx/buffer_size" => OpenRefusal::LinkNotInBuild,
+        "plugins_loading/enabled" => OpenRefusal::PluginHostNotInBuild,
+        "gateway/south" => OpenRefusal::GatewayNotCarried,
+        "aggregation/subscribers" | "aggregation/publishers" => OpenRefusal::Aggregation,
+        "stats/filters" => OpenRefusal::StatsNotInBuild,
+        _ => OpenRefusal::DocumentUnreadable,
+    }
+}
+
+/// The certificate material a config's `transport/link/tls` keys name, read for the `tls/` and
+/// `quic/` links of the session.
+///
+/// `root_ca_certificate` is what a dial verifies its peer against (with none, the public roots),
+/// and `listen_certificate` with `listen_private_key` is what a listener presents. Each is a path,
+/// read here, at the open: upstream reads the files when it first makes a link of that kind, so a
+/// path that cannot be read fails this open where upstream's would fail only once such a link
+/// was made, which is the direction a security setting fails in on this surface. A dial checks
+/// the name it dials against the peer's certificate, which is upstream's behaviour when
+/// `verify_name_on_connect` is left unstated, and `false` turns that check off. A dial presents
+/// the client certificate `connect_certificate` and its key `connect_private_key`, when it has
+/// both, and a listener with `enable_mtls` asks every peer for one and verifies it against the root
+/// certificate.
+///
+/// An engine with neither certificate-bearing link ([`EngineCarries::tls`]) has nothing to read
+/// the material for: a `tls/` or `quic/` endpoint is refused by its runtime as a scheme it does
+/// not have.
+fn tls_of<E: EngineBuild>(node: &ZenohNodeConfig) -> std::io::Result<CapiTlsConfig> {
+    if !E::CARRIES.tls {
+        return Ok(CapiTlsConfig::default());
+    }
+    let read = |path: Option<&String>| path.map(read_pem_file).transpose();
+    Ok(CapiTlsConfig {
+        root_ca_pem: read(node.tls_root_ca.as_ref())?,
+        verify_name_on_connect: node.tls_verify_name_on_connect.unwrap_or(true),
+        connect_cert_pem: read(node.tls_connect_certificate.as_ref())?,
+        connect_key_pem: read(node.tls_connect_private_key.as_ref())?,
+        listen_cert_pem: read(node.tls_listen_certificate.as_ref())?,
+        listen_key_pem: read(node.tls_listen_private_key.as_ref())?,
+        require_client_auth: node.tls_enable_mtls.unwrap_or(false),
+    })
+}
+
+/// The files [`tls_of`] and [`node_security_of`] read, for what the engine carries as they read
+/// them: an engine without a mechanism refuses its keys instead of reading their files.
+fn files_read_by_resolve<E: EngineBuild>(node: &ZenohNodeConfig) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if E::CARRIES.tls {
+        out.extend(
+            [
+                &node.tls_root_ca,
+                &node.tls_listen_certificate,
+                &node.tls_listen_private_key,
+                &node.tls_connect_certificate,
+                &node.tls_connect_private_key,
+            ]
+            .into_iter()
+            .flatten()
+            .cloned(),
+        );
+    }
+    if E::CARRIES.auth_usrpwd {
+        out.extend(node.usrpwd_dictionary_file.iter().cloned());
+    }
+    if E::CARRIES.auth_pubkey {
+        out.extend(
+            [&node.pubkey_public_key_file, &node.pubkey_private_key_file]
+                .into_iter()
+                .flatten()
+                .cloned(),
+        );
+    }
+    out
+}
+
+/// The `transport/shared_memory` keys a document states, whatever the build does with them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShmKeys {
+    /// `transport/shared_memory/enabled`: whether the node offers shared memory where the build
+    /// carries that axis. Upstream's default is on.
+    pub enabled: bool,
+    /// `transport/shared_memory/transport_optimization/enabled`: whether the session's own
+    /// provider serves the transport.
+    pub transport_optimization: bool,
+    /// The transport optimization's pool size in bytes.
+    pub pool_size: u64,
+}
+
+/// The keys of `transport/link/tx/queue` a document states with a value other than upstream's
+/// default, which the open lays over the transmit model its ABI chose ([`Self::over`]). A key
+/// at upstream's default is no instruction: a document rendered from a whole configuration states
+/// every key at its default, and the model then stands as the ABI chose it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StatedTxQueue {
+    /// `batching/enabled`.
+    pub batching: Option<bool>,
+    /// `batching/time_limit`, in microseconds.
+    pub batching_time_limit_us: Option<u64>,
+    /// `allocation/mode`.
+    pub allocation: Option<wz_session_core::link::QueueAllocation>,
+    /// `size/<priority>`, by the priority's wire byte: the batches each priority's queue holds,
+    /// which an `init` queue allocates at the open and a `lazy` one allocates up to.
+    pub sizes: [Option<usize>; wz_session_core::qos::Priority::NUM],
+    /// `congestion_control/drop/wait_before_drop`, in microseconds: how long a message that may be
+    /// dropped waits for room.
+    pub wait_before_drop_us: Option<u64>,
+    /// `congestion_control/drop/max_wait_before_drop_fragments`, in microseconds: how far the
+    /// fragments of a droppable chain may extend its deadline, all together.
+    pub max_wait_before_drop_fragments_us: Option<u64>,
+    /// `congestion_control/block/wait_before_close`, in microseconds: how long a blocking message
+    /// waits for room before the session is closed as unresponsive.
+    pub wait_before_close_us: Option<u64>,
+}
+
+impl StatedTxQueue {
+    /// What `node` states away from upstream's defaults.
+    fn of(node: &ZenohNodeConfig) -> Self {
+        let upstream = ZenohNodeConfig::default().tx_queue;
+        let stated = node.tx_queue;
+        Self {
+            batching: (stated.batching != upstream.batching).then_some(stated.batching),
+            batching_time_limit_us: (stated.batching_time_limit_us
+                != upstream.batching_time_limit_us)
+                .then_some(stated.batching_time_limit_us),
+            allocation: (stated.allocation != upstream.allocation).then_some(stated.allocation),
+            sizes: core::array::from_fn(|lane| {
+                (stated.sizes[lane] != upstream.sizes[lane]).then_some(stated.sizes[lane])
+            }),
+            wait_before_drop_us: (stated.wait_before_drop_us != upstream.wait_before_drop_us)
+                .then_some(stated.wait_before_drop_us),
+            max_wait_before_drop_fragments_us: (stated.max_wait_before_drop_fragments_us
+                != upstream.max_wait_before_drop_fragments_us)
+                .then_some(stated.max_wait_before_drop_fragments_us),
+            wait_before_close_us: (stated.wait_before_close_us != upstream.wait_before_close_us)
+                .then_some(stated.wait_before_close_us),
+        }
+    }
+
+    /// `model` with each stated key laid over it.
+    pub fn over(self, mut model: TxQueueConf) -> TxQueueConf {
+        for (size, stated) in model.sizes.iter_mut().zip(self.sizes) {
+            if let Some(stated) = stated {
+                *size = stated;
+            }
+        }
+        if let Some(batching) = self.batching {
+            model.batching = batching;
+        }
+        if let Some(limit_us) = self.batching_time_limit_us {
+            model.batching_time_limit_us = limit_us;
+        }
+        if let Some(allocation) = self.allocation {
+            model.allocation = allocation;
+        }
+        if let Some(wait_us) = self.wait_before_drop_us {
+            model.wait_before_drop_us = wait_us;
+        }
+        if let Some(wait_us) = self.max_wait_before_drop_fragments_us {
+            model.max_wait_before_drop_fragments_us = wait_us;
+        }
+        if let Some(wait_us) = self.wait_before_close_us {
+            model.wait_before_close_us = wait_us;
+        }
+        model
+    }
+}
+
+/// What a configuration document means for an open. See the module documentation.
+pub struct OpenPlan {
+    /// The role the node dials as. The roles are a set at run time (a peer that lists endpoints
+    /// both listens and dials); this is the one the dial phase and the defaults are read for.
+    pub role: WhatAmI,
+    /// What the engine the plan was read for carries ([`EngineBuild::CARRIES`]): the reading
+    /// refused what it does not, and the questions asked of the plan after it (which node it opens
+    /// as, what it describes) answer for the same engine.
+    pub carries: EngineCarries,
+    /// The unicast endpoints dialled, each on its own schedule.
+    pub connect: Vec<String>,
+    /// The unicast endpoints bound.
+    pub listen: Vec<String>,
+    /// The multicast groups joined, each one face to every member beside the unicast ones.
+    pub groups: Vec<GroupJoin>,
+    /// How the dial keeps trying.
+    pub dial: DialPhase,
+    /// What an endpoint that cannot be bound does to the open.
+    pub listen_phase: ListenPhase,
+    /// The batch size the session ADVERTISES: `transport/link/tx/batch_size`, which the peer's own
+    /// is negotiated down against (the smaller wins) and a frame past which is sent as fragments.
+    /// A config that states none is zenoh's default.
+    pub batch_size: u16,
+    /// The lease the session ADVERTISES, in milliseconds: `transport/link/tx/lease`, the one its
+    /// groups' Joins already carried. A config that states none is zenoh's default.
+    pub lease_ms: u64,
+    /// How often the session's keepalive speaks on an idle link: `transport/link/tx/keep_alive`
+    /// keepalives in the session's own lease, as upstream divides it. A config that states none
+    /// is zenoh's default.
+    pub keep_alive: KeepAliveConf,
+    /// The width of the sequence numbers the session advertises, unicast and in a group's Join:
+    /// `transport/link/tx/sequence_number_resolution` when the document states a width other than
+    /// upstream's 32 bits, and the build's `sn-resolution` policy, 32 bits unless it states
+    /// another, when it does not.
+    pub sn_resolution: SnResolution,
+    /// How long an inbound link gets to complete its handshake and how many get it at once:
+    /// `transport/unicast/accept_timeout` and `accept_pending`. A config that states none is
+    /// upstream's ten seconds and a hundred.
+    pub accept: AcceptBounds,
+    /// What the session's links rejoin from fragments: `transport/link/rx/max_message_size`. A
+    /// config that states none is zenoh's default.
+    pub link_rx: LinkRxConf,
+    /// The transmit-queue keys the document states away from upstream's defaults, laid over the
+    /// ABI's transmit model when the plan becomes the open's arguments.
+    pub tx_queue: StatedTxQueue,
+    /// What the links offer at the handshake, without shared memory.
+    pub offer: SessionOffer,
+    /// The `transport/shared_memory` keys. Facts about the document; whether they reach the
+    /// handshake offer and the groups' transports is the build's, stated by the ABI that opens
+    /// it, and the session's own provider is built from them by the ABI that has one.
+    pub shm: ShmKeys,
+    /// The identity the document states for the session, if it states one.
+    pub zid: Option<ConfiguredZid>,
+    /// R3064 -- the clock map the document means. Read off the ingest and not the node config,
+    /// because only the ingest knows whether the key was NAMED: the field reads `false` for a
+    /// document that never mentioned it, and a router's own default is on.
+    pub timestamping: TimestampingEnabled,
+    /// What the session does with multicast scouting, or `None` when it does not scout, which a
+    /// session of an engine without scouting ([`EngineCarries::scout`]) never does.
+    pub scouting: Option<ScoutingPlan>,
+    /// How the session gossips, or `None` when it does not, which a session of an engine without
+    /// gossip ([`EngineCarries::gossip`]) never does.
+    pub gossip: Option<GossipPolicy>,
+    /// The authentication the node states, which the open builds the node's methods from.
+    pub auth: Option<AuthStatement>,
+    /// The traffic policy the node states, which the open builds the node's interceptors from.
+    pub policy: PolicyStatement,
+    /// The prefix every key the session publishes carries on the wire and every key it receives
+    /// is relative to: the `namespace` of the document. A text that is a key expression a prefix
+    /// can be is what [`Self::resolve`] lets through, and a build without `routing-namespace` has
+    /// no decorator to install it with and refuses a document that states one
+    /// ([`OpenRefusal::Namespace`]); so a plan that carries one is one the build can carry out.
+    pub namespace: Option<String>,
+    /// How the node keeps its south apart: the subregions of `gateway/south`, or the preset that
+    /// places a remote by its role alone. Carried out by a node that forwards between its faces
+    /// (an engine that carries [`EngineCarries::router_node`]); the registry of faces has
+    /// no south to partition.
+    pub gateway_south: SouthPartition,
+    /// The certificate material for the `tls/` and `quic/` links.
+    pub tls: CapiTlsConfig,
+    /// The files [`Self::resolve`] read for the material above and for the authentication, in the
+    /// order of their keys: what the open asks of the file system, and cannot go on without, since
+    /// an unreadable one is refused (`crate::open_facilities`).
+    pub read_files: Vec<String>,
+    /// The keys the document states that the engine does not act on, sorted: the leaves the
+    /// reader reports ignored, whether or not the value is the default. What an open does about
+    /// them is its client's (see [`KeyState`]).
+    pub ignored: Vec<String>,
+    /// What the session applies itself above its links ([`session_defaults_of`]), which the open
+    /// carries into the session for every ABI that publishes through it to read.
+    pub session: SessionDefaults,
+    /// The snapshot of the policies the open resolved ([`resolve_policy`]), handed to every
+    /// machine the open makes: the sessions of the registry or the node, their links and their
+    /// faces. A machine reads a policy here and never from the build.
+    pub session_policy: SessionPolicy,
+    /// The snapshot of the session limits the open resolved ([`resolve_snapshot`]), handed to
+    /// the same machines as [`Self::session_policy`]: a table reads its bound here and never from
+    /// the build.
+    pub session_limits: SessionLimits,
+    /// The snapshot of the node's runtime limits the open resolved ([`resolve_snapshot`]),
+    /// handed to the machines of the node the open runs: the directory of the locators it dials
+    /// from reads its bound here and never from the build.
+    pub runtime_limits: RuntimeLimits,
+    /// What the document's `zext/limits` states of the machines the process holds apart from any
+    /// session, already lent under the build's values; the open holds the process to it
+    /// ([`Self::admit_process_limits`]).
+    pub process_limits: ProcessStatement,
+}
+
+/// The policies and the limits an open from `node` (the document the open read, or `None` when
+/// it read none) by an ABI that stands in for `original` runs under: the one place the open of an
+/// [`OpenPlan`] decides them. The snapshots the document's `zext` member resolved to when the
+/// reader read it ([`ZenohNodeConfig::policies`]), each value no layer stated being that
+/// original's own ([`Resolved::over_original`]), so a document with no such member, or no
+/// document, opens as `original` does. A member the reader refused never reaches here: the open
+/// is refused with [`OpenRefusal::Policies`].
+pub fn resolve_snapshot(node: Option<&ZenohNodeConfig>, original: Original) -> Resolved {
+    match node {
+        Some(node) => node.policies.over_original(original),
+        None => Resolved::unchanged(SessionPolicy::of_original(original)),
+    }
+}
+
+/// The policies of [`resolve_snapshot`] alone.
+pub fn resolve_policy(node: Option<&ZenohNodeConfig>, original: Original) -> SessionPolicy {
+    resolve_snapshot(node, original).policy
+}
+
+impl OpenPlan {
+    /// Whether a peer opened with this plan can run as a forwarding node
+    /// (an engine's open as a node, [`NodeRole::Peer`]): it
+    /// accepts sessions, which is what makes it a node others route through, and asks nothing
+    /// of the node that it does not carry (a multicast group, a listener that is bound after the
+    /// open). A peer that scouts and keeps its south apart (`gateway/south` names subregions) is a
+    /// node too: it is the gateway of the nodes that find it, and the node carries the scouting
+    /// that dials what it finds. So is one that accepts no session
+    /// and keeps its south apart, which dials the remotes it places in it. A peer that scouts and
+    /// keeps no south apart fits no node, and is the registry of faces the other roles are, which
+    /// does not forward between its faces.
+    pub fn peer_fits_node(&self) -> bool {
+        let scouts = self.scouting.as_ref().is_some_and(|plan| plan.scouts());
+        let a_gateway = matches!(self.gateway_south, SouthPartition::Custom(_));
+        // A peer that keeps a south apart is a node whether or not it accepts a session: the
+        // remotes it dials are placed by the partition as the ones that dial it are, so it has a
+        // south to keep apart on the links it opens itself. A peer that keeps none is a node
+        // only as the node others route through, which is one that accepts sessions.
+        //
+        // A listener that cannot be bound is a failed open here; one that is bound later, when
+        // `listen/exit_on_failure` is off, is the registry's to serve.
+        (!self.listen.is_empty() || a_gateway)
+            && self.groups.is_empty()
+            && (!scouts || a_gateway)
+            && self.listen_phase.policy.exit_on_failure
+    }
+
+    /// Whether a client opened with this plan can run as a forwarding node
+    /// (an engine's open as a node, [`NodeRole::Client`]):
+    /// it keeps a south apart (`gateway/south` names subregions) and is told where its router is,
+    /// so that it scouts for no one. It is the gateway of the nodes that find it when it accepts
+    /// sessions, and when it accepts none it dials the remotes it places in its south, as the peer
+    /// that keeps a south does ([`Self::peer_fits_node`]). A client that fits no node is the
+    /// registry of faces, which has no south to keep apart.
+    pub fn client_fits_node(&self) -> bool {
+        !self.connect.is_empty()
+            && self.groups.is_empty()
+            && matches!(self.gateway_south, SouthPartition::Custom(_))
+            && self.listen_phase.policy.exit_on_failure
+    }
+
+    /// The node `role` is opened as when this plan keeps its south apart (`gateway/south` names
+    /// subregions), which only a node places a remote by: a router always, a peer or a client
+    /// where [`Self::peer_fits_node`] or [`Self::client_fits_node`] say so. `None` for a plan that
+    /// keeps no south apart, which every surface opens as it opened it before, for a shape that
+    /// fits no node, and for an engine that carries no node ([`EngineCarries::router_node`]).
+    pub fn node_for_south(&self, role: WhatAmI) -> Option<NodeRole> {
+        if !self.carries.router_node || !matches!(self.gateway_south, SouthPartition::Custom(_)) {
+            return None;
+        }
+        match role {
+            WhatAmI::Router => Some(NodeRole::Router),
+            WhatAmI::Peer => self.peer_fits_node().then_some(NodeRole::Peer),
+            WhatAmI::Client => self.client_fits_node().then_some(NodeRole::Client),
+        }
+    }
+
+    /// The node `role` is opened as by a surface that opens every router as one: a router is the
+    /// router data plane whatever it holds (a router that forwards nothing is not what
+    /// `mode: "router"` asks for), and a peer or a client is one where it keeps a south apart
+    /// ([`Self::node_for_south`]). `None` for an engine that carries no node.
+    pub fn node_role(&self, role: WhatAmI) -> Option<NodeRole> {
+        match role {
+            WhatAmI::Router => self.carries.router_node.then_some(NodeRole::Router),
+            WhatAmI::Peer | WhatAmI::Client => self.node_for_south(role),
+        }
+    }
+
+    /// Whether the south this plan keeps apart is carried out when `role` is opened by a caller
+    /// that can run a node (`can_run_a_node`) or one that cannot.
+    ///
+    /// The preset places a remote by its role alone, which every open does. Subregions are a
+    /// partition only a node holds (`gateway/south`, [`Self::gateway_south`]): a router is always
+    /// one, a peer or a client is one where [`Self::peer_fits_node`] or [`Self::client_fits_node`]
+    /// say so, and an engine that carries no node has none ([`Self::node_for_south`]). The one
+    /// place that decides this, for every surface that opens a plan.
+    pub fn carries_south(&self, role: WhatAmI, can_run_a_node: bool) -> bool {
+        if !matches!(self.gateway_south, SouthPartition::Custom(_)) {
+            return true;
+        }
+        can_run_a_node && self.node_for_south(role).is_some()
+    }
+
+    /// Refuse a plan whose south is not carried out ([`Self::carries_south`]), by the key's name:
+    /// stating subregions that nothing places a remote by is not the default the key has, and the
+    /// open does not run as if it had not been stated.
+    pub fn refuse_uncarried_south(
+        &self,
+        role: WhatAmI,
+        can_run_a_node: bool,
+    ) -> Result<(), OpenRefusal> {
+        if self.carries_south(role, can_run_a_node) {
+            Ok(())
+        } else {
+            Err(OpenRefusal::GatewayNotCarried)
+        }
+    }
+
+    /// Read the document for the role `role` (see [`dial_role`]) and the endpoints the caller
+    /// stated, and refuse what the open of the engine `E` cannot carry out: what `E` does not
+    /// carry ([`EngineBuild::CARRIES`]) is refused by the key that asks for it, and the code that
+    /// refuses it, like the code that reads what `E` does carry, is in `E`'s build alone.
+    ///
+    /// `document` is the document as nested json5 with the role's `mode` stated, or `None` when
+    /// the caller could not render one; a document the reader refuses is the same as none, and is
+    /// reported as [`OpenRefusal::DocumentUnreadable`] after every refusal that needs no document.
+    ///
+    /// The policies and the limits the plan runs under are [`resolve_snapshot`]'s for the
+    /// original the opening ABI stands in for, `original`; a caller that has resolved its own
+    /// snapshots opens with [`Self::resolve_under`].
+    pub fn resolve<E: EngineBuild>(
+        role: WhatAmI,
+        stated: StatedEndpoints,
+        document: Option<&str>,
+        original: Original,
+    ) -> Result<Self, OpenRefusal> {
+        Self::resolve_under::<E>(role, stated, document, |node| {
+            resolve_snapshot(node, original)
+        })
+    }
+
+    /// [`Self::resolve`], with the policies and the session limits the plan runs under taken from
+    /// what `snapshot_of` makes of the document the reader parsed (`None` when it parsed none).
+    pub fn resolve_under<E: EngineBuild>(
+        role: WhatAmI,
+        stated: StatedEndpoints,
+        document: Option<&str>,
+        snapshot_of: impl FnOnce(Option<&ZenohNodeConfig>) -> Resolved,
+    ) -> Result<Self, OpenRefusal> {
+        let ingest = match document.map(ZenohNodeConfig::from_json5) {
+            Some(Ok(ingest)) => Some(ingest),
+            // An instruction to a key whose reader this build was made without: refused for what
+            // it asks, where a build with the reader and not the mechanism refuses it.
+            Some(Err(ConfigIngestError::NotInBuild { path, .. })) => {
+                return Err(refusal_of_unbuilt_key(path))
+            }
+            // The policies the document states for the session, refused: what the session would
+            // run under is not known, so nothing else about the open is decided.
+            Some(Err(ConfigIngestError::PoliciesRefused { .. })) => {
+                return Err(OpenRefusal::Policies)
+            }
+            // The document's own connect list, longer than the limits it states admit.
+            Some(Err(ConfigIngestError::ConnectPastLimit { .. })) => {
+                return Err(OpenRefusal::ConnectPastLimit)
+            }
+            Some(Err(_)) | None => None,
+        };
+        let StatedEndpoints { connect, listen } = stated;
+        let listen = listen_endpoints(listen, ingest.as_ref(), role);
+        let timestamping = ingest.as_ref().map_or_else(
+            TimestampingEnabled::default,
+            ZenohConfigIngest::timestamping_enabled,
+        );
+        let ignored = ingest.as_ref().map_or_else(Vec::new, |ingest| {
+            let mut ignored = ingest.ignored.clone();
+            ignored.extend(
+                ingest
+                    .named
+                    .iter()
+                    .filter(|key| NODE_KEYS_THE_ENGINE_DOES_NOT_ACT_ON.contains(key))
+                    .map(|key| String::from(*key)),
+            );
+            ignored.sort_unstable();
+            ignored
+        });
+        let node = ingest.map(|ingest| ingest.config);
+        let snapshot = snapshot_of(node.as_ref());
+        let session_policy = snapshot.policy;
+        // The width of the sequence numbers the sessions offer, unicast and in a group's Join:
+        // `transport/link/tx/sequence_number_resolution` when the document states a width other
+        // than upstream's, the open's `sn-resolution` policy otherwise. A document rendered from
+        // a whole configuration states every key at its default, so upstream's own width there is
+        // no instruction, and the policy stands.
+        let upstream_width = ZenohNodeConfig::default().sn_resolution;
+        let sn_resolution = match node.as_ref().map(|node| node.sn_resolution) {
+            Some(stated) if stated != upstream_width => stated,
+            _ => session_policy.sn_resolution(),
+        };
+        let namespace_text = node.as_ref().and_then(|node| node.namespace.clone());
+        // How the node keeps its south apart (`gateway/south`): the preset unless the document
+        // states subregions.
+        let gateway_south = node
+            .as_ref()
+            .map_or(SouthPartition::Auto, |node| node.gateway_south.clone());
+        let batch_size = node
+            .as_ref()
+            .map_or(DEFAULT_BATCH_SIZE, |node| node.batch_size);
+        let lease_ms = node.as_ref().map_or(DEFAULT_LEASE_MS, |node| node.lease_ms);
+        let keep_alive = node.as_ref().map_or(KeepAliveConf::ZENOH, |node| {
+            KeepAliveConf::zenoh(node.keep_alive)
+        });
+        let link_rx = node
+            .as_ref()
+            .map_or_else(LinkRxConf::default, |node| node.link_rx);
+        let tx_queue = node
+            .as_ref()
+            .map_or_else(StatedTxQueue::default, StatedTxQueue::of);
+        let accept = node
+            .as_ref()
+            .map_or_else(AcceptBounds::default, |node| AcceptBounds {
+                timeout_ms: node.accept_timeout_ms,
+                pending: node.accept_pending,
+            });
+        let dial = node.as_ref().map(|node| dial_phase(node, role));
+        // R3076 -- what an endpoint that cannot be bound does to the open (`listen/exit_on_failure`
+        // for this node's role, true when the document says nothing, as upstream's default is),
+        // and R3089 -- how long and how often it is tried (`listen/timeout_ms`, `listen/retry`).
+        let listen_phase = node.as_ref().map_or(ListenPhase::SHIPPED, listen_phase_of);
+
+        // The authentication and the traffic policy the config asks the node to hold. Decided
+        // before anything is bound or dialled: a config that names a security mechanism this open
+        // cannot hold must not become a node that runs without it.
+        let (auth, policy) = match node.as_ref().map(node_security_of::<E>).transpose()? {
+            Some((auth, policy)) => (auth, policy),
+            None => (None, PolicyStatement::default()),
+        };
+        // The certificate material the config names for the `tls/` and `quic/` links, refused
+        // like a credential file when it cannot be read.
+        let tls = match node.as_ref().map(tls_of::<E>).transpose() {
+            Ok(tls) => tls.unwrap_or_default(),
+            Err(_) => return Err(OpenRefusal::TlsMaterial),
+        };
+        let read_files = node
+            .as_ref()
+            .map_or_else(Vec::new, files_read_by_resolve::<E>);
+
+        // The id this config STATES for its session, if it states one. Read off the node the
+        // reader already parsed, so a config's `id` is one value whether it arrived by an insert,
+        // by a document or from a file, and the session stands on it: `z_info_zid` reports it and
+        // the INIT carries it, which is what upstream's runtime does with the same key.
+        //
+        // The insert doors refuse text zenoh refuses, as upstream's do, so an unparsable `id`
+        // cannot be in a config those built. It is refused here as well, rather than met with a
+        // fresh random id, because a config that named an identity and got another would be the
+        // silent fallback this crate refuses everywhere else.
+        let zid = match node.as_ref().and_then(|node| node.id.as_deref()) {
+            None => None,
+            Some(text) => match ConfiguredZid::from_zenoh_text(text) {
+                Some(zid) => Some(zid),
+                None => return Err(OpenRefusal::ZenohId),
+            },
+        };
+
+        // Decided before anything else about the open, as upstream decides it when the transport
+        // manager is built — before a single endpoint is looked at. A config the reader refused
+        // has no offer to derive; the `dial` check below refuses that open.
+        let offer = match node.as_ref().map(session_offer).transpose()? {
+            Some(offer) => offer,
+            None => SessionOffer::universal(),
+        };
+
+        // What the session does with multicast scouting: look for the nodes it should connect to
+        // when its config says to. A group the config names that this host cannot scout on is
+        // refused here, as zenoh refuses an address it cannot parse.
+        //
+        // R3070 -- before this a config that left scouting on and stated no endpoint was refused,
+        // which is every config a program writes without `-e`.
+        let scouting = if E::CARRIES.scout {
+            match node
+                .as_ref()
+                .map(|node| ScoutingPlan::resolve(node, role))
+                .transpose()
+            {
+                Ok(plan) => plan.flatten(),
+                Err(_) => return Err(OpenRefusal::Scouting),
+            }
+        } else {
+            None
+        };
+        // Whether the session looks for a node to connect to. An engine without scouting does not.
+        let scouts = scouting.as_ref().is_some_and(ScoutingPlan::scouts);
+        // An engine without the peer role is the client's: it dials the endpoints it is told of
+        // (or finds its router, where it scouts), and a listener or a role other than the
+        // client's is refused here and not run as a client it was not asked to be.
+        if !E::CARRIES.peer && (!listen.is_empty() || role != WhatAmI::Client) {
+            return Err(OpenRefusal::RoleNotInBuild);
+        }
+        // An engine without a clock, so a config that enables one for this role is refused here
+        // and not run with the stamping it asked for silently dropped.
+        if !E::CARRIES.timestamping && timestamping.get(role) {
+            return Err(OpenRefusal::TimestampingNotInBuild);
+        }
+        // The namespace the session prefixes its keys with, or the refusal of a document that
+        // states one this open cannot carry out: an engine without the decorator has none to
+        // install, and a text that is not a plain key expression is no prefix. Neither is run as
+        // a session that states no namespace.
+        if let Some(text) = &namespace_text {
+            if !E::CARRIES.namespace {
+                return Err(OpenRefusal::Namespace);
+            }
+            OwnedNonWildKeyExpr::new(text).map_err(|_| OpenRefusal::Namespace)?;
+        }
+        let namespace = namespace_text;
+
+        // How the session gossips, from the four `scouting/gossip` keys a C session reads, or
+        // nothing when its config turns gossip off. A client has no gossip to configure (it is
+        // no peer hat), so its rows are not read. A config whose target for this node's role
+        // names `client` fails the OPEN, as the real library's does with `-4`
+        // (`"client" is not allowed as gossip target`); it is not a config the reader refuses.
+        //
+        // R3075 -- before this the session gossiped under the shipped policy whatever the
+        // config said.
+        // An engine without gossip has no policy to hold.
+        let gossip = if !E::CARRIES.gossip || role == WhatAmI::Client {
+            None
+        } else {
+            match node.as_ref().map_or_else(
+                || Ok(Some(GossipPolicy::shipped(role))),
+                |node| GossipPolicy::resolve(node, role),
+            ) {
+                Ok(policy) => policy,
+                Err(_) => return Err(OpenRefusal::GossipTarget),
+            }
+        };
+
+        // A config that states no endpoint to DIAL. Measured on the real library: a client with
+        // nothing to dial and nothing to scout for fails its open whether or not it states a
+        // listener (zenoh's `start_client` bails "No peer specified and multicast scouting
+        // deactivated!"), and a peer or router opens, ALONE when it has nothing to listen on
+        // either, delivering to its own subscribers. A client that does scout looks for the first
+        // node it can open to and fails after `scouting/timeout` if there is none.
+        //
+        // R3067 -- a config stating both a listener and a dial is a peer that does both, and is
+        // opened as one: the roles are a set, and the engine's open runs each.
+        if connect.is_empty() && role == WhatAmI::Client && !scouts {
+            return Err(OpenRefusal::NothingToDial);
+        }
+        // Checked after the refusals above so a config that states no endpoint keeps answering
+        // what it always did.
+        let Some(dial) = dial else {
+            return Err(OpenRefusal::DocumentUnreadable);
+        };
+
+        // Open-debt item 913 — the multicast groups among the endpoints, as zenoh's runtime
+        // sorts them. A listened group is a multicast transport, in every role
+        // (`io/zenoh-transport/src/manager.rs` @ `self.add_listener_multicast(endpoint).await`).
+        // A group to dial is refused by a peer or a router, which fails the open
+        // (`zenoh/src/net/runtime/orchestrator.rs` @
+        // `bail!("Forbidden multicast endpoint in connect list!")`), and a client tries it as a
+        // unicast link it never establishes, so it opens only when another endpoint does: a
+        // client with nothing else to dial fails the open, and one with something else dials that.
+        let (listen, group_endpoints): (Vec<String>, Vec<String>) = listen
+            .into_iter()
+            .partition(|endpoint| !names_a_group(endpoint));
+        // The key governs a multicast transport, so a node that joins no group has nothing to
+        // compress; one that joins a group on an engine without the lz4 wrap is refused.
+        if !E::CARRIES.multicast_compression
+            && !group_endpoints.is_empty()
+            && node.as_ref().is_some_and(|node| node.multicast_compression)
+        {
+            return Err(OpenRefusal::MulticastCompressionNotInBuild);
+        }
+        let connect = if connect.iter().any(|endpoint| names_a_group(endpoint)) {
+            if role != WhatAmI::Client {
+                return Err(OpenRefusal::GroupInConnect);
+            }
+            let dialable: Vec<String> = connect
+                .into_iter()
+                .filter(|endpoint| !names_a_group(endpoint))
+                .collect();
+            if dialable.is_empty() {
+                return Err(OpenRefusal::NoDialableEndpoint);
+            }
+            dialable
+        } else {
+            connect
+        };
+        // The list to dial, whoever stated it, is held to the node's runtime limits.
+        if admit_connect_list(connect.len(), &snapshot.limits.runtime).is_err() {
+            return Err(OpenRefusal::ConnectPastLimit);
+        }
+        let process_limits = ProcessStatement::of(&snapshot.limits).map_err(|refused| {
+            OpenRefusal::ProcessLimitOverBuild {
+                limit: refused.limit,
+            }
+        })?;
+        // `transport/link/protocols`, when the document states it, is the whitelist of the
+        // unicast links the node makes: an endpoint to listen on or dial whose protocol it leaves
+        // out is refused, as upstream refuses it when it makes the link manager. A group is a
+        // multicast transport, which this list does not govern.
+        if let Some(protocols) = node.as_ref().and_then(|node| node.link_protocols.as_ref()) {
+            let left_out = |endpoint: &String| {
+                let protocol = endpoint.split('/').next().unwrap_or_default();
+                !protocols.iter().any(|allowed| allowed == protocol)
+            };
+            if listen.iter().chain(connect.iter()).any(left_out) {
+                return Err(OpenRefusal::UnsupportedProtocol);
+            }
+        }
+        // A build without `multicast-transport` is handed the groups all the same, and its open
+        // refuses them, rather than binding a group as a unicast port.
+        let shm = node.as_ref().map_or(
+            ShmKeys {
+                enabled: false,
+                transport_optimization: false,
+                pool_size: 0,
+            },
+            |node| ShmKeys {
+                enabled: node.shared_memory,
+                transport_optimization: node.shm_transport_optimization,
+                pool_size: node.shm_pool_size,
+            },
+        );
+        let groups = node.as_ref().map_or_else(Vec::new, |node| {
+            let profile = zenoh_group_profile(node, batch_size, sn_resolution);
+            // zenoh announces each subscriber on the groups it holds, on every target but
+            // Windows, where the announcement is compiled out (`#[cfg(not(windows))]` above
+            // `zenoh/src/net/routing/hat/peer/pubsub.rs` @
+            // `if we have a multicast group, we use it to propagate subscribers to upstream gateways.`).
+            let declarations = if cfg!(windows) {
+                GroupDeclarations::None
+            } else {
+                GroupDeclarations::Subscribers
+            };
+            group_endpoints
+                .into_iter()
+                .map(|endpoint| GroupJoin {
+                    endpoint,
+                    profile,
+                    // The calling build decides whether the transports are reported as
+                    // shared-memory ones, among its choices of the open.
+                    is_shm: node.shared_memory,
+                    declarations,
+                })
+                .collect()
+        });
+        let session = node
+            .as_ref()
+            .map(session_defaults_of)
+            .transpose()?
+            .unwrap_or_default();
+
+        Ok(Self {
+            role,
+            carries: E::CARRIES,
+            connect,
+            listen,
+            groups,
+            dial,
+            listen_phase,
+            batch_size,
+            lease_ms,
+            keep_alive,
+            sn_resolution,
+            accept,
+            link_rx,
+            tx_queue,
+            offer,
+            shm,
+            zid,
+            timestamping,
+            scouting,
+            gossip,
+            auth,
+            policy,
+            namespace,
+            gateway_south,
+            tls,
+            read_files,
+            ignored,
+            session,
+            session_policy,
+            session_limits: snapshot.limits.session,
+            runtime_limits: snapshot.limits.runtime,
+            process_limits,
+        })
+    }
+
+    /// Hold the process to what the document states of the limits of its machines, before the
+    /// open binds or dials anything: the one snapshot of the process's runtime
+    /// (`wz_session_core::process_limits`) takes the stated rows while no machine of the process has
+    /// been made, and once one has, an open that states the rows it was made under, or none,
+    /// proceeds and one that states others is refused ([`OpenRefusal::ProcessLimitsTaken`]). A
+    /// reading of the plan that opens nothing (`config-verdict`) does not call it.
+    pub fn admit_process_limits(&self) -> Result<(), OpenRefusal> {
+        use wz_session_core::process_limits::snapshot::{self, StateRefused};
+
+        if self.process_limits.is_empty() {
+            return Ok(());
+        }
+        match snapshot::agree(&self.process_limits) {
+            Ok(_) => Ok(()),
+            Err(StateRefused::Taken) => Err(OpenRefusal::ProcessLimitsTaken),
+            Err(StateRefused::Limit(refused)) => Err(OpenRefusal::ProcessLimitOverBuild {
+                limit: refused.limit,
+            }),
+        }
+    }
+
+    /// A description of the plan that holds no secret: what the document decided, one fact per
+    /// line, in a form a test can hold as a golden. Credentials and certificate material appear
+    /// only as whether they are held.
+    pub fn describe(&self) -> String {
+        use std::fmt::Write as _;
+        let mut out = String::new();
+        let mut line = |text: String| {
+            out.push_str(&text);
+            out.push('\n');
+        };
+        line(format!("role: {:?}", self.role));
+        line(format!("connect: {:?}", self.connect));
+        line(format!("listen: {:?}", self.listen));
+        let groups: Vec<String> = self
+            .groups
+            .iter()
+            .map(|group| {
+                format!(
+                    "{} {:?} shm={} {:?}",
+                    group.endpoint, group.profile, group.is_shm, group.declarations
+                )
+            })
+            .collect();
+        line(format!("groups: {groups:?}"));
+        line(format!("dial: {:?}", self.dial));
+        line(format!("listen_phase: {:?}", self.listen_phase));
+        line(format!("batch_size: {}", self.batch_size));
+        line(format!("lease_ms: {}", self.lease_ms));
+        line(format!(
+            "keep_alive: {} per lease, of the {:?} lease",
+            self.keep_alive.per_lease, self.keep_alive.basis
+        ));
+        line(format!(
+            "accept: {}ms, {} pending",
+            self.accept.timeout_ms, self.accept.pending
+        ));
+        line(format!(
+            "max_message_size: {}",
+            self.link_rx.max_message_size
+        ));
+        // The three facts of the offer a document decides, and not its `Debug`: a build that carries
+        // the shared-memory protocols adds a list of them to the type, and a description that held
+        // the list would differ with the features it is built with.
+        line(format!(
+            "offer: mode={:?} compression={} shm={}",
+            self.offer.mode, self.offer.compression, self.offer.shm
+        ));
+        line(format!("shm: {:?}", self.shm));
+        line(format!("zid: {:?}", self.zid));
+        line(format!("timestamping: {:?}", self.timestamping));
+        if self.carries.scout {
+            line(format!("scouting: {:?}", self.scouting));
+        }
+        line(format!("gossip: {:?}", self.gossip));
+        line(format!("auth: {}", held(self.auth.is_some())));
+        line(format!("policy: {}", held(!self.policy.is_inert())));
+        let _ = write!(
+            out,
+            "tls: root_ca={} listen_certificate={} listen_private_key={}",
+            held(self.tls.root_ca_pem.is_some()),
+            held(self.tls.listen_cert_pem.is_some()),
+            held(self.tls.listen_key_pem.is_some()),
+        );
+        out
+    }
+}
+
+/// `held` / `none`, for [`OpenPlan::describe`].
+const fn held(present: bool) -> &'static str {
+    if present {
+        "held"
+    } else {
+        "none"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An engine that carries everything.
+    enum Everything {}
+
+    impl EngineBuild for Everything {
+        const CARRIES: EngineCarries = EngineCarries::EVERYTHING;
+    }
+
+    /// An engine that carries nothing: a client that dials what it is told.
+    enum Nothing {}
+
+    impl EngineBuild for Nothing {
+        const CARRIES: EngineCarries = EngineCarries::NOTHING;
+    }
+
+    /// An engine that carries everything but a node.
+    #[cfg(feature = "routing-router-hat")]
+    enum NoNode {}
+
+    #[cfg(feature = "routing-router-hat")]
+    impl EngineBuild for NoNode {
+        const CARRIES: EngineCarries = EngineCarries {
+            router_node: false,
+            ..EngineCarries::EVERYTHING
+        };
+    }
+
+    /// An engine that carries everything but a clock.
+    enum NoClock {}
+
+    impl EngineBuild for NoClock {
+        const CARRIES: EngineCarries = EngineCarries {
+            timestamping: false,
+            ..EngineCarries::EVERYTHING
+        };
+    }
+
+    /// An engine that carries everything but the compression of a group's batches.
+    enum NoGroupCompression {}
+
+    impl EngineBuild for NoGroupCompression {
+        const CARRIES: EngineCarries = EngineCarries {
+            multicast_compression: false,
+            ..EngineCarries::EVERYTHING
+        };
+    }
+
+    /// An engine that carries everything but gossip.
+    enum NoGossip {}
+
+    impl EngineBuild for NoGossip {
+        const CARRIES: EngineCarries = EngineCarries {
+            gossip: false,
+            ..EngineCarries::EVERYTHING
+        };
+    }
+
+    const OFF: &str = "scouting: { multicast: { enabled: false } }";
+    const DIAL: &str = "tcp/127.0.0.1:1";
+    const BIND: &str = "tcp/127.0.0.1:0";
+    const GROUP: &str = "udp/224.0.0.224:7446#iface=lo";
+
+    /// The node a config document reads as, through the one reader an open uses.
+    fn node_of(document: &str) -> ZenohNodeConfig {
+        ZenohNodeConfig::from_json5(document)
+            .expect("the document is one the reader accepts")
+            .config
+    }
+
+    /// The plan the engine `E` reads `document` into as `role`, with `connect` and `listen`
+    /// stated by the caller.
+    fn plan_of<E: EngineBuild>(
+        role: WhatAmI,
+        connect: &[&str],
+        listen: &[&str],
+        document: &str,
+    ) -> Result<OpenPlan, OpenRefusal> {
+        let own = |list: &[&str]| list.iter().map(|text| (*text).to_owned()).collect();
+        OpenPlan::resolve::<E>(
+            role,
+            StatedEndpoints {
+                connect: own(connect),
+                listen: own(listen),
+            },
+            Some(document),
+            Original::ZenohC,
+        )
+    }
+
+    /// The refusal a document meets on the engine `E`, for a document that must be refused.
+    fn refusal_of<E: EngineBuild>(
+        role: WhatAmI,
+        connect: &[&str],
+        listen: &[&str],
+        document: &str,
+    ) -> OpenRefusal {
+        match plan_of::<E>(role, connect, listen, document) {
+            Ok(plan) => panic!("{document} opened: {}", plan.describe()),
+            Err(refusal) => refusal,
+        }
+    }
+
+    /// The offer for a config document, read by the one reader an open uses.
+    fn offer_for(document: &str) -> Result<SessionOffer, OpenRefusal> {
+        session_offer(&node_of(document))
+    }
+
+    /// The plan holds what the engine it was read for carries, and answers for it.
+    #[test]
+    fn the_plan_holds_what_its_engine_carries() {
+        let document = format!("{{ {OFF} }}");
+        let full = plan_of::<Everything>(WhatAmI::Client, &[DIAL], &[], &document)
+            .expect("a client with an endpoint opens");
+        assert_eq!(full.carries, EngineCarries::EVERYTHING);
+        let bare = plan_of::<Nothing>(WhatAmI::Client, &[DIAL], &[], &document)
+            .expect("a client with an endpoint opens on any engine");
+        assert_eq!(bare.carries, EngineCarries::NOTHING);
+        // The description names the scouting of an engine that scouts, and of no other.
+        assert!(
+            full.describe().contains("\nscouting: "),
+            "{}",
+            full.describe()
+        );
+        assert!(!bare.describe().contains("scouting"), "{}", bare.describe());
+    }
+
+    /// An engine without the peer role dials as a client when the document names no mode, and
+    /// refuses a listener and every other role by their keys; one with it dials as a peer.
+    #[test]
+    fn an_engine_without_the_peer_role_is_a_client_and_refuses_the_others() {
+        assert_eq!(dial_role::<Nothing>(None), WhatAmI::Client);
+        assert_eq!(dial_role::<Everything>(None), WhatAmI::Peer);
+        // A mode the document names is read as such, and refused by the plan.
+        assert_eq!(dial_role::<Nothing>(Some("router")), WhatAmI::Router);
+        let off = format!("{{ {OFF} }}");
+        assert_eq!(
+            refusal_of::<Nothing>(WhatAmI::Client, &[], &[BIND], &off),
+            OpenRefusal::RoleNotInBuild
+        );
+        assert_eq!(
+            refusal_of::<Nothing>(WhatAmI::Peer, &[DIAL], &[], &off),
+            OpenRefusal::RoleNotInBuild
+        );
+        assert_eq!(OpenRefusal::RoleNotInBuild.key(), "mode, listen/endpoints");
+        // CONTROL: the same documents open on an engine with the role.
+        assert!(plan_of::<Everything>(WhatAmI::Client, &[DIAL], &[BIND], &off).is_ok());
+        assert!(plan_of::<Everything>(WhatAmI::Peer, &[DIAL], &[], &off).is_ok());
+    }
+
+    /// A router stamps its samples unless its document says otherwise, so an engine without a
+    /// clock refuses a router's document by the key, and opens a client's, whose default is off.
+    #[test]
+    fn an_engine_without_a_clock_refuses_the_stamping_a_role_has() {
+        let router = format!(r#"{{ mode: "router", {OFF} }}"#);
+        assert_eq!(
+            refusal_of::<NoClock>(WhatAmI::Router, &[], &[BIND], &router),
+            OpenRefusal::TimestampingNotInBuild
+        );
+        assert!(plan_of::<Everything>(WhatAmI::Router, &[], &[BIND], &router).is_ok());
+        let client = format!("{{ {OFF} }}");
+        assert!(plan_of::<NoClock>(WhatAmI::Client, &[DIAL], &[], &client).is_ok());
+    }
+
+    /// A `namespace` reaches the plan on an engine with the decorator, and is refused by its key
+    /// on one without it, whatever the text; a text that is no prefix is refused on either.
+    #[test]
+    fn a_namespace_is_carried_or_refused_by_the_engine() {
+        let with = |namespace: &str| format!("{{ {OFF}, namespace: {namespace} }}");
+        let plan = plan_of::<Everything>(WhatAmI::Client, &[DIAL], &[], &with(r#""demo/ns""#))
+            .expect("a plain key expression is a prefix");
+        assert_eq!(plan.namespace.as_deref(), Some("demo/ns"));
+        assert_eq!(
+            refusal_of::<Everything>(WhatAmI::Client, &[DIAL], &[], &with(r#""demo/*""#)),
+            OpenRefusal::Namespace
+        );
+        assert_eq!(
+            refusal_of::<Nothing>(WhatAmI::Client, &[DIAL], &[], &with(r#""demo/ns""#)),
+            OpenRefusal::Namespace
+        );
+        // CONTROL: no namespace opens on an engine without the decorator.
+        let none = plan_of::<Nothing>(WhatAmI::Client, &[DIAL], &[], &format!("{{ {OFF} }}"))
+            .expect("a document with no namespace opens");
+        assert_eq!(none.namespace, None);
+    }
+
+    /// A node that joins a group with its compression on is refused by an engine without the
+    /// wrap, and carried by one with it; a node that joins no group opens on either.
+    #[test]
+    fn a_compressing_group_is_carried_or_refused_by_the_engine() {
+        let router =
+            r#"{ mode: "router", transport: { multicast: { compression: { enabled: true } } } }"#;
+        assert_eq!(
+            refusal_of::<NoGroupCompression>(WhatAmI::Router, &[], &[GROUP], router),
+            OpenRefusal::MulticastCompressionNotInBuild
+        );
+        let plan = plan_of::<Everything>(WhatAmI::Router, &[], &[GROUP], router).expect("opens");
+        assert!(plan.groups[0].profile.compression);
+        assert!(plan_of::<NoGroupCompression>(WhatAmI::Router, &[], &[BIND], router).is_ok());
+    }
+
+    /// An engine without gossip holds no gossip policy, and one with it holds the shipped one
+    /// for a peer.
+    #[test]
+    fn an_engine_without_gossip_holds_no_policy() {
+        let off = format!("{{ {OFF} }}");
+        let peer = |plan: Result<OpenPlan, OpenRefusal>| plan.expect("a peer opens").gossip;
+        assert!(peer(plan_of::<NoGossip>(WhatAmI::Peer, &[DIAL], &[], &off)).is_none());
+        assert!(peer(plan_of::<Everything>(WhatAmI::Peer, &[DIAL], &[], &off)).is_some());
+    }
+
+    /// An engine without scouting holds no scouting plan, so a client with nothing to dial has
+    /// no way to find its router and is refused.
+    #[test]
+    fn an_engine_without_scouting_holds_no_plan() {
+        let on = "{ scouting: { multicast: { enabled: true } } }";
+        let plan = plan_of::<Nothing>(WhatAmI::Client, &[DIAL], &[], on).expect("a client opens");
+        assert!(plan.scouting.is_none());
+        assert_eq!(
+            refusal_of::<Nothing>(WhatAmI::Client, &[], &[], on),
+            OpenRefusal::NothingToDial
+        );
+        let plan =
+            plan_of::<Everything>(WhatAmI::Client, &[], &[], on).expect("a client that scouts");
+        assert!(plan.scouting.is_some_and(|plan| plan.scouts()));
+    }
+
+    /// An engine with neither certificate-bearing link reads none of the files the document names
+    /// for them; one with a link reads them, and refuses one it cannot read.
+    #[cfg(any(feature = "transport-link-tls", feature = "transport-link-quic"))]
+    #[test]
+    fn an_engine_without_a_tls_link_reads_no_certificate() {
+        let missing = std::path::Path::new("/nonexistent/wz-tls-ca.pem");
+        let document = tls_document("root_ca_certificate", missing);
+        let plan = plan_of::<Nothing>(WhatAmI::Client, &[DIAL], &[], &document)
+            .expect("no certificate is read");
+        assert!(plan.tls.root_ca_pem.is_none());
+        assert!(plan.read_files.is_empty(), "{:?}", plan.read_files);
+        assert_eq!(
+            refusal_of::<Everything>(WhatAmI::Client, &[DIAL], &[], &document),
+            OpenRefusal::TlsMaterial
+        );
+    }
+
+    /// An engine without an authentication method refuses a document that states one of its keys.
+    #[test]
+    fn an_engine_without_a_method_refuses_its_keys() {
+        for document in [
+            r#"{ transport: { auth: { usrpwd: { user: "someone", password: "secret" } } } }"#,
+            r#"{ transport: { auth: { pubkey: { public_key_file: "/nonexistent/wz-pub.pem" } } } }"#,
+        ] {
+            assert_eq!(
+                node_security_of::<Nothing>(&node_of(document)).err(),
+                Some(OpenRefusal::Security),
+                "{document}"
+            );
+        }
+        // CONTROL: a document with neither opens on the same engine.
+        assert!(node_security_of::<Nothing>(&node_of("{}")).is_ok());
+    }
+
+    /// An engine without the interceptors refuses a document that states a traffic policy, as
+    /// security, whether or not the reader was built to read it; a disabled access control is no
+    /// policy.
+    #[test]
+    fn an_engine_without_the_interceptors_refuses_a_stated_policy() {
+        for document in [
+            r#"{ low_pass_filter: [ { messages: ["put"], key_exprs: ["a/**"], size_limit: 4 } ] }"#,
+            r#"{ access_control: { enabled: true, default_permission: "deny" } }"#,
+        ] {
+            assert_eq!(
+                refusal_of::<Nothing>(WhatAmI::Client, &[DIAL], &[], document),
+                OpenRefusal::Security,
+                "{document}"
+            );
+            // The reader of this build reads it: the engine is what refuses it.
+            if let Ok(ingest) = ZenohNodeConfig::from_json5(document) {
+                assert_eq!(
+                    node_security_of::<Nothing>(&ingest.config).err(),
+                    Some(OpenRefusal::Security),
+                    "{document}"
+                );
+            }
+        }
+        let disabled = r#"{ access_control: { enabled: false, default_permission: "deny" } }"#;
+        assert!(node_security_of::<Nothing>(&node_of(disabled)).is_ok());
+    }
+
+    /// A session's shared-memory subsystem is made by an engine that carries the transport, and
+    /// by no other, whatever the session reaches.
+    #[test]
+    fn the_shared_memory_mode_is_mapped_only_on_an_engine_with_the_transport() {
+        let reach = SessionReach {
+            shared_memory: true,
+            ..SessionReach::default()
+        };
+        const MODE: &str = "transport/shared_memory/mode";
+        assert_eq!(
+            session_key_state::<Everything>(MODE, reach),
+            Some(KeyState::Mapped)
+        );
+        assert_eq!(
+            session_key_state::<Nothing>(MODE, reach),
+            Some(KeyState::Unmapped)
+        );
+        assert_eq!(key_state::<Nothing>(MODE, reach), Some(KeyState::Unmapped));
+    }
+
+    /// A south kept apart is carried by a node, and an engine without one has none: it opens no
+    /// role as a node and refuses the south by its key, where one with a node carries it. Read by
+    /// a reader with the region hats, which a reader without them refuses by the key first.
+    #[cfg(feature = "routing-router-hat")]
+    #[test]
+    fn an_engine_without_a_node_carries_no_south() {
+        let south =
+            r#"{ mode: "router", gateway: { south: [ { filters: [ { modes: ["peer"] } ] } ] } }"#;
+        let carried = plan_of::<Everything>(WhatAmI::Router, &[], &[BIND], south).expect("opens");
+        assert_eq!(carried.node_role(WhatAmI::Router), Some(NodeRole::Router));
+        assert_eq!(
+            carried.refuse_uncarried_south(WhatAmI::Router, true),
+            Ok(())
+        );
+        let bare = plan_of::<NoNode>(WhatAmI::Router, &[], &[BIND], south).expect("reads");
+        assert_eq!(bare.node_role(WhatAmI::Router), None);
+        assert_eq!(bare.node_for_south(WhatAmI::Router), None);
+        assert_eq!(
+            bare.refuse_uncarried_south(WhatAmI::Router, true),
+            Err(OpenRefusal::GatewayNotCarried)
+        );
+        assert_eq!(NodeRole::Router.whatami(), WhatAmI::Router);
+    }
+
+    /// A key whose reader the runtime was built without draws the refusal of its mechanism: the
+    /// traffic policy's keys are a security refusal, the certificate material a TLS one, a south
+    /// kept apart the gateway's, and any other key the unreadable document's.
+    #[test]
+    fn a_key_out_of_the_build_draws_the_refusal_of_its_mechanism() {
+        for (key, refusal) in [
+            ("low_pass_filter", OpenRefusal::Security),
+            ("downsampling", OpenRefusal::Security),
+            ("qos/network", OpenRefusal::Security),
+            ("access_control/enabled", OpenRefusal::Security),
+            ("access_control/rules", OpenRefusal::Security),
+            (
+                "transport/link/tls/root_ca_certificate",
+                OpenRefusal::TlsMaterial,
+            ),
+            ("transport/link/tls/so_rcvbuf", OpenRefusal::TlsMaterial),
+            (
+                "transport/link/unixpipe/file_access_mask",
+                OpenRefusal::LinkNotInBuild,
+            ),
+            ("transport/link/rx/buffer_size", OpenRefusal::LinkNotInBuild),
+            ("plugins_loading/enabled", OpenRefusal::PluginHostNotInBuild),
+            ("gateway/south", OpenRefusal::GatewayNotCarried),
+            ("aggregation/subscribers", OpenRefusal::Aggregation),
+            ("aggregation/publishers", OpenRefusal::Aggregation),
+            ("stats/filters", OpenRefusal::StatsNotInBuild),
+            ("transport/link/protocols", OpenRefusal::DocumentUnreadable),
+        ] {
+            assert_eq!(refusal_of_unbuilt_key(key), refusal, "{key}");
+        }
+        // Every key a build can be made without is given one of the mechanism refusals.
+        for (key, _, _) in crate::zenoh_config::CAPABILITY_HONOURED_KEYS {
+            assert_ne!(
+                refusal_of_unbuilt_key(key),
+                OpenRefusal::DocumentUnreadable,
+                "{key} has no mechanism refusal"
+            );
+        }
+    }
+
+    /// R2970 — an unconfigured session offers QoS, upstream's default, and nothing else: shared
+    /// memory is not in this offer, it joins where an engine makes its arguments, on the arm that
+    /// carries it.
+    #[test]
+    fn an_unconfigured_session_offers_qos_and_nothing_else() {
+        assert_eq!(
+            offer_for("{}"),
+            Ok(SessionOffer::universal().with_mode(TransportMode::Qos))
+        );
+    }
+
+    /// Each unicast key reaches the offer on its own. Compression is the one half the C-level
+    /// differential cannot see — no zenoh-c accessor reports it — so its staging is held here.
+    #[test]
+    fn each_unicast_key_reaches_the_offer() {
+        assert_eq!(
+            offer_for(r#"{ transport: { unicast: { qos: { enabled: false } } } }"#),
+            Ok(SessionOffer::universal())
+        );
+        assert_eq!(
+            offer_for(
+                r#"{ transport: { unicast: { qos: { enabled: false }, lowlatency: true } } }"#
+            ),
+            Ok(SessionOffer::universal().with_mode(TransportMode::LowLatency))
+        );
+        assert_eq!(
+            offer_for(r#"{ transport: { unicast: { compression: { enabled: true } } } }"#),
+            Ok(SessionOffer::universal()
+                .with_mode(TransportMode::Qos)
+                .with_compression(true))
+        );
+    }
+
+    /// `open/return_conditions/declares` reaches the peer's open as the wait on its peers' initial
+    /// declarations: held when the key says `true` and when it says nothing (upstream's default),
+    /// and not held when it says `false`, and the other key of the block is untouched by it.
+    #[test]
+    fn open_declares_reaches_the_dial_phase() {
+        let phase = |document: &str| dial_phase(&node_of(document), WhatAmI::Peer);
+        assert!(phase("{}").wait_declares, "absent: upstream's default");
+        assert!(
+            phase(r#"{ open: { return_conditions: { declares: true } } }"#).wait_declares,
+            "stated true"
+        );
+        let off = phase(r#"{ open: { return_conditions: { declares: false } } }"#);
+        assert!(!off.wait_declares, "stated false");
+        assert_eq!(
+            off.start_window,
+            phase("{}").start_window,
+            "the start window the other key gates is the same"
+        );
+        let neither = phase(
+            r#"{ open: { return_conditions: { declares: false, connect_scouted: false } } }"#,
+        );
+        assert!(!neither.wait_declares);
+        assert_eq!(
+            neither.start_window, None,
+            "connect_scouted false still ends the wait"
+        );
+    }
+
+    /// `region_name` reaches the offer, so each session of the node announces it; a document that
+    /// states none, or `null`, offers no region.
+    #[test]
+    fn region_name_reaches_the_offer() {
+        use wz_session_core::extregion::RegionName;
+
+        let named = offer_for(r#"{ region_name: "south-1" }"#).expect("a region name is an offer");
+        let expected = RegionName::new("south-1").expect("a valid name");
+        assert_eq!(
+            named.region.and_then(|region| region.name()),
+            Some(expected.clone())
+        );
+        assert_eq!(
+            named,
+            SessionOffer::universal()
+                .with_mode(TransportMode::Qos)
+                .with_region(&expected)
+        );
+        assert_eq!(offer_for("{}").expect("an offer").region, None);
+        assert_eq!(
+            offer_for("{ region_name: null }").expect("an offer").region,
+            None
+        );
+    }
+
+    /// QoS stays on by default, so lowlatency alone is the refused pair — the configuration
+    /// upstream's manager refuses when it is built.
+    #[test]
+    fn lowlatency_with_the_default_qos_is_refused() {
+        assert_eq!(
+            offer_for(r#"{ transport: { unicast: { lowlatency: true } } }"#),
+            Err(OpenRefusal::QosWithLowlatency)
+        );
+    }
+
+    /// The width of the sequence numbers a group's Join states is the `sn-resolution` policy's,
+    /// each value its own code, and the request-id resolution is not moved by it: a member of a
+    /// group built with another width refuses a Join that states a different one, so the
+    /// width has to reach the Join and nothing beside it.
+    #[test]
+    fn a_groups_join_states_the_width_the_sn_resolution_policy_states() {
+        let node = ZenohNodeConfig::default();
+        for (width, code) in [
+            (SnResolution::Bits32, 0x02),
+            (SnResolution::Bits8, 0x00),
+            (SnResolution::Bits16, 0x01),
+            (SnResolution::Bits64, 0x03),
+        ] {
+            let profile = zenoh_group_profile(&node, 65535, width);
+            assert_eq!(profile.seq_num_res.wire_code(), code, "{}", width.id());
+            assert_eq!(profile.req_id_res, 0x02, "the request id is untouched");
+        }
+    }
+
+    /// `transport/multicast/max_sessions` reaches the profile of a group the node joins, and a
+    /// document that states none gives the group upstream's cap of 1000.
+    #[test]
+    fn the_member_cap_a_document_states_reaches_the_group_profile() {
+        let read = |document: &str| {
+            ZenohNodeConfig::from_json5(document)
+                .expect("the document reads")
+                .config
+        };
+        let stated = read(r#"{ transport: { multicast: { max_sessions: 9 } } }"#);
+        assert_eq!(
+            zenoh_group_profile(&stated, 65535, SnResolution::Bits32).max_sessions,
+            Some(9)
+        );
+        let silent = read("{}");
+        assert_eq!(
+            zenoh_group_profile(&silent, 65535, SnResolution::Bits32).max_sessions,
+            Some(1000)
+        );
+    }
+
+    /// A document that names `path` for the TLS key `key`.
+    #[cfg(any(feature = "transport-link-tls", feature = "transport-link-quic"))]
+    fn tls_document(key: &str, path: &std::path::Path) -> String {
+        format!(
+            "{{ transport: {{ link: {{ tls: {{ {key}: {:?} }} }} }} }}",
+            path.to_str().expect("a utf-8 path")
+        )
+    }
+
+    /// A temp file holding `text`.
+    #[cfg(any(feature = "transport-link-tls", feature = "transport-link-quic"))]
+    fn file_of(text: &str) -> tempfile::NamedTempFile {
+        use std::io::Write as _;
+        let mut file = tempfile::NamedTempFile::new().expect("a temp file");
+        file.write_all(text.as_bytes()).expect("write");
+        file
+    }
+
+    /// A config that names no certificate gives the cert-free material, with the name check on.
+    #[cfg(any(feature = "transport-link-tls", feature = "transport-link-quic"))]
+    #[test]
+    fn a_config_that_names_no_certificate_reads_none() {
+        let tls = tls_of::<Everything>(&node_of("{}")).expect("nothing to read");
+        assert!(tls.root_ca_pem.is_none());
+        assert!(tls.listen_cert_pem.is_none());
+        assert!(tls.listen_key_pem.is_none());
+        assert!(
+            tls.verify_name_on_connect,
+            "upstream checks the name by default"
+        );
+        assert!(tls.connect_cert_pem.is_none() && tls.connect_key_pem.is_none());
+        assert!(!tls.require_client_auth);
+    }
+
+    /// Each of the three keys reaches its own slot, read from the file it names.
+    #[cfg(any(feature = "transport-link-tls", feature = "transport-link-quic"))]
+    #[test]
+    fn each_tls_key_is_read_from_the_file_it_names() {
+        let file = file_of("PEM TEXT");
+        for key in [
+            "root_ca_certificate",
+            "listen_certificate",
+            "listen_private_key",
+        ] {
+            let tls = tls_of::<Everything>(&node_of(&tls_document(key, file.path())))
+                .expect("a readable file");
+            let slots = [
+                ("root_ca_certificate", tls.root_ca_pem),
+                ("listen_certificate", tls.listen_cert_pem),
+                ("listen_private_key", tls.listen_key_pem),
+            ];
+            for (slot, value) in slots {
+                if slot == key {
+                    assert_eq!(value.as_deref(), Some(&b"PEM TEXT"[..]), "{key}");
+                } else {
+                    assert!(value.is_none(), "{key} filled the {slot} slot too");
+                }
+            }
+        }
+    }
+
+    /// A path that cannot be read is an error, which fails the open.
+    #[cfg(any(feature = "transport-link-tls", feature = "transport-link-quic"))]
+    #[test]
+    fn a_certificate_path_that_cannot_be_read_is_refused() {
+        let missing = std::path::Path::new("/nonexistent/wz-tls-ca.pem");
+        assert!(
+            tls_of::<Everything>(&node_of(&tls_document("root_ca_certificate", missing))).is_err()
+        );
+        let empty = file_of("");
+        assert!(
+            tls_of::<Everything>(&node_of(&tls_document("listen_certificate", empty.path())))
+                .is_err()
+        );
+        // And the open names it.
+        assert_eq!(
+            refusal_of::<Everything>(
+                WhatAmI::Client,
+                &["tcp/127.0.0.1:1"],
+                &[],
+                &tls_document("root_ca_certificate", missing)
+            ),
+            OpenRefusal::TlsMaterial
+        );
+    }
+
+    /// A config naming a pubkey file pair that cannot be loaded is refused: by the loader where the
+    /// engine and the reader hold the identity, and by the key alone where they cannot.
+    #[test]
+    fn a_pubkey_identity_that_cannot_be_held_is_refused() {
+        let node = node_of(
+            r#"{ transport: { auth: { pubkey: {
+                public_key_file: "/nonexistent/wz-pub.pem",
+                private_key_file: "/nonexistent/wz-priv.pem" } } } }"#,
+        );
+        assert_eq!(
+            node_security_of::<Everything>(&node).err(),
+            Some(OpenRefusal::Security)
+        );
+    }
+
+    /// A config that names no pubkey key builds no authentication from it.
+    #[test]
+    fn a_config_without_pubkey_keys_builds_no_authentication() {
+        let (auth, _policy) =
+            node_security_of::<Everything>(&node_of("{}")).expect("nothing to refuse");
+        assert!(auth.is_none());
+    }
+}

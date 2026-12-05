@@ -4420,10 +4420,13 @@ dependencies = [
  "rsa",
  "tempfile",
  "wz-access-control",
+ "wz-capi-port",
  "wz-codecs",
  "wz-node-time",
+ "wz-platform",
  "wz-routing-graph",
  "wz-session-core",
+ "wz-tls-pem",
  "zeroize",
 ]
 

@@ -217,7 +217,7 @@ scout = [
 # and not from a socket. It reads the document with the runtime's zenoh config reader, so it
 # needs `zenoh-config`; an ABI that reads no zenoh config (the pico ABI) leaves it off and
 # compiles none of it. The zenoh-c ABI names it.
-open-plan = ["wz-runtime-tokio/zenoh-config"]
+open-plan = ["wz-runtime-tokio/zenoh-config", "wz-open-plan/open-plan"]
 # The UDP unicast link: dialled by a `udp/` endpoint, and the transport the scouting group
 # rides, which is why `scout` implies it. A build without it dials TCP (and what its own link
 # features add) alone.

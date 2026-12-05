@@ -57,6 +57,21 @@ access-extauth-pubkey = [
 # A QoS overwrite rule narrows by the zids of the peers it governs.
 access-qos-overwrite = ["dep:wz-routing-graph", "wz-session-core/query-value"]
 access-quota = ["wz-session-core/attachment-bytes", "wz-session-core/query-value"]
+# What a document means for an open (`open_plan`, `open_facilities`): the reading and the refusals
+# every engine's open runs, read for what the opening engine states it carries. The plan holds the
+# groups an open joins in the port's form and the TLS material in the platform's, reads the
+# certificate files the document names, checks a namespace as the prefix decorator reads it, and
+# holds the process to the limits of its machines.
+open-plan = [
+    "zenoh-config",
+    "session-defaults",
+    "transport-unicast",
+    "wz-session-core/process-runtime",
+    "dep:wz-capi-port",
+    "dep:wz-platform",
+    "dep:wz-tls-pem",
+    "wz-session-core/keyexpr-prefix",
+]
 adminspace-config-hotreload = []
 adminspace-core = []
 keyexpr-includes = ["wz-session-core/keyexpr-includes"]
@@ -95,6 +110,12 @@ wz-node-time = { path = "../wz-node-time" }
 wz-routing-graph = { path = "../wz-routing-graph", optional = true }
 # The access-control rules the document compiles to (`access-acl`).
 wz-access-control = { path = "../wz-access-control", optional = true }
+# The multicast groups an open joins, as every engine reads them (`open-plan`).
+wz-capi-port = { path = "../wz-capi-port", optional = true }
+# The TLS material an open carries (`open-plan`).
+wz-platform = { path = "../wz-platform", optional = true }
+# The certificate files a document names, read as PEM (`open-plan`).
+wz-tls-pem = { path = "../wz-tls-pem", optional = true }
 # The PKCS#1 decoding of the RSA identity, the one `rsa` 0.9 decodes with (`access-extauth-pubkey`).
 pkcs1 = { version = "0.7", default-features = false, features = ["pem", "std", "pkcs8"], optional = true }
 pkcs8 = { version = "0.10", default-features = false, optional = true }
