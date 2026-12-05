@@ -1017,9 +1017,11 @@ fn a_write_filters_record_keeps_its_schema_and_words() {
 
 /// A write filter's undeclaration through the port retires the matching listeners declared on
 /// it, each handler let go of by the time it returns, as zenoh-pico's filter takes its callbacks
-/// with it, and a listener's own undeclaration returns with its handler let go of too. The
-/// CONTROL is a listener of another filter, which stands until its own undeclaration. Turned red by
-/// a node that refuses a listener on its filter, or whose filter's listeners outlive it.
+/// with it, and a listener's own undeclaration, by its row through the one undeclaration of every
+/// entity, returns with its handler let go of too and answers what it found. The CONTROL is a
+/// listener of another filter, which stands until its own undeclaration. Turned red by a node that
+/// refuses a listener on its filter, whose filter's listeners outlive it, or whose undeclaration
+/// of a listener's row retracts nothing or answers it found what it did not.
 #[test]
 fn a_write_filters_undeclaration_through_the_port_retires_its_listeners() {
     let (router, _peer) = pair();
@@ -1041,7 +1043,7 @@ fn a_write_filters_undeclaration_through_the_port_retires_its_listeners() {
     let (first_token, other_token) = (Arc::new(()), Arc::new(()));
     let first_alive = Arc::downgrade(&first_token);
     let other_alive = Arc::downgrade(&other_token);
-    engine
+    let on_first = engine
         .declare_filter_matching_listener(
             first,
             wz_capi_port::MatchingSink::shared(move |_matching: bool| {
@@ -1066,10 +1068,24 @@ fn a_write_filters_undeclaration_through_the_port_retires_its_listeners() {
         other_alive.upgrade().is_some(),
         "CONTROL: another filter's listener stands"
     );
-    engine.undeclare_matching_listener(on_other);
+    assert_eq!(
+        engine.undeclare_entity(on_first),
+        wz_capi_port::Retraction::Unknown,
+        "a listener its filter retired is found no more"
+    );
+    assert_eq!(
+        engine.undeclare_entity(on_other),
+        wz_capi_port::Retraction::Retracted,
+        "a standing listener is retracted by its row, as an entity is"
+    );
     assert!(
         other_alive.upgrade().is_none(),
         "a listener's own undeclaration returns with its handler let go of"
+    );
+    assert_eq!(
+        engine.undeclare_entity(on_other),
+        wz_capi_port::Retraction::Unknown,
+        "and once"
     );
     engine.undeclare_write_filter(other);
 }

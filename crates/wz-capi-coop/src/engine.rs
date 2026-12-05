@@ -12561,12 +12561,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Undeclare the matching listener `handle`, then return once its callback is let go of: a
     /// row kept retired for a call of it that runs is let go of as that call returns, which this
-    /// waits for, as an entity's undeclaration does.
-    fn undeclare_listener(&self, handle: MatchingListenerHandle) {
+    /// waits for, as an entity's undeclaration does. Answers whether the tables held it.
+    fn undeclare_listener(&self, handle: MatchingListenerHandle) -> bool {
         // A listener's calls never run two at once, and its callback is out of the row for the one
         // that runs: that is its pin, so the join reads the row it keeps retired for the call
         // under the session's lock until the call that returns lets it go.
-        if self.unwatch(WatchedRow::Listener(handle)) {
+        let unwatched = self.unwatch(WatchedRow::Listener(handle));
+        if unwatched == Some(true) {
             self.join(&mut || {
                 let guard = self.core.lock_called();
                 tables(&guard.0.session.app)
@@ -12574,6 +12575,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .holds_slot(handle)
             });
         }
+        unwatched.is_some()
     }
 
     /// Run the callback `call` was begun for on `query`, which arrived on the link of
@@ -14286,11 +14288,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// with it, at the place that filter held in the replay's order, and the declaration its key
     /// was named by is given back as a holder's is. The groups a filter asked are told the asking
     /// ended. A listener's row is let go of after the lock, nothing it was owed handed. Answers
-    /// whether the listener's row stays retired until a call of its callback that runs returns,
-    /// which lets it go.
+    /// `None` when the tables held no such row, and otherwise whether the listener's row stays
+    /// retired until a call of its callback that runs returns, which lets it go.
     // Out of line: the port's undeclarations of filters and listeners are this one call.
     #[inline(never)]
-    fn unwatch(&self, what: WatchedRow) -> bool {
+    fn unwatch(&self, what: WatchedRow) -> Option<bool> {
         let gone = match self.planned(|core, legs| {
             // The place and the set its Interest was told through are read while the filter
             // stands.
@@ -14341,7 +14343,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         // Unwatched with no row handed back: a listener whose callback is out for a call, whose
         // row the call lets go of as it returns.
-        let deferred = matches!(gone, Some(None));
+        let deferred = gone.as_ref().map(Option::is_none);
         drop(gone);
         deferred
     }
@@ -16081,11 +16083,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn matching_declared(
         &self,
         declare: impl FnOnce(&mut Core<L, C, Abi>) -> MatchingDeclared,
-    ) -> Result<MatchId, Declined> {
+    ) -> Result<MatchingListenerHandle, Declined> {
         // The listener's callback the tables refuse, let go of once neither is held: the
         // declaration answers only why, so its answer carries no callback.
         let mut refused_call = None;
-        let declared = self.planned(|core, legs| -> Result<MatchId, Declined> {
+        let declared = self.planned(|core, legs| -> Result<MatchingListenerHandle, Declined> {
             let watching = match declare(core) {
                 Ok(watching) => watching,
                 Err(refused) => {
@@ -16102,13 +16104,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // it (`vendor/zenoh-pico/src/net/filtering.c` @ `_z_write_filter_ctx_add_callback`):
             // its row is owed its first verdict whether or not a filter's status changed here.
             self.read_matching(core);
-            Ok(row_id(watching.handle))
+            Ok(watching.handle)
         });
         drop(refused_call);
         match declared {
-            Some(Ok(id)) => {
+            Some(Ok(handle)) => {
                 self.tell_matching(true);
-                Ok(id)
+                Ok(handle)
             }
             Some(Err(why)) => Err(why),
             None => Err(Declined::Closed),
@@ -17228,9 +17230,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     fn undeclare_entity(&self, row: EntityRow) -> wz_capi_port::Retraction {
         // Every kind is a row of the one table of entities, whose kind `undeclare_row` reads off
-        // the row: a write filter's row, or a word no row writes, is let be.
+        // the row, but a matching listener, a row of its own table retired as its filter's
+        // callback: a write filter's row, or a word no row writes, is let be.
         match DeclaredRow::from_bits(row.bits()) {
-            Some(row) => self.undeclare_row(row),
+            Some(row) => match row.handle::<kind::MatchingListener>() {
+                Some(listener) => {
+                    wz_capi_port::Retraction::found(self.undeclare_listener(listener), || {
+                        SessionEngine::is_closed(self)
+                    })
+                }
+                None => self.undeclare_row(row),
+            },
             None => wz_capi_port::Retraction::Unknown,
         }
     }
@@ -17519,6 +17529,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     MatchingCall { sink: Some(sink) },
                 )
             })
+            .map(row_id)
         }
     }
 
@@ -17527,10 +17538,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         filter: FilterId,
         sink: MatchingSink,
-    ) -> Result<MatchId, Declined> {
+    ) -> Result<EntityRow, Declined> {
         let handle = row_of(filter).ok_or(Declined::Closed)?;
         // The listener is a callback of the filter's row, which it reads and goes with, and asks
-        // nothing of its own, as zenoh-pico's is a callback of its entity's filter.
+        // nothing of its own, as zenoh-pico's is a callback of its entity's filter. Its row is
+        // named as an entity's is, so the one undeclaration of every entity retracts it.
         self.matching_declared(|core| {
             tables_mut(&mut core.session.app)
                 .declare_matching_listener(handle, MatchingCall { sink: Some(sink) })
@@ -17539,6 +17551,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     interest: None,
                 })
         })
+        .map(|listener| entity_row(DeclaredRow::of(listener)))
     }
 
     fn undeclare_matching_listener(&self, id: MatchId) {

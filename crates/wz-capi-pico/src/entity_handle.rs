@@ -122,19 +122,45 @@ pub(crate) unsafe fn entity_of<'a>(block: *const core::ffi::c_void) -> Option<&'
 
 /// The one release of every entity kind's block: the entity undeclared, which returns once its
 /// callback has been let go of as the engine's undeclaration does, and the block's count of the
-/// engine given back. The caller nulls the block after ([`crate::abi::obj_retire`]). Answers
-/// what the undeclaration found ([`retraction_code`]).
+/// engine given back. The caller nulls the block after ([`crate::abi::obj_retire`]). Answers as
+/// the kind's facts say (`answer`).
 ///
 /// # Safety
 /// `block` is an entity's owned block holding a live handle, let go of once, here.
-pub(crate) unsafe fn release_entity_handle(block: *mut u8) -> crate::result::ZResult {
+pub(crate) unsafe fn release_entity_handle(
+    block: *mut u8,
+    answer: UndeclareAnswer,
+) -> crate::result::ZResult {
     // SAFETY: the caller's: the block holds a live handle, read out once and not used after.
     let handle = unsafe { block.cast::<EntityHandle>().read() };
-    retraction_code(
+    answer.code(
         handle
             .engine
             .undeclare_entity(EntityRow::from_bits(handle.row.get())),
     )
+}
+
+/// What a kind's undeclaration answers its caller, a fact of the kind ([`crate::abi::TypeFacts`])
+/// that the one release reads ([`release_entity_handle`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UndeclareAnswer {
+    /// What the undeclaration found ([`retraction_code`]): a subscriber's, a queryable's, a
+    /// token's and a liveliness subscriber's.
+    Found,
+    /// `Z_OK` whatever it found: a matching listener's, whose removal from its filter zenoh-pico
+    /// answers nothing of (`vendor/zenoh-pico/src/net/matching.c` @
+    /// `_z_write_filter_ctx_remove_callback`).
+    AlwaysOk,
+}
+
+impl UndeclareAnswer {
+    /// The code the undeclaration answers for what it found.
+    pub(crate) fn code(self, found: wz_capi_port::Retraction) -> crate::result::ZResult {
+        match self {
+            Self::Found => retraction_code(found),
+            Self::AlwaysOk => crate::result::Z_OK,
+        }
+    }
 }
 
 /// The code an undeclaration answers for what it found, zenoh-pico's: an entity a close had ended
@@ -152,6 +178,26 @@ pub(crate) fn retraction_code(found: wz_capi_port::Retraction) -> crate::result:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A kind that answers what it found answers each finding's own code, and one that answers
+    /// `Z_OK` answers it for every finding. Turned red by either rule read as the other.
+    #[test]
+    fn each_undeclare_answer_reads_the_finding_by_its_own_rule() {
+        use wz_capi_port::Retraction;
+        for found in [
+            Retraction::Retracted,
+            Retraction::Closed,
+            Retraction::Unknown,
+        ] {
+            assert_eq!(UndeclareAnswer::Found.code(found), retraction_code(found));
+            assert_eq!(UndeclareAnswer::AlwaysOk.code(found), crate::result::Z_OK);
+        }
+        assert_ne!(
+            UndeclareAnswer::Found.code(Retraction::Closed),
+            crate::result::Z_OK,
+            "CONTROL: a finding the two rules answer apart"
+        );
+    }
 
     /// Each finding of an undeclaration answers its own code, a closed session's apart from an
     /// unknown entity's.
@@ -187,6 +233,10 @@ mod tests {
         assert!(
             core::mem::size_of::<EntityHandle>()
                 <= core::mem::size_of::<crate::liveliness::z_owned_liveliness_token_t>()
+        );
+        assert!(
+            core::mem::size_of::<EntityHandle>()
+                <= core::mem::size_of::<crate::matching::z_owned_matching_listener_t>()
         );
     }
 

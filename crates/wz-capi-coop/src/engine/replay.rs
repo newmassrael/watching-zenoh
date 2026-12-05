@@ -1395,6 +1395,9 @@ pub(super) fn declared_value<'t, Abi: EngineCallbacks>(
             #[cfg(not(feature = "group"))]
             return Some(Delta::Interest(links?));
         }
+        // A matching listener tells nothing of its own: one on a key is told as its filter's
+        // Interest, a row of the write filters.
+        DeclaredTable::MatchingListeners => return None,
     };
     #[cfg(not(feature = "group"))]
     let _ = origin;
