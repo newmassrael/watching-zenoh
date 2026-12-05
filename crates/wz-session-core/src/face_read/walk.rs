@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The walk of a face's read: what the face's receive reads of its link handed to the session
-//! through one hand ([`RecordHand`]), under the face's own read slot and with no session lock,
+//! through the session's sink ([`EventSink`]), under the face's own read slot and with no session lock,
 //! each record handed before the next is read.
 //!
 //! The walk is the one body of a face's read step whatever drives the read: the run of units the
@@ -36,19 +36,6 @@ pub enum Walked {
     Done,
     /// The face's link session ended: the next look at the face's life tells it.
     Ended,
-}
-
-/// Where the records a walk reads reach the session: the one way the read half of a face reaches
-/// the session half. The hand is the sink the face's receive hands what it reads to
-/// ([`EventSink`]), each record lent before the next is read, and answers what only a walk asks.
-/// Each method is called with no session lock held; a hand takes the lock for a record and lets it
-/// go before it calls what the record reached.
-pub trait RecordHand: EventSink {
-    /// Whether the walk reads another unit of the link's input: a hand whose session closed
-    /// reads none past the unit it was handed. Defaults to `true`.
-    fn reads_on(&self) -> bool {
-        true
-    }
 }
 
 /// The receive of one face as its walk drives it: the face's link, its link session and the
@@ -161,7 +148,7 @@ impl<R: FaceRx, B> FaceRead<R, B> {
     /// of each peer in turn: a peer that keeps its stream full would otherwise hold the run, and
     /// the read of every other face of the session, for as long as it sends. A run that took
     /// nothing serves the session, which tells it of a link that is gone.
-    pub fn walk<H: RecordHand>(
+    pub fn walk<H: EventSink>(
         &mut self,
         input: ReadInput<'_>,
         now_ms: u64,
@@ -172,7 +159,7 @@ impl<R: FaceRx, B> FaceRead<R, B> {
 
     /// [`Self::walk`] with the hand `hand` makes of what is owned beside the receive: `None`,
     /// with nothing walked, where it makes none.
-    pub fn walk_beside<'s, H: RecordHand>(
+    pub fn walk_beside<'s, H: EventSink>(
         &'s mut self,
         input: ReadInput<'_>,
         now_ms: u64,
@@ -186,7 +173,7 @@ impl<R: FaceRx, B> FaceRead<R, B> {
 
 /// The body of [`FaceRead::walk`]: `input` walked at `now_ms` by `rx`, each record handed to
 /// `hand`, each unit taken counted in `taken`.
-fn walk_rx<R: FaceRx, H: RecordHand>(
+fn walk_rx<R: FaceRx, H: EventSink>(
     rx: &mut R,
     taken: &mut usize,
     input: ReadInput<'_>,
@@ -364,9 +351,7 @@ mod tests {
         fn event(&mut self, _event: IterationEvent<'_, '_>) {
             self.handed += 1;
         }
-    }
 
-    impl RecordHand for Hand {
         fn reads_on(&self) -> bool {
             !self.closed
         }
@@ -738,8 +723,6 @@ mod tests {
         }
     }
 
-    impl RecordHand for Tally<'_> {}
-
     /// A read that owns its receive and makes each walk's hand of what it owns beside it walks
     /// as a borrowed one does, counts across its walks, and walks nothing where no hand is made.
     /// Turned red by a walk made with no hand, or a count that starts again at each walk.
@@ -882,7 +865,6 @@ mod tests {
         feature = "codec-declare",
         feature = "rx-control"
     ))]
-    impl RecordHand for Judges {}
 
     /// A hand's judgement is asked through the walk, the hand itself the sink the face's receive
     /// hands what it reads to: a hand that refuses every record is handed none of a batch, one
