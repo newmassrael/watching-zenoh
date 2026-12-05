@@ -1077,6 +1077,11 @@ pub struct OpenPlan {
     pub tx_queue: StatedTxQueue,
     /// What the links offer at the handshake, without shared memory.
     pub offer: SessionOffer,
+    /// The most links the node holds to one peer: `transport/unicast/max_links`, upstream's one
+    /// unless the document states another (the reader refuses none). Above one each link runs the
+    /// multilink extension, as upstream's open and accept do when the count is above one; an
+    /// engine that holds one link to a peer and makes nothing of the count reads only that.
+    pub max_links: usize,
     /// The `transport/shared_memory` keys. Facts about the document; whether they reach the
     /// handshake offer and the groups' transports is the build's, stated by the ABI that opens
     /// it, and the session's own provider is built from them by the ABI that has one.
@@ -1408,6 +1413,7 @@ impl OpenPlan {
             Some(offer) => offer,
             None => SessionOffer::universal(),
         };
+        let max_links = node.as_ref().map_or(1, |node| node.max_links);
 
         // What the session does with multicast scouting: look for the nodes it should connect to
         // when its config says to. A group the config names that this host cannot scout on is
@@ -1606,6 +1612,7 @@ impl OpenPlan {
             link_rx,
             tx_queue,
             offer,
+            max_links,
             shm,
             zid,
             timestamping,
@@ -2095,6 +2102,24 @@ mod tests {
                 "{key} has no mechanism refusal"
             );
         }
+    }
+
+    /// The count of links to one peer is the document's, and upstream's one when it states none.
+    /// Turned red by a plan that leaves the stated count out.
+    #[test]
+    fn the_links_to_one_peer_are_the_documents() {
+        let max_links = |document: &str| {
+            plan_of::<Nothing>(WhatAmI::Client, &[DIAL], &[], document)
+                .expect("a plan")
+                .max_links
+        };
+        assert_eq!(max_links(&format!("{{ {OFF} }}")), 1);
+        assert_eq!(
+            max_links(&format!(
+                "{{ {OFF}, transport: {{ unicast: {{ max_links: 3 }} }} }}"
+            )),
+            3
+        );
     }
 
     /// R2970 — an unconfigured session offers QoS, upstream's default, and nothing else: shared

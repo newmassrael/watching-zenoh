@@ -382,8 +382,30 @@ transport-compression = ["dep:wz-session-core", "wz-session-core/session-extcomp
 # The user-password authentication (zenoh's `transport/auth/usrpwd`): each link the session takes
 # asks its peer for a user of the session's dictionary, and each it dials presents the session's
 # user and password (`auth::UsrPwdAuth`, `TransportState::usrpwd`), by `wz-auth`'s method over
-# the session core's `session-extauth`.
-auth-usrpwd = ["session-unicast", "wz-session-core/session-extauth", "dep:wz-auth"]
+# the session core's `session-extauth`. Both build each link's methods on the heap (`alloc`).
+auth-usrpwd = ["alloc", "session-unicast", "wz-session-core/session-extauth", "dep:wz-auth"]
+# The public-key authentication (zenoh's `transport/auth/pubkey`): each link the session dials
+# presents the session's RSA identity and each it takes asks its peer's, mutually, and admits the
+# peer keys the session's set holds (`auth::PubKeyAuth`, `TransportState::pubkey`), by `wz-auth`'s
+# method, whose `rsa` needs a host with `std`.
+auth-pubkey = [
+    "alloc",
+    "session-unicast",
+    "wz-session-core/session-extauth",
+    "dep:wz-auth",
+    "wz-auth/pubkey",
+]
+# The multilink extension (zenoh's `transport/unicast/max_links` above one): each link the session
+# dials or takes presents the session's ephemeral RSA key and learns its peer's
+# (`peer_links::PeerLinks`, `TransportState::peer_links`), by the session core's extension over
+# `wz-auth`'s public-key method, whose `rsa` needs a host with `std`.
+transport-multilink = [
+    "alloc",
+    "session-unicast",
+    "wz-session-core/transport-multilink",
+    "dep:wz-auth",
+    "wz-auth/pubkey",
+]
 # R311jf — keyexpr matching composition toggles, forwarded to the
 # runtime-agnostic core gate (keyexpr_match.rs). The MCU facade routes
 # the same atomic feature here; a literal-only preset (preset-mcu-
@@ -504,7 +526,8 @@ wz-heap = { path = "../wz-heap", optional = true }
 # registries bound to CoopRuntime), more capabilities flow across this
 # same edge.
 wz-session-core = { path = "../wz-session-core", default-features = false, optional = true }
-# The methods of the session's authentication (`auth-usrpwd`), no_std with alloc as this runtime is.
+# The methods of the session's authentication (`auth-usrpwd`, `auth-pubkey`): usrpwd's no_std with
+# alloc as this runtime is, pubkey's over `std`.
 wz-auth = { path = "../wz-auth", optional = true }
 # The lock of a face's place (`sync::FacePlace`: a flag of one thread, or the host's lock), with
 # `session-unicast`.

@@ -1529,6 +1529,8 @@ fn client_config() -> CoopConfig {
         compression: None,
         usrpwd: None,
         lease_beside_read: None,
+        pubkey: None,
+        max_links: None,
     }
 }
 
@@ -1977,13 +1979,11 @@ fn a_link_that_answers_no_interest_leaves_a_peers_unanswered() {
 #[cfg(feature = "node-clock")]
 #[test]
 fn the_open_builds_the_node_clock_its_config_asks_for_over_the_sessions_zid() {
-    static LIMITS: wz_session_core::limits::RuntimeLimits =
-        wz_session_core::limits::RuntimeLimits::BUILD;
     let router = Router::start(CatchAll::None);
     let asked = open_with(CoopConfig {
         node_clock: Some(crate::NodeClockAsk {
             enabled: wz_node_time::node_clock::TimestampingEnabled::all(true),
-            limits: &LIMITS,
+            limits: wz_node_time::node_clock::NodeClockLimits::BUILD,
             max_delta_ms: None,
         }),
         ..config(&router)
@@ -2012,13 +2012,13 @@ fn the_open_builds_the_node_clock_its_config_asks_for_over_the_sessions_zid() {
 #[test]
 fn an_open_whose_clock_bound_is_refused_opens_nothing() {
     use crate::OpenError;
-    use wz_node_time::node_clock::{MaxDeltaRefused, TimestampingEnabled};
+    use wz_node_time::node_clock::{MaxDeltaRefused, NodeClockLimits, TimestampingEnabled};
     use wz_session_core::limits::RuntimeLimits;
-    static LIMITS: RuntimeLimits = RuntimeLimits::BUILD;
+    const LIMITS: RuntimeLimits = RuntimeLimits::BUILD;
     let ask = |max_delta_ms| {
         Some(crate::NodeClockAsk {
             enabled: TimestampingEnabled::all(true),
-            limits: &LIMITS,
+            limits: NodeClockLimits::of(&LIMITS),
             max_delta_ms: Some(max_delta_ms),
         })
     };
@@ -5486,6 +5486,12 @@ mod compression;
 // `usrpwd`: a store reason cites `wz-auth`'s method by that file name alone.
 #[cfg(feature = "auth-usrpwd")]
 mod user_password;
+// The public-key authentication a session's links run, and the peers it refuses.
+#[cfg(feature = "auth-pubkey")]
+mod rsa_identity;
+// The multilink extension a session's links run when it holds more than one link to a peer.
+#[cfg(feature = "transport-multilink")]
+mod multilink_offer;
 // Two ends over a stream of the simulated world, each handed to it.
 #[cfg(all(feature = "link-facts", feature = "listen"))]
 mod link_facts;

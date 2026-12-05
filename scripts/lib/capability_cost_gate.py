@@ -1494,7 +1494,8 @@ CASES: tuple[Case, ...] = (
     # client's form, so its bytes are read area by area by the size ledger, where a DLL's are not.
     # Its features are that profile's, resolved when it is built: zenoh-pico's default build (the
     # peer role, the multicast transport, the multi-threaded arm) with the advanced plane, the
-    # unstable API and connectivity, and none of wz's own doors or behaviours (the owner's
+    # unstable API, connectivity and the admin space (`host-peer-admin`, the owner's delegated
+    # ruling of 2026-12-03), and none of wz's own doors or behaviours (the owner's
     # delegated ruling of 2026-11-28, docs/c-abi-migration/api-size.md section 4.1), so it is
     # zenoh-pico's preset bundle and its planes are held as pico-default's are.
     Case("pico-api-coop-nostd", "wz-capi-pico", "libwz_capi_pico.so", None, 1_056_200,

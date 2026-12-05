@@ -64,6 +64,7 @@ The `Where` column holds the slices that read the crate (`S1, S2`), or
 | `wz-integration-tests` | excluded: test | The merged integration test binaries. |
 | `wz-link-cause` | S9 | |
 | `wz-link-lwip` | S9 | |
+| `wz-link-quic` | S9 | |
 | `wz-mcu-clock` | S9 | |
 | `wz-mcu-multicast-e2e` | S9 | |
 | `wz-mcu-session-acceptor` | S9 | |
@@ -95,6 +96,7 @@ The `Where` column holds the slices that read the crate (`S1, S2`), or
 | `wz-session-lwip` | S9 | |
 | `wz-session-mcu` | S5, S10 | |
 | `wz-session-wire-fixtures` | excluded: test | Wire fixtures for the session tests. |
+| `wz-shm-host` | S5 | |
 | `wz-spi-scb` | S9 | |
 | `wz-statechart-bridge` | S9 | |
 | `wz-storage` | S6 | |
@@ -104,6 +106,7 @@ The `Where` column holds the slices that read the crate (`S1, S2`), or
 | `wz-tls-mbedtls` | S9 | |
 | `wz-tls-pem` | S9 | |
 | `wz-tls-record` | S9 | |
+| `wz-tls-rustls` | S9 | |
 | `wz-volume-abi` | S10 | |
 | `wz-volume-example` | excluded: example | An example storage volume of the volume ABI. |
 | `wz-workload` | S10 | |

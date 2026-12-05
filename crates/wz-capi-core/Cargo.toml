@@ -629,11 +629,13 @@ routing-namespace = ["wz-runtime-tokio/routing-namespace", "wz-session-core/rout
 # `transport-qos` above: `FaceSnapshot::of` reads `SessionLinkActions::is_shm`,
 # which is `transport-shm`-gated upstream. It feeds the SHM arm's twentieth
 # transport byte, which upstream adds only when `Z_FEATURE_SHARED_MEMORY` is set.
-transport-shm = ["wz-runtime-tokio/transport-shm", "wz-capi-port/transport-shm"]
+# The buffers and the reader of the process are `wz-shm-host`'s, named here for the leg bytes and
+# the session's reader this crate makes of them.
+transport-shm = ["wz-runtime-tokio/transport-shm", "wz-capi-port/transport-shm", "dep:wz-shm-host"]
 # R3065 -- the SHM establishment, for a host that gives its sessions a reader of its own: the
 # session's offer lists the protocols that reader resolves in the segment it publishes
 # (`OpenStance::with_shm_clients`). The zenoh-c arm that has client storages turns it on.
-session-extshm = ["transport-shm", "wz-runtime-tokio/session-extshm"]
+session-extshm = ["transport-shm", "wz-runtime-tokio/session-extshm", "wz-shm-host/session-extshm"]
 # The snapshot `get` of liveliness and the sweep that enforces its deadline (R311y533): this
 # crate's drive loop is the plane's SWEEPER, so `dispatch` calls
 # `sweep_expired_liveliness_gets` and the wake arm folds in `next_liveliness_get_deadline_ms`.
@@ -824,6 +826,8 @@ local-queryable = ["wz-session-core/carries-local-queryable"]
 tracing-instrument = ["dep:tracing", "wz-runtime-tokio/tracing-instrument"]
 
 [dependencies]
+# The shared memory of the process (`docs/shm-transport.md`, section 6), behind `transport-shm`.
+wz-shm-host = { path = "../wz-shm-host", optional = true }
 # The span `tracing-instrument` carries. Optional, pulled only by that feature.
 tracing = { version = "0.1.41", optional = true }
 # OS entropy for the per-session zid, as zenoh-pico does at `z_open`

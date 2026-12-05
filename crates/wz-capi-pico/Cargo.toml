@@ -433,9 +433,9 @@ resource-snapshot = [
 session-memory = ["unstable-api"]
 # `panic-report-formatted`: the report the library's panic handler on a host writes before it ends
 # the process (`src/os/no_std_host.rs`, `panicked`) carries the panic's message formatted with its
-# arguments by `core::fmt`, for a debug build. Off, the report is the place the panic was raised and
-# its message where that is a literal, a marker where it is formatted, written by the handler's own
-# digit writer, so no formatting is linked for it. wz's own, off as zenoh-pico's reference build
+# arguments by `core::fmt`, for a debug build. Off, the report is the place the panic was raised
+# alone, written by the handler's own digit writer: the handler reads no message, so the arguments
+# of no panic of the image are formatted and no formatting is linked for them. wz's own, off as zenoh-pico's reference build
 # is. Only the handler `os-host` defines reads it; a Zephyr image's is its board's.
 panic-report-formatted = []
 # `segment-sender`: the sending side of a declared segment profile and the doors that drive it

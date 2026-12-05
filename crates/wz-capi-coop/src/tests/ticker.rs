@@ -127,6 +127,48 @@ fn a_read_with_no_job_due_takes_the_session_for_its_wait_and_its_step_alone() {
     engine.stop_ticker(id);
 }
 
+/// A job's time bounds what a read waits for, read with the session's own due (`Core::dues`):
+/// a job started ends the session's dues at its time, the clock moved on brings that time nearer,
+/// and a job stopped bounds them no longer. CONTROL: before any job nothing is due as soon. Turned
+/// red by dues that leave the jobs out (the wait runs past the job's time), or by a due kept from
+/// before the job stopped (`Core::left_dues` reading a stale timers' due).
+#[test]
+fn the_sessions_dues_end_at_the_next_jobs_time() {
+    const PERIOD_MS: u32 = 50;
+    const MOVED_MS: u32 = 20;
+    let sim = Sim::new(SEED);
+    let _router = sim.stand_in(CatchAll::None);
+    let engine = sim.open(sim.config());
+    sim.rest(&engine);
+    let before = engine.dues_left_ms();
+    assert!(
+        before > PERIOD_MS,
+        "CONTROL: nothing due as soon as the job: {before} ms"
+    );
+    let runs = Arc::new(AtomicUsize::new(0));
+    let id = engine
+        .start_ticker(u64::from(PERIOD_MS), counting(&runs))
+        .expect("the engine runs periodic jobs");
+    let started = engine.dues_left_ms();
+    assert!(
+        (PERIOD_MS - 1..=PERIOD_MS).contains(&started),
+        "the dues end at the job's time: {started} ms"
+    );
+    sim.advance_ms(u64::from(MOVED_MS));
+    let moved = engine.dues_left_ms();
+    assert!(
+        (PERIOD_MS - MOVED_MS - 1..=PERIOD_MS - MOVED_MS).contains(&moved),
+        "the job's time nearer by the clock: {moved} ms"
+    );
+    engine.stop_ticker(id);
+    let stopped = engine.dues_left_ms();
+    assert!(
+        stopped > PERIOD_MS,
+        "a stopped job bounds the dues no longer: {stopped} ms"
+    );
+    assert_eq!(runs.load(Ordering::SeqCst), 0, "no run was due");
+}
+
 /// A run is due a period after the PREVIOUS run ended, so a job is not run again to catch up,
 /// and the gaps between runs are no shorter than the period. Each run records the reading of the
 /// clock it ran at, kept beside the clock by the test that moves it.

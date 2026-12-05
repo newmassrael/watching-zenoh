@@ -47,7 +47,7 @@ use wz_session_core::session_actions::Unsent;
 
 use super::Tables;
 use wz_router_core::face_io::FaceIo;
-use wz_router_core::router_locks::RouterLocks;
+use wz_router_core::router_engine::RouterEngine;
 use wz_router_core::tables_hold::TablesHold;
 
 /// A send the publisher still owes: the destination, and the message that found no room.
@@ -142,7 +142,7 @@ pub(super) fn owe_delivery(
 /// query cannot be routed where no span is open: the queryables it finds are only ever called
 /// once the tables are let go, as upstream's session calls them once its state is
 /// (`zenoh/src/api/session.rs` @ `drop(state);`, before `cb.call(query.clone());`).
-pub(super) struct DeliveryScope<'a, F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> {
+pub(super) struct DeliveryScope<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> {
     /// The forwarder the calls are made for, which takes the tables again to send what they answer.
     fwd: &'a super::FaceRouter<F, L, C>,
     /// Whether this scope opened the span: a route begun from inside a callback joins the outer
@@ -150,7 +150,7 @@ pub(super) struct DeliveryScope<'a, F: FaceIo, L: RouterLocks, C: TablesHold<Tab
     outermost: bool,
 }
 
-impl<'a, F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> DeliveryScope<'a, F, L, C> {
+impl<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> DeliveryScope<'a, F, L, C> {
     /// Open the span on this thread, or join the one that is open.
     pub(super) fn enter(fwd: &'a super::FaceRouter<F, L, C>) -> Self {
         DELIVERIES.with(|owed| {
@@ -195,7 +195,7 @@ impl<'a, F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> DeliveryScope<'
     }
 }
 
-impl<F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> Drop for DeliveryScope<'_, F, L, C> {
+impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> Drop for DeliveryScope<'_, F, L, C> {
     fn drop(&mut self) {
         if std::thread::panicking() {
             // A route that unwinds leaves no span open, and calls no callback while it does.

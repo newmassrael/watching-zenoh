@@ -61,8 +61,8 @@ impl QueryStatement {
     /// states nothing come back as they were.
     pub(crate) fn apply(
         self,
-        options: wz_runtime_tokio::session::QueryOptions,
-    ) -> wz_runtime_tokio::session::QueryOptions {
+        options: wz_session_core::query_options::QueryOptions,
+    ) -> wz_session_core::query_options::QueryOptions {
         let options = options.with_links(self.links);
         match self.target_peer {
             Some(zid) => options.with_target_peer(zid),

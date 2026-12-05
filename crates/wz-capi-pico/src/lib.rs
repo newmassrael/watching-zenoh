@@ -821,6 +821,7 @@ pub mod transfer_sender;
 #[cfg(any(
     feature = "tls-mbedtls",
     feature = "transport-link-tls",
+    feature = "transport-link-quic",
     feature = "device-requires"
 ))]
 mod tls_config;

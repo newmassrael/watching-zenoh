@@ -92,6 +92,8 @@ fn config() -> CoopConfig {
         compression: None,
         usrpwd: None,
         lease_beside_read: None,
+        pubkey: None,
+        max_links: None,
     }
 }
 

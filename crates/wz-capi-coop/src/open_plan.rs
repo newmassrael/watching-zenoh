@@ -10,7 +10,7 @@
 //! what it carries and how a plan's values become its config. Where the engine runs a value of
 //! the plan otherwise than zenoh's runtime does, the field that takes it says so.
 
-#[cfg(feature = "auth-usrpwd")]
+#[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
 use wz_open_plan::auth_statement::AuthStatement;
 use wz_open_plan::open_plan::{EngineBuild, EngineCarries, OpenPlan, OpenRefusal};
 use wz_open_plan::session_defaults::SessionDefaults;
@@ -39,19 +39,20 @@ impl EngineBuild for CoopBuild {
         scout: false,
         gossip: cfg!(feature = "gossip"),
         router_node: false,
-        // The node clock's runtime limits are held for the session's life by reference
-        // (`NodeClockAsk::limits`), and a plan's are its own value: a document that enables
-        // timestamping is refused by its key until the engine holds them.
-        timestamping: false,
+        // The roles the document enables and the runtime limits the plan resolved become the
+        // config's clock (`PlannedOpen::of`) where the build's clock stamps.
+        timestamping: cfg!(feature = "timestamping"),
         namespace: cfg!(feature = "routing-namespace"),
         // The dictionary the plan reads and the credential it states become the session's
         // authentication (`PlannedOpen::of`).
         auth_usrpwd: cfg!(feature = "auth-usrpwd"),
+        // The RSA identity the plan reads becomes the session's public-key authentication
+        // (`PlannedOpen::of`).
+        auth_pubkey: cfg!(feature = "auth-pubkey"),
         // What follows is the zenoh-c ABI's default the engine does not take from a document yet
         // (docs/design/tokio-engine-exit.md, T4): each is refused by the key that asks for it.
         multicast_compression: false,
         tls: false,
-        auth_pubkey: false,
         interceptors: false,
         shared_memory: false,
     };
@@ -99,7 +100,9 @@ pub enum PlanNotOpened {
     Arena(ArenaRefused),
     /// The plan asks the session's links for a capability this build of the engine does not
     /// carry, named with the feature that would: the compression
-    /// `transport/unicast/compression/enabled` asks for, without `transport-compression`. A
+    /// `transport/unicast/compression/enabled` asks for, without `transport-compression`, or
+    /// the links to one peer `transport/unicast/max_links` asks for above one, without
+    /// `transport-multilink`. A
     /// link that offered no compression its peer was told to expect would run uncompressed, and
     /// nothing would say so. Kept in every build, so a match on the refusals is one in each.
     NotInBuild(UnsupportedCapability),
@@ -132,6 +135,16 @@ impl PlannedOpen {
             return Err(PlanNotOpened::NotInBuild(UnsupportedCapability {
                 capability: "compression",
                 feature: "transport-compression",
+            }));
+        }
+        // A count of links to one peer above one runs the multilink extension, which a build without
+        // it cannot offer: the session would hold one link where the document asked for more, and
+        // nothing would say so.
+        #[cfg(not(feature = "transport-multilink"))]
+        if plan.max_links > 1 {
+            return Err(PlanNotOpened::NotInBuild(UnsupportedCapability {
+                capability: "multilink",
+                feature: "transport-multilink",
             }));
         }
         let open_timeout_ms = millis(plan.dial.open_timeout);
@@ -170,7 +183,16 @@ impl PlannedOpen {
             max_faces,
             groups: plan.groups,
             clock_moves: choices.clock_moves,
-            // No plan read for this engine enables timestamping (`CoopBuild`).
+            // The clock the document's roles stamp with, under the runtime limits the plan resolved;
+            // `UHLC_MAX_DELTA_MS` moves its bound over them, as it moves zenoh's runtime's.
+            #[cfg(feature = "timestamping")]
+            node_clock: Some(crate::NodeClockAsk {
+                enabled: plan.timestamping,
+                limits: wz_node_time::node_clock::NodeClockLimits::of(&plan.runtime_limits),
+                max_delta_ms: None,
+            }),
+            // A plan read for a build without it that enabled timestamping was refused by its key.
+            #[cfg(not(feature = "timestamping"))]
             node_clock: None,
             limits: plan.session_limits,
             initial_interest: choices.initial_interest,
@@ -203,6 +225,19 @@ impl PlannedOpen {
             #[cfg(not(feature = "auth-usrpwd"))]
             usrpwd: None,
             lease_beside_read: choices.lease_beside_read,
+            // The identity the document's `transport/auth/pubkey` names.
+            #[cfg(feature = "auth-pubkey")]
+            pubkey: plan.auth.as_ref().and_then(pubkey_of),
+            // A plan read for a build without it that stated one of its keys was refused by the key.
+            #[cfg(not(feature = "auth-pubkey"))]
+            pubkey: None,
+            // The links to one peer the document's `transport/unicast/max_links` states, `None` for
+            // upstream's one.
+            #[cfg(feature = "transport-multilink")]
+            max_links: crate::SessionMaxLinks::new(plan.max_links),
+            // A plan read for a build without it that asked for more than one was refused above.
+            #[cfg(not(feature = "transport-multilink"))]
+            max_links: None,
         };
         Ok(Self {
             config,
@@ -228,6 +263,27 @@ fn usrpwd_of(statement: &AuthStatement) -> Option<crate::SessionUsrPwd> {
         );
     }
     (auth.asks() || auth.presents()).then_some(auth)
+}
+
+/// The public-key authentication `statement` asks the session's links to run: the identity it
+/// names, presented on the links the session dials and asked of the peers of those it takes, and
+/// no peer key admitted, as upstream reads no set of known keys from its document and so refuses
+/// every initiator and admits every responder; `None` for a statement of no identity.
+#[cfg(feature = "auth-pubkey")]
+fn pubkey_of(statement: &AuthStatement) -> Option<crate::SessionPubKey> {
+    use wz_auth::pubkey::rsa::pkcs1::DecodeRsaPrivateKey;
+    use wz_auth::pubkey::rsa::RsaPrivateKey;
+    use wz_auth::pubkey::PubKeyLookup;
+
+    let identity = statement.identity()?;
+    // The reader checked the key by rsa's own rules (`wz_open_plan::pubkey_identity`, whose tests
+    // pin the two verdicts equal).
+    let key = RsaPrivateKey::from_pkcs1_der(identity.private_key_pkcs1_der())
+        .expect("an identity the reader held is a key rsa decodes");
+    Some(crate::SessionPubKey::new(
+        key,
+        PubKeyLookup::gated(Vec::new()),
+    ))
 }
 
 /// How a session of `role` holds the endpoints it dials: a client's are alternatives, the first
@@ -511,6 +567,55 @@ mod tests {
         );
     }
 
+    /// A document that names an RSA identity has the session's links present it and ask the
+    /// peer's, admitting no peer key, as upstream reads none from its document; one that names
+    /// none runs no public-key authentication. Turned red by a factory that leaves the document's
+    /// identity out, or that admits every initiator.
+    #[cfg(feature = "auth-pubkey")]
+    #[test]
+    fn the_documents_pubkey_identity_is_the_sessions() {
+        use wz_auth::pubkey::generate_keypair;
+        use wz_auth::pubkey::rsa::pkcs1::{EncodeRsaPrivateKey, EncodeRsaPublicKey, LineEnding};
+        use wz_auth::pubkey::rsa::RsaPublicKey;
+
+        let pubkey = |document: &str| opened(document, Some("client"), ROUTER).config.pubkey;
+        assert!(pubkey(r#"{ mode: "client" }"#).is_none());
+        let private = generate_keypair(512).expect("a 512-bit test key");
+        let public = RsaPublicKey::from(&private)
+            .to_pkcs1_pem(LineEnding::LF)
+            .expect("public PEM");
+        let private = private
+            .to_pkcs1_pem(LineEnding::LF)
+            .expect("private PEM")
+            .to_string();
+        let stated = pubkey(&format!(
+            "{{ mode: \"client\", transport: {{ auth: {{ pubkey: {{ public_key_pem: {public:?}, \
+             private_key_pem: {private:?} }} }} }} }}"
+        ))
+        .expect("a stated identity is the session's authentication");
+        assert!(!stated.lookup().is_disabled(), "the set gates");
+        assert!(stated.lookup().is_empty(), "and admits no peer key");
+    }
+
+    /// A build without `auth-pubkey` refuses a document that names an RSA identity, by the key,
+    /// rather than dial without presenting it. Turned red by a build that carries the method in its
+    /// statement of what it carries without carrying it.
+    #[cfg(not(feature = "auth-pubkey"))]
+    #[test]
+    fn a_build_without_pubkey_refuses_a_document_that_names_an_identity() {
+        assert_eq!(
+            plan(
+                r#"{ mode: "client",
+                     transport: { auth: { pubkey: { public_key_file: "/nonexistent/pub.pem",
+                                                    private_key_file: "/nonexistent/pri.pem" } } } }"#,
+                Some("client"),
+                ROUTER,
+            )
+            .err(),
+            Some(OpenRefusal::Security)
+        );
+    }
+
     /// A build without `transport-compression` refuses a document that turns compression on,
     /// naming the feature, and opens one that states nothing. Turned red by a factory that drops
     /// the document's compression.
@@ -532,6 +637,54 @@ mod tests {
             Some(PlanNotOpened::NotInBuild(UnsupportedCapability {
                 capability: "compression",
                 feature: "transport-compression",
+            }))
+        );
+    }
+
+    /// A document that states more than one link to a peer has the session run the multilink
+    /// extension with that count, and one that states one or nothing has it hold one link, as
+    /// upstream's default does. Turned red by a factory that leaves the count out.
+    #[cfg(feature = "transport-multilink")]
+    #[test]
+    fn the_documents_links_to_one_peer_are_the_sessions() {
+        let max_links = |document| {
+            opened(document, Some("client"), ROUTER)
+                .config
+                .max_links
+                .map(crate::SessionMaxLinks::get)
+        };
+        assert_eq!(max_links(r#"{ mode: "client" }"#), None);
+        assert_eq!(
+            max_links(r#"{ mode: "client", transport: { unicast: { max_links: 1 } } }"#),
+            None
+        );
+        assert_eq!(
+            max_links(r#"{ mode: "client", transport: { unicast: { max_links: 4 } } }"#),
+            Some(4)
+        );
+    }
+
+    /// A build without `transport-multilink` refuses a document that states more than one link to
+    /// a peer, naming the feature, and opens one that states one. Turned red by a factory that
+    /// drops the count.
+    #[cfg(not(feature = "transport-multilink"))]
+    #[test]
+    fn a_build_without_multilink_refuses_a_document_that_asks_for_more_links() {
+        let made = |document| {
+            PlannedOpen::of(
+                plan(document, Some("client"), ROUTER).expect("a document the reader reads"),
+                choices(),
+            )
+        };
+        assert!(
+            made(r#"{ mode: "client", transport: { unicast: { max_links: 1 } } }"#)
+                .is_ok_and(|open| open.config.max_links.is_none())
+        );
+        assert_eq!(
+            made(r#"{ mode: "client", transport: { unicast: { max_links: 2 } } }"#).err(),
+            Some(PlanNotOpened::NotInBuild(UnsupportedCapability {
+                capability: "multilink",
+                feature: "transport-multilink",
             }))
         );
     }
@@ -617,6 +770,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(feature = "timestamping"))]
     #[test]
     fn what_the_engine_does_not_carry_is_refused_by_its_key() {
         assert_eq!(
@@ -628,5 +782,40 @@ mod tests {
             .err(),
             Some(OpenRefusal::TimestampingNotInBuild)
         );
+    }
+
+    /// A document's `timestamping` becomes the config's clock ask: the roles it enables, the
+    /// runtime limits the plan resolved, and no bound of its own, so `UHLC_MAX_DELTA_MS` moves the
+    /// bound as it moves zenoh's runtime's. A document that states none asks for zenoh's default
+    /// map, a router's alone. Turned red by an ask that drops the document's roles.
+    #[cfg(feature = "timestamping")]
+    #[test]
+    fn a_documents_timestamping_is_the_clock_ask() {
+        use wz_session_core::WhatAmI;
+        let ask = opened(
+            r#"{ mode: "client", timestamping: { enabled: { client: true } } }"#,
+            Some("client"),
+            ROUTER,
+        )
+        .config
+        .node_clock
+        .expect("the ask the document makes");
+        assert!(
+            ask.enabled.get(WhatAmI::Client),
+            "the role the document enables"
+        );
+        assert_eq!(
+            ask.limits,
+            wz_node_time::node_clock::NodeClockLimits::BUILD,
+            "a document that states no limit"
+        );
+        assert_eq!(ask.max_delta_ms, None);
+
+        let unstated = opened(r#"{ mode: "client" }"#, Some("client"), ROUTER)
+            .config
+            .node_clock
+            .expect("the ask of zenoh's default map");
+        assert!(!unstated.enabled.get(WhatAmI::Client));
+        assert!(unstated.enabled.get(WhatAmI::Router));
     }
 }

@@ -4733,11 +4733,11 @@ impl OpenStance {
     /// names more protocols than an auth segment has slots for.
     pub fn with_shm_clients(
         mut self,
-        storage: Arc<wz_runtime_tokio::shm_reader::ShmClientStorage>,
-    ) -> Result<Self, wz_runtime_tokio::shm_reader::TooManyShmProtocols> {
+        storage: Arc<wz_shm_host::shm_reader::ShmClientStorage>,
+    ) -> Result<Self, wz_shm_host::shm_reader::TooManyShmProtocols> {
         self.offer = self
             .offer
-            .with_shm_protocols(wz_runtime_tokio::shm_reader::advertised(&storage)?);
+            .with_shm_protocols(wz_shm_host::shm_reader::advertised(&storage)?);
         self.shm_clients = Some(crate::faces::ShmReader::Clients(storage));
         Ok(self)
     }

@@ -35,9 +35,10 @@
 //!
 //! ## Where the values come from
 //!
-//! Every field is READ off an established face, through
-//! [`SharedSession::face_snapshots`](wz_capi_core::faces::SharedSession::face_snapshots).
-//! Nothing here is invented:
+//! Every field is READ off an established face, through the port's
+//! [`SessionEngine::face_snapshots`], which each engine answers from the faces it
+//! keeps, and every listener is the port's watch of them
+//! ([`SessionEngine::watch_faces`]). Nothing here is invented:
 //!
 //! - `src` / `dst` come from `SessionLinkActions::link_endpoints_all`, the
 //!   feature-free form of the walk the adminspace renderer already used — one
@@ -49,7 +50,7 @@
 //!   upstream also produces, so a C program sees no shape upstream does not.
 //! - `is_streamed` / `reliability` are derived from the link's KIND, which is
 //!   where the property lives; see
-//!   [`LinkKind::is_streamed`](wz_runtime_tokio::session_glue::LinkKind::is_streamed).
+//!   [`LinkKind::is_streamed`](wz_session_core::link::LinkKind::is_streamed).
 //!   R2794 — not from the protocol a rule sees: the datagram link is `quic` to a
 //!   rule and still unstreamed, and this line used to name the rule enum.
 //! - `mtu` is the negotiated batch budget, the same value the fragmenter sizes
@@ -73,6 +74,7 @@
 use std::ffi::c_void;
 use std::sync::Arc;
 
+use wz_capi_port::{Refusal, SessionEngine};
 use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot, LinkSnapshot};
 
 use crate::abi::{
@@ -81,8 +83,8 @@ use crate::abi::{
 };
 use crate::ffi::{guard_val, guarded};
 use crate::publisher::{z_reliability_t, Z_RELIABILITY_BEST_EFFORT, Z_RELIABILITY_RELIABLE};
-use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_OK};
-use crate::session::{not_a_registry, session_handle, FaceSource};
+use crate::result::{ZResult, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_EUNAVAILABLE, Z_OK};
+use crate::session::{session_handle, EngineHold};
 use crate::zid::z_id_t;
 
 // ---------------------------------------------------------------------------
@@ -506,9 +508,10 @@ define_event_closure!(
 ///
 /// # Safety
 /// The premise is the one every C closure on this ABI rests on and it is stated
-/// rather than assumed: the C application thread NEVER invokes these. They run
-/// only from `face_up` / `face_down`, which are the drive role's own calls, so
-/// there is no concurrent invocation for the C side to have to synchronise.
+/// rather than assumed: the C application thread NEVER invokes these directly.
+/// They run only where the engine tells its faces, and each call goes through
+/// the closure's own lock, so there is no concurrent invocation for the C side
+/// to have to synchronise, whichever thread the engine tells them from.
 struct EventClosure<T> {
     closure: std::sync::Mutex<T>,
     held: HeldTransitions,
@@ -596,21 +599,31 @@ unsafe impl<T> Sync for EventClosure<T> {}
 // Listener state
 // ---------------------------------------------------------------------------
 
-/// What a listener handle points at: the registry it is registered with and the
+/// What a listener handle points at: the session's engine it watches and the
 /// id that undeclares it.
 ///
-/// The `Arc<SharedSession>` is held so `z_undeclare_*` works after the C program
+/// A count of the engine is held so `z_undeclare_*` works after the C program
 /// has dropped its session handle — upstream's listeners are independently
 /// owned, and a listener that could not undeclare itself once its session
 /// variable went out of scope would leak the C closure's context forever.
 struct ListenerState {
-    source: FaceSource,
+    engine: EngineHold,
     watcher: u64,
 }
 
 impl Drop for ListenerState {
     fn drop(&mut self) {
-        self.source.unwatch(self.watcher);
+        SessionEngine::unwatch_faces(&*self.engine, self.watcher);
+    }
+}
+
+/// What a declare answers when the engine refused its watch: the error zenoh-c
+/// declares on a closed session with, and `Z_EUNAVAILABLE` for an engine that has
+/// no room for another watcher, as the other declares of this ABI answer.
+fn watch_refused(refusal: Refusal) -> ZResult {
+    match refusal {
+        Refusal::Closed => Z_EGENERIC,
+        _ => Z_EUNAVAILABLE,
     }
 }
 
@@ -2060,7 +2073,7 @@ unsafe fn declare_link_listener(
     let Some(held) = (unsafe { session_handle(session) }) else {
         let mut held = taken;
         held.run_drop();
-        return Err(unsafe { not_a_registry(session) });
+        return Err(Z_ENULL);
     };
     let (history, filter) = if options.is_null() {
         (false, None)
@@ -2074,7 +2087,7 @@ unsafe fn declare_link_listener(
         })
     };
     let closure = Arc::new(EventClosure::new(taken, history));
-    let source = held.face_source();
+    let engine = held.engine();
     let sink = closure.clone();
     // A group member's arrival and departure are TRANSPORT events alone: zenoh's multicast
     // handler announces the member's transport and hands it a peer handler whose link hooks
@@ -2087,22 +2100,26 @@ unsafe fn declare_link_listener(
     // `for link in self.runtime().get_links(transport.as_ref()) {`): a link that comes up between
     // the two is reported, where reading first lost it. What the watch is told meanwhile is held
     // and reported after the history, in order, so a link's going never precedes its report.
-    let watcher = source.watch(FaceEventSink::of_arc(Arc::new(
-        move |kind: FaceEventKind, snapshot: &FaceSnapshot| {
-            if !snapshot.is_multicast && passes(filter, snapshot) {
-                sink.deliver_or_hold(kind, snapshot, deliver_link_event);
-            }
-        },
-    )));
+    let watcher = SessionEngine::watch_faces(
+        &*engine,
+        FaceEventSink::of_arc(Arc::new(
+            move |kind: FaceEventKind, snapshot: &FaceSnapshot| {
+                if !snapshot.is_multicast && passes(filter, snapshot) {
+                    sink.deliver_or_hold(kind, snapshot, deliver_link_event);
+                }
+            },
+        )),
+    )
+    .map_err(watch_refused)?;
     if history {
-        for snapshot in source.connected() {
+        for snapshot in SessionEngine::face_snapshots(&*engine) {
             if passes(filter, &snapshot) {
                 deliver_link_event(&closure, FaceEventKind::Up, &snapshot);
             }
         }
         closure.finish_history(deliver_link_event);
     }
-    Ok(Box::into_raw(Box::new(ListenerState { source, watcher })) as Handle)
+    Ok(Box::into_raw(Box::new(ListenerState { engine, watcher })) as Handle)
 }
 
 /// Declare a link-events listener (zenoh-c `z_declare_link_events_listener`).
@@ -2183,34 +2200,38 @@ unsafe fn declare_transport_listener(
     let Some(held) = (unsafe { session_handle(session) }) else {
         let mut held = taken;
         held.run_drop();
-        return Err(unsafe { not_a_registry(session) });
+        return Err(Z_ENULL);
     };
     // SAFETY: the caller's contract.
     let history = !options.is_null() && unsafe { (*options).history };
     let closure = Arc::new(EventClosure::new(taken, history));
-    let source = held.face_source();
+    let engine = held.engine();
     let sink = closure.clone();
     // Installed BEFORE the transports are read, as upstream installs a listener and then reports
     // its history (`zenoh/src/api/session.rs` @
     // `for transport in self.runtime().get_transports() {`): a transport that comes up between the
     // two is reported, where reading first lost it, and one that went there was reported up and
     // never down. What the watch is told meanwhile is held and reported after the history.
-    let watcher = source.watch(FaceEventSink::of_arc(Arc::new(
-        move |kind: FaceEventKind, snapshot: &FaceSnapshot| {
-            if snapshot.is_multicast {
-                sink.deliver_or_hold(kind, &as_announced(snapshot), deliver_transport_event);
-            } else {
-                sink.deliver_or_hold(kind, snapshot, deliver_transport_event);
-            }
-        },
-    )));
+    let watcher = SessionEngine::watch_faces(
+        &*engine,
+        FaceEventSink::of_arc(Arc::new(
+            move |kind: FaceEventKind, snapshot: &FaceSnapshot| {
+                if snapshot.is_multicast {
+                    sink.deliver_or_hold(kind, &as_announced(snapshot), deliver_transport_event);
+                } else {
+                    sink.deliver_or_hold(kind, snapshot, deliver_transport_event);
+                }
+            },
+        )),
+    )
+    .map_err(watch_refused)?;
     if history {
-        for snapshot in source.connected() {
+        for snapshot in SessionEngine::face_snapshots(&*engine) {
             deliver_transport_event(&closure, FaceEventKind::Up, &snapshot);
         }
         closure.finish_history(deliver_transport_event);
     }
-    Ok(Box::into_raw(Box::new(ListenerState { source, watcher })) as Handle)
+    Ok(Box::into_raw(Box::new(ListenerState { engine, watcher })) as Handle)
 }
 
 /// A group member as zenoh ANNOUNCES it, which is not as zenoh lists it: the announced
@@ -2524,7 +2545,7 @@ pub unsafe extern "C" fn z_info_links(
         let rc = match unsafe { session_handle(session) } {
             Some(handle) => {
                 if let Some(call) = held.call {
-                    for snapshot in handle.face_source().connected() {
+                    for snapshot in SessionEngine::face_snapshots(handle.engine_ref()) {
                         if !passes(filter, &snapshot) {
                             continue;
                         }
@@ -2543,7 +2564,7 @@ pub unsafe extern "C" fn z_info_links(
                 }
                 Z_OK
             }
-            None => unsafe { not_a_registry(session) },
+            None => Z_ENULL,
         };
         held.run_drop();
         rc
@@ -2568,7 +2589,7 @@ pub unsafe extern "C" fn z_info_transports(
         let rc = match unsafe { session_handle(session) } {
             Some(handle) => {
                 if let Some(call) = held.call {
-                    for snapshot in handle.face_source().connected() {
+                    for snapshot in SessionEngine::face_snapshots(handle.engine_ref()) {
                         let mut owned = z_owned_transport_t::from_snapshot(&snapshot);
                         // SAFETY: a live owned transport this frame built.
                         unsafe {
@@ -2581,7 +2602,7 @@ pub unsafe extern "C" fn z_info_transports(
                 }
                 Z_OK
             }
-            None => unsafe { not_a_registry(session) },
+            None => Z_ENULL,
         };
         held.run_drop();
         rc
@@ -2692,7 +2713,7 @@ mod tests {
             cause: wz_session_core::link::LinkCause::UNSTATED,
             src: "tcp/127.0.0.1:7447".to_owned(),
             dst: "tcp/127.0.0.1:35000".to_owned(),
-            kind: Some(wz_runtime_tokio::session_glue::LinkKind::Udp),
+            kind: Some(wz_session_core::link::LinkKind::Udp),
             interfaces: Some(vec!["lo".to_owned()]),
             mtu: 65535,
             group: None,
@@ -2747,7 +2768,7 @@ mod tests {
             cause: wz_session_core::link::LinkCause::UNSTATED,
             src: "udp/127.0.0.1:40000".to_owned(),
             dst: "udp/127.0.0.1:40001".to_owned(),
-            kind: Some(wz_runtime_tokio::session_glue::LinkKind::Udp),
+            kind: Some(wz_session_core::link::LinkKind::Udp),
             interfaces: None,
             mtu: 0,
             group: Some(GroupLink {
@@ -2797,8 +2818,8 @@ mod tests {
     /// protocol instead of the kind.
     #[test]
     fn the_datagram_link_reports_its_own_axes_to_c_not_its_rule_protocol() {
-        use wz_runtime_tokio::session_glue::LinkKind;
         use wz_session_core::face::LinkSnapshot;
+        use wz_session_core::link::LinkKind;
         for (kind, streamed, want) in [
             (LinkKind::QuicDatagram, false, Z_RELIABILITY_BEST_EFFORT),
             (LinkKind::Quic, true, Z_RELIABILITY_RELIABLE),

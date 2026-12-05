@@ -361,6 +361,102 @@ before any code". T1a (the configuration reader and the open plan) can start bes
 separate branch: no in-flight lane edits `zenoh_config.rs` or `open_plan.rs`, and T3, T4 and T7 all
 need the plan's cooperative factory.
 
+### 3.3 T4e, multilink on the cooperative engine
+
+Upstream's multilink is two things. The first is an extension of each link's handshake (`0x4`).
+The second is the transport that holds several links to one peer. The two are reached in three
+steps, e1 then e2 in two halves, and e2's halves wait on the session core's owner, which another
+lane moves.
+
+**What upstream does (1.10.2).**
+
+- The extension runs only when `transport/unicast/max_links` is above one. The manager makes its
+  key then (`io/zenoh-transport/src/unicast/manager.rs` @
+  `multilink: Arc::new(MultiLink::make(prng, config.max_links > 1)?),`), and the open and the
+  accept ask for it then (`io/zenoh-transport/src/unicast/establishment/open.rs` @
+  `.open(manager.config.unicast.max_links > 1),`;
+  `io/zenoh-transport/src/unicast/establishment/accept.rs` @
+  `.accept(manager.config.unicast.max_links > 1),`). The key is one ephemeral RSA key of 512 bits
+  for the manager, and the peer's key is admitted whatever it is
+  (`io/zenoh-transport/src/unicast/establishment/ext/multilink.rs` @
+  `auth.disable_lookup();`): it names a peer's transport and authorises nothing.
+- A link whose peer already has a transport joins it. Its configuration is compared whole first,
+  the multilink key included, and one that differs is closed with `INVALID`
+  (`io/zenoh-transport/src/unicast/manager.rs` @ `async fn init_existing_transport_unicast(`, the
+  `*existing_config != config` arm; the configuration is `io/zenoh-transport/src/unicast/mod.rs` @
+  `pub(crate) struct TransportConfigUnicast {`, its equality derived).
+- Only links taken from a port are counted: one past `max_links`, or past one for a transport
+  that did not negotiate the extension, is closed with `MAX_LINKS`
+  (`io/zenoh-transport/src/unicast/universal/transport.rs` @
+  `if let TransportLinkUnicastDirection::Inbound = link.inner_config().direction {`). Links the
+  node dials are not limited.
+- The transport lives while it holds a link: losing one link deletes the transport only when it
+  was the last (`io/zenoh-transport/src/unicast/universal/transport.rs` @
+  `pub(crate) async fn del_link(`, then `if is_last {`).
+
+**e1 (`4e47151973`).** The extension, and no transport of several links. A session whose
+`CoopConfig::max_links` is above one makes its key at the open (`wz_runtime_coop::peer_links`), and
+each link it dials or takes runs the session core's `MultiLinkDispatch` over `wz-auth`'s method,
+so the peer's key is learned and latched (`SessionLinkActions::multilink_pubkey`). A link whose peer
+offers none runs without it. The open plan carries the document's count (`OpenPlan::max_links`), and
+a build without `transport-multilink` refuses a count above one by name. A second link to a held
+peer is what it was before: its own face, or, with `link-admission`, refused with `MaxLinks`.
+
+**The ultimate form: the face row owns the session core, a link's cell holds its actions and its
+`LinkState` alone.** Today each link's cell holds three things: its actions, its `LinkState` and
+the `SessionCore` (`wz-runtime-coop/src/transport/state.rs` @ `pub struct ActionsCell<`). The
+actions reach the other two by references that count nothing (`link_cells.rs` @
+`pub enum PlacedHalves {}`). That is sound for one link, whose cell outlives every use of its core.
+It cannot hold two: the session core's join binds a second link to the first link's core
+(`wz-session-core/src/session_actions.rs` @ `pub fn joined(`), and a core in the first link's
+cell goes with that link, where upstream's transport outlives it. So the core moves to the face's
+row, which outlives each of its links. A link's cell keeps its actions and its `LinkState`, and its
+actions reach the row's core. With one link per face this changes no behaviour: the row is written
+where the cell was, and dropped where the face goes.
+
+**The seats of e2.**
+
+- The face row holds the core and up to `max_links` link places. Each place is what a face's one
+  link has today: its cell, its pump and its gate. The engine's face record names its links as a
+  set where it names one now (`wz-runtime-coop/src/faces.rs` @
+  `fn link(&self) -> &Link<Self::Wire, Self::Dial>;`), the first being the one the face came up on.
+- The decision is the link admission's, where the session already decides a second link to a held
+  node (`wz-session-core/src/link_admission.rs`, `LinkAdmission::reserve` and `confirm`). With the
+  extension negotiated on both links, the admission compares the new link's configuration with the
+  face's: the zid, the role, the sequence-number width and the first number, QoS and the lean
+  transport, the authenticated id, the patch, the region, and the multilink key
+  (`SessionLinkActions::authorize_link`, which mints the witness `add_link` takes). A
+  difference closes the new link with `INVALID`. A taken link past the count, or past one for a
+  face without the extension, closes with `MAX_LINKS`. A dialled link is not counted. Without the
+  extension negotiated, the decision is the zid rule's (`judge_second_link_by`), as today.
+- A link that joins is bound to the row's core (`SessionLinkActions::joined`), its `LinkState` in
+  the core's link set (`register_first_link`, `add_link`). Its receive admits against the core's
+  sequence numbers, and the face's entities, interests and replay are the face's, not the link's:
+  no declaration is replayed and no face is told for a link that joins.
+- A send picks its link from the set by reliability and priority (`TxRoute::select_link`). A lost
+  link leaves the set (`del_link`), and the face departs only with its last link.
+- The set's lock is `std::sync::Mutex` today (`session_actions.rs` @ `pub type LinkSet<R> =`),
+  chosen for the tokio runtime. On the cooperative engine it is a lock of the session's kind, and
+  the row of D6's table that names `select_link` (`docs/design/d6-one-lock.md` 4.3.2,
+  `declared_reliability`, `priority_range`) is read again when e2c brings the set into a build of
+  `wz-capi-coop`, as that table asks.
+
+**The order, each a branch and a commit, each with its tests.**
+
+| step | what | tests | waits on |
+|---|---|---|---|
+| e2a | the session core into the face row; a link's cell its actions and its `LinkState` | none new: one link per face changes no behaviour, and the engine's suites pin it | D3-8 landed, written on its result |
+| e2b | a face's link places; the admission's join, `INVALID` and `MAX_LINKS`; a joined link bound to the row's core | a second link with the same key joins and carries puts; a key that differs closes with `INVALID`; a taken link past the count closes with `MAX_LINKS`, as does a second taken link to a face without the extension; a dialled link past the count joins | e2a |
+| e2c | a send's link picked from the set; a lost link leaves it; the face departs with its last link | the puts of a face go on after one of its two links is lost, and the face departs when the second goes; a send pinned to a priority goes on the link whose band holds it | e2b |
+
+**What e2 waits on.** D3-8 (`docs/design/d3-one-call-path.md`, the doors over `SessionApi`: the
+cooperative engine's `SessionEngine` and `SessionDrive` impls go, and with U1 S3b `Core` and
+`CoreLock` become one, `docs/design/u1-one-session-core.md` section 5, S3) rewrites the same seats:
+who owns the face's row and the session's core. e2a is written on its result, not beside it, and
+D3-8 goes to the form above, so that e2a is the move of the core into the row alone. Until then e1's
+extension stands on its own: a second link a peer opens to a cooperative session is taken as it was
+before e1, as its own face, or refused with `MaxLinks` under `link-admission`.
+
 ## 4. Interlocks: rows of other lanes that close by deletion
 
 | lane, row | the work left there | closes at |

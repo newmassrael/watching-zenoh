@@ -2393,7 +2393,7 @@ mod tests {
                 unsafe { config_state(z_config_loan(cfg) as *mut _) }.expect("a live state");
             let document = state.render_nested().expect("the config nests");
             let node = ZenohNodeConfig::from_json5(&document).ok()?.config;
-            wz_capi_core::open_plan::session_defaults_of(&node)
+            wz_open_plan::open_plan::session_defaults_of(&node)
                 .ok()
                 .map(|defaults| defaults.key_ids)
         }

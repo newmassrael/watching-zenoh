@@ -1713,6 +1713,42 @@ and the pump's step hands it what the walk reads, so none of the three changed.
 | `AcceptorSink` | `wz-mcu-session-acceptor/src/fixed.rs` | S3a: one trait, `reads_on` defaulted | an image's session task over the pump, the MCU acceptor's |
 | `EventsOf` | `wz-session-mcu/src/slot_dial.rs` | S3a: one trait, `reads_on` defaulted | the MCU session driver's report to its application layer, over the same pump |
 
+### 5.13 S1 closed against the code on main, and what U1 leaves to later steps
+
+Read on main at `0efe6839fb`. Every name in the deletes column of S1's row is gone from
+`wz-capi-coop`, `wz-runtime-coop` and `wz-session-core` (`read_faces`, `face_turn`, `life_turn`,
+`pump_turn`, `step_pump`, `drive_link`, `open_turn`, `DirectLinkIo`, `DirectSlot`, `DirectFaces`
+as a type). Two of the names now name what replaced the bodies, and stay:
+
+- `open_links` is the open's one body (`engine/direct.rs` @
+  `pub(super) fn open_links(&self, until: OpenUntil)`): `look(dial, Open)` and the dial row's
+  turns of S1g, with `CoopDrive::open_links` the drive's call of it;
+- `ArenaPart::DirectFaces` names the face table's rows in the arena's plan (5.7).
+
+r3's three steps, against the same code:
+
+| step | state | held by |
+|---|---|---|
+| S1e | done: a row's read column is the core's walk over the link's receive, written in place at placement | `engine/direct.rs` @ `type RowRead<L, C, Abi> = FaceRead<`, the field `DirectFace::slot` |
+| S1g-4b | done: `DirectSlot` is gone (5.7, S1g closed) | `tests/listen.rs` @ `fn a_row_its_link_left_holds_no_receive_and_the_next_is_written_where_it_lay` |
+| S1h | done in two parts (5.12) | `1705d10579`, `a7074761a3` |
+
+So S1 is closed. What its row and r3 named that S1 does not do:
+
+- **`replay` and `facts`** of the engine's face record (`engine.rs` @ `struct FaceUp {`) stay in
+  the record. The record already lies in the face's place (`face_table::FacePlace::record`), so
+  each fact has one holder. They become columns of the core's place with D3-8, which deletes the
+  engine type whose cfgs (`wz_plans`) and port types (`FaceLinkRow`) the core cannot name (5.10,
+  r3).
+- **S3b and S3's type deletion** are D3-8's (`d3-one-call-path.md` section 6), which waits on
+  D3-2, D3-3, D3-5 and D3-6 (its section 11.8).
+- **S3t and T1's tokio half** are not built: they close by the tokio engine's deletion, T6 and T7
+  (`tokio-engine-exit.md` section 4).
+- **T1's lwip half** has no engine body to move: the lwip crate registers a token in the observer's
+  `local_tokens` in one test alone (`wz-session-lwip/src/multicast_drive.rs`). The generic
+  observer's `local_tokens` and `held_tokens` go when T6 and T7 delete their last writers in
+  `wz-runtime-tokio`.
+
 ## 6. Interlocks with other lanes (what the main session plans the merges by)
 
 | lane, step | the seam | how U1 takes it |

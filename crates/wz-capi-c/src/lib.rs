@@ -88,17 +88,10 @@ macro_rules! tokio_only {
 tokio_only!(
     "peer",
     "link-udp",
-    "timestamping",
     "scout",
     "scout-wildcard-ask",
-    "local-subscriber",
-    "lease-expiry-close",
-    "local-queryable",
     "interest-answer",
     "interest-future",
-    "query",
-    "queryable",
-    "liveliness-get",
     "advanced",
     "advanced-periodic-at-declare",
     "group",
@@ -107,10 +100,7 @@ tokio_only!(
     "router-node",
     "transport_tls",
     "identity-make",
-    "lifecycle-doors",
-    "segment-sender",
     "rx-callback-offload",
-    "shared-key-ids",
     "switch-doors",
     "transport_quic",
     "transport_quic_datagram",
@@ -123,12 +113,7 @@ tokio_only!(
     "transport_vsock",
     "stats",
     "zenoh-c-shared-memory",
-    "e2e-sender",
     "config-verdict",
-    "clock-source",
-    "event-ring",
-    "supervision",
-    "resource-snapshot",
     "time-base",
     "transport_compression",
     "auth_usrpwd",
@@ -217,7 +202,6 @@ pub mod e2e_sender;
 // `nounstable` and `nounstable-shm` oracles define ZERO of these ninety-two
 // symbols, so exporting them unconditionally would put wz above its reference.
 #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-#[cfg(feature = "engine-tokio")]
 pub mod events;
 mod ffi;
 #[cfg(feature = "query")]
@@ -254,9 +238,8 @@ pub mod offload;
 #[cfg(feature = "identity-make")]
 pub mod identity;
 // What one message may weigh, asked before it is sent. A wz-own door like
-// `config_verdict`, so under no capability for the same reason: upstream reports no limit. It
-// reads the session's limits through the tokio engine.
-#[cfg(feature = "engine-tokio")]
+// `config_verdict`, so under no capability for the same reason: upstream reports no limit. Each
+// engine's session answers it.
 pub mod limits;
 #[cfg(feature = "liveliness")]
 pub mod liveliness;
@@ -290,6 +273,7 @@ pub mod session;
 // The merge `zenoh_ext`'s querying subscriber makes between its queries' replies and
 // the live samples that arrive meanwhile. Carries the same gate, for the same reason.
 #[cfg(all(
+    feature = "engine-tokio",
     feature = "query",
     feature = "queryable",
     not(feature = "zenoh-c-no-unstable-api")
@@ -345,7 +329,10 @@ pub mod timestamp;
 // symbols on the no-unstable arm — the direction R311y570's reverse census
 // exists to catch, and the y536 rule read forwards: every user of the option
 // structs' unstable fields is gated, so the module is.
+// The publication cache and the querying subscriber read the tokio engine's session state and
+// its time ranges, so they are built on that engine alone until their doors reach the port.
 #[cfg(all(
+    feature = "engine-tokio",
     feature = "query",
     feature = "queryable",
     not(feature = "zenoh-c-no-unstable-api")
