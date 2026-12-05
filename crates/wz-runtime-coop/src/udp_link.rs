@@ -512,6 +512,9 @@ pub fn datagram_ends_fit<S: DatagramSocket>(socket: &S, peer: Option<SocketAddr>
     }
 }
 
+/// A link's receive: hands each datagram it reads to the closure, and answers whether it read one.
+type ReceiveOf<L> = fn(&L, &mut dyn FnMut(&[u8])) -> bool;
+
 /// The session's link over one datagram socket, held as an [`ErasedSocket`] whatever its platform,
 /// with its receive buffer and its outbound frames in regions of flags `C`: regions of the heap on
 /// the heap profile, of the image's byte tables on the fixed one (`crate::ip_stack::IpStack`).
@@ -543,7 +546,7 @@ pub struct DatagramFlow<P, C: CellFlag = Cell<bool>> {
     /// where the link is made over a socket of a known type: the table it reaches its socket
     /// through answers only at run time whether it lends, which would link the lending receive
     /// into every build whose sockets lend nothing.
-    recv: fn(&Self, &mut dyn FnMut(&[u8])) -> bool,
+    recv: ReceiveOf<Self>,
     /// The memory the session encodes its frames into, and which of it is out.
     tx: TxRegion<C>,
     /// The length of a datagram the binding admitted already that the next receive lends before
@@ -747,8 +750,7 @@ impl<P, C: CellFlag> DatagramFlow<P, C> {
         };
         // A condition the compiler reads as a constant, so the receive a socket of this type does
         // not use is not compiled for it.
-        let recv: fn(&Self, &mut dyn FnMut(&[u8])) -> bool = if const { S::LENT_CAPACITY.is_some() }
-        {
+        let recv: ReceiveOf<Self> = if const { S::LENT_CAPACITY.is_some() } {
             Self::recv_lent
         } else {
             Self::recv_copied
