@@ -1463,6 +1463,40 @@ impl<R: SiteRow> PlacedLink<R> {
     pub fn wire(&self) -> SiteWire<'_, R> {
         SiteWire { placed: self }
     }
+
+    /// The row the link was placed from.
+    #[inline(always)]
+    fn row(&self) -> &R {
+        // SAFETY: the row lives while the link is read (`Self::new`), and only a read of it
+        // reaches the row.
+        unsafe { self.row.as_ref() }
+    }
+
+    /// `on` on the wire of the parts when the row's place lends them now, by a try of the place
+    /// that waits for nothing, telling the place's facts what the lend left owed on the link
+    /// ([`FaceSite::tell_written`]). What the lend came to; `on` ran only where it is
+    /// [`Lend::Lent`]. Out of line, and handed `on` by reference, so every act of a view and
+    /// every lend of the link's session it makes, whatever its answer, goes through one body of
+    /// the try and its pay; on the record, which its callers hold, not on a view of it.
+    #[inline(never)]
+    fn lend_wire(&self, on: &mut (dyn OnWire<<R::Parts as WireParts>::Wire> + Send)) -> Lend<()> {
+        let site = self.row().site();
+        let lent = site.try_lend(|held| {
+            let mark = site.facts().write_mark();
+            let lent = held.lend(|parts| {
+                let wire = parts.wire()?;
+                on.on(wire);
+                Some(())
+            });
+            site.tell_written(mark, held);
+            lent
+        });
+        match lent {
+            Lend::Lent(Some(())) => Lend::Lent(()),
+            Lend::Lent(None) | Lend::Empty => Lend::Empty,
+            Lend::Held => Lend::Held,
+        }
+    }
 }
 
 impl<R: SiteRow> LinkCounts for PlacedLink<R> {
@@ -1538,9 +1572,7 @@ impl<'a, R: SiteRow> SiteWire<'a, R> {
     /// The row the link was placed from.
     #[inline(always)]
     fn row(&self) -> &'a R {
-        // SAFETY: the row lives while the record's link is read (`PlacedLink::new`), and a view
-        // is made only by a read of it.
-        unsafe { self.placed.row.as_ref() }
+        self.placed.row()
     }
 
     /// The end the link's session is ended by: where each face's end lies in its face, what
@@ -1562,34 +1594,14 @@ impl<'a, R: SiteRow> SiteWire<'a, R> {
         let _ = self.lend_wire(&mut ActOn(f));
     }
 
-    /// `on` on the wire of the parts when the place lends them now, by a try of the place that
-    /// waits for nothing, telling the place's facts what the lend left owed on the link
-    /// ([`FaceSite::tell_written`]). What the lend came to; `on` ran only where it is
-    /// [`Lend::Lent`]. Out of line, and handed `on` by reference, so every act of a view and
-    /// every lend of the link's session it makes, whatever its answer, goes through one body of
-    /// the try and its pay.
-    #[inline(never)]
+    /// [`PlacedLink::lend_wire`], through the record the view reads.
+    #[inline(always)]
     fn lend_wire(&self, on: &mut (dyn OnWire<<R::Parts as WireParts>::Wire> + Send)) -> Lend<()> {
-        let site = self.row().site();
-        let lent = site.try_lend(|held| {
-            let mark = site.facts().write_mark();
-            let lent = held.lend(|parts| {
-                let wire = parts.wire()?;
-                on.on(wire);
-                Some(())
-            });
-            site.tell_written(mark, held);
-            lent
-        });
-        match lent {
-            Lend::Lent(Some(())) => Lend::Lent(()),
-            Lend::Lent(None) | Lend::Empty => Lend::Empty,
-            Lend::Held => Lend::Held,
-        }
+        self.placed.lend_wire(on)
     }
 }
 
-/// What a view runs on the wire of the parts as the place lends them (`SiteWire::lend_wire`).
+/// What a view runs on the wire of the parts as the place lends them (`PlacedLink::lend_wire`).
 /// A trait of one method, so the one body of the lend reaches it through a vtable that carries
 /// no `call_once` shim beside it, as a closure's would.
 trait OnWire<W> {
