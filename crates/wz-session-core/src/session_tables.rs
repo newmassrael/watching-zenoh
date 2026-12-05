@@ -5500,8 +5500,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     #[cfg(feature = "storage-profile")]
     /// Hand `reply`, an answer of the kind `answers` names (a Response a query's, an alive token a
-    /// snapshot's), to the get `handle` names, with the tables held: refused unless the get is of
-    /// that kind, stands and its gate admits the reply; then its mode's consolidation holds it back,
+    /// snapshot's) that came from the face at place `at`, to the get `handle` names, with the
+    /// tables held: refused unless the get is of that kind, stands, that face still owes it a Final
+    /// (a reply after its face's Final, or from a face it never asked, is no answer of it) and its
+    /// gate admits the reply; then its mode's consolidation holds it back,
     /// drops it as stale, or lets it through, with a call of the get's callback begun for the
     /// caller to make once the tables are let go, as a subscriber's call is begun. An Err and every
     /// reply of a get that does not consolidate are let through; one `Latest` has no room to hold
@@ -5518,8 +5520,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         &mut self,
         handle: PendingGetHandle,
         answers: GetKind,
+        at: usize,
         reply: &crate::reply_sink::ReplyRef<'_>,
     ) -> ReplyAdmitted<<F::Reply as RowCallback>::Call> {
+        use crate::get_legs::LegColumn;
         const {
             assert!(row_may_lie_in::<F::Reply, P>(), "a callback whose calls read its row in place, on another thread, needs its row out of every &mut of the tables: in the arena, on the lent policy");
         }
@@ -5529,7 +5533,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         else {
             return ReplyAdmitted::Dropped;
         };
-        if !row.is_of(answers) || row.end != GetEnd::Standing || !row.admits(reply) {
+        if !row.is_of(answers)
+            || row.end != GetEnd::Standing
+            || !row.owed.owes(at)
+            || !row.admits(reply)
+        {
             return ReplyAdmitted::Dropped;
         }
         let consolidated = crate::reply_hold::consolidate(
