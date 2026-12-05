@@ -1180,6 +1180,11 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # `unixpipe` joins: the locator of a link over a pair of named FIFOs (`Locator::Unixpipe`,
         # `UnixpipeLocator`, `UnixpipePath`, `UNIXPIPE_PATH_LEN` in `pub mod session_drive`), selected
         # by the pico ABI's `transport-link-unixpipe`; the shape `serial`'s have.
+        # `unixsock-stream` joins: the locator of a link over a Unix-domain stream socket
+        # (`Locator::UnixsockStream`, `UnixsockLocator`, `UnixsockPath`, `UNIXSOCK_PATH_LEN` in
+        # `pub mod session_drive`), selected by the C ABI's `transport_unixsock-stream` through
+        # `wz-runtime-posix`, and the link over a host's sockets (`pub mod unixsock_link`), the
+        # shape `quic`'s sites have.
         # `quic` joins the same way: the locator of a QUIC link (`Locator::Quic`, `QuicLocator`,
         # `Locator::quic`, `Locator::as_quic`, `quic_ends_fit` and the two lengths in
         # `pub mod session_drive`), selected by the pico ABI's `transport-link-quic`, and the link
@@ -1247,6 +1252,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "quic",
                 "udp-listen",
                 "unixpipe",
+                "unixsock-stream",
                 "ws",
             }
         ),
@@ -1542,7 +1548,9 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "`serial` gates the host's ttys as serial lines (`serial`), which the cooperative engine's "
         "serial links open and this crate's own tests run; `unixpipe` gates the host's named FIFOs "
         "(`unixpipe`), which the cooperative engine's unixpipe links open and this crate's own "
-        "tests run; `raweth` gates the host's raw packet sockets (`raweth`), which the "
+        "tests run; `unixsock-stream` gates the host's Unix-domain stream sockets (`unixsock`), "
+        "which the cooperative engine's unixsock-stream links open and this crate's own tests "
+        "run; `raweth` gates the host's raw packet sockets (`raweth`), which the "
         "cooperative engine's `reth/` groups open and this crate's own tests run; `ws` gates "
         "the opener of the cooperative engine's WebSocket links over the host's TCP (`ws`), "
         "which this crate's own tests run; `scout-group-socket` gates the socket a scouting "
@@ -1557,6 +1565,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "serial",
                 "session-slot",
                 "unixpipe",
+                "unixsock-stream",
                 "ws",
             }
         ),
@@ -1941,7 +1950,8 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
     # `PORT_PEER_BACKLOG`) sit inside `pub mod udp_link` behind `all(udp-listen,
     # not(session-slot))`, compound and nested, which the second clause reads off the sites.
     # `serial` joins with its OFF_AXIS row: its sites sit inside `pub mod session_drive`, nested,
-    # which the second clause reads off the sites. `ws`, `unixpipe` and `quic` join the same way;
+    # which the second clause reads off the sites. `ws`, `unixpipe`, `unixsock-stream` and `quic`
+    # join the same way;
     # `quic`'s `pub mod quic_link` sits at the crate root behind `all(quic, not(session-slot))`,
     # the compound `raweth`'s site has.
     # `raweth` joins with its OFF_AXIS row: its one site, `pub mod raweth_group`, is at the crate
@@ -1988,6 +1998,7 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
             "quic",
             "udp-listen",
             "unixpipe",
+            "unixsock-stream",
             "ws",
         }
     ),
@@ -2092,6 +2103,7 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
             "serial",
             "session-slot",
             "unixpipe",
+            "unixsock-stream",
             "ws",
         }
     ),

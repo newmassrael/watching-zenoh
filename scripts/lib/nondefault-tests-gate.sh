@@ -1638,6 +1638,10 @@ tests::arena::"
     # The host's named FIFOs (`unixpipe`): one listener holding a request FIFO and a dial finding
     # it, a dedicated read end reading its peer and the end of the stream, the suffix drawn.
     "wz-runtime-posix|hook|unixpipe|"
+    # The host's Unix-domain stream sockets (`unixsock-stream`): one listener holding a path by its
+    # lock file and a dial reaching it, a stale socket file replaced, a path no address holds
+    # refused, the name drawn.
+    "wz-runtime-posix|hook|unixsock-stream|unixsock::"
     # The host's raw packet sockets (`raweth`): a name no interface has refused before the socket,
     # and the open answering as the kernel answers a bare `socket(AF_PACKET)`.
     "wz-runtime-posix|hook|raweth|"
@@ -1787,6 +1791,7 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         transport-qos,\
         udp-listen,\
         unixpipe,\
+        unixsock-stream,\
         ws\
         |"
     # A dial made in the call that begins it (`dial-in-flight`, a default of the crate, left out,
