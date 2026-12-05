@@ -228,7 +228,7 @@ config WZ_CAP_PANIC_REPORT_FORMATTED
 	bool "panic-report-formatted"
 	default n
 	help
-	  A panic of the host's C library reports its message formatted with its arguments (core::fmt), for a debug build (wz-own). Off, the report is the place the panic was raised and its message where that is a literal, a marker where it is formatted, and no formatting is linked for it.
+	  A panic of the host's C library reports its message formatted with its arguments (core::fmt), for a debug build (wz-own). Off, the report is the place the panic was raised alone: the handler reads no message, so the arguments of no panic of the image are formatted and no formatting is linked for them.
 	  Exported by: pico.
 
 config WZ_CAP_DECLARATIONS_SYNCED_EVENT
