@@ -2180,16 +2180,6 @@ fn kept_wait_ms(until_us: u64, now_us: u64, most_ms: u32) -> Option<u32> {
     Some(u32::try_from(left_ms).unwrap_or(u32::MAX).min(most_ms))
 }
 
-/// What one walk of a face's pump left (`CoopEngine::walk_pump`).
-struct PumpStep {
-    /// Whether the pump ended.
-    ended: bool,
-    /// When the pump is next due, on the session's clock in microseconds, `u64::MAX` for never.
-    due_us: u64,
-    /// Whether the step took a unit of the link's input.
-    took: bool,
-}
-
 /// What a row's read column holds, in one place: a link's pump in a face's row, the group's handles
 /// in a group's (`group-face.md` 5.3), never both, so a face row is as large as the larger alone.
 #[repr(C)]
@@ -4100,7 +4090,7 @@ impl wz_session_core::runtime_cell::WordCell for ReadAtomic {
 /// every reader loads with no lock.
 ///
 /// - `due`: when the face is next due by its life or its pump, written by the holder of the
-///   face's read slot (`DirectFace::drop_pump`, `CoopEngine::pump_turn`). The one face's read holds its slot across its wait and
+///   face's read slot (`DirectFace::drop_pump`, `CoopEngine::walk`). The one face's read holds its slot across its wait and
 ///   reads it there; a read of several faces waits for the earliest of the rows' with none held.
 /// - `marks`, where the table holds rows past the dial role's: whether the row holds a face, so a
 ///   read turns it (set as the row is given a link taken off a port or a dial attached beside the
@@ -5551,7 +5541,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// The turns of the faces a read claimed in the pass it led (`Self::lead`), made once it stood
     /// up, at the pass's reading `pass`, with no other read stepping any of them: each claimed
     /// face's slot is held from the claim to the give-back. A pass the kept set served steps each
-    /// face's pump alone (`Self::pump_turn`), as [`Self::kept_turn`] does; any other turns each
+    /// face's pump alone (`Self::walk`), as [`Self::kept_turn`] does; any other turns each
     /// face (`Self::row_turn`). Each claim notes whether its turn left the kept set naming it as
     /// it did. Then the timers the turns moved settled, the session's own entry served where the
     /// turns brought its due (`Self::serve_stepped`), and what the faces read handed out. `Err`
@@ -5570,9 +5560,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             #[cfg(test)]
             let _stepping = RowStepping::enter(&self.takes, face.at());
             if pass.kept {
-                self.pump_turn(face, &mut claim.held.0, pass.now_us, pass.now_ms);
+                self.walk(face, &mut claim.held.0, pass.now_us, pass.now_ms);
                 // A step that ended the pump or moved the link's session made the life due at
-                // once (`Self::pump_turn`), which a pass gathered whole looks at.
+                // once (`Self::walk`), which a pass gathered whole looks at.
                 claim.quiet = pass.now_us < face.read.due.life_us();
                 read_us = Some(pass.now_us);
                 continue;
@@ -6290,9 +6280,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 continue;
             }
             let mut held = self.seat_slot(face);
-            self.pump_turn(face, &mut held.0, pass.now_us, pass.now_ms);
+            self.walk(face, &mut held.0, pass.now_us, pass.now_ms);
             // A step that ended the pump or moved the link's session made the life due at once
-            // (`Self::pump_turn`).
+            // (`Self::walk`).
             if pass.now_us >= face.read.due.life_us() {
                 kept.turned_whole = true;
             }
@@ -7607,7 +7597,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// not find ready, that holds no input and whose dues did not come is served by nothing.
     /// Otherwise it is turned whole: a look at the link's life where it is due, then a step of the
     /// pump unless the look ended the session. Either way a step that told the life an event (the
-    /// pump ended, the link's session established: `Self::pump_turn` arms the life's entry at
+    /// pump ended, the link's session established: `Self::walk` arms the life's entry at
     /// once) or the life's time coming is looked at in this turn and not left to the next read.
     /// What the turn came to is written in `turn`. `None` once the session closed.
     ///
@@ -7654,7 +7644,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 self.takes.quiet_steps.fetch_add(1, Ordering::Relaxed);
             }
             if self.step_owed(face, slot, pass) {
-                self.pump_turn(face, slot, pass.now_us, pass.now_ms);
+                self.walk(face, slot, pass.now_us, pass.now_ms);
             }
             if pass.now_us >= face.read.due.life_us() {
                 #[cfg(test)]
@@ -7741,7 +7731,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         )
     }
 
-    /// The step of a face's turn (`Self::row_turn`), its pump's (`Self::pump_turn`) unless its
+    /// The step of a face's turn (`Self::row_turn`), its pump's (`Self::walk`) unless its
     /// look ended the session: whether the step made the face's life due, its pump ended or its
     /// link's session moved, which the turn's second look reads.
     #[inline(always)]
@@ -7749,9 +7739,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         if turn.end.is_some() {
             return false;
         }
-        self.pump_turn(face, slot, turn.now_us, turn.now_ms);
+        self.walk(face, slot, turn.now_us, turn.now_ms);
         // A step that ended the pump or moved the link's session made the life due at once
-        // (`Self::pump_turn`).
+        // (`Self::walk`).
         turn.now_us >= face.read.due.life_us()
     }
 
@@ -7779,7 +7769,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// ready; the face gives no entry of its own a wait could find (a link that waits in its own
     /// loop, or none); its facts say its link holds input already taken from its stack, waits for a
     /// buffer or owes its stack a write; or its pump's due or its link's due word came. A chain
-    /// staged in its Router is the pump's due (`Self::walk_pump`). A due word that came (re-armed
+    /// staged in its Router is the pump's due (`Self::walk`). A due word that came (re-armed
     /// from elsewhere, or a deadline to judge) is read by the step, which reads the link's
     /// deadlines and holds the word again.
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
@@ -8364,27 +8354,72 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// last. A step that took nothing serves the pump, which tells its session of a link that is
     /// gone. A pump that ended has its life looked at by the next look, at once. The link's send
     /// part is not held for the step: a send a callback of a record makes inside it, or another
-    /// thread makes meanwhile, holds that part itself.
-    fn pump_turn(
-        &self,
-        face: &DirectFace<L, C>,
-        slot: &mut RowRead<L, C>,
-        now_us: u64,
-        now_ms: u64,
-    ) {
+    /// thread makes meanwhile, holds that part itself. Nothing is stepped while no pump is written.
+    ///
+    /// The Router's chains are the pump's own timer: their earliest deadline is part of the due
+    /// the walk answers, and a walk at or past it ends the chains past theirs first, as a step of
+    /// the transport sweeps its chains before it reads (`UnicastTransport::begin_input`). A pass
+    /// between two fragments of one message then reads the face as it reads any other batch, with
+    /// no look at the face's life for the chain the first fragment staged. The walk is `Due` where
+    /// the pump's due came or something was asked of its session from outside, `Resume`
+    /// otherwise, the row's Router lent to the receive for each unit it takes (`LinkRx`).
+    fn walk(&self, face: &DirectFace<L, C>, slot: &mut RowRead<L, C>, now_us: u64, now_ms: u64) {
         // Read before the step, which writes what the link owes its stack beside the sends.
         let mark = face.site.facts().write_mark();
-        let Some(PumpStep {
-            ended,
-            due_us,
-            took,
-        }) = self.walk_pump(slot, face.read.due.pump_us(), now_us, now_ms)
-        else {
+        let Some(pump) = pump_of(slot) else {
             return;
+        };
+        let input = if now_us >= face.read.due.pump_us() || pump.owes_out_of_band() {
+            ReadInput::Due
+        } else {
+            ReadInput::Resume
+        };
+        let read = slot;
+        read.rx_mut().sweep_chains(now_ms);
+        let before = read.taken();
+        // In the form whose values are all kept by the session's lock the step is made under it,
+        // taken before the link's input is read and let go of only while a record is handed out
+        // (`DirectSink`), as zenoh-pico's read task reads under its executor's lock; elsewhere the
+        // read slot and the faces' own locks keep what the step reaches, and nothing of the
+        // session is held.
+        #[cfg(wz_one_lock)]
+        let mut held = Some(self.core.lock());
+        #[cfg(all(feature = "threads", not(wz_one_lock)))]
+        let mut held = None;
+        let walked = read.walk_beside(input, now_ms, |records| {
+            records.as_mut().map(|records| {
+                DirectSink::link(
+                    self,
+                    records,
+                    #[cfg(feature = "threads")]
+                    held.take(),
+                )
+            })
+        });
+        #[cfg(feature = "threads")]
+        drop(held);
+        let Some(walked) = walked else {
+            return;
+        };
+        let taken = read.taken().wrapping_sub(before);
+        #[cfg(test)]
+        self.takes.pump_reads.fetch_add(taken, Ordering::Relaxed);
+        let chains_ms = read.rx().chains_due_ms();
+        // SAFETY: the records are held exactly while the pump is written in its place, and the
+        // walk, which they were handed to, leaves them held.
+        let pump = unsafe { read.rx_mut().column.link_mut() };
+        let due_ms = pump
+            .due_ms(now_ms)
+            .map_or(chains_ms, |due_ms| due_ms.min(chains_ms));
+        let due_us = if due_ms == u64::MAX {
+            u64::MAX
+        } else {
+            now_us.saturating_add(due_ms.saturating_sub(now_ms).saturating_mul(1000))
         };
         // A step that ended the pump or moved the link's session tells the life an event: its
         // entry armed at once, so the turn looks at it.
-        let moved = face.tell_facts(slot, mark, took);
+        let moved = face.tell_facts(read, mark, taken != 0);
+        let ended = walked == Walked::Ended;
         if ended {
             face.end.ended.store(true, Ordering::Release);
         }
@@ -8477,77 +8512,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             unsent.rid(),
             unsent.qos(),
         ))
-    }
-
-    /// The walk of the pump `slot` holds at `now_us` (`now_ms` on its session's epoch), due at
-    /// `due_us` by its face's row (`FaceRead::walk_beside`): `Due` where that time came or
-    /// something was asked of its session from outside, `Resume` otherwise, the row's Router lent
-    /// to the receive for each unit it takes (`LinkRx`). Whether the pump ended, when it is due next and
-    /// whether the walk took a unit of the link's input (`PumpStep`); `None` while no pump is
-    /// written.
-    ///
-    /// The Router's chains are the pump's own timer: their earliest deadline is part of the due
-    /// the walk answers, and a walk at or past it ends the chains past theirs first, as a step of
-    /// the transport sweeps its chains before it reads (`UnicastTransport::begin_input`). A pass
-    /// between two fragments of one message then reads the face as it reads any other batch, with
-    /// no look at the face's life for the chain the first fragment staged.
-    fn walk_pump(
-        &self,
-        slot: &mut RowRead<L, C>,
-        due_us: u64,
-        now_us: u64,
-        now_ms: u64,
-    ) -> Option<PumpStep> {
-        let input = if now_us >= due_us || pump_of(slot)?.owes_out_of_band() {
-            ReadInput::Due
-        } else {
-            ReadInput::Resume
-        };
-        let read = slot;
-        read.rx_mut().sweep_chains(now_ms);
-        let before = read.taken();
-        // In the form whose values are all kept by the session's lock the step is made under it,
-        // taken before the link's input is read and let go of only while a record is handed out
-        // (`DirectSink`), as zenoh-pico's read task reads under its executor's lock; elsewhere the
-        // read slot and the faces' own locks keep what the step reaches, and nothing of the
-        // session is held.
-        #[cfg(wz_one_lock)]
-        let mut held = Some(self.core.lock());
-        #[cfg(all(feature = "threads", not(wz_one_lock)))]
-        let mut held = None;
-        let walked = read.walk_beside(input, now_ms, |records| {
-            records.as_mut().map(|records| {
-                DirectSink::link(
-                    self,
-                    records,
-                    #[cfg(feature = "threads")]
-                    held.take(),
-                )
-            })
-        });
-        #[cfg(feature = "threads")]
-        drop(held);
-        let walked = walked?;
-        let taken = read.taken().wrapping_sub(before);
-        #[cfg(test)]
-        self.takes.pump_reads.fetch_add(taken, Ordering::Relaxed);
-        let chains_ms = read.rx().chains_due_ms();
-        // SAFETY: the records are held exactly while the pump is written in its place, and the
-        // walk, which they were handed to, leaves them held.
-        let pump = unsafe { read.rx_mut().column.link_mut() };
-        let due_ms = pump
-            .due_ms(now_ms)
-            .map_or(chains_ms, |due_ms| due_ms.min(chains_ms));
-        let due_us = if due_ms == u64::MAX {
-            u64::MAX
-        } else {
-            now_us.saturating_add(due_ms.saturating_sub(now_ms).saturating_mul(1000))
-        };
-        Some(PumpStep {
-            ended: walked == Walked::Ended,
-            due_us,
-            took: taken != 0,
-        })
     }
 
     /// The look at the face's life (`link_life::look`): `input` told at `now_us`, its effects
