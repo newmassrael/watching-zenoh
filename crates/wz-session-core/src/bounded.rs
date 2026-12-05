@@ -996,7 +996,7 @@ impl Storage for Lent {
 /// struct of its layers' tables and their rows, zeroed by the allocator in one block
 /// ([`ZeroEmpty`]); each table set lends its tables the rows beside them for each operation
 /// ([`SetHandle`]), written with each column's span by one walk of the session's description
-/// ([`lend_laid_out`]), at each table's bound. A [`BoundedVec`] of the policy holds no row
+/// ([`write_laid_out`]), at each table's bound. A [`BoundedVec`] of the policy holds no row
 /// ([`NoRows`]).
 ///
 /// The rows of a table lie outside the table, as [`Lent`]'s do, so a call that reads its row where
@@ -2674,8 +2674,8 @@ pub const fn set_column<P: Described, T>(at: usize, room: usize) -> SeqPlace {
     }
 }
 
-/// The bytes the walk of `lines` at each line's bound takes ([`lend_laid_out`]): what a build lays
-/// out for the rows of the sets `lines` describes. Past the address space it stops the build.
+/// The bytes the walk of `lines` at each line's bound takes ([`write_laid_out`]): what a build
+/// lays out for the rows of the sets `lines` describes. Past the address space it stops the build.
 pub const fn laid_out_bytes(lines: &[SeqPlace]) -> usize {
     match seq_bytes(lines, &RowCounts::BOUND) {
         Some(bytes) => bytes,
@@ -2683,27 +2683,110 @@ pub const fn laid_out_bytes(lines: &[SeqPlace]) -> usize {
     }
 }
 
-/// Lend each set `lines` describes at `base` its rows at each line's bound from the `bytes` at
-/// `rows`, in the lines' order, and its handle there: the walk a region's open makes over the
-/// rows its build laid out ([`laid_out_bytes`]). Refused where `bytes` are fewer than the lines
-/// take, the sets lent what fits before.
+/// One write a region's open makes over its sets: a line of their description folded by the
+/// compiler at the build's bound ([`laid_out`]), a column's span, or its set's handle where its
+/// room is [`LaidLine::HANDLE`]. A region's layout is the build's, so every span is a constant and
+/// the open computes none ([`write_laid_out`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LaidLine {
+    seq: u32,
+    at: u32,
+    room: u32,
+}
+
+impl LaidLine {
+    /// The room of a handle's line: no column's, as a span of that many rows of a byte or more
+    /// would pass what a span's 32 bits address, which the fold refuses.
+    pub const HANDLE: u32 = u32::MAX;
+
+    /// A line that writes a span of no rows at the description's start: what a table of lines is
+    /// filled with before it is folded.
+    pub const EMPTY: Self = Self {
+        seq: 0,
+        at: 0,
+        room: 0,
+    };
+}
+
+/// Fold `lines` into the writes `out` holds, one for each, each column lent its room at the build's
+/// bound from the rows' first byte in the lines' order, as the walk of a plan lends them
+/// ([`lend_seqs`] at [`RowCounts::BOUND`]), and answer the bytes they take
+/// ([`laid_out_bytes`]). Stops at a line of a table's own sequence ([`Shape::Seq`]), which a
+/// region's set holds none of, at a column past what a span addresses, and at `out` not of the
+/// lines' length: in a `const`, the build.
+pub const fn fold_laid_out(lines: &[SeqPlace], out: &mut [LaidLine]) -> usize {
+    assert!(lines.len() == out.len(), "one write for each line");
+    let mut bytes = 0usize;
+    let mut at = 0;
+    while at < lines.len() {
+        let line = lines[at];
+        out[at] = match line.shape {
+            Shape::Handle => LaidLine {
+                seq: line.seq,
+                at: 0,
+                room: LaidLine::HANDLE,
+            },
+            Shape::Column => {
+                assert!(
+                    bytes <= u32::MAX as usize && line.room != LaidLine::HANDLE,
+                    "a span addresses its rows in 32 bits"
+                );
+                let start = bytes as u32;
+                bytes = match Arena::stride_bytes(line.room as usize, line.stride as usize) {
+                    Some(span) => match bytes.checked_add(span) {
+                        Some(end) => end,
+                        None => panic!("a layout's rows lie within the address space"),
+                    },
+                    None => panic!("a layout's rows lie within the address space"),
+                };
+                LaidLine {
+                    seq: line.seq,
+                    at: start,
+                    room: line.room,
+                }
+            }
+            Shape::Seq => panic!("a region's set holds no table's own sequence"),
+        };
+        at += 1;
+    }
+    bytes
+}
+
+/// The writes of a region's open for the sets `lines` describes ([`fold_laid_out`]): a
+/// constant of the build, `L` the lines' count.
+pub const fn laid_out<const L: usize>(lines: &[SeqPlace]) -> [LaidLine; L] {
+    let mut out = [LaidLine::EMPTY; L];
+    fold_laid_out(lines, &mut out);
+    out
+}
+
+/// Write `laid` over the sets at `base`: each column's span and each set's handle, `rows`, the
+/// first byte of the rows the build laid out for them. The one body every region's open runs,
+/// whatever its sets: a span is written as the line states it, never computed.
 ///
 /// # Safety
-/// As [`lend_seqs`]'s for `lines` at `base`; the `bytes` at `rows` are zero, aligned to
-/// [`ARENA_ALIGN`], of the provenance of the memory they lie in, made of no reference to a set, and
-/// reached by nothing but the tables lent them, unmoved, while those stand.
-pub unsafe fn lend_laid_out(
-    base: NonNull<u8>,
-    lines: &[SeqPlace],
-    rows: NonNull<u8>,
-    bytes: usize,
-) -> Result<(), LendRefused> {
-    // SAFETY: the caller's contract: the bytes are zero, aligned and the tables' alone.
-    let mut arena = unsafe { Arena::over_zeroed(rows, bytes) };
-    let mut lend = TableLender::new(&mut arena);
-    // SAFETY: the caller's contract for the lines; the arena's spans are the caller's rows.
-    unsafe { lend_seqs(base, lines, &RowCounts::BOUND, &mut lend) };
-    lend.finish()
+/// `laid` is folded from the description of the sets at `base`: each line's `seq` from `base`
+/// is, aligned, the span of a column that holds no value or the handle of a set, reached by
+/// nothing else during the call. The `rows` are at least the bytes the fold answered, zero,
+/// aligned to [`ARENA_ALIGN`], of the provenance of the memory they lie in, made of no reference
+/// to a set, and reached by nothing but the sets, unmoved, while those stand.
+#[inline(never)]
+pub unsafe fn write_laid_out(base: NonNull<u8>, laid: &[LaidLine], rows: NonNull<u8>) {
+    for line in laid {
+        let at = base.as_ptr().wrapping_add(line.seq as usize);
+        if line.room == LaidLine::HANDLE {
+            // SAFETY: the caller's contract: a set's handle, written through the raw pointer, so
+            // no reference to the set is made.
+            unsafe { at.cast::<Option<NonNull<u8>>>().write(Some(rows)) };
+        } else {
+            let span = Span {
+                at: line.at,
+                room: line.room,
+            };
+            // SAFETY: the caller's contract: a column's span, written as the handle is.
+            unsafe { at.cast::<Span>().write(span) };
+        }
+    }
 }
 
 /// `BYTES` bytes a build lays out for the rows of its sets ([`laid_out_bytes`]), aligned as an
@@ -2733,19 +2816,29 @@ pub(crate) struct TestRows {
 
 #[cfg(test)]
 impl TestRows {
-    /// Lend the sets `lines` describes at `base` their rows ([`lend_laid_out`]).
+    /// Lend the sets `lines` describes at `base` their rows, as a region's open does
+    /// ([`write_laid_out`]).
     ///
     /// # Safety
-    /// As [`lend_laid_out`]'s for `lines` at `base`; the sets are dropped before the rows.
+    /// As [`write_laid_out`]'s for `lines` folded, at `base`; the sets are dropped before the
+    /// rows.
     pub(crate) unsafe fn lend(base: NonNull<u8>, lines: &[SeqPlace]) -> Self {
-        let bytes = laid_out_bytes(lines).max(1);
-        let layout = std::alloc::Layout::from_size_align(bytes, ARENA_ALIGN).expect("a layout");
+        let mut laid = std::vec![LaidLine::EMPTY; lines.len()];
+        let bytes = fold_laid_out(lines, &mut laid);
+        assert_eq!(
+            bytes,
+            laid_out_bytes(lines),
+            "the fold takes the walk's bytes"
+        );
+        let layout =
+            std::alloc::Layout::from_size_align(bytes.max(1), ARENA_ALIGN).expect("a layout");
         // SAFETY: the layout is of some bytes.
         let block = unsafe { std::alloc::alloc_zeroed(layout) };
         let block = NonNull::new(block).expect("the test allocator answers");
-        // SAFETY: the caller's contract for the lines; the block is zeroed, aligned to
-        // `ARENA_ALIGN`, the allocator's, and reached by nothing but the sets until it goes back.
-        unsafe { lend_laid_out(base, lines, block, bytes) }.expect("the rows hold every line");
+        // SAFETY: the caller's contract for the lines; the block is zeroed, of the fold's bytes,
+        // aligned to `ARENA_ALIGN`, the allocator's, and reached by nothing but the sets until it
+        // goes back.
+        unsafe { write_laid_out(base, &laid, block) };
         Self { block, layout }
     }
 
@@ -6426,6 +6519,67 @@ mod tests {
         assert_eq!((refused.names.room(), refused.words.room()), (0, 0));
         // SAFETY: nothing lent from the block is used after; it goes back with its layout.
         unsafe { std::alloc::dealloc(block, layout) };
+    }
+
+    /// The writes a build folds a description to are what the walk of it at the build's bound
+    /// writes: each set's handle the rows' first byte and each column's span at the same offset
+    /// and room, and the bytes taken the walk's, a counted line lent its room too. Turned red by a
+    /// fold that rounds a span other than the arena does, or skips a counted line.
+    #[test]
+    fn the_folded_writes_are_what_the_walk_at_the_bound_writes() {
+        let bytes = laid_out_bytes(&SPANNED_SET);
+        let laid = laid_out::<3>(&SPANNED_SET);
+        let mut folded = [LaidLine::EMPTY; 3];
+        assert_eq!(fold_laid_out(&SPANNED_SET, &mut folded), bytes);
+        assert_eq!(folded, laid);
+        let layout = std::alloc::Layout::from_size_align(bytes, ARENA_ALIGN).expect("a layout");
+        // SAFETY: the layout is of some bytes.
+        let (one, two) = unsafe {
+            (
+                std::alloc::alloc_zeroed(layout),
+                std::alloc::alloc_zeroed(layout),
+            )
+        };
+        let (one, two) = (
+            NonNull::new(one).expect("the test allocator answers"),
+            NonNull::new(two).expect("the test allocator answers"),
+        );
+        let mut walked = zeroed::<SpannedSet>();
+        // SAFETY: the blocks are aligned to `ARENA_ALIGN`, zero, and this test's alone.
+        let mut arena = unsafe { Arena::over_zeroed(one, bytes) };
+        let mut lend = TableLender::new(&mut arena);
+        // SAFETY: the lines name the handle and the two spans of `walked`, which hold no value.
+        unsafe {
+            lend_seqs(
+                NonNull::from(&mut walked).cast::<u8>(),
+                &SPANNED_SET,
+                &RowCounts::BOUND,
+                &mut lend,
+            );
+        }
+        assert_eq!(lend.finish(), Ok(()));
+        assert_eq!(arena.high_water(), bytes);
+        let mut written = zeroed::<SpannedSet>();
+        // SAFETY: as above, the writes folded from the set's own lines.
+        unsafe { write_laid_out(NonNull::from(&mut written).cast::<u8>(), &laid, two) };
+        assert_eq!((walked.rows, written.rows), (Some(one), Some(two)));
+        assert_eq!((walked.names, walked.words), (written.names, written.words));
+        assert_eq!(written.names.room(), 4, "a counted line is lent its room");
+        // SAFETY: nothing lent from the blocks is used after; they go back with their layout.
+        unsafe {
+            std::alloc::dealloc(one.as_ptr(), layout);
+            std::alloc::dealloc(two.as_ptr(), layout);
+        }
+    }
+
+    /// A region's set holds no table's own sequence, so a description with one is no region's:
+    /// its fold stops (in a `const`, the build). Turned red by a fold that writes a span over a
+    /// sequence.
+    #[test]
+    #[should_panic(expected = "a region's set holds no table's own sequence")]
+    fn a_fold_stops_at_a_tables_own_sequence() {
+        let mut out = [LaidLine::EMPTY; 1];
+        fold_laid_out(&[SeqPlace::of_room::<u32, 2>(0)], &mut out);
     }
 
     /// A span addresses its rows in 32 bits from its handle: an offset past them is no span, and

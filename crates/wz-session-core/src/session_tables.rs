@@ -6770,7 +6770,7 @@ impl<F: RowCallbacks, P: Described> SessionTables<F, P> {
     /// the count of [`TableRows`] that holds it, and the tables' handle to the key arena: what a
     /// plan walks to lend a session its tables ([`lend_region`](crate::key_arena::lend_region)),
     /// and a region's open at the build's bounds
-    /// ([`lend_laid_out`](crate::bounded::lend_laid_out)).
+    /// ([`write_laid_out`](crate::bounded::write_laid_out)).
     pub const fn places(at: usize) -> RegionLines<SESSION_TABLE_LINES> {
         // The one table of entities is lent the rows of every kind the tables keep, and a
         // subscriber's alone where they keep no other kind.
