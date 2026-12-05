@@ -27,7 +27,6 @@
 //!
 //! `routing-router-hat`-gated: the cores have no caller without the forwarder.
 
-use std::collections::HashMap;
 // The graph handles' (`NetHandle`), gated as they are.
 #[cfg(any(
     feature = "adminspace-router-linkstate",
@@ -42,9 +41,7 @@ use std::collections::HashMap;
 ))]
 use std::sync::Arc;
 
-use sce_forge_runtime::codec::CodecError;
 use wz_session_core::network_message::NetworkMessage;
-use wz_session_core::transport_profile::owned::DeclareOwned;
 
 // The graph handles' (`NetHandle`), gated as they are.
 #[cfg(any(
@@ -59,12 +56,19 @@ use wz_session_core::transport_profile::owned::DeclareOwned;
     )
 ))]
 use wz_routing_graph::LinkstateNetwork;
-use wz_routing_graph::{WhatAmI, Zid};
+use wz_routing_graph::Zid;
 
 use crate::interceptor::{InterceptorFlow, InterceptorKind};
 use wz_router_core::face_io::FaceIo;
 
 pub(crate) use wz_router_core::linkstate_routes::*;
+
+/// The routing identity of the peer of `face`: the zid its handshake named, through the one
+/// session-to-routing conversion every reader of it goes through
+/// ([`crate::peer_identity::zid_of_wire`]).
+pub(crate) fn peer_zid_routing<F: FaceIo>(face: &F) -> Option<Zid> {
+    crate::peer_identity::zid_of_wire(face.peer_zid())
+}
 
 /// A read-only, `Rc`-backed handle to a link-state graph, exposing ONLY the
 /// adminspace render seam (§5.23 `adminspace-router-linkstate`): the GraphViz
@@ -326,92 +330,3 @@ pub(crate) fn charge_interceptor_drop<F: FaceIo>(
 pub(crate) use crate::interceptor::keyexpr::{
     declare_queryable_wireexpr, declare_subscriber_wireexpr, resolve_governed_keyexpr,
 };
-
-/// Emit the CURRENT-mode interest reply set from a per-keyexpr candidate map —
-/// the shared SSOT of the `dump_interest_{subs,qabls}` legs of every hat. The
-/// caller GATHERS its plane-specific `per_ke` (each keyexpr already folded to ONE
-/// value `V` — `()` for subs, a merged
-/// [`QueryableInfo`](wz_session_core::queryable_info::QueryableInfo) for qabls);
-/// this fn owns only the aggregate-vs-explicit reply shape, identical for every
-/// plane:
-/// - AGGREGATE => ONE `Declare` keyed on the INTEREST keyexpr `target`, carrying
-///   the `merge`-fold of every candidate value. pico matches an aggregate
-///   interest's replies by keyexpr EQUALITY, so a concrete sub keyexpr would
-///   silently fail to match — the reply MUST carry the interest keyexpr.
-/// - explicit => one `Declare` per distinct candidate keyexpr, sorted for a
-///   deterministic wire order, each carrying its own pre-folded value.
-///
-/// Empty `per_ke` => nothing sent (the caller's terminating `DeclareFinal` still
-/// closes the interest; 0 matches keeps the soliciting peer's write-filter active
-/// = "no subscriber yet", correct). `send` is the caller's single-message egress
-/// (`send_one_to_face(inbound, _)`); a `build` error drops that ONE reply and
-/// never panics. `V` is `Copy`-free — values move through `into_values` /
-/// `into_iter`.
-pub(crate) fn emit_current_interest_replies<V>(
-    interest_id: u64,
-    target: &str,
-    aggregate: bool,
-    per_ke: HashMap<String, V>,
-    merge: impl Fn(V, V) -> V,
-    mut build: impl FnMut(u64, &str, V) -> Result<DeclareOwned, CodecError>,
-    mut send: impl FnMut(NetworkMessage),
-) {
-    if per_ke.is_empty() {
-        return;
-    }
-    if aggregate {
-        let merged = per_ke
-            .into_values()
-            .reduce(merge)
-            .expect("per_ke checked non-empty above");
-        if let Ok(decl) = build(interest_id, target, merged) {
-            send(NetworkMessage::Declare(Box::new(decl)));
-        }
-    } else {
-        let mut entries: Vec<(String, V)> = per_ke.into_iter().collect();
-        entries.sort_by(|a, b| a.0.cmp(&b.0));
-        for (ke, value) in entries {
-            if let Ok(decl) = build(interest_id, &ke, value) {
-                send(NetworkMessage::Declare(Box::new(decl)));
-            }
-        }
-    }
-}
-
-/// The routing identity of the peer of `face`: the zid its handshake named, through the one
-/// session-to-routing conversion every reader of it goes through
-/// ([`crate::peer_identity::zid_of_wire`]).
-pub(crate) fn peer_zid_routing<F: FaceIo>(face: &F) -> Option<Zid> {
-    crate::peer_identity::zid_of_wire(face.peer_zid())
-}
-
-/// The name the peer of `face` authenticated as ([`FaceIo::acl_username`]).
-pub(crate) fn peer_acl_username<F: FaceIo>(face: &F) -> Option<String> {
-    face.acl_username()
-}
-
-/// The neighbour's [`WhatAmI`] role for [`add_link`](LinkstateNetwork::add_link),
-/// derived from the handshake (R311td "F1"). Mirrors [`peer_zid_routing`]: the
-/// raw wire datum lives in routing-agnostic session-core, and the routing
-/// interpretation (the 2-bit wire role -> the typed role via
-/// [`WhatAmI::from_wire`], the SSOT decode in `wz-codecs`) lives here at the
-/// driver boundary. The two fall-back cases are kept DISTINCT (not collapsed
-/// into one silent default):
-/// - role ABSENT (`None`): a face registered before the INIT exchange populated
-///   the slot — silently the peer-mesh default [`WhatAmI::Peer`] (legitimate).
-/// - role NON-CONFORMING (the reserved wire pattern): `log::warn!` then default
-///   to [`WhatAmI::Peer`], matching the ingest path's warn-on-invalid-whatami
-///   (`wz-routing-graph` `process_linkstates`) so a protocol violation is logged
-///   on both paths, not swallowed silently here.
-///
-/// An all-peer deployment hits neither branch (wire Peer -> Peer), so it is
-/// behaviour-unchanged.
-pub(crate) fn peer_whatami_routing<F: FaceIo>(face: &F) -> WhatAmI {
-    match face.peer_whatami_wire() {
-        None => WhatAmI::Peer,
-        Some(wire) => WhatAmI::from_wire(wire).unwrap_or_else(|| {
-            log::warn!("face handshake whatami wire={wire} non-conforming; recording as peer");
-            WhatAmI::Peer
-        }),
-    }
-}
