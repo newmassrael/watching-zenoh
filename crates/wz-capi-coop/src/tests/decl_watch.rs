@@ -15,7 +15,8 @@ use std::sync::Arc;
 ))]
 use wz_capi_port::DeclPhase;
 use wz_capi_port::{
-    DeclPlane, DeclWatchEvent, DeclWatchKey, DeclWatchSink, Refusal, SessionEngine,
+    DeclPlane, DeclWatchEvent, DeclWatchKey, DeclWatchSink, EntityRow, Refusal, Retraction,
+    SessionEngine,
 };
 
 use super::{open, CatchAll, Router};
@@ -54,8 +55,9 @@ fn a_declaration_watch_is_refused_by_name_and_holds_nothing() {
         1,
         "the engine kept no sink of a watch it refused"
     );
-    assert!(
-        !engine.undeclare_decl_watch(1),
+    assert_eq!(
+        engine.undeclare_entity(EntityRow::of_decl_watch(1)),
+        Retraction::Unknown,
         "no watch is held to undeclare"
     );
 }
@@ -175,12 +177,12 @@ mod watched {
         cfg!(feature = "remote-declaration-watch").then(|| vec![ROUTER_ZID; 4])
     }
 
-    fn watch(engine: &Engine, plane: DeclPlane, log: &Log) -> u64 {
+    fn watch(engine: &Engine, plane: DeclPlane, log: &Log) -> EntityRow {
         watch_on(engine, plane, None, log)
     }
 
     /// A watch of `plane` narrowed to `key`, every key with none.
-    fn watch_on(engine: &Engine, plane: DeclPlane, key: Option<&str>, log: &Log) -> u64 {
+    fn watch_on(engine: &Engine, plane: DeclPlane, key: Option<&str>, log: &Log) -> EntityRow {
         engine
             .declare_decl_watch(
                 plane,
@@ -492,9 +494,13 @@ mod watched {
             2,
             "CONTROL: the ended session still holds the sink"
         );
-        assert!(engine.undeclare_decl_watch(id));
+        assert_eq!(engine.undeclare_entity(id), Retraction::Retracted);
         assert_eq!(Arc::strong_count(&log.sink), 1, "the engine let go of it");
-        assert!(!engine.undeclare_decl_watch(id), "undeclared once only");
+        assert_ne!(
+            engine.undeclare_entity(id),
+            Retraction::Retracted,
+            "undeclared once only"
+        );
         SessionDrive::close(&*engine);
     }
 
@@ -509,9 +515,13 @@ mod watched {
         let kept = Log::new();
         let id = watch(&engine, DeclPlane::Subscribers, &gone);
         watch(&engine, DeclPlane::Subscribers, &kept);
-        assert!(engine.undeclare_decl_watch(id));
+        assert_eq!(engine.undeclare_entity(id), Retraction::Retracted);
         assert_eq!(Arc::strong_count(&gone.sink), 1, "the engine let go of it");
-        assert!(!engine.undeclare_decl_watch(id), "undeclared once only");
+        assert_eq!(
+            engine.undeclare_entity(id),
+            Retraction::Unknown,
+            "undeclared once only"
+        );
 
         router.send(Command::DeclareSubscriber(3, "demo/w/sub"));
         let declared = Seen::Declared(3, "demo/w/sub".to_owned());
@@ -666,7 +676,7 @@ mod watched {
         });
 
         let late = Arc::new(Log::new());
-        let declared_inside: Arc<Mutex<Option<Result<u64, Refusal>>>> = Arc::default();
+        let declared_inside: Arc<Mutex<Option<Result<EntityRow, Refusal>>>> = Arc::default();
         let trigger: SharedCall = {
             let session = EngineHold::downgrade(&engine);
             let late = Arc::clone(&late);
@@ -770,7 +780,7 @@ mod watched {
         let engine = open(&router);
         let kept = Log::new();
         watch(&engine, DeclPlane::Subscribers, &kept);
-        let own: Arc<Mutex<Option<u64>>> = Arc::default();
+        let own: Arc<Mutex<Option<EntityRow>>> = Arc::default();
         let undeclared: Arc<Mutex<Vec<bool>>> = Arc::default();
         let told: Arc<Mutex<Vec<Seen>>> = Arc::default();
         let sink: SharedCall = {
@@ -792,7 +802,7 @@ mod watched {
                     undeclared
                         .lock()
                         .unwrap()
-                        .push(engine.undeclare_decl_watch(own));
+                        .push(engine.undeclare_entity(own) == Retraction::Retracted);
                 }
             })
         };

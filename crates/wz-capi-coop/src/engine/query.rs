@@ -29,7 +29,7 @@
 //! session let go of, before the next record (`queries`).
 //!
 //! The session's own get is the exception to the round (`local-queryable`): the queryables it
-//! matched are noted by the plane and the get hands each of them its own view ([`OwnGet`]) once
+//! matched are noted by the plane and the get hands each of them its own view (`OwnQuery`) once
 //! the session's lock is let go, inside the call. Nothing of the query is copied: a queryable
 //! whose callback the asking thread is inside of is called there too, as zenoh-pico calls it.
 //!
@@ -56,16 +56,10 @@ use super::CoopLinks;
 use wz_runtime_coop::ClockSource;
 use wz_session_core::keyexpr_match::KeyFacts;
 use wz_session_core::query::QueryResponder;
-#[cfg(feature = "local-queryable")]
-use wz_session_core::query_options::QueryOptionsOf;
 use wz_session_core::query_sink::{QueryRef, ReplyError, ReplyOut};
 use wz_session_core::reply_acceptance::ReplyKeyExpr;
 use wz_session_core::reply_stage::{ReplyParts, StagesReplies};
 use wz_session_core::row_callback::RowCallback;
-#[cfg(feature = "local-queryable")]
-use wz_session_core::sample::EncodingHint;
-#[cfg(feature = "local-queryable")]
-use wz_session_core::sample::QosLevel;
 
 use crate::calls::CoopCalls;
 
@@ -243,83 +237,6 @@ pub(super) type Asked<Abi> = wz_session_core::query_plane::Asked<CoopCalls<Abi>>
 // A call is a row's address alone; the stack cost stated on `Asked` holds while it stays so.
 #[cfg(feature = "local-queryable")]
 const _: () = assert!(core::mem::size_of::<QueryableCall>() <= core::mem::size_of::<usize>());
-
-/// The session's own get as each of its queryables is shown it: the get's own key and options,
-/// read where they lie. What it shows is what the loopback body the wire builder makes of the same
-/// options carries (`QueryOptions::loopback_query`): the parameters and the attachment when not
-/// empty, and the value when its payload is not empty or its encoding is not the default one.
-#[cfg(feature = "local-queryable")]
-pub(super) struct OwnGet<'a> {
-    keyexpr: &'a str,
-    opts: &'a QueryOptionsOf<'a>,
-    /// The parameters as the get sends them (`QueryOptionsOf::sent_parameters`): the options' own
-    /// bytes, copied only for a get that appends the reply-keyexpr-any flag to stated ones.
-    parameters: Option<alloc::borrow::Cow<'a, [u8]>>,
-    /// The value's encoding as the view hands it to a queryable of the session: the one the get
-    /// states, else the default one when it carries a value. A view hands an encoding out as a
-    /// hint, so a lent one is copied for the session's own queryables.
-    encoding: Option<EncodingHint>,
-    carries_value: bool,
-    rid: wz_session_core::wire_id::RequestId,
-    qos: QosLevel,
-}
-
-#[cfg(feature = "local-queryable")]
-impl<'a> OwnGet<'a> {
-    pub(super) fn of(
-        keyexpr: &'a str,
-        opts: &'a QueryOptionsOf<'a>,
-        rid: wz_session_core::wire_id::RequestId,
-    ) -> Self {
-        let payload = opts.payload.as_deref().unwrap_or_default();
-        let stated = opts.encoding.as_ref().map(|encoding| encoding.view());
-        let names_one = |encoding: wz_session_core::sample::EncodingRef<'_>| {
-            encoding.packed_id >> 1 != 0 || encoding.schema.is_some()
-        };
-        let carries_value = !payload.is_empty() || stated.is_some_and(names_one);
-        Self {
-            keyexpr,
-            opts,
-            parameters: opts.sent_parameters(),
-            encoding: carries_value.then(|| {
-                stated
-                    .map(|encoding| encoding.to_hint())
-                    .unwrap_or_default()
-            }),
-            carries_value,
-            rid,
-            qos: opts.qos.unwrap_or(QosLevel::DEFAULT),
-        }
-    }
-}
-
-#[cfg(feature = "local-queryable")]
-impl OwnGet<'_> {
-    /// The get as the record each of the session's own queryables is handed.
-    pub(super) fn record(&self) -> QueryRef<'_> {
-        QueryRef {
-            parameters: self
-                .parameters
-                .as_deref()
-                .filter(|parameters| !parameters.is_empty()),
-            attachment: self
-                .opts
-                .attachment
-                .as_deref()
-                .filter(|attachment| !attachment.is_empty()),
-            source_info: self.opts.source_info.as_ref(),
-            payload: self
-                .carries_value
-                .then(|| self.opts.payload.as_deref().unwrap_or_default()),
-            encoding: self
-                .encoding
-                .as_ref()
-                .map(|encoding| (encoding.packed_id, encoding.schema.as_deref())),
-            is_local: true,
-            ..QueryRef::new(self.rid, self.keyexpr, self.qos)
-        }
-    }
-}
 
 /// A plane that holds the Finals of at most `rows` queries at once, in rows lent from an arena
 /// the test leaks, or counted where the tables take their memory on use. Only the registry's tests

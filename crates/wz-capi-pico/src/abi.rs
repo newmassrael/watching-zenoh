@@ -261,7 +261,7 @@ impl z_owned_slice_t {
 /// |------|-------------------------|--------------------|
 /// | 0/1  | `{ start, len }` into the caller's storage | `{ start, len }` into the OWNED copy |
 /// | 2    | 0                       | the address of the declaration's count in the session's tables (`KeyexprCount`), 0 for none |
-/// | 3    | null                    | the `DeclaredKeyexpr` for an owned key; for an entity's, its record's key, tagged (`crate::keyexpr::record_loan`) |
+/// | 3    | null                    | the `DeclaredKeyexpr` for an owned key; for an entity's, the words of its row past the loan, tagged (`crate::keyexpr::write_row_loan`) |
 ///
 /// Slot 2 is where the declaration's count and id lie: a copy of the key takes its hold of the
 /// declaration there, and a publish reads the id there, neither with a lock of the session. Slot 3
@@ -496,9 +496,9 @@ impl TypeFacts {
     }
 
     /// The facts of an owned block of `size` bytes that holds a handle of more than one word,
-    /// which `release` lets go of given the whole block (a matching listener's engine and id). Its
-    /// first word is never null while the handle stands, so the block's null value is all zero
-    /// bits as every family's is.
+    /// which `release` lets go of given the whole block (an advanced subscriber's). Its first word
+    /// is never null while the handle stands, so the block's null value is all zero bits as every
+    /// family's is.
     pub(crate) const fn of_block(
         size: usize,
         release: unsafe fn(*mut u8) -> crate::result::ZResult,

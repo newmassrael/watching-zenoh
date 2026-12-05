@@ -841,6 +841,9 @@ files::decl_watch_doors::"
     "wz-capi-pico|hook|session-memory,config-document,object-pool|session_memory_door::a_document"
     # The rows of the process's machines in the report, which follow what its runtime lends them.
     "wz-capi-pico|hook|session-memory,supervision,e2e-supervision,message-catalog|session_memory::tests::the_process_rows"
+    # The report a panic of the host's library writes, formatted whole (`panic-report-formatted`):
+    # the formatted form's tests beside the literal form's, which the default build runs.
+    "wz-capi-pico|hook|panic-report-formatted|panic_report_tests::"
     # What those doors do, once, in the port both C ABIs and both engines share
     # (`wz-capi-port`'s `observation`): the unit tests of the clock callback and of the refusals.
     "wz-capi-port|hook|clock-source,event-ring,supervision,resource-snapshot|"

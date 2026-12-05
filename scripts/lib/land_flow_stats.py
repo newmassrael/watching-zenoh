@@ -30,7 +30,10 @@ the derive actions after each (`land: derive:`, a bx job whose id carries the se
 ended by the `actions: ...; <secs>s` line), then the last item's account has the hook's judgement
 and the push. So per landing: derive, the sum of its items' derive runs; judge+push, the end of
 the last derive run to the land; merge, the rest of the attempt (the merges, the submodules, the
-derive's own placement before its job). Where an account cannot be read (the machine holding it
+derive's own placement before its job). An attempt whose accounts each say no derive action had
+work (`land: derive: no derive action has work`) derived for 0 s; with no derive job to time, its
+merge and its judge+push are not told apart, and its whole attempt is its own row (merge+judge+push,
+no derive). Where an account cannot be read (the machine holding it
 unreachable, a landing older than the accounts, `--no-accounts`) the phases are inferred from
 the integrator's own commits: the first-parent commits of the candidate that no item of the
 landing reaches (the merges, and a ledger round when the derive filed one). The newest of them
@@ -110,6 +113,8 @@ SECTION = re.compile(r"^# ─── (.+?)\s*─*\s*$")
 TRACE = re.compile(r"^\++(\d+\.\d+)\|([^|]*)\|(\d+)\| ")
 ACCOUNT_LINE = "land: | "
 ACCOUNT_JOB = re.compile(r"\bbx: job (\d{8}T\d{6}Z)-")
+#: What an account says when every derive action's `when` found nothing: no job ran.
+ACCOUNT_IDLE = "land: derive: no derive action has work"
 ACCOUNT_DERIVED = re.compile(r"^actions: \d+ unit\(s\): .*; exit \d+; (\d+(?:\.\d+)?)s$")
 REPORT_ID = re.compile(r"^(m[0-9a-f]+):")
 PS4 = "+${EPOCHREALTIME}|${BASH_SOURCE[0]}|${LINENO}| "
@@ -268,19 +273,24 @@ def change_groups(changes: dict[int, set[str]]) -> dict[int, int]:
 
 @dataclass
 class Account:
-    """What an attempt's account says of its derive runs (start, seconds) and its judgement."""
+    """What an attempt's account says of its derive runs (start, seconds) and its judgement, and
+    whether it says no derive action had work (`idle`)."""
     derives: list[tuple[int, float]]
     judged: bool
+    idle: bool = False
 
 
 def parse_account(text: str) -> Account:
     derives: list[tuple[int, float]] = []
     judged = False
+    idle = False
     start = None
     deriving = False
     for raw in text.split("\n"):
         line = raw[len(ACCOUNT_LINE):] if raw.startswith(ACCOUNT_LINE) else raw
-        if line.startswith("land: derive:"):
+        if line.startswith(ACCOUNT_IDLE):
+            idle = True
+        elif line.startswith("land: derive:"):
             deriving, start = True, None
         elif line.startswith("land: judged by the pre-push hook"):
             judged = True
@@ -293,17 +303,22 @@ def parse_account(text: str) -> Account:
             if done and start is not None:
                 derives.append((start, float(done.group(1))))
                 deriving = False
-    return Account(derives, judged)
+    return Account(derives, judged, idle)
 
 
 def account_phases(at: int, pick: int, seqs: list[int],
-                   accounts: dict[int, Account]) -> tuple[float, float, float, list[float]] | None:
-    """(merge, derive, judge+push, each item's derive) of a landing from its items' accounts, or
-    None when one is missing or none ran a derive, so that the judgement's start is not known."""
-    if any(accounts.get(s) is None for s in seqs):
+                   accounts: dict[int, Account]
+                   ) -> tuple[float | None, float, float | None, list[float]] | None:
+    """(merge, derive, judge+push, each item's derive) of a landing from its items' accounts;
+    merge and judge+push None when every account says no derive action had work (derive 0, and
+    nothing times where the merge ends); None when an account is missing, the last holds no
+    judgement, or none ran a derive and one does not say why."""
+    if any(accounts.get(s) is None for s in seqs) or not accounts[seqs[-1]].judged:
         return None
     runs = [d for s in seqs for d in accounts[s].derives]
-    if not runs or not accounts[seqs[-1]].judged:
+    if not runs:
+        if all(accounts[s].idle for s in seqs):
+            return None, 0.0, None, [0.0] * len(seqs)
         return None
     derive = sum(secs for _, secs in runs)
     judge = at - max(start + secs for start, secs in runs)
@@ -352,6 +367,8 @@ class Window:
     judge: list[float] = field(default_factory=list)
     merge_inferred: list[float] = field(default_factory=list)
     judge_inferred: list[float] = field(default_factory=list)
+    #: attempts that derived nothing, whose merge and judge+push are not told apart
+    undivided: list[float] = field(default_factory=list)
     attempt: list[float] = field(default_factory=list)
     batch_items: list[float] = field(default_factory=list)
     total: list[float] = field(default_factory=list)
@@ -388,10 +405,13 @@ def tally(events: list[Event], items: dict[int, dict], committed: dict[int, int]
         read = account_phases(b.at, b.pick, b.seqs, accounts or {})
         if read:
             merge, derive, judge, per_item = read
-            w.merge.append(merge)
             w.derive.append(derive)
-            w.judge.append(judge)
             w.derive_item.extend(per_item)
+            if merge is None or judge is None:
+                w.undivided.append(b.at - b.pick)
+            else:
+                w.merge.append(merge)
+                w.judge.append(judge)
         elif b.integrator:
             last = b.integrator[-1][0]
             w.merge_inferred.append(last - b.pick)
@@ -439,6 +459,7 @@ def render(windows: list[Window], ref: str) -> list[str]:
         ("(c) derive", [summary(w.derive) for w in windows]),
         ("    derive per item", [summary(w.derive_item) for w in windows]),
         ("(d) judge+push", [summary(w.judge) for w in windows]),
+        ("(c+d) merge+judge+push, no derive", [summary(w.undivided) for w in windows]),
         ("(c) merge+derive, inferred", [summary(w.merge_inferred) for w in windows]),
         ("(d) judge+push, inferred", [summary(w.judge_inferred) for w in windows]),
         ("    attempt (pick..land)", [summary(w.attempt) for w in windows]),
@@ -1042,6 +1063,21 @@ def selftest() -> int:
     expect("an account's derive run and judgement", (read.derives, read.judged),
            ([(420, 100.0)], True))
     expect("an account with no derive run", parse_account("land: | Merge made").derives, [])
+    idle = parse_account("\n".join([
+        "land: | land: derive: action `file-round`: no file matches its `when`: nothing to do",
+        "land: | land: derive: no derive action has work on this candidate: nothing ran",
+        "land: | land: judged by the pre-push hook for the line k9 k9 refs/heads/main b0",
+    ]))
+    # Red if `parse_account` stops reading ACCOUNT_IDLE.
+    expect("an account that says no derive action had work", (idle.derives, idle.judged, idle.idle),
+           ([], True, True))
+    # Red if `account_phases` drops a landing that derived nothing instead of giving it 0 s.
+    expect("a landing whose accounts derived nothing derives 0 s, its merge and judgement untold",
+           account_phases(1600, 1000, [7, 8], {7: Account([], False, True), 8: idle}),
+           (None, 0.0, None, [0.0, 0.0]))
+    # Red if an account that says nothing of its derive is read as having derived nothing.
+    expect("an account silent about its derive is not read as 0 s",
+           account_phases(1600, 1000, [7, 8], {7: Account([], False), 8: idle}), None)
     first = Account([(1100, 50.0)], False)
     phases = account_phases(1600, 1000, [7, 8], {7: first, 8: read})
     # Derives of 50s and 100s, the later ending at 1150: judge+push 450s, merge 600 - 150 - 450.
@@ -1056,6 +1092,12 @@ def selftest() -> int:
     expect("an accounted landing's phases replace the inference",
            (c.merge, c.derive, c.derive_item, c.judge, c.merge_inferred),
            ([250.0], [150.0], [50.0, 100.0], [200.0], []))
+    idles = {7: Account([], False, True), 8: Account([], True, True)}
+    c, _ = tally(events, items, committed, integrator, changes, 900, 2101, [1650], idles)
+    # Red if `tally` leaves a landing with no derive out of (c) derive, or splits its attempt.
+    expect("a landing with no derive counts 0 s of derive and its attempt whole",
+           (c.derive, c.derive_item, c.undivided, c.merge, c.judge, c.merge_inferred),
+           ([0.0], [0.0, 0.0], [600.0], [], [], []))
     expect("items per batch", (a.batch_items, b.batch_items), ([2], [1]))
     expect("a count is printed as one", summary([0, 1, 10], str), "3: 1/10/10")
     expect("the integrators, the newest first",
