@@ -59,9 +59,13 @@ use crate::result::{
 };
 use crate::session::{engine_ref, session_handle, z_loaned_session_t};
 use crate::write_filter::{FilterOn, PicoSession, WriteFilter};
-// The cooperative engine is its own type, so its operations are the trait's methods in scope; the
-// tokio engine is a trait object, whose methods need no import.
-#[cfg(not(feature = "engine-tokio"))]
+// The cooperative engine is its own type, so the operations it does not name itself are the
+// trait's methods in scope: a key's loan and the session's zid, read by the advanced publisher and
+// the unstable API alone. The tokio engine is a trait object, whose methods need no import.
+#[cfg(all(
+    not(feature = "engine-tokio"),
+    any(feature = "advanced", feature = "unstable-api")
+))]
 use wz_capi_port::SessionEngine as _;
 use wz_capi_port::{FanoutError, FilterPlane, FilteredPut, FilteredWrite};
 
