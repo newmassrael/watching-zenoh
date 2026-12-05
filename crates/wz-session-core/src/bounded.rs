@@ -2634,15 +2634,15 @@ impl<T, const N: usize> SetVec<T, N, OnUse> {
 }
 
 impl<T, const N: usize, P: LaidOut> SetVec<T, N, P> {
-    /// The line of a description that places the list at `at` over its `N` rows at `rows`, the
-    /// lent policy's. A list of the region policy keeps its own place and has none, and stops the
-    /// build that asks for it.
-    pub const fn place(at: usize, rows: usize) -> SeqPlace {
+    /// The line of a description that lends the list at `at` its `N` rows, the lent policy's. A
+    /// list of the region policy keeps its own place and has none, and stops the build that asks
+    /// for it.
+    pub const fn place(at: usize) -> SeqPlace {
         assert!(
             !P::ROWS_LENT_BY_SET,
             "a list that keeps the place of its rows has no line"
         );
-        SeqPlace::of_room::<T, N>(at.wrapping_add(core::mem::offset_of!(Self, column)), rows)
+        SeqPlace::of_room::<T, N>(at.wrapping_add(core::mem::offset_of!(Self, column)))
     }
 }
 
@@ -2762,9 +2762,9 @@ impl RowCounts {
 }
 
 /// One table's sequence in a description: where its [`LentSeq`] lies, the bytes and the bound of
-/// its rows and the count of a plan that sets how many it is lent, and where a block the build
-/// lays out keeps them. Offsets are bytes from the start of what the description describes, so a
-/// description is a constant of that type (`core::mem::offset_of!`). A plan lends each table its
+/// its rows and the count of a plan that sets how many it is lent. Offsets are bytes from the
+/// start of what the description describes, so a description is a constant of that type
+/// (`core::mem::offset_of!`). A plan lends each table its
 /// rows from an arena by [`lend_seqs`] and counts them by [`seq_bytes`], reading the same lines.
 // Offsets and sizes in 32 bits: a description is a static the image carries, one line for each
 // sequence of a session, and no type a session lays out is 4 GiB.
@@ -2772,9 +2772,7 @@ impl RowCounts {
 pub struct SeqPlace {
     /// Where the table's [`LentSeq`] lies.
     pub seq: u32,
-    /// Where a region keeps its rows.
-    pub rows: u32,
-    /// The build's bound of its rows: how many a region keeps, the most a plan lends.
+    /// The build's bound of its rows: the most a plan lends.
     pub room: u32,
     /// The bytes of one row: how far apart a plan lays them.
     pub stride: u32,
@@ -2783,18 +2781,13 @@ pub struct SeqPlace {
 }
 
 impl SeqPlace {
-    /// The place of a table of rows of `T` whose sequence lies at `seq`, its `room` rows at `rows`
-    /// in a region, lent `room` rows by a plan until a count is named ([`Self::counted`]). A room
-    /// past what a lent table counts, or a row an arena's span does not align, stops the build that
-    /// describes it.
-    pub const fn of<T>(seq: usize, rows: usize, room: usize) -> Self {
+    /// The place of a table of rows of `T` whose sequence lies at `seq`, lent `room` rows by a
+    /// plan until a count is named ([`Self::counted`]). A room past what a lent table counts, or a
+    /// row an arena's span does not align, stops the build that describes it.
+    pub const fn of<T>(seq: usize, room: usize) -> Self {
         assert!(
             room <= u32::MAX as usize,
             "a lent table counts its rows in 32 bits"
-        );
-        assert!(
-            matches!(rows.checked_rem(core::mem::align_of::<T>()), Some(0)),
-            "a table's rows start where their type's alignment allows"
         );
         assert!(
             core::mem::align_of::<T>() <= ARENA_ALIGN,
@@ -2802,7 +2795,6 @@ impl SeqPlace {
         );
         Self {
             seq: Self::offset(seq),
-            rows: Self::offset(rows),
             room: room as u32,
             stride: Self::offset(core::mem::size_of::<T>()),
             count: RowCount::Bound,
@@ -2824,10 +2816,10 @@ impl SeqPlace {
         Self { count, ..self }
     }
 
-    /// [`Self::of`] for a table whose rows are `ROOM`, the length of the array the region's type
-    /// keeps them in: a const of the caller's, as the length of any storage is.
-    pub const fn of_room<T, const ROOM: usize>(seq: usize, rows: usize) -> Self {
-        Self::of::<T>(seq, rows, ROOM)
+    /// [`Self::of`] for a table whose bound is `ROOM`: a const of the caller's, as the length of
+    /// any storage is.
+    pub const fn of_room<T, const ROOM: usize>(seq: usize) -> Self {
+        Self::of::<T>(seq, ROOM)
     }
 }
 
@@ -3225,7 +3217,6 @@ impl<const MAX: usize> RegionLines<MAX> {
     pub const EMPTY: Self = Self {
         seqs: [SeqPlace {
             seq: 0,
-            rows: 0,
             room: 0,
             stride: 0,
             count: RowCount::Bound,
@@ -3288,7 +3279,6 @@ impl<const MAX: usize> RegionLines<MAX> {
         while let [line, tail @ ..] = seqs {
             self = self.seq(SeqPlace {
                 seq: SeqPlace::offset((line.seq as usize).wrapping_add(by)),
-                rows: SeqPlace::offset((line.rows as usize).wrapping_add(by)),
                 ..*line
             });
             seqs = tail;
@@ -5911,32 +5901,21 @@ mod tests {
         assert_eq!(ZeroOption::from(Some(3u8)).as_ref(), Some(&3));
     }
 
-    /// A block of two tables of the lent policy and one of the static policy, with room beside
-    /// them for the rows of the first two, which their description names.
+    /// A block of two tables of the lent policy and one of the static policy.
     #[repr(C)]
     struct TwoTables {
         names: BoundedVec<u32, 4, Lent>,
         words: BoundedVec<u64, 3, Lent>,
         inline: BoundedVec<u16, 2, Static>,
-        name_rows: [core::mem::MaybeUninit<u32>; 4],
-        word_rows: [core::mem::MaybeUninit<u64>; 3],
     }
 
     // SAFETY: every field is `ZeroEmpty`.
     unsafe impl ZeroEmpty for TwoTables {}
 
-    /// The block's description: each table of the lent shape, where its rows lie, how many.
+    /// The block's description: each table of the lent shape and how many rows it is lent.
     const TWO_TABLES: [SeqPlace; 2] = [
-        SeqPlace::of::<u32>(
-            core::mem::offset_of!(TwoTables, names),
-            core::mem::offset_of!(TwoTables, name_rows),
-            4,
-        ),
-        SeqPlace::of::<u64>(
-            core::mem::offset_of!(TwoTables, words),
-            core::mem::offset_of!(TwoTables, word_rows),
-            3,
-        ),
+        SeqPlace::of::<u32>(core::mem::offset_of!(TwoTables, names), 4),
+        SeqPlace::of::<u64>(core::mem::offset_of!(TwoTables, words), 3),
     ];
 
     /// A place whose room is a const of the caller's is the place `SeqPlace::of` makes of that
@@ -5944,10 +5923,7 @@ mod tests {
     #[test]
     fn a_place_of_a_const_room_is_the_place_of_that_room() {
         assert_eq!(
-            SeqPlace::of_room::<u64, 3>(
-                core::mem::offset_of!(TwoTables, words),
-                core::mem::offset_of!(TwoTables, word_rows),
-            ),
+            SeqPlace::of_room::<u64, 3>(core::mem::offset_of!(TwoTables, words)),
             TWO_TABLES[1]
         );
     }

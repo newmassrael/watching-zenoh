@@ -478,15 +478,14 @@ impl<P: crate::bounded::LaidOut> PeerTables<P> {
         RegionLines::EMPTY.keys_at(at.wrapping_add(core::mem::offset_of!(Self, keys)))
     }
 
-    /// The line that places the rows of the queries answered, the tables at `at` and its rows at
-    /// `rows`: for every plan. A policy whose peer's tables keep no stage ([`Storage::PeerStages`],
+    /// The line that lends the rows of the queries answered, the tables at `at`: for every plan. A policy whose peer's tables keep no stage ([`Storage::PeerStages`],
     /// the region's) has none, and stops the build that asks for it.
-    pub const fn finals_place(at: usize, rows: usize) -> crate::bounded::SeqPlace {
+    pub const fn finals_place(at: usize) -> crate::bounded::SeqPlace {
         assert!(
             <P::PeerStages as Presence>::KEPT,
             "a policy whose peer's tables keep no stage has no line of one"
         );
-        FinalHolds::<P>::place(at.wrapping_add(core::mem::offset_of!(Self, finals)), rows)
+        FinalHolds::<P>::place(at.wrapping_add(core::mem::offset_of!(Self, finals)))
     }
 }
 
@@ -496,7 +495,7 @@ impl PeerTables<Lent> {
     /// start.
     const LINES: RegionLines<LENT_PEER_TABLE_LINES> = RegionLines::EMPTY
         .with(&Self::places(0), 0)
-        .seq(Self::finals_place(0, 0));
+        .seq(Self::finals_place(0));
 
     /// Empty tables, for a peer that has said nothing yet, the rows of each table `rows` states
     /// lent from `arena`, the keys of every row kept in `keys`, the session's key arena, which

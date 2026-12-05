@@ -130,26 +130,6 @@ pub struct RequesterRows {
     pub liveliness_gets: usize,
 }
 
-/// The rows of a [`Requesters`] of a policy a description places, which a region lays out beside
-/// it: each registry's, at the build's bounds.
-pub struct RequesterRegionRows<
-    R: ReplySink,
-    G: ReplySink,
-    P: crate::bounded::LaidOut = crate::bounded::Region,
-> {
-    replies: crate::reply::ReplyRegistryRows<R, P>,
-    #[cfg(feature = "liveliness-get")]
-    liveliness_gets: crate::declare::liveliness_get::LivelinessGetRows<G>,
-    _gets: core::marker::PhantomData<G>,
-}
-
-// SAFETY: each field is rows of `MaybeUninit` (`ZeroEmpty`) or no bytes, holding no value until
-// placed.
-unsafe impl<R: ReplySink, G: ReplySink, P: crate::bounded::LaidOut> crate::bounded::ZeroEmpty
-    for RequesterRegionRows<R, G, P>
-{
-}
-
 /// The lines a description holds for one [`Requesters`], at most: the pending queries' and, with
 /// `liveliness-get`, the pending snapshots' and their markers'.
 pub const REQUESTER_LINES: usize = crate::reply::REPLY_REGISTRY_LINES + 2;
@@ -167,26 +147,18 @@ impl RequesterRows {
 }
 
 impl<R: ReplySink, G: ReplySink, P: crate::bounded::LaidOut> Requesters<R, G, P> {
-    /// The description of requesters at `at` and, in a region, their [`RequesterRegionRows`] at
-    /// `rows`: each registry's lines, and the queries' handle to the key arena. The registries are
+    /// The description of requesters at `at`: each registry's lines, and the queries' handle to the key arena. The registries are
     /// written as [`Default`] makes them before they are placed or lent, and held to the session's
     /// limits after ([`Self::limit_to`]).
-    pub const fn places(at: usize, rows: usize) -> crate::bounded::RegionLines<REQUESTER_LINES> {
+    pub const fn places(at: usize) -> crate::bounded::RegionLines<REQUESTER_LINES> {
         let lines = crate::bounded::RegionLines::EMPTY.with(
-            &ReplyRegistry::<R, P>::places(
-                at.wrapping_add(core::mem::offset_of!(Self, replies)),
-                rows.wrapping_add(core::mem::offset_of!(RequesterRegionRows<R, G, P>, replies)),
-            ),
+            &ReplyRegistry::<R, P>::places(at.wrapping_add(core::mem::offset_of!(Self, replies))),
             0,
         );
         #[cfg(feature = "liveliness-get")]
         let lines = lines.with(
             &LivelinessGetRegistry::<G, P>::places(
                 at.wrapping_add(core::mem::offset_of!(Self, liveliness_gets)),
-                rows.wrapping_add(core::mem::offset_of!(
-                    RequesterRegionRows<R, G, P>,
-                    liveliness_gets
-                )),
             ),
             0,
         );
@@ -195,25 +167,25 @@ impl<R: ReplySink, G: ReplySink, P: crate::bounded::LaidOut> Requesters<R, G, P>
 }
 
 #[cfg(all(test, feature = "alloc"))]
-mod requester_region_tests {
-    use super::{RequesterRegionRows, Requesters, REQUESTER_LINES};
+mod requester_description_tests {
+    use super::{Requesters, REQUESTER_LINES};
     use crate::bounded::Lent;
     use crate::caps;
     use crate::reply_sink::BoxedReplySink;
 
     /// Requesters of the lent policy: a region's own requesters hold no table of any byte, so a
-    /// description places a lent table's.
-    type RegionRequesters = Requesters<BoxedReplySink, BoxedReplySink, Lent>;
+    /// description lends a lent table's.
+    type LentRequesters = Requesters<BoxedReplySink, BoxedReplySink, Lent>;
 
     /// The requesters' description names the pending queries' rows at the build's bound, the
     /// snapshots' two tables where the build keeps them, and one handle to the key arena, each
-    /// row line inside the rows laid out for them. Turned red by a line of the wrong bound, a
-    /// missing table, or rows placed outside `RequesterRegionRows`.
+    /// table inside the requesters. Turned red by a line of the wrong bound, a missing table, or a
+    /// table placed outside the requesters.
     #[test]
-    fn region_requesters_describe_each_registrys_rows_inside_their_rows() {
+    fn requesters_describe_each_registrys_table_inside_them() {
         const AT: usize = 64;
-        const ROWS: usize = AT + core::mem::size_of::<RegionRequesters>();
-        let lines = RegionRequesters::places(AT, ROWS);
+        const END: usize = AT + core::mem::size_of::<LentRequesters>();
+        let lines = LentRequesters::places(AT);
         let seqs = lines.seq_lines();
         let snapshots = cfg!(feature = "liveliness-get");
         assert_eq!(seqs.len(), 1 + 2 * usize::from(snapshots));
@@ -224,16 +196,10 @@ mod requester_region_tests {
             assert_eq!(seqs[2].room as usize, caps::MAX_PENDING_LIVELINESS_GETS);
         }
         assert_eq!(lines.key_lines().len(), 1);
-        let end = ROWS
-            + core::mem::size_of::<RequesterRegionRows<BoxedReplySink, BoxedReplySink, Lent>>();
         for line in seqs {
             assert!(
-                (AT..ROWS).contains(&(line.seq as usize)),
+                (AT..END).contains(&(line.seq as usize)),
                 "a table lies in the requesters"
-            );
-            assert!(
-                (ROWS..end).contains(&(line.rows as usize)),
-                "its rows lie in their rows"
             );
         }
     }
@@ -1555,26 +1521,21 @@ impl<K: ObserverSinks> SlotObserverOf<K> {
     }
 }
 
-/// The rows of a [`SlotObserverOf`] apart from its application tables', which a region lays out
-/// beside it: the declaration watchers' lists, at the build's bound, lent to the observer on the
-/// region policy ([`SlotObserverOf::lend_rows`]). The lent policy's are no value and stand only
-/// for a description's offsets.
-pub struct ObserverRegionRows<K: ObserverSinks, P: crate::bounded::LaidOut = crate::bounded::Region>
-{
+/// The rows of a [`SlotObserverOf`] of the region policy apart from its application tables',
+/// which a region lays out beside it: the declaration watchers' lists, at the build's bound, lent
+/// to the observer ([`SlotObserverOf::lend_rows`]).
+pub struct ObserverRegionRows<K: ObserverSinks> {
     #[cfg(feature = "declare-subscriber")]
     remote_subscribers: crate::decl_sink::DeclObserverRows<K::Declared, K::Undeclared>,
     #[cfg(feature = "declare-queryable")]
     remote_queryables: crate::decl_sink::DeclObserverRows<K::Declared, K::Undeclared>,
     #[cfg(feature = "liveliness-token")]
     liveliness: crate::decl_sink::DeclObserverRows<K::Declared, K::Undeclared>,
-    _sinks: core::marker::PhantomData<(K, P)>,
+    _sinks: core::marker::PhantomData<K>,
 }
 
-// SAFETY: every field is rows of `MaybeUninit` (`ZeroEmpty`), holding no value until placed.
-unsafe impl<K: ObserverSinks, P: crate::bounded::LaidOut> crate::bounded::ZeroEmpty
-    for ObserverRegionRows<K, P>
-{
-}
+// SAFETY: every field is rows of `MaybeUninit` (`ZeroEmpty`), holding no value until lent.
+unsafe impl<K: ObserverSinks> crate::bounded::ZeroEmpty for ObserverRegionRows<K> {}
 
 /// The lines a description holds for one [`SlotObserverOf`] apart from its application tables', at
 /// most: three watcher pairs'.
@@ -1593,15 +1554,11 @@ where
 }
 
 impl<K: ObserverSinks, P: crate::bounded::LaidOut, M: MatchingReport> SlotObserverOf<K, P, M> {
-    /// The description of an observer at `at` and its [`ObserverRegionRows`] standing at `rows`,
-    /// apart from its application tables, which a description holds by their own type
+    /// The description of an observer at `at`, apart from its application tables, which a description holds by their own type
     /// (`SessionTables::places` at the offset of [`Self::tables`]): the lines of the watchers'
     /// lists the build keeps, the lent policy's. An observer of the region policy has none: it
     /// lends its watchers their rows whole ([`SlotObserverOf::lend_rows`]).
-    pub const fn places(
-        at: usize,
-        rows: usize,
-    ) -> crate::bounded::RegionLines<SLOT_OBSERVER_LINES> {
+    pub const fn places(at: usize) -> crate::bounded::RegionLines<SLOT_OBSERVER_LINES> {
         let lines = crate::bounded::RegionLines::EMPTY;
         // The region's observer lends its watchers their rows whole (`Self::lend_rows`).
         if P::ROWS_LENT_BY_SET {
@@ -1611,10 +1568,6 @@ impl<K: ObserverSinks, P: crate::bounded::LaidOut, M: MatchingReport> SlotObserv
         let lines = lines.with(
             &RemoteSubscriberTable::<K::Declared, K::Undeclared, P, M>::places(
                 at.wrapping_add(core::mem::offset_of!(Self, remote_subscribers)),
-                rows.wrapping_add(core::mem::offset_of!(
-                    ObserverRegionRows<K, P>,
-                    remote_subscribers
-                )),
             ),
             0,
         );
@@ -1622,10 +1575,6 @@ impl<K: ObserverSinks, P: crate::bounded::LaidOut, M: MatchingReport> SlotObserv
         let lines = lines.with(
             &RemoteQueryableTable::<K::Declared, K::Undeclared, P, M>::places(
                 at.wrapping_add(core::mem::offset_of!(Self, remote_queryables)),
-                rows.wrapping_add(core::mem::offset_of!(
-                    ObserverRegionRows<K, P>,
-                    remote_queryables
-                )),
             ),
             0,
         );
@@ -1633,11 +1582,10 @@ impl<K: ObserverSinks, P: crate::bounded::LaidOut, M: MatchingReport> SlotObserv
         let lines = lines.with(
             &LivelinessRegistry::<K::Declared, K::Undeclared, P>::places(
                 at.wrapping_add(core::mem::offset_of!(Self, liveliness)),
-                rows.wrapping_add(core::mem::offset_of!(ObserverRegionRows<K, P>, liveliness)),
             ),
             0,
         );
-        let _ = (at, rows);
+        let _ = at;
         lines
     }
 }
@@ -5065,7 +5013,7 @@ mod placed_tests {
             (*core::ptr::addr_of_mut!((*at).keys))
                 .space_of(key_bytes, limits.max_keyexpr_bytes_held())
         };
-        let lines = Placing::places(core::mem::offset_of!(PlacedRequesters, requesters), 0);
+        let lines = Placing::places(core::mem::offset_of!(PlacedRequesters, requesters));
         let counts = RequesterRows {
             queries: caps::MAX_PENDING_QUERIES,
             liveliness_gets: caps::MAX_PENDING_LIVELINESS_GETS,

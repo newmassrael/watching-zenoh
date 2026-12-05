@@ -241,8 +241,8 @@ impl<D: DeclSink, U: UndeclSink> DeclObserverPair<D, U, crate::bounded::OnUse> {
 }
 
 /// The rows of a [`DeclObserverPair`] that a region lays out beside it, each list's at the build's
-/// bound: lent to the pair on the region policy ([`DeclObserverPair::lend_rows`]), and standing
-/// for a description's offsets on the lent one. Of no policy: a list's row is a sink and its id.
+/// bound: lent to the pair on the region policy ([`DeclObserverPair::lend_rows`]). Of no policy: a
+/// list's row is a sink and its id.
 pub struct DeclObserverRows<D, U> {
     pub(crate) on_decl: VecRows<KeyedSink<D>, { caps::MAX_DECL_OBSERVERS }>,
     pub(crate) on_undecl: VecRows<KeyedSink<U>, { caps::MAX_DECL_OBSERVERS }>,
@@ -264,16 +264,12 @@ unsafe impl<D: DeclSink, U: UndeclSink, P: crate::bounded::ZeroSeqs> crate::boun
 }
 
 impl<D: DeclSink, U: UndeclSink, P: crate::bounded::LaidOut> DeclObserverPair<D, U, P> {
-    /// The description of a pair at `at` and its [`DeclObserverRows`] standing at `rows`: the
-    /// lines of its two lists' rows, each lent the session's `MAX_DECL_OBSERVERS` by a plan
+    /// The description of a pair at `at`: the lines of its two lists' rows, each lent the session's `MAX_DECL_OBSERVERS` by a plan
     /// (`RowCount::DeclWatchers`), the lent policy's. A pair is written as [`Default`] makes it
     /// before it is lent, and held to the session's limit after ([`Self::limit_to`]). A pair
     /// lent its rows whole ([`Self::lend_rows`], the region policy's) has none, and stops the
     /// build that asks for them.
-    pub const fn places(
-        at: usize,
-        rows: usize,
-    ) -> crate::bounded::RegionLines<DECL_OBSERVER_LINES> {
+    pub const fn places(at: usize) -> crate::bounded::RegionLines<DECL_OBSERVER_LINES> {
         assert!(
             !P::ROWS_LENT_BY_SET,
             "a pair lent its rows whole has no line of its own"
@@ -282,14 +278,12 @@ impl<D: DeclSink, U: UndeclSink, P: crate::bounded::LaidOut> DeclObserverPair<D,
             .seq(
                 crate::bounded::SeqPlace::of_room::<KeyedSink<D>, { caps::MAX_DECL_OBSERVERS }>(
                     at.wrapping_add(core::mem::offset_of!(Self, on_decl)),
-                    rows.wrapping_add(core::mem::offset_of!(DeclObserverRows<D, U>, on_decl)),
                 )
                 .counted(crate::bounded::RowCount::DeclWatchers),
             )
             .seq(
                 crate::bounded::SeqPlace::of_room::<KeyedSink<U>, { caps::MAX_DECL_OBSERVERS }>(
                     at.wrapping_add(core::mem::offset_of!(Self, on_undecl)),
-                    rows.wrapping_add(core::mem::offset_of!(DeclObserverRows<D, U>, on_undecl)),
                 )
                 .counted(crate::bounded::RowCount::DeclWatchers),
             )
@@ -867,7 +861,7 @@ mod tests {
             unsafe {
                 lend_seqs(
                     core::ptr::NonNull::from(pair).cast::<u8>(),
-                    Pair::places(0, 0).seq_lines(),
+                    Pair::places(0).seq_lines(),
                     counts,
                     &mut lend,
                 );
@@ -877,7 +871,7 @@ mod tests {
         let rows = caps::MAX_DECL_OBSERVERS.min(2);
         let counts = RowCounts::NONE.with(RowCount::DeclWatchers, rows);
         let bytes =
-            seq_bytes(Pair::places(0, 0).seq_lines(), &counts).expect("within the address space");
+            seq_bytes(Pair::places(0).seq_lines(), &counts).expect("within the address space");
         assert_eq!(
             Some(bytes),
             Arena::table_bytes::<KeyedSink<CountingDeclSink>>(rows)

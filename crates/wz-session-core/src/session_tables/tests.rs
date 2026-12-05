@@ -3796,23 +3796,21 @@ fn tables_that_keep_no_optional_kind_place_none_and_refuse_each() {
     // set, so take none.
     let held = usize::from(cfg!(feature = "storage-profile"));
     assert_eq!(
-        SessionTables::<NoneKept, crate::bounded::Lent>::places(0, 0)
+        SessionTables::<NoneKept, crate::bounded::Lent>::places(0)
             .seq_lines()
             .len(),
         2 + 2 + held,
         "the optional kinds take no line"
     );
     assert_eq!(
-        SessionTables::<Calls, crate::bounded::Lent>::places(0, 0)
+        SessionTables::<Calls, crate::bounded::Lent>::places(0)
             .seq_lines()
             .len(),
         5 * 2 + held,
         "CONTROL: every kind kept takes its lines"
     );
     assert_eq!(
-        SessionTables::<Calls, Region>::places(0, 0)
-            .seq_lines()
-            .len(),
+        SessionTables::<Calls, Region>::places(0).seq_lines().len(),
         0,
         "a set that lends its tables their rows gives them no line, the held replies' among them"
     );
