@@ -2698,31 +2698,37 @@ pub use wz_router_core::linkstate_interest;
 #[cfg(feature = "routing-router-hat")]
 // Lifted into `wz-router-core` (docs/design/tokio-engine-exit.md, step T1 (b)).
 pub(crate) use wz_router_core::client_store;
-// A persistent index of members by keyexpr (a trie of chunks), so that a declaration finds the
-// interests it meets without trying every face's (`docs/router-table-snapshots.md`, section 7).
-// Gated on `routing-peer`, with the stores that hold it.
-#[cfg(feature = "routing-peer")]
-// Lifted into `wz-router-core` (docs/design/tokio-engine-exit.md, step T1 (b)).
-pub(crate) use wz_router_core::keyexpr_index;
 // A persistent hash map (a hash array mapped trie with path copying), so that a copy of the
 // router's tables shares its stores and a write copies only the path it changes
-// (`docs/router-table-snapshots.md`, phase 6). Gated on `routing-peer`, with the stores that hold
-// it.
-#[cfg(feature = "routing-peer")]
+// (`docs/router-table-snapshots.md`, phase 6). Gated on `routing-router-hat`, with the forwarder
+// whose tables hold it.
+#[cfg(feature = "routing-router-hat")]
 // Lifted into `wz-router-core` (docs/design/tokio-engine-exit.md, step T1 (b)).
 pub(crate) use wz_router_core::persistent_map;
 // R2908 — `route_cache::RouteCache`: the per-(source, keyexpr) route both
 // mesh forwarders compute once and reuse until a table it was read from
 // changes, upstream's `Routes<T>` on the routing `Resource`. Gated on
-// `routing-peer`, with the tables it caches over. The module documents itself from
-// inside, so its links resolve against its own items.
+// `routing-peer`, with the tables it caches over. The router core's
+// (docs/design/t5-router-on-coop.md, step R2), over this engine's locks.
 #[cfg(feature = "routing-peer")]
-pub mod route_cache;
+pub mod route_cache {
+    //! The router core's route memo ([`wz_router_core::route_cache`]) over this engine's locks
+    //! ([`PlainLocks`](crate::sync::PlainLocks)), at the path it had in this crate.
 
-// The router's witnesses and the route memo's: counts that rise and are read from any thread,
-// each an atomic with `Relaxed` ordering (`docs/router-task-per-face.md`, phase 1). Gated on
-// `routing-peer` with the tables whose work it counts.
-#[cfg(feature = "routing-peer")]
+    pub use wz_router_core::route_cache::RouteInputs;
+
+    #[cfg(test)]
+    pub(crate) use wz_router_core::route_cache::TEST_KEYS;
+
+    /// The route memo of a version of the router's tables, its locks this engine's.
+    pub type RouteCache<T, S = wz_routing_graph::Zid> =
+        wz_router_core::route_cache::RouteCache<T, S, crate::sync::PlainLocks>;
+}
+
+// The router's witnesses: counts that rise and are read from any thread, each an atomic with
+// `Relaxed` ordering (`docs/router-task-per-face.md`, phase 1). Gated on `routing-router-hat`,
+// with the forwarder whose work it counts.
+#[cfg(feature = "routing-router-hat")]
 // Lifted into `wz-router-core` (docs/design/tokio-engine-exit.md, step T1 (b)).
 use wz_router_core::counter;
 
