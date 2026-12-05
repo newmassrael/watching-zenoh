@@ -19,14 +19,13 @@
 
 use core::ffi::c_void;
 
-use wz_host_sync::{Instant, OnceLock};
+use wz_host_sync::{Instant, Mutex, MutexGuard, OnceLock};
 
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::supervision::SupervisionState;
 use wz_session_core::supervisor::{BuildSupervisor, StartRefused, Stop, MAX_CHECKPOINTS};
 
 use super::Refusal;
-use wz_platform::os::{Mutex, MutexGuard};
 
 /// The program's hook, run once for each checkpoint that expires, with the checkpoint's number.
 pub type HookFn = unsafe extern "C" fn(context: *mut c_void, checkpoint: u8);

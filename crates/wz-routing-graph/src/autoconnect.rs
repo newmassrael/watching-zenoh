@@ -63,6 +63,10 @@
 //! identically; [`AutoConnect::with_strategies`] is the target-dependent
 //! constructor the config reader uses.
 
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
 use wz_codecs::whatami::{WhatAmI, WhatAmIMatcher};
 
 use crate::Zid;

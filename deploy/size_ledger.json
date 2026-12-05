@@ -122,7 +122,7 @@
     },
     "wz": [
       {"job": "machines", "owner": "^sce_rust_runtime|session_fsm"},
-      {"job": "advanced", "owner": "wz_ext_pubsub|advanced|time_range|wz_node_time|last_timestamp|ntp64|timestamp_visibility|^wz_capi_port::ext_listeners(::|$)"},
+      {"job": "advanced", "owner": "wz_ext_pubsub|advanced|time_range|wz_node_time|last_timestamp|ntp64|timestamp_visibility|^wz_session_core::ext_listeners(::|$)"},
       {"job": "connectivity", "owner": "connectivity|link_events|transport_events|ext_listeners"},
       {"job": "scouting", "owner": "scout|hello"},
       {"job": "multicast", "owner": "multicast|group|::join\\b|member|datagram_peer|wz_session_mcu|join_decode|host_group"},

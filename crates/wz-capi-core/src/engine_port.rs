@@ -382,7 +382,7 @@ impl SessionEngine for SharedSession {
     }
 
     #[cfg(feature = "advanced")]
-    fn ext_listeners(&self) -> Option<&wz_capi_port::ext_listeners::ExtListenerRows> {
+    fn ext_listeners(&self) -> Option<&wz_session_core::ext_listeners::ExtListenerRows> {
         Some(&self.ext_listeners)
     }
 
@@ -512,8 +512,8 @@ impl SessionEngine for SharedSession {
     ))]
     fn declare_decl_watch(
         &self,
-        plane: wz_capi_port::DeclPlane,
-        key: wz_capi_port::DeclWatchKey<'_>,
+        plane: wz_session_core::decl_watch::DeclPlane,
+        key: wz_session_core::decl_watch::DeclWatchKey<'_>,
         sink: wz_capi_port::DeclWatchSink,
     ) -> Result<EntityRow, Refusal> {
         SharedSession::declare_decl_watch(self, plane, key, sink).map(EntityRow::of_decl_watch)
@@ -1325,7 +1325,7 @@ impl SharedSession {
 struct FaceHolder {
     face: wz_runtime_tokio::session::TokioQueryHolder,
     closed: Arc<std::sync::atomic::AtomicBool>,
-    kept: std::sync::Weak<wz_capi_port::HeldSlab<FaceKept>>,
+    kept: std::sync::Weak<wz_session_core::held_slab::HeldSlab<FaceKept>>,
 }
 
 /// What the registry keeps of a query a program keeps past its handler: the runtime's hold of it,
@@ -1361,6 +1361,7 @@ impl FaceHolder {
             },
         )
         .map(Some)
+        .map_err(|_full| Refusal::TableFull)
     }
 }
 

@@ -143,6 +143,12 @@ impl PolicyStatements {
     ) -> Option<wz_session_core::policy_document::DocumentTransport> {
         None
     }
+
+    /// No key of `scouting/gossip`: a config handed no document states none.
+    #[cfg(feature = "gossip")]
+    pub(crate) fn document_gossip(&self) -> crate::gossip::DocumentGossip {
+        Default::default()
+    }
 }
 
 /// What a config's doors stated about its policies, as they stated it: the open judges and
@@ -281,6 +287,20 @@ impl PolicyStatements {
         None
     }
 
+    /// The keys the `scouting/gossip` of the document `zext_config_apply_document` was handed
+    /// states, which its door read, or none when the config was handed no document.
+    #[cfg(all(feature = "gossip", feature = "config-document"))]
+    pub(crate) fn document_gossip(&self) -> crate::gossip::DocumentGossip {
+        self.document.gossip
+    }
+
+    /// See the twin with the document door: a build without it hands no document, so it states
+    /// none of the keys.
+    #[cfg(all(feature = "gossip", not(feature = "config-document")))]
+    pub(crate) fn document_gossip(&self) -> crate::gossip::DocumentGossip {
+        Default::default()
+    }
+
     /// What the `zext/transport` of the document `zext_config_apply_document` was handed states the
     /// links of the session open on, which the open holds to the transport the config is handed
     /// (`crate::session::transport_refused`); none when the config was handed no document.
@@ -393,6 +413,9 @@ struct DocumentRows {
     /// The rows `zext/entity-links` states, in its order: what `zext_config_set_entity_links` lends.
     #[cfg(feature = "entity-link-table")]
     entity_links: alloc::vec::Vec<crate::link_table::ReadRow>,
+    /// What `scouting/gossip` states, which the open resolves for the session's role.
+    #[cfg(feature = "gossip")]
+    gossip: crate::gossip::DocumentGossip,
 }
 
 /// A document the reader refuses: `Z_ERR_CONFIG_INVALID_VALUE` at the door.
@@ -590,7 +613,10 @@ fn next_member<'t>(lex: &mut Lexer<'t>) -> Result<Option<Json5Str<'t>>, Refused>
 }
 
 /// Into a list whose `[` is next, when `depth` admits one more level, or `Refused`.
-#[cfg(all(feature = "config-document", feature = "entity-link-table"))]
+#[cfg(all(
+    feature = "config-document",
+    any(feature = "entity-link-table", feature = "gossip")
+))]
 fn open_list(lex: &mut Lexer<'_>, depth: usize) -> Result<(), Refused> {
     if depth == 0 || lex.peek() != Some(b'[') {
         return Err(Refused);
@@ -600,7 +626,10 @@ fn open_list(lex: &mut Lexer<'_>, depth: usize) -> Result<(), Refused> {
 }
 
 /// Whether an open list has another element, `false` past its `]`.
-#[cfg(all(feature = "config-document", feature = "entity-link-table"))]
+#[cfg(all(
+    feature = "config-document",
+    any(feature = "entity-link-table", feature = "gossip")
+))]
 fn next_element(lex: &mut Lexer<'_>) -> Result<bool, Refused> {
     lex.skip_trivia()?;
     match lex.peek() {
@@ -614,7 +643,10 @@ fn next_element(lex: &mut Lexer<'_>) -> Result<bool, Refused> {
 }
 
 /// Past an element's value: its `,`, or the list's `]`, which the next [`next_element`] reads.
-#[cfg(all(feature = "config-document", feature = "entity-link-table"))]
+#[cfg(all(
+    feature = "config-document",
+    any(feature = "entity-link-table", feature = "gossip")
+))]
 fn after_element(lex: &mut Lexer<'_>) -> Result<(), Refused> {
     lex.skip_trivia()?;
     match lex.peek() {
@@ -666,6 +698,293 @@ fn after_member(lex: &mut Lexer<'_>) -> Result<(), Refused> {
     }
 }
 
+/// The member of a zenoh document whose `gossip` member states how a peer gossips.
+#[cfg(all(feature = "config-document", feature = "gossip"))]
+const SCOUTING_MEMBER: &str = "scouting";
+
+/// Whether the value next is a keyword (`true`, `false`, `null`) rather than a string, a number,
+/// an object or a list.
+#[cfg(all(feature = "config-document", feature = "gossip"))]
+fn at_keyword(lex: &Lexer<'_>) -> bool {
+    !lex.at_string() && !lex.at_number() && !matches!(lex.peek(), Some(b'{' | b'['))
+}
+
+/// `null`, zenoh's spelling of a value left unset, read: `true`; `false`, with nothing read, for
+/// a value that is no keyword; `Refused` for `true` or `false`, which no value read here is.
+#[cfg(all(feature = "config-document", feature = "gossip"))]
+fn read_null(lex: &mut Lexer<'_>) -> Result<bool, Refused> {
+    if !at_keyword(lex) {
+        return Ok(false);
+    }
+    match lex.keyword()? {
+        Json5Keyword::Null => Ok(true),
+        Json5Keyword::True | Json5Keyword::False => Err(Refused),
+    }
+}
+
+/// A boolean key of `scouting/gossip`: `true` or `false`, or `null`, which states nothing.
+#[cfg(all(feature = "config-document", feature = "gossip"))]
+fn read_flag(lex: &mut Lexer<'_>) -> Result<Option<bool>, Refused> {
+    if !at_keyword(lex) {
+        return Err(Refused);
+    }
+    Ok(match lex.keyword()? {
+        Json5Keyword::True => Some(true),
+        Json5Keyword::False => Some(false),
+        Json5Keyword::Null => None,
+    })
+}
+
+/// The role a member of a mode table names, by zenoh's spelling of it.
+#[cfg(all(feature = "config-document", feature = "gossip"))]
+fn mode_named(name: &Json5Str<'_>) -> Option<wz_session_core::WhatAmI> {
+    use wz_session_core::WhatAmI;
+    [WhatAmI::Router, WhatAmI::Peer, WhatAmI::Client]
+        .into_iter()
+        .find(|mode| name.eq_str(mode.to_str()))
+}
+
+/// A list of roles whose `[` is next, each `router`, `peer` or `client`, as the set it names; an
+/// empty list names none. `depth` is how deep the list may nest.
+#[cfg(all(feature = "config-document", feature = "gossip"))]
+fn read_roles(
+    lex: &mut Lexer<'_>,
+    depth: usize,
+) -> Result<wz_router_core::gossip::WhatAmIMatcher, Refused> {
+    use wz_session_core::WhatAmI;
+    open_list(lex, depth)?;
+    let mut roles = wz_router_core::gossip::WhatAmIMatcher::empty();
+    while next_element(lex)? {
+        if !lex.at_string() {
+            return Err(Refused);
+        }
+        let text = KnownText::of(&lex.string()?).ok_or(Refused)?;
+        roles = match [WhatAmI::Router, WhatAmI::Peer, WhatAmI::Client]
+            .into_iter()
+            .find(|mode| text.is(mode.to_str()))
+            .ok_or(Refused)?
+        {
+            WhatAmI::Router => roles.router(),
+            WhatAmI::Peer => roles.peer(),
+            WhatAmI::Client => roles.client(),
+        };
+        after_element(lex)?;
+    }
+    Ok(roles)
+}
+
+/// The rows of a mode table whose `{` was read, `first` its first member's name: each row read
+/// by `row`, or `null`, which gives that role none, each role once. A member that names no role
+/// is refused rather than read as a value for every role, so a misspelt role is not taken for a
+/// setting that took effect.
+#[cfg(all(feature = "config-document", feature = "gossip"))]
+fn read_mode_rows<'t, T: Copy>(
+    lex: &mut Lexer<'t>,
+    first: Json5Str<'t>,
+    mut row: impl FnMut(&mut Lexer<'t>) -> Result<T, Refused>,
+) -> Result<crate::gossip::ByMode<T>, Refused> {
+    let mut table = crate::gossip::ByMode::default();
+    let mut seen = crate::gossip::ByMode::<()>::default();
+    let mut next = Some(first);
+    while let Some(member) = next {
+        let mode = mode_named(&member).ok_or(Refused)?;
+        if seen.row_mut(mode).replace(()).is_some() {
+            return Err(Refused);
+        }
+        *table.row_mut(mode) = if read_null(lex)? {
+            None
+        } else {
+            Some(row(lex)?)
+        };
+        after_member(lex)?;
+        next = next_member(lex)?;
+    }
+    Ok(table)
+}
+
+/// `scouting/gossip/target` or `autoconnect`: a list of roles for every role, a `{ router, peer,
+/// client }` table of them with at least one row, or `null`. `depth` is how deep the value may
+/// nest.
+#[cfg(all(feature = "config-document", feature = "gossip"))]
+fn read_roles_by_mode(
+    lex: &mut Lexer<'_>,
+    depth: usize,
+) -> Result<crate::gossip::ByMode<wz_router_core::gossip::WhatAmIMatcher>, Refused> {
+    if read_null(lex)? {
+        return Ok(crate::gossip::ByMode::default());
+    }
+    if lex.peek() != Some(b'{') {
+        return read_roles(lex, depth).map(crate::gossip::ByMode::every);
+    }
+    // The table and each row's list: two levels.
+    if depth < 2 {
+        return Err(Refused);
+    }
+    open_object(lex)?;
+    let first = next_member(lex)?.ok_or(Refused)?;
+    read_mode_rows(lex, first, |lex| read_roles(lex, depth - 1))
+}
+
+/// A tie-break, `always` or `greater-zid`, by zenoh's spelling of it.
+#[cfg(all(feature = "config-document", feature = "gossip"))]
+fn read_strategy(
+    lex: &mut Lexer<'_>,
+) -> Result<wz_router_core::gossip::AutoConnectStrategy, Refused> {
+    use wz_router_core::gossip::AutoConnectStrategy;
+    if !lex.at_string() {
+        return Err(Refused);
+    }
+    let text = KnownText::of(&lex.string()?).ok_or(Refused)?;
+    AutoConnectStrategy::ALL
+        .iter()
+        .copied()
+        .find(|strategy| text.is(strategy.to_config_str()))
+        .ok_or(Refused)
+}
+
+/// The rest of a `{ to_router, to_peer, to_client }` table whose `{` was read, `next` its first
+/// member's name or `None` for one with none: a tie-break per target role, each once.
+#[cfg(all(feature = "config-document", feature = "gossip"))]
+fn read_targets<'t>(
+    lex: &mut Lexer<'t>,
+    mut next: Option<Json5Str<'t>>,
+) -> Result<wz_router_core::gossip::AutoConnectStrategies, Refused> {
+    let (mut to_router, mut to_peer, mut to_client) = (None, None, None);
+    while let Some(member) = next {
+        let slot = if member.eq_str("to_router") {
+            &mut to_router
+        } else if member.eq_str("to_peer") {
+            &mut to_peer
+        } else if member.eq_str("to_client") {
+            &mut to_client
+        } else {
+            return Err(Refused);
+        };
+        if slot.replace(read_strategy(lex)?).is_some() {
+            return Err(Refused);
+        }
+        after_member(lex)?;
+        next = next_member(lex)?;
+    }
+    Ok(wz_router_core::gossip::AutoConnectStrategies::PerTarget {
+        to_router,
+        to_peer,
+        to_client,
+    })
+}
+
+/// One role's tie-break: a strategy for every target, or a table of them per target. `depth` is
+/// how deep the value may nest.
+#[cfg(all(feature = "config-document", feature = "gossip"))]
+fn read_strategies(
+    lex: &mut Lexer<'_>,
+    depth: usize,
+) -> Result<wz_router_core::gossip::AutoConnectStrategies, Refused> {
+    if lex.peek() != Some(b'{') {
+        return read_strategy(lex).map(wz_router_core::gossip::AutoConnectStrategies::Unique);
+    }
+    if depth == 0 {
+        return Err(Refused);
+    }
+    open_object(lex)?;
+    let first = next_member(lex)?;
+    read_targets(lex, first)
+}
+
+/// `scouting/gossip/autoconnect_strategy`: one role's tie-break for every role, a `{ router, peer,
+/// client }` table of them, or `null`. Only the first member's name tells the two tables apart, a
+/// role's name opening a table of roles and a `to_` name one of targets, as zenoh reads a table of
+/// roles first and one of targets where that fails. `depth` is how deep the value may nest.
+#[cfg(all(feature = "config-document", feature = "gossip"))]
+fn read_strategies_by_mode(
+    lex: &mut Lexer<'_>,
+    depth: usize,
+) -> Result<crate::gossip::ByMode<wz_router_core::gossip::AutoConnectStrategies>, Refused> {
+    if read_null(lex)? {
+        return Ok(crate::gossip::ByMode::default());
+    }
+    if lex.peek() != Some(b'{') {
+        return read_strategies(lex, depth).map(crate::gossip::ByMode::every);
+    }
+    if depth == 0 {
+        return Err(Refused);
+    }
+    open_object(lex)?;
+    match next_member(lex)? {
+        Some(first) if mode_named(&first).is_some() => {
+            read_mode_rows(lex, first, |lex| read_strategies(lex, depth - 1))
+        }
+        first => read_targets(lex, first).map(crate::gossip::ByMode::every),
+    }
+}
+
+#[cfg(all(feature = "config-document", feature = "gossip"))]
+impl DocumentRows {
+    /// How deep a key of `scouting/gossip` may nest, three levels below the document's object.
+    const GOSSIP_KEY_DEPTH: usize = caps::CONFIG_DOCUMENT_DEPTH - 3;
+
+    /// `scouting`: an object, or `null`. Its `gossip` member is read; every other member is
+    /// zenoh's, stepped over and still checked.
+    fn read_scouting(&mut self, lex: &mut Lexer<'_>) -> Result<(), Refused> {
+        if read_null(lex)? {
+            return Ok(());
+        }
+        open_object(lex)?;
+        let mut seen_gossip = false;
+        while let Some(name) = next_member(lex)? {
+            if name.eq_str("gossip") {
+                first(&mut seen_gossip)?;
+                self.read_gossip(lex)?;
+            } else {
+                lex.skip_value(Self::EXT_MEMBER_DEPTH)?;
+            }
+            after_member(lex)?;
+        }
+        Ok(())
+    }
+
+    /// `scouting/gossip`: an object of the keys a session acts on, each once, or `null`. A
+    /// member the reader does not know is refused rather than stepped over, so a misspelt key is
+    /// not taken for a setting that took effect.
+    fn read_gossip(&mut self, lex: &mut Lexer<'_>) -> Result<(), Refused> {
+        if read_null(lex)? {
+            return Ok(());
+        }
+        open_object(lex)?;
+        let (mut enabled, mut multihop, mut target, mut autoconnect, mut strategy) =
+            (false, false, false, false, false);
+        while let Some(name) = next_member(lex)? {
+            let name = KnownText::of(&name).ok_or(Refused)?;
+            match name.as_bytes() {
+                b"enabled" => {
+                    first(&mut enabled)?;
+                    self.gossip.enabled = read_flag(lex)?;
+                }
+                b"multihop" => {
+                    first(&mut multihop)?;
+                    self.gossip.multihop = read_flag(lex)?;
+                }
+                b"target" => {
+                    first(&mut target)?;
+                    self.gossip.target = read_roles_by_mode(lex, Self::GOSSIP_KEY_DEPTH)?;
+                }
+                b"autoconnect" => {
+                    first(&mut autoconnect)?;
+                    self.gossip.autoconnect = read_roles_by_mode(lex, Self::GOSSIP_KEY_DEPTH)?;
+                }
+                b"autoconnect_strategy" => {
+                    first(&mut strategy)?;
+                    self.gossip.autoconnect_strategy =
+                        read_strategies_by_mode(lex, Self::GOSSIP_KEY_DEPTH)?;
+                }
+                _ => return Err(Refused),
+            }
+            after_member(lex)?;
+        }
+        Ok(())
+    }
+}
+
 #[cfg(feature = "config-document")]
 impl DocumentRows {
     /// How deep a member of the document's object may nest, the object being the first level: a
@@ -673,7 +992,11 @@ impl DocumentRows {
     const MEMBER_DEPTH: usize = caps::CONFIG_DOCUMENT_DEPTH - 1;
 
     /// How deep a member of the `zext` member may nest, two levels below the document's object.
-    #[cfg(any(feature = "shared-key-ids", feature = "entity-link-table"))]
+    #[cfg(any(
+        feature = "shared-key-ids",
+        feature = "entity-link-table",
+        feature = "gossip"
+    ))]
     const EXT_MEMBER_DEPTH: usize = caps::CONFIG_DOCUMENT_DEPTH - 2;
 
     /// Whether the document states nothing, so a config resolves as one handed none.
@@ -754,6 +1077,10 @@ impl DocumentRows {
         {
             self.entity_links = alloc::vec::Vec::new();
         }
+        #[cfg(feature = "gossip")]
+        {
+            self.gossip = Default::default();
+        }
         self.read_document(&mut Lexer::new(text), runtime)
             .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)
     }
@@ -767,15 +1094,26 @@ impl DocumentRows {
         lex.skip_trivia()?;
         open_object(lex)?;
         let mut seen_member = false;
+        #[cfg(feature = "gossip")]
+        let mut seen_scouting = false;
         while let Some(name) = next_member(lex)? {
             // A name longer than any the reader knows is a member of zenoh's, stepped over.
             let name = KnownText::of(&name);
             let is = |member: &str| name.as_ref().is_some_and(|name| name.is(member));
             if is(EXT_MEMBER) {
                 self.read_ext_member(lex, &mut seen_member, runtime.as_deref_mut())?;
-            } else {
-                lex.skip_value(Self::MEMBER_DEPTH)?;
+                after_member(lex)?;
+                continue;
             }
+            // How a peer gossips is a session's to state, so a runtime's document steps over it.
+            #[cfg(feature = "gossip")]
+            if is(SCOUTING_MEMBER) && runtime.is_none() {
+                first(&mut seen_scouting)?;
+                self.read_scouting(lex)?;
+                after_member(lex)?;
+                continue;
+            }
+            lex.skip_value(Self::MEMBER_DEPTH)?;
             after_member(lex)?;
         }
         lex.skip_trivia()?;
@@ -1122,7 +1460,9 @@ pub unsafe extern "C" fn zext_config_set_profile(
 /// the `shared-key-ids` capability, its `zext/key-ids`, the key ids every node shares, under what
 /// `zext_config_set_key_ids` and `zext_config_set_key_wire_form` state, and, in a build with the
 /// `entity-link-table` capability, its `zext/entity-links`, the rows `zext_config_set_entity_links` is
-/// lent, which rows the program lends replace. The rest of the document is not read, so the document a zenoh-c program opens with configures these sessions alike. A
+/// lent, which rows the program lends replace. In a build with the `gossip` capability its
+/// `scouting/gossip` is read too, the keys a peer gossips under (`crate::gossip`), and a shape of
+/// them zenoh does not read is refused. The rest of the document is not read, so the document a zenoh-c program opens with configures these sessions alike. A
 /// second call replaces the first. Text that is no JSON5 object, a `zext` member whose shape is
 /// refused (one that is not an object, a value that is not a string, a limit's value that is
 /// neither a whole number nor `unbounded`, a member wz does not read, `zext/key-ids` in a build
@@ -2699,6 +3039,212 @@ mod tests {
         assert_eq!(rc, Z_ERR_CONFIG_INVALID_VALUE);
         assert!(session._val.is_null(), "no session was opened");
         assert!(config.0.handle.is_null(), "the open consumed the config");
+    }
+
+    /// The `scouting/gossip` keys of the document a config is handed (`crate::gossip`).
+    #[cfg(all(feature = "config-document", feature = "gossip"))]
+    mod gossip {
+        use super::*;
+        use crate::config::Z_CONFIG_MODE_KEY;
+        use crate::gossip::{policy_at_open, ByMode, DocumentGossip};
+        use crate::session::OpenRefused;
+        use wz_router_core::gossip::{
+            AutoConnectStrategies, AutoConnectStrategy, GossipPolicy, WhatAmIMatcher,
+        };
+        use wz_session_core::WhatAmI;
+
+        const NONE: WhatAmIMatcher = WhatAmIMatcher::empty();
+
+        fn gossip_of(config: &Config) -> DocumentGossip {
+            config.state().policies.document_gossip()
+        }
+
+        /// Each key as zenoh's document spells it: a list for every role, a table of roles whose
+        /// rows a role it does not name leaves unset, a strategy per role and per target, and the
+        /// two flags. Turned red by a reader that drops a key or reads a row into another role.
+        #[test]
+        fn each_key_of_scouting_gossip_is_read_for_the_roles_it_names() {
+            let mut config = Config::new();
+            assert_eq!(
+                config.document(
+                    r#"{
+                        mode: "peer",
+                        scouting: {
+                            multicast: { enabled: false, autoconnect: { peer: ["router"] } },
+                            gossip: {
+                                enabled: true,
+                                multihop: true,
+                                target: { router: ["router", "peer"], peer: ["peer"] },
+                                autoconnect: ["router"],
+                                autoconnect_strategy: {
+                                    peer: { to_peer: "greater-zid" },
+                                    router: "always",
+                                },
+                            },
+                        },
+                    }"#
+                ),
+                Z_OK
+            );
+            let mut target = ByMode::default();
+            *target.row_mut(WhatAmI::Router) = Some(NONE.router().peer());
+            *target.row_mut(WhatAmI::Peer) = Some(NONE.peer());
+            let mut strategy = ByMode::default();
+            *strategy.row_mut(WhatAmI::Peer) = Some(AutoConnectStrategies::PerTarget {
+                to_router: None,
+                to_peer: Some(AutoConnectStrategy::GreaterZid),
+                to_client: None,
+            });
+            *strategy.row_mut(WhatAmI::Router) =
+                Some(AutoConnectStrategies::Unique(AutoConnectStrategy::Always));
+            assert_eq!(
+                gossip_of(&config),
+                DocumentGossip {
+                    enabled: Some(true),
+                    multihop: Some(true),
+                    target,
+                    autoconnect: ByMode::every(NONE.router()),
+                    autoconnect_strategy: strategy,
+                }
+            );
+        }
+
+        /// `null` states nothing, for a key and for a row; a target table of no `to_` member gives
+        /// every target the default; an empty list names no role. Turned red by a reader that takes
+        /// `null` for a value or refuses it.
+        #[test]
+        fn null_states_nothing_and_an_empty_list_names_no_role() {
+            let mut config = Config::new();
+            assert_eq!(
+                config.document(
+                    r#"{ scouting: { gossip: {
+                        enabled: null,
+                        target: { peer: null, router: ["peer"] },
+                        autoconnect: [],
+                        autoconnect_strategy: {},
+                    } } }"#
+                ),
+                Z_OK
+            );
+            let mut target = ByMode::default();
+            *target.row_mut(WhatAmI::Router) = Some(NONE.peer());
+            assert_eq!(
+                gossip_of(&config),
+                DocumentGossip {
+                    target,
+                    autoconnect: ByMode::every(NONE),
+                    autoconnect_strategy: ByMode::every(AutoConnectStrategies::PerTarget {
+                        to_router: None,
+                        to_peer: None,
+                        to_client: None,
+                    }),
+                    ..DocumentGossip::default()
+                }
+            );
+            let mut silent = Config::new();
+            assert_eq!(silent.document(r#"{ scouting: null }"#), Z_OK);
+            assert_eq!(gossip_of(&silent), DocumentGossip::default());
+        }
+
+        /// A shape zenoh does not read, a role or a strategy it has no name for, a member the
+        /// reader does not know and a member stated twice are refused, and the config keeps what
+        /// it held. Turned red by any of them read as a setting.
+        #[test]
+        fn a_gossip_key_of_a_shape_zenoh_does_not_read_is_refused_and_changes_nothing() {
+            let held = r#"{ scouting: { gossip: { enabled: false } } }"#;
+            for refused in [
+                r#"{ scouting: { gossip: { enable: true } } }"#,
+                r#"{ scouting: { gossip: { enabled: "yes" } } }"#,
+                r#"{ scouting: { gossip: { target: ["rooter"] } } }"#,
+                r#"{ scouting: { gossip: { target: "router|peer" } } }"#,
+                r#"{ scouting: { gossip: { target: {} } } }"#,
+                r#"{ scouting: { gossip: { target: { router: ["peer"], to_peer: ["peer"] } } } }"#,
+                r#"{ scouting: { gossip: { target: { peer: ["peer"], peer: [] } } } }"#,
+                r#"{ scouting: { gossip: { autoconnect_strategy: "sometimes" } } }"#,
+                r#"{ scouting: { gossip: { autoconnect_strategy: { to_peer: "always", peer: "always" } } } }"#,
+                r#"{ scouting: { gossip: { autoconnect_strategy: { to_peer: "always", to_peer: "always" } } } }"#,
+                r#"{ scouting: { gossip: { multihop: true, multihop: false } } }"#,
+                r#"{ scouting: { gossip: {}, gossip: {} } }"#,
+                r#"{ scouting: {}, scouting: {} }"#,
+                r#"{ scouting: { gossip: 1 } }"#,
+                r#"{ scouting: [] }"#,
+            ] {
+                let mut config = Config::new();
+                assert_eq!(config.document(held), Z_OK);
+                assert_eq!(
+                    config.document(refused),
+                    Z_ERR_CONFIG_INVALID_VALUE,
+                    "{refused}"
+                );
+                assert_eq!(
+                    gossip_of(&config).enabled,
+                    Some(false),
+                    "{refused} left the config as it was"
+                );
+            }
+        }
+
+        /// A second document replaces what the first stated. Turned red by a reader that keeps the
+        /// keys of the document before.
+        #[test]
+        fn a_second_document_replaces_the_gossip_keys_of_the_first() {
+            let mut config = Config::new();
+            assert_eq!(
+                config.document(r#"{ scouting: { gossip: { enabled: false } } }"#),
+                Z_OK
+            );
+            assert_eq!(config.document(r#"{ zext: {} }"#), Z_OK);
+            assert_eq!(gossip_of(&config), DocumentGossip::default());
+        }
+
+        /// A runtime's document states no session, so its `scouting` is stepped over, whatever its
+        /// shape. Turned red by a runtime's reader that reads or refuses it.
+        #[test]
+        fn a_runtimes_document_steps_over_scouting() {
+            assert!(runtime_limits_of(r#"{ scouting: { gossip: { enabled: false } } }"#).is_ok());
+            assert!(runtime_limits_of(r#"{ scouting: { gossip: { bogus: 1 } } }"#).is_ok());
+        }
+
+        /// The open resolves the keys for the session's role: a peer whose target names `client`
+        /// is refused, by the open's reading and with `Z_ERR_CONFIG_INVALID_VALUE`; a client, whose
+        /// keys are not read, and a peer whose row is silent are not; a peer under a document that
+        /// states nothing gossips as zenoh ships. Turned red by an open that reads another role's
+        /// row or does not judge the target.
+        #[test]
+        fn the_open_resolves_the_document_for_the_sessions_role() {
+            let names_client =
+                r#"{ scouting: { gossip: { target: { peer: ["peer", "client"] } } } }"#;
+            let mut peer = Config::new();
+            assert_eq!(peer.state_mut().insert(Z_CONFIG_MODE_KEY, "peer"), Z_OK);
+            assert_eq!(peer.document(names_client), Z_OK);
+            assert_eq!(read_open_of(&peer), Err(OpenRefused::GossipTarget));
+            assert_eq!(OpenRefused::GossipTarget.code(), Z_ERR_CONFIG_INVALID_VALUE);
+
+            let mut client = Config::new();
+            assert_eq!(client.state_mut().insert(Z_CONFIG_MODE_KEY, "client"), Z_OK);
+            assert_eq!(client.document(names_client), Z_OK);
+            assert_ne!(read_open_of(&client), Err(OpenRefused::GossipTarget));
+            assert_eq!(
+                policy_at_open(&gossip_of(&client), WhatAmI::Client),
+                Ok(None)
+            );
+
+            let mut router_row = Config::new();
+            assert_eq!(
+                router_row.state_mut().insert(Z_CONFIG_MODE_KEY, "peer"),
+                Z_OK
+            );
+            assert_eq!(
+                router_row
+                    .document(r#"{ scouting: { gossip: { target: { router: ["client"] } } } }"#),
+                Z_OK
+            );
+            assert_ne!(read_open_of(&router_row), Err(OpenRefused::GossipTarget));
+            assert_eq!(
+                policy_at_open(&gossip_of(&router_row), WhatAmI::Peer),
+                Ok(Some(GossipPolicy::shipped(WhatAmI::Peer)))
+            );
+        }
     }
 }
 

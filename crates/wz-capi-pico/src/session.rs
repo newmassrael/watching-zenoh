@@ -616,7 +616,43 @@ fn memory_basis(
 #[cfg(feature = "engine-tokio")]
 pub(crate) type HeldDrive = wz_capi_core::CoreDrive;
 #[cfg(not(feature = "engine-tokio"))]
-pub(crate) type HeldDrive = wz_capi_coop::CoopDrive<PicoLinks, SessionClockOf>;
+pub(crate) type HeldDrive = wz_capi_coop::CoopDrive<PicoLinks, SessionClockOf, Callbacks>;
+
+/// The callbacks a session's rows hold of the program: this ABI's own set on the cooperative
+/// engine (`crate::callbacks`), the one set that engine is built with in this library, and the
+/// port's on the tokio engine, whose engine is the port's object.
+#[cfg(not(feature = "engine-tokio"))]
+pub(crate) type Callbacks = crate::callbacks::PicoCallbacks;
+#[cfg(feature = "engine-tokio")]
+pub(crate) type Callbacks = wz_capi_port::PortCallbacks;
+
+/// A subscriber's callback as a row of the session holds it.
+pub(crate) type Sample = <Callbacks as wz_session_core::callbacks::AbiCallbacks>::Sample;
+
+/// A liveliness subscriber's callback as a row of the session holds it.
+#[cfg(feature = "liveliness")]
+pub(crate) type Liveliness = <Callbacks as wz_session_core::callbacks::AbiCallbacks>::Liveliness;
+
+/// A matching listener's callback as a row of the session holds it.
+pub(crate) type Matching = <Callbacks as wz_session_core::callbacks::AbiCallbacks>::Matching;
+
+/// A queryable's callback as a row of the session holds it.
+#[cfg(feature = "queryable")]
+pub(crate) type Queryable = <Callbacks as wz_session_core::callbacks::AbiCallbacks>::Queryable;
+
+/// A get's callback as a row of the session holds it.
+#[cfg(feature = "query")]
+pub(crate) type Reply = <Callbacks as wz_session_core::callbacks::AbiCallbacks>::Reply;
+
+/// A declaration listener's callback as a row of the session holds it.
+#[cfg(any(
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+))]
+pub(crate) type DeclWatch = <Callbacks as wz_session_core::callbacks::AbiCallbacks>::DeclWatch;
+
+/// An order of an entity of the session's engine, its callbacks of the session's set.
+pub(crate) type Order = wz_capi_port::EntityOrder<Callbacks>;
 
 /// The clock a cooperative session runs on: the program's time base where the build takes one,
 /// which may also be the host's (`crate::time_base::SessionClock`), else the host's.
@@ -1058,7 +1094,7 @@ pub(crate) type Engine = wz_capi_port::PortEngine;
 /// The cooperative engine is reached as its own type, every call to it resolved when the build is
 /// made: no table of its functions is made, so the operations the build never calls are not linked.
 #[cfg(not(feature = "engine-tokio"))]
-pub(crate) type Engine = wz_capi_coop::CoopEngine<PicoLinks, SessionClockOf>;
+pub(crate) type Engine = wz_capi_coop::CoopEngine<PicoLinks, SessionClockOf, Callbacks>;
 
 /// A count of the session's engine: what an entity whose object lies in the session's arena holds,
 /// so the arena stands while the object does, and what reaches the engine as `&Engine` by
@@ -1280,6 +1316,10 @@ pub(crate) struct OpenReading<'cfg> {
     /// build's engine (`crate::link_settings::admit_at_open`).
     #[cfg(feature = "link-settings")]
     link_settings: wz_session_core::link_settings::LinkStatements,
+    /// How the session gossips, resolved for its role (`crate::gossip::policy_at_open`); `None`
+    /// for one that does not.
+    #[cfg(feature = "gossip")]
+    gossip: Option<wz_router_core::gossip::GossipPolicy>,
 }
 
 /// The step of [`read_open`] that refused a config, with the code `z_open` answers. `z_open`
@@ -1351,6 +1391,10 @@ pub(crate) enum OpenRefused {
     /// A listen locator of a group that names no interface ([`is_unpinned_group_endpoint`]),
     /// refused as pico's listen refuses it.
     UnpinnedGroup,
+    /// A gossip target, for the session's role, that names `client`
+    /// (`crate::gossip::policy_at_open`), which zenoh refuses to open.
+    #[cfg(feature = "gossip")]
+    GossipTarget,
 }
 
 impl OpenRefused {
@@ -1387,6 +1431,8 @@ impl OpenRefused {
             #[cfg(feature = "entity-link-table")]
             Self::EntityLinks => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
             Self::UnpinnedGroup => crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
+            #[cfg(feature = "gossip")]
+            Self::GossipTarget => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
         }
     }
 }
@@ -1484,6 +1530,10 @@ pub(crate) fn read_open<'cfg>(
         wz_session_core::diag_warn!("z_open: the open refuses this config: {}", NO_OWNED_ADDRESS);
         return Err(OpenRefused::NoOwnedAddress);
     }
+    // How the session gossips, from the keys its document states for its role.
+    #[cfg(feature = "gossip")]
+    let gossip = crate::gossip::policy_at_open(&cfg.policies.document_gossip(), open.dial_whatami)
+        .map_err(|_| OpenRefused::GossipTarget)?;
     // The key-wire form, judged for the engine the session opens on, and the key ids every
     // node shares that the config states (`crate::key_ids`).
     #[cfg(feature = "shared-key-ids")]
@@ -1558,6 +1608,8 @@ pub(crate) fn read_open<'cfg>(
         key_ids,
         #[cfg(feature = "link-settings")]
         link_settings,
+        #[cfg(feature = "gossip")]
+        gossip,
     })
 }
 
@@ -1613,6 +1665,8 @@ unsafe fn open_request(
         key_ids,
         #[cfg(feature = "link-settings")]
         link_settings,
+        #[cfg(feature = "gossip")]
+        gossip,
     } = read_open(cfg, &mut stated).map_err(OpenRefused::code)?;
     // The tokio engine opens no link apart from the session's: its reading refused any statement
     // (`crate::link_settings::admit_at_open`).
@@ -1757,6 +1811,8 @@ unsafe fn open_request(
         key_set,
         #[cfg(all(feature = "link-settings", not(feature = "engine-tokio")))]
         link_settings,
+        #[cfg(feature = "gossip")]
+        gossip,
     })
 }
 
@@ -3029,6 +3085,9 @@ pub(crate) struct OpenRequest {
     /// it makes each link (`crate::link_settings`).
     #[cfg(all(feature = "link-settings", not(feature = "engine-tokio")))]
     link_settings: wz_session_core::link_settings::LinkStatements,
+    /// How the session gossips, which the cooperative engine runs.
+    #[cfg(feature = "gossip")]
+    gossip: Option<wz_router_core::gossip::GossipPolicy>,
 }
 
 /// Whether a session of this ABI ends the declarations it tells a new face with the
@@ -5151,6 +5210,14 @@ unsafe fn open_on_coop(
                 // The pico ABI reads which reply keys a query accepts as zenoh-pico does: only a
                 // bare `_anyke`, and each token of a liveliness get judged against its key.
                 reply_keys: wz_session_core::reply_acceptance::ReplyKeyDialect::Pico,
+                // zenoh-pico has no namespace.
+                namespace: None,
+                // How the session gossips, from its document's `scouting/gossip` keys.
+                #[cfg(feature = "gossip")]
+                gossip: request.gossip,
+                // zenoh-pico has no gossip: its peers are introduced by scouting alone.
+                #[cfg(not(feature = "gossip"))]
+                gossip: None,
             },
             endpoints: unicast_endpoints(dial_texts, &listen_text, found),
             // What each link states apart from the session's, which the session holds and reads
@@ -7665,15 +7732,22 @@ mod static_dispatch_tests {
     use core::any::TypeId;
 
     use super::{Engine, HeldDrive, PicoLinks, SessionClockOf};
+    use crate::callbacks::PicoCallbacks;
 
     /// The cooperative engine is reached as its own type: the engine an entity keeps and the drive
-    /// the handle holds are the engine over the links the open composes, not the port's trait
-    /// objects, so no table of the engine's functions is made.
+    /// the handle holds are the engine over the links the open composes and this ABI's one callback
+    /// set, not the port's trait objects nor the port's set, so no table of the engine's functions
+    /// is made and the engine is built once. Turned red by an alias that takes the port's set.
     #[test]
     fn a_build_of_one_engine_reaches_it_as_its_own_type() {
         assert_eq!(
             TypeId::of::<Engine>(),
-            TypeId::of::<wz_capi_coop::CoopEngine<PicoLinks, SessionClockOf>>()
+            TypeId::of::<wz_capi_coop::CoopEngine<PicoLinks, SessionClockOf, PicoCallbacks>>()
+        );
+        assert_ne!(
+            TypeId::of::<Engine>(),
+            TypeId::of::<wz_capi_coop::CoopEngine<PicoLinks, SessionClockOf>>(),
+            "the port's set is not the engine's"
         );
         assert_ne!(
             TypeId::of::<Engine>(),
@@ -7681,7 +7755,7 @@ mod static_dispatch_tests {
         );
         assert_eq!(
             TypeId::of::<HeldDrive>(),
-            TypeId::of::<wz_capi_coop::CoopDrive<PicoLinks, SessionClockOf>>()
+            TypeId::of::<wz_capi_coop::CoopDrive<PicoLinks, SessionClockOf, PicoCallbacks>>()
         );
     }
 

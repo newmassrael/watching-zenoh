@@ -1490,6 +1490,8 @@ zenoh-config = ["wz-open-plan/zenoh-config", "dep:wz-routing-graph"]
 routing-gossip = [
     "zenoh-config",
     "routing-accept",
+    # The gossip core and the policy it is run under, sans-I/O, in the router's crate.
+    "wz-router-core/gossip",
     "codec-push",
     "wz-codecs/codec-linkstate",
     "wz-session-core/codec-linkstate",

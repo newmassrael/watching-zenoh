@@ -101,7 +101,7 @@ wz-conformance-build = { path = "../wz-conformance-build" }
 # over `os-host`. The tokio engine is built by naming it without the default features
 # (`--no-default-features --features engine-tokio,...`,
 # `wz_config.py --build-cargo-args tokio` prints the list), until phase P5 takes it out of the C
-# library. `gossip` is off in the preset (decision Q7): it runs only on the tokio engine today.
+# library. `gossip` is off in the preset (decision Q7): an opt-in the cooperative engine runs.
 default = [
     "os-host",
     "link-udp",
@@ -266,8 +266,8 @@ os-host = [
 # Both engines take the roles, so it selects neither: the tokio engine accepts every link the
 # runtime has, and the cooperative engine the `tcp/` ones its stack listens on, and the `udp/`
 # ones with `udp-listen` below (`wz-capi-coop`'s `listen`, `docs/capi-pico-on-coop-engine.md`
-# step L4). What only the tokio engine has (a group, the secure and the other links, gossip)
-# selects it by its own feature.
+# step L4). What only the tokio engine has (a group, the secure and the other links) selects it
+# by its own feature.
 # Each shape of session a peer opens (the dial role, a listener that dials and one that does not, a
 # group's member) is a region the build lays out when it is compiled, as a client's dial role is;
 # only a config that may state a policy or a limit lays a session out at the open.
@@ -436,7 +436,6 @@ clock-source = [
     "unstable-api",
     "dep:wz-node-time",
     "wz-node-time/clock-source",
-    "wz-capi-port/clock-source",
     "wz-capi-core?/clock-source",
     # The session's node clock, which a registered clock is read through, lies in the engine's
     # place on the cooperative engine.
@@ -450,7 +449,6 @@ event-ring = [
     "unstable-api",
     "dep:wz-node-time",
     "wz-node-time/event-ring",
-    "wz-capi-port/event-ring",
     "wz-capi-core?/event-ring",
     "wz-capi-coop?/event-ring",
 ]
@@ -460,7 +458,8 @@ event-ring = [
 supervision = [
     "unstable-api",
     "wz-session-core/supervision",
-    "wz-capi-port/supervision",
+    "dep:wz-node-time",
+    "wz-node-time/supervision",
     "wz-capi-core?/supervision",
 ]
 # `resource-snapshot`: the node's resource snapshot and the doors that read it
@@ -470,7 +469,8 @@ supervision = [
 resource-snapshot = [
     "unstable-api",
     "wz-session-core/resource-snapshot",
-    "wz-capi-port/resource-snapshot",
+    "dep:wz-node-time",
+    "wz-node-time/resource-snapshot",
     "wz-capi-core?/resource-snapshot",
     "wz-capi-coop?/resource-snapshot",
 ]
@@ -487,8 +487,8 @@ session-memory = ["unstable-api", "wz-capi-core?/session-memory"]
 # its message where that is a literal, a marker where it is formatted, written by the handler's own
 # digit writer, so no formatting is linked for it. wz's own, off as zenoh-pico's reference build
 # is. Only the handler `os-host` defines reads it; a Zephyr image's is its board's, and the tokio
-# engine's library takes `std`'s.
-panic-report-formatted = ["wz-capi-core?/panic-report-formatted"]
+# engine's library takes `std`'s, so it hands that engine nothing and does not forward to it.
+panic-report-formatted = []
 # `segment-sender`: the sending side of a declared segment profile and the doors that drive it
 # (`zext_segment_sender_*`): one message of the application's own cut into the pieces the
 # profile's header describes, put on a publisher or handed to a callback. wz's own, which zenoh-pico
@@ -1095,12 +1095,12 @@ advanced-time-grammar = [
 # (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
 # `_ze_closure_miss_intmap_remove(&state->_miss_handlers, listener->_id);`). On in a build that names
 # nothing, which has had it with `advanced`, and off in the zenoh-pico preset, whose listener rows
-# are then called with their lock held and count no call (`wz-capi-port`'s
+# are then called with their lock held and count no call (`wz-session-core`'s
 # `ext-listeners-reentrant`). A session's rows are called with their lock released only under its
 # policy of that name, off by default as zenoh-pico's miss handlers, on either engine.
 advanced-miss-self-retract = [
     "wz-capi-core?/advanced-miss-self-retract",
-    "wz-capi-port/ext-listeners-reentrant",
+    "wz-session-core/ext-listeners-reentrant",
     "wz-session-core/carries-advanced-miss-self-retract",
 ]
 # `advanced-number-after-time`: an advanced publisher takes a sample's sequence number after its
@@ -1347,10 +1347,12 @@ publication-options = [
 # encoding it was declared with read as `encoding-parts` reads one. The settings are the
 # publisher's own word, which every engine's publish reads alike, so it selects no engine.
 publisher-settings = ["unstable-api", "encoding-parts", "wz-capi-core?/publisher-settings"]
-# `gossip`: a session that is told of a node by one it holds a link to dials it (see the
-# runtime's feature of the same name). Pico itself has no such plane, and the preset leaves it
-# off (decision Q7 of docs/c-abi-engine-and-memory.md).
-gossip = ["engine-tokio", "peer", "wz-capi-core/gossip"]
+# `gossip`: a session that is told of a node by one it holds a link to dials it, on the
+# cooperative engine (`wz-capi-coop`'s `gossip`), under the policy the `scouting/gossip` keys of
+# the config's document resolve to (`src/gossip.rs`). Pico itself has no such plane, and the
+# preset leaves it off (decision Q7 of docs/c-abi-engine-and-memory.md); the tokio engine's library
+# is refused it, as that engine would link it and never start it.
+gossip = ["peer", "wz-capi-coop?/gossip", "dep:wz-router-core", "wz-router-core/gossip"]
 # `multi-thread` (`Z_FEATURE_MULTI_THREAD`, on as upstream's is): which of pico's two header arms
 # this library is the drop-in for. On: the read and lease task doors (`zp_start_read_task`, ...),
 # the host mutex, condvar and task (`z_mutex_*`, `z_condvar_*`, `z_task_*`), the three-field
@@ -1676,6 +1678,9 @@ wz-capi-core = { path = "../wz-capi-core", default-features = false, optional = 
 # nothing beside its C ABI. Without its default features: its host half
 # comes with `os-host`.
 wz-capi-coop = { path = "../wz-capi-coop", default-features = false, optional = true }
+# The policy a config's `scouting/gossip` keys resolve to (`gossip`), which the cooperative
+# engine runs: the one resolver every reader of a configuration calls.
+wz-router-core = { path = "../wz-router-core", default-features = false, optional = true }
 # The PEM bytes a `Z_CONFIG_TLS_*` key names, read from a file path or a base64 token. This ABI is
 # the edge that holds the key spellings, so it resolves "path or base64" once, here, and hands PEM
 # bytes to whichever engine the build selects; that reading is not an engine's, and `wz-tls-pem` is

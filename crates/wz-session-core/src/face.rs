@@ -1154,6 +1154,38 @@ pub struct NumberedRow {
     pub texts: LinkTexts,
 }
 
+/// What a watcher of snapshots told through a watch of rows holds between rows: the face whose
+/// rows are being gathered, from its first row on, handed on whole at its last ([`Self::row`]).
+/// What an engine that tells rows answers a watch of snapshots with; its holder keeps it under a
+/// lock of its own, since a watcher is told from any thread.
+#[derive(Debug, Default)]
+pub struct RowGathering {
+    face: Option<FaceSnapshot>,
+}
+
+impl RowGathering {
+    /// Gather `told` into the face it is a row of: the face whole at its last row, `None` before
+    /// it. What a row does not hold reads as not known in the snapshot ([`LinkSnapshot::of_row`]).
+    /// A row met with no face begun, whose face's first row was not seen, is let go of, and so is
+    /// its face.
+    pub fn row(&mut self, told: &NumberedRow) -> Option<FaceSnapshot> {
+        let row = &told.row;
+        if row.link == 0 {
+            self.face = Some(FaceSnapshot::of_face_row(row));
+        }
+        if let (Some(face), Some(link)) =
+            (self.face.as_mut(), LinkSnapshot::of_row(row, &told.texts))
+        {
+            face.links.push(link);
+        }
+        if row.is_last_of_face() {
+            self.face.take()
+        } else {
+            None
+        }
+    }
+}
+
 /// A count of a watcher of the faces told a `T` of each face that came up or went
 /// ([`FaceEventSink`], [`FaceRowSink`]), copied out of a registry's lock before it is told. The
 /// watcher lies where its maker put it and is counted by its maker's functions
@@ -1384,6 +1416,82 @@ impl FaceSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A face of `links` TCP links, each from `tcp/a<n>`.
+    fn tcp_face(first: u8, links: usize) -> FaceSnapshot {
+        FaceSnapshot {
+            zid: [first; 16],
+            whatami: 1,
+            is_qos: false,
+            is_multicast: false,
+            is_shm: false,
+            links: (0..links)
+                .map(|at| {
+                    let mut link =
+                        LinkSnapshot::unicast(&alloc::format!("tcp/a{at}"), "tcp/b", None, 1500);
+                    link.kind = Some(crate::link::LinkKind::Tcp);
+                    link
+                })
+                .collect(),
+        }
+    }
+
+    /// The rows of a face gather into the face they were made of, handed on once at its last row,
+    /// a face with no link by its one row. Turned red by a snapshot handed on before its last
+    /// link, or by a face with no link handed on as none.
+    #[test]
+    fn rows_gather_into_the_faces_they_were_made_of() {
+        let mut gathering = RowGathering::default();
+        for (first, links) in [(3, 2), (4, 0)] {
+            let made = tcp_face(first, links);
+            let mut whole = alloc::vec::Vec::new();
+            FaceLinkRow::each_of_snapshot(&made, |row, texts| {
+                whole.push(gathering.row(&NumberedRow { at: 0, row, texts }));
+            });
+            let last = whole
+                .pop()
+                .flatten()
+                .expect("the last row hands the face on");
+            assert!(
+                whole.iter().all(Option::is_none),
+                "nothing before the last row"
+            );
+            assert_eq!(last.zid[0], first);
+            let srcs: alloc::vec::Vec<_> = last.links.iter().map(|link| link.src.clone()).collect();
+            let made_srcs: alloc::vec::Vec<_> =
+                made.links.iter().map(|link| link.src.clone()).collect();
+            assert_eq!(srcs, made_srcs);
+        }
+    }
+
+    /// A group member's row makes a link of the group it was joined by; a row whose face's first
+    /// row was not seen hands nothing on. Turned red by a gathering that starts a face at a row
+    /// past its first.
+    #[cfg(feature = "session-multicast")]
+    #[test]
+    fn a_gathering_keeps_the_group_and_drops_a_face_begun_unseen() {
+        let mut member = tcp_face(5, 1);
+        member.links[0].group = Some(GroupLink {
+            locator: alloc::string::String::from("udp/224.0.0.224:7447"),
+            endpoint: alloc::string::String::from("udp/224.0.0.224:7447#iface=lo"),
+        });
+        let mut rows = alloc::vec::Vec::new();
+        FaceLinkRow::each_of_snapshot(&member, |row, texts| rows.push((row, texts)));
+        let (row, texts) = rows.swap_remove(0);
+        let first = NumberedRow { at: 0, row, texts };
+        let mut gathering = RowGathering::default();
+        let told = gathering
+            .row(&first)
+            .expect("a face of one link is whole at its row");
+        assert_eq!(told.links[0].group, member.links[0].group);
+        let mut second = first;
+        second.row.link = 1;
+        second.row.links = 2;
+        assert!(
+            RowGathering::default().row(&second).is_none(),
+            "the row with no face begun hands nothing on"
+        );
+    }
 
     /// A table of texts that holds the endpoints of the groups a session joins, as a session's
     /// list of groups names them, and no name of an end.

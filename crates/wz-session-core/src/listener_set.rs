@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! R2814 — the set of C listeners declared on ONE C-level entity.
+//! The set of C listeners declared on ONE C-level entity.
 //!
 //! A C program declares listeners on the handle it holds — a sample-miss
 //! listener on an advanced subscriber is the first user, a transport listener on
 //! a session the second — while the objects that detect the events belong to an
 //! engine and come and go with connections. So each C ABI needs a fan-in that
 //! belongs to the C handle: the engine's callbacks report into it, and the C side
-//! adds and removes entries at will. It names no engine, which is why it is the
-//! port's.
+//! adds and removes entries at will. It names no engine and no ABI: a row of the
+//! session core's that every ABI holds alike.
 //!
 //! # Why a set and not the slot both ABIs had
 //!

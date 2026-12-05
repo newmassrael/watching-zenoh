@@ -33,7 +33,7 @@ crate-type = ["rlib"]
 [features]
 # zenoh's JSON5 document read into wz's typed form (`zenoh_config`) and its verdicts as fields
 # (`zenoh_config_finding`). The tokio runtime's feature of the same name forwards here.
-zenoh-config = ["dep:wz-routing-graph"]
+zenoh-config = ["dep:wz-routing-graph", "dep:wz-router-core", "wz-router-core/gossip"]
 # The features below gate the reader's handling of the keys a capability owns. Each is forwarded
 # by the tokio runtime's feature of the same name, and turns on what that feature turns on in the
 # session core, so the reader is built against the same core in either crate. The four interceptor
@@ -108,6 +108,8 @@ wz-node-time = { path = "../wz-node-time" }
 # The link weights and the autoconnect strategies of the document (`zenoh-config`), and the zids
 # a QoS overwrite rule narrows by (`access-qos-overwrite`).
 wz-routing-graph = { path = "../wz-routing-graph", optional = true }
+# The gossip policy and its one resolver, which the document's keys are read into (`zenoh-config`).
+wz-router-core = { path = "../wz-router-core", optional = true }
 # The access-control rules the document compiles to (`access-acl`).
 wz-access-control = { path = "../wz-access-control", optional = true }
 # The multicast groups an open joins, as every engine reads them (`open-plan`).

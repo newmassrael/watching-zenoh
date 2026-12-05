@@ -40,6 +40,23 @@
 #[cfg(feature = "alloc")]
 use alloc::boxed::Box;
 
+/// A query a session answers, named as its engine names the query's row: plain values, copied
+/// freely and dropped with nothing to let go of. A queryable's callback is handed the row of the
+/// query it answers beside the query ([`crate::callbacks::QueryableCallback`]); a reply names it,
+/// and so does a program that keeps the query past the callback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QueryRow {
+    /// What the engine knows the query by beside its request id: the cooperative engine's
+    /// generation of the link the query came in on.
+    pub generation: u64,
+    /// The query's request id.
+    pub rid: crate::wire_id::RequestId,
+}
+
+/// The generations no kept query's row has: an engine names the queries its callbacks answer with
+/// them, so a row a callback was handed is never read as a keep's (`held_slab`).
+pub const CALL_ROWS: u64 = 1 << 63;
+
 /// A query a queryable is handed, as one value: zenoh-pico's `_z_query_t`
 /// (`vendor/zenoh-pico/include/zenoh-pico/net/query.h` @ `typedef struct _z_query_t {`).
 ///

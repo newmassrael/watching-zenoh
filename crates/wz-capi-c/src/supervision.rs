@@ -20,13 +20,13 @@
 //! call any of these doors. `wz_capi_c_supervision_stop` on the checkpoint whose hook is running
 //! is refused until the hook returns.
 //!
-//! What the supervisor does is [`wz_capi_port::observation::supervision`]'s, which the pico ABI's
+//! What the supervisor does is [`wz_node_time::observation::supervision`]'s, which the pico ABI's
 //! `zext_supervision_*` doors act on too; this file is this ABI's names and result codes for it.
 
 use std::ffi::c_void;
 
-use wz_capi_port::observation::supervision as supervisor;
-use wz_capi_port::observation::Refusal;
+use wz_node_time::observation::supervision as supervisor;
+use wz_node_time::observation::Refusal;
 
 use crate::ffi::guarded;
 use crate::result::{ZResult, Z_EGENERIC, Z_EINVAL, Z_OK};

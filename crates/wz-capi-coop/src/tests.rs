@@ -412,6 +412,17 @@ struct Seen {
     #[cfg(all(feature = "listen", feature = "interest-answer", feature = "queryable"))]
     queryable_answers: Vec<(u64, bool)>,
     pushes: usize,
+    /// The key each subscriber declaration names whole on the wire, in the order they arrived
+    /// (`tests::namespace` reads what a namespace put the keys under).
+    #[cfg(feature = "routing-namespace")]
+    subscriber_keys: Vec<String>,
+    /// The key each query the session asked names whole on the wire, in the order they arrived.
+    #[cfg(all(feature = "routing-namespace", feature = "query"))]
+    request_keys: Vec<String>,
+    /// The key each Response to the router's queries names whole on the wire, in the order they
+    /// arrived.
+    #[cfg(all(feature = "routing-namespace", feature = "queryable"))]
+    response_keys: Vec<String>,
     /// What the router's catch-all subscriber received, when it holds one.
     samples: Vec<(String, Vec<u8>)>,
     /// The reliability of the frame each of `samples` came in, in their order.
@@ -829,6 +840,14 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             ) => {
                                 seen.subscribers.push(subscriber.id);
                                 seen.declared_kinds.push("subscriber");
+                                #[cfg(feature = "routing-namespace")]
+                                if let (0, Some(whole), _) =
+                                    wz_session_core::wireexpr_resolve::id_suffix_and_space_viewed(
+                                        &subscriber.keyexpr.body,
+                                    )
+                                {
+                                    seen.subscriber_keys.push(whole.to_owned());
+                                }
                                 #[cfg(all(feature = "listen", feature = "interest-answer"))]
                                 {
                                     let (mapping, rest, _) =
@@ -924,6 +943,14 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     #[cfg(feature = "queryable")]
                     if let Some(_response) = record.response() {
                         seen.answers.push("reply");
+                        #[cfg(feature = "routing-namespace")]
+                        if let (0, Some(whole), _) =
+                            wz_session_core::wireexpr_resolve::id_suffix_and_space_viewed(
+                                &_response.keyexpr.body,
+                            )
+                        {
+                            seen.response_keys.push(whole.to_owned());
+                        }
                         #[cfg(feature = "shared-key-ids")]
                         {
                             let (id, rest, sender) =
@@ -941,6 +968,14 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     if let Some(request) = record.request() {
                         seen.queries += 1;
                         seen.request_ids.push(request.rid);
+                        #[cfg(feature = "routing-namespace")]
+                        if let (0, Some(whole), _) =
+                            wz_session_core::wireexpr_resolve::id_suffix_and_space_viewed(
+                                &request.keyexpr.body,
+                            )
+                        {
+                            seen.request_keys.push(whole.to_owned());
+                        }
                     }
                     drop(seen);
                     #[cfg(feature = "query")]
@@ -1488,6 +1523,8 @@ fn client_config() -> CoopConfig {
         limits: wz_session_core::limits::SessionLimits::defaults(),
         initial_interest: false,
         reply_keys: Default::default(),
+        namespace: None,
+        gossip: None,
     }
 }
 
@@ -4236,7 +4273,7 @@ fn an_open_keeps_a_zeroed_ring_of_its_own_for_its_caches() {
 #[test]
 fn an_advanced_session_holds_a_fixed_table_of_listener_rows_of_its_own() {
     use core::ffi::c_void;
-    use wz_capi_port::ext_listeners::{ExtListener, EXT_LISTENER_ROWS};
+    use wz_session_core::ext_listeners::{ExtListener, EXT_LISTENER_ROWS};
 
     unsafe extern "C" fn ignore(_event: *const c_void, _context: *mut c_void) {}
     // SAFETY: the function reads neither the event nor the context, and nothing is dropped.
@@ -4271,7 +4308,7 @@ fn an_advanced_session_holds_a_fixed_table_of_listener_rows_of_its_own() {
 #[cfg(feature = "advanced")]
 #[test]
 fn a_sessions_listener_rows_are_reentrant_only_under_its_policy() {
-    use wz_capi_port::ext_listeners::ExtListenerRows;
+    use wz_session_core::ext_listeners::ExtListenerRows;
     use wz_session_core::policy::AdvancedMissSelfRetract;
 
     for value in [AdvancedMissSelfRetract::Off, AdvancedMissSelfRetract::On] {
@@ -5380,6 +5417,7 @@ fn an_open_whose_dial_is_refused_lets_go_of_the_port_it_bound() {
 
 #[cfg(feature = "link-admission")]
 mod admission_heap;
+// A session's routing namespace on its links, in the simulated world.
 #[cfg(all(
     feature = "advanced",
     feature = "ticker",
@@ -5390,6 +5428,8 @@ mod advanced;
 #[cfg(all(feature = "app-transport", feature = "listen"))]
 mod app_listen;
 mod arena;
+#[cfg(feature = "routing-namespace")]
+mod namespace;
 // What an open over the host's links on the host's clock reserves.
 mod arena_host;
 // What the links the engine opens on a host do with the buffers their session's arena lends them.
@@ -5441,6 +5481,9 @@ mod link_facts_host;
 mod filter_scope;
 #[cfg(feature = "query")]
 mod get;
+// A peer's gossip: two peers that each dial a third come to hold a face to each other.
+#[cfg(feature = "gossip")]
+mod gossip;
 // A get addressed to one node, in the simulated world of the listener's tests.
 #[cfg(all(
     feature = "get-to-peer",

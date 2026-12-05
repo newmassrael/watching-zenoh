@@ -31,20 +31,23 @@ compile_error!(
      for a build without it"
 );
 
-// The clock registry, the event log and the time base hold process-wide state under the host's lock
-// and read its clocks: `std`'s build of `wz-host-sync`, or its own calls' (`host-sync`). None of them
-// is an MCU image's, and a build with neither is refused by name.
+// The clock registry, the event log, the time base and the doors of the supervisor and the resource
+// snapshot hold process-wide state under the host's lock and read its clocks: `std`'s build of
+// `wz-host-sync`, or its own calls' (`host-sync`). None of them is an MCU image's, and a build with
+// neither is refused by name.
 #[cfg(all(
     any(
         feature = "clock-source",
         feature = "event-ring",
-        feature = "time-base"
+        feature = "time-base",
+        feature = "supervision",
+        feature = "resource-snapshot"
     ),
     not(any(feature = "std", feature = "host-sync"))
 ))]
 compile_error!(
-    "wz-node-time: `clock-source`, `event-ring` and `time-base` take the host's lock: name `std`, \
-     or `host-sync` for a build without it"
+    "wz-node-time: `clock-source`, `event-ring`, `time-base`, `supervision` and \
+     `resource-snapshot` take the host's lock: name `std`, or `host-sync` for a build without it"
 );
 
 #[cfg(feature = "clock-source")]
@@ -52,6 +55,15 @@ pub mod clock_registry;
 #[cfg(feature = "event-ring")]
 pub mod event_log;
 pub mod node_clock;
+// What the doors of the observation plane do, for every C ABI: one behaviour, named by each ABI
+// for itself. Only the features of the instruments compile it.
+#[cfg(any(
+    feature = "clock-source",
+    feature = "event-ring",
+    feature = "supervision",
+    feature = "resource-snapshot"
+))]
+pub mod observation;
 #[cfg(feature = "time-hlc")]
 pub mod standing_cell;
 #[cfg(feature = "time-base")]
