@@ -149,6 +149,8 @@ struct Host {
     full: Rc<Cell<bool>>,
     apart_fails: Rc<Cell<bool>>,
     due: Rc<Cell<Option<u64>>>,
+    /// When the host's listeners' endpoints next come due, which they report.
+    listener_due: Rc<Cell<Option<u64>>>,
     refuse: Cell<bool>,
 }
 
@@ -158,6 +160,7 @@ struct TestOpen(Rc<Host>);
 struct TestListener {
     at: SocketAddr,
     accepting: Accepting,
+    due: Rc<Cell<Option<u64>>>,
 }
 
 impl StreamListen for TestListener {
@@ -169,6 +172,10 @@ impl StreamListen for TestListener {
 
     fn accept(&self) -> Result<Option<TestConnection>, LinkOpenError> {
         Ok(self.accepting.borrow_mut().pop_front())
+    }
+
+    fn step_due_ms(&self) -> Option<u64> {
+        self.due.get()
     }
 }
 
@@ -242,7 +249,11 @@ impl QuicOpen for TestOpen {
         }
         let accepting = Accepting::default();
         listeners.insert(at, Rc::clone(&accepting));
-        Ok(TestListener { at, accepting })
+        Ok(TestListener {
+            at,
+            accepting,
+            due: Rc::clone(&self.0.listener_due),
+        })
     }
 }
 
@@ -579,6 +590,21 @@ fn a_link_its_owner_waits_on_reports_its_connections_next_timer() {
     assert_eq!(dialled.pump().step_due_ms(), None);
     open.0.due.set(Some(7));
     assert_eq!(dialled.pump().step_due_ms(), Some(7));
+}
+
+/// A listener reports when its endpoint's timers next come due, which a handshake under way on
+/// its port sends its lost flight again at. Turned red by a listener that drops its endpoint's
+/// timer (`QuicListener::step_due_ms` left at the provided `None`).
+#[test]
+fn a_listener_reports_its_endpoints_next_timer() {
+    let open = TestOpen::default();
+    let links = links(&open).waited_by_owner();
+    let listener = links
+        .open_listener(quic(QuicStreams::DEFAULT))
+        .expect("a listener");
+    assert_eq!(listener.step_due_ms(), None, "CONTROL: no timer");
+    open.0.listener_due.set(Some(9));
+    assert_eq!(listener.step_due_ms(), Some(9));
 }
 
 /// A send apart the connection fails ends the link, as the failed write of a stream does. Turned

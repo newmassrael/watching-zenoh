@@ -4015,6 +4015,12 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             if self.ports_held && matches!(listening.state, PortState::Listening) {
                 continue;
             }
+            // A port whose stack has a timer of its own is asked when it falls due, whatever its
+            // input.
+            #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+            if let Some(left_ms) = listening.listener.step_due_ms() {
+                dial_left_ms = Some(dial_left_ms.map_or(left_ms, |held| held.min(left_ms)));
+            }
             let on = listening.listener.input_wait();
             let was = listening.on;
             listening.on = on.filter(|_| listening.listener.asked_when_ready());
@@ -5435,6 +5441,97 @@ mod tests {
             assert!(
                 matches!(wait, IdleWait::Input { ms, ref on, .. }
                     if ms == bound && *on == [LinkWait::input(WaitOn::Socket(3))]),
+                "a timer due in {due_ms:?}"
+            );
+            faces.waited(wait);
+        }
+    }
+
+    /// A network whose ports are each waited on by `Socket(9)`, hold no connection, and have a
+    /// timer of their own due in what `.0` holds.
+    #[cfg(all(feature = "listen", feature = "quic", not(feature = "session-slot")))]
+    struct TimedPorts(Rc<Cell<Option<u64>>>);
+
+    #[cfg(all(feature = "listen", feature = "quic", not(feature = "session-slot")))]
+    impl SessionLinks for TimedPorts {
+        type Pump = OwnedHeapLink;
+        type Dial = Answer;
+        type Group = crate::group_transport::NoGroup;
+        type Listener = TimedPort;
+        type Waits = crate::session_drive::NoWaits;
+
+        fn waits(&self) -> Self::Waits {
+            crate::session_drive::NoWaits
+        }
+
+        fn open_acceptor(&self, _port: u16) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+            Err(LinkOpenError::Unsupported)
+        }
+
+        fn open_initiator(&self, _to: Locator) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+            Err(LinkOpenError::Unsupported)
+        }
+
+        fn open_listener(&self, _at: Locator) -> Result<TimedPort, LinkOpenError> {
+            Ok(TimedPort(self.0.clone()))
+        }
+    }
+
+    /// A port of [`TimedPorts`].
+    #[cfg(all(feature = "listen", feature = "quic", not(feature = "session-slot")))]
+    struct TimedPort(Rc<Cell<Option<u64>>>);
+
+    #[cfg(all(feature = "listen", feature = "quic", not(feature = "session-slot")))]
+    impl LinkListener<OwnedHeapLink> for TimedPort {
+        fn local(&self) -> Locator {
+            Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447)))
+        }
+
+        fn accept(&self) -> Result<Option<OpenedLink<OwnedHeapLink>>, LinkOpenError> {
+            Ok(None)
+        }
+
+        fn input_wait(&self) -> Option<WaitOn> {
+            Some(WaitOn::Socket(9))
+        }
+
+        fn step_due_ms(&self) -> Option<u64> {
+            self.0.get()
+        }
+    }
+
+    /// A read's wait on a port whose stack has a timer of its own (a handshake's flight to send
+    /// again) ends when the timer falls due, sooner than the read's own bound, and at once for one
+    /// due now; a port with no timer leaves the bound as it is. Turned red by a wait that reads no
+    /// port's timer (`LinkListener::step_due_ms` unread in `LinkSupervisor::idle_wait`), or one
+    /// that lets a later timer stretch the bound.
+    #[cfg(all(feature = "listen", feature = "quic", not(feature = "session-slot")))]
+    #[test]
+    fn a_port_s_own_timer_bounds_the_read_s_wait() {
+        let due = Rc::new(Cell::new(None));
+        let mut faces: Supervised<TimedPorts> = Supervised::new(
+            TimedPorts(due.clone()),
+            TestFace {
+                life: idle_life(),
+                id: 100,
+                link: Link::Idle,
+            },
+            1,
+            2,
+        )
+        .expect("the heap holds two waits");
+        faces
+            .listen(
+                Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447))),
+                None,
+            )
+            .expect("the port is bound");
+        for (due_ms, bound) in [(None, 10), (Some(4), 4), (Some(25), 10), (Some(0), 0)] {
+            due.set(due_ms);
+            let wait = faces.idle_wait(&(), 10, &mut || 0u64, [], None);
+            assert!(
+                matches!(wait, IdleWait::Input { ms, ref on, .. }
+                    if ms == bound && *on == [LinkWait::input(WaitOn::Socket(9))]),
                 "a timer due in {due_ms:?}"
             );
             faces.waited(wait);

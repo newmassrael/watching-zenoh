@@ -1940,6 +1940,16 @@ pub trait LinkListener<
         false
     }
 
+    /// How long, in milliseconds, until the listener is to be asked for a connection whatever
+    /// input comes: when its stack's own next timer falls due (a QUIC endpoint's timers of the
+    /// handshakes under way on its port), `None` for a listener with none. The node bounds its
+    /// wait on the port ([`Self::input_wait`]) by it, and the ask that follows runs what came
+    /// due.
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    fn step_due_ms(&self) -> Option<u64> {
+        None
+    }
+
     /// Where the port's open stands: [`PortOpen::Listening`], the default, for a stack whose
     /// listen answers once the port listens. A stack that hears whether a port listens only after
     /// the call that opened it returned (a program's transport stepped on the caller's thread,
@@ -2030,6 +2040,14 @@ where
         }
     }
 
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    fn step_due_ms(&self) -> Option<u64> {
+        match self {
+            Self::Stack(port) => port.step_due_ms(),
+            Self::Own(port) => port.step_due_ms(),
+        }
+    }
+
     fn opening(&self) -> PortOpen {
         match self {
             Self::Stack(port) => port.opening(),
@@ -2059,6 +2077,11 @@ impl<P: SharedPump<N>, N: crate::link_cells::CountKind, T: LinkListener<P, N> + 
 
     fn asked_when_ready(&self) -> bool {
         (**self).asked_when_ready()
+    }
+
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    fn step_due_ms(&self) -> Option<u64> {
+        (**self).step_due_ms()
     }
 
     fn opening(&self) -> PortOpen {
