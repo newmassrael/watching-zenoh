@@ -281,6 +281,10 @@ impl Drop for LeaseTask {
 /// What the slot of a session holds: the engine's drive of the session, which closes it when it
 /// is dropped.
 pub(crate) struct SessionHandle {
+    /// What the session finds and is found by for its life (`peer`): declared before the drive,
+    /// so its threads, which hold the engine, end before the drive lets the session go.
+    #[cfg(feature = "peer")]
+    _scouted: scouted::Scouted,
     /// The session's keep-alives, sent beside its read; stopped before the drive, which is
     /// dropped after it, closes the session. `None` for a session whose read sends them.
     lease: Option<LeaseTask>,
@@ -627,6 +631,10 @@ enum NotOpened {
     /// A client's lookup found no node it could open a session to within `scouting/timeout`.
     #[cfg(feature = "scout")]
     NoneFound,
+    /// The session's scouting could not take the sockets or the threads it answers and connects
+    /// on, as zenoh's open fails on a scouting socket it cannot bind.
+    #[cfg(feature = "peer")]
+    Scouting,
     /// The client storage the program gave lists more protocols than an auth segment has slots
     /// for, which upstream's `AuthUnicast::new` refuses.
     #[cfg(all(
@@ -668,6 +676,8 @@ impl NotOpened {
             | Self::LeaseTask => Z_ENETWORK,
             #[cfg(feature = "scout")]
             Self::NoneFound => Z_ENETWORK,
+            #[cfg(feature = "peer")]
+            Self::Scouting => Z_ENETWORK,
             #[cfg(all(
                 feature = "zenoh-c-shared-memory",
                 not(feature = "zenoh-c-no-unstable-api")
@@ -703,6 +713,135 @@ fn open_keeping(
     let keeps = ConfigKeeps::of(&cfg);
     drop(cfg);
     open_planned(plan, keeps, shm_clients, lease)
+}
+
+/// What a session finds and is found by over the host's sockets for its life, as zenoh's runtime
+/// starts it beside the session's open (`zenoh/src/net/runtime/orchestrator.rs` @
+/// `self.start_scout(listen, autoconnect, addr, ifaces).await?;`): the answer to a Scout for its
+/// role where `scouting/multicast/listen` says so, and the faces to the nodes its scouting finds
+/// where it autoconnects.
+#[cfg(feature = "peer")]
+mod scouted {
+    use core::time::Duration;
+
+    use wz_capi_coop::scout::autoconnect::{AutoconnectSockets, Connecting};
+    use wz_capi_coop::scout::responder::{Answering, ResponderSockets};
+    use wz_capi_port::{ScoutAsk, SessionDrive};
+    use wz_open_plan::open_plan::OpenPlan;
+    use wz_open_plan::scouting_plan::ScoutingPlan;
+    use wz_session_core::policy::SessionPolicy;
+    use wz_session_core::scouting_host::ScoutedHello;
+    use wz_session_core::WhatAmI;
+
+    use super::{host, EngineHold, NotOpened};
+
+    /// What of its plan a session's scouting reads once the session is open.
+    pub(super) struct ScoutedPlan {
+        role: WhatAmI,
+        scouting: Option<ScoutingPlan>,
+        /// How long the open waits for the nodes its scouting finds, where it waits at all.
+        window: Option<Duration>,
+        /// How long a face to a node found is given to come up (`transport/unicast/open_timeout`).
+        open_wait: Duration,
+    }
+
+    impl ScoutedPlan {
+        /// A peer that scouts and states no endpoint to dial waits `scouting/delay` for the nodes
+        /// it finds, unless `open/return_conditions/connect_scouted` is off, as zenoh's waits for
+        /// its start conditions, which nothing then meets before the delay
+        /// (`zenoh/src/net/runtime/orchestrator.rs` @
+        /// `&& tokio::time::timeout(delay, self.state.start_conditions.notified())`). One that
+        /// dials has met them once its open dialled.
+        pub(super) fn of(plan: &OpenPlan) -> Self {
+            let waits =
+                plan.role == WhatAmI::Peer && plan.connect.is_empty() && plan.scouting.is_some();
+            Self {
+                role: plan.role,
+                scouting: plan.scouting.clone(),
+                window: plan.dial.start_window.filter(|_| waits),
+                open_wait: plan.dial.open_timeout,
+            }
+        }
+    }
+
+    /// The threads a session answers and connects on, each holding the session's engine until it
+    /// is dropped or the session is closed.
+    pub(super) struct Scouted {
+        _answering: Option<Answering>,
+        _connecting: Option<Connecting>,
+    }
+
+    /// Start what `plan` states for the session `engine` holds, under `policy`, and wait out its
+    /// window. A group socket that cannot be bound, or a thread the system refuses, fails the
+    /// open, as zenoh's open fails on a scouting socket it cannot bind; no interface to answer by
+    /// answers nobody, as zenoh's does.
+    pub(super) fn start(
+        plan: ScoutedPlan,
+        policy: &SessionPolicy,
+        engine: &EngineHold,
+    ) -> Result<Scouted, NotOpened> {
+        let Some(scouting) = plan.scouting else {
+            return Ok(Scouted {
+                _answering: None,
+                _connecting: None,
+            });
+        };
+        let answering = if scouting.answers {
+            ResponderSockets::<host::Multicast>::open(
+                scouting.group,
+                scouting.port,
+                scouting.interface.as_deref(),
+            )
+            .map_err(|_| NotOpened::Scouting)?
+            .map(|sockets| Answering::start(sockets, plan.role, engine.clone()))
+            .transpose()
+            .map_err(|_| NotOpened::Scouting)?
+        } else {
+            None
+        };
+        // A client's scouting looks only for the first node to open to (its lookup).
+        let connecting = if plan.role != WhatAmI::Client && scouting.scouts() {
+            // Each Scout names no asker, as zenoh's autoconnect's do.
+            let ask = ScoutAsk::under(
+                (scouting.group, scouting.port),
+                scouting.what(),
+                None,
+                u64::MAX,
+                policy,
+            );
+            let sockets = AutoconnectSockets {
+                interface: scouting.interface.clone(),
+                ttl: scouting.ttl,
+                loopback: policy.multicast_loopback(),
+            };
+            let own = SessionDrive::zid(&**engine);
+            let admit = move |hello: &ScoutedHello| {
+                hello
+                    .whatami
+                    .is_some_and(|whatami| scouting.admits(&own, hello.zid.as_slice(), whatami))
+            };
+            Some(
+                Connecting::start::<host::Multicast, _, _, _, _>(
+                    host::clock(),
+                    ask,
+                    sockets,
+                    admit,
+                    plan.open_wait,
+                    engine.clone(),
+                )
+                .map_err(|_| NotOpened::Scouting)?,
+            )
+        } else {
+            None
+        };
+        if let Some(window) = plan.window {
+            std::thread::sleep(window);
+        }
+        Ok(Scouted {
+            _answering: answering,
+            _connecting: connecting,
+        })
+    }
 }
 
 /// What an open reads off its config beside the plan: the time base the config names, which the
@@ -769,6 +908,8 @@ fn open_planned(
         clock_moves,
         lease_beside_read: lease,
     };
+    #[cfg(feature = "peer")]
+    let scouting = scouted::ScoutedPlan::of(&plan);
     let PlannedOpen {
         config,
         policy,
@@ -814,6 +955,8 @@ fn open_planned(
     let key_ids = wz_capi_coop::OpenKeyIds::none();
     #[cfg(any(feature = "switch-doors", feature = "rx-callback-offload"))]
     let opened_policy = policy;
+    #[cfg(feature = "peer")]
+    let scouting_policy = policy;
     let engine = CoopEngine::open_with_key_ids(
         host::links(),
         clock,
@@ -827,11 +970,15 @@ fn open_planned(
     // zenoh-c's runtime drives a session from its open: a session whose read task cannot start
     // is one that could not be established, and is closed as the drive drops.
     drive.start_read_task().map_err(|_| NotOpened::ReadTask)?;
+    #[cfg(feature = "peer")]
+    let scouted = scouted::start(scouting, &scouting_policy, drive.engine_hold())?;
     // The keep-alives start with the read, beside it, where the session sends them there.
     let lease = lease
         .map(|_| LeaseTask::start(drive.engine_hold().clone()).ok_or(NotOpened::LeaseTask))
         .transpose()?;
     Ok(SessionHandle {
+        #[cfg(feature = "peer")]
+        _scouted: scouted,
         lease,
         drive,
         defaults,
@@ -1097,6 +1244,55 @@ mod tests {
             took >= std::time::Duration::from_millis(199),
             "gave up after {took:?}"
         );
+    }
+
+    /// A peer that scouts finds the peer that answers its Scout and connects to it at the port it
+    /// listens on, as zenoh's peer autoconnects: the found peer answers and does not scout, the
+    /// finding one scouts and answers nobody, and the group is a loopback address of the test's,
+    /// so no multicast route is needed. The finding peer's open waits out `scouting/delay`. Turned
+    /// red by a peer that answers no Scout, one that connects to nothing it finds, or an open that
+    /// returns before its delay.
+    #[cfg(feature = "peer")]
+    #[test]
+    fn a_peer_connects_to_the_peer_that_answers_its_scout() {
+        use wz_session_core::credential_identity::canonical_zid;
+
+        let group = format!(
+            "\"127.0.0.1:{}\"",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        let peer = |zid: &str, scouts: &str, answers: &str| {
+            open_config(stating(&[
+                ("mode", "\"peer\""),
+                ("id", zid),
+                ("listen/endpoints", "[\"tcp/127.0.0.1:0\"]"),
+                ("scouting/multicast/address", group.as_str()),
+                ("scouting/multicast/interface", "\"127.0.0.1\""),
+                ("scouting/multicast/autoconnect", scouts),
+                ("scouting/multicast/listen", answers),
+                ("scouting/delay", "300"),
+            ]))
+        };
+        let found = peer("\"a1\"", "[]", "true").expect("the found peer opens");
+        assert!(found.peer_identities().is_empty(), "CONTROL: nobody yet");
+        let started = std::time::Instant::now();
+        let finding = peer("\"b2\"", "[\"peer\"]", "false").expect("the finding peer opens");
+        assert!(
+            started.elapsed() >= std::time::Duration::from_millis(299),
+            "the open returned before its delay"
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !finding
+            .peer_identities()
+            .iter()
+            .any(|(zid, _)| canonical_zid(zid) == [0xa1])
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the peer that answered was not reached"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 
     /// Through the door: a refused open leaves the slot a gravestone, which reads as closed and

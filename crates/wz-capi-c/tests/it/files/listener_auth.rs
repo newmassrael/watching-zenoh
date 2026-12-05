@@ -25,7 +25,8 @@
 //! and admits none of them, because the set of peer keys a node builds from its config is empty
 //! upstream (`AuthPubKey::from_config` leaves it so, and nothing in the config fills it).
 
-#![cfg(feature = "peer")]
+// The authenticating listener is the tokio engine's (`auth_usrpwd` runs only there).
+#![cfg(all(feature = "peer", feature = "engine-tokio"))]
 
 use std::ffi::CString;
 use std::io::Write as _;

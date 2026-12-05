@@ -86,7 +86,6 @@ macro_rules! tokio_only {
     )*};
 }
 tokio_only!(
-    "peer",
     "interest-answer",
     "interest-future",
     "gossip",
