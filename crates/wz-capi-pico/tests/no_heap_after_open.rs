@@ -3842,8 +3842,8 @@ unsafe extern "C" fn reply_over(context: *mut std::ffi::c_void) {
 }
 
 // The door is exported by the library and reached by no Rust path, as a C program reaches it.
-#[cfg(feature = "callbacks-refused")]
 extern "C" {
+    #[cfg(feature = "callbacks-refused")]
     fn zext_callbacks_get_refused() -> usize;
 }
 
