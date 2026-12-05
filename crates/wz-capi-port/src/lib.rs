@@ -684,7 +684,7 @@ impl Tick {
     }
 
     /// A job of `owner`'s: `call` with `owner` each time it is due, and nothing as it is let go
-    /// of. An engine that holds a column at `owner` ([`crate::SessionEngine::attach_column`])
+    /// of. An engine that holds a column at `owner` ([`crate::SessionApi::attach_column`])
     /// holds the column's place for the job until it lets the job go.
     ///
     /// # Safety

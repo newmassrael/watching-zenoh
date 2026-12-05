@@ -138,12 +138,10 @@ where
     let session = H::downgrade(engine);
     wz_capi_port::QueryableSink::shared(move |query, row| {
         if let Some(engine) = H::upgrade(&session) {
-            let answered = wz_capi_port::SessionEngine::answer_query(
-                &*engine,
-                row,
-                query.keyexpr,
-                &mut |out| answer(query, out),
-            );
+            let answered =
+                wz_capi_port::SessionApi::answer_query(&*engine, row, query.keyexpr, &mut |out| {
+                    answer(query, out)
+                });
             assert_eq!(
                 answered,
                 Ok(()),

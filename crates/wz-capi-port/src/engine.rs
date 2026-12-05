@@ -815,6 +815,97 @@ pub trait SessionApi: Send + Sync + 'static {
         LinksNotHonoured::unless_unrestricted(links)?;
         self.get(ask, token, callback)
     }
+
+    /// Answer the query `row` names with what `write` writes into a responder of it, built as
+    /// its callback's is (the replies its parameters accept, its QoS, and `query_key`, the query's
+    /// own key, which the caller holds), on the route it came in on: inside the query's callback on
+    /// the calling thread, or after a program kept it ([`Self::keep_query`]), which one call
+    /// serves alike. The engine's one way to a query's responder: a program's answer goes by
+    /// [`Self::reply_query`], and a handler that writes several replies writes them here.
+    /// Refused with [`ReplyError::NoQuery`], `write` not called, when no callback of the query
+    /// runs on the calling thread and no keep of it is held, which is the provided answer, of an
+    /// engine that answers no query by its row. A closed session, and a query whose link has since
+    /// been lost, send nothing and refuse nothing.
+    fn answer_query(
+        &self,
+        row: QueryRow,
+        query_key: &str,
+        write: &mut dyn FnMut(&mut dyn ReplyOut),
+    ) -> Result<(), ReplyError> {
+        let _ = (row, query_key, write);
+        Err(ReplyError::NoQuery)
+    }
+
+    /// Answer the query `row` names with `answer`, written by its one body
+    /// ([`QueryAnswer::write_to`]) through [`Self::answer_query`], whose refusal it answers, and
+    /// else the responder's verdict on the reply: a reply keyed outside the query's key is refused
+    /// ([`ReplyError::KeyExprNotMatch`]) unless the query accepts any. Not overridden: every
+    /// engine answers a row through `answer_query` alone.
+    fn reply_query(
+        &self,
+        row: QueryRow,
+        query_key: &str,
+        answer: &QueryAnswer<'_>,
+    ) -> Result<(), ReplyError> {
+        let mut staged = Ok(());
+        self.answer_query(row, query_key, &mut |out| staged = answer.write_to(out))?;
+        staged
+    }
+
+    /// Keep the query `row` names past its callback, which runs on the calling thread: one hold
+    /// more of its `ResponseFinal`, until the row answered is released ([`Self::release_query`]).
+    /// The row answered names the keep for its replies and its release. `Ok(None)`, keeping
+    /// nothing, when no callback of the query runs on the calling thread, a keep made anywhere
+    /// else coming after the Final it was meant to hold, which is the provided answer. Refused with
+    /// [`Refusal::TableFull`] when the query's row holds as many keeps as a count holds, and
+    /// [`Refusal::Closed`] for a closed session.
+    fn keep_query(&self, row: QueryRow) -> Result<Option<QueryRow>, Refusal> {
+        let _ = row;
+        Ok(None)
+    }
+
+    /// Let go of one keep of the query `row` names: its last hold sends the query's
+    /// `ResponseFinal` when its dispatch owes one. Each keep is released once; what a closed
+    /// session keeps goes with its memory. The provided answer does nothing.
+    fn release_query(&self, row: QueryRow) {
+        let _ = row;
+    }
+
+    /// Hold `column` as the machine of the subscriber `row` names: from here every entry of the
+    /// subscriber, its side subscriptions, its tokens, its gets (found by the column's place,
+    /// their owner) and its jobs is walked through it under the lock the engine serializes the
+    /// row's deliveries by, and what a walk keeps is handed on after that lock in the order kept
+    /// ([`crate::column`]). The column stands until the row is retracted.
+    ///
+    /// The engine is the place's one owner from here ([`crate::column::ColumnLife`]): it holds
+    /// `life` for each of its own reaches of the place (the row, each side row that carries the
+    /// column where its form walks side rows at dispatch (`SubscriberSink::Column`), each get and
+    /// each job the column owns, by owner, as [`ReplyCallback::owner`] and [`crate::Tick::owner`]
+    /// name it), each hold let go of where the engine lets that reach go, and the last runs the
+    /// let-go once, with no lock of the engine held: at once, or once no delivery of the engine in
+    /// flight can reach the place where the engine keeps that list ([`SessionApi::defer_let_go`]). A
+    /// refusal takes no hold: the place stays its caller's. The provided answer holds none: an
+    /// engine without columns refuses it with [`Refusal::NotBuilt`].
+    ///
+    /// # Safety
+    /// `life` lies in the place the column names, stands, unmoved, until its let-go has run, and is
+    /// handed to one attachment once, with no hold of it taken before.
+    unsafe fn attach_column(
+        &self,
+        row: EntityRow,
+        column: crate::column::Column,
+        life: core::ptr::NonNull<crate::column::ColumnLife>,
+    ) -> Result<(), Refusal> {
+        let _ = (row, column, life);
+        Err(Refusal::NotBuilt)
+    }
+
+    /// Walk the column of the subscriber `row` names with `entry`, one the engine does not
+    /// dispatch through the row itself, as [`Self::attach_column`] walks those it does. Nothing
+    /// for a row with no column, the provided answer's.
+    fn walk_column(&self, row: EntityRow, entry: crate::column::Entry<'_>) {
+        let _ = (row, entry);
+    }
 }
 
 /// The operations a C ABI's client surface makes on one session, whatever engine runs it.
@@ -1170,96 +1261,6 @@ pub trait SessionEngine:
     #[cfg(feature = "ext-listeners")]
     fn ext_listeners(&self) -> Option<&wz_session_core::ext_listeners::ExtListenerRows> {
         None
-    }
-
-    /// Answer the query `row` names with what `write` writes into a responder of it, built as
-    /// its callback's is (the replies its parameters accept, its QoS, and `query_key`, the query's
-    /// own key, which the caller holds), on the route it came in on: inside the query's callback on
-    /// the calling thread, or after a program kept it ([`Self::keep_query`]), which one call
-    /// serves alike. The engine's one way to a query's responder: a program's answer goes by
-    /// [`Self::reply_query`], and a handler that writes several replies writes them here.
-    /// Refused with [`ReplyError::NoQuery`], `write` not called, when no callback of the query
-    /// runs on the calling thread and no keep of it is held, which is the provided answer, of an
-    /// engine that answers no query by its row. A closed session, and a query whose link has since
-    /// been lost, send nothing and refuse nothing.
-    fn answer_query(
-        &self,
-        row: QueryRow,
-        query_key: &str,
-        write: &mut dyn FnMut(&mut dyn ReplyOut),
-    ) -> Result<(), ReplyError> {
-        let _ = (row, query_key, write);
-        Err(ReplyError::NoQuery)
-    }
-
-    /// Answer the query `row` names with `answer`, written by its one body
-    /// ([`QueryAnswer::write_to`]) through [`Self::answer_query`], whose refusal it answers, and
-    /// else the responder's verdict on the reply: a reply keyed outside the query's key is refused
-    /// ([`ReplyError::KeyExprNotMatch`]) unless the query accepts any. Not overridden: every
-    /// engine answers a row through `answer_query` alone.
-    fn reply_query(
-        &self,
-        row: QueryRow,
-        query_key: &str,
-        answer: &QueryAnswer<'_>,
-    ) -> Result<(), ReplyError> {
-        let mut staged = Ok(());
-        self.answer_query(row, query_key, &mut |out| staged = answer.write_to(out))?;
-        staged
-    }
-
-    /// Keep the query `row` names past its callback, which runs on the calling thread: one hold
-    /// more of its `ResponseFinal`, until the row answered is released ([`Self::release_query`]).
-    /// The row answered names the keep for its replies and its release. `Ok(None)`, keeping
-    /// nothing, when no callback of the query runs on the calling thread, a keep made anywhere
-    /// else coming after the Final it was meant to hold, which is the provided answer. Refused with
-    /// [`Refusal::TableFull`] when the query's row holds as many keeps as a count holds, and
-    /// [`Refusal::Closed`] for a closed session.
-    fn keep_query(&self, row: QueryRow) -> Result<Option<QueryRow>, Refusal> {
-        let _ = row;
-        Ok(None)
-    }
-
-    /// Let go of one keep of the query `row` names: its last hold sends the query's
-    /// `ResponseFinal` when its dispatch owes one. Each keep is released once; what a closed
-    /// session keeps goes with its memory. The provided answer does nothing.
-    fn release_query(&self, row: QueryRow) {
-        let _ = row;
-    }
-    /// Hold `column` as the machine of the subscriber `row` names: from here every entry of the
-    /// subscriber, its side subscriptions, its tokens, its gets (found by the column's place,
-    /// their owner) and its jobs is walked through it under the lock the engine serializes the
-    /// row's deliveries by, and what a walk keeps is handed on after that lock in the order kept
-    /// ([`crate::column`]). The column stands until the row is retracted.
-    ///
-    /// The engine is the place's one owner from here ([`crate::column::ColumnLife`]): it holds
-    /// `life` for each of its own reaches of the place (the row, each side row that carries the
-    /// column where its form walks side rows at dispatch (`SubscriberSink::Column`), each get and
-    /// each job the column owns, by owner, as [`ReplyCallback::owner`] and [`crate::Tick::owner`]
-    /// name it), each hold let go of where the engine lets that reach go, and the last runs the
-    /// let-go once, with no lock of the engine held: at once, or once no delivery of the engine in
-    /// flight can reach the place where the engine keeps that list ([`SessionApi::defer_let_go`]). A
-    /// refusal takes no hold: the place stays its caller's. The provided answer holds none: an
-    /// engine without columns refuses it with [`Refusal::NotBuilt`].
-    ///
-    /// # Safety
-    /// `life` lies in the place the column names, stands, unmoved, until its let-go has run, and is
-    /// handed to one attachment once, with no hold of it taken before.
-    unsafe fn attach_column(
-        &self,
-        row: EntityRow,
-        column: crate::column::Column,
-        life: core::ptr::NonNull<crate::column::ColumnLife>,
-    ) -> Result<(), Refusal> {
-        let _ = (row, column, life);
-        Err(Refusal::NotBuilt)
-    }
-
-    /// Walk the column of the subscriber `row` names with `entry`, one the engine does not
-    /// dispatch through the row itself, as [`Self::attach_column`] walks those it does. Nothing
-    /// for a row with no column, the provided answer's.
-    fn walk_column(&self, row: EntityRow, entry: crate::column::Entry<'_>) {
-        let _ = (row, entry);
     }
 
     // The operations below state a set of links (policy `entity-link-restriction`), which each

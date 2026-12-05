@@ -11,7 +11,7 @@
 use std::sync::{Arc, Mutex};
 use wz_session_core::query_sink::AnswerParts;
 
-use wz_capi_port::{QueryRow, QueryableSink, SessionDrive, SessionEngine, WireKey};
+use wz_capi_port::{QueryRow, QueryableSink, SessionApi, SessionDrive, WireKey};
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
 use wz_session_core::query_sink::{QueryRef, ReplyError};

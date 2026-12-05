@@ -718,6 +718,85 @@ impl wz_capi_port::SessionApi for Script {
             std::thread::sleep(Duration::from_millis(1));
         }
     }
+
+    /// The script forgets each leg of the owner's gets, dropping its callback after letting go of
+    /// its own lock; waiting, it returns once no call of them holds a share of a callback.
+    unsafe fn attach_column(
+        &self,
+        row: EntityRow,
+        column: Column,
+        life: core::ptr::NonNull<wz_capi_port::column::ColumnLife>,
+    ) -> Result<(), Refusal> {
+        self.columns.lock().unwrap().push((
+            row.bits(),
+            Arc::new(ScriptColumn {
+                column,
+                lock: Mutex::new(()),
+                holder: Mutex::new(None),
+                // SAFETY: the caller's: no hold of the place was taken; the script keeps no list.
+                _hold: unsafe {
+                    wz_capi_port::column::ColumnLife::first_hold(
+                        life,
+                        wz_capi_port::column::Finisher::at_once(),
+                    )
+                },
+            }),
+        ));
+        Ok(())
+    }
+
+    fn walk_column(&self, row: EntityRow, entry: Entry<'_>) {
+        let found = self
+            .columns
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(bits, _)| *bits == row.bits())
+            .map(|(_, column)| Arc::clone(column));
+        let Some(held) = found else {
+            return;
+        };
+        let lent = match &entry {
+            Entry::Sample(sample) => Some(*sample),
+            _ => None,
+        };
+        // Read before the lock, as a reply that paused on the clock (`pause_now`) has found the
+        // column and not yet taken the machine.
+        let now = self.now_ms();
+        let nested = held.held_here();
+        let _guard = (!nested).then(|| {
+            let guard = held.lock.lock().unwrap();
+            *held.holder.lock().unwrap() = Some(std::thread::current().id());
+            self.walking
+                .lock()
+                .unwrap()
+                .push((held.column.at() as usize, std::thread::current().id()));
+            guard
+        });
+        // A row retracted while this walk waited for its lock is walked no more, as an engine's.
+        let stands = self
+            .columns
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(_, column)| Arc::ptr_eq(column, &held));
+        if stands {
+            // SAFETY: the walks of the column are made one at a time under its lock, or inside
+            // this thread's hold of it.
+            unsafe {
+                held.column.walk(entry, now);
+                held.column.hand_out(lent);
+            }
+        }
+        if !nested {
+            *held.holder.lock().unwrap() = None;
+            let mine = (held.column.at() as usize, std::thread::current().id());
+            let mut walking = self.walking.lock().unwrap();
+            if let Some(at) = walking.iter().position(|walk| *walk == mine) {
+                walking.swap_remove(at);
+            }
+        }
+    }
 }
 
 impl SessionEngine for Script {
@@ -771,85 +850,8 @@ impl SessionEngine for Script {
     fn acquire_keyexpr(&self, _keyexpr: &str) -> Result<wz_capi_port::KeyHold, Refusal> {
         Err(Refusal::NotBuilt)
     }
-    /// The script forgets each leg of the owner's gets, dropping its callback after letting go of
-    /// its own lock; waiting, it returns once no call of them holds a share of a callback.
-    unsafe fn attach_column(
-        &self,
-        row: EntityRow,
-        column: Column,
-        life: core::ptr::NonNull<wz_capi_port::column::ColumnLife>,
-    ) -> Result<(), Refusal> {
-        self.columns.lock().unwrap().push((
-            row.bits(),
-            Arc::new(ScriptColumn {
-                column,
-                lock: Mutex::new(()),
-                holder: Mutex::new(None),
-                // SAFETY: the caller's: no hold of the place was taken; the script keeps no list.
-                _hold: unsafe {
-                    wz_capi_port::column::ColumnLife::first_hold(
-                        life,
-                        wz_capi_port::column::Finisher::at_once(),
-                    )
-                },
-            }),
-        ));
-        Ok(())
-    }
     fn ext_listeners(&self) -> Option<&wz_session_core::ext_listeners::ExtListenerRows> {
         Some(&self.ext.0)
-    }
-    fn walk_column(&self, row: EntityRow, entry: Entry<'_>) {
-        let found = self
-            .columns
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|(bits, _)| *bits == row.bits())
-            .map(|(_, column)| Arc::clone(column));
-        let Some(held) = found else {
-            return;
-        };
-        let lent = match &entry {
-            Entry::Sample(sample) => Some(*sample),
-            _ => None,
-        };
-        // Read before the lock, as a reply that paused on the clock (`pause_now`) has found the
-        // column and not yet taken the machine.
-        let now = self.now_ms();
-        let nested = held.held_here();
-        let _guard = (!nested).then(|| {
-            let guard = held.lock.lock().unwrap();
-            *held.holder.lock().unwrap() = Some(std::thread::current().id());
-            self.walking
-                .lock()
-                .unwrap()
-                .push((held.column.at() as usize, std::thread::current().id()));
-            guard
-        });
-        // A row retracted while this walk waited for its lock is walked no more, as an engine's.
-        let stands = self
-            .columns
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|(_, column)| Arc::ptr_eq(column, &held));
-        if stands {
-            // SAFETY: the walks of the column are made one at a time under its lock, or inside
-            // this thread's hold of it.
-            unsafe {
-                held.column.walk(entry, now);
-                held.column.hand_out(lent);
-            }
-        }
-        if !nested {
-            *held.holder.lock().unwrap() = None;
-            let mine = (held.column.at() as usize, std::thread::current().id());
-            let mut walking = self.walking.lock().unwrap();
-            if let Some(at) = walking.iter().position(|walk| *walk == mine) {
-                walking.swap_remove(at);
-            }
-        }
     }
 }
 

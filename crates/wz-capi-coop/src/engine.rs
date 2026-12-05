@@ -16344,7 +16344,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "advanced")]
         if let Some(row) = call.route() {
             if !call.retired() {
-                wz_capi_port::SessionEngine::walk_column(
+                wz_capi_port::SessionApi::walk_column(
                     self,
                     row,
                     wz_capi_port::column::Entry::Token(&sample),
@@ -18058,6 +18058,90 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Result<usize, Declined> {
         CoopEngine::get(self, ask, token, callback)
     }
+
+    // The column is written into the subscriber's row under the session's lock, where the dispatch
+    // reads it.
+    #[cfg(feature = "advanced")]
+    unsafe fn attach_column(
+        &self,
+        row: EntityRow,
+        machine: wz_capi_port::column::Column,
+        life: core::ptr::NonNull<wz_capi_port::column::ColumnLife>,
+    ) -> Result<(), Declined> {
+        let handle = DeclaredRow::from_bits(row.bits())
+            .and_then(DeclaredRow::handle::<kind::Subscriber>)
+            .ok_or(Declined::NotBuilt)?;
+        let guard = self.live().ok_or(Declined::Closed)?;
+        let subscriber = tables(&guard.0.session.app)
+            .subscriber(handle)
+            .and_then(|entity| entity.callback().samples())
+            .filter(|subscriber| subscriber.column().is_none())
+            .ok_or(Declined::NotBuilt)?;
+        // SAFETY: the caller's: no hold of the place was taken, and nothing reaches it before this
+        // returns. The deliveries the finisher defers through are the engine's, which outlive the
+        // session's rows and jobs (dropped after its state).
+        let hold = unsafe {
+            wz_capi_port::column::ColumnLife::first_hold(life, column::finisher(&self.deliveries))
+        };
+        // SAFETY: the session's lock is held, and the row holds no column yet, so no record of
+        // this one was staged.
+        unsafe { subscriber.attach(machine, hold) };
+        Ok(())
+    }
+
+    // Walked under the session's lock, what the machine kept of the walk handed as the lock is
+    // let go of, one thread at a time; the row is held by a call begun on it meanwhile.
+    #[cfg(feature = "advanced")]
+    fn walk_column(&self, row: EntityRow, entry: wz_capi_port::column::Entry<'_>) {
+        let Some(handle) =
+            DeclaredRow::from_bits(row.bits()).and_then(DeclaredRow::handle::<kind::Subscriber>)
+        else {
+            return;
+        };
+        let call = {
+            let Some(core) = self.live() else {
+                return;
+            };
+            tables(&core.0.session.app)
+                .subscriber(handle)
+                .and_then(|entity| entity.callback().samples())
+                .and_then(RowCallback::begin)
+                .map(SubscriberCall::new)
+        };
+        let Some(call) = call else {
+            return;
+        };
+        self.walk_kept(call.row(), entry, None);
+        // A row undeclared while the walk held it is let go of by the call that ends last.
+        self.entity_call_ended(call.end());
+    }
+
+    #[cfg(feature = "queryable")]
+    fn answer_query(
+        &self,
+        row: wz_capi_port::QueryRow,
+        query_key: &str,
+        write: &mut dyn FnMut(&mut dyn wz_session_core::query_sink::ReplyOut),
+    ) -> Result<(), ReplyError> {
+        match self.reply_row(row, query_key, write) {
+            // A closed session answers nothing and refuses nothing.
+            Ok(()) | Err(None) => Ok(()),
+            Err(Some(refused)) => Err(refused),
+        }
+    }
+
+    #[cfg(feature = "queryable")]
+    fn keep_query(
+        &self,
+        row: wz_capi_port::QueryRow,
+    ) -> Result<Option<wz_capi_port::QueryRow>, wz_capi_port::Refusal> {
+        self.keep_row(row)
+    }
+
+    #[cfg(feature = "queryable")]
+    fn release_query(&self, row: wz_capi_port::QueryRow) {
+        self.answer(row.generation, row.rid, query::Release::Kept, false);
+    }
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> SessionEngine
@@ -18452,90 +18536,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "advanced")]
     fn ext_listeners(&self) -> Option<&wz_session_core::ext_listeners::ExtListenerRows> {
         Some(&self.ext_listeners)
-    }
-
-    // The column is written into the subscriber's row under the session's lock, where the dispatch
-    // reads it.
-    #[cfg(feature = "advanced")]
-    unsafe fn attach_column(
-        &self,
-        row: EntityRow,
-        machine: wz_capi_port::column::Column,
-        life: core::ptr::NonNull<wz_capi_port::column::ColumnLife>,
-    ) -> Result<(), Declined> {
-        let handle = DeclaredRow::from_bits(row.bits())
-            .and_then(DeclaredRow::handle::<kind::Subscriber>)
-            .ok_or(Declined::NotBuilt)?;
-        let guard = self.live().ok_or(Declined::Closed)?;
-        let subscriber = tables(&guard.0.session.app)
-            .subscriber(handle)
-            .and_then(|entity| entity.callback().samples())
-            .filter(|subscriber| subscriber.column().is_none())
-            .ok_or(Declined::NotBuilt)?;
-        // SAFETY: the caller's: no hold of the place was taken, and nothing reaches it before this
-        // returns. The deliveries the finisher defers through are the engine's, which outlive the
-        // session's rows and jobs (dropped after its state).
-        let hold = unsafe {
-            wz_capi_port::column::ColumnLife::first_hold(life, column::finisher(&self.deliveries))
-        };
-        // SAFETY: the session's lock is held, and the row holds no column yet, so no record of
-        // this one was staged.
-        unsafe { subscriber.attach(machine, hold) };
-        Ok(())
-    }
-
-    // Walked under the session's lock, what the machine kept of the walk handed as the lock is
-    // let go of, one thread at a time; the row is held by a call begun on it meanwhile.
-    #[cfg(feature = "advanced")]
-    fn walk_column(&self, row: EntityRow, entry: wz_capi_port::column::Entry<'_>) {
-        let Some(handle) =
-            DeclaredRow::from_bits(row.bits()).and_then(DeclaredRow::handle::<kind::Subscriber>)
-        else {
-            return;
-        };
-        let call = {
-            let Some(core) = self.live() else {
-                return;
-            };
-            tables(&core.0.session.app)
-                .subscriber(handle)
-                .and_then(|entity| entity.callback().samples())
-                .and_then(RowCallback::begin)
-                .map(SubscriberCall::new)
-        };
-        let Some(call) = call else {
-            return;
-        };
-        self.walk_kept(call.row(), entry, None);
-        // A row undeclared while the walk held it is let go of by the call that ends last.
-        self.entity_call_ended(call.end());
-    }
-
-    #[cfg(feature = "queryable")]
-    fn answer_query(
-        &self,
-        row: wz_capi_port::QueryRow,
-        query_key: &str,
-        write: &mut dyn FnMut(&mut dyn wz_session_core::query_sink::ReplyOut),
-    ) -> Result<(), ReplyError> {
-        match self.reply_row(row, query_key, write) {
-            // A closed session answers nothing and refuses nothing.
-            Ok(()) | Err(None) => Ok(()),
-            Err(Some(refused)) => Err(refused),
-        }
-    }
-
-    #[cfg(feature = "queryable")]
-    fn keep_query(
-        &self,
-        row: wz_capi_port::QueryRow,
-    ) -> Result<Option<wz_capi_port::QueryRow>, wz_capi_port::Refusal> {
-        self.keep_row(row)
-    }
-
-    #[cfg(feature = "queryable")]
-    fn release_query(&self, row: wz_capi_port::QueryRow) {
-        self.answer(row.generation, row.rid, query::Release::Kept, false);
     }
 }
 

@@ -36,7 +36,7 @@
 //! engine holds for no row, and flushes nothing into a callback that is going away.
 //!
 //! The machine keeps no lock of its own: it is the column of the subscription's row
-//! ([`SessionEngine::attach_column`]), every entry of it (a sample, a heartbeat, a late
+//! ([`wz_capi_port::SessionApi::attach_column`]), every entry of it (a sample, a heartbeat, a late
 //! publisher's token, a get's reply and end, a job's run) walked by the engine under the lock its
 //! deliveries to the row are serialized by, and what a walk hands on is handed by the column with
 //! no lock of the engine held, in the order the walks kept it. The application may drop the
@@ -1928,7 +1928,7 @@ fn column_of<E: SubscriberHost>(shared: &Shared<E>) -> Column {
 
 /// Hold the machine of `shared` as the column of its subscription's row `row`: from here the part
 /// is the engine's, its one owner, and the let-go its life names drops it once the engine is done
-/// with the row and every reach of the part ([`SessionEngine::attach_column`]). A refusal takes
+/// with the row and every reach of the part ([`wz_capi_port::SessionApi::attach_column`]). A refusal takes
 /// no hold, and the part stays its declaration's.
 fn attach_machine<E: SubscriberHost>(
     engine: &E,

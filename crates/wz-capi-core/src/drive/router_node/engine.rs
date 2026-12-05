@@ -153,7 +153,7 @@ pub(super) struct EngineState {
     /// changes, which a history of them is read from ([`wz_capi_port::face_record`]).
     face_record: Arc<wz_capi_port::face_record::FaceRecord>,
     /// The queries the program keeps past the handlers of the node's queryables, each under the
-    /// row its keep answers ([`SessionEngine::keep_query`]).
+    /// row its keep answers ([`wz_capi_port::SessionApi::keep_query`]).
     kept: Arc<HeldSlab<RouterKept>>,
     /// The deliveries of the node's own session: every callback the node calls for the program
     /// runs as one, so an undeclare made inside one does not wait for a call it may be under.
@@ -865,6 +865,87 @@ impl wz_capi_port::SessionApi for RouterState {
         }
         Ok(1)
     }
+
+    // A reply by the row of a call goes into the responder the forwarder lent the call; one by a
+    // kept row holds the keep's value while it runs, so a release from another thread meanwhile
+    // sends the final once the reply has gone out. The forwarder's hold answers under the key it
+    // keeps itself, so the caller's is not read.
+    fn answer_query(
+        &self,
+        row: QueryRow,
+        _query_key: &str,
+        write: &mut dyn FnMut(&mut dyn wz_session_core::query_sink::ReplyOut),
+    ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+        if RouterState::is_closed(self) {
+            return Ok(());
+        }
+        if wz_capi_port::answering::reply(self.answering_id(), row, |out| write(out)).is_some() {
+            return Ok(());
+        }
+        let kept = self
+            .engine
+            .kept
+            .get(row)
+            .ok_or(wz_session_core::query_sink::ReplyError::NoQuery)?;
+        kept.held.reply(write);
+        Ok(())
+    }
+
+    fn keep_query(&self, row: QueryRow) -> Result<Option<QueryRow>, Refusal> {
+        if RouterState::is_closed(self) {
+            return Err(Refusal::Closed);
+        }
+        wz_capi_port::answering::keep(self.answering_id(), row)
+    }
+
+    fn release_query(&self, row: QueryRow) {
+        self.engine.kept.release(row);
+    }
+
+    // A column of the process's table, walked under its own lock and let go of with the
+    // subscription's callback ([`crate::column`]).
+    #[cfg(feature = "advanced")]
+    unsafe fn attach_column(
+        &self,
+        row: EntityRow,
+        machine: wz_capi_port::column::Column,
+        life: core::ptr::NonNull<wz_capi_port::column::ColumnLife>,
+    ) -> Result<(), Refusal> {
+        let id = row.as_id().ok_or(Refusal::NotBuilt)?;
+        // SAFETY: the caller's.
+        let attached = unsafe {
+            crate::column::attach(
+                core::ptr::from_ref(self).cast(),
+                self.engine.deliveries,
+                row,
+                machine,
+                life,
+                |held| {
+                    self.engine
+                        .subscriptions
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .get(&id)
+                        .is_some_and(|subscribed| match &subscribed.held {
+                            Held::Plain(_, release) => release.keep_until_let_go(held),
+                            Held::Liveliness(..) => false,
+                        })
+                },
+            )
+        };
+        if attached {
+            Ok(())
+        } else {
+            Err(Refusal::NotBuilt)
+        }
+    }
+
+    #[cfg(feature = "advanced")]
+    fn walk_column(&self, row: EntityRow, entry: wz_capi_port::column::Entry<'_>) {
+        crate::column::walk(core::ptr::from_ref(self).cast(), row, entry, || {
+            SessionEngine::now_ms(self)
+        });
+    }
 }
 
 impl SessionEngine for RouterState {
@@ -980,87 +1061,6 @@ impl SessionEngine for RouterState {
     fn acquire_keyexpr(&self, _keyexpr: &str) -> Result<wz_capi_port::KeyHold, Refusal> {
         // A node names every key whole: there is no alias to hold.
         Err(Refusal::NotBuilt)
-    }
-
-    // A reply by the row of a call goes into the responder the forwarder lent the call; one by a
-    // kept row holds the keep's value while it runs, so a release from another thread meanwhile
-    // sends the final once the reply has gone out. The forwarder's hold answers under the key it
-    // keeps itself, so the caller's is not read.
-    fn answer_query(
-        &self,
-        row: QueryRow,
-        _query_key: &str,
-        write: &mut dyn FnMut(&mut dyn wz_session_core::query_sink::ReplyOut),
-    ) -> Result<(), wz_session_core::query_sink::ReplyError> {
-        if RouterState::is_closed(self) {
-            return Ok(());
-        }
-        if wz_capi_port::answering::reply(self.answering_id(), row, |out| write(out)).is_some() {
-            return Ok(());
-        }
-        let kept = self
-            .engine
-            .kept
-            .get(row)
-            .ok_or(wz_session_core::query_sink::ReplyError::NoQuery)?;
-        kept.held.reply(write);
-        Ok(())
-    }
-
-    fn keep_query(&self, row: QueryRow) -> Result<Option<QueryRow>, Refusal> {
-        if RouterState::is_closed(self) {
-            return Err(Refusal::Closed);
-        }
-        wz_capi_port::answering::keep(self.answering_id(), row)
-    }
-
-    fn release_query(&self, row: QueryRow) {
-        self.engine.kept.release(row);
-    }
-
-    // A column of the process's table, walked under its own lock and let go of with the
-    // subscription's callback ([`crate::column`]).
-    #[cfg(feature = "advanced")]
-    unsafe fn attach_column(
-        &self,
-        row: EntityRow,
-        machine: wz_capi_port::column::Column,
-        life: core::ptr::NonNull<wz_capi_port::column::ColumnLife>,
-    ) -> Result<(), Refusal> {
-        let id = row.as_id().ok_or(Refusal::NotBuilt)?;
-        // SAFETY: the caller's.
-        let attached = unsafe {
-            crate::column::attach(
-                core::ptr::from_ref(self).cast(),
-                self.engine.deliveries,
-                row,
-                machine,
-                life,
-                |held| {
-                    self.engine
-                        .subscriptions
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .get(&id)
-                        .is_some_and(|subscribed| match &subscribed.held {
-                            Held::Plain(_, release) => release.keep_until_let_go(held),
-                            Held::Liveliness(..) => false,
-                        })
-                },
-            )
-        };
-        if attached {
-            Ok(())
-        } else {
-            Err(Refusal::NotBuilt)
-        }
-    }
-
-    #[cfg(feature = "advanced")]
-    fn walk_column(&self, row: EntityRow, entry: wz_capi_port::column::Entry<'_>) {
-        crate::column::walk(core::ptr::from_ref(self).cast(), row, entry, || {
-            SessionEngine::now_ms(self)
-        });
     }
 }
 

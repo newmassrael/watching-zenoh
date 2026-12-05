@@ -606,7 +606,7 @@ fn a_blocking_sends_wait_marks_its_faces_until_it_ends() {
 #[cfg(feature = "transport-stats")]
 #[test]
 fn the_sessions_counters_are_its_links_counters() {
-    use wz_capi_port::{SessionEngine, WireKey};
+    use wz_capi_port::WireKey;
     use wz_session_core::locality::Locality;
     use wz_session_core::publish_options::PublishOptions;
 
@@ -983,9 +983,7 @@ mod stalled_link {
     mod retried {
         use std::sync::atomic::Ordering;
 
-        use wz_capi_port::{
-            FanoutError, SessionDrive, SessionEngine, StatementNotHonoured, WireKey,
-        };
+        use wz_capi_port::{FanoutError, SessionDrive, StatementNotHonoured, WireKey};
         use wz_session_core::admission_retry::AdmissionRetry;
         use wz_session_core::locality::Locality;
         use wz_session_core::policy::PublisherAdmissionRetry;

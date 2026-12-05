@@ -74,6 +74,7 @@ unsafe fn ends_at_its_first_run(_owner: *mut core::ffi::c_void) -> bool {
 fn the_join_of_the_let_goes_waits_for_a_place_a_jobs_runner_lets_go_on_another_thread() {
     use std::sync::mpsc::{channel, RecvTimeoutError};
     use std::time::Duration;
+    use wz_capi_port::SessionApi;
 
     let router = super::Router::start(CatchAll::None);
     let engine = super::open(&router);

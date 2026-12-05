@@ -846,6 +846,83 @@ impl wz_capi_port::SessionApi for SharedSession {
             }
         }
     }
+
+    // A reply by the row of a call goes into the responder the face lent the call; one by a kept
+    // row holds the keep's value while it runs, so a release from another thread meanwhile sends
+    // the Final once the reply has gone out. The runtime's hold answers under the key it keeps
+    // itself, so the caller's is not read.
+    #[cfg(feature = "queryable")]
+    fn answer_query(
+        &self,
+        row: wz_capi_port::QueryRow,
+        _query_key: &str,
+        write: &mut dyn FnMut(&mut dyn wz_session_core::query_sink::ReplyOut),
+    ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+        if SharedSession::is_closed(self) {
+            return Ok(());
+        }
+        let engine = Arc::as_ptr(&self.kept_queries) as usize;
+        if wz_capi_port::answering::reply(engine, row, |out| write(out)).is_some() {
+            return Ok(());
+        }
+        let kept = self
+            .kept_queries
+            .get(row)
+            .ok_or(wz_session_core::query_sink::ReplyError::NoQuery)?;
+        kept.held.reply(|out| write(out));
+        Ok(())
+    }
+
+    #[cfg(feature = "queryable")]
+    fn keep_query(
+        &self,
+        row: wz_capi_port::QueryRow,
+    ) -> Result<Option<wz_capi_port::QueryRow>, Refusal> {
+        if SharedSession::is_closed(self) {
+            return Err(Refusal::Closed);
+        }
+        wz_capi_port::answering::keep(Arc::as_ptr(&self.kept_queries) as usize, row)
+    }
+
+    #[cfg(feature = "queryable")]
+    fn release_query(&self, row: wz_capi_port::QueryRow) {
+        self.kept_queries.release(row);
+    }
+
+    // A column of the process's table, walked under its own lock and let go of with the
+    // subscriber's callback ([`crate::column`]).
+    #[cfg(feature = "advanced")]
+    unsafe fn attach_column(
+        &self,
+        row: EntityRow,
+        machine: wz_capi_port::column::Column,
+        life: core::ptr::NonNull<wz_capi_port::column::ColumnLife>,
+    ) -> Result<(), Refusal> {
+        let id = row.as_id().ok_or(Refusal::NotBuilt)?;
+        // SAFETY: the caller's.
+        let attached = unsafe {
+            crate::column::attach(
+                core::ptr::from_ref(self).cast(),
+                self.deliveries(),
+                row,
+                machine,
+                life,
+                |held| SharedSession::keep_until_let_go(self, id, held),
+            )
+        };
+        if attached {
+            Ok(())
+        } else {
+            Err(Refusal::NotBuilt)
+        }
+    }
+
+    #[cfg(feature = "advanced")]
+    fn walk_column(&self, row: EntityRow, entry: wz_capi_port::column::Entry<'_>) {
+        crate::column::walk(core::ptr::from_ref(self).cast(), row, entry, || {
+            SharedSession::now_ms(self)
+        });
+    }
 }
 
 impl SessionEngine for SharedSession {
@@ -1100,82 +1177,6 @@ impl SessionEngine for SharedSession {
         links: LinkRestriction,
     ) -> Result<wz_capi_port::KeyHold, Refusal> {
         self.declared(|| SharedSession::acquire_keyexpr_on(self, keyexpr.to_owned(), links))
-    }
-
-    // A reply by the row of a call goes into the responder the face lent the call; one by a kept
-    // row holds the keep's value while it runs, so a release from another thread meanwhile sends
-    // the Final once the reply has gone out. The runtime's hold answers under the key it keeps
-    // itself, so the caller's is not read.
-    #[cfg(feature = "queryable")]
-    fn answer_query(
-        &self,
-        row: wz_capi_port::QueryRow,
-        _query_key: &str,
-        write: &mut dyn FnMut(&mut dyn wz_session_core::query_sink::ReplyOut),
-    ) -> Result<(), wz_session_core::query_sink::ReplyError> {
-        if SharedSession::is_closed(self) {
-            return Ok(());
-        }
-        let engine = Arc::as_ptr(&self.kept_queries) as usize;
-        if wz_capi_port::answering::reply(engine, row, |out| write(out)).is_some() {
-            return Ok(());
-        }
-        let kept = self
-            .kept_queries
-            .get(row)
-            .ok_or(wz_session_core::query_sink::ReplyError::NoQuery)?;
-        kept.held.reply(|out| write(out));
-        Ok(())
-    }
-
-    #[cfg(feature = "queryable")]
-    fn keep_query(
-        &self,
-        row: wz_capi_port::QueryRow,
-    ) -> Result<Option<wz_capi_port::QueryRow>, Refusal> {
-        if SharedSession::is_closed(self) {
-            return Err(Refusal::Closed);
-        }
-        wz_capi_port::answering::keep(Arc::as_ptr(&self.kept_queries) as usize, row)
-    }
-
-    #[cfg(feature = "queryable")]
-    fn release_query(&self, row: wz_capi_port::QueryRow) {
-        self.kept_queries.release(row);
-    }
-    // A column of the process's table, walked under its own lock and let go of with the
-    // subscriber's callback ([`crate::column`]).
-    #[cfg(feature = "advanced")]
-    unsafe fn attach_column(
-        &self,
-        row: EntityRow,
-        machine: wz_capi_port::column::Column,
-        life: core::ptr::NonNull<wz_capi_port::column::ColumnLife>,
-    ) -> Result<(), Refusal> {
-        let id = row.as_id().ok_or(Refusal::NotBuilt)?;
-        // SAFETY: the caller's.
-        let attached = unsafe {
-            crate::column::attach(
-                core::ptr::from_ref(self).cast(),
-                self.deliveries(),
-                row,
-                machine,
-                life,
-                |held| SharedSession::keep_until_let_go(self, id, held),
-            )
-        };
-        if attached {
-            Ok(())
-        } else {
-            Err(Refusal::NotBuilt)
-        }
-    }
-
-    #[cfg(feature = "advanced")]
-    fn walk_column(&self, row: EntityRow, entry: wz_capi_port::column::Entry<'_>) {
-        crate::column::walk(core::ptr::from_ref(self).cast(), row, entry, || {
-            SharedSession::now_ms(self)
-        });
     }
 
     // The registry numbers its links (`faces::link_slot_of_face`) and honours a set on every

@@ -7157,7 +7157,7 @@ mod tests {
             let Some(session) = session.upgrade() else {
                 return;
             };
-            if let Ok(Some(row)) = wz_capi_port::SessionEngine::keep_query(&*session, row) {
+            if let Ok(Some(row)) = wz_capi_port::SessionApi::keep_query(&*session, row) {
                 *keeping.lock().unwrap() = Some(row);
             }
         });
@@ -7222,7 +7222,7 @@ mod tests {
         );
         closing.join().expect("the close returns");
         let row = kept.lock().unwrap().take().expect("the kept query");
-        wz_capi_port::SessionEngine::release_query(&*state.shared, row);
+        wz_capi_port::SessionApi::release_query(&*state.shared, row);
         assert_eq!(ends.load(Ordering::SeqCst), 1, "once");
     }
 
@@ -7295,7 +7295,7 @@ mod tests {
             let Some(session) = session.upgrade() else {
                 return;
             };
-            if let Ok(Some(row)) = wz_capi_port::SessionEngine::keep_query(&*session, row) {
+            if let Ok(Some(row)) = wz_capi_port::SessionApi::keep_query(&*session, row) {
                 *keeping.lock().unwrap() = Some(row);
             }
         });
@@ -7338,7 +7338,7 @@ mod tests {
         );
 
         let row = kept.lock().unwrap().take().expect("the kept query");
-        wz_capi_port::SessionEngine::release_query(&*state.shared, row);
+        wz_capi_port::SessionApi::release_query(&*state.shared, row);
         while first.load(Ordering::SeqCst) == 0 {
             assert!(Instant::now() < deadline, "the release ends the first get");
             std::thread::sleep(Duration::from_millis(1));
@@ -7951,7 +7951,7 @@ mod multicast_face_tests {
                 let session = session
                     .upgrade()
                     .expect("the session outlives the calls of its queryables");
-                wz_capi_port::SessionEngine::answer_query(
+                wz_capi_port::SessionApi::answer_query(
                     &*session,
                     row,
                     query.keyexpr,

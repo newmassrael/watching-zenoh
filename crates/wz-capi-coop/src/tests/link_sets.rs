@@ -702,7 +702,7 @@ fn a_session_whose_policy_admits_a_set_carries_it_and_refuses_the_rest() {
 mod world {
     use std::sync::{Arc, Mutex};
 
-    use wz_capi_port::{ReplyCallback, SessionEngine, SubscriberSink, WireKey};
+    use wz_capi_port::{ReplyCallback, SubscriberSink, WireKey};
     use wz_session_core::link_restriction::LinkRestriction;
     use wz_session_core::locality::Locality;
     use wz_session_core::publish_options::PublishOptions;

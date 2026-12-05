@@ -17,7 +17,7 @@
 //! `z_result_t _z_trigger_queryables(`), and zenoh keeps by sending the Final when the last `Query` is
 //! dropped (`zenoh/src/api/queryable.rs` @ `impl Drop for QueryInner {`).
 //!
-//! A query the callback keeps ([`wz_capi_port::SessionEngine::keep_query`]) is one hold more,
+//! A query the callback keeps ([`wz_capi_port::SessionApi::keep_query`]) is one hold more,
 //! released when the C
 //! program lets it go; until then it answers on its own link. Its row keeps what a reply is built
 //! from beside the key (the replies its parameters accept and its QoS); the program's copy keeps
@@ -326,7 +326,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// row answered is `row` itself; `None`, holding nothing, when `row` is not the query this
     /// thread's innermost callback answers on this engine, since a hold taken anywhere else would
     /// come after the Final it was meant to keep. Refused as
-    /// [`super::SessionEngine::keep_query`] says.
+    /// [`super::SessionApi::keep_query`] says.
     pub(super) fn keep_row(&self, row: QueryRow) -> Result<Option<QueryRow>, Refusal> {
         if super::SessionApi::is_closed(self) {
             return Err(Refusal::Closed);

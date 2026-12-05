@@ -23,10 +23,10 @@
 //!   listening, so an early one silently truncates the replies.
 //!
 //! The engine's keep of the query carries both (R2953): it is taken by the row the engine handed
-//! the callback ([`SessionEngine::keep_query`]), answered on the query's own route — the wire for
+//! the callback ([`wz_capi_port::SessionApi::keep_query`]), answered on the query's own route — the wire for
 //! a query a peer asked, this session's own pending GET for one it asked of itself — by the row
-//! of the keep ([`SessionEngine::answer_query`]), and released by
-//! [`SessionEngine::release_query`], whose last release sends the Final. The keep is taken inside the escape, i.e. inside the callback,
+//! of the keep ([`wz_capi_port::SessionApi::answer_query`]), and released by
+//! [`wz_capi_port::SessionApi::release_query`], whose last release sends the Final. The keep is taken inside the escape, i.e. inside the callback,
 //! which runs in the handler job the dispatch's terminator job runs after; that is what makes it
 //! visible to the job it must suppress. Each escape is its own keep: a callback that pushes the
 //! same query into two channels keeps it open until both copies are dropped.
@@ -194,7 +194,7 @@ enum PendingReply {
     },
 }
 
-/// A query kept past its callback: the engine's keep of it ([`SessionEngine::keep_query`]), on
+/// A query kept past its callback: the engine's keep of it ([`wz_capi_port::SessionApi::keep_query`]), on
 /// the session it came in on, held weakly so a copy kept past its session keeps none of the
 /// session's memory. Released once, at its drop, which is what lets the query's `ResponseFinal`
 /// go out once every keep is let go of.
@@ -205,7 +205,7 @@ struct KeptQuery {
 
 impl KeptQuery {
     /// Answer the query, whose key is `key`, now, on its own route, by the row of the keep
-    /// ([`SessionEngine::answer_query`]); a session gone answers nothing.
+    /// ([`wz_capi_port::SessionApi::answer_query`]); a session gone answers nothing.
     fn reply(&self, key: &str, answer: &mut dyn FnMut(&mut dyn ReplyOut)) {
         if let Some(engine) = self.engine.upgrade() {
             // The keep holds its row until the drop, so the engine finds the query.

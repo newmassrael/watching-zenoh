@@ -406,6 +406,7 @@ fn a_queryables_callback_is_dropped_once_on_each_end() {
 #[test]
 fn a_queryable_undeclared_while_a_query_owes_it_a_call_is_let_go_of_after_it() {
     use std::sync::Mutex;
+    use wz_capi_port::SessionApi;
     use wz_capi_port::{EntityRow, QueryRow, QueryableSink};
     use wz_session_core::query_sink::{AnswerParts, QueryRef};
 

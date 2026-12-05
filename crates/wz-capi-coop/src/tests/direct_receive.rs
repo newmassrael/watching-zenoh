@@ -136,6 +136,7 @@ fn a_get_its_final_ends_is_handed_out_by_the_read_that_read_the_final() {
 #[test]
 fn a_query_is_handed_to_its_queryables_by_the_read_with_the_session_free() {
     use wz_capi_port::QueryableSink;
+    use wz_capi_port::SessionApi;
 
     each_seed(|seed| {
         let sim = Sim::new(seed);

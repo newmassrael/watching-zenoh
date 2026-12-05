@@ -6,9 +6,9 @@
 //! reply callback of one leg of a get.
 //!
 //! A queryable's callback answers by the row it is handed
-//! ([`crate::SessionEngine::reply_query`]); no responder and no holder is lent to it. A program
+//! ([`crate::SessionApi::reply_query`]); no responder and no holder is lent to it. A program
 //! may also KEEP the query (zenoh-pico's `z_query_take_from_loaned`, zenoh-c's `z_query_clone`)
-//! and answer it later, from any thread ([`crate::SessionEngine::keep_query`]): zenoh's `Query`
+//! and answer it later, from any thread ([`crate::SessionApi::keep_query`]): zenoh's `Query`
 //! carries the route it answers on, and the query's `ResponseFinal` goes out when the last copy
 //! is dropped (`zenoh/src/api/queryable.rs` @ `impl Drop for QueryInner {`). How an engine holds
 //! the Final open and which route a reply takes is the engine's.
@@ -24,8 +24,8 @@ use wz_session_core::reply_sink::ReplyRef;
 pub type QblId = wz_session_core::wire_id::EntityId;
 
 /// A query an engine answers, named as its engine names the query's row: a reply names it
-/// ([`crate::SessionEngine::reply_query`]), and so does a program that keeps the query past the
-/// callback ([`crate::SessionEngine::keep_query`]), by the row the keep answers. The session's
+/// ([`crate::SessionApi::reply_query`]), and so does a program that keeps the query past the
+/// callback ([`crate::SessionApi::keep_query`]), by the row the keep answers. The session's
 /// tables name it, so a callback set types its queryable's callback by it.
 pub use wz_session_core::query_sink::{QueryRow, CALL_ROWS};
 
