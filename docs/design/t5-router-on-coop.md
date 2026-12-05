@@ -22,6 +22,7 @@ cooperative engine needs to drive a router face, and the order of small landings
 | `tick`, `counter` | the time the tables are told by their caller; the witnesses |
 | `gossip` | `GossipCore`, the sans-I/O gossip of a peer (T2b), which the cooperative engine already runs (`wz-capi-coop/src/engine/gossip.rs`) |
 | `interceptor`, `interceptor_rules` | the interceptor chain, its contexts, its enforcers and their rules (T1 (c)); the time is the context's (`InterceptorContext::now`) |
+| `routing_region` | the regions a node serves, the hat kind of each and the inter-region filter (R1, under `routing-regions`) |
 
 About 8,400 lines. Every module here is called code: it takes the time, the face and the message from
 its caller and does no I/O.
@@ -52,9 +53,11 @@ to, and it is still tied to the tokio engine in these places, each read from the
    `router_forward.rs` alone; `sync.rs:49`, `:440`). The session core already has the seam for this,
    `LockFamily` (`wz-session-core/src/plane_lock.rs:19`), with a std family and the cooperative
    engine's.
-6. **Crate modules it names that are not the tables.** Without tokio in them: `linkstate_routes` (1,148
-   lines), `routing_region` (381 production lines), `route_cache` (777), `shm_relay` (859, a POSIX
-   shared-memory relay). Of the engine: `accept_loop` (`FaceId`, `SessionAuth`,
+6. **Crate modules it names that are not the tables.** Without tokio in them: `routing_region` (381
+   production lines), `route_cache` (777), `linkstate_routes` (1,148), `shm_relay` (859, a POSIX
+   shared-memory relay). Of these, `route_cache` keeps its routes under the locks of item 5 (`kept`, a
+   `PlainRwLock` read by every forwarding thread at once, `route_cache.rs:177`; `at`, a `PlainMutex`,
+   `:437`), and `linkstate_routes` computes through it, so neither is free of the engine's locks. Of the engine: `accept_loop` (`FaceId`, `SessionAuth`,
    `DialIntentReceiver`), `multicast_pipeline` (the group's transmit producer, `:2061`, `:4815`),
    `link_registry`, `session_lifecycle_open::NodeLocators`, `reassembly::REASSEMBLY_CHAIN_CAP`.
 7. **The admin rows** are the forwarder's: `admin_sessions` (`:2289`, `:5916`), `admin_subscribers`
@@ -86,7 +89,7 @@ engine's router; none is added for one implementation.
 | **Out: the face a router sends through** | `FaceIo`, in the router core | unchanged; a second implementation | `TokioFace` (`router_forward/engine_face.rs`) | the cooperative `DirectFace`: a leg written under the face's own send lock from the router's plan |
 | **In: the records a face hands the router** | `FaceForwarder`, in the tokio engine, over `Arc<SessionLinkActions>` and `Notify` | a router-core trait over the engine's face `F: FaceIo` and the engine's wake (below): `register`, `admit`, `deregister`, `forward`, `tick`, the gate, `held_face`, `refuses_face` and the multicast-ingress arms | the tokio accept loop, through an adapter that builds `TokioFace` from the session it holds | the cooperative read: each record it steps on a router face is handed to `forward` under the session's lock |
 | **Wake** | `Arc<tokio::sync::Notify>` | an engine-supplied wake handle, named by the router core as a trait | `Notify` | the cooperative engine's wakers (L3's) |
-| **Locks** | `PlainMutex` / `PlainRwLock`, std | the session core's `LockFamily` | the std family | the cooperative engine's family (an OS mutex on a host, a critical section on a target) |
+| **Locks** | `PlainMutex` / `PlainRwLock`, std | the session core's `LockFamily`, widened to a mutex and a read-write lock (`type Mutex<T>`, `type RwLock<T>`; `with`, `read`, `write`), so a lock the forwarding threads read at once stays shared | the std family | the cooperative engine's family (an OS mutex on a host, a critical section on a target) |
 | **Egress offload** | `spawn_blocking` or a thread | an engine hook that runs a long send off the routing thread, or inline | a tokio task | inline, from the plan, which is section 2.4's intermediate; T8's per-core engines replace it |
 | **Dial intents** | a tokio unbounded channel | a queue in the router core the engine drains at its step (`plane_lock::Queued`) | the accept loop's drain | the cooperative engine's dial |
 
@@ -113,8 +116,8 @@ named; the routing layers (C1w, C1x, C1y, C1ax), E18 and Z8 run as lanes on the 
 
 | Step | What lands | Accepted when |
 |---|---|---|
-| **R1** | `routing_region`, `route_cache` and `linkstate_routes` into `wz-router-core` under `routing-peer`, unchanged; the tokio crate re-exports them at their paths | size 0 on every case; their unit tests moved and run by name in `wz-router-core` (`route_cache::`, `routing_region::`, `linkstate_routes::`); the census rows of `docs/zenoh-logic-as-sce-kinds/files.md` and S4 follow the move |
-| **R2** | the locks: `FaceRouter` and its submodules take their locks from a `LockFamily` type parameter of the forwarder, the tokio engine naming the std family | size 0 or less on `capic-router-node`, `capic-default` and the routing cases; `router_forward::table_sharing_tests`, `table_sharing_pair_tests` and `egress_tests` by name |
+| **R1** | `routing_region` into `wz-router-core`, unchanged, under a feature of its own (`routing-regions`), which the core's `routing-peer` and the tokio engine's `routing-accept` turn on; the tokio crate re-exports it at its path | size 0 on every case; its unit tests moved and run by name in `wz-router-core` (`routing_region::`); the census rows of `docs/zenoh-logic-as-sce-kinds/files.md` and S4 follow the move |
+| **R2** | the locks: `LockFamily` widened as section 2 states, the tokio engine implementing it with `PlainMutex` and `PlainRwLock`; `route_cache` over it and, with it, `linkstate_routes` into `wz-router-core` under `routing-peer`, re-exported by the tokio crate at their paths; `FaceRouter` and its submodules take their locks from a family type parameter of the forwarder | a read of the route cache still shares its lock with every other read; size 0 or less on `capic-router-node`, `capic-default` and the routing cases; `route_cache::` and `linkstate_routes::` by name in `wz-router-core`; `router_forward::table_sharing_tests`, `table_sharing_pair_tests` and `egress_tests` by name; the census rows follow the move |
 | **R3** | the wake, the dial-intent queue and the egress offload hook, each a router-core trait the tokio engine implements with what it uses today | size 0 or less on the same cases; `router_forward::face_watch_tests`, `egress_tests`, `fanout_io_tests` and the autoconnect tests by name |
 | **R4** | the inbound seam: `FaceForwarder`'s router half becomes the router-core trait of section 2, over `F: FaceIo`; the accept loop calls it through the tokio adapter | size 0 or less; `router_forward::peer_network_tests`, `client_hat_tests` and `peer_differential_tests` by name; `wz-capi-core`'s `router_node::engine::port_tests` by name |
 | **R5** | `FaceRouter` with its submodules and admin rows into `wz-router-core` (the move T1 (b) names), the tokio crate keeping `RouterForwarder = FaceRouter<TokioFace, ..>` and its adapter | size 0 on every case; the moved unit tests by name in `wz-router-core`; no source file under `wz-runtime-tokio/src/router_forward` but the adapter and `engine_face.rs` |
@@ -122,7 +125,8 @@ named; the routing layers (C1w, C1x, C1y, C1ax), E18 and Z8 run as lanes on the 
 | **R7** | the cooperative read hands a router face's records to the inbound seam under the session's lock, and writes the legs from the plan after letting it go (section 2.4's lock order) | a new size case `capic-router-node-coop` at its reading; `router_node::engine::port_tests` carried to the cooperative node and run by name; a test that a slow face's legs never wait behind another face's I/O |
 | **R8** | the cooperative router node in the C ABI (the case of R7 as a library), and the A5 reading of the router cells (`docs/router-fanout-cost.md`, the fan-in lane) on both engines | the reading recorded in `deploy/engine_swap_perf.json`; the swap of `capic-router-node` waits for every router cell to hold (decision 5), otherwise for T8 |
 
-R1 can start now: it names no engine type and no seam. R2 and R3 can run beside each other; R4 needs
+R1 can start now: `routing_region` names no engine type and no seam. `route_cache` and
+`linkstate_routes` hold the engine's locks (section 1.2, item 6), so they move with the lock seam, in R2. R2 and R3 can run beside each other; R4 needs
 both; R5 needs R1 to R4. R6 needs only R5's types, so it can be written against R5's branch.
 
 ## 4. Open questions
