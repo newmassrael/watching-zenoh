@@ -1879,8 +1879,8 @@ impl SessionShm {
     /// session itself is handed the bytes.
     pub(crate) fn promote(
         self: &Arc<Self>,
-        promotion: &wz_capi_core::session_defaults::ShmPromotion,
-        message: wz_capi_core::session_defaults::PromotedMessage,
+        promotion: &wz_open_plan::session_defaults::ShmPromotion,
+        message: wz_open_plan::session_defaults::PromotedMessage,
         bytes: &[u8],
         peer_shares_memory: impl FnOnce() -> bool,
     ) -> Option<wz_session_core::extshm::ShmSendHandle> {
@@ -1911,7 +1911,7 @@ impl SessionShm {
 /// copies them into its provider ([`SessionShm::promote`]), and `None` when it does not.
 pub(crate) fn promoted(
     session: &crate::session::SessionHandle,
-    message: wz_capi_core::session_defaults::PromotedMessage,
+    message: wz_open_plan::session_defaults::PromotedMessage,
     bytes: &[u8],
 ) -> Option<wz_session_core::extshm::ShmSendHandle> {
     session.shm()?.promote(
@@ -1934,7 +1934,7 @@ pub(crate) fn promoted_put(
     };
     promoted(
         session,
-        wz_capi_core::session_defaults::PromotedMessage::Put,
+        wz_open_plan::session_defaults::PromotedMessage::Put,
         bytes,
     )
 }
@@ -1948,7 +1948,7 @@ pub(crate) fn promoted_put(
 #[derive(Clone)]
 pub(crate) struct Promotion {
     shm: Arc<SessionShm>,
-    promotion: wz_capi_core::session_defaults::ShmPromotion,
+    promotion: wz_open_plan::session_defaults::ShmPromotion,
     peer_shares_memory: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
@@ -1956,6 +1956,7 @@ impl Promotion {
     /// What `session` copies a payload by, or `None` for a session opened without a provider.
     pub(crate) fn of(session: &crate::session::SessionHandle) -> Option<Self> {
         let shm = Arc::clone(session.shm()?);
+        #[cfg(feature = "engine-tokio")]
         let peer_shares_memory: Arc<dyn Fn() -> bool + Send + Sync> = match session {
             crate::session::SessionHandle::Registry(state) => {
                 let shared = Arc::downgrade(&state.shared);
@@ -1971,6 +1972,16 @@ impl Promotion {
                 })
             }
         };
+        // A reach of the engine that does not hold it, as the tokio arms reach their state: the
+        // session closes and goes while a queryable that copies replies stands.
+        #[cfg(feature = "os-host")]
+        let peer_shares_memory: Arc<dyn Fn() -> bool + Send + Sync> = {
+            let engine = wz_capi_port::EngineHolder::downgrade(&session.engine());
+            Arc::new(move || {
+                <crate::session::EngineHold as wz_capi_port::EngineHolder>::upgrade(&engine)
+                    .is_some_and(|engine| wz_capi_port::SessionEngine::has_shm_peer(&*engine))
+            })
+        };
         Some(Self {
             shm,
             promotion: session.session_defaults().shm_promotion,
@@ -1982,7 +1993,7 @@ impl Promotion {
     /// payload that is a chunk already, which is sent as itself, and for one not copied.
     pub(crate) fn promote(
         &self,
-        message: wz_capi_core::session_defaults::PromotedMessage,
+        message: wz_open_plan::session_defaults::PromotedMessage,
         payload: &crate::bytes::Outbound,
     ) -> Option<wz_session_core::extshm::ShmSendHandle> {
         let crate::bytes::Outbound::Bytes(bytes) = payload else {
@@ -1994,7 +2005,7 @@ impl Promotion {
     /// The buffer `bytes`, carried by a `message`, are sent from when they are copied.
     pub(crate) fn promote_bytes(
         &self,
-        message: wz_capi_core::session_defaults::PromotedMessage,
+        message: wz_open_plan::session_defaults::PromotedMessage,
         bytes: &[u8],
     ) -> Option<wz_session_core::extshm::ShmSendHandle> {
         self.shm
@@ -2007,7 +2018,7 @@ impl Promotion {
     /// A promotion over `shm` by `promotion`, whose peers are asked through `peer_shares_memory`.
     pub(crate) fn for_test(
         shm: Arc<SessionShm>,
-        promotion: wz_capi_core::session_defaults::ShmPromotion,
+        promotion: wz_open_plan::session_defaults::ShmPromotion,
         peer_shares_memory: impl Fn() -> bool + Send + Sync + 'static,
     ) -> Self {
         Self {
@@ -2020,7 +2031,7 @@ impl Promotion {
     /// A promotion whose provider is made and ready, so that the first payload it admits is
     /// copied rather than sent as its bytes while the provider is being made.
     #[cfg(any(feature = "query", feature = "queryable"))]
-    pub(crate) fn ready_for_test(promotion: wz_capi_core::session_defaults::ShmPromotion) -> Self {
+    pub(crate) fn ready_for_test(promotion: wz_open_plan::session_defaults::ShmPromotion) -> Self {
         let shm = SessionShm::from_config(true, true, 1 << 16);
         // The first ask starts the build, as upstream's does.
         let _ = shm.try_get();
@@ -2034,7 +2045,7 @@ impl Promotion {
 #[cfg(test)]
 mod promotion_tests {
     use super::*;
-    use wz_capi_core::session_defaults::{PromotedMessage, PromotedMessages, ShmPromotion};
+    use wz_open_plan::session_defaults::{PromotedMessage, PromotedMessages, ShmPromotion};
 
     /// Puts from 64 bytes, and nothing else.
     const PUTS_FROM_64: ShmPromotion = ShmPromotion {
@@ -2229,7 +2240,11 @@ pub unsafe extern "C" fn z_obtain_shm_provider(
         let Some(session) = (unsafe { crate::session::session_handle(this_) }) else {
             // SAFETY: checked non-null above.
             unsafe { *out_state = Z_SHM_PROVIDER_STATE_DISABLED };
+            #[cfg(feature = "engine-tokio")]
             return unsafe { crate::session::not_a_registry(this_) };
+            // The cooperative engine's session has one form, so no session is all this can be.
+            #[cfg(feature = "os-host")]
+            return Z_ENULL;
         };
         let Some(shm) = session.shm() else {
             // SAFETY: checked non-null above.
@@ -7329,13 +7344,7 @@ pub unsafe extern "C" fn z_open_with_custom_shm_clients(
             return Z_EINVAL;
         };
         // SAFETY: the caller's contract, delegated.
-        unsafe {
-            crate::session::open_session(
-                this_,
-                config,
-                Some(wz_capi_core::faces::ShmReader::Clients(storage)),
-            )
-        }
+        unsafe { crate::session::open_with_shm_clients(this_, config, storage) }
     })
 }
 

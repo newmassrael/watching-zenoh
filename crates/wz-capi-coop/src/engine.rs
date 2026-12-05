@@ -1006,16 +1006,40 @@ pub enum SessionMaxLinks {}
 #[derive(Clone)]
 pub struct SessionShm {
     reader: alloc::sync::Arc<dyn wz_session_core::extshm::ShmResolver + Send + Sync>,
+    /// The protocols the reader maps, which the session's auth segment lists for a peer's sender:
+    /// a buffer of a protocol not listed is sent to the session as its bytes.
+    protocols: wz_session_core::extshm::ShmProtocolList,
 }
 
 #[cfg(feature = "transport-shm")]
 impl SessionShm {
     /// The process's reader, over the client storage every session of the process shares, which
-    /// maps the POSIX segments upstream's sessions write (`ShmReaderResolver::global`).
+    /// maps the POSIX segments upstream's sessions write (`ShmReaderResolver::global`), listing
+    /// POSIX alone, as the tokio engine's session does.
     pub fn of_process() -> Self {
         Self {
             reader: alloc::sync::Arc::new(wz_shm_host::shm_reader::ShmReaderResolver::global()),
+            protocols: wz_session_core::extshm::ShmProtocolList::POSIX_ONLY,
         }
+    }
+
+    /// The reader over `storage`, a client storage of the program's, listing exactly the
+    /// protocols it maps, so a peer's sender is never told of one the session cannot read.
+    /// `Err` for a storage of more protocols than an auth segment has slots for, which
+    /// upstream's `AuthUnicast::new` refuses.
+    pub fn over_clients(
+        storage: alloc::sync::Arc<wz_shm_host::shm_reader::ShmClientStorage>,
+    ) -> Result<Self, wz_session_core::extshm::TooManyShmProtocols> {
+        let reader = wz_shm_host::shm_reader::ShmReaderResolver::new(storage);
+        Ok(Self {
+            protocols: wz_session_core::extshm::ShmProtocolList::new(&reader.protocols())?,
+            reader: alloc::sync::Arc::new(reader),
+        })
+    }
+
+    /// The protocols the session's auth segment lists.
+    fn protocols(&self) -> wz_session_core::extshm::ShmProtocolList {
+        self.protocols
     }
 
     /// The reader, one for every face of the session.
@@ -1121,6 +1145,11 @@ fn session_offer<E>(config: &CoopConfig<E>) -> SessionOffer {
         compression: config.compression.is_some(),
         #[cfg(feature = "transport-shm")]
         shm: config.shared_memory.is_some(),
+        #[cfg(feature = "transport-shm")]
+        shm_protocols: config.shared_memory.as_ref().map_or(
+            wz_session_core::extshm::ShmProtocolList::POSIX_ONLY,
+            SessionShm::protocols,
+        ),
         ..SessionOffer::universal()
     }
 }

@@ -978,6 +978,9 @@ files::decl_watch_doors::"
     # build, which no other leg compiles, so a door whose engine calls moved to another port trait
     # fails here and not after a landing. One test of the engine's open stands for the build.
     "wz-capi-c|hook|-default,os-host|session::coop_engine::tests::a_config_the_engine_does_not_carry_is_refused_by_its_key"
+    # Shared memory on the cooperative engine: a large put copied into the client's provider
+    # reaches a peer opened over a client storage as shared memory.
+    "wz-capi-c|hook|-default,os-host,zenoh-c-shared-memory|session::coop_engine::tests::a_large_put_goes_from_the_sessions_provider_to_a_peer_that_reads_shared_memory"
     # The same document through the pico ABI's document door, over which its key-id doors go,
     # and against the reader the zenoh-c ABI's open reads it with (`key_ids::tests`, built with
     # `shared-key-ids` and `config-document`); and the twin of a build with the document door and

@@ -1056,7 +1056,7 @@ pub unsafe extern "C" fn z_publisher_put(
                 ))]
                 if let Some(handle) = node.promotion.as_ref().and_then(|promotion| {
                     promotion.promote(
-                        wz_capi_core::session_defaults::PromotedMessage::Put,
+                        wz_open_plan::session_defaults::PromotedMessage::Put,
                         &payload,
                     )
                 }) {
@@ -1092,7 +1092,7 @@ pub unsafe extern "C" fn z_publisher_put(
         ))]
         if let Some(handle) = state.promotion.as_ref().and_then(|promotion| {
             promotion.promote(
-                wz_capi_core::session_defaults::PromotedMessage::Put,
+                wz_open_plan::session_defaults::PromotedMessage::Put,
                 &payload,
             )
         }) {
@@ -1532,7 +1532,7 @@ mod congestion_tests {
 /// `qos/publication` on this ABI: the session a configuration opens holds the rules, a put or a
 /// delete is published with what they give its key, and a publisher is declared with it. Each
 /// case is one the Rust API preset is held to as well
-/// (`wz_capi_core::session_defaults::PUBLICATION_QOS_CASES`), on the registry and on a node.
+/// (`wz_open_plan::session_defaults::PUBLICATION_QOS_CASES`), on the registry and on a node.
 // The tests open a peer that listens or read the tokio engine's registry, which only that
 // engine's build holds.
 #[cfg(all(test, feature = "engine-tokio"))]
@@ -1546,7 +1546,7 @@ mod publication_qos_tests {
     use crate::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
     use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
     use crate::session::{z_close, z_open, z_session_drop, z_session_loan, z_session_loan_mut};
-    use wz_capi_core::session_defaults::{PublicationQosCase, PUBLICATION_QOS_CASES};
+    use wz_open_plan::session_defaults::{PublicationQosCase, PUBLICATION_QOS_CASES};
     use wz_runtime_tokio_test_support::free_port;
 
     /// A session of `mode` that listens on the loopback and scouts for nobody, configured with

@@ -414,7 +414,17 @@ pub(crate) fn publish_promoted(
     handle: wz_session_core::extshm::ShmSendHandle,
     options: &PublishOptions,
 ) -> Result<usize, wz_capi_port::FanoutError> {
-    engine.publish_shm_on_wire_all(keyexpr, &crate::bytes::wire_key(mapping), handle, options)
+    // The cooperative engine's session is stamped here, as `crate::bytes::publish_outbound`
+    // stamps a put of bytes; the tokio engine's session stamps its own.
+    #[cfg(feature = "os-host")]
+    let options = &*crate::session::own_publication(engine, options);
+    wz_capi_port::SessionEngine::publish_shm_on_wire_all(
+        engine,
+        keyexpr,
+        &crate::bytes::wire_key(mapping),
+        handle,
+        options,
+    )
 }
 
 /// Delete the data behind `key_expr` (zenoh-c `z_delete`).

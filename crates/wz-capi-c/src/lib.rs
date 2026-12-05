@@ -110,7 +110,6 @@ tokio_only!(
     "transport_serial",
     "transport_unixpipe",
     "transport_vsock",
-    "zenoh-c-shared-memory",
     "transport_compression",
     "interceptors"
 );

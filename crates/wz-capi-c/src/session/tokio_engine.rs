@@ -311,6 +311,30 @@ pub(super) unsafe fn open(this_: *mut z_owned_session_t, config: *mut z_moved_co
     unsafe { open_session(this_, config, no_shm_clients()) }
 }
 
+/// [`open`], the session reading shared memory through `storage` and advertising its protocols:
+/// `z_open_with_custom_shm_clients`.
+///
+/// # Safety
+/// As `z_open`.
+#[cfg(all(
+    feature = "zenoh-c-shared-memory",
+    not(feature = "zenoh-c-no-unstable-api")
+))]
+pub(crate) unsafe fn open_with_shm_clients(
+    this_: *mut z_owned_session_t,
+    config: *mut z_moved_config_t,
+    storage: std::sync::Arc<wz_shm_host::shm_reader::ShmClientStorage>,
+) -> ZResult {
+    // SAFETY: the caller's contract, delegated.
+    unsafe {
+        open_session(
+            this_,
+            config,
+            Some(wz_capi_core::faces::ShmReader::Clients(storage)),
+        )
+    }
+}
+
 /// What this ABI decides about an open, beyond what the config says.
 ///
 /// zenoh's own bounded queue and waits: this ABI stands for zenoh-c. The queue carries two
