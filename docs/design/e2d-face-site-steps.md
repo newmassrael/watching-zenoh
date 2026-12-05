@@ -254,3 +254,29 @@ read the rows. What moves, what goes, how the tests change, the lock order each 
   T2-2b land as one commit. The faces' repeated bodies the size lane read
   (`try_lend`/`lend_wire` 7+4 hosts, `owing_waits`, `write_owed_now`, the `carry_next` field
   reads) are taken where these steps rewrite their callers, not as steps of their own.
+
+### 8.6 As built (T2-2, one commit)
+
+What the build changed of 8.2 to 8.4, read off the compiler:
+
+- **T2-2a to T2-2c are one commit.** Once the record keeps `PlacedLink`, every read of the
+  engine's (`told.rs`, `replay.rs`, `gossip.rs`, `engine.rs`) goes through the rows at
+  once; there is no state between where the record holds a wire and a walk reads the rows.
+- **`FaceWires<P>` is keyed by what the record keeps.** `wire(at, placed: &P)`, with
+  `link(at, &Link)` and `up(at, face, row)` provided. A walk borrows the record's link field
+  alone, so a replay's cursor moves beside the view (`fan_out`, `exclude_refused_now`), which
+  `wire(at)` over the whole record would refuse.
+- **The engine reads its rows through one handle, not a borrow.** `direct::RowWires` holds a
+  pointer to `CoopEngine::direct`, written once at the open into the engine's half
+  (`EngineHalf::wires`). The state's walks run where only the session's guard is in hand
+  (`Core`'s methods), so 8.2's "the borrow checker proves it" does not hold: the safety
+  contract stays, one per session instead of one per face, and it is the contract
+  `FaceAt::new` stated (the engine's drop ends the links before the rows go).
+- **The test doubles keep their wires in their records.** `Placed = TestWire` or
+  `ApartWire`, read through `InRecord` (the record's link is its wire, `&W` the view), so no
+  test's `put_link` changed but the variant's name. `SiteFace` reads through `SiteRows`, one
+  site and its end: the engine's shape, of one row. `FaceAt`'s own tests test `SiteWire` over
+  a `PlacedLink`.
+- **Also gone:** `HeldLink`, `TransportFaces::Wire`, and `push_face`'s link parameter, which
+  every caller passed `Link::Idle`. `PlacedLink::room_wait` serves the one record read that
+  needs no wire (the room a publish holds as a link comes up).
