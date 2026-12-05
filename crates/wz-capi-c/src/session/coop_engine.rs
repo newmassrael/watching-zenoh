@@ -940,4 +940,213 @@ mod tests {
             z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
         }
     }
+
+    /// What a liveliness subscriber was told: how many tokens appeared and how many went away.
+    #[cfg(feature = "liveliness")]
+    #[derive(Default)]
+    struct Tokens {
+        alive: std::sync::atomic::AtomicUsize,
+        gone: std::sync::atomic::AtomicUsize,
+    }
+
+    #[cfg(feature = "liveliness")]
+    unsafe extern "C" fn count_tokens(
+        sample: *const crate::abi::z_loaned_sample_t,
+        context: *mut std::ffi::c_void,
+    ) {
+        use std::sync::atomic::Ordering::SeqCst;
+        // SAFETY: the context is a leaked `Tokens` of the test's; the sample is live for the call.
+        unsafe {
+            let tokens = &*(context as *const Tokens);
+            match crate::sample::z_sample_kind(sample) {
+                crate::abi::Z_SAMPLE_KIND_PUT => tokens.alive.fetch_add(1, SeqCst),
+                crate::abi::Z_SAMPLE_KIND_DELETE => tokens.gone.fetch_add(1, SeqCst),
+                _ => 0,
+            };
+        }
+    }
+
+    /// Whether `check` holds within a bound that only names a stall: a declaration reaches the
+    /// other session after the declaring call returns.
+    #[cfg(feature = "liveliness")]
+    fn within_stall(check: impl Fn() -> bool) -> bool {
+        let stall = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while std::time::Instant::now() < stall {
+            if check() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        check()
+    }
+
+    /// A token the peer declares is told to the client's liveliness subscriber as a PUT, and its
+    /// retraction as a DELETE, whether the program undeclares the token or drops it; the doors
+    /// answer a session that is not there with `Z_ENULL`, the token left in its gravestone state
+    /// and the subscriber's closure let go of once. The subscriber asks for the tokens that stand
+    /// as well (`history`), so a token declared before its question arrives is told too. Turned
+    /// red by a token or a subscription declared beside the port, or a token whose undeclaration
+    /// or drop does not retract it.
+    #[cfg(feature = "liveliness")]
+    #[test]
+    fn a_peers_token_is_told_to_a_clients_liveliness_subscriber_until_it_goes() {
+        use std::sync::atomic::Ordering::SeqCst;
+
+        use crate::abi::{
+            z_moved_closure_sample_t, z_moved_liveliness_token_t, z_moved_session_t,
+            z_moved_subscriber_t, z_owned_closure_sample_t, z_owned_liveliness_token_t,
+            z_owned_subscriber_t, z_view_keyexpr_t,
+        };
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use crate::liveliness::{
+            z_internal_liveliness_token_check, z_liveliness_declare_subscriber,
+            z_liveliness_declare_token, z_liveliness_subscriber_options_t, z_liveliness_token_drop,
+            z_liveliness_undeclare_token,
+        };
+
+        let endpoint = format!(
+            "[\"tcp/127.0.0.1:{}\"]",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        let tokens: &'static Tokens = Box::leak(Box::default());
+        let dropped = std::sync::atomic::AtomicUsize::new(0);
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move;
+        // the subscriber's context is 'static.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint.clone()),
+            ]);
+            assert_eq!(code, Z_OK, "the peer listens");
+            let (code, mut client) = open_stating(&[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint),
+            ]);
+            assert_eq!(code, Z_OK, "the client reaches the peer");
+
+            let text = CString::new("wz/coop/alive").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, text.as_ptr()), Z_OK);
+            let ke = z_view_keyexpr_loan(&view);
+
+            let mut closure: z_owned_closure_sample_t = std::mem::zeroed();
+            crate::sub::z_closure_sample(
+                &mut closure,
+                Some(count_tokens),
+                None,
+                (tokens as *const Tokens).cast_mut().cast(),
+            );
+            let mut options = z_liveliness_subscriber_options_t { history: true };
+            let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
+            assert_eq!(
+                z_liveliness_declare_subscriber(
+                    z_session_loan(&client),
+                    &mut subscriber,
+                    ke,
+                    (&mut closure as *mut z_owned_closure_sample_t)
+                        .cast::<z_moved_closure_sample_t>(),
+                    &mut options,
+                ),
+                Z_OK
+            );
+
+            let mut token: z_owned_liveliness_token_t = std::mem::zeroed();
+            assert_eq!(
+                z_liveliness_declare_token(z_session_loan(&peer), &mut token, ke, std::ptr::null()),
+                Z_OK
+            );
+            assert!(
+                within_stall(|| tokens.alive.load(SeqCst) == 1),
+                "the token was told to the client"
+            );
+            assert_eq!(
+                tokens.gone.load(SeqCst),
+                0,
+                "no retraction while the token stands"
+            );
+            assert_eq!(
+                z_liveliness_undeclare_token(
+                    (&mut token as *mut z_owned_liveliness_token_t)
+                        .cast::<z_moved_liveliness_token_t>()
+                ),
+                Z_OK
+            );
+            assert!(!z_internal_liveliness_token_check(&token), "a gravestone");
+            assert!(
+                within_stall(|| tokens.gone.load(SeqCst) == 1),
+                "the undeclaration was told to the client"
+            );
+
+            let mut dropped_token: z_owned_liveliness_token_t = std::mem::zeroed();
+            assert_eq!(
+                z_liveliness_declare_token(
+                    z_session_loan(&peer),
+                    &mut dropped_token,
+                    ke,
+                    std::ptr::null()
+                ),
+                Z_OK
+            );
+            assert!(
+                within_stall(|| tokens.alive.load(SeqCst) == 2),
+                "the second token"
+            );
+            z_liveliness_token_drop(
+                (&mut dropped_token as *mut z_owned_liveliness_token_t)
+                    .cast::<z_moved_liveliness_token_t>(),
+            );
+            assert!(
+                within_stall(|| tokens.gone.load(SeqCst) == 2),
+                "the drop retracted the token"
+            );
+
+            let missing: z_owned_session_t = std::mem::zeroed();
+            let mut refused: z_owned_liveliness_token_t = std::mem::zeroed();
+            assert_eq!(
+                z_liveliness_declare_token(
+                    z_session_loan(&missing),
+                    &mut refused,
+                    ke,
+                    std::ptr::null()
+                ),
+                Z_ENULL
+            );
+            assert!(!z_internal_liveliness_token_check(&refused), "a gravestone");
+            let mut refused_closure: z_owned_closure_sample_t = std::mem::zeroed();
+            crate::sub::z_closure_sample(
+                &mut refused_closure,
+                Some(count_tokens),
+                Some(count_drop),
+                (&dropped as *const std::sync::atomic::AtomicUsize)
+                    .cast_mut()
+                    .cast(),
+            );
+            let mut refused_subscriber: z_owned_subscriber_t = std::mem::zeroed();
+            assert_eq!(
+                z_liveliness_declare_subscriber(
+                    z_session_loan(&missing),
+                    &mut refused_subscriber,
+                    ke,
+                    (&mut refused_closure as *mut z_owned_closure_sample_t)
+                        .cast::<z_moved_closure_sample_t>(),
+                    std::ptr::null_mut(),
+                ),
+                Z_ENULL
+            );
+            assert_eq!(
+                dropped.load(SeqCst),
+                1,
+                "the refused closure was let go of once"
+            );
+
+            assert_eq!(
+                crate::sub::z_undeclare_subscriber(
+                    (&mut subscriber as *mut z_owned_subscriber_t).cast::<z_moved_subscriber_t>()
+                ),
+                Z_OK
+            );
+            z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
 }
