@@ -229,7 +229,7 @@ mod take_u32_id_tests {
 // R311y215 — Priority threads through the Frame SN mint / conduit select and
 // the ext_qos wire. A cheap Copy value type from the unconditional `qos`
 // module, so it is always in scope even when `transport-qos` does not compile
-// (the `FrameTxConduits` non-qos variant ignores it — no cfg-skew on the
+// (a non-qos build's one conduit ignores it — no cfg-skew on the
 // mint/dispatch signatures).
 use crate::qos::Priority;
 #[cfg(any(
@@ -6749,7 +6749,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(feature = "codec-open-body")]
     fn reseed_tx_sn(&self, initial_sn: Option<crate::sn::Sn>) -> Option<crate::sn::Sn> {
         if let Some(initial_sn) = initial_sn {
-            self.tx.frame_sn.reset(crate::sn::to_wire(initial_sn));
+            self.tx.start_at(crate::sn::to_wire(initial_sn));
         }
         initial_sn
     }
@@ -10460,22 +10460,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// (both channels are seeded by `new_session_actions`; a conforming
     /// `initial_sn` is already on the ring, so the announced
     /// OpenSyn/OpenAck origin and the first wire SN agree); subsequent
-    /// calls return successive ring positions. Masking the returned
-    /// value of a raw monotonic `fetch_add` IS the ring walk:
-    /// consecutive counter values project to ring-consecutive masked
-    /// values, across both the mask seam and the `u64` wrap.
-    ///
-    /// Atomic `SeqCst` is the textbook default for cross-task
-    /// monotonicity. The hot path is one outbound Frame per
-    /// application-layer batch — the atomic cost is in the noise
-    /// vs. the codec encode + TCP write below it.
+    /// calls return successive ring positions. Masking a raw monotonic
+    /// count IS the ring walk: consecutive counts project to
+    /// ring-consecutive masked values, across both the mask seam and the
+    /// `u64` wrap. Minted under the conduit's lock, as a send mints.
     pub fn next_outbound_frame_sn(
         &self,
         priority: Priority,
         reliable: bool,
         sn_mask: crate::sn::Sn,
     ) -> crate::sn::Sn {
-        self.tx.frame_sn.mint(priority, reliable, sn_mask)
+        self.tx.mint(priority, reliable, sn_mask)
     }
 
     /// R311y215 (transport-qos) / R3122 -- the EFFECTIVE priority a message is routed on: the
