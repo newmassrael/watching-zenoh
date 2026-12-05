@@ -1328,7 +1328,9 @@ impl<P: FaceLives> SessionState<P> {
     /// [`SessionEndedBy`] the refusal the face's place kept once the life ends the session. Under
     /// the session's lock, which the state is held under; the engine's link half is `io`'s own,
     /// so the look borrows the two apart.
-    #[inline(always)]
+    // Never inlined: each of an engine's looks (its open's first, its read's) runs this one body,
+    // which carries every effect.
+    #[inline(never)]
     pub fn look<I: FaceIo<P>>(
         &mut self,
         at: usize,
@@ -1359,7 +1361,7 @@ impl<P: FaceLives> SessionState<P> {
     /// Carry out `effects`, what the life of the face at `at` answered an input reported at
     /// `now_us`, with the engine's I/O `io` ([`carry`]): for an engine that told the life its
     /// input itself and holds its answer. As [`Self::look`] answers.
-    #[inline(always)]
+    #[inline(never)]
     pub fn carry<I: FaceIo<P>>(
         &mut self,
         at: usize,

@@ -1438,7 +1438,11 @@ what changes is who may write it.
   handshake's end, the last link lost), and hands the kept refusal out with the session's end
   (`SessionEndedBy`); a dial's or a placing's refusal is kept by the engine in the same column.
   `drive_link` is deleted: the open and the read call `SessionState::look` and arm the life
-  from its answer (`CoopEngine::after_look`). `replay` and `facts` move with r3c.
+  from its answer (`CoopEngine::after_look`); `SessionState::look` is one body out of line.
+- `replay` (`Replay`) and `facts` (`UpFacts`) move with S3, when the engine and its cfgs go
+  (the main session's word, 2026-12-05): `wz_plans` reads the target's locks and cannot be a
+  feature of the core, and `UpFacts` holds `wz_capi_port::FaceLinkRow`, which the core cannot
+  name.
 - Deleted with the step that moves each: `DirectSlot` as a type, with its `pump`, `records`,
   `router`, `lend` and `RouterCell`; `place_link_session`'s slot half; for S1h,
   `EventSink` and `walk_lent` wherever no group reads through them.
