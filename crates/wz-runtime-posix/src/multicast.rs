@@ -367,7 +367,10 @@ impl<'a> Plan<'a> {
 
     /// A plan of `group` that pins no interface and joins no other group: what a scouting window
     /// reads the group by, which no locator's keys shape.
-    #[cfg(all(feature = "scout-group-socket", feature = "host-multicast"))]
+    #[cfg(all(
+        any(feature = "scout-group-socket", feature = "scout-responder"),
+        feature = "host-multicast"
+    ))]
     fn unpinned(group: IpAddr) -> Self {
         match group {
             IpAddr::V4(group) => Self::V4 {
