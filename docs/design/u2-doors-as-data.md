@@ -114,18 +114,18 @@ by every thread with no lock).
 | **D2** | declare: filtered entities | `z_declare_publisher`, `z_declare_querier`, the matching listener doors | `FilteredFacts` (the filter's plane, the interest rule, the place) | D1; U1 K1 for the place to be the row's handle | -1,500 to -2,500 |
 | **W1** | write and reply | `z_put`, `z_delete`, `z_publisher_put`, `z_publisher_delete`, `z_query_reply`, `_del`, `_err` | `SendFacts`: the options struct's field table (encoding, attachment, timestamp, source info, QoS, each `offset_of!` or absent) and its moved fields | U1 P1 (the core's inherent put and reply); the option-field reader gate taught the table form (section 6) | -2,500 to -3,500 |
 | **G1** | get | `z_get`, `z_get_with_parameters_substr`, `zext_get`, `z_querier_get`, `_with_parameters_substr`, `z_liveliness_get` | `GetFacts` (the options' field table and moved fields, from-session or from-querier) | U1 P1, U6 (the get a row with its legs) | -6,000 to -8,000 |
-| **A1** | accessors | `z_sample_*`, `z_query_*`, `z_reply_*` fields, `z_*_keyexpr`, `z_*_id` | `FieldFacts` (the marshal's or the row's offset, the field's view kind) | none for the marshal fields; U1 K3 for a row's | -1,000 to -1,500 |
+| **A1** | accessors | `z_sample_*`, `z_query_*`, `z_reply_*` fields, `z_*_keyexpr`, `z_*_id` | closed by measurement (4.3): each is already a load or a jump | none | 0 |
 | **K1** | key expressions | the composition and kept-key doors (`z_keyexpr_concat`, `_join`, `z_declare_keyexpr`, `z_keyexpr_clone`) | the key arena's operations (core) | U1 (the key arena the bytes column of the rows) | -2,000 to -2,500 |
 | **O1** | options defaults | the `*_options_default` doors | the same field table W1 and G1 read, so a default and a read cannot disagree | W1 | about 0 (already under zenoh-pico) |
 | **S1, S2** | the open, the scout | `z_open`, `z_scout` | not families: one door each, as in zenoh-pico; their session work goes to U1 R1 (the open a region plan) and B12 (the window in the core) | U1 R1, B12 | -8,000 to -10,000 |
 | **X1** | the callback table | every door that enters it | the row's callback (P11) | U1 S1 | -1,500 to -2,000 |
 | | the port's bodies in doors | | deleted with the port trait | U1 P1 | -3,000 to -3,800 |
 
-Sum of the ranges: -28,300 to -38,400 of the doors area, about the plan's -35,000; the advanced doors are not
+Sum of the ranges: -27,300 to -36,900 of the doors area, about the plan's -35,000; the advanced doors are not
 in it (advanced-as-kind D and U4 price them). The order is R1 now (the generator and its proof); D1 once
 int-1130a is merged, because E5's request is the core call and only its receiver changes when U1 P1 lands
 (`u1-one-session-core.md` 3.5: "named as the port's are now so the doors' diff is the receiver alone"); A1
-for the marshal fields beside D1; then W1, G1, D2, K1 behind U1's P1 and K steps; S1, S2 and X1 are U1's own
+was read and needs no step (4.3); then W1, G1, D2, K1 behind U1's P1 and K steps; S1, S2 and X1 are U1's own
 deletions read in this area.
 
 ### 4.1 R1, the retire family, read to the line
@@ -211,6 +211,21 @@ What D1 leaves to other steps:
 - The doors' bytes this step moved are measured by `nm` when the lane lands, against the estimate in
   section 4.
 
+### 4.3 A1, closed by measurement
+
+The accessors were read by their symbols' bytes in the client image (`pico-client-coop-nostd`, built from
+93bd1fdaff, `nm --size-sort`) before any family was written for them. Twenty accessor exports
+(`z_sample_*`, `z_source_info_id`, `z_timestamp_id`, `z_publisher_keyexpr`, `z_subscriber_keyexpr`)
+come to 470 B: nineteen are 4 to 35 B each, a load of the marshal's field and a return, or a jump to the
+type's shared body (`z_sample_loan` and its kin, 12 B). A family export is the facts' address and a jump,
+12 to 17 B on the ownership family (section 3), so a row per accessor would be no smaller than the
+accessor it replaced, and the facts table would be added to the image. No step is written for them.
+
+The one accessor over 40 B is `z_subscriber_keyexpr` (140 B), which reads the key the subscriber's row
+holds through the session. Its body is the row's key, which K1 makes one table with one resolution, and it
+shrinks with that step rather than with a field table. The `z_view_keyexpr_*` constructors (4 to 20 B)
+are not accessors and are as small.
+
 ## 5. What stays hand-written, and why
 
 - **The header** (`include/wz_capi_pico.h`) and the layout pins (`csrc/pico_layout_pins.c`, the
@@ -249,7 +264,7 @@ Each step deletes the bodies it replaces in its own commit and adds the tests na
 | U2-0 | this note | |
 | R1 | `refactor(capi-pico)`: the entity retire doors as rows of one body | `abi::tests::a_retire_row_lets_its_handle_go_once_and_answers_ok` (a generated row that calls anything but `obj_drop` with its own type's facts, frees twice, leaves the padding, or answers another code reds it); `abi::tests::every_retired_entity_names_its_release` (an entity type whose facts go back to `None` reds it: its undeclaration would answer `Z_OK` and retract nothing); the existing `obj_drop_frees_once_and_leaves_the_block_null`, `connectivity::tests::an_undeclared_null_listener_is_a_success` and the doors' round trips (`tests/it/files/pubsub_roundtrip.rs`'s self-undeclare leg, `matching_listener_release.rs`, `connectivity_events.rs`) |
 | D1 | `refactor(capi-pico)`: the entity kinds of the declare family as facts | `door::tests`: one body over two facts rows declares each with its own `OwnPrefix` and announce rule (a body that reads either from the wrong row reds it); the declare round trips |
-| A1 | `refactor(capi-pico)`: a marshal's fields read by one body per view kind | `pubsub::tests` over a marshal filled with `0xAA`: each row reads its own offset |
+| A1 | none: closed by measurement (4.3) | |
 | W1, G1, D2, K1 | after U1 P1 and K | written with U1's steps |
 
 What to measure for R1: the twin's doors area and the client's (the client has the subscriber, publisher
