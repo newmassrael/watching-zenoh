@@ -1236,6 +1236,7 @@ def py_options(text: str) -> PyOptions | None:
     flags: dict[str, str] = {}
     valued: set[str] = set()
     others: set[str] = set()
+    consts = _module_constants(module)
     for node in ast.walk(module):
         if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
             continue
@@ -1243,7 +1244,10 @@ def py_options(text: str) -> PyOptions | None:
             return None
         if node.func.attr != "add_argument":
             continue
-        names = [a.value for a in node.args if isinstance(a, ast.Constant) and isinstance(a.value, str)]
+        # An option string is spelled as itself or by a module constant's name.
+        names = [a.value if isinstance(a, ast.Constant) else consts[a.id] for a in node.args
+                 if (isinstance(a, ast.Constant) and isinstance(a.value, str))
+                 or (isinstance(a, ast.Name) and a.id in consts)]
         if not names:
             continue
         kw = {k.arg: k.value for k in node.keywords if k.arg}
@@ -1272,7 +1276,8 @@ def _py_reached(module: ast.Module, opts: PyOptions, given: frozenset[str]) -> l
     and the body of every top-level function or class a reached node names; never the body of an
     `if <args>.<dest>:` whose dest is not given (`<args>` a name `parse_args` binds, the dest no
     code assigns). A string equal to an option, outside `add_argument` (the script running itself
-    with that flag), gives its dest too. None when no such body is left out."""
+    with that flag), gives its dest too; a module constant's string does where its name is read,
+    not where it is bound. None when no such body is left out."""
     dests = set(opts.flags.values())
     parsed: set[str] = set()
     declared: set[int] = set()
@@ -1288,6 +1293,12 @@ def _py_reached(module: ast.Module, opts: PyOptions, given: frozenset[str]) -> l
         elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "add_argument":
             declared.update(id(a) for a in node.args)
     defs = {s.name: s for s in module.body if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
+    consts = _module_constants(module)
+    # A constant's string is bound once at the top and spelled where its name is read: in
+    # `add_argument` it declares an option, anywhere else it may run the script with it.
+    bound = {id(s.value) for s in module.body if isinstance(s, (ast.Assign, ast.AnnAssign))
+             and isinstance(s.targets[0] if isinstance(s, ast.Assign) else s.target, ast.Name)
+             and (s.targets[0] if isinstance(s, ast.Assign) else s.target).id in consts}
     on = set(given)
     # While no reached code runs the script again with other options, the run is this one alone:
     # an option it is given holds, so the `else` of a test of it is not reached.
@@ -1324,7 +1335,11 @@ def _py_reached(module: ast.Module, opts: PyOptions, given: frozenset[str]) -> l
             if isinstance(node, ast.Name) and node.id in defs and node.id not in named:
                 named.add(node.id)
                 roots.extend(defs[node.id].body)
-            elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in declared:
+            elif (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in consts
+                  and id(node) not in declared):
+                more.update(d for o, d in opts.flags.items() if o == consts[node.id])
+            elif (isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in declared
+                  and id(node) not in bound):
                 more.update(d for o, d in opts.flags.items() if o == node.value)
             roots.extend(ast.iter_child_nodes(node))
         if alone and more:
@@ -1965,7 +1980,7 @@ _LATEST: dict[tuple[str, bytes, str | None], tuple[str, Analysis]] = {}
 #: records. `report` says it.
 COUNTS: dict[str, int] = dict.fromkeys(("made", "stored", "carried", "written", "unwritten", "unreadable",
                                          "listed", "told moved", "told unmoved", "digests made", "digests read", "scanned", "records",
-                                         "records remembered", "explanations read"),
+                                         "records remembered", "explanations read", "program keys read"),
                        0)
 
 
@@ -2462,6 +2477,7 @@ def report() -> str:
             f"{COUNTS['told unmoved']} unmoved; digests {COUNTS['digests made']} made, "
             f"{COUNTS['digests read']} read back; records {COUNTS['records']} in {SPENT['recording']:.1f} s, "
             f"{COUNTS['records remembered']} remembered; explanations {COUNTS['explanations read']} read back; "
+            f"program keys {COUNTS['program keys read']} read back; "
             f"store {where}"
             + (f"\nlane_digest: made by this process {MADE_BY.get(0, 0)}, by "
                f"{len(MADE_BY) - (0 in MADE_BY)} worker(s) in {len(POOLS)} pool(s) of "
@@ -3127,11 +3143,92 @@ _PROGRAM_ENVIRON = re.compile(r"^(WZ_|CARGO|RUST)")
 UNKEYED: dict[tuple[str, tuple[str, ...], str], str] = {}
 
 
+#: Where each program's key is kept, by what it is asked with: a key is a function of a commit's
+#: tree, the words, the directory, the variables `_PROGRAM_ENVIRON` matches, what the machine
+#: reports and the reader's code, which name its file; the file holds the last
+#: `KEPT_PROGRAM_KEYS` commits' keys. None keeps none. In the clone's plan store (`plan_store.py`).
+PROGRAM_KEYS_STORE: Path | None = plan_store.store("lane-digest/program-keys")
+KEPT_PROGRAM_KEYS = 8
+
+
+def _program_key_file(root: Path, commit: str, path: str, argv: list[str], cwd: str, env: list[str],
+                      env_reader: EnvReader | None) -> Path | None:
+    if PROGRAM_KEYS_STORE is None or env_reader not in (None, machine_reader):
+        return None
+    try:
+        channel, _ = _tree_env(_tree(root, commit))
+    except GitError:
+        return None
+    asked = _sha(_canon([path, list(argv), cwd, sorted(env),
+                         {k: v for k, v in sorted(os.environ.items()) if _PROGRAM_ENVIRON.match(k)},
+                         machine_reader(channel)]))
+    return PROGRAM_KEYS_STORE / _reader_version()[:16] / f"{asked[:32]}.json"
+
+
+def _program_key_carried(root: Path, then: str, now: str, reads: list[str]) -> bool:
+    """Whether a run's key at commit `then`, whose record lists `reads` (its scripts and files),
+    is its key at `now`: no path was added or removed and nothing of the context moved, so every
+    name it resolves, directory it lists and graph it asks resolves alike (`delta`), and no
+    path it read differs."""
+    if then == now:
+        return True
+    d = delta(root, then, now)
+    return d is not None and not d.wide and d.paths.isdisjoint(reads)
+
+
 def program_digest(root: Path, rev: str, path: str, argv: list[str], *, cwd: str = "",
                    env: Iterable[str] = (), env_reader: EnvReader | None = None) -> str | None:
-    rec = program_record(root, rev, path, argv, cwd=cwd, env=env, env_reader=env_reader)
-    return None if rec is None else _sha(_canon(rec))
+    """The key of a program's run (`program_record`), kept (`PROGRAM_KEYS_STORE`) with what its
+    record read, and read back at its commit, or at another where none of that moved
+    (`_program_key_carried`); a run with no key keeps why it has none (`UNKEYED`), at its commit
+    alone."""
+    env = list(env)
+    commit = _commit_of(root, rev)
+    file = (_program_key_file(root, commit, path, argv, cwd, env, env_reader)
+            if _COMMIT_ID.fullmatch(commit) else None)
+    kept: list = []
+    if file is not None:
+        try:
+            doc = json.loads(file.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            doc = None
+        except (OSError, ValueError):
+            COUNTS["unreadable"] += 1
+            doc = None
+        kept = [e for e in (doc if isinstance(doc, list) else [])
+                if isinstance(e, dict) and isinstance(e.get("commit"), str) and isinstance(e.get("why"), str)
+                and (e.get("key") is None or isinstance(e.get("key"), str))
+                and isinstance(e.get("reads"), list)]
+        for e in kept:
+            if e["commit"] == commit or (e["key"] is not None
+                                         and _program_key_carried(root, e["commit"], commit, e["reads"])):
+                COUNTS["program keys read"] += 1
+                if e["key"] is None:
+                    UNKEYED[(path, tuple(argv), cwd)] = e["why"]
+                    return None
+                if e["commit"] != commit:
+                    _keep_program_key(file, kept, {**e, "commit": commit})
+                return e["key"]
+    rec = program_record(root, commit, path, argv, cwd=cwd, env=env, env_reader=env_reader)
+    got = None if rec is None else _sha(_canon(rec))
+    if file is not None:
+        why = UNKEYED.get((path, tuple(argv), cwd), "") if got is None else ""
+        reads = [] if rec is None else sorted({p for p, _ in rec["scripts"]} | {p for p, _, _ in rec["files"]})
+        _keep_program_key(file, kept, {"commit": commit, "key": got, "why": why, "reads": reads})
+    return got
 
+
+def _keep_program_key(file: Path, kept: list, entry: dict) -> None:
+    entries = [entry] + [e for e in kept if e["commit"] != entry["commit"]]
+    try:
+        file.parent.mkdir(parents=True, exist_ok=True)
+        tmp = file.with_name(f"{file.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(entries[:KEPT_PROGRAM_KEYS]), encoding="utf-8")
+        os.replace(tmp, file)
+    except OSError:
+        COUNTS["unwritten"] += 1
+    else:
+        COUNTS["written"] += 1
 
 def program_record(root: Path, rev: str, path: str, argv: list[str], *, cwd: str = "",
                    env: Iterable[str] = (), env_reader: EnvReader | None = None) -> dict | None:
@@ -3780,9 +3877,11 @@ FIXTURE: dict[str, str] = {
 
 def selftest() -> int:
     global STORE, PARTS_STORE, READER_STORE, CONTEXT_STORE, DIGEST_STORE, PROGRAMS_STORE, EXPLAIN_STORE
+    global PROGRAM_KEYS_STORE
     # The selftest's trees are its own; it keeps no analysis of them beyond the process but where
     # a case says so.
     STORE = PARTS_STORE = READER_STORE = CONTEXT_STORE = DIGEST_STORE = PROGRAMS_STORE = EXPLAIN_STORE = None
+    PROGRAM_KEYS_STORE = None
     lane_graph.SPACES_STORE = lane_graph.SCAN_STORE = None
     lane_graph.SCAN_STORE = None
     cases = 0
@@ -4619,6 +4718,16 @@ def selftest() -> int:
            == [["docs/x.md"], ["docs/y.md"], ["docs/z.md"], ["docs/y.md", "docs/z.md", "m.py"]],
            [moded_reads(moded, frozenset({"a"})), moded_reads(moded, frozenset({"b"})),
             moded_reads(moded, frozenset()), moded_reads(spawning, frozenset({"a"}))])
+    const_moded = ('import argparse\nimport subprocess\nimport sys\n\nOPT = "--p"\n\nparser = argparse.ArgumentParser()\n'
+                   'parser.add_argument(OPT, action="store_true")\nparser.add_argument("--q", action="store_true")\n'
+                   'args = parser.parse_args()\nif args.p:\n    print("docs/p.md")\nelif args.q:\n    print("docs/q.md")\n')
+    respawned = const_moded + "subprocess.run([sys.executable, __file__, OPT])\n"
+    # Red if an option a constant spells is not read as one, the constant's binding is read as a
+    # run of the script with it, or a read of its name that runs the script is not.
+    expect("an option a module constant spells is read as one, and its name where it is read",
+           [moded_reads(const_moded, frozenset({"q"})), moded_reads(respawned, frozenset({"q"}))]
+           == [["docs/q.md"], ["docs/p.md", "docs/q.md"]],
+           [moded_reads(const_moded, frozenset({"q"})), moded_reads(respawned, frozenset({"q"}))])
     env_text = ('import os\n\nNAME = "CC"\nOWN = "WZ_ROOT"\n\n'
                 'a = os.environ.get(NAME)\nb = os.environ.get(OWN, "")\nc = (os.environ if a else {}).get("RUSTFLAGS")\n'
                 'd = dict(os.environ)\ne = os.environ["HOME"]\nos.environ["WZ_SET"] = "1"\nos.environ.update(d)\n'
@@ -4683,6 +4792,32 @@ def selftest() -> int:
                [keyed_only("scripts/lib/d.py"), keyed_only("scripts/lib/e.py"), keyed_only("scripts/lib/build.py")]
                == [0, 1, 1])
 
+        channel4 = _tree_env(_tree(fx4.root, base4))[0]
+        held4 = _MACHINE.pop(channel4, None)
+        _MACHINE[channel4] = _one_machine(channel4)
+        built = ["python3", "scripts/lib/build.py"]
+        try:
+            with tempfile.TemporaryDirectory() as kept_keys:
+                PROGRAM_KEYS_STORE = Path(kept_keys)
+                read0 = COUNTS["program keys read"]
+                made = [program_digest(fx4.root, base4, "scripts/lib/q.py", run),
+                        program_digest(fx4.root, base4, built[1], built)]
+                why = UNKEYED.pop((built[1], tuple(built), ""), None)
+                back = [program_digest(fx4.root, base4, "scripts/lib/q.py", run),
+                        program_digest(fx4.root, base4, built[1], built)]
+                # Red if a key is not read back at the commit it was made at, reads back another
+                # key than a run with no store makes, or a run with none loses why it has none.
+                expect("a program's key is kept by its commit and read back with why one has none",
+                       made[0] is not None and back == made == [program_digest(
+                           fx4.root, base4, "scripts/lib/q.py", run, env_reader=_one_machine), None]
+                       and COUNTS["program keys read"] == read0 + 2 and why
+                       and UNKEYED.get((built[1], tuple(built), "")) == why, (made, back, why))
+        finally:
+            PROGRAM_KEYS_STORE = None
+            _MACHINE.pop(channel4, None)
+            if held4 is not None:
+                _MACHINE[channel4] = held4
+
         def pd(rev: str, path: str = "scripts/lib/q.py", argv: list[str] = run, **kw) -> str | None:
             return program_digest(fx4.root, rev, path, argv, env_reader=reader, **kw)
 
@@ -4710,6 +4845,30 @@ def selftest() -> int:
                                                        ("scripts/lib/none.py", run), ("docs/other.md", run))]
             == ["it builds core 0.1.0", "it is not in the tree", "it is no python program"],
             UNKEYED)
+        held4 = _MACHINE.pop(channel4, None)
+        _MACHINE[channel4] = _one_machine(channel4)
+        try:
+            with tempfile.TemporaryDirectory() as kept_keys:
+                PROGRAM_KEYS_STORE = Path(kept_keys)
+                revs = (base4, source4, target4, notes4)
+                fresh = [program_digest(fx4.root, rev, "scripts/lib/q.py", run, env_reader=_one_machine) for rev in revs]
+                kept_keys_read = []
+                got = []
+                for rev in revs:
+                    before = COUNTS["program keys read"]
+                    got.append(program_digest(fx4.root, rev, "scripts/lib/q.py", run))
+                    kept_keys_read.append(COUNTS["program keys read"] - before)
+                # Red if a key is not carried to a commit where nothing its record read moved (a
+                # source it does not read), or is carried where a path came (a target cargo
+                # discovers) or a path it read moved (a file it names).
+                expect("a program's key is carried where nothing it read moved, and made anew elsewhere",
+                       got == fresh and None not in got and kept_keys_read == [0, 1, 0, 0],
+                       (got, fresh, kept_keys_read))
+        finally:
+            PROGRAM_KEYS_STORE = None
+            _MACHINE.pop(channel4, None)
+            if held4 is not None:
+                _MACHINE[channel4] = held4
         store_output(key, run, "out\n")
         store_output(keys[1], run, 2)
         expect("a run's output and a failed run's exit are read back by its key, and by no other",
@@ -4812,9 +4971,11 @@ _GUARD_UNMOVED = "C0:python_floor_lint"
 #: change to a crate's source (`_guard_programs`), each a path and the words it is given: each
 #: reads the tree's declarations, or asks cargo about the graph, alone.
 _GUARD_PROGRAMS = ("scripts/lib/nostd_workspace_members.py",)
-#: The runs `--check` holds keyed, each reading what it reads of the tree (the platform
-#: declaration, which reads crate sources): a plan reads each back while that stands.
-_GUARD_KEYED = ("scripts/lib/wz_package.py --required-platforms", "scripts/lib/wz_package.py --lane-plan linux-x86_64-glibc")
+#: The runs `--check` holds keyed, each printing what it reads of the tree's declarations (the
+#: platform declaration reads crate sources too): a plan reads each back while those stand.
+_GUARD_KEYED = ("scripts/lib/wz_package.py --required-platforms", "scripts/lib/wz_package.py --lane-plan linux-x86_64-glibc",
+                "scripts/lib/no_allocator_link_gate.py --zephyr-build-values",
+                "scripts/lib/offline_build.py --firmware-field mcu-admin-node target")
 #: The runs `--check` holds keyless: what each prints is the machine's (its environment), which no
 #: key of the tree holds.
 _GUARD_UNKEYED = ("scripts/lib/wz_package.py --ready",)

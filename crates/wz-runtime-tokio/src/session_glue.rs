@@ -751,7 +751,7 @@ pub use wz_session_core::driver_loop::DriverLoopOutcome;
 // what its link returned and the time, and it walks the unit where the link read it.
 use wz_session_core::drive::LentDatagram;
 use wz_session_core::driver_loop::{Admission, EventSink};
-use wz_session_core::face_read::{FaceRead, FaceRx, ReadInput, RecordHand};
+use wz_session_core::face_read::{FaceRead, FaceRx, ReadInput};
 use wz_session_core::judged::JudgedFacts;
 use wz_session_core::link::LinkEvent;
 use wz_session_core::unicast_rx::{RxReassembly, UnicastRx};
@@ -791,13 +791,11 @@ impl EventSink for FirstOutcome {
     }
 }
 
-impl RecordHand for FirstOutcome {}
-
 /// One input of a tokio link, read at `now_ms` by the session's receive `rx` into `hand`: the
 /// one body every read of such a link goes through. A datagram is a unit of the face's walk, as
 /// every host's read of a face is (`FaceRead::walk` over [`PushedRx`]); the link's opening or
 /// loss is told to the session's machine and its outcome handed to `hand` as an event.
-fn read_event<Router: RxReassembly, H: RecordHand>(
+fn read_event<Router: RxReassembly, H: EventSink>(
     rx: &mut UnicastRx<Router>,
     input: LinkEvent,
     actions: &SessionLinkActions,
@@ -1413,7 +1411,7 @@ pub trait RecordIntake {
     fn read_unit(
         &mut self,
         on_event: &mut dyn FnMut(IterationEvent<'_, '_>),
-        read: &mut dyn FnMut(&mut dyn RecordHand),
+        read: &mut dyn FnMut(&mut dyn EventSink),
     ) {
         read(&mut HostSink::new(on_event, self));
     }
@@ -1450,8 +1448,6 @@ impl<I: RecordIntake + ?Sized> EventSink for HostSink<'_, I> {
         self.intake.admit(facts)
     }
 }
-
-impl<I: RecordIntake + ?Sized> RecordHand for HostSink<'_, I> {}
 
 /// The host that states nothing of the records it is handed.
 impl RecordIntake for () {}
@@ -1504,12 +1500,12 @@ impl<Router: RxReassembly> FaceRx for PushedRx<'_, Router> {
 /// read ([`RecordIntake::read_unit`]), which answers for the records, and the records handed
 /// counted, which is the work the read cost the loop's turn ([`TURN_UNIT_BUDGET`]).
 struct DriveSink<'s> {
-    host: &'s mut dyn RecordHand,
+    host: &'s mut dyn EventSink,
     records: usize,
 }
 
 impl<'s> DriveSink<'s> {
-    fn new(host: &'s mut dyn RecordHand) -> Self {
+    fn new(host: &'s mut dyn EventSink) -> Self {
         Self { host, records: 0 }
     }
 
@@ -1661,8 +1657,6 @@ impl EventSink for DriveSink<'_> {
         self.host.admit(facts)
     }
 }
-
-impl RecordHand for DriveSink<'_> {}
 
 /// What a caller drives a session with: its observer, its extra deadline, its intake
 /// ([`RecordIntake`]) and the stage the loop awaits after each dispatch ([`LoopStages`] and [`ExtraDeadline`]
@@ -1922,7 +1916,7 @@ impl SessionDrive {
         let DriveHooks {
             on_event, intake, ..
         } = hooks;
-        intake.read_unit(&mut **on_event, &mut |host: &mut dyn RecordHand| {
+        intake.read_unit(&mut **on_event, &mut |host: &mut dyn EventSink| {
             let mut hand = DriveSink::new(host);
             if let Some(input) = input.take() {
                 read_event(&mut *rx, input, actions, &mut *engine, now_ms, &mut hand);
@@ -2850,12 +2844,11 @@ mod tests {
                 }
             }
         }
-        impl RecordHand for Keeps<'_> {}
         impl RecordIntake for OwnHand<'_> {
             fn read_unit(
                 &mut self,
                 _on_event: &mut dyn FnMut(IterationEvent<'_, '_>),
-                read: &mut dyn FnMut(&mut dyn RecordHand),
+                read: &mut dyn FnMut(&mut dyn EventSink),
             ) {
                 read(&mut Keeps(self.0));
             }

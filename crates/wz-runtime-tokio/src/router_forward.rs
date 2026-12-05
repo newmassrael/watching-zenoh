@@ -376,7 +376,6 @@ use wz_session_core::driver_loop::{Admission, EventSink, InPlaceRecord};
 use wz_session_core::extbound::multicast_region_and_bound_of;
 use wz_session_core::extbound::{Bound, Region, INITIAL_INTEREST_ID};
 use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
-use wz_session_core::face_read::RecordHand;
 use wz_session_core::keyexpr_match::keyexpr_intersects;
 use wz_session_core::linkstate_oam::{
     build_linkstate_oam_owned, try_parse_linkstate_oam, LinkstateOam,
@@ -15905,7 +15904,7 @@ impl<'a> FrameRun<'a> {
 struct FaceRead<'a, 'h> {
     fwd: &'a RouterForwarder,
     id: FaceId,
-    host: &'h mut dyn RecordHand,
+    host: &'h mut dyn EventSink,
     run: Option<FrameRun<'a>>,
 }
 
@@ -15953,8 +15952,6 @@ impl EventSink for FaceRead<'_, '_> {
         self.host.admit(facts)
     }
 }
-
-impl RecordHand for FaceRead<'_, '_> {}
 
 impl FaceForwarder for RouterForwarder {
     fn register(&self, id: FaceId, actions: &Arc<SessionLinkActions>) {
@@ -16160,8 +16157,8 @@ impl FaceForwarder for RouterForwarder {
     fn read_unit(
         &self,
         id: FaceId,
-        host: &mut dyn RecordHand,
-        read: &mut dyn FnMut(&mut dyn RecordHand),
+        host: &mut dyn EventSink,
+        read: &mut dyn FnMut(&mut dyn EventSink),
     ) {
         read(&mut FaceRead {
             fwd: self,
