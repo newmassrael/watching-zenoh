@@ -726,6 +726,15 @@ four facts fix the step's form.
 - G2's pattern for the subscriber's sink, `wz_capi_port::SubscriberSink\b`, added to the forbid list
   of both pico cases in D3-3a's own commit. Its control is a case of the Rust or zenoh-c ABI.
 
+**Acceptance of D3-3b.** The criteria of 7.1, on both cases, read by the coordinator, over its four
+commits (liveliness, matching, queryable, reply) as one item. The step is held by:
+
+- a size assertion for each kind in the pico crate, in a build without `advanced`: `PicoLiveliness`,
+  `PicoMatching`, `PicoQueryable` and `PicoReply` each smaller than the port's form of its kind;
+- G2's whole pattern (`PORT_SINKS` in `scripts/lib/capability_cost_gate.py`) in the forbid list of
+  both pico cases, in place of the subscriber's alone, after the reply's commit; its control is still
+  pending, as D3-3a's was.
+
 The prediction is 4.7's: 0 to -300 B on the client and the peer, and on receive -2 to -8 instructions
 a message for each subscriber.
 
