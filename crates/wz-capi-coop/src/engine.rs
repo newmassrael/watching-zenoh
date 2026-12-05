@@ -178,6 +178,7 @@ use wz_session_core::link_admission::{LinkAdmission, LinkBook, LinkRegistry};
 #[cfg(feature = "connectivity")]
 use wz_session_core::link_life::LinkInput;
 pub use wz_session_core::link_life::OpenRetry;
+pub use wz_session_core::link_life::PaceRule;
 #[cfg(any(feature = "listen", feature = "group"))]
 use wz_session_core::link_life::RetryPace;
 use wz_session_core::link_life::{FaceLives, LinkRole, LinkTimes, UnicastLink};
@@ -507,6 +508,11 @@ pub struct OpenPersistence {
     /// without it, and fails only where it has nothing else to open (pico's
     /// `Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY`).
     pub listen_required: bool,
+    /// How the waits between the dials of the endpoints grow while none has answered, and, with
+    /// `retry-schedule`, the waits of a session that dials them again ([`CoopConfig::redial_ms`]).
+    pub connect_pace: PaceRule,
+    /// How the waits between the tries of a port the network refuses grow.
+    pub listen_pace: PaceRule,
 }
 
 /// zenoh-pico's defaults for a peer: everything tried once, a port required and an endpoint to
@@ -518,6 +524,8 @@ impl Default for OpenPersistence {
             connect: OpenRetry::Once,
             connect_required: false,
             listen: OpenRetry::Once,
+            connect_pace: PaceRule::PICO,
+            listen_pace: PaceRule::PICO,
             listen_required: true,
         }
     }
@@ -5913,6 +5921,7 @@ fn link_times<E>(config: &CoopConfig<E>) -> LinkTimes {
         dial_look_ms: DIAL_LOOK_MS,
         accept_timeout_ms: config.timeouts.accepting_inactivity_ms,
         open_retry: config.persistence.connect,
+        pace: config.persistence.connect_pace,
     }
 }
 
@@ -7900,7 +7909,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         by_network: impl Fn(&E) -> bool,
         mut open: impl FnMut(&mut Self) -> Result<T, E>,
     ) -> Result<T, E> {
-        let mut pace = RetryPace::from(self.engine.config.persistence.listen, 0);
+        let persistence = &self.engine.config.persistence;
+        let mut pace = RetryPace::from(persistence.listen, persistence.listen_pace, 0);
         let mut waited_us = 0_u64;
         loop {
             let refused = match open(self) {
@@ -8780,8 +8790,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// is over, at once where the open tries nothing again.
     #[cfg(any(feature = "listen", feature = "group"))]
     fn listen_again_pace(&self, kept: Option<RetryPace>, now_us: u64) -> Option<(RetryPace, u64)> {
-        let mut pace =
-            kept.unwrap_or_else(|| RetryPace::from(self.engine.config.persistence.listen, now_us));
+        let persistence = &self.engine.config.persistence;
+        let mut pace = kept.unwrap_or_else(|| {
+            RetryPace::from(persistence.listen, persistence.listen_pace, now_us)
+        });
         let wait_us = pace.next_wait_us(now_us)?;
         Some((pace, now_us.saturating_add(wait_us)))
     }

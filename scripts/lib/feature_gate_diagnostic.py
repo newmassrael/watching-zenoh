@@ -1019,6 +1019,15 @@ DEFERRED: dict[str, dict[str, str]] = {
             "`cfg(not(...))` twin, so the feature swaps a storage form rather than removing a "
             "path, and the module that does disappear (`session_slot`) is behind an `all(..)`"
         ),
+        # `retry-schedule` grows a link's retry waits by a rule its owner states. Its public
+        # type `link_life::PaceRule` and that type's `PICO` are declared twice, the rule's
+        # fields under the feature and an empty rule under `not`, and what has no twin is the
+        # METHOD `PaceRule::of`, so no path disappears for an import to probe.
+        "retry-schedule": (
+            "@defer cfg-not-twin -- its public type `PaceRule` and its `PICO` have a "
+            "`cfg(not(...))` twin, so the feature swaps the rule's shape rather than removing a "
+            "path, and the one item with no twin (`PaceRule::of`) is a METHOD"
+        ),
     },
     # Moved here from the core's list with `StorageState::collect_garbage`, the method
     # it gates (server-layer split, step 4).
