@@ -5918,17 +5918,32 @@ impl UpFacts {
     fn of_actions<C: ClockSource + 'static, D: ?Sized + DynSink>(
         actions: &LinkActions<C, D>,
     ) -> Self {
+        // With the face's row the peer's facts are read several times over (the row reads them
+        // again): every one in one hold of the session's facts, which each read below shares.
+        #[cfg(feature = "connectivity")]
+        let peer = actions.peer_facts();
+        // Without it two or three are read, each by its own door, the one body the session's
+        // other readers share: a hold that copies every fact would be a body of its own, larger
+        // than the holds it saves.
+        #[cfg(not(feature = "connectivity"))]
+        let peer = wz_session_core::session_actions::PeerFacts {
+            zid: actions.peer_session_zid(),
+            whatami: actions.peer_whatami_wire(),
+            #[cfg(any(feature = "gossip", wz_initial_final))]
+            remote_bound: actions.peer_remote_bound(),
+            ..Default::default()
+        };
         #[cfg(feature = "connectivity")]
         let mut names = EndNames::default();
         #[cfg(feature = "connectivity")]
-        let row = FaceLinkRow::first_of_actions(actions, &mut names);
+        let row = FaceLinkRow::first_of_actions(actions, &peer, &mut names);
         Self {
-            peer: actions.peer_session_zid(),
-            whatami: actions.peer_whatami_wire(),
+            peer: peer.zid,
+            whatami: peer.whatami,
             #[cfg(feature = "gossip")]
-            remote_bound: actions.peer_remote_bound(),
+            remote_bound: peer.remote_bound,
             #[cfg(any(wz_initial_final, feature = "link-facts"))]
-            peer_hat: actions.meets_remote_as_peer_hat(),
+            peer_hat: actions.meets_as_peer_hat(&peer),
             #[cfg(all(feature = "link-facts", feature = "listen"))]
             accepted: actions.link_accepted(),
             #[cfg(feature = "queryable")]
@@ -6985,23 +7000,11 @@ struct LegAsk<'a, Abi: EngineCallbacks> {
     cancelled: bool,
     /// The get's row, begun at its first leg with one leg of its own, the asker's: the get's last
     /// leg takes it where the hold that holds it knows it is the last (`CoopEngine::hold_leg`), or
-    /// it ends in the hold that finds no leg left to issue (`CoopEngine::end_asker_in`), naming
-    /// none after either: written where the caller reads it on every way out of the issue, to end
-    /// the asker's leg the issue left standing (`CoopEngine::get`). A handle, not a place: a
+    /// it ends in the hold that finds no leg left to issue, or in the hold a way out of the walk
+    /// is decided in (`CoopEngine::end_asker_in`), naming none after either. A handle, not a place: a
     /// cancel may end the get between two holds of the issue, and each hold looks at whether the
     /// row still stands before it holds a leg on it.
     get: &'a mut Option<PendingGetHandle>,
-}
-
-/// What the issue of a get keeps of it until it returns (`CoopEngine::get`): the asker's own leg,
-/// while no hold has ended it (`LegAsk::get`), and whether a hold of the issue ended a get, the
-/// asked one where no leg went out among them, which the issue hands out with no lock held
-/// (`CoopEngine::end_gets`).
-#[cfg(feature = "query")]
-#[derive(Default)]
-struct GetIssue {
-    asker: Option<PendingGetHandle>,
-    ended: core::cell::Cell<bool>,
 }
 
 /// What one get asks of the faces it reaches, read once before its walk (`CoopEngine::ask_legs`):
@@ -15338,12 +15341,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.live_or_unreleased(|core| end(core.hand())).flatten()
     }
 
-    /// The core's one get ([`wz_capi_port::SessionApi::get`]), of either kind, its kind read as data: its legs
-    /// by the one walk (`Self::ask_legs`); then the asker's own leg, where the walk left it
-    /// standing (its token cancelled it meanwhile, or no leg was held), ended in a hold of its own,
-    /// the last leg ending the get answered; and the ends written meanwhile handed out, with no lock
-    /// held, as a step hands out the ends its read wrote. Out of line: every door of every kind
-    /// issues its get through this one body.
+    /// The core's one get ([`wz_capi_port::SessionApi::get`]), of either kind, its kind read as
+    /// data: its legs by the one walk (`Self::ask_legs`), whose holds end the asker's own leg as
+    /// well, the last leg ending the get answered; and the ends written meanwhile handed out, with
+    /// no lock held, as a step hands out the ends its read wrote. Out of line: every door of every
+    /// kind issues its get through this one body.
     #[cfg(feature = "query")]
     #[inline(never)]
     pub fn get(
@@ -15389,29 +15391,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return Err(Declined::NotBuilt);
             }
         };
-        let mut issue = GetIssue::default();
-        let issued = self.ask_legs(
-            ask.keyexpr,
-            ask.wire,
-            asked_for,
-            token,
-            callback,
-            &mut issue,
-        );
-        if issue.asker.is_some() {
-            if let Some(mut core) = self.live() {
-                let refused = refuses(&issued);
-                self.end_asker_in(&mut core.0, &mut issue.asker, &issue.ended, refused);
-            }
-        }
-        // What the issue ended it hands out itself, with no lock held.
-        self.end_gets(issue.ended.get());
+        // Whether a hold of the issue ended a get, the asked one where no leg went out among them:
+        // what the issue ended it hands out itself, with no lock held.
+        let ended = core::cell::Cell::new(false);
+        let issued = self.ask_legs(ask.keyexpr, ask.wire, asked_for, token, callback, &ended);
+        self.end_gets(ended.get());
         issued
     }
 
     /// The issue of a get's legs, of either kind ([`GetAsked`]): a query's Requests and a
-    /// liveliness snapshot's Interests are held and written by this one walk of the faces, the
-    /// get's asker held by its `LegAsk` until it returns ([`Self::get`]).
+    /// liveliness snapshot's Interests are held and written by this one walk of the faces. The
+    /// get's asker is held by its `LegAsk` and ended in the hold the walk ends in, whichever way
+    /// it ends while the session is live; a session gone under the issue ended every get with its
+    /// close. `ended` is set where a hold ended a get, for the caller to hand out.
     #[cfg(feature = "query")]
     fn ask_legs(
         &self,
@@ -15420,10 +15412,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         asked_for: GetAsked<'_, '_>,
         token: Option<TokenRef>,
         callback: Abi::Reply,
-        issue: &mut GetIssue,
+        ended: &core::cell::Cell<bool>,
     ) -> Result<usize, Declined> {
-        let GetIssue { asker: get, ended } = issue;
-        let ended = &*ended;
+        let mut asker = None;
+        let get = &mut asker;
         // One leg for each face whose link is up, when the destination admits a peer, and for a
         // query one to the session's own queryables, when it admits the session, the build has
         // them and the session's `local-queryable` policy is on (zenoh-pico's default build asks
@@ -15614,9 +15606,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         unbegun = Some(row);
                         return;
                     }
-                    // A row begun this hold takes its first leg: never refused here.
+                    // A row begun this hold takes its first leg: never refused here, and a row
+                    // that did stand would be refused with its asker's leg in this hold.
                     LegHeld::Gone | LegHeld::Ended | LegHeld::NoRoom | LegHeld::PastGroups => {
                         refused = true;
+                        self.end_asker_in(core, &mut *ask.get, ended, true);
                         return;
                     }
                 }
@@ -15694,8 +15688,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     LegHeld::Held { rid, get, at } => (rid, get, at),
                     LegHeld::Gone => continue,
                     // The row was begun in this hold, or before it by the session's own leg, and
-                    // a hold ends no get it holds a leg of: never here, and nothing asked if so.
-                    LegHeld::Ended => return,
+                    // a hold ends no get it holds a leg of: never here, and nothing asked if so,
+                    // the asker's own leg ended with the walk.
+                    LegHeld::Ended => {
+                        let refused = refuses(&get_outcome(0, unheld, unsent));
+                        self.end_asker_in(core, &mut *ask.get, ended, refused);
+                        return;
+                    }
                     LegHeld::NoRoom | LegHeld::PastGroups => {
                         unheld = unheld.saturating_add(1);
                         continue;
@@ -15879,8 +15878,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     LegHeld::Held { rid, get, at } => (rid, get, at),
                     LegHeld::Gone => continue,
                     // Cancelled, or past its deadline, since the links' legs went: no group is
-                    // asked, and the get was ended by what ended it.
-                    LegHeld::Ended => return Ok(issued),
+                    // asked, the get was ended by what ended it, and the asker's own leg ends in
+                    // this hold, the one that found it so.
+                    LegHeld::Ended => {
+                        self.end_asker_in(core, &mut *ask.get, ended, false);
+                        return Ok(issued);
+                    }
                     LegHeld::NoRoom => {
                         unheld = unheld.saturating_add(1);
                         continue;
@@ -16161,20 +16164,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// One reply to the query that came in under `generation`, as its queryable makes it: onto
-    /// the query's link, written into the link's transmit slot under the session's lock, or to the
-    /// session's own get. Refused, sending nothing, when its payload or its attachment is longer
+    /// One reply of `answer`, as its queryable makes it: to the place the answer's record says its
+    /// query's row came by, written into that place's transmit slot under the session's lock, or to
+    /// the session's own get. Refused, sending nothing, when its payload or its attachment is longer
     /// than the session's `MAX_REPLY_PAYLOAD_BYTES`; dropped, as a lost link drops it, when the
-    /// session is closed or the query's link is no longer the session's. A reply onto a link holds
-    /// the link's replies unless `raised` says this turn of the answer holds them already, and
-    /// sets it when this one raised the hold, which the turn's end lets go of ([`Self::answer`]).
+    /// session is closed or the place holds another session than the query came on. A reply onto
+    /// a link holds the link's replies unless the record's `raised` says this turn of the answer
+    /// holds them already, and sets it when this one raised the hold, which the turn's end lets go
+    /// of ([`Self::answer`]).
     #[cfg(feature = "queryable")]
     fn send_reply(
         &self,
-        generation: u64,
+        answer: &query::answering::Answer,
         parts: ReplyParts<'_>,
-        raised: &core::cell::Cell<bool>,
     ) -> Result<(), ReplyError> {
+        let (generation, raised) = (answer.generation, &answer.raised);
         let fits = |core: &Core<L, C, Abi>| {
             let (payload, attachment) = parts.bounded_lengths();
             let most = core.engine.config.limits.max_reply_payload_bytes();
@@ -16206,13 +16210,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             return Ok(());
         }
-        // The place the query came by, kept in its row as it arrived: a reply goes there while the
-        // place holds the session the query came on, and is dropped and counted once it holds
-        // another, whose peer never asked it.
-        let Some(at) = self
-            .plane
-            .with_holds(|holds| holds.place_of(generation, parts.rid))
-        else {
+        // The place the query came by, kept in its row as it arrived and read off it once for the
+        // answer: a reply goes there while the place holds the session the query came on, and is
+        // dropped and counted once it holds another, whose peer never asked it.
+        let Some(at) = answer.at else {
             self.plane.note_stale();
             return Ok(());
         };

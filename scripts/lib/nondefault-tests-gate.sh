@@ -974,6 +974,10 @@ files::decl_watch_doors::"
     # The config's `zext/key-ids` through this ABI's doors, read into what the open hands its
     # session (`config::tests::wz_member`, its key-id tests built with `shared-key-ids`).
     "wz-capi-c|hook|shared-key-ids|config::tests::wz_member::"
+    # The library on the cooperative engine (`os-host`, without the tokio default): its lib test
+    # build, which no other leg compiles, so a door whose engine calls moved to another port trait
+    # fails here and not after a landing. One test of the engine's open stands for the build.
+    "wz-capi-c|hook|-default,os-host|session::coop_engine::tests::a_config_the_engine_does_not_carry_is_refused_by_its_key"
     # The same document through the pico ABI's document door, over which its key-id doors go,
     # and against the reader the zenoh-c ABI's open reads it with (`key_ids::tests`, built with
     # `shared-key-ids` and `config-document`); and the twin of a build with the document door and
