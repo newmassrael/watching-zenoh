@@ -278,6 +278,16 @@ pub trait StreamSocket: Sized {
     fn room_wait(&self) -> Option<WaitOn> {
         self.input_wait()
     }
+
+    /// How long, in milliseconds and rounded up, until the stream is to be read whatever comes in:
+    /// a stream over a protocol with timers of its own (a QUIC connection's acknowledgement, loss
+    /// and idle timers) runs them in its calls, so an owner that waits on its input
+    /// ([`Self::input_wait`]) ends its wait by then. `None`, the provided form, for a stream that
+    /// has no timer, which input alone wakes.
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    fn step_due_ms(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// Who a dial reaches besides the address it connects to: the endpoint whose dial it is, as the
@@ -2408,6 +2418,11 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         } else {
             None
         }
+    }
+
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    pub(crate) fn step_due_ms(&self) -> Option<u64> {
+        self.socket.step_due_ms()
     }
 
     // Whoever waits for input, room is the socket's alone: the driver queues nothing of its own

@@ -255,6 +255,14 @@ pub trait FaceWire: FaceSession {
     /// What a wait for room on the link waits on, when its stack gives one.
     fn room_wait(&self) -> Option<WaitOn>;
 
+    /// How long until the link is to be stepped whatever input comes
+    /// ([`SessionDatagramLink::step_due_ms`]): what bounds a wait on its input. The provided form
+    /// is a link with no timer of its own.
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    fn step_due_ms(&self) -> Option<u64> {
+        None
+    }
+
     /// Have the link write what it owes its stack, as far as the stack takes it now.
     fn write_owed_now(&self);
 
@@ -488,6 +496,11 @@ impl<S: FaceSession, E: LinkEnd, N: CountKind> FaceWire for Wire<S, E, N> {
 
     fn write_owed_now(&self) {
         self.link.fact_write_owed_now();
+    }
+
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    fn step_due_ms(&self) -> Option<u64> {
+        self.link.fact_step_due_ms()
     }
 }
 
@@ -1554,6 +1567,19 @@ impl<K: LockKind, P: WireParts, E: LinkEnd> FaceWire for FaceAt<K, P, E> {
 
     fn write_owed_now(&self) {
         self.act(|wire| wire.write_owed_now());
+    }
+
+    // Read through a lend of the place: a link another thread holds now is that holder's to step,
+    // and bounds no wait of this one's.
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    fn step_due_ms(&self) -> Option<u64> {
+        let due = crate::atomic::AtomicU64::new(u64::MAX);
+        self.act(|wire| {
+            if let Some(ms) = wire.step_due_ms() {
+                due.store(ms, crate::atomic::Ordering::Relaxed);
+            }
+        });
+        Some(due.into_inner()).filter(|&ms| ms != u64::MAX)
     }
 
     /// The three facts in one read of the word the face's read told, and of the place's counts
@@ -3947,6 +3973,13 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
                     WireLook::WaitsForBuffer => {}
                     look => match wire.input_wait() {
                         Some(on) => {
+                            // A link whose stack has a timer of its own is stepped when it falls
+                            // due, whatever its input.
+                            #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+                            if let Some(left_ms) = wire.step_due_ms() {
+                                dial_left_ms =
+                                    Some(dial_left_ms.map_or(left_ms, |held| held.min(left_ms)));
+                            }
                             let wait = if look == WireLook::OwesWrite {
                                 LinkWait::input_or_room(on)
                             } else {
@@ -5343,6 +5376,67 @@ mod tests {
 
         fn input_wait(&self) -> Option<WaitOn> {
             Some(self.on)
+        }
+    }
+
+    /// A link its owner waits on by `on`, whose stack has a timer of its own due in `due_ms`.
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    struct Timed {
+        on: WaitOn,
+        due_ms: Option<u64>,
+    }
+
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    impl SessionDatagramLink for Timed {
+        fn service(&self) {}
+
+        fn recv_with(&self, _f: &mut dyn FnMut(&[u8])) -> bool {
+            false
+        }
+
+        fn input_wait(&self) -> Option<WaitOn> {
+            Some(self.on)
+        }
+
+        fn step_due_ms(&self) -> Option<u64> {
+            self.due_ms
+        }
+    }
+
+    /// A read's wait on a link whose stack has a timer of its own ends when the timer falls due,
+    /// sooner than the read's own bound, and at once for one due now; a link with no timer leaves
+    /// the bound as it is. Turned red by a wait that reads no link's timer
+    /// (`FaceWire::step_due_ms` unread in `LinkSupervisor::idle_wait`), or one that lets a
+    /// later timer stretch the bound.
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    #[test]
+    fn a_link_s_own_timer_bounds_the_read_s_wait() {
+        let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
+        let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
+        for (due_ms, bound) in [(None, 10), (Some(4), 4), (Some(25), 10), (Some(0), 0)] {
+            let task = local.spawn_local(async { DriverOutcome::Terminated });
+            let link = Timed {
+                on: WaitOn::Socket(3),
+                due_ms,
+            };
+            let mut faces = supervisor(Link::Wire(wire_over(session(true, None), task, link)), 1);
+            let Supervised {
+                links, room, table, ..
+            } = &mut faces;
+            let wait = links.idle_wait(
+                room,
+                WaitedFaces::beside(&*table, LentRows::of(&[0])),
+                10,
+                &mut || 0u64,
+                core::iter::empty(),
+                None,
+            );
+            assert!(
+                matches!(wait, IdleWait::Input { ms, ref on, .. }
+                    if ms == bound && *on == [LinkWait::input(WaitOn::Socket(3))]),
+                "a timer due in {due_ms:?}"
+            );
+            faces.waited(wait);
         }
     }
 

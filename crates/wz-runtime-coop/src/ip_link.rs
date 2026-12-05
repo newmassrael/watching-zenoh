@@ -532,4 +532,9 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
     fn room_wait(&self) -> Option<WaitOn> {
         self.0.room_wait()
     }
+
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    fn step_due_ms(&self) -> Option<u64> {
+        self.0.step_due_ms()
+    }
 }

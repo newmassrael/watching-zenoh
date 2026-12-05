@@ -49,6 +49,8 @@ struct TestConnection {
     /// Whether the stream takes nothing now, and whether a send apart fails.
     full: Rc<Cell<bool>>,
     apart_fails: Rc<Cell<bool>>,
+    /// When the connection's next timer falls due.
+    due: Rc<Cell<Option<u64>>>,
 }
 
 impl StreamSocket for TestConnection {
@@ -95,6 +97,14 @@ impl StreamSocket for TestConnection {
         (!self.sent_apart.borrow().is_empty()).then_some(0)
     }
 
+    fn input_wait(&self) -> Option<WaitOn> {
+        Some(WaitOn::Socket(7))
+    }
+
+    fn step_due_ms(&self) -> Option<u64> {
+        self.due.get()
+    }
+
     fn wait_readable(&self, _timeout_ms: c_int) {}
 
     fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, ()> {
@@ -138,6 +148,7 @@ struct Host {
     sent_apart: Apart,
     full: Rc<Cell<bool>>,
     apart_fails: Rc<Cell<bool>>,
+    due: Rc<Cell<Option<u64>>>,
     refuse: Cell<bool>,
 }
 
@@ -204,6 +215,7 @@ impl QuicOpen for TestOpen {
                 sent_apart: Apart::default(),
                 full: Rc::default(),
                 apart_fails: Rc::default(),
+                due: Rc::default(),
             });
         }
         Ok(TestConnection {
@@ -218,6 +230,7 @@ impl QuicOpen for TestOpen {
             sent_apart: Rc::clone(&self.0.sent_apart),
             full: Rc::clone(&self.0.full),
             apart_fails: Rc::clone(&self.0.apart_fails),
+            due: Rc::clone(&self.0.due),
         })
     }
 
@@ -547,6 +560,25 @@ fn a_frame_carried_apart_finds_room_behind_the_streams_debt() {
     assert!(matches!(room.room, LinkRoom::Free));
     let grant = grant.expect("the slot the frame apart is written in");
     sink.tx_slot_abort(grant.slot);
+}
+
+/// A link its owner waits on reports when its connection's next timer falls due, through every
+/// wrapper the owner reads the link by, and none for a connection with none. Turned red by a
+/// wrapper that drops the timer, which leaves the owner's wait to end at input alone.
+#[test]
+fn a_link_its_owner_waits_on_reports_its_connections_next_timer() {
+    let open = TestOpen::default();
+    let links = links(&open).waited_by_owner();
+    let _listener = links
+        .open_listener(quic(QuicStreams::DEFAULT))
+        .expect("a listener");
+    let dialled = links
+        .open_initiator(quic(QuicStreams::DEFAULT))
+        .expect("the dial waited out");
+    assert_eq!(dialled.pump().input_wait(), Some(WaitOn::Socket(7)));
+    assert_eq!(dialled.pump().step_due_ms(), None);
+    open.0.due.set(Some(7));
+    assert_eq!(dialled.pump().step_due_ms(), Some(7));
 }
 
 /// A send apart the connection fails ends the link, as the failed write of a stream does. Turned

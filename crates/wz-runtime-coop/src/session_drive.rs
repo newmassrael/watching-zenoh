@@ -103,6 +103,10 @@ pub trait LinkReadiness {
 
     /// [`SessionDatagramLink::write_owed_now`].
     fn fact_write_owed_now(&self);
+
+    /// [`SessionDatagramLink::step_due_ms`].
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    fn fact_step_due_ms(&self) -> Option<u64>;
 }
 
 impl<T: SessionDatagramLink> LinkReadiness for T {
@@ -125,6 +129,11 @@ impl<T: SessionDatagramLink> LinkReadiness for T {
 
     fn fact_write_owed_now(&self) {
         self.write_owed_now();
+    }
+
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    fn fact_step_due_ms(&self) -> Option<u64> {
+        self.step_due_ms()
     }
 }
 
@@ -303,6 +312,16 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// as [`Self::input_wait`] is.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     fn room_wait(&self) -> Option<WaitOn> {
+        None
+    }
+
+    /// How long, in milliseconds, until the link is to be stepped whatever input comes: when its
+    /// stack's own next timer falls due (a QUIC connection's acknowledgement, loss and idle
+    /// timers), `None` for a link with none. An owner that waits on the link's input
+    /// ([`Self::input_wait`]) bounds its wait by it, as the link's own loop bounds its wait by
+    /// the timer itself; the step that follows runs what came due.
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    fn step_due_ms(&self) -> Option<u64> {
         None
     }
 }
@@ -590,6 +609,11 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
     fn room_wait(&self) -> Option<WaitOn> {
         (**self).room_wait()
     }
+
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    fn step_due_ms(&self) -> Option<u64> {
+        (**self).step_due_ms()
+    }
 }
 
 /// A link in a cell is a link: the handle the drive loop pumps names the same driver the
@@ -664,6 +688,11 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
     fn room_wait(&self) -> Option<WaitOn> {
         (**self).room_wait()
     }
+
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    fn step_due_ms(&self) -> Option<u64> {
+        (**self).step_due_ms()
+    }
 }
 
 /// A reference that counts nothing on a link its owner holds is a link, read while the owner
@@ -737,6 +766,11 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
     #[cfg(feature = "alloc")]
     fn room_wait(&self) -> Option<WaitOn> {
         (**self).room_wait()
+    }
+
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    fn step_due_ms(&self) -> Option<u64> {
+        (**self).step_due_ms()
     }
 }
 
