@@ -399,7 +399,9 @@ use wz_session_core::wireexpr_resolve::{
     wireexpr_names_a_declaration, KeyexprBuf, KeyexprPastBound, MappingSpaces, ViewedParts,
 };
 
-use crate::accept_loop::{DialIntentReceiver, FaceForwarder, FaceId, ReservedFace};
+use crate::accept_loop::DialIntentReceiver;
+#[cfg(any(test, doc))]
+use crate::accept_loop::FaceForwarder;
 use crate::client_store;
 #[cfg(feature = "routing-token-tables")]
 use crate::client_store::ClientTokenStore;
@@ -421,7 +423,6 @@ use crate::linkstate_routes::{
     synthesize_expired_query_returns, Cached, ClientQablStore, ClientQueryable, ClientSubStore,
     QueryCandidate,
 };
-use crate::node_clock::ForwardStamp;
 #[cfg(feature = "routing-token-tables")]
 use crate::persistent_map::PersistentSet;
 use crate::persistent_map::{AssignedKeyMap, PersistentMap};
@@ -430,6 +431,8 @@ use crate::routing_region::is_primary_gateway;
 use crate::routing_region::{
     hat_kind, regions_of, GatewayView, HatKind, InterRegionFilter, RegionMap,
 };
+use wz_node_time::node_clock::ForwardStamp;
+use wz_router_core::face::{FaceId, ReservedFace};
 use wz_router_core::hash::RemoteKeyHasher;
 use wz_router_core::tick::Tick;
 use wz_session_core::encoded_push::{RelayPush, Rewrite};
@@ -444,9 +447,9 @@ use wz_session_core::sample_kind::SampleKind;
 
 use crate::linkstate_interest::LinkstatepeerInterest;
 use crate::linkstate_pending::{PendingQueries, QueryFan};
-use wz_router_core::face_io::FaceIo;
-// The engine's session bundle, named only by the engine's adapter (`impl FaceForwarder`).
+#[cfg(test)]
 use crate::session_glue::SessionLinkActions;
+use wz_router_core::face_io::FaceIo;
 use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::link::LinkSubject;
 use wz_session_core::query_mode::QueryTarget;
@@ -489,6 +492,7 @@ use held_route::{AliasRoutes, HeldFace, HeldFaceContext, LiteralPush, SharedCarr
 /// The client leg's routes of a broker hat, each naming its faces as the router holds them while
 /// they are up.
 type HeldClientRoutes<F, L> = ClientRoutes<HeldFace<F, L>, L>;
+mod face_forwarder;
 #[cfg(all(test, feature = "transport-multilink"))]
 mod joined_link_tests;
 mod local_publish;
@@ -510,9 +514,11 @@ mod table_sharing_tests;
 mod tables;
 mod tables_cell;
 use crate::counter::Counter;
+use crate::sync::PlainLocks;
+#[cfg(test)]
+use crate::sync::PlainMutex;
 #[cfg(test)]
 use crate::sync::{PlainCell, PlainRwLock};
-use crate::sync::{PlainLocks, PlainMutex};
 pub use egress::{EgressBudget, EgressView};
 pub use shed::{ShedBatch, ShedRegistry};
 use tables_cell::TablesCell;
@@ -2175,8 +2181,8 @@ impl<F: FaceIo, L: RouterEngine> RouterFaceState<F, L> {
 /// never a delivery-lookup key (zenoh's per-peer `DummyPrimitives` ingress face
 /// lives in the separate `mcast_faces` plane, deferred).
 #[cfg(feature = "router-multicast-faces")]
-struct McastGroup {
-    tx: crate::multicast_pipeline::MulticastTxProducer,
+struct McastGroup<L: RouterEngine> {
+    tx: L::GroupTx,
     /// Whether the node's session holds shared memory for this group: a group negotiates
     /// nothing, so this is the node's configuration alone, as upstream's member with a
     /// shared-memory context maps both ways (`io/zenoh-transport/src/multicast/tx.rs` @
@@ -3086,7 +3092,7 @@ pub struct FaceRouter<F: FaceIo, L: RouterEngine = PlainLocks, C = TablesCell<F,
     /// the other, so that a token is not retracted and declared again by the face that replaces
     /// the first.
     #[cfg(feature = "routing-accept")]
-    links: Arc<crate::link_registry::LinkRegistry>,
+    links: Arc<wz_session_core::link_admission::LinkRegistry<L::Runtime>>,
     /// The sessions this router holds, as far as closing the newest of them for capacity needs
     /// them (see [`shed`]). Behind a lock and not in [`faces`](Self#structfield.faces), so that
     /// the capacity control, a task of the control runtime, can shed while the loop is starved.
@@ -3132,7 +3138,7 @@ pub struct FaceRouter<F: FaceIo, L: RouterEngine = PlainLocks, C = TablesCell<F,
     /// the group. Empty until a run-mode [`attach_mcast_group`](Self::attach_mcast_group)s
     /// a drive loop's sender (the reserved→active wiring, a later slice).
     #[cfg(feature = "router-multicast-faces")]
-    mcast_groups: L::RwLock<Vec<McastGroup>>,
+    mcast_groups: L::RwLock<Vec<McastGroup<L>>>,
     /// Whether the installed §5.16 pipeline also governs the multicast group, in both
     /// directions (`InterceptorConfig::govern_multicast`). `false` is upstream's shape: its
     /// interceptors are not installed on a multicast transport, so a policy written for the
@@ -3240,10 +3246,10 @@ pub struct FaceRouter<F: FaceIo, L: RouterEngine = PlainLocks, C = TablesCell<F,
     data_sent: Counter,
     /// transport-shm -- what this router holds of the message it is routing: the chunk each
     /// shared-memory slice of it names, from the moment it is received until it has been routed
-    /// (see [`crate::shm_relay`]). A router that sent a received descriptor on as it came would
+    /// (see [`wz_router_core::shm_relay`]). A router that sent a received descriptor on as it came would
     /// send a reference nobody took.
     #[cfg(feature = "transport-shm")]
-    shm_relay: crate::shm_relay::ShmRelay,
+    shm_relay: wz_router_core::shm_relay::ShmRelay<L>,
     /// transport-shm -- how the node's own session reads a descriptor it is handed: the reader of
     /// the program that holds the node, since the buffer a subscriber of that program receives is
     /// the program's type (see [`Self::set_host_shm_resolver`]). `None` for a node whose program
@@ -3339,7 +3345,7 @@ pub struct FaceRouter<F: FaceIo, L: RouterEngine = PlainLocks, C = TablesCell<F,
     /// dials ([`set_session_auth`](Self::set_session_auth)); none until it is set, which is a
     /// router that authenticates nobody.
     #[cfg(feature = "session-extauth")]
-    session_auth: L::RwLock<Option<crate::accept_loop::SessionAuth>>,
+    session_auth: L::RwLock<Option<wz_router_core::session_auth::SessionAuth>>,
     /// §5.16 access-control EGRESS interceptor chain — consulted per outbound
     /// message in [`fan_out_tier`](Self::fan_out_tier) + [`send_to_face`](Self::send_to_face)
     /// through the `admit_outbound` gate, so every egress path of the router
@@ -3469,7 +3475,7 @@ pub struct FaceRouter<F: FaceIo, L: RouterEngine = PlainLocks, C = TablesCell<F,
     /// really does add timestamps to un-timestamped Puts it relays.
     /// That makes the forward stamp FOREIGN-OBSERVABLE here: a pico subscriber
     /// prints `with timestamp:` for a Put that entered this router bare.
-    node_hlc: crate::node_clock::NodeHlc,
+    node_hlc: wz_node_time::node_clock::NodeHlc,
     /// What the node records its routing on a timestamp stack with, when its session has a clock
     /// of its own to give ([`RouterForwarder::set_interception_source`]): upstream's runtime
     /// records an interception with the one callback or clock the application opened the
@@ -3479,7 +3485,7 @@ pub struct FaceRouter<F: FaceIo, L: RouterEngine = PlainLocks, C = TablesCell<F,
     /// The namespace of the node's own session, which its face puts on what the session sends
     /// and takes off what it is told ([`RouterForwarder::with_local_namespace`]).
     #[cfg(feature = "routing-namespace")]
-    local_namespace: Option<LocalNamespace>,
+    local_namespace: Option<LocalNamespace<L>>,
 }
 
 /// The namespace of the node's own session: upstream installs its decorator pair on the face of
@@ -3488,11 +3494,11 @@ pub struct FaceRouter<F: FaceIo, L: RouterEngine = PlainLocks, C = TablesCell<F,
 /// the prefix on its way into the router, and what the router tells the session is stripped of it
 /// (a message about a key outside it is dropped), so the session names its keys relative to it.
 #[cfg(feature = "routing-namespace")]
-struct LocalNamespace {
+struct LocalNamespace<L: RouterLocks> {
     prefix: wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr,
     /// The ingress half is stateful (it remembers the ids of the declarations it dropped, so that
     /// their id-only retraction is dropped as well).
-    ingress: PlainMutex<wz_session_core::namespace::NamespaceIngress>,
+    ingress: L::Lock<wz_session_core::namespace::NamespaceIngress>,
 }
 
 /// The handler of a queryable a host registered on the router: the shape the session's own
@@ -3514,11 +3520,9 @@ thread_local! {
     /// step 6). Per thread because the refusal is: only a call from inside the handler is refused,
     /// and that call is on the handler's own thread.
     ///
-    /// A thread-local's type is fixed, so the handlers it holds cannot be over the router's lock
-    /// family: [`Hosted`] keeps its handler under this engine's own mutex for that reason alone,
-    /// and takes the family once this queue is kept where the family can be named
-    /// (`docs/design/t5-router-on-coop.md`, step R5).
-    static HOSTED_ECHO: RefCell<VecDeque<(Arc<Hosted<HostedSubscriberHandler>>, Sample)>> =
+    /// Each is kept as the redelivery it is owed: a thread-local's type is fixed, and a handler is
+    /// over the lock family of the router that holds it, which the queue then need not name.
+    static HOSTED_ECHO: RefCell<VecDeque<Box<dyn FnOnce()>>> =
         const { RefCell::new(VecDeque::new()) };
 
     /// How many deliveries to hosted subscribers this thread is inside of, so that the queue above
@@ -3550,8 +3554,8 @@ pub struct HeldRecord {
 /// handler, the query it is to be handed (as it was routed to the node's own session), and the
 /// branch of the query's fan the call answers. The call is made, and what it answers sent, once
 /// the tables the route held are let go.
-struct QueryJob {
-    handler: Arc<Hosted<HostedQueryHandler>>,
+struct QueryJob<L: RouterLocks> {
+    handler: Arc<Hosted<HostedQueryHandler, L>>,
     /// What the queryable is shown of the query, read while it was routed: a value that went
     /// through shared memory is read from the chunk the route held, which is let go before the
     /// job runs.
@@ -3596,7 +3600,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     /// clock with the node's identity would break the uniqueness of its stamps). It stamps only
     /// where the node's role does, which is zenoh's own rule: a router by default, a peer or a
     /// client not.
-    pub fn node_hlc(&self) -> crate::node_clock::NodeHlc {
+    pub fn node_hlc(&self) -> wz_node_time::node_clock::NodeHlc {
         self.node_hlc.clone()
     }
 }
@@ -3707,12 +3711,12 @@ impl Drop for HostedDispatch {
 /// serialized, as an `FnMut` needs, and a call that comes from inside the handler itself is refused
 /// and not waited for, which would never end. The second field says the host took it back, which a
 /// sample queued for it before then must not outlive.
-pub(crate) struct Hosted<H>(PlainMutex<H>, std::sync::atomic::AtomicBool);
+pub(crate) struct Hosted<H, L: RouterLocks>(L::Lock<H>, std::sync::atomic::AtomicBool);
 
-impl<H> Hosted<H> {
+impl<H, L: RouterLocks> Hosted<H, L> {
     fn new(handler: H) -> Arc<Self> {
         Arc::new(Self(
-            PlainMutex::new(handler),
+            L::mutex(handler),
             std::sync::atomic::AtomicBool::new(false),
         ))
     }
@@ -3743,7 +3747,7 @@ impl<H> Hosted<H> {
         if HOSTED_RUNNING.with(|running| running.borrow().contains(&address)) {
             return None;
         }
-        let mut handler = self.0.guard();
+        let mut handler = L::guard(&self.0);
         HOSTED_RUNNING.with(|running| running.borrow_mut().push(address));
         let _leave = Leave;
         Some(f(&mut handler))
@@ -3759,7 +3763,7 @@ impl<H> Hosted<H> {
 ///
 /// A clone shares the handler: the tables are versioned, the callback is not.
 #[derive(Clone)]
-struct HostedQueryable {
+struct HostedQueryable<L: RouterLocks> {
     id: u64,
     keyexpr: String,
     complete: bool,
@@ -3771,13 +3775,13 @@ struct HostedQueryable {
     /// Whose queries the queryable answers: those of the node's own session (the `Local` face),
     /// those of every other face, or both.
     origin: wz_session_core::locality::Locality,
-    handler: Arc<Hosted<HostedQueryHandler>>,
+    handler: Arc<Hosted<HostedQueryHandler, L>>,
 }
 
 /// A subscriber HOSTED BY THIS ROUTER: its keyexpr (a pattern), its handler, and the id its
 /// declaration holds in the `Local` hat (see [`HostedQueryable`]).
 #[derive(Clone)]
-struct HostedSubscriber {
+struct HostedSubscriber<L: RouterLocks> {
     id: u64,
     keyexpr: String,
     /// Whether the subscriber is the node's own session's (see [`HostedQueryable::namespaced`]):
@@ -3786,10 +3790,10 @@ struct HostedSubscriber {
     /// Whose publications the subscriber takes: the node's own session's, every other face's, or
     /// both.
     origin: wz_session_core::locality::Locality,
-    handler: Arc<Hosted<HostedSubscriberHandler>>,
+    handler: Arc<Hosted<HostedSubscriberHandler, L>>,
 }
 
-impl HostedSubscriber {
+impl<L: RouterLocks> HostedSubscriber<L> {
     /// Whether the subscriber is handed a publication of the key `target`, made by the node's
     /// own session when `from_local` and by a face otherwise.
     fn takes(&self, target: &str, from_local: bool) -> bool {
@@ -3889,12 +3893,12 @@ impl<F: FaceIo, L: RouterEngine> Tables<F, L> {
     }
 
     /// The queryables the node hosts, for writing (see [`face_mut`](Self::face_mut)).
-    fn local_queryables_mut(&mut self) -> &mut Vec<HostedQueryable> {
+    fn local_queryables_mut(&mut self) -> &mut Vec<HostedQueryable<L>> {
         Arc::make_mut(&mut self.local_queryables)
     }
 
     /// The subscribers the node hosts, for writing (see [`face_mut`](Self::face_mut)).
-    fn local_subscribers_mut(&mut self) -> &mut Vec<HostedSubscriber> {
+    fn local_subscribers_mut(&mut self) -> &mut Vec<HostedSubscriber<L>> {
         Arc::make_mut(&mut self.local_subscribers)
     }
 
@@ -4758,11 +4762,7 @@ router_entry_points! { on_tables:
     #[cfg(feature = "routing-interceptor-hotreload")]
     fn interceptor_cache_entries_for(&self, id: FaceId) -> (usize, usize);
     #[cfg(feature = "router-multicast-faces")]
-    fn attach_mcast_group(
-        &self,
-        tx: crate::multicast_pipeline::MulticastTxProducer,
-        reads_shm: bool,
-    );
+    fn attach_mcast_group(&self, tx: L::GroupTx, reads_shm: bool);
     #[cfg(feature = "adminspace-router-linkstate")]
     fn linkstate_regions_text(&self) -> Vec<(String, String)>;
     fn pending_len(&self) -> usize;
@@ -4825,7 +4825,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     /// (a callback that publishes into its own pattern) is handed its sample once it is out, as
     /// [`deliver_to_hosted_subscribers`](OnTables::deliver_to_hosted_subscribers) does. A query
     /// takes the tables for reading again, to send what its queryable answers.
-    fn deliver_owed(&self, deliveries: Vec<local_publish::OwedDelivery>) {
+    fn deliver_owed(&self, deliveries: Vec<local_publish::OwedDelivery<L>>) {
         if deliveries.is_empty() {
             return;
         }
@@ -4859,7 +4859,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     /// route that owed the job has ended and its guard is let go. The tables are taken for reading
     /// to send each reply as the handler makes it, and after the handler returns to end the
     /// branch.
-    fn run_query_job(&self, job: QueryJob) {
+    fn run_query_job(&self, job: QueryJob<L>) {
         let QueryJob {
             handler,
             query: full,
@@ -5046,7 +5046,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     /// and the ones it presents to the peers it dials. Read once, when the loop starts, so it is
     /// set before the node is served.
     #[cfg(feature = "session-extauth")]
-    pub fn set_session_auth(&self, auth: crate::accept_loop::SessionAuth) {
+    pub fn set_session_auth(&self, auth: wz_router_core::session_auth::SessionAuth) {
         L::write(&self.session_auth, |session_auth| {
             *session_auth = Some(auth)
         });
@@ -5116,7 +5116,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     pub fn for_node(
         node_mode: WhatAmI,
         self_zid: Zid,
-        timestamping: crate::node_clock::TimestampingEnabled,
+        timestamping: wz_node_time::node_clock::TimestampingEnabled,
         policy: &wz_session_core::policy::SessionPolicy,
         limits: &wz_session_core::limits::RuntimeLimits,
     ) -> Self {
@@ -5171,7 +5171,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         // again for them; a builder runs before any link has asked it.
         #[cfg(feature = "routing-accept")]
         {
-            self.links = Arc::new(crate::link_registry::LinkRegistry::with_order(
+            self.links = Arc::new(wz_session_core::link_admission::LinkRegistry::with_order(
                 self.own_zid.as_slice(),
                 self.policy.link_tie_order(),
                 wz_session_core::link_admission::admitted_links(limits),
@@ -5201,7 +5201,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         prefix: wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr,
     ) -> Self {
         self.local_namespace = Some(LocalNamespace {
-            ingress: PlainMutex::new(wz_session_core::namespace::NamespaceIngress::new(
+            ingress: L::mutex(wz_session_core::namespace::NamespaceIngress::new(
                 prefix.clone(),
             )),
             prefix,
@@ -5260,11 +5260,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     fn strip_namespace(&self, msg: &mut NetworkMessage) -> bool {
         #[cfg(feature = "routing-namespace")]
         if let Some(local) = &self.local_namespace {
-            return local
-                .ingress
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .apply(msg);
+            return L::with(&local.ingress, |ingress| ingress.apply(msg));
         }
         #[cfg(not(feature = "routing-namespace"))]
         let _ = msg;
@@ -5431,7 +5427,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             WhatAmI::Router,
             self_zid,
             clock,
-            crate::node_clock::TimestampingEnabled::default(),
+            wz_node_time::node_clock::TimestampingEnabled::default(),
             &Self::resolve_policy(),
             &wz_session_core::limits::RuntimeLimits::BUILD,
         )
@@ -5449,7 +5445,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         Self::for_node(
             WhatAmI::Client,
             self_zid,
-            crate::node_clock::TimestampingEnabled::default(),
+            wz_node_time::node_clock::TimestampingEnabled::default(),
             &wz_session_core::policy::SessionPolicy::defaults(),
             &wz_session_core::limits::RuntimeLimits::BUILD,
         )
@@ -5463,7 +5459,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             WhatAmI::Peer,
             self_zid,
             clock,
-            crate::node_clock::TimestampingEnabled::default(),
+            wz_node_time::node_clock::TimestampingEnabled::default(),
             &Self::resolve_policy(),
             &wz_session_core::limits::RuntimeLimits::BUILD,
         )
@@ -5489,7 +5485,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         node_mode: WhatAmI,
         self_zid: Zid,
         clock: Box<dyn Fn() -> Instant + Send + Sync>,
-        timestamping: crate::node_clock::TimestampingEnabled,
+        timestamping: wz_node_time::node_clock::TimestampingEnabled,
         policy: &wz_session_core::policy::SessionPolicy,
         limits: &wz_session_core::limits::RuntimeLimits,
     ) -> Self {
@@ -5538,7 +5534,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             // config document that says otherwise reaches the gate instead of
             // stopping at the reader. Its `clock-quality-stamping` policy is the node's snapshot's,
             // and its bound the node's runtime limits'.
-            node_hlc: crate::node_clock::NodeHlc::for_node_by(
+            node_hlc: wz_node_time::node_clock::NodeHlc::for_node_by(
                 self_zid.as_slice(),
                 node_mode,
                 timestamping,
@@ -5550,7 +5546,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             credit: Arc::new(egress::Credit::default()),
             own_zid: self_zid,
             #[cfg(feature = "routing-accept")]
-            links: Arc::new(crate::link_registry::LinkRegistry::with_order(
+            links: Arc::new(wz_session_core::link_admission::LinkRegistry::with_order(
                 self_zid.as_slice(),
                 policy.link_tie_order(),
                 wz_session_core::link_admission::admitted_links(
@@ -5584,7 +5580,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             data_seen: Counter::new(),
             data_sent: Counter::new(),
             #[cfg(feature = "transport-shm")]
-            shm_relay: crate::shm_relay::ShmRelay::posix(),
+            shm_relay: wz_router_core::shm_relay::ShmRelay::new(L::shm_resolver()),
             #[cfg(feature = "transport-shm")]
             host_shm: L::rw_lock(None),
             #[cfg(feature = "transport-shm")]
@@ -5642,9 +5638,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             policy: *policy,
             limits: wz_session_core::limits::SessionLimits::BUILD,
             #[cfg(feature = "transport-fragmentation")]
-            max_reassembly_bytes: std::sync::atomic::AtomicUsize::new(
-                crate::reassembly::REASSEMBLY_CHAIN_CAP,
-            ),
+            max_reassembly_bytes: std::sync::atomic::AtomicUsize::new(L::REASSEMBLY_CHAIN_CAP),
         }
     }
 }
@@ -5997,7 +5991,7 @@ impl<
     }
 
     /// transport-shm -- open the pass that holds the chunks of a Push this router is about to
-    /// route (see [`crate::shm_relay`]), acknowledging each of its shared-memory slices to the
+    /// route (see [`wz_router_core::shm_relay`]), acknowledging each of its shared-memory slices to the
     /// face that sent them. `None` is a Push that arrived on a face that never negotiated shared
     /// memory, which is counted and not routed. The multicast ingress negotiates nothing: it is
     /// such a face exactly when the node's group is not a shared-memory one. The node's own face
@@ -6011,15 +6005,15 @@ impl<
         &self,
         inbound: FaceId,
         push: RoutedPush<'_, '_>,
-    ) -> Option<crate::shm_relay::RelayPass<'_>> {
+    ) -> Option<wz_router_core::shm_relay::RelayPass<'_, L>> {
         match push {
             RoutedPush::Held(push) => {
-                self.open_shm_relay_message(inbound, crate::shm_relay::Routed::Push(push))
+                self.open_shm_relay_message(inbound, wz_router_core::shm_relay::Routed::Push(push))
             }
             RoutedPush::Lent(..) if !push.is_sliced() => Some(self.shm_relay.unheld()),
             RoutedPush::Lent(view, _) => {
                 let held = wz_session_core::wire::push_of_view(view).ok()?;
-                self.open_shm_relay_message(inbound, crate::shm_relay::Routed::Push(&held))
+                self.open_shm_relay_message(inbound, wz_router_core::shm_relay::Routed::Push(&held))
             }
         }
     }
@@ -6031,8 +6025,8 @@ impl<
     fn open_shm_relay_message(
         &self,
         inbound: FaceId,
-        message: crate::shm_relay::Routed<'_>,
-    ) -> Option<crate::shm_relay::RelayPass<'_>> {
+        message: wz_router_core::shm_relay::Routed<'_>,
+    ) -> Option<wz_router_core::shm_relay::RelayPass<'_, L>> {
         let pass = match inbound.reserved() {
             // A group negotiates nothing and keeps no handoff: a node whose group is a
             // shared-memory one maps a descriptor a member sends there, as upstream's member with
@@ -6080,7 +6074,7 @@ impl<
 
     /// The one send to one face that every router egress goes through, so a message with a
     /// shared-memory descriptor in it is mapped for the peer it is sent to (see
-    /// [`crate::shm_relay`]). Whether the message was sent.
+    /// [`wz_router_core::shm_relay`]). Whether the message was sent.
     fn send_to_face_actions(
         &self,
         actions: &F,
@@ -6117,7 +6111,7 @@ impl<
     ) -> bool {
         #[cfg(feature = "transport-shm")]
         {
-            use crate::shm_relay::RelaySend;
+            use wz_router_core::shm_relay::RelaySend;
             match self
                 .shm_relay
                 .send(actions, msg, reliable, express, priority)
@@ -6435,12 +6429,8 @@ impl<
         let link = L::read_guard(&self.mcast_link);
         let facts = JudgedFacts::of_message(msg, reliable);
         let ctx = match keyexpr {
-            Some(keyexpr) => {
-                crate::interceptor::GroupContext::resolved(&link, keyexpr, crate::interceptor_now)
-            }
-            None => {
-                crate::interceptor::GroupContext::of_facts(&link, &facts, crate::interceptor_now)
-            }
+            Some(keyexpr) => crate::interceptor::GroupContext::resolved(&link, keyexpr, L::now),
+            None => crate::interceptor::GroupContext::of_facts(&link, &facts, L::now),
         };
         let verdict = chain.admit(&ctx, &facts);
         if !verdict.is_admitted() {
@@ -9442,7 +9432,7 @@ impl<
         // The drop arm (`drop_future_timestamp`) is given to every block that
         // asks, so none sends anything, as zenoh's bare `return` out of
         // `route_data` reaches no destination.
-        let stamp = crate::node_clock::ForwardStamp::relayed(&self.node_hlc, push);
+        let stamp = wz_node_time::node_clock::ForwardStamp::relayed(&self.node_hlc, push);
         // The arrival of a data message, by the timestamp it arrived with: the start of the lines
         // [`Self::crosses`] and [`Self::egress_to_face`] write for it (debt item 934), which name
         // it as it is routed, stamp included.
@@ -9618,11 +9608,7 @@ impl<
     /// sent a buffer as its descriptor and has the descriptors its members send mapped; any
     /// other is sent the bytes and has them refused.
     #[cfg(feature = "router-multicast-faces")]
-    pub fn attach_mcast_group(
-        &self,
-        tx: crate::multicast_pipeline::MulticastTxProducer,
-        reads_shm: bool,
-    ) {
+    pub fn attach_mcast_group(&self, tx: L::GroupTx, reads_shm: bool) {
         #[cfg(not(feature = "transport-shm"))]
         let _ = reads_shm;
         L::write(&self.mcast_groups, |mcast_groups| {
@@ -9795,14 +9781,11 @@ impl<
                 #[cfg(not(any(feature = "transport-shm", feature = "pubsub-ts-stack")))]
                 None => continue,
             };
-            let pushed = group.tx.push(send);
+            let pushed = L::group_push(&group.tx, send);
             // The group's reference is kept once the frame is handed to the group; a push that
             // was refused gives it back with `reservations`.
             #[cfg(feature = "transport-shm")]
-            if matches!(
-                pushed,
-                Ok(wz_session_core::tx_deadline::PushOutcome::Pushed)
-            ) {
+            if pushed {
                 for reservation in reservations.into_iter().flatten() {
                     reservation.commit();
                 }
@@ -12443,7 +12426,6 @@ impl<
     /// value is not one chunk, when the chunk is not held here, and when nothing here reads it.
     #[cfg(feature = "transport-shm")]
     fn session_reads_chunk(&self, descriptors: &[&[u8]]) -> Option<wz_session_core::link::RxBytes> {
-        use wz_session_core::extshm::ShmRelayHolds;
         let host = L::read(&self.host_shm, |host_shm| host_shm.clone())?;
         // A value of one chunk: the buffer a program reads is one range of one page.
         let [slice] = descriptors else {
@@ -12451,7 +12433,7 @@ impl<
         };
         let held = self
             .shm_relay
-            .held(&wz_session_core::extshm::decode_shm_descriptor(slice)?)?;
+            .chunk(&wz_session_core::extshm::decode_shm_descriptor(slice)?)?;
         let reservation = held.reserve_for_receiver();
         let read = host.resolve_shared(&reservation.descriptor());
         if read.is_some() {
@@ -12471,13 +12453,12 @@ impl<
         &self,
         descriptors: &[&[u8]],
     ) -> Option<wz_session_core::link::RxBytes> {
-        use wz_session_core::extshm::ShmRelayHolds;
         let [slice] = descriptors else {
             return None;
         };
         let held = self
             .shm_relay
-            .held(&wz_session_core::extshm::decode_shm_descriptor(slice)?)?;
+            .chunk(&wz_session_core::extshm::decode_shm_descriptor(slice)?)?;
         Some(
             held.receiver_view()
                 .unwrap_or_else(|| wz_session_core::link::RxBytes::from(held.bytes().to_vec())),
@@ -12498,7 +12479,7 @@ impl<
         if self.tables.local_subscribers.is_empty() {
             return;
         }
-        let matched: Vec<(bool, Arc<Hosted<HostedSubscriberHandler>>)> = {
+        let matched: Vec<(bool, Arc<Hosted<HostedSubscriberHandler, L>>)> = {
             let locals = &self.tables.local_subscribers;
             let target = full.keyexpr;
             locals
@@ -12545,13 +12526,21 @@ impl<
     /// inside it already (it published into its own pattern), for redelivery once it is out. The
     /// peer plane's `enqueue_self_echo`, with the cap and the drop-oldest rule of zenoh's ring
     /// channel; the sample is copied, as the borrowed view ends with this delivery.
-    fn enqueue_self_echo(handler: &Arc<Hosted<HostedSubscriberHandler>>, view: &SampleRef<'_>) {
+    fn enqueue_self_echo(handler: &Arc<Hosted<HostedSubscriberHandler, L>>, view: &SampleRef<'_>) {
         HOSTED_ECHO.with(|queue| {
             let mut queue = queue.borrow_mut();
             if queue.len() >= SELF_ECHO_QUEUE_CAP {
                 queue.pop_front();
             }
-            queue.push_back((Arc::clone(handler), Sample::from_record(view)));
+            let handler = Arc::clone(handler);
+            let sample = Sample::from_record(view);
+            queue.push_back(Box::new(move || {
+                // A retracted handler is skipped, so a subscriber that stopped receiving does not
+                // receive what was already queued for it.
+                if !handler.is_retracted() {
+                    let _ = handler.call(|h| h(&sample.record()));
+                }
+            }));
         });
     }
 
@@ -12566,15 +12555,11 @@ impl<
         let _inside = HostedDispatch::enter();
         let mut budget = SELF_ECHO_QUEUE_CAP;
         while budget > 0 {
-            let Some((handler, sample)) = HOSTED_ECHO.with(|queue| queue.borrow_mut().pop_front())
-            else {
+            let Some(redeliver) = HOSTED_ECHO.with(|queue| queue.borrow_mut().pop_front()) else {
                 break;
             };
             budget -= 1;
-            if handler.is_retracted() {
-                continue;
-            }
-            let _ = handler.call(|h| h(&sample.record()));
+            redeliver();
         }
     }
 
@@ -12851,7 +12836,7 @@ impl<
         // leaves out (`vendor/zenoh-pico/src/session/loopback.c` @
         // `#if Z_FEATURE_QUERYABLE == 1 && Z_FEATURE_LOCAL_QUERYABLE == 1`).
         let asks_own = self.counts_own(MatchPlane::Queryables { complete_required });
-        let matched: Vec<(bool, Arc<Hosted<HostedQueryHandler>>)> = {
+        let matched: Vec<(bool, Arc<Hosted<HostedQueryHandler, L>>)> = {
             let locals = &self.tables.local_queryables;
             locals
                 .iter()
@@ -13260,8 +13245,8 @@ impl<
         // for as long as the Query is routed, FIRST and for the reason `route_push` gives. A
         // Query from a link that never negotiated shared memory is not routed at all.
         #[cfg(feature = "transport-shm")]
-        let Some(_held) =
-            self.open_shm_relay_message(inbound, crate::shm_relay::Routed::Request(request))
+        let Some(_held) = self
+            .open_shm_relay_message(inbound, wz_router_core::shm_relay::Routed::Request(request))
         else {
             return;
         };
@@ -14037,9 +14022,10 @@ impl<
         // long as it is routed back, FIRST and for the reason `route_push` gives. A reply from a
         // link that never negotiated shared memory is not routed at all.
         #[cfg(feature = "transport-shm")]
-        let Some(_held) =
-            self.open_shm_relay_message(inbound, crate::shm_relay::Routed::Response(response))
-        else {
+        let Some(_held) = self.open_shm_relay_message(
+            inbound,
+            wz_router_core::shm_relay::Routed::Response(response),
+        ) else {
             return;
         };
         // Resolve the reply keyexpr against the inbound (forward-outbound) face's
@@ -14845,9 +14831,10 @@ impl<T: std::ops::Deref<Target = Tables<F, PlainLocks>>, F: FaceIo>
     }
 }
 
-/// What the accept loop calls, as methods of the router with its tables held. The
-/// [`FaceForwarder`] impl below is the lock-taking entry: each call takes the tables once and hands
-/// the held router to the method of the same name here.
+/// What an engine calls, as methods of the router with its tables held. The
+/// [`RouterInbound`](wz_router_core::router_inbound::RouterInbound) impl below is the lock-taking
+/// entry: each call takes the tables once and hands the held router to the method of the same name
+/// here.
 impl<
         T: std::ops::Deref<Target = Tables<F, L>>,
         F: FaceIo,
@@ -16087,11 +16074,18 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> EventSink
     }
 }
 
-impl FaceForwarder for RouterForwarder {
-    fn register(&self, id: FaceId, actions: &Arc<SessionLinkActions>) {
-        let actions = &TokioFace::new(Arc::clone(actions));
+/// The router as an engine calls it ([`RouterInbound`](wz_router_core::router_inbound::RouterInbound)):
+/// the tokio engine through its accept loop's [`FaceForwarder`], whose adapter builds each face
+/// from the session it holds (`router_forward/face_forwarder.rs`).
+impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>>
+    wz_router_core::router_inbound::RouterInbound for FaceRouter<F, L, C>
+{
+    type Face = F;
+    type Engine = L;
+
+    fn register(&self, id: FaceId, face: &F) {
         let mut on = self.on_tables_mut();
-        let moved_graph = on.register(id, actions);
+        let moved_graph = on.register(id, face);
         // A face that joined may be a gateway of a region, which moves what is advertised. It can
         // be one only through the link it adds to a mesh's graph, the filter's one input a face
         // moves (`GatewayView` reads the graphs, and every holder's change of what it holds is
@@ -16126,173 +16120,17 @@ impl FaceForwarder for RouterForwarder {
         self.tables.synchronize();
     }
 
-    /// `Some(self.trees_delay)`: the router DOES tick — it flushes the coalesced
-    /// per-net spanning-tree recomputes (D2c). Without this override the trait
-    /// default `None` would never arm the timer and [`tick`](Self::tick) would
-    /// be dead.
-    fn tick_period(&self) -> Option<Duration> {
-        Some(self.trees_delay)
+    fn register_joined(&self, joined: FaceId, primary: FaceId, face: &F) {
+        self.on_tables_mut().register_joined(joined, primary, face)
     }
 
-    fn tick(&self) {
-        self.on_tables_mut().tick()
+    fn deregister_joined(&self, joined: FaceId) {
+        self.on_tables_mut().deregister_joined(joined)
     }
 
-    /// The routing tables' lock: the face loop writes them (a face coming up, the tick) and
-    /// every face's thread reads them, so a loop stopped on them is told by who holds them and
-    /// how long the oldest writer has waited.
-    fn liveness_probe(&self) -> Option<crate::liveness::Probe> {
-        let tables = Arc::clone(&self.tables);
-        Some(Arc::new(move || tables.contention_text()))
+    fn refuses_face(&self, face: &F) -> Option<String> {
+        self.on_tables().refuses_face(face)
     }
-
-    fn read_gate(&self, id: FaceId) -> Option<Arc<tokio::sync::Notify>> {
-        if self.no_face_gated() {
-            return None;
-        }
-        self.on_tables().gate_of(id)
-    }
-
-    fn wake_signal(&self) -> Option<Arc<tokio::sync::Notify>> {
-        Some(self.wake_signal_of())
-    }
-
-    /// A link the router holds messages for has room: offer it what is held now, in order.
-    fn woken(&self) {
-        self.on_tables().drain_egress();
-    }
-
-    /// `true`: both meshes key the self-edge on the peer zid (a
-    /// [`LinkstateNetwork`] property), so the router must hold AT MOST ONE face
-    /// per zid — two faces to one peer would give a net two links for one zid,
-    /// and either teardown's `remove_link` (keyed on zid) would prune the
-    /// still-live peer. The loop enforces it by dropping a redundant second
-    /// face at establishment (zenoh's one-transport-per-zid). A Client face
-    /// without a surfaced zid is simply never deduped — consistent.
-    fn dedups_faces_by_zid(&self) -> bool {
-        true
-    }
-
-    /// Of two links to one node, the one the node with the lower zid dialled
-    /// ([`wz_session_core::link_admission`]). Two routers or peers that dial each other make two
-    /// links between them, and the first up is decided differently at the two ends; this rule
-    /// reads the two zids, which both ends read alike.
-    fn judge_second_link(
-        &self,
-        held_dialled: bool,
-        new_dialled: bool,
-        remote_zid: &[u8],
-    ) -> Option<wz_session_core::link_admission::SecondLink> {
-        let tables = self.tables.read();
-        Some(wz_session_core::link_admission::judge_second_link_by(
-            self.policy.link_tie_order(),
-            held_dialled,
-            new_dialled,
-            tables.north_net().self_zid().as_slice(),
-            remote_zid,
-        ))
-    }
-
-    /// The node's registry of links, asked by each link's handshake: a second link to a node this
-    /// router holds a link to, or prefers another to, is closed with `MaxLinks` before either
-    /// end has declared anything over it. [`Self::judge_second_link`] stays the rule for a link
-    /// that came up while no rival was known (a loop that aggregates links asks nothing here).
-    fn link_admission(&self) -> Option<Arc<dyn wz_session_core::link_admission::LinkAdmission>> {
-        Some(Arc::clone(&self.links) as Arc<dyn wz_session_core::link_admission::LinkAdmission>)
-    }
-
-    /// The held face is asked to close through the registry that holds the handle of every
-    /// session of this router, which a thread other than the loop's can use.
-    fn close_face(&self, id: FaceId) -> bool {
-        self.shed_registry.close_replaced(id)
-    }
-
-    fn register_joined(
-        &self,
-        joined_id: FaceId,
-        primary_id: FaceId,
-        actions: &Arc<SessionLinkActions>,
-    ) {
-        self.on_tables_mut().register_joined(
-            joined_id,
-            primary_id,
-            &TokioFace::new(Arc::clone(actions)),
-        )
-    }
-
-    fn deregister_joined(&self, joined_id: FaceId) {
-        self.on_tables_mut().deregister_joined(joined_id)
-    }
-
-    fn refuses_face(&self, actions: &Arc<SessionLinkActions>) -> Option<String> {
-        self.on_tables()
-            .refuses_face(&TokioFace::new(Arc::clone(actions)))
-    }
-
-    fn south_partition(&self) -> SouthPartition {
-        self.on_tables().south_partition()
-    }
-
-    #[cfg(feature = "session-extauth")]
-    fn session_auth(&self) -> Option<crate::accept_loop::SessionAuth> {
-        <PlainLocks as wz_session_core::plane_lock::RwLockFamily>::read(
-            &self.session_auth,
-            |session_auth| session_auth.clone(),
-        )
-    }
-
-    #[cfg(feature = "router-multicast-faces")]
-    fn route_mcast_ingress(
-        &self,
-        priority: Priority,
-        reliable: bool,
-        push: &PushOwned,
-        from: Option<&MulticastPeerId>,
-    ) {
-        // The subscribers of the node's own session are handed what the group brought once the
-        // tables are let go, as a face's frame does: a callback may declare. Declared before
-        // the tables are taken, so that it ends after they are let go.
-        // The Push the group brought is routed as upstream's decoder made it, with exactly the
-        // extensions it declares, as a face's frame is ([`FrameRun`]).
-        let decoded = wz_session_core::network_message::push_as_routed(push);
-        let push = decoded.as_ref().unwrap_or(push);
-        let deliveries = local_publish::DeliveryScope::enter(self);
-        self.on_tables()
-            .route_mcast_ingress(priority, reliable, push, from);
-        deliveries.finish();
-    }
-
-    #[cfg(feature = "router-multicast-faces")]
-    fn route_mcast_ingress_request(
-        &self,
-        reliable: bool,
-        request: &RequestOwned,
-        from: Option<&MulticastPeerId>,
-    ) {
-        // The queryables of the node's own session are called once the tables are let go, as
-        // for a face's frame. Declared before the tables are taken, so that it ends after.
-        // As the Push above: the Request as upstream's decoder made it.
-        let decoded = wz_session_core::network_message::request_as_routed(request);
-        let request = decoded.as_ref().unwrap_or(request);
-        let deliveries = local_publish::DeliveryScope::enter(self);
-        self.on_tables()
-            .route_mcast_ingress_request(reliable, request, from, &deliveries);
-        deliveries.finish();
-    }
-
-    #[cfg(feature = "router-multicast-faces")]
-    fn set_mcast_group_members(&self, members: &[Vec<u8>]) {
-        self.on_tables().set_mcast_group_members(members)
-    }
-
-    #[cfg(feature = "router-multicast-faces")]
-    fn set_mcast_group_subs(&self, subs: &[String]) {
-        self.on_tables_mut().set_mcast_group_subs(subs)
-    }
-
-    // A frame's records reach the router through the face's read (`Self::read_unit`); no event
-    // carries one.
-    fn forward(&self, _id: FaceId, _event: IterationEvent<'_, '_>) {}
 
     /// A read of face `id`'s link goes through `FaceRead`, so that the records of a frame are
     /// routed under one run of the tables, as a frame handed whole is.
@@ -16308,6 +16146,69 @@ impl FaceForwarder for RouterForwarder {
             host,
             run: None,
         });
+    }
+
+    /// The router ticks to flush its coalesced per-net spanning-tree recomputes (D2c).
+    fn tick_period(&self) -> Duration {
+        self.trees_delay
+    }
+
+    fn tick(&self) {
+        self.on_tables_mut().tick()
+    }
+
+    fn read_gate(&self, id: FaceId) -> Option<Arc<L::Wake>> {
+        if self.no_face_gated() {
+            return None;
+        }
+        self.on_tables().gate_of(id)
+    }
+
+    fn wake_signal(&self) -> Arc<L::Wake> {
+        self.wake_signal_of()
+    }
+
+    /// A link the router holds messages for has room: offer it what is held now, in order.
+    fn woken(&self) {
+        self.on_tables().drain_egress();
+    }
+
+    /// Of two links to one node, the one the node with the lower zid dialled
+    /// ([`wz_session_core::link_admission`]). Two routers or peers that dial each other make two
+    /// links between them, and the first up is decided differently at the two ends; this rule
+    /// reads the two zids, which both ends read alike.
+    fn judge_second_link(
+        &self,
+        held_dialled: bool,
+        new_dialled: bool,
+        remote_zid: &[u8],
+    ) -> wz_session_core::link_admission::SecondLink {
+        let tables = self.tables.read();
+        wz_session_core::link_admission::judge_second_link_by(
+            self.policy.link_tie_order(),
+            held_dialled,
+            new_dialled,
+            tables.north_net().self_zid().as_slice(),
+            remote_zid,
+        )
+    }
+
+    /// The node's registry of links, asked by each link's handshake: a second link to a node this
+    /// router holds a link to, or prefers another to, is closed with `MaxLinks` before either
+    /// end has declared anything over it. [`Self::judge_second_link`] stays the rule for a link
+    /// that came up while no rival was known (a loop that aggregates links asks nothing here).
+    fn link_admission(&self) -> Arc<dyn wz_session_core::link_admission::LinkAdmission> {
+        Arc::clone(&self.links) as Arc<dyn wz_session_core::link_admission::LinkAdmission>
+    }
+
+    /// The held face is asked to close through the registry that holds the handle of every
+    /// session of this router, which a thread other than the loop's can use.
+    fn close_face(&self, id: FaceId) -> bool {
+        self.shed_registry.close_replaced(id)
+    }
+
+    fn south_partition(&self) -> SouthPartition {
+        self.on_tables().south_partition()
     }
 }
 
@@ -16385,7 +16286,7 @@ impl<F: FaceIo, L: RouterEngine> InterceptorContext for RouterFaceContext<'_, F,
     }
 
     fn now(&self) -> core::time::Duration {
-        crate::interceptor_now()
+        L::now()
     }
 }
 
@@ -16479,8 +16380,8 @@ mod tests {
         shared::<PlainRwLock<Tables<TokioFace, PlainLocks>>>();
         shared::<TablesCell<TokioFace, PlainLocks>>();
         shared::<RouterForwarder>();
-        shared::<Hosted<HostedQueryHandler>>();
-        shared::<Hosted<HostedSubscriberHandler>>();
+        shared::<Hosted<HostedQueryHandler, PlainLocks>>();
+        shared::<Hosted<HostedSubscriberHandler, PlainLocks>>();
     }
 
     /// A clone of the tables is a path copy (`docs/router-table-snapshots.md`, section 3): it
@@ -16900,7 +16801,7 @@ mod tests {
     /// count the handler makes without a lock of its own is exact.
     #[test]
     fn a_hosted_handler_runs_one_call_at_a_time_across_threads() {
-        let hosted = Hosted::new(0usize);
+        let hosted = Hosted::<_, PlainLocks>::new(0usize);
         let threads: Vec<_> = (0..8)
             .map(|_| {
                 let hosted = Arc::clone(&hosted);
@@ -16927,7 +16828,7 @@ mod tests {
     /// waited for, and the handler is callable again once it has returned, also after a panic.
     #[test]
     fn a_hosted_handler_refuses_a_call_from_inside_itself() {
-        let hosted = Hosted::new(0u32);
+        let hosted = Hosted::<_, PlainLocks>::new(0u32);
         let inner = hosted.call(|n| {
             *n += 1;
             hosted.call(|_| ())
@@ -22505,7 +22406,8 @@ mod tests {
         RouterForwarder::for_node(
             WhatAmI::Router,
             zid(0x01),
-            crate::node_clock::TimestampingEnabled::default().with_role(WhatAmI::Router, false),
+            wz_node_time::node_clock::TimestampingEnabled::default()
+                .with_role(WhatAmI::Router, false),
             &wz_session_core::policy::SessionPolicy::defaults(),
             &wz_session_core::limits::RuntimeLimits::BUILD,
         )
@@ -26765,7 +26667,7 @@ mod tests {
     /// different claims and only the second is what a foreign subscriber sees.
     #[cfg(feature = "time-hlc")]
     fn relay_bare_put_through_router(
-        map: crate::node_clock::TimestampingEnabled,
+        map: wz_node_time::node_clock::TimestampingEnabled,
     ) -> Option<wz_session_core::sample::TimestampHint> {
         let fwd = RouterForwarder::for_node(
             WhatAmI::Router,
@@ -26821,7 +26723,7 @@ mod tests {
     #[cfg(feature = "time-hlc")]
     #[test]
     fn the_config_map_decides_whether_a_relaying_router_stamps() {
-        use crate::node_clock::TimestampingEnabled;
+        use wz_node_time::node_clock::TimestampingEnabled;
 
         let shipped = relay_bare_put_through_router(TimestampingEnabled::default());
         let stamp = shipped.expect(
@@ -26858,7 +26760,7 @@ mod tests {
         let fwd = RouterForwarder::for_node(
             WhatAmI::Router,
             zid(0x01),
-            crate::node_clock::TimestampingEnabled::default(),
+            wz_node_time::node_clock::TimestampingEnabled::default(),
             &wz_session_core::policy::SessionPolicy::defaults(),
             &wz_session_core::limits::RuntimeLimits::BUILD,
         );
@@ -26924,10 +26826,10 @@ mod tests {
     #[cfg(all(feature = "time-hlc", feature = "pubsub-timestamp"))]
     fn relay_a_put_ahead_of_the_clock(subscribed: bool) -> (u64, u64, usize) {
         let mut fwd = RouterForwarder::new(zid(0x01));
-        fwd.node_hlc = crate::node_clock::NodeHlc::for_node_over_source_by(
+        fwd.node_hlc = wz_node_time::node_clock::NodeHlc::for_node_over_source_by(
             zid(0x01).as_slice(),
             WhatAmI::Router,
-            crate::node_clock::TimestampingEnabled::default(),
+            wz_node_time::node_clock::TimestampingEnabled::default(),
             FrozenEpoch,
             &wz_session_core::policy::SessionPolicy::defaults(),
             &wz_session_core::limits::RuntimeLimits::BUILD,
