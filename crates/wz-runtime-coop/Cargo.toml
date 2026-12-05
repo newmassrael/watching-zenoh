@@ -406,6 +406,18 @@ transport-multilink = [
     "dep:wz-auth",
     "wz-auth/pubkey",
 ]
+# The shared memory of the session's links (zenoh's `transport/shared_memory`): each link the
+# session dials or takes offers it in its handshake and runs its challenge over the session's one
+# auth segment (`TransportState::shm`, `wz-shm-host`'s authenticator), by the session core's
+# extension. The segment is the operating system's, so the feature needs a host with `std`.
+transport-shm = [
+    "alloc",
+    "session-unicast",
+    "wz-session-core/transport-shm",
+    "wz-session-core/session-extshm",
+    "dep:wz-shm-host",
+    "wz-shm-host/session-extshm",
+]
 # R311jf — keyexpr matching composition toggles, forwarded to the
 # runtime-agnostic core gate (keyexpr_match.rs). The MCU facade routes
 # the same atomic feature here; a literal-only preset (preset-mcu-
@@ -529,6 +541,8 @@ wz-session-core = { path = "../wz-session-core", default-features = false, optio
 # The methods of the session's authentication (`auth-usrpwd`, `auth-pubkey`): usrpwd's no_std with
 # alloc as this runtime is, pubkey's over `std`.
 wz-auth = { path = "../wz-auth", optional = true }
+# The session's auth segment of the shared memory (`transport-shm`): a host's, with `std`.
+wz-shm-host = { path = "../wz-shm-host", optional = true }
 # The lock of a face's place (`sync::FacePlace`: a flag of one thread, or the host's lock), with
 # `session-unicast`.
 wz-host-sync = { path = "../wz-host-sync", optional = true }

@@ -519,6 +519,9 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "the simulated world; `transport-multilink` gates `SessionMaxLinks`, the count of links "
         "to one peer `CoopConfig::max_links` runs the multilink extension under (an empty enum of "
         "the same name without it), which the crate's own `tests::multilink_offer` runs between "
+        "two sessions of the simulated world; `transport-shm` gates `SessionShm`, the reader "
+        "of the shared memory `CoopConfig::shared_memory` offers on each link (an empty enum of "
+        "the same name without it), which the crate's own `tests::shared_memory` runs between "
         "two sessions of the simulated world",
         frozenset(
             {
@@ -551,6 +554,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "transport-lowlatency",
                 "transport-multilink",
                 "transport-qos",
+                "transport-shm",
                 "transport-stats",
                 "udp-listen",
             }

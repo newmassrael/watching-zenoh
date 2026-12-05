@@ -255,6 +255,51 @@ Each step deletes the bodies it replaces in its own commit and adds the tests na
 What to measure for R1: the twin's doors area and the client's (the client has the subscriber, publisher
 and their undeclares), the exports named in 4.1 and `obj_drop`, the image's `.rodata`.
 
+### 7.1 K1, read by measurement
+
+K1 was split in two. K1a makes the owned key six words long. It is `c56f12db05`; the branch that
+carries it ends at `219d5e9f6c`. K1b would find a declaration by the block that holds its text, not by
+the text itself. The main session measured the key symbols of K1a against its merge base `65b5d2c788`.
+The symbols counted are the declare path, `mint_expr`, the lent keys' `shared`, the session keys'
+`key` and every symbol whose name has `keyexpr` in it:
+
+| image | merge base | K1a | delta |
+|---|---|---|---|
+| `pico-client-coop-nostd` | 19,817 | 19,540 | -277 |
+| `pico-api-coop-nostd` | 20,601 | 20,329 | -272 |
+
+K1a's own bodies account for the delta. The holder types (`held`, `owned`, `kept`) are gone, and so is
+`store_owned_keyexpr`. In their place come `hold_shared`, `kept_text` and `owned_text`, and
+`z_undeclare_keyexpr` grows to take its row's release.
+
+K1b is closed, not taken, for two reasons:
+
+- The bytes K1b was written for are not in the images. The plan was to merge the monomorphised copies
+  of `declare_keyexpr_on` once the id rule became a value. Each image has one copy (1,209 and 1,233
+  bytes), and `mint_expr` has no symbol of its own because it is inlined. With no copies to merge,
+  K1b saves no bytes.
+- The large key bodies left are the size of one body, not the number of copies: `declare_keyexpr_on`,
+  `lent_of`, `acquire_keyexpr_on`, `kept_with` and `z_declare_keyexpr`. A step on the declare
+  path's own structure reaches them; K1b does not.
+
+Should the same text be held in two blocks? `KeySpace::key` makes a new block without looking for one
+that already holds the text. Only `KeySpace::kept`, which `shared` calls first, shares a block. So two
+blocks with the same text happen: a pending get's key is made by `key`, and a declaration of the same
+text shares that block or makes its own. The current code has no path that goes wrong with two such
+blocks, for three reasons:
+
+- Each block counts its own holders. `ArenaBytes`'s clone and drop act on that block's count, and
+  `release` gives that block back alone.
+- Every comparison of keys is by text. `KeyRef`'s equality compares `as_str`, and
+  `declare_keyexpr_on` finds a declaration by its text and its links.
+- `kept` walks every held block and shares the first whose bytes equal the text. That block's
+  holders read the same bytes either way.
+
+The cost is only the bytes of the second block, which `used` counts and the arena's bound refuses like
+any other block. The one thing that would go wrong with two blocks is a find by block identity, which is
+K1b's own find: a declaration whose text lies in the other block would be missed and declared apart
+under a new id. This is a further reason not to take K1b. It is not a fault of the current code.
+
 ## 8. Interlocks
 
 | lane, step | seam | how U2 takes it |

@@ -7733,3 +7733,310 @@ mod namespace_egress {
         );
     }
 }
+
+/// The wire and the bytes of a link's conduit as a send place reads them (`transport_tx::link_place`),
+/// over a group's one link, which lends slots as a test asks: where a batch is written, what its
+/// link is handed, and what each batch is counted as.
+#[cfg(all(
+    feature = "codec-push",
+    feature = "codec-frame",
+    feature = "storage-profile",
+    not(feature = "tx-lend-only")
+))]
+mod link_place {
+    use alloc::sync::Arc;
+    use alloc::vec::Vec;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+
+    use super::PlainRuntime;
+    use crate::link::{BoxedLinkDriver, LinkSendOutcome};
+    #[cfg(feature = "transport-tx-lend")]
+    use crate::link::{LinkRoom, RoomAnswer, RoomWait, TxSlot, TxSlotGrant};
+    use crate::qos::Priority;
+    use crate::reliability::Reliability;
+    use crate::send_place::{BatchBytes, BatchFor, BatchKind, BatchLend, PlaceOffer};
+    use crate::session_init_params::TxQueueConf;
+    use crate::transport_tx::{GroupTx, GroupTxLimits, LinkLend, LinkWire};
+
+    /// A link that lends its one slot of `width` bytes to each ask (none where `width` is zero),
+    /// with its room where `with_room` is set and apart otherwise, and keeps what it is handed.
+    #[derive(Default)]
+    struct Lender {
+        width: usize,
+        with_room: bool,
+        slot: Mutex<Vec<u8>>,
+        acquired: AtomicUsize,
+        aborted: AtomicUsize,
+        from_slot: Mutex<Vec<Vec<u8>>>,
+        as_bytes: Mutex<Vec<Vec<u8>>>,
+    }
+
+    impl Lender {
+        fn new(width: usize, with_room: bool) -> Arc<Self> {
+            Arc::new(Self {
+                width,
+                with_room,
+                slot: Mutex::new(alloc::vec![0; width]),
+                ..Self::default()
+            })
+        }
+
+        fn from_slot(&self) -> Vec<Vec<u8>> {
+            self.from_slot.lock().expect("the sends").clone()
+        }
+
+        fn as_bytes(&self) -> Vec<Vec<u8>> {
+            self.as_bytes.lock().expect("the sends").clone()
+        }
+    }
+
+    impl BoxedLinkDriver for Lender {
+        fn send_blocking(&self, bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+            self.as_bytes
+                .lock()
+                .expect("the sends")
+                .push(bytes.to_vec());
+            LinkSendOutcome::Sent
+        }
+
+        fn open_blocking(&self) {}
+
+        fn close_blocking(&self) {}
+
+        #[cfg(feature = "transport-tx-lend")]
+        fn wait_for_room_lent(
+            &self,
+            _class: Reliability,
+            _priority: Priority,
+            _wait: RoomWait,
+        ) -> (RoomAnswer, Option<TxSlotGrant>) {
+            let grant = self.with_room.then(|| {
+                self.acquired.fetch_add(1, Ordering::SeqCst);
+                TxSlotGrant {
+                    slot: TxSlot(0),
+                    headroom: 0,
+                }
+            });
+            (RoomAnswer::at_once(LinkRoom::Free), grant)
+        }
+
+        #[cfg(feature = "transport-tx-lend")]
+        fn tx_slot_acquire(&self, _want: usize, _priority: Priority) -> Option<TxSlotGrant> {
+            if self.width == 0 || self.with_room {
+                return None;
+            }
+            self.acquired.fetch_add(1, Ordering::SeqCst);
+            Some(TxSlotGrant {
+                slot: TxSlot(0),
+                headroom: 0,
+            })
+        }
+
+        #[cfg(feature = "transport-tx-lend")]
+        fn tx_slot_storage(&self, _slot: TxSlot) -> (*mut u8, usize) {
+            let mut slot = self.slot.lock().expect("the slot");
+            (slot.as_mut_ptr(), slot.len())
+        }
+
+        #[cfg(feature = "transport-tx-lend")]
+        fn tx_slot_send(
+            &self,
+            _slot: TxSlot,
+            start: usize,
+            len: usize,
+            _reliability: Reliability,
+            _priority: Priority,
+        ) -> LinkSendOutcome {
+            let written = self.slot.lock().expect("the slot")[start..start + len].to_vec();
+            self.from_slot.lock().expect("the sends").push(written);
+            LinkSendOutcome::Sent
+        }
+
+        #[cfg(feature = "transport-tx-lend")]
+        fn tx_slot_abort(&self, _slot: TxSlot) {
+            self.aborted.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// A group of 1,024-byte frames over `link`.
+    fn group(link: &Arc<Lender>) -> GroupTx<PlainRuntime> {
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let limits = GroupTxLimits {
+            frame_budget: 1024,
+            sn_mask: crate::sn::mask_from_res(2),
+            max_reassembly_bytes: usize::MAX,
+            qos: false,
+            compresses: false,
+            tx_queue: TxQueueConf::of_snapshot(
+                &crate::policy::SessionPolicy::defaults(),
+                &crate::limits::SessionLimits::BUILD,
+            ),
+        };
+        GroupTx::new(sink, 7, limits)
+    }
+
+    /// A reliable frame on the default conduit.
+    const FRAME: BatchFor = BatchFor {
+        priority: Priority::DEFAULT,
+        reliable: true,
+        kind: BatchKind::Frame,
+    };
+
+    /// Claim four bytes as `what`, write them, and offer them: what the link was offered.
+    fn send_four<'r, 'a>(
+        lend: &mut LinkLend,
+        wire: &LinkWire<'r, 'a, PlainRuntime>,
+        what: BatchFor,
+    ) -> PlaceOffer {
+        assert!(lend.claim(wire, 4, what), "the claim is granted");
+        lend.bytes()[..4].copy_from_slice(&[1, 2, 3, 4]);
+        assert_eq!(
+            lend.written(4),
+            [1, 2, 3, 4],
+            "the batch reads what was written"
+        );
+        lend.offer(wire, 4, what.priority, what.reliable)
+    }
+
+    /// A link that lends no slot has the batch written in the place's own buffer and handed over
+    /// as bytes, counted as a frame built apart where the build lends. Turned red by a claim that
+    /// refuses a batch its link lends no slot for, or an offer that hands the link none of it.
+    #[test]
+    fn a_batch_its_link_lends_no_slot_for_is_written_apart_and_handed_over() {
+        let link = Lender::new(0, false);
+        let group = group(&link);
+        let route = group.route();
+        let wire = LinkWire::new(&route);
+        let mut lend = LinkLend::new(0, 1024);
+        assert_eq!(lend.capacity(), 1024);
+        assert_eq!(send_four(&mut lend, &wire, FRAME), PlaceOffer::Sent);
+        assert_eq!(link.as_bytes(), [alloc::vec![1, 2, 3, 4]]);
+        assert!(link.from_slot().is_empty());
+        #[cfg(feature = "transport-tx-lend")]
+        assert_eq!(
+            (
+                lend.frame_counts().slot_frames,
+                lend.frame_counts().heap_frames
+            ),
+            (0, 1)
+        );
+        assert_eq!(
+            lend.offer(&wire, 4, Priority::DEFAULT, true),
+            PlaceOffer::Failed,
+            "an offer with no claim hands nothing over"
+        );
+        assert_eq!(link.as_bytes().len(), 1);
+    }
+
+    /// A batch is written in the slot its link lends and handed over as that slot, nothing
+    /// copied, counted as a slot's frame. Turned red by a claim that writes apart where the link
+    /// lends, or an offer that copies the slot out.
+    #[cfg(feature = "transport-tx-lend")]
+    #[test]
+    fn a_batch_is_written_in_the_slot_its_link_lends_and_sent_from_there() {
+        let link = Lender::new(64, false);
+        let group = group(&link);
+        let route = group.route();
+        let wire = LinkWire::new(&route);
+        let mut lend = LinkLend::new(0, 1024);
+        assert_eq!(send_four(&mut lend, &wire, FRAME), PlaceOffer::Sent);
+        assert_eq!(link.from_slot(), [alloc::vec![1, 2, 3, 4]]);
+        assert!(link.as_bytes().is_empty(), "nothing was copied out");
+        assert_eq!(link.aborted.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            (
+                lend.frame_counts().slot_frames,
+                lend.frame_counts().heap_frames
+            ),
+            (1, 0)
+        );
+    }
+
+    /// A slot shorter than the batch goes back unsent and the batch is written apart, counted as
+    /// a short slot's where it is a window's batch. Turned red by a claim that writes a batch
+    /// into a slot that cannot hold it.
+    #[cfg(feature = "transport-tx-lend")]
+    #[test]
+    fn a_slot_shorter_than_the_batch_goes_back_and_the_batch_is_written_apart() {
+        let link = Lender::new(2, false);
+        let group = group(&link);
+        let route = group.route();
+        let wire = LinkWire::new(&route);
+        let mut lend = LinkLend::new(0, 1024);
+        assert_eq!(send_four(&mut lend, &wire, FRAME), PlaceOffer::Sent);
+        assert_eq!(
+            link.aborted.load(Ordering::SeqCst),
+            1,
+            "the short slot went back"
+        );
+        assert_eq!(link.as_bytes(), [alloc::vec![1, 2, 3, 4]]);
+        assert!(link.from_slot().is_empty());
+        assert_eq!(lend.frame_counts().heap_frames, 1);
+        #[cfg(feature = "transport-batching")]
+        {
+            let batch = BatchFor {
+                kind: BatchKind::Batch,
+                ..FRAME
+            };
+            assert_eq!(send_four(&mut lend, &wire, batch), PlaceOffer::Sent);
+            let counts = lend.batch_counts();
+            assert_eq!((counts.slot_frames, counts.heap_short_slot), (0, 1));
+        }
+    }
+
+    /// A claim let go gives its slot back unsent, and the next claim is lent it again. Turned red
+    /// by a release that keeps the slot, or one that sends it.
+    #[cfg(feature = "transport-tx-lend")]
+    #[test]
+    fn a_claim_let_go_gives_its_slot_back_unsent() {
+        let link = Lender::new(64, false);
+        let group = group(&link);
+        let route = group.route();
+        let wire = LinkWire::new(&route);
+        let mut lend = LinkLend::new(0, 1024);
+        assert!(lend.claim(&wire, 4, FRAME));
+        lend.release(&wire);
+        assert_eq!(link.aborted.load(Ordering::SeqCst), 1);
+        assert!(link.from_slot().is_empty() && link.as_bytes().is_empty());
+        assert_eq!(send_four(&mut lend, &wire, FRAME), PlaceOffer::Sent);
+        assert_eq!(link.acquired.load(Ordering::SeqCst), 2);
+        assert_eq!(link.from_slot().len(), 1);
+    }
+
+    /// A link that lends its slot with its room has the frame that asked written in that slot,
+    /// asked for no other; a room no frame took goes back with the wire. Turned red by a claim
+    /// that asks the link for a slot again past the one its room lent, or a wire that keeps a
+    /// slot it was lent with a room no frame took.
+    #[cfg(feature = "transport-tx-lend")]
+    #[test]
+    fn the_slot_lent_with_a_frames_room_is_the_one_its_claim_writes() {
+        use crate::send_place::PlaceWire;
+        let link = Lender::new(64, true);
+        let group = group(&link);
+        let route = group.route();
+        {
+            let wire = LinkWire::new(&route);
+            let mut lend = LinkLend::new(0, 1024);
+            let room = wire.frame_room(Priority::DEFAULT, true, RoomWait::Block { wait_us: 0 });
+            assert_eq!(room.room, LinkRoom::Free);
+            assert_eq!(send_four(&mut lend, &wire, FRAME), PlaceOffer::Sent);
+            assert_eq!(
+                link.acquired.load(Ordering::SeqCst),
+                1,
+                "one slot, lent with the room"
+            );
+            assert_eq!(link.from_slot(), [alloc::vec![1, 2, 3, 4]]);
+        }
+        {
+            let wire = LinkWire::new(&route);
+            let _ = wire.frame_room(Priority::DEFAULT, true, RoomWait::Block { wait_us: 0 });
+        }
+        assert_eq!(link.acquired.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            link.aborted.load(Ordering::SeqCst),
+            1,
+            "the slot lent with a room no frame took went back with the wire"
+        );
+    }
+}

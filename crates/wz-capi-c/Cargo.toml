@@ -172,8 +172,10 @@ os-host = [
 # The roles beyond the client: a listener, a router or a peer, and the gossip that introduces
 # the nodes of a mesh. A build without them opens a client session to the endpoints it dials.
 peer = ["engine-tokio", "scout", "wz-capi-core/peer"]
-# A `udp/` endpoint to dial; `scout` implies it, the scouting group being a UDP one.
-link-udp = ["engine-tokio", "wz-capi-core/link-udp"]
+# A `udp/` endpoint to dial; `scout` implies it, the scouting group being a UDP one. Each engine
+# dials one, the cooperative engine over the host's datagram links, which a build without it does
+# not link, so it selects neither.
+link-udp = ["wz-capi-core?/link-udp"]
 # The node's clock, which a role that stamps its messages holds (a zenoh router does by default,
 # a peer or client when its `timestamping` config enables it). Off, a node holds no clock and
 # the config key that asks for one is refused where upstream's would be honoured. Both engines
@@ -518,7 +520,8 @@ resource-snapshot = [
 time-base = ["wz-capi-core?/time-base", "wz-capi-coop?/time-base", "wz-node-time/time-base"]
 # The batch compression session extension. Off, a session neither offers nor accepts it, as a
 # zenoh-c built without `transport_compression` does.
-transport_compression = ["engine-tokio", "wz-capi-core/transport_compression"]
+# Each engine offers and accepts it on its links as the document states, so it selects neither.
+transport_compression = ["wz-capi-core?/transport_compression", "wz-capi-coop?/transport-compression"]
 # The user/password handshake method and the credential check of a listener that names a
 # dictionary file. Off, neither is built, as in a zenoh-c built without `auth_usrpwd`, and a
 # config that states one of its keys is refused by the key. Each engine runs the method on its
@@ -697,8 +700,9 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
 wz-auth = { path = "../wz-auth" }
 # A cooperative session that listens, which the doors' tests on that engine dial with another (a
 # peer and a client of one engine; the doors against another implementation are the zenohd
-# lane's). The library's `os-host` holds no listener; only the test build's engine does.
-wz-capi-coop = { path = "../wz-capi-coop", features = ["listen"] }
+# lane's). The library's `os-host` holds no listener; only the test build's engine does, on `udp/`
+# too (`udp-listen`) where the build's links carry datagrams (`link-udp`).
+wz-capi-coop = { path = "../wz-capi-coop", features = ["listen", "udp-listen"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros"] }
 # R2300 (open-debt item 631) — for `config_verdict_zenohd_interop`, which has to
 # hand a real zenohd a config FILE: zenoh dispatches its parser on the file
