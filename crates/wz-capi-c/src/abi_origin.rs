@@ -246,6 +246,7 @@ mod tests {
     /// against UPSTREAM; this checks it against the crate, on the arm cargo is
     /// building, which is the half a Python script reading source text cannot
     /// see (`layout_names` is `#[cfg]`-assembled).
+    #[cfg(feature = "engine-tokio")]
     #[test]
     fn every_layout_name_has_an_origin() {
         let origins: HashSet<&str> = WZ_CAPI_C_ABI_ORIGIN.iter().map(|(n, _)| *n).collect();

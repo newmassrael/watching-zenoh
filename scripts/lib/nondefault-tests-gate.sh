@@ -174,18 +174,22 @@ LEGS=(
     "wz-runtime-tokio|hook|zenoh-config|zenoh_config_runtime_tests::"
     # The configuration reader's crate at every feature it has: the reader's tests that a capability
     # gates (the access-control compile, the interceptor and QoS sections, the link keys, the
-    # session defaults, the gossip and scouting plans) are built by those features alone, and no
-    # other crate's leg runs a dependency's tests.
+    # session defaults, the gossip and scouting plans, the usrpwd dictionary file) are built by
+    # those features alone, and no other crate's leg runs a dependency's tests. `open-plan` gates
+    # modules with no test of their own (the plan an open runs, the facilities it asks for); it is
+    # named so the leg is the crate at every feature, its test build compiling those modules too.
     "wz-open-plan|lane|\
         zenoh-config,\
         access-acl,\
         access-downsampling,\
         access-extauth-pubkey,\
+        access-extauth-usrpwd,\
         access-qos-overwrite,\
         access-quota,\
         adminspace-config-hotreload,\
         adminspace-core,\
         keyexpr-includes,\
+        open-plan,\
         plugin-dynamic-loading,\
         routing-router-hat,\
         runtime-zero-copy,\
@@ -881,9 +885,9 @@ files::decl_watch_doors::"
     # The report a panic of the host's library writes, formatted whole (`panic-report-formatted`):
     # the formatted form's tests beside the literal form's, which the default build runs.
     "wz-capi-pico|hook|panic-report-formatted|panic_report_tests::"
-    # What those doors do, once, in the port both C ABIs and both engines share
-    # (`wz-capi-port`'s `observation`): the unit tests of the clock callback and of the refusals.
-    "wz-capi-port|hook|clock-source,event-ring,supervision,resource-snapshot|"
+    # What those doors do, once, in the node's time both C ABIs and both engines share
+    # (`wz-node-time`'s `observation`): the unit tests of the clock callback and of the refusals.
+    "wz-node-time|hook|clock-source,event-ring,supervision,resource-snapshot|observation::"
     # How an Interest names its key on a link of each key-wire form, the rule both engines take
     # from the port (`interest_on_link`): its unit tests compile only with `shared-key-ids`.
     "wz-capi-port|hook|shared-key-ids|link_form_tests::"
@@ -912,10 +916,22 @@ files::decl_watch_doors::"
     # The listener rows a session holds for an extension (`ext-listeners`), which only an engine
     # whose ABI hosts the advanced plane holds: the walk per owner, the bound, the growth, and the
     # walk holding the table's lock across its calls as zenoh-pico's does (`ext_listeners::tests::`).
-    "wz-capi-port|hook|ext-listeners|ext_listeners::tests::"
+    "wz-session-core|hook|ext-listeners|ext_listeners::tests::"
     # The same rows with a row's calls counted (`ext-listeners-reentrant`, which the pico ABI's
     # `advanced-miss-self-retract` names): the retraction inside and outside a call.
-    "wz-capi-port|hook|ext-listeners,ext-listeners-reentrant|ext_listeners::tests::"
+    "wz-session-core|hook|ext-listeners-reentrant|ext_listeners::tests::"
+    # The set of a program's listeners on one entity of a C ABI (`listener-sets`, which the
+    # zenoh-c ABI's engine names): listeners that stand side by side and leave one at a time
+    # (`listener_set::tests::`).
+    "wz-session-core|hook|listener-sets|listener_set::tests::"
+    # The queries an engine keeps past their callbacks (`held-slab`, which the tokio engine's
+    # faces and router node name): a keep read until its one release, a row's turn that never
+    # reaches the bit of a callback's row (`held_slab::tests::`).
+    "wz-session-core|hook|held-slab|held_slab::tests::"
+    # A periodic job held by an engine that runs it in a task or a thread of its own (`held-tick`,
+    # which the tokio engine names): a stop that waits for a run in flight on another thread and
+    # not for one it is inside of (`held_tick::tests::`).
+    "wz-session-core|hook|held-tick|held_tick::tests::"
     # The platform's `os` made of the host's own calls (`os-sys`, `wz-host-sync`), which a host
     # library without `std` runs its read task and holds its locks on: a test build with `std`
     # compiles the module beside `std`'s for its own tests (`os::sys::tests::`), a spawned thread's

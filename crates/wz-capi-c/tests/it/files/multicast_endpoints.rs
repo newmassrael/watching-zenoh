@@ -11,6 +11,8 @@
 //! A group in `listen/endpoints` is the joined one, and is witnessed against zenohd by
 //! `zenoh_c_peer_multicast_on_wz_capi.rs` in Layer M.
 
+#![cfg(feature = "engine-tokio")]
+
 use std::ffi::CString;
 
 use wz_capi_c::abi::{z_moved_config_t, z_moved_session_t, z_owned_config_t, z_owned_session_t};

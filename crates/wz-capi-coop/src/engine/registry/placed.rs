@@ -408,8 +408,16 @@ mod tests {
     /// A callback set whose subscribers' rows are larger than the port's.
     enum BigCallbacks {}
 
+    /// Every other callback is the port's.
+    type PortSet = wz_capi_port::PortCallbacks;
+
     impl wz_session_core::callbacks::AbiCallbacks for BigCallbacks {
         type Sample = BigSample;
+        type Liveliness = <PortSet as wz_session_core::callbacks::AbiCallbacks>::Liveliness;
+        type Matching = <PortSet as wz_session_core::callbacks::AbiCallbacks>::Matching;
+        type Queryable = <PortSet as wz_session_core::callbacks::AbiCallbacks>::Queryable;
+        type Reply = <PortSet as wz_session_core::callbacks::AbiCallbacks>::Reply;
+        type DeclWatch = <PortSet as wz_session_core::callbacks::AbiCallbacks>::DeclWatch;
     }
 
     /// Does nothing with what it is handed: the callback of a row this test never calls.

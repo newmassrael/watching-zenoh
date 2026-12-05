@@ -1844,7 +1844,7 @@ pub unsafe extern "C" fn z_internal_bytes_writer_null(
 /// R3124 -- a payload that arrived as several slices kept apart is several slices to the C
 /// iterator, each the page it lies in, as upstream's `z_bytes_slice_iterator` walks a `ZBytes`
 /// built from a `ZBuf`.
-#[cfg(test)]
+#[cfg(all(test, feature = "engine-tokio"))]
 mod received_slices_tests {
     use super::*;
     use std::sync::Arc;
@@ -2138,6 +2138,7 @@ mod spare_state_tests {
     /// carries nothing of the one before: not its bytes, not its slice ends, not the share a
     /// clone of it made, which would be a reference that keeps the old bytes alive for as
     /// long as the box waits.
+    #[cfg(feature = "engine-tokio")]
     #[test]
     fn a_box_a_put_emptied_carries_nothing_into_the_next_payload() {
         // SAFETY: every pointer below is a live local this test owns.

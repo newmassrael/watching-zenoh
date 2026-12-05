@@ -1176,6 +1176,7 @@ mod tests {
                 "a view's handle is the mark, not a heap block"
             );
             assert_eq!(keyexpr_str(z_view_keyexpr_loan(&view)), Some("demo/a/b"));
+            #[cfg(feature = "engine-tokio")]
             assert_eq!(keyexpr_mapping(z_view_keyexpr_loan(&view)), None);
             assert!(!z_view_keyexpr_is_empty(&view));
 

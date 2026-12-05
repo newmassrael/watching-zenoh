@@ -1546,12 +1546,10 @@ mod tests {
             payload: &[u8],
         ) {
             let closure = CReplyClosure::uncounted(context as *mut c_void, call, None);
-            reply_callback(closure, None).call(&ReplyRef::new(
-                1,
-                "demo/placed",
-                ReplyKind::Put,
-                payload,
-            ));
+            wz_session_core::callbacks::GetCallback::hand(
+                &reply_callback(closure, None),
+                &ReplyRef::new(1, "demo/placed", ReplyKind::Put, payload),
+            );
         }
 
         /// The payload of a received reply, which is dropped; `None` for the null one.

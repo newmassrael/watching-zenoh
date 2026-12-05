@@ -436,7 +436,6 @@ clock-source = [
     "unstable-api",
     "dep:wz-node-time",
     "wz-node-time/clock-source",
-    "wz-capi-port/clock-source",
     "wz-capi-core?/clock-source",
     # The session's node clock, which a registered clock is read through, lies in the engine's
     # place on the cooperative engine.
@@ -450,7 +449,6 @@ event-ring = [
     "unstable-api",
     "dep:wz-node-time",
     "wz-node-time/event-ring",
-    "wz-capi-port/event-ring",
     "wz-capi-core?/event-ring",
     "wz-capi-coop?/event-ring",
 ]
@@ -460,7 +458,8 @@ event-ring = [
 supervision = [
     "unstable-api",
     "wz-session-core/supervision",
-    "wz-capi-port/supervision",
+    "dep:wz-node-time",
+    "wz-node-time/supervision",
     "wz-capi-core?/supervision",
 ]
 # `resource-snapshot`: the node's resource snapshot and the doors that read it
@@ -470,7 +469,8 @@ supervision = [
 resource-snapshot = [
     "unstable-api",
     "wz-session-core/resource-snapshot",
-    "wz-capi-port/resource-snapshot",
+    "dep:wz-node-time",
+    "wz-node-time/resource-snapshot",
     "wz-capi-core?/resource-snapshot",
     "wz-capi-coop?/resource-snapshot",
 ]
@@ -1095,12 +1095,12 @@ advanced-time-grammar = [
 # (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
 # `_ze_closure_miss_intmap_remove(&state->_miss_handlers, listener->_id);`). On in a build that names
 # nothing, which has had it with `advanced`, and off in the zenoh-pico preset, whose listener rows
-# are then called with their lock held and count no call (`wz-capi-port`'s
+# are then called with their lock held and count no call (`wz-session-core`'s
 # `ext-listeners-reentrant`). A session's rows are called with their lock released only under its
 # policy of that name, off by default as zenoh-pico's miss handlers, on either engine.
 advanced-miss-self-retract = [
     "wz-capi-core?/advanced-miss-self-retract",
-    "wz-capi-port/ext-listeners-reentrant",
+    "wz-session-core/ext-listeners-reentrant",
     "wz-session-core/carries-advanced-miss-self-retract",
 ]
 # `advanced-number-after-time`: an advanced publisher takes a sample's sequence number after its

@@ -12,6 +12,8 @@
 //! Every row is a refusal: the open returns before a socket is bound or a link dialled, so the
 //! table needs no network and no port.
 
+#![cfg(feature = "engine-tokio")]
+
 use std::ffi::CString;
 
 use wz_capi_c::abi::{z_moved_config_t, z_owned_config_t, z_owned_session_t};

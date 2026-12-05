@@ -39,8 +39,6 @@
 
 use core::ffi::c_void;
 
-use wz_capi_port::MatchingSink;
-
 use crate::ffi::{catch, guarded, InCallback};
 use crate::pubsub::{publisher_filter, z_closure_drop_callback_t, z_loaned_publisher_t};
 use crate::refusal::{refusal_code, Door};
@@ -118,7 +116,11 @@ fn erase_matching_call(
 /// # Safety
 /// `call` is a C matching callback [`erase_matching_call`] erased, and `context` its context,
 /// alive until its drop runs, which comes after the last call.
-unsafe fn marshal_matching(call: wz_capi_port::CCall, context: *mut c_void, matching: bool) {
+pub(crate) unsafe fn marshal_matching(
+    call: wz_capi_port::CCall,
+    context: *mut c_void,
+    matching: bool,
+) {
     // SAFETY: the caller's: `call` was erased from this type, and is called only as it.
     let call = unsafe {
         core::mem::transmute::<
@@ -135,19 +137,49 @@ unsafe fn marshal_matching(call: wz_capi_port::CCall, context: *mut c_void, matc
 
 /// The engine's callback of the C closure `closure`, taken from the program: the row holds it, calls
 /// it through [`marshal_matching`] and runs its `drop(context)` once, after its last call.
-fn matching_sink(closure: z_owned_closure_matching_status_t) -> MatchingSink {
+fn matching_sink(closure: z_owned_closure_matching_status_t) -> crate::session::Matching {
     // SAFETY: a C matching closure may be called from any thread, and the engine never calls one
-    // listener's from two at once; its drop runs once, after the last call, as the port's row
+    // listener's from two at once; its drop runs once, after the last call, as the engine's row
     // lets it go.
     unsafe {
-        MatchingSink::c(
-            marshal_matching,
+        held_matching(
             closure.call.map(erase_matching_call),
             closure.context,
             closure.drop,
-            None,
         )
     }
+}
+
+/// A C matching closure's parts as the cooperative engine's row holds them: this ABI's own
+/// matching callback.
+///
+/// # Safety
+/// [`crate::callbacks::PicoMatching::c`]'s.
+#[cfg(not(feature = "engine-tokio"))]
+#[inline(always)]
+unsafe fn held_matching(
+    call: Option<wz_capi_port::CCall>,
+    context: *mut c_void,
+    drop: Option<wz_capi_port::CDrop>,
+) -> crate::session::Matching {
+    // SAFETY: the caller's.
+    unsafe { crate::callbacks::PicoMatching::c(call, context, drop, None) }
+}
+
+/// A C matching closure's parts as the tokio engine's row holds them: the port's sink, with the
+/// matching marshal beside them.
+///
+/// # Safety
+/// `wz_capi_port::MatchingSink::c`'s, with `marshal_matching` as its marshal.
+#[cfg(feature = "engine-tokio")]
+#[inline(always)]
+unsafe fn held_matching(
+    call: Option<wz_capi_port::CCall>,
+    context: *mut c_void,
+    drop: Option<wz_capi_port::CDrop>,
+) -> crate::session::Matching {
+    // SAFETY: the caller's.
+    unsafe { wz_capi_port::MatchingSink::c(marshal_matching, call, context, drop, None) }
 }
 
 /// Owned matching listener (pico `z_owned_matching_listener_t`, 24 B measured).
@@ -569,8 +601,8 @@ mod tests {
             call: Some(cb),
             drop: Some(dropper),
         });
-        sink.call(true);
-        sink.call(true);
+        wz_session_core::callbacks::MatchingCallback::tell(&sink, true);
+        wz_session_core::callbacks::MatchingCallback::tell(&sink, true);
         assert_eq!(SEEN.load(Ordering::SeqCst), 2);
         assert_eq!(DROPS.load(Ordering::SeqCst), 0);
         drop(sink);

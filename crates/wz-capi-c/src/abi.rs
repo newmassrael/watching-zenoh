@@ -332,13 +332,7 @@ define_opaque!(
     z_moved_bytes_t,
     BYTES_SIZE
 );
-define_opaque!(
-    #[cfg(feature = "engine-tokio")]
-    z_owned_config_t,
-    z_loaned_config_t,
-    z_moved_config_t,
-    2064
-);
+define_opaque!(z_owned_config_t, z_loaned_config_t, z_moved_config_t, 2064);
 // The subscriber family — align 8, and `z_sub.c` stack-allocates the owned one,
 // so this is a size the C side genuinely depends on. Unlike `z_owned_bytes_t`
 // it moves with NEITHER axis (measured on all four generated tables), which is
@@ -1739,7 +1733,7 @@ pub unsafe extern "C" fn wz_capi_c_layout(out: *mut usize, cap: usize) -> usize 
 ///
 /// Walking this list to the end does NOT tell a caller which keys wz honours.
 /// `HONOURED_CONFIG_KEYS` is one of five organs
-/// [`wz_runtime_tokio::zenoh_config::honours_config_key`] ORs together, and the
+/// [`wz_open_plan::zenoh_config::honours_config_key`] ORs together, and the
 /// honoured set it describes is INFINITE — `plugins/storage_manager/storages/
 /// <any name the operator chose>/key_expr` is honoured, and no finite list
 /// holds every name. A consumer classifying an upstream document with this
@@ -1771,7 +1765,7 @@ pub unsafe extern "C" fn wz_capi_c_layout(out: *mut usize, cap: usize) -> usize 
 /// `wz_dissect_readable_surfaces` set the precedent: a build reports what it can
 /// READ, derived from its own dispatch, so a consumer asks the artifact instead
 /// of guessing. Configuration had no counterpart, and the route that left was
-/// parsing [`wz_runtime_tokio::zenoh_config`] — which fails in the direction
+/// parsing [`wz_open_plan::zenoh_config`] — which fails in the direction
 /// this repository keeps paying for. A parser aimed at a module that MOVED does
 /// not go red; it matches nothing and reports an empty set. That is the
 /// consumer-side face of "a population of zero reports green".
@@ -1794,7 +1788,7 @@ pub unsafe extern "C" fn wz_capi_c_layout(out: *mut usize, cap: usize) -> usize 
 ///
 /// The list is what this library honours, which is `HONOURED_CONFIG_KEYS` less the keys whose
 /// reader is a capability the library was built without
-/// ([`wz_runtime_tokio::zenoh_config::CAPABILITY_HONOURED_KEYS`]): the traffic policy's keys in
+/// ([`wz_open_plan::zenoh_config::CAPABILITY_HONOURED_KEYS`]): the traffic policy's keys in
 /// a build without `interceptors`, `transport/link/tls` in one with neither a `tls/` nor a `quic/`
 /// link, `gateway/south` in one without `router-node`. Two libraries built with different
 /// capabilities answer different lists, and that difference is the one the door exists to
@@ -1806,14 +1800,14 @@ pub unsafe extern "C" fn wz_capi_c_layout(out: *mut usize, cap: usize) -> usize 
 #[cfg(feature = "engine-tokio")]
 #[no_mangle]
 pub extern "C" fn wz_capi_c_config_honoured_count() -> usize {
-    wz_runtime_tokio::zenoh_config::honoured_config_keys_in_build().count()
+    wz_open_plan::zenoh_config::honoured_config_keys_in_build().count()
 }
 
 /// R2172 (open-debt item 548) — the NUL-terminated name of honoured config key
 /// `index`, or NULL past the end.
 ///
 /// Indexed straight into the build's part of `HONOURED_CONFIG_KEYS`
-/// ([`wz_runtime_tokio::zenoh_config::honoured_config_keys_in_build`]), which
+/// ([`wz_open_plan::zenoh_config::honoured_config_keys_in_build`]), which
 /// keeps that list as its SSOT and is what keeps this door from becoming its
 /// SECOND WRITER: a door that spelled
 /// its own list would answer this call happily and drift the moment a key was
@@ -1838,7 +1832,7 @@ pub unsafe extern "C" fn wz_capi_c_config_honoured(index: usize) -> *const std::
     use std::sync::OnceLock;
     static NUL_TERMINATED: OnceLock<Vec<std::ffi::CString>> = OnceLock::new();
     let table = NUL_TERMINATED.get_or_init(|| {
-        wz_runtime_tokio::zenoh_config::honoured_config_keys_in_build()
+        wz_open_plan::zenoh_config::honoured_config_keys_in_build()
             // The keys are ASCII path literals, so the only way this could fail
             // is an embedded NUL nobody can write by accident.
             .map(|key| {
@@ -1887,7 +1881,7 @@ pub const WZ_CAPI_C_CONFIG_NOT_IN_BUILD: i32 = 3;
 /// consumer's side.
 ///
 /// So this door CALLS
-/// [`wz_runtime_tokio::zenoh_config::config_key_disposition`] rather than
+/// [`wz_open_plan::zenoh_config::config_key_disposition`] rather than
 /// spelling anything. That is the same argument
 /// [`wz_capi_c_config_honoured`]'s doc makes for indexing the constant instead
 /// of copying it, carried one step further: the in-tree SSOT is already a
@@ -1930,7 +1924,7 @@ pub unsafe extern "C" fn wz_capi_c_config_disposition(
     out: *mut i32,
 ) -> crate::result::ZResult {
     use crate::result::{Z_ENULL, Z_EPARSE, Z_OK};
-    use wz_runtime_tokio::zenoh_config::ConfigKeyDisposition as D;
+    use wz_open_plan::zenoh_config::ConfigKeyDisposition as D;
 
     crate::ffi::guarded(|| {
         if out.is_null() {
@@ -1947,7 +1941,7 @@ pub unsafe extern "C" fn wz_capi_c_config_disposition(
         };
         let answer = match session_key_answer(path) {
             Some(answer) => answer,
-            None => match wz_runtime_tokio::zenoh_config::config_key_disposition(path) {
+            None => match wz_open_plan::zenoh_config::config_key_disposition(path) {
                 D::Honoured => WZ_CAPI_C_CONFIG_HONOURED,
                 D::DeclaredUnhonoured => WZ_CAPI_C_CONFIG_DECLARED_UNHONOURED,
                 D::Unknown => WZ_CAPI_C_CONFIG_UNKNOWN,
@@ -1961,7 +1955,7 @@ pub unsafe extern "C" fn wz_capi_c_config_disposition(
 }
 
 /// What [`wz_capi_c_config_disposition`] answers for a key only a session applies
-/// (`wz_runtime_tokio::zenoh_config::SESSION_HONOURED_KEYS`), which the reader's disposition
+/// (`wz_open_plan::zenoh_config::SESSION_HONOURED_KEYS`), which the reader's disposition
 /// cannot answer for this library: whether THIS library's session acts on it is a fact of its
 /// build ([`crate::session::SESSION_REACH`]). Acted on is honoured; a key this library has
 /// looked at and does not act on, though its build carries shared memory, is declared
@@ -1980,7 +1974,7 @@ fn session_key_answer(path: &str) -> Option<i32> {
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "engine-tokio"))]
 mod config_disposition_tests {
     use super::*;
     use crate::result::{Z_ENULL, Z_EPARSE, Z_OK};
@@ -2076,7 +2070,7 @@ mod config_disposition_tests {
         // CONTROL: a key that is not a session's is answered by the reader, as before, in both
         // of the reader's answers. The keys are taken from the reader's own lists, so a key
         // moving from one list to the other moves the control with it.
-        use wz_runtime_tokio::zenoh_config::{
+        use wz_open_plan::zenoh_config::{
             honoured_config_keys_in_build, SESSION_HONOURED_KEYS, UNHONOURED_UPSTREAM_CONFIG_KEYS,
         };
         match UNHONOURED_UPSTREAM_CONFIG_KEYS
@@ -2205,7 +2199,7 @@ mod config_disposition_tests {
                     .to_owned()
             })
             .collect();
-        let table = wz_runtime_tokio::zenoh_config::CAPABILITY_HONOURED_KEYS;
+        let table = wz_open_plan::zenoh_config::CAPABILITY_HONOURED_KEYS;
         assert!(
             !table.is_empty(),
             "no capability key, so this proves nothing"
@@ -2248,7 +2242,7 @@ mod config_disposition_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "engine-tokio"))]
 mod layout_tests {
     use super::*;
 
@@ -2347,7 +2341,7 @@ mod layout_tests {
         // The build's part of the constant: the constant itself less the keys of a capability this
         // library was built without.
         let in_build: Vec<&str> =
-            wz_runtime_tokio::zenoh_config::honoured_config_keys_in_build().collect();
+            wz_open_plan::zenoh_config::honoured_config_keys_in_build().collect();
 
         let count = wz_capi_c_config_honoured_count();
         assert_eq!(

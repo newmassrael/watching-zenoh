@@ -8617,6 +8617,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             reads_key_ids: false,
             #[cfg(feature = "shared-key-ids")]
             limits: resolve_limits(&half.config),
+            #[cfg(feature = "routing-namespace")]
+            namespace: half.config.namespace.as_ref(),
         };
         let placed = half.transport.place_wire(
             &mut calls,
