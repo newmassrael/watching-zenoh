@@ -743,6 +743,35 @@ mod tests {
         assert!(!closing.announced());
     }
 
+    /// A reply offered while the socket has no room is refused, written nowhere and counted
+    /// nowhere, so its holder may owe it and offer it again; the same reply offered once there is
+    /// room is taken, behind the stage's first JOIN. Turned red by an offer that counts its refusal
+    /// as a drop (`GroupTxCore::offer_reply`), or one that answers taken for a reply not written.
+    #[test]
+    fn a_refused_offer_of_a_reply_is_counted_nowhere_and_taken_once_there_is_room() {
+        use crate::group_drive::ReplyOffer;
+        use wz_session_core::owned_send::with_send;
+
+        let wire = wire(0);
+        let stage_placed = joined(&wire, &SessionLimits::defaults());
+        let stage = &stage_placed.core;
+        let first = put("first");
+        let offer = || with_send(&first, |message| stage.offer_reply(&message));
+        assert_eq!(offer(), Some(ReplyOffer::Refused));
+        assert!(wire.borrow().seen.is_empty(), "nothing written");
+        assert_eq!(stage.dropped(), 0, "a refused offer is no drop");
+        stage.enqueue(put("second"));
+        assert_eq!(
+            stage.dropped(),
+            1,
+            "CONTROL: an admitted reply refused is one"
+        );
+        wire.borrow_mut().room = 8;
+        assert_eq!(offer(), Some(ReplyOffer::Taken));
+        assert_eq!(taken(&wire), ["join", "first"]);
+        assert_eq!(stage.dropped(), 1, "the reply taken at its second offer");
+    }
+
     /// A JOIN the stage's holder beaconed is the stage's first JOIN, so the stage sends none of
     /// its own ahead of what follows; a beacon that did not leave is none. Turned red by a beacon
     /// that does not count as the stage's JOIN (a second JOIN would lead the message), or one that

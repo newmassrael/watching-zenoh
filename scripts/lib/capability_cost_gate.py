@@ -1608,13 +1608,32 @@ CASES: tuple[Case, ...] = (
          # Every extension door is on, so the case is no zenoh-pico bundle and has no win target:
          # it may not grow (owner, 2026-11-28, docs/upstream-parity.md D9 rule 10).
          ceiling_target=TARGET_RATCHET,
-         # 816 exports: `zext_session_step_report` and `zext_config_set_drive`, the report of a step
+         # 834 exports: twenty doors added, each declared in `zext/`, less the two that went. The
+         # advanced entities' lent bytes and options (`zext_declare_advanced_publisher`,
+         # `zext_declare_advanced_subscriber`, `zext_advanced_publisher_options_default`,
+         # `zext_advanced_subscriber_options_default`, `zext_history_storage_size`,
+         # `zext_advanced_subscriber_storage_size`, `zext_session_set_history_clock`;
+         # 19edab96b7, 76d421a924, final names 6578de06ed) and a subscriber's losses
+         # (`zext_advanced_subscriber_get_losses`, e4b0927875); one entity told again
+         # (`zext_subscriber_redeclare`, `zext_queryable_redeclare`,
+         # `zext_liveliness_token_redeclare`, 875a40e4ca); the read task on the program's thread
+         # (`zext_session_task_arm`, `_run`, `_cancel`, `zext_session_get_task_count`,
+         # `_get_task_name`, d2959b3142, final names 49cfdb9242); the history caches' rows
+         # (`zext_session_set_history_queryables`, d976d57048); a get that tells how it ended
+         # (`zext_get`, `zext_get_options_default`, fc63db038b); and the version
+         # (`zext_version_info`, 072e24acd7). `zext_session_step_report` went (49cfdb9242) and
+         # `zext_get_to_peer` became a field of `zext_get`'s options (5ad63a0197). Six doors
+         # took their final names in place, with no old name left exported:
+         # `zext_config_set_drive` (49cfdb9242), `zext_config_set_policy`,
+         # `zext_config_set_profile`, `zext_config_get_device_requires` (5abec6052c),
+         # `zext_callbacks_get_refused` (94fe7d68ef), `zext_session_redeclare` (24f6993cb5).
+         # 816 with `zext_session_step_report` and `zext_config_set_drive`, the report of a step
          # and the drive a config chooses (docs/design/app-driven-session.md), which the
          # multi-threaded arm has. 814 with `zext_session_step`, the step of a session opened
          # without its read task, which the multi-threaded arm has. 813 with `zext_callbacks_refused` (d80d315d1) and
          # `rust_eh_personality`, which the library without `std` defines (pico-client-coop-nostd's
          # note).
-         exports=816,
+         exports=834,
          note="every capability on: the symbol count is the drop-in's. 811 with the three pico "
               "internals clang emits calls to into every program of the unstable arm "
               "(`header_internals`: `_z_cancellation_token_clear`, "

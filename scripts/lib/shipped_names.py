@@ -86,12 +86,13 @@ PATH_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
      re.compile(r"(?<![A-Za-z0-9_.-])(?:crates|scripts|third-party)[\\/][A-Za-z0-9_.-]")),
 )
 SOURCE_FILE = re.compile(r"[A-Za-z0-9_-]+\.(?:rs|py|ld)(?![A-Za-z0-9_])")
-#: The toolchain's library sources, under its virtual root or the ship rule's neutral name, and the
+#: The toolchain's library sources, under its virtual root or the ship rule's token for that root, and the
 #: sources of the published crates its prebuilt standard library is built from, under the root the
 #: toolchain's own build names them by (`/rust/deps/<crate>-<version>/`), which a library that links
 #: `std` (the split form's additional library) carries with it.
 TOOLCHAIN_LIBRARY = re.compile(
-    r"(?:(?<![A-Za-z0-9_])" + re.escape(build_normalization.SHIP_TO)
+    r"(?:(?<![A-Za-z0-9_])"
+    + re.escape(build_normalization.ship_role_token(build_normalization.SHIP_TOOLCHAIN_ROLE))
     + r"|/rustc/[0-9a-f]{7,40})[\\/]library[\\/](?:core|alloc|std|compiler_builtins)[\\/]"
     + r"|(?<![A-Za-z0-9_.-])/rust/deps[\\/][A-Za-z0-9_.-]+-[0-9]+\.[0-9]+\.[0-9]+[A-Za-z0-9_.+-]*[\\/]")
 #: The compiler's message for a value of a type that has none, which an unoptimised build keeps where
@@ -434,9 +435,9 @@ def selftest() -> int:
            findings(b"\x00_/m.rs\x00", rule, "f") == ["f: a source file name: 'm.rs'"])
     expect("a linker script and a python file are source files",
            one(b"\x00t.ld\x00", "a source file name") and one(b"\x00g.py\x00", "a source file name"))
-    expect("the toolchain's library sources are public, under its root or the neutral name",
+    expect("the toolchain's library sources are public, under its root or the ship rule's token for it",
            findings(b"\x00/rustc/0123456789abcdef0123456789abcdef01234567/library/core/src/ptr/mod.rs\x00"
-                    b"_\\library\\alloc\\src\\vec\\mod.rs\x00", rule, "f") == [])
+                    b"_rustc\\library\\alloc\\src\\vec\\mod.rs\x00", rule, "f") == [])
     expect("the sources of the crates the prebuilt standard library is built from are the toolchain's",
            findings(b"\x00`fmt::Formatter`/rust/deps\\rustc-demangle-0.1.27\\src\\v0.rs\x00"
                     b"/rust/deps/hashbrown-0.15.2/src/raw/mod.rs\x00", rule, "f") == [])
@@ -447,8 +448,10 @@ def selftest() -> int:
            findings(b"\x00/rustc/0123456789abcdef0123456789abcdef01234567/library\\core\\src\\..\\..\\"
                     b"stdarch\\crates\\core_arch\\src\\x86\\sse2.rs\x00", rule, "f") == []
            and one(b"\x00see crates/a/src\x00", "a directory of the repository"))
-    expect("a source file under the neutral name outside the toolchain's library is found",
-           one(b"\x00_/library/x/src/m.rs\x00", "a source file name"))
+    expect("a source file under the toolchain's token outside its library, or under another token, is found",
+           one(b"\x00_rustc/library/x/src/m.rs\x00", "a source file name")
+           and one(b"\x00_sysroot/library/core/src/m.rs\x00", "a source file name")
+           and one(b"\x00_/library/core/src/m.rs\x00", "a source file name"))
     expect("an internal name is found, in either encoding",
            one(b"\x00wz-session-core\x00", "an internal name")
            and one("x wz-session-core".encode("utf-16-le"), "an internal name"))
