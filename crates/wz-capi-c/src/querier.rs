@@ -205,6 +205,9 @@ pub(crate) struct QuerierState {
     /// The session's engine, the registry's, held counted so that the querier can be used and
     /// dropped after the session handle has been let go of.
     pub(crate) engine: Arc<wz_capi_port::PortEngine>,
+    /// The question this querier asks every face for the queryables of its key, held for its
+    /// life and let go when it is dropped; `None` for a querier that asks its own session alone.
+    interest: Option<wz_capi_port::FilterId>,
     /// R311y568 — the declared keyexpr AND the loaned view `z_querier_keyexpr`
     /// hands back, in one holder so the accessor and the wire cannot disagree.
     pub(crate) keyexpr: crate::keyexpr::DeclaredKeyexpr,
@@ -224,21 +227,31 @@ pub(crate) struct QuerierState {
     promotion: Option<crate::shm::Promotion>,
 }
 
-impl QuerierState {
-    /// Whether only a COMPLETE queryable matches this querier: its target is `ALL_COMPLETE`,
-    /// which is how zenoh's querier asks for its matching status and listener
-    /// (`zenoh/src/api/querier.rs` @ `self.target == QueryTarget::AllComplete,`).
-    pub(crate) fn matching_needs_complete(&self) -> bool {
-        self.base.effective_target()
-            == Some(wz_runtime_tokio::session_glue::QueryTarget::AllComplete)
+impl Drop for QuerierState {
+    fn drop(&mut self) {
+        // The last querier asking on its key retracts the question on every face; one that still
+        // has company sends nothing.
+        if let Some(id) = self.interest.take() {
+            self.engine.undeclare_write_filter(id);
+        }
     }
+}
 
+/// What a querier declared with `base` counts: the queryables, only the complete ones when its
+/// target is `ALL_COMPLETE`, as zenoh's querier asks for its matching
+/// (`zenoh/src/api/querier.rs` @ `self.target == QueryTarget::AllComplete,`).
+fn matching_plane(base: &QueryOptions) -> wz_capi_port::FilterPlane {
+    wz_capi_port::FilterPlane::Queryables {
+        complete_required: base.effective_target()
+            == Some(wz_runtime_tokio::session_glue::QueryTarget::AllComplete),
+    }
+}
+
+impl QuerierState {
     /// What the querier's matching counts: the queryables, only the complete ones when its
     /// target is `ALL_COMPLETE`.
     pub(crate) fn plane(&self) -> wz_capi_port::FilterPlane {
-        wz_capi_port::FilterPlane::Queryables {
-            complete_required: self.matching_needs_complete(),
-        }
+        matching_plane(&self.base)
     }
 
     /// A matching listener of the querier, declared through the session's engine: told whether a
@@ -435,17 +448,53 @@ pub(crate) unsafe fn declare_querier_stated(
             allow(clippy::infallible_destructuring_match)
         )]
         let mut boxed = Box::new(match held {
-            SessionHandle::Registry(_) => QuerierHandle::Registry(QuerierState {
-                engine: held.engine(),
-                keyexpr: crate::keyexpr::DeclaredKeyexpr::new(ke),
-                base: stated.apply(base),
-                matching: Mutex::new(None),
-                #[cfg(all(
-                    feature = "zenoh-c-shared-memory",
-                    not(feature = "zenoh-c-no-unstable-api")
-                ))]
-                promotion: crate::shm::Promotion::of(held),
-            }),
+            SessionHandle::Registry(_) => {
+                let engine = held.engine();
+                // A closed session declares no querier, whatever it asks, as zenoh's refuses one
+                // (`zenoh/src/api/session.rs` @ `fn declare_querier_inner`).
+                if engine.is_closed() {
+                    return Z_EGENERIC;
+                }
+                let base = stated.apply(base);
+                // A querier that asks the peers asks them for the queryables of its key, once for
+                // the future and for what stands now, and holds the question for its life, as
+                // zenoh's declaration sends its Interest (same function); one that asks its own
+                // session alone asks nobody.
+                let interest = if base.allowed_destination.allows_remote() {
+                    let asked = engine.declare_write_filter(
+                        matching_plane(&base),
+                        &ke,
+                        &wz_capi_port::WireKey::literal(),
+                        Some(wz_session_core::declare_form::InterestAsk {
+                            mapping_id: 0,
+                            suffix: Some(ke.as_str()),
+                            aggregate: false,
+                        }),
+                        base.allowed_destination.allows_local(),
+                        None,
+                    );
+                    match asked {
+                        Ok(declared) => Some(declared.id),
+                        // No entity id left to ask by: a querier that cannot ask could never be
+                        // told what matches it.
+                        Err(_) => return Z_EGENERIC,
+                    }
+                } else {
+                    None
+                };
+                QuerierHandle::Registry(QuerierState {
+                    engine,
+                    interest,
+                    keyexpr: crate::keyexpr::DeclaredKeyexpr::new(ke),
+                    base,
+                    matching: Mutex::new(None),
+                    #[cfg(all(
+                        feature = "zenoh-c-shared-memory",
+                        not(feature = "zenoh-c-no-unstable-api")
+                    ))]
+                    promotion: crate::shm::Promotion::of(held),
+                })
+            }
             // A node asks as its own face: the querier keeps the node and the options its gets
             // start from.
             #[cfg(feature = "router-node")]
@@ -1110,6 +1159,81 @@ mod engine_tests {
             assert_eq!(z_querier_id(z_querier_loan(&querier)).zid.id, held.zid());
             undeclare(&mut querier);
             close(session);
+        }
+    }
+
+    /// A querier that asks the peers holds a question of them for the queryables of its key, and
+    /// lets it go when it is undeclared; one that asks its own session alone asks nobody.
+    #[test]
+    fn a_querier_to_the_peers_asks_them_for_its_life() {
+        // SAFETY: a session and queriers this test declares, loaned for each call.
+        unsafe {
+            let session = open();
+            let engine = session_handle(z_session_loan(&session))
+                .expect("an open session")
+                .engine();
+            for (destination, asks) in [
+                (crate::publisher::ZC_LOCALITY_ANY, true),
+                (crate::publisher::ZC_LOCALITY_REMOTE, true),
+                (crate::publisher::ZC_LOCALITY_SESSION_LOCAL, false),
+            ] {
+                let mut querier: z_owned_querier_t = std::mem::zeroed();
+                assert_eq!(declare(&session, &mut querier, destination), Z_OK);
+                let interest =
+                    match querier_handle(z_querier_loan(&querier)).expect("a declared querier") {
+                        QuerierHandle::Registry(state) => state.interest,
+                        #[cfg(feature = "router-node")]
+                        QuerierHandle::Node(_) => unreachable!("a peer's session is the registry"),
+                    };
+                assert_eq!(interest.is_some(), asks, "destination {destination}");
+                if let Some(id) = interest {
+                    assert!(
+                        engine.write_filter_links(id).is_some(),
+                        "held while it stands"
+                    );
+                }
+                undeclare(&mut querier);
+                if let Some(id) = interest {
+                    assert!(
+                        engine.write_filter_links(id).is_none(),
+                        "the question went with the querier"
+                    );
+                }
+            }
+            close(session);
+        }
+    }
+
+    /// A closed session refuses a querier whatever it asks, and the slot stays the gravestone.
+    #[test]
+    fn a_closed_session_declares_no_querier() {
+        for destination in [
+            crate::publisher::ZC_LOCALITY_ANY,
+            crate::publisher::ZC_LOCALITY_REMOTE,
+            crate::publisher::ZC_LOCALITY_SESSION_LOCAL,
+        ] {
+            // SAFETY: a session this test opens and closes, loaned for each call.
+            unsafe {
+                let mut session = open();
+                assert_eq!(
+                    crate::session::z_close(
+                        crate::session::z_session_loan_mut(&mut session),
+                        std::ptr::null_mut()
+                    ),
+                    Z_OK
+                );
+                let mut querier: z_owned_querier_t = std::mem::zeroed();
+                assert_eq!(
+                    declare(&session, &mut querier, destination),
+                    Z_EGENERIC,
+                    "destination {destination}"
+                );
+                assert!(
+                    !z_internal_querier_check(&querier),
+                    "destination {destination}"
+                );
+                close(session);
+            }
         }
     }
 }
