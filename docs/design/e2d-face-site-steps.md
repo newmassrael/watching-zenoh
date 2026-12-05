@@ -1,0 +1,104 @@
+# E2d: the face site out of the session's record, stepped
+
+Status: design, 2026-12-06. Owner: the E-lane (E2d of `e2-one-read-turn.md`, with CP-F2 and CP-T2
+of `core-parity-2.md`). Read on the code at the E2b tip and against the debug build of the API
+twin `pico-api-coop-nostd` (t1al-1205) that `e2-one-read-turn.md` section 1 reads.
+
+## 1. What CP-F2 and CP-T2 name, against the code
+
+- CP-F2 waits on CP-F1 and U1 K3b. K3b is built (`u1-one-session-core.md` 5.7, S1a), and S1 is
+  closed (5.13). What CP-F2 names that the code still holds:
+  - `Tickers` (`engine/ticker.rs`), a table of the engine's half (`EngineHalf::tickers`), run by
+    `CoopEngine::run_due_tickers` in the session's turn;
+  - "the pump's second and third records of a face": the session's record of a face holds a handle
+    on the face's send place (`Face::link`, `Link::Wire(DirectWire)`, where `DirectWire` is
+    `FaceAt`), and `LinkSupervisor` reads each face's link through that handle. Those are
+    CP-T2's deletions too; they are stepped once, below (T2-1 to T2-4).
+  - `look`, `walk` and `close` at section 1.8's ceilings: the bodies are the accept and the
+    link's life (`e2-one-read-turn.md` section 5), not a second record. Not stepped here.
+- CP-T2 deletes `LinkSupervisor`, `FaceSite`, `FaceAt` and `Wire`. Today:
+  - `DirectFace` (`engine/direct.rs`), the row of the engine's face table, holds the send place
+    (`site`, a `FaceSite`), the read column, the end flags. One per place.
+  - The session's record (`engine.rs` @ `struct Face<`) lies in the session's face table at the
+    same place and holds `FaceAt`: a pointer to the row's `site`, the end, the link's input and
+    room waits, its count. It is made once, where a link is placed (`engine/direct.rs` @
+    `FaceAt::new(&face.site`).
+  - `LinkSupervisor` (`wz-runtime-coop/src/faces.rs`) is generic over the record
+    (`FaceRecord`) and the table (`FacePlaces`). Its walks reach a face's link as
+    `place.face.link().wire()`, that is, through `FaceAt` to the row's site.
+  - So the facts of a face's link have two readers' paths: the engine's own walks of its rows
+    (`faces_hold_input`, the walk of `site.facts().owes_write()`), and the supervisor's through
+    the record. The input wait is held twice in a threads build (`FaceAt::input` and the read
+    column's `input_on`).
+  - `Wire<S, E, N>` is the session half, end and link handle a placed link's parts carry
+    (`TransportState::place_wire`), held in the site.
+
+## 2. The bytes (API twin, `faces.rs` line-owned 7,773 B)
+
+| block | B |
+|---|---:|
+| `LinkSupervisor`'s methods | 3,063 |
+| `FaceSite` (lend, carry, placing) | 1,293 |
+| `FacePlaces` for the table, `TablePlace` | 971 |
+| `DialEndpoint`, `EndpointTexts`, `Dial` | 420 |
+| `Link` | 217 |
+| `FaceAt` and its `FaceSession`, `FaceWire`, `LendsSession` | 191 |
+| `SiteFacts`, `ReadFacts` | 205 |
+| `WaitRoom`, `IdleWait` | 336 |
+| `Wire` | 24 |
+| the rest (lines of no named body) | 816 |
+
+Inclusive, as inlined: the supervisor's `idle_wait` 1,890 (in `Core::idle_wait` 2,645),
+`owing_waits` 512 (2 copies), `write_owed_now` about 340, `seen` 285 and more,
+`FaceSite::lend` 4,208 (93 sites), `try_lend` 1,464 (5 copies), `carry_next` 852 (25 copies),
+`after_let_go` 477 (13 copies). The tickers: `ticker.rs` 695 B line-owned, `run_due_tickers`
+2,383 inclusive in `session_turn`.
+
+## 3. Steps
+
+Each step is one commit, deletes what it replaces and keeps every test. "CP-F2" and "D3-8" say
+whether the step waits on either; a step that edits a line the other lane edits says so as a
+conflict, not a wait.
+
+| step | change | deletes | CP-F2 | D3-8 | est. B, api twin |
+|---|---|---|---|---|---:|
+| **F2a** | One holder of a periodic job's due: the job table is a relation of the session core (`wz_session_core`), owned by the session state; the session's due reads its earliest due with the other timers (`Core::left_dues`), cached by the relation's change count | `engine/ticker.rs`, `EngineHalf::tickers`, the engine's table type | is CP-F2 | none: the port's `Tickers` trait stays, its impl calls the relation; D3-8 deletes the impl | 0 to -400 |
+| **T2-1** | The waits of a face's link are its row's: the input and room waits are written in the row where the link is placed; the read's wait, `seen`, `links_moved`, `holds_input`, `owes_write`, `write_owed_now` and `owing_waits` walk the engine's rows; the supervisor gathers its ports' waits alone | those walks of `LinkSupervisor`; `FaceAt::input`, `room`; `FaceWire::input_wait`, `room_wait`, `holds_input`, `owes_write`, `write_owed_now`, `look` | none | none | -800 to -1,500 |
+| **T2-2** | The record holds no link handle: `Link::Wire` carries nothing, and every read of the record's wire is a read of the row at the same place | `FaceAt` with its `FaceSession`, `FaceWire`, `LendsSession` impls; `OnWire`, `ActOn`, `LendInto`; `FaceRecord::Wire` and `up` | none | conflict: the record's `link` field, beside the fields D3-8 moves | -500 to -1,200 |
+| **T2-3** | A placed link's parts hold its session half, end and handle as fields | `Wire`, `WireOver` | none | none | -50 to -200 |
+| **T2-4** | What the supervisor still keeps (ports, the dial's bookkeeping, face ids, the move and generation counts, the tie and admission) is the transport state's, over the engine's one face table | `LinkSupervisor`, `FaceRecord`, `FacePlaces` as traits generic over the record | none | none | 0 to -300 |
+| **T2-5** | Where a face's send place is no lock of its own (`wz_one_send_place`, `wz_dial_alone`), it is a column of the row under the session's lock; the next-change carry stays only where another holder can hold the place across the session's lock | `FaceSite`'s carry and its placing guard in those forms | none | none | -1,500 to -3,000 |
+
+Sum: -2,850 to -6,600, against `e2-one-read-turn.md`'s -4,000 to -6,000 for E2d.
+
+Order: F2a (the coordinator's order), then T2-1, T2-2, T2-3, T2-4, T2-5. No step waits on D3-8:
+D3-8 moves the record's `replay` and `facts` and deletes the engine's trait impls; T2-2 touches
+the same record's `link` field, so whichever lands second is rebased on the other.
+
+## 4. What each step must keep, and the tests
+
+- F2a: `tests/ticker.rs` unchanged, with
+  `the_sessions_dues_end_at_the_next_jobs_time`; the relation's tests move with it (a full table
+  refuses and hands the job back, a job stopped while it runs keeps its row until its runner lets
+  it go, a close finds a running job's row standing), as tests of the core.
+- T2-1: `tests/direct_receive.rs` @ `fn a_read_waits_for_the_due_its_faces_hold`,
+  `tests/listen.rs`, `engine/room_wait.rs`'s tests unchanged. New: a wait gathered over two
+  placed faces and a port names each face's input once and the port's once, a face whose row is
+  lent none; a face whose link owes a write is waited on for room.
+- T2-2: `tests/one_face.rs`, `tests/listen.rs` unchanged; `faces.rs`'s tests of `FaceAt`
+  rewritten over the row's site, not deleted: a close asked while a send holds the place is told
+  once as it lets go; a link's facts read with no lend of its place.
+- T2-3: the transport's placing tests unchanged.
+- T2-4: every test of `faces.rs` that builds a supervisor, over the transport state.
+- T2-5: a send held across a read that closes the link on one thread writes nothing after the
+  close; the carry's tests kept in the forms that keep it.
+
+## 5. Risks
+
+- T2-1 moves the read's wait gathering from `Core` to the engine, which holds the rows: the
+  read's Ir is measured against the merge base, as E2a's was.
+- T2-5 depends on whether a nested call on one thread can find the place held (a blocking send's
+  wait for room that reads). Read to the line before it is written; if the carry is needed there,
+  the step is dropped and the estimate goes with it.
+- F2a's bytes are small: its worth is the one holder of the job's due, which D3-6 and D3-8 then
+  name as an entity kind.
