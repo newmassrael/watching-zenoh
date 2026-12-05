@@ -3,9 +3,9 @@
 
 //! The verifier of a dial that does not check the server's name: the chain must still reach a
 //! root, inside its dates, and the handshake's signatures must verify. zenoh's
-//! `WebPkiVerifierAnyServerName` (`zenoh-link-commons` 1.10.2 `src/tls.rs` @
-//! `impl ServerCertVerifier for WebPkiVerifierAnyServerName {`), with the algorithms of the
-//! provider the config is built on.
+//! `WebPkiVerifierAnyServerName`
+//! (`io/zenoh-link-commons/src/tls.rs` @ `impl ServerCertVerifier for WebPkiVerifierAnyServerName {`,
+//! line 50 at the pinned 1.10.2), with the algorithms of the provider the config is built on.
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;

@@ -53,8 +53,7 @@
         "engine-tokio",
         "gossip",
         "pinning-lock",
-        "transport-link-quic",
-        "transport-link-tls"
+        "transport-link-quic"
       ],
       "forward": [
         "accept-cookie",
@@ -161,6 +160,7 @@
         "transfer-sender",
         "transmit-hold",
         "transport-link-serial",
+        "transport-link-tls",
         "transport-link-unixpipe",
         "transport-link-ws",
         "tx-expiry-run",

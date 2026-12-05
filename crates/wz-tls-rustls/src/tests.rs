@@ -329,8 +329,8 @@ fn the_dates_are_read_against_the_policys_clock() {
 }
 
 /// Under mutual TLS each end names the other by its key, and a client whose chain reaches another
-/// authority is refused by the listener; a mutual policy missing a half is refused when it is
-/// made. Turned red by a client config that does not present its chain (`client_config`'s
+/// authority is refused by the listener; a mutual policy missing a half refuses every session,
+/// either end. Turned red by a client config that does not present its chain (`client_config`'s
 /// `own`), or a listener that does not require one (`server_config`'s `clients`).
 #[test]
 fn mutual_tls_names_each_end_and_refuses_a_client_of_another_authority() {
@@ -383,7 +383,13 @@ fn mutual_tls_names_each_end_and_refuses_a_client_of_another_authority() {
         verify_name: true,
         clock: WALL_CLOCK,
     });
-    assert!(matches!(half, Err(RustlsError::NoTrust)));
+    let half = half.expect("a mutual policy missing a half is made");
+    for role in [Role::Client, Role::Server] {
+        assert!(matches!(
+            half.open(role, Some(LOCALHOST)),
+            Err(Refused::Channel(RustlsError::NoTrust))
+        ));
+    }
 }
 
 /// A policy opens only the ends its material makes: a dial needs roots, a listen an identity, and

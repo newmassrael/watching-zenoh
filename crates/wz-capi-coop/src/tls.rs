@@ -36,10 +36,18 @@ use wz_session_core::transport_refusal::LinkOpenError;
 mod mbedtls;
 #[cfg(feature = "tls-mbedtls")]
 pub use mbedtls::{place_arena, release_arena, ArenaRefused, MbedTls, HOST_ARENA};
+#[cfg(feature = "tls-rustls")]
+mod rustls;
+#[cfg(feature = "tls-rustls")]
+pub use rustls::RustlsTls;
 
-/// The channel a [`HostTls`] names when it is not told one: Mbed TLS.
+/// The channel a [`HostTls`] names when it is not told one: Mbed TLS where the build has it,
+/// else rustls.
 #[cfg(feature = "tls-mbedtls")]
 pub type DefaultChannel = MbedTls;
+/// The channel a [`HostTls`] names when it is not told one: rustls, the build's one.
+#[cfg(all(feature = "tls-rustls", not(feature = "tls-mbedtls")))]
+pub type DefaultChannel = RustlsTls;
 
 /// Why a [`HostTls`] could not be made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,15 +100,21 @@ pub trait HostChannel: 'static {
     /// for the program.
     fn roots(roots: &[u8]) -> Result<&'static Self::Roots, HostTlsError<Self::Error>>;
 
+    /// The roots a dial verifies a server against when its config names none: `None` for a
+    /// library that trusts only what a config names, so such a dial is refused.
+    fn public_roots() -> Result<Option<&'static Self::Roots>, HostTlsError<Self::Error>>;
+
     /// The chain-verified policy that presents `identity` and verifies the peer against `roots`:
     /// under `mutual` both ends present a chain, and a dialer under `verify_name` checks the
-    /// server's name. A mutual policy missing a half refuses every session it is asked for.
+    /// server's name. A mutual policy missing a half refuses every session it is asked for. A
+    /// library that cannot verify as asked (rustls with no time to hold the dates to) refuses the
+    /// policy.
     fn chain(
         identity: Option<&'static Self::Identity>,
         roots: Option<&'static Self::Roots>,
         mutual: bool,
         verify_name: bool,
-    ) -> Self::Policy;
+    ) -> Result<Self::Policy, HostTlsError<Self::Error>>;
 
     /// State the time of a dial or an accept about to verify a chain against `roots`.
     fn state_the_time(roots: &'static Self::Roots);
@@ -114,9 +128,10 @@ pub trait HostChannel: 'static {
 /// The `tls/` dial of a host stack: the secure channel `H` seals over the streams `D` connects,
 /// under the material a config resolved.
 ///
-/// A role the config gives no material for is not carried: a `tls/` dial without roots, or a
-/// `tls/` listen without a certificate chain and key, is [`LinkOpenError::Unsupported`], as the
-/// tokio engine reports it, and never a connection in the clear.
+/// A role the config gives no material for is not carried: a `tls/` listen without a certificate
+/// chain and key, or a `tls/` dial without roots where the library has none of its own
+/// ([`HostChannel::public_roots`]), is [`LinkOpenError::Unsupported`], as the tokio engine
+/// reports it, and never a connection in the clear.
 ///
 /// An inbound handshake is timed on `C`, the clock the sessions it serves run on, so a session
 /// on a time base the program moves gives its peers the time that base says has passed.
@@ -298,25 +313,26 @@ where
     fn dial_of(inner: D, config: &CapiTlsConfig) -> Result<DialHalf<D, H>, HostTlsError<H::Error>> {
         let mutual = config.require_client_auth;
 
-        // The dial verifies the server against the roots; under mutual TLS it presents the
-        // `connect_*` pair, and a pair that is not whole is not presented, which the channel
-        // refuses (a mutual policy missing its identity never connects).
-        let (dialer, dial_roots) = match config.root_ca_pem.as_deref() {
-            None => (None, None),
-            Some(bundle) => {
-                let roots = H::roots(bundle)?;
-                let own = match config.client_auth_pair() {
-                    Some((chain, key)) if mutual => Some(H::identity(chain, key)?),
-                    _ => None,
-                };
-                let dial = TlsDial::new(
-                    inner,
-                    H::chain(own, Some(roots), mutual, config.verify_name_on_connect),
-                );
-                (Some(dial), Some(roots))
-            }
+        // The dial verifies the server against the roots the config names, or the library's own
+        // when it names none; under mutual TLS it presents the `connect_*` pair, and a pair that
+        // is not whole is not presented, which the channel refuses (a mutual policy missing its
+        // identity never connects).
+        let roots = match config.root_ca_pem.as_deref() {
+            Some(bundle) => H::roots(bundle)?,
+            None => match H::public_roots()? {
+                Some(roots) => roots,
+                None => return Ok((None, None)),
+            },
         };
-        Ok((dialer, dial_roots))
+        let own = match config.client_auth_pair() {
+            Some((chain, key)) if mutual => Some(H::identity(chain, key)?),
+            _ => None,
+        };
+        let dial = TlsDial::new(
+            inner,
+            H::chain(own, Some(roots), mutual, config.verify_name_on_connect)?,
+        );
+        Ok((Some(dial), Some(roots)))
     }
 
     /// The listener `config` states and the roots it verifies a client against; `None` without
@@ -345,7 +361,7 @@ where
                 };
                 let dial = TlsDial::new(
                     inner,
-                    H::chain(Some(H::identity(chain, key)?), roots, mutual, false),
+                    H::chain(Some(H::identity(chain, key)?), roots, mutual, false)?,
                 )
                 .with_accept(ClockedAccept {
                     clock: clock.clone(),

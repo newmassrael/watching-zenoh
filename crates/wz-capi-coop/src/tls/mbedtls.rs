@@ -239,18 +239,23 @@ impl HostChannel for MbedTls {
         Ok(&kept.0)
     }
 
+    /// None: a host's Mbed TLS dial trusts only the roots its config names.
+    fn public_roots() -> Result<Option<&'static Trust>, HostTlsError<TlsError>> {
+        Ok(None)
+    }
+
     fn chain(
         identity: Option<&'static Identity>,
         roots: Option<&'static Trust>,
         mutual: bool,
         verify_name: bool,
-    ) -> MbedPolicy {
-        MbedPolicy::chain(ChainTrust {
+    ) -> Result<MbedPolicy, HostTlsError<TlsError>> {
+        Ok(MbedPolicy::chain(ChainTrust {
             identity,
             roots,
             mutual,
             verify_name,
-        })
+        }))
     }
 
     /// The roots are told the time of each dial and accept, so a chain that lapsed while the

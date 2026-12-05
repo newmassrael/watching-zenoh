@@ -22,7 +22,8 @@ use rustls::RootCertStore;
 use crate::RustlsError;
 
 /// The crypto provider every config is built on: upstream zenoh's, `ring`
-/// (`zenoh-link-tls` 1.10.2 `src/utils.rs` @ `rustls::crypto::ring::default_provider()`).
+/// (`io/zenoh-links/zenoh-link-tls/src/utils.rs` @ `rustls::crypto::ring::default_provider()`,
+/// line 229 at the pinned 1.10.2).
 pub(crate) fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
@@ -96,7 +97,8 @@ impl Identity {
 
 /// The authorities a peer's chain must reach. A server's chain reaches the public authorities or
 /// the certificates the config names, as zenoh's TLS link seeds its dial
-/// (`zenoh-link-tls` 1.10.2 `src/utils.rs` @ `roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),`):
+/// (`io/zenoh-links/zenoh-link-tls/src/utils.rs` @ `roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),`,
+/// line 352 at the pinned 1.10.2, beneath `// Allows mixed user-generated CA and webPKI CA`):
 /// the configured ones widen the trust and do not replace it. A client's chain, under mutual TLS,
 /// reaches the configured certificates and nothing else: a public authority vouching for a client
 /// would make every holder of a public certificate an authorized one.

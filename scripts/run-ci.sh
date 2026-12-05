@@ -13944,6 +13944,15 @@ layer_c1co_pico_client_dials_a_listener() {
         cargo test -p wz-capi-pico --no-default-features \
         --features "tls-mbedtls,peer,multi-thread,link-udp,object-pool" \
         "${WZ_TEST_ARGS[@]}" || return 1
+    # The same twelve over the other secure channel the cooperative engine takes on a host, rustls
+    # (`transport-link-tls`, `wz-tls-rustls`), which links no `std` either: a dial with no roots
+    # of its config's trusts the public authorities, as zenoh's tls/ link does, and none of them
+    # vouches for the tests' certificates, so the refusals hold as they do over Mbed TLS.
+    wz_test_args wz-capi-pico tls_coop_roundtrip
+    _runci_guarded_test "C1co tls rustls os-host" 12 \
+        cargo test -p wz-capi-pico --no-default-features \
+        --features "os-host,transport-link-tls,peer,multi-thread,link-udp,object-pool" \
+        "${WZ_TEST_ARGS[@]}" || return 1
     # The same listener tells the node's event log when it ends a connection without a stream
     # (`crates/wz-capi-pico/tests/tls_handshake_drop_event.rs`): a client that is not speaking TLS
     # is dropped and a library event, source 0xFF01, follows with the channel's own code, and a

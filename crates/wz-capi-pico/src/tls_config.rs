@@ -134,7 +134,13 @@ impl<'a> LocatorTls<'a> {
     }
 
     /// Whether pico refuses the endpoint for a malformed config.
-    #[cfg(any(test, feature = "tls-mbedtls"))]
+    #[cfg(any(
+        test,
+        all(
+            not(feature = "engine-tokio"),
+            any(feature = "tls-mbedtls", feature = "transport-link-tls")
+        )
+    ))]
     pub(crate) fn is_malformed(&self) -> bool {
         self.malformed
     }

@@ -524,15 +524,19 @@ pub struct RustlsPolicy {
 impl RustlsPolicy {
     /// The chain-verified policy of `trust`. Refused when its clock gives no time
     /// ([`RustlsError::NoClock`]): the dates are part of the verification, so a program with no
-    /// time is refused here rather than handshaking without them. Refused when mutual TLS lacks
-    /// the identity or the roots ([`RustlsError::NoTrust`]): dropping the client certificate
+    /// time is refused here rather than handshaking without them. Under mutual TLS without the
+    /// identity or the roots, the policy refuses every session it is asked for
+    /// ([`RustlsError::NoTrust`]), as an Mbed TLS one does: dropping the client certificate
     /// silently would be a quiet downgrade.
     pub fn chain(trust: RustlsTrust) -> Result<Self, RustlsError> {
         if trust.clock.now().is_none() {
             return Err(RustlsError::NoClock);
         }
         if trust.mutual && (trust.identity.is_none() || trust.roots.is_none()) {
-            return Err(RustlsError::NoTrust);
+            return Ok(Self {
+                client: None,
+                server: None,
+            });
         }
         let time: Arc<dyn TimeProvider> = Arc::new(trust.clock);
         let client = trust

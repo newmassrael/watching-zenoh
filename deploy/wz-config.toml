@@ -1668,7 +1668,8 @@ help = "A live publisher's QoS read back and changed, and its declared encoding 
 # The tls/ link, dial and accept: the one capability zenoh-pico's `Z_FEATURE_LINK_TLS` maps to,
 # whichever secure channel carries it. It has no code of its own and cannot be turned on without a
 # provider, which brings the link and turns it on: `tls-mbedtls` on the cooperative engine, or the
-# tokio engine's rustls link (the pico crate's `transport-link-tls`, a feature and no capability).
+# rustls link (the pico crate's `transport-link-tls`, a feature and no capability), on the
+# cooperative engine of a host or the tokio engine.
 # Off by default, as zenoh-pico's own tls/ link is off in its default build.
 [[capability]]
 id = "link-tls"
@@ -1684,9 +1685,10 @@ help = "The tls/ link, dial and accept, as zenoh-pico's Z_FEATURE_LINK_TLS names
 # The tls/ link on the cooperative engine, over the Mbed TLS channel its stack is given, with the
 # doors that place the memory the TLS library starts on before its first tls/ link and take it
 # back while it has not started (zext_tls_memory_place, zext_tls_memory_release). Off by default,
-# as zenoh-pico's own tls/ link is off in its default build and as the tokio engine's tls/ link
-# of the pico ABI is (transport-link-tls). It runs on the cooperative engine alone: the tokio
-# engine has its own tls/ link, and a library built with both engines is refused by name. The
+# as zenoh-pico's own tls/ link is off in its default build and as the rustls tls/ link of the
+# pico ABI is (transport-link-tls). It runs on the cooperative engine alone: the tokio engine has
+# its own tls/ link, a library built with both engines is refused by name, and so is one built
+# with both secure channels. The
 # certificate material is read from the files the config names, and the library reads the wall
 # clock.
 [[capability]]

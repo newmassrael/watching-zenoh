@@ -3964,6 +3964,7 @@ dependencies = [
  "wz-session-core",
  "wz-session-mcu",
  "wz-tls-mbedtls",
+ "wz-tls-rustls",
 ]
 
 [[package]]
