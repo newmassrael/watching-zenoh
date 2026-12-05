@@ -1200,6 +1200,8 @@ def python_refs(text: str, given: frozenset[str] | None = None,
 #: argparse actions whose option takes no value on the command line.
 _NO_VALUE = frozenset({"store_true", "store_false", "store_const", "append_const", "count", "help", "version"})
 #: What sets an option, or calls a function, by a way no call site and no name shows.
+#: The argparse calls that parse a command line: given no list, the script's own.
+_PARSES = frozenset({"parse_args", "parse_known_args", "parse_intermixed_args", "parse_known_intermixed_args"})
 _UNREAD_MODES = ("sys.argv", "set_defaults", "fromfile_prefix_chars", "Namespace(", "__dict__", "setattr(",
                  "vars(", "globals()", "sys.modules", "eval(", "exec(")
 
@@ -1240,7 +1242,7 @@ def py_options(text: str) -> PyOptions | None:
     for node in ast.walk(module):
         if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
             continue
-        if node.func.attr in ("parse_args", "parse_known_args") and (node.args or node.keywords):
+        if node.func.attr in _PARSES and (node.args or node.keywords):
             return None
         if node.func.attr != "add_argument":
             continue
@@ -1283,7 +1285,7 @@ def _py_reached(module: ast.Module, opts: PyOptions, given: frozenset[str]) -> l
     declared: set[int] = set()
     for node in ast.walk(module):
         if (isinstance(node, ast.Assign) and isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Attribute)
-                and node.value.func.attr in ("parse_args", "parse_known_args")):
+                and node.value.func.attr in _PARSES):
             for target in node.targets:
                 first = target.elts[0] if isinstance(target, ast.Tuple) and target.elts else target
                 if isinstance(first, ast.Name):
@@ -4718,6 +4720,14 @@ def selftest() -> int:
            == [["docs/x.md"], ["docs/y.md"], ["docs/z.md"], ["docs/y.md", "docs/z.md", "m.py"]],
            [moded_reads(moded, frozenset({"a"})), moded_reads(moded, frozenset({"b"})),
             moded_reads(moded, frozenset()), moded_reads(spawning, frozenset({"a"}))])
+    intermixed = moded.replace("args, rest = parser.parse_known_args()", "args = parser.parse_intermixed_args()")
+    listed = intermixed.replace("parse_intermixed_args()", "parse_intermixed_args(words)")
+    # Red if a command line parsed with its options and words intermixed is not read as one, or
+    # a list the script builds and parses itself is read as its command line.
+    expect("a command line parsed intermixed is read as one, a list the script parses is not",
+           [moded_reads(intermixed, frozenset({"b"})), moded_reads(listed, frozenset({"b"}))]
+           == [["docs/y.md"], ["docs/x.md", "docs/y.md", "docs/z.md"]],
+           [moded_reads(intermixed, frozenset({"b"})), moded_reads(listed, frozenset({"b"}))])
     const_moded = ('import argparse\nimport subprocess\nimport sys\n\nOPT = "--p"\n\nparser = argparse.ArgumentParser()\n'
                    'parser.add_argument(OPT, action="store_true")\nparser.add_argument("--q", action="store_true")\n'
                    'args = parser.parse_args()\nif args.p:\n    print("docs/p.md")\nelif args.q:\n    print("docs/q.md")\n')
@@ -4975,10 +4985,12 @@ _GUARD_PROGRAMS = ("scripts/lib/nostd_workspace_members.py",)
 #: platform declaration reads crate sources too): a plan reads each back while those stand.
 _GUARD_KEYED = ("scripts/lib/wz_package.py --required-platforms", "scripts/lib/wz_package.py --lane-plan linux-x86_64-glibc",
                 "scripts/lib/no_allocator_link_gate.py --zephyr-build-values",
-                "scripts/lib/offline_build.py --firmware-field mcu-admin-node target")
+                "scripts/lib/offline_build.py --firmware-field mcu-admin-node target",
+                "scripts/lib/fuzz_seeds.py --reads pcap", "scripts/lib/wz_config.py --build-cargo-args tokio",
+                "scripts/lib/wz_config.py --resolve-build pico")
 #: The runs `--check` holds keyless: what each prints is the machine's (its environment), which no
 #: key of the tree holds.
-_GUARD_UNKEYED = ("scripts/lib/wz_package.py --ready",)
+_GUARD_UNKEYED = ("scripts/lib/wz_package.py --ready", "scripts/lib/wz_config.py --pico-config-h query")
 _GUARD_SOURCE = "crates/wz-session-core/src/lib.rs"
 
 
