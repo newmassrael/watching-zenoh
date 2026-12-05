@@ -5123,6 +5123,9 @@ enum GetsEnder {
     Owner(wz_capi_port::GetsOwner),
     /// The session's close, after it let go of the session: every get, each told it was closed.
     Close,
+    /// The cancellation of one get, as its token's: told it was cancelled, on a session that stands
+    /// or one a step ended, and none once the close let go of the session.
+    One(PendingGetHandle),
 }
 
 /// End the get `get` names under the hold `hand` is, as [`cancel_next_get`] ends each it reads:
@@ -14510,49 +14513,50 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// callbacks. Nothing for a get that ended and went, whose row's generation no longer names
     /// it, nor once the close let go of the session, which retired it; a session a step ended
     /// holds its gets until then, and ends one here as a live one does ([`Self::ending_gets`]).
+    // The one retirement of the gets, of one get as of many (`Self::retire_gets_by`).
     #[cfg(feature = "query")]
+    #[inline(always)]
     fn cancel_get(&self, get: PendingGetHandle) {
-        let joins = self.joins();
-        let retired = self.ending_gets(|hand| cancel_get_in(hand, get, joins));
-        match retired {
-            Some((Removal::Taken(callback), _)) => drop(callback),
-            Some((Removal::AfterCalls, joined)) => self.let_go_when_joined(joined, |tables| {
-                tables.release_get(get).map(CoopGet::<Abi>::into_callback)
-            }),
-            None => {}
-        }
+        self.retire_gets_by(GetsEnder::One(get), self.joins());
     }
 
     /// End the gets `ender` picks, one walk of the tables carried across the holds of the
     /// session, each get ended one at a time: marked with `ender`'s end and retired under the
     /// session's lock, and its row dropped with no lock held, or, while a call of it runs, waited
     /// for where `joins` (as zenoh-pico's close waits for the callbacks in flight) or left to the
-    /// call that ends last. Out of line: an owner's cancellation and the close end their gets
-    /// through this one body.
+    /// call that ends last. Out of line: a token's cancellation of its one get, an owner's
+    /// cancellation and the close end their gets through this one body.
     #[cfg(feature = "query")]
     #[inline(never)]
     fn retire_gets_by(&self, ender: GetsEnder, joins: bool) {
         let end = match ender {
-            GetsEnder::Owner(_) => wz_capi_port::GetOutcome::Cancelled,
+            GetsEnder::Owner(_) | GetsEnder::One(_) => wz_capi_port::GetOutcome::Cancelled,
             GetsEnder::Close => wz_capi_port::GetOutcome::Closed,
         };
         let mut cursor = 0;
-        let mut next = |hand: Dispatch<'_, FaceRec<C, L, Abi>, Abi>| {
-            cancel_next_get(
+        let mut next = |hand: Dispatch<'_, FaceRec<C, L, Abi>, Abi>| match ender {
+            // One get, named by its handle: read once, with no walk of the table.
+            GetsEnder::One(get) => {
+                if core::mem::replace(&mut cursor, 1) != 0 {
+                    return None;
+                }
+                cancel_get_in(hand, get, joins).map(|(retired, joined)| (get, retired, joined))
+            }
+            GetsEnder::Owner(_) | GetsEnder::Close => cancel_next_get(
                 hand,
                 &mut cursor,
                 |row| match ender {
                     GetsEnder::Owner(owner) => row.owned_by(owner),
-                    GetsEnder::Close => true,
+                    GetsEnder::One(_) | GetsEnder::Close => true,
                 },
                 end,
                 joins,
-            )
+            ),
         };
         loop {
             // The close has let go of the session already, which no other hold reaches.
             let ended = match ender {
-                GetsEnder::Owner(_) => self.ending_gets(&mut next),
+                GetsEnder::Owner(_) | GetsEnder::One(_) => self.ending_gets(&mut next),
                 GetsEnder::Close => next(self.core.lock_called().0.hand()),
             };
             let Some((handle, retired, joined)) = ended else {
