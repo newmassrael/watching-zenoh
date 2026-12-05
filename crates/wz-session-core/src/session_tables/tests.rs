@@ -8812,7 +8812,8 @@ fn a_walk_of_the_subscribers_slots_undeclares_a_row_of_either_kind() {
 ///
 /// # Control
 ///
-/// A row of a table that keeps no entity (a key expression's) is answered by nothing. An arm of
+/// A row of a table that keeps no entity (a key expression's, and the write filters' word over a
+/// live subscriber's bits) is answered by nothing, the subscriber left standing. An arm of
 /// `SessionTables::undeclare_row` that undeclared another kind's table, or wrapped the callback
 /// in another kind's variant, reds the `taken` line.
 #[test]
@@ -8853,6 +8854,16 @@ fn one_undeclaration_takes_a_row_of_every_kind_by_its_table() {
     let keyexpr = DeclaredRow::of(prefix.handle);
     assert!(tables.entity_of(keyexpr).is_none());
     assert!(tables.undeclare_row(keyexpr).is_none());
+    for table in [DeclaredTable::Keyexprs, DeclaredTable::Interests] {
+        let other = DeclaredRow {
+            table,
+            row: rows[0].row,
+        };
+        assert!(
+            tables.undeclare_row(other).is_none(),
+            "{table:?} over a live subscriber's bits holds no entity"
+        );
+    }
     let taken: Vec<(EntityId, u8, u32)> = rows
         .iter()
         .map(|row| {
