@@ -258,9 +258,9 @@ macro_rules! define_opaque {
 // in ITS OWN module, so this re-export is what lets `crate::define_opaque!`
 // resolve elsewhere.
 // Gated on the ONE consumer: `events` is the only module outside this one that
-// expands it, and that module is absent on the no-unstable arms and on the cooperative engine,
-// where an ungated re-export is an unused import and `-D warnings` is right to say so.
-#[cfg(all(feature = "engine-tokio", not(feature = "zenoh-c-no-unstable-api")))]
+// expands it, and that module is absent on the no-unstable arms, where an ungated re-export is an
+// unused import and `-D warnings` is right to say so.
+#[cfg(not(feature = "zenoh-c-no-unstable-api"))]
 pub(crate) use define_opaque;
 
 /// `z_owned_sample_t` / `z_owned_query_t` / `z_owned_reply_t` are all

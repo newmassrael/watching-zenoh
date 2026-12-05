@@ -1878,9 +1878,9 @@ fn a_node_keeps_nothing_by_a_row_outside_a_call_and_refuses_once_closed() {
 /// The port's shared-memory publication, over links that negotiated shared memory.
 #[cfg(feature = "session-extshm")]
 mod shared_memory {
-    use wz_runtime_tokio::shm_buffer::IssuedBuffer;
     use wz_session_core::query_sink::AnswerParts;
     use wz_session_core::sink::SampleRef;
+    use wz_shm_host::shm_buffer::IssuedBuffer;
 
     use super::*;
 

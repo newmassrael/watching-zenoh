@@ -225,6 +225,9 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/app_listen.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/admission_heap.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/arena.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/compression.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/rsa_identity.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/user_password.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/arena_host.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/arena_links.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/closure_drops.rs` | excluded: test | Test-only file by its name. |
@@ -658,6 +661,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-routing-graph/src/versioned.rs` | S4 | |
 | `crates/wz-runtime-coop/src/app_link.rs` | S12 | |
 | `crates/wz-runtime-coop/src/atomic.rs` | S5 | |
+| `crates/wz-runtime-coop/src/auth.rs` | S5 | |
 | `crates/wz-runtime-coop/src/const_layout.rs` | S5 | |
 | `crates/wz-runtime-coop/src/cs.rs` | S5 | |
 | `crates/wz-runtime-coop/src/datagram_loss.rs` | S5 | |
@@ -886,9 +890,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-tokio/src/session_lifecycle_open.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/session_open.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/session_spans.rs` | S5 | |
-| `crates/wz-runtime-tokio/src/shm_auth_segment.rs` | S5 | |
-| `crates/wz-runtime-tokio/src/shm_buffer.rs` | S5 | |
-| `crates/wz-runtime-tokio/src/shm_reader.rs` | S5 | |
+| `crates/wz-runtime-tokio/src/shm_link_handoff_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-runtime-tokio/src/shm_relay.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/startup_phase.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/storage_aligner_service.rs` | S5 | |
@@ -1357,6 +1359,10 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-mcu/src/slot_replay.rs` | S5 | |
 | `crates/wz-session-mcu/src/slot_schedule.rs` | S5 | |
 | `crates/wz-session-mcu/src/test_heap.rs` | excluded: test | The allocator of the unit tests, which refuses every allocation of a thread that asks it to; compiled only under `#[cfg(all(test, not(feature = "session-slot")))]` (`lib.rs:83`). |
+| `crates/wz-shm-host/src/lib.rs` | S5 | |
+| `crates/wz-shm-host/src/shm_auth_segment.rs` | S5 | |
+| `crates/wz-shm-host/src/shm_buffer.rs` | S5 | |
+| `crates/wz-shm-host/src/shm_reader.rs` | S5 | |
 | `crates/wz-spi-scb/src/lib.rs` | S9 | |
 | `crates/wz-spi-scb/src/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-statechart-bridge/src/lib.rs` | S9 | |

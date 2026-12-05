@@ -313,7 +313,8 @@ struct NetState {
     #[cfg(all(
         any(
             feature = "transport-lowlatency",
-            all(feature = "transport-compression", not(feature = "tx-lend-only"))
+            all(feature = "transport-compression", not(feature = "tx-lend-only")),
+            feature = "transport-multilink"
         ),
         feature = "listen",
         feature = "connectivity"
@@ -327,7 +328,8 @@ struct NetState {
 #[cfg(all(
     any(
         feature = "transport-lowlatency",
-        all(feature = "transport-compression", not(feature = "tx-lend-only"))
+        all(feature = "transport-compression", not(feature = "tx-lend-only")),
+        feature = "transport-multilink"
     ),
     feature = "listen",
     feature = "connectivity"
@@ -520,7 +522,8 @@ impl NetState {
         #[cfg(all(
             any(
                 feature = "transport-lowlatency",
-                all(feature = "transport-compression", not(feature = "tx-lend-only"))
+                all(feature = "transport-compression", not(feature = "tx-lend-only")),
+                feature = "transport-multilink"
             ),
             feature = "listen",
             feature = "connectivity"
@@ -2268,7 +2271,8 @@ impl Sim {
     #[cfg(all(
         any(
             feature = "transport-lowlatency",
-            all(feature = "transport-compression", not(feature = "tx-lend-only"))
+            all(feature = "transport-compression", not(feature = "tx-lend-only")),
+            feature = "transport-multilink"
         ),
         feature = "listen",
         feature = "connectivity"
@@ -2284,7 +2288,8 @@ impl Sim {
     #[cfg(all(
         any(
             feature = "transport-lowlatency",
-            all(feature = "transport-compression", not(feature = "tx-lend-only"))
+            all(feature = "transport-compression", not(feature = "tx-lend-only")),
+            feature = "transport-multilink"
         ),
         feature = "listen",
         feature = "connectivity"

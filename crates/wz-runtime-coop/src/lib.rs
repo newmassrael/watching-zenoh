@@ -160,8 +160,13 @@ pub mod session_drive;
 
 // The user-password authentication a session's links run in their handshake, built for each link
 // by its side. Documented in its own `//!`.
-#[cfg(feature = "auth-usrpwd")]
+#[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
 pub mod auth;
+
+// The links a session may hold to one peer, and the multilink extension each link's handshake
+// runs when that is more than one. Documented in its own `//!`.
+#[cfg(feature = "transport-multilink")]
+pub mod peer_links;
 
 // An endpoint's text read into the locator a link opens towards, for every engine over this
 // runtime that dials or listens. Documented in its own `//!`.

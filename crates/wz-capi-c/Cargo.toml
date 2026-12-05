@@ -161,6 +161,13 @@ os-host = [
     # A put's and a publisher's source info, which zenoh-c's options carry and the tokio engine's
     # runtime turns on for its build.
     "wz-session-core/pubsub-source-info",
+    # The session's node clock in the engine's place, which `z_timestamp_new` and the session's
+    # own publications read; it stamps only with `timestamping`.
+    "wz-capi-coop/node-clock",
+    # The faces the session stands on, which the link and transport doors (`events`) list and
+    # watch through the port. Those doors are on every arm but zenoh-c's `nounstable` ones, which
+    # a feature cannot name the absence of, so the engine keeps the faces on every arm.
+    "wz-capi-coop/connectivity",
 ]
 # The roles beyond the client: a listener, a router or a peer, and the gossip that introduces
 # the nodes of a mesh. A build without them opens a client session to the endpoints it dials.
@@ -169,8 +176,13 @@ peer = ["engine-tokio", "scout", "wz-capi-core/peer"]
 link-udp = ["engine-tokio", "wz-capi-core/link-udp"]
 # The node's clock, which a role that stamps its messages holds (a zenoh router does by default,
 # a peer or client when its `timestamping` config enables it). Off, a node holds no clock and
-# the config key that asks for one is refused where upstream's would be honoured.
-timestamping = ["engine-tokio", "wz-capi-core/timestamping"]
+# the config key that asks for one is refused where upstream's would be honoured. Both engines
+# hold the clock, so it selects neither.
+timestamping = [
+    "wz-capi-core?/timestamping",
+    "wz-capi-coop?/timestamping",
+    "wz-capi-coop?/stamp-received",
+]
 # `z_scout`, the hello family, and a client finding its router by scouting.
 scout = ["engine-tokio", "link-udp", "wz-capi-core/scout"]
 # A scouting window's ask socket bound to the family wildcard where the host lists no multicast
@@ -201,8 +213,8 @@ lease-expiry-close = [
     "wz-session-core/lease-expiry-close",
 ]
 local-queryable = [
-    "engine-tokio",
-    "wz-capi-core/local-queryable",
+    "wz-capi-core?/local-queryable",
+    "wz-capi-coop?/local-queryable",
     "wz-session-core/carries-local-queryable",
 ]
 # The answering end of a peer's Interest on a unicast face, the session's declarations it reaches
@@ -230,8 +242,9 @@ queryable = ["wz-capi-core?/queryable", "wz-capi-coop?/queryable"]
 # The liveliness token and subscriber, which both engines declare through the port, so it selects
 # neither.
 liveliness = ["wz-capi-port/liveliness", "wz-capi-core?/liveliness", "wz-capi-coop?/liveliness"]
-# The snapshot get of the liveliness plane; it is a query.
-liveliness-get = ["engine-tokio", "liveliness", "query", "wz-capi-core/liveliness-get"]
+# The snapshot get of the liveliness plane; it is a query, which both engines ask through the
+# port, so it selects neither.
+liveliness-get = ["liveliness", "query", "wz-capi-core?/liveliness-get", "wz-capi-coop?/liveliness-get"]
 # The advanced publisher and subscriber, with the plane they replay through.
 #
 # The publisher and the subscriber are the neutral `wz-ext-pubsub`'s: the publisher's composite
@@ -297,14 +310,16 @@ transport_tls = ["engine-tokio", "wz-runtime-tokio/transport-link-tls", "wz-capi
 identity-make = ["engine-tokio", "transport_tls", "wz-capi-core/identity-make"]
 # `wz_capi_c_lifecycle_key` and `wz_capi_c_lifecycle_read` (`src/lifecycle.rs`): a node's lifecycle
 # verbs from a client. OFF by default: zenoh-c has no such doors, and they cost every build about
-# 19 KB (hosted C1cs); a client that asks a node's verbs turns it on.
-lifecycle-doors = ["engine-tokio", "wz-capi-core/lifecycle-doors"]
+# 19 KB (hosted C1cs); a client that asks a node's verbs turns it on. The doors are pure calls
+# over the caller's memory, which reach no session, so it selects neither engine.
+lifecycle-doors = ["wz-capi-core?/lifecycle-doors"]
 # `wz_capi_c_segment_sender_*` (`src/segment_sender.rs`): one message of the application's own cut
 # into the pieces a declared segment profile describes, put on a publisher or handed to a callback.
 # OFF by default: zenoh-c has no such doors, and they link the piece writer of `wz-app-frame`; a
 # participant that sends to a deployment which splits its large messages turns it on. The writer
-# is the application frame's, not the capture crate's, so the feature links no analysis plane.
-segment-sender = ["engine-tokio", "dep:wz-app-frame", "wz-capi-core/segment-sender"]
+# is the application frame's, not the capture crate's, so the feature links no analysis plane. A
+# put is the publisher's, which both engines have, so it selects neither.
+segment-sender = ["dep:wz-app-frame", "wz-capi-core?/segment-sender"]
 # `wz_capi_c_declare_subscriber_offloaded` and `wz_capi_c_subscriber_offload_stats`
 # (`src/offload.rs`): a subscriber whose callback runs on the application runtime behind a bounded
 # delivery lane that every face feeds. OFF by default: zenoh-c has no such door, and a callback
@@ -315,7 +330,12 @@ rx-callback-offload = ["engine-tokio", "wz-capi-core/rx-callback-offload"]
 # endpoint apart from the session's, which the registry of faces holds for each link. OFF by
 # default: zenoh-c has no such member, and a stock peer cannot read a key named by an id it never
 # saw declared. A build without it refuses the member at the open by name.
-shared-key-ids = ["engine-tokio", "wz-capi-core/shared-key-ids"]
+# Each engine names a link's keys by the dictionary, so `shared-key-ids` selects neither.
+shared-key-ids = [
+    "wz-capi-core?/shared-key-ids",
+    "wz-capi-coop?/shared-key-ids",
+    "wz-open-plan/shared-key-ids",
+]
 # The `wz_capi_c_*_ext` doors and the three statement structs they take (`src/switch_doors.rs`):
 # the links an entity may use, a publish's retry and all-or-none form, and the node a query is
 # addressed to, stated beside the arguments of `z_put`, `z_delete`, `z_declare_publisher`, `z_get`,
@@ -440,14 +460,15 @@ zenoh-c-shared-memory = [
     "engine-tokio",
     "wz-runtime-tokio/session-extshm",
     "wz-capi-core/session-extshm",
+    "dep:wz-shm-host",
     "dep:zenoh-shm",
     "dep:zenoh-core",
 ]
 # The sending side of an end-to-end protected message (`wz_capi_c_e2e_sender_*`, eight wz-own
 # doors with no upstream counterpart). On by default so the library exports what it did; a build
 # that only queries leaves it out, and with it the frame writer of `wz-capture` (212 KB of that
-# build's 1.9 MB of symbols).
-e2e-sender = ["engine-tokio", "dep:wz-capture", "wz-capi-core/e2e-sender"]
+# build's 1.9 MB of symbols). The sender touches no session, so it selects neither engine.
+e2e-sender = ["dep:wz-capture", "wz-capi-core?/e2e-sender"]
 # A configuration judged, emitted and costed without opening it (`src/config_verdict.rs`,
 # `src/config_verdict_rows.rs` and `wz_capi_c_config_device_requires`), wz-own doors with no
 # upstream counterpart. On by default so the library exports what it did; a build that names its
@@ -461,10 +482,19 @@ config-verdict = ["engine-tokio", "wz-capi-core/config-verdict"]
 # `z_timestamp_new` then reads (`clock-source`), writes and reads the node's event log
 # (`event-ring`), supervises checkpoints (`supervision`) and asks for a snapshot of the node's
 # resources (`resource-snapshot`).
-clock-source = ["engine-tokio", "timestamping", "wz-capi-core/clock-source", "wz-node-time/clock-source"]
-event-ring = ["engine-tokio", "wz-capi-core/event-ring", "wz-node-time/event-ring"]
-supervision = ["engine-tokio", "wz-capi-core/supervision", "wz-node-time/supervision"]
-resource-snapshot = ["engine-tokio", "wz-capi-core/resource-snapshot", "wz-node-time/resource-snapshot"]
+# A registered clock is read by the node clock `wz-node-time` builds, which both engines hold, so
+# `clock-source` selects neither.
+clock-source = ["timestamping", "wz-capi-core?/clock-source", "wz-node-time/clock-source"]
+# The ring is `wz-node-time`'s, which both engines write to, so `event-ring` selects neither.
+event-ring = ["wz-capi-core?/event-ring", "wz-capi-coop?/event-ring", "wz-node-time/event-ring"]
+# The supervisor is `wz-node-time`'s and reaches no session, so `supervision` selects neither engine.
+supervision = ["wz-capi-core?/supervision", "wz-node-time/supervision"]
+# Each engine counts what its receive paths take, so `resource-snapshot` selects neither.
+resource-snapshot = [
+    "wz-capi-core?/resource-snapshot",
+    "wz-capi-coop?/resource-snapshot",
+    "wz-node-time/resource-snapshot",
+]
 # A time base the program supplies (`wz_capi_c_time_base_*`, `wz_capi_c_config_time_base`), which
 # the timers of a session opened from the config that names it run on in place of the system's
 # clock. wz's own, which zenoh-c has not, so off as the reference build is. The time base is
@@ -613,6 +643,10 @@ wz-app-frame = { path = "../wz-app-frame", optional = true }
 # `zenoh-core`'s `Wait`.
 zenoh-shm = { path = "../wz-zenoh-shm", optional = true }
 zenoh-core = { path = "../wz-zenoh-core", optional = true }
+# The buffers and the reader of the process (`docs/shm-transport.md`, section 6): a chunk this
+# library's provider issued is sent as their buffer, and a client storage is read through their
+# reader. Behind `zenoh-c-shared-memory`.
+wz-shm-host = { path = "../wz-shm-host", optional = true }
 
 [dev-dependencies]
 # The joiner the segment sender's integration test reads its pieces back with

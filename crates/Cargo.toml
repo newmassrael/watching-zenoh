@@ -93,6 +93,9 @@ members = [
     "wz-zenoh-protocol",
     "wz-zenoh-codec",
     "wz-zenoh-shm",
+    # The shared memory of the process as a session engine on a host sends and reads it, over
+    # `wz-zenoh-shm`, shared by the tokio engine and the cooperative one.
+    "wz-shm-host",
     "wz-zenoh-util",
     "wz-zenoh-config",
     # R311y578 (G1) — pcap ingest + link/IP/TCP decapsulation + TCP flow

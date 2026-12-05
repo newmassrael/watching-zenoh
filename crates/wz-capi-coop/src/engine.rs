@@ -685,6 +685,20 @@ pub struct CoopConfig<E = Vec<String>> {
     /// transport, so the config the engine keeps holds `None`. Always `None` in a build without
     /// `auth-usrpwd`, whose [`SessionUsrPwd`] has no value.
     pub usrpwd: Option<SessionUsrPwd>,
+    /// The public-key authentication of the session's links (zenoh's `transport/auth/pubkey`),
+    /// `None` for none: each link the session dials presents the session's RSA identity and each
+    /// it takes asks its peer's, and a peer whose key the session's set does not admit is refused.
+    /// The open takes it into the session's transport, so the config the engine keeps holds
+    /// `None`. Always `None` in a build without `auth-pubkey`, whose [`SessionPubKey`] has no
+    /// value.
+    pub pubkey: Option<SessionPubKey>,
+    /// The most links the session holds to one peer when that is more than one (zenoh's
+    /// `transport/unicast/max_links`), `None` for one, upstream's default: each link the session
+    /// dials or takes then runs the multilink extension, presenting a key the open makes for the
+    /// session and learning its peer's. A host that gives the open no entropy for the key refuses
+    /// it (`OpenError::MultiLinkKey`). Always `None` in a build without `transport-multilink`,
+    /// whose [`SessionMaxLinks`] has no value.
+    pub max_links: Option<SessionMaxLinks>,
 }
 
 impl CoopConfig {
@@ -721,6 +735,8 @@ impl CoopConfig {
             transport_mode,
             compression,
             usrpwd,
+            pubkey,
+            max_links,
         } = self;
         let config = CoopConfig {
             endpoints: Counted::of(endpoints.iter().map(String::as_str)),
@@ -753,6 +769,8 @@ impl CoopConfig {
             transport_mode,
             compression,
             usrpwd,
+            pubkey,
+            max_links,
         };
         (config, endpoints, listen)
     }
@@ -877,8 +895,9 @@ pub enum SessionNamespace {}
 pub struct NodeClockAsk {
     /// Which roles of the node stamp.
     pub enabled: wz_node_time::node_clock::TimestampingEnabled,
-    /// The runtime limits the clock runs under.
-    pub limits: &'static wz_session_core::limits::RuntimeLimits,
+    /// What the clock reads of the runtime limits the session's ABI resolved, held by value: the
+    /// clock reads them once, at the open.
+    pub limits: wz_node_time::node_clock::NodeClockLimits,
     /// The bound of the clock the session's configuration states, in milliseconds, held to the
     /// build's domain of `CLOCK_MAX_FORWARD_STEP_MS`: `None` states none, and the bound is then
     /// `limits`' (upstream's 500 ms by default), which `UHLC_MAX_DELTA_MS` may move
@@ -945,6 +964,30 @@ pub type SessionUsrPwd = wz_runtime_coop::auth::UsrPwdAuth;
 #[cfg(not(feature = "auth-usrpwd"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionUsrPwd {}
+
+/// What [`CoopConfig::pubkey`] holds: the RSA identity the session's links present and ask, and
+/// the peer keys they admit (`auth-pubkey`).
+#[cfg(feature = "auth-pubkey")]
+pub type SessionPubKey = wz_runtime_coop::auth::PubKeyAuth;
+
+/// What [`CoopConfig::pubkey`] holds in a build without `auth-pubkey`: the session's links run no
+/// public-key authentication, so the type has no value and the field is `None`, as
+/// [`SessionUsrPwd`] is without user-password authentication, and takes no room.
+#[cfg(not(feature = "auth-pubkey"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionPubKey {}
+
+/// What [`CoopConfig::max_links`] holds: a count of links to one peer above one
+/// (`transport-multilink`).
+#[cfg(feature = "transport-multilink")]
+pub type SessionMaxLinks = wz_runtime_coop::peer_links::MaxLinks;
+
+/// What [`CoopConfig::max_links`] holds in a build without `transport-multilink`: the session
+/// holds one link to a peer, so the type has no value and the field is `None`, as
+/// [`SessionPubKey`] is without public-key authentication, and takes no room.
+#[cfg(not(feature = "transport-multilink"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionMaxLinks {}
 
 /// What a read of a session waits on beside its links, and the longest it then waits of `most`:
 /// the session's wake (`wake`, `Core::wake`), which the program's word that the clock moved on
@@ -1149,6 +1192,10 @@ pub enum OpenError {
     /// refused.
     #[cfg(all(feature = "transport-compression", feature = "tx-lend-only"))]
     CompressionLendOnly,
+    /// The config asks for more than one link to a peer ([`CoopConfig::max_links`]) and the host
+    /// gave no entropy for the key the multilink extension presents.
+    #[cfg(feature = "transport-multilink")]
+    MultiLinkKey,
 }
 
 /// Why the `key-wire-form` a session was opened under cannot be honoured.
@@ -5376,6 +5423,17 @@ struct DueInputs {
     retractions: u32,
 }
 
+/// The session's own due as a hold leaves it (`Core::left_dues`): the word every hold writes as
+/// it lets go (`direct::SessionDue`), in the links' milliseconds, and its timers' part, when a
+/// periodic job or a port refused after the open is next due, in microseconds of the session's
+/// clock (`u64::MAX` for neither), which a read's wait is bounded by as well (`Core::dues`).
+#[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+#[derive(Clone, Copy)]
+struct LeftDue {
+    word_ms: u64,
+    timers_us: u64,
+}
+
 /// The engine's half of the session's state under its one lock ([`Core::engine`]): everything of
 /// the engine that is not the session, so a look at a face borrows the two apart. What the
 /// session's links run on (their tasks and clock, what they carry, their waits for room, the draws
@@ -5419,10 +5477,10 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// ([`seat::SeatMark`]): the seat's one mark, under the session's lock.
     seat: seat::SeatMark,
     /// The session's own due as the last hold that read it left it, with what it was read off
-    /// (`Self::left_due_ms`): a hold that changed none of that leaves the same due unread again.
+    /// (`Core::left_dues`): a hold that changed none of that leaves the same due unread again.
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-    due_left: core::cell::Cell<Option<(DueInputs, u64)>>,
-    /// How often the session's own due was read (`Self::quiet_due_ms`), which the tests count.
+    due_left: core::cell::Cell<Option<(DueInputs, LeftDue)>>,
+    /// How often the session's own due was read (`Core::quiet_due_ms`), which the tests count.
     #[cfg(all(
         test,
         all(feature = "threads", any(feature = "listen", feature = "group"))
@@ -9091,10 +9149,39 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`direct::SessionDue`): `DUE_READ_ANEW` while the session owes a look of its own whatever
     /// the time (its bookkeeping owed, a count it follows moved, a port to ask, a lost link's tokens
     /// to retract, a clock the program moves with no wake to end a wait on); else the earlier of
-    /// the bookkeeping's due and a periodic job's, `NO_DUE` for neither: what the end of a read's
-    /// pass reads (`CoopEngine::end_pass`), read once for every reading of the clock.
+    /// the bookkeeping's due and its timers' (a periodic job, a refused port), `NO_DUE` for none:
+    /// what the end of a read's pass reads (`CoopEngine::end_pass`), read once for every reading
+    /// of the clock. The timers' due is kept beside the word for a read's wait (`Self::dues`),
+    /// which so reads them once with the word and not again.
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-    fn quiet_due_ms(&self) -> u64 {
+    fn quiet_dues(&self) -> LeftDue {
+        let timers_us = u64::MAX;
+        #[cfg(feature = "ticker")]
+        let timers_us = self
+            .engine
+            .tickers
+            .next_due_ms()
+            .map_or(timers_us, |due_ms| {
+                timers_us.min(due_ms.saturating_mul(1000))
+            });
+        // A port refused after the open is listened on again at its time; listening on it again
+        // moves the links' count, which has the due read anew.
+        #[cfg(feature = "listen")]
+        let timers_us = self
+            .engine
+            .transport
+            .links
+            .ports_again_us()
+            .map_or(timers_us, |at_us| timers_us.min(at_us));
+        LeftDue {
+            word_ms: self.quiet_due_ms(timers_us),
+            timers_us,
+        }
+    }
+
+    /// The word of [`Self::quiet_dues`], its timers due at `timers_us`.
+    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+    fn quiet_due_ms(&self, timers_us: u64) -> u64 {
         use wz_session_core::due_word::{DUE_READ_ANEW, NO_DUE};
         #[cfg(test)]
         self.engine
@@ -9122,22 +9209,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if owed {
             return DUE_READ_ANEW;
         }
-        let due_us = self.engine.ledger.next_due_us();
-        #[cfg(feature = "ticker")]
-        let due_us = self
-            .engine
-            .tickers
-            .next_due_ms()
-            .map_or(due_us, |due_ms| due_us.min(due_ms.saturating_mul(1000)));
-        // A port refused after the open is listened on again at its time; listening on it again
-        // moves the links' count, which has the due read anew.
-        #[cfg(feature = "listen")]
-        let due_us = self
-            .engine
-            .transport
-            .links
-            .ports_again_us()
-            .map_or(due_us, |at_us| due_us.min(at_us));
+        let due_us = self.engine.ledger.next_due_us().min(timers_us);
         if due_us == u64::MAX {
             return NO_DUE;
         }
@@ -9164,22 +9236,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// The session's own due as this hold leaves it, which every hold writes as it lets go
-    /// (`direct::SessionDue`): read anew (`Self::quiet_due_ms`) only where what it is read off
-    /// moved since the last hold that read it, and otherwise the due that hold read, which is the
-    /// same. A hold that changes nothing the due depends on (a sample's dispatch, a put's decision)
-    /// reads no due, as zenoh-pico's read task reads no timer of its session per message.
+    /// The session's own due as this hold leaves it: read anew (`Self::quiet_dues`) only where
+    /// what it is read off moved since the last hold that read it, and otherwise the due that hold
+    /// read, which is the same. A hold that changes nothing the due depends on (a sample's
+    /// dispatch, a put's decision) reads no due, as zenoh-pico's read task reads no timer of its
+    /// session per message.
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-    fn left_due_ms(&self) -> u64 {
+    fn left_dues(&self) -> LeftDue {
         let inputs = self.due_inputs();
         match self.engine.due_left.get() {
-            Some((left, due_ms)) if left == inputs => due_ms,
+            Some((left, due)) if left == inputs => due,
             _ => {
-                let due_ms = self.quiet_due_ms();
-                self.engine.due_left.set(Some((inputs, due_ms)));
-                due_ms
+                let due = self.quiet_dues();
+                self.engine.due_left.set(Some((inputs, due)));
+                due
             }
         }
+    }
+
+    /// The word of the session's own due as this hold leaves it (`Self::left_dues`), which every
+    /// hold writes as it lets go (`direct::SessionDue`).
+    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+    fn left_due_ms(&self) -> u64 {
+        self.left_dues().word_ms
     }
 
     /// What a read waits for before it steps the session: the link's next input, for at most
@@ -9258,6 +9337,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // not asked.
         #[cfg(feature = "group")]
         let group_took = TransportState::<L, C, Abi>::group_took_input(self.engine.groups.joins());
+        // Where every hold leaves the session's own due, its timers (a periodic job, a port
+        // refused after the open) are read with it, once, and not again here.
+        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+        let timers_us = self.left_dues().timers_us;
         let due_ms = [
             #[cfg(feature = "query")]
             self.session.next_get_deadline_ms(),
@@ -9266,17 +9349,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .faces()
                 .filter_map(|face| face.up.replay.next_turn_ms())
                 .min(),
-            #[cfg(feature = "ticker")]
+            #[cfg(all(
+                feature = "ticker",
+                not(all(feature = "threads", any(feature = "listen", feature = "group")))
+            ))]
             self.engine.tickers.next_due_ms(),
             // The one link the read steps itself, by its life and its session's deadlines.
             (faces_due_us != u64::MAX).then_some(faces_due_us.div_ceil(1000)),
             // A port refused after the open is listened on again at its time.
-            #[cfg(feature = "listen")]
+            #[cfg(all(feature = "listen", not(feature = "threads")))]
             self.engine
                 .transport
                 .links
                 .ports_again_us()
                 .map(|at_us| at_us.div_ceil(1000)),
+            #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+            (timers_us != u64::MAX).then_some(timers_us.div_ceil(1000)),
         ]
         .into_iter()
         .flatten()
@@ -9312,7 +9400,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// How long a read of a session whose transport is its group waits in the group's receive
-    /// (`CoopEngine::group_read`), in milliseconds: at most `most_ms` and the config's bound of a
+    /// (`CoopEngine::link_wait`), in milliseconds: at most `most_ms` and the config's bound of a
     /// wait for input, and no later than what falls due other than input, `faces_due_us` as
     /// [`Self::idle_wait`] takes it; no time where the group took a datagram its next step reads.
     /// `None` where the read cannot wait there and gathers its wait as a read over links does
@@ -9434,22 +9522,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         )
     }
 
-    /// Whether a link of the session holds input it has already taken from its stack, or a group
-    /// took a datagram its next step reads: what makes a read's wait none ([`Self::idle_wait`]).
-    fn holds_input(&self) -> bool {
-        self.holds_input_beside(NoRowsLent)
-    }
-
-    /// [`Self::holds_input`], a face whose row is `lent` to a step on another thread passed over:
-    /// what makes the wait of a read that leads others none (`direct`).
-    fn holds_input_beside(&self, lent: impl RowsLent) -> bool {
-        #[cfg(feature = "group")]
-        if TransportState::<L, C, Abi>::group_took_input(self.engine.groups.joins()) {
-            return true;
-        }
-        self.engine
-            .transport
-            .holds_input(WaitedFaces::beside(&self.session.faces, lent))
+    /// Whether a group took a datagram its next step reads: the input the session holds beside
+    /// what each face's read told its row (`CoopEngine::faces_hold_input`), which makes a read's
+    /// wait none ([`Self::idle_wait`]).
+    #[cfg(feature = "group")]
+    fn groups_hold_input(&self) -> bool {
+        TransportState::<L, C, Abi>::group_took_input(self.engine.groups.joins())
     }
 
     /// Let go of every group the session joined (`group`): what the close does once each group's
@@ -10155,13 +10233,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             link_settings,
         } = input;
         // The authentication goes to the transport, which builds each link's dispatch from it; the
-        // config the engine keeps holds no password.
+        // config the engine keeps holds no password and no private key.
+        #[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
+        let mut config = config;
         #[cfg(feature = "auth-usrpwd")]
-        let (config, usrpwd) = {
-            let mut config = config;
-            let usrpwd = config.usrpwd.take();
-            (config, usrpwd)
-        };
+        let usrpwd = config.usrpwd.take();
+        #[cfg(feature = "auth-pubkey")]
+        let pubkey = config.pubkey.take();
         admit_sn_widths(&config)?;
         #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
         admit_transport_mode(config.transport_mode)?;
@@ -10193,6 +10271,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let key_forms = key_ids.admit(&policy, resolve_limits(&config))?;
         #[cfg(not(feature = "shared-key-ids"))]
         key_ids.admit(&policy)?;
+        // The session's multilink key, made after every refusal that costs nothing, as it costs a
+        // key's generation.
+        #[cfg(feature = "transport-multilink")]
+        let peer_links = config
+            .max_links
+            .map(wz_runtime_coop::peer_links::PeerLinks::new)
+            .transpose()
+            .map_err(|_| OpenError::MultiLinkKey)?;
         // The row the engine is reached through, taken before anything is reserved: an open that
         // finds no row, the fixed table full or the heap out of room, reserves nothing.
         #[cfg(any(feature = "engine-rows", test))]
@@ -10584,6 +10670,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*transport).offer).write(offer);
             #[cfg(feature = "auth-usrpwd")]
             addr_of_mut!((*transport).usrpwd).write(usrpwd);
+            #[cfg(feature = "auth-pubkey")]
+            addr_of_mut!((*transport).pubkey).write(pubkey);
+            #[cfg(feature = "transport-multilink")]
+            addr_of_mut!((*transport).peer_links).write(peer_links);
             // The Router lies beside the one link the read steps itself, apart from the session's
             // state (`direct`).
             addr_of_mut!((*transport).router).write(());
@@ -10706,6 +10796,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                     offer: _,
                                 #[cfg(feature = "auth-usrpwd")]
                                     usrpwd: _,
+                                #[cfg(feature = "auth-pubkey")]
+                                    pubkey: _,
+                                #[cfg(feature = "transport-multilink")]
+                                    peer_links: _,
                                 router: _,
                             },
                         #[cfg(any(feature = "time-base", feature = "threads"))]
@@ -11709,6 +11803,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let after = core.0.engine.services.get();
         core.0.engine.services.set(after + 1);
         (before, after)
+    }
+
+    /// How long from now the session can go unstepped before something other than input is due,
+    /// its faces' own dues left out (`Core::left_ms`): what a test of the session's dues reads.
+    /// Under the lock.
+    #[cfg(all(test, feature = "std", feature = "ticker"))]
+    pub(crate) fn dues_left_ms(&self) -> u32 {
+        self.core.lock().0.left_ms(u64::MAX)
     }
 
     /// The most a read waits now for the earliest deadline of the session's gets, in whole
@@ -17105,6 +17207,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     fn session_zid(&self) -> SessionZid {
         self.zid
+    }
+
+    // The session's own clock, read with no stamping policy applied, as upstream's
+    // `Session::new_timestamp` reads its runtime's.
+    #[cfg(feature = "node-clock")]
+    fn node_timestamp(&self) -> Option<wz_session_core::sample::TimestampHint> {
+        self.node_clock.view().clock_stamp()
     }
 
     #[cfg(feature = "resource-snapshot")]

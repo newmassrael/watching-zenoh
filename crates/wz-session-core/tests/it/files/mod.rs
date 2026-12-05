@@ -12,3 +12,4 @@ mod slot_observer_heap;
 mod slot_observer_sessions;
 mod storage_policy_tables;
 mod tx_lend_only_encode;
+mod zenoh_preset_limits;
