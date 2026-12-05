@@ -15,7 +15,9 @@ use std::time::{Duration, Instant};
 use wz_session_core::query_sink::AnswerParts;
 
 use crate::EngineHold;
-use wz_capi_port::{FilterPlane, FilteredPut, PeerLists, SessionDrive, SubscriberSink, WireKey};
+use wz_capi_port::{
+    FilterPlane, FilteredPut, PeerLists, SessionApi, SessionDrive, SubscriberSink, WireKey,
+};
 #[cfg(feature = "threads")]
 use wz_runtime_coop::ip_stack::IpLinks;
 use wz_runtime_coop::owned_session::{owned_actions, spawn_owned_session};
@@ -5542,6 +5544,9 @@ mod group_stack;
 mod held_keys;
 #[cfg(feature = "group-host")]
 mod host_group;
+// Two sessions over a serial wire of two pty pairs, the line's links composed as every ABI's are.
+#[cfg(all(feature = "serial-host", feature = "listen", target_os = "linux"))]
+mod host_serial;
 mod in_place;
 // The joins of a teardown made on a host thread while a step lets a place go on another.
 #[cfg(all(

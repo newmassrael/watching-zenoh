@@ -34,6 +34,9 @@
 //! local set, over the group the network stack joins. With `group-host` the host's own sockets
 //! join it (`host_group`), as the tokio engine's group link does, without `std`.
 //!
+//! With `serial-host` an ABI composes `serial/` links over the host's ttys beside the links of its
+//! sockets (`host_serial`), one way for every ABI.
+//!
 //! With `remote-declaration-watch` or `declarations-synced-event` it tells a program's watch what
 //! the peers of its links declare and retract (`decl_watch`), as the tokio engine does.
 //!
@@ -109,6 +112,17 @@ compile_error!(
     "wz-capi-coop: `scout` and `group-host` open a host's multicast sockets, which \
      `wz-runtime-posix` has on Linux, Android, QNX Neutrino, macOS and Windows; an image scouts \
      with `scout-datagram` over its own stack"
+);
+
+// The host's ttys are `wz-runtime-posix`'s on Linux and Android, and the module is empty on another
+// system: a build for one is refused here by name, rather than by the paths it lacks.
+#[cfg(all(
+    feature = "serial-host",
+    not(any(target_os = "linux", target_os = "android"))
+))]
+compile_error!(
+    "wz-capi-coop: `serial-host` opens the host's ttys, which `wz-runtime-posix` opens on Linux \
+     and Android only"
 );
 
 // The memory a session's open reserves for what its limits size, and the rows it is laid out by.
@@ -263,6 +277,8 @@ pub type LinkCount = wz_runtime_coop::link_cells::OnHeap<wz_runtime_coop::link_c
 pub type LinkCount = wz_runtime_coop::link_cells::OnHeap<wz_runtime_coop::link_cells::OneTask>;
 #[cfg(feature = "group-host")]
 pub mod host_group;
+#[cfg(feature = "serial-host")]
+pub mod host_serial;
 // What an open reads its session's config from, and how the endpoints' texts reach its rows.
 #[cfg(feature = "open-plan")]
 pub mod open_plan;

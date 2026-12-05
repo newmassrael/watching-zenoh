@@ -95,7 +95,6 @@ tokio_only!(
     "router-node",
     "transport_tls",
     "identity-make",
-    "rx-callback-offload",
     "transport_quic",
     "transport_quic_datagram",
     "transport_ws",

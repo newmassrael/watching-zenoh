@@ -15,7 +15,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use wz_capi_port::{
-    BatchStep, QueryRow, QueryableSink, ReplyCallback, SessionDrive, SubscriberSink, WireKey,
+    BatchStep, QueryRow, QueryableSink, ReplyCallback, SessionApi, SessionDrive, SubscriberSink,
+    WireKey,
 };
 use wz_runtime_coop::stream_link::{StreamDial, StreamSocket};
 use wz_runtime_coop::ClockSource;

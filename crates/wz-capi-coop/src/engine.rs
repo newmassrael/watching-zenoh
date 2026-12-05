@@ -18427,13 +18427,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.zid
     }
 
-    /// The session's [`SessionApi::now_ms`].
-    pub fn now_ms(&self) -> u64 {
-        // The session's own clock, which is what its deadlines and its jobs run on. Read under the
-        // session's lock, which nothing here holds while a callback runs.
-        self.core.lock().0.engine.clock.now_us() / 1000
-    }
-
     /// The session's [`SessionApi::next_peer`].
     #[inline(never)]
     pub fn next_peer(&self, from: u64) -> Option<(u64, PeerIdentity)> {
@@ -18513,11 +18506,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The session's [`SessionApi::longest_key`].
     pub fn longest_key(&self) -> wz_session_core::limit_binding::Quota {
         self.longest_key
-    }
-
-    /// The session's [`SessionApi::acquire_keyexpr`].
-    pub fn acquire_keyexpr(&self, keyexpr: &str) -> Result<KeyHold, Declined> {
-        self.acquire_keyexpr_on(keyexpr, LinkRestriction::Any)
     }
 
     /// The session's [`SessionApi::admit_declared`].
@@ -19361,9 +19349,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         CoopEngine::session_zid(self)
     }
 
-    #[inline(always)]
     fn now_ms(&self) -> u64 {
-        CoopEngine::now_ms(self)
+        // The session's own clock, which is what its deadlines and its jobs run on. Read under the
+        // session's lock, which nothing here holds while a callback runs.
+        self.core.lock().0.engine.clock.now_us() / 1000
     }
 
     #[inline(always)]
@@ -19616,7 +19605,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[inline(always)]
     fn acquire_keyexpr(&self, keyexpr: &str) -> Result<KeyHold, Declined> {
-        CoopEngine::acquire_keyexpr(self, keyexpr)
+        CoopEngine::acquire_keyexpr_on(self, keyexpr, LinkRestriction::Any)
     }
 
     #[inline(always)]

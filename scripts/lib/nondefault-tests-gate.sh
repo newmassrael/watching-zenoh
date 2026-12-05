@@ -978,6 +978,10 @@ files::decl_watch_doors::"
     # build, which no other leg compiles, so a door whose engine calls moved to another port trait
     # fails here and not after a landing. One test of the engine's open stands for the build.
     "wz-capi-c|hook|-default,os-host|session::coop_engine::tests::a_config_the_engine_does_not_carry_is_refused_by_its_key"
+    # The offloaded subscriber on the cooperative engine (`rx-callback-offload` over `os-host`):
+    # the lane's thread (`offload::tests`) and a callback that blocks while the session's read task
+    # goes on (`coop_engine`'s offloaded test). The filter is the shared word.
+    "wz-capi-c|hook|-default,os-host,rx-callback-offload|offload"
     # The same document through the pico ABI's document door, over which its key-id doors go,
     # and against the reader the zenoh-c ABI's open reads it with (`key_ids::tests`, built with
     # `shared-key-ids` and `config-document`); and the twin of a build with the document door and
@@ -1137,6 +1141,9 @@ files::decl_watch_doors::"
     # The host's group in the same form: the joiner's tests run here; the engine's, which needs a
     # multicast route as its twin of `threads` does, Layer M runs with `--ignored` in this form.
     "wz-capi-coop|hook|-default,std,group-host|host_group::"
+    # The host's serial links as every ABI composes them (`serial-host`): two sessions across a
+    # wire of two pty pairs, and a pin pair refused. No other row builds the feature.
+    "wz-capi-coop|hook|serial-host,listen,query,queryable|tests::host_serial::"
     # The default build less `key-matching-listener`, as the pico C ABI builds the engine: a matching
     # listener declared on a key is refused as not built, its sink let go of, while one on an
     # entity's filter is taken. No other row builds without it, so this one runs the refusal.
