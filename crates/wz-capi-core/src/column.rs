@@ -257,13 +257,14 @@ impl Router {
     }
 }
 
-/// The column whose place is `owner`, held for a get or a job it owns
-/// ([`wz_capi_port::ReplyCallback::owner`], [`wz_capi_port::Tick::owner`]) until the engine lets
-/// that go; none for an owner no column stands at.
-pub fn held_by(owner: *const core::ffi::c_void) -> Option<Arc<dyn Send + Sync>> {
+/// The column whose place is `at`, held for a get or a job it owns, as the get's own callback is
+/// called with it ([`wz_capi_port::ReplyCallback::owned_context`]) or the job's owner
+/// ([`wz_capi_port::Tick::owner`]), until the engine lets that go; none for a place no column
+/// stands at.
+pub fn held_by(at: *const core::ffi::c_void) -> Option<Arc<dyn Send + Sync>> {
     let found = columns()
         .iter()
-        .find(|named| named.at == owner as usize)
+        .find(|named| named.at == at as usize)
         .and_then(|named| named.column.upgrade());
     found.map(|held| held as Arc<dyn Send + Sync>)
 }
@@ -836,6 +837,7 @@ mod tests {
             wz_capi_port::ReplyCallback::of_owner(
                 reply_ignored,
                 column.at().cast_mut(),
+                wz_capi_port::GetsOwner::of_place(column.at()),
                 3,
                 end_reads_runs,
             )

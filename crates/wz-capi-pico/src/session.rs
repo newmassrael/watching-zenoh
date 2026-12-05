@@ -3175,19 +3175,19 @@ unsafe fn open_on_tokio(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRe
             groups,
             // pico's config has no `qos/publication` and no `transport/shared_memory` keys, so
             // its session applies nothing above its links.
-            // And the key ids every node shares, when the config states them (`crate::key_ids`),
-            // and the time base the program supplies, when the config names one
-            // (`crate::time_base`), which the session's clock is made over.
+            // And the key ids every node shares, when the config states them (`crate::key_ids`).
             // And the node's own address the config states, which heads a zid the session
             // derives.
             session_defaults: wz_capi_core::session_defaults::SessionDefaults {
                 #[cfg(feature = "shared-key-ids")]
                 key_ids,
-                #[cfg(feature = "time-base")]
-                time_base,
                 owned_address,
                 ..Default::default()
             },
+            // The time base the program supplies, when the config names one
+            // (`crate::time_base`), which the session's clock is made over.
+            #[cfg(feature = "time-base")]
+            time_base,
             session_policy: policy,
             session_limits: limits,
             // The gate the session's `outbound-key-canon` policy states, which its doors read
@@ -6084,14 +6084,11 @@ pub unsafe extern "C" fn z_querier_keyexpr(
     querier: *const crate::querier::z_loaned_querier_t,
 ) -> *const crate::abi::z_loaned_keyexpr_t {
     crate::ffi::guard_val(|| {
-        match crate::abi::handle_ref::<
-            crate::querier::z_loaned_querier_t,
-            crate::querier::QuerierState,
-        >(querier)
-        {
-            Some(state) => state.loaned_keyexpr(),
-            None => core::ptr::null(),
-        }
+        // SAFETY: the caller's: a null or live loaned querier.
+        unsafe { crate::querier::querier_at(querier.cast()) }.map_or(
+            core::ptr::null(),
+            crate::querier::QuerierHandle::loaned_keyexpr,
+        )
     })
 }
 
@@ -6104,13 +6101,9 @@ pub unsafe extern "C" fn z_querier_keyexpr(
 pub unsafe extern "C" fn z_querier_id(
     querier: *const crate::querier::z_loaned_querier_t,
 ) -> crate::entity::z_entity_global_id_t {
+    // SAFETY: the caller's: a null or live loaned querier.
     entity_id_of(
-        crate::abi::handle_at::<_, crate::querier::QuerierState>(querier).map(|state| {
-            // SAFETY: the caller's: a live loaned querier names a live state in its place.
-            let engine = unsafe { crate::object_slot::entity_engine(state) };
-            // SAFETY: as above.
-            (engine.zid(), unsafe { (*state).entity_id() })
-        }),
+        unsafe { crate::querier::querier_at(querier.cast()) }.map(|handle| handle.global_id()),
     )
 }
 

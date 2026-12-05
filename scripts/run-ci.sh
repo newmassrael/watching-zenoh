@@ -13485,7 +13485,7 @@ layer_c1cg_cargo_test_runtime_partition() {
 # a build reports what it can READ, out of its own dispatch. Configuration had
 # no counterpart, so a consumer -- or a checker -- asking which keys THIS build
 # honours had one route left: parse
-# `crates/wz-runtime-tokio/src/zenoh_config.rs`. That fails in the direction
+# `crates/wz-open-plan/src/zenoh_config.rs`. That fails in the direction
 # this repository keeps paying for: a parser aimed at a module that MOVED does
 # not go red, it matches nothing and reports an empty set.
 #

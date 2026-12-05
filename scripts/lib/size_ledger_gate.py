@@ -3924,7 +3924,8 @@ def read_case(case: cost.Case, env: Mapping[str, str],
     link, cflags = cost.reference_build(got.link_args)
     ref = cost.pico_reference_build(asked, env, prefixes, link, cflags)
     work, _, _ = cost.pico_reference_tree(asked, env, link, cflags)
-    wz_lib = cost.case_build(case, env, prefixes=prefixes, target_dir=target_dir).lib
+    wz_plan = cost.case_build(case, env, prefixes=prefixes, target_dir=target_dir)
+    wz_lib = wz_plan.lib
     reference = f"{case.id} (its zenoh-pico reference)"
     findings = (cost.purity_findings(case.id, got.leaked) + cost.link_findings(case.id, got)
                 + cost.purity_findings(reference, ref.leaked) + cost.link_findings(reference, ref))
@@ -3934,9 +3935,12 @@ def read_case(case: cost.Case, env: Mapping[str, str],
                         f"zenoh-pico symbol has a source")
     spans: dict[str, list[Span]] = {}
     frames: dict[str, list[Frame]] = {}
-    for side, subject, lib in (("wz", case.id, wz_lib), ("pico", reference, work / PICO_LIBRARY)):
+    # The case's library is built by the ship rule and read through its inverse; the reference
+    # is built by the gate's rule alone.
+    for side, subject, lib, names in (("wz", case.id, wz_lib, wz_plan.names),
+                                      ("pico", reference, work / PICO_LIBRARY, None)):
         try:
-            spans[side], frames[side] = read_library(lib)
+            spans[side], frames[side] = read_library(lib, names)
         except (DwarfError, elf_facts.ElfError) as e:
             findings.append(f"{subject}: the line tables of {lib} could not be read: {e}")
     held: AllocatorRead | None = None

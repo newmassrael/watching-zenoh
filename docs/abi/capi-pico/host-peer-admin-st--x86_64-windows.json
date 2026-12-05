@@ -2,7 +2,7 @@
  "format": "wz-capi-abi-baseline",
  "version": 2,
  "major": 1,
- "revision": 20,
+ "revision": 21,
  "open_enums": [
   "_z_reply_tag_t",
   "z_congestion_control_t",
@@ -214,6 +214,18 @@
     "macro ZEXT_CAP_TX_STREAM_OWED removed",
     "macro ZEXT_FEATURE_TX_PROBE removed",
     "macro ZEXT_FEATURE_TX_STREAM_OWED removed"
+   ]
+  },
+  {
+   "major": 1,
+   "revision": 21,
+   "reason": "decl-watch-entity-handle: An ABI break of a zext owned type: zext_owned_declaration_listener_t grew from one word to three to hold an entity's handle, and ZEXT_OBJECT_POOL_KIND_DECL_WATCH went with the place the listener no longer keeps.; querier-handle-in-block: An ABI break of the zext object pool: ZEXT_OBJECT_POOL_KIND_QUERIER went with the place the querier no longer keeps, its handle written whole into its owned block.",
+   "breaks": [
+    "type struct <zext_loaned_declaration_listener_t>: struct <zext_loaned_declaration_listener_t> size=8 {_handle@0:void *} -> struct <zext_loaned_declaration_listener_t> size=24 {_handle@0:void *; _pad@8:void *[2]}",
+    "type struct <zext_moved_declaration_listener_t>: struct <zext_moved_declaration_listener_t> size=8 {_this@0:zext_owned_declaration_listener_t} -> struct <zext_moved_declaration_listener_t> size=24 {_this@0:zext_owned_declaration_listener_t}",
+    "type struct <zext_owned_declaration_listener_t>: struct <zext_owned_declaration_listener_t> size=8 {_handle@0:void *} -> struct <zext_owned_declaration_listener_t> size=24 {_handle@0:void *; _pad@8:void *[2]}",
+    "macro ZEXT_OBJECT_POOL_KIND_DECL_WATCH removed",
+    "macro ZEXT_OBJECT_POOL_KIND_QUERIER removed"
    ]
   }
  ],
@@ -1386,7 +1398,7 @@
   "struct <zext_loaned_closure_stream_loss_t>": "struct <zext_loaned_closure_stream_loss_t> size=24 {context@0:void *; call@8:zext_closure_stream_loss_callback_t; drop@16:z_closure_drop_callback_t}",
   "struct <zext_loaned_closure_supervision_t>": "struct <zext_loaned_closure_supervision_t> size=24 {context@0:void *; call@8:zext_closure_supervision_callback_t; drop@16:z_closure_drop_callback_t}",
   "struct <zext_loaned_closure_transfer_t>": "struct <zext_loaned_closure_transfer_t> size=24 {context@0:void *; call@8:zext_closure_transfer_callback_t; drop@16:z_closure_drop_callback_t}",
-  "struct <zext_loaned_declaration_listener_t>": "struct <zext_loaned_declaration_listener_t> size=8 {_handle@0:void *}",
+  "struct <zext_loaned_declaration_listener_t>": "struct <zext_loaned_declaration_listener_t> size=24 {_handle@0:void *; _pad@8:void *[2]}",
   "struct <zext_loaned_e2e_receiver_t>": "struct <zext_loaned_e2e_receiver_t> size=8 {_handle@0:void *}",
   "struct <zext_loaned_e2e_sender_t>": "struct <zext_loaned_e2e_sender_t> size=8 {_handle@0:void *}",
   "struct <zext_loaned_instance_keyer_t>": "struct <zext_loaned_instance_keyer_t> size=8 {_handle@0:void *}",
@@ -1413,7 +1425,7 @@
   "struct <zext_moved_closure_stream_loss_t>": "struct <zext_moved_closure_stream_loss_t> size=24 {_this@0:zext_owned_closure_stream_loss_t}",
   "struct <zext_moved_closure_supervision_t>": "struct <zext_moved_closure_supervision_t> size=24 {_this@0:zext_owned_closure_supervision_t}",
   "struct <zext_moved_closure_transfer_t>": "struct <zext_moved_closure_transfer_t> size=24 {_this@0:zext_owned_closure_transfer_t}",
-  "struct <zext_moved_declaration_listener_t>": "struct <zext_moved_declaration_listener_t> size=8 {_this@0:zext_owned_declaration_listener_t}",
+  "struct <zext_moved_declaration_listener_t>": "struct <zext_moved_declaration_listener_t> size=24 {_this@0:zext_owned_declaration_listener_t}",
   "struct <zext_moved_e2e_receiver_t>": "struct <zext_moved_e2e_receiver_t> size=8 {_this@0:zext_owned_e2e_receiver_t}",
   "struct <zext_moved_e2e_sender_t>": "struct <zext_moved_e2e_sender_t> size=8 {_this@0:zext_owned_e2e_sender_t}",
   "struct <zext_moved_instance_keyer_t>": "struct <zext_moved_instance_keyer_t> size=8 {_this@0:zext_owned_instance_keyer_t}",
@@ -1442,7 +1454,7 @@
   "struct <zext_owned_closure_stream_loss_t>": "struct <zext_owned_closure_stream_loss_t> size=24 {_val@0:zext_loaned_closure_stream_loss_t}",
   "struct <zext_owned_closure_supervision_t>": "struct <zext_owned_closure_supervision_t> size=24 {_val@0:zext_loaned_closure_supervision_t}",
   "struct <zext_owned_closure_transfer_t>": "struct <zext_owned_closure_transfer_t> size=24 {_val@0:zext_loaned_closure_transfer_t}",
-  "struct <zext_owned_declaration_listener_t>": "struct <zext_owned_declaration_listener_t> size=8 {_handle@0:void *}",
+  "struct <zext_owned_declaration_listener_t>": "struct <zext_owned_declaration_listener_t> size=24 {_handle@0:void *; _pad@8:void *[2]}",
   "struct <zext_owned_e2e_receiver_t>": "struct <zext_owned_e2e_receiver_t> size=8 {_handle@0:void *}",
   "struct <zext_owned_e2e_sender_t>": "struct <zext_owned_e2e_sender_t> size=8 {_handle@0:void *}",
   "struct <zext_owned_instance_keyer_t>": "struct <zext_owned_instance_keyer_t> size=8 {_handle@0:void *}",
@@ -2365,7 +2377,7 @@
  },
  "macros": {
   "ZEXT_ABI_MAJOR": "= 1",
-  "ZEXT_ABI_REVISION": "= 20",
+  "ZEXT_ABI_REVISION": "= 21",
   "ZEXT_API": "text __declspec(dllimport)",
   "ZEXT_CALL": "text ",
   "ZEXT_CAP_ACCEPT_COOKIE": "= 94",
@@ -2754,7 +2766,6 @@
   "ZEXT_OBJECT_POOL_KIND_ADVANCED_PUBLISHER": "= 20",
   "ZEXT_OBJECT_POOL_KIND_ADVANCED_SUBSCRIBER": "= 21",
   "ZEXT_OBJECT_POOL_KIND_CONFIG": "= 10",
-  "ZEXT_OBJECT_POOL_KIND_DECL_WATCH": "= 18",
   "ZEXT_OBJECT_POOL_KIND_ENCODING": "= 14",
   "ZEXT_OBJECT_POOL_KIND_GET": "= 15",
   "ZEXT_OBJECT_POOL_KIND_HELLO": "= 11",
@@ -2763,7 +2774,6 @@
   "ZEXT_OBJECT_POOL_KIND_LINK_EVENTS_LISTENER": "= 22",
   "ZEXT_OBJECT_POOL_KIND_LIVELINESS_GET": "= 16",
   "ZEXT_OBJECT_POOL_KIND_MEDIUM_PAYLOAD_BLOCK": "= 24",
-  "ZEXT_OBJECT_POOL_KIND_QUERIER": "= 12",
   "ZEXT_OBJECT_POOL_KIND_QUERY": "= 8",
   "ZEXT_OBJECT_POOL_KIND_REPLY": "= 7",
   "ZEXT_OBJECT_POOL_KIND_SAMPLE": "= 6",

@@ -1309,13 +1309,13 @@ pub mod plugin_plane;
 // declares its subscribers and publishers under, one declaration per aggregate.
 // Held in every build; a build without `keyexpr-includes` refuses a non-empty
 // list, having no inclusion test to apply it with.
-pub mod declaration_aggregation;
+pub use wz_open_plan::declaration_aggregation;
 
 // `plugins_loading/search_dirs`: the directories a plugin named without a
 // `__path__` is searched for in, and the file name it is searched for by. Plain
 // data and file-system reads, so the config reader holds it in every build and
 // the plugin plane searches with it where a build loads plugins.
-pub mod plugin_search_dirs;
+pub use wz_open_plan::plugin_search_dirs;
 
 // R311y786 — the connection-retry SCHEDULE (zenoh's `ConnectionRetryPeriod`):
 // one transcription of the grow-then-clamp arithmetic, shared by the client
@@ -1337,14 +1337,18 @@ pub mod startup_phase;
 // starting one. `WzConfig` is how wz is configured; this is how wz configures
 // the zenoh next to it.
 #[cfg(feature = "zenoh-config")]
-pub mod zenoh_config;
+pub use wz_open_plan::zenoh_config;
+// The reader's tests that need this runtime (the scheme census, the mapping from `WzConfig`, the
+// pubkey loader).
+#[cfg(all(test, feature = "zenoh-config"))]
+mod zenoh_config_runtime_tests;
 
 // The verdicts of [`zenoh_config`] as FIELDS (a variant name, a
 // message, an endpoint, and the node and config key each defect points at)
 // for a reader that attaches a reason to the field it is about and so cannot
 // take it as a sentence.
 #[cfg(feature = "zenoh-config")]
-pub mod zenoh_config_finding;
+pub use wz_open_plan::zenoh_config_finding;
 
 /// R311y579 (G9) — the raweth (L2) link's TRANSPORT: an `AF_PACKET` socket and
 /// the `RawEthIo` seam that lets the framing above it be driven without
@@ -2524,9 +2528,9 @@ mod link_collision;
 pub mod link_registry;
 
 // What an accepting node gives an inbound link before its handshake is complete (upstream's
-// `accept_timeout` and `accept_pending`): plain configuration data that the C interfaces carry
-// for every role, so it is not behind `routing-accept` with the loop that reads it.
-pub mod accept_bounds;
+// `accept_timeout` and `accept_pending`): plain configuration data the open plan reads
+// (`wz-open-plan`), so it is not behind `routing-accept` with the loop that reads it.
+pub use wz_open_plan::accept_bounds;
 // Decision D5 of `docs/session-lifecycle-intent.md` — the peers a face loop is
 // told to hold, a node by its zid or a configured endpoint by its locator,
 // each driven by its connection machine: a planner that performs the

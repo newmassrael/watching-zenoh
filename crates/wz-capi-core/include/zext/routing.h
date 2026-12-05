@@ -139,12 +139,16 @@ typedef struct zext_declaration_event_t {
 } zext_declaration_event_t;
 
 /* A declaration listener (the L2 forms). An owned listener holds none when
- * _handle is NULL. */
+ * _handle is NULL. Its three words hold an entity's handle, as a matching
+ * listener's do: the session's engine, which _handle is, and the listener's
+ * row there; _pad is the library's. */
 typedef struct zext_owned_declaration_listener_t {
   void *_handle;
+  void *_pad[2];
 } zext_owned_declaration_listener_t;
 typedef struct zext_loaned_declaration_listener_t {
   void *_handle;
+  void *_pad[2];
 } zext_loaned_declaration_listener_t;
 typedef struct zext_moved_declaration_listener_t {
   zext_owned_declaration_listener_t _this;

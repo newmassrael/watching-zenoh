@@ -65,6 +65,13 @@
 //! is stated the same way, as the cfg `wz_interest_future`, from
 //! `DEP_WZ_SESSION_CORE_INTEREST_FUTURE`: the engine reconciles a face's kept Interests with what
 //! the application declared only where the core keeps them.
+//!
+//! And of whether the session's state owns a plane its engine reaches by a handle that counts
+//! nothing, as the cfg `wz_state_planes`: the queryables' (`queryable`), the watchers of its faces
+//! (`connectivity`) and the declaration watches (`remote-declaration-watch`,
+//! `declarations-synced-event`), each a field of the state's places (`src/engine/state_places.rs`)
+//! in every form, so the state of a session whose tables take their memory on use has places only
+//! where one of them is built.
 
 /// The environment word that withholds the face's locks a host's target would give ([`withheld`]).
 const VALUE_LOCKS: &str = "WZ_COOP_VALUE_LOCKS";
@@ -186,6 +193,18 @@ fn main() {
     // A face's records are lent with what answers them only where a record is answered or names
     // the face's peer; a build of neither drops a linked peer's Interest unread and replies to
     // nothing.
+    println!("cargo:rustc-check-cfg=cfg(wz_state_planes)");
+    if [
+        "CARGO_FEATURE_QUERYABLE",
+        "CARGO_FEATURE_CONNECTIVITY",
+        "CARGO_FEATURE_REMOTE_DECLARATION_WATCH",
+        "CARGO_FEATURE_DECLARATIONS_SYNCED_EVENT",
+    ]
+    .into_iter()
+    .any(set)
+    {
+        println!("cargo:rustc-cfg=wz_state_planes");
+    }
     println!("cargo:rustc-check-cfg=cfg(wz_record_answers)");
     if [
         "CARGO_FEATURE_QUERYABLE",

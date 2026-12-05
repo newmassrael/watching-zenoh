@@ -95,9 +95,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import rust_comments  # noqa: E402  -- after the path insert that finds it
+import config_reader_source  # noqa: E402  (the one path of the configuration reader)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SOURCE = REPO_ROOT / "crates" / "wz-runtime-tokio" / "src" / "zenoh_config.rs"
+SOURCE = REPO_ROOT / config_reader_source.ZENOH_CONFIG_RS
 
 # The three `&[&str]` lists this gate reads. `UNHONOURED_UPSTREAM_CONFIG_KEYS`
 # is the whole; the other two are the split whose KINDS are the subject.

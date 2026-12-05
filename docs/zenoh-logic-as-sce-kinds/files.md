@@ -574,6 +574,19 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-oa-tc6/src/lib.rs` | S9 | |
 | `crates/wz-oa-tc6/src/proto.rs` | S9 | |
 | `crates/wz-oa-tc6/src/tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-open-plan/src/accept_bounds.rs` | S10 | |
+| `crates/wz-open-plan/src/configured_zid.rs` | S7 | |
+| `crates/wz-open-plan/src/declaration_aggregation.rs` | S4 | |
+| `crates/wz-open-plan/src/gossip_policy.rs` | S4 | |
+| `crates/wz-open-plan/src/lib.rs` | S5 | |
+| `crates/wz-open-plan/src/node_defaults.rs` | S5 | |
+| `crates/wz-open-plan/src/plugin_search_dirs.rs` | S5 | |
+| `crates/wz-open-plan/src/pubkey_pem.rs` | S5 | |
+| `crates/wz-open-plan/src/scouting_plan.rs` | S7 | |
+| `crates/wz-open-plan/src/session_defaults.rs` | S7 | |
+| `crates/wz-open-plan/src/startup_phase.rs` | S4 | |
+| `crates/wz-open-plan/src/zenoh_config.rs` | S5 | |
+| `crates/wz-open-plan/src/zenoh_config_finding.rs` | S5 | |
 | `crates/wz-packet-socket/src/lib.rs` | S9 | |
 | `crates/wz-packet-socket/src/live_capture.rs` | S9 | |
 | `crates/wz-packet-socket/src/raweth_socket.rs` | S9 | |
@@ -698,7 +711,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-posix/src/windows/ws.rs` | S9 | |
 | `crates/wz-runtime-posix/src/windows_arith.rs` | S9 | |
 | `crates/wz-runtime-posix/src/ws.rs` | S9 | |
-| `crates/wz-runtime-tokio/src/accept_bounds.rs` | S10 | |
 | `crates/wz-runtime-tokio/src/accept_loop.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/accept_loop/discovered_links.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/accept_loop/intake.rs` | S4 | |
@@ -711,7 +723,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-tokio/src/capacity_control.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/config.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/datagram_pacing.rs` | S5 | |
-| `crates/wz-runtime-tokio/src/declaration_aggregation.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/declare.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/dynamic_volume.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/emission_cost.rs` | S4 | |
@@ -761,7 +772,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-tokio/src/periodic.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/plugin.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/plugin_plane.rs` | S5 | |
-| `crates/wz-runtime-tokio/src/plugin_search_dirs.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/plugins_config.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/pubsub.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/query.rs` | S5 | |
@@ -865,8 +875,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-tokio/src/vsock_pipeline.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/writer_queue.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/ws_pipeline.rs` | S5 | |
-| `crates/wz-runtime-tokio/src/zenoh_config.rs` | S5 | |
-| `crates/wz-runtime-tokio/src/zenoh_config_finding.rs` | S5 | |
+| `crates/wz-runtime-tokio/src/zenoh_config_runtime_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-runtime-tokio/src/zero_copy.rs` | S5 | |
 | `crates/wz-runtime-zephyr/src/core_clock.rs` | S9 | |
 | `crates/wz-runtime-zephyr/src/fd.rs` | S9 | |

@@ -59,6 +59,16 @@ impl<'a, K> SetLent<'a, K> {
     const fn unlinked(keys: &'a K) -> Self {
         Self::new(keys, FaceLink::UNNAMED)
     }
+
+    /// The set's key handle, for an operation that reaches rows and reads no face.
+    pub(crate) const fn keys(self) -> &'a K {
+        self.keys
+    }
+
+    /// The set's key handle and the link of its face, for an operation that reads both.
+    pub(crate) const fn parts(self) -> (&'a K, FaceLink) {
+        (self.keys(), self.face)
+    }
 }
 
 /// A peer's table to read, lent with what its owner lends ([`SetLent`]).
@@ -103,11 +113,6 @@ impl<'a, T: KeyedTable + ?Sized> TableView<'a, T> {
     /// What the view's owner lends, to lend another of its tables.
     pub(crate) fn lent(self) -> SetLent<'a, T::Keys> {
         self.lent
-    }
-
-    /// The link of the face whose table this is.
-    pub(crate) fn face(self) -> FaceLink {
-        self.lent.face
     }
 
     /// The table itself, for as long as the view: what of it reaches no row.
@@ -155,19 +160,14 @@ impl<'a, T: KeyedTable + ?Sized> TableViewMut<'a, T> {
         (&mut *self.table, self.lent.keys)
     }
 
-    /// [`Self::parts`] for the whole of the view's lend.
-    pub(crate) fn into_parts(self) -> (&'a mut T, &'a T::Keys) {
-        (self.table, self.lent.keys)
-    }
-
-    /// [`Self::into_parts`] with all its owner lends.
+    /// The table and all its owner lends, for the whole of the view's lend.
     pub(crate) fn into_lent(self) -> (&'a mut T, SetLent<'a, T::Keys>) {
         (self.table, self.lent)
     }
 
-    /// The link of the face whose table this is.
-    pub(crate) fn face(&self) -> FaceLink {
-        self.lent.face
+    /// [`Self::parts`] with all its owner lends.
+    pub(crate) fn lent_parts(&mut self) -> (&mut T, SetLent<'a, T::Keys>) {
+        (&mut *self.table, self.lent)
     }
 
     /// The table to read, lent the same.
