@@ -96,7 +96,7 @@ use wz_session_core::reassembly_dispatch::FacePeers;
 #[cfg(not(feature = "group"))]
 use wz_session_core::reassembly_dispatch::OnePeer;
 use wz_session_core::reply_acceptance::ReplyKeyDialect;
-use wz_session_core::round::RowReleases;
+use wz_session_core::round::{Releasing, RowReleases};
 use wz_session_core::row_callback::{Finish, RowCallback, RowLatch, ThreadForm};
 use wz_session_core::session_state::{MatchingRead, SessionParts};
 use wz_session_core::session_tables::{
@@ -14784,6 +14784,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _ = held;
     }
 
+    /// The drop of a row the close took, counted as under way until it is dropped, after the
+    /// lock, so an undeclaration of the row that waits reads it out of its table then
+    /// ([`Self::undeclare_row`]).
+    #[cfg(feature = "threads")]
+    fn under_way(&self) -> Option<Releasing<'_>> {
+        Some(self.releases().releasing())
+    }
+
+    /// See the build with threads: where every call runs on one thread no undeclaration waits
+    /// ([`Self::join`]), so no drop is counted.
+    #[cfg(not(feature = "threads"))]
+    #[inline(always)]
+    fn under_way(&self) -> Option<Releasing<'_>> {
+        None
+    }
+
     /// Return once no let-go of the session is owed on another thread ([`Deliveries::owes`]): a
     /// get its deadline or its answer retired whose last call or drop still runs, a job's hold its
     /// runner still lets go of, a column's let-go deferred behind a delivery in flight. Joined as
@@ -14855,12 +14871,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     };
                     let row = DeclaredRow { table, row };
                     let joined = joins.then(|| join_latch(tables.join_entity(row))).flatten();
-                    // A row taken now is counted as under way until it is dropped, after the
-                    // lock: an undeclaration of it that waits reads it out of its table then.
                     tables.undeclare_row(row).map(|undeclared| {
-                        let taken = undeclared
-                            .taken
-                            .map(|taken| (taken, self.releases().releasing()));
+                        let taken = undeclared.taken.map(|taken| (taken, self.under_way()));
                         (row, taken, joined)
                     })
                 };
@@ -14875,7 +14887,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         self.let_go_when_joined(joined, |tables| {
                             tables
                                 .release_entity(row)
-                                .map(|taken| (taken, self.releases().releasing()))
+                                .map(|taken| (taken, self.under_way()))
                         });
                         #[cfg(feature = "threads")]
                         self.deliveries.tell_let_go();
