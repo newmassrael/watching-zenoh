@@ -5062,7 +5062,8 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
     }
 
     /// transport-shm -- [`Self::publish_shm`] on a DECLARED keyexpr: the wire names the key
-    /// by `mapping_id` (and `inline_suffix` after the declared prefix), and the loopback leg
+    /// by `mapping_id` (and `inline_suffix` after the declared prefix) while the link holds the
+    /// declaration and by its whole text, `loopback_keyexpr`, otherwise, and the loopback leg
     /// fires on `loopback_keyexpr`, as [`Self::publish_aliased`] does for bytes.
     ///
     /// A payload that lives in shared memory and a key that was declared are independent
@@ -5087,12 +5088,27 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             payload,
             opts,
             |descriptor, meta| {
-                wz_session_core::push_build::build_push_shm_aliased(
-                    mapping_id,
-                    inline_suffix,
-                    descriptor,
-                    meta,
-                )
+                // Named as the bytes are, by what the link holds.
+                let wire = self.named_on_link(
+                    loopback_keyexpr,
+                    GroupKey {
+                        mapping_id,
+                        suffix: inline_suffix,
+                    },
+                );
+                match wire.mapping_id {
+                    0 => wz_session_core::push_build::build_push_shm_literal(
+                        loopback_keyexpr,
+                        descriptor,
+                        meta,
+                    ),
+                    mapping_id => wz_session_core::push_build::build_push_shm_aliased(
+                        mapping_id,
+                        wire.suffix,
+                        descriptor,
+                        meta,
+                    ),
+                }
             },
             |remote| {
                 self.publish_aliased(
@@ -6000,7 +6016,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
     /// (`zenoh/src/net/routing/dispatcher/resource.rs` @
     /// `.unwrap_or_else(|| [&self.expr, suffix].concat().into())`). A caller with no text
     /// (`keyexpr` empty) found the link holds the declaration, and `wire` is sent as it is.
-    #[cfg(feature = "codec-push")]
+    #[cfg(any(feature = "codec-push", feature = "transport-shm"))]
     fn named_on_link<'k>(&self, keyexpr: &'k str, wire: GroupKey<'k>) -> GroupKey<'k> {
         if wire.mapping_id == 0 {
             return wire;
