@@ -647,8 +647,10 @@ pub struct CoopConfig<E = Vec<String>> {
     /// sends outside it is dropped, the keys the program reads and writes left bare, as
     /// upstream's `Namespace` and `ENamespace` decorate the session's face. `None` for a
     /// session with none. A session that joins a group is refused one
-    /// ([`OpenError::GroupNamespace`]): a group's sends are not decorated. Always `None` in a
-    /// build without `routing-namespace`, whose [`SessionNamespace`] has no value.
+    /// ([`OpenError::GroupNamespace`]): a group's sends are not decorated. So is a session
+    /// handed key ids every node shares (`OpenError::NamespaceKeyIds`): no declaration puts a
+    /// dictionary's id under the namespace. Always `None` in a build without
+    /// `routing-namespace`, whose [`SessionNamespace`] has no value.
     pub namespace: Option<SessionNamespace>,
 }
 
@@ -992,6 +994,13 @@ pub enum OpenError {
     /// whose group would carry its keys outside the namespace.
     #[cfg(feature = "routing-namespace")]
     GroupNamespace,
+    /// A routing namespace on a session handed key ids every node of the deployment shares
+    /// ([`OpenKeyIds`]). Upstream's decorator leaves a key named by an id as it is, since the
+    /// declaration that defined the id went out under the namespace; a dictionary's id is defined
+    /// by no declaration, so the session would send a key outside the namespace by its id and take
+    /// a peer's id of the dictionary for a key inside it.
+    #[cfg(all(feature = "routing-namespace", feature = "shared-key-ids"))]
+    NamespaceKeyIds,
 }
 
 /// Why the `key-wire-form` a session was opened under cannot be honoured.
@@ -1102,6 +1111,13 @@ impl OpenKeyIds {
             return Err(OpenError::KeyIdsOverLimit { stated, limit });
         }
         Ok(forms)
+    }
+
+    /// Whether the open hands the session a dictionary, which every link of it reads a peer's ids
+    /// in whatever the session's own key-wire form.
+    #[cfg(all(feature = "shared-key-ids", feature = "routing-namespace"))]
+    fn holds_dictionary(&self) -> bool {
+        self.at_open.ids.is_some()
     }
 
     /// Whether a session may open under `policy`'s key-wire form: only `declared`, which names a
@@ -9633,7 +9649,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// cannot honour it dials and binds nothing: `shared` with no dictionary, or any form but
     /// `declared` in a build without the feature, is [`OpenError::KeyWireForm`], and a
     /// dictionary of more entries than the config's limits admit is
-    /// [`OpenError::KeyIdsOverLimit`].
+    /// [`OpenError::KeyIdsOverLimit`]. A dictionary on a session under a routing namespace is
+    /// refused too (`OpenError::NamespaceKeyIds`).
     ///
     /// The session's arena is the allocator's ([`AllocatorMemory`]); an ABI that reserves it
     /// elsewhere opens with [`Self::open_in`].
@@ -9938,6 +9955,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "routing-namespace")]
         if config.namespace.is_some() && !config.groups.is_empty() {
             return Err(OpenError::GroupNamespace);
+        }
+        #[cfg(all(feature = "routing-namespace", feature = "shared-key-ids"))]
+        if config.namespace.is_some() && key_ids.holds_dictionary() {
+            return Err(OpenError::NamespaceKeyIds);
         }
         #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
         admit_carrier(&config)?;

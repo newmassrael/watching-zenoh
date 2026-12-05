@@ -285,3 +285,64 @@ fn a_namespace_on_a_session_that_joins_a_group_is_refused() {
         "CONTROL: with no namespace the group alone is refused"
     );
 }
+
+/// A session under a namespace that is handed key ids every node shares is refused before
+/// anything is bound, whatever its key-wire form: the dictionary's ids are defined by no
+/// declaration of the session's, so neither what it would send by an id nor what it would read
+/// by one lies under the namespace. The CONTROL is the same open with the dictionary and no
+/// namespace, and with the namespace and no dictionary: each opens. Turned red by an open that
+/// admits the pair (`OpenKeyIds::holds_dictionary` in `CoopEngine::assemble`).
+#[cfg(feature = "shared-key-ids")]
+#[test]
+fn a_namespace_on_a_session_handed_shared_key_ids_is_refused() {
+    use crate::{OpenError, OpenKeyIds};
+    use wz_runtime_posix::stream::PosixTcpDial;
+    use wz_runtime_posix::{PosixClock, PosixEntropy};
+    use wz_session_core::policy::{KeyWireForm, SessionPolicy};
+    use wz_session_core::shared_key_ids::KeyIds;
+
+    let open = |namespace: Option<OwnedNonWildKeyExpr>, form: KeyWireForm, ids: bool| {
+        let mut policy = SessionPolicy::defaults();
+        policy
+            .select_key_wire_form(form)
+            .expect("a host build allows every value of the key-wire form");
+        let key_ids = if ids {
+            OpenKeyIds::shared(Arc::new(
+                KeyIds::new([(40, "lab/rig")]).expect("a valid dictionary"),
+            ))
+        } else {
+            OpenKeyIds::none()
+        };
+        super::Engine::open_with_key_ids(
+            super::host_links(super::LOOPBACK, PosixTcpDial).waited_by_owner(),
+            PosixClock,
+            PosixEntropy,
+            CoopConfig {
+                listen: vec!["tcp/127.0.0.1:0".to_owned()],
+                namespace,
+                ..super::client_config()
+            },
+            policy,
+            key_ids,
+        )
+        .err()
+    };
+    let myns = || Some(OwnedNonWildKeyExpr::new("myns").expect("a namespace"));
+    for form in [KeyWireForm::Declared, KeyWireForm::Shared] {
+        assert_eq!(
+            open(myns(), form, true),
+            Some(OpenError::NamespaceKeyIds),
+            "{form:?}"
+        );
+        assert_eq!(
+            open(None, form, true),
+            None,
+            "CONTROL: {form:?}, the dictionary alone opens"
+        );
+    }
+    assert_eq!(
+        open(myns(), KeyWireForm::Declared, false),
+        None,
+        "CONTROL: the namespace alone opens"
+    );
+}
