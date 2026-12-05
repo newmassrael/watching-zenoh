@@ -205,7 +205,6 @@ pub mod event_log;
 // `z_entity_global_id_t`, which the advanced plane and the plain entities (publisher, subscriber,
 // queryable, querier, source info) all report: unstable upstream, and not the advanced plane's.
 #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-#[cfg(feature = "engine-tokio")]
 pub mod entity;
 // The SENDING side of an end-to-end protected message: an owned sender that
 // keeps the message's counter and writes it into every frame it builds. A wz-own
@@ -224,7 +223,6 @@ pub mod events;
 mod ffi;
 #[cfg(feature = "query")]
 pub mod get;
-#[cfg(feature = "engine-tokio")]
 mod loan_at;
 // R2932 — zenoh-ext's group membership, under wz's own `wz_capi_c_` prefix
 // (upstream zenoh-c has no group surface to be a drop-in for; the module doc
@@ -233,7 +231,6 @@ mod loan_at;
 // `ze_` door this crate exports sits behind.
 #[cfg(all(feature = "group", not(feature = "zenoh-c-no-unstable-api")))]
 pub mod group;
-#[cfg(feature = "engine-tokio")]
 pub mod handlers;
 pub mod keyexpr;
 // A node's lifecycle verbs from a client: the key a verb is asked by and the answer read back. A
@@ -265,12 +262,9 @@ pub mod limits;
 #[cfg(feature = "liveliness")]
 pub mod liveliness;
 pub mod log;
-#[cfg(feature = "engine-tokio")]
 pub mod matching;
 pub mod platform;
-#[cfg(feature = "engine-tokio")]
 pub mod publisher;
-#[cfg(feature = "engine-tokio")]
 pub mod put;
 #[cfg(feature = "query")]
 pub mod querier;
@@ -285,7 +279,6 @@ pub mod supervision;
 #[cfg(feature = "queryable")]
 pub(crate) mod reply_keyexpr;
 pub mod result;
-#[cfg(feature = "engine-tokio")]
 pub mod sample;
 #[cfg(feature = "scout")]
 pub mod scout;
@@ -321,16 +314,13 @@ pub mod slice;
 // OR of every arm that uses it — read forwards: every user here is gated, so
 // the module is.
 #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-#[cfg(feature = "engine-tokio")]
 pub mod source_info;
 // What a call states beyond the zenoh-c options (links, retry, all-or-none, a target node), as the
 // carriers the bodies shared by the `z_*` functions and the `switch_doors` doors take. Under no capability:
 // the `z_*` functions pass the carrier that states nothing.
-#[cfg(feature = "engine-tokio")]
 pub(crate) mod statement;
 pub mod string;
 pub mod string_array;
-#[cfg(feature = "engine-tokio")]
 pub mod sub;
 // The wz-only statements the zenoh-c option structs have no field for, as `wz_capi_c_*_ext` doors:
 // the links an entity may use, a publish's retry and all-or-none form, a query's target node. A
@@ -347,7 +337,6 @@ pub mod task;
 // default.
 #[cfg(feature = "time-base")]
 pub mod time_base;
-#[cfg(feature = "engine-tokio")]
 pub mod timestamp;
 // R311y573 — zenoh-ext's DEPRECATED standalone families
 // (`ze_publication_cache` / `ze_querying_subscriber`). Upstream declares BOTH
@@ -363,5 +352,4 @@ pub mod timestamp;
     not(feature = "zenoh-c-no-unstable-api")
 ))]
 pub mod zenoh_ext;
-#[cfg(feature = "engine-tokio")]
 pub mod zid;

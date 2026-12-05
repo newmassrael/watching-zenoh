@@ -83,14 +83,12 @@ impl EncodingState {
     /// owns. Freeing it would be a double free — which is exactly why the flag
     /// is a separate discriminant from the `Cow` variant, as this type's own doc
     /// comment says.
-    #[cfg(feature = "engine-tokio")]
     pub(crate) fn from_hint(hint: &EncodingHint) -> Self {
         Self::from_parts(hint.packed_id, hint.schema.as_deref())
     }
 
     /// [`Self::from_hint`] of an encoding read where it lies, its packed id and its schema's
     /// bytes, with no hint made for them.
-    #[cfg(feature = "engine-tokio")]
     pub(crate) fn from_parts(packed_id: u32, schema: Option<&[u8]>) -> Self {
         let rendered = wz_session_core::encoding_hint::parts_to_bytes_in(
             packed_id,
@@ -109,14 +107,12 @@ impl EncodingState {
     /// R311y568 — the DEFAULT encoding, which is what an absent wire E-flag
     /// means. `zenoh/bytes`, table index
     /// [`ENCODING_ID_DEFAULT`](wz_codecs::encoding_ids::ENCODING_ID_DEFAULT).
-    #[cfg(feature = "engine-tokio")]
     pub(crate) fn default_encoding() -> Self {
         Self::constant(wz_codecs::encoding_ids::ENCODING_ID_DEFAULT as usize)
     }
 
     /// Whether this is the state [`Self::default_encoding`] makes: the table's own `'static`
     /// label, not a heap state and not a label that merely reads the same.
-    #[cfg(feature = "engine-tokio")]
     pub(crate) fn is_default(&self) -> bool {
         match &self.label {
             Cow::Borrowed(label) => {
@@ -135,7 +131,6 @@ impl EncodingState {
     ///
     /// Never `heap`, for the same reason [`Self::from_hint`] is not: the copy is
     /// a field of the cloned marshal, not a leaked box.
-    #[cfg(feature = "engine-tokio")]
     pub(crate) fn deep_copy(&self) -> Self {
         Self {
             label: Cow::Owned(self.label.to_string()),
@@ -853,7 +848,6 @@ mod tests {
     /// An encoding read as its parts renders as the hint of the same parts does: a table id with
     /// and without a schema, the sentinel id whose schema renders alone, and a schema that is not
     /// UTF-8.
-    #[cfg(feature = "engine-tokio")]
     #[test]
     fn an_encoding_read_as_parts_renders_as_its_hint() {
         let text_plain = wz_codecs::encoding_ids::lookup_id("text/plain")
@@ -1031,7 +1025,6 @@ mod tests {
             z_encoding_drop(&mut *(&mut parsed as *mut _ as *mut z_moved_encoding_t));
         }
         // What arrives is read by the tokio engine's receive alone.
-        #[cfg(feature = "engine-tokio")]
         {
             let arrived = wz_session_core::encoding_hint::hint_from_schema_bytes(4, raw);
             assert_eq!(

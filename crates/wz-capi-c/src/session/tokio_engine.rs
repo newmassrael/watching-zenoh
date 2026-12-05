@@ -31,6 +31,13 @@ use crate::ffi::guarded;
 use crate::result::Z_EUNAVAILABLE;
 use crate::result::{ZResult, Z_EINVAL, Z_ENETWORK, Z_ENULL, Z_OK};
 
+/// The engine a session's doors reach it through: the port's `SessionEngine`, the registry's or
+/// the node's behind one table of functions.
+pub(crate) type Engine = wz_capi_port::PortEngine;
+
+/// A count of the session's engine: what an entity declared on the session holds.
+pub(crate) type EngineHold = std::sync::Arc<Engine>;
+
 /// What the handle slot of a session holds: the registry of faces every open produces, or, in a
 /// build with `router-node`, the node a config that keeps its south apart opens as (only a node
 /// places a remote by a subregion of `gateway/south`).
@@ -68,7 +75,7 @@ impl SessionHandle {
 
     /// The session as the port's engine: the registry's or the node's, which every declaration
     /// of an entity goes through, whatever holds the session.
-    pub(crate) fn engine(&self) -> std::sync::Arc<wz_capi_port::PortEngine> {
+    pub(crate) fn engine(&self) -> EngineHold {
         match self {
             Self::Registry(state) => state.shared.as_engine(),
             #[cfg(feature = "router-node")]
@@ -78,7 +85,7 @@ impl SessionHandle {
 
     /// The session as the port's engine, borrowed for the length of one call: what a put door
     /// publishes through, with no count taken.
-    pub(crate) fn engine_ref(&self) -> &wz_capi_port::PortEngine {
+    pub(crate) fn engine_ref(&self) -> &Engine {
         match self {
             Self::Registry(state) => state.shared.engine_ref(),
             #[cfg(feature = "router-node")]
@@ -163,8 +170,8 @@ impl SessionHandle {
     pub(crate) fn publication_options<'a>(
         &self,
         keyexpr: &str,
-        options: wz_runtime_tokio::session::PublishOptions<'a>,
-    ) -> wz_runtime_tokio::session::PublishOptions<'a> {
+        options: wz_session_core::publish_options::PublishOptions<'a>,
+    ) -> wz_session_core::publish_options::PublishOptions<'a> {
         self.session_defaults()
             .publication_qos
             .apply(keyexpr, options)

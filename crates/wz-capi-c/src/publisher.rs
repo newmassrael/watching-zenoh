@@ -34,6 +34,7 @@
 //! records the same choice.
 
 use std::ffi::c_void;
+#[cfg(feature = "router-node")]
 use std::sync::Arc;
 
 use wz_session_core::locality::Locality;
@@ -54,6 +55,10 @@ use crate::session::session_handle;
 #[cfg(feature = "router-node")]
 use crate::session::SessionHandle;
 use crate::statement::PublishStatement;
+// The cooperative engine is its own type and answers the port's calls by the trait; the tokio
+// engine is reached as the trait's object, whose calls need no import.
+#[cfg(feature = "os-host")]
+use wz_capi_port::SessionEngine;
 
 /// zenoh-c's `z_congestion_control_t` — a plain C enum, so `c_int`-sized.
 pub type z_congestion_control_t = std::ffi::c_int;
@@ -348,7 +353,7 @@ pub struct z_publisher_put_options_t {
 pub(crate) struct PublisherState {
     /// The session's engine, the registry's, held counted so that the publisher's declarations
     /// are let go of on it after the session handle has been let go of.
-    pub(crate) engine: Arc<wz_capi_port::PortEngine>,
+    pub(crate) engine: crate::session::EngineHold,
     pub(crate) keyexpr: KeyexprState,
     /// The key declaration this publisher took for itself, when the key it was declared over
     /// was not one the caller declared: held for the publisher's life, released when it is
@@ -614,7 +619,7 @@ impl PublisherHandle {
     pub(crate) fn match_subject(&self) -> crate::matching::MatchSubject<'_> {
         match self {
             Self::Registry(state) => crate::matching::MatchSubject {
-                engine: Arc::clone(&state.engine),
+                engine: state.engine.clone(),
                 plane: wz_capi_port::FilterPlane::Subscribers,
                 key: &state.keyexpr.keyexpr,
                 locality: state.destination(),
@@ -1532,7 +1537,9 @@ mod congestion_tests {
 /// delete is published with what they give its key, and a publisher is declared with it. Each
 /// case is one the Rust API preset is held to as well
 /// (`wz_capi_core::session_defaults::PUBLICATION_QOS_CASES`), on the registry and on a node.
-#[cfg(test)]
+// The tests open a peer that listens or read the tokio engine's registry, which only that
+// engine's build holds.
+#[cfg(all(test, feature = "engine-tokio"))]
 mod publication_qos_tests {
     use std::ffi::CString;
 
@@ -1693,9 +1700,12 @@ mod publication_qos_tests {
 
 /// A publisher of the registry is declared through the session's engine, and what it took there
 /// is let go of there.
-#[cfg(test)]
+// The tests open a peer that listens or read the tokio engine's registry, which only that
+// engine's build holds.
+#[cfg(all(test, feature = "engine-tokio"))]
 mod engine_tests {
     use std::ffi::CString;
+    use std::sync::Arc;
 
     use super::*;
     use crate::abi::{z_owned_session_t, z_view_keyexpr_t};

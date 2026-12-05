@@ -332,7 +332,6 @@ define_opaque!(z_owned_config_t, z_loaned_config_t, z_moved_config_t, 2064);
 // it moves with NEITHER axis (measured on all four generated tables), which is
 // why the size is a literal here and carries no composition row.
 define_opaque!(
-    #[cfg(feature = "engine-tokio")]
     z_owned_subscriber_t,
     z_loaned_subscriber_t,
     z_moved_subscriber_t,
@@ -359,7 +358,6 @@ define_opaque!(
 // `z_pong.c` / `z_pub_thr.c` all stack-allocate the owned one, so this is the
 // largest size the C side depends on outside the config.
 define_opaque!(
-    #[cfg(feature = "engine-tokio")]
     z_owned_publisher_t,
     z_loaned_publisher_t,
     z_moved_publisher_t,
@@ -380,12 +378,7 @@ define_opaque!(
 // `z_loaned_sample_t` aims at, so every existing sample accessor serves the
 // owned form with no second path. `z_pull.c` / `z_storage.c` stack-allocate it,
 // so the size is a size the C side genuinely depends on.
-define_opaque_owned!(
-    #[cfg(feature = "engine-tokio")]
-    z_owned_sample_t,
-    z_moved_sample_t,
-    SAMPLE_SIZE
-);
+define_opaque_owned!(z_owned_sample_t, z_moved_sample_t, SAMPLE_SIZE);
 // The queryable family; `z_queryable.c` stack-allocates the owned one.
 #[cfg(feature = "queryable")]
 define_opaque!(
@@ -475,7 +468,6 @@ define_opaque!(
     8
 );
 define_opaque!(
-    #[cfg(feature = "engine-tokio")]
     z_owned_ring_handler_sample_t,
     z_loaned_ring_handler_sample_t,
     z_moved_ring_handler_sample_t,
@@ -486,7 +478,6 @@ define_opaque!(
 // three were symbols a C program could name and not link. All 8 bytes, measured
 // by a C probe against the installed header like their siblings.
 define_opaque!(
-    #[cfg(feature = "engine-tokio")]
     z_owned_fifo_handler_sample_t,
     z_loaned_fifo_handler_sample_t,
     z_moved_fifo_handler_sample_t,
@@ -881,7 +872,6 @@ pub struct z_moved_closure_sample_t {
 }
 
 // The sample closure's constructors, for the channels and the doors that hand a sample to one.
-#[cfg(feature = "engine-tokio")]
 impl z_owned_closure_sample_t {
     /// Build one from its parts, with the channel drop already wired. See the
     /// query family's twin for why the channel macros need this.
@@ -1027,7 +1017,6 @@ impl z_view_keyexpr_t {
 
 impl z_loaned_keyexpr_t {
     /// The gravestone value.
-    #[cfg(feature = "engine-tokio")]
     #[inline]
     pub(crate) fn null_value() -> Self {
         Self {
@@ -1038,7 +1027,6 @@ impl z_loaned_keyexpr_t {
 
     /// Borrow the `KeyexprState` behind `handle` — its lifetime is the caller's
     /// obligation. This is how a `SampleMarshal` publishes the keyexpr it owns.
-    #[cfg(feature = "engine-tokio")]
     #[inline]
     pub(crate) fn from_handle(handle: Handle) -> Self {
         Self {

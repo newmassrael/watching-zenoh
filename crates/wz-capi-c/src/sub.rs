@@ -48,6 +48,10 @@ use crate::session::session_handle;
 use wz_capi_port::WireKey;
 use wz_capi_port::{EntityOrder, EntityRow, Refusal, SubscriberSink};
 use wz_session_core::link_restriction::LinkRestriction;
+// The cooperative engine is its own type and answers the port's calls by the trait; the tokio
+// engine is reached as the trait's object, whose calls need no import.
+#[cfg(feature = "os-host")]
+use wz_capi_port::SessionEngine;
 
 /// The Rust-side wrapper a subscription's per-face callbacks share.
 pub(crate) type CClosure = FfiClosure<z_closure_sample_callback_t>;
@@ -155,7 +159,7 @@ pub(crate) unsafe fn offload_of<'a>(
 /// callback to be let go of, as zenoh-c's undeclare waits for its callbacks. It holds the engine
 /// counted, so that the subscription can be retracted after the session handle has been let go of.
 pub(crate) struct SubscriberHolder {
-    pub(crate) engine: Arc<wz_capi_port::PortEngine>,
+    pub(crate) engine: crate::session::EngineHold,
     pub(crate) row: EntityRow,
     /// The identity of the session the subscription is declared on, held for
     /// [`z_subscriber_id`], its one reader, and so only where that door is.
@@ -655,7 +659,9 @@ pub unsafe extern "C" fn z_internal_subscriber_null(this_: *mut z_owned_subscrib
     }
 }
 
-#[cfg(test)]
+// The tests open a peer that listens or read the tokio engine's registry, which only that
+// engine's build holds.
+#[cfg(all(test, feature = "engine-tokio"))]
 mod tests {
     use super::*;
     use wz_capi_core::faces::SharedSession;

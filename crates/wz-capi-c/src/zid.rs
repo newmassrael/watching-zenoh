@@ -58,7 +58,7 @@ use std::ffi::c_void;
 use crate::abi::{z_closure_drop_callback_t, z_loaned_session_t, z_owned_string_t};
 use crate::ffi::{guard_val, guarded};
 use crate::result::{ZResult, Z_ENULL, Z_OK};
-use crate::session::{not_a_registry, session_handle};
+use crate::session::session_handle;
 use crate::string::owned_string_from;
 
 /// The zid width zenoh puts on the wire.
@@ -446,7 +446,7 @@ unsafe fn enumerate_peers(
         let rc = (|| {
             // SAFETY: the caller's contract.
             let Some(handle) = (unsafe { session_handle(session) }) else {
-                return unsafe { not_a_registry(session) };
+                return Z_ENULL;
             };
             let Some(call) = taken.call else {
                 // A closure with no callback is not an error; there is simply

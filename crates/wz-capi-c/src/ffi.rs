@@ -48,7 +48,6 @@ unsafe impl Send for SendPtr {}
 /// value and so captures it whole, owning the `drop(context)`, rather than
 /// copying out a raw pointer that is neither `Send` nor `Sync` and leaving
 /// the value to drop where the Rust closure was made.
-#[cfg(feature = "engine-tokio")]
 pub(crate) struct CClosure<C> {
     context: *mut std::ffi::c_void,
     call: C,
@@ -58,15 +57,12 @@ pub(crate) struct CClosure<C> {
 // SAFETY: zenoh-c's closure contract (the type's doc): the C side makes its
 // context usable from any thread, and `drop` runs only from this value's own
 // `Drop`, which no call can overlap because a call borrows the value.
-#[cfg(feature = "engine-tokio")]
 unsafe impl<C: Send> Send for CClosure<C> {}
 
 // SAFETY: as for `Send`: zenoh-c's closures may be called concurrently, and
 // this wrapper only reads its parts.
-#[cfg(feature = "engine-tokio")]
 unsafe impl<C: Sync> Sync for CClosure<C> {}
 
-#[cfg(feature = "engine-tokio")]
 impl<C> CClosure<C> {
     /// Adopt a moved C closure's fields. The caller nulls the source, so from
     /// here this value owns the responsibility to run `drop(context)`.
@@ -88,7 +84,6 @@ impl<C> CClosure<C> {
     }
 }
 
-#[cfg(feature = "engine-tokio")]
 impl<C: Copy> CClosure<C> {
     /// The C callback, `None` for a closure made without one.
     pub(crate) fn callback(&self) -> C {
@@ -96,7 +91,6 @@ impl<C: Copy> CClosure<C> {
     }
 }
 
-#[cfg(feature = "engine-tokio")]
 impl<C> Drop for CClosure<C> {
     fn drop(&mut self) {
         if let Some(dropfn) = self.drop.take() {
@@ -127,7 +121,7 @@ where
     catch_unwind(AssertUnwindSafe(body)).unwrap_or(fallback)
 }
 
-#[cfg(all(test, feature = "engine-tokio"))]
+#[cfg(test)]
 mod closure_tests {
     use super::CClosure;
     use std::ffi::c_void;
