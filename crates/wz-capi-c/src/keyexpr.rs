@@ -1102,7 +1102,7 @@ fn declared_on(
     held: &crate::session::SessionHandle,
     literal: String,
 ) -> Result<KeyexprState, ZResult> {
-    use wz_capi_port::SessionEngine;
+    use wz_capi_port::SessionApi;
     let engine = held.engine();
     let hold = engine.acquire_keyexpr(&literal).map_err(|_| Z_EINVAL)?;
     Ok(KeyexprState {

@@ -15,9 +15,7 @@ use std::time::{Duration, Instant};
 use wz_session_core::query_sink::AnswerParts;
 
 use crate::EngineHold;
-use wz_capi_port::{
-    FilterPlane, FilteredPut, PeerLists, SessionDrive, SessionEngine, SubscriberSink, WireKey,
-};
+use wz_capi_port::{FilterPlane, FilteredPut, PeerLists, SessionDrive, SubscriberSink, WireKey};
 #[cfg(feature = "threads")]
 use wz_runtime_coop::ip_stack::IpLinks;
 use wz_runtime_coop::owned_session::{owned_actions, spawn_owned_session};
@@ -1987,7 +1985,7 @@ fn the_open_builds_the_node_clock_its_config_asks_for_over_the_sessions_zid() {
         }),
         ..config(&router)
     });
-    let zid = SessionEngine::zid(&*asked);
+    let zid = wz_capi_port::SessionApi::zid(&*asked);
     let clock = asked.node_clock().view();
     assert!(asked.node_clock().clock_refused().is_none());
     assert!(clock.is_stamping(), "every role stamps under the ask");
@@ -4234,6 +4232,7 @@ fn a_place_given_back_under_its_sessions_lock_fails_instead_of_waiting() {
 #[cfg(feature = "advanced-cache")]
 #[test]
 fn an_open_keeps_a_zeroed_ring_of_its_own_for_its_caches() {
+    use wz_capi_port::SessionApi;
     use wz_session_core::caps::ADVANCED_CACHE_BYTES;
 
     let (router, other_router) = (Router::start(CatchAll::None), Router::start(CatchAll::None));
@@ -4276,6 +4275,7 @@ fn an_open_keeps_a_zeroed_ring_of_its_own_for_its_caches() {
 #[test]
 fn an_advanced_session_holds_a_fixed_table_of_listener_rows_of_its_own() {
     use core::ffi::c_void;
+    use wz_capi_port::SessionApi;
     use wz_session_core::ext_listeners::{ExtListener, EXT_LISTENER_ROWS};
 
     unsafe extern "C" fn ignore(_event: *const c_void, _context: *mut c_void) {}
@@ -4311,6 +4311,7 @@ fn an_advanced_session_holds_a_fixed_table_of_listener_rows_of_its_own() {
 #[cfg(feature = "advanced")]
 #[test]
 fn a_sessions_listener_rows_are_reentrant_only_under_its_policy() {
+    use wz_capi_port::SessionApi;
     use wz_session_core::ext_listeners::ExtListenerRows;
     use wz_session_core::policy::AdvancedMissSelfRetract;
 
@@ -4658,7 +4659,7 @@ fn a_session_that_only_dials_opens_on_the_zid_its_stated_address_heads() {
     })
     .expect("the session opens");
     assert_eq!(
-        &SessionEngine::zid(&*engine)[..8],
+        &wz_capi_port::SessionApi::zid(&*engine)[..8],
         &[127, 0, 0, 1, 0, 0, 0, 0],
         "the stated address, then no listener's ports"
     );
@@ -5545,6 +5546,9 @@ mod group_stack;
 mod held_keys;
 #[cfg(feature = "group-host")]
 mod host_group;
+// Two sessions over a serial wire of two pty pairs, the line's links composed as every ABI's are.
+#[cfg(all(feature = "serial-host", feature = "listen", target_os = "linux"))]
+mod host_serial;
 mod in_place;
 // The joins of a teardown made on a host thread while a step lets a place go on another.
 #[cfg(all(

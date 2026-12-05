@@ -384,8 +384,8 @@ L2, L1, L0           unchanged by D3 (U1, U3, codec, driver lanes)
 
 | module today (`crates/wz-capi-port/src`) | what it is | after D3 |
 |---|---|---|
-| `engine.rs`: `SessionEngine`, `KeyHolds`, `Tickers`, `EngineHolder` | the engine re-described as traits | one trait `SessionApi` in a contract crate, its methods named as L3's inherent methods, its associated types L3's types; implemented by the cooperative session (each method `#[inline(always)]` forwarding to the inherent one) and by the tokio engine until P5; the doors are generic over it, instantiated once (P5). Compiles to nothing in the pico release image. |
-| `drive.rs`: `SessionDrive` | the drive as a trait | part of `SessionApi` (open, close, read, step) |
+| `engine.rs`: `SessionEngine`, `KeyHolds`, `Tickers`, `EngineHolder` | the engine re-described as traits | one engine trait `SessionApi` and the two narrow seams its handles bind, `KeyHolds` (a key's hold gives itself back through it; its test double `CountedHolds` is a second real use) and `Tickers` (a ticker's handle holds it as an object), which stay `SessionApi`'s supertraits; `SessionEngine` goes (D3-8a). `SessionApi` sits in a contract crate, its methods named as L3's inherent methods, its associated types L3's types; implemented by the cooperative session (each method `#[inline(always)]` forwarding to the inherent one) and by the tokio engine until P5; the doors are generic over it, instantiated once (P5). Compiles to nothing in the pico release image. |
+| `drive.rs`: `SessionDrive` | the drive as a trait | the cooperative engine's drive as inherent methods (D3-8g1); the trait goes when `wz-capi-core`, whose `SessionState` is its other implementor, is deleted (T7 of `tokio-engine-exit.md`, D3-8g2) |
 | `lib.rs` vocabulary: `WireKey`, `KeyHold`, `KeyView`, `BytesView`, `Declared`, `EntityRow`, `OwnKey`, `KeyAnchor`, `LinkKey`, `FilteredPut`, `FanoutError` | values that cross | L3's own types (`KeyexprRef`, `EntityHandle`, `Refusal`); gone from the crate |
 | `lib.rs` sinks: `SubscriberSink`, `LivelinessSink`, `MatchingSink`, `PlainCallback`, `SampleMarshal` type, `LetGo`, `Tick`, `RawTick` | callbacks erased in a shared form | L3's `AbiCallbacks` trait (one associated type per kind); the shared forms are the Rust ABIs' and the tokio engine's set |
 | `declare_request.rs` | the key step and the request | L3's one declare (D3-2) |
@@ -1120,19 +1120,20 @@ reaches the cooperative engine's statically. One family of doors moves in one co
 4. the doors of every ABI that call the family (pico, zenoh-c, the advanced host) call
    `SessionApi`'s method.
 
-When `SessionEngine`, `KeyHolds`, `Tickers` and `SessionDrive` hold no method they go, and
-`SessionApi` is the one trait of 4.2. It holds signatures alone, so criterion 9's line-table check
+When `SessionEngine` holds no method it goes, and `SessionApi` is the one engine trait of 4.2,
+with the two narrow seams its handles bind, `KeyHolds` and `Tickers`, as its supertraits (D3-8a);
+`SessionDrive` goes after T7 (D3-8g). It holds signatures alone, so criterion 9's line-table check
 reads no byte of it in either image; P5 (D3-9) then leaves it one implementor.
 
 | step | family | the traits' methods it moves |
 |---|---|---|
-| D3-8a | keys | `KeyHolds`, `acquire_keyexpr`, `acquire_keyexpr_on`, `admit_declared`, the key loans (`key_of_loan`, `entity_key_loan`, `filter_key_loan`, `entity_key`, `longest_key`, `key_arena`) |
+| D3-8a | keys, and `SessionEngine` itself | `SessionEngine` deleted, `SessionApi`'s supertraits `KeyHolds + Tickers + EngineDeliveries` (`KeyHolds` and `Tickers` stay: the port's key hold binds the one, its test double `CountedHolds` a second real use, and a ticker's handle holds the other as an object); `acquire_keyexpr`, `acquire_keyexpr_on`, `admit_declared`, the key loans (`key_of_loan`, `entity_key_loan`, `filter_key_loan`, `entity_key`, `longest_key`, `key_arena`) |
 | D3-8b | entities | `declare_entity_on_wire`, `declare_entity_on_link_set`, `undeclare_entity`, `redeclare`, `redeclare_entity`, `entity_id_of`, `next_entity_id` |
 | D3-8c | write filters and matching | `declare_write_filter` and its kin, `declare_matching_listener` and its kin |
 | D3-8d | puts and gets | `publish_on_wire_all`, `publish_filtered`, `put_plain_filtered`, `batch_all`, `get`, `get_through_filter`, `get_on_link_set`, `cancel_gets_of` |
-| D3-8e | queries, columns, tickers | `answer_query`, `keep_query`, `release_query`, `attach_column`, `walk_column`, `Tickers` |
+| D3-8e | queries and columns | `answer_query`, `keep_query`, `release_query`, `attach_column`, `walk_column` (`Tickers` stays a seam, D3-8a) |
 | D3-8f | faces, peers and the session's facts | `next_peer`, `next_group_member`, the face snapshots and watches, `session_zid`, `now_ms`, the places |
-| D3-8g | the drive | `SessionDrive` |
+| D3-8g | the drive | g1: the cooperative engine's `SessionDrive` bodies become its inherent methods, the trait a forward; g2, carried to after T7 (`tokio-engine-exit.md`): `SessionDrive` deleted once `wz-capi-core`'s `SessionState`, its other implementor, is |
 
 Each step is read on both cases by 7.1 and does not land where either image rises. The cooperative
 engine's type stays the type `SessionApi` is implemented by: whether `Core` and `CoreLock` become
