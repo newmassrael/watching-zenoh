@@ -1985,6 +1985,190 @@ fn a_rows_due_word_holds_no_due_once_its_link_is_let_go() {
     });
 }
 
+/// A row a face left holds none of its link's receive once the link is let go of, and the next
+/// face's placement writes its pump where the last one lay: the receive is the row's own, written
+/// in place and dropped where it lies (`drop_receive`). CONTROL: the first face's row holds its
+/// pump. Turned red by a let go that leaves the pump and what its steps are handed in the row
+/// (`DirectFace::drop_pump` without its `drop_receive`). Run under each seed of `SEEDS`, every
+/// session handed to the world.
+#[test]
+fn a_row_its_link_left_holds_no_receive_and_the_next_is_written_where_it_lay() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listening(&sim, |config| config.max_faces = 1);
+        let first = world_client(&sim, &endpoint, 3, 0xc1);
+        sim.turns_until("CONTROL: the first face", || listener.faces_up() == 1);
+        let (pump, holds) = listener.row_receive(1).expect("the face's row is made");
+        let pump = pump.expect("CONTROL: the face's row holds its pump");
+        assert!(holds, "CONTROL: the face's row holds its link's receive");
+        drop(first);
+        sim.turns_until("the first face to go", || {
+            listener.faces_up() == 0 && listener.walked_rows() == 1
+        });
+        assert_eq!(
+            listener.row_receive(1),
+            Some((None, false)),
+            "the row the face left holds none of its link's receive"
+        );
+        let second = world_client(&sim, &endpoint, 5, 0xc2);
+        sim.turns_until("the second face, in the row the first left", || {
+            listener.faces_up() == 1
+        });
+        assert_eq!(
+            listener.row_receive(1),
+            Some((Some(pump), true)),
+            "the next face's pump lies where the last one lay"
+        );
+        drop(second);
+    });
+}
+
+/// The earliest due over the rows moves when a row goes: of two faces due at different times, the
+/// earlier one's going leaves its row due never, and the read, once the bound that row left has
+/// passed, waits for the later one. CONTROL: the faces are due apart, the earlier first, and the
+/// read waits no later than it. Turned red by a link let go of with its row's entries armed
+/// (`DirectFace::drop_pump` without its clear), which holds the read's wait at the due of the
+/// face that went. Run under each seed of `SEEDS`, every session handed to the world.
+#[test]
+fn the_earliest_due_moves_when_a_row_goes() {
+    const GAP_MS: u64 = 500;
+    const TURNS: usize = 64;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listening(&sim, |_| {});
+        let first = world_client(&sim, &endpoint, 3, 0xc1);
+        sim.turns_until("CONTROL: the first face", || listener.faces_up() == 1);
+        sim.advance_ms(GAP_MS);
+        let second = world_client(&sim, &endpoint, 5, 0xc2);
+        sim.turns_until("CONTROL: the second face", || listener.faces_up() == 2);
+        let dues = listener.row_dues();
+        let (first_due, second_due) = (dues[1], dues[2]);
+        assert!(
+            first_due < second_due && second_due != u64::MAX,
+            "CONTROL: the faces are due apart, the first earlier: {dues:?}"
+        );
+        let (waited, _) = listener.faces_due_waited_and_held();
+        assert!(
+            waited <= first_due,
+            "CONTROL: the read waits no later than the earlier face: {waited} > {first_due}"
+        );
+        drop(first);
+        sim.turns_until("the first face to go", || listener.faces_up() == 1);
+        assert_eq!(
+            listener.row_dues()[1],
+            u64::MAX,
+            "the row the face left is due never"
+        );
+        let now_us = sim.clock().now_us();
+        if first_due > now_us {
+            sim.advance_ms((first_due - now_us).div_ceil(1000));
+        }
+        let mut turns = 0;
+        loop {
+            let (waited, held) = listener.faces_due_waited_and_held();
+            if waited == held {
+                assert!(
+                    held > first_due,
+                    "the read waits for the later face: {held} <= {first_due}"
+                );
+                break;
+            }
+            assert!(
+                turns < TURNS,
+                "the read waits for the later face: {waited} against {held}"
+            );
+            sim.turn();
+            turns += 1;
+        }
+        drop(second);
+    });
+}
+
+/// A departed face's place, kept for the tokens its lost link still owes the liveliness
+/// subscribers, holds nothing of the link: no link in its record, none of what the link's peer said
+/// of itself, and no link its row's gate resolves. Read from inside the retraction's callback,
+/// which the session hands while the place is kept. CONTROL: a retraction is handed while a
+/// departed place is kept. Turned red by a loss that keeps the peer's facts
+/// (`EngineHalf::lose_face_link` without its `facts = None`). Run under each seed of `SEEDS`,
+/// every session handed to the world.
+#[cfg(feature = "liveliness")]
+#[test]
+fn a_departed_face_kept_for_its_tokens_holds_nothing_of_its_link() {
+    use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
+    type Holder = EngineHold<IpEngine>;
+    // Each departed place a retraction's callback found: its place, and whether it held a link,
+    // the peer's facts and a live gate.
+    type Seen = Arc<Mutex<Vec<Vec<(usize, bool, bool, bool)>>>>;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listening(&sim, |_| {});
+        let puts = Arc::new(AtomicUsize::new(0));
+        let seen: Seen = Arc::default();
+        let session = <Holder as wz_capi_port::EngineHolder>::downgrade(listener.holder());
+        let (into, put) = (seen.clone(), puts.clone());
+        listener
+            .declare_entity_on_wire(
+                "demo/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::LivelinessSubscriber {
+                    history: false,
+                    sink: wz_capi_port::LivelinessSink::shared(
+                        move |sample: LivelinessSample<'_>| {
+                            if sample.kind != LivelinessSampleKind::Delete {
+                                put.fetch_add(1, Ordering::SeqCst);
+                                return;
+                            }
+                            let Some(engine) =
+                                <Holder as wz_capi_port::EngineHolder>::upgrade(&session)
+                            else {
+                                return;
+                            };
+                            let places = engine
+                                .departed_places()
+                                .iter()
+                                .map(|p| (p.at, p.link_held, p.facts_held, p.gate_live))
+                                .collect();
+                            into.lock().unwrap().push(places);
+                        },
+                    ),
+                },
+            )
+            .expect("the listener declares its liveliness subscriber");
+        let at: SocketAddr = endpoint
+            .trim_start_matches("tcp/")
+            .parse()
+            .expect("a tcp endpoint names an address");
+        let client = sim.tcp_stand_in_dialling(host(3), at, 0xc1, WhatAmI::Client);
+        sim.turns_until("CONTROL: the client's face", || listener.faces_up() == 1);
+        // The client's own end of the handshake completes after the listener's: its declarations
+        // are sent once the world rests.
+        sim.turns_to_rest();
+        client.send(super::Command::DeclareToken(1, "demo/t/a"));
+        client.send(super::Command::DeclareToken(2, "demo/t/b"));
+        sim.turns_until("the client's tokens to be heard", || {
+            puts.load(Ordering::SeqCst) == 2
+        });
+        client.send(super::Command::Close);
+        sim.turns_until("the client's tokens to be retracted", || {
+            seen.lock().unwrap().len() == 2
+        });
+        let seen = seen.lock().unwrap().clone();
+        assert!(
+            seen.iter().any(|places| !places.is_empty()),
+            "CONTROL: a retraction is handed while the departed place is kept: {seen:?}"
+        );
+        for (at, link, facts, gate) in seen.iter().flatten().copied() {
+            assert!(!link, "the departed place {at} holds no link");
+            assert!(
+                !facts,
+                "the departed place {at} holds none of the peer's facts"
+            );
+            assert!(!gate, "the departed place {at}'s gate resolves no link");
+        }
+    });
+}
+
 /// A peer's declaration a step with no look reads is served by the session's own entry at the end
 /// of that step's pass, at the clock the declaration came at, with no look at the face: the
 /// declaration moves a count the bookkeeping follows, which the session's due word reads as owed
