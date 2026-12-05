@@ -2328,7 +2328,9 @@ pub(super) mod test_faces {
             all(feature = "std", feature = "liveliness", feature = "listen")
         )
     ))]
-    fn watches_beside(_: &RoundDelivery) -> crate::engine::DeclWatchesOf {
+    fn watches_beside(
+        _: &RoundDelivery<wz_capi_port::PortCallbacks>,
+    ) -> crate::engine::DeclWatchesOf {
         crate::engine::NoDeclWatches
     }
 
@@ -2808,10 +2810,10 @@ mod tests {
     #[test]
     fn without_the_watches_an_observer_list_holds_nothing_to_drop() {
         assert!(!core::mem::needs_drop::<
-            <CoopSinks as ObserverSinks>::Declared,
+            <CoopSinks<wz_capi_port::PortCallbacks> as ObserverSinks>::Declared,
         >());
         assert!(!core::mem::needs_drop::<
-            <CoopSinks as ObserverSinks>::Undeclared,
+            <CoopSinks<wz_capi_port::PortCallbacks> as ObserverSinks>::Undeclared,
         >());
     }
 
