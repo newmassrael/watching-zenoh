@@ -6,6 +6,8 @@
 # rows of each crate's first day are every module of it that reached a source then (the gate's
 # --rows), and a row is added after that only for a module whose subject is the host.
 path	kind	sources	reason
+crates/wz-capi-c/tests/it/files/registry_get_refusals.rs	pending	clock	a peer session opened alone through the C doors, its refused gets ended within the call; waits on or reads the wall clock
+crates/wz-capi-c/tests/it/files/registry_get_shm_value.rs	pending	clock	a peer session opened alone through the C doors, its own queryable answering a get of shared memory; waits on or reads the wall clock
 crates/wz-capi-coop/src/scout/tests.rs	system	clock,socket,thread	the scouting window over sockets the test owns on loopback: the host datagram sockets are its subject
 crates/wz-capi-coop/src/tests.rs	system	clock,socket,thread,random	the test root: the router stand-in on the host and the helpers that open a session on the host links; it stays while a module of this table needs them
 crates/wz-capi-coop/src/tests/admission_heap.rs	pending	clock,socket,thread,random	takes open_with of the test root
