@@ -6934,17 +6934,23 @@ layer_c1b_cargo_test_alloc() {
 # only with `codec-frame` and a receive (`session-unicast`, or a group's `wz_group_frames`).
 # Without one the filter selected nothing, 0 where 6 and 10 were pinned. With it the legs
 # print 6 and 10 again: the same tests, none added or lost.
+#
+# An answer to a peer's Interest is written where the Interest is read, and what a subscription
+# table's move owes the peer where the next dispatch reads the table: no answer waits between a
+# decision and a send, so the four tests of that window have no window to measure. The module is
+# 2 tests under `declare-subscriber` and 6 with `declare-undeclare`, and the liveliness twin is
+# a token unregistered before the Interest.
 layer_c1c_cargo_test_codec_declare() {
     (cd crates && cargo test -p wz-session-core --features codec-declare --quiet) || return 1
-    _runci_guarded_test C1c 6 \
+    _runci_guarded_test C1c 2 \
         cargo test -p wz-session-core --features declare-subscriber,session-unicast \
         --lib sub_interest_reply_tests --quiet || return 1
-    _runci_guarded_test C1c 10 \
+    _runci_guarded_test C1c 6 \
         cargo test -p wz-session-core --features declare-subscriber,declare-undeclare,session-unicast \
         --lib sub_interest_reply_tests --quiet || return 1
     _runci_guarded_test C1c 1 \
         cargo test -p wz-session-core --features liveliness-token \
-        --lib a_token_unregistered_between_stage_and_drain --quiet
+        --lib a_token_unregistered_before_the_interest_is_not_announced --quiet
 }
 
 # ─── Layer C1t — SERIAL link: wz-session-core logic + wz-runtime-tokio tty ─
