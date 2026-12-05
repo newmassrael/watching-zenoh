@@ -880,7 +880,7 @@ pub unsafe extern "C" fn ze_declare_advanced_publisher(
         // handshake carries, and a refusal is upstream's `Z_EGENERIC`, as above.
         #[cfg(feature = "os-host")]
         let host = {
-            let zid = wz_capi_port::SessionEngine::session_zid(held.engine_ref());
+            let zid = wz_capi_port::SessionApi::session_zid(held.engine_ref());
             let plane = crate::advanced_plane::CPlane::new(held.engine());
             let Ok(declared) =
                 crate::advanced_plane::SessionPublisher::declare(plane, ke, opts, zid)
