@@ -11546,7 +11546,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// read task's wait is bounded by, so a program that sleeps for it and steps again serves each
     /// keep-alive, lease and dial again when the task would.
     pub fn step_reported(&self, most_ms: u32) -> Result<StepReport, StepRefused> {
-        SessionDrive::step_once(self, most_ms)?;
+        CoopEngine::step_once(self, most_ms)?;
         Ok(StepReport {
             next_due_ms: self.next_due_ms(),
             faces_up: self.links_up(),
@@ -16853,7 +16853,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// for a closed session.
     #[cfg(feature = "threads")]
     pub(crate) fn arm_program_reader(&self) -> Result<(), ProgramTaskRefused> {
-        if SessionDrive::is_closed(self) {
+        if CoopEngine::is_closed(self) {
             return Err(ProgramTaskRefused::Closed);
         }
         let mut reader = lock(&self.reader);
@@ -17951,6 +17951,205 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub fn key_arena(&self) -> Option<&dyn SessionKeys> {
         Some(self)
     }
+
+    /// The session's [`SessionDrive::close`].
+    pub fn close(&self) {
+        // From here on nothing new is declared or asked (`Self::is_closing`), whatever the close
+        // still waits for.
+        self.closing.store(true, Ordering::Release);
+        // Whether the close waits for the calls in flight on other threads, as an undeclaration
+        // does (`Self::join`): read before any lock, and not from inside a delivery, whose call
+        // may be below on this stack.
+        #[cfg(any(
+            feature = "query",
+            feature = "remote-declaration-watch",
+            feature = "declarations-synced-event"
+        ))]
+        let joins = self.joins();
+        // A hold of the links' places this thread keeps goes first: the read task may wait on a
+        // held place, and the close waits for the read task. A hold of another thread is that
+        // thread's to let go of.
+        #[cfg(wz_transmit_hold)]
+        let _ = self.let_go_transmit();
+        // The read task stops first, so the close is the last thing the session does. A close
+        // from the read task itself stops nothing and leaves the thread to see the session
+        // closed.
+        #[cfg(feature = "threads")]
+        let _ = self.stop_reader();
+        self.closed.store(true, Ordering::Release);
+        // Each group's session leaves from its row before the groups' faces go with the links,
+        // its row's send place held before the session's lock, as every send on the row takes
+        // them.
+        #[cfg(feature = "group")]
+        self.leave_group_rows();
+        let mut guard = self.core.lock_called();
+        // A session a step ended is closed already, and still holds its row and its links: the
+        // close lets them go all the same, whoever said the session closed first.
+        if core::mem::replace(&mut guard.0.engine.released, true) {
+            return;
+        }
+        // No handle reaches the session from here on: a key, a query or a token kept past the
+        // close finds it closed whatever still holds the engine.
+        #[cfg(any(feature = "engine-rows", test))]
+        self.reach.clear();
+        let core = &mut guard.0;
+        // A key the program keeps past the close copies and gives back its hold at its row, with
+        // no reach of the session: the row's word is what tells it the session is gone.
+        tables(&core.session.app).close_keyexpr_counts();
+        core.end_links();
+        // The rows of the session's own declarations, and the callbacks they hold, go after the
+        // lock is let go of, one row at a time (`Self::let_go_of_rows`).
+        // The session's tokens end with its link: the rows of its tables go, each with its hold of the
+        // declaration its key is named by.
+        #[cfg(feature = "liveliness")]
+        {
+            let tables = tables_mut(&mut core.session.app);
+            loop {
+                let Some(handle) = tables.tokens().iter().next().map(|(handle, _)| handle) else {
+                    break;
+                };
+                let _ = tables.undeclare_token(handle);
+            }
+        }
+        // The watches end with the session; their sinks, and the C contexts they hold, are let go
+        // of with no lock held.
+        #[cfg(any(
+            feature = "remote-declaration-watch",
+            feature = "declarations-synced-event"
+        ))]
+        let watches = self.decl_watches.close(joins);
+        // A closed session runs no periodic job, so each ends with it, and what it holds (a place
+        // of the session's, which goes back under this lock) is let go of with no lock held.
+        #[cfg(feature = "ticker")]
+        let jobs = core.engine.tickers.take_all();
+        drop(guard);
+        // The one link's session goes once no read steps it: here, or at the end of the read
+        // whose callback closed the session (`direct`).
+        self.let_go_link();
+        #[cfg(feature = "ticker")]
+        drop(jobs);
+        // A sink out for a call on another thread is let go of here after the call returns.
+        #[cfg(any(
+            feature = "remote-declaration-watch",
+            feature = "declarations-synced-event"
+        ))]
+        for gone in watches {
+            gone.let_go(|held| self.join(held));
+        }
+        // What publishes handed to the session and it never sent goes with it, let go of with no
+        // lock held, as a sent leg is.
+        #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+        {
+            let handed = {
+                let mut handed = self.handed();
+                self.owed.store(false, Ordering::SeqCst);
+                core::mem::take(&mut *handed)
+            };
+            drop(handed);
+        }
+        // A get still pending, or ended and not yet handed out, ends with its session as a
+        // cancellation ends it: nothing more of it is handed out, and its row is dropped here with
+        // no lock held, after a call of it in flight on another thread, as zenoh-pico's close waits
+        // for the callbacks in flight; from inside a delivery by the call that ends last, a call the
+        // round owes ended unhanded below.
+        #[cfg(feature = "query")]
+        self.retire_gets_by(GetsEnder::Close, joins);
+        self.let_go_of_rows();
+        // Last, what the session's rows left owed on other threads: a get its deadline retired
+        // whose last call runs, a column's let-go deferred behind a delivery in flight.
+        self.join_owed();
+    }
+
+    /// The session's [`SessionDrive::start_read_task`].
+    #[cfg(feature = "threads")]
+    pub fn start_read_task(&self) -> Result<(), ReadTaskStartRefused> {
+        self.start_reader(|body| os::spawn(move || body.run()))
+    }
+
+    /// The session's [`SessionDrive::start_read_task`].
+    // A build of one thread starts none: its rows count their calls for that thread alone
+    // (`CoopForm`), and a read task would end them on another.
+    #[cfg(not(feature = "threads"))]
+    pub fn start_read_task(&self) -> Result<(), ReadTaskStartRefused> {
+        Err(ReadTaskStartRefused::NoThread)
+    }
+
+    /// The session's [`SessionDrive::stop_read_task`].
+    #[cfg(feature = "threads")]
+    pub fn stop_read_task(&self) -> Result<(), CalledFromReadTask> {
+        self.stop_reader()
+    }
+
+    /// The session's [`SessionDrive::stop_read_task`].
+    #[cfg(not(feature = "threads"))]
+    pub fn stop_read_task(&self) -> Result<(), CalledFromReadTask> {
+        Ok(())
+    }
+
+    /// The session's [`SessionDrive::read_task_is_running`].
+    #[cfg(feature = "threads")]
+    pub fn read_task_is_running(&self) -> bool {
+        // A task armed for the program's thread serves the session as one running does.
+        lock(&self.reader).as_ref().is_some_and(|task| match task {
+            ReadTask::Own { thread, .. } => !thread.is_finished(),
+            ReadTask::Armed { .. } | ReadTask::Running { .. } => true,
+        })
+    }
+
+    /// The session's [`SessionDrive::read_task_is_running`].
+    #[cfg(not(feature = "threads"))]
+    pub fn read_task_is_running(&self) -> bool {
+        false
+    }
+
+    /// The session's [`SessionDrive::read`].
+    pub fn read(&self, _single: bool) -> Result<(), SessionClosed> {
+        self.read_within(NO_STEP_BOUND_MS)
+    }
+
+    /// The session's [`SessionDrive::send_keep_alive`].
+    pub fn send_keep_alive(&self) -> Result<(), SessionClosed> {
+        let keep_alive = |actions: &LinkActions<C, SinkOf<L>>| {
+            actions.send_keep_alive();
+            true
+        };
+        self.planned_with(Some(&keep_alive), |core, legs| {
+            // A link that is down has no lease to keep; the session is not closed.
+            let mut entry = None;
+            for (at, wire) in core.up_wires_at() {
+                let _ = legs.own(at, wire, &mut entry);
+            }
+        })
+        .ok_or(SessionClosed)
+    }
+
+    /// The session's [`SessionDrive::spin_once`].
+    pub fn spin_once(&self) -> bool {
+        self.read(false).is_ok()
+    }
+
+    /// The session's [`SessionDrive::step_once`].
+    pub fn step_once(&self, most_ms: u32) -> Result<(), StepRefused> {
+        // The task steps the session itself; a step of the program's beside it would be a second
+        // reader the program did not choose at the open. A start made while this step runs waits
+        // for the reader's seat until the step stands up from it.
+        #[cfg(feature = "threads")]
+        if CoopEngine::read_task_is_running(self) {
+            return Err(StepRefused::ReadTaskRuns);
+        }
+        self.ask_dials_at_step();
+        self.read_within(most_ms).map_err(StepRefused::from)
+    }
+
+    /// The session's [`SessionDrive::hold_transmit`].
+    #[cfg(wz_transmit_hold)]
+    pub fn hold_transmit(&self, hold: bool, most_ms: u32) -> Result<(), TransmitHoldRefused> {
+        if hold {
+            self.keep_transmit(most_ms)
+        } else {
+            self.let_go_transmit()
+        }
+    }
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> SessionApi
@@ -18799,199 +18998,59 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> SessionDrive
     for CoopEngine<L, C, Abi>
 {
-    fn zid(&self) -> [u8; 16] {
-        wz_capi_port::SessionApi::zid(self)
-    }
-
+    #[inline(always)]
     fn close(&self) {
-        // From here on nothing new is declared or asked (`Self::is_closing`), whatever the close
-        // still waits for.
-        self.closing.store(true, Ordering::Release);
-        // Whether the close waits for the calls in flight on other threads, as an undeclaration
-        // does (`Self::join`): read before any lock, and not from inside a delivery, whose call
-        // may be below on this stack.
-        #[cfg(any(
-            feature = "query",
-            feature = "remote-declaration-watch",
-            feature = "declarations-synced-event"
-        ))]
-        let joins = self.joins();
-        // A hold of the links' places this thread keeps goes first: the read task may wait on a
-        // held place, and the close waits for the read task. A hold of another thread is that
-        // thread's to let go of.
-        #[cfg(wz_transmit_hold)]
-        let _ = self.let_go_transmit();
-        // The read task stops first, so the close is the last thing the session does. A close
-        // from the read task itself stops nothing and leaves the thread to see the session
-        // closed.
-        #[cfg(feature = "threads")]
-        let _ = self.stop_reader();
-        self.closed.store(true, Ordering::Release);
-        // Each group's session leaves from its row before the groups' faces go with the links,
-        // its row's send place held before the session's lock, as every send on the row takes
-        // them.
-        #[cfg(feature = "group")]
-        self.leave_group_rows();
-        let mut guard = self.core.lock_called();
-        // A session a step ended is closed already, and still holds its row and its links: the
-        // close lets them go all the same, whoever said the session closed first.
-        if core::mem::replace(&mut guard.0.engine.released, true) {
-            return;
-        }
-        // No handle reaches the session from here on: a key, a query or a token kept past the
-        // close finds it closed whatever still holds the engine.
-        #[cfg(any(feature = "engine-rows", test))]
-        self.reach.clear();
-        let core = &mut guard.0;
-        // A key the program keeps past the close copies and gives back its hold at its row, with
-        // no reach of the session: the row's word is what tells it the session is gone.
-        tables(&core.session.app).close_keyexpr_counts();
-        core.end_links();
-        // The rows of the session's own declarations, and the callbacks they hold, go after the
-        // lock is let go of, one row at a time (`Self::let_go_of_rows`).
-        // The session's tokens end with its link: the rows of its tables go, each with its hold of the
-        // declaration its key is named by.
-        #[cfg(feature = "liveliness")]
-        {
-            let tables = tables_mut(&mut core.session.app);
-            loop {
-                let Some(handle) = tables.tokens().iter().next().map(|(handle, _)| handle) else {
-                    break;
-                };
-                let _ = tables.undeclare_token(handle);
-            }
-        }
-        // The watches end with the session; their sinks, and the C contexts they hold, are let go
-        // of with no lock held.
-        #[cfg(any(
-            feature = "remote-declaration-watch",
-            feature = "declarations-synced-event"
-        ))]
-        let watches = self.decl_watches.close(joins);
-        // A closed session runs no periodic job, so each ends with it, and what it holds (a place
-        // of the session's, which goes back under this lock) is let go of with no lock held.
-        #[cfg(feature = "ticker")]
-        let jobs = core.engine.tickers.take_all();
-        drop(guard);
-        // The one link's session goes once no read steps it: here, or at the end of the read
-        // whose callback closed the session (`direct`).
-        self.let_go_link();
-        #[cfg(feature = "ticker")]
-        drop(jobs);
-        // A sink out for a call on another thread is let go of here after the call returns.
-        #[cfg(any(
-            feature = "remote-declaration-watch",
-            feature = "declarations-synced-event"
-        ))]
-        for gone in watches {
-            gone.let_go(|held| self.join(held));
-        }
-        // What publishes handed to the session and it never sent goes with it, let go of with no
-        // lock held, as a sent leg is.
-        #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
-        {
-            let handed = {
-                let mut handed = self.handed();
-                self.owed.store(false, Ordering::SeqCst);
-                core::mem::take(&mut *handed)
-            };
-            drop(handed);
-        }
-        // A get still pending, or ended and not yet handed out, ends with its session as a
-        // cancellation ends it: nothing more of it is handed out, and its row is dropped here with
-        // no lock held, after a call of it in flight on another thread, as zenoh-pico's close waits
-        // for the callbacks in flight; from inside a delivery by the call that ends last, a call the
-        // round owes ended unhanded below.
-        #[cfg(feature = "query")]
-        self.retire_gets_by(GetsEnder::Close, joins);
-        self.let_go_of_rows();
-        // Last, what the session's rows left owed on other threads: a get its deadline retired
-        // whose last call runs, a column's let-go deferred behind a delivery in flight.
-        self.join_owed();
+        CoopEngine::close(self)
     }
 
+    #[inline(always)]
     fn is_closed(&self) -> bool {
-        self.closed.load(Ordering::Acquire)
+        CoopEngine::is_closed(self)
     }
 
-    #[cfg(feature = "threads")]
+    #[inline(always)]
     fn start_read_task(&self) -> Result<(), ReadTaskStartRefused> {
-        self.start_reader(|body| os::spawn(move || body.run()))
+        CoopEngine::start_read_task(self)
     }
 
-    // A build of one thread starts none: its rows count their calls for that thread alone
-    // (`CoopForm`), and a read task would end them on another.
-    #[cfg(not(feature = "threads"))]
-    fn start_read_task(&self) -> Result<(), ReadTaskStartRefused> {
-        Err(ReadTaskStartRefused::NoThread)
-    }
-
-    #[cfg(feature = "threads")]
+    #[inline(always)]
     fn stop_read_task(&self) -> Result<(), CalledFromReadTask> {
-        self.stop_reader()
+        CoopEngine::stop_read_task(self)
     }
 
-    #[cfg(not(feature = "threads"))]
-    fn stop_read_task(&self) -> Result<(), CalledFromReadTask> {
-        Ok(())
-    }
-
-    #[cfg(feature = "threads")]
+    #[inline(always)]
     fn read_task_is_running(&self) -> bool {
-        // A task armed for the program's thread serves the session as one running does.
-        lock(&self.reader).as_ref().is_some_and(|task| match task {
-            ReadTask::Own { thread, .. } => !thread.is_finished(),
-            ReadTask::Armed { .. } | ReadTask::Running { .. } => true,
-        })
+        CoopEngine::read_task_is_running(self)
     }
 
-    #[cfg(not(feature = "threads"))]
-    fn read_task_is_running(&self) -> bool {
-        false
-    }
-
+    #[inline(always)]
     fn read(&self, _single: bool) -> Result<(), SessionClosed> {
-        self.read_within(NO_STEP_BOUND_MS)
+        CoopEngine::read(self, _single)
     }
 
+    #[inline(always)]
     fn send_keep_alive(&self) -> Result<(), SessionClosed> {
-        let keep_alive = |actions: &LinkActions<C, SinkOf<L>>| {
-            actions.send_keep_alive();
-            true
-        };
-        self.planned_with(Some(&keep_alive), |core, legs| {
-            // A link that is down has no lease to keep; the session is not closed.
-            let mut entry = None;
-            for (at, wire) in core.up_wires_at() {
-                let _ = legs.own(at, wire, &mut entry);
-            }
-        })
-        .ok_or(SessionClosed)
+        CoopEngine::send_keep_alive(self)
     }
 
+    #[inline(always)]
     fn spin_once(&self) -> bool {
-        self.read(false).is_ok()
+        CoopEngine::spin_once(self)
     }
 
+    #[inline(always)]
     fn step_once(&self, most_ms: u32) -> Result<(), StepRefused> {
-        // The task steps the session itself; a step of the program's beside it would be a second
-        // reader the program did not choose at the open. A start made while this step runs waits
-        // for the reader's seat until the step stands up from it.
-        #[cfg(feature = "threads")]
-        if SessionDrive::read_task_is_running(self) {
-            return Err(StepRefused::ReadTaskRuns);
-        }
-        self.ask_dials_at_step();
-        self.read_within(most_ms).map_err(StepRefused::from)
+        CoopEngine::step_once(self, most_ms)
     }
 
     #[cfg(wz_transmit_hold)]
+    #[inline(always)]
     fn hold_transmit(&self, hold: bool, most_ms: u32) -> Result<(), TransmitHoldRefused> {
-        if hold {
-            self.keep_transmit(most_ms)
-        } else {
-            self.let_go_transmit()
-        }
+        CoopEngine::hold_transmit(self, hold, most_ms)
+    }
+
+    fn zid(&self) -> [u8; 16] {
+        wz_capi_port::SessionApi::zid(self)
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -19133,22 +19192,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// [`SessionDrive::close`].
     pub fn close(&self) {
-        SessionDrive::close(self.engine_ref())
+        CoopEngine::close(self.engine_ref())
     }
 
     /// [`SessionDrive::is_closed`].
     pub fn is_closed(&self) -> bool {
-        SessionDrive::is_closed(self.engine_ref())
+        CoopEngine::is_closed(self.engine_ref())
     }
 
     /// [`SessionDrive::start_read_task`].
     pub fn start_read_task(&self) -> Result<(), ReadTaskStartRefused> {
-        SessionDrive::start_read_task(self.engine_ref())
+        CoopEngine::start_read_task(self.engine_ref())
     }
 
     /// [`SessionDrive::stop_read_task`].
     pub fn stop_read_task(&self) -> Result<(), CalledFromReadTask> {
-        SessionDrive::stop_read_task(self.engine_ref())
+        CoopEngine::stop_read_task(self.engine_ref())
     }
 
     /// [`CoopEngine::history_queryables`].
@@ -19183,27 +19242,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// [`SessionDrive::read_task_is_running`].
     pub fn read_task_is_running(&self) -> bool {
-        SessionDrive::read_task_is_running(self.engine_ref())
+        CoopEngine::read_task_is_running(self.engine_ref())
     }
 
     /// [`SessionDrive::read`].
     pub fn read(&self, single: bool) -> Result<(), SessionClosed> {
-        SessionDrive::read(self.engine_ref(), single)
+        CoopEngine::read(self.engine_ref(), single)
     }
 
     /// [`SessionDrive::send_keep_alive`].
     pub fn send_keep_alive(&self) -> Result<(), SessionClosed> {
-        SessionDrive::send_keep_alive(self.engine_ref())
+        CoopEngine::send_keep_alive(self.engine_ref())
     }
 
     /// [`SessionDrive::spin_once`].
     pub fn spin_once(&self) -> bool {
-        SessionDrive::spin_once(self.engine_ref())
+        CoopEngine::spin_once(self.engine_ref())
     }
 
     /// [`SessionDrive::step_once`].
     pub fn step_once(&self, most_ms: u32) -> Result<(), StepRefused> {
-        SessionDrive::step_once(self.engine_ref(), most_ms)
+        CoopEngine::step_once(self.engine_ref(), most_ms)
     }
 
     /// Open the links of a session whose engine [`CoopEngine::assemble`] built and that was made
@@ -19217,7 +19276,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// [`SessionDrive::hold_transmit`].
     pub fn hold_transmit(&self, hold: bool, most_ms: u32) -> Result<(), TransmitHoldRefused> {
-        SessionDrive::hold_transmit(self.engine_ref(), hold, most_ms)
+        CoopEngine::hold_transmit(self.engine_ref(), hold, most_ms)
     }
 }
 
@@ -19228,7 +19287,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// read task, which holds the engine too, is stopped and joined, and an entity declared on the
     /// session that outlives it finds it closed.
     fn drop(&mut self) {
-        SessionDrive::close(self.engine_ref());
+        CoopEngine::close(self.engine_ref());
     }
 }
 
