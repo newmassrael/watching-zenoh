@@ -30,7 +30,17 @@ path = "src/lib.rs"
 # `routing-peer` names them: the stores keyed by face and by keyexpr, the link-state peers'
 # interest table over the topology graph's types, and the pending-query and pending-interest
 # return tables. They are written over `std`'s maps and clock today, so the feature brings `std`.
-routing-peer = ["dep:wz-routing-graph", "dep:wz-session-core", "wz-session-core/codec-declare"]
+# The tables hold owned keys and queryable infos and match keys with every wildcard.
+routing-peer = [
+    "dep:wz-routing-graph",
+    "dep:wz-session-core",
+    "wz-session-core/alloc",
+    "wz-session-core/codec-declare",
+    "wz-session-core/keyexpr-wildcard-single",
+    "wz-session-core/keyexpr-wildcard-double",
+    "wz-session-core/keyexpr-dollar-star",
+    "wz-session-core/keyexpr-includes",
+]
 # The gossip of a peer (`gossip`): the sans-I/O core that tells a new link the nodes this one
 # knows and names the nodes worth dialling, and the policy `scouting/gossip` resolves to. It
 # needs an allocator and no `std`, so the cooperative engine runs it as the tokio one does.
@@ -50,8 +60,10 @@ wz-codecs = { path = "../wz-codecs", default-features = false, optional = true }
 log = { version = "0.4", optional = true }
 # The link-state peers' ids and the versioned table the interest table is kept in.
 wz-routing-graph = { path = "../wz-routing-graph", optional = true }
-# The keyexpr matching, the queryable info and the request ids the tables hold.
-wz-session-core = { path = "../wz-session-core", optional = true }
+# The keyexpr matching, the queryable info and the request ids the tables hold. Without its
+# defaults: each feature above names what it reads of the session core, so an engine that takes
+# the gossip alone keeps the session core's features its own.
+wz-session-core = { path = "../wz-session-core", default-features = false, optional = true }
 
 [lints]
 workspace = true

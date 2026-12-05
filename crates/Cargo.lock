@@ -3960,6 +3960,7 @@ dependencies = [
  "wz-host-sync",
  "wz-node-time",
  "wz-platform",
+ "wz-router-core",
  "wz-runtime-coop",
  "wz-runtime-core",
  "wz-runtime-posix",
