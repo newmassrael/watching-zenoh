@@ -495,23 +495,26 @@ mod tests {
         );
     }
 
-    /// Over the two ends of a null-modem pair (com0com's default pair, `CNCA0` and `CNCB0`),
-    /// bytes go both ways, a read with nothing queued answers at once, a wait for input ends when
-    /// bytes arrive and within its bound when none do, a discard drops what was queued, and a
-    /// second opener of a held end is refused as worth a later try. The host must have the pair:
-    /// without it the test fails by name, never passes. Turned red by a blocking read, a write
-    /// that loses bytes, a wait that misses queued input, or a discard that drops nothing.
+    /// Over the two ends of a null-modem pair, named by `WZ_SERIAL_PAIR` as `<one>,<other>`
+    /// (com0com's default pair is `CNCA0,CNCB0`), bytes go both ways, a read with nothing queued
+    /// answers at once, a wait for input ends when bytes arrive and within its bound when none do,
+    /// a discard drops what was queued, and a second opener of a held end is refused as worth a
+    /// later try. Run only when asked (`--ignored`) on a host that has the pair; asked without
+    /// one it fails by name, never passes. Turned red by a blocking read, a write that loses
+    /// bytes, a wait that misses queued input, or a discard that drops nothing.
     #[test]
+    #[ignore = "needs a null-modem pair named by WZ_SERIAL_PAIR"]
     fn a_null_modem_pair_carries_bytes_both_ways() {
+        let pair = std::env::var("WZ_SERIAL_PAIR").unwrap_or_default();
+        let Some((first, second)) = pair.split_once(',') else {
+            panic!("NEEDS WZ_SERIAL_PAIR naming a null-modem pair as <one>,<other>, read {pair:?}");
+        };
         let held = |name: &str| {
             WindowsSerialLine::open(name, 115_200, true).unwrap_or_else(|error| {
-                panic!(
-                    "NEEDS a com0com null-modem pair CNCA0/CNCB0 on this host: {name} gave \
-                     {error:?}"
-                )
+                panic!("NEEDS the null-modem pair {pair} on this host: {name} gave {error:?}")
             })
         };
-        let (a, b) = (held("CNCA0"), held("CNCB0"));
+        let (a, b) = (held(first), held(second));
         let mut buf = [0u8; 16];
         assert_eq!(a.try_read(&mut buf), Ok(None), "nothing queued");
         let started = super::super::WindowsClock.now_us();
@@ -542,12 +545,12 @@ mod tests {
         a.discard_queued().expect("a purge");
         assert_eq!(a.try_read(&mut buf), Ok(None), "the stale bytes are gone");
         assert_eq!(
-            WindowsSerialLine::open("CNCA0", 9_600, false).err(),
+            WindowsSerialLine::open(first, 9_600, false).err(),
             Some(WindowsSerialError::Open(ERROR_ACCESS_DENIED)),
             "an end another holds"
         );
         assert_eq!(
-            open("serial/CNCA0#baudrate=9600"),
+            open(&std::format!("serial/{first}#baudrate=9600")),
             Err(LinkOpenError::Refused)
         );
     }
