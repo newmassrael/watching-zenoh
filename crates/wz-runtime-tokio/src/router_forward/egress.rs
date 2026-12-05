@@ -111,7 +111,7 @@ use super::held_route::SharedCarrier;
 use super::{peer_label, FaceRouter, OnTables, RouterFaceState, Tables};
 use crate::accept_loop::FaceId;
 use crate::counter::{Counter, Gauge};
-use crate::persistent_map::{AssignedKeyHasher, HasherFor};
+use crate::persistent_map::{AssignedKeyHasher, NewHasherFor};
 use crate::sync::{PlainGuard, PlainMutex};
 use wz_router_core::face_io::FaceIo;
 
@@ -130,7 +130,7 @@ struct GatedFaces {
 impl Default for GatedFaces {
     fn default() -> Self {
         Self {
-            faces: PlainMutex::new(HashMap::with_hasher(<AssignedKeyHasher as HasherFor<
+            faces: PlainMutex::new(HashMap::with_hasher(<AssignedKeyHasher as NewHasherFor<
                 FaceId,
             >>::for_new_map())),
             count: AtomicUsize::new(0),

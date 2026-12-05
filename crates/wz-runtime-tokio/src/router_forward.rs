@@ -431,6 +431,8 @@ use crate::routing_region::is_primary_gateway;
 use crate::routing_region::{
     hat_kind, regions_of, GatewayView, HatKind, InterRegionFilter, RegionMap,
 };
+use wz_router_core::hash::RemoteKeyHasher;
+use wz_router_core::tick::Tick;
 use wz_session_core::encoded_push::{RelayPush, Rewrite};
 use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::region_partition::{region_of, RemoteFacts, SouthPartition};
@@ -756,8 +758,14 @@ impl MeshHat {
     /// seeds each hat's net from that hat's region
     /// (`zenoh/src/net/routing/hat/router/mod.rs` @ `self.region().bound(),`).
     ///
-    /// `keeps_draft_routes` as the tables' field of that name says.
-    fn new(region: Region, self_zid: Zid, node_mode: WhatAmI, keeps_draft_routes: bool) -> Self {
+    /// `keeps_draft_routes` as the tables' field of that name says, and `keys` the router's.
+    fn new(
+        region: Region,
+        self_zid: Zid,
+        node_mode: WhatAmI,
+        keeps_draft_routes: bool,
+        keys: RemoteKeyHasher,
+    ) -> Self {
         // R2893 (751 rule 8d) — the pin builds the south peer region's net with
         // `full_linkstate` off (`zenoh/src/net/routing/hat/peer/mod.rs` @ `Bound::South => {`);
         // a host that runs wz's link-state peer mode turns it back on
@@ -794,12 +802,12 @@ impl MeshHat {
         Self {
             net: Arc::new(net),
             trees_dirty: false,
-            subs: Arc::new(LinkstatepeerInterest::new()),
-            data_routes: Arc::new(DataRoutes::new()),
-            qabls: Arc::new(LinkstatepeerInterest::new()),
-            query_routes: Arc::new(QueryRoutes::new()),
+            subs: Arc::new(LinkstatepeerInterest::new(keys)),
+            data_routes: Arc::new(DataRoutes::new(keys)),
+            qabls: Arc::new(LinkstatepeerInterest::new(keys)),
+            query_routes: Arc::new(QueryRoutes::new(keys)),
             #[cfg(feature = "routing-token-tables")]
-            tokens: Arc::new(LinkstatepeerInterest::new()),
+            tokens: Arc::new(LinkstatepeerInterest::new(keys)),
             keeps_draft_routes,
         }
     }
@@ -1045,14 +1053,14 @@ struct BrokerHat<F: FaceIo> {
 impl<F: FaceIo> BrokerHat<F> {
     /// The client legs' memos are indexed: their writer leaves out only the routes a changed key
     /// reaches, and finds those by the index (`docs/router-table-snapshots.md`, section 6.9).
-    fn new(keeps_draft_routes: bool) -> Self {
+    fn new(keeps_draft_routes: bool, keys: RemoteKeyHasher) -> Self {
         Self {
-            subs: Arc::new(ClientSubStore::new()),
-            client_routes: Arc::new(HeldClientRoutes::indexed()),
-            qabls: Arc::new(ClientQablStore::new()),
-            client_query_routes: Arc::new(ClientQueryRoutes::indexed()),
+            subs: Arc::new(ClientSubStore::new(keys)),
+            client_routes: Arc::new(HeldClientRoutes::indexed(keys)),
+            qabls: Arc::new(ClientQablStore::new(keys)),
+            client_query_routes: Arc::new(ClientQueryRoutes::indexed(keys)),
             #[cfg(feature = "routing-token-tables")]
-            tokens: Arc::new(ClientTokenStore::new()),
+            tokens: Arc::new(ClientTokenStore::new(keys)),
             keeps_draft_routes,
         }
     }
@@ -1131,15 +1139,17 @@ impl<F: FaceIo> Hat<F> {
         self_zid: Zid,
         node_mode: WhatAmI,
         keeps_draft_routes: bool,
+        keys: RemoteKeyHasher,
     ) -> Self {
         if is_leaf(region, node_mode) {
-            Hat::Broker(BrokerHat::new(keeps_draft_routes))
+            Hat::Broker(BrokerHat::new(keeps_draft_routes, keys))
         } else {
             Hat::Mesh(MeshHat::new(
                 region,
                 self_zid,
                 node_mode,
                 keeps_draft_routes,
+                keys,
             ))
         }
     }
@@ -1315,12 +1325,14 @@ enum DeclKind {
 /// Held in [`PersistentMap`]s for the reason the client stores are: a version of the tables
 /// shares it, and a declaration writes it, so a `HashMap` was copied whole by the first
 /// declaration of each version (`docs/router-table-snapshots.md`, phase 6).
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct MeshDeclaredIds {
     subscribers: DeclaredIdsOf,
     queryables: DeclaredIdsOf,
     #[cfg(feature = "routing-token-tables")]
     tokens: DeclaredIdsOf,
+    /// The router's keys, which every face's map of ids hashes under.
+    keys: RemoteKeyHasher,
 }
 
 /// One plane's declarations of [`MeshDeclaredIds`]: per face, the key of each id. The ids are the
@@ -1328,6 +1340,16 @@ struct MeshDeclaredIds {
 type DeclaredIdsOf = AssignedKeyMap<FaceId, PersistentMap<u64, String>>;
 
 impl MeshDeclaredIds {
+    fn new(keys: RemoteKeyHasher) -> Self {
+        Self {
+            subscribers: DeclaredIdsOf::default(),
+            queryables: DeclaredIdsOf::default(),
+            #[cfg(feature = "routing-token-tables")]
+            tokens: DeclaredIdsOf::default(),
+            keys,
+        }
+    }
+
     fn of(&self, plane: DeclKind) -> &DeclaredIdsOf {
         match plane {
             DeclKind::Subscriber => &self.subscribers,
@@ -1347,8 +1369,9 @@ impl MeshDeclaredIds {
     }
 
     fn remember(&mut self, plane: DeclKind, face: FaceId, id: u64, keyexpr: &str) {
+        let keys = self.keys;
         self.of_mut(plane)
-            .get_mut_or_default(face)
+            .get_mut_or_insert_with(face, || PersistentMap::with_hasher(keys))
             .insert(id, keyexpr.to_owned());
     }
 
@@ -1670,7 +1693,9 @@ impl DeclPlane for TokenPlane {
         let recorded = all.get(&region).is_some_and(|keys| keys.contains(keyexpr));
         match value {
             Some(()) if !recorded => {
-                all.get_mut_or_default(region).insert(keyexpr.to_owned());
+                let keys = *all.hasher();
+                all.get_mut_or_insert_with(region, || PersistentSet::with_hasher(keys))
+                    .insert(keyexpr.to_owned());
             }
             None if recorded => {
                 if let Some(keys) = all.get_mut(&region) {
@@ -2834,6 +2859,10 @@ pub(crate) struct Tables<F: FaceIo> {
     /// north hat follows it: the router hat, the peer hat or the client hat
     /// (`docs/peer-region-hats.md`, sections 3 and 15).
     node_mode: WhatAmI,
+    /// The keys every table of this router hashes a remote's key under (a keyexpr, an id a remote
+    /// gave), drawn once when the router is built: a remote that could compute the hashes could
+    /// fill one bucket. Held here so that a hat made later hashes as the others do.
+    keys: RemoteKeyHasher,
     /// How this router's south is partitioned into subregions, and so which
     /// regions [`hats`](Self#structfield.hats) holds and which one each face lands in
     /// ([`RouterForwarder::with_south_partition`]). `Auto` is the pin's preset
@@ -3472,6 +3501,9 @@ pub struct FaceRouter<F: FaceIo> {
     /// controllable `base + offset` closure via [`with_clock`](Self::with_clock),
     /// exactly as the retired single-net forwarder did. Production is `Instant::now`.
     clock: Box<dyn Fn() -> Instant + Send + Sync>,
+    /// The instant [`clock`](Self#structfield.clock) read when the router was built, from which
+    /// the tables count their ticks ([`tick_at`](Self::tick_at)): the tables read no clock.
+    epoch: Instant,
     /// The snapshot of this node's policies its creator resolved: the node's machines (its table
     /// sharing, its link admission, the rule for a second link to one node) read them here and
     /// never from the build.
@@ -5294,10 +5326,12 @@ impl<F: FaceIo> FaceRouter<F> {
             let self_zid = *on.north_net().self_zid();
             let node_mode = on.tables.node_mode;
             let keeps_draft_routes = on.tables.keeps_draft_routes;
+            let keys = on.tables.keys;
             on.tables.hats = regions_of(node_mode, &partition)
                 .into_iter()
                 .map(|region| {
-                    let hat = Hat::for_region(region, self_zid, node_mode, keeps_draft_routes);
+                    let hat =
+                        Hat::for_region(region, self_zid, node_mode, keeps_draft_routes, keys);
                     (region, hat)
                 })
                 .collect();
@@ -5458,6 +5492,19 @@ impl<F: FaceIo> FaceRouter<F> {
         )
     }
 
+    /// The keys the router's tables hash a remote's key under, from the OS's entropy as the
+    /// standard library draws a `HashMap`'s: a node whose OS gives none fails here as such a map
+    /// would, rather than run with keys a remote could guess.
+    fn draw_table_keys() -> RemoteKeyHasher {
+        let mut bytes = [0u8; 16];
+        getrandom::getrandom(&mut bytes).expect("the OS gives the router's table keys");
+        let (k0, k1) = bytes.split_at(8);
+        RemoteKeyHasher::new(
+            u64::from_ne_bytes(k0.try_into().expect("eight bytes")),
+            u64::from_ne_bytes(k1.try_into().expect("eight bytes")),
+        )
+    }
+
     /// The inner constructor every public constructor funnels through, so the
     /// field initialiser lives ONCE (only the monotonic clock, the
     /// `timestamping.enabled` map and the node's snapshots vary).
@@ -5469,6 +5516,8 @@ impl<F: FaceIo> FaceRouter<F> {
         policy: &wz_session_core::policy::SessionPolicy,
         limits: &wz_session_core::limits::RuntimeLimits,
     ) -> Self {
+        let keys = Self::draw_table_keys();
+        let epoch = clock();
         Self {
             // Shared as the snapshot's `routing-table-sharing` value says; a test names the other
             // value with [`Self::with_table_sharing`].
@@ -5476,9 +5525,13 @@ impl<F: FaceIo> FaceRouter<F> {
                 Tables {
                     hats: regions_of(node_mode, &SouthPartition::Auto)
                         .into_iter()
-                        .map(|region| (region, Hat::for_region(region, self_zid, node_mode, false)))
+                        .map(|region| {
+                            let hat = Hat::for_region(region, self_zid, node_mode, false, keys);
+                            (region, hat)
+                        })
                         .collect(),
                     node_mode,
+                    keys,
                     partition: SouthPartition::Auto,
                     keeps_draft_routes: false,
                     faces: FaceTable::new(),
@@ -5489,13 +5542,13 @@ impl<F: FaceIo> FaceRouter<F> {
                     local_subscribers: Arc::new(Vec::new()),
                     next_hosted_id: 1,
                     #[cfg(feature = "routing-token-tables")]
-                    advertised_tokens: PersistentMap::new(),
-                    future_subs: Arc::new(FutureSubStore::new()),
+                    advertised_tokens: PersistentMap::with_hasher(keys),
+                    future_subs: Arc::new(FutureSubStore::new(keys)),
                     own_interests: Arc::new(Vec::new()),
-                    future_qabls: Arc::new(FutureQablStore::new()),
+                    future_qabls: Arc::new(FutureQablStore::new(keys)),
                     #[cfg(feature = "routing-token-tables")]
-                    future_tokens: Arc::new(FutureSubStore::new()),
-                    mesh_ids: Arc::new(MeshDeclaredIds::default()),
+                    future_tokens: Arc::new(FutureSubStore::new(keys)),
+                    mesh_ids: Arc::new(MeshDeclaredIds::new(keys)),
                     local_face_sink: None,
                 },
                 policy.routing_table_sharing(),
@@ -5545,7 +5598,7 @@ impl<F: FaceIo> FaceRouter<F> {
             group_subs: PlainRwLock::new(HashSet::new()),
             pending: PlainMutex::new(PendingQueries::new()),
             #[cfg(feature = "routing-interest-pending-gc")]
-            broker: brokered_interest::InterestBroker::new(),
+            broker: brokered_interest::InterestBroker::new(keys),
             interest_ids: std::sync::atomic::AtomicU64::new(0),
             queries_seen: Counter::new(),
             query_timeout: PlainCell::new(Self::DEFAULT_QUERY_TIMEOUT),
@@ -5608,6 +5661,7 @@ impl<F: FaceIo> FaceRouter<F> {
             recomputes: Counter::new(),
             trees_delay: Self::DEFAULT_TREES_DELAY,
             clock,
+            epoch,
             policy: *policy,
             limits: wz_session_core::limits::SessionLimits::BUILD,
             #[cfg(feature = "transport-fragmentation")]
@@ -6806,6 +6860,14 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     /// the C5c timeout sweep will share, so an injected test clock governs both.
     fn now(&self) -> Instant {
         (self.clock)()
+    }
+
+    /// `at` as the tables count time: nanoseconds since the clock read when the router was built.
+    /// An instant before that is the first tick, and one past what 64 bits of nanoseconds hold
+    /// (some 584 years) the last.
+    fn tick_at(&self, at: Instant) -> Tick {
+        let since = at.saturating_duration_since(self.epoch);
+        Tick(u64::try_from(since.as_nanos()).unwrap_or(u64::MAX))
     }
 
     /// The graph of a region, or `None` for a region with
@@ -11267,7 +11329,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
                 .advertised_tokens
                 .get(&target.to_string())
                 .cloned()
-                .unwrap_or_default();
+                .unwrap_or_else(|| PersistentSet::with_hasher(self.tables.keys));
             for keyexpr in desired.iter().filter(|keyexpr| !sent.contains(*keyexpr)) {
                 TokenPlane::remember(self, target, keyexpr, Some(()));
                 self.advertise_change::<TokenPlane>(target, keyexpr, Some(()));
@@ -13069,7 +13131,10 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
                 whole
             };
             dispatched += 1;
-            let qid = self.pending.guard().allocate(LOCAL_FACE, fan, deadline);
+            let qid = self
+                .pending
+                .guard()
+                .allocate(LOCAL_FACE, fan, self.tick_at(deadline));
             let record = Arc::new(HeldRecord {
                 qid,
                 keyexpr: view.record().keyexpr.to_owned(),
@@ -13954,7 +14019,10 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
             if !zid.is_none_or(|z| self.query_block_admits(block, &z)) {
                 return Ok(None);
             }
-            let qid = self.pending.guard().allocate(id, fan, deadline);
+            let qid = self
+                .pending
+                .guard()
+                .allocate(id, fan, self.tick_at(deadline));
             let mut carrier = template.clone();
             carrier.rid = qid;
             forwarded += 1;
@@ -14044,7 +14112,10 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
             if !qualifies {
                 return Ok(None);
             }
-            let qid = self.pending.guard().allocate(id, fan, deadline);
+            let qid = self
+                .pending
+                .guard()
+                .allocate(id, fan, self.tick_at(deadline));
             let mut carrier = template.clone();
             carrier.rid = qid;
             forwarded += 1;
@@ -14113,7 +14184,10 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         if set_request_keyexpr_literal(&mut carrier, keyexpr).is_err() {
             return 0;
         }
-        let qid = self.pending.guard().allocate(out_face, fan, deadline);
+        let qid = self
+            .pending
+            .guard()
+            .allocate(out_face, fan, self.tick_at(deadline));
         carrier.rid = qid;
         self.send_to_face(out_face, reliable, || {
             NetworkMessage::Request(Box::new(carrier.clone()))
@@ -14268,7 +14342,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     /// multi-hop querier. The `expired` borrow is released before the per-entry
     /// send re-borrows the faces table.
     fn reap_timed_out_queries(&self) {
-        let reaped = self.pending.guard().expired(self.now());
+        let reaped = self.pending.guard().expired(self.tick_at(self.now()));
         if reaped.is_empty() {
             return;
         }
@@ -32579,6 +32653,58 @@ mod tests {
         forward_one(&fwd, FaceId(1), NetworkMessage::ResponseFinal(rf));
         assert_eq!(sink_a.frame_count(), 0, "an unknown qid routes nowhere");
         assert!(fwd.pending.guard().is_empty(), "and records nothing");
+    }
+
+    /// The tables count time in nanoseconds from the clock's reading when the router was built,
+    /// and an instant before that is their first tick. Turned red by a tick counted from another
+    /// instant, in another unit, or wrapped below the build.
+    #[test]
+    fn the_tables_count_ticks_from_the_routers_build() {
+        let base = Instant::now() + Duration::from_secs(1);
+        let offset = Arc::new(PlainCell::new(Duration::ZERO));
+        let offset_clock = offset.clone();
+        let router =
+            RouterForwarder::with_clock(zid(0x01), Box::new(move || base + offset_clock.get()));
+        let fwd = router.on_tables();
+        assert_eq!(fwd.tick_at(base), Tick(0), "the build is the first tick");
+        assert_eq!(
+            fwd.tick_at(base + Duration::from_millis(3)),
+            Tick(3_000_000),
+            "a tick is a nanosecond"
+        );
+        assert_eq!(
+            fwd.tick_at(base - Duration::from_millis(1)),
+            Tick(0),
+            "an instant before the build is the first tick"
+        );
+        offset.set(Duration::from_micros(5));
+        assert_eq!(
+            fwd.tick_at(fwd.now()),
+            Tick(5_000),
+            "the clock moves the tick"
+        );
+    }
+
+    /// Two routers hash a remote's key under keys each drew for itself, and the stores a router
+    /// makes hash under the router's. Turned red by fixed or shared keys, or by a store given keys
+    /// of its own.
+    #[test]
+    fn each_router_hashes_under_keys_of_its_own() {
+        use std::hash::BuildHasher;
+        let key = "demo/**";
+        let a = RouterForwarder::with_clock(zid(0x01), Box::new(Instant::now));
+        let b = RouterForwarder::with_clock(zid(0x01), Box::new(Instant::now));
+        let (a, b) = (a.on_tables(), b.on_tables());
+        assert_ne!(
+            a.tables.keys.hash_one(key),
+            b.tables.keys.hash_one(key),
+            "two routers do not share their keys"
+        );
+        assert_eq!(
+            a.tables.mesh_ids.keys.hash_one(key),
+            a.tables.keys.hash_one(key),
+            "a store hashes under its router's keys"
+        );
     }
 
     #[test]

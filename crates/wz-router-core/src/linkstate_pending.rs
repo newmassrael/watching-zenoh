@@ -69,12 +69,13 @@
 //! `dispatcher/queries.rs:271-349`) so a queryable that crashes without a final
 //! on a STILL-UP face cannot leak the entry forever.
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
-use std::time::Instant;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::face::FaceId;
+use crate::hash::LocalKeyMap;
+use crate::tick::Tick;
 
 /// One logical query's shared RETURN TARGET — the querier's inbound face + the
 /// upstream rid every branch of the fan rewrites its replies back to. The wz
@@ -190,7 +191,10 @@ pub struct PendingQueries {
     /// (zenoh's per-face `next_qid`, `dispatcher/face.rs:75`), so a qid handed
     /// out for a new query can never collide with a qid still riding a stale
     /// in-flight reply of a reaped/finalized earlier query on the same face.
-    by_face: HashMap<FaceId, FacePending>,
+    ///
+    /// Keyed by the node's faces and, below, by the qids it minted: no remote chooses a key, so
+    /// both maps hash by the fixed hasher.
+    by_face: LocalKeyMap<FaceId, FacePending>,
 }
 
 /// One outbound face's pending state: a monotonic local-qid counter + the live
@@ -208,7 +212,7 @@ struct FacePending {
     /// local qid -> the return mapping + expiry to rewrite a Response /
     /// ResponseFinal carrying that qid back toward (and to time out if no final
     /// ever arrives).
-    returns: HashMap<wz_session_core::wire_id::RequestId, PendingReturn>,
+    returns: LocalKeyMap<wz_session_core::wire_id::RequestId, PendingReturn>,
 }
 
 /// One live return mapping: the fan's shared return target (the `Arc` clone whose
@@ -221,8 +225,8 @@ struct PendingReturn {
     fan: Arc<QueryFan>,
     /// When this pending branch is abandoned if no `ResponseFinal` has arrived —
     /// `allocate`-time + the forwarder's query timeout (zenoh `QueryCleanup`'s
-    /// `tokio::time::sleep(timeout)`).
-    deadline: Instant,
+    /// `tokio::time::sleep(timeout)`), as a tick of the caller's clock.
+    deadline: Tick,
 }
 
 /// A pending branch that has passed its deadline, returned by
@@ -264,7 +268,7 @@ impl PendingQueries {
         &mut self,
         out_face: FaceId,
         fan: &Arc<QueryFan>,
-        deadline: Instant,
+        deadline: Tick,
     ) -> wz_session_core::wire_id::RequestId {
         // Counted before the branch can be answered: a final that finds the entry
         // finds the branch counted.
@@ -365,7 +369,7 @@ impl PendingQueries {
     /// [`take`](Self::take)). When SEVERAL branches of one fan expire in the
     /// same sweep, exactly ONE of them reports `last` (whichever removal drops
     /// the fan's final reference).
-    pub fn expired(&mut self, now: Instant) -> Vec<ExpiredQuery> {
+    pub fn expired(&mut self, now: Tick) -> Vec<ExpiredQuery> {
         // Phase 1: collect the victims under a shared borrow (the `Arc::into_inner`
         // last-out accounting needs owned removal, which `retain` cannot express).
         let mut victims: Vec<(FaceId, wz_session_core::wire_id::RequestId)> = Vec::new();
@@ -411,7 +415,6 @@ impl PendingQueries {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     fn face(n: u64) -> FaceId {
         FaceId(n)
@@ -419,8 +422,13 @@ mod tests {
 
     /// A far-future deadline for tests that exercise the non-timeout lifecycle —
     /// every entry stays live across the test.
-    fn never(base: Instant) -> Instant {
-        base + Duration::from_secs(3600)
+    fn never(base: Tick) -> Tick {
+        after(base, 3_600_000)
+    }
+
+    /// `base` moved on by `by` ticks.
+    fn after(base: Tick, by: u64) -> Tick {
+        Tick(base.0 + by)
     }
 
     /// R2595 — a fan at the DEFAULT query QoS, whose routing call has let go of
@@ -448,7 +456,7 @@ mod tests {
     #[test]
     fn allocate_hands_out_monotonic_per_face_qids_from_one() {
         let mut pq = PendingQueries::new();
-        let t = never(Instant::now());
+        let t = never(Tick(0));
         // First allocation on a face is qid 1 (pre-increment leaves 0 unused).
         assert_eq!(pq.allocate(face(10), &fan(face(0), 100), t), 1);
         assert_eq!(pq.allocate(face(10), &fan(face(0), 101), t), 2);
@@ -460,7 +468,7 @@ mod tests {
     #[test]
     fn peek_returns_the_mapping_without_removing() {
         let mut pq = PendingQueries::new();
-        let t = never(Instant::now());
+        let t = never(Tick(0));
         let qid = pq.allocate(face(10), &fan(face(3), 99), t);
         // Peek twice: the entry survives (a query may yield several Responses).
         assert_eq!(pq.peek(face(10), qid), Some(to(face(3), 99)));
@@ -474,7 +482,7 @@ mod tests {
     #[test]
     fn take_removes_the_mapping_and_the_face_allocator_survives() {
         let mut pq = PendingQueries::new();
-        let t = never(Instant::now());
+        let t = never(Tick(0));
         // Two INDEPENDENT single-branch queries on one out face.
         let q1 = pq.allocate(face(10), &fan(face(3), 99), t);
         let q2 = pq.allocate(face(10), &fan(face(4), 77), t);
@@ -504,7 +512,7 @@ mod tests {
         // queryable's late Response/Final would misroute into (and could
         // prematurely close) the new query.
         let mut pq = PendingQueries::new();
-        let base = Instant::now();
+        let base = Tick(1_000);
         let q1 = pq.allocate(face(10), &fan(face(3), 99), base);
         assert_eq!(q1, 1);
         let reaped = pq.expired(base); // deadline <= now: reaped, face drained
@@ -520,7 +528,7 @@ mod tests {
         // out faces closes only when BOTH branches finalize — the first take is
         // NOT last (the final is absorbed), the second IS (the final propagates).
         let mut pq = PendingQueries::new();
-        let t = never(Instant::now());
+        let t = never(Tick(0));
         let fan = fan(face(3), 99);
         let qa = pq.allocate(face(10), &fan, t);
         let qb = pq.allocate(face(11), &fan, t);
@@ -541,7 +549,7 @@ mod tests {
     #[test]
     fn a_single_branch_fan_the_call_let_go_is_last_at_its_only_take() {
         let mut pq = PendingQueries::new();
-        let t = never(Instant::now());
+        let t = never(Tick(0));
         let fan = fan(face(3), 99);
         let qa = pq.allocate(face(10), &fan, t);
         assert_eq!(
@@ -559,7 +567,7 @@ mod tests {
         // call may still send a branch, and the call, which finds no branch
         // left, is the one that owes the querier the closing final.
         let mut pq = PendingQueries::new();
-        let t = never(Instant::now());
+        let t = never(Tick(0));
         let fan = QueryFan::new(face(3), 99, wz_session_core::sample::QosLevel::DEFAULT);
         let qa = pq.allocate(face(10), &fan, t);
         assert_eq!(
@@ -573,7 +581,7 @@ mod tests {
     #[test]
     fn a_fan_the_routing_call_lets_go_of_first_is_ended_by_its_last_branch() {
         let mut pq = PendingQueries::new();
-        let t = never(Instant::now());
+        let t = never(Tick(0));
         let fan = QueryFan::new(face(3), 99, wz_session_core::sample::QosLevel::DEFAULT);
         let qa = pq.allocate(face(10), &fan, t);
         assert!(!fan.release(), "a branch is still live");
@@ -610,7 +618,7 @@ mod tests {
         ];
         for order in orders {
             let mut pq = PendingQueries::new();
-            let t = never(Instant::now());
+            let t = never(Tick(0));
             let fan = QueryFan::new(face(3), 99, wz_session_core::sample::QosLevel::DEFAULT);
             let qids = [
                 pq.allocate(face(10), &fan, t),
@@ -639,7 +647,7 @@ mod tests {
         use std::sync::{Barrier, Mutex};
         for _ in 0..2000 {
             let pq = Mutex::new(PendingQueries::new());
-            let t = never(Instant::now());
+            let t = never(Tick(0));
             let fan = QueryFan::new(face(3), 99, wz_session_core::sample::QosLevel::DEFAULT);
             let qid = pq.lock().unwrap().allocate(face(10), &fan, t);
             let start = Barrier::new(2);
@@ -664,7 +672,7 @@ mod tests {
     #[test]
     fn remove_face_drops_every_pending_on_that_face_only() {
         let mut pq = PendingQueries::new();
-        let t = never(Instant::now());
+        let t = never(Tick(0));
         pq.allocate(face(10), &fan(face(3), 1), t);
         pq.allocate(face(10), &fan(face(3), 2), t);
         pq.allocate(face(11), &fan(face(4), 1), t);
@@ -695,7 +703,7 @@ mod tests {
         // on face 11 answering (NOT drained); face 11's later departure drains
         // it (the querier is owed the closing final exactly once).
         let mut pq = PendingQueries::new();
-        let t = never(Instant::now());
+        let t = never(Tick(0));
         let fan = fan(face(3), 99);
         pq.allocate(face(10), &fan, t);
         pq.allocate(face(11), &fan, t);
@@ -715,9 +723,9 @@ mod tests {
     #[test]
     fn expired_reaps_only_entries_past_the_deadline() {
         let mut pq = PendingQueries::new();
-        let base = Instant::now();
-        let soon = base + Duration::from_millis(10);
-        let late = base + Duration::from_secs(60);
+        let base = Tick(1_000);
+        let soon = after(base, 10);
+        let late = after(base, 60000);
         // Two independent single-branch queries on the same face with DIFFERENT
         // deadlines, one on another face.
         let q_soon = pq.allocate(face(10), &fan(face(3), 99), soon);
@@ -731,7 +739,7 @@ mod tests {
 
         // A sweep AFTER `soon` (but before `late`) reaps the two soon entries and
         // prunes the face that those emptied (face 11), keeping the late one.
-        let mut reaped = pq.expired(base + Duration::from_millis(20));
+        let mut reaped = pq.expired(after(base, 20));
         reaped.sort_by_key(|e| (e.out_face.0, e.qid));
         assert_eq!(
             reaped,
@@ -775,13 +783,13 @@ mod tests {
         // one Err per branch but exactly ONE closing final — precisely one of the
         // reaped descriptors reports `last`.
         let mut pq = PendingQueries::new();
-        let base = Instant::now();
-        let soon = base + Duration::from_millis(10);
+        let base = Tick(1_000);
+        let soon = after(base, 10);
         let fan = fan(face(3), 99);
         pq.allocate(face(10), &fan, soon);
         pq.allocate(face(11), &fan, soon);
         drop(fan);
-        let reaped = pq.expired(base + Duration::from_millis(20));
+        let reaped = pq.expired(after(base, 20));
         assert_eq!(reaped.len(), 2, "both branches reaped");
         assert_eq!(
             reaped.iter().filter(|e| e.last).count(),
@@ -813,7 +821,7 @@ mod tests {
 
         // Exits 1 and 2 — the relayed Response, then the relayed final.
         let mut pq = PendingQueries::new();
-        let t = never(Instant::now());
+        let t = never(Tick(0));
         let answering = QueryFan::new(face(2), 55, asked);
         let qid = pq.allocate(face(12), &answering, t);
         assert!(!answering.release(), "a branch is still live");
@@ -830,12 +838,12 @@ mod tests {
 
         // Exit 3 — the timeout sweep.
         let mut pq = PendingQueries::new();
-        let base = Instant::now();
-        let soon = base + Duration::from_millis(10);
+        let base = Tick(1_000);
+        let soon = after(base, 10);
         let expiring = QueryFan::new(face(3), 99, asked);
         pq.allocate(face(10), &expiring, soon);
         assert!(!expiring.release(), "a branch is still live");
-        let reaped = pq.expired(base + Duration::from_millis(20));
+        let reaped = pq.expired(after(base, 20));
         assert_eq!(reaped.len(), 1);
         assert_eq!(
             reaped[0].to,
