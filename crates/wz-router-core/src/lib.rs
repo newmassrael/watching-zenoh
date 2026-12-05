@@ -14,9 +14,6 @@
 
 #![cfg_attr(not(test), no_std)]
 
-#[cfg(feature = "routing-peer")]
-extern crate alloc;
-
 #[cfg(any(feature = "routing-peer", feature = "gossip"))]
 extern crate alloc;
 
