@@ -111,6 +111,11 @@ nothing claimed may be a flake of a red unit. `scripts/postsubmit.sh` commits th
 through `scripts/land.sh`; gate 0t holds no landing that changes that file alone. In any other
 clone `rows` writes nothing and says so.
 
+Hosted CI runs on each push to main until the sheriff has judged the newest three tips of main one
+after another (`schedule-ready`, which reads the sheriff's records of main's first parents and is
+0 then); only after it says so does the workflow leave the push for a daily run at 00:00 UTC and a
+manual one. Asked in another clone it answers nothing, as those records are not the sheriff's.
+
 ## What it does not do
 
 It moves no branch and reverts nothing: a red on main is a debt paid in a round of its own (RFC
@@ -126,6 +131,7 @@ Usage:
     python3 scripts/lib/postsubmit.py show --head <tip>
     python3 scripts/lib/postsubmit.py culprit --lane <id> --tip <tip> [--depth N] [--next-out <file>]
     python3 scripts/lib/postsubmit.py rows --head <tip> --write <file>
+    python3 scripts/lib/postsubmit.py schedule-ready [--head <ref>] [--count N]
     python3 scripts/lib/postsubmit.py --selftest
 """
 
@@ -136,6 +142,7 @@ import hashlib
 import json
 import re
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -173,6 +180,9 @@ SHERIFF_KEY = "wz.postsubmit-sheriff"
 #: Exit codes of `rows`: the file holds what the tip's record asks for; it was written; this
 #: clone is not the sheriff's, and wrote nothing.
 ROWS_KEPT, ROWS_WRITTEN, NOT_SHERIFF = 0, 10, 7
+#: How many consecutive tips of main the sheriff's records must hold before hosted CI leaves the
+#: push to main for a daily schedule (`schedule-ready`).
+SCHEDULE_AFTER = 3
 
 
 # ---------------------------------------------------------------------------
@@ -737,6 +747,39 @@ def first_red(root: Path, unit: str, tip: str) -> tuple[str, str | None]:
     return named, change
 
 
+def judged_run(chain: list[str], judged: Callable[[str], bool]) -> int:
+    """How many tips of `chain` (main's first parents, newest first) in a row from the newest the
+    store holds a record of."""
+    n = 0
+    for tip in chain:
+        if not judged(tip):
+            break
+        n += 1
+    return n
+
+
+def schedule_ready(root: Path, head: str, count: int) -> int:
+    """0 when the sheriff's clone holds a record of each of the `count` newest tips of main, one
+    after another: the condition for hosted CI to run on a schedule instead of on each push. 1
+    while it does not; NOT_SHERIFF in any other clone, whose records are not the sheriff's."""
+    if count < 1:
+        raise ledger.LedgerError(f"--count is how many tips in a row, at least 1 (got {count})")
+    if not is_sheriff(root):
+        print(f"postsubmit: this clone is not the postsubmit sheriff's (git config {SHERIFF_KEY}); "
+              f"its records do not say what the sheriff judged")
+        return NOT_SHERIFF
+    chain = first_parents(root, ledger.resolve(root, head), count - 1)
+    n = judged_run(chain, lambda tip: newest_record(root, tip) is not None)
+    for i, tip in enumerate(chain):
+        print(f"  {tip[:12]}  {'judged' if i < n else 'not judged'}")
+    if n < count:
+        print(f"postsubmit: the sheriff judged {n} of the {count} newest tips of main in a row; hosted CI "
+              f"stays on each push to main")
+        return RED
+    print(f"postsubmit: the sheriff judged the {count} newest tips of main; hosted CI may run daily")
+    return GREEN
+
+
 def is_sheriff(root: Path) -> bool:
     return ledger.git(root, "config", "--type=bool", "--get", SHERIFF_KEY, check=False).strip() == "true"
 
@@ -1109,6 +1152,13 @@ def selftest() -> int:
     expect("only a pass at a tip that carries the unit's repay opens its row",
            cleared_rows(open_rows, seen, {"A", "B", "D"}) == [{"lane": "B"}, {"lane": "C"}, {"lane": "D"}],
            cleared_rows(open_rows, seen, {"A", "B", "D"}))
+    # Red when a tip judged after a gap counts toward the run, or the run does not stop at the
+    # first tip with no record.
+    judged = {"a", "b", "d"}
+    expect("the sheriff's run is the judged tips from the newest, stopping at the first gap",
+           judged_run(["a", "b", "c", "d"], judged.__contains__) == 2
+           and judged_run(["c", "a"], judged.__contains__) == 0
+           and judged_run(["a", "b", "d"], judged.__contains__) == 3)
     try:
         held = all(red_lanes.closed(None, r) for r in got[1:] + unnamed)
     except ValueError as exc:
@@ -1157,6 +1207,9 @@ def main() -> int:
     p.add_argument("--next-out", type=Path, help="write the commit to judge next here")
     p = sub.add_parser("show")
     p.add_argument("--head", default="HEAD")
+    p = sub.add_parser("schedule-ready")
+    p.add_argument("--head", default="origin/main")
+    p.add_argument("--count", type=int, default=SCHEDULE_AFTER)
     p = sub.add_parser("rows")
     p.add_argument("--head", default="HEAD")
     p.add_argument("--write", type=Path, required=True, help="the red lanes file to write when it changes")
@@ -1171,6 +1224,8 @@ def main() -> int:
             return show(REPO_ROOT, args.head)
         if args.cmd == "rows":
             return rows(REPO_ROOT, args.head, args.write)
+        if args.cmd == "schedule-ready":
+            return schedule_ready(REPO_ROOT, args.head, args.count)
         provider = ledger.LaneDigest(REPO_ROOT)
         if args.cmd == "plan":
             return plan(REPO_ROOT, provider, args.head, args.ids_out)
