@@ -1824,9 +1824,10 @@ fn a_matching_listener_is_told_each_change_once() {
         tables.next_matching_change(&mut cursor, &NoPeers),
         Some((filter, false))
     );
-    // A peer's declaration counts too.
+    // A peer's declaration counts too, read once the peers' tables moved.
     let peers = Peers::default();
     peers.declares.set(true);
+    peers.written.set(1);
     let mut cursor = 0;
     assert_eq!(
         tables.next_matching_change(&mut cursor, &peers),
@@ -1899,11 +1900,13 @@ fn a_listeners_callback_is_owed_its_verdict_until_it_takes_it() {
     );
     assert_eq!(tables.take_owed_matching(&mut 0, take), None, "handed once");
     peers.declares.set(false);
+    peers.written.set(1);
     assert_eq!(
         tables.next_matching_change(&mut 0, &peers),
         Some((filter, false))
     );
     peers.declares.set(true);
+    peers.written.set(2);
     assert_eq!(
         tables.next_matching_change(&mut 0, &peers),
         Some((filter, true))
@@ -7510,6 +7513,45 @@ fn a_write_filter_row_answers_as_its_handle_does() {
     assert_eq!(peers.asked.get(), 2);
 }
 
+/// A listener's verdict is its filter's answer, read through the one answer the filter keeps until
+/// the peers' tables move: the peers are asked once for both, and again once they moved. Turned
+/// red by a listeners' read of its own, which asks the peers again.
+#[test]
+fn a_listeners_verdict_is_its_filters_answer() {
+    let mut tables = Tables::new();
+    let filter = tables
+        .declare_write_filter(Plane::Subscribers, "k", false)
+        .unwrap()
+        .handle;
+    tables.declare_matching_listener(filter, 3).unwrap();
+    let peers = Peers::default();
+    peers.declares.set(true);
+    assert_eq!(tables.write_filter_open(filter, &peers), Some(true));
+    assert_eq!(peers.asked.get(), 1);
+    assert_eq!(
+        tables.next_matching_change(&mut 0, &peers),
+        Some((filter, true))
+    );
+    assert_eq!(
+        peers.asked.get(),
+        1,
+        "the listener read the filter's answer"
+    );
+    peers.declares.set(false);
+    peers.written.set(1);
+    assert_eq!(
+        tables.next_matching_change(&mut 0, &peers),
+        Some((filter, false))
+    );
+    assert_eq!(peers.asked.get(), 2, "asked again once the peers moved");
+    assert_eq!(tables.write_filter_open(filter, &peers), Some(false));
+    assert_eq!(
+        peers.asked.get(),
+        2,
+        "the filter read the listener's answer"
+    );
+}
+
 /// A row read by its handle names the first bytes of a key it declares, and nothing once it went
 /// or for a key it does not start; an entity's row lends the declaration of its own key.
 ///
@@ -9278,14 +9320,16 @@ fn a_write_filter_is_admitted_as_every_entity_is() {
     assert_eq!(tables.next_entity_id(), next, "no id kept");
 }
 
-/// A write filter and a matching listener go by one undeclaration: the filter's Interest ends with
-/// it and the listeners on it go too; a listener on an entity's filter ends none and leaves the
-/// filter standing.
+/// A write filter and a matching listener go by one undeclaration: a filter's unwatch takes the
+/// listeners on it first, one a call, each handed back, and the filter, whose Interest ends with
+/// it, once none is left; a listener on an entity's filter ends none and leaves the filter
+/// standing.
 ///
 /// # Control
 ///
 /// An `ending_filter` that named the filter of a listener on an entity's filter reds the `ends`
-/// line; an arm of `unwatch` that undeclared the filter for a listener reds `stands`.
+/// line; an arm of `unwatch` that undeclared the filter for a listener reds `stands`; a filter's
+/// unwatch that took the filter with a listener on it reds `its listener goes first`.
 #[test]
 fn a_filter_and_a_listener_go_by_one_unwatch() {
     let mut tables = Tables::new();
@@ -9301,7 +9345,8 @@ fn a_filter_and_a_listener_go_by_one_unwatch() {
     );
     assert_eq!(
         tables.ending_filter(WatchedRow::Filter(filter.handle)),
-        Some(filter.handle)
+        None,
+        "a listener on it keeps it"
     );
     let gone = tables.unwatch(WatchedRow::Listener(listener)).unwrap();
     assert_eq!(gone.interest_final, None);
@@ -9311,14 +9356,29 @@ fn a_filter_and_a_listener_go_by_one_unwatch() {
         "stands"
     );
     let again = tables.declare_matching_listener(filter.handle, 8).unwrap();
+    assert_eq!(
+        tables.ending_filter(WatchedRow::Filter(filter.handle)),
+        None,
+        "a filter a listener is on stands while its unwatch takes the listener"
+    );
     let gone = tables.unwatch(WatchedRow::Filter(filter.handle)).unwrap();
+    assert_eq!(gone.listener, Some(again), "its listener goes first");
+    assert_eq!(gone.interest_final, None);
+    assert!(gone.row.is_some(), "the listener's row is handed back");
+    assert!(tables.matching_listeners().get(again).is_none());
+    assert!(
+        tables.write_filters().get(filter.handle).is_some(),
+        "the filter stands until no listener is left"
+    );
+    assert_eq!(
+        tables.ending_filter(WatchedRow::Filter(filter.handle)),
+        Some(filter.handle)
+    );
+    let gone = tables.unwatch(WatchedRow::Filter(filter.handle)).unwrap();
+    assert_eq!(gone.listener, None);
     assert_eq!(gone.interest_final, Some(asked));
     assert!(gone.row.is_none(), "a filter hands back no row of its own");
     assert!(tables.write_filters().get(filter.handle).is_none());
-    assert!(
-        tables.matching_listeners().get(again).is_none(),
-        "its listeners went with it"
-    );
     assert!(tables.unwatch(WatchedRow::Filter(filter.handle)).is_none());
     assert_eq!(tables.ending_filter(WatchedRow::Listener(again)), None);
 }
