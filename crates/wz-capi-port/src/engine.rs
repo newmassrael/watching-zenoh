@@ -337,7 +337,7 @@ pub trait SessionEngine:
     /// Refused, with `sink` let go of, on a closed session, which no face comes up on, and with
     /// [`Refusal::NotBuilt`] by an engine built without the connectivity plane, which is the
     /// provided answer. An engine that tells its faces a row at a time answers it by gathering
-    /// each face's rows into its snapshot ([`crate::face_rows::snapshots_of_rows`]).
+    /// each face's rows into its snapshot (`wz_session_core::face::RowGathering`).
     fn watch_faces(&self, sink: FaceEventSink) -> Result<u64, Refusal> {
         let _ = sink;
         Err(Refusal::NotBuilt)

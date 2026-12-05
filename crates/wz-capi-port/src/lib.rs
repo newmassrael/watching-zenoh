@@ -99,9 +99,6 @@ pub mod ext_listeners;
 // (`wz_platform::os::mutex_in`) and an image's engine numbers its changes in its own plane.
 #[cfg(any(feature = "std", feature = "os-sys"))]
 pub mod face_record;
-// A watcher of rows in a place of its maker's, and a watcher of the faces' snapshots told through
-// their rows.
-pub mod face_rows;
 pub mod group;
 pub mod held_key;
 // The calls of a host engine's queryable callbacks, found through a thread-local head.

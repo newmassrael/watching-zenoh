@@ -16976,10 +16976,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The snapshots' gathering is a box of its own: the form a program of the heap asks for,
         // which the session's memory lays out no place for.
         let place = wz_capi_port::lodge::Lent::try_boxed().map_err(|_| Declined::NoRoom)?;
-        SessionEngine::watch_face_rows(
-            self,
-            wz_capi_port::face_rows::snapshots_of_rows(sink, place),
-        )
+        SessionEngine::watch_face_rows(self, told::SnapshotsOfRows::sink_in(sink, place))
     }
 
     #[cfg(feature = "connectivity")]
