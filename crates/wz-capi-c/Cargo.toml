@@ -164,6 +164,10 @@ os-host = [
     # The session's node clock in the engine's place, which `z_timestamp_new` and the session's
     # own publications read; it stamps only with `timestamping`.
     "wz-capi-coop/node-clock",
+    # The faces the session stands on, which the link and transport doors (`events`) list and
+    # watch through the port. Those doors are on every arm but zenoh-c's `nounstable` ones, which
+    # a feature cannot name the absence of, so the engine keeps the faces on every arm.
+    "wz-capi-coop/connectivity",
 ]
 # The roles beyond the client: a listener, a router or a peer, and the gossip that introduces
 # the nodes of a mesh. A build without them opens a client session to the endpoints it dials.

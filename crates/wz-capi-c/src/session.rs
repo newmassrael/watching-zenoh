@@ -38,10 +38,22 @@ use tokio_engine as engine;
 pub use tokio_engine::info_locators;
 #[cfg(all(test, feature = "engine-tokio"))]
 pub(crate) use tokio_engine::quiet_peer;
-#[cfg(all(feature = "engine-tokio", not(feature = "zenoh-c-no-unstable-api")))]
-pub(crate) use tokio_engine::FaceSource;
 #[cfg(feature = "engine-tokio")]
-pub(crate) use tokio_engine::{not_a_registry, Engine, EngineHold, SessionHandle, SESSION_REACH};
+pub(crate) use tokio_engine::{Engine, EngineHold, SessionHandle, SESSION_REACH};
+// Gated as its callers are, which `tokio_engine` states.
+#[cfg(all(
+    feature = "engine-tokio",
+    any(
+        all(feature = "advanced", not(feature = "zenoh-c-no-unstable-api")),
+        all(feature = "group", not(feature = "zenoh-c-no-unstable-api")),
+        all(
+            feature = "query",
+            feature = "queryable",
+            not(feature = "zenoh-c-no-unstable-api")
+        )
+    )
+))]
+pub(crate) use tokio_engine::not_a_registry;
 // Gated as its callers are, which `tokio_engine` states.
 #[cfg(all(
     feature = "engine-tokio",

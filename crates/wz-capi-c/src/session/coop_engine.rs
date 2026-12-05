@@ -926,6 +926,222 @@ mod tests {
         }
     }
 
+    /// What a transport-events closure was told: the zid of each transport that came up, and of
+    /// each that went down.
+    #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+    #[derive(Default)]
+    struct Told {
+        up: std::sync::Mutex<Vec<[u8; 16]>>,
+        down: std::sync::Mutex<Vec<[u8; 16]>>,
+    }
+
+    #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+    unsafe extern "C" fn tell_transport(
+        event: *mut crate::events::z_loaned_transport_event_t,
+        context: *mut std::ffi::c_void,
+    ) {
+        use crate::events::{z_transport_event_kind, z_transport_event_transport, z_transport_zid};
+        // SAFETY: the context is a leaked `Told` of the test's; the event is the door's, live for
+        // this call.
+        unsafe {
+            let told = &*(context as *const Told);
+            let zid = z_transport_zid(z_transport_event_transport(event)).id;
+            let into = if z_transport_event_kind(event) == crate::abi::Z_SAMPLE_KIND_PUT {
+                &told.up
+            } else {
+                &told.down
+            };
+            into.lock().unwrap().push(zid);
+        }
+    }
+
+    /// A listener of `session`'s transports that tells `told`, reporting those already up when
+    /// `history`.
+    #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+    unsafe fn listen_transports(
+        session: &z_owned_session_t,
+        told: &'static Told,
+        history: bool,
+    ) -> crate::events::z_owned_transport_events_listener_t {
+        use crate::events::{
+            z_closure_transport_event, z_declare_transport_events_listener,
+            z_moved_closure_transport_event_t, z_owned_closure_transport_event_t,
+            z_owned_transport_events_listener_t, z_transport_events_listener_options_t,
+        };
+        // SAFETY: the closure and the listener are locals handed on; the context is 'static.
+        unsafe {
+            let mut closure: z_owned_closure_transport_event_t = std::mem::zeroed();
+            z_closure_transport_event(
+                &mut closure,
+                Some(tell_transport),
+                None,
+                (told as *const Told).cast_mut().cast(),
+            );
+            let mut listener: z_owned_transport_events_listener_t = std::mem::zeroed();
+            let options = z_transport_events_listener_options_t { history };
+            assert_eq!(
+                z_declare_transport_events_listener(
+                    z_session_loan(session),
+                    &mut listener,
+                    (&mut closure as *mut z_owned_closure_transport_event_t)
+                        .cast::<z_moved_closure_transport_event_t>(),
+                    &options,
+                ),
+                Z_OK
+            );
+            listener
+        }
+    }
+
+    #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+    unsafe extern "C" fn list_transport(
+        transport: *mut crate::events::z_loaned_transport_t,
+        context: *mut std::ffi::c_void,
+    ) {
+        // SAFETY: the context is a leaked list of the test's; the transport is the door's.
+        unsafe {
+            let listed = &*(context as *const std::sync::Mutex<Vec<[u8; 16]>>);
+            listed
+                .lock()
+                .unwrap()
+                .push(crate::events::z_transport_zid(transport).id);
+        }
+    }
+
+    #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+    unsafe extern "C" fn list_link(
+        link: *mut crate::events::z_loaned_link_t,
+        context: *mut std::ffi::c_void,
+    ) {
+        // SAFETY: as `list_transport`.
+        unsafe {
+            let listed = &*(context as *const std::sync::Mutex<Vec<[u8; 16]>>);
+            listed
+                .lock()
+                .unwrap()
+                .push(crate::events::z_link_zid(link).id);
+        }
+    }
+
+    /// The link and transport doors read the engine's faces through the port: a peer's
+    /// transport listener is told the client's transport when the client dials it and when the
+    /// client closes, and the peer lists the client's transport and its link while it stands. The
+    /// CONTROL is two listeners declared while the client stands: the one without history is told
+    /// nothing of it, the one with history is told it at once. Turned red by a door that reads no
+    /// face of the engine, a watch the engine never tells, or a history that is not reported.
+    #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+    #[test]
+    fn the_transport_and_link_doors_read_the_sessions_faces() {
+        use crate::abi::z_moved_session_t;
+        use crate::events::{
+            z_closure_link, z_closure_transport, z_info_links, z_info_transports,
+            z_moved_closure_link_t, z_moved_closure_transport_t,
+            z_moved_transport_events_listener_t, z_owned_closure_link_t,
+            z_owned_closure_transport_t, z_owned_transport_events_listener_t,
+            z_undeclare_transport_events_listener,
+        };
+
+        let endpoint = format!(
+            "[\"tcp/127.0.0.1:{}\"]",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        let before: &'static Told = Box::leak(Box::default());
+        let late: &'static Told = Box::leak(Box::default());
+        let with_history: &'static Told = Box::leak(Box::default());
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint.clone()),
+            ]);
+            assert_eq!(code, Z_OK, "the peer listens");
+            let mut first = listen_transports(&peer, before, false);
+            let (code, mut client) = open_stating(&[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint),
+            ]);
+            assert_eq!(code, Z_OK, "the client reaches the peer");
+            let client_zid = crate::zid::z_info_zid(z_session_loan(&client)).id;
+            assert!(
+                within_stall(|| before.up.lock().unwrap().contains(&client_zid)),
+                "the peer's listener is told the client's transport"
+            );
+
+            let mut second = listen_transports(&peer, late, false);
+            let mut third = listen_transports(&peer, with_history, true);
+            assert_eq!(
+                *with_history.up.lock().unwrap(),
+                vec![client_zid],
+                "CONTROL: a listener with history is told the standing transport at once"
+            );
+            assert!(
+                late.up.lock().unwrap().is_empty(),
+                "CONTROL: one without history is told nothing of it"
+            );
+
+            let transports: &'static std::sync::Mutex<Vec<[u8; 16]>> = Box::leak(Box::default());
+            let mut closure: z_owned_closure_transport_t = std::mem::zeroed();
+            z_closure_transport(
+                &mut closure,
+                Some(list_transport),
+                None,
+                (transports as *const std::sync::Mutex<Vec<[u8; 16]>>)
+                    .cast_mut()
+                    .cast(),
+            );
+            assert_eq!(
+                z_info_transports(
+                    z_session_loan(&peer),
+                    (&mut closure as *mut z_owned_closure_transport_t)
+                        .cast::<z_moved_closure_transport_t>(),
+                ),
+                Z_OK
+            );
+            assert_eq!(*transports.lock().unwrap(), vec![client_zid]);
+
+            let links: &'static std::sync::Mutex<Vec<[u8; 16]>> = Box::leak(Box::default());
+            let mut closure: z_owned_closure_link_t = std::mem::zeroed();
+            z_closure_link(
+                &mut closure,
+                Some(list_link),
+                None,
+                (links as *const std::sync::Mutex<Vec<[u8; 16]>>)
+                    .cast_mut()
+                    .cast(),
+            );
+            assert_eq!(
+                z_info_links(
+                    z_session_loan(&peer),
+                    (&mut closure as *mut z_owned_closure_link_t).cast::<z_moved_closure_link_t>(),
+                    std::ptr::null_mut(),
+                ),
+                Z_OK
+            );
+            assert_eq!(
+                *links.lock().unwrap(),
+                vec![client_zid],
+                "one link, the client's"
+            );
+
+            z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            assert!(
+                within_stall(|| before.down.lock().unwrap().contains(&client_zid)),
+                "the peer's listener is told the client's transport went"
+            );
+
+            for listener in [&mut first, &mut second, &mut third] {
+                assert_eq!(
+                    z_undeclare_transport_events_listener(
+                        (listener as *mut z_owned_transport_events_listener_t)
+                            .cast::<z_moved_transport_events_listener_t>()
+                    ),
+                    Z_OK
+                );
+            }
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
     /// A key declared on the client is published by its id and reaches the peer's subscriber,
     /// and its undeclaration answers as zenoh-c's: `Z_OK` on the session that declared it and on
     /// a key that holds no declaration, `Z_EGENERIC` on another session, `Z_ENULL` with no key or
@@ -1079,7 +1295,7 @@ mod tests {
 
     /// Whether `check` holds within a bound that only names a stall: a declaration reaches the
     /// other session after the declaring call returns.
-    #[cfg(feature = "liveliness")]
+    #[cfg(any(feature = "liveliness", not(feature = "zenoh-c-no-unstable-api")))]
     fn within_stall(check: impl Fn() -> bool) -> bool {
         let stall = std::time::Instant::now() + std::time::Duration::from_secs(20);
         while std::time::Instant::now() < stall {

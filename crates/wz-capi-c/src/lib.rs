@@ -214,7 +214,6 @@ pub mod e2e_sender;
 // `nounstable` and `nounstable-shm` oracles define ZERO of these ninety-two
 // symbols, so exporting them unconditionally would put wz above its reference.
 #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-#[cfg(feature = "engine-tokio")]
 pub mod events;
 mod ffi;
 #[cfg(feature = "query")]
