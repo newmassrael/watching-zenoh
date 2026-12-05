@@ -351,8 +351,10 @@ use std::time::{Duration, Instant};
 
 use sce_forge_runtime::codec::CodecError;
 
+#[cfg(test)]
+use wz_routing_graph::LinkEdgeWeight;
 use wz_routing_graph::{
-    AutoConnect, Changes, LinkEdgeWeight, LinkId, LinkInfo, LinkstateNetwork, WhatAmI, Zid,
+    AutoConnect, Changes, LinkId, LinkWeights, LinksInfo, LinkstateNetwork, WhatAmI, Zid,
 };
 use wz_session_core::declare_build::{
     build_declare_final_reply, build_declare_queryable_reply,
@@ -4618,7 +4620,7 @@ router_entry_points! { on_tables_mut:
     fn undeclare_local_interest(&self, id: u64, queryables: bool);
     fn set_gossip_multihop(&self, enabled: bool);
     fn set_peer_region_full_linkstate(&self, enabled: bool);
-    fn update_router_link_weights(&self, link_weights: HashMap<Zid, LinkEdgeWeight>) -> bool;
+    fn update_router_link_weights(&self, link_weights: LinkWeights) -> bool;
     fn register_local_queryable(&self, keyexpr: &str, complete: bool, handler: HostedQueryHandler);
     fn register_local_subscriber(&self, keyexpr: &str, handler: HostedSubscriberHandler);
     fn host_subscriber(&self, keyexpr: &str, handler: HostedSubscriberHandler) -> u64;
@@ -4694,7 +4696,7 @@ router_entry_points! { on_tables:
     fn sessions_view(&self) -> RouterSessionsView;
     #[cfg(feature = "resource-snapshot")]
     fn messages_view(&self) -> RouterMessagesView;
-    fn router_links_info(&self) -> HashMap<Zid, LinkInfo>;
+    fn router_links_info(&self) -> LinksInfo;
     fn routers_net_node_count(&self) -> usize;
     fn linkstatepeers_net_node_count(&self) -> usize;
     fn ingested(&self) -> usize;
@@ -5793,7 +5795,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
     /// recompute is coalesced onto the next [`tick`](Self::tick), the
     /// counterpart of upstream's `compute_trees_async`. Returns whether any
     /// region's links moved.
-    pub fn update_router_link_weights(&mut self, link_weights: HashMap<Zid, LinkEdgeWeight>) -> bool
+    pub fn update_router_link_weights(&mut self, link_weights: LinkWeights) -> bool
     where
         T: std::ops::DerefMut,
     {
@@ -5908,7 +5910,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
     /// networks', so the peers tier has nothing weighted to report. Item 751 —
     /// every router hat's links, merged, as the pin merges every hat's
     /// (`zenoh/src/net/runtime/orchestrator.rs` @ `.flat_map(|hat| hat.links_info().into_iter())`).
-    pub fn router_links_info(&self) -> HashMap<Zid, LinkInfo> {
+    pub fn router_links_info(&self) -> LinksInfo {
         self.tables
             .hats
             .iter()
@@ -16272,14 +16274,14 @@ pub trait RouterLinkWeightSink {
     /// Replace the ROUTER-tier configured link weights, returning whether a live
     /// link moved (and therefore whether a recompute was scheduled) — the `bool`
     /// upstream branches its `compute_trees_async` on.
-    fn set_router_link_weights(&self, weights: HashMap<Zid, LinkEdgeWeight>) -> bool;
+    fn set_router_link_weights(&self, weights: LinkWeights) -> bool;
 }
 
 /// The production [`RouterLinkWeightSink`] impl. Delegates to the inherent
 /// [`update_router_link_weights`](RouterForwarder::update_router_link_weights),
 /// the same shape the `InterceptorSink` impl above takes.
 impl RouterLinkWeightSink for RouterForwarder {
-    fn set_router_link_weights(&self, weights: HashMap<Zid, LinkEdgeWeight>) -> bool {
+    fn set_router_link_weights(&self, weights: LinkWeights) -> bool {
         self.on_tables_mut().update_router_link_weights(weights)
     }
 }
@@ -18038,7 +18040,7 @@ mod tests {
         assert_eq!(fwd.recomputes.get(), 2, "an idle window adds no recompute");
     }
 
-    fn link_weights(entries: &[(u8, u16)]) -> HashMap<Zid, LinkEdgeWeight> {
+    fn link_weights(entries: &[(u8, u16)]) -> LinkWeights {
         entries
             .iter()
             .map(|&(b, w)| (zid(b), LinkEdgeWeight::from_raw(w)))
