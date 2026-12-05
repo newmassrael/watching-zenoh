@@ -7485,7 +7485,9 @@ def cmd_selftest() -> int:
         expect("a feature the pico crate lacks is refused", False)
     except KeyError:
         pass
-    expect("cargo args of nothing", cargo_args(decl, "c", set()) == "--no-default-features")
+    # A build of no capability names its ABI's base alone: the zenoh-c ABI's is its engine.
+    expect("cargo args of nothing name the ABI's base alone",
+           cargo_args(decl, "c", set()) == "--no-default-features --features engine-tokio")
     expect("cargo args name the base then the closure",
            cargo_args(decl, "pico", {"peer"}).endswith("os-host,link-udp,scout,peer"))
     # The tokio engine is the base's list with its engine feature replaced where it stands.
@@ -7545,16 +7547,15 @@ def cmd_selftest() -> int:
                            {"crates/k/src/x.rs": '#[cfg(feature = "c")]'}) == {"a", "d"})
     expect("the core carries code of query and none of the formatted panic report",
            "query" not in names_only and "panic-report-formatted" in names_only)
-    # The cooperative list is the arm's with the engine changed: the base's tokio features and a
-    # capability that selects the tokio engine (gossip) are out, what the engines share stays
-    # (the raw Ethernet group and the multicast group it implies among them), and the engine is
-    # named first.
+    # The cooperative list is the arm's with the engine changed: the base's tokio features are out,
+    # what the engines share stays (the raw Ethernet group and the multicast group it implies among
+    # them) and so does gossip, which the cooperative engine runs, and the engine is named first.
     arm = features_for(decl, "pico", {"peer", "query", "raweth-transport", "gossip"})
     coop = coop_features(arm, good)
     expect("the cooperative list names its engine first and not the tokio one",
            coop[0] == "os-host" and "engine-tokio" not in coop)
-    expect("the cooperative list drops what selects the tokio engine",
-           not {"serial-drive-own-thread", "rx-busy-poll", "gossip"} & set(coop))
+    expect("the cooperative list drops the tokio engine's drive and keeps gossip, which it runs",
+           not {"serial-drive-own-thread", "rx-busy-poll"} & set(coop) and "gossip" in coop)
     expect("the cooperative list keeps what the engines share",
            {"link-udp", "scout", "peer", "query", "multicast-transport", "raweth-transport"}
            <= set(coop))
@@ -7576,15 +7577,19 @@ def cmd_selftest() -> int:
            engine_features("pico", base, shared, True, good) == coop_features(shared, good)
            and "rx-busy-poll" not in engine_features("pico", base, shared, True, good))
 
-    def refusal(abi: str, feats: list[str]) -> str:
+    def refusal(abi: str, feats: list[str], table: dict = good) -> str:
         try:
-            engine_features(abi, decl["base"][abi], feats, True, good)
+            engine_features(abi, decl["base"][abi], feats, True, table)
         except PresetError as exc:
             return str(exc)
         return ""
 
+    # No capability of the shipped table selects the tokio engine, so the refusal is read on the
+    # table where one does (query), and the shipped one refuses none of the arm.
     expect("a capability only the tokio engine runs is refused by name on the cooperative one",
-           "gossip" in refusal("pico", arm) and "raweth-transport" not in refusal("pico", arm))
+           "query" in refusal("pico", arm, tokio_selecting)
+           and "raweth-transport" not in refusal("pico", arm, tokio_selecting)
+           and refusal("pico", arm) == "")
     expect("the cooperative engine is refused for the zenoh-c ABI",
            ENGINE_COOP_SYMBOL in refusal("c", features_for(decl, "c", set())))
     expect("the cargo arguments of a list are the list's",
@@ -7625,7 +7630,9 @@ def cmd_selftest() -> int:
                "--no-default-features --features abi/os-host,"))
     expect("a capability asked of the cooperative engine's default build that only the tokio engine "
            "runs is refused by name",
-           "gossip" in refusal_text(lambda: build_named_features("coop", ["gossip"], good))
+           "transport-link-quic"
+           in refusal_text(lambda: build_named_features("coop", ["transport-link-quic"], good))
+           and "gossip" in build_named_features("coop", ["gossip"], good)
            and "fast" in refusal_text(lambda: build_named_features("fast", [], good)))
     expect("the pico C library takes the ABI crate by the dependency its features are named through",
            f'{PICO_ARTIFACT_DEP} = {{ package = "wz-capi-pico"'
@@ -7737,9 +7744,9 @@ def cmd_selftest() -> int:
                                     "lacks": ["a/c @ m"], "help": "h"}]))
     expect("a statement of the cooperative build states what that build has, not what was asked",
            {c["id"]: c["supported"] for c in conformance_statement(
-               decl, "pico", coop, defaults, upstream, {"kind": "test"})["capabilities"]}
-           ["gossip"] is False
-           and {c["id"]: c["supported"] for c in stated["capabilities"]}["gossip"])
+               decl, "pico", coop_features(arm, tokio_selecting), defaults, upstream,
+               {"kind": "test"})["capabilities"]}["query"] is False
+           and {c["id"]: c["supported"] for c in stated["capabilities"]}["query"])
     expect("the digest does not depend on where the values were read from",
            conformance_statement(decl, "pico", arm, defaults, upstream, {"kind": "other"})["digest"]
            == stated["digest"] and stated["digest"].startswith("sha256:"))
