@@ -21,6 +21,18 @@ use core::sync::atomic::AtomicU32;
 #[cfg(target_has_atomic = "64")]
 use core::sync::atomic::AtomicU64;
 
+/// The one atomic word, by the target: the core's `AtomicU64` where it has a 64-bit atomic, and
+/// `portable_atomic`'s where it has none, whose every access is one critical section. Such a
+/// section is bounded by the one load, store or compare it brackets and spins on nothing: no
+/// reader on one core waits for a writer it preempted, as a word of two halves under a sequence
+/// would have it retry, and a word two threads compare and write at once (a bound one lowers
+/// while another writes it anew) stays whole.
+#[cfg(target_has_atomic = "64")]
+pub type AtomicWord = AtomicU64;
+/// The one atomic word, by the target (see the other form).
+#[cfg(not(target_has_atomic = "64"))]
+pub type AtomicWord = portable_atomic::AtomicU64;
+
 /// A `bool` written through a shared reference: `AtomicBool` or `Cell<bool>`.
 pub trait FlagCell {
     /// A flag holding `value`.
@@ -176,6 +188,47 @@ impl WordCell for AtomicU64 {
     }
 }
 
+// Where the target has no 64-bit atomic this is the word (`AtomicWord`); a `no_std` build of a
+// host builds it too, so its tests run it.
+#[cfg(any(not(target_has_atomic = "64"), feature = "no_std"))]
+impl WordCell for portable_atomic::AtomicU64 {
+    #[inline]
+    fn new(value: u64) -> Self {
+        portable_atomic::AtomicU64::new(value)
+    }
+
+    #[inline]
+    fn load(&self, order: Ordering) -> u64 {
+        portable_atomic::AtomicU64::load(self, order)
+    }
+
+    #[inline]
+    fn store(&self, value: u64, order: Ordering) {
+        portable_atomic::AtomicU64::store(self, value, order);
+    }
+
+    #[inline]
+    fn fetch_add(&self, value: u64, order: Ordering) -> u64 {
+        portable_atomic::AtomicU64::fetch_add(self, value, order)
+    }
+
+    #[inline]
+    fn fetch_sub(&self, value: u64, order: Ordering) -> u64 {
+        portable_atomic::AtomicU64::fetch_sub(self, value, order)
+    }
+
+    #[inline]
+    fn compare_exchange(
+        &self,
+        current: u64,
+        new: u64,
+        success: Ordering,
+        failure: Ordering,
+    ) -> Result<u64, u64> {
+        portable_atomic::AtomicU64::compare_exchange(self, current, new, success, failure)
+    }
+}
+
 impl WordCell for Cell<u64> {
     #[inline]
     fn new(value: u64) -> Self {
@@ -287,6 +340,17 @@ mod tests {
     fn a_cell_word_counts_and_wraps_as_the_atomic_one() {
         word_round::<AtomicU64>();
         word_round::<Cell<u64>>();
+    }
+
+    /// The word of a target with no 64-bit atomic counts, wraps and compares as the core's does,
+    /// and is as wide. Turned red by an access of it that answers the word after the write, or a
+    /// compare that writes where the word does not hold the value (`WordCell` for
+    /// `portable_atomic::AtomicU64`).
+    #[cfg(feature = "no_std")]
+    #[test]
+    fn the_word_of_a_target_with_no_64_bit_atomic_reads_as_the_cores() {
+        word_round::<portable_atomic::AtomicU64>();
+        assert_eq!(core::mem::size_of::<portable_atomic::AtomicU64>(), 8);
     }
 
     fn count_round<N: CountCell>() {
