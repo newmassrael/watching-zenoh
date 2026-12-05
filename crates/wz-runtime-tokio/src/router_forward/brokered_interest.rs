@@ -45,10 +45,12 @@
 use super::*;
 use crate::interest_broker::{CurrentInterest, PendingCurrentInterests};
 use wz_codecs::interest_body::InterestBodyOwned;
+use wz_router_core::router_locks::{LockCell, RouterLocks};
 use wz_session_core::interest_build::{
     build_interest_final_propagated, build_interest_propagated, build_interest_propagated_as,
     InterestKinds,
 };
+use wz_session_core::plane_lock::LockFamily;
 
 /// The default interest deadline, zenoh's `routing.interests.timeout`.
 const DEFAULT_INTEREST_TIMEOUT: Duration = Duration::from_millis(10_000);
@@ -100,26 +102,26 @@ struct HeldInterest {
 /// What the broker keeps: the pending table, its deadline, the live CurrentFuture copies and
 /// what each gateway has finalized. State of the node and not of any one region, so it is the
 /// forwarder's and not the tables'.
-pub(super) struct InterestBroker {
-    pending: PlainMutex<PendingCurrentInterests>,
-    timeout: PlainCell<Duration>,
-    future: PlainMutex<HashMap<(FaceId, u64), Vec<BrokeredCopy>>>,
+pub(super) struct InterestBroker<L: RouterLocks = Locks> {
+    pending: L::Lock<PendingCurrentInterests>,
+    timeout: LockCell<L, Duration>,
+    future: L::Lock<HashMap<(FaceId, u64), Vec<BrokeredCopy>>>,
     /// The future interests of the faces this node brokers for, by face and the id the face gave
     /// them, whether or not a gateway was there to be sent a copy.
-    held: PlainMutex<HashMap<(FaceId, u64), HeldInterest>>,
+    held: L::Lock<HashMap<(FaceId, u64), HeldInterest>>,
     /// Lives as long as the gateway's face, as the pin's face context does.
-    finalized: PlainMutex<HashMap<FaceId, FinalizedResources>>,
+    finalized: L::Lock<HashMap<FaceId, FinalizedResources>>,
 }
 
-impl InterestBroker {
+impl<L: RouterLocks> InterestBroker<L> {
     /// The broker of a router whose table keys are `keys`: a client's interest id is its own.
     pub(super) fn new(keys: RemoteKeyHasher) -> Self {
         Self {
-            pending: PlainMutex::new(PendingCurrentInterests::new(keys)),
-            timeout: PlainCell::new(DEFAULT_INTEREST_TIMEOUT),
-            future: PlainMutex::new(HashMap::new()),
-            held: PlainMutex::new(HashMap::new()),
-            finalized: PlainMutex::new(HashMap::new()),
+            pending: L::mutex(PendingCurrentInterests::new(keys)),
+            timeout: LockCell::new(DEFAULT_INTEREST_TIMEOUT),
+            future: L::mutex(HashMap::new()),
+            held: L::mutex(HashMap::new()),
+            finalized: L::mutex(HashMap::new()),
         }
     }
 }
@@ -186,12 +188,12 @@ impl<F: FaceIo> FaceRouter<F> {
 
     /// How many brokered copies are outstanding: the pending-table witness.
     pub fn pending_interests_len(&self) -> usize {
-        self.broker.pending.guard().len()
+        Locks::with(&self.broker.pending, |pending| pending.len())
     }
 
     /// How many brokered copies the timeout sweep has abandoned: the GC witness.
     pub fn pending_interests_timed_out(&self) -> usize {
-        self.broker.pending.guard().timed_out()
+        Locks::with(&self.broker.pending, |pending| pending.timed_out())
     }
 }
 
@@ -296,32 +298,34 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
             if !self.send_to_face(up, true, || carrier.take().expect("built once")) {
                 continue;
             }
-            self.broker.pending.guard().insert(
-                up,
-                up_id,
-                CurrentInterest {
-                    src_face: inbound,
-                    src_interest_id,
-                    current_future,
-                },
-                deadline,
-            );
+            Locks::with(&self.broker.pending, |pending| {
+                pending.insert(
+                    up,
+                    up_id,
+                    CurrentInterest {
+                        src_face: inbound,
+                        src_interest_id,
+                        current_future,
+                    },
+                    deadline,
+                )
+            });
             // A CurrentFuture copy stays live upstream after its current answer: remember it so
             // the client's Final can be passed on.
             if current_future {
-                self.broker
-                    .future
-                    .guard()
-                    .entry((inbound, src_interest_id))
-                    .or_default()
-                    .push(BrokeredCopy {
-                        upstream: up,
-                        up_id,
-                        target: target.map(str::to_owned),
-                        subscribers,
-                        queryables,
-                        finalized: false,
-                    });
+                Locks::with(&self.broker.future, |future| {
+                    future
+                        .entry((inbound, src_interest_id))
+                        .or_default()
+                        .push(BrokeredCopy {
+                            upstream: up,
+                            up_id,
+                            target: target.map(str::to_owned),
+                            subscribers,
+                            queryables,
+                            finalized: false,
+                        })
+                });
             }
             sent += 1;
         }
@@ -380,14 +384,16 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         }
         if future {
             if let Some(kinds) = interest_kinds_of(options) {
-                self.broker.held.guard().insert(
-                    (inbound, src_interest_id),
-                    HeldInterest {
-                        kinds,
-                        aggregate,
-                        target: target.map(str::to_owned),
-                    },
-                );
+                Locks::with(&self.broker.held, |held| {
+                    held.insert(
+                        (inbound, src_interest_id),
+                        HeldInterest {
+                            kinds,
+                            aggregate,
+                            target: target.map(str::to_owned),
+                        },
+                    )
+                });
             }
         }
         let upstreams = self.interest_upstreams(inbound, future);
@@ -429,14 +435,16 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         let Some(kinds) = interest_kinds_of(options) else {
             return 0;
         };
-        self.broker.held.guard().insert(
-            (inbound, src_interest_id),
-            HeldInterest {
-                kinds,
-                aggregate,
-                target: target.map(str::to_owned),
-            },
-        );
+        Locks::with(&self.broker.held, |held| {
+            held.insert(
+                (inbound, src_interest_id),
+                HeldInterest {
+                    kinds,
+                    aggregate,
+                    target: target.map(str::to_owned),
+                },
+            )
+        });
         let mut sent = 0usize;
         for up in self.interest_upstreams(inbound, true) {
             let up_id = self.mint_interest_id();
@@ -454,19 +462,19 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
             if !self.send_to_face(up, true, || carrier.take().expect("built once")) {
                 continue;
             }
-            self.broker
-                .future
-                .guard()
-                .entry((inbound, src_interest_id))
-                .or_default()
-                .push(BrokeredCopy {
-                    upstream: up,
-                    up_id,
-                    target: target.map(str::to_owned),
-                    subscribers: options.su(),
-                    queryables: options.qu(),
-                    finalized: true,
-                });
+            Locks::with(&self.broker.future, |future| {
+                future
+                    .entry((inbound, src_interest_id))
+                    .or_default()
+                    .push(BrokeredCopy {
+                        upstream: up,
+                        up_id,
+                        target: target.map(str::to_owned),
+                        subscribers: options.su(),
+                        queryables: options.qu(),
+                        finalized: true,
+                    })
+            });
             sent += 1;
         }
         sent
@@ -478,12 +486,10 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     /// Final under the id the gateway was given (`zenoh/src/net/routing/hat/peer/interests.rs` @
     /// `mode: InterestMode::Final,`), which is the minted one, not the client's.
     pub(super) fn finalize_brokered_future(&self, client: FaceId, client_id: Option<u64>) {
-        self.broker
-            .held
-            .guard()
-            .retain(|(face, id), _| *face != client || client_id.is_some_and(|c| c != *id));
-        let copies: Vec<BrokeredCopy> = {
-            let mut table = self.broker.future.guard();
+        Locks::with(&self.broker.held, |held| {
+            held.retain(|(face, id), _| *face != client || client_id.is_some_and(|c| c != *id))
+        });
+        let copies: Vec<BrokeredCopy> = Locks::with(&self.broker.future, |table| {
             let keys: Vec<(FaceId, u64)> = table
                 .keys()
                 .filter(|(face, id)| *face == client && client_id.is_none_or(|c| c == *id))
@@ -493,7 +499,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
                 .filter_map(|k| table.remove(&k))
                 .flatten()
                 .collect()
-        };
+        });
         for copy in copies {
             self.send_one_to_face(
                 copy.upstream,
@@ -510,14 +516,12 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     /// face that made the interest was answered when it asked, and what the gateway holds reaches
     /// it as declarations, which the ordinary ingest pushes to the faces whose interest matches.
     pub(super) fn repropagate_brokered_interests(&self, gateway: FaceId) {
-        let mut held: Vec<((FaceId, u64), HeldInterest)> = self
-            .broker
-            .held
-            .guard()
-            .iter()
-            .filter(|((face, _), _)| *face != gateway)
-            .map(|(key, interest)| (*key, interest.clone()))
-            .collect();
+        let mut held: Vec<((FaceId, u64), HeldInterest)> = Locks::with(&self.broker.held, |held| {
+            held.iter()
+                .filter(|((face, _), _)| *face != gateway)
+                .map(|(key, interest)| (*key, interest.clone()))
+                .collect()
+        });
         held.sort_unstable_by_key(|(key, _)| *key);
         for ((face, id), interest) in held {
             let up_id = self.mint_interest_id();
@@ -534,19 +538,16 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
             if !self.send_to_face(gateway, true, || carrier.take().expect("built once")) {
                 continue;
             }
-            self.broker
-                .future
-                .guard()
-                .entry((face, id))
-                .or_default()
-                .push(BrokeredCopy {
+            Locks::with(&self.broker.future, |future| {
+                future.entry((face, id)).or_default().push(BrokeredCopy {
                     upstream: gateway,
                     up_id,
                     target: interest.target,
                     subscribers: interest.kinds.bits() & InterestKinds::SUBSCRIBERS.bits() != 0,
                     queryables: interest.kinds.bits() & InterestKinds::QUERYABLES.bits() != 0,
                     finalized: false,
-                });
+                })
+            });
         }
     }
 
@@ -559,16 +560,17 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         let (true, Some(target)) = (copy.finalized, copy.target.as_ref()) else {
             return;
         };
-        let mut finalized = self.broker.finalized.guard();
-        let Some(entry) = finalized.get_mut(&copy.upstream) else {
-            return;
-        };
-        if copy.subscribers {
-            entry.subscribers.remove(target);
-        }
-        if copy.queryables {
-            entry.queryables.remove(target);
-        }
+        Locks::with(&self.broker.finalized, |finalized| {
+            let Some(entry) = finalized.get_mut(&copy.upstream) else {
+                return;
+            };
+            if copy.subscribers {
+                entry.subscribers.remove(target);
+            }
+            if copy.queryables {
+                entry.queryables.remove(target);
+            }
+        });
     }
 
     /// Whether `declare`, a token on the gateway face `upstream` answering an interest this node
@@ -590,7 +592,9 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         else {
             return false;
         };
-        let interest = self.broker.pending.guard().lookup(upstream, up_id).cloned();
+        let interest = Locks::with(&self.broker.pending, |pending| {
+            pending.lookup(upstream, up_id).cloned()
+        });
         interest.is_some_and(|interest| {
             interest.current_future && !self.asks_for_declarations(interest.src_face)
         })
@@ -605,7 +609,9 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         let Some(up_id) = declare.interest_id.as_option().copied() else {
             return false;
         };
-        let Some(interest) = self.broker.pending.guard().lookup(upstream, up_id).cloned() else {
+        let Some(interest) = Locks::with(&self.broker.pending, |pending| {
+            pending.lookup(upstream, up_id).cloned()
+        }) else {
             return false;
         };
         // Rebuilt for the client's link, not cloned (see `relay_answer_for_client`). Consumed
@@ -644,11 +650,9 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     /// finalize the clients that are now fully unwound. A cheap empty sweep when nothing is
     /// pending.
     pub(super) fn reap_timed_out_interests(&self) {
-        let reaped = self
-            .broker
-            .pending
-            .guard()
-            .expired(self.tick_at(self.now()));
+        let reaped = Locks::with(&self.broker.pending, |pending| {
+            pending.expired(self.tick_at(self.now()))
+        });
         for interest in &reaped {
             self.finish_brokered_interest(interest);
         }
@@ -679,29 +683,26 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
             return false;
         };
         if matches!(declare.body, DeclareOwnedVariant::CodecZenohDeclFinal(_)) {
-            if self
-                .broker
-                .pending
-                .guard()
-                .lookup(upstream, up_id)
-                .is_none()
-            {
+            if Locks::with(&self.broker.pending, |pending| {
+                pending.lookup(upstream, up_id).is_none()
+            }) {
                 // A copy re-sent to a gateway that came up later holds no pending entry, no face
                 // waits for its final; the final still finalizes the resource on that gateway.
-                let resent = self
-                    .broker
-                    .future
-                    .guard()
-                    .values()
-                    .flatten()
-                    .any(|c| c.upstream == upstream && c.up_id == up_id);
+                let resent = Locks::with(&self.broker.future, |future| {
+                    future
+                        .values()
+                        .flatten()
+                        .any(|c| c.upstream == upstream && c.up_id == up_id)
+                });
                 if resent {
                     self.mark_brokered_finalized(upstream, up_id);
                 }
                 return resent;
             }
             self.mark_brokered_finalized(upstream, up_id);
-            let finished = self.broker.pending.guard().resolve(upstream, up_id);
+            let finished = Locks::with(&self.broker.pending, |pending| {
+                pending.resolve(upstream, up_id)
+            });
             if let Some(interest) = finished {
                 self.finish_brokered_interest(&interest);
             }
@@ -726,16 +727,20 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     /// undeclares a closed face's interests the same way), and a departing gateway simply stops
     /// holding any.
     pub(super) fn drain_brokered_interests(&self, departed: FaceId) {
-        let orphaned = self.broker.pending.guard().drain_face(departed);
+        let orphaned = Locks::with(&self.broker.pending, |pending| pending.drain_face(departed));
         for interest in &orphaned {
             self.finish_brokered_interest(interest);
         }
         self.finalize_brokered_future(departed, None);
-        self.broker.future.guard().retain(|_, copies| {
-            copies.retain(|c| c.upstream != departed);
-            !copies.is_empty()
+        Locks::with(&self.broker.future, |future| {
+            future.retain(|_, copies| {
+                copies.retain(|c| c.upstream != departed);
+                !copies.is_empty()
+            })
         });
-        self.broker.finalized.guard().remove(&departed);
+        Locks::with(&self.broker.finalized, |finalized| {
+            finalized.remove(&departed)
+        });
     }
 
     /// R2904 — a gateway has sent the `DeclareFinal` for the brokered copy it knows as `up_id`:
@@ -745,18 +750,17 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     /// finalized (`zenoh/src/net/routing/dispatcher/face.rs` @ `ctx.subscriber_interest_finalized = true;`),
     /// on the interest's own resource and no other.
     fn mark_brokered_finalized(&self, upstream: FaceId, up_id: u64) {
-        let copy = self
-            .broker
-            .future
-            .guard()
-            .values_mut()
-            .flatten()
-            .find(|c| c.upstream == upstream && c.up_id == up_id)
-            .map(|c| {
-                // Read by `unset_brokered_finalized` when the interest goes away.
-                c.finalized = c.target.is_some();
-                c.clone()
-            });
+        let copy = Locks::with(&self.broker.future, |future| {
+            future
+                .values_mut()
+                .flatten()
+                .find(|c| c.upstream == upstream && c.up_id == up_id)
+                .map(|c| {
+                    // Read by `unset_brokered_finalized` when the interest goes away.
+                    c.finalized = c.target.is_some();
+                    c.clone()
+                })
+        });
         let Some(BrokeredCopy {
             target: Some(target),
             subscribers,
@@ -766,14 +770,15 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         else {
             return;
         };
-        let mut finalized = self.broker.finalized.guard();
-        let entry = finalized.entry(upstream).or_default();
-        if subscribers {
-            entry.subscribers.insert(target.clone());
-        }
-        if queryables {
-            entry.queryables.insert(target);
-        }
+        Locks::with(&self.broker.finalized, |finalized| {
+            let entry = finalized.entry(upstream).or_default();
+            if subscribers {
+                entry.subscribers.insert(target.clone());
+            }
+            if queryables {
+                entry.queryables.insert(target);
+            }
+        });
     }
 
     /// R2904 — whether `face` is a gateway this node must NOT send `keyexpr` to, on the
@@ -787,12 +792,14 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     /// declared a subscriber before it consults the flag
     /// (`route.insert(..)` then `route.try_insert(..)` in the same function).
     pub(super) fn gateway_withholds(&self, face: FaceId, keyexpr: &str, queryables: bool) -> bool {
-        let finalized = self.broker.finalized.guard().get(&face).is_some_and(|f| {
-            if queryables {
-                f.queryables.contains(keyexpr)
-            } else {
-                f.subscribers.contains(keyexpr)
-            }
+        let finalized = Locks::with(&self.broker.finalized, |finalized| {
+            finalized.get(&face).is_some_and(|f| {
+                if queryables {
+                    f.queryables.contains(keyexpr)
+                } else {
+                    f.subscribers.contains(keyexpr)
+                }
+            })
         });
         if !finalized {
             return false;

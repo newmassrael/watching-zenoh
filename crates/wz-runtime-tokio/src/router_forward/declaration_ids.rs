@@ -28,6 +28,7 @@
 
 use super::*;
 use wz_router_core::face_io::FaceIo;
+use wz_session_core::plane_lock::LockFamily;
 
 /// What a declaration is about, as a face tells the ids apart: its subscribers, its queryables
 /// and its tokens each have their own.
@@ -123,43 +124,43 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         let NetworkMessage::Declare(declare) = &mut msg else {
             return msg;
         };
-        let mut ids = state.runtime.declaration_ids.guard();
-        match &mut declare.body {
-            DeclareOwnedVariant::CodecZenohDeclSubscriber(s)
-                if numbered.covers(Plane::Subscriber) =>
-            {
-                s.id = ids.declare(Plane::Subscriber, key);
-            }
-            DeclareOwnedVariant::CodecZenohDeclQueryable(q)
-                if numbered.covers(Plane::Queryable) =>
-            {
-                q.id = ids.declare(Plane::Queryable, key);
-            }
-            DeclareOwnedVariant::CodecZenohDeclToken(t) if numbered.covers(Plane::Token) => {
-                t.id = ids.declare(Plane::Token, key);
-            }
-            DeclareOwnedVariant::CodecZenohUndeclSubscriber(u)
-                if numbered.covers(Plane::Subscriber) =>
-            {
-                if let Some(id) = ids.withdraw(Plane::Subscriber, &key) {
-                    u.id = id;
+        Locks::with(&state.runtime.declaration_ids, |ids| {
+            match &mut declare.body {
+                DeclareOwnedVariant::CodecZenohDeclSubscriber(s)
+                    if numbered.covers(Plane::Subscriber) =>
+                {
+                    s.id = ids.declare(Plane::Subscriber, key);
                 }
-            }
-            DeclareOwnedVariant::CodecZenohUndeclQueryable(u)
-                if numbered.covers(Plane::Queryable) =>
-            {
-                if let Some(id) = ids.withdraw(Plane::Queryable, &key) {
-                    u.id = id;
+                DeclareOwnedVariant::CodecZenohDeclQueryable(q)
+                    if numbered.covers(Plane::Queryable) =>
+                {
+                    q.id = ids.declare(Plane::Queryable, key);
                 }
-            }
-            DeclareOwnedVariant::CodecZenohUndeclToken(u) if numbered.covers(Plane::Token) => {
-                if let Some(id) = ids.withdraw(Plane::Token, &key) {
-                    u.id = id;
+                DeclareOwnedVariant::CodecZenohDeclToken(t) if numbered.covers(Plane::Token) => {
+                    t.id = ids.declare(Plane::Token, key);
                 }
+                DeclareOwnedVariant::CodecZenohUndeclSubscriber(u)
+                    if numbered.covers(Plane::Subscriber) =>
+                {
+                    if let Some(id) = ids.withdraw(Plane::Subscriber, &key) {
+                        u.id = id;
+                    }
+                }
+                DeclareOwnedVariant::CodecZenohUndeclQueryable(u)
+                    if numbered.covers(Plane::Queryable) =>
+                {
+                    if let Some(id) = ids.withdraw(Plane::Queryable, &key) {
+                        u.id = id;
+                    }
+                }
+                DeclareOwnedVariant::CodecZenohUndeclToken(u) if numbered.covers(Plane::Token) => {
+                    if let Some(id) = ids.withdraw(Plane::Token, &key) {
+                        u.id = id;
+                    }
+                }
+                _ => {}
             }
-            _ => {}
-        }
-        drop(ids);
+        });
         msg
     }
 }

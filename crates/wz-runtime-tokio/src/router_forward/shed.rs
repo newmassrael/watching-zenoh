@@ -29,10 +29,10 @@
 
 use std::collections::BTreeMap;
 
-use crate::sync::{PlainGuard, PlainMutex};
-
+use super::Locks;
 use crate::accept_loop::FaceId;
 use wz_router_core::face_io::FaceIo;
+use wz_router_core::router_locks::RouterLocks;
 
 /// One session of the registry: how to ask it to close, and whether that was done.
 struct Held<F: FaceIo> {
@@ -41,42 +41,43 @@ struct Held<F: FaceIo> {
 }
 
 /// The sessions a router holds, as far as shedding needs them.
-pub struct ShedRegistry<F: FaceIo> {
-    held: PlainMutex<BTreeMap<FaceId, Held<F>>>,
+pub struct ShedRegistry<F: FaceIo, L: RouterLocks = Locks> {
+    held: L::Lock<BTreeMap<FaceId, Held<F>>>,
     shed: std::sync::atomic::AtomicUsize,
 }
 
-impl<F: FaceIo> Default for ShedRegistry<F> {
+impl<F: FaceIo, L: RouterLocks> Default for ShedRegistry<F, L> {
     fn default() -> Self {
         Self {
-            held: PlainMutex::default(),
+            held: L::mutex(BTreeMap::new()),
             shed: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 }
 
-impl<F: FaceIo> ShedRegistry<F> {
-    /// The registry's map. The runtime's own lock, not poisoned by a panic in a holder: a panic
-    /// while it was held left a map of handles, which is still a map of handles.
-    #[cfg_attr(debug_assertions, track_caller)]
-    fn lock(&self) -> PlainGuard<'_, BTreeMap<FaceId, Held<F>>> {
-        self.held.guard()
+impl<F: FaceIo, L: RouterLocks> ShedRegistry<F, L> {
+    /// `f` on the registry's map. The family's lock is not poisoned by a panic in a holder: a
+    /// panic while it was held left a map of handles, which is still a map of handles.
+    fn with<R>(&self, f: impl FnOnce(&mut BTreeMap<FaceId, Held<F>>) -> R) -> R {
+        L::with(&self.held, f)
     }
 
     /// A session of the router, held from now.
     pub(crate) fn add(&self, id: FaceId, actions: F) {
-        self.lock().insert(
-            id,
-            Held {
-                actions,
-                shedding: false,
-            },
-        );
+        self.with(|held| {
+            held.insert(
+                id,
+                Held {
+                    actions,
+                    shedding: false,
+                },
+            )
+        });
     }
 
     /// A session the router no longer holds.
     pub(crate) fn remove(&self, id: FaceId) {
-        self.lock().remove(&id);
+        self.with(|held| held.remove(&id));
     }
 
     /// Ask the session `id` to close because a second link to its node has come up and is the
@@ -85,7 +86,7 @@ impl<F: FaceIo> ShedRegistry<F> {
     /// close. The handle is taken under the lock and used outside it, so the close, which writes,
     /// never holds the registry.
     pub(crate) fn close_replaced(&self, id: FaceId) -> bool {
-        let actions = self.lock().get(&id).map(|held| held.actions.clone());
+        let actions = self.with(|held| held.get(&id).map(|held| held.actions.clone()));
         match actions {
             Some(actions) => {
                 actions.close_for_replacement();
@@ -97,7 +98,7 @@ impl<F: FaceIo> ShedRegistry<F> {
 
     /// The sessions held that have not been ordered closed: the ones the router is keeping.
     pub fn live(&self) -> usize {
-        self.lock().values().filter(|held| !held.shedding).count()
+        self.with(|held| held.values().filter(|held| !held.shedding).count())
     }
 
     /// Choose the newest sessions to close, until `keep` of the sessions held are being kept, and
@@ -108,8 +109,7 @@ impl<F: FaceIo> ShedRegistry<F> {
     /// deregisters sessions through it and closing a thousand sessions on a host that is short of
     /// CPU takes longer than the loop can wait.
     pub fn begin_shed(&self, keep: usize) -> ShedBatch<F> {
-        let victims: Vec<F> = {
-            let mut held = self.lock();
+        let victims: Vec<F> = self.with(|held| {
             let live = held.values().filter(|held| !held.shedding).count();
             if live <= keep {
                 Vec::new()
@@ -126,7 +126,7 @@ impl<F: FaceIo> ShedRegistry<F> {
                     })
                     .collect()
             }
-        };
+        });
         self.shed
             .fetch_add(victims.len(), std::sync::atomic::Ordering::Relaxed);
         ShedBatch { victims }
