@@ -2436,7 +2436,7 @@ mod tests {
             // SAFETY: a live session of the test's.
             let handle = unsafe { crate::session::session_handle(z_session_loan(session)) }
                 .expect("an open session");
-            SessionEngine::now_ms(handle.engine_ref())
+            SessionApi::now_ms(handle.engine_ref())
         };
         let peer_entries = || {
             [
