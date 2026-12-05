@@ -62,16 +62,14 @@ fn publish_rows<'r, Key: KeyBacking + 'r>(
     let mut next = 0usize;
     for (filter, row) in rows {
         let place = filter.place();
-        while next < place.min(FILTER_ROWS) {
-            store(next, 0);
-            next += 1;
+        for at in next..place.min(FILTER_ROWS) {
+            store(at, 0);
         }
         store(place, write(filter, row));
         next = place.saturating_add(1);
     }
-    while next < FILTER_ROWS {
-        store(next, 0);
-        next += 1;
+    for at in next..FILTER_ROWS {
+        store(at, 0);
     }
 }
 
