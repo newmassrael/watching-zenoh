@@ -513,9 +513,11 @@ mod table_sharing_tests;
 mod tables;
 mod tables_cell;
 use crate::counter::Counter;
+use crate::sync::PlainLocks;
+#[cfg(test)]
+use crate::sync::PlainMutex;
 #[cfg(test)]
 use crate::sync::{PlainCell, PlainRwLock};
-use crate::sync::{PlainLocks, PlainMutex};
 pub use egress::{EgressBudget, EgressView};
 pub use shed::{ShedBatch, ShedRegistry};
 use tables_cell::TablesCell;
@@ -3482,7 +3484,7 @@ pub struct FaceRouter<F: FaceIo, L: RouterEngine = PlainLocks, C = TablesCell<F,
     /// The namespace of the node's own session, which its face puts on what the session sends
     /// and takes off what it is told ([`RouterForwarder::with_local_namespace`]).
     #[cfg(feature = "routing-namespace")]
-    local_namespace: Option<LocalNamespace>,
+    local_namespace: Option<LocalNamespace<L>>,
 }
 
 /// The namespace of the node's own session: upstream installs its decorator pair on the face of
@@ -3491,11 +3493,11 @@ pub struct FaceRouter<F: FaceIo, L: RouterEngine = PlainLocks, C = TablesCell<F,
 /// the prefix on its way into the router, and what the router tells the session is stripped of it
 /// (a message about a key outside it is dropped), so the session names its keys relative to it.
 #[cfg(feature = "routing-namespace")]
-struct LocalNamespace {
+struct LocalNamespace<L: RouterLocks> {
     prefix: wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr,
     /// The ingress half is stateful (it remembers the ids of the declarations it dropped, so that
     /// their id-only retraction is dropped as well).
-    ingress: PlainMutex<wz_session_core::namespace::NamespaceIngress>,
+    ingress: L::Lock<wz_session_core::namespace::NamespaceIngress>,
 }
 
 /// The handler of a queryable a host registered on the router: the shape the session's own
@@ -3517,11 +3519,9 @@ thread_local! {
     /// step 6). Per thread because the refusal is: only a call from inside the handler is refused,
     /// and that call is on the handler's own thread.
     ///
-    /// A thread-local's type is fixed, so the handlers it holds cannot be over the router's lock
-    /// family: [`Hosted`] keeps its handler under this engine's own mutex for that reason alone,
-    /// and takes the family once this queue is kept where the family can be named
-    /// (`docs/design/t5-router-on-coop.md`, step R5).
-    static HOSTED_ECHO: RefCell<VecDeque<(Arc<Hosted<HostedSubscriberHandler>>, Sample)>> =
+    /// Each is kept as the redelivery it is owed: a thread-local's type is fixed, and a handler is
+    /// over the lock family of the router that holds it, which the queue then need not name.
+    static HOSTED_ECHO: RefCell<VecDeque<Box<dyn FnOnce()>>> =
         const { RefCell::new(VecDeque::new()) };
 
     /// How many deliveries to hosted subscribers this thread is inside of, so that the queue above
@@ -3553,8 +3553,8 @@ pub struct HeldRecord {
 /// handler, the query it is to be handed (as it was routed to the node's own session), and the
 /// branch of the query's fan the call answers. The call is made, and what it answers sent, once
 /// the tables the route held are let go.
-struct QueryJob {
-    handler: Arc<Hosted<HostedQueryHandler>>,
+struct QueryJob<L: RouterLocks> {
+    handler: Arc<Hosted<HostedQueryHandler, L>>,
     /// What the queryable is shown of the query, read while it was routed: a value that went
     /// through shared memory is read from the chunk the route held, which is let go before the
     /// job runs.
@@ -3710,12 +3710,12 @@ impl Drop for HostedDispatch {
 /// serialized, as an `FnMut` needs, and a call that comes from inside the handler itself is refused
 /// and not waited for, which would never end. The second field says the host took it back, which a
 /// sample queued for it before then must not outlive.
-pub(crate) struct Hosted<H>(PlainMutex<H>, std::sync::atomic::AtomicBool);
+pub(crate) struct Hosted<H, L: RouterLocks>(L::Lock<H>, std::sync::atomic::AtomicBool);
 
-impl<H> Hosted<H> {
+impl<H, L: RouterLocks> Hosted<H, L> {
     fn new(handler: H) -> Arc<Self> {
         Arc::new(Self(
-            PlainMutex::new(handler),
+            L::mutex(handler),
             std::sync::atomic::AtomicBool::new(false),
         ))
     }
@@ -3746,7 +3746,7 @@ impl<H> Hosted<H> {
         if HOSTED_RUNNING.with(|running| running.borrow().contains(&address)) {
             return None;
         }
-        let mut handler = self.0.guard();
+        let mut handler = L::guard(&self.0);
         HOSTED_RUNNING.with(|running| running.borrow_mut().push(address));
         let _leave = Leave;
         Some(f(&mut handler))
@@ -3762,7 +3762,7 @@ impl<H> Hosted<H> {
 ///
 /// A clone shares the handler: the tables are versioned, the callback is not.
 #[derive(Clone)]
-struct HostedQueryable {
+struct HostedQueryable<L: RouterLocks> {
     id: u64,
     keyexpr: String,
     complete: bool,
@@ -3774,13 +3774,13 @@ struct HostedQueryable {
     /// Whose queries the queryable answers: those of the node's own session (the `Local` face),
     /// those of every other face, or both.
     origin: wz_session_core::locality::Locality,
-    handler: Arc<Hosted<HostedQueryHandler>>,
+    handler: Arc<Hosted<HostedQueryHandler, L>>,
 }
 
 /// A subscriber HOSTED BY THIS ROUTER: its keyexpr (a pattern), its handler, and the id its
 /// declaration holds in the `Local` hat (see [`HostedQueryable`]).
 #[derive(Clone)]
-struct HostedSubscriber {
+struct HostedSubscriber<L: RouterLocks> {
     id: u64,
     keyexpr: String,
     /// Whether the subscriber is the node's own session's (see [`HostedQueryable::namespaced`]):
@@ -3789,10 +3789,10 @@ struct HostedSubscriber {
     /// Whose publications the subscriber takes: the node's own session's, every other face's, or
     /// both.
     origin: wz_session_core::locality::Locality,
-    handler: Arc<Hosted<HostedSubscriberHandler>>,
+    handler: Arc<Hosted<HostedSubscriberHandler, L>>,
 }
 
-impl HostedSubscriber {
+impl<L: RouterLocks> HostedSubscriber<L> {
     /// Whether the subscriber is handed a publication of the key `target`, made by the node's
     /// own session when `from_local` and by a face otherwise.
     fn takes(&self, target: &str, from_local: bool) -> bool {
@@ -3892,12 +3892,12 @@ impl<F: FaceIo, L: RouterEngine> Tables<F, L> {
     }
 
     /// The queryables the node hosts, for writing (see [`face_mut`](Self::face_mut)).
-    fn local_queryables_mut(&mut self) -> &mut Vec<HostedQueryable> {
+    fn local_queryables_mut(&mut self) -> &mut Vec<HostedQueryable<L>> {
         Arc::make_mut(&mut self.local_queryables)
     }
 
     /// The subscribers the node hosts, for writing (see [`face_mut`](Self::face_mut)).
-    fn local_subscribers_mut(&mut self) -> &mut Vec<HostedSubscriber> {
+    fn local_subscribers_mut(&mut self) -> &mut Vec<HostedSubscriber<L>> {
         Arc::make_mut(&mut self.local_subscribers)
     }
 
@@ -4828,7 +4828,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     /// (a callback that publishes into its own pattern) is handed its sample once it is out, as
     /// [`deliver_to_hosted_subscribers`](OnTables::deliver_to_hosted_subscribers) does. A query
     /// takes the tables for reading again, to send what its queryable answers.
-    fn deliver_owed(&self, deliveries: Vec<local_publish::OwedDelivery>) {
+    fn deliver_owed(&self, deliveries: Vec<local_publish::OwedDelivery<L>>) {
         if deliveries.is_empty() {
             return;
         }
@@ -4862,7 +4862,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     /// route that owed the job has ended and its guard is let go. The tables are taken for reading
     /// to send each reply as the handler makes it, and after the handler returns to end the
     /// branch.
-    fn run_query_job(&self, job: QueryJob) {
+    fn run_query_job(&self, job: QueryJob<L>) {
         let QueryJob {
             handler,
             query: full,
@@ -5204,7 +5204,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         prefix: wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr,
     ) -> Self {
         self.local_namespace = Some(LocalNamespace {
-            ingress: PlainMutex::new(wz_session_core::namespace::NamespaceIngress::new(
+            ingress: L::mutex(wz_session_core::namespace::NamespaceIngress::new(
                 prefix.clone(),
             )),
             prefix,
@@ -5263,11 +5263,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     fn strip_namespace(&self, msg: &mut NetworkMessage) -> bool {
         #[cfg(feature = "routing-namespace")]
         if let Some(local) = &self.local_namespace {
-            return local
-                .ingress
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .apply(msg);
+            return L::with(&local.ingress, |ingress| ingress.apply(msg));
         }
         #[cfg(not(feature = "routing-namespace"))]
         let _ = msg;
@@ -12501,7 +12497,7 @@ impl<
         if self.tables.local_subscribers.is_empty() {
             return;
         }
-        let matched: Vec<(bool, Arc<Hosted<HostedSubscriberHandler>>)> = {
+        let matched: Vec<(bool, Arc<Hosted<HostedSubscriberHandler, L>>)> = {
             let locals = &self.tables.local_subscribers;
             let target = full.keyexpr;
             locals
@@ -12548,13 +12544,21 @@ impl<
     /// inside it already (it published into its own pattern), for redelivery once it is out. The
     /// peer plane's `enqueue_self_echo`, with the cap and the drop-oldest rule of zenoh's ring
     /// channel; the sample is copied, as the borrowed view ends with this delivery.
-    fn enqueue_self_echo(handler: &Arc<Hosted<HostedSubscriberHandler>>, view: &SampleRef<'_>) {
+    fn enqueue_self_echo(handler: &Arc<Hosted<HostedSubscriberHandler, L>>, view: &SampleRef<'_>) {
         HOSTED_ECHO.with(|queue| {
             let mut queue = queue.borrow_mut();
             if queue.len() >= SELF_ECHO_QUEUE_CAP {
                 queue.pop_front();
             }
-            queue.push_back((Arc::clone(handler), Sample::from_record(view)));
+            let handler = Arc::clone(handler);
+            let sample = Sample::from_record(view);
+            queue.push_back(Box::new(move || {
+                // A retracted handler is skipped, so a subscriber that stopped receiving does not
+                // receive what was already queued for it.
+                if !handler.is_retracted() {
+                    let _ = handler.call(|h| h(&sample.record()));
+                }
+            }));
         });
     }
 
@@ -12569,15 +12573,11 @@ impl<
         let _inside = HostedDispatch::enter();
         let mut budget = SELF_ECHO_QUEUE_CAP;
         while budget > 0 {
-            let Some((handler, sample)) = HOSTED_ECHO.with(|queue| queue.borrow_mut().pop_front())
-            else {
+            let Some(redeliver) = HOSTED_ECHO.with(|queue| queue.borrow_mut().pop_front()) else {
                 break;
             };
             budget -= 1;
-            if handler.is_retracted() {
-                continue;
-            }
-            let _ = handler.call(|h| h(&sample.record()));
+            redeliver();
         }
     }
 
@@ -12854,7 +12854,7 @@ impl<
         // leaves out (`vendor/zenoh-pico/src/session/loopback.c` @
         // `#if Z_FEATURE_QUERYABLE == 1 && Z_FEATURE_LOCAL_QUERYABLE == 1`).
         let asks_own = self.counts_own(MatchPlane::Queryables { complete_required });
-        let matched: Vec<(bool, Arc<Hosted<HostedQueryHandler>>)> = {
+        let matched: Vec<(bool, Arc<Hosted<HostedQueryHandler, L>>)> = {
             let locals = &self.tables.local_queryables;
             locals
                 .iter()
@@ -16397,8 +16397,8 @@ mod tests {
         shared::<PlainRwLock<Tables<TokioFace, PlainLocks>>>();
         shared::<TablesCell<TokioFace, PlainLocks>>();
         shared::<RouterForwarder>();
-        shared::<Hosted<HostedQueryHandler>>();
-        shared::<Hosted<HostedSubscriberHandler>>();
+        shared::<Hosted<HostedQueryHandler, PlainLocks>>();
+        shared::<Hosted<HostedSubscriberHandler, PlainLocks>>();
     }
 
     /// A clone of the tables is a path copy (`docs/router-table-snapshots.md`, section 3): it
@@ -16818,7 +16818,7 @@ mod tests {
     /// count the handler makes without a lock of its own is exact.
     #[test]
     fn a_hosted_handler_runs_one_call_at_a_time_across_threads() {
-        let hosted = Hosted::new(0usize);
+        let hosted = Hosted::<_, PlainLocks>::new(0usize);
         let threads: Vec<_> = (0..8)
             .map(|_| {
                 let hosted = Arc::clone(&hosted);
@@ -16845,7 +16845,7 @@ mod tests {
     /// waited for, and the handler is callable again once it has returned, also after a panic.
     #[test]
     fn a_hosted_handler_refuses_a_call_from_inside_itself() {
-        let hosted = Hosted::new(0u32);
+        let hosted = Hosted::<_, PlainLocks>::new(0u32);
         let inner = hosted.call(|n| {
             *n += 1;
             hosted.call(|_| ())
