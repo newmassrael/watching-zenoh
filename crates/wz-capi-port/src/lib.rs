@@ -496,6 +496,86 @@ impl SubscriberSink {
     }
 }
 
+impl wz_session_core::callbacks::SampleCallback for SubscriberSink {
+    #[inline]
+    fn hand(&self, sample: &SampleRef<'_>, shows_timestamp: bool) {
+        self.call_ref(sample, shows_timestamp);
+    }
+}
+
+/// What an engine asks of a subscriber callback past handing it a sample: the route of a side
+/// subscription, which the engine walks through its subscriber's column instead of calling it.
+pub trait PortSample: wz_session_core::callbacks::SampleCallback {
+    /// The route of a side subscription, none for a callback.
+    #[cfg(feature = "column-sides")]
+    fn column_route(&self) -> Option<ColumnRoute>;
+}
+
+impl PortSample for SubscriberSink {
+    #[cfg(feature = "column-sides")]
+    fn column_route(&self) -> Option<ColumnRoute> {
+        SubscriberSink::column_route(self)
+    }
+}
+
+/// The subscriber callbacks a plane over an engine makes itself, rather than take from a program:
+/// a Rust function over a context, and a side subscription walked through a subscriber's column.
+/// What the advanced subscriber's host asks of its engine's set, and no engine.
+pub trait MadeSample: PortSample + Sized {
+    /// A closure given as a Rust function, as [`SubscriberSink::raw`] makes it.
+    ///
+    /// # Safety
+    /// [`SubscriberSink::raw`]'s.
+    unsafe fn raw(
+        call: unsafe fn(context: *mut core::ffi::c_void, sample: &SampleRef<'_>),
+        context: *mut core::ffi::c_void,
+        drop: Option<unsafe fn(context: *mut core::ffi::c_void)>,
+    ) -> Self;
+
+    /// A side subscription walked through the column of `row` as `side`.
+    #[cfg(feature = "column-sides")]
+    fn column(row: EntityRow, side: column::Side) -> Self;
+}
+
+impl MadeSample for SubscriberSink {
+    unsafe fn raw(
+        call: unsafe fn(context: *mut core::ffi::c_void, sample: &SampleRef<'_>),
+        context: *mut core::ffi::c_void,
+        drop: Option<unsafe fn(context: *mut core::ffi::c_void)>,
+    ) -> Self {
+        // SAFETY: the caller's, which is this constructor's.
+        unsafe { SubscriberSink::raw(call, context, drop) }
+    }
+
+    #[cfg(feature = "column-sides")]
+    fn column(row: EntityRow, side: column::Side) -> Self {
+        SubscriberSink::column(row, side)
+    }
+}
+
+/// A callback set an engine of this port takes: each callback what the engine asks of it.
+pub trait EngineCallbacks:
+    wz_session_core::callbacks::AbiCallbacks<Sample: PortSample> + Send + Sync
+{
+}
+
+impl<A: wz_session_core::callbacks::AbiCallbacks<Sample: PortSample> + Send + Sync> EngineCallbacks
+    for A
+{
+}
+
+/// The port's callback set: the sinks every ABI over the port shares, the form of the tokio engine
+/// and of the Rust ABIs. An ABI whose engine takes a set of its own names that set instead.
+pub enum PortCallbacks {}
+
+impl wz_session_core::callbacks::AbiCallbacks for PortCallbacks {
+    type Sample = SubscriberSink;
+}
+
+/// An engine held as an object, over the port's callback set: what every ABI that holds its engine
+/// behind a pointer names.
+pub type PortEngine = dyn SessionEngine<Callbacks = PortCallbacks>;
+
 /// The entity id a liveliness token is declared under on the wire, of the width [`SubId`] has for
 /// the same reason; what an ABI's object of the token keeps is its row ([`EntityRow`]).
 pub type TokenId = wz_session_core::wire_id::EntityId;
@@ -2739,6 +2819,69 @@ mod tests {
         );
         assert_eq!(DROPPED.load(Ordering::SeqCst), 0, "not dropped while held");
         drop(sink);
+        assert_eq!(DROPPED.load(Ordering::SeqCst), 1, "dropped once");
+    }
+
+    /// The port's callback set is its sink: a sample callback made as a Rust function is handed
+    /// the sample and the choice of timestamp as the sink's own call is, and let go of once; one
+    /// made as a side subscription routes to its row and side, which a callback does not. Turned
+    /// red by the set's `hand` dropping the timestamp choice, or by a made form that is another.
+    #[test]
+    fn the_port_set_hands_and_makes_its_sinks_as_the_sink_does() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+        use wz_session_core::callbacks::{AbiCallbacks, SampleCallback};
+        use wz_session_core::reliability::Reliability;
+        use wz_session_core::sample::SampleKind;
+        static SHOWN: AtomicUsize = AtomicUsize::new(2);
+        static CONTEXT: AtomicUsize = AtomicUsize::new(0);
+        static DROPPED: AtomicUsize = AtomicUsize::new(0);
+        unsafe fn note(context: *mut core::ffi::c_void, sample: &SampleRef<'_>) {
+            CONTEXT.store(context as usize, Ordering::SeqCst);
+            SHOWN.store(usize::from(sample.timestamp.is_some()), Ordering::SeqCst);
+        }
+        unsafe fn dropped(_context: *mut core::ffi::c_void) {
+            DROPPED.fetch_add(1, Ordering::SeqCst);
+        }
+        type Sample = <PortCallbacks as AbiCallbacks>::Sample;
+        let context = 0x5c_usize as *mut core::ffi::c_void;
+        // SAFETY: both functions read only what they are handed, from any thread.
+        let made = unsafe { <Sample as MadeSample>::raw(note, context, Some(dropped)) };
+        let mut sample = SampleRef::new("demo/set", b"p", SampleKind::Put, Reliability::Reliable);
+        sample.timestamp = Some((7, &[1u8, 2][..]));
+        for shows in [false, true] {
+            SHOWN.store(2, Ordering::SeqCst);
+            made.hand(&sample, shows);
+            assert_eq!(
+                SHOWN.load(Ordering::SeqCst),
+                usize::from(shows),
+                "shown {shows}"
+            );
+        }
+        assert_eq!(
+            CONTEXT.load(Ordering::SeqCst),
+            0x5c,
+            "called with its context"
+        );
+        #[cfg(feature = "column-sides")]
+        {
+            assert_eq!(
+                PortSample::column_route(&made),
+                None,
+                "a callback routes nowhere"
+            );
+            let row = EntityRow::from_bits(0x11);
+            let side = <Sample as MadeSample>::column(row, column::Side::Heartbeat);
+            assert_eq!(
+                PortSample::column_route(&side),
+                Some(ColumnRoute {
+                    row,
+                    side: column::Side::Heartbeat
+                }),
+                "a side subscription routes to its row and side"
+            );
+        }
+        assert_eq!(DROPPED.load(Ordering::SeqCst), 0, "not dropped while held");
+        drop(made);
         assert_eq!(DROPPED.load(Ordering::SeqCst), 1, "dropped once");
     }
 

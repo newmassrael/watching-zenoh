@@ -1045,7 +1045,7 @@ crate::abi::impl_type_facts!(
 ///
 /// [`SessionEngine`]: wz_capi_port::SessionEngine
 #[cfg(feature = "engine-tokio")]
-pub(crate) type Engine = dyn wz_capi_port::SessionEngine;
+pub(crate) type Engine = wz_capi_port::PortEngine;
 /// The cooperative engine is reached as its own type, every call to it resolved when the build is
 /// made: no table of its functions is made, so the operations the build never calls are not linked.
 #[cfg(not(feature = "engine-tokio"))]
@@ -7518,7 +7518,7 @@ mod static_dispatch_tests {
         );
         assert_ne!(
             TypeId::of::<Engine>(),
-            TypeId::of::<dyn wz_capi_port::SessionEngine>()
+            TypeId::of::<wz_capi_port::PortEngine>()
         );
         assert_eq!(
             TypeId::of::<HeldDrive>(),

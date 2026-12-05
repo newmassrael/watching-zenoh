@@ -14,7 +14,6 @@ use std::time::Duration;
 
 use wz_capi_port::cancellation::TokenRef;
 use wz_capi_port::column::{Column, Entry};
-use wz_capi_port::EngineHolder;
 use wz_capi_port::IdentifiedLoan;
 use wz_capi_port::{
     BatchStep, EntityOrder, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut,
@@ -61,7 +60,7 @@ type TokenFn = Box<dyn FnMut(LivelinessSample<'_>) + Send>;
 
 /// A subscriber with what its callbacks collected: the payloads delivered and the sizes of the
 /// holes reported.
-type Recorded<E = Arc<dyn SessionEngine>> = (
+type Recorded<E = Arc<wz_capi_port::PortEngine>> = (
     EngineSubscriber<E>,
     Arc<Mutex<Vec<u8>>>,
     Arc<Mutex<Vec<u32>>>,
@@ -360,6 +359,8 @@ impl wz_capi_port::EngineDeliveries for Script {
 }
 
 impl SessionEngine for Script {
+    type Callbacks = wz_capi_port::PortCallbacks;
+
     fn is_closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
     }
@@ -830,8 +831,8 @@ impl SessionEngine for Script {
     }
 }
 
-fn engine(script: &Arc<Script>) -> Arc<dyn SessionEngine> {
-    let engine: Arc<dyn SessionEngine> = script.clone();
+fn engine(script: &Arc<Script>) -> Arc<wz_capi_port::PortEngine> {
+    let engine: Arc<wz_capi_port::PortEngine> = script.clone();
     engine
 }
 
@@ -2438,10 +2439,10 @@ fn the_detection_token_is_last_and_the_entities_retract_in_order() {
 #[test]
 fn a_background_subscriber_retracts_nothing() {
     struct Aliased;
-    impl Declarer<Arc<dyn SessionEngine>> for Aliased {
+    impl Declarer<Arc<wz_capi_port::PortEngine>> for Aliased {
         fn entity(
             &self,
-            engine: &Arc<dyn SessionEngine>,
+            engine: &Arc<wz_capi_port::PortEngine>,
             keyexpr: &str,
             role: EntityRole,
             order: EntityOrder,
@@ -2461,7 +2462,7 @@ fn a_background_subscriber_retracts_nothing() {
         }
     }
     let given = AtomicU64::new(0);
-    let mut core = SubscriberCore::<Arc<dyn SessionEngine>>::vacant();
+    let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
     let script = Script::new(1);
     // SAFETY: `core` is free and outlives the subscriber and every holder of its part; `given`
     // outlives the give-back.
@@ -2519,10 +2520,10 @@ fn each_entity_is_declared_in_its_own_role_by_the_declarer() {
             self.0.lock().unwrap().push((method, keyexpr.to_owned()));
         }
     }
-    impl Declarer<Arc<dyn SessionEngine>> for Named {
+    impl Declarer<Arc<wz_capi_port::PortEngine>> for Named {
         fn entity(
             &self,
-            engine: &Arc<dyn SessionEngine>,
+            engine: &Arc<wz_capi_port::PortEngine>,
             keyexpr: &str,
             role: EntityRole,
             order: EntityOrder,
@@ -2539,7 +2540,7 @@ fn each_entity_is_declared_in_its_own_role_by_the_declarer() {
     }
     let named = Named::default();
     let given = AtomicU64::new(0);
-    let mut core = SubscriberCore::<Arc<dyn SessionEngine>>::vacant();
+    let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
     let script = Script::new(1);
     // SAFETY: `core` is free and outlives the subscriber and every holder of its part; `given`
     // outlives the give-back.
@@ -2597,10 +2598,10 @@ fn a_declaration_refused_at_its_third_entity_retracts_the_two_before_it() {
     /// Declares each entity on its literal key until its third, which it refuses.
     #[derive(Default)]
     struct ThirdRefused(AtomicU64);
-    impl Declarer<Arc<dyn SessionEngine>> for ThirdRefused {
+    impl Declarer<Arc<wz_capi_port::PortEngine>> for ThirdRefused {
         fn entity(
             &self,
-            engine: &Arc<dyn SessionEngine>,
+            engine: &Arc<wz_capi_port::PortEngine>,
             keyexpr: &str,
             role: EntityRole,
             order: EntityOrder,
@@ -2613,7 +2614,7 @@ fn a_declaration_refused_at_its_third_entity_retracts_the_two_before_it() {
     }
     let declarer = ThirdRefused::default();
     let given = AtomicU64::new(0);
-    let mut core = SubscriberCore::<Arc<dyn SessionEngine>>::vacant();
+    let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
     let script = Script::new(1);
     // SAFETY: `core` is free and outlives the declaration and every holder of its part; `given`
     // outlives the give-back.
@@ -2744,7 +2745,7 @@ fn a_subscriber_the_heap_has_no_room_for_is_refused() {
     let engine = engine(&script);
     let held = Arc::new(());
     let in_callback = Arc::clone(&held);
-    let shared = core::alloc::Layout::new::<super::Shared<Arc<dyn SessionEngine>>>();
+    let shared = core::alloc::Layout::new::<super::Shared<Arc<wz_capi_port::PortEngine>>>();
     let refused = crate::test_alloc::refusing(shared, || {
         EngineSubscriber::declare(
             &engine,
@@ -2775,7 +2776,7 @@ fn a_subscriber_the_heap_has_no_room_for_is_refused() {
 fn shared_on(
     script: &Arc<Script>,
     delivered: &Arc<Mutex<Vec<u8>>>,
-) -> &'static super::Shared<Arc<dyn SessionEngine>> {
+) -> &'static super::Shared<Arc<wz_capi_port::PortEngine>> {
     shared_on_key(script, delivered, "demo/data")
 }
 
@@ -2784,18 +2785,18 @@ fn shared_on_key(
     script: &Arc<Script>,
     delivered: &Arc<Mutex<Vec<u8>>>,
     base: &str,
-) -> &'static super::Shared<Arc<dyn SessionEngine>> {
+) -> &'static super::Shared<Arc<wz_capi_port::PortEngine>> {
     let d = Arc::clone(delivered);
     let on_sample = OnSample::boxed(Box::new(move |s: Delivery<'_>| {
         d.lock().unwrap().push(s.view().payload[0])
     }));
     let handle = Arc::downgrade(&engine(script));
     let base_keyexpr = base;
-    let layout = core::alloc::Layout::new::<super::Shared<Arc<dyn SessionEngine>>>();
+    let layout = core::alloc::Layout::new::<super::Shared<Arc<wz_capi_port::PortEngine>>>();
     // SAFETY: a part is never of size zero.
     let place = core::ptr::NonNull::new(unsafe { std::alloc::alloc(layout) })
         .expect("the test's heap")
-        .cast::<super::Shared<Arc<dyn SessionEngine>>>();
+        .cast::<super::Shared<Arc<wz_capi_port::PortEngine>>>();
     // SAFETY: the block is valid for one `Shared`, holding none, never moved; the column's let-go
     // frees it, as a declaration's part is freed.
     unsafe {
@@ -2826,7 +2827,7 @@ fn shared_on_key(
     }
     // SAFETY: the part stands until the script lets its column go, which the test makes no
     // earlier than its last read of it.
-    let shared: &'static super::Shared<Arc<dyn SessionEngine>> = unsafe { place.as_ref() };
+    let shared: &'static super::Shared<Arc<wz_capi_port::PortEngine>> = unsafe { place.as_ref() };
     // The machine is the column of a row of the script's, as a declaration makes it.
     let row = EntityRow::by_id(u32::try_from(script.take_id()).expect("a small id"));
     shared.row.store(row.bits(), Ordering::SeqCst);
@@ -2874,10 +2875,10 @@ fn a_gets_callback_and_its_end_take_no_memory() {
     // engine's hold does for one `issue_get` makes.
     let callback = unsafe {
         ReplyCallback::of_owner(
-            super::on_reply::<Arc<dyn SessionEngine>>,
+            super::on_reply::<Arc<wz_capi_port::PortEngine>>,
             owner,
             super::Finish::History.tag(),
-            super::end_get::<Arc<dyn SessionEngine>>,
+            super::end_get::<Arc<wz_capi_port::PortEngine>>,
         )
     };
     callback.call(&outside.record());
@@ -2906,7 +2907,7 @@ fn the_subscribers_own_callback_takes_no_memory_and_no_count() {
     let shared = shared_on(&script, &delivered);
 
     let before = allocations();
-    let sink = super::own_sink(shared, super::on_live::<Arc<dyn SessionEngine>>);
+    let sink = super::own_sink(shared, super::on_live::<Arc<wz_capi_port::PortEngine>>);
     let during = allocations() - before;
 
     assert_eq!(during, 0, "the callback allocates nothing");
@@ -2977,7 +2978,7 @@ fn fill_staging(subscriber: &EngineSubscriber) {
     let place = subscriber.rows.gets.expect("the part's place");
     // SAFETY: the part stands while the subscriber does, and no walk or hand-out of its column
     // runs: this test's thread makes them all, and none is under way.
-    let shared = unsafe { &*(place as *const super::Shared<Arc<dyn SessionEngine>>) };
+    let shared = unsafe { &*(place as *const super::Shared<Arc<wz_capi_port::PortEngine>>) };
     // SAFETY: as above: the machine is this call's alone.
     unsafe { (*shared.state.get()).fill_kept() };
 }
@@ -3491,7 +3492,7 @@ fn a_subscriber_holds_samples_back_in_the_bytes_its_host_lends() {
         bytes,
     );
     let given = AtomicU64::new(0);
-    let mut core = SubscriberCore::<Arc<dyn SessionEngine>>::vacant();
+    let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
     let script = Script::new(1);
     // SAFETY: the words are reached by nothing but the subscriber until its core goes back, which
     // is before they drop.
@@ -3554,7 +3555,7 @@ fn a_subscriber_holds_samples_back_in_the_bytes_its_host_lends() {
 /// The core `lent_core` a host lends a subscriber, given back into `given`, with `words` lent it
 /// for a ring of `samples` records whose key and payload take `sample_bytes`, which does
 /// `overflow` when full. The caller keeps `lent_core`, `words` and `given` past the script.
-fn lent_core_over<E: EngineHolder>(
+fn lent_core_over<E: super::SubscriberHost>(
     lent_core: &mut SubscriberCore<E>,
     words: &mut Vec<u64>,
     samples: usize,
@@ -3589,10 +3590,10 @@ fn lent_core_over<E: EngineHolder>(
 /// to `on_sample` and its holes to `on_miss`.
 fn declared_in_lent(
     script: &Arc<Script>,
-    lent: LentCore<Arc<dyn SessionEngine>>,
+    lent: LentCore<Arc<wz_capi_port::PortEngine>>,
     on_sample: impl FnMut(Delivery<'_>) + Send + 'static,
     on_miss: impl FnMut(Miss) + Send + 'static,
-) -> EngineSubscriber<Arc<dyn SessionEngine>> {
+) -> EngineSubscriber<Arc<wz_capi_port::PortEngine>> {
     let mut place = core::mem::MaybeUninit::uninit();
     let _ = EngineSubscriber::declare_in(
         &mut place,
@@ -3619,7 +3620,7 @@ fn declared_in_lent(
 /// `lent_core`, `words` and `given` past the script.
 fn lent_recording(
     script: &Arc<Script>,
-    lent_core: &mut SubscriberCore<Arc<dyn SessionEngine>>,
+    lent_core: &mut SubscriberCore<Arc<wz_capi_port::PortEngine>>,
     words: &mut Vec<u64>,
     samples: usize,
     overflow: crate::advanced_cache::Overflow,
@@ -3654,7 +3655,7 @@ fn other_source(sn: u32, v: u8) -> Sample {
 #[test]
 fn a_sample_that_evicts_from_a_full_lent_ring_goes_on_after_what_it_evicts() {
     let given = AtomicU64::new(0);
-    let mut core = SubscriberCore::<Arc<dyn SessionEngine>>::vacant();
+    let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
     let mut words = Vec::new();
     let script = Script::new(1);
     let (subscriber, delivered, misses) = lent_recording(
@@ -3691,7 +3692,7 @@ fn a_sample_that_evicts_from_a_full_lent_ring_goes_on_after_what_it_evicts() {
 #[test]
 fn a_sample_in_order_goes_on_while_another_sources_samples_fill_the_lent_ring() {
     let given = AtomicU64::new(0);
-    let mut core = SubscriberCore::<Arc<dyn SessionEngine>>::vacant();
+    let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
     let mut words = Vec::new();
     let script = Script::new(1);
     let (subscriber, delivered, misses) = lent_recording(
@@ -3728,7 +3729,7 @@ fn a_sample_in_order_goes_on_while_another_sources_samples_fill_the_lent_ring() 
 #[test]
 fn a_recovered_sample_the_lent_ring_has_no_room_for_is_told_as_a_hole() {
     let given = AtomicU64::new(0);
-    let mut core = SubscriberCore::<Arc<dyn SessionEngine>>::vacant();
+    let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
     let mut words = Vec::new();
     let script = Script::new(1);
     let (subscriber, delivered, misses) = lent_recording(
@@ -3770,7 +3771,7 @@ fn unsourced(payload: Vec<u8>) -> Sample {
 fn a_walks_own_sample_kept_as_its_place_is_handed_lent_or_told_lost() {
     let given = AtomicU64::new(0);
     let losses = AtomicU64::new(0);
-    let mut core = SubscriberCore::<Arc<dyn SessionEngine>>::vacant();
+    let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
     let mut words = Vec::new();
     let script = Script::new(1);
     let lent = lent_core_over(
@@ -3912,7 +3913,7 @@ fn settle(script: &Script) {
 fn property_run(seed: u64, samples: usize, overflow: crate::advanced_cache::Overflow) {
     let given = AtomicU64::new(0);
     let losses = AtomicU64::new(0);
-    let mut core = SubscriberCore::<Arc<dyn SessionEngine>>::vacant();
+    let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
     let mut words = Vec::new();
     let script = Script::new(1);
     // Each record is `demo/data` and three bytes of payload.
@@ -4135,7 +4136,7 @@ fn a_subscriber_lodged_in_a_lent_core_gives_it_back_once_after_its_last_holder()
             )
     };
     let given = AtomicU64::new(0);
-    let mut core = SubscriberCore::<Arc<dyn SessionEngine>>::vacant();
+    let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
     let script = Script::new(1);
     // SAFETY: `core` is free and outlives the subscriber and every holder of its part; `given`
     // outlives the give-back.
@@ -4177,7 +4178,7 @@ fn a_subscriber_lodged_in_a_lent_core_gives_it_back_once_after_its_last_holder()
     );
 
     let refused_back = AtomicU64::new(0);
-    let mut refused_core = SubscriberCore::<Arc<dyn SessionEngine>>::vacant();
+    let mut refused_core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
     let script = Script::new(1);
     // SAFETY: as above.
     let lent = unsafe {
@@ -4216,7 +4217,7 @@ fn a_subscriber_lodged_in_a_lent_core_gives_it_back_once_after_its_last_holder()
 #[test]
 fn a_subscriber_is_declared_in_the_place_its_host_gives() {
     let given = AtomicU64::new(0);
-    let mut core = SubscriberCore::<Arc<dyn SessionEngine>>::vacant();
+    let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
     let script = Script::new(1);
     // SAFETY: `core` is free and outlives the subscriber and every holder of its part; `given`
     // outlives the give-back.
@@ -4258,7 +4259,7 @@ fn a_subscriber_is_declared_in_the_place_its_host_gives() {
 
     // An engine that runs no periodic job refuses the subscriber after its subscription stands.
     let refused_back = AtomicU64::new(0);
-    let mut refused_core = SubscriberCore::<Arc<dyn SessionEngine>>::vacant();
+    let mut refused_core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
     let script = Script::new(1);
     script.no_tickers.store(true, Ordering::SeqCst);
     // SAFETY: as above.

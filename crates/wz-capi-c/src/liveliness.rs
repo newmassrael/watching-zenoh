@@ -80,7 +80,7 @@ const _: () = {
 ///
 /// `Drop` RETRACTS — see the module note.
 struct TokenState {
-    engine: Arc<dyn SessionEngine>,
+    engine: Arc<wz_capi_port::PortEngine>,
     row: EntityRow,
 }
 

@@ -46,7 +46,7 @@ use crate::sample::MarshalCache;
 use crate::session::session_handle;
 
 use wz_capi_core::faces::WireKey;
-use wz_capi_port::{EntityOrder, EntityRow, Refusal, SessionEngine, SubscriberSink};
+use wz_capi_port::{EntityOrder, EntityRow, Refusal, SubscriberSink};
 use wz_session_core::link_restriction::LinkRestriction;
 
 /// The Rust-side wrapper a subscription's per-face callbacks share.
@@ -155,7 +155,7 @@ pub(crate) unsafe fn offload_of<'a>(
 /// callback to be let go of, as zenoh-c's undeclare waits for its callbacks. It holds the engine
 /// counted, so that the subscription can be retracted after the session handle has been let go of.
 pub(crate) struct SubscriberHolder {
-    pub(crate) engine: Arc<dyn SessionEngine>,
+    pub(crate) engine: Arc<wz_capi_port::PortEngine>,
     pub(crate) row: EntityRow,
     /// The identity of the session the subscription is declared on, held for
     /// [`z_subscriber_id`], its one reader, and so only where that door is.

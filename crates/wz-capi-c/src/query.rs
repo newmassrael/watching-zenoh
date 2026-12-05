@@ -56,7 +56,7 @@ use crate::session::{session_handle, SessionHandle};
 use crate::string::view_string_over;
 
 use wz_capi_core::faces::WireKey;
-use wz_capi_port::{EntityOrder, EntityRow, QueryRow, QueryableSink, Refusal, SessionEngine};
+use wz_capi_port::{EntityOrder, EntityRow, QueryRow, QueryableSink, Refusal};
 use wz_session_core::link_restriction::LinkRestriction;
 
 /// The Rust-side wrapper a queryable's per-face callbacks share.
@@ -190,7 +190,7 @@ enum PendingReply {
 /// session's memory. Released once, at its drop, which is what lets the query's `ResponseFinal`
 /// go out once every keep is let go of.
 struct KeptQuery {
-    engine: Weak<dyn SessionEngine>,
+    engine: Weak<wz_capi_port::PortEngine>,
     row: QueryRow,
 }
 
@@ -476,7 +476,7 @@ pub(crate) struct QueryMarshal {
     row: Option<QueryRow>,
     /// The session the queryable was declared on, held weakly: what an escape keeps the query on.
     /// `None` on one built outside a dispatch.
-    engine: Option<Weak<dyn SessionEngine>>,
+    engine: Option<Weak<wz_capi_port::PortEngine>>,
     /// Present only on an ESCAPED marshal: the query kept past its dispatch.
     deferred: Option<KeptQuery>,
     /// What the queryable copies a large reply into its session's provider by, on a marshal the
@@ -575,7 +575,7 @@ impl QueryMarshal {
     /// Bind the row the engine handed the call, and the session the query is kept on, so this
     /// marshal can answer and be escaped. Called only by the dispatch; a marshal without them is
     /// un-escapable by construction.
-    fn with_call(mut self, row: QueryRow, engine: Weak<dyn SessionEngine>) -> Self {
+    fn with_call(mut self, row: QueryRow, engine: Weak<wz_capi_port::PortEngine>) -> Self {
         self.row = Some(row);
         self.engine = Some(engine);
         self
@@ -689,7 +689,7 @@ unsafe fn query_marshal<'a>(query: *const z_loaned_query_t) -> Option<&'a QueryM
 /// query's Final. One callback serves every face.
 fn queryable_sink(
     closure: CQueryClosure,
-    engine: Weak<dyn SessionEngine>,
+    engine: Weak<wz_capi_port::PortEngine>,
     promotion: Option<ReplyPromotion>,
 ) -> QueryableSink {
     QueryableSink::shared(move |view: &QueryRef<'_>, row: QueryRow| {
@@ -753,7 +753,7 @@ pub(crate) unsafe fn escape_query(src: *const z_loaned_query_t) -> Handle {
 /// engine refused or found no query for.
 fn escaped(
     marshal: &QueryMarshal,
-    engine: &Weak<dyn SessionEngine>,
+    engine: &Weak<wz_capi_port::PortEngine>,
     kept: Result<Option<QueryRow>, Refusal>,
 ) -> Handle {
     let Ok(Some(row)) = kept else {
@@ -893,7 +893,7 @@ pub(crate) unsafe fn queryable_declare_params(
 /// Dropping it retracts the declaration on every live face.
 struct QueryableState {
     /// The engine the queryable is declared on: the registry's or a node's.
-    engine: Arc<dyn SessionEngine>,
+    engine: Arc<wz_capi_port::PortEngine>,
     /// Its row there.
     row: EntityRow,
     /// The identity of the session, which `z_queryable_id` answers.
@@ -1929,7 +1929,7 @@ mod tests {
     /// The session of a test's escape, which none of them opens: a keep released through it
     /// finds no session and does nothing.
     #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-    fn detached_engine() -> Weak<dyn SessionEngine> {
+    fn detached_engine() -> Weak<wz_capi_port::PortEngine> {
         Weak::<wz_capi_core::faces::SharedSession>::new()
     }
 

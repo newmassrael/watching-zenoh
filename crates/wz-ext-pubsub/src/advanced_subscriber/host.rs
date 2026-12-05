@@ -65,9 +65,10 @@ use wz_capi_port::column::{
     Ask, AskOn, Column, ColumnLife, ColumnOut, Entry, Job, JobOut, Side, SnRange,
 };
 use wz_capi_port::{
-    EngineHolder, EntityOrder, EntityRow, LivelinessSink, Refusal, ReplyCallback, Retraction,
-    SessionEngine, SubscriberSink, Tick, TickerId, Tickers, WireKey,
+    EngineHolder, EntityOrder, EntityRow, LivelinessSink, MadeSample, Refusal, ReplyCallback,
+    Retraction, SessionEngine, Tick, TickerId, Tickers, WireKey,
 };
+use wz_session_core::callbacks::AbiCallbacks;
 use wz_session_core::caps;
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 use wz_session_core::locality::Locality;
@@ -152,7 +153,7 @@ impl core::error::Error for HostError {}
 // `repr(C)`, the parts the build sizes last (the key's room, then the span held back): every
 // field the subscriber's code reads lies at the same offset whatever their capacities (R4800).
 #[repr(C)]
-struct Shared<E: EngineHolder> {
+struct Shared<E: SubscriberHost> {
     /// Held weakly: the engine holds the callbacks that hold this.
     engine: E::Handle,
     /// The machine, the column of the subscription's row: walked by the engine under its lock,
@@ -260,7 +261,7 @@ enum PlaceBack {
     },
 }
 
-impl<E: EngineHolder> Shared<E> {
+impl<E: SubscriberHost> Shared<E> {
     /// A subscriber of `engine` on `base_keyexpr` with no get in flight, made in `place`, where it
     /// stays: its machine is written by `state` in its place, handed the span beside it, which it
     /// holds samples back in unless its host lent another ([`State::write_in`]), and hands its
@@ -382,7 +383,7 @@ impl<E: EngineHolder> Shared<E> {
 // SAFETY: the machine and the sample callback are reached by the engine's walks and hand-outs, each
 // made by one thread at a time as the engine's column contract has them; every other field is
 // `Send` and `Sync`.
-unsafe impl<E: EngineHolder> Sync for Shared<E> {}
+unsafe impl<E: SubscriberHost> Sync for Shared<E> {}
 
 /// What the machine does when a get is over: a source's get names the source's row, which its
 /// end closes with no search and no copy of the source's name. Carried by the get's row as its
@@ -449,7 +450,7 @@ impl Finish {
 /// # Safety
 /// `owner` is the subscriber's part, which the engine holds for the get its column owns
 /// ([`issue_get`]).
-unsafe fn on_reply<E: EngineHolder>(owner: *mut c_void, reply: &ReplyRef<'_>) {
+unsafe fn on_reply<E: SubscriberHost>(owner: *mut c_void, reply: &ReplyRef<'_>) {
     // SAFETY: the caller's.
     let shared = unsafe { held::<E>(owner) };
     shared.walk(Entry::Reply { tag: 0, reply });
@@ -460,7 +461,7 @@ unsafe fn on_reply<E: EngineHolder>(owner: *mut c_void, reply: &ReplyRef<'_>) {
 ///
 /// # Safety
 /// As [`on_reply`]'s, called once, after the get's last call.
-unsafe fn end_get<E: EngineHolder>(owner: *mut c_void, tag: u64) {
+unsafe fn end_get<E: SubscriberHost>(owner: *mut c_void, tag: u64) {
     // SAFETY: the caller's.
     unsafe { held::<E>(owner) }.walk(Entry::GetEnd { tag });
 }
@@ -468,13 +469,13 @@ unsafe fn end_get<E: EngineHolder>(owner: *mut c_void, tag: u64) {
 /// The subscription's callback, in the engine's raw form over the subscriber's part, which the
 /// engine's column holds while the row's callback stands, the subscription's own row being the
 /// column's. No memory is taken for it, and it holds nothing.
-fn own_sink<E: EngineHolder>(
+fn own_sink<E: SubscriberHost>(
     shared: &Shared<E>,
     call: unsafe fn(context: *mut c_void, sample: &SampleRef<'_>),
-) -> SubscriberSink {
+) -> SampleOf<E> {
     // SAFETY: the context is the part, which stands while the row's callback does (above); a
     // call reads it through a shared borrow, which it admits from any thread.
-    unsafe { SubscriberSink::raw(call, shared.place(), None) }
+    unsafe { SampleOf::<E>::raw(call, shared.place(), None) }
 }
 
 /// The subscriber's part a callback's context names ([`Shared::place`]).
@@ -482,7 +483,7 @@ fn own_sink<E: EngineHolder>(
 /// # Safety
 /// `context` is the part of a subscriber, which the engine's hold of its column keeps for `'a`
 /// ([`own_sink`], [`issue_get`], [`start_job`], [`column_of`]).
-unsafe fn held<'a, E: EngineHolder>(context: *mut c_void) -> &'a Shared<E> {
+unsafe fn held<'a, E: SubscriberHost>(context: *mut c_void) -> &'a Shared<E> {
     // SAFETY: the caller's.
     unsafe { &*context.cast::<Shared<E>>() }
 }
@@ -492,7 +493,7 @@ unsafe fn held<'a, E: EngineHolder>(context: *mut c_void) -> &'a Shared<E> {
 /// # Safety
 /// `at` is a part made by [`write_shared_part`], which nothing reaches again: the engine let go of
 /// its last hold of the column. Called once.
-unsafe fn let_go_part<E: EngineHolder>(at: *mut c_void) {
+unsafe fn let_go_part<E: SubscriberHost>(at: *mut c_void) {
     let part = at.cast::<Shared<E>>();
     // SAFETY: the caller's: read before the part is dropped, then the part dropped once, here.
     let place_back = unsafe { (*part).place_back };
@@ -514,7 +515,7 @@ unsafe fn let_go_part<E: EngineHolder>(at: *mut c_void) {
 ///
 /// # Safety
 /// As [`held`]'s.
-unsafe fn on_live<E: EngineHolder>(context: *mut c_void, view: &SampleRef<'_>) {
+unsafe fn on_live<E: SubscriberHost>(context: *mut c_void, view: &SampleRef<'_>) {
     // SAFETY: the caller's.
     let shared = unsafe { held::<E>(context) };
     shared.walk(Entry::Sample(view));
@@ -603,7 +604,7 @@ unsafe extern "C" fn drop_miss(context: *mut c_void) {
 /// # Safety
 /// `context` is a box of an engine's handle ([`EngineSubscriber::sample_miss_listener`]) not yet
 /// let go of.
-unsafe fn retract_miss<E: EngineHolder>(context: *mut c_void, word: usize) {
+unsafe fn retract_miss<E: SubscriberHost>(context: *mut c_void, word: usize) {
     // SAFETY: the caller's.
     let handle = unsafe { &*context.cast::<E::Handle>() };
     if let Some(engine) = E::upgrade(handle) {
@@ -618,7 +619,7 @@ unsafe fn retract_miss<E: EngineHolder>(context: *mut c_void, word: usize) {
 ///
 /// # Safety
 /// As [`retract_miss`]'s, called once, last.
-unsafe fn let_go_miss<E: EngineHolder>(context: *mut c_void) {
+unsafe fn let_go_miss<E: SubscriberHost>(context: *mut c_void) {
     // SAFETY: the caller's.
     drop(unsafe { Box::from_raw(context.cast::<E::Handle>()) });
 }
@@ -628,7 +629,7 @@ unsafe fn let_go_miss<E: EngineHolder>(context: *mut c_void) {
 /// gets in flight, the late-publisher subscription, the heartbeat subscription and the detection
 /// token, retracted in that order, the tokio runtime's, when this is dropped. Filled as each part
 /// stands, so a declaration refused part way retracts exactly what stood.
-struct Rows<E: EngineHolder> {
+struct Rows<E: SubscriberHost> {
     engine: E,
     /// The place of the subscriber's part, whose sources' periodic jobs are stopped first, while
     /// the subscription's column holds the part ([`stop_source_jobs`]): an address, read as the
@@ -647,7 +648,7 @@ struct Rows<E: EngineHolder> {
     detection_token: Option<EntityRow>,
 }
 
-impl<E: EngineHolder> Rows<E> {
+impl<E: SubscriberHost> Rows<E> {
     /// No row yet, on `engine`.
     fn on(engine: &E) -> Self {
         Self {
@@ -681,7 +682,7 @@ impl<E: EngineHolder> Rows<E> {
     }
 }
 
-impl<E: EngineHolder> Rows<E> {
+impl<E: SubscriberHost> Rows<E> {
     /// Retract every row that stands, in the order [`Rows`] names, and answer what the
     /// undeclarations of its subscriptions found, as zenoh-pico's undeclaration of an advanced
     /// subscriber answers: the first of the subscription's, the late-publisher subscription's and
@@ -750,7 +751,7 @@ fn first_not_ended(so_far: Retraction, next: Retraction) -> Retraction {
     }
 }
 
-impl<E: EngineHolder> Drop for Rows<E> {
+impl<E: SubscriberHost> Drop for Rows<E> {
     fn drop(&mut self) {
         let _ = self.retract();
     }
@@ -760,9 +761,9 @@ impl<E: EngineHolder> Drop for Rows<E> {
 /// its objects in places of its own lends [`EngineSubscriber::declare_in`]: sized for it, and
 /// holding nothing until a declaration makes the part there.
 #[repr(transparent)]
-pub struct SubscriberCore<E: EngineHolder>(MaybeUninit<Shared<E>>);
+pub struct SubscriberCore<E: SubscriberHost>(MaybeUninit<Shared<E>>);
 
-impl<E: EngineHolder> SubscriberCore<E> {
+impl<E: SubscriberHost> SubscriberCore<E> {
     /// A place holding no subscriber's part.
     pub const fn vacant() -> Self {
         Self(MaybeUninit::uninit())
@@ -770,7 +771,7 @@ impl<E: EngineHolder> SubscriberCore<E> {
 }
 
 /// A [`SubscriberCore`] its host lends one declaration, and how the host takes it back.
-pub struct LentCore<E: EngineHolder> {
+pub struct LentCore<E: SubscriberHost> {
     core: NonNull<SubscriberCore<E>>,
     give_back: unsafe fn(*mut c_void),
     context: *mut c_void,
@@ -781,7 +782,7 @@ pub struct LentCore<E: EngineHolder> {
     losses: Option<NonNull<AtomicU64>>,
 }
 
-impl<E: EngineHolder> LentCore<E> {
+impl<E: SubscriberHost> LentCore<E> {
     /// `core`, given back by `give_back(context)` once the part made in it is dropped: by the
     /// engine's let-go of the subscriber's column, the part's one owner, or at once by a
     /// declaration refused before the column stands.
@@ -846,7 +847,7 @@ pub struct Callbacks {
 /// The handle is a name of the subscriber, as the engine's other entity handles are: its engine,
 /// its rows and its identity. What its callbacks and jobs share (its part) is the engine's, held for
 /// the subscription's column and let go of with it; the handle reads none of it.
-pub struct EngineSubscriber<E: EngineHolder = Arc<dyn SessionEngine>> {
+pub struct EngineSubscriber<E: SubscriberHost = Arc<wz_capi_port::PortEngine>> {
     rows: Rows<E>,
     id: EntityGlobalId,
 }
@@ -877,6 +878,27 @@ impl EntityRole {
     }
 }
 
+/// What holds an engine the host runs an advanced subscriber over: one whose subscriber callback
+/// the host makes itself, as a Rust function over the subscriber's part and as a side
+/// subscription walked through its column ([`MadeSample`]), whichever callback set the engine
+/// takes.
+pub trait SubscriberHost:
+    EngineHolder<Target: SessionEngine<Callbacks: AbiCallbacks<Sample: MadeSample>>>
+{
+}
+
+impl<E: EngineHolder<Target: SessionEngine<Callbacks: AbiCallbacks<Sample: MadeSample>>>>
+    SubscriberHost for E
+{
+}
+
+/// The subscriber callback of the engine `E` holds.
+type SampleOf<E> =
+    <<<E as core::ops::Deref>::Target as SessionEngine>::Callbacks as AbiCallbacks>::Sample;
+
+/// An order of an entity on the engine `E` holds, its callbacks of that engine's set.
+pub type OrderOf<E> = EntityOrder<<<E as core::ops::Deref>::Target as SessionEngine>::Callbacks>;
+
 /// How a host declares the four entities an advanced subscriber is made of on its engine, by one
 /// entry with the entity's role and order as data, as the engine declares every kind by one entry
 /// ([`SessionEngine::declare_entity_on_wire`]): the subscription on the subscriber's key, the
@@ -885,14 +907,14 @@ impl EntityRole {
 /// names its key on the wire as that ABI's plain entry point does and the session's record of the
 /// entity holds what names it while the entity stands, in the background too. The provided method
 /// declares each entity on its literal key ([`Literal`]).
-pub trait Declarer<E: EngineHolder> {
+pub trait Declarer<E: SubscriberHost> {
     /// The entity `order` asks for, in `role`, on `keyexpr`, its callback carried in `order`.
     fn entity(
         &self,
         engine: &E,
         keyexpr: &str,
         role: EntityRole,
-        order: EntityOrder,
+        order: OrderOf<E>,
     ) -> Result<EntityRow, HostError> {
         literal_entity(engine, keyexpr, role, order)
     }
@@ -902,14 +924,14 @@ pub trait Declarer<E: EngineHolder> {
 /// a host with no plain declarations of its own declares them by.
 pub struct Literal;
 
-impl<E: EngineHolder> Declarer<E> for Literal {}
+impl<E: SubscriberHost> Declarer<E> for Literal {}
 
 /// The entity `order` asks for, in `role`, on `keyexpr`'s literal key, retracted by its id.
-fn literal_entity<E: EngineHolder>(
+fn literal_entity<E: SubscriberHost>(
     engine: &E,
     keyexpr: &str,
     role: EntityRole,
-    order: EntityOrder,
+    order: OrderOf<E>,
 ) -> Result<EntityRow, HostError> {
     engine
         .declare_entity_on_wire(keyexpr, WireKey::literal(), None, order)
@@ -917,7 +939,7 @@ fn literal_entity<E: EngineHolder>(
         .map_err(HostError::of(role.plane()))
 }
 
-impl<E: EngineHolder> EngineSubscriber<E> {
+impl<E: SubscriberHost> EngineSubscriber<E> {
     /// Declare an advanced subscriber on `keyexpr` over `engine`, delivering to `on_sample`.
     ///
     /// What `options` asks for is declared and refused if the engine cannot carry it: a
@@ -1211,7 +1233,7 @@ impl<E: EngineHolder> EngineSubscriber<E> {
                     EntityRole::Heartbeat,
                     EntityOrder::Subscriber {
                         allowed_origin: options.allowed_origin,
-                        sink: SubscriberSink::column(subscriber, Side::Heartbeat),
+                        sink: SampleOf::<E>::column(subscriber, Side::Heartbeat),
                     },
                 )?;
                 rows.heartbeat = Some(row);
@@ -1332,7 +1354,7 @@ impl<E: EngineHolder> EngineSubscriber<E> {
 /// The checks a declaration makes before anything is made for it: the history bounds, as
 /// upstream's builder checks them, a session still open, and a key a session stores, which the
 /// part keeps inline ([`Shared::write_in`]).
-fn admitted<E: EngineHolder>(
+fn admitted<E: SubscriberHost>(
     engine: &E,
     keyexpr: &str,
     options: &AdvancedSubscriberOptions,
@@ -1365,7 +1387,7 @@ fn admitted<E: EngineHolder>(
 ///
 /// # Safety
 /// As [`Shared::write_in`]; a lent span stands until the part's place goes back.
-unsafe fn write_shared_part<E: EngineHolder>(
+unsafe fn write_shared_part<E: SubscriberHost>(
     place: NonNull<Shared<E>>,
     engine: &E,
     base_keyexpr: &str,
@@ -1418,7 +1440,7 @@ unsafe fn write_shared_part<E: EngineHolder>(
 
 /// Declare the `@adv/sub` detection token by `declarer` when the caller asked for it, else
 /// `None`.
-fn declare_detection_token<E: EngineHolder, D: Declarer<E>>(
+fn declare_detection_token<E: SubscriberHost, D: Declarer<E>>(
     engine: &E,
     keyexpr: &str,
     options: &AdvancedSubscriberOptions,
@@ -1455,7 +1477,7 @@ fn declare_detection_token<E: EngineHolder, D: Declarer<E>>(
 // Out of line, so the five gets of a subscriber share one body of the builder's stores and do not
 // each carry a copy of the chain, whose every step moves the whole options.
 #[inline(never)]
-fn get_options<'a, E: EngineHolder>(
+fn get_options<'a, E: SubscriberHost>(
     shared: &Shared<E>,
     parameters: &'a GetParameters,
 ) -> QueryOptionsOf<'a> {
@@ -1479,7 +1501,7 @@ fn get_options<'a, E: EngineHolder>(
 /// get's end, within the call for a get it refused or that reached nobody, so the subscriber keeps
 /// no record of the get and the teardown finds it by the subscriber
 /// ([`SessionEngine::cancel_gets_of`]).
-fn issue_get<E: EngineHolder>(
+fn issue_get<E: SubscriberHost>(
     shared: &Shared<E>,
     keyexpr: &str,
     opts: &QueryOptionsOf<'_>,
@@ -1507,7 +1529,7 @@ fn issue_get<E: EngineHolder>(
 
 /// A get's finish, walked through the machine unless the subscriber is closing: at once for a get
 /// that was not asked, as the engine walks the end of one it asked.
-fn finish_get<E: EngineHolder>(shared: &Shared<E>, finish: Finish) {
+fn finish_get<E: SubscriberHost>(shared: &Shared<E>, finish: Finish) {
     shared.walk(Entry::GetEnd { tag: finish.tag() });
 }
 
@@ -1550,7 +1572,7 @@ enum GetOn<'a> {
 /// called with the state lock released.
 // Out of line: the recovery, the history and the late publishers' gets call this one body.
 #[inline(never)]
-fn ask<E: EngineHolder>(
+fn ask<E: SubscriberHost>(
     shared: &Shared<E>,
     on: GetOn<'_>,
     parameters: &GetParameters,
@@ -1700,7 +1722,7 @@ fn walk_heartbeat(state: &mut State, contract: AdvancedContract, view: &SampleRe
 /// column; the walks of the column are made one at a time.
 // Out of line: every entry of the machine, on every engine, walks this one body.
 #[inline(never)]
-unsafe fn walk_machine<E: EngineHolder>(at: *mut c_void, entry: Entry<'_>, now: u64) {
+unsafe fn walk_machine<E: SubscriberHost>(at: *mut c_void, entry: Entry<'_>, now: u64) {
     // SAFETY: the caller's.
     let shared = unsafe { held::<E>(at) };
     let entry_at = match &entry {
@@ -1748,7 +1770,7 @@ unsafe fn walk_machine<E: EngineHolder>(at: *mut c_void, entry: Entry<'_>, now: 
 ///
 /// # Safety
 /// As [`hand_machine`]'s, `out` kept by a walk of this subscriber's column.
-unsafe fn hand_out_one<E: EngineHolder>(shared: &Shared<E>, out: &ColumnOut) -> bool {
+unsafe fn hand_out_one<E: SubscriberHost>(shared: &Shared<E>, out: &ColumnOut) -> bool {
     match *out {
         ColumnOut::Held(at) => {
             // SAFETY: the caller's: the record was kept to be handed and stands until it is.
@@ -1834,7 +1856,7 @@ unsafe fn hand_out_one<E: EngineHolder>(shared: &Shared<E>, out: &ColumnOut) -> 
 /// As [`walk_machine`]'s; the walks and hand-outs of the column are made one at a time, save a
 /// walk made from inside this hand-out on its own thread, so the machine is this hand-out's alone
 /// between the outs it hands.
-unsafe fn hand_machine<E: EngineHolder>(at: *mut c_void, lent: Option<&SampleRef<'_>>) {
+unsafe fn hand_machine<E: SubscriberHost>(at: *mut c_void, lent: Option<&SampleRef<'_>>) {
     // SAFETY: the caller's: the part stands while its row does, and the count is not let go of.
     let shared = unsafe { held::<E>(at) };
     // SAFETY: as above, the state read afresh for each out, as one handed may walk the column.
@@ -1872,7 +1894,7 @@ unsafe fn hand_machine<E: EngineHolder>(at: *mut c_void, lent: Option<&SampleRef
 
 /// The column of `shared`'s subscription row: its walk and its hand over the subscriber's part,
 /// named by its address.
-fn column_of<E: EngineHolder>(shared: &Shared<E>) -> Column {
+fn column_of<E: SubscriberHost>(shared: &Shared<E>) -> Column {
     // SAFETY: the part stands while the row does, which its own callback's count holds, and the
     // engine walks the column one walk at a time and hands it on one hand-out at a time.
     unsafe {
@@ -1888,7 +1910,7 @@ fn column_of<E: EngineHolder>(shared: &Shared<E>) -> Column {
 /// is the engine's, its one owner, and the let-go its life names drops it once the engine is done
 /// with the row and every reach of the part ([`SessionEngine::attach_column`]). A refusal takes
 /// no hold, and the part stays its declaration's.
-fn attach_machine<E: EngineHolder>(
+fn attach_machine<E: SubscriberHost>(
     engine: &E,
     shared: &Shared<E>,
     row: EntityRow,
@@ -1907,7 +1929,7 @@ fn attach_machine<E: EngineHolder>(
 /// Start a job of the subscriber on its engine: every `period`, `run`, one static body of the
 /// job's kind, over the subscriber's part, its owner, which the engine holds for the job its
 /// column owns until it lets the job go. The job takes no memory and holds nothing.
-fn start_job<E: EngineHolder>(
+fn start_job<E: SubscriberHost>(
     engine: &E,
     shared: &Shared<E>,
     period: core::time::Duration,
@@ -1928,7 +1950,7 @@ fn start_job<E: EngineHolder>(
 /// # Safety
 /// `owner` is the subscriber's part, which the engine holds for the job ([`start_job`]).
 #[cfg(feature = "advanced-retention")]
-unsafe fn sweep_job<E: EngineHolder>(owner: *mut c_void) -> bool {
+unsafe fn sweep_job<E: SubscriberHost>(owner: *mut c_void) -> bool {
     // SAFETY: the caller's.
     unsafe { held::<E>(owner) }.walk(Entry::Tick(Job::Retention));
     true
@@ -1939,7 +1961,7 @@ unsafe fn sweep_job<E: EngineHolder>(owner: *mut c_void) -> bool {
 ///
 /// # Safety
 /// As [`sweep_job`]'s.
-unsafe fn periodic_job<E: EngineHolder>(owner: *mut c_void) -> bool {
+unsafe fn periodic_job<E: SubscriberHost>(owner: *mut c_void) -> bool {
     // SAFETY: the caller's.
     unsafe { held::<E>(owner) }.walk(Entry::Tick(Job::Periodic));
     true
@@ -1956,7 +1978,7 @@ fn period_ms(period: core::time::Duration) -> u64 {
 /// start made as the subscriber is taken down is stopped at once.
 ///
 /// From a hand-out of the subscriber's column, which the engine makes one at a time.
-fn start_source_job<E: EngineHolder>(shared: &Shared<E>, word: u64) {
+fn start_source_job<E: SubscriberHost>(shared: &Shared<E>, word: u64) {
     let Some(job) = shared.source_jobs.get(SourceTag::of_word(word).slot()) else {
         return;
     };
@@ -1991,7 +2013,7 @@ fn start_source_job<E: EngineHolder>(shared: &Shared<E>, word: u64) {
 /// source that took the row since has a job of its own.
 ///
 /// As [`start_source_job`]'s.
-fn stop_source_job<E: EngineHolder>(shared: &Shared<E>, word: u64) {
+fn stop_source_job<E: SubscriberHost>(shared: &Shared<E>, word: u64) {
     let Some(job) = shared.source_jobs.get(SourceTag::of_word(word).slot()) else {
         return;
     };
@@ -2008,7 +2030,7 @@ fn stop_source_job<E: EngineHolder>(shared: &Shared<E>, word: u64) {
 
 /// Stop every source's periodic job of `shared` on `engine`, and every one a hand-out starts
 /// after this: the subscriber is being taken down.
-fn stop_source_jobs<E: EngineHolder>(engine: &E, shared: &Shared<E>) {
+fn stop_source_jobs<E: SubscriberHost>(engine: &E, shared: &Shared<E>) {
     shared.closing.store(true, Ordering::SeqCst);
     for job in &shared.source_jobs {
         let id = job.id.swap(NO_JOB, Ordering::SeqCst);
@@ -2023,7 +2045,7 @@ fn stop_source_jobs<E: EngineHolder>(engine: &E, shared: &Shared<E>) {
 ///
 /// # Safety
 /// As [`sweep_job`]'s.
-unsafe fn source_job<E: EngineHolder>(owner: *mut c_void, word: u64) -> bool {
+unsafe fn source_job<E: SubscriberHost>(owner: *mut c_void, word: u64) -> bool {
     // SAFETY: the caller's.
     unsafe { held::<E>(owner) }.walk(Entry::Tick(Job::Source(word)));
     true

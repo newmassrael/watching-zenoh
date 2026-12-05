@@ -21,8 +21,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use wz_capi_port::{
-    EntityRow, QueryRow, QueryableSink, ReplyCallback, SessionEngine, SubscriberSink, Tick, Ticker,
-    WireKey,
+    EntityRow, QueryRow, QueryableSink, ReplyCallback, SubscriberSink, Tick, Ticker, WireKey,
 };
 use wz_session_core::group_membership::{
     decode_member, decode_net_event, encode_member, encode_net_event, GroupNetEvent, Member,
@@ -57,7 +56,7 @@ struct NodeCopy {
     members: Mutex<MemberTable>,
     agg: Arc<GroupAggregate>,
     via: Via,
-    engine: Arc<dyn SessionEngine>,
+    engine: Arc<wz_capi_port::PortEngine>,
 }
 
 impl NodeCopy {
@@ -120,7 +119,7 @@ impl NodeCopy {
 /// What the engine holds for a copy, retracted in the order the runtime's group retracts them: the
 /// beacon and the watchdog stop first, then the subscriber and the queryable go.
 struct Held {
-    engine: Arc<dyn SessionEngine>,
+    engine: Arc<wz_capi_port::PortEngine>,
     keep_alive: Option<Ticker>,
     watchdog: Option<Ticker>,
     subscriber: EntityRow,

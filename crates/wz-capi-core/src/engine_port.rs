@@ -39,13 +39,13 @@ use crate::faces::SharedSession;
 impl SharedSession {
     /// This registry as the engine an ABI keeps.
     #[inline(never)]
-    pub fn as_engine(self: &Arc<Self>) -> Arc<dyn SessionEngine> {
+    pub fn as_engine(self: &Arc<Self>) -> Arc<wz_capi_port::PortEngine> {
         self.clone()
     }
 
     /// This registry as the engine an ABI borrows for one call.
     #[inline(never)]
-    pub fn engine_ref(&self) -> &dyn SessionEngine {
+    pub fn engine_ref(&self) -> &wz_capi_port::PortEngine {
         self
     }
 }
@@ -110,23 +110,23 @@ impl SessionDrive for SessionState {
 /// asks the session through it.
 pub struct CoreDrive {
     session: Box<dyn SessionDrive>,
-    engine: Arc<dyn SessionEngine>,
+    engine: Arc<wz_capi_port::PortEngine>,
 }
 
 impl CoreDrive {
     /// The engine the session's entities keep.
-    pub fn engine(&self) -> Arc<dyn SessionEngine> {
+    pub fn engine(&self) -> Arc<wz_capi_port::PortEngine> {
         self.engine.clone()
     }
 
     /// The engine, borrowed for the length of one call.
-    pub fn engine_ref(&self) -> &dyn SessionEngine {
+    pub fn engine_ref(&self) -> &wz_capi_port::PortEngine {
         &*self.engine
     }
 
     /// The session's own hold of the engine, borrowed for the length of one call: a caller that
     /// keeps the engine clones it where it keeps it, and one that only reaches it counts nothing.
-    pub fn engine_hold(&self) -> &Arc<dyn SessionEngine> {
+    pub fn engine_hold(&self) -> &Arc<wz_capi_port::PortEngine> {
         &self.engine
     }
 }
@@ -297,6 +297,8 @@ impl wz_capi_port::EngineDeliveries for SharedSession {
 }
 
 impl SessionEngine for SharedSession {
+    type Callbacks = wz_capi_port::PortCallbacks;
+
     fn is_closed(&self) -> bool {
         SharedSession::is_closed(self)
     }

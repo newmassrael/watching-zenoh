@@ -71,7 +71,7 @@ impl SessionHandle {
 
     /// The session as the port's engine: the registry's or the node's, which every declaration
     /// of an entity goes through, whatever holds the session.
-    pub(crate) fn engine(&self) -> std::sync::Arc<dyn wz_capi_port::SessionEngine> {
+    pub(crate) fn engine(&self) -> std::sync::Arc<wz_capi_port::PortEngine> {
         match self {
             Self::Registry(state) => state.shared.as_engine(),
             #[cfg(feature = "router-node")]
