@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/local-ci-gates", "watching-zenoh/build-and-verify", "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"]
+decision = '''
+Land the int-batch-1204 integration of the structural lanes on the two-tier tooling now on main. D3 P5 makes one rule hold: callbacks run with no lock held and a reply is written where it is made, ReplyStage goes, and a liveliness get is aliased by its declaration id with a suffix as pico does. The coop link regions keep TxRegion and SlotBook with main's reserved slot, pooled read and datagram loss, reassembly-router becomes capability 109 at ABI revision 19, and the batch's presubmit reds are repaid: bounded take, argument counts, group send refusal, codec forms, fixed-client dial, a program-driven step asking every dial under way, and the lanes' own-delivery features. vendor/sce returns to the batch pin 47a3e50b32b. The mnemosyne CLI pin moves to Round 1348 (a0811bc1): validate-workspace reads each file, the store and each committed blob once per run and scans bytes, its output on this tree is byte-identical to the previous pin's, and one run drops from 69 s to 19-26 s; the schema ceiling stays 49.
+'''
+changes = '''
+- D3 P5: no lock across callbacks; replies written where made
+- coop TxRegion with main's reserved slot; ABI rev 19, cap 109
+- presubmit reds repaid; C1q pin 17; SCE pin back to 47a3e50b32b
+- install: MNEMOSYNE_REV 74e392e3 -> a0811bc1, schema ceiling 49
+'''
+verification = '''
+Landed at the owner's request without the presubmit run: the integrator's pre-push hook is the judgement. Before the last main merge, E6j and E13 passed as lanes on the batch, the fix lane ran its changed tests by name through bx, and the first full preflight on the pre-fix tree compiled 1414 shapes. Postsubmit and the next presubmit judge the rest; a red is its own round. For the pin, mnemosyne's root suite (84 targets, 2,250 passed) passed at a0811bc1 and its validate-workspace read this store clean.
+'''
+carry = '''
+None.
+'''
