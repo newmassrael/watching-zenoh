@@ -801,6 +801,18 @@ impl StreamFraming {
         }
     }
 
+    /// Whether the stream has taken part of a unit of the framing's own and not the rest: no
+    /// frame may start before that unit ends.
+    fn control_begun(&self) -> bool {
+        match self {
+            Self::LengthPrefix => false,
+            #[cfg(feature = "ws")]
+            Self::Ws(ws) => ws.control_begun(),
+            #[cfg(feature = "serial")]
+            Self::Serial(_) => false,
+        }
+    }
+
     /// Write what the framing owes, as far as `write` (the stream's write) takes it: `true`
     /// once nothing is owed. Called only between frames, so its bytes never land inside one.
     fn write_control(
@@ -1743,6 +1755,15 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
             if self.lost.get().is_some() {
                 self.drop_owed(tx);
                 return true;
+            }
+            // A unit of the framing's own the stream took part of is finished before a frame
+            // starts: its owed frames were handed over after it began, and a frame's bytes inside
+            // it would make the stream no unit the peer reads.
+            if self.framing.control_begun() {
+                if !(self.may_write() && self.write_control(tx)) {
+                    return false;
+                }
+                continue;
             }
             // A queue already being written is left to that write, which owes the rest.
             let Ok(mut owed) = tx.owed().try_borrow_mut() else {
