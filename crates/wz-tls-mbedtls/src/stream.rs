@@ -38,10 +38,11 @@ use core::net::{IpAddr, SocketAddr};
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use wz_runtime_coop::locator_text::HOST_NAME_MAX;
-use wz_runtime_coop::session_drive::{LinkOpenError, LinkProto};
+use wz_runtime_coop::session_drive::LinkProto;
 use wz_runtime_coop::stream_link::{DialPeer, StreamDial, StreamEnds, StreamListen, StreamSocket};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::byte_cells::ByteSource;
+use wz_session_core::transport_refusal::LinkOpenError;
 
 use crate::channel::{Identity, Role, ServerName, Session, Step, TlsError, Trust, Want, Zid};
 use crate::wire::{RingBytes, Wire, RING_BYTES};

@@ -61,6 +61,7 @@ use wz_session_core::locator_grammar::{write_unixpipe_path_with_config, UNIXPIPE
 use wz_session_core::session_fsm_unicast::SessionFsmUnicastEvent;
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::text_out::{FixedText, TextOut};
+use wz_session_core::transport_refusal::LinkOpenError;
 use wz_session_core::unicast_rx::RxReassembly;
 use wz_session_core::unicast_transport::{InputTurn, UnicastTransport};
 
@@ -1188,25 +1189,6 @@ impl core::fmt::Display for Locator {
     }
 }
 
-/// Why a stack could not open a link.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LinkOpenError {
-    /// The stack has no socket, port or buffer left to give. Worth trying
-    /// again later, which is why a dial that meets it is retried.
-    Exhausted,
-    /// The stack cannot open a link of the locator's protocol at all (an lwIP
-    /// image asked for `tcp/`), or the link's ends are longer than the build
-    /// names them in (`crate::udp_link::ends_fit`). Permanent for the
-    /// locator: a retry would meet the same answer.
-    Unsupported,
-    /// The stack tried and the other end did not take the link (a TCP
-    /// connection refused or unreachable). Worth trying again later.
-    Refused,
-    /// The local address the link binds is held by another socket (a port
-    /// listened on that another holds). Worth trying again once it is let go.
-    AddressInUse,
-}
-
 /// The two halves of one session link, as a stack opens them: the outbound half
 /// the session's action bundle sends through and the inbound half the drive loop
 /// pumps. One object often is both (Zephyr's socket driver); lwIP's are two
@@ -1496,7 +1478,7 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
 
     /// Whether the stack's network answers a host name with its addresses ([`Self::resolve`]).
     /// `false`, the default, for a network without a resolver: the dial of a name over it is
-    /// refused before any link is begun (`crate::locator_text::DialRefused::NoResolver`).
+    /// refused before any link is begun (`wz_session_core::transport_refusal::DialRefused::NoResolver`).
     const RESOLVES: bool = false;
 
     /// The addresses the host `name` stands for on the stack's network, each at its port, written
@@ -1709,7 +1691,7 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         &self,
         peer: crate::stream_link::DialPeer<'_>,
         carrier: wz_session_core::link_settings::LinkCarrier,
-    ) -> Result<crate::dial::Begun<Self::Dial>, crate::transport::Refusal>
+    ) -> Result<crate::dial::Begun<Self::Dial>, wz_session_core::transport_refusal::Refusal>
     where
         Self: Sized,
     {
@@ -2950,7 +2932,7 @@ pub fn spawn_session_with_router<C, L, R, M, F, K, D>(
     fields: PumpFields<C, L, D, K>,
     make_router: M,
     on_event: F,
-) -> Result<CoopLocalJoinHandle<DriverOutcome>, crate::executor::SpawnRefusal>
+) -> Result<CoopLocalJoinHandle<DriverOutcome>, wz_runtime_core::error::SpawnRefusal>
 where
     C: ClockSource + 'static,
     L: SessionDatagramLink + 'static,
@@ -3086,7 +3068,7 @@ where
 /// The bytes of the cell that holds the task of a session over these types
 /// ([`RouterSessionTask`]) and its outcome: the size a runtime reserved before the session opens
 /// gives its cells, so that a layer that grows is a number that follows and not a spawn that is
-/// refused ([`crate::executor::SpawnRefusal::TooLarge`]).
+/// refused ([`wz_runtime_core::error::SpawnRefusal::TooLarge`]).
 #[cfg(all(feature = "reassembly", not(feature = "session-slot")))]
 pub const fn router_session_task_bytes<C, L, R, M, F, K, D>() -> usize
 where
@@ -3233,7 +3215,7 @@ pub enum SessionSpawnRefused {
     /// Every cell of the pump table is taken.
     NoPumpCell,
     /// The task table refused the task.
-    Task(crate::executor::SpawnRefusal),
+    Task(wz_runtime_core::error::SpawnRefusal),
 }
 
 /// One cell of a [`PumpSlots`] table.
@@ -3706,7 +3688,7 @@ where
 /// The bytes of a task cell that holds the task of a session ([`pump_task`]) over these types:
 /// the size an image declares for its runtime's cells, as a constant of the types it names, so
 /// that a layer that grows is a number that follows and not a spawn that is refused
-/// ([`crate::executor::SpawnRefusal::TooLarge`]).
+/// ([`wz_runtime_core::error::SpawnRefusal::TooLarge`]).
 #[cfg(feature = "session-slot")]
 pub const fn pump_task_cell_bytes<C, L, D, F>() -> usize
 where
@@ -4387,7 +4369,7 @@ mod wake_budget_tests {
                         !fits,
                         "a cell of {cell} bytes, which fits, refused the session"
                     );
-                    assert_eq!(why, crate::executor::SpawnRefusal::TooLarge);
+                    assert_eq!(why, wz_runtime_core::error::SpawnRefusal::TooLarge);
                 }
             }
         }

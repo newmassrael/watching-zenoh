@@ -34,8 +34,9 @@ use core::ops::Deref;
 use wz_link_lwip::tcp::TcpSocketPool;
 use wz_link_lwip::tcp::{LwipTcpListener, LwipTcpSocket, TcpError, TcpState};
 use wz_link_lwip::{ipv4_addr_from_octets, ipv4_octets, route_source, LwipLink};
-use wz_runtime_coop::session_drive::{LinkOpenError, LinkProto};
+use wz_runtime_coop::session_drive::LinkProto;
 use wz_runtime_coop::stream_link::{StreamDial, StreamEnds, StreamListen, StreamSocket};
+use wz_session_core::transport_refusal::LinkOpenError;
 
 /// How long a dial waits for the handshake before it gives the link up.
 pub const DIAL_TIMEOUT_MS: u32 = 5_000;

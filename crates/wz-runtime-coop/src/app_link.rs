@@ -92,14 +92,15 @@ use crate::link_body::LinkBody;
 use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
 use crate::link_storage::{BufferSource, LinkBuffers, RxOf, TxOf};
 use crate::session_drive::{
-    Dialled, LinkListener, LinkOpenError, LinkProto, LinkWait, LinkWaits, Locator, NoWaits,
-    OpenedLink, PendingDial, PortOpen, SessionLinks, StackWake, WaitOn, LONGEST_LOCATOR_LEN,
+    Dialled, LinkListener, LinkProto, LinkWait, LinkWaits, Locator, NoWaits, OpenedLink,
+    PendingDial, PortOpen, SessionLinks, StackWake, WaitOn, LONGEST_LOCATOR_LEN,
 };
 use crate::stream_link::{
     stream_ends_fit, StreamDial, StreamEnds, StreamFlow, StreamListen, StreamSocket,
     STREAM_RX_CAPACITY,
 };
 use crate::udp_link::{datagram_ends_fit, DatagramFlow, DatagramSocket, Received, UDP_RX_CAPACITY};
+use wz_session_core::transport_refusal::LinkOpenError;
 
 /// The longest an open waits for the program to report the link up, in milliseconds: the
 /// connect timeout of a zenoh-pico session, which this engine's dial is held to as a whole.

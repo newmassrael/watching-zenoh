@@ -369,7 +369,7 @@ fn walking_a_groups_members_a_row_at_a_time_allocates_nothing() {
 #[cfg(feature = "multicast-beside-unicast")]
 #[test]
 fn a_group_past_the_task_cells_is_refused_for_want_of_a_task() {
-    use wz_runtime_coop::executor::SpawnRefusal;
+    use wz_runtime_core::error::SpawnRefusal;
     use wz_session_core::caps::MAX_TASKS;
 
     let network = Arc::new(Network::default());

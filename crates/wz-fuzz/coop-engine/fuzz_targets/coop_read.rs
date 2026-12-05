@@ -38,9 +38,7 @@ use wz_fuzz_ingress_common::{
     advance_ms, handshake_replies, now_us, reset_clock, units, CountingAlloc, Window, BATCH,
     GROWTH_LIMIT,
 };
-use wz_runtime_coop::session_drive::{
-    LinkOpenError, Locator, OpenedLink, SessionDatagramLink, SessionLinks,
-};
+use wz_runtime_coop::session_drive::{Locator, OpenedLink, SessionDatagramLink, SessionLinks};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::entropy::{EntropySource, EntropyUnavailable};
 use wz_session_core::limits::SessionLimits;
@@ -52,6 +50,7 @@ use wz_session_core::reliability::Reliability;
 use wz_session_core::session_init_params::{KeepAliveConf, LinkRxConf, SessionZid, TxQueueConf};
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::sink::SampleRef;
+use wz_session_core::transport_refusal::LinkOpenError;
 use wz_session_core::WhatAmI;
 
 #[global_allocator]

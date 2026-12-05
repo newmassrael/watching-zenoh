@@ -33,11 +33,10 @@ use wz_session_core::session_zid::SessionZid;
 #[cfg(feature = "shared-key-ids")]
 use wz_session_core::shared_key_ids::LinkKeyForms;
 
-use super::{EndpointAt, EndpointRefusal, LinkCalls, Refusal, TransportRefusal, TransportSession};
 #[cfg(feature = "group")]
 use super::{GroupHalves, GroupRecord};
+use super::{LinkCalls, TransportSession};
 use crate::dial::Begun;
-use crate::executor::SpawnRefusal;
 #[cfg(feature = "listen")]
 use crate::faces::Accepted;
 use crate::faces::{
@@ -51,20 +50,22 @@ use crate::link_cells::{CellOwner, CellRef, OneTask, PlacedHalves};
 use crate::locator_text::parse_listen_locator;
 use crate::reassembly_rx::{ChainStore, SessionReassembly, SESSION_REASSEMBLY_SLOTS};
 use crate::session_drive::{
-    place_session_with_router, LinkOpenError, LinkWait, OpenedLink, PumpFields,
-    SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionPump, SessionRole, SharedPump,
-    WaitOn,
+    place_session_with_router, LinkWait, OpenedLink, PumpFields, SessionDatagramLink,
+    SessionDriveConfig, SessionLinks, SessionPump, SessionRole, SharedPump, WaitOn,
 };
 use crate::session_runtime::{CoopActions, EntropyCount, RowCell, SessionEntropy, SessionHandle};
 use crate::stream_link::DialPeer;
 use crate::sync::LockKind;
 use crate::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime};
+use wz_runtime_core::error::SpawnRefusal;
 use wz_session_core::caps;
 use wz_session_core::chain_staging::ChainStaging;
 use wz_session_core::due_word::DueLend;
 use wz_session_core::link_life::{Effects, LinkRole};
 use wz_session_core::reassembly_dispatch::ChainPeers;
 use wz_session_core::row_link::RowGate;
+use wz_session_core::transport_refusal::LinkOpenError;
+use wz_session_core::transport_refusal::{EndpointAt, EndpointRefusal, Refusal, TransportRefusal};
 
 /// The runtime of a link's session over the transport of `T`, read under the lock type of the
 /// values it lends the session and as sending through the type of its link's sink.
@@ -1100,7 +1101,7 @@ impl<T: TransportFaces> TransportState<T> {
     ) -> Result<OpenedOf<T>, TransportRefusal> {
         answer.map_err(|refused| {
             TransportRefusal::Unreachable(EndpointRefusal::new(
-                EndpointAt::of_dial(endpoint),
+                endpoint.map_or(EndpointAt::Unnamed, EndpointAt::from),
                 Refusal::Link(refused),
             ))
         })

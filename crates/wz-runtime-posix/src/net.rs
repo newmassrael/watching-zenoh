@@ -1195,8 +1195,8 @@ mod tests {
     /// more of is `Exhausted`. Turned red by a refusal that names every failed bind one way.
     #[test]
     fn a_port_another_socket_holds_is_refused_as_in_use() {
-        use wz_runtime_coop::session_drive::LinkOpenError;
         use wz_runtime_coop::udp_link::bind_refused;
+        use wz_session_core::transport_refusal::LinkOpenError;
 
         let first = PosixUdpSocket::bind(LOOPBACK).expect("a socket");
         let taken = PosixUdpSocket::bind(first.local())

@@ -38,12 +38,13 @@ use crate::ip_link::PlacesStream;
 use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
 use crate::link_storage::BufferSource;
 use crate::session_drive::{
-    LinkListener, LinkOpenError, ListenerBeside, Locator, OpenedLink, PendingDial, SessionLinks,
-    UnixpipeLocator, WaitOn,
+    LinkListener, ListenerBeside, Locator, OpenedLink, PendingDial, SessionLinks, UnixpipeLocator,
+    WaitOn,
 };
 use crate::stream_link::{
     link_over_in, stream_ends_fit, StreamEnds, StreamFlow, StreamSocket, STREAM_RX_CAPACITY,
 };
+use wz_session_core::transport_refusal::LinkOpenError;
 
 /// The mode a link's FIFOs are created with when its locator names none: owner only.
 ///

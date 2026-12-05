@@ -147,11 +147,11 @@ pub fn resolve_limits() -> SessionLimits {
 /// How a node joins its multicast group on the host.
 #[cfg(feature = "multicast")]
 pub mod group {
-    use wz_runtime_coop::session_drive::LinkOpenError;
     use wz_runtime_coop::udp_link::DatagramSocket;
     use wz_runtime_posix::group::GroupSockets;
     use wz_runtime_posix::multicast::{lay_link, MulticastError, SocketConfig};
     use wz_runtime_posix::net::{PosixNetError, PosixUdpSocket};
+    use wz_session_core::transport_refusal::LinkOpenError;
     use wz_session_mcu::slot_group::{GroupBind, GROUP_BATCH_BYTES};
 
     use super::tuning::RX_SLACK;

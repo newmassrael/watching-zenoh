@@ -31,11 +31,11 @@ use crate::link_cells::{CellRef, CountKind};
 #[cfg(feature = "link-settings")]
 use crate::session_drive::StackWake;
 use crate::session_drive::{
-    Dialled, DynLink, DynSink, LinkListener, LinkOpenError, LinkWait, LinkWaits, Locator,
-    OpenedLink, PendingDial, PortOpen, SessionDatagramLink, SessionLinks, SessionWake, SharedPump,
-    WaitOn,
+    Dialled, DynLink, DynSink, LinkListener, LinkWait, LinkWaits, Locator, OpenedLink, PendingDial,
+    PortOpen, SessionDatagramLink, SessionLinks, SessionWake, SharedPump, WaitOn,
 };
 use crate::stream_link::DialPeer;
+use wz_session_core::transport_refusal::LinkOpenError;
 
 /// One of two network stacks, the one a session opens over: every link it opens is that stack's;
 /// or, with `link-settings`, both, each link opened over the one its endpoint states.
@@ -893,7 +893,7 @@ where
         &self,
         peer: DialPeer<'_>,
         carrier: LinkCarrier,
-    ) -> Result<crate::dial::Begun<Self::Dial>, crate::transport::Refusal>
+    ) -> Result<crate::dial::Begun<Self::Dial>, wz_session_core::transport_refusal::Refusal>
     where
         Self: Sized,
     {

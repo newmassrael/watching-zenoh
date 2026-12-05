@@ -33,11 +33,11 @@ use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, SignatureSch
 use common::{
     hello_reader, library, now_unix, rustls_client, serve, server_config, Authority, End,
 };
-use wz_runtime_coop::session_drive::LinkOpenError;
 use wz_runtime_coop::stream_link::{DialPeer, StreamDial, StreamListen, StreamSocket};
 use wz_runtime_coop::ClockSource;
 use wz_runtime_posix::stream::PosixTcpDial;
 use wz_session_core::credential_identity::zid_from_spki_der;
+use wz_session_core::transport_refusal::LinkOpenError;
 use wz_tls_mbedtls::channel::{Identity, Trust};
 use wz_tls_mbedtls::stream::{AcceptBudget, ChainTrust, ClockedAccept, HandshakeBudget, TlsDial};
 

@@ -33,7 +33,7 @@ use wz::runtime_zephyr::net::{await_board_ip, ZephyrNetError, ZephyrUdpSocket};
 use wz::runtime_zephyr::stream::{ZephyrTcpDial, ZephyrTcpListener, ZephyrTcpSocket};
 use wz::runtime_zephyr::{ZephyrClock, ZephyrEntropy};
 use wz_runtime_coop::ip_stack::{IpStack, IpTlsAcceptor};
-use wz_runtime_coop::session_drive::{pump_task_cell_bytes, LinkOpenError, SlotStack};
+use wz_runtime_coop::session_drive::{pump_task_cell_bytes, SlotStack};
 use wz_runtime_coop::stream_link::{StreamDial, StreamSocket};
 use wz_runtime_coop::{ClockSource, CoopLocalSet};
 use wz_session_core::byte_cells::ByteCells;
@@ -55,6 +55,7 @@ use wz_session_core::session_zid::SessionZid;
 use wz_session_core::signing_key::SigningKey;
 use wz_session_core::slot_observer::{ObserverCell, Requesters};
 use wz_session_core::text_out::{FixedText, LogPart};
+use wz_session_core::transport_refusal::LinkOpenError;
 use wz_session_core::zid_hex::write_zenoh_hex;
 use wz_session_core::WhatAmI;
 use wz_session_mcu::admin_fixed::{

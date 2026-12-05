@@ -26,8 +26,9 @@ use core::mem::size_of;
 use core::net::SocketAddr;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use wz_runtime_coop::session_drive::{LinkOpenError, LinkProto};
+use wz_runtime_coop::session_drive::LinkProto;
 use wz_runtime_coop::stream_link::{StreamDial, StreamEnds, StreamListen, StreamSocket};
+use wz_session_core::transport_refusal::LinkOpenError;
 use zephyr_sys::socket::{
     accept, bind, connect, getpeername, getsockname, listen, poll, recv, send, setsockopt,
     shutdown, PollFd, SockLen, IPPROTO_TCP, POLLIN, SHUT_RDWR, SOCK_STREAM, SOL_SOCKET,

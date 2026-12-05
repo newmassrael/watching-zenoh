@@ -121,9 +121,9 @@ use wz_platform::os::{JoinHandle, ThreadId};
 use wz_capi_port::Refusal as Declined;
 #[cfg(feature = "ticker")]
 use wz_capi_port::{Tick, TickerId};
-use wz_runtime_coop::executor::SpawnRefusal;
 use wz_runtime_coop::faces::DialNamed;
 use wz_runtime_coop::faces::OwingWaits;
+use wz_runtime_core::error::SpawnRefusal;
 // A face's link where the read steps the one link itself is a handle on the link's place, read
 // through the trait alone; the session's own wire answers the same calls itself.
 use wz_runtime_coop::faces::FaceWire;
@@ -148,10 +148,7 @@ use wz_runtime_coop::session_drive::{LinkWaits, WaitOn};
 use wz_runtime_coop::session_runtime::{SessionEntropy, SessionHandle};
 use wz_runtime_coop::sync::Lend;
 use wz_runtime_coop::sync::{HoldRank, RankHeld};
-pub use wz_runtime_coop::transport::{EndpointAt, EndpointRefusal, Refusal};
-use wz_runtime_coop::transport::{
-    LinkCalls, TransportFaces, TransportRefusal, TransportSession, WireMaking,
-};
+use wz_runtime_coop::transport::{LinkCalls, TransportFaces, TransportSession, WireMaking};
 #[cfg(not(wz_on_use))]
 use wz_runtime_coop::RuntimePlace;
 use wz_runtime_coop::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime, RuntimeRows};
@@ -180,6 +177,8 @@ pub use wz_session_core::link_life::OpenRetry;
 use wz_session_core::link_life::RetryPace;
 use wz_session_core::link_life::{FaceLives, LinkRole, LinkTimes, UnicastLink};
 use wz_session_core::locality::Locality;
+use wz_session_core::transport_refusal::TransportRefusal;
+pub use wz_session_core::transport_refusal::{EndpointAt, EndpointRefusal, Refusal};
 
 use crate::open_source::{Counted, EndpointList, OpenInput, OpenSource};
 use wz_runtime_coop::locator_text::parse_listen_locator;

@@ -24,9 +24,10 @@ use core::ffi::c_int;
 use core::net::SocketAddr;
 
 use windows_sys::Win32::Networking::WinSock as ws;
-use wz_runtime_coop::session_drive::{LinkOpenError, LinkProto};
+use wz_runtime_coop::session_drive::LinkProto;
 use wz_runtime_coop::stream_link::{StreamDial, StreamEnds, StreamListen, StreamSocket};
 use wz_runtime_coop::ClockSource;
+use wz_session_core::transport_refusal::LinkOpenError;
 
 use super::{
     close, keep_from_children, last_error, name_of, open_socket, poll_readable, poll_writable,

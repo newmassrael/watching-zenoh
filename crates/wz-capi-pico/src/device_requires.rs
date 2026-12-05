@@ -292,8 +292,8 @@ fn resolves<L: wz_capi_coop::CoopLinks>() -> bool {
 /// The open's refusal of an endpoint the engine's reading refused `why`: the code `z_open`
 /// answers a link it could not open with, and the reason, in the reading's terms.
 #[cfg(not(feature = "engine-tokio"))]
-fn refused_reading(why: wz_capi_coop::locator_text::DialRefused) -> Refused {
-    use wz_capi_coop::locator_text::DialRefused;
+fn refused_reading(why: wz_session_core::transport_refusal::DialRefused) -> Refused {
+    use wz_session_core::transport_refusal::DialRefused;
     let reason = match why {
         DialRefused::PeerNamedByAddress => {
             "a ws/ link names its peer by the address it dials, so no \
@@ -507,9 +507,9 @@ mod tests {
     #[cfg(not(feature = "engine-tokio"))]
     #[test]
     fn the_door_reads_a_dial_as_the_open_reads_it() {
-        use wz_capi_coop::locator_text::DialRefused;
         use wz_session_core::facilities::Endpoint;
         use wz_session_core::locator::Proto;
+        use wz_session_core::transport_refusal::DialRefused;
         const OFF: Role = Role::Dial {
             reads_addresses: false,
         };

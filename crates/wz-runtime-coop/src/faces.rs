@@ -44,18 +44,19 @@ use crate::dial::Begun;
 use crate::dial::HostWalk;
 use crate::link_cells::{CellRef, CountKind, FaceHeld, FaceParts, OneTask};
 use crate::session_drive::{
-    DynLink, LinkOpenError, LinkReadiness, LinkWait, LinkWaits, OpenedLink, PendingDial,
-    SessionDatagramLink, SessionLinks, SharedPump, WaitOn,
+    DynLink, LinkReadiness, LinkWait, LinkWaits, OpenedLink, PendingDial, SessionDatagramLink,
+    SessionLinks, SharedPump, WaitOn,
 };
 #[cfg(feature = "listen")]
 use crate::session_drive::{LinkListener, Locator, PortOpen};
 use crate::stream_link::DialPeer;
 use crate::sync::{FacePlace, Lend, LockKind, PlaceHold};
-use crate::transport::Refusal;
 use crate::CoopLocalJoinHandle;
 use core::sync::atomic::{fence, AtomicU32, Ordering};
 #[cfg(feature = "listen")]
 use wz_session_core::link_life::RetryPace;
+use wz_session_core::transport_refusal::LinkOpenError;
+use wz_session_core::transport_refusal::{EndpointAt, Refusal};
 
 /// The number a session knows one of its faces by.
 pub type FaceId = u64;
@@ -1646,6 +1647,16 @@ pub enum EndpointRole {
     Dial,
     /// An endpoint the session listens on.
     Listen,
+}
+
+impl EndpointRole {
+    /// The endpoint in row `row` of the config's endpoints of this role.
+    pub const fn at(self, row: usize) -> EndpointAt {
+        match self {
+            EndpointRole::Dial => EndpointAt::Dial(row),
+            EndpointRole::Listen => EndpointAt::Listen(row),
+        }
+    }
 }
 
 /// Why an endpoint's text has no row ([`EndpointTexts::write`]).
@@ -5021,7 +5032,7 @@ mod tests {
     /// (`crate::dial::begin`).
     #[test]
     fn a_dial_begins_at_an_address_or_refuses_a_name_it_cannot_reach() {
-        use crate::locator_text::DialRefused;
+        use wz_session_core::transport_refusal::DialRefused;
 
         let (_, v4) = loopbacks();
         let hosts = Hosts::new(&[(v4, Says::UnderWay)]);

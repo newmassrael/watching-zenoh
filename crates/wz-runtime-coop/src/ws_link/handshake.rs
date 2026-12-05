@@ -14,8 +14,8 @@ use wz_session_core::ws_link::{
 };
 
 use super::WsSource;
-use crate::session_drive::LinkOpenError;
 use crate::stream_link::StreamSocket;
+use wz_session_core::transport_refusal::LinkOpenError;
 
 /// The longest an opening handshake takes, in microseconds: the connect timeout of a zenoh-pico
 /// session, which a waiting open of a serial line is held to as well.

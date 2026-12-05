@@ -29,11 +29,12 @@ use super::{WsFraming, WsSource};
 use crate::ip_stack::{named, opens_ipv6, IpDriverOf, IpStack, SlotSockets};
 use crate::link_body::LinkBody;
 use crate::link_storage::{RxRegion, TxRegion};
-use crate::session_drive::{Accept, Bind, DriverPump, LinkOpenError, Locator, SlotStack};
+use crate::session_drive::{Accept, Bind, DriverPump, Locator, SlotStack};
 use crate::stream_link::{
     DialPeer, StreamDial, StreamFlow, StreamFraming, StreamListen, StreamSocket,
 };
 use crate::udp_link::{DatagramSocket, SERVICE_WAIT_MS};
+use wz_session_core::transport_refusal::LinkOpenError;
 
 /// An [`IpStack`] whose `ws/` links run over the plain streams of its own dial, timed and keyed by
 /// `source`: made by [`IpStack::with_ws`]. Every other locator is the stack's own.

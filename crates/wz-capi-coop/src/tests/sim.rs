@@ -60,8 +60,8 @@ use wz_runtime_coop::ip_stack::IpLinks;
 use wz_runtime_coop::link_cells::{CellRc, CountKind, OneTask};
 use wz_runtime_coop::link_storage::TxRegion;
 use wz_runtime_coop::session_drive::{
-    Dialled, LinkListener, LinkOpenError, LinkProto, LinkWait, LinkWaits, Locator, OpenedLink,
-    PendingDial, SessionDatagramLink, SessionLinks, SessionRole, StackWake, WaitOn,
+    Dialled, LinkListener, LinkProto, LinkWait, LinkWaits, Locator, OpenedLink, PendingDial,
+    SessionDatagramLink, SessionLinks, SessionRole, StackWake, WaitOn,
 };
 use wz_runtime_coop::stream_link::{NoDial, StreamDial, StreamEnds, StreamListen, StreamSocket};
 use wz_runtime_coop::udp_link::{DatagramSocket, Received};
@@ -76,6 +76,7 @@ use wz_session_core::locality::Locality;
 use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
 use wz_session_core::sink::SampleRef;
+use wz_session_core::transport_refusal::LinkOpenError;
 use wz_session_core::WhatAmI;
 
 use super::redial_heap::uncounted;

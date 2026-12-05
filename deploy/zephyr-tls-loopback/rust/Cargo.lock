@@ -800,6 +800,7 @@ dependencies = [
  "portable-atomic",
  "wz",
  "wz-runtime-coop",
+ "wz-session-core",
  "wz-tls-mbedtls",
  "zephyr-sys",
 ]

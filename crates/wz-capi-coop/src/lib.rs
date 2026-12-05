@@ -320,7 +320,7 @@ pub use engine::{
 #[cfg(any(feature = "engine-rows", test))]
 pub use engine::{EngineHandle, RowClaim, RowsRefused};
 /// Why the session's runtime had no task for a link or a group ([`OpenError::NoTask`]).
-pub use wz_runtime_coop::executor::SpawnRefusal;
+pub use wz_runtime_core::error::SpawnRefusal;
 
 /// Whether the messages this engine hands out name the node at the far end of the link each came
 /// over (`wz_session_core::link_peer`): the read hands each record out as it reads it and knows

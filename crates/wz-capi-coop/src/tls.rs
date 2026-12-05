@@ -38,9 +38,10 @@ use alloc::vec::Vec;
 use wz_platform::os::Mutex;
 use wz_platform::tls_material::{CapiTlsConfig, SessionTls, TlsRole};
 use wz_runtime_coop::locator_text::parse_listen_locator;
-use wz_runtime_coop::session_drive::{LinkOpenError, Locator};
+use wz_runtime_coop::session_drive::Locator;
 use wz_runtime_coop::stream_link::{DialPeer, StreamDial, StreamListen, StreamSocket};
 use wz_runtime_coop::ClockSource;
+use wz_session_core::transport_refusal::LinkOpenError;
 use wz_tls_mbedtls::channel::{self, Identity, TlsError, Trust};
 use wz_tls_mbedtls::stream::{ChainTrust, ClockedAccept, TlsDial, TlsListener, TlsStream};
 

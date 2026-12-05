@@ -26,9 +26,9 @@ use core::ffi::{c_char, c_int};
 wz_runtime_coop::with_heap_link_seams! {
     use wz_runtime_coop::session_drive::WaitOn;
 }
-use wz_runtime_coop::session_drive::LinkOpenError;
 use wz_runtime_coop::unixpipe_link::{Fifo, FifoOpen};
 use wz_runtime_coop::ClockSource;
+use wz_session_core::transport_refusal::LinkOpenError;
 
 use crate::net::{errno, poll_writable};
 

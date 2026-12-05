@@ -39,8 +39,8 @@ use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 use wz::runtime_zephyr::glue::{log, log_line, yield_us};
 use wz::runtime_zephyr::net::ZephyrNetError;
 use wz::runtime_zephyr::stream::{ZephyrTcpDial, ZephyrTcpListener, ZephyrTcpSocket};
-use wz_runtime_coop::session_drive::LinkOpenError;
 use wz_runtime_coop::stream_link::{StreamDial, StreamEnds, StreamListen, StreamSocket};
+use wz_session_core::transport_refusal::LinkOpenError;
 use wz_tls_mbedtls::channel::{start_on_platform_arena, IdentitySlot, Zid};
 use wz_tls_mbedtls::stream::{AcceptBudget, HandshakeBudget, TlsDial, TlsListener, TlsStream};
 

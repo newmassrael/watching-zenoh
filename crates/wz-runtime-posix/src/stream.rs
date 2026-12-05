@@ -23,7 +23,8 @@
 use core::ffi::c_int;
 use core::net::SocketAddr;
 
-use wz_runtime_coop::session_drive::{LinkOpenError, LinkProto};
+use wz_runtime_coop::session_drive::LinkProto;
+use wz_session_core::transport_refusal::LinkOpenError;
 // Compiled where the runtime declares the heap profile's seams (`with_heap_link_seams!`), as every
 // implementation of them below is.
 wz_runtime_coop::with_heap_link_seams! {

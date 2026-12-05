@@ -121,7 +121,7 @@ fn a_host_holds_more_sessions_than_the_librarys_default_key_store_could() {
                 stream.write_all(b"ping").expect("the stream takes bytes");
                 let answered = read_exactly(&stream, 4);
                 all_live.wait();
-                Ok::<_, wz_runtime_coop::session_drive::LinkOpenError>(answered)
+                Ok::<_, wz_session_core::transport_refusal::LinkOpenError>(answered)
             })
         })
         .collect();

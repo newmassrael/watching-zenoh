@@ -316,13 +316,15 @@ pub trait DatagramSocket: Sized {
 /// address the socket can never have ([`DatagramSocket::refuses_address`]), an address another
 /// socket holds ([`DatagramSocket::address_in_use`]), and otherwise a stack with no socket to
 /// give; the last two are retried.
-pub fn bind_refused<S: DatagramSocket>(error: S::Error) -> crate::session_drive::LinkOpenError {
+pub fn bind_refused<S: DatagramSocket>(
+    error: S::Error,
+) -> wz_session_core::transport_refusal::LinkOpenError {
     if S::refuses_address(&error) {
-        crate::session_drive::LinkOpenError::Unsupported
+        wz_session_core::transport_refusal::LinkOpenError::Unsupported
     } else if S::address_in_use(&error) {
-        crate::session_drive::LinkOpenError::AddressInUse
+        wz_session_core::transport_refusal::LinkOpenError::AddressInUse
     } else {
-        crate::session_drive::LinkOpenError::Exhausted
+        wz_session_core::transport_refusal::LinkOpenError::Exhausted
     }
 }
 
@@ -4340,10 +4342,11 @@ mod tests {
         use super::*;
         use crate::ip_stack::IpStack;
         use crate::link_body::LinkBody;
-        use crate::session_drive::{Bind, LinkOpenError};
+        use crate::session_drive::Bind;
         use crate::stream_link::NoDial;
         use wz_session_core::byte_cells::ByteCells;
         use wz_session_core::link::BoxedLinkDriver;
+        use wz_session_core::transport_refusal::LinkOpenError;
 
         static RX: ByteCells<64, 1> = ByteCells::new();
         static TX: ByteCells<32, 1> = ByteCells::new();
