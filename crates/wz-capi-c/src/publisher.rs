@@ -1006,6 +1006,7 @@ pub unsafe extern "C" fn z_publisher_put(
             #[cfg(feature = "router-node")]
             PublisherHandle::Node(node) => {
                 let publish = overrides.apply(node.base.clone());
+                let via = crate::bytes::Publishing::Node(&node.node);
                 // A large plain payload the session copies into its provider, as a put made
                 // on the session itself is.
                 #[cfg(all(
@@ -1018,19 +1019,28 @@ pub unsafe extern "C" fn z_publisher_put(
                         &payload,
                     )
                 }) {
-                    return crate::put::node_publish_handle(
-                        &node.node,
+                    return match crate::put::publish_promoted(
+                        via,
                         &node.keyexpr.keyexpr,
+                        None,
                         handle,
                         &publish,
-                    );
+                    ) {
+                        Ok(_) => Z_OK,
+                        Err(why) => publish_refusal(why),
+                    };
                 }
-                return crate::put::node_publish_payload(
-                    &node.node,
+                // A node names every key whole on the wire, so the put states no declaration.
+                return match crate::bytes::publish_outbound(
+                    via,
                     &node.keyexpr.keyexpr,
-                    &payload,
+                    None,
+                    payload,
                     &publish,
-                );
+                ) {
+                    Ok(_) => Z_OK,
+                    Err(why) => publish_refusal(why),
+                };
             }
         };
         // A large plain payload the session copies into its provider, as a put made on the
@@ -1047,7 +1057,7 @@ pub unsafe extern "C" fn z_publisher_put(
         }) {
             let publish = overrides.apply(state.base.clone());
             return match crate::put::publish_promoted(
-                &state.shared,
+                crate::bytes::Publishing::Registry(&state.shared),
                 &state.keyexpr.keyexpr,
                 state.wire_mapping(),
                 handle,
@@ -1083,7 +1093,7 @@ pub unsafe extern "C" fn z_publisher_put(
         // A payload that is a chunk of shared memory goes out as its descriptor on
         // either key (R3059).
         let sent = crate::bytes::publish_outbound(
-            &state.shared,
+            crate::bytes::Publishing::Registry(&state.shared),
             &state.keyexpr.keyexpr,
             state.wire_mapping(),
             payload,
@@ -1144,30 +1154,21 @@ pub unsafe extern "C" fn z_publisher_delete(
                 }
             }
         };
-        // A build without `router-node` holds the registry alone, and the match has the one arm.
-        #[cfg_attr(
-            not(feature = "router-node"),
-            allow(clippy::infallible_destructuring_match)
-        )]
-        let state = match held {
-            PublisherHandle::Registry(state) => state,
+        let sent = match held {
+            PublisherHandle::Registry(state) => crate::bytes::delete_outbound(
+                crate::bytes::Publishing::Registry(&state.shared),
+                &state.keyexpr.keyexpr,
+                state.wire_mapping(),
+                &options,
+            ),
+            // A node names every key whole on the wire, so the Del states no declaration.
             #[cfg(feature = "router-node")]
-            PublisherHandle::Node(node) => {
-                return crate::put::node_publish(
-                    node.node.forwarder(),
-                    &node.keyexpr.keyexpr,
-                    &[],
-                    &options,
-                );
-            }
-        };
-        let sent = match state.wire_mapping() {
-            Some(mapping) => state
-                .shared
-                .publish_aliased_all(mapping, None, &[], &options),
-            None => state
-                .shared
-                .publish_all(&state.keyexpr.keyexpr, &[], &options),
+            PublisherHandle::Node(node) => crate::bytes::delete_outbound(
+                crate::bytes::Publishing::Node(&node.node),
+                &node.keyexpr.keyexpr,
+                None,
+                &options,
+            ),
         };
         match sent {
             Ok(_) => Z_OK,

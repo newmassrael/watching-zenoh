@@ -661,12 +661,51 @@ pub(crate) unsafe fn take_query_value(
     }
 }
 
+/// What a put door publishes through: the registry of faces, whose own calls still carry what
+/// the port does not yet carry as the registry does, or, in a build with `router-node`, a node,
+/// which the port carries whole.
+#[cfg(feature = "engine-tokio")]
+#[derive(Clone, Copy)]
+pub(crate) enum Publishing<'a> {
+    /// The registry of faces.
+    Registry(&'a wz_capi_core::faces::SharedSession),
+    /// A node that forwards between the faces it holds.
+    #[cfg(feature = "router-node")]
+    Node(&'a wz_capi_core::drive::RouterState),
+}
+
+#[cfg(feature = "engine-tokio")]
+impl<'a> Publishing<'a> {
+    /// The session as the port's engine, for the length of one call.
+    pub(crate) fn engine(self) -> &'a wz_capi_port::PortEngine {
+        match self {
+            Self::Registry(shared) => shared.engine_ref(),
+            #[cfg(feature = "router-node")]
+            Self::Node(node) => node,
+        }
+    }
+}
+
+/// How the wire names a key: by the declaration `mapping` where the key was declared, literally
+/// otherwise.
+#[cfg(feature = "engine-tokio")]
+pub(crate) fn wire_key(mapping: Option<wz_session_core::wire_id::ExprId>) -> wz_capi_port::WireKey {
+    mapping.map_or_else(
+        wz_capi_port::WireKey::literal,
+        wz_capi_port::WireKey::aliased_whole,
+    )
+}
+
 /// Publish `payload` on `keyexpr` over every face: under the declared id when the key was
 /// declared (`mapping`), literally otherwise, and as the chunk's descriptor where the
 /// payload is a chunk and a face negotiated shared memory.
 ///
-/// The one place the two put entry points decide how a payload goes out, so a declared key
-/// and a payload in shared memory are both honoured wherever they meet.
+/// The one place the put entry points decide how a payload goes out, so a declared key
+/// and a payload in shared memory are both honoured wherever they meet. The port carries it,
+/// but for two cases the registry still sends by its own calls: a declared key, which its
+/// calls name to a face that lacks the declaration otherwise than the port's do, and a chunk,
+/// whose one holder its calls hand a subscriber of the session where the port's hand it a
+/// second beside the put's own.
 ///
 /// R3069 -- the payload is CONSUMED, because the put is: `z_put` takes its payload by move
 /// and a chunk is handed on to the local leg, whose subscriber's callback runs inside this
@@ -674,29 +713,59 @@ pub(crate) unsafe fn take_query_value(
 /// own.
 #[cfg(feature = "engine-tokio")]
 pub(crate) fn publish_outbound(
-    shared: &wz_capi_core::faces::SharedSession,
+    via: Publishing<'_>,
     keyexpr: &str,
     mapping: Option<wz_session_core::wire_id::ExprId>,
     payload: Outbound,
-    opts: &wz_runtime_tokio::session::PublishOptions,
+    opts: &wz_session_core::publish_options::PublishOptions,
 ) -> Result<usize, wz_capi_port::FanoutError> {
-    match (payload, mapping) {
-        (Outbound::Bytes(bytes), Some(mapping)) => {
-            shared.publish_declared_all(keyexpr, mapping, &bytes, opts)
-        }
-        (Outbound::Bytes(bytes), None) => shared.publish_all(keyexpr, &bytes, opts),
+    match payload {
+        Outbound::Bytes(bytes) => match (via, mapping) {
+            (Publishing::Registry(shared), Some(mapping)) => {
+                shared.publish_declared_all(keyexpr, mapping, &bytes, opts)
+            }
+            _ => via
+                .engine()
+                .publish_on_wire_all(keyexpr, &wire_key(mapping), &bytes, opts),
+        },
         #[cfg(all(
             feature = "zenoh-c-shared-memory",
             not(feature = "zenoh-c-no-unstable-api")
         ))]
-        (Outbound::Chunk(chunk), Some(mapping)) => {
-            shared.publish_shm_aliased_all(mapping, None, chunk, opts)
+        Outbound::Chunk(chunk) => match via {
+            Publishing::Registry(shared) => match mapping {
+                Some(mapping) => shared.publish_shm_aliased_all(mapping, None, chunk, opts),
+                None => shared.publish_shm_all(keyexpr, chunk, opts),
+            },
+            #[cfg(feature = "router-node")]
+            Publishing::Node(_) => via.engine().publish_shm_on_wire_all(
+                keyexpr,
+                &wire_key(mapping),
+                chunk.send_handle(),
+                opts,
+            ),
+        },
+    }
+}
+
+/// Publish a Del on `keyexpr` over every face, under the declared id when the key was declared
+/// (`mapping`): the port carries it, but for a declared key on the registry, which its own call
+/// sends as [`publish_outbound`] says.
+#[cfg(feature = "engine-tokio")]
+pub(crate) fn delete_outbound(
+    via: Publishing<'_>,
+    keyexpr: &str,
+    mapping: Option<wz_session_core::wire_id::ExprId>,
+    opts: &wz_session_core::publish_options::PublishOptions,
+) -> Result<usize, wz_capi_port::FanoutError> {
+    match (via, mapping) {
+        (Publishing::Registry(shared), Some(mapping)) => {
+            shared.publish_aliased_all(mapping, None, &[], opts)
         }
-        #[cfg(all(
-            feature = "zenoh-c-shared-memory",
-            not(feature = "zenoh-c-no-unstable-api")
-        ))]
-        (Outbound::Chunk(chunk), None) => shared.publish_shm_all(keyexpr, chunk, opts),
+        _ => {
+            via.engine()
+                .publish_on_wire_all(keyexpr, &wz_capi_port::WireKey::literal(), &[], opts)
+        }
     }
 }
 

@@ -79,6 +79,15 @@ impl SessionHandle {
         }
     }
 
+    /// What a put door publishes through: the registry of faces or the node.
+    pub(crate) fn publishing(&self) -> crate::bytes::Publishing<'_> {
+        match self {
+            Self::Registry(state) => crate::bytes::Publishing::Registry(&state.shared),
+            #[cfg(feature = "router-node")]
+            Self::Node(node) => crate::bytes::Publishing::Node(node),
+        }
+    }
+
     /// The identity the session announces, as the 16 bytes of `z_id_t`.
     pub(crate) fn zid(&self) -> [u8; 16] {
         match self {
