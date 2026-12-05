@@ -36,7 +36,13 @@ use crate::gate::{Context, Gate, Report};
 use crate::text::py_str;
 
 /// A minimum: a population under it has stopped being graded.
-const POPULATION_FLOOR: usize = 8;
+///
+/// It was 8 while 26 tests stood in the Python gates. The gates ported to `tools/wz-verify` took
+/// theirs with them. A port walks the corpus, whose paths are relative to its root by construction
+/// ([`Corpus::files`]), or descends a directory testing each entry's own name (`stack_bound_gate`),
+/// which never sees an ancestor of the root; so the class this lint grades is not written there.
+/// 6 tests remain in the scripts that stay, and the floor sits under them.
+const POPULATION_FLOOR: usize = 4;
 
 /// One test: (line, source, whether its path is relative).
 type Test = (u32, String, bool);
