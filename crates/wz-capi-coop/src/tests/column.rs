@@ -283,7 +283,13 @@ fn a_gets_end_after_its_row_went_reaches_a_standing_place() {
         .expect("a subscriber of the session holds a column");
     // SAFETY: neither function reads the owner, the column's place, which the get holds.
     let callback = unsafe {
-        wz_capi_port::ReplyCallback::of_owner(no_reply, column.at().cast_mut(), 5, end_reads)
+        wz_capi_port::ReplyCallback::of_owner(
+            no_reply,
+            column.at().cast_mut(),
+            wz_capi_port::GetsOwner::of_place(column.at()),
+            5,
+            end_reads,
+        )
     };
     let mut opts = wz_session_core::query_options::QueryOptions::get();
     opts.allowed_destination = Locality::Remote;
@@ -303,7 +309,7 @@ fn a_gets_end_after_its_row_went_reaches_a_standing_place() {
         0,
         "the get that stands holds the place past its row"
     );
-    engine.cancel_gets_of(column.at(), true);
+    engine.cancel_gets_of(wz_capi_port::GetsOwner::of_place(column.at()), true);
     assert_eq!(
         *GET_SAW.lock().unwrap(),
         [0],

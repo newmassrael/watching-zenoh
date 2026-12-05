@@ -59,7 +59,10 @@ impl PieceOut for PieceSink<'_, '_> {
 /// (`vendor/zenoh-pico/src/protocol/config.c` @ `ret = _Z_ERR_SYSTEM_OUT_OF_MEMORY;`). Judged
 /// before anything is opened, by the reading the engine's text is made by ([`kept_text`]), into a
 /// locator text of the stack that is let go of here.
+// Out of line: an open judges each endpoint it was handed through it, and each judgement
+// inlined carried the reading of the scheme and the locator text of its own.
 #[cfg(not(feature = "engine-tokio"))]
+#[inline(never)]
 pub(crate) fn checked_endpoint(endpoint: &str) -> Result<(), crate::result::ZResult> {
     let scheme = read_endpoint(endpoint).scheme;
     // A text with no scheme is the engine's to refuse, as an endpoint it cannot read.

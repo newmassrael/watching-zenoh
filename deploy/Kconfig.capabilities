@@ -224,6 +224,13 @@ config WZ_CAP_SESSION_MEMORY
 	  Report the most memory a session holds, part by part, computed from the limits it opened under: its tables, its handle and the queues and buffers of its links (zext_session_get_memory, zext_session_get_memory_row, wz-own doors).
 	  Exported by: pico.
 
+config WZ_CAP_PANIC_REPORT_FORMATTED
+	bool "panic-report-formatted"
+	default n
+	help
+	  A panic of the host's C library reports its message formatted with its arguments (core::fmt), for a debug build (wz-own). Off, the report is the place the panic was raised and its message where that is a literal, a marker where it is formatted, and no formatting is linked for it.
+	  Exported by: pico.
+
 config WZ_CAP_DECLARATIONS_SYNCED_EVENT
 	bool "declarations-synced-event"
 	default n

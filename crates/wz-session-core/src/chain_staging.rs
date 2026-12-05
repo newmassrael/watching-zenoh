@@ -591,16 +591,19 @@ impl<const SLOTS: usize, const CAP: usize> ChainStaging<SLOTS, CAP> for LentStag
         payload: &[u8],
     ) -> Result<(), StagingError> {
         // `fits` held the end to the capacity, which is at most the buffer's length; the buffer's
-        // own bound is still read, so no byte lands past it whatever was asked.
-        let end = chain.len.saturating_add(payload.len());
+        // own bound is still read, so no byte lands past it whatever was asked. The place is taken
+        // as the payload's own length past the staged end, so the copy's length check is one the
+        // compiler sees hold, and no panic of a length mismatch (with the formatting of its
+        // message) is linked for it.
         let into = self
             .bufs
             .get_mut(chain.at)
             .and_then(Option::as_mut)
-            .and_then(|buf| buf.as_mut_slice().get_mut(chain.len..end))
+            .and_then(|buf| buf.as_mut_slice().get_mut(chain.len..))
+            .and_then(|rest| rest.get_mut(..payload.len()))
             .ok_or(StagingError::ChainCapExceeded)?;
         into.copy_from_slice(payload);
-        chain.len = end;
+        chain.len = chain.len.saturating_add(payload.len());
         Ok(())
     }
 
