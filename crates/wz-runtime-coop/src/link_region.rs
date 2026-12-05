@@ -464,7 +464,7 @@ impl<F: CellFlag> TxRegion<F> {
         self.reserved().unwrap_or_else(|| self.slots())
     }
 
-    /// How many slots a send at `priority` may be lent ([`Self::reserved_for`]).
+    /// How many slots a send at `priority` may be lent (`Self::reserved_for`).
     pub fn slots_for(&self, priority: Priority) -> usize {
         if self.reserved_for(priority).is_some() {
             self.slots()
@@ -486,7 +486,7 @@ impl<F: CellFlag> TxRegion<F> {
     }
 
     /// [`Self::acquire`] for a send at `priority`: one that may take the reserved slot
-    /// ([`Self::reserved_for`]) is lent it where no other slot is.
+    /// (`Self::reserved_for`) is lent it where no other slot is.
     pub fn acquire_for(&self, headroom: usize, priority: Priority) -> Option<TxSlotGrant> {
         if let Some(grant) = self.acquire(headroom) {
             return Some(grant);

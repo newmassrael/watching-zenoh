@@ -659,6 +659,9 @@ mod tests {
                 "{}: an expiry keeps the session as the original's does",
                 original.id()
             );
+            // The rest of the table's policies, each at the original's value where the build
+            // states none and its domain holds it: a leg with `policy-selection` opens zenoh's
+            // and zenoh-c's sessions with their local and interest values on.
             let mut build = SessionPolicy::defaults();
             build
                 .select_handshake_cookie(value)
@@ -666,12 +669,60 @@ mod tests {
             build
                 .select_tx_expiry_keeps_session(keeps)
                 .expect("inside the domain");
+            build
+                .select_local_subscriber(own_or_build(original, LocalSubscriber::STATED))
+                .expect("inside the domain");
+            build
+                .select_local_queryable(own_or_build(original, LocalQueryable::STATED))
+                .expect("inside the domain");
+            build
+                .select_scout_wildcard_ask(own_or_build(original, ScoutWildcardAsk::STATED))
+                .expect("inside the domain");
+            build
+                .select_interest_future(own_or_build(original, InterestFuture::STATED))
+                .expect("inside the domain");
+            build
+                .select_interest_answer(own_or_build(original, InterestAnswer::STATED))
+                .expect("inside the domain");
             assert_eq!(
                 opened,
                 build,
                 "{}: every other policy is the build's",
                 original.id()
             );
+        }
+        // A policy the table gives an original's own value that the snapshot above does not
+        // select would read as `of_original` dropping it.
+        for (policy, original, _) in ORIGINAL_DEFAULTS {
+            assert!(
+                [
+                    "handshake-cookie",
+                    "tx-expiry-keeps-session",
+                    "local-subscriber",
+                    "local-queryable",
+                    "scout-wildcard-ask",
+                    "interest-future",
+                    "interest-answer",
+                ]
+                .contains(policy),
+                "{policy} of {}: an original's value this test does not expect",
+                original.id()
+            );
+        }
+    }
+
+    /// The value of `P` a session of `original` opens at, as the generated table states it: the
+    /// original's own value where the build's environment states none (`stated`, the policy's
+    /// `STATED`) and the build's domain holds it, else the build default.
+    fn own_or_build<P: PolicyValue>(original: Original, stated: bool) -> P {
+        let own = original_default(P::POLICY, original)
+            .and_then(|id| P::IDS.iter().position(|each| *each == id))
+            .and_then(|at| P::ALL.get(at).copied())
+            .unwrap_or(P::DEFAULT);
+        if !stated && P::DOMAIN.contains(own) {
+            own
+        } else {
+            P::DEFAULT
         }
     }
 }

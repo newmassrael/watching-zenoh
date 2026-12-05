@@ -1496,3 +1496,109 @@ fn digest_a_test_only_change_of_this_repository_moves_only_through_the_sources_i
         wrong.iter().take(3).cloned().collect::<Vec<_>>().join("\n")
     );
 }
+
+/// The fixture's first commit, read by a new digester.
+fn first_commit() -> (Fixture, String) {
+    let fixture = fixture();
+    let fx = Fixture::new();
+    let files: Vec<(&str, Option<&str>)> = fixture
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let first = fx.commit(&files, &links);
+    (fx, first)
+}
+
+#[test]
+fn digest_plan_for_paths_adds_a_line_and_selects_as_select_does() {
+    let (fx, first) = first_commit();
+    let tables = empty_tables();
+    let mut dg = Digester::new(fx.root());
+    let tree_of =
+        |c: &str| git_line(fx.root(), &["rev-parse", &format!("{c}^{{tree}}")]).expect("a tree");
+    let paths = vec!["docs/notes/a.md".to_string()];
+    let (base, changed) = dg
+        .paths_commit(&first, &paths, None)
+        .expect("a changed commit");
+    // Red if the commit holds the time it was written: the next plan would find no analysis.
+    assert_eq!(
+        dg.paths_commit(&first, &paths, None).expect("again").1,
+        changed
+    );
+    let noted = fx.commit(&[("docs/notes/a.md", Some("a\n\n"))], &[]);
+    // Red if the change is not a line added to the path alone, or is made on another commit.
+    assert_eq!(
+        (base.as_str(), tree_of(&changed)),
+        (first.as_str(), tree_of(&noted))
+    );
+    let one = |_: Option<&str>| -> Machine {
+        ["rustc", "cargo", "cc", "python", "machine"]
+            .iter()
+            .map(|k| (k.to_string(), "one".to_string()))
+            .collect()
+    };
+    let reader: EnvReader = &one;
+    let (moved, total) = dg
+        .plan_for_paths(&first, &paths, None, &tables)
+        .expect("a plan");
+    // Red if the plan is not `select` over the same two trees, or counts another tree's units.
+    assert_eq!(
+        moved,
+        dg.select(&first, &noted, Some(reader), &tables)
+            .expect("a selection")
+    );
+    assert_eq!(
+        total,
+        dg.lanes(&noted, &tables, None, true).expect("units").len()
+    );
+    // Red if the lane that declares the notes stays, or one that builds a crate moves.
+    assert!(
+        moved.iter().any(|id| id == "G") && !moved.iter().any(|id| id == "B"),
+        "{moved:?}"
+    );
+}
+
+#[test]
+fn digest_plan_for_paths_takes_a_source_and_refuses_a_bare_submodule() {
+    let (fx, first) = first_commit();
+    let dg = Digester::new(fx.root());
+    let tree_of =
+        |c: &str| git_line(fx.root(), &["rev-parse", &format!("{c}^{{tree}}")]).expect("a tree");
+    let noted = fx.commit(&[("docs/notes/a.md", Some("a\n\n"))], &[]);
+    let restored = dg
+        .paths_commit(&noted, &["docs/notes/a.md".to_string()], Some(&first))
+        .expect("a commit");
+    // Red if a path does not take its content at the source.
+    assert_eq!(tree_of(&restored.1), tree_of(&first));
+    let removed = fx.commit(&[("docs/other.md", None)], &[]);
+    let gone = dg
+        .paths_commit(&noted, &["docs/other.md".to_string()], Some(&removed))
+        .expect("a commit");
+    // Red if a path the source does not have is kept.
+    assert_eq!(tree_of(&gone.1), tree_of(&removed));
+    // Red if a submodule is given a line, which no pin can hold.
+    match dg.paths_commit(&first, &["vendor/sub".to_string()], None) {
+        Err(Error::Digest(m)) => assert!(m.contains("is a submodule"), "{m}"),
+        other => panic!("a submodule without a source was planned: {other:?}"),
+    }
+}
+
+#[test]
+fn digest_the_selection_guard_holds_a_unit_and_wants_tests() {
+    let (fx, first) = first_commit();
+    let tables = empty_tables();
+    let mut dg = Digester::new(fx.root());
+    let ctx = dg.context(&first, None).expect("a context");
+    let found: Vec<usize> = [
+        ("crates/core/src", "G"),
+        ("crates/core/src", "B"),
+        ("crates/none", "G"),
+    ]
+    .iter()
+    .map(|(dir, unmoved)| guard_selection(&mut dg, &ctx, dir, unmoved, &tables).expect("a guard"))
+    .collect();
+    // Red if the guard finds nothing where the unit it holds moves or no source is there to
+    // change, or finds something where the change moves units and leaves that one.
+    assert_eq!(found, vec![0, 1, 1]);
+}

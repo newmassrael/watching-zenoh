@@ -2109,8 +2109,9 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     ) {
         let opened = answers.begin_answer();
         #[cfg(all(feature = "liveliness-token", feature = "interest-answer"))]
-        peers.token_answers.answer_record(
+        crate::declare::local_token::answer_record(
             self.tables.held_tokens(),
+            peers.face_link(),
             record,
             peers
                 .subscribers

@@ -150,7 +150,7 @@ use crate::door_links::DoorLinks;
 use crate::ffi::{guard_val, guarded, CClosure as FfiClosure};
 use crate::get_row::GetRecord;
 use crate::keyexpr::wire_key_of;
-use crate::option_fields::{field, field_at};
+use crate::option_fields::{field, field_at, set_field};
 use crate::pubsub::{z_closure_drop_callback_t, z_loaned_sample_t, SampleMarshal, SampleParts};
 use crate::refusal::{refusal_code, Door};
 use crate::reply_keyexpr::{parameters_has_anyke, z_reply_keyexpr_t};
@@ -922,32 +922,11 @@ pub struct GetOptionsLayoutProvenance;
 /// [`Z_GET_TIMEOUT_DEFAULT`] — 0 here means "default", never "infinite".
 #[no_mangle]
 pub unsafe extern "C" fn z_get_options_default(options: *mut z_get_options_t) {
-    if options.is_null() {
-        return;
-    }
-    (*options).payload = core::ptr::null_mut();
-    (*options).encoding = core::ptr::null_mut();
-    (*options).consolidation = z_query_consolidation_t {
-        mode: Z_CONSOLIDATION_MODE_AUTO,
-    };
-    // `z_internal_congestion_control_default_request()` = BLOCK
-    // (`api/constants.h:224-226`) — NOT the DROP the push-side default uses.
-    (*options).congestion_control = crate::qos::Z_CONGESTION_CONTROL_BLOCK;
-    (*options).priority = crate::qos::Z_PRIORITY_DEFAULT;
-    (*options).is_express = false;
-    #[cfg(feature = "local-queryable")]
-    {
-        (*options).allowed_destination = crate::locality::Z_LOCALITY_ANY;
-    }
-    (*options).target = Z_QUERY_TARGET_BEST_MATCHING;
-    (*options).timeout_ms = 0;
-    (*options).attachment = core::ptr::null_mut();
-    #[cfg(feature = "unstable-api")]
-    {
-        (*options).source_info = core::ptr::null_mut();
-        (*options).cancellation_token = core::ptr::null_mut();
-    }
-    (*options).accept_replies = crate::reply_keyexpr::Z_REPLY_KEYEXPR_MATCHING_QUERY;
+    write_get_defaults(
+        options.cast(),
+        core::mem::size_of::<z_get_options_t>(),
+        Some(&GET_SHAPE),
+    );
 }
 
 // --- query-option constructors ---------------------------------------------
@@ -1444,6 +1423,74 @@ pub(crate) static GET_MOVED: GetFacts = GetFacts {
         cancellation_token: *mut crate::cancellation::z_moved_cancellation_token_t
     )),
 };
+
+/// Fill a get door's options of `size` bytes with pico's defaults: the struct zeroed (every moved
+/// field and stamp null, `false`), then, where it states a get's shape, [`GetShape::defaults`]
+/// written where `shape` says each field lies, so a default reads back through the row as the
+/// shape a NULL pointer means. Nothing for NULL options. One body for the get family's defaults
+/// (`z_get_options_default`, `z_querier_options_default`, `z_querier_get_options_default`,
+/// `z_liveliness_get_options_default`), out of line so that no door holds a copy of it.
+///
+/// # Safety
+/// `options` is null or points at `size` writable bytes of a struct of the type `shape` was
+/// written for, where it names one.
+#[inline(never)]
+pub(crate) unsafe fn write_get_defaults(
+    options: *mut c_void,
+    size: usize,
+    shape: Option<&'static ShapeFacts>,
+) {
+    #[cfg(test)]
+    default_rows::wrote(size, shape);
+    if options.is_null() {
+        return;
+    }
+    // SAFETY: the caller's: `options` spans `size` writable bytes, and each offset is a field of
+    // the type `field_at!` held it to.
+    unsafe {
+        core::ptr::write_bytes(options.cast::<u8>(), 0, size);
+        if let Some(facts) = shape {
+            let defaults = GetShape::defaults();
+            set_field(options, facts.target, defaults.target);
+            set_field(options, facts.consolidation, defaults.consolidation);
+            set_field(options, facts.timeout_ms, defaults.timeout_ms);
+            set_field(options, facts.accept_replies, defaults.accept_replies);
+            set_field(
+                options,
+                facts.congestion_control,
+                defaults.qos.congestion_control,
+            );
+            set_field(options, facts.priority, defaults.qos.priority);
+            set_field(options, facts.is_express, defaults.qos.is_express);
+            // The shape's default reaches every queryable where the field exists: pico's ANY.
+            #[cfg(feature = "local-queryable")]
+            set_field(options, facts.destination, crate::locality::Z_LOCALITY_ANY);
+        }
+    }
+}
+
+/// The size and the shape row [`write_get_defaults`] last wrote by on this thread, so a test can
+/// tell which a door handed it. In test builds alone.
+#[cfg(test)]
+pub(crate) mod default_rows {
+    use super::ShapeFacts;
+    use core::cell::Cell;
+
+    std::thread_local! {
+        static LAST: Cell<(usize, *const ShapeFacts)> =
+            const { Cell::new((0, core::ptr::null())) };
+    }
+
+    pub(super) fn wrote(size: usize, shape: Option<&'static ShapeFacts>) {
+        LAST.with(|last| last.set((size, shape.map_or(core::ptr::null(), core::ptr::from_ref))));
+    }
+
+    /// The size and the shape row (null for none) a default was last written by, `(0, null)`
+    /// before any.
+    pub(crate) fn last() -> (usize, *const ShapeFacts) {
+        LAST.with(Cell::get)
+    }
+}
 
 /// The selector parameters `parameters` points at, `len` bytes; none for a null pointer.
 ///
@@ -3310,6 +3357,108 @@ mod tests {
         // SAFETY: the session is live and owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }
+    /// Each get door's default is written by the family's one body with its own size and its own
+    /// shape row: a struct that held `0xAA` in every byte holds what a zeroed struct given pico's
+    /// defaults field by field holds, and NULL options are written nothing. Turned red by a default
+    /// door that writes its struct itself, hands another struct's size or another door's row, or a
+    /// shape default written at another field's offset.
+    #[test]
+    fn each_get_default_is_written_by_its_row() {
+        use crate::option_fields::{bytes_of, filled};
+        use crate::qos::{Z_CONGESTION_CONTROL_BLOCK, Z_PRIORITY_DEFAULT};
+        use crate::querier::{
+            z_querier_get_options_default, z_querier_get_options_t, z_querier_options_default,
+            z_querier_options_t, QUERIER_SHAPE,
+        };
+        use crate::reply_keyexpr::Z_REPLY_KEYEXPR_MATCHING_QUERY;
+        let by = |size: usize, row: Option<&'static ShapeFacts>| {
+            (size, row.map_or(core::ptr::null(), core::ptr::from_ref))
+        };
+        // SAFETY: each door fills a struct of its own type; each expected value is a zeroed
+        // struct given pico's defaults by name.
+        unsafe {
+            let get = filled(|at| z_get_options_default(at));
+            assert_eq!(
+                default_rows::last(),
+                by(core::mem::size_of::<z_get_options_t>(), Some(&GET_SHAPE)),
+                "z_get_options_default writes by its row"
+            );
+            let mut want: z_get_options_t = core::mem::zeroed();
+            want.consolidation = z_query_consolidation_t {
+                mode: Z_CONSOLIDATION_MODE_AUTO,
+            };
+            want.congestion_control = Z_CONGESTION_CONTROL_BLOCK;
+            want.priority = Z_PRIORITY_DEFAULT;
+            want.target = Z_QUERY_TARGET_BEST_MATCHING;
+            want.accept_replies = Z_REPLY_KEYEXPR_MATCHING_QUERY;
+            #[cfg(feature = "local-queryable")]
+            {
+                want.allowed_destination = crate::locality::Z_LOCALITY_ANY;
+            }
+            assert_eq!(get, bytes_of(&want), "pico's get defaults");
+
+            let querier = filled(|at| z_querier_options_default(at));
+            assert_eq!(
+                default_rows::last(),
+                by(
+                    core::mem::size_of::<z_querier_options_t>(),
+                    Some(&QUERIER_SHAPE)
+                ),
+                "z_querier_options_default writes by its row"
+            );
+            let mut want: z_querier_options_t = core::mem::zeroed();
+            want.consolidation = z_query_consolidation_t {
+                mode: Z_CONSOLIDATION_MODE_AUTO,
+            };
+            want.congestion_control = Z_CONGESTION_CONTROL_BLOCK;
+            want.priority = Z_PRIORITY_DEFAULT;
+            want.target = Z_QUERY_TARGET_BEST_MATCHING;
+            want.accept_replies = Z_REPLY_KEYEXPR_MATCHING_QUERY;
+            #[cfg(feature = "local-queryable")]
+            {
+                want.allowed_destination = crate::locality::Z_LOCALITY_ANY;
+            }
+            assert_eq!(querier, bytes_of(&want), "pico's querier defaults");
+
+            let querier_get = filled(|at| z_querier_get_options_default(at));
+            assert_eq!(
+                default_rows::last(),
+                by(core::mem::size_of::<z_querier_get_options_t>(), None),
+                "z_querier_get_options_default writes by the family's body"
+            );
+            let want: z_querier_get_options_t = core::mem::zeroed();
+            assert_eq!(
+                querier_get,
+                bytes_of(&want),
+                "every querier get option null"
+            );
+
+            #[cfg(feature = "liveliness-get")]
+            {
+                use crate::liveliness::{
+                    z_liveliness_get_options_default, z_liveliness_get_options_t,
+                };
+                let liveliness = filled(|at| {
+                    assert_eq!(z_liveliness_get_options_default(at), Z_OK);
+                });
+                assert_eq!(
+                    default_rows::last(),
+                    by(core::mem::size_of::<z_liveliness_get_options_t>(), None),
+                    "z_liveliness_get_options_default writes by the family's body"
+                );
+                let want: z_liveliness_get_options_t = core::mem::zeroed();
+                assert_eq!(liveliness, bytes_of(&want), "a zero timeout and no token");
+            }
+
+            z_get_options_default(core::ptr::null_mut());
+            assert_eq!(
+                default_rows::last(),
+                by(core::mem::size_of::<z_get_options_t>(), Some(&GET_SHAPE)),
+                "NULL options are the row's too"
+            );
+        }
+    }
+
     /// A NULL options pointer shapes a get as the options `z_get_options_default` writes do, read
     /// through the one reader a caller's options go through.
     #[test]

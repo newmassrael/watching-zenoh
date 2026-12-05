@@ -46,6 +46,7 @@
 
 #[allow(unused_imports)]
 use crate::prelude::*;
+use wz_capi_port::EngineCallbacks;
 
 use core::cell::Cell;
 
@@ -156,18 +157,25 @@ impl QueryableCall {
 /// The query's Final follows when its hold is let go of ([`CoopEngine::answer`]). The first reply
 /// holds the link's replies in that frame, so the rest and the Final leave with it in one send at
 /// the end of the turn.
-pub(super) struct Onward<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> {
-    engine: &'a CoopEngine<L, C>,
+pub(super) struct Onward<
+    'a,
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+> {
+    engine: &'a CoopEngine<L, C, Abi>,
     generation: u64,
     /// Whether a reply of this turn raised the hold on the link's replies: the turn's own flag,
     /// shared by every reply of the turn, which the turn's end reads.
     raised: &'a Cell<bool>,
 }
 
-impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Onward<'a, L, C> {
+impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    Onward<'a, L, C, Abi>
+{
     /// The replies to a query that came in under `generation`, in the turn whose flag `raised` is.
     pub(super) fn to(
-        engine: &'a CoopEngine<L, C>,
+        engine: &'a CoopEngine<L, C, Abi>,
         generation: u64,
         raised: &'a Cell<bool>,
     ) -> Self {
@@ -179,7 +187,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Onward<'a, L,
     }
 }
 
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> StagesReplies for Onward<'_, L, C> {
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> StagesReplies
+    for Onward<'_, L, C, Abi>
+{
     fn stage_reply(&mut self, parts: ReplyParts<'_>) -> Result<(), ReplyError> {
         self.engine.send_reply(self.generation, parts, self.raised)
     }
@@ -202,7 +212,7 @@ pub(super) enum Release {
 /// the port's locks. The plane is shared with what answers outside the session's lock, and
 /// everything that shares it lies in the engine, which a kept query reaches by a weak handle
 /// alone, so none of them reads a row of its held Finals after the arena that lent them went.
-pub(super) type QueryPlane = wz_session_core::query_plane::QueryPlane<CoopCalls>;
+pub(super) type QueryPlane<Abi> = wz_session_core::query_plane::QueryPlane<CoopCalls<Abi>>;
 
 // The rows a form that lays its state out at the open lends the queries answered; the on-use form
 // counts them in its own tables and names none.
@@ -220,14 +230,15 @@ pub(super) use wz_session_core::query_plane::LOCAL_QUERY;
 /// The row of the plane's held Finals a get of the session's own takes before any of its legs is
 /// issued.
 #[cfg(feature = "local-queryable")]
-pub(super) type OwnFinalHold<'a> = wz_session_core::query_plane::OwnFinalHold<'a, CoopCalls>;
+pub(super) type OwnFinalHold<'a, Abi> =
+    wz_session_core::query_plane::OwnFinalHold<'a, CoopCalls<Abi>>;
 
 /// The calls begun on the queryables of the session one of its own gets reached, held in the get's
 /// own frame: `MAX_QUERYABLES` row addresses and a length (808 bytes on a 64-bit target and 404 on
 /// a 32-bit one at the build's default of 100 queryables), nested at most `MAX_PENDING_FINALS`
 /// deep.
 #[cfg(feature = "local-queryable")]
-pub(super) type Asked = wz_session_core::query_plane::Asked<CoopCalls>;
+pub(super) type Asked<Abi> = wz_session_core::query_plane::Asked<CoopCalls<Abi>>;
 
 // A call is a row's address alone; the stack cost stated on `Asked` holds while it stays so.
 #[cfg(feature = "local-queryable")]
@@ -323,13 +334,13 @@ impl OwnGet<'_> {
         all(wz_on_use, feature = "std", feature = "liveliness", feature = "listen")
     )
 ))]
-pub(super) fn leaked_plane(rows: usize) -> Box<QueryPlane> {
+pub(super) fn leaked_plane<Abi: EngineCallbacks>(rows: usize) -> Box<QueryPlane<Abi>> {
     let holds = leaked_holds(rows);
-    let mut place = Box::<QueryPlane>::new_uninit();
+    let mut place = Box::<QueryPlane<Abi>>::new_uninit();
     // SAFETY: the box's place is valid for writes of the plane, which stays there.
     unsafe {
         QueryPlane::init_at(
-            core::ptr::NonNull::from(&mut *place).cast::<QueryPlane>(),
+            core::ptr::NonNull::from(&mut *place).cast::<QueryPlane<Abi>>(),
             holds,
         );
         place.assume_init()
@@ -370,7 +381,9 @@ fn leaked_holds(rows: usize) -> PlaneHolds {
     )
 }
 
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> {
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    CoopEngine<L, C, Abi>
+{
     /// How many arrivals at a queryable were refused for want of a row to hold their Final.
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn queries_refused(&self) -> u64 {

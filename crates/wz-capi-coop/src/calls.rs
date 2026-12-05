@@ -18,16 +18,20 @@ use crate::engine::LivelinessCall;
 use crate::engine::QueryableCall;
 use crate::engine::{CallEnd, SubscriberCall};
 use crate::form::CoopForm;
+use wz_capi_port::{EngineCallbacks, PortSample};
 #[cfg(feature = "liveliness")]
 use wz_session_core::declare::liveliness_sample::LivelinessSample;
 
 /// The calls the engine's round owes and the kinds of record it keeps: each kind of row the
 /// engine's build keeps none of has the call [`Infallible`](core::convert::Infallible) and a
 /// record kind of no size.
-pub(crate) enum CoopCalls {}
+pub(crate) struct CoopCalls<Abi>(
+    core::convert::Infallible,
+    core::marker::PhantomData<fn() -> Abi>,
+);
 
-impl RoundCalls for CoopCalls {
-    type Subscriber = SubscriberCall;
+impl<Abi: EngineCallbacks> RoundCalls for CoopCalls<Abi> {
+    type Subscriber = SubscriberCall<Abi::Sample>;
     #[cfg(feature = "liveliness")]
     type Liveliness = LivelinessCall;
     #[cfg(not(feature = "liveliness"))]
@@ -72,7 +76,7 @@ impl RoundCalls for CoopCalls {
     type TablePolicy = crate::StatePolicy;
 }
 
-impl PlaneCalls for CoopCalls {
+impl<Abi: EngineCallbacks> PlaneCalls for CoopCalls<Abi> {
     #[cfg(feature = "local-queryable")]
     type LocalAnswers = wz_session_core::session_tables::Present;
     #[cfg(not(feature = "local-queryable"))]
@@ -107,13 +111,13 @@ fn walked(end: CallEnd) -> bool {
     matches!(end, CallEnd::LetGo(_) | CallEnd::Joined)
 }
 
-impl RoundCall for SubscriberCall {
+impl<S: PortSample> RoundCall for SubscriberCall<S> {
     fn end(self) -> bool {
         walked(SubscriberCall::end(self))
     }
 }
 
-impl SampleCall for SubscriberCall {
+impl<S: PortSample> SampleCall for SubscriberCall<S> {
     fn hand(&self, sample: &SampleRef<'_>) {
         SubscriberCall::hand(self, sample);
     }

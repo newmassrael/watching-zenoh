@@ -96,7 +96,7 @@ pub struct OpenedSession<
 
 /// The session table of a host over the stack `T`: its slots hold `T`'s driver by value and the
 /// sessions in them are read through that type.
-type SessionTable<C, T, E, const S: usize> = SessionSlots<
+pub type SessionTable<C, T, E, const S: usize> = SessionSlots<
     CoopRuntime<C, <T as SlotStack>::Driver>,
     CoopTime<C>,
     <T as SlotStack>::Driver,

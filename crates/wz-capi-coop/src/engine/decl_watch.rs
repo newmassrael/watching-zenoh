@@ -1174,7 +1174,7 @@ mod tests {
 
     /// The application's tables as this engine binds them, in the heap profile's storage: its
     /// observers are the watches' own ([`WatchObserver`]), as the registry's are.
-    type SlotObserver = SlotObserverOf<CoopSinks>;
+    type SlotObserver = SlotObserverOf<CoopSinks<wz_capi_port::PortCallbacks>>;
 
     const PEER: [u8; 4] = [0xc3; 4];
 
