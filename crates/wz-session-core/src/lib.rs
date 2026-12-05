@@ -2480,6 +2480,16 @@ pub mod declaration_sync;
 #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
 pub mod drive;
 
+// The walk of a group member's datagram and the read of each message's head (`multicast_rx`'s walk
+// of a kept datagram).
+#[cfg(all(
+    feature = "codec-frame",
+    feature = "storage-profile",
+    wz_group_frames,
+    feature = "reassembly"
+))]
+mod unit_walk;
+
 // The unicast session's own timers (handshake, lease, keep-alive, the application layer's wake),
 // which every drive loop asks when it may wait and tells the time. Gated like [`drive`], whose
 // comparators it sequences.
@@ -3035,15 +3045,15 @@ pub mod multicast_stats;
 ))]
 pub mod multicast_tx;
 
-// A multicast group's send place in zenoh-pico's `_wbuf` form: one batch buffer, each conduit's
-// next number and the datagram the socket refused, written once and sent from where it lies. Its
-// writes of a network message are gated inside by the messages a group sends.
+// A transport's send place in zenoh-pico's `_wbuf` form: one batch, each conduit's next number
+// and the datagram the socket refused, written once and sent from where it lies; a group's, and a
+// link's conduit's. Its writes of a network message are gated inside by the messages it sends.
 #[cfg(all(
-    feature = "session-multicast",
+    any(feature = "session-multicast", feature = "session-unicast"),
     feature = "codec-frame",
     feature = "storage-profile"
 ))]
-pub mod group_send;
+pub mod send_place;
 
 // R311md — the shared observer-drain reply sink SSOT
 // (`multicast_reply_sink::MulticastReplySink<Q>` +

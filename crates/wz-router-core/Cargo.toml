@@ -53,6 +53,8 @@ routing-peer = [
     "wz-session-core/codec-response-final",
     "dep:sce-forge-runtime",
     "dep:log",
+    # The runtime whose mutex the registry of links is kept under (`router_engine`).
+    "dep:wz-runtime-core",
 ]
 # The regions a node serves, the hat kind of each and the filter between them
 # (`routing_region`): the structure every routing table is keyed by, which a node that only
@@ -86,6 +88,11 @@ transport-stats = ["wz-session-core?/transport-stats"]
 transport-shm = ["wz-session-core?/transport-shm"]
 session-extshm = ["transport-shm", "wz-session-core?/session-extshm"]
 session-close-ingress = ["wz-session-core?/session-close-ingress"]
+# A router's faces onto multicast groups: the engine names what a group is sent through
+# (`router_engine::RouterEngine::GroupTx`).
+router-multicast-faces = ["routing-peer"]
+# The node's authentication of a session (`session_auth`), over the session core's dispatch.
+session-extauth = ["wz-session-core?/session-extauth"]
 # A face as an admin `sessions[]` row, which the admin space writes.
 adminspace-core = ["dep:wz-admin", "wz-admin/adminspace-core", "wz-admin/session-unicast"]
 # The rules the interceptors enforce, as values (`interceptor_rules`): the direction a rule
@@ -169,6 +176,8 @@ siphasher = { version = "1", default-features = false, optional = true }
 # defaults: each feature above names what it reads of the session core, so an engine that takes
 # the gossip alone keeps the session core's features its own.
 wz-session-core = { path = "../wz-session-core", default-features = false, optional = true }
+# The runtime services an engine names to the router (`routing-peer`).
+wz-runtime-core = { path = "../wz-runtime-core", optional = true }
 # The access-control policy engine the enforcer asks (`access-acl`).
 wz-access-control = { path = "../wz-access-control", optional = true }
 # The refusal of a QoS extension that cannot be written (`access-qos-overwrite`).

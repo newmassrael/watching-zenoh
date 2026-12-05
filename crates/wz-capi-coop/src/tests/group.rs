@@ -6260,3 +6260,201 @@ mod member_interest {
         }
     }
 }
+
+/// A group of shared memory: one whose join says the session's transports on it are
+/// (`GroupJoin::is_shm`), in a session that holds shared memory. A put of a buffer of shared memory
+/// on it, and a get whose value is one, reach every member as the buffer's descriptor, with nothing
+/// asked of a member first, as upstream's multicast transport maps every message once it holds a
+/// shared-memory context (`io/zenoh-transport/src/multicast/tx.rs` @
+/// `if let Some(shm_context) = &self.shm_context {`), and its face reads a member's descriptor; a
+/// group that is not one sends the bytes.
+#[cfg(feature = "transport-shm")]
+mod shared_memory {
+    use std::sync::{Arc, Mutex};
+
+    use wz_capi_port::{SessionApi, SessionDrive, SubscriberSink, WireKey};
+    use wz_session_core::link::RxBytes;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::sink::SampleRef;
+    use wz_shm_host::shm_buffer::IssuedBuffer;
+
+    use super::{eventually, member_config, open_member, until_members_know_each_other, GROUP};
+    use super::{Engine, Network};
+    use crate::{CoopConfig, EngineHold, SessionShm};
+
+    /// The bytes the first member writes into the buffer it sends.
+    const IN_BUFFER: &[u8] = b"over the group in shared memory";
+
+    /// What a member keeps of each payload or value it is handed: its bytes and a share of the
+    /// storage they lie in.
+    type Kept = Arc<Mutex<Vec<(Vec<u8>, Option<RxBytes>)>>>;
+
+    /// `member`'s config, holding the process's shared memory, its group one of shared memory
+    /// where `is_shm`.
+    fn shm_member(member: u8, is_shm: bool) -> CoopConfig {
+        let mut config = member_config(member, GROUP);
+        config.groups[0].is_shm = is_shm;
+        CoopConfig {
+            shared_memory: Some(SessionShm::of_process()),
+            ..config
+        }
+    }
+
+    /// Two members of a group that is one of shared memory where `is_shm`, each stepped by its
+    /// read task, which know each other.
+    fn members(is_shm: bool) -> [EngineHold<Engine>; 2] {
+        let network = Arc::new(Network::default());
+        let first = open_member(&network, 1, shm_member(1, is_shm)).expect("the first joins");
+        let second = open_member(&network, 2, shm_member(2, is_shm)).expect("the second joins");
+        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+        until_members_know_each_other(&first, &second);
+        [first, second]
+    }
+
+    /// A buffer holding [`IN_BUFFER`].
+    fn buffer() -> Arc<IssuedBuffer> {
+        let mut issued = IssuedBuffer::alloc(IN_BUFFER.len()).expect("the host gives a buffer");
+        issued.write(IN_BUFFER);
+        Arc::new(issued)
+    }
+
+    /// What `kept` was handed, once `eventually` it was, and whether the owner of `issued` then
+    /// held it alone; `kept` let go of after.
+    fn handed(kept: &Kept, issued: &IssuedBuffer) -> (Vec<Vec<u8>>, bool) {
+        eventually("the second member to be handed the buffer", || {
+            !kept.lock().unwrap().is_empty()
+        });
+        let heard = kept
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(bytes, _)| bytes.clone())
+            .collect();
+        let alone = issued.is_unique();
+        kept.lock().unwrap().clear();
+        (heard, alone)
+    }
+
+    /// The first member of a group of shared memory where `is_shm` puts a buffer on it, which the
+    /// second's subscriber keeps a share of: what it was handed, and whether the owner held the
+    /// buffer alone meanwhile.
+    fn put_buffer(is_shm: bool) -> (Vec<Vec<u8>>, bool) {
+        let [first, second] = members(is_shm);
+        let kept: Kept = Arc::default();
+        let into = kept.clone();
+        second
+            .declare_entity_on_wire(
+                "demo/shm/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        into.lock()
+                            .unwrap()
+                            .push((sample.payload.to_vec(), sample.payload_shared_owned()));
+                    }),
+                },
+            )
+            .expect("a session with ids left declares");
+        let issued = buffer();
+        first
+            .publish_shm_on_wire_all(
+                "demo/shm/a",
+                &WireKey::literal(),
+                issued.send_handle(),
+                &PublishOptions::put().with_locality(Locality::Remote),
+            )
+            .expect("a put the group carries");
+        let seen = handed(&kept, &issued);
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
+        seen
+    }
+
+    /// A buffer put on a group of shared memory reaches the other member as its descriptor: it
+    /// hears the bytes the buffer holds, and while it keeps them the owner does not hold the buffer
+    /// alone. Turned red by a group's send that puts the bytes on the group
+    /// (`GroupTx::publish_shm` passed over), or a group's face that does not read a descriptor
+    /// (nothing is heard).
+    #[test]
+    fn a_buffer_put_on_a_group_of_shared_memory_goes_as_its_descriptor() {
+        assert_eq!(put_buffer(true), (vec![IN_BUFFER.to_vec()], false));
+    }
+
+    /// CONTROL: a buffer put on a group that is not one of shared memory reaches the other member
+    /// as its bytes, and the owner holds the buffer alone. Turned red by a group's send that puts a
+    /// descriptor on any group.
+    #[test]
+    fn a_buffer_put_on_a_group_that_is_not_one_of_shared_memory_goes_as_its_bytes() {
+        assert_eq!(put_buffer(false), (vec![IN_BUFFER.to_vec()], true));
+    }
+
+    /// The first member of a group of shared memory where `is_shm` asks it a get whose value is a
+    /// buffer, which the second's queryable keeps a share of: what it was handed, and whether the
+    /// owner held the buffer alone meanwhile.
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    fn ask_with_buffer(is_shm: bool) -> (Vec<Vec<u8>>, bool) {
+        let [first, second] = members(is_shm);
+        let kept: Kept = Arc::default();
+        let into = kept.clone();
+        second
+            .declare_entity_on_wire(
+                "demo/shm/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Queryable {
+                    history: false,
+                    complete: false,
+                    allowed_origin: Locality::Any,
+                    sink: wz_capi_port::QueryableSink::shared(
+                        move |query: &wz_session_core::query_sink::QueryRef<'_>, _| {
+                            into.lock().unwrap().push((
+                                query.payload.unwrap_or_default().to_vec(),
+                                query.payload_shared.cloned(),
+                            ));
+                        },
+                    ),
+                },
+            )
+            .expect("the engine has queryables in this build");
+        let issued = buffer();
+        let mut opts = wz_session_core::query_options::QueryOptions::get();
+        opts.allowed_destination = Locality::Remote;
+        opts.timeout_ms = 60_000;
+        first
+            .get_shm_on_wire(
+                "demo/shm/a",
+                &WireKey::literal(),
+                &opts,
+                issued.send_handle(),
+                None,
+                wz_capi_port::ReplyCallback::shared(
+                    |_: &wz_session_core::reply_sink::ReplyRef<'_>| {},
+                ),
+            )
+            .expect("the get is issued");
+        let seen = handed(&kept, &issued);
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
+        seen
+    }
+
+    /// A get whose value is a buffer, asked of a group of shared memory, reaches the other member's
+    /// queryable with the buffer's descriptor for its value; the CONTROL is the same get of a group
+    /// that is not one, which carries the bytes and leaves the owner holding the buffer alone.
+    /// Turned red by a group's leg that asks with the bytes on every group (`GroupFace::ask_shm`
+    /// passed over), or one that sends a descriptor on any group.
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    #[test]
+    fn a_get_whose_value_is_a_buffer_goes_on_a_group_of_shared_memory_with_its_descriptor() {
+        assert_eq!(ask_with_buffer(true), (vec![IN_BUFFER.to_vec()], false));
+        assert_eq!(
+            ask_with_buffer(false),
+            (vec![IN_BUFFER.to_vec()], true),
+            "CONTROL: a group that is not one of shared memory"
+        );
+    }
+}

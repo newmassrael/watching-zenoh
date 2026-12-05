@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! A group's send socket as the group's send place reaches it (`wz_session_core::group_send`):
+//! A group's send socket as the group's send place reaches it (`wz_session_core::send_place`):
 //! the place writes the group's batch and offers it, and the driver hands the datagram to the
 //! socket from where it was written, as zenoh-pico's multicast send writes its buffer to the
 //! socket (`vendor/zenoh-pico/src/transport/common/tx.c` @
@@ -27,7 +27,8 @@ use core::ptr::NonNull;
 use wz_runtime_coop::group_transport::{GroupSend, GroupTransport};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use wz_session_core::byte_cells::zeroed_bytes;
-use wz_session_core::group_send::{GroupOffer, GroupWire, Waited};
+use wz_session_core::qos::Priority;
+use wz_session_core::send_place::{PlaceOffer, PlaceWire, Waited};
 
 #[cfg(all(
     feature = "alloc",
@@ -187,13 +188,13 @@ impl<L, P> GroupLinkDriver<L, P> {
 // The port's send, and the host's wait for the socket's room, which runs the host's tasks first.
 // A failed send loses the datagram and nothing else: a group's next datagram may well leave, so
 // the place goes on and its holder counts the loss.
-impl<L: GroupPort, P: GroupTxPace> GroupWire for GroupLinkDriver<L, P> {
-    fn offer(&self, datagram: &[u8]) -> GroupOffer {
+impl<L: GroupPort, P: GroupTxPace> PlaceWire for GroupLinkDriver<L, P> {
+    fn offer(&self, datagram: &[u8], _priority: Priority, _reliable: bool) -> PlaceOffer {
         match self.port.send_now(datagram) {
-            Some(GroupSend::Sent) => GroupOffer::Sent,
-            Some(GroupSend::Full) => GroupOffer::Full,
-            Some(GroupSend::Failed) => GroupOffer::Failed,
-            None => GroupOffer::Closed,
+            Some(GroupSend::Sent) => PlaceOffer::Sent,
+            Some(GroupSend::Full) => PlaceOffer::Full,
+            Some(GroupSend::Failed) => PlaceOffer::Failed,
+            None => PlaceOffer::Closed,
         }
     }
 
@@ -220,7 +221,8 @@ mod tests {
     use core::net::SocketAddr;
 
     use wz_runtime_coop::group_transport::{GroupSend, GroupTransport};
-    use wz_session_core::group_send::{GroupOffer, GroupWire};
+    use wz_session_core::qos::Priority;
+    use wz_session_core::send_place::{PlaceOffer, PlaceWire};
 
     use super::super::GroupTxPace;
     use super::{GroupLinkDriver, LentPort};
@@ -297,23 +299,35 @@ mod tests {
     /// A datagram offered while the transport is lent leaves on it as it was written, answered as
     /// the socket answered it; one offered with nothing lent is the closed socket's, sending
     /// nothing, before the lend and after it. Turned red by a port that keeps the transport past
-    /// its lend, or an answer of the socket read as another (`GroupWire::offer`).
+    /// its lend, or an answer of the socket read as another (`PlaceWire::offer`).
     #[test]
     fn a_lent_port_offers_only_while_its_transport_is_lent() {
         let driver = GroupLinkDriver::over(LentPort::new(), Host::default());
         let mut wire = Wire::default();
-        assert_eq!(driver.offer(&[1]), GroupOffer::Closed, "nothing lent yet");
-        let sent = driver.port().lend(&mut wire, || driver.offer(&[2, 3]));
-        assert_eq!(sent, GroupOffer::Sent);
+        assert_eq!(
+            driver.offer(&[1], Priority::DEFAULT, true),
+            PlaceOffer::Closed,
+            "nothing lent yet"
+        );
+        let sent = driver
+            .port()
+            .lend(&mut wire, || driver.offer(&[2, 3], Priority::DEFAULT, true));
+        assert_eq!(sent, PlaceOffer::Sent);
         for (answer, offered) in [
-            (GroupSend::Full, GroupOffer::Full),
-            (GroupSend::Failed, GroupOffer::Failed),
+            (GroupSend::Full, PlaceOffer::Full),
+            (GroupSend::Failed, PlaceOffer::Failed),
         ] {
             wire.answer = Some(answer);
-            let got = driver.port().lend(&mut wire, || driver.offer(&[9]));
+            let got = driver
+                .port()
+                .lend(&mut wire, || driver.offer(&[9], Priority::DEFAULT, true));
             assert_eq!(got, offered);
         }
-        assert_eq!(driver.offer(&[4]), GroupOffer::Closed, "the lend ended");
+        assert_eq!(
+            driver.offer(&[4], Priority::DEFAULT, true),
+            PlaceOffer::Closed,
+            "the lend ended"
+        );
         assert_eq!(wire.seen, [vec![2, 3]]);
     }
 
@@ -327,9 +341,14 @@ mod tests {
         let (mut outer, mut inner) = (Wire::default(), Wire::default());
         driver.port().lend(&mut outer, || {
             assert!(driver.port().send_wait(&[1]));
-            let sent = driver.port().lend(&mut inner, || driver.offer(&[2]));
-            assert_eq!(sent, GroupOffer::Sent);
-            assert_eq!(driver.offer(&[3]), GroupOffer::Sent);
+            let sent = driver
+                .port()
+                .lend(&mut inner, || driver.offer(&[2], Priority::DEFAULT, true));
+            assert_eq!(sent, PlaceOffer::Sent);
+            assert_eq!(
+                driver.offer(&[3], Priority::DEFAULT, true),
+                PlaceOffer::Sent
+            );
         });
         assert!(!driver.port().send_wait(&[4]), "nothing lent");
         assert_eq!(outer.seen, [vec![1], vec![3]]);
@@ -339,7 +358,7 @@ mod tests {
     /// A wait for room runs the host's tasks, then waits on the socket once, and answers whether
     /// room came and how long it took, never past the wait it was allowed; the session's end is
     /// the host's. Turned red by a wait that runs no task, waits twice, or reports a wait longer
-    /// than allowed (`GroupWire::wait_room`).
+    /// than allowed (`PlaceWire::wait_room`).
     #[test]
     fn a_wait_for_room_is_the_hosts_and_reports_what_it_took() {
         let host = Host {
