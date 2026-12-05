@@ -121,6 +121,28 @@ mod posix_host {
         .counted_by::<wz_capi_coop::LinkCount, S>(links)
     }
 
+    /// The links `S` with `quic/` links over the host's UDP sockets beside them: QUIC
+    /// connections under the TLS the session's config states.
+    #[cfg(feature = "transport-link-quic")]
+    pub(crate) type WithQuic<S> = wz_capi_coop::quic::QuicLinks<
+        S,
+        wz_capi_coop::quic::QuicHost<wz_runtime_posix::net::PosixUdpSocket>,
+        wz_capi_coop::LinkCount,
+    >;
+
+    /// The connection a `quic/` link of [`WithQuic`] holds, in the place of the links it wraps.
+    #[cfg(feature = "transport-link-quic")]
+    pub(crate) type QuicStream =
+        wz_capi_coop::quic::QuicConnection<wz_runtime_posix::net::PosixUdpSocket>;
+
+    /// `links`, and `quic/` links over the host's UDP sockets beside them, dialled and listened
+    /// on under `tls`.
+    #[cfg(feature = "transport-link-quic")]
+    pub(crate) fn with_quic<S>(links: S, tls: wz_capi_coop::quic::QuicTls) -> WithQuic<S> {
+        wz_capi_coop::quic::QuicLinks::new((), wz_capi_coop::quic::QuicHost::new((), tls))
+            .counted_by::<wz_capi_coop::LinkCount, S>(links)
+    }
+
     /// The groups `G` joins with the `reth/` groups beside them, joined on the host's raw packet
     /// sockets.
     #[cfg(feature = "raweth-transport")]
@@ -210,6 +232,28 @@ mod windows_host {
             handshakes,
         )
         .counted_by::<wz_capi_coop::LinkCount, S>(links)
+    }
+
+    /// The links `S` with `quic/` links over Winsock's UDP sockets beside them: QUIC connections
+    /// under the TLS the session's config states.
+    #[cfg(feature = "transport-link-quic")]
+    pub(crate) type WithQuic<S> = wz_capi_coop::quic::QuicLinks<
+        S,
+        wz_capi_coop::quic::QuicHost<wz_runtime_posix::windows::net::WindowsUdpSocket>,
+        wz_capi_coop::LinkCount,
+    >;
+
+    /// The connection a `quic/` link of [`WithQuic`] holds, in the place of the links it wraps.
+    #[cfg(feature = "transport-link-quic")]
+    pub(crate) type QuicStream =
+        wz_capi_coop::quic::QuicConnection<wz_runtime_posix::windows::net::WindowsUdpSocket>;
+
+    /// `links`, and `quic/` links over Winsock's UDP sockets beside them, dialled and listened
+    /// on under `tls`.
+    #[cfg(feature = "transport-link-quic")]
+    pub(crate) fn with_quic<S>(links: S, tls: wz_capi_coop::quic::QuicTls) -> WithQuic<S> {
+        wz_capi_coop::quic::QuicLinks::new((), wz_capi_coop::quic::QuicHost::new((), tls))
+            .counted_by::<wz_capi_coop::LinkCount, S>(links)
     }
 
     pub(crate) fn clock() -> Clock {

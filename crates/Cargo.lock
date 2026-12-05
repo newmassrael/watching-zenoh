@@ -3962,6 +3962,7 @@ dependencies = [
  "wz-codecs",
  "wz-ext-pubsub",
  "wz-host-sync",
+ "wz-link-quic",
  "wz-node-time",
  "wz-open-plan",
  "wz-platform",
