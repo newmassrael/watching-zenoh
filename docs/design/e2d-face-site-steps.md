@@ -136,3 +136,31 @@ the same record's `link` field, so whichever lands second is rebased on the othe
   (`face_link_at`, `announced_face_link_at`) could write its locators under the hold instead
   of copying them; that changes the port's `face_link_at` answer, so it is D3-8's to take, and
   is worth at most the copy's share of those two reads.
+
+## 7. The twin's form against zenoh-pico's contract (2026-12-06)
+
+The twin's per-face send places do not come from zenoh-pico's preset. They come from the owner's
+ruling of 2026-12-01 (`u1-one-session-core.md` 3.8, `d6-one-lock.md` 4.4 and 10), which
+rejected one transport-wide send lock for its head-of-line blocking across faces. zenoh-pico
+1.10.2 (`vendor/zenoh-pico`), multi-threaded arm:
+
+| observation | zenoh-pico | one lock (`wz_one_lock`) | face places (`wz_face_places`) |
+|---|---|---|---|
+| two threads send | a peer's sends share one write buffer and one `_mutex_tx` (`src/transport/common/tx.c` @ `_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, &curr_peer->_socket);`), under `_mutex_peer` too (`tx.c` @ `_z_transport_peer_mutex_lock(ztc);`): every send is serial | serial under the session's lock | serial per face |
+| a send while the read runs | the read holds `_mutex_peer` across every peer's processing and its callbacks (`src/transport/unicast/read.c` @ `static z_result_t _zp_unicast_process_peer_event`) | waits for one step of a link; the lock is let go while a record is handed out (`tests/one_lock.rs`) | waits only on the same face's place |
+| a close beside a send | the close is sent under `_mutex_tx` (`tx.c` @ `_z_transport_tx_mutex_lock(ztc, true);`) | the place is a flag no thread holds past the session's lock | the change is left in the place's next word and carried by its holder (`faces.rs` @ `fn carry_next`, `fn after_let_go`): 3.8 (b)'s "written in the face's row, read by its next writer" |
+| a droppable send that finds the place held | dropped for every peer (`tx.c` @ `cong_ctrl == Z_CONGESTION_CONTROL_BLOCK`; `contract-switches.md` C31) | `wz_behind_waiters` | `wz_behind_waiters` |
+
+Both forms keep what zenoh-pico shows a program; the face places add isolation between faces. The
+form is chosen by the target, not by a feature (`build.rs` @ `let one_lock = threads && !face_locks;`,
+`fn face_locks`; `src/form.rs` @ `type SessionLock = Confined<UnderFaceLocks>;`): a host
+with its lock and 8- and 64-bit atomics takes the face places, an image the one lock
+(`d6-one-lock.md` 11). The twin is the host twin of the Windows release library
+(`scripts/lib/capability_cost_gate.py` module doc), so it measures the form the release ships.
+
+Taking the one lock for the twin would undo the ruling, measure a form the release does not ship
+unless the release moved too, turn off `wz_plans`, `wz_finals_kept`, `wz_leaders` and
+`wz_transmit_hold` with their tests, and make a program's call wait for the read's step. The
+bodies the face places alone keep, read but not measured: `engine/plan.rs` 1,722 line-owned, the
+lend path 4,208 inclusive (a flag's try in the one-lock form), the carry 1,329: -3,000 to -6,000
+in all. That is the price of the isolation, not a duplicate: it is not taken for bytes.
