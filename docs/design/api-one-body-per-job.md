@@ -307,6 +307,17 @@ here is an estimate from the line table, not a reading.
 | K1x | the three holders of a declared key one table with an id column; one resolve body | `resolve_parts`' two copies, `read_declare`'s and `admit_key`'s own walks (of 8,146 B) | -3,500 to -5,000 | K1 |
 | E2x | one read turn: the session's own work (expiring gets, matching, dialling, accepting, tickers) due rows of the tasks job; the pump of each mode gone | `session_turn`, `pump`, `group_read`, `serve_session`, `walk` (of 17,077 B) | -6,000 to -10,000 | E2 (with E1) |
 
+H3, read so far. Its first step made a token's cancellation of one get the walk's one-get form
+(`GetsEnder::One`, `5100c12850`): the twin -333 B, `pico-default` -308 B. Its second step, the
+answered and timed-out walk folded into the same walk (`GetsEnder::Ended`), is held: in
+`d5205196f8`'s twin `hand_ended_gets`' closure is 2,342 B, and the parts only an ended get has stay
+in either form (its held reply's copy 475 B, the timeout's reply and its call 258 B, the walk's room
+119 B, the call begun for a held reply 115 B), while the two walks would share only the loop and
+the row's drop, read under different holds (an ended get under `unreleased`, a cancellation under
+`live_or_unreleased`). The estimate is about -100 B and could read above 0. The two begins of an
+ended get's call are one instead (`c81377dc4c`, about -100 B, unread). The rest of the row's range
+is U6-4's get row.
+
 Two readings move earlier rows. C1: every lock take and release is already a call (289 takes, 332
 releases), and merging the repeated takes saves at most about 2,700 B (`docs/c-abi-migration/twin-areas.md`
 6.5); its -8,000 to -12,000 was the in-line copies of reading A, which a later landing already made
