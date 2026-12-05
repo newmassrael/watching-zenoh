@@ -4497,10 +4497,10 @@ mod in_place {
         SessionDrive::close(&*session);
     }
 
-    /// A group's row is turned by the one turn of a group's row (`CoopEngine::group_row_turn`),
-    /// whether the read walks the rows or, where the session's transport is its group, turns that
-    /// row alone: each read of a member that dials nothing turns the group's row once and no
-    /// face's, the dial role's resting and the session's bookkeeping being its own entry's, the
+    /// A group's row is turned by the one turn of a group's row (`CoopEngine::group_row_turn`)
+    /// where the read's walk of the rows reaches it, whether groups lie beside links or the
+    /// session's transport is its group: each read of a member that dials nothing turns the
+    /// group's row once and no face's, the dial role's resting and the session's bookkeeping being its own entry's, the
     /// two counted apart. CONTROL: every frame's sample is delivered (`over_member_samples`).
     /// Turned red by a turn of the group's row by a body of its own, which the one turn's count
     /// does not see (`Takes::group_row_turns` at none), or by a turn that counts a group's row as
@@ -4535,17 +4535,17 @@ mod in_place {
         );
     }
 
-    /// A read of a session whose transport is its group takes a burst of a member's datagrams by
-    /// the group's turn alone: each datagram is a unit of the group's walk, the session's own
-    /// bookkeeping is served once for the read and not once a datagram, and no wait over the rows
-    /// is gathered nor any face's row walked, the group's row lying at the place the open fixed.
-    /// CONTROL: every frame's sample is delivered, by the one read. Turned red by a group session's
-    /// read made by the pump (`CoopEngine::pump` without its carrier arm), whose pass gathers a
-    /// wait over the rows and walks the dial role's row (`Takes::pass_gathers`,
-    /// `Takes::face_passes`), or by a read that serves the session once a datagram.
+    /// A read of a session whose transport is its group takes a burst of a member's datagrams in
+    /// one pass of the pump, the read every session's is: each datagram is a unit of the group's
+    /// walk, the session's own bookkeeping is served once for the read and not once a datagram,
+    /// one wait is gathered, the group's row is turned once, and the walk meets two rows at most,
+    /// the dial role's place and the group's (`GROUP_PLACE`). CONTROL: every frame's sample is
+    /// delivered, by the one read. Turned red by a read that passes the rows again for each
+    /// datagram (`Takes::pass_gathers` past one), a walk past the two places
+    /// (`Takes::face_passes`), or a read that serves the session once a datagram.
     #[cfg(not(feature = "multicast-beside-unicast"))]
     #[test]
-    fn a_group_sessions_read_takes_a_burst_with_no_pass_over_the_rows() {
+    fn a_group_sessions_read_takes_a_burst_in_one_pass_of_two_rows() {
         use std::sync::atomic::Ordering::SeqCst;
         const FRAMES: u64 = 4;
         let network = Arc::new(Network::default());
@@ -4574,10 +4574,11 @@ mod in_place {
             );
         }
         let takes = &session.takes;
-        let (units, gathers, passes, services) = (
+        let (units, gathers, passes, turns, services) = (
             takes.group_walk_units.load(SeqCst),
             takes.pass_gathers.load(SeqCst),
             takes.face_passes.load(SeqCst),
+            takes.group_row_turns.load(SeqCst),
             session.services(),
         );
         SessionDrive::read(&*session, false).expect("the session reads");
@@ -4597,13 +4598,18 @@ mod in_place {
         );
         assert_eq!(
             takes.pass_gathers.load(SeqCst) - gathers,
-            0,
-            "no wait over the rows gathered"
+            1,
+            "one wait gathered for the read"
         );
         assert_eq!(
-            takes.face_passes.load(SeqCst) - passes,
-            0,
-            "no face's row walked"
+            takes.group_row_turns.load(SeqCst) - turns,
+            1,
+            "the group's row turned once"
+        );
+        let walked = takes.face_passes.load(SeqCst) - passes;
+        assert!(
+            walked <= 2,
+            "the walk meets the group's place and at most the dial role's: {walked}"
         );
         SessionDrive::close(&*session);
     }

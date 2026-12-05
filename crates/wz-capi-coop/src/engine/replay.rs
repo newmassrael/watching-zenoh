@@ -2838,10 +2838,17 @@ impl Told {
         !matches!(self, Self::Gone(_) | Self::Own) && !self.is_final()
     }
 
-    /// Whether it is the operation's own message (`Legs::own`), whose outcome on each face the
-    /// operation is told (`SendTo::told`).
-    pub(super) fn is_own(&self) -> bool {
-        matches!(self, Self::Own)
+    /// Its kind as the bits a plan keeps of an entry at index 0 (`Plan::push`): the operation's
+    /// own message, or an entry a refusal leaves to the replay, a declaration or a Final, the
+    /// Final marked as such too; a retraction is neither.
+    pub(super) fn kind_bits(&self) -> u64 {
+        match self {
+            Self::Own => super::plan::KIND_OWN,
+            Self::Gone(_) => 0,
+            #[cfg(wz_initial_final)]
+            Self::Final(_) => super::plan::KIND_REPLAYED | super::plan::KIND_FINAL,
+            _ => super::plan::KIND_REPLAYED,
+        }
     }
 
     /// Whether it is the Final of a transfer.

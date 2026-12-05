@@ -252,7 +252,11 @@ fn a_final_kept_leaving_stays_until_its_link_takes_it() {
     assert!(unsent.is_of(1) && !unsent.is_of(2));
     assert_eq!(holds.take_unsent(), None, "taken once");
     holds.unsent_left(&unsent, false);
-    let again = holds.take_unsent().expect("left unsent once more");
+    assert!(holds.has_unsent(), "left unsent once more");
+    assert_eq!(holds.take_unsent(), None, "not taken again by its walk");
+    assert!(holds.unsent_walked(), "the walk's end leaves it unsent");
+    assert!(!holds.unsent_walked(), "once");
+    let again = holds.take_unsent().expect("taken by the next walk");
     holds.unsent_left(&again, true);
     assert!(
         holds.is_empty(),

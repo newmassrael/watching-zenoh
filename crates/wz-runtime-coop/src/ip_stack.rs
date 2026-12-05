@@ -563,6 +563,22 @@ where
 }
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl<U: DatagramSocket, D: StreamDial, L: StreamDial, G, N: CountKind, X, P>
+    IpLinks<U, D, L, G, N, X, P>
+{
+    /// Whether these links open a link of `proto`: the one statement of what a stack of them
+    /// carries, which a dial asks before it claims any buffer (a protocol it does not carry is
+    /// [`LinkOpenError::Unsupported`]), and which a C ABI reads for the schemes it reports.
+    pub const fn carries(proto: LinkProto) -> bool {
+        match proto {
+            LinkProto::Udp => U::CARRIED,
+            LinkProto::Tcp => D::CARRIED,
+            LinkProto::Tls => L::CARRIED,
+        }
+    }
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 impl<U, D, L, G, N: CountKind, X, P> IpLinks<U, D, L, G, N, X, P>
 where
     U: DatagramSocket + 'static,
@@ -749,12 +765,7 @@ where
         };
         // An uncarried protocol is refused before any claim, and a stream's buffers are claimed at
         // one site for both stream protocols, not once in each arm.
-        let carried = match ip.proto {
-            LinkProto::Udp => U::CARRIED,
-            LinkProto::Tcp => D::CARRIED,
-            LinkProto::Tls => L::CARRIED,
-        };
-        if !carried {
+        if !Self::carries(ip.proto) {
             return Err(LinkOpenError::Unsupported);
         }
         let (rx, tx) = if matches!(ip.proto, LinkProto::Udp) {
