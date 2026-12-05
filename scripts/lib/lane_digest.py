@@ -1236,6 +1236,7 @@ def py_options(text: str) -> PyOptions | None:
     flags: dict[str, str] = {}
     valued: set[str] = set()
     others: set[str] = set()
+    consts = _module_constants(module)
     for node in ast.walk(module):
         if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
             continue
@@ -1243,7 +1244,10 @@ def py_options(text: str) -> PyOptions | None:
             return None
         if node.func.attr != "add_argument":
             continue
-        names = [a.value for a in node.args if isinstance(a, ast.Constant) and isinstance(a.value, str)]
+        # An option string is spelled as itself or by a module constant's name.
+        names = [a.value if isinstance(a, ast.Constant) else consts[a.id] for a in node.args
+                 if (isinstance(a, ast.Constant) and isinstance(a.value, str))
+                 or (isinstance(a, ast.Name) and a.id in consts)]
         if not names:
             continue
         kw = {k.arg: k.value for k in node.keywords if k.arg}
@@ -1272,7 +1276,8 @@ def _py_reached(module: ast.Module, opts: PyOptions, given: frozenset[str]) -> l
     and the body of every top-level function or class a reached node names; never the body of an
     `if <args>.<dest>:` whose dest is not given (`<args>` a name `parse_args` binds, the dest no
     code assigns). A string equal to an option, outside `add_argument` (the script running itself
-    with that flag), gives its dest too. None when no such body is left out."""
+    with that flag), gives its dest too; a module constant's string does where its name is read,
+    not where it is bound. None when no such body is left out."""
     dests = set(opts.flags.values())
     parsed: set[str] = set()
     declared: set[int] = set()
@@ -1288,6 +1293,12 @@ def _py_reached(module: ast.Module, opts: PyOptions, given: frozenset[str]) -> l
         elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "add_argument":
             declared.update(id(a) for a in node.args)
     defs = {s.name: s for s in module.body if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
+    consts = _module_constants(module)
+    # A constant's string is bound once at the top and spelled where its name is read: in
+    # `add_argument` it declares an option, anywhere else it may run the script with it.
+    bound = {id(s.value) for s in module.body if isinstance(s, (ast.Assign, ast.AnnAssign))
+             and isinstance(s.targets[0] if isinstance(s, ast.Assign) else s.target, ast.Name)
+             and (s.targets[0] if isinstance(s, ast.Assign) else s.target).id in consts}
     on = set(given)
     # While no reached code runs the script again with other options, the run is this one alone:
     # an option it is given holds, so the `else` of a test of it is not reached.
@@ -1324,7 +1335,11 @@ def _py_reached(module: ast.Module, opts: PyOptions, given: frozenset[str]) -> l
             if isinstance(node, ast.Name) and node.id in defs and node.id not in named:
                 named.add(node.id)
                 roots.extend(defs[node.id].body)
-            elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in declared:
+            elif (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in consts
+                  and id(node) not in declared):
+                more.update(d for o, d in opts.flags.items() if o == consts[node.id])
+            elif (isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in declared
+                  and id(node) not in bound):
                 more.update(d for o, d in opts.flags.items() if o == node.value)
             roots.extend(ast.iter_child_nodes(node))
         if alone and more:
@@ -4619,6 +4634,16 @@ def selftest() -> int:
            == [["docs/x.md"], ["docs/y.md"], ["docs/z.md"], ["docs/y.md", "docs/z.md", "m.py"]],
            [moded_reads(moded, frozenset({"a"})), moded_reads(moded, frozenset({"b"})),
             moded_reads(moded, frozenset()), moded_reads(spawning, frozenset({"a"}))])
+    const_moded = ('import argparse\nimport subprocess\nimport sys\n\nOPT = "--p"\n\nparser = argparse.ArgumentParser()\n'
+                   'parser.add_argument(OPT, action="store_true")\nparser.add_argument("--q", action="store_true")\n'
+                   'args = parser.parse_args()\nif args.p:\n    print("docs/p.md")\nelif args.q:\n    print("docs/q.md")\n')
+    respawned = const_moded + "subprocess.run([sys.executable, __file__, OPT])\n"
+    # Red if an option a constant spells is not read as one, the constant's binding is read as a
+    # run of the script with it, or a read of its name that runs the script is not.
+    expect("an option a module constant spells is read as one, and its name where it is read",
+           [moded_reads(const_moded, frozenset({"q"})), moded_reads(respawned, frozenset({"q"}))]
+           == [["docs/q.md"], ["docs/p.md", "docs/q.md"]],
+           [moded_reads(const_moded, frozenset({"q"})), moded_reads(respawned, frozenset({"q"}))])
     env_text = ('import os\n\nNAME = "CC"\nOWN = "WZ_ROOT"\n\n'
                 'a = os.environ.get(NAME)\nb = os.environ.get(OWN, "")\nc = (os.environ if a else {}).get("RUSTFLAGS")\n'
                 'd = dict(os.environ)\ne = os.environ["HOME"]\nos.environ["WZ_SET"] = "1"\nos.environ.update(d)\n'
@@ -4812,9 +4837,11 @@ _GUARD_UNMOVED = "C0:python_floor_lint"
 #: change to a crate's source (`_guard_programs`), each a path and the words it is given: each
 #: reads the tree's declarations, or asks cargo about the graph, alone.
 _GUARD_PROGRAMS = ("scripts/lib/nostd_workspace_members.py",)
-#: The runs `--check` holds keyed, each reading what it reads of the tree (the platform
-#: declaration, which reads crate sources): a plan reads each back while that stands.
-_GUARD_KEYED = ("scripts/lib/wz_package.py --required-platforms", "scripts/lib/wz_package.py --lane-plan linux-x86_64-glibc")
+#: The runs `--check` holds keyed, each printing what it reads of the tree's declarations (the
+#: platform declaration reads crate sources too): a plan reads each back while those stand.
+_GUARD_KEYED = ("scripts/lib/wz_package.py --required-platforms", "scripts/lib/wz_package.py --lane-plan linux-x86_64-glibc",
+                "scripts/lib/no_allocator_link_gate.py --zephyr-build-values",
+                "scripts/lib/offline_build.py --firmware-field mcu-admin-node target")
 #: The runs `--check` holds keyless: what each prints is the machine's (its environment), which no
 #: key of the tree holds.
 _GUARD_UNKEYED = ("scripts/lib/wz_package.py --ready",)
