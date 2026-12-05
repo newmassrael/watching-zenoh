@@ -502,7 +502,10 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "`transport-lowlatency` each gate `SessionTransport`, the unicast transport "
         "`CoopConfig::transport_mode` offers on each link (an empty enum of the same name with "
         "neither), which the crate's own `tests::transport_mode` runs between two sessions of "
-        "the simulated world",
+        "the simulated world; `transport-compression` gates `SessionCompression`, the batch "
+        "compression `CoopConfig::compression` offers on each link (an empty enum of the same "
+        "name without it), which the crate's own `tests::compression` runs between two sessions "
+        "of the simulated world and reads off the stream they write",
         frozenset(
             {
                 "advanced-cache",
@@ -527,6 +530,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "time-base",
                 "tls-mbedtls",
                 "tls-rustls",
+                "transport-compression",
                 "transport-lowlatency",
                 "transport-qos",
                 "transport-stats",

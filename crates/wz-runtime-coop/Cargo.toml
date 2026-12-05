@@ -375,6 +375,10 @@ transport-qos = ["dep:wz-session-core", "wz-session-core/transport-qos"]
 # (`SessionDatagramLink::lean_framing`); the session core's feature of the same name sends and
 # reads the lean units.
 transport-lowlatency = ["dep:wz-session-core", "wz-session-core/transport-lowlatency"]
+# The batch compression (zenoh's `transport/unicast/compression/enabled`): each link the session
+# dials or takes offers it in its handshake (`TransportState::offer`), and once both ends offered it
+# the session core wraps each batch it writes behind a header of one byte and inflates each it reads.
+transport-compression = ["dep:wz-session-core", "wz-session-core/session-extcompression"]
 # R311jf — keyexpr matching composition toggles, forwarded to the
 # runtime-agnostic core gate (keyexpr_match.rs). The MCU facade routes
 # the same atomic feature here; a literal-only preset (preset-mcu-

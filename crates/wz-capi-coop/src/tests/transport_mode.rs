@@ -120,40 +120,38 @@ fn a_build_without_the_qos_transport_refuses_a_session_that_asks_for_it() {
     );
 }
 
-/// A peer offering `mode`, listening on a port the world's stack picks on the session's host,
-/// handed to the world, and the endpoint it is bound to.
+/// A peer offering what `offers` does, listening on a port the world's stack picks on the
+/// session's host, handed to the world, and the endpoint it is bound to.
 #[cfg(all(feature = "listen", feature = "connectivity"))]
-fn listener(sim: &Sim, mode: Option<SessionTransport>) -> (HandedSession, String) {
+pub(super) fn listener(sim: &Sim, offers: CoopConfig) -> (HandedSession, String) {
     let engine = sim.open_ip_on(
         SESSION_HOST,
         CoopConfig {
             whatami: WhatAmI::Peer,
             zid: super::config_zid(0xa1),
             listen: vec![format!("tcp/{SESSION_HOST}:0")],
-            transport_mode: mode,
-            ..client_config()
+            ..offers
         },
     );
     let endpoint = engine.listening().pop().expect("one port is bound");
     (sim.hand(engine), endpoint)
 }
 
-/// A client on another host of the world offering `mode`, dialling `endpoint`, handed to the
-/// world once its face is up at `listener`.
+/// A client on another host of the world offering what `offers` does, dialling `endpoint`,
+/// handed to the world once its face is up at `listener`.
 #[cfg(all(feature = "listen", feature = "connectivity"))]
-fn dialler(
+pub(super) fn dialler(
     sim: &Sim,
     listener: &HandedSession,
     endpoint: &str,
-    mode: Option<SessionTransport>,
+    offers: CoopConfig,
 ) -> HandedSession {
     let client = sim.hand(sim.open_ip_on(
         IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)),
         CoopConfig {
             endpoints: vec![endpoint.to_owned()],
             zid: super::config_zid(0xc1),
-            transport_mode: mode,
-            ..client_config()
+            ..offers
         },
     ));
     sim.turns_until("the listener to hold the client's face", || {
@@ -174,7 +172,7 @@ fn qos_of_faces(engine: &HandedSession) -> Vec<bool> {
 
 /// What a subscriber of `engine` on `pattern` hears, each sample's key and payload.
 #[cfg(all(feature = "listen", feature = "connectivity"))]
-fn hear(engine: &HandedSession, pattern: &str) -> Arc<Mutex<Vec<(String, Vec<u8>)>>> {
+pub(super) fn hear(engine: &HandedSession, pattern: &str) -> Arc<Mutex<Vec<(String, Vec<u8>)>>> {
     let heard: Arc<Mutex<Vec<(String, Vec<u8>)>>> = Arc::default();
     let into = heard.clone();
     engine
@@ -195,21 +193,22 @@ fn hear(engine: &HandedSession, pattern: &str) -> Arc<Mutex<Vec<(String, Vec<u8>
     heard
 }
 
-/// A listener offering `at_listener` and a client offering `at_client` exchange puts both ways
+/// A listener offering what `at_listener` does and a client offering what `at_client` does
+/// exchange puts both ways
 /// over their link: from the client a put of the default priority, one of another and one of many
 /// bytes, all three heard by the listener, and from the listener puts the client hears. Each end
 /// reports the QoS transport on its face exactly when `qos` says the link runs it.
 #[cfg(all(feature = "listen", feature = "connectivity"))]
-fn two_sessions_exchange_puts(
-    at_listener: Option<SessionTransport>,
-    at_client: Option<SessionTransport>,
+pub(super) fn two_sessions_exchange_puts(
+    at_listener: impl Fn() -> CoopConfig,
+    at_client: impl Fn() -> CoopConfig,
     qos: bool,
 ) {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (listener, endpoint) = listener(&sim, at_listener);
+        let (listener, endpoint) = listener(&sim, at_listener());
         let at_lab = hear(&listener, "lab/**");
-        let client = dialler(&sim, &listener, &endpoint, at_client);
+        let client = dialler(&sim, &listener, &endpoint, at_client());
         let back = hear(&client, "back/**");
         assert_eq!(qos_of_faces(&listener), [qos], "the listener's face");
         assert_eq!(qos_of_faces(&client), [qos], "the client's face");
@@ -264,7 +263,7 @@ fn two_sessions_exchange_puts(
 #[cfg(all(feature = "listen", feature = "connectivity"))]
 #[test]
 fn two_sessions_on_the_universal_transport_exchange_puts() {
-    two_sessions_exchange_puts(None, None, false);
+    two_sessions_exchange_puts(client_config, client_config, false);
 }
 
 /// Two sessions that both offer the QoS transport run it on their link, and a put of each priority
@@ -277,7 +276,11 @@ fn two_sessions_on_the_universal_transport_exchange_puts() {
 ))]
 #[test]
 fn two_sessions_that_offer_the_qos_transport_run_it_on_their_link() {
-    two_sessions_exchange_puts(Some(TransportMode::Qos), Some(TransportMode::Qos), true);
+    two_sessions_exchange_puts(
+        || offering(Some(TransportMode::Qos)),
+        || offering(Some(TransportMode::Qos)),
+        true,
+    );
 }
 
 /// A link runs the QoS transport only when both ends offered it: a client that offers the
@@ -291,7 +294,7 @@ fn two_sessions_that_offer_the_qos_transport_run_it_on_their_link() {
 ))]
 #[test]
 fn a_link_runs_the_qos_transport_only_when_both_ends_offer_it() {
-    two_sessions_exchange_puts(Some(TransportMode::Qos), None, false);
+    two_sessions_exchange_puts(|| offering(Some(TransportMode::Qos)), client_config, false);
 }
 
 /// The units of one direction of a stream a lean link's handshake leaves it: the first two behind a
@@ -321,36 +324,46 @@ fn units_after_a_lean_handshake(stream: &[u8]) -> Option<Vec<&[u8]>> {
 
 /// Whether `unit` holds `bytes`.
 #[cfg(all(
-    feature = "transport-lowlatency",
+    any(
+        feature = "transport-lowlatency",
+        all(feature = "transport-compression", not(feature = "tx-lend-only"))
+    ),
     feature = "listen",
     feature = "connectivity"
 ))]
-fn holds(unit: &[u8], bytes: &[u8]) -> bool {
+pub(super) fn holds(unit: &[u8], bytes: &[u8]) -> bool {
     unit.windows(bytes.len()).any(|window| window == bytes)
 }
 
-/// What the stream between a listener and a client offering `mode` carried both ways, read where
-/// the listener is bound, once the client put a sample the listener hears and the listener one the
-/// client hears.
+/// What the stream between a listener and a client each offering what `offers` does carried both
+/// ways, read where the listener is bound, once the client put `payload` and the listener heard
+/// it, and the listener put a sample the client heard.
 #[cfg(all(
-    feature = "transport-lowlatency",
+    any(
+        feature = "transport-lowlatency",
+        all(feature = "transport-compression", not(feature = "tx-lend-only"))
+    ),
     feature = "listen",
     feature = "connectivity"
 ))]
-fn tapped_exchange(mode: Option<SessionTransport>, seed: u64) -> super::sim::StreamTap {
+pub(super) fn tapped_exchange(
+    offers: impl Fn() -> CoopConfig,
+    payload: &[u8],
+    seed: u64,
+) -> super::sim::StreamTap {
     let sim = Sim::new(seed);
-    let (listener, endpoint) = listener(&sim, mode);
+    let (listener, endpoint) = listener(&sim, offers());
     let at: std::net::SocketAddr = endpoint
         .strip_prefix("tcp/")
         .and_then(|at| at.parse().ok())
         .expect("the listener's address");
     sim.tap_streams_at(at);
     let at_lab = hear(&listener, "lab/**");
-    let client = dialler(&sim, &listener, &endpoint, mode);
+    let client = dialler(&sim, &listener, &endpoint, offers());
     let back = hear(&client, "back/**");
     let remote = PublishOptions::put().with_locality(Locality::Remote);
     client
-        .publish_on_wire_all("lab/rig", &WireKey::literal(), b"urgent", &remote)
+        .publish_on_wire_all("lab/rig", &WireKey::literal(), payload, &remote)
         .expect("a put the link carries");
     sim.turns_until("the listener to hear the put", || {
         !at_lab.lock().unwrap().is_empty()
@@ -376,7 +389,11 @@ fn tapped_exchange(mode: Option<SessionTransport>, seed: u64) -> super::sim::Str
 #[test]
 fn a_lean_link_writes_each_unit_after_its_handshake_behind_a_length_of_four_bytes() {
     each_seed(|seed| {
-        let lean = tapped_exchange(Some(TransportMode::LowLatency), seed);
+        let lean = tapped_exchange(
+            || offering(Some(TransportMode::LowLatency)),
+            b"urgent",
+            seed,
+        );
         let towards = units_after_a_lean_handshake(&lean.towards)
             .expect("what the client wrote reads as the lean transport frames it");
         assert!(
@@ -389,7 +406,7 @@ fn a_lean_link_writes_each_unit_after_its_handshake_behind_a_length_of_four_byte
             from[2..].iter().any(|unit| holds(unit, b"reply")),
             "the listener's put is a unit behind four bytes"
         );
-        let universal = tapped_exchange(None, seed);
+        let universal = tapped_exchange(client_config, b"urgent", seed);
         assert_eq!(
             units_after_a_lean_handshake(&universal.towards),
             None,
@@ -415,8 +432,8 @@ fn a_lean_link_writes_each_unit_after_its_handshake_behind_a_length_of_four_byte
 #[test]
 fn two_sessions_that_offer_the_lean_transport_exchange_puts_over_it() {
     two_sessions_exchange_puts(
-        Some(TransportMode::LowLatency),
-        Some(TransportMode::LowLatency),
+        || offering(Some(TransportMode::LowLatency)),
+        || offering(Some(TransportMode::LowLatency)),
         false,
     );
 }
@@ -431,7 +448,11 @@ fn two_sessions_that_offer_the_lean_transport_exchange_puts_over_it() {
 ))]
 #[test]
 fn a_link_runs_the_lean_transport_only_when_both_ends_offer_it() {
-    two_sessions_exchange_puts(Some(TransportMode::LowLatency), None, false);
+    two_sessions_exchange_puts(
+        || offering(Some(TransportMode::LowLatency)),
+        client_config,
+        false,
+    );
 }
 
 /// A link whose ends offered the QoS transport and the lean one runs the universal transport, and
@@ -445,8 +466,8 @@ fn a_link_runs_the_lean_transport_only_when_both_ends_offer_it() {
 #[test]
 fn a_link_whose_ends_offer_different_transports_runs_the_universal_one() {
     two_sessions_exchange_puts(
-        Some(TransportMode::Qos),
-        Some(TransportMode::LowLatency),
+        || offering(Some(TransportMode::Qos)),
+        || offering(Some(TransportMode::LowLatency)),
         false,
     );
 }

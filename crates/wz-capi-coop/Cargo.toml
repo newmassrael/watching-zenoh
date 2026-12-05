@@ -819,6 +819,17 @@ transport-lowlatency = [
     "wz-runtime-coop/transport-lowlatency",
     "wz-session-core/transport-lowlatency",
 ]
+# The batch compression (zenoh's `transport/unicast/compression/enabled`,
+# `CoopConfig::compression`): each link the session dials or takes offers it, and one whose peer
+# offered it too wraps each batch behind a header of one byte, its payload lz4-compressed where
+# that is shorter (the runtime's `transport-compression`, the session core's
+# `session-extcompression`). A compressed batch is a copy on the heap, so a build that also
+# selects `tx-lend-only` refuses the session at its open. Off, the config's field holds no value,
+# and a plan that asks for it is refused.
+transport-compression = [
+    "wz-runtime-coop/transport-compression",
+    "wz-session-core/session-extcompression",
+]
 # This engine's factory of the open plan (`open_plan`): what a zenoh configuration document means
 # for an open, read for what this engine carries (`open_plan::CoopBuild`) and made into the
 # config it opens a session from (`open_plan::PlannedOpen`), as the tokio engine's is
