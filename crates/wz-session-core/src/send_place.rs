@@ -148,9 +148,9 @@ pub trait PlaceWire {
 /// The bytes of the claimed batch are its [`BatchBytes`]; the claim and the offer go through
 /// the wire `W` the batch leaves by, which a lender whose bytes its link lends asks for them.
 pub trait BatchLend<W: PlaceWire + ?Sized>: BatchBytes {
-    /// Claim bytes from `wire` for a new batch of up to `want` bytes on `priority`'s conduit:
+    /// Claim bytes from `wire` for a new batch of up to `want` bytes, opened as `what` says:
     /// whether there are any now.
-    fn claim(&mut self, wire: &W, want: usize, priority: Priority) -> bool;
+    fn claim(&mut self, wire: &W, want: usize, what: BatchFor) -> bool;
 
     /// Offer the first `len` bytes of the claimed batch, a frame of `reliable`'s channel on
     /// `priority`'s conduit, to `wire`: [`PlaceOffer::Full`] leaves the claim, and every other
@@ -159,6 +159,29 @@ pub trait BatchLend<W: PlaceWire + ?Sized>: BatchBytes {
 
     /// End the claim with nothing offered.
     fn release(&mut self, wire: &W);
+}
+
+/// What a batch is claimed for: the lane of the frame it opens with, and what that frame is,
+/// which a lender that counts where it lent each kind reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BatchFor {
+    /// The conduit of the frame.
+    pub priority: Priority,
+    /// Whether the frame rides the reliable channel.
+    pub reliable: bool,
+    /// What the frame is.
+    pub kind: BatchKind,
+}
+
+/// What the frame a batch opens with is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BatchKind {
+    /// A frame sent whole in the call that wrote it.
+    Frame,
+    /// A frame a batch window holds open for the messages after it.
+    Batch,
+    /// A fragment of a chain, or the stop fragment that cuts one.
+    Fragment,
 }
 
 /// The bytes of the batch a [`BatchLend`] lends, read and written with no wire.
@@ -200,7 +223,7 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>> BatchBytes for OwnBatch<B> {
 }
 
 impl<B: AsRef<[u8]> + AsMut<[u8]>, W: PlaceWire + ?Sized> BatchLend<W> for OwnBatch<B> {
-    fn claim(&mut self, _wire: &W, _want: usize, _priority: Priority) -> bool {
+    fn claim(&mut self, _wire: &W, _want: usize, _what: BatchFor) -> bool {
         true
     }
 
@@ -700,7 +723,15 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
                 LinkRoom::Gone => return Err(writer_gone()),
             }
         }
-        if !self.claim(wire, lane.priority) {
+        if !self.claim(
+            wire,
+            lane,
+            if ride.in_window {
+                BatchKind::Batch
+            } else {
+                BatchKind::Frame
+            },
+        ) {
             return Ok(PushOutcome::Congested);
         }
         let sn = self.sns.next(lane.priority, lane.reliable);
@@ -740,14 +771,19 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
         core::cmp::min(self.limits.frame_budget, self.lend.capacity())
     }
 
-    /// Claim the lender's bytes for a new batch on `priority`'s conduit where the batch holds
-    /// none: whether it holds them now.
-    fn claim<W: PlaceWire + ?Sized>(&mut self, wire: &W, priority: Priority) -> bool
+    /// Claim the lender's bytes for a new batch that opens with a `kind` on `lane`, where the
+    /// batch holds none: whether it holds them now.
+    fn claim<W: PlaceWire + ?Sized>(&mut self, wire: &W, lane: Lane, kind: BatchKind) -> bool
     where
         L: BatchLend<W>,
     {
         if !self.claimed {
-            self.claimed = self.lend.claim(wire, self.batch(), priority);
+            let what = BatchFor {
+                priority: lane.priority,
+                reliable: lane.reliable,
+                kind,
+            };
+            self.claimed = self.lend.claim(wire, self.batch(), what);
         }
         self.claimed
     }
@@ -819,11 +855,10 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
         write: impl FnOnce(&mut EncodeBuf<'_>) -> Result<T, CodecError>,
     ) -> Result<(T, usize), CodecError> {
         let end = self.batch();
-        let room = self
-            .lend
-            .bytes()
-            .get_mut(at..end)
-            .ok_or(CodecError::BufferOverflow)?;
+        let bytes = self.lend.bytes();
+        // A lender may lend fewer bytes than its capacity for one batch: the batch ends there.
+        let end = core::cmp::min(end, bytes.len());
+        let room = bytes.get_mut(at..end).ok_or(CodecError::BufferOverflow)?;
         // Where the encoders write through `dyn TxBuf`, straight into the batch.
         #[cfg(any(feature = "transport-tx-lend", not(feature = "alloc")))]
         {
@@ -893,7 +928,7 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
             // covered wait). One that finds none, or no bytes to be written into, cuts the chain
             // there; a link whose writer went takes no more of it. The first is the message's.
             if first {
-                if !self.claim(wire, lane.priority) {
+                if !self.claim(wire, lane, BatchKind::Fragment) {
                     return Ok(PushOutcome::Congested);
                 }
             } else {
@@ -905,7 +940,7 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
                     frame_room(wire, lane, &mut deadline)
                 };
                 match room {
-                    LinkRoom::Free if self.claim(wire, lane.priority) => {}
+                    LinkRoom::Free if self.claim(wire, lane, BatchKind::Fragment) => {}
                     LinkRoom::Gone => return Err(writer_gone()),
                     _ => {
                         #[cfg(feature = "tx-fragment-credit")]
@@ -984,7 +1019,7 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
     {
         use crate::frame_encode::{write_fragment, FragmentBody, FragmentSpan};
 
-        if !self.claim(wire, stop.lane.priority) {
+        if !self.claim(wire, stop.lane, BatchKind::Fragment) {
             return;
         }
         let span = FragmentSpan::stop(stop.sn);
@@ -1164,8 +1199,8 @@ mod tests {
     use sce_forge_runtime::codec::{CodecError, SceSink};
 
     use super::{
-        BatchBytes, BatchLend, OwnBatch, PlaceMessage, PlaceOffer, PlaceRide, PlaceWire, SendCell,
-        SendPlace, Waited,
+        BatchBytes, BatchFor, BatchKind, BatchLend, OwnBatch, PlaceMessage, PlaceOffer, PlaceRide,
+        PlaceWire, SendCell, SendPlace, Waited,
     };
     use crate::limits::SessionLimits;
     use crate::link::{LinkRoom, RoomAnswer, RoomWait};
@@ -1820,6 +1855,8 @@ mod tests {
         claims: usize,
         releases: usize,
         out: bool,
+        /// What each claim was for, in turn.
+        claimed_for: Vec<BatchFor>,
     }
 
     impl Lender {
@@ -1830,6 +1867,7 @@ mod tests {
                 claims: 0,
                 releases: 0,
                 out: false,
+                claimed_for: Vec::new(),
             }
         }
     }
@@ -1850,8 +1888,9 @@ mod tests {
     }
 
     impl BatchLend<Socket> for Lender {
-        fn claim(&mut self, _wire: &Socket, _want: usize, _priority: Priority) -> bool {
+        fn claim(&mut self, _wire: &Socket, _want: usize, what: BatchFor) -> bool {
             assert!(!self.out, "a claim while the bytes are claimed");
+            self.claimed_for.push(what);
             if self.lends {
                 self.claims += 1;
                 self.out = true;
@@ -1879,6 +1918,66 @@ mod tests {
             self.out = false;
             self.releases += 1;
         }
+    }
+
+    /// Each claim names the lane of the frame it opens with and what that frame is: one sent
+    /// whole, one a window holds open, a fragment. Turned red by a claim that names another lane
+    /// or kind, which a lender that counts by kind reads wrong.
+    #[test]
+    fn each_claim_names_the_frame_it_opens_with() {
+        let socket = Socket::with_room(16);
+        let mut place = SendPlace::new(Lender::new(true), limits(24, 0), false);
+        let windowed = PlaceRide {
+            in_window: true,
+            ..ALONE
+        };
+        let body = body(b"a");
+        let deadline = PushDeadline::new(true, &place.limits.tx_queue);
+        assert_eq!(
+            place.push_riding(
+                &socket,
+                message(false, true),
+                &body as &dyn WireWrite,
+                windowed,
+                deadline
+            ),
+            Ok(PushOutcome::Pushed)
+        );
+        place.flush(&socket);
+        assert_eq!(
+            push(&mut place, &socket, message(true, false), b"b"),
+            PushOutcome::Pushed
+        );
+        let lane = |reliable, kind| BatchFor {
+            priority: Priority::DEFAULT,
+            reliable,
+            kind,
+        };
+        #[cfg(feature = "transport-fragmentation")]
+        {
+            assert_eq!(
+                push(
+                    &mut place,
+                    &socket,
+                    message(true, false),
+                    b"0123456789abcdefghijklmnopqrstuvwxyz"
+                ),
+                PushOutcome::Pushed
+            );
+            assert!(place.lend.claimed_for.len() > 4, "a claim per fragment");
+            assert_eq!(
+                place.lend.claimed_for[2],
+                lane(true, BatchKind::Frame),
+                "the frame it did not fit, let go"
+            );
+            assert!(place.lend.claimed_for[3..]
+                .iter()
+                .all(|what| *what == lane(true, BatchKind::Fragment)));
+        }
+        assert_eq!(
+            place.lend.claimed_for[..2],
+            [lane(false, BatchKind::Batch), lane(true, BatchKind::Frame)]
+        );
     }
 
     /// A lender with no bytes free leaves the message congested, nothing of it written or sent and
