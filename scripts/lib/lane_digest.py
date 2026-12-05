@@ -196,6 +196,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import types
 from pathlib import Path
 from typing import Callable, Iterator, NamedTuple
 
@@ -1858,15 +1859,26 @@ def _carried(root: Path, then: str | None, now: str, a: Analysis) -> bool:
 
 @functools.lru_cache(maxsize=None)
 def _reader_version() -> str:
-    """sha256 of the reader's code: every module of this directory loaded in this process, by
-    name, and the schema. A stored analysis of other code is never read."""
+    """sha256 of the reader's code: this module and every module of its directory it reaches by
+    its imports, and the schema. A stored analysis of other code is never read."""
     here = Path(__file__).resolve().parent
+    found: dict[str, Path] = {}
+    stack = [sys.modules[__name__]]
+    while stack:
+        module = stack.pop()
+        path = getattr(module, "__file__", None)
+        if not path or Path(path).resolve().parent != here or Path(path).resolve() in found.values():
+            continue
+        found[module.__name__] = Path(path).resolve()
+        for value in vars(module).values():
+            if isinstance(value, types.ModuleType):
+                stack.append(value)
+            elif isinstance(getattr(value, "__module__", None), str) and value.__module__ in sys.modules:
+                stack.append(sys.modules[value.__module__])
     h = hashlib.sha256(SCHEMA.encode())
-    for name in sorted(sys.modules):
-        path = getattr(sys.modules[name], "__file__", None)
-        if path and Path(path).resolve().parent == here:
-            h.update(f"\0{name}\0".encode())
-            h.update(Path(path).read_bytes())
+    for path in sorted(found.values()):
+        h.update(f"\0{path.name}\0".encode())
+        h.update(path.read_bytes())
     return h.hexdigest()
 
 
