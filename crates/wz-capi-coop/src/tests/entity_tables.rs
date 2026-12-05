@@ -1719,6 +1719,11 @@ fn a_write_filters_undeclaration_retires_its_listeners() {
             "a listener's row is named under a listener's tag"
         );
         assert_ne!(on_first, on_other, "each listener its own row");
+        assert_eq!(
+            engine.undeclare_entity(wz_capi_port::EntityRow::of_matching(0)),
+            wz_capi_port::Retraction::Unknown,
+            "a listener's tag over a word no handle writes names no row"
+        );
         engine.undeclare_write_filter(first);
         assert!(
             first_alive.upgrade().is_none(),
