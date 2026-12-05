@@ -456,6 +456,16 @@ impl<P, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> Session
         on_flow!(self, flow => flow.keep())
     }
 
+    // A datagram carries a lean unit whole, as it carries any batch.
+    #[cfg(feature = "transport-lowlatency")]
+    fn lean_framing(&self) {
+        match self {
+            LinkBody::Datagram(_) => {}
+            LinkBody::Stream(flow) => flow.lean_framing(),
+            LinkBody::Added(link) => link.lean_framing(),
+        }
+    }
+
     fn lends_until_next_receive(&self) -> bool {
         on_flow!(self, flow => flow.lends_until_next_receive())
     }

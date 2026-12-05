@@ -495,10 +495,11 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "`routing-namespace` gates `SessionNamespace`, the routing namespace "
         "`CoopConfig::namespace` opens a session under (an empty enum of the same name without "
         "it, so the config names the field in either build), which the crate's own "
-        "`tests::namespace` runs over the simulated world; `transport-qos` gates "
-        "`SessionTransport`, the unicast transport `CoopConfig::transport_mode` offers on each "
-        "link (an empty enum of the same name without it), which the crate's own "
-        "`tests::transport_mode` runs between two sessions of the simulated world",
+        "`tests::namespace` runs over the simulated world; `transport-qos` and "
+        "`transport-lowlatency` each gate `SessionTransport`, the unicast transport "
+        "`CoopConfig::transport_mode` offers on each link (an empty enum of the same name with "
+        "neither), which the crate's own `tests::transport_mode` runs between two sessions of "
+        "the simulated world",
         frozenset(
             {
                 "advanced-cache",
@@ -522,6 +523,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "time-base",
                 "tls-mbedtls",
                 "tls-rustls",
+                "transport-lowlatency",
                 "transport-qos",
                 "transport-stats",
                 "udp-listen",

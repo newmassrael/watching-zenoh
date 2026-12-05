@@ -803,6 +803,15 @@ routing-namespace = ["wz-session-core/routing-namespace"]
 # priority's (the runtime's and the session core's `transport-qos`). Off, a session that asks for
 # it is refused at its open.
 transport-qos = ["wz-runtime-coop/transport-qos", "wz-session-core/transport-qos"]
+# The lean transport (zenoh's `transport/unicast/lowlatency`, `CoopConfig::transport_mode`): each
+# link the session dials or takes offers it, and one whose peer offered it too carries each
+# network message bare, with no frame, no sequence number and no fragment, behind a length of four
+# bytes on a stream (the runtime's and the session core's `transport-lowlatency`). Off, a session
+# that asks for it is refused at its open.
+transport-lowlatency = [
+    "wz-runtime-coop/transport-lowlatency",
+    "wz-session-core/transport-lowlatency",
+]
 # The plan of a session's arena laid out at the open from the config it is handed
 # (`arena::PlanFrom::Config`, `CoopEngine::open` and the opens beside it), and kept row by row
 # (`ArenaPlan::rows`). Off, every open is by a region the build laid out when it was compiled

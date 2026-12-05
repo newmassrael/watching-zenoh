@@ -2,13 +2,16 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The unicast transport a session's links offer (`CoopConfig::transport_mode`): the QoS
-//! transport, a conduit for each priority, runs on a link whose two ends both offered it, as
-//! upstream's handshake settles it (`io/zenoh-transport/src/unicast/establishment/ext/qos.rs`),
-//! and a link whose ends offered different ones runs the universal transport. A mode the build
-//! does not carry is refused at the open.
+//! transport, a conduit for each priority, and the lean one, each network message bare behind its
+//! length, run on a link whose two ends both offered the same one, as upstream's handshake settles
+//! them (`io/zenoh-transport/src/unicast/establishment/ext/qos.rs`,
+//! `io/zenoh-transport/src/unicast/establishment/ext/lowlatency.rs`), and a link whose ends
+//! offered different ones runs the universal transport. A mode the build does not carry is
+//! refused at the open.
 //!
 //! The links are the world's streams (`tests::sim`): a listener handed to the world and a client
-//! that dials it, under each seed of its list.
+//! that dials it, under each seed of its list. Each end reads what its stream carries in its own
+//! framing, so two ends that framed the lean transport's batches apart would lose every put.
 
 #[cfg(all(feature = "listen", feature = "connectivity"))]
 use std::net::{IpAddr, Ipv4Addr};
@@ -17,7 +20,7 @@ use std::sync::{Arc, Mutex};
 
 #[cfg(all(feature = "listen", feature = "connectivity"))]
 use wz_capi_port::{SessionEngine, SubscriberSink, WireKey};
-#[cfg(feature = "transport-qos")]
+#[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
 use wz_session_core::transport_mode::{TransportMode, UnsupportedCapability};
 #[cfg(all(feature = "listen", feature = "connectivity"))]
 use wz_session_core::{
@@ -49,7 +52,7 @@ fn every_build_admits_a_session_on_the_universal_transport() {
 }
 
 /// What the open of `config` was refused with for its transport mode.
-#[cfg(feature = "transport-qos")]
+#[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
 fn refused_for_its_mode(config: CoopConfig) -> Option<UnsupportedCapability> {
     match open_with_result(config) {
         Some(crate::OpenError::TransportMode(unsupported)) => Some(unsupported),
@@ -58,12 +61,10 @@ fn refused_for_its_mode(config: CoopConfig) -> Option<UnsupportedCapability> {
 }
 
 /// A build with `transport-qos` admits a session that asks for the QoS transport or names the
-/// universal one, and refuses one that asks for the lean transport, which no link of the engine
-/// frames, naming the feature that would carry it. Turned red by an admission arm that lets the
-/// lean mode through, or refuses one the build carries.
+/// universal one. Turned red by the admission's arm of the mode.
 #[cfg(feature = "transport-qos")]
 #[test]
-fn a_build_with_the_qos_transport_admits_it_and_refuses_the_lean_one() {
+fn a_build_with_the_qos_transport_admits_a_session_that_asks_for_it() {
     assert_eq!(
         refused_for_its_mode(offering(Some(TransportMode::Qos))),
         None
@@ -72,11 +73,49 @@ fn a_build_with_the_qos_transport_admits_it_and_refuses_the_lean_one() {
         refused_for_its_mode(offering(Some(TransportMode::Universal))),
         None
     );
+}
+
+/// A build with `transport-qos` and without `transport-lowlatency` refuses a session that asks
+/// for the lean transport, naming the feature that would carry it. Turned red by an admission arm
+/// that lets the lean mode through without the feature.
+#[cfg(all(feature = "transport-qos", not(feature = "transport-lowlatency")))]
+#[test]
+fn a_build_without_the_lean_transport_refuses_a_session_that_asks_for_it() {
     assert_eq!(
         refused_for_its_mode(offering(Some(TransportMode::LowLatency))),
         Some(UnsupportedCapability {
             capability: "TransportMode::LowLatency",
             feature: "transport-lowlatency",
+        })
+    );
+}
+
+/// A build with `transport-lowlatency` admits a session that asks for the lean transport or names
+/// the universal one. Turned red by the admission's arm of the mode.
+#[cfg(feature = "transport-lowlatency")]
+#[test]
+fn a_build_with_the_lean_transport_admits_a_session_that_asks_for_it() {
+    assert_eq!(
+        refused_for_its_mode(offering(Some(TransportMode::LowLatency))),
+        None
+    );
+    assert_eq!(
+        refused_for_its_mode(offering(Some(TransportMode::Universal))),
+        None
+    );
+}
+
+/// A build with `transport-lowlatency` and without `transport-qos` refuses a session that asks
+/// for the QoS transport, naming the feature that would carry it. Turned red by an admission arm
+/// that lets the QoS mode through without the feature.
+#[cfg(all(feature = "transport-lowlatency", not(feature = "transport-qos")))]
+#[test]
+fn a_build_without_the_qos_transport_refuses_a_session_that_asks_for_it() {
+    assert_eq!(
+        refused_for_its_mode(offering(Some(TransportMode::Qos))),
+        Some(UnsupportedCapability {
+            capability: "TransportMode::Qos",
+            feature: "transport-qos",
         })
     );
 }
@@ -253,4 +292,52 @@ fn two_sessions_that_offer_the_qos_transport_run_it_on_their_link() {
 #[test]
 fn a_link_runs_the_qos_transport_only_when_both_ends_offer_it() {
     two_sessions_exchange_puts(Some(TransportMode::Qos), None, false);
+}
+
+/// Two sessions that both offer the lean transport run it on their link: each end frames what it
+/// writes after the handshake as the lean transport does, from the unit that established it, and
+/// every put both ways reaches the other end. Turned red by an end that frames the lean
+/// transport's batches apart from its peer, which loses every put.
+#[cfg(all(
+    feature = "transport-lowlatency",
+    feature = "listen",
+    feature = "connectivity"
+))]
+#[test]
+fn two_sessions_that_offer_the_lean_transport_exchange_puts_over_it() {
+    two_sessions_exchange_puts(
+        Some(TransportMode::LowLatency),
+        Some(TransportMode::LowLatency),
+        false,
+    );
+}
+
+/// A link whose ends offered the lean transport at one end and the universal one at the other
+/// runs the universal transport, and the puts go on. Turned red by an end that frames as the lean
+/// transport when only its own session offered it.
+#[cfg(all(
+    feature = "transport-lowlatency",
+    feature = "listen",
+    feature = "connectivity"
+))]
+#[test]
+fn a_link_runs_the_lean_transport_only_when_both_ends_offer_it() {
+    two_sessions_exchange_puts(Some(TransportMode::LowLatency), None, false);
+}
+
+/// A link whose ends offered the QoS transport and the lean one runs the universal transport, and
+/// the puts go on. Turned red by an end that runs either when its peer offered the other.
+#[cfg(all(
+    feature = "transport-qos",
+    feature = "transport-lowlatency",
+    feature = "listen",
+    feature = "connectivity"
+))]
+#[test]
+fn a_link_whose_ends_offer_different_transports_runs_the_universal_one() {
+    two_sessions_exchange_puts(
+        Some(TransportMode::Qos),
+        Some(TransportMode::LowLatency),
+        false,
+    );
 }
