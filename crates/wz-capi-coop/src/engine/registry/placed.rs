@@ -52,9 +52,12 @@ const APP_LINE_ROOM: usize = SLOT_OBSERVER_LINES + SESSION_TABLE_LINES;
 
 /// The bytes of the rows the application's half of callback set `Abi` lays out, from its own
 /// description ([`app_lines`]): what the open's plan reserves for them in the session's arena
-/// (`crate::arena::ArenaPlan::lay_app_rows`), so each set's rows are its own size.
+/// (`crate::arena::ArenaPlan::lay_app_rows`), so each set's rows are its own size. A constant of
+/// the set's types, folded by the build: a call at run time would build and walk the whole
+/// description at every open.
+#[inline(always)]
 pub(crate) const fn app_row_bytes<Abi: EngineCallbacks>() -> usize {
-    laid_out_bytes(app_lines::<Abi>().seq_lines())
+    const { laid_out_bytes(app_lines::<Abi>().seq_lines()) }
 }
 
 /// The application's half of a session of the build's shape, a field of the session's region, and,
