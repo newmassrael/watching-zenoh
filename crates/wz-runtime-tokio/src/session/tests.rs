@@ -1217,6 +1217,51 @@ fn a_chunk_handed_to_the_local_leg_is_the_subscribers_sole_holder_only_when_noth
     drop(other);
 }
 
+/// The same answer for a put that gives up the engine-neutral handle a port publish carries: the
+/// handle is let go before the callback runs, so the subscriber holds the chunk alone, unless a
+/// second handle of it is still alive. Turned red by a local leg that keeps the handle past the
+/// callbacks (`ShmHand::into_view` borrowing it) or that clones it in.
+#[cfg(all(
+    feature = "session-extshm",
+    feature = "codec-push",
+    feature = "pubsub-put",
+    feature = "pubsub-allow-loop",
+    target_os = "linux"
+))]
+#[test]
+fn a_handle_handed_to_the_local_leg_is_let_go_before_the_subscriber_runs() {
+    let (session, _driver) = build_session();
+    let sole: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let sole_cb = sole.clone();
+    let _sub = session.declare_subscriber("home/temp", SubscribeOptions::default(), move |s| {
+        let unique = s
+            .payload_shared
+            .and_then(|bytes| bytes.shm_chunk().map(|view| view.is_unique()))
+            .unwrap_or(false);
+        sole_cb.lock().unwrap().push(unique);
+    });
+    let make = || {
+        let mut payload = crate::shm_buffer::IssuedBuffer::alloc(6).expect("alloc");
+        payload.write(b"handle");
+        crate::shm_buffer::IssuedBuffer::into_send_handle(std::sync::Arc::new(payload))
+    };
+
+    let handed = session.deliver_shm_local_handle("home/temp", make(), PublishOptions::put());
+    assert_eq!(handed, 1, "the subscriber was delivered to");
+    let other = make();
+    let also = session.deliver_shm_local_handle("home/temp", other.clone(), PublishOptions::put());
+    assert_eq!(also, 1, "the subscriber was delivered to again");
+    let nobody = session.deliver_shm_local_handle("home/other", make(), PublishOptions::put());
+    assert_eq!(nobody, 0, "a key nobody here listens to fires nothing");
+
+    assert_eq!(
+        *sole.lock().unwrap(),
+        vec![true, false],
+        "sole holder after a hand-over; not while another handle of the chunk is alive"
+    );
+    drop(other);
+}
+
 /// R3061 -- the getter's twin of the test above: a queryable of THIS session that a chunk-valued
 /// get reaches is handed the chunk, not a copy of its bytes, and a get nobody here answers
 /// leaves the owner unique. The plain get beside it is the control that says the answer

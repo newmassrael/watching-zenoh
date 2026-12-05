@@ -921,7 +921,7 @@ pub enum GroupRoom {
 
 /// R3069 -- how a chunk publish holds the payload it hands to its LOCAL leg: borrowed from a
 /// caller that goes on holding it, or handed over by one that gave it up. See
-/// [`Session::deliver_shm_local_owned`] for why the second exists.
+/// [`Session::deliver_shm_local_handle`] for why the second exists.
 ///
 /// Gated on `pubsub-allow-loop` as well as `transport-shm`, because that is where it is READ:
 /// a session without the loopback has no local leg, so a value of this type there would be
@@ -930,7 +930,7 @@ pub enum GroupRoom {
 #[cfg(all(feature = "transport-shm", feature = "pubsub-allow-loop"))]
 enum ShmHand<'a> {
     Borrowed(&'a dyn crate::shm_buffer::ShmPublishable),
-    Handed(std::sync::Arc<crate::shm_buffer::IssuedBuffer>),
+    Handed(wz_session_core::extshm::ShmSendHandle),
 }
 
 #[cfg(all(feature = "transport-shm", feature = "pubsub-allow-loop"))]
@@ -939,14 +939,14 @@ impl ShmHand<'_> {
     fn payload(&self) -> &dyn crate::shm_buffer::ShmPublishable {
         match self {
             ShmHand::Borrowed(payload) => *payload,
-            ShmHand::Handed(payload) => &**payload,
+            ShmHand::Handed(payload) => payload,
         }
     }
 
     /// The view a local subscriber is handed, built before a handed payload's reference is
-    /// given back. `self` is consumed, so a handed `Arc` is released when this returns, which
+    /// given back. `self` is consumed, so a handed handle is released when this returns, which
     /// is BEFORE the callbacks run: the view is then the chunk's sole holder, unless another
-    /// `Arc` of it is alive, which keeps the owner alive and is a holder.
+    /// handle of it is alive, which keeps the owner alive and is a holder.
     fn into_view(self) -> Option<wz_session_core::link::RxBytes> {
         match self {
             ShmHand::Borrowed(payload) => payload.receiver_view(),
@@ -5187,24 +5187,43 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         delivered
     }
 
-    /// transport-shm -- the LOCAL leg of an SHM publish alone, for a caller that GIVES UP the
-    /// payload: a subscriber of this session is handed the chunk, and when `payload` is the
-    /// chunk's only `Arc` the subscriber's view is its SOLE holder, so a callback that asks
-    /// whether it may write the buffer again is told yes.
-    ///
-    /// R3069 -- the real library moves a put's buffer into the sample, and with the
-    /// callback now running inside the put (`LocalDeliveryDrain::Caller`) the difference is
-    /// visible: a borrowed owner leaves two holders and the buffer reads `SHM (IMMUT)` where
-    /// the real library's reads `SHM (MUT)`. The remote legs of the same publish are the
-    /// caller's, made first with the borrowing form, so a descriptor in flight is still a
-    /// holder when there is one. The caller's `Arc` is released after the view is built and
-    /// before the callbacks run; where another `Arc` of the chunk is alive the owner stays
-    /// alive with it, which is the answer that other holder is owed.
+    /// transport-shm -- [`Self::deliver_shm_local_handle`] for a buffer this crate's provider
+    /// issued: `payload` becomes the handle without a second reference, so when it is the
+    /// chunk's only `Arc` the subscriber's view is still its sole holder.
     #[cfg(feature = "transport-shm")]
     pub fn deliver_shm_local_owned(
         &self,
         keyexpr: &str,
         payload: std::sync::Arc<crate::shm_buffer::IssuedBuffer>,
+        opts: PublishOptions,
+    ) -> usize {
+        self.deliver_shm_local_handle(
+            keyexpr,
+            crate::shm_buffer::IssuedBuffer::into_send_handle(payload),
+            opts,
+        )
+    }
+
+    /// transport-shm -- the LOCAL leg of an SHM publish alone, for a caller that GIVES UP the
+    /// payload: a subscriber of this session is handed the chunk, and when `payload` is the
+    /// chunk's only handle the subscriber's view is its SOLE holder, so a callback that asks
+    /// whether it may write the buffer again is told yes.
+    ///
+    /// R3069 -- the real library moves a put's buffer into the sample, and with the
+    /// callback now running inside the put (`LocalDeliveryDrain::Caller`) the difference is
+    /// visible: a borrowed owner leaves two holders and the buffer reads `SHM (IMMUT)` where
+    /// the real library's reads `SHM (MUT)` (`zenoh/src/api/session.rs` @
+    /// `callbacks.call(`, whose first argument consumes the message for the last callback).
+    /// The remote legs of the same publish are the caller's, made first with the borrowing
+    /// form, so a descriptor in flight is still a holder when there is one. The caller's handle
+    /// is released after the view is built and before the callbacks run; where another handle
+    /// of the chunk is alive the owner stays alive with it, which is the answer that other
+    /// holder is owed.
+    #[cfg(feature = "transport-shm")]
+    pub fn deliver_shm_local_handle(
+        &self,
+        keyexpr: &str,
+        payload: wz_session_core::extshm::ShmSendHandle,
         opts: PublishOptions,
     ) -> usize {
         #[cfg(feature = "pubsub-allow-loop")]
