@@ -622,7 +622,9 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-router-core/src/lib.rs` | S4 | |
 | `crates/wz-router-core/src/linkstate_interest.rs` | S4 | |
 | `crates/wz-router-core/src/linkstate_pending.rs` | S4 | |
+| `crates/wz-router-core/src/linkstate_routes.rs` | S4 | |
 | `crates/wz-router-core/src/persistent_map.rs` | S5 | |
+| `crates/wz-router-core/src/route_cache.rs` | S4 | |
 | `crates/wz-router-core/src/routing_region.rs` | S4 | |
 | `crates/wz-routing-graph/src/autoconnect.rs` | S4 | |
 | `crates/wz-routing-graph/src/lib.rs` | S4 | |
@@ -792,7 +794,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-tokio/src/reply.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/resource_snapshot_host.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/retry_period.rs` | S5 | |
-| `crates/wz-runtime-tokio/src/route_cache.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/router_forward.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/router_forward/brokered_interest.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/router_forward/client_hat_tests.rs` | excluded: test | Test-only file by its name. |

@@ -37,6 +37,32 @@ pub trait LockFamily {
     fn with<T, R>(lock: &Self::Lock<T>, f: impl FnOnce(&mut T) -> R) -> R;
 }
 
+/// The locks of a family that also keeps state many threads read at once: a reader-writer lock,
+/// beside the family's mutex. A table the forwarding threads read on every message and write when
+/// they add to it sits behind one, so that the reads do not wait for each other.
+pub trait RwLockFamily: LockFamily {
+    /// A reader-writer lock over a value of `T`.
+    type RwLock<T>;
+
+    /// A reader-writer lock made in `place` around the value `make` writes, as
+    /// [`LockFamily::init_at`] makes a mutex.
+    ///
+    /// # Safety
+    /// As for [`LockFamily::init_at`], of a [`Self::RwLock`].
+    unsafe fn init_rw_at<T>(
+        place: NonNull<Self::RwLock<T>>,
+        make: impl FnOnce(&mut MaybeUninit<T>) -> &mut T,
+    );
+
+    /// `f` on the value under `lock`, read: any number of readers hold the lock at once, and a
+    /// thread that holds it to read may take it to read again.
+    fn read<T, R>(lock: &Self::RwLock<T>, f: impl FnOnce(&T) -> R) -> R;
+
+    /// `f` on the value under `lock`, written: the lock is held by no one else for the length of
+    /// the call.
+    fn write<T, R>(lock: &Self::RwLock<T>, f: impl FnOnce(&mut T) -> R) -> R;
+}
+
 /// What a queue tells its word: whether it holds anything.
 pub trait Pending {
     /// Whether the queue holds anything.
@@ -100,10 +126,9 @@ impl<T> Pending for alloc::collections::VecDeque<T> {
     }
 }
 
-/// The value `make` writes, made beside the lock of a test's family, whose lock moves freely, to
-/// be moved into it.
-#[cfg(all(test, feature = "alloc"))]
-pub(crate) fn made_value<T>(make: impl FnOnce(&mut MaybeUninit<T>) -> &mut T) -> T {
+/// The value `make` writes, made beside the lock of a family whose lock moves freely, to be moved
+/// into it: how such a family makes a lock in place.
+pub fn made_value<T>(make: impl FnOnce(&mut MaybeUninit<T>) -> &mut T) -> T {
     let mut value = MaybeUninit::uninit();
     let field: *const T = value.as_ptr();
     let made: *const T = make(&mut value);

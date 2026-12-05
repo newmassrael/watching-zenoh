@@ -46,6 +46,13 @@ routing-peer = [
     # the encoded Push.
     "wz-session-core/session-unicast",
     "wz-session-core/codec-push",
+    # The route cores (`linkstate_routes`): the query and reply bodies they synthesize and relay,
+    # the codec error their builders answer, and the log of what they drop.
+    "wz-session-core/codec-request",
+    "wz-session-core/codec-response",
+    "wz-session-core/codec-response-final",
+    "dep:sce-forge-runtime",
+    "dep:log",
 ]
 # The regions a node serves, the hat kind of each and the filter between them
 # (`routing_region`): the structure every routing table is keyed by, which a node that only
@@ -68,6 +75,10 @@ gossip = [
     "wz-session-core/alloc",
     "wz-session-core/codec-linkstate",
 ]
+# The instruments of the route memo (`route_cache`): the asks a memo answered off its version, the
+# form its changes leave routes out in, and the keys of a router of the tests. An engine's tests
+# turn it on for theirs; a build that routes never does, so a reader pays nothing for them.
+route-instruments = []
 # The features of the session core a method of `face_io::FaceIo` is under, so the engine that
 # turns one on asks the method of its face with it.
 resource-snapshot = ["wz-session-core?/resource-snapshot"]

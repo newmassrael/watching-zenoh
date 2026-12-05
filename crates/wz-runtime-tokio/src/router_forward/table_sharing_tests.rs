@@ -833,10 +833,10 @@ fn the_routes_a_change_reaches_measured_found_by_the_index_and_by_a_scan() {
             store.insert(FaceId(k % ADMITTED), 1 + k / ADMITTED, name, ());
         }
         let mut memos = [
-            Arc::new(ClientRoutes::new(TEST_KEYS).retiring_by_route()),
-            Arc::new(ClientRoutes::indexed(TEST_KEYS).retiring_by_route()),
-            Arc::new(ClientRoutes::indexed(TEST_KEYS).retiring_wholesale_unbounded()),
-            Arc::new(ClientRoutes::indexed(TEST_KEYS)),
+            ClientRoutes::new(TEST_KEYS).retiring_by_route(),
+            ClientRoutes::indexed(TEST_KEYS).retiring_by_route(),
+            ClientRoutes::indexed(TEST_KEYS).retiring_wholesale_unbounded(),
+            ClientRoutes::indexed(TEST_KEYS),
         ];
         for memo in &mut memos {
             bring_client_routes(memo, &store);

@@ -94,7 +94,7 @@ one `Arc<FaceRuntime>` per face, created when the face registers, shared by ever
 face, and closed when it deregisters (section 5).
 
 **(c) Memos.** `MeshHat::{data_routes, query_routes}` and `BrokerHat::{client_routes,
-client_query_routes}` (`crates/wz-runtime-tokio/src/route_cache.rs`, `RouteCache`): a route is a function of
+client_query_routes}` (`crates/wz-router-core/src/route_cache.rs`, `RouteCache`): a route is a function of
 the graph and the interest table, cached by the versions of both (`RouteInputs`) and recomputed on a
 mismatch. A memo of a pure function of immutable data is safe to share between versions, provided that a
 reader of an older version cannot destroy what a reader of a newer one stored. Today a store with new

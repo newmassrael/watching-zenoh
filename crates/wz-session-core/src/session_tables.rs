@@ -4668,24 +4668,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         &mut self,
         row: DeclaredRow,
     ) -> Option<RetractedUndeclared<TakenRow<F>, P::Key>> {
-        match row.table {
-            // One table holds every kind of entity: the row's callback says which it is, whichever
-            // of their names its word gives, so a walk of the table's slots undeclares every row
-            // it finds.
-            DeclaredTable::Subscribers
-            | DeclaredTable::LivelinessSubscribers
-            | DeclaredTable::Tokens
-            | DeclaredTable::Queryables => {
-                // A liveliness subscriber's row reads no retraction of its key off itself
-                // (`RetractedEntity::retracted_by_key`).
-                let handle = SubscriberHandle::from_bits(row.row)?;
-                Some(
-                    self.undeclare_listener(handle)?
-                        .taking(TakenRow::of_listener),
-                )
-            }
-            DeclaredTable::Keyexprs | DeclaredTable::Interests => None,
-        }
+        // One table holds every kind of entity: the row's callback says which it is, whichever
+        // of their names its word gives, so a walk of the table's slots undeclares every row it
+        // finds. A liveliness subscriber's row reads no retraction of its key off itself
+        // (`RetractedEntity::retracted_by_key`).
+        row.table.listener()?;
+        let handle = SubscriberHandle::from_bits(row.row)?;
+        Some(
+            self.undeclare_listener(handle)?
+                .taking(TakenRow::of_listener),
+        )
     }
 
     /// What a peer is told of the entity `row` names, read off its row: a subscriber's, a
@@ -6162,16 +6154,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         table: DeclaredTable,
         cursor: &mut usize,
     ) -> Option<TakenRow<F>> {
-        match table {
-            // One table holds every kind of entity with a callback: its walk lets go of a row of
-            // any of them, whichever of their names the word gives.
-            DeclaredTable::Subscribers
-            | DeclaredTable::LivelinessSubscribers
-            | DeclaredTable::Queryables => Some(TakenRow::of_listener(
-                release_drained(self.subscribers_mut(), cursor)?.into_callback(),
-            )),
-            DeclaredTable::Keyexprs | DeclaredTable::Tokens | DeclaredTable::Interests => None,
-        }
+        // One table holds every kind of entity with a callback: its walk lets go of a row of any
+        // of them, whichever of their names the word gives.
+        let Some(ListenerKind::Samples | ListenerKind::Tokens | ListenerKind::Queries) =
+            table.listener()
+        else {
+            return None;
+        };
+        Some(TakenRow::of_listener(
+            release_drained(self.subscribers_mut(), cursor)?.into_callback(),
+        ))
     }
 
     /// Begin a call of the entity `row` names, of whichever kind its table keeps, with the tables
@@ -6207,17 +6199,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// where no lock is held. `None` for a row no slot holds retired, and a table that holds no
     /// entity.
     pub fn release_entity(&mut self, row: DeclaredRow) -> Option<TakenRow<F>> {
-        match row.table {
-            DeclaredTable::Subscribers
-            | DeclaredTable::LivelinessSubscribers
-            | DeclaredTable::Tokens
-            | DeclaredTable::Queryables => Some(TakenRow::of_listener(
-                self.subscribers_mut()
-                    .release(SubscriberHandle::from_bits(row.row)?)?
-                    .into_callback(),
-            )),
-            DeclaredTable::Keyexprs | DeclaredTable::Interests => None,
-        }
+        row.table.listener()?;
+        Some(TakenRow::of_listener(
+            self.subscribers_mut()
+                .release(SubscriberHandle::from_bits(row.row)?)?
+                .into_callback(),
+        ))
     }
 
     /// Let go of the entity whose row lies over `at`, undeclared while a call of it ran with no
