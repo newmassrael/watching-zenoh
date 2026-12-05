@@ -315,8 +315,9 @@ in either form (its held reply's copy 475 B, the timeout's reply and its call 25
 119 B, the call begun for a held reply 115 B), while the two walks would share only the loop and
 the row's drop, read under different holds (an ended get under `unreleased`, a cancellation under
 `live_or_unreleased`). The estimate is about -100 B and could read above 0. The two begins of an
-ended get's call are one instead (`c81377dc4c`, about -100 B, unread). The rest of the row's range
-is U6-4's get row.
+ended get's call made one (`c81377dc4c`, withdrawn) read the twin +33 B and `pico-default` +20 B:
+the one begin's result is carried past the held reply's branch, where each of the two stood in the
+branch that makes its call. The rest of the row's range is U6-4's get row.
 
 Two readings move earlier rows. C1: every lock take and release is already a call (289 takes, 332
 releases), and merging the repeated takes saves at most about 2,700 B (`docs/c-abi-migration/twin-areas.md`
