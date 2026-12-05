@@ -2002,7 +2002,7 @@ fn a_peers_get_whose_one_face_went_before_its_write_asks_nobody() {
     until("the face", || listener.faces_up() == 1);
     // The face at place 1 refuses the get's message at its write and keeps its link.
     listener.takes.refuse_own_at.store(2, Ordering::SeqCst);
-    let (refused, leg) = ask(&*listener, "demo/went/x", &remote_get(), None, None);
+    let (refused, leg) = ask(&*listener, "demo/went/x", &remote_get(), None);
     listener.takes.refuse_own_at.store(0, Ordering::SeqCst);
     assert_eq!(
         refused,
@@ -2020,8 +2020,7 @@ fn a_peers_get_whose_one_face_went_before_its_write_asks_nobody() {
     let (issued, leg) = std::thread::scope(|scope| {
         let mut asking = None;
         let held = holding_place_beside(scope, &listener, 1, || {
-            asking =
-                Some(scope.spawn(|| ask(&*listener, "demo/went/y", &remote_get(), None, None)));
+            asking = Some(scope.spawn(|| ask(&*listener, "demo/went/y", &remote_get(), None)));
             until("the get's writer to wait for the face's place", || {
                 listener.takes.plan_place_waits.load(Ordering::SeqCst) > waits
             });
