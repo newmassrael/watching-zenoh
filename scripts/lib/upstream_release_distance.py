@@ -941,6 +941,24 @@ def toolchain_disagreement(body: dict, key: str, channel: str) -> str | None:
             f"{SNAPSHOT.relative_to(ROOT)} records {recorded} for it")
 
 
+def recorded_toolchain(body: dict, repo: str) -> str:
+    """The channel the snapshot `body` records for the one pinned ref of `repo`.
+
+    The workflow installs an upstream oracle's channel from here, so the release is written once
+    (the snapshot `--fetch` writes) and not again as a literal beside it. [`Unmeasurable`] when
+    the snapshot holds no ref of `repo` or more than one (it answers only for the pins, and the
+    verdict refuses an answer no pin names), or records no toolchain for it.
+    """
+    keys = sorted(k for k in body["toolchains"] if k.startswith(f"{repo}@"))
+    if len(keys) != 1:
+        raise Unmeasurable(f"the snapshot holds {len(keys)} pinned ref(s) of {repo} "
+                           f"({', '.join(keys) or 'none'}), and one is asked for")
+    channel = body["toolchains"][keys[0]]
+    if not channel:
+        raise Unmeasurable(f"the snapshot records no toolchain for {keys[0]}")
+    return channel
+
+
 def declared_toolchains(repos: dict[str, str], pins: dict[str, str],
                         tc_fetch=None) -> tuple[set[str], list[str]]:
     """The channels the pinned releases declare, plus failures.
@@ -1505,6 +1523,28 @@ def selftest() -> int:
         elif want is not None and (why is None or not all(w in why for w in want)):
             bad += 1
             print(f"  selftest FAIL: {label} gave {why!r}, which does not name {want}")
+    # The channel the workflow installs: the one pinned ref's, and a refusal naming why when the
+    # repository has no pinned ref, more than one, or a ref with no toolchain recorded.
+    two_refs = {**no_tc, "toolchains": {**no_tc["toolchains"], "a/one@v3": "1.97.1"}}
+    snap_cases += 1
+    if recorded_toolchain(no_tc, "a/one") != "1.97.1":
+        bad += 1
+        print("  selftest FAIL: the one pinned ref's channel was not the recorded one")
+    for label, fx, repo, needle in (
+        ("a repository with no pinned ref", no_tc, "a/three", "0 pinned ref(s)"),
+        ("a repository with two pinned refs", two_refs, "a/one", "2 pinned ref(s)"),
+        ("a pinned ref with no toolchain", no_tc, "a/two", "no toolchain for a/two@v2"),
+        ("a name that only begins another's", no_tc, "a/on", "0 pinned ref(s)"),
+    ):
+        snap_cases += 1
+        try:
+            got = recorded_toolchain(fx, repo)
+            bad += 1
+            print(f"  selftest FAIL: {label} gave {got!r} instead of a refusal")
+        except Unmeasurable as exc:
+            if needle not in str(exc):
+                bad += 1
+                print(f"  selftest FAIL: {label} was refused for another reason: {exc}")
 
     if bad:
         print(f"upstream-release-distance selftest: FAIL ({bad})")
@@ -1618,6 +1658,16 @@ def agrees(key: str, channel: str) -> int:
     return 1
 
 
+def toolchain(repo: str) -> int:
+    """`--toolchain`: print the channel the snapshot records for `repo`'s pinned ref."""
+    try:
+        print(recorded_toolchain(load_snapshot(), repo))
+    except Unmeasurable as exc:
+        print(f"upstream-release-distance --toolchain: FAIL — {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     mode = ap.add_mutually_exclusive_group()
@@ -1628,6 +1678,8 @@ def main() -> int:
                       help="fail when upstream differs from the snapshot (needs gh)")
     mode.add_argument("--agrees", nargs=2, metavar=("REPO@REF", "CHANNEL"),
                       help="fail when the snapshot records another toolchain for REPO@REF")
+    mode.add_argument("--toolchain", metavar="REPO",
+                      help="print the toolchain the snapshot records for REPO's pinned ref")
     args = ap.parse_args()
     if args.selftest:
         return selftest()
@@ -1637,6 +1689,8 @@ def main() -> int:
         return watch()
     if args.agrees:
         return agrees(*args.agrees)
+    if args.toolchain:
+        return toolchain(args.toolchain)
     return verdict()
 
 
