@@ -28,36 +28,43 @@
 //! that was refused is no worse off than one admitted a moment before the load came.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use crate::sync::{PlainGuard, PlainMutex};
 
 use crate::accept_loop::FaceId;
-use crate::session_glue::SessionLinkActions;
+use wz_router_core::face_io::FaceIo;
 
 /// One session of the registry: how to ask it to close, and whether that was done.
-struct Held {
-    actions: Arc<SessionLinkActions>,
+struct Held<F: FaceIo> {
+    actions: F,
     shedding: bool,
 }
 
 /// The sessions a router holds, as far as shedding needs them.
-#[derive(Default)]
-pub struct ShedRegistry {
-    held: PlainMutex<BTreeMap<FaceId, Held>>,
+pub struct ShedRegistry<F: FaceIo> {
+    held: PlainMutex<BTreeMap<FaceId, Held<F>>>,
     shed: std::sync::atomic::AtomicUsize,
 }
 
-impl ShedRegistry {
+impl<F: FaceIo> Default for ShedRegistry<F> {
+    fn default() -> Self {
+        Self {
+            held: PlainMutex::default(),
+            shed: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+}
+
+impl<F: FaceIo> ShedRegistry<F> {
     /// The registry's map. The runtime's own lock, not poisoned by a panic in a holder: a panic
     /// while it was held left a map of handles, which is still a map of handles.
     #[cfg_attr(debug_assertions, track_caller)]
-    fn lock(&self) -> PlainGuard<'_, BTreeMap<FaceId, Held>> {
+    fn lock(&self) -> PlainGuard<'_, BTreeMap<FaceId, Held<F>>> {
         self.held.guard()
     }
 
     /// A session of the router, held from now.
-    pub(crate) fn add(&self, id: FaceId, actions: Arc<SessionLinkActions>) {
+    pub(crate) fn add(&self, id: FaceId, actions: F) {
         self.lock().insert(
             id,
             Held {
@@ -78,7 +85,7 @@ impl ShedRegistry {
     /// close. The handle is taken under the lock and used outside it, so the close, which writes,
     /// never holds the registry.
     pub(crate) fn close_replaced(&self, id: FaceId) -> bool {
-        let actions = self.lock().get(&id).map(|held| Arc::clone(&held.actions));
+        let actions = self.lock().get(&id).map(|held| held.actions.clone());
         match actions {
             Some(actions) => {
                 actions.close_for_replacement();
@@ -100,8 +107,8 @@ impl ShedRegistry {
     /// [`ShedBatch::close`]), outside the registry's lock, because the router's loop registers and
     /// deregisters sessions through it and closing a thousand sessions on a host that is short of
     /// CPU takes longer than the loop can wait.
-    pub fn begin_shed(&self, keep: usize) -> ShedBatch {
-        let victims: Vec<Arc<SessionLinkActions>> = {
+    pub fn begin_shed(&self, keep: usize) -> ShedBatch<F> {
+        let victims: Vec<F> = {
             let mut held = self.lock();
             let live = held.values().filter(|held| !held.shedding).count();
             if live <= keep {
@@ -115,7 +122,7 @@ impl ShedRegistry {
                     .take(live - keep)
                     .map(|session| {
                         session.shedding = true;
-                        Arc::clone(&session.actions)
+                        session.actions.clone()
                     })
                     .collect()
             }
@@ -148,11 +155,11 @@ impl ShedRegistry {
 /// lock each, and the closes follow, which are a write each. A node that does the writes first
 /// has the load on it for as long as they take (measured: fourteen seconds, for 963 sessions, on a
 /// share a fifth of what was declared).
-pub struct ShedBatch {
-    victims: Vec<Arc<SessionLinkActions>>,
+pub struct ShedBatch<F: FaceIo> {
+    victims: Vec<F>,
 }
 
-impl ShedBatch {
+impl<F: FaceIo> ShedBatch<F> {
     /// How many sessions the batch holds.
     pub fn len(&self) -> usize {
         self.victims.len()

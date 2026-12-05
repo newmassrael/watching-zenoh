@@ -13,7 +13,8 @@ and `capi_c_config_surface`'s siblings record for themselves.
 READ, out of its own dispatch, so a consumer asks the artifact instead of
 guessing. Configuration had no counterpart. A consumer — or a checker — wanting
 to know which config keys THIS build honours had exactly one route left: parse
-`crates/wz-runtime-tokio/src/zenoh_config.rs` and hope the constant is still
+the configuration reader's source (`config_reader_source.ZENOH_CONFIG_RS`) and hope the constant
+is still
 spelled the way it was.
 
 That direction of failure is the one this repository keeps paying for. A parser
@@ -64,6 +65,9 @@ import ctypes
 import pathlib
 import sys
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import config_reader_source  # noqa: E402  (the one path of the configuration reader)
+
 COUNT = "wz_capi_c_config_honoured_count"
 KEY = "wz_capi_c_config_honoured"
 
@@ -94,7 +98,7 @@ def main() -> int:
             f"capi-c-config-surface: FAIL -- {args.cdylib.name} does not export "
             f"{', '.join(missing)}. A consumer asking which config keys this "
             f"build honours is left parsing "
-            f"`crates/wz-runtime-tokio/src/zenoh_config.rs`, and a parser aimed "
+            f"`{config_reader_source.ZENOH_CONFIG_RS}`, and a parser aimed "
             f"at a moved module reports an EMPTY set rather than an error.",
             file=sys.stderr,
         )

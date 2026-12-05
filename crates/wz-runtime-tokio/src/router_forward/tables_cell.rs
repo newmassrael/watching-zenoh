@@ -29,10 +29,12 @@ use super::Tables;
 use crate::counter::Counter;
 use crate::sync::{PlainGuard, PlainMutex, PlainReadGuard, PlainRwLock, PlainWriteGuard};
 use arc_swap::ArcSwap;
+use std::any::Any;
 use std::cell::RefCell;
 use std::marker::PhantomData;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
+use wz_router_core::face_io::FaceIo;
 use wz_session_core::policy::RoutingTableSharing;
 
 /// The first pause of a grace period that did not end when the waiter yielded once. A reader
@@ -45,8 +47,8 @@ const LONGEST_PAUSE: Duration = Duration::from_millis(1);
 
 /// The router's tables, shared between the faces' threads that route by them and the writers
 /// that change them, as the `routing-table-sharing` policy says.
-pub(crate) struct TablesCell {
-    form: Form,
+pub(crate) struct TablesCell<F: FaceIo> {
+    form: Form<F>,
     /// How many writes were published: under `snapshot` the versions the readers have been given
     /// after the first. What an instrument paces a writer by, since one message can be one write
     /// or several.
@@ -58,17 +60,17 @@ pub(crate) struct TablesCell {
 /// while boxing the tables would add a pointer to follow on every read under `rwlock`, the
 /// upstream form every preset builds.
 #[allow(clippy::large_enum_variant)]
-enum Form {
+enum Form<F: FaceIo> {
     /// `rwlock`: the tables behind one reader-writer lock, written in place.
-    Locked(PlainRwLock<Tables>),
+    Locked(PlainRwLock<Tables<F>>),
     /// `snapshot`: the tables as published versions.
-    Snapshot(Snapshot),
+    Snapshot(Snapshot<F>),
 }
 
 /// The `snapshot` form.
-struct Snapshot {
+struct Snapshot<F: FaceIo> {
     /// The version the readers load: the last a writer published.
-    published: ArcSwap<Tables>,
+    published: ArcSwap<Tables<F>>,
     /// Held by the one writer that drafts the next version, from its copy of the published one to
     /// its publishing, so that no two writers draft from the same version and one's write is lost.
     writer: PlainMutex<()>,
@@ -77,13 +79,13 @@ struct Snapshot {
     /// it), on the thread that routes the faces' messages. A version here that no reader holds
     /// (this list's count is its only one) is freed by the writer at the next publish and at each
     /// grace period, which also waits for the ones readers hold.
-    retired: PlainMutex<Vec<Arc<Tables>>>,
+    retired: PlainMutex<Vec<Arc<Tables<F>>>>,
 }
 
 /// The retired versions no reader holds, taken out of `retired` to be freed once the caller has
 /// let its locks go: freeing a version runs the drops of what it held, which may read the tables
 /// again, or write them.
-fn unread(retired: &mut Vec<Arc<Tables>>) -> Vec<Arc<Tables>> {
+fn unread<F: FaceIo>(retired: &mut Vec<Arc<Tables<F>>>) -> Vec<Arc<Tables<F>>> {
     let mut free = Vec::new();
     let mut at = 0;
     while at < retired.len() {
@@ -115,12 +117,14 @@ struct Pin {
     /// address names one cell for as long as it is here.
     cell: usize,
     depth: usize,
-    version: Arc<Tables>,
+    /// The cell's `Arc<Tables<F>>`. A thread-local cannot be generic over the face type, and the
+    /// cell's address names one cell, so the version is always of that cell's type.
+    version: Arc<dyn Any + Send + Sync>,
 }
 
-impl TablesCell {
+impl<F: FaceIo> TablesCell<F> {
     /// The cell over `tables`, in the form `sharing` names.
-    pub(crate) fn new(mut tables: Tables, sharing: RoutingTableSharing) -> Self {
+    pub(crate) fn new(mut tables: Tables<F>, sharing: RoutingTableSharing) -> Self {
         tables.bring_route_memos();
         let form = match sharing {
             RoutingTableSharing::Rwlock => Form::Locked(PlainRwLock::new(tables)),
@@ -200,7 +204,7 @@ impl TablesCell {
     /// within 2.6 % of what they route under `rwlock`, inside the spread of either, so the counts
     /// stay rather than a nested read borrowing a guard of the load that its thread must keep.
     #[cfg_attr(debug_assertions, track_caller)]
-    pub(crate) fn read(&self) -> TablesRead<'_> {
+    pub(crate) fn read(&self) -> TablesRead<'_, F> {
         TablesRead(match &self.form {
             Form::Locked(lock) => Read::Locked(lock.read()),
             Form::Snapshot(snapshot) => Read::Pinned(snapshot.pin()),
@@ -214,7 +218,7 @@ impl TablesCell {
     /// as long as they route. Under `snapshot` no reader keeps a writer out, and this is
     /// [`Self::read`].
     #[cfg_attr(debug_assertions, track_caller)]
-    pub(crate) fn read_behind_a_writer_waiting(&self, longer_than: Duration) -> TablesRead<'_> {
+    pub(crate) fn read_behind_a_writer_waiting(&self, longer_than: Duration) -> TablesRead<'_, F> {
         TablesRead(match &self.form {
             Form::Locked(lock) => Read::Locked(lock.read_behind_a_writer_waiting(longer_than)),
             Form::Snapshot(snapshot) => Read::Pinned(snapshot.pin()),
@@ -232,7 +236,7 @@ impl TablesCell {
     /// take it, as it would wait for itself.
     #[cfg_attr(debug_assertions, track_caller)]
     #[must_use = "the writers are kept out only while the result is held"]
-    pub(crate) fn between_writes(&self) -> BetweenWrites<'_> {
+    pub(crate) fn between_writes(&self) -> BetweenWrites<'_, F> {
         BetweenWrites {
             _held: match &self.form {
                 Form::Locked(lock) => Between::Locked { _read: lock.read() },
@@ -249,7 +253,7 @@ impl TablesCell {
     /// lock and a draft copied from the published version; the readers go on routing by the
     /// published version, and see the write once it is published.
     #[cfg_attr(debug_assertions, track_caller)]
-    pub(crate) fn write(&self) -> TablesWrite<'_> {
+    pub(crate) fn write(&self) -> TablesWrite<'_, F> {
         let write = match &self.form {
             Form::Locked(lock) => Write::Locked(lock.write()),
             Form::Snapshot(snapshot) => {
@@ -293,7 +297,7 @@ impl TablesCell {
         let (free, waited) = {
             let mut retired = snapshot.retired.guard();
             let free = unread(&mut retired);
-            let waited: Vec<Weak<Tables>> = retired.iter().map(Arc::downgrade).collect();
+            let waited: Vec<Weak<Tables<F>>> = retired.iter().map(Arc::downgrade).collect();
             (free, waited)
         };
         drop(free);
@@ -317,7 +321,7 @@ impl TablesCell {
     }
 }
 
-impl Snapshot {
+impl<F: FaceIo> Snapshot<F> {
     /// What the pins of this thread name this cell by.
     fn key(&self) -> usize {
         self as *const Self as usize
@@ -325,19 +329,21 @@ impl Snapshot {
 
     /// A read of the version this thread reads the cell by, pinning the published one for an
     /// outermost read.
-    fn pin(&self) -> Pinned<'_> {
+    fn pin(&self) -> Pinned<'_, F> {
         let cell = self.key();
         let version = PINS.with(|pins| {
             let mut pins = pins.borrow_mut();
             if let Some(pin) = pins.iter_mut().find(|pin| pin.cell == cell) {
-                pin.depth += 1;
-                return Arc::clone(&pin.version);
+                if let Ok(version) = Arc::clone(&pin.version).downcast::<Tables<F>>() {
+                    pin.depth += 1;
+                    return version;
+                }
             }
             let version = self.published.load_full();
             pins.push(Pin {
                 cell,
                 depth: 1,
-                version: Arc::clone(&version),
+                version: Arc::clone(&version) as Arc<dyn Any + Send + Sync>,
             });
             version
         });
@@ -358,7 +364,7 @@ impl Snapshot {
     /// versions. Called with the writers' lock held; answers the retired versions no reader holds,
     /// for the caller to free once it has let that lock go.
     #[must_use = "the versions answered are freed by dropping them, after the writers' lock"]
-    fn publish(&self, tables: Arc<Tables>) -> Vec<Arc<Tables>> {
+    fn publish(&self, tables: Arc<Tables<F>>) -> Vec<Arc<Tables<F>>> {
         let replaced = self.published.swap(tables);
         let mut retired = self.retired.guard();
         retired.push(replaced);
@@ -367,23 +373,23 @@ impl Snapshot {
 }
 
 /// The tables held for reading: [`TablesCell::read`].
-pub(crate) struct TablesRead<'a>(Read<'a>);
+pub(crate) struct TablesRead<'a, F: FaceIo>(Read<'a, F>);
 
-enum Read<'a> {
-    Locked(PlainReadGuard<'a, Tables>),
-    Pinned(Pinned<'a>),
+enum Read<'a, F: FaceIo> {
+    Locked(PlainReadGuard<'a, Tables<F>>),
+    Pinned(Pinned<'a, F>),
 }
 
 /// A read of a `snapshot` cell: the version it routes by, held by its count.
-struct Pinned<'a> {
-    snapshot: &'a Snapshot,
-    version: Arc<Tables>,
+struct Pinned<'a, F: FaceIo> {
+    snapshot: &'a Snapshot<F>,
+    version: Arc<Tables<F>>,
     /// The count of reads a pin keeps is the thread's own, so a read stays on the thread that
     /// took it (it is not `Send`), as a guard of the lock does.
     _thread: PhantomData<std::sync::MutexGuard<'static, ()>>,
 }
 
-impl Drop for Pinned<'_> {
+impl<F: FaceIo> Drop for Pinned<'_, F> {
     fn drop(&mut self) {
         let cell = self.snapshot.key();
         // The pin of the last read is taken out of the list and let go after the list is
@@ -402,10 +408,10 @@ impl Drop for Pinned<'_> {
     }
 }
 
-impl std::ops::Deref for TablesRead<'_> {
-    type Target = Tables;
+impl<F: FaceIo> std::ops::Deref for TablesRead<'_, F> {
+    type Target = Tables<F>;
 
-    fn deref(&self) -> &Tables {
+    fn deref(&self) -> &Tables<F> {
         match &self.0 {
             Read::Locked(guard) => guard,
             Read::Pinned(pinned) => &pinned.version,
@@ -414,14 +420,16 @@ impl std::ops::Deref for TablesRead<'_> {
 }
 
 /// The writers of a cell kept out: [`TablesCell::between_writes`].
-pub(crate) struct BetweenWrites<'a> {
-    _held: Between<'a>,
+pub(crate) struct BetweenWrites<'a, F: FaceIo> {
+    _held: Between<'a, F>,
 }
 
 /// What keeps the writers out, in each form of the cell.
-enum Between<'a> {
+enum Between<'a, F: FaceIo> {
     /// `rwlock`: a read, which a writer waits for.
-    Locked { _read: PlainReadGuard<'a, Tables> },
+    Locked {
+        _read: PlainReadGuard<'a, Tables<F>>,
+    },
     /// `snapshot`: the writers' lock.
     Snapshot { _writer: PlainGuard<'a, ()> },
 }
@@ -429,28 +437,28 @@ enum Between<'a> {
 /// The tables held for writing: [`TablesCell::write`]. [`Self::publish`] ends the write; a write
 /// dropped without it is abandoned under `snapshot` (its draft is never seen by a reader), and
 /// under `rwlock` its changes stay, as the lock's do.
-pub(crate) struct TablesWrite<'a> {
-    write: Write<'a>,
+pub(crate) struct TablesWrite<'a, F: FaceIo> {
+    write: Write<'a, F>,
     /// The cell's count of published writes.
     published: &'a Counter,
 }
 
-enum Write<'a> {
-    Locked(PlainWriteGuard<'a, Tables>),
-    Draft(Draft<'a>),
+enum Write<'a, F: FaceIo> {
+    Locked(PlainWriteGuard<'a, Tables<F>>),
+    Draft(Draft<'a, F>),
 }
 
 /// The next version of a `snapshot` cell, while its writer writes it.
-struct Draft<'a> {
-    snapshot: &'a Snapshot,
+struct Draft<'a, F: FaceIo> {
+    snapshot: &'a Snapshot<F>,
     /// Allocated where it will be published, so that publishing stores it as it is. The draft is
     /// its only holder until then, so a write through it never copies it again.
-    tables: Arc<Tables>,
+    tables: Arc<Tables<F>>,
     /// The writers' lock, held until the draft is published or abandoned.
     _writer: PlainGuard<'a, ()>,
 }
 
-impl TablesWrite<'_> {
+impl<F: FaceIo> TablesWrite<'_, F> {
     /// End the write and make it seen: the guard let go under `rwlock`; under `snapshot` the draft
     /// published with one store, and only then the writers' lock let go, so that the next writer
     /// copies the version this one published. Under either value the tables are first given the
@@ -476,10 +484,10 @@ impl TablesWrite<'_> {
     }
 }
 
-impl std::ops::Deref for TablesWrite<'_> {
-    type Target = Tables;
+impl<F: FaceIo> std::ops::Deref for TablesWrite<'_, F> {
+    type Target = Tables<F>;
 
-    fn deref(&self) -> &Tables {
+    fn deref(&self) -> &Tables<F> {
         match &self.write {
             Write::Locked(guard) => guard,
             Write::Draft(draft) => &draft.tables,
@@ -487,8 +495,8 @@ impl std::ops::Deref for TablesWrite<'_> {
     }
 }
 
-impl std::ops::DerefMut for TablesWrite<'_> {
-    fn deref_mut(&mut self) -> &mut Tables {
+impl<F: FaceIo> std::ops::DerefMut for TablesWrite<'_, F> {
+    fn deref_mut(&mut self) -> &mut Tables<F> {
         match &mut self.write {
             Write::Locked(guard) => guard,
             Write::Draft(draft) => Arc::make_mut(&mut draft.tables),

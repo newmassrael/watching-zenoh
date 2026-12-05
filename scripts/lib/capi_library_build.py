@@ -268,6 +268,14 @@ def rendered_config(text: str, crates: pathlib.Path) -> str:
     return SCRIPT_PATH_RE.sub(lambda m: m.group(1) + (crates / m.group(2)).as_posix(), text)
 
 
+def target_args(target: str) -> list[str]:
+    """How a C library's build names the target it is built for. It is always named, so the
+    library's files are under `<target dir>/<target>/<profile>` and a configuration's flags reach
+    the library and not the build scripts; every build of a C library spells it here (this
+    module's, wz's packages, the size cases), so their paths, and the bytes that name them, agree."""
+    return ["--target", target]
+
+
 def cargo_command(manifest: pathlib.Path, crate: str, target: str, configs: list[pathlib.Path | str],
                   feature_args: list[str], *, profile: str | None = PROFILE, tool: str = "build",
                   target_dir: pathlib.Path | None = None, message_format: str | None = None,
@@ -282,7 +290,7 @@ def cargo_command(manifest: pathlib.Path, crate: str, target: str, configs: list
         argv += ["--profile", profile]
     for config in configs:
         argv += ["--config", str(config)]
-    argv += ["--target", target, *feature_args]
+    argv += [*target_args(target), *feature_args]
     if target_dir is not None:
         argv += ["--target-dir", str(target_dir)]
     if message_format is not None:

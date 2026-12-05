@@ -91,7 +91,7 @@ fn link_built(scheme: Scheme) -> bool {
     match scheme {
         Scheme::Tcp => true,
         Scheme::Udp => cfg!(feature = "link-udp"),
-        Scheme::Tls => cfg!(feature = "tls-mbedtls"),
+        Scheme::Tls => cfg!(any(feature = "tls-mbedtls", feature = "transport-link-tls")),
         Scheme::Serial => cfg!(feature = "transport-link-serial"),
         Scheme::Ws => cfg!(feature = "transport-link-ws"),
         Scheme::Unixpipe => cfg!(all(
@@ -142,7 +142,7 @@ fn kept_text<'a>(
     let view = read_endpoint(endpoint);
     // A `tls/` link's config is its TLS material, read with the session's into the session's
     // (`crate::tls_config`), so the engine is handed the locator alone.
-    #[cfg(feature = "tls-mbedtls")]
+    #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
     if view.scheme == Scheme::Tls {
         let read = crate::tls_config::LocatorTls::read(endpoint);
         if read.is_malformed() {

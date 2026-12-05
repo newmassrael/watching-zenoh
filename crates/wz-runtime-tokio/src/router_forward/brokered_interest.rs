@@ -112,9 +112,10 @@ pub(super) struct InterestBroker {
 }
 
 impl InterestBroker {
-    pub(super) fn new() -> Self {
+    /// The broker of a router whose table keys are `keys`: a client's interest id is its own.
+    pub(super) fn new(keys: RemoteKeyHasher) -> Self {
         Self {
-            pending: PlainMutex::new(PendingCurrentInterests::new()),
+            pending: PlainMutex::new(PendingCurrentInterests::new(keys)),
             timeout: PlainCell::new(DEFAULT_INTEREST_TIMEOUT),
             future: PlainMutex::new(HashMap::new()),
             held: PlainMutex::new(HashMap::new()),
@@ -175,7 +176,7 @@ fn relay_answer_for_client(
     rebuilt.ok()
 }
 
-impl RouterForwarder {
+impl<F: FaceIo> FaceRouter<F> {
     /// zenoh's `routing.interests.timeout`: how long an interest this node brokered waits for its
     /// gateway's `DeclareFinal` before the sweep abandons it and finalizes the client anyway.
     /// Takes effect for interests brokered after the call.
@@ -194,7 +195,7 @@ impl RouterForwarder {
     }
 }
 
-impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
+impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     /// R2903 — WHERE a client's interest is brokered: every gateway for a `CurrentFuture`
     /// interest, one for a `Current` one (`let dsts = if msg.mode == InterestMode::Current {`),
     /// never the face it came from.
@@ -271,7 +272,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         if upstreams.is_empty() {
             return 0;
         }
-        let deadline = self.now() + self.broker.timeout.get();
+        let deadline = self.tick_at(self.now() + self.broker.timeout.get());
         let mut sent = 0usize;
         for up in upstreams {
             let up_id = self.mint_interest_id();
@@ -643,7 +644,11 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
     /// finalize the clients that are now fully unwound. A cheap empty sweep when nothing is
     /// pending.
     pub(super) fn reap_timed_out_interests(&self) {
-        let reaped = self.broker.pending.guard().expired(self.now());
+        let reaped = self
+            .broker
+            .pending
+            .guard()
+            .expired(self.tick_at(self.now()));
         for interest in &reaped {
             self.finish_brokered_interest(interest);
         }

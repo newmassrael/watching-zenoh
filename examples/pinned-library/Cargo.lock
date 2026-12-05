@@ -1861,6 +1861,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-router-core"
+version = "0.1.0"
+dependencies = [
+ "wz-session-core",
+]
+
+[[package]]
 name = "wz-routing-graph"
 version = "0.1.0"
 dependencies = [
@@ -1930,6 +1937,7 @@ dependencies = [
  "wz-link-cause",
  "wz-node-time",
  "wz-packet-socket",
+ "wz-router-core",
  "wz-routing-graph",
  "wz-runtime-core",
  "wz-session-core",

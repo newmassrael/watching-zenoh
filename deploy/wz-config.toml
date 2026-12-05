@@ -1686,7 +1686,8 @@ help = "A live publisher's QoS read back and changed, and its declared encoding 
 # The tls/ link, dial and accept: the one capability zenoh-pico's `Z_FEATURE_LINK_TLS` maps to,
 # whichever secure channel carries it. It has no code of its own and cannot be turned on without a
 # provider, which brings the link and turns it on: `tls-mbedtls` on the cooperative engine, or the
-# tokio engine's rustls link (the pico crate's `transport-link-tls`, a feature and no capability).
+# rustls link (the pico crate's `transport-link-tls`, a feature and no capability), on the
+# cooperative engine of a host or the tokio engine.
 # Off by default, as zenoh-pico's own tls/ link is off in its default build.
 [[capability]]
 id = "link-tls"
@@ -1702,9 +1703,10 @@ help = "The tls/ link, dial and accept, as zenoh-pico's Z_FEATURE_LINK_TLS names
 # The tls/ link on the cooperative engine, over the Mbed TLS channel its stack is given, with the
 # doors that place the memory the TLS library starts on before its first tls/ link and take it
 # back while it has not started (zext_tls_memory_place, zext_tls_memory_release). Off by default,
-# as zenoh-pico's own tls/ link is off in its default build and as the tokio engine's tls/ link
-# of the pico ABI is (transport-link-tls). It runs on the cooperative engine alone: the tokio
-# engine has its own tls/ link, and a library built with both engines is refused by name. The
+# as zenoh-pico's own tls/ link is off in its default build and as the rustls tls/ link of the
+# pico ABI is (transport-link-tls). It runs on the cooperative engine alone: the tokio engine has
+# its own tls/ link, a library built with both engines is refused by name, and so is one built
+# with both secure channels. The
 # certificate material is read from the files the config names, and the library reads the wall
 # clock.
 [[capability]]
@@ -8315,9 +8317,8 @@ prompt = "The engine a pico ABI build runs its sessions on"
 default = "coop"
 help = '''
 The cooperative engine is the one sans-I/O engine the C ABI presets run on, and the base of the
-pico ABI names it; it runs every capability but those of the tokio engine's own drive (its drive
-thread, its busy read) and the planes not yet ported to it. The tokio engine runs those until
-it leaves the C library (phase P5).
+pico ABI names it; it runs every capability but the planes not yet ported to it. The tokio
+engine runs those until it leaves the C library (phase P5).
 '''
 
 [[axis_option]]
@@ -8326,10 +8327,9 @@ axis = "engine"
 kconfig = "WZ_ENGINE_TOKIO"
 prompt = "The tokio engine: each session on a runtime of its own"
 # What the base's `os-host` is replaced by in a build that chooses this option.
-features = ["engine-tokio", "serial-drive-own-thread", "rx-busy-poll"]
+features = ["engine-tokio"]
 help = '''
-`engine-tokio` with the two switches of its drive (`serial-drive-own-thread`, `rx-busy-poll`),
-named in the place of the base's `os-host`; the library links `std`.
+`engine-tokio`, named in the place of the base's `os-host`; the library links `std`.
 '''
 
 [[axis_option]]

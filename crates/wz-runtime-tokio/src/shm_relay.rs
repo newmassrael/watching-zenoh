@@ -31,12 +31,15 @@ use std::sync::{Arc, Mutex};
 use wz_session_core::extshm::{
     decode_shm_descriptor, ShmDescriptor, ShmRelayHolds, ShmReservation, ShmResolver, ShmSendHandle,
 };
+#[cfg(feature = "routing-router-hat")]
 use wz_session_core::network_message::NetworkMessage;
+#[cfg(feature = "routing-router-hat")]
 use wz_session_core::qos::Priority;
 use wz_session_core::wire::{PushOwned, PushOwnedVariant};
 
-use crate::session_glue::SessionLinkActions;
 use crate::shm_reader::ShmReaderResolver;
+#[cfg(feature = "routing-router-hat")]
+use wz_router_core::face_io::FaceIo;
 
 /// A message a forwarder routes whose payload may be a buffer of shared memory: the payload of a
 /// Push, the value of a Request's query and the payload of a Response's reply. Upstream maps all
@@ -80,7 +83,7 @@ impl<'a> Routed<'a> {
 
     /// The extension chain the message's QoS is read from, which names the band its slices are
     /// acknowledged at.
-    #[cfg(feature = "session-extshm")]
+    #[cfg(all(feature = "session-extshm", feature = "routing-router-hat"))]
     fn extensions(
         &self,
     ) -> &'a [wz_codecs::ext_entry::ExtEntryOwned<wz_session_core::wire::WireStorage>] {
@@ -275,9 +278,10 @@ impl ShmRelay {
     /// none once a registry has taken it, so a slice is never acknowledged twice. A build with the
     /// chunks and no authenticator exchange (no `session-extshm`) has nothing to acknowledge
     /// through.
-    pub fn open_inbound(
+    #[cfg(feature = "routing-router-hat")]
+    pub fn open_inbound<F: FaceIo>(
         &self,
-        actions: Option<&SessionLinkActions>,
+        actions: Option<&F>,
         push: &PushOwned,
     ) -> Option<RelayPass<'_>> {
         self.open_inbound_message(actions, Routed::Push(push))
@@ -288,9 +292,10 @@ impl ShmRelay {
     /// are owed the same hold and the same acknowledgements as a Push, because upstream maps the
     /// buffers of every one of them as it receives them
     /// (`io/zenoh-transport/src/common/shm/interop.rs` @ `pub fn map_zmsg_to_shmbuf(`).
-    pub fn open_inbound_message(
+    #[cfg(feature = "routing-router-hat")]
+    pub fn open_inbound_message<F: FaceIo>(
         &self,
-        actions: Option<&SessionLinkActions>,
+        actions: Option<&F>,
         message: Routed<'_>,
     ) -> Option<RelayPass<'_>> {
         let pass =
@@ -305,13 +310,14 @@ impl ShmRelay {
         Some(pass)
     }
 
-    /// Send `msg`, a message this forwarder is routing, to the face whose session is `actions`,
+    /// Send `msg`, a message this forwarder is routing, to the face `actions`,
     /// with the shared-memory slices of its payload mapped for what that face's peer can read.
     /// The send of every forwarder's egress, so no message with a descriptor in it leaves without
     /// a reference taken for its receiver (see the module doc).
-    pub fn send(
+    #[cfg(feature = "routing-router-hat")]
+    pub fn send<F: FaceIo>(
         &self,
-        actions: &SessionLinkActions,
+        actions: &F,
         msg: NetworkMessage,
         reliable: bool,
         express: bool,

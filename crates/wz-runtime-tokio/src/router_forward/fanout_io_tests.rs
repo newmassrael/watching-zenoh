@@ -310,7 +310,10 @@ fn only_a_router_takes_the_senders_own_write_from_the_faces_it_holds() {
     ] {
         let sender = Arc::new(SenderWrite::default());
         let (actions, mut rx) = face_over(&sender, zid(0xB0));
-        hold_face_link(mode, &actions);
+        hold_face_link(
+            mode,
+            &crate::router_forward::TokioFace::new(Arc::clone(&actions)),
+        );
 
         actions
             .send_push_literal("demo/x", MARK, true)

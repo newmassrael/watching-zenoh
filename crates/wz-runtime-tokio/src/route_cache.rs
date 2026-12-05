@@ -54,6 +54,7 @@ use crate::counter::Counter;
 use crate::keyexpr_index::KeyexprIndex;
 use crate::persistent_map::PersistentMap;
 use crate::sync::{PlainMutex, PlainRwLock};
+use wz_router_core::hash::RemoteKeyHasher;
 
 /// The versions of the tables a route is read from: what a cached route is
 /// fresh against. A route computed at one value is stale at any other.
@@ -244,11 +245,23 @@ impl<T, S> Clone for Kept<T, S> {
 }
 
 impl<T, S> Kept<T, S> {
-    fn empty(indexed: bool) -> Self {
+    /// Nothing kept, indexed when `indexed`, hashing under the router's keys `hasher`: a route's
+    /// keyexpr is a remote's to choose.
+    fn empty(indexed: bool, hasher: RemoteKeyHasher) -> Self {
         Self {
-            routes: PersistentMap::new(),
-            by_keyexpr: indexed.then(KeyexprIndex::new),
+            routes: PersistentMap::with_hasher(hasher),
+            by_keyexpr: indexed.then(|| KeyexprIndex::new(hasher)),
         }
+    }
+
+    /// The keys of the router this memo belongs to.
+    fn hasher(&self) -> RemoteKeyHasher {
+        *self.routes.hasher()
+    }
+
+    /// Nothing kept, indexed and keyed as this is.
+    fn emptied(&self) -> Self {
+        Self::empty(self.is_indexed(), self.hasher())
     }
 
     fn is_indexed(&self) -> bool {
@@ -368,7 +381,7 @@ impl<T: Clone, S: Clone + Eq + Hash> Kept<T, S> {
             return Some(self);
         }
         if every {
-            return Some(Self::empty(self.is_indexed()));
+            return Some(self.emptied());
         }
         Some(self.without(&reached))
     }
@@ -398,7 +411,7 @@ impl<T: Clone, S: Clone + Eq + Hash> Kept<T, S> {
         }
         let mut gone: Vec<usize> = reached.iter().map(RouteKey::text_address).collect();
         gone.sort_unstable();
-        let mut kept = Self::empty(self.is_indexed());
+        let mut kept = self.emptied();
         for (key, route) in &self.routes {
             if gone.binary_search(&key.text_address()).is_err() {
                 kept.put(key.clone(), route.clone());
@@ -416,6 +429,8 @@ struct Draft<T, S> {
     base: Arc<RouteCache<T, S>>,
     /// Whether `base` is indexed, so that what the draft keeps is indexed as `base` is.
     indexed: bool,
+    /// The keys `base` hashes under, which what the draft keeps hashes under too.
+    hasher: RemoteKeyHasher,
     /// The routes computed at the inputs the draft was last asked at, and those inputs. One set:
     /// the draft's inputs only move forward, so the routes of the inputs it left are never asked
     /// for again.
@@ -454,7 +469,7 @@ impl<T: Clone, S: Clone + Eq + Hash> Draft<T, S> {
         if resource() {
             let mut at = self.at.guard();
             if !matches!(&*at, Some((was, _)) if *was == inputs) {
-                *at = Some((inputs, Kept::empty(self.indexed)));
+                *at = Some((inputs, Kept::empty(self.indexed, self.hasher)));
             }
             if let Some((_, kept)) = &mut *at {
                 kept.insert(keyexpr, source, route.clone());
@@ -472,12 +487,6 @@ struct OffVersion {
     asked: Counter,
     /// Of those, the routes computed: every one where the tables keep no draft memo.
     computed: Counter,
-}
-
-impl<T, S> Default for RouteCache<T, S> {
-    fn default() -> Self {
-        Self::starting(Kept::empty(false))
-    }
 }
 
 impl<T, S> RouteCache<T, S> {
@@ -516,9 +525,9 @@ impl<T, S> RouteCache<T, S> {
 }
 
 impl<T: Clone, S: Clone + Eq + Hash> RouteCache<T, S> {
-    /// An empty cache, brought to no version yet.
-    pub fn new() -> Self {
-        Self::default()
+    /// An empty cache, brought to no version yet, of the router whose keys are `hasher`.
+    pub fn new(hasher: RemoteKeyHasher) -> Self {
+        Self::starting(Kept::empty(false, hasher))
     }
 
     /// An empty cache, brought to no version yet, that also keeps its routes' keyexprs in an index:
@@ -526,8 +535,8 @@ impl<T: Clone, S: Clone + Eq + Hash> RouteCache<T, S> {
     /// ([`bring_to_retiring`](Self::bring_to_retiring)). Every route a reader adds is also added to
     /// the index, and the writer then finds the routes a changed key reaches by a walk of the
     /// index. The memos brought from it are indexed too.
-    pub fn indexed() -> Self {
-        Self::starting(Kept::empty(true))
+    pub fn indexed(hasher: RemoteKeyHasher) -> Self {
+        Self::starting(Kept::empty(true, hasher))
     }
 
     /// This memo, made to take every route a change reaches out one by one however many it
@@ -619,10 +628,13 @@ impl<T: Clone, S: Clone + Eq + Hash> RouteCache<T, S> {
             return;
         }
         let base = Arc::clone(memo);
-        let indexed = base.kept.read().is_indexed();
+        let (indexed, hasher) = {
+            let kept = base.kept.read();
+            (kept.is_indexed(), kept.hasher())
+        };
         *memo = Arc::new(Self {
             inputs: None,
-            kept: PlainRwLock::new(Kept::empty(false)),
+            kept: PlainRwLock::new(Kept::empty(false, hasher)),
             computes: Arc::clone(&base.computes),
             #[cfg(test)]
             off_version: Arc::clone(&base.off_version),
@@ -631,6 +643,7 @@ impl<T: Clone, S: Clone + Eq + Hash> RouteCache<T, S> {
             draft: Some(Box::new(Draft {
                 base,
                 indexed,
+                hasher,
                 at: PlainMutex::new(None),
             })),
         });
@@ -699,11 +712,11 @@ impl<T: Clone, S: Clone + Eq + Hash> RouteCache<T, S> {
         let mut kept = match memo.inputs {
             Some(was) if was.net == inputs.net => {
                 let kept = Kept::clone(&memo.kept.read());
-                let indexed = kept.is_indexed();
+                let (indexed, hasher) = (kept.is_indexed(), kept.hasher());
                 kept.retiring(was.table, changes, reaches, memo.retire_form())
-                    .unwrap_or_else(|| Kept::empty(indexed))
+                    .unwrap_or_else(|| Kept::empty(indexed, hasher))
             }
-            _ => Kept::empty(memo.kept.read().is_indexed()),
+            _ => memo.kept.read().emptied(),
         };
         if let Some((_, routes)) = drafted.filter(|(at, _)| *at == inputs) {
             for (key, route) in &routes.routes {
@@ -758,6 +771,10 @@ impl<T: Clone, S: Clone + Eq + Hash> RouteCache<T, S> {
     }
 }
 
+/// The keys of a router of the tests of the tables' memos and of the router.
+#[cfg(test)]
+pub(crate) const TEST_KEYS: RemoteKeyHasher = RemoteKeyHasher::new(0x7e57_0001, 0x7e57_0002);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -772,9 +789,49 @@ mod tests {
 
     /// A memo brought to `inputs`, as the writer of the first version leaves it.
     fn at<T: Clone, S: Clone + Eq + Hash>(inputs: RouteInputs) -> Arc<RouteCache<T, S>> {
-        let mut memo = Arc::new(RouteCache::new());
+        let mut memo = Arc::new(RouteCache::new(TEST_KEYS));
         RouteCache::bring_to(&mut memo, inputs);
         memo
+    }
+
+    /// A memo, its draft and every memo brought from it hash under the keys of the router the memo
+    /// was made for: a route's keyexpr is a remote's to choose. Turned red by a memo made with
+    /// keys of its own on any of those paths.
+    #[test]
+    fn every_memo_brought_from_one_hashes_under_its_routers_keys() {
+        use std::hash::BuildHasher;
+        let want = TEST_KEYS.hash_one("demo/a");
+        let keys = |kept: &Kept<u64, ()>| kept.hasher().hash_one("demo/a");
+        let mut memo = Arc::new(RouteCache::<u64, ()>::indexed(TEST_KEYS));
+        assert_eq!(keys(&memo.kept.read()), want, "the memo made");
+        RouteCache::bring_to(&mut memo, AT);
+        assert_eq!(
+            keys(&memo.kept.read()),
+            want,
+            "the memo brought to a version"
+        );
+        RouteCache::open_draft(&mut memo);
+        assert_eq!(keys(&memo.kept.read()), want, "the draft's memo");
+        let drafted = RouteInputs { net: 1, table: 2 };
+        memo.get_or_compute(drafted, &(), "demo/a", || true, || 7);
+        {
+            let draft = memo.draft.as_ref().expect("a draft's memo");
+            let at = draft.at.guard();
+            let (_, kept) = at.as_ref().expect("the draft kept the route asked");
+            assert_eq!(keys(kept), want, "what the draft keeps");
+        }
+        RouteCache::bring_to(&mut memo, drafted);
+        assert_eq!(
+            keys(&memo.kept.read()),
+            want,
+            "the memo the draft is published into"
+        );
+        RouteCache::bring_to(&mut memo, RouteInputs { net: 2, table: 2 });
+        assert_eq!(
+            keys(&memo.kept.read()),
+            want,
+            "the memo past a topology move"
+        );
     }
 
     /// The memo is what many faces' tasks read at once (`docs/router-task-per-face.md`, phase 2), so a
@@ -845,7 +902,7 @@ mod tests {
     /// A memo no writer has brought to a version keeps nothing: it is fresh at no inputs.
     #[test]
     fn a_memo_brought_to_no_version_computes_every_time_and_keeps_nothing() {
-        let cache: RouteCache<Vec<Zid>> = RouteCache::new();
+        let cache: RouteCache<Vec<Zid>> = RouteCache::new(TEST_KEYS);
         cache.get_or_compute(AT, &zid(1), "demo/a", || true, || vec![zid(9)]);
         cache.get_or_compute(AT, &zid(1), "demo/a", || true, || vec![zid(9)]);
         assert_eq!(cache.computes(), 2);
@@ -1032,7 +1089,7 @@ mod tests {
 
     /// An indexed memo brought to `inputs`, as the writer of the first version leaves it.
     fn indexed_at(inputs: RouteInputs) -> Arc<RouteCache<u64, ()>> {
-        let mut memo = Arc::new(RouteCache::indexed());
+        let mut memo = Arc::new(RouteCache::indexed(TEST_KEYS));
         RouteCache::bring_to(&mut memo, inputs);
         memo
     }
@@ -1105,8 +1162,9 @@ mod tests {
                 RouteCache::bring_to(&mut memo, AT);
                 memo
             };
-            let mut by_route = brought(RouteCache::indexed().retiring_by_route());
-            let mut unbounded = brought(RouteCache::indexed().retiring_wholesale_unbounded());
+            let mut by_route = brought(RouteCache::indexed(TEST_KEYS).retiring_by_route());
+            let mut unbounded =
+                brought(RouteCache::indexed(TEST_KEYS).retiring_wholesale_unbounded());
             let mut inputs = AT;
             for step in 0..40 {
                 for _ in 0..12 {
@@ -1182,7 +1240,7 @@ mod tests {
         changed: &[&str],
         by_route: bool,
     ) -> (Arc<RouteCache<u64, ()>>, RouteInputs) {
-        let memo = RouteCache::<u64, ()>::indexed();
+        let memo = RouteCache::<u64, ()>::indexed(TEST_KEYS);
         let mut memo = Arc::new(if by_route {
             memo.retiring_by_route()
         } else {
@@ -1249,7 +1307,7 @@ mod tests {
     /// would send a memo this small to the scan, which reads the routes' own keys.
     #[test]
     fn a_route_kept_twice_is_left_out_by_a_change_that_reaches_most_routes() {
-        let mut kept: Kept<u64, ()> = Kept::empty(true);
+        let mut kept: Kept<u64, ()> = Kept::empty(true, TEST_KEYS);
         for (route, keyexpr) in (0u64..).zip(["demo/a", "demo/a", "demo/b", "demo/c", "other/x"]) {
             kept.insert(keyexpr, &(), route);
         }

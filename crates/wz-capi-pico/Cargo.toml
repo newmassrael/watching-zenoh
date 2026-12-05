@@ -99,7 +99,7 @@ wz-conformance-build = { path = "../wz-conformance-build" }
 # The default build is the zenoh-pico preset on the cooperative engine (docs/c-abi-engine-and-memory.md,
 # E1 and P1): every capability of pico's default build, and the wz-own planes the preset turns on,
 # over `os-host`. The tokio engine is built by naming it without the default features
-# (`--no-default-features --features engine-tokio,serial-drive-own-thread,rx-busy-poll,...`,
+# (`--no-default-features --features engine-tokio,...`,
 # `wz_config.py --build-cargo-args tokio` prints the list), until phase P5 takes it out of the C
 # library. `gossip` is off in the preset (decision Q7): it runs only on the tokio engine today.
 default = [
@@ -1371,11 +1371,6 @@ multi-thread = ["wz-capi-core?/multi-thread", "wz-capi-coop?/threads"]
 # refused beside `multi-thread` and beside the tokio engine, which runs threads of its own
 # (`src/lib.rs`). In a Zephyr image it changes nothing: the locks there are the kernel's.
 single-thread = ["wz-host-sync?/one-thread"]
-# The two switches of the tokio engine's drive, which a build of that engine names beside it (the
-# `tokio` option of the engine axis in deploy/wz-config.toml); see wz-capi-core's features of these
-# names. They mean nothing on the cooperative engine and leave with the tokio engine (phase P5).
-serial-drive-own-thread = ["engine-tokio", "wz-capi-core/serial-drive-own-thread"]
-rx-busy-poll = ["engine-tokio", "wz-capi-core/rx-busy-poll"]
 # The `unixpipe/<path>[#file_mask=<mode>]` link, dial and accept: a pair of named FIFOs for each
 # peer, made as zenoh's unixpipe link makes them. zenoh-pico has no such link, so this is a link of
 # wz's past the pico preset, off by default. It selects no engine: the tokio engine's unixpipe
@@ -1395,26 +1390,28 @@ transport-link-unixpipe = ["wz-capi-core?/transport-link-unixpipe", "wz-runtime-
 # (the --peer/--router/--router-hat demo twin, R311y405/y406); without it the
 # `quic/` scheme still parses but `bind_locator` returns `Unsupported` at bind.
 transport-link-quic = ["engine-tokio", "dep:wz-tls-pem", "wz-capi-core/transport-link-quic"]
-# R311y534 — the `tls/` link, dial AND accept. Unlike unixpipe this is
-# zenoh-pico-native on BOTH sides (its `z_pub_tls.c` / `z_sub_tls.c` each take
-# `-e tls/...` and `-l tls/...`), and it is what the §5.27 api-compat-pico
-# drop-in legs for those two programs run on: with it, `z_open` resolves pico's
-# twelve `Z_CONFIG_TLS_*` keys into real dial/accept material; without it the
-# `tls/` scheme still parses but bind and dial return a feature-gated
-# `Unsupported`, so the keys are inert rather than misleading.
-transport-link-tls = ["engine-tokio", "dep:wz-tls-pem", "wz-capi-core/transport-link-tls", "link-tls"]
+# R311y534 — the `tls/` link, dial AND accept, sealed by rustls as zenoh's own TLS link is. Unlike
+# unixpipe this is zenoh-pico-native on BOTH sides (its `z_pub_tls.c` / `z_sub_tls.c` each take
+# `-e tls/...` and `-l tls/...`), and it is what the §5.27 api-compat-pico drop-in legs for those
+# two programs run on: with it, `z_open` resolves pico's twelve `Z_CONFIG_TLS_*` keys into real
+# dial/accept material; without it the `tls/` scheme still parses but bind and dial return a
+# feature-gated `Unsupported`, so the keys are inert rather than misleading. It selects no engine:
+# on the cooperative one (`os-host`) the stack is given `wz-capi-coop`'s `tls::HostTls` over
+# `wz-tls-rustls`, which links no `std`; on the tokio one the runtime's rustls link. It reads the
+# host's wall clock for the certificates' dates, so a Zephyr image is refused it by name
+# (`src/lib.rs`), and beside `tls-mbedtls` it is refused: a library has one `tls/` link.
+transport-link-tls = ["dep:wz-tls-pem", "wz-capi-core?/transport-link-tls", "wz-capi-coop?/tls-rustls", "link-tls"]
 # The `tls/` link, dial and accept, as zenoh-pico's `Z_FEATURE_LINK_TLS` names it: the capability that
 # switch maps to (`deploy/wz-config.toml`). It carries no code: a secure channel provides the link
-# and turns it on, `tls-mbedtls` on the cooperative engine or `transport-link-tls` on the tokio one,
+# and turns it on, `tls-mbedtls` (Mbed TLS) or `transport-link-tls` (rustls, on either engine),
 # and a build that names it with neither is refused (`src/lib.rs`).
 link-tls = ["wz-capi-core?/link-tls"]
 # The `tls/` link on the COOPERATIVE engine (step T4 of L6, docs/capi-pico-on-coop-engine.md): the
 # same twelve `Z_CONFIG_TLS_*` keys as `transport-link-tls`, resolved once to PEM bytes, run over
 # the Mbed TLS channel the cooperative engine's stack is given (`wz-capi-coop`'s `tls::HostTls`),
-# for the dial and the listen. It selects the cooperative engine, as `transport-link-tls` selects
-# the tokio one (rustls): a build names the secure channel it wants, and with it the one engine
-# the library has. The default features name the cooperative engine, so a default build takes it
-# with `--features tls-mbedtls`; beside the tokio engine it is refused.
+# for the dial and the listen. It selects the cooperative engine, which the default features name,
+# so a default build takes it with `--features tls-mbedtls`; beside the tokio engine it is refused,
+# and beside `transport-link-tls` (rustls) too: a library has one `tls/` link.
 # The PEM files the keys name are read by the host layer (`src/os`, as zenoh-pico's Mbed TLS reads
 # them) and resolved by `wz-tls-pem` without `std`, so the library links none. It is a capability
 # (`deploy/wz-config.toml`), which also declares the TLS memory doors in `zext.h`; the weak forward
@@ -1553,8 +1550,6 @@ pinning-lock = [
     "gossip",
     "multi-thread",
     "single-thread",
-    "serial-drive-own-thread",
-    "rx-busy-poll",
     "transport-link-unixpipe",
     "transport-link-quic",
     "transport-link-tls",

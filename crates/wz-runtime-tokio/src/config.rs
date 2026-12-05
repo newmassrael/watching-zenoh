@@ -719,66 +719,12 @@ impl core::fmt::Debug for ConfigSinks<'_> {
     }
 }
 
-/// R2758 — zenoh's shipped `transport/unicast/max_sessions`.
-///
-/// ONE literal for the whole tree: the same number is needed by [`WzConfig`]'s
-/// default, by the zenoh-config ingest's default, and by `accept_loop`'s
-/// accept-only entry, and a value reached by three paths drifts (this repo's
-/// own R311y589 lesson). Read off a running zenohd's resolved config —
-/// `zenoh_config_emit_zenohd_interop.rs` captures
-/// `"unicast":{...,"max_sessions":1000,...}` — rather than off prose.
-///
-/// ⚠ DECLARED HERE rather than beside its consumer, and that was MEASURED
-/// rather than preferred: it was written in `accept_loop` first, and the
-/// unconditional `config.rs` could not name it, because that module is
-/// feature-gated and this default is not. A constant that disappears with a
-/// feature cannot be a config layer's default.
-///
-/// ⚠⚠ AND ABOVE [`WzConfig`]'S DOC BLOCK, not between it and the struct. Put
-/// there, this constant silently ADOPTS that block — Layer C1bz caught it as
-/// an unresolved `Self::reconfigure_interceptors`, because `Self` had become a
-/// `usize`.
-pub const DEFAULT_MAX_SESSIONS: usize = 1_000;
-
-/// Upstream's default `transport/unicast/accept_timeout`, in milliseconds
-/// (`commons/zenoh-config/src/defaults.rs` @ `accept_timeout: 10_000,`): how long an inbound link
-/// gets to complete its whole handshake. Here, and not beside the accept loop that applies it,
-/// for the reason [`DEFAULT_MAX_SESSIONS`] is: the config layer states it in builds that do not
-/// have the loop.
-pub const ACCEPT_TIMEOUT_MS: u64 = 10_000;
-
-/// Upstream's default `transport/unicast/accept_pending`
-/// (`commons/zenoh-config/src/defaults.rs` @ `accept_pending: 100,`): how many inbound links may
-/// be mid-handshake at once.
-pub const ACCEPT_PENDING: usize = 100;
-
-/// Upstream's `scouting/multicast/address`, the group and port a config that states none scouts
-/// on (`commons/zenoh-config/src/defaults.rs` @
-/// `pub const address: ([u8; 4], u16) = ([224, 0, 0, 224], 7446);`).
-pub const UPSTREAM_SCOUT_MULTICAST_ADDRESS: std::net::SocketAddr = std::net::SocketAddr::V4(
-    std::net::SocketAddrV4::new(std::net::Ipv4Addr::new(224, 0, 0, 224), 7446),
-);
-
-/// The socket `scouting/multicast/address` names: the text `stated`, upstream's default
-/// ([`UPSTREAM_SCOUT_MULTICAST_ADDRESS`]) where the config states none, or the text itself
-/// (`Err`) where it names no socket, which a reader refuses rather than scouting somewhere the
-/// config did not ask about.
-///
-/// The one reading of the key, for every reader of it: the ingest of a node's document, the
-/// scouting of a session the open plans, the zenoh-c ABI's `z_scout`, and every argument or
-/// document key that names a scouting socket by the key's spelling. Unconditional, because a
-/// reader that only checks a value is compiled in builds that cannot scout. Upstream types the
-/// field as a socket address (`commons/zenoh-config/src/lib.rs` @ `address: Option<SocketAddr>,`)
-/// and its own scout reads it so (`zenoh/src/api/scouting.rs` @
-/// `let default_addr = SocketAddr::from(zenoh_config::defaults::scouting::multicast::address);`):
-/// `<ipv4>:<port>` or `[<ipv6>]:<port>`, and not the `udp/<ip>:<port>` locator a zenoh-pico
-/// config names its group by, which is another library's key.
-pub fn scout_multicast_socket(stated: Option<&str>) -> Result<std::net::SocketAddr, &str> {
-    match stated {
-        None => Ok(UPSTREAM_SCOUT_MULTICAST_ADDRESS),
-        Some(text) => text.parse().map_err(|_| text),
-    }
-}
+// The defaults a document states where it names none, and the one reading of the scouting group,
+// are the configuration reader's (`wz-open-plan`), at the paths they have always had here.
+pub use wz_open_plan::node_defaults::{
+    scout_multicast_socket, ACCEPT_PENDING, ACCEPT_TIMEOUT_MS, DEFAULT_MAX_SESSIONS,
+    UPSTREAM_SCOUT_MULTICAST_ADDRESS,
+};
 
 /// The typed wz runtime config SSOT — see the module doc. The read-at-open
 /// fields are `pub` (introspection-readable); the live `interceptors`
@@ -1038,6 +984,47 @@ pub struct WzConfig {
     /// is pico's reopen task, not zenoh's orchestrator. Same schedule, different
     /// default, because they mirror different upstreams.
     pub connect_retry: RetryPolicy,
+}
+
+/// Carry wz's own negotiated transport parameters onto a stock zenoh node.
+///
+/// This is the whole point of the emitted document: a zenohd stood up next to a wz deployment
+/// should not be configured by hand to a batch size and lease that wz already knows. Only the
+/// parameters wz genuinely holds are taken; topology (endpoints, scouting) is not in `WzConfig`
+/// and stays the caller's to set.
+#[cfg(feature = "zenoh-config")]
+impl From<&WzConfig> for crate::zenoh_config::ZenohNodeConfig {
+    fn from(cfg: &WzConfig) -> Self {
+        // Field by field: the document's type is `#[non_exhaustive]` in its own crate, so a
+        // struct expression cannot build it here.
+        #[allow(clippy::field_reassign_with_default)]
+        let mut out = Self::default();
+        out.mode = cfg.whatami;
+        out.batch_size = cfg.batch_size;
+        out.lease_ms = cfg.lease_ms;
+        #[cfg(feature = "transport-multilink")]
+        {
+            out.max_links = cfg.max_links;
+        }
+        // R2758 — ungated, because the bound is not a multilink capability.
+        out.max_sessions = cfg.max_sessions;
+        #[cfg(feature = "transport-qos")]
+        {
+            out.qos = cfg.qos;
+        }
+        // A `WzConfig` built by `from_init_params` mirrors handshake-fixed
+        // values; a default-constructed one carries the `0` sentinels. Emitting
+        // a 0 would produce a config zenoh accepts and cannot run, so the
+        // sentinel falls back to zenoh's default and `validate` still reports
+        // a genuine 0 the caller set on purpose.
+        if out.batch_size == 0 {
+            out.batch_size = Self::default().batch_size;
+        }
+        if out.lease_ms == 0 {
+            out.lease_ms = Self::default().lease_ms;
+        }
+        out
+    }
 }
 
 impl Default for WzConfig {

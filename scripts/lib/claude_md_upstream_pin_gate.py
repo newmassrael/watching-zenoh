@@ -83,6 +83,9 @@ import re
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import config_reader_source  # noqa: E402  (the one path of the configuration reader)
+
 ROOT = Path(__file__).resolve().parents[2]
 CLAUDE_MD = ROOT / "CLAUDE.md"
 CENSUS = ROOT / "scripts" / "lib" / "upstream_feature_census.py"
@@ -91,7 +94,7 @@ CONSTANT = "UPSTREAM_VERSION"
 SECTION_HEADING = "## External references"
 
 # The Rust constants that state the pin as data a door hands out: (file, name).
-RUST_PINS = (("crates/wz-runtime-tokio/src/zenoh_config.rs", "ZENOH_LAYOUT_VERSION"),)
+RUST_PINS = ((config_reader_source.ZENOH_CONFIG_RS, "ZENOH_LAYOUT_VERSION"),)
 
 # A Rust string constant's declaration, anchored to a whole line.
 RUST_CONST = re.compile(r'^\s*pub const (\w+): &(?:\'static )?str = "([^"]*)";\s*$', re.M)

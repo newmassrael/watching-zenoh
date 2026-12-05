@@ -59,10 +59,11 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 # The surface is composed in one place, `deepenable_audit`, and this gate asks it
 # (R2963, open-debt item 843) rather than reading the key lists itself.
 import deepenable_audit  # noqa: E402  -- after the path insert that finds it
+import config_reader_source  # noqa: E402  (the one path of the configuration reader)
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CONFIG_RS =ROOT / "crates" / "wz-runtime-tokio" / "src" / "config.rs"
-ZENOH_CONFIG_RS = ROOT / "crates" / "wz-runtime-tokio" / "src" / "zenoh_config.rs"
+ZENOH_CONFIG_RS = ROOT / config_reader_source.ZENOH_CONFIG_RS
 
 #: A parse that finds fewer than this many private fields has stopped matching
 #: the file. Three is what the tree carries; the floor is deliberately the real
