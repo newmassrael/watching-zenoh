@@ -4116,7 +4116,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
         placed: &'w DirectPlaced<L, C, Abi>,
     ) -> Option<DirectWire<'w, L, C, Abi>> {
         // SAFETY: the rows stand while the handle is read (`Self::over`).
-        let face = unsafe { self.rows.as_ref() }.get(at)?;
+        let face = unsafe { self.rows.as_ref() }.placed(at)?;
         Some(face.wire(placed))
     }
 }
