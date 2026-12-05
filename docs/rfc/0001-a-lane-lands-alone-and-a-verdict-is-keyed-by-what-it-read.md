@@ -65,7 +65,8 @@ verdict is keyed by, which lanes a change needs, and which stage judges what.
   directly changed crates (distinct `crates/<name>/` directories in the diff) median 2, 90th percentile
   8, maximum 15; files median 7, 90th percentile 55. int206 is an outlier of that population by an order
   of magnitude.
-- **Two lanes green, their merge red.** `docs/hosted-red-acks.md:58` reads hosted reds of "bundle tests
+- **Two lanes green, their merge red.** `docs/hosted-red-acks.md:58` (deleted 2026-12-05, in the
+  history) reads hosted reds of "bundle tests
   that two branches each kept green and their merge broke". A semantic conflict is invisible to each
   lane's own gate and is what gating the combined tree before it lands exists to catch.
 - **Receipts that overwrote each other.** A first receipt store (`scripts/verify-once.sh`, pre-push gate
@@ -519,9 +520,8 @@ the same inputs inherits the verdict and a red costs the one lane it is (`--only
 or an S lane outside G, an incomplete key, or a flake. Removing the unit fixes none of them: a revert is
 itself a unit that has to pass the queue, it can conflict with the units landed after it, and it removes
 the evidence the audit needs. The repository's standing rule is to read the red at the start of the next
-round and pay it as a round of its own, the acknowledgement being a row of `docs/hosted-red-acks.md` in
-the item that proceeds over it (`CLAUDE.md:81-82`, `docs/hosted-red-acks.md:1-16`; gate 2c reads the
-row). A post-merge red that is a key defect also blocks the key (bx RFC 0020 9) and files the undeclared
+round and pay it as a round of its own; since the owner decision of 2026-12-05 a red holds no push back
+and no row acknowledges it. A post-merge red that is a key defect also blocks the key (bx RFC 0020 9) and files the undeclared
 input against the lane's declaration.
 
 ## 8. Flakes

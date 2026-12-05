@@ -2,114 +2,129 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! How this crate's engines cancel the legs of a cancellable get: one undo per leg, kept by the
-//! key these engines name the leg's fan by ([`wz_capi_port::cancellation::FanKey`], a serial,
-//! since they keep no row of the get) in one table of the process's.
+//! key these engines name the get's token link by ([`wz_capi_port::cancellation::FanKey`], a
+//! serial, since they keep no row of the get) in one table of the process's.
 //!
-//! The port's fan holds no undo of its own: it names its legs by its key and cancels them through
-//! the one canceller its engine attaches ([`wz_capi_port::cancellation::FanCanceller`]). The
+//! The port's link holds no undo of its own: it names its get by its key and cancels it through
+//! the one canceller named as it was made ([`wz_capi_port::cancellation::FanCanceller`]). The
 //! registry's and the node's legs are ended through the face that issued each (a pending query's
 //! request id, a liveliness interest, a node's numbered get), which these engines keep no table
-//! of by fan; this one keeps that undo for them, on the heap these engines already allocate on.
-//! An entry goes when its fan is cancelled (its undos run) or dropped uncancelled (they are
-//! forgotten), and a serial is never named twice, so a key is never found standing for a later fan.
+//! of by link; this one keeps that undo for them, on the heap these engines already allocate on.
+//! A cancel may come before any leg is recorded, or between two: the key is then marked
+//! cancelled, its undos run, and a leg recorded after runs its undo at once. An entry goes when
+//! its link is dropped, which the port tells after any cancel of it, and a serial is never named
+//! twice, so a key is never found standing for a later link.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
 
-use wz_capi_port::cancellation::{CancellableFan, Canceller, FanCanceller, FanKey};
+use wz_capi_port::cancellation::{Canceller, FanCanceller, FanKey, TokenLink};
 use wz_capi_port::{EngineDeliveries, ReplyCallback};
 
 /// A one-shot undo of one issued leg.
 pub type Undo = Box<dyn FnOnce() + Send>;
 
-/// The undos of the legs issued so far, by fan.
-struct Undos(Mutex<BTreeMap<FanKey, Vec<Undo>>>);
+/// What the table keeps of one link's get: the undos of the legs issued so far, or that the get
+/// was cancelled, which every leg issued after is undone for at once.
+enum Kept {
+    Undos(Vec<Undo>),
+    Cancelled,
+}
+
+/// What the table keeps, by link.
+struct Undos(Mutex<BTreeMap<FanKey, Kept>>);
 
 impl Undos {
-    fn take(&self, key: FanKey) -> Option<Vec<Undo>> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&key)
+    fn kept(&self) -> std::sync::MutexGuard<'_, BTreeMap<FanKey, Kept>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 impl FanCanceller for Undos {
     fn cancel_fan(&self, key: FanKey) {
+        let kept = self.kept().insert(key, Kept::Cancelled);
         // Run after the table's lock: an undo ends a pending leg, whose callback's drop may
-        // re-enter the session.
-        for undo in self.take(key).into_iter().flatten() {
-            undo();
+        // re-enter the session, and let the link go, which forgets the key.
+        if let Some(Kept::Undos(undos)) = kept {
+            for undo in undos {
+                undo();
+            }
         }
     }
 
     fn fan_over(&self, key: FanKey) {
-        drop(self.take(key));
+        drop(self.kept().remove(&key));
     }
 }
 
-/// The process's table, the canceller every fan of these engines is attached to.
+/// The process's table, the canceller every link of these engines names.
 static UNDOS: Undos = Undos(Mutex::new(BTreeMap::new()));
 
-/// The key the undos of `fan`'s legs are kept under: the one it was attached with, or a serial
-/// named now for a fan these engines did not attach yet.
-fn key_of(fan: &CancellableFan) -> FanKey {
-    fan.attached_key().unwrap_or_else(FanKey::serial)
+/// What a link of these engines names as what ends its get: the process's table.
+pub fn canceller() -> Canceller {
+    Canceller::Static(&UNDOS)
 }
 
-/// Record the undo of one leg issued under `fan`, or report that the fan was cancelled while it
-/// was being issued: then every undo recorded under it, `undo` among them, runs HERE, since the
-/// cancel that already ran could not have seen them, and the caller issues nothing further.
-pub fn record(fan: &CancellableFan, undo: Undo) -> bool {
-    let key = key_of(fan);
-    UNDOS
-        .0
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .entry(key)
-        .or_default()
-        .push(undo);
-    if fan.attach(Canceller::Static(&UNDOS), key) {
-        true
-    } else {
-        UNDOS.cancel_fan(key);
-        false
+/// Record the undo of one leg issued under `link`, or report that its get was cancelled already:
+/// then `undo` runs HERE, since the cancel that already ran could not have seen it, and the caller
+/// issues nothing further. A link that names no get of these engines cancels nothing, and keeps no
+/// undo.
+pub fn record(link: &TokenLink, undo: Undo) -> bool {
+    let Some(key) = link.key() else {
+        return true;
+    };
+    let late = {
+        let mut kept = UNDOS.kept();
+        match kept.entry(key).or_insert_with(|| Kept::Undos(Vec::new())) {
+            Kept::Undos(undos) => {
+                undos.push(undo);
+                None
+            }
+            Kept::Cancelled => Some(undo),
+        }
+    };
+    match late {
+        None => true,
+        Some(undo) => {
+            undo();
+            false
+        }
     }
 }
 
-/// The fans of the gets each owner asked ([`ReplyCallback::owner`]), by the owner's address,
-/// each held weakly: what [`cancel_owned`] cancels, an entry going with its get ([`HeldFan`]).
-static OWNED: Mutex<Vec<(usize, Weak<CancellableFan>)>> = Mutex::new(Vec::new());
+/// The links of the gets each owner asked ([`ReplyCallback::owner`]), by the owner's address,
+/// each held weakly: what [`cancel_owned`] cancels, an entry going with its get ([`HeldLink`]).
+static OWNED: Mutex<Vec<(usize, Weak<TokenLink>)>> = Mutex::new(Vec::new());
 
-/// Told, under [`OWNED`]'s lock, each time an owner's get lets its fan go: what a cancellation
+/// Told, under [`OWNED`]'s lock, each time an owner's get lets its link go: what a cancellation
 /// that waits ([`cancel_owned`]) waits on.
-static FAN_GONE: Condvar = Condvar::new();
+static LINK_GONE: Condvar = Condvar::new();
 
-/// An owner's get's fan, as its callback holds it: its drop, the get's end, takes the get's
+/// An owner's get's link, as its callback holds it: its drop, the get's end, takes the get's
 /// entry out of [`OWNED`] and tells a cancellation waiting for it.
-struct HeldFan(Option<Arc<CancellableFan>>);
+struct HeldLink(Option<Arc<TokenLink>>);
 
-impl Drop for HeldFan {
+impl Drop for HeldLink {
     fn drop(&mut self) {
-        // The fan goes before the table is read, so the entry reads gone under the lock.
+        // The link goes before the table is read, so the entry reads gone under the lock.
         drop(self.0.take());
         let mut owned = OWNED.lock().unwrap_or_else(PoisonError::into_inner);
-        owned.retain(|(_, fan)| fan.strong_count() != 0);
-        FAN_GONE.notify_all();
+        owned.retain(|(_, link)| link.strong_count() != 0);
+        LINK_GONE.notify_all();
     }
 }
 
-/// The get `callback` is asked under `fan`: an owner's get is given a fan of its own, kept under
-/// its owner ([`cancel_owned`]) and held by the get's callback, so it goes with the get, its undos
-/// forgotten; a fan the program asked it under as well cancels that one, so either ends the get;
-/// and an owner's get a subscriber's column owns holds that column until its callback is let go of
-/// (`crate::column::held_by`). The owner's fan, which the legs are recorded under and the caller
-/// holds for the issue, and the callback to hand them; no fan, and the callback as it was, for a
-/// get of no owner.
+/// The get `callback` is asked under `link`: an owner's get is given a link of its own, on no
+/// token, kept under its owner ([`cancel_owned`]) and held by the get's callback, so it goes with
+/// the get, its undos forgotten; a link the program asked it under as well cancels that one, so
+/// either ends the get; and an owner's get a subscriber's column owns holds that column until its
+/// callback is let go of (`crate::column::held_by`). The owner's link, which the legs are recorded
+/// under and the caller holds for the issue, and the callback to hand them; no link, and the
+/// callback as it was, for a get of no owner.
 pub fn owned_get(
-    fan: Option<&CancellableFan>,
+    link: Option<&TokenLink>,
     callback: ReplyCallback,
-) -> (Option<Arc<CancellableFan>>, ReplyCallback) {
+) -> (Option<Arc<TokenLink>>, ReplyCallback) {
     let Some(owner) = callback.owner() else {
         return (None, callback);
     };
@@ -119,16 +134,16 @@ pub fn owned_get(
     let column = crate::column::held_by(owner);
     #[cfg(not(feature = "advanced"))]
     let column: Option<Arc<dyn Send + Sync>> = None;
-    let own = Arc::new(CancellableFan::new());
+    let own = Arc::new(TokenLink::to(canceller(), FanKey::serial()));
     OWNED
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .push((owner as usize, Arc::downgrade(&own)));
-    if let Some(fan) = fan {
-        // A fan cancelled already cancels the owner's here, and the issue under it asks nobody.
+    if let Some(link) = link {
+        // A link cancelled already cancels the owner's here, and the issue under it asks nobody.
         let chained = Arc::downgrade(&own);
         let _ = record(
-            fan,
+            link,
             Box::new(move || {
                 if let Some(own) = chained.upgrade() {
                     own.cancel();
@@ -138,11 +153,11 @@ pub fn owned_get(
     }
     let held = OwnedGet {
         callback,
-        _fan: HeldFan(Some(Arc::clone(&own))),
+        _link: HeldLink(Some(Arc::clone(&own))),
         _column: column,
     };
     // The whole of `held` is moved into the callback, and goes with it: a closure that named the
-    // field alone would capture the field alone, and the fan and the column would go here.
+    // field alone would capture the field alone, and the link and the column would go here.
     let callback = ReplyCallback::shared(move |reply| {
         let held = &held;
         held.callback.call(reply);
@@ -150,20 +165,20 @@ pub fn owned_get(
     (Some(own), callback)
 }
 
-/// `callback` holding `fan`, the get's registration on the token it was asked under
+/// `callback` holding `link`, the get's registration on the token it was asked under
 /// (`wz_capi_port::cancellation::fan_on`), for an engine that keeps no record of the get but its
-/// callback: the fan is let go of after the callback, so a cancel waiting on it returns once the
+/// callback: the link is let go of after the callback, so a cancel waiting on it returns once the
 /// callback was dropped. The callback as it is for a get of no token.
 pub fn holding_fan(
-    fan: Option<wz_capi_port::lodge::Strong<CancellableFan>>,
+    link: Option<wz_capi_port::lodge::Strong<TokenLink>>,
     callback: ReplyCallback,
 ) -> ReplyCallback {
-    let Some(fan) = fan else {
+    let Some(link) = link else {
         return callback;
     };
-    let held = FannedGet {
+    let held = LinkedGet {
         callback,
-        _fan: fan,
+        _link: link,
     };
     // The whole of `held` is moved into the callback, as `owned_get`'s is.
     ReplyCallback::shared(move |reply| {
@@ -172,23 +187,23 @@ pub fn holding_fan(
     })
 }
 
-/// A get as its callback holds it with its fan, let go of in its fields' order: the callback,
-/// whose drop is the get's end, then the fan.
-struct FannedGet {
+/// A get as its callback holds it with its link, let go of in its fields' order: the callback,
+/// whose drop is the get's end, then the link.
+struct LinkedGet {
     callback: ReplyCallback,
-    _fan: wz_capi_port::lodge::Strong<CancellableFan>,
+    _link: wz_capi_port::lodge::Strong<TokenLink>,
 }
 
 /// An owner's get as its callback holds it, let go of in its fields' order: the callback, whose
-/// drop is the get's end, then its fan, which tells a cancellation waiting for it, then the column
-/// that owns it.
+/// drop is the get's end, then its link, which tells a cancellation waiting for it, then the
+/// column that owns it.
 struct OwnedGet {
     callback: ReplyCallback,
-    _fan: HeldFan,
+    _link: HeldLink,
     _column: Option<Arc<dyn Send + Sync>>,
 }
 
-/// End every get `owner` asked that still stands, by the fan it was given: each leg
+/// End every get `owner` asked that still stands, by the link it was given: each leg
 /// ended through the face that issued it, and the get's callback let go of with its last. With
 /// `wait`, returns once every such get's callback was let go of, so no call of one runs, unless
 /// the calling thread delivers for the owner's engine, which `session` answers for: a call
@@ -200,15 +215,15 @@ pub fn cancel_owned(
     session: &(impl EngineDeliveries + ?Sized),
 ) {
     // Taken out of the table first: a cancel runs the legs' undos, whose drops may re-enter.
-    let fans: Vec<Arc<CancellableFan>> = OWNED
+    let links: Vec<Arc<TokenLink>> = OWNED
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .iter()
         .filter(|(of, _)| *of == owner as usize)
-        .filter_map(|(_, fan)| fan.upgrade())
+        .filter_map(|(_, link)| link.upgrade())
         .collect();
-    for fan in fans {
-        fan.cancel();
+    for link in links {
+        link.cancel();
     }
     if !wait || session.delivers_here() {
         return;
@@ -216,9 +231,11 @@ pub fn cancel_owned(
     let mut owned = OWNED.lock().unwrap_or_else(PoisonError::into_inner);
     while owned
         .iter()
-        .any(|(of, fan)| *of == owner as usize && fan.strong_count() != 0)
+        .any(|(of, link)| *of == owner as usize && link.strong_count() != 0)
     {
-        owned = FAN_GONE.wait(owned).unwrap_or_else(PoisonError::into_inner);
+        owned = LINK_GONE
+            .wait(owned)
+            .unwrap_or_else(PoisonError::into_inner);
     }
 }
 
@@ -235,39 +252,67 @@ mod tests {
         })
     }
 
-    fn kept(key: FanKey) -> Option<usize> {
-        let kept = UNDOS.0.lock().unwrap();
-        kept.get(&key).map(Vec::len)
+    /// What the table keeps of `key`: the count of undos, `Some(None)` once cancelled.
+    fn kept(key: FanKey) -> Option<Option<usize>> {
+        UNDOS.kept().get(&key).map(|kept| match kept {
+            Kept::Undos(undos) => Some(undos.len()),
+            Kept::Cancelled => None,
+        })
     }
 
-    /// A cancelled fan runs every undo its legs recorded, once; one recorded after it was
-    /// cancelled runs at once and stops the issuing. Turned red by a cancel that does not reach
-    /// the table, or by a late leg left running.
+    /// A link of these engines, on no token, as a program's token link names them.
+    fn link() -> TokenLink {
+        TokenLink::to(canceller(), FanKey::serial())
+    }
+
+    /// A cancelled link's get runs every undo its legs recorded, once; one recorded after the
+    /// cancel runs at once and stops the issuing, and the link's drop forgets the key. Turned red
+    /// by a cancel that does not reach the table, by a late leg left running, or by a cancelled
+    /// key the drop leaves behind.
     #[test]
-    fn a_cancelled_fan_runs_each_undo_once_and_a_late_one_at_once() {
+    fn a_cancelled_link_runs_each_undo_once_and_a_late_one_at_once() {
         let undone = Arc::new(AtomicUsize::new(0));
-        let fan = CancellableFan::new();
-        assert!(record(&fan, counting(&undone)));
-        let key = fan.attached_key().expect("the first leg attached the fan");
-        assert!(record(&fan, counting(&undone)));
-        assert_eq!(kept(key), Some(2), "both legs under the one key");
-        fan.cancel();
+        let link = link();
+        let key = link.key().expect("named as it was made");
+        assert!(record(&link, counting(&undone)));
+        assert!(record(&link, counting(&undone)));
+        assert_eq!(kept(key), Some(Some(2)), "both legs under the one key");
+        link.cancel();
         assert_eq!(undone.load(Ordering::SeqCst), 2);
-        assert_eq!(kept(key), None, "the cancel took the fan's entry");
-        assert!(!record(&fan, counting(&undone)), "the fan is cancelled");
+        link.cancel();
+        assert_eq!(
+            undone.load(Ordering::SeqCst),
+            2,
+            "a second cancel undoes nothing more"
+        );
+        assert_eq!(kept(key), Some(None), "the key is marked cancelled");
+        assert!(!record(&link, counting(&undone)), "the get is cancelled");
         assert_eq!(undone.load(Ordering::SeqCst), 3, "the late leg is undone");
-        assert_eq!(kept(key), None);
+        drop(link);
+        assert_eq!(kept(key), None, "the link's drop forgot the key");
     }
 
-    /// A fan dropped uncancelled takes its entry with it and runs none of its undos. Turned red
-    /// by an entry left behind, which a later fan at the same address would cancel.
+    /// A get cancelled before any leg of it was recorded undoes its first leg as it is recorded:
+    /// the cancel may come while the get is being issued, before its first leg. Turned red by a
+    /// cancel of a key with no undos that keeps nothing (the first leg stands past the cancel).
     #[test]
-    fn a_fan_over_forgets_its_undos() {
+    fn a_link_cancelled_before_its_first_leg_undoes_that_leg_at_once() {
         let undone = Arc::new(AtomicUsize::new(0));
-        let fan = Box::new(CancellableFan::new());
-        assert!(record(&fan, counting(&undone)));
-        let key = fan.attached_key().expect("the leg attached the fan");
-        drop(fan);
+        let link = link();
+        link.cancel();
+        assert!(!record(&link, counting(&undone)), "the get is cancelled");
+        assert_eq!(undone.load(Ordering::SeqCst), 1);
+    }
+
+    /// A link dropped uncancelled takes its entry with it and runs none of its undos. Turned red
+    /// by an entry left behind.
+    #[test]
+    fn a_link_over_forgets_its_undos() {
+        let undone = Arc::new(AtomicUsize::new(0));
+        let link = link();
+        let key = link.key().expect("named as it was made");
+        assert!(record(&link, counting(&undone)));
+        drop(link);
         assert_eq!(undone.load(Ordering::SeqCst), 0);
         assert_eq!(kept(key), None);
     }
@@ -280,7 +325,7 @@ mod tests {
         ENDED.lock().unwrap().contains(&(owner, tag))
     }
 
-    /// An owner's get with no fan of its own, its one leg pending: the leg holds the get's callback
+    /// An owner's get with no link of its own, its one leg pending: the leg holds the get's callback
     /// until it is undone, as a face's pending query does.
     fn owned_leg(owner: *mut core::ffi::c_void, tag: u64) {
         unsafe fn call(
@@ -294,7 +339,7 @@ mod tests {
         // SAFETY: neither function reads the owner, which is only compared.
         let callback = unsafe { ReplyCallback::of_owner(call, owner, tag, end) };
         let (own, callback) = owned_get(None, callback);
-        let own = own.expect("an owner's get with no fan is given one");
+        let own = own.expect("an owner's get with no link is given one");
         assert!(record(&own, Box::new(move || drop(callback))));
     }
 
@@ -328,13 +373,13 @@ mod tests {
         assert_eq!(ends, 2, "each get ended once");
     }
 
-    /// An owner's get asked under a program's fan too, as a querier's get with a token is, is ended
-    /// by its owner's cancellation, and another by its fan's: either ends it, once. Turned red by
-    /// an owner's get asked under a fan that is given none of its owner's (`cancel_owned` ends
-    /// nothing, as zenoh-pico's querier undeclaration would end it), or by the program's fan
+    /// An owner's get asked under a program's link too, as a querier's get with a token is, is
+    /// ended by its owner's cancellation, and another by its link's: either ends it, once. Turned
+    /// red by an owner's get asked under a link that is given none of its owner's (`cancel_owned`
+    /// ends nothing, as zenoh-pico's querier undeclaration would end it), or by the program's link
     /// left unchained (its cancel ends nothing).
     #[test]
-    fn an_owners_get_under_a_programs_fan_ends_by_either() {
+    fn an_owners_get_under_a_programs_link_ends_by_either() {
         unsafe fn call(
             _owner: *mut core::ffi::c_void,
             _reply: &wz_session_core::reply_sink::ReplyRef<'_>,
@@ -345,22 +390,25 @@ mod tests {
         }
         let mut owner = 0u8;
         let owner = core::ptr::from_mut(&mut owner).cast::<core::ffi::c_void>();
-        let asked = |tag: u64, fan: &CancellableFan| {
+        let asked = |tag: u64, link: &TokenLink| {
             // SAFETY: neither function reads the owner, which is only compared.
             let callback = unsafe { ReplyCallback::of_owner(call, owner, tag, end) };
-            let (own, callback) = owned_get(Some(fan), callback);
-            let own = own.expect("an owner's get is given a fan of its owner's");
+            let (own, callback) = owned_get(Some(link), callback);
+            let own = own.expect("an owner's get is given a link of its owner's");
             assert!(record(&own, Box::new(move || drop(callback))));
         };
-        let (by_owner, by_fan) = (CancellableFan::new(), CancellableFan::new());
+        let (by_owner, by_link) = (link(), link());
         asked(21, &by_owner);
-        asked(22, &by_fan);
+        asked(22, &by_link);
         assert!(
             !ended(owner as usize, 21) && !ended(owner as usize, 22),
             "CONTROL: both stand"
         );
-        by_fan.cancel();
-        assert!(ended(owner as usize, 22), "the program's fan ended its get");
+        by_link.cancel();
+        assert!(
+            ended(owner as usize, 22),
+            "the program's link ended its get"
+        );
         assert!(!ended(owner as usize, 21), "and no other");
         cancel_owned(owner, true, &crate::deliveries::Deliveries::new());
         assert!(ended(owner as usize, 21), "the owner ended the other");
@@ -373,12 +421,12 @@ mod tests {
         assert_eq!(ends, 2, "each once");
     }
 
-    /// A get asked with a fan of its own keeps it, and its callback as it was: it is cancelled
-    /// through that fan, not by its owner.
+    /// A get of no owner asked with a link keeps it, and its callback as it was: it is cancelled
+    /// through that link, not by an owner.
     #[test]
-    fn a_get_with_a_fan_of_its_own_is_given_none() {
-        let fan = CancellableFan::new();
-        let (own, _callback) = owned_get(Some(&fan), ReplyCallback::shared(|_| {}));
+    fn a_get_of_no_owner_is_given_no_link() {
+        let link = link();
+        let (own, _callback) = owned_get(Some(&link), ReplyCallback::shared(|_| {}));
         assert!(own.is_none());
     }
 
@@ -396,7 +444,7 @@ mod tests {
         // SAFETY: neither function reads the owner, which is only compared.
         let callback = unsafe { ReplyCallback::of_owner(call, owner, tag, end) };
         let (own, callback) = owned_get(None, callback);
-        drop(own.expect("an owner's get with no fan is given one"));
+        drop(own.expect("an owner's get with no link is given one"));
         callback
     }
 

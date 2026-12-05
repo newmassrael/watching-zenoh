@@ -68,7 +68,7 @@ use std::sync::{Arc, Mutex as StdMutex, MutexGuard};
 
 use tokio::sync::Notify;
 
-use crate::cancellation::CancellableFan;
+use crate::cancellation::TokenLink;
 use crate::deliveries::Deliveries;
 #[cfg(feature = "group")]
 use crate::group::{retire_copies, FaceGroup, GroupAggregate, GroupError, GroupId};
@@ -6572,7 +6572,7 @@ impl SharedSession {
         timeout_ms: u32,
         told: wz_session_core::reply_sink::DeadlineTold,
         links: LinkRestriction,
-        fan: Option<&crate::cancellation::CancellableFan>,
+        fan: Option<&crate::cancellation::TokenLink>,
         leg: &mut dyn FnMut() -> ReplyCallback,
     ) -> usize {
         let opts = crate::runtime::session::LivelinessGetOptions::default()
@@ -7311,7 +7311,7 @@ impl SharedSession {
         &self,
         destination: Locality,
         reach: QueryReach<'_>,
-        fan: Option<&CancellableFan>,
+        fan: Option<&TokenLink>,
         mut issue: impl FnMut(QueryLeg<'_>) -> Option<wz_session_core::wire_id::RequestId>,
     ) {
         let links = reach.links;

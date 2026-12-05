@@ -173,14 +173,14 @@ This lane built and ran nothing. For W1 and W2:
 For W5 and W3:
 
 - `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib --features listen,group,app-transport,query,queryable,liveliness,local-subscriber,local-queryable`
-  (the defaults carry `threads`, `tx-probe` and `face-send-places`: `wz_face_places`, one
+  (the defaults carry `threads` and `face-send-places`: `wz_face_places`, one
   decision body, both arms of the wait); `tests::plain_put`, `tests::group` and `tests::tx_pool`
   among them;
-- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib --no-default-features --features std,listen,tx-probe`
+- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib --no-default-features --features std,listen`
   (no `threads`: the decision inlined, the `Fan` arm alone reached, `tx_pool`'s one-thread test),
   with the open question above of whether a set without the defaults builds the crate;
 - `cargo clippy --manifest-path crates/Cargo.toml -p wz-capi-coop --features listen,group,query,queryable,liveliness,local-subscriber,local-queryable --all-targets -- -D warnings`,
-  and the same with `--no-default-features --features std,listen,tx-probe` and with
+  and the same with `--no-default-features --features std,listen` and with
   `--no-default-features --features std` (no `listen`: no `Again` and no loop);
 - the explain report of `pico-api-coop-nostd`: `decide_put` one body, gone from
   `put_on_links::{closure#1}`, `decide_alone`, `publish_to_groups_on` and
@@ -204,18 +204,18 @@ For R3b-1 and R3b-2:
 For S1 and W4a:
 
 - `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib --features listen,group,app-transport,query,queryable,liveliness,local-subscriber,local-queryable`
-  (the defaults carry `threads`, `tx-probe`, `tx-held-wait`, `tx-stream-owed` and `face-send-places`:
+  (the defaults carry `threads`, `tx-held-wait` and `face-send-places`:
   `wz_face_places`, `put_on_faces`); `tests::listen`, `tests::plain_put`, `tests::group`,
   `tests::direct_receive`, `tests::congestion` and `tests::tx_pool` among them;
 - `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib --features listen,connectivity engine::told`
   (W4a's two tests; `told` is a module of `connectivity`, its rule of `listen`);
 - `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib a_plain_way_is_planned_at_one_epoch_for_its_heads_key_alone`;
-- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib --no-default-features --features std,listen,tx-probe`
+- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib --no-default-features --features std,listen`
   (the faces share one send place: `put_leg` and the `Fan` arm), with the open question above;
 - `cargo clippy --manifest-path crates/Cargo.toml -p wz-capi-coop --features listen,group,query,queryable,liveliness,local-subscriber,local-queryable --all-targets -- -D warnings`;
   the same with `--features listen,query,queryable` (no `group`: `Asked::stops` not built), with
   `--features group` (no `listen`: no `Then`, no probe), with `--no-default-features --features std,listen,face-send-places`
-  (each face's place, one thread), with `--no-default-features --features std,listen,tx-probe` and with
+  (each face's place, one thread), with `--no-default-features --features std,listen` and with
   `--no-default-features --features std` (the dial role's face alone);
   `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-core --all-targets -- -D warnings`;
 - the explain report of `pico-api-coop-nostd`: `put_on_links::{closure#1}`, `publish_alone`,

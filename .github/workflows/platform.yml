@@ -20,11 +20,10 @@
 # red on a host is read, narrowed (`only`) and, when a target stalls, looked at
 # (the gate samples the stalled process before it kills it).
 #
-# What a red here means, stated because gate 2c reads every workflow: the
-# previous-run gate grades EVERY run on the tip commit, whichever workflow it
-# belongs to. A red Platform run therefore refuses the next push until it is
-# acknowledged in `docs/hosted-red-acks.md`, exactly as a red CI run does. That
-# is the intended coupling: a host that does not run wz is a red, not a note.
+# What a red here means: a red Platform run is read at the start of the next
+# round and paid as a round of its own, exactly as a red CI run is (owner
+# decision 2026-12-05). That is the intended coupling: a host that does not run
+# wz is a red, not a note.
 #
 # Triggers. A push to main that touches what the leg builds or the gate that
 # declares it, and a manual dispatch for a narrowed or repeated run. "What the
