@@ -1147,6 +1147,10 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("interest-future", Original::Zenoh, "on"),
     ("interest-answer", Original::ZenohC, "on"),
     ("interest-answer", Original::Zenoh, "on"),
+    ("listen-in-background", Original::ZenohC, "on"),
+    ("listen-in-background", Original::Zenoh, "on"),
+    ("accept-pending-close", Original::ZenohC, "on"),
+    ("accept-pending-close", Original::Zenoh, "on"),
 ];
 
 /// The value `original`'s own build gives the policy named `policy` where it is not the
@@ -1380,6 +1384,16 @@ pub struct SessionPolicy {
     /// sends (`vendor/zenoh-pico/src/session/interest.c` @ `// Nothing to do on unicast`)
     /// and tells a new peer its declarations once, ended by the DeclareFinal of interest 0.
     interest_answer: InterestAnswerBound,
+    /// `listen-in-background`. Upstream: zenoh-pico's open retries a listen locator in the
+    /// call and fails when it is left with nothing to open
+    /// (`vendor/zenoh-pico/src/net/session.c` @
+    /// `_Z_ERROR("Failed to establish primary transport via listen or connect locators");`).
+    listen_in_background: ListenInBackgroundBound,
+    /// `accept-pending-close`. Upstream: zenoh-pico's accept task takes no connection while
+    /// it runs the handshake of the one it took
+    /// (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
+    /// `ret = _z_unicast_handshake_listen(&param, ztu->_common._link,`).
+    accept_pending_close: AcceptPendingCloseBound,
     /// `query-replies-with-final`. Upstream: zenoh-pico sends each reply as its queryable's
     /// callback makes it and the Final after the callbacks, each a send of its own.
     query_replies_with_final: QueryRepliesWithFinalBound,
@@ -1469,6 +1483,8 @@ impl SessionPolicy {
             dial_address_reader: Bound::build_default(),
             interest_future: Bound::build_default(),
             interest_answer: Bound::build_default(),
+            listen_in_background: Bound::build_default(),
+            accept_pending_close: Bound::build_default(),
             query_replies_with_final: Bound::build_default(),
             multicast_send_hold: Bound::build_default(),
             link_admission: Bound::build_default(),
@@ -1496,6 +1512,8 @@ impl SessionPolicy {
             scout_wildcard_ask: Bound::inside(ScoutWildcardAsk::of_original(original)),
             interest_future: Bound::inside(InterestFuture::of_original(original)),
             interest_answer: Bound::inside(InterestAnswer::of_original(original)),
+            listen_in_background: Bound::inside(ListenInBackground::of_original(original)),
+            accept_pending_close: Bound::inside(AcceptPendingClose::of_original(original)),
             ..Self::from_build()
         }
     }
@@ -2222,6 +2240,34 @@ impl SessionPolicy {
         value: InterestAnswer,
     ) -> Result<(), OutsideDomain<InterestAnswer>> {
         self.interest_answer = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `listen-in-background` as this snapshot holds it: `true` for `on`.
+    pub const fn listen_in_background(&self) -> bool {
+        self.listen_in_background.get().is_on()
+    }
+
+    /// Selects `listen-in-background`, when the build's domain holds `value`.
+    pub fn select_listen_in_background(
+        &mut self,
+        value: ListenInBackground,
+    ) -> Result<(), OutsideDomain<ListenInBackground>> {
+        self.listen_in_background = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `accept-pending-close` as this snapshot holds it: `true` for `on`.
+    pub const fn accept_pending_close(&self) -> bool {
+        self.accept_pending_close.get().is_on()
+    }
+
+    /// Selects `accept-pending-close`, when the build's domain holds `value`.
+    pub fn select_accept_pending_close(
+        &mut self,
+        value: AcceptPendingClose,
+    ) -> Result<(), OutsideDomain<AcceptPendingClose>> {
+        self.accept_pending_close = Bound::select(value)?;
         Ok(())
     }
 
@@ -7082,6 +7128,294 @@ impl PolicyField for InterestAnswer {
     }
 }
 
+/// `listen-in-background` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListenInBackground {
+    /// `off`, upstream's behaviour.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl ListenInBackground {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_LISTEN_IN_BACKGROUND");
+        policy_bool(stated)
+    }
+}
+
+impl From<bool> for ListenInBackground {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<ListenInBackground> for bool {
+    fn from(value: ListenInBackground) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for ListenInBackground {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `listen-in-background` is held: in no byte when its domain is one value.
+type ListenInBackgroundBound = Bound<ListenInBackground, { ListenInBackground::HELD }>;
+
+impl PolicyValue for ListenInBackground {
+    const POLICY: &'static str = "listen-in-background";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "listen-in-background\0off\0on";
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_LISTEN_IN_BACKGROUND_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_LISTEN_IN_BACKGROUND_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-listen-in-background"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Timing;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl ListenInBackground {
+    /// The domain the build states of `listen-in-background`, read as though it carried
+    /// `carries-listen-in-background`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_LISTEN_IN_BACKGROUND_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_LISTEN_IN_BACKGROUND_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+impl ListenInBackground {
+    /// Whether the build's environment states `listen-in-background` (`WZ_POLICY_LISTEN_IN_BACKGROUND`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_LISTEN_IN_BACKGROUND").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::On,
+            Original::Zenoh => Self::On,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+}
+
+const _: () = assert!(
+    ListenInBackground::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<ListenInBackground>(ListenInBackground::DEFAULT as usize),
+    "the default of listen-in-background is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for ListenInBackground {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_listen_in_background(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.listen_in_background.get()
+    }
+}
+
+/// `accept-pending-close` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AcceptPendingClose {
+    /// `off`, upstream's behaviour.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl AcceptPendingClose {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_ACCEPT_PENDING_CLOSE");
+        policy_bool(stated)
+    }
+}
+
+impl From<bool> for AcceptPendingClose {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<AcceptPendingClose> for bool {
+    fn from(value: AcceptPendingClose) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for AcceptPendingClose {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `accept-pending-close` is held: in no byte when its domain is one value.
+type AcceptPendingCloseBound = Bound<AcceptPendingClose, { AcceptPendingClose::HELD }>;
+
+impl PolicyValue for AcceptPendingClose {
+    const POLICY: &'static str = "accept-pending-close";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "accept-pending-close\0off\0on";
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_ACCEPT_PENDING_CLOSE_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_ACCEPT_PENDING_CLOSE_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-accept-pending-close"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Timing;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl AcceptPendingClose {
+    /// The domain the build states of `accept-pending-close`, read as though it carried
+    /// `carries-accept-pending-close`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_ACCEPT_PENDING_CLOSE_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_ACCEPT_PENDING_CLOSE_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+impl AcceptPendingClose {
+    /// Whether the build's environment states `accept-pending-close` (`WZ_POLICY_ACCEPT_PENDING_CLOSE`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_ACCEPT_PENDING_CLOSE").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::On,
+            Original::Zenoh => Self::On,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+}
+
+const _: () = assert!(
+    AcceptPendingClose::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<AcceptPendingClose>(AcceptPendingClose::DEFAULT as usize),
+    "the default of accept-pending-close is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for AcceptPendingClose {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_accept_pending_close(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.accept_pending_close.get()
+    }
+}
+
 /// `query-replies-with-final` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QueryRepliesWithFinal {
@@ -7816,7 +8150,7 @@ impl PolicyField for OutboundKeyCanon {
 
 /// How many policies the declaration states: the length of [`POLICIES`] and of every table kept
 /// per policy.
-pub const POLICY_COUNT: usize = 58;
+pub const POLICY_COUNT: usize = 60;
 
 /// Every policy as a reader that names it by its id sees it, in the order of the fields of
 /// [`SessionPolicy`].
@@ -7873,6 +8207,8 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<DialAddressReader>(),
     PolicyEntry::of::<InterestFuture>(),
     PolicyEntry::of::<InterestAnswer>(),
+    PolicyEntry::of::<ListenInBackground>(),
+    PolicyEntry::of::<AcceptPendingClose>(),
     PolicyEntry::of::<QueryRepliesWithFinal>(),
     PolicyEntry::of::<MulticastSendHold>(),
     PolicyEntry::of::<LinkAdmission>(),
@@ -7940,6 +8276,8 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("dial-address-reader", "off"),
         Statement::new("interest-future", "off"),
         Statement::new("interest-answer", "off"),
+        Statement::new("listen-in-background", "off"),
+        Statement::new("accept-pending-close", "off"),
         Statement::new("query-replies-with-final", "off"),
         Statement::new("multicast-send-hold", "off"),
         Statement::new("link-admission", "off"),
@@ -7950,7 +8288,7 @@ const PROFILE_STANDARD: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_STANDARD.statements.len() == 58);
+const _: () = assert!(PROFILE_STANDARD.statements.len() == 60);
 
 /// The profile `fixed-keys`: For a deployment whose nodes share one dictionary of key ids
 /// and send no declarations: keys go on the wire by their id, a peer that echoes no
@@ -8014,6 +8352,8 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("dial-address-reader", "off"),
         Statement::new("interest-future", "off"),
         Statement::new("interest-answer", "off"),
+        Statement::new("listen-in-background", "off"),
+        Statement::new("accept-pending-close", "off"),
         Statement::new("query-replies-with-final", "off"),
         Statement::new("multicast-send-hold", "off"),
         Statement::new("link-admission", "off"),
@@ -8024,7 +8364,7 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 58);
+const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 60);
 
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
 /// each as its policy's help says, and every other policy at upstream's behaviour, as in
@@ -8084,6 +8424,8 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("dial-address-reader", "on"),
         Statement::new("interest-future", "on"),
         Statement::new("interest-answer", "on"),
+        Statement::new("listen-in-background", "on"),
+        Statement::new("accept-pending-close", "on"),
         Statement::new("query-replies-with-final", "on"),
         Statement::new("multicast-send-hold", "on"),
         Statement::new("link-admission", "on"),
@@ -8094,7 +8436,7 @@ const PROFILE_EXTENDED: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_EXTENDED.statements.len() == 58);
+const _: () = assert!(PROFILE_EXTENDED.statements.len() == 60);
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
 pub static PROFILES: [Profile; 3] = [PROFILE_STANDARD, PROFILE_FIXED_KEYS, PROFILE_EXTENDED];

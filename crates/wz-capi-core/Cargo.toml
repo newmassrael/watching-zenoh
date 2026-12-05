@@ -93,6 +93,10 @@ default = [
     # writes (deploy/wz-config.toml, `dial-in-flight`, `dial-address-reader`).
     "dial-in-flight",
     "dial-address-reader",
+    # A listen locator tried once behind the open, and a connection past the handshakes closed at
+    # once, as this engine's listeners do (`listen-in-background`, `accept-pending-close`).
+    "listen-in-background",
+    "accept-pending-close",
     # The handshake's region extensions zenoh-pico's transport does not have (`handshake-regions`).
     "handshake-regions",
     # A Close told to a peer whose lease expired, as zenoh-pico's lease task tells it
@@ -442,6 +446,13 @@ dial-in-flight = []
 # engine reads its locators with its own parser whatever is named, so the feature only carries the
 # capability's name.
 dial-address-reader = []
+# A listen locator tried once behind the open (`wz-capi-pico/listen-in-background`): this engine
+# adds a listener its open need not wait for on a task of its own whatever is named, so the
+# feature only carries the capability's name.
+listen-in-background = []
+# A connection past the handshakes closed at once (`wz-capi-pico/accept-pending-close`): this
+# engine's intake closes it whatever is named, so the feature only carries the capability's name.
+accept-pending-close = []
 # The handshake's region extensions (`wz-capi-pico/handshake-regions`): this engine's runtime takes
 # the session core with its defaults, which read and decide them, so the feature only carries the
 handshake-regions = []

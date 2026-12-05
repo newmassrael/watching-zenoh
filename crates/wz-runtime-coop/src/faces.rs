@@ -2268,6 +2268,17 @@ struct Listening<T> {
     pace: Option<RetryPace>,
 }
 
+/// A port the open could not listen on, listened on again at `at_us` on the session's clock and at
+/// `pace` from then on, as zenoh binds a listener that need not hold its open back
+/// (`zenoh/src/net/runtime/orchestrator.rs` @ `self.spawn_add_listener(endpoint, retry_config).await`).
+#[cfg(feature = "listen-in-background")]
+#[derive(Clone, Copy)]
+struct Unbound {
+    row: usize,
+    pace: RetryPace,
+    at_us: u64,
+}
+
 /// Where a port the session holds stands ([`Listening::state`]).
 #[cfg(feature = "listen")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2929,6 +2940,10 @@ pub struct LinkSupervisor<L: SessionLinks<N>, F, N: CountKind = OneTask> {
     /// wait names them, so a connection that arrives meanwhile waits on its port.
     #[cfg(feature = "listen")]
     ports_held: bool,
+    /// The ports the open could not listen on and listens on again behind it, each with no
+    /// listener until one opens ([`Self::listen_again_at`]).
+    #[cfg(feature = "listen-in-background")]
+    unbound: BoundedVec<Unbound, ENDPOINT_TEXT_ROWS, OnUse>,
     next_face: FaceId,
     /// How often a face or a port was reached to be changed, or a port came to be asked: what a
     /// session that moved its links on compares, to move them again only once one may have
@@ -2978,6 +2993,8 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             listeners: BoundedVec::counted(ENDPOINT_TEXT_ROWS),
             #[cfg(feature = "listen")]
             ports_held: false,
+            #[cfg(feature = "listen-in-background")]
+            unbound: BoundedVec::counted(ENDPOINT_TEXT_ROWS),
             next_face: 1,
             moves: 0,
             generation: 0,
@@ -3299,10 +3316,18 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         endpoint: Option<usize>,
     ) -> Result<(), LinkOpenError> {
         self.moved();
+        #[cfg(feature = "listen-in-background")]
+        let behind = self.take_unbound(row);
         let state = match listener.opening() {
             PortOpen::Listening => PortState::Listening,
             PortOpen::UnderWay | PortOpen::Refused(_) => PortState::UnderWay,
         };
+        // A port first listened on behind the open keeps the pace its refusals left until it
+        // listens, as a port listened on again in its row does.
+        #[cfg(feature = "listen-in-background")]
+        let pace = behind.filter(|_| state != PortState::Listening);
+        #[cfg(not(feature = "listen-in-background"))]
+        let pace = None;
         if let Some(again) = self
             .listeners
             .iter_mut()
@@ -3326,9 +3351,22 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
                 on: None,
                 ready: false,
                 state,
-                pace: None,
+                pace,
             })
             .map_err(|_| LinkOpenError::Exhausted)
+    }
+
+    /// Let go of the port in `row` the open could not listen on, kept apart
+    /// ([`Self::listen_again_at`]), and answer the pace its refusals left.
+    #[cfg(feature = "listen-in-background")]
+    fn take_unbound(&mut self, row: usize) -> Option<RetryPace> {
+        let pace = self
+            .unbound
+            .iter()
+            .find(|unbound| unbound.row == row)
+            .map(|unbound| unbound.pace);
+        self.unbound.retain(|unbound| unbound.row != row);
+        pace
     }
 
     /// Whether the port `listening` listens: one kept listening, or one under way its stack has
@@ -3359,6 +3397,10 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     /// session listened on it until it listens; `None` for a port refused for the first time.
     #[cfg(feature = "listen")]
     pub fn port_pace(&self, row: usize) -> Option<RetryPace> {
+        #[cfg(feature = "listen-in-background")]
+        if let Some(unbound) = self.unbound.iter().find(|unbound| unbound.row == row) {
+            return Some(unbound.pace);
+        }
         self.listeners
             .iter()
             .find(|listening| listening.row == row)
@@ -3370,23 +3412,45 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     /// for it once its time came ([`Self::port_due_again`]).
     #[cfg(feature = "listen")]
     pub fn listen_again_at(&mut self, row: usize, pace: RetryPace, at_us: u64) {
-        if let Some(listening) = self
+        let Some(listening) = self
             .listeners
             .iter_mut()
             .find(|listening| listening.row == row)
+        else {
+            #[cfg(feature = "listen-in-background")]
+            self.keep_unbound(Unbound { row, pace, at_us });
+            return;
+        };
+        listening.state = PortState::Again(at_us);
+        listening.pace = Some(pace);
+        listening.on = None;
+        listening.ready = false;
+        self.moves = self.moves.wrapping_add(1);
+    }
+
+    /// Keep `again`, a port that never listened and so has no listener to hold its row, apart
+    /// from the ports that did, in its row's place where it is kept already. With no room left
+    /// it is not kept, and the session goes on without it, as with a retry that is over.
+    #[cfg(feature = "listen-in-background")]
+    fn keep_unbound(&mut self, again: Unbound) {
+        if let Some(unbound) = self
+            .unbound
+            .iter_mut()
+            .find(|unbound| unbound.row == again.row)
         {
-            listening.state = PortState::Again(at_us);
-            listening.pace = Some(pace);
-            listening.on = None;
-            listening.ready = false;
-            self.moves = self.moves.wrapping_add(1);
+            *unbound = again;
+        } else if self.unbound.make_room() {
+            let _ = self.unbound.push(again);
         }
+        self.moves = self.moves.wrapping_add(1);
     }
 
     /// Let go of the port in `row`.
     #[cfg(feature = "listen")]
     pub fn let_go_port(&mut self, row: usize) {
         self.moved();
+        #[cfg(feature = "listen-in-background")]
+        self.unbound.retain(|unbound| unbound.row != row);
         self.listeners.retain(|listening| listening.row != row);
     }
 
@@ -3394,6 +3458,10 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     /// clock.
     #[cfg(feature = "listen")]
     pub fn port_due_again(&self, now_us: u64) -> Option<usize> {
+        #[cfg(feature = "listen-in-background")]
+        if let Some(unbound) = self.unbound.iter().find(|unbound| unbound.at_us <= now_us) {
+            return Some(unbound.row);
+        }
         self.listeners
             .iter()
             .find_map(|listening| match listening.state {
@@ -3407,18 +3475,25 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     #[cfg(feature = "listen")]
     #[inline(never)]
     pub fn ports_again_us(&self) -> Option<u64> {
-        self.listeners
+        let listened = self
+            .listeners
             .iter()
             .filter_map(|listening| match listening.state {
                 PortState::Again(at_us) => Some(at_us),
                 _ => None,
-            })
-            .min()
+            });
+        #[cfg(feature = "listen-in-background")]
+        let listened = listened.chain(self.unbound.iter().map(|unbound| unbound.at_us));
+        listened.min()
     }
 
     /// Whether the session holds any port, listening, under way, or to be listened on again:
     /// never in a build without `listen`.
     pub fn listens(&self) -> bool {
+        #[cfg(feature = "listen-in-background")]
+        if !self.unbound.is_empty() {
+            return true;
+        }
         #[cfg(feature = "listen")]
         {
             !self.listeners.is_empty()
@@ -4272,6 +4347,8 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     /// (`io/zenoh-transport/src/unicast/manager.rs` @ `let _ = pl.del_listener(ep).await;`).
     #[cfg(feature = "listen")]
     pub fn end_ports(&mut self) {
+        #[cfg(feature = "listen-in-background")]
+        self.unbound.clear();
         if !self.listeners.is_empty() {
             self.moved();
             self.listeners.clear();
@@ -4288,6 +4365,8 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         }
         #[cfg(feature = "listen")]
         self.listeners.clear();
+        #[cfg(feature = "listen-in-background")]
+        self.unbound.clear();
     }
 
     /// End every face's link, whatever it is doing, telling an established peer so, after

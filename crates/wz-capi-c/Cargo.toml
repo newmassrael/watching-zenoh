@@ -137,6 +137,11 @@ default = [
     # answers and keeps them (`deploy/wz-config.toml`, `interest-answer`, `interest-future`).
     "interest-answer",
     "interest-future",
+    # A listen locator tried once behind the open, and a connection past the handshakes closed at
+    # once, as zenoh-c's session does (`deploy/wz-config.toml`, `listen-in-background`,
+    # `accept-pending-close`).
+    "listen-in-background",
+    "accept-pending-close",
 ]
 # The engine a session runs on (docs/design/tokio-engine-exit.md, T3), one a build, as the pico
 # C ABI's are (docs/capi-pico-on-coop-engine.md, D4). `engine-tokio`: the session on its own
@@ -234,6 +239,22 @@ local-queryable = [
     "wz-capi-core?/local-queryable",
     "wz-capi-coop?/local-queryable",
     "wz-session-core/carries-local-queryable",
+]
+# A listen locator the open does not require tried once and the open going on, one the network
+# refuses listened on again behind it, and a connection that arrives past `accept_pending`
+# handshakes closed at once, as zenoh-c's session does: the session's `listen-in-background` and
+# `accept-pending-close` policies turn each on, and the zenoh-c original's own values are on
+# (`deploy/wz-config.toml`). The tokio engine does both whatever is named, so neither forwards
+# to it.
+listen-in-background = [
+    "peer",
+    "wz-capi-coop?/listen-in-background",
+    "wz-session-core/carries-listen-in-background",
+]
+accept-pending-close = [
+    "peer",
+    "wz-capi-coop?/accept-pending-close",
+    "wz-session-core/carries-accept-pending-close",
 ]
 # The answering end of a peer's Interest on a unicast face, the session's declarations it reaches
 # and its `DeclareFinal`, and the row a peer's subscriber Interest keeps, through which a later

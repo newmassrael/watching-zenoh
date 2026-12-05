@@ -514,6 +514,23 @@ tx-held-wait = ["wz-session-core/tx-held-wait", "wz-session-core/carries-tx-held
 # and waits in the call that begins it, walking the host's addresses there, as zenoh-pico's open
 # does, so a connect the other end does not answer holds the open or the redial for as long.
 dial-in-flight = ["wz-runtime-coop/dial-in-flight", "wz-session-core/carries-dial-in-flight"]
+# `listen-in-background`: a listen locator the open does not require is tried once and the open
+# goes on, for a session whose policy of the same name is on: one the network refuses is listened
+# on again behind the open at the pace of its retry (the runtime's feature of the same name keeps
+# such a port), and none it could not listen on fails it, as zenoh's open adds such a listener.
+# Without it, or with the policy off, the open retries it in the call and fails when it is left
+# with nothing to open, as zenoh-pico's does. The feature puts `on` in the policy's domain.
+listen-in-background = [
+    "listen",
+    "wz-runtime-coop/listen-in-background",
+    "wz-session-core/carries-listen-in-background",
+]
+# `accept-pending-close`: a connection that arrives while as many handshakes are under way as
+# `accept_pending` admits is taken and closed at once, for a session whose policy of the same name
+# is on, as zenoh closes it. Without it, or with the policy off, it waits on its port until a
+# handshake ends, as zenoh-pico's accept task leaves it queued. The feature puts `on` in the
+# policy's domain.
+accept-pending-close = ["listen", "wz-session-core/carries-accept-pending-close"]
 # `dial-address-reader`: a dial reads the address its endpoint writes with the runtime's reader, held
 # to zenoh's grammar, and hands the host's resolver names alone, for a session whose policy of the
 # same name is on. The runtime's feature of the same name. Without it, or with the policy off,

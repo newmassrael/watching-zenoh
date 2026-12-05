@@ -471,6 +471,13 @@ app-link = ["session-unicast", "alloc", "wz-session-core/app-link"]
 # session core's feature of the same name is the lease each link carries and the dispatch's
 # questions of it, which a build without it does not compile.
 listen = ["session-unicast-accept"]
+# `listen-in-background`: a port the open could not listen on is kept apart from the ports that
+# listen, with no listener of its own, and listened on again at the pace its refusals left, as
+# zenoh binds a listener that need not hold its open back on a task of its own
+# (`zenoh/src/net/runtime/orchestrator.rs` @ `self.spawn_add_listener(endpoint, retry_config).await`).
+# The engine's feature of the same name keeps such a port; without it the open retries a port in
+# the call, as zenoh-pico's open does.
+listen-in-background = ["listen"]
 link-admission = ["listen", "dep:wz-session-core", "wz-session-core/link-admission"]
 group = []
 shared-key-ids = ["dep:wz-session-core", "wz-session-core/shared-key-ids"]

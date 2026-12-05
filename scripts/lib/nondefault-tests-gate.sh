@@ -1088,6 +1088,11 @@ session::coop_engine::tests::a_build_without_interceptors_refuses_a_config_that_
     # (`tests::gossip::`, 2). MEASURED: 8 passed. The core's own tests are `wz-router-core`'s
     # row above.
     "wz-capi-coop|hook|gossip|gossip::"
+    # A listen locator tried once behind the open, and a connection past `accept_pending` closed at
+    # once, each under its policy and waited for under the policy off (`listen-in-background`,
+    # `accept-pending-close`).
+    "wz-capi-coop|hook|app-transport,listen-in-background|tests::app_listen::under_way::a_port_refused_at_the_open_is_listened_on_behind_it_only_under_the_policy"
+    "wz-capi-coop|hook|accept-pending-close,query,queryable|tests::listen::a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy"
     # The same suite in the form the C library ships for pico's single-threaded arm: no `threads`,
     # so the rows count their calls on the latch of one thread, a delivery is one flag and no read
     # task starts (`row_callback::OneThread`). The tests a read task or a second thread on one
@@ -1318,7 +1323,7 @@ tests::group::watched::every_reader_reads_the_members_in_the_order_they_came"
         carries-dial-in-flight,carries-dial-address-reader,carries-interest-future,\
         carries-interest-answer,carries-query-replies-with-final,carries-multicast-send-hold,\
         carries-link-admission,carries-handshake-regions,carries-ext-body-rules,\
-        carries-outbound-key-canon|\
+        carries-outbound-key-canon,carries-listen-in-background,carries-accept-pending-close|\
 policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it"
     # A session of an ABI that stands in for an original opens at that original's own value of a
     # policy where the build's domain holds it, as a build that selects policies does.

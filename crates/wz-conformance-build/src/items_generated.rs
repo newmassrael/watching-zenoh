@@ -125,6 +125,8 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("tx-held-wait", &["core", "pico"]),
     ("dial-in-flight", &["core", "pico"]),
     ("dial-address-reader", &["core", "pico"]),
+    ("listen-in-background", &["core", "pico", "c"]),
+    ("accept-pending-close", &["core", "pico", "c"]),
     ("config-limits", &["core", "pico"]),
     ("interest-future", &["core", "pico", "c"]),
     ("interest-answer", &["core", "pico", "c"]),
@@ -833,6 +835,18 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "off",
     ),
     (
+        "listen-in-background",
+        "WZ_POLICY_LISTEN_IN_BACKGROUND",
+        &["off", "on"],
+        "off",
+    ),
+    (
+        "accept-pending-close",
+        "WZ_POLICY_ACCEPT_PENDING_CLOSE",
+        &["off", "on"],
+        "off",
+    ),
+    (
         "query-replies-with-final",
         "WZ_POLICY_QUERY_REPLIES_WITH_FINAL",
         &["off", "on"],
@@ -896,6 +910,8 @@ pub const CARRIED: &[(&str, &str)] = &[
     ("WZ_POLICY_DIAL_ADDRESS_READER", "dial-address-reader"),
     ("WZ_POLICY_INTEREST_FUTURE", "interest-future"),
     ("WZ_POLICY_INTEREST_ANSWER", "interest-answer"),
+    ("WZ_POLICY_LISTEN_IN_BACKGROUND", "listen-in-background"),
+    ("WZ_POLICY_ACCEPT_PENDING_CLOSE", "accept-pending-close"),
     (
         "WZ_POLICY_QUERY_REPLIES_WITH_FINAL",
         "query-replies-with-final",
@@ -927,6 +943,10 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_INTEREST_FUTURE", "zenoh", "on"),
     ("WZ_POLICY_INTEREST_ANSWER", "zenoh-c", "on"),
     ("WZ_POLICY_INTEREST_ANSWER", "zenoh", "on"),
+    ("WZ_POLICY_LISTEN_IN_BACKGROUND", "zenoh-c", "on"),
+    ("WZ_POLICY_LISTEN_IN_BACKGROUND", "zenoh", "on"),
+    ("WZ_POLICY_ACCEPT_PENDING_CLOSE", "zenoh-c", "on"),
+    ("WZ_POLICY_ACCEPT_PENDING_CLOSE", "zenoh", "on"),
 ];
 
 /// The features through which a pico build selects a policy after it; a build of the

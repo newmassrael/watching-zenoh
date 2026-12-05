@@ -8625,7 +8625,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// does (`vendor/zenoh-pico/src/net/session.c` @
     /// `_Z_ERROR("Failed to establish primary transport via listen or connect locators");`).
     /// A port whose open the stack answers later is kept (`LinkSupervisor::ports_listening` tells
-    /// it apart). A build without `listen` refuses every port.
+    /// it apart). Under the session's `listen-in-background` policy a port not required is tried
+    /// once and the open goes on, nothing it is left with failing it (`Self::listen_behind`). A
+    /// build without `listen` refuses every port.
     fn open_ports(&mut self) -> Result<(), OpenError> {
         #[cfg(feature = "listen")]
         {
@@ -8633,6 +8635,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let mut kept = false;
             let mut passed = None;
             for row in 0..self.engine.transport.endpoints.listens() {
+                #[cfg(feature = "listen-in-background")]
+                if !persistence.listen_required && self.engine.policy.listen_in_background() {
+                    self.listen_behind(row);
+                    continue;
+                }
                 let listened = self.listen_retrying(
                     |refused| {
                         matches!(refused, TransportRefusal::Listen(why) if matches!(why.why, Refusal::Link(_)))
@@ -8658,6 +8665,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             self.engine.transport.listen_on_config()?;
             Ok(())
+        }
+    }
+
+    /// Listen on the port in `row`, which the open does not require, once, and go on, as zenoh
+    /// adds a listener its open does not wait for (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `self.spawn_add_listener(endpoint, retry_config).await`): a port the network refuses is
+    /// listened on again behind the open at the pace of its persistence
+    /// (`Self::listen_again_pace`), and one whose retry is none, or that no retry mends (an
+    /// endpoint that does not parse), is passed over, as zenoh's open steps past a listener it
+    /// could not add (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `// try to add listener and exit immediately without retry`).
+    #[cfg(feature = "listen-in-background")]
+    fn listen_behind(&mut self, row: usize) {
+        let Err(refused) = self.engine.transport.listen_row(row) else {
+            return;
+        };
+        if !matches!(&refused, TransportRefusal::Listen(why) if matches!(why.why, Refusal::Link(_)))
+        {
+            return;
+        }
+        let now_us = self.now_us();
+        if let Some((pace, again_us)) = self.listen_again_pace(None, now_us) {
+            self.engine
+                .transport
+                .links
+                .listen_again_at(row, pace, again_us);
         }
     }
 
@@ -9619,6 +9652,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Without::Listen(_) => persistence.listen_required,
             Without::Dial => persistence.connect_required,
         };
+        // Under `listen-in-background` a listen locator is judged as zenoh judges a listener,
+        // by its requirement alone: its open ends for none it does not require, whatever is left.
+        #[cfg(feature = "listen-in-background")]
+        if matches!(without, Without::Listen(_)) && self.engine.policy.listen_in_background() {
+            return !required;
+        }
         !required && (ahead || self.holds_else(without))
     }
 

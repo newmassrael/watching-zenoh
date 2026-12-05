@@ -559,6 +559,8 @@ mod tests {
         carried!(TxHeldWait, "carries-tx-held-wait");
         carried!(DialInFlight, "carries-dial-in-flight");
         carried!(DialAddressReader, "carries-dial-address-reader");
+        carried!(ListenInBackground, "carries-listen-in-background");
+        carried!(AcceptPendingClose, "carries-accept-pending-close");
         carried!(InterestFuture, "carries-interest-future");
         carried!(InterestAnswer, "carries-interest-answer");
         carried!(QueryRepliesWithFinal, "carries-query-replies-with-final");
@@ -652,6 +654,12 @@ mod tests {
             build
                 .select_interest_answer(own_or_build(original, InterestAnswer::STATED))
                 .expect("inside the domain");
+            build
+                .select_listen_in_background(own_or_build(original, ListenInBackground::STATED))
+                .expect("inside the domain");
+            build
+                .select_accept_pending_close(own_or_build(original, AcceptPendingClose::STATED))
+                .expect("inside the domain");
             assert_eq!(
                 opened,
                 build,
@@ -671,6 +679,8 @@ mod tests {
                     "scout-wildcard-ask",
                     "interest-future",
                     "interest-answer",
+                    "listen-in-background",
+                    "accept-pending-close",
                 ]
                 .contains(policy),
                 "{policy} of {}: an original's value this test does not expect",

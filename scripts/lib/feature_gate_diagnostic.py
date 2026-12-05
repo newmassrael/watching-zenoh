@@ -441,6 +441,8 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "carries-handshake-regions",
             "carries-ext-body-rules",
             "carries-outbound-key-canon",
+            "carries-listen-in-background",
+            "carries-accept-pending-close",
         )
     },
     "wz-runtime-tokio": {

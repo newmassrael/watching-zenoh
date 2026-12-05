@@ -102,6 +102,10 @@ mod under_way {
     /// An endpoint to dial, which the program of [`Late`] refuses.
     const UNREACHED: &str = "tcp/127.0.0.1:7500";
 
+    /// The port whose open the program of [`Late`] refuses at once, as a stack refuses a port
+    /// another socket holds.
+    const TAKEN: &str = "127.0.0.1:7449";
+
     /// An endpoint to dial whose dial the program of [`Late`] keeps under way, to be reported
     /// at a later step.
     const DIALLED_LATE: &str = "tcp/127.0.0.1:7501";
@@ -235,6 +239,11 @@ mod under_way {
                 .unwrap()
                 .push((link, locator.to_owned()));
             match kind {
+                AppLinkKind::StreamListen | AppLinkKind::DatagramListen
+                    if locator.ends_with(TAKEN) =>
+                {
+                    ProgramOpen::Refused
+                }
                 AppLinkKind::StreamListen | AppLinkKind::DatagramListen
                     if !locator.ends_with(LATE) =>
                 {
@@ -456,6 +465,88 @@ mod under_way {
             SessionDrive::step_once(&*engine, 0),
             Err(StepRefused::Closed),
             "a session left with nothing to open ends"
+        );
+        drop(engine);
+        transport.release_drive(word);
+    }
+
+    /// A port the program refuses at once, which the open does not require: under the session's
+    /// `listen-in-background` policy the open goes on with nothing else to open, and listens on
+    /// the port again behind it at the pace of its retry, or never where it tries nothing again,
+    /// as zenoh adds such a listener; under the policy off, as zenoh-pico's open, an open that
+    /// tries nothing again fails with nothing left to open. The CONTROL is the step before the
+    /// first wait is over, which asks the program nothing. Turned red by an open that does not
+    /// read the policy (`Core::listen_behind` not asked), by a port it could not listen on that
+    /// fails the open under the policy (`Core::goes_on_without`), and by a refused port that is
+    /// not listened on again (`LinkSupervisor::listen_again_at` keeping no port that never
+    /// listened, or `LinkSupervisor::port_due_again` not reading it).
+    #[cfg(feature = "listen-in-background")]
+    #[test]
+    fn a_port_refused_at_the_open_is_listened_on_behind_it_only_under_the_policy() {
+        use wz_session_core::policy::{ListenInBackground, SessionPolicy};
+        let under = |value| {
+            let mut policy = SessionPolicy::defaults();
+            policy
+                .select_listen_in_background(value)
+                .expect("a build carrying listen-in-background admits both values");
+            policy
+        };
+        let taken = format!("tcp/{TAKEN}");
+        let config = |listen| CoopConfig {
+            listen: vec![taken.clone()],
+            persistence: OpenPersistence {
+                listen,
+                listen_required: false,
+                ..OpenPersistence::default()
+            },
+            ..client_config()
+        };
+        let sim = Sim::new(SEED);
+        let open_under = |transport: &Arc<AppTransport>,
+                          listen,
+                          value|
+         -> Result<Held, OpenError> {
+            let config = config(listen);
+            let links = app_links(SessionTransport::new(Arc::clone(transport), &config.limits));
+            CoopEngine::open_with_policy(links, sim.clock(), sim.entropy(), config, under(value))
+        };
+
+        let (transport, asked, word) = bound_transport();
+        assert!(
+            open_under(&transport, OpenRetry::Once, ListenInBackground::Off).is_err(),
+            "off: an open left with nothing to open fails"
+        );
+        assert_eq!(asked.opens(&taken), 1, "off: tried once");
+        transport.release_drive(word);
+
+        let (transport, asked, word) = bound_transport();
+        let engine = open_under(&transport, OpenRetry::Once, ListenInBackground::On)
+            .unwrap_or_else(|refused| panic!("on: the open goes on: {refused:?}"));
+        assert!(engine.listening().is_empty(), "on: nothing listens");
+        assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+        sim.advance_ms(1_000);
+        assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+        assert_eq!(asked.opens(&taken), 1, "on: no retry, so tried once");
+        drop(engine);
+        transport.release_drive(word);
+
+        let (transport, asked, word) = bound_transport();
+        let engine = open_under(
+            &transport,
+            OpenRetry::For { ms: 1_000 },
+            ListenInBackground::On,
+        )
+        .unwrap_or_else(|refused| panic!("on: the open does not wait: {refused:?}"));
+        assert_eq!(asked.opens(&taken), 1, "on: tried once by the open");
+        sim.advance_ms(99);
+        assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+        assert_eq!(asked.opens(&taken), 1, "CONTROL: not before the first wait");
+        sim.advance_ms(1);
+        assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+        assert_eq!(
+            asked.opens(&taken),
+            2,
+            "on: listened on again behind the open"
         );
         drop(engine);
         transport.release_drive(word);

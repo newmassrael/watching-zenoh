@@ -69,6 +69,7 @@
         "transport_ws"
       ],
       "forward": [
+        "accept-pending-close",
         "advanced",
         "advanced-periodic-at-declare",
         "auth_usrpwd",
@@ -82,6 +83,7 @@
         "lease-expiry-close",
         "lifecycle-doors",
         "link-udp",
+        "listen-in-background",
         "liveliness",
         "liveliness-get",
         "local-queryable",

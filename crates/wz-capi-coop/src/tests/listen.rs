@@ -540,6 +540,68 @@ fn a_connection_past_accept_pending_waits_on_its_port_until_a_handshake_ends() {
     });
 }
 
+/// A connection that arrives while as many handshakes are under way as the session takes at once
+/// is taken and closed at once under the session's `accept-pending-close` policy, as zenoh closes
+/// it, and waits on its port under the policy off, as zenoh-pico's accept task leaves it queued;
+/// the handshake under way is kept either way. CONTROL: the first connection is inside the bound
+/// and is kept. Turned red by a hold of the ports that does not read the policy
+/// (`Core::hold_ports_while_handshaking`). Run under each seed of `SEEDS`.
+#[cfg(feature = "accept-pending-close")]
+#[test]
+fn a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy() {
+    use wz_session_core::policy::{AcceptPendingClose, SessionPolicy};
+    each_seed(|seed| {
+        for (value, closes) in [
+            (AcceptPendingClose::On, true),
+            (AcceptPendingClose::Off, false),
+        ] {
+            let sim = Sim::new(seed);
+            let (engine, endpoint) = world_listener_under(
+                &sim,
+                SESSION_HOST,
+                |config| {
+                    config.accept_pending = 1;
+                    config.timeouts.accepting_inactivity_ms = 60_000;
+                },
+                |_| {
+                    let mut policy = SessionPolicy::defaults();
+                    policy
+                        .select_accept_pending_close(value)
+                        .expect("a build carrying accept-pending-close admits both values");
+                    policy
+                },
+            );
+            let _listener = sim.hand(engine);
+            let pending = raw_dial(&endpoint, 3);
+            sim.turns_to_rest();
+            assert!(
+                !closed_by_peer(&pending),
+                "CONTROL: {value:?}: the first connection is inside the bound and is kept"
+            );
+            let past = raw_dial(&endpoint, 4);
+            if closes {
+                sim.turns_until("on: the connection past the bound to be closed", || {
+                    closed_by_peer(&past)
+                });
+            } else {
+                let mut turns = 0;
+                sim.turns_until(
+                    "off: a run of turns with the connection on its port",
+                    || {
+                        turns += 1;
+                        turns > 50
+                    },
+                );
+                assert!(!closed_by_peer(&past), "off: it waits on its port");
+            }
+            assert!(
+                !closed_by_peer(&pending),
+                "{value:?}: the handshake under way is not disturbed"
+            );
+        }
+    });
+}
+
 /// A connection that never speaks is let go when the handshake's bound passes, by the session's
 /// clock and not before: the face it took is removed with its link, and the port takes the next
 /// connection as before. The CONTROL is the connection at rest inside the bound, kept. Run under
