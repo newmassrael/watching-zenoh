@@ -106,7 +106,7 @@ use wz_session_core::link::LinkSubject;
 use super::{Interceptor, InterceptorContext, InterceptorFlow};
 
 // The rule is what the document states and is read with no engine; this module enforces it.
-pub use wz_open_plan::interceptor_rules::downsampling::{
+pub use crate::interceptor_rules::downsampling::{
     interval_from_freq, DownsamplingMessage, DownsamplingRule,
 };
 

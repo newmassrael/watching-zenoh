@@ -53,15 +53,17 @@ session-extshm = ["transport-shm", "wz-session-core?/session-extshm"]
 session-close-ingress = ["wz-session-core?/session-close-ingress"]
 # A face as an admin `sessions[]` row, which the admin space writes.
 adminspace-core = ["dep:wz-admin", "wz-admin/adminspace-core", "wz-admin/session-unicast"]
+# The rules the interceptors enforce, as values (`interceptor_rules`): the direction a rule
+# applies in, and each kind's rule with that kind's `access-*` feature. The reader of a node's
+# document takes this alone and compiles the document into it.
+interceptor-rules = ["dep:wz-session-core", "wz-session-core/alloc"]
 # The interceptor chain (`interceptor`): the trait an enforcer implements, the chain a message
 # passes only when every enforcer admits it, the context a face answers it through and the
-# configuration the chain is built from. The rules are the open plan's, read from a document with
-# no engine; a face's aliases are resolved in a map with the default hasher, as the session core
-# keeps them. Each enforcer comes with its own feature below, as the tokio engine names it.
+# configuration the chain is built from, over the rules above. A face's aliases are resolved in a
+# map with the default hasher, as the session core keeps them. Each enforcer comes with its own
+# feature below, as the tokio engine names it.
 interceptors = [
-    "dep:wz-session-core",
-    "wz-session-core/alloc",
-    "dep:wz-open-plan",
+    "interceptor-rules",
     "dep:wz-routing-graph",
     "dep:wz-codecs",
     "dep:hashbrown",
@@ -71,7 +73,6 @@ interceptors = [
 access-acl = [
     "interceptors",
     "dep:wz-access-control",
-    "wz-open-plan/access-acl",
     "wz-session-core/codec-push",
     "wz-session-core/codec-request",
     "wz-session-core/codec-declare",
@@ -83,7 +84,6 @@ access-acl-multicast = ["access-acl"]
 # The rate limiter, per rule, on the caller's clock.
 access-downsampling = [
     "interceptors",
-    "wz-open-plan/access-downsampling",
     "wz-session-core/codec-push",
     "wz-session-core/codec-request",
     "wz-session-core/codec-declare",
@@ -92,7 +92,6 @@ access-downsampling = [
 # The size cap, which reads a message's payload and attachment.
 access-quota = [
     "interceptors",
-    "wz-open-plan/access-quota",
     "wz-session-core/codec-push",
     "wz-session-core/codec-request",
     "wz-session-core/codec-declare",
@@ -103,7 +102,6 @@ access-quota = [
 # The QoS overwrite, which writes the QoS extension of a message about to be sent.
 access-qos-overwrite = [
     "interceptors",
-    "wz-open-plan/access-qos-overwrite",
     "dep:sce-forge-runtime",
     "wz-session-core/codec-push",
     "wz-session-core/codec-request",
@@ -129,9 +127,6 @@ foldhash = { version = "0.1", default-features = false, optional = true }
 siphasher = { version = "1", default-features = false, optional = true }
 # The keyexpr matching, the queryable info and the request ids the tables hold.
 wz-session-core = { path = "../wz-session-core", optional = true }
-# The rules the interceptors enforce and the policy statement their configuration is built from
-# (`interceptors`).
-wz-open-plan = { path = "../wz-open-plan", optional = true }
 # The access-control policy engine the enforcer asks (`access-acl`).
 wz-access-control = { path = "../wz-access-control", optional = true }
 # The wire expression a declaration names (`interceptors`).

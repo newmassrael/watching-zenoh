@@ -4425,6 +4425,7 @@ dependencies = [
  "wz-codecs",
  "wz-node-time",
  "wz-platform",
+ "wz-router-core",
  "wz-routing-graph",
  "wz-session-core",
  "wz-tls-pem",
@@ -4502,7 +4503,6 @@ dependencies = [
  "wz-access-control",
  "wz-admin",
  "wz-codecs",
- "wz-open-plan",
  "wz-routing-graph",
  "wz-session-core",
 ]

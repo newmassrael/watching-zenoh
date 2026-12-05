@@ -33,7 +33,7 @@
 //! # Where this deliberately differs
 //!
 //! **A priority increment is applied in both directions**, where upstream's moves only toward
-//! `Background`. The rule holds the reasoning (`wz_open_plan::interceptor_rules::qos_overwrite`).
+//! `Background`. The rule holds the reasoning (`crate::interceptor_rules::qos_overwrite`).
 //!
 //! # Not covered, and why it is not a gap in this interceptor
 //!
@@ -55,7 +55,7 @@ use wz_session_core::sample::QosLevel;
 use super::{Interceptor, InterceptorContext, InterceptorFlow, InterceptorKind};
 
 // The rule is what the document states and is read with no engine; this module enforces it.
-pub use wz_open_plan::interceptor_rules::qos_overwrite::{
+pub use crate::interceptor_rules::qos_overwrite::{
     PayloadRange, PriorityUpdate, QosFilter, QosOverwriteMessage, QosOverwriteRule, QosOverwrites,
 };
 

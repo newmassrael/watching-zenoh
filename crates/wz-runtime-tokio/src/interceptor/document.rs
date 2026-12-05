@@ -35,8 +35,7 @@ use crate::zenoh_config::ZenohNodeConfig;
 /// be compiled. An empty config (no key stated, or `access_control` disabled) is the answer for a
 /// node that wants none: [`InterceptorConfig::is_inert`] says so.
 pub fn config_of(node: &ZenohNodeConfig) -> Result<InterceptorConfig, InterceptorCompileError> {
-    PolicyStatement::from_node_config(node)
-        .map(|statement| InterceptorConfig::from_statement(&statement))
+    PolicyStatement::from_node_config(node).map(|statement| statement.interceptor_config())
 }
 
 #[cfg(test)]

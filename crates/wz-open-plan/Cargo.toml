@@ -38,9 +38,16 @@ zenoh-config = ["dep:wz-routing-graph"]
 # by the tokio runtime's feature of the same name, and turns on what that feature turns on in the
 # session core, so the reader is built against the same core in either crate. The four interceptor
 # capabilities (`access-acl`, `access-downsampling`, `access-quota`, `access-qos-overwrite`) also
-# gate their rule types (`interceptor_rules`) and their part of `policy_statement`.
-access-acl = ["transport-unicast", "dep:wz-access-control", "wz-session-core/reply-egress-gate"]
-access-downsampling = []
+# gate their part of `policy_statement` and turn on their rule types in the router core, which
+# `interceptor_rules` names.
+access-acl = [
+    "interceptors",
+    "transport-unicast",
+    "dep:wz-access-control",
+    "wz-router-core/access-acl",
+    "wz-session-core/reply-egress-gate",
+]
+access-downsampling = ["interceptors", "wz-router-core/access-downsampling"]
 # The usrpwd dictionary file the document names, read by the session core's parse
 # (`usrpwd_file`, and the dictionary of `auth_statement`).
 access-extauth-usrpwd = ["wz-session-core/session-extauth"]
@@ -54,9 +61,21 @@ access-extauth-pubkey = [
     "dep:num-traits",
     "dep:zeroize",
 ]
-# A QoS overwrite rule narrows by the zids of the peers it governs.
-access-qos-overwrite = ["dep:wz-routing-graph", "wz-session-core/query-value"]
-access-quota = ["wz-session-core/attachment-bytes", "wz-session-core/query-value"]
+access-qos-overwrite = [
+    "interceptors",
+    "wz-router-core/access-qos-overwrite",
+    "wz-session-core/query-value",
+]
+access-quota = [
+    "interceptors",
+    "wz-router-core/access-quota",
+    "wz-session-core/attachment-bytes",
+    "wz-session-core/query-value",
+]
+# The interceptors a statement asks for, built in the router core's configuration
+# (`PolicyStatement::interceptor_config`). Each interceptor capability above turns it on; a routing
+# engine turns it on with none, for the empty configuration its forwarders are installed with.
+interceptors = ["wz-router-core/interceptors"]
 # What a document means for an open (`open_plan`, `open_facilities`): the reading and the refusals
 # every engine's open runs, read for what the opening engine states it carries. The plan holds the
 # groups an open joins in the port's form and the TLS material in the platform's, reads the
@@ -105,9 +124,11 @@ wz-codecs = { path = "../wz-codecs", default-features = false, features = ["allo
 wz-session-core = { path = "../wz-session-core", features = ["alloc"] }
 # The per-role timestamping switch the document states.
 wz-node-time = { path = "../wz-node-time" }
-# The link weights and the autoconnect strategies of the document (`zenoh-config`), and the zids
-# a QoS overwrite rule narrows by (`access-qos-overwrite`).
+# The link weights and the autoconnect strategies of the document (`zenoh-config`).
 wz-routing-graph = { path = "../wz-routing-graph", optional = true }
+# The rules the interceptors enforce, which the document is compiled into, and the configuration a
+# statement builds (`interceptors`): the core's, so the core never depends on its reader.
+wz-router-core = { path = "../wz-router-core", features = ["interceptor-rules"] }
 # The access-control rules the document compiles to (`access-acl`).
 wz-access-control = { path = "../wz-access-control", optional = true }
 # The multicast groups an open joins, as every engine reads them (`open-plan`).

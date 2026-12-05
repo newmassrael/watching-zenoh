@@ -13,11 +13,13 @@
 //!
 //! The interceptors a router runs at its faces' boundary come with `interceptors`: the chain a
 //! message passes only when every enforcer admits it, each enforcer with its own `access-*`
-//! feature, read through a context the engine answers for each face, the time included.
+//! feature, read through a context the engine answers for each face, the time included. The rules
+//! they enforce come alone with `interceptor-rules`, for the reader of a node's document, which
+//! compiles the document into them.
 
 #![cfg_attr(not(test), no_std)]
 
-#[cfg(any(feature = "routing-peer", feature = "interceptors"))]
+#[cfg(any(feature = "routing-peer", feature = "interceptor-rules"))]
 extern crate alloc;
 
 pub mod face;
@@ -80,3 +82,6 @@ pub mod interest_broker;
 // The interceptor chain, its contexts and its enforcers, which no engine owns.
 #[cfg(feature = "interceptors")]
 pub mod interceptor;
+// The rules the interceptors enforce, as the document states them.
+#[cfg(feature = "interceptor-rules")]
+pub mod interceptor_rules;

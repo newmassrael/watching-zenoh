@@ -3,9 +3,12 @@
 
 //! The downsampling rule (`downsampling`): at most one message per interval across the keys a
 //! rule governs, as the document states it. What the rule selects and the interval its frequency
-//! becomes are here; the interceptor that keeps each rule's last-admitted instant is an engine's.
+//! becomes are here; the interceptor that keeps each rule's last-admitted instant is the
+//! router core's (`interceptor::downsampling`).
 
-use std::time::Duration;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::time::Duration;
 
 use wz_session_core::link::{InterceptorLink, LinkSubject};
 

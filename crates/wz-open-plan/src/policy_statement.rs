@@ -39,6 +39,10 @@ use crate::interceptor_rules::InterceptorFlow;
 use crate::zenoh_config::ZenohNodeConfig;
 #[cfg(feature = "access-acl")]
 use wz_access_control::AclConfig;
+#[cfg(all(feature = "interceptors", feature = "access-acl"))]
+use wz_access_control::AclPolicy;
+#[cfg(feature = "interceptors")]
+use wz_router_core::interceptor::InterceptorConfig;
 
 /// The traffic policy one node states: what its sessions admit, how often, how large, and with
 /// which QoS. An inert statement ([`Self::is_inert`]) asks for no interception at all.
@@ -85,8 +89,9 @@ impl PolicyStatement {
     }
 
     /// Whether the statement asks for no interception at all, so an engine keeps every fast path
-    /// it has for a node that wants none. The same answer the tokio runtime's
-    /// `InterceptorConfig::is_inert` gives for the config built from this statement.
+    /// it has for a node that wants none. The same answer the router core's
+    /// `InterceptorConfig::is_inert` gives for the config built from this statement
+    /// (`interceptor_config`).
     pub fn is_inert(&self) -> bool {
         #[allow(unused_mut)]
         let mut inert = true;
@@ -107,6 +112,42 @@ impl PolicyStatement {
             inert &= self.qos_overwrite.is_empty();
         }
         inert
+    }
+
+    /// The interceptors this statement asks for, each rule as the statement holds it and the
+    /// access-control configuration compiled into its policy. A statement that asks for nothing
+    /// becomes an inert config. The statement is the policy of the node's unicast sessions, so the
+    /// config governs no multicast group: a host that wants its groups held to it says so with
+    /// `with_govern_multicast`.
+    #[cfg(feature = "interceptors")]
+    pub fn interceptor_config(&self) -> InterceptorConfig {
+        #[cfg_attr(
+            not(any(
+                feature = "access-acl",
+                feature = "access-quota",
+                feature = "access-downsampling",
+                feature = "access-qos-overwrite"
+            )),
+            allow(unused_mut)
+        )]
+        let mut config = InterceptorConfig::default();
+        #[cfg(feature = "access-acl")]
+        {
+            config.acl = self.acl.clone().map(AclPolicy::new);
+        }
+        #[cfg(feature = "access-downsampling")]
+        {
+            config.downsampling = self.downsampling.clone();
+        }
+        #[cfg(feature = "access-quota")]
+        {
+            config.low_pass = self.low_pass.clone();
+        }
+        #[cfg(feature = "access-qos-overwrite")]
+        {
+            config.qos_overwrite = self.qos_overwrite.clone();
+        }
+        config
     }
 }
 /// The flows a `downsampling` or `low_pass_filter` item governs: the ones it names, or BOTH when
@@ -372,6 +413,34 @@ mod tests {
     #[test]
     fn the_default_states_no_policy_in_every_build() {
         assert!(PolicyStatement::default().is_inert());
+    }
+
+    // The config a statement builds asks for what the statement asks for: nothing from nothing,
+    // and each stated rule into its own field.
+    #[cfg(feature = "interceptors")]
+    #[test]
+    fn a_statement_builds_the_config_of_what_it_states() {
+        assert!(PolicyStatement::default().interceptor_config().is_inert());
+        #[cfg(all(feature = "zenoh-config", feature = "access-quota"))]
+        {
+            let statement = PolicyStatement::from_node_config(&node(
+                r#"{ low_pass_filter: [ { messages: ["put"], key_exprs: ["demo/**"],
+                                          size_limit: 8192 } ] }"#,
+            ))
+            .unwrap();
+            let config = statement.interceptor_config();
+            assert!(!config.is_inert());
+            assert_eq!(config.low_pass.len(), 1);
+            assert_eq!(config.low_pass[0].max_payload_size, 8192);
+        }
+        #[cfg(all(feature = "zenoh-config", feature = "access-acl"))]
+        {
+            let statement = PolicyStatement::from_node_config(&node(
+                r#"{ access_control: { enabled: true, default_permission: "deny" } }"#,
+            ))
+            .unwrap();
+            assert!(statement.interceptor_config().acl.is_some());
+        }
     }
 
     #[cfg(feature = "zenoh-config")]

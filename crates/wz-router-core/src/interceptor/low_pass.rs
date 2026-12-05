@@ -86,7 +86,7 @@ use wz_session_core::link::LinkSubject;
 use super::{Interceptor, InterceptorContext, InterceptorFlow};
 
 // The rule is what the document states and is read with no engine; this module enforces it.
-pub use wz_open_plan::interceptor_rules::low_pass::{LowPassMessage, LowPassRule};
+pub use crate::interceptor_rules::low_pass::{LowPassMessage, LowPassRule};
 
 /// The low-pass interceptor for ONE flow — holds the rules that apply to that
 /// flow; stateless (the decision is a pure `(size, kind, keyexpr)` comparison).

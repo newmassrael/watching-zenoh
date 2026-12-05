@@ -1202,6 +1202,8 @@ routing-peer = [
     # A routing build installs chains on its forwarders (`interceptor`), which are the router
     # core's.
     "wz-router-core/interceptors",
+    # The document's compile into that configuration (`interceptor::document`).
+    "wz-open-plan/interceptors",
     # R2386 — a routing peer ANSWERS interests: `router_forward` closes a
     # CURRENT dump with
     # `build_declare_final_reply`, and that builder is now gated on the atom

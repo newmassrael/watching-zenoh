@@ -3,8 +3,11 @@
 
 //! The low-pass rule (`low_pass_filter`): a per-key cap on the size of a message, its payload
 //! plus its attachment, as the document states it. What the rule selects (kinds, flows, keys and
-//! the link it arrives on) is here; the interceptor that sizes a message against it is an
-//! engine's.
+//! the link it arrives on) is here; the interceptor that sizes a message against it is the
+//! router core's (`interceptor::low_pass`).
+
+use alloc::string::String;
+use alloc::vec::Vec;
 
 use wz_session_core::link::{InterceptorLink, LinkSubject};
 

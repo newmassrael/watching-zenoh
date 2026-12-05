@@ -73,8 +73,7 @@ pub use wz_access_control::{
 // engine's types above are: a caller describing a subject to the policy has to name it.
 pub use wz_routing_graph::Zid;
 // The direction a rule applies in is the rules' own, read from a document with no engine.
-pub use wz_open_plan::interceptor_rules::InterceptorFlow;
-use wz_open_plan::policy_statement::PolicyStatement;
+pub use crate::interceptor_rules::InterceptorFlow;
 pub use wz_session_core::judged::JudgedFacts;
 use wz_session_core::link::LinkSubject;
 
@@ -719,42 +718,6 @@ impl InterceptorConfig {
             inert &= self.qos_overwrite.is_empty();
         }
         inert
-    }
-
-    /// The interceptors a node's policy statement asks for, each rule as the statement holds it
-    /// and the access-control configuration compiled into its policy. A statement that asks for
-    /// nothing becomes an [inert](Self::is_inert) config. The statement is the policy of the
-    /// node's unicast sessions, so the config governs no multicast group: a host that wants its
-    /// groups held to it says so with `with_govern_multicast`.
-    pub fn from_statement(statement: &PolicyStatement) -> Self {
-        #[cfg_attr(
-            not(any(
-                feature = "access-acl",
-                feature = "access-quota",
-                feature = "access-downsampling",
-                feature = "access-qos-overwrite"
-            )),
-            allow(unused_mut)
-        )]
-        let mut config = Self::default();
-        let _ = statement;
-        #[cfg(feature = "access-acl")]
-        {
-            config.acl = statement.acl().cloned().map(AclPolicy::new);
-        }
-        #[cfg(feature = "access-downsampling")]
-        {
-            config.downsampling = statement.downsampling().to_vec();
-        }
-        #[cfg(feature = "access-quota")]
-        {
-            config.low_pass = statement.low_pass().to_vec();
-        }
-        #[cfg(feature = "access-qos-overwrite")]
-        {
-            config.qos_overwrite = statement.qos_overwrite().to_vec();
-        }
-        config
     }
 
     /// Set whether the pipeline also governs multicast sessions, returning `self` for chaining.

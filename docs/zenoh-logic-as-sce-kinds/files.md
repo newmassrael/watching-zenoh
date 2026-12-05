@@ -578,10 +578,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-open-plan/src/configured_zid.rs` | S7 | |
 | `crates/wz-open-plan/src/declaration_aggregation.rs` | S4 | |
 | `crates/wz-open-plan/src/gossip_policy.rs` | S4 | |
-| `crates/wz-open-plan/src/interceptor_rules/downsampling.rs` | S4 | |
-| `crates/wz-open-plan/src/interceptor_rules/low_pass.rs` | S4 | |
-| `crates/wz-open-plan/src/interceptor_rules/mod.rs` | S4 | |
-| `crates/wz-open-plan/src/interceptor_rules/qos_overwrite.rs` | S4 | |
 | `crates/wz-open-plan/src/lib.rs` | S5 | |
 | `crates/wz-open-plan/src/node_defaults.rs` | S5 | |
 | `crates/wz-open-plan/src/node_role.rs` | S7 | |
@@ -624,6 +620,10 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-router-core/src/interceptor/low_pass.rs` | S4 | |
 | `crates/wz-router-core/src/interceptor/mod.rs` | S4 | |
 | `crates/wz-router-core/src/interceptor/qos_overwrite.rs` | S4 | |
+| `crates/wz-router-core/src/interceptor_rules/downsampling.rs` | S4 | |
+| `crates/wz-router-core/src/interceptor_rules/low_pass.rs` | S4 | |
+| `crates/wz-router-core/src/interceptor_rules/mod.rs` | S4 | |
+| `crates/wz-router-core/src/interceptor_rules/qos_overwrite.rs` | S4 | |
 | `crates/wz-router-core/src/interest_broker.rs` | S4 | |
 | `crates/wz-router-core/src/keyexpr_index.rs` | S4 | |
 | `crates/wz-router-core/src/lib.rs` | S4 | |
