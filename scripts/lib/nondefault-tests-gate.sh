@@ -1475,6 +1475,10 @@ tests::arena::"
     "wz-capi-coop|hook|auth-pubkey,auth-usrpwd,connectivity,listen|tests::rsa_identity::"
     # Links that run the multilink extension (`transport-multilink`) with a peer that does or not.
     "wz-capi-coop|hook|connectivity,listen,transport-multilink|tests::multilink_offer::"
+    # Links that negotiate shared memory (`transport-shm`) with a peer that does or not, and the
+    # document's key that turns it on.
+    "wz-capi-coop|hook|connectivity,listen,transport-shm|tests::shared_memory::"
+    "wz-capi-coop|hook|open-plan,transport-shm|open_plan::tests::the_documents_shared_memory_is_the_sessions"
     # The closed key set a session asks its declarations of (`key-set-closed`,
     # `CoopEngine::hold_key_set`), whose module only that feature compiles (`tests::key_set::`).
     "wz-capi-coop|hook|key-set-closed|tests::key_set::"

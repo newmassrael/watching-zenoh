@@ -35,7 +35,8 @@ use wz_session_core::shared_key_ids::LinkKeyForms;
 #[cfg(any(
     feature = "transport-qos",
     feature = "transport-lowlatency",
-    feature = "transport-compression"
+    feature = "transport-compression",
+    feature = "transport-shm"
 ))]
 use wz_session_core::transport_mode::SessionOffer;
 
@@ -344,11 +345,12 @@ pub struct TransportState<T: TransportFaces> {
     pub link_settings: LinkStatements,
     /// The capabilities every link the session dials or takes offers in its handshake, staged on
     /// the link's actions before it sends or reads anything (`transport-qos`,
-    /// `transport-lowlatency`, `transport-compression`).
+    /// `transport-lowlatency`, `transport-compression`, `transport-shm`).
     #[cfg(any(
         feature = "transport-qos",
         feature = "transport-lowlatency",
-        feature = "transport-compression"
+        feature = "transport-compression",
+        feature = "transport-shm"
     ))]
     pub offer: SessionOffer,
     /// The user-password authentication every link the session dials presents and every link it
@@ -367,6 +369,13 @@ pub struct TransportState<T: TransportFaces> {
     /// (`transport-multilink`).
     #[cfg(feature = "transport-multilink")]
     pub peer_links: Option<crate::peer_links::PeerLinks>,
+    /// The challenge of the shared memory every link the session dials or takes offers, `None`
+    /// for a session that offers none: the session's one auth segment, which a peer maps to prove
+    /// it reads this host's memory, a clone of it on each link's actions before it sends or reads
+    /// anything, so every link leases its handoff counters from the one segment, as upstream's
+    /// transport manager holds one for all of its links (`transport-shm`).
+    #[cfg(feature = "transport-shm")]
+    pub shm: Option<wz_shm_host::shm_auth_segment::PosixShmAuthenticator>,
     /// The one reassembly Router of the session, which its links share: its chains are keyed by
     /// their peers where its links are several peers' (`TransportFaces::Peers`), and staged in
     /// the session's buffers for them, each claimed by a chain while it is open, lent from the
@@ -1076,7 +1085,8 @@ impl<T: TransportFaces> TransportState<T> {
         #[cfg(any(
             feature = "transport-qos",
             feature = "transport-lowlatency",
-            feature = "transport-compression"
+            feature = "transport-compression",
+            feature = "transport-shm"
         ))]
         {
             let staged = actions.apply_offer(&self.offer);
@@ -1108,6 +1118,12 @@ impl<T: TransportFaces> TransportState<T> {
         #[cfg(feature = "transport-multilink")]
         if let Some(links) = self.peer_links.as_ref() {
             actions.install_multilink_dispatch(links.dispatch(role));
+        }
+        // The shared memory's challenge, on its own extension: each link's dispatch runs its own
+        // exchange over the session's one segment.
+        #[cfg(feature = "transport-shm")]
+        if let Some(segment) = self.shm.as_ref() {
+            actions.install_shm_auth(alloc::boxed::Box::new(segment.clone()));
         }
         // One reference on the link, which its gates hold (`SharedPump::share`), read as the type
         // the stack's links are.

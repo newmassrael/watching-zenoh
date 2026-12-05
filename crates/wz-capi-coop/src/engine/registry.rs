@@ -468,6 +468,69 @@ pub(super) type Replies = ();
 /// its record holds it and never moved: a row can be many kilobytes.
 pub(super) type FaceRow = wz_session_core::face_row::FaceRow<crate::FacePolicy, Replies>;
 
+/// What a face's tables read of the shared memory its peer names, as its link's session holds it:
+/// whether the two negotiated it, and the change in the means of acknowledging the peer's slices
+/// since it was last read (`SessionLinkActions::shm_take_handoff_update`), `None` for none, `Some`
+/// of the handoff opened or of none for the one withdrawn. Read off the link's session after each
+/// message of its handshake and written into the face's tables before the next record, as the
+/// tokio engine restamps its registries before each dispatch: the capability only goes down when a
+/// link comes up again, so a stamp kept from an earlier link would read a peer's segment it no
+/// longer has the right to name.
+#[cfg(feature = "transport-shm")]
+pub(crate) struct ShmStamp {
+    pub(crate) negotiated: bool,
+    pub(crate) handoff: Option<Option<alloc::sync::Arc<dyn wz_session_core::extshm::ShmHandoff>>>,
+}
+
+#[cfg(feature = "transport-shm")]
+impl ShmStamp {
+    /// What a face's tables read before its link's handshake: nothing negotiated and no handoff,
+    /// whatever an earlier link of the face had.
+    pub(crate) const UNNEGOTIATED: Self = Self {
+        negotiated: false,
+        handoff: Some(None),
+    };
+
+    /// Write it into each table of `set` that reads a payload: its subscribers', its peer's
+    /// queries' and, where the session asks gets, its replies'.
+    pub(crate) fn stamp(self, set: &mut FaceRow) {
+        let Self {
+            negotiated,
+            handoff,
+        } = self;
+        set.peer.subscribers_mut().set_shm_negotiated(negotiated);
+        set.peer.queries.set_shm_negotiated(negotiated);
+        #[cfg(feature = "query")]
+        set.replies.set_shm_negotiated(negotiated);
+        if let Some(handoff) = handoff {
+            set.peer
+                .subscribers_mut()
+                .set_shm_handoff_shared(handoff.clone());
+            #[cfg(feature = "query")]
+            set.replies.set_shm_handoff_shared(handoff.clone());
+            set.peer.queries.set_shm_handoff_shared(handoff);
+        }
+    }
+}
+
+/// Have each table of `set` that reads a payload read the shared memory its peer names through
+/// `reader`, the session's one.
+#[cfg(feature = "transport-shm")]
+pub(super) fn read_shm_with(
+    set: &mut FaceRow,
+    reader: &alloc::sync::Arc<dyn wz_session_core::extshm::ShmResolver + Send + Sync>,
+) {
+    set.peer
+        .subscribers_mut()
+        .set_shm_resolver_shared(alloc::sync::Arc::clone(reader));
+    #[cfg(feature = "query")]
+    set.replies
+        .set_shm_resolver_shared(alloc::sync::Arc::clone(reader));
+    set.peer
+        .queries
+        .set_shm_resolver_shared(alloc::sync::Arc::clone(reader));
+}
+
 /// A face's row as its place of the face table holds it ([`FacePlace`]): the row itself, its set
 /// columns written where the place lies as the face is made ([`Sets::make_set`]), its number and life after ([`FaceRow::write_face`]), and released where it lies as
 /// the face goes ([`let_go_set`]).
@@ -1518,6 +1581,15 @@ impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
         }
         #[cfg(feature = "liveliness")]
         self.state.departed.lose_tokens(&mut self.state.faces, id);
+    }
+
+    /// Write `stamp` into the tables of face `face` (`ShmStamp::stamp`); a face the face table
+    /// no longer holds is stamped nothing.
+    #[cfg(feature = "transport-shm")]
+    pub(super) fn stamp_shm(&mut self, face: HeldFace, stamp: ShmStamp) {
+        if let Some(set) = self.state.faces.set_mut(face) {
+            stamp.stamp(set);
+        }
     }
 
     /// One iteration's event of face `face` that is no record: no plane reads one, since every

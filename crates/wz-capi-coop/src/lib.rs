@@ -317,8 +317,8 @@ pub use engine::{
     ClockMovesWord, ComposedLinks, CoopConfig, CoopDrive, CoopEngine, CoopLinks, DialSet,
     EndpointAt, EndpointRefusal, EngineHold, GossipAsk, KeyWireFormRefused, NodeClockAsk,
     OpenError, OpenKeyIds, OpenPersistence, OpenRetry, OpenUntil, PaceRule, Refusal,
-    SessionCompression, SessionMaxLinks, SessionNamespace, SessionPubKey, SessionTransport,
-    SessionUsrPwd, StepReport,
+    SessionCompression, SessionMaxLinks, SessionNamespace, SessionPubKey, SessionShm,
+    SessionTransport, SessionUsrPwd, StepReport,
 };
 /// The process's table of engines and the reach of an engine through it, in a build with a reader
 /// of it (`engine-rows`, which the requesting end, the answering end and the connectivity plane

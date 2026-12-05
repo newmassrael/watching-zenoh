@@ -504,7 +504,9 @@ impl Drop for PosixTxTransaction {
 }
 
 /// The [`ShmAuthenticator`] a session is handed at bring-up: this node's own
-/// segment plus the ability to open a peer's.
+/// segment plus the ability to open a peer's. A clone shares the segment, so a session that
+/// installs one on each of its links leases every link's handoff counters from the one segment.
+#[derive(Clone)]
 pub struct PosixShmAuthenticator {
     segment: Arc<ShmAuthSegment>,
 }

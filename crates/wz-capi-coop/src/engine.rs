@@ -108,7 +108,8 @@ use wz_session_core::slot_map::Handle;
 #[cfg(any(
     feature = "transport-qos",
     feature = "transport-lowlatency",
-    feature = "transport-compression"
+    feature = "transport-compression",
+    feature = "transport-shm"
 ))]
 use wz_session_core::transport_mode::SessionOffer;
 #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
@@ -699,6 +700,14 @@ pub struct CoopConfig<E = Vec<String>> {
     /// it (`OpenError::MultiLinkKey`). Always `None` in a build without `transport-multilink`,
     /// whose [`SessionMaxLinks`] has no value.
     pub max_links: Option<SessionMaxLinks>,
+    /// The shared memory of the session's links (zenoh's `transport/shared_memory/enabled`),
+    /// `None` for none: each link the session dials or takes offers it in its handshake and
+    /// proves, through an auth segment the open makes for the session, that it reads this host's
+    /// memory, and a face whose peer did the same reads a payload the peer names in shared memory
+    /// through the reader this holds. A host on which the segment cannot be made refuses the open
+    /// (`OpenError::ShmSegment`). Always `None` in a build without `transport-shm`, whose
+    /// [`SessionShm`] has no value.
+    pub shared_memory: Option<SessionShm>,
 }
 
 impl CoopConfig {
@@ -737,6 +746,7 @@ impl CoopConfig {
             usrpwd,
             pubkey,
             max_links,
+            shared_memory,
         } = self;
         let config = CoopConfig {
             endpoints: Counted::of(endpoints.iter().map(String::as_str)),
@@ -771,6 +781,7 @@ impl CoopConfig {
             usrpwd,
             pubkey,
             max_links,
+            shared_memory,
         };
         (config, endpoints, listen)
     }
@@ -988,6 +999,44 @@ pub type SessionMaxLinks = wz_runtime_coop::peer_links::MaxLinks;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionMaxLinks {}
 
+/// What [`CoopConfig::shared_memory`] holds: the reader every face of the session reads a payload
+/// its peer names in shared memory through (`transport-shm`).
+#[cfg(feature = "transport-shm")]
+#[derive(Clone)]
+pub struct SessionShm {
+    reader: alloc::sync::Arc<dyn wz_session_core::extshm::ShmResolver + Send + Sync>,
+}
+
+#[cfg(feature = "transport-shm")]
+impl SessionShm {
+    /// The process's reader, over the client storage every session of the process shares, which
+    /// maps the POSIX segments upstream's sessions write (`ShmReaderResolver::global`).
+    pub fn of_process() -> Self {
+        Self {
+            reader: alloc::sync::Arc::new(wz_shm_host::shm_reader::ShmReaderResolver::global()),
+        }
+    }
+
+    /// The reader, one for every face of the session.
+    fn reader(&self) -> alloc::sync::Arc<dyn wz_session_core::extshm::ShmResolver + Send + Sync> {
+        alloc::sync::Arc::clone(&self.reader)
+    }
+}
+
+#[cfg(feature = "transport-shm")]
+impl core::fmt::Debug for SessionShm {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("SessionShm").finish_non_exhaustive()
+    }
+}
+
+/// What [`CoopConfig::shared_memory`] holds in a build without `transport-shm`: the session's
+/// links offer no shared memory, so the type has no value and the field is `None`, as
+/// [`SessionMaxLinks`] is without multilink, and takes no room.
+#[cfg(not(feature = "transport-shm"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionShm {}
+
 /// What a read of a session waits on beside its links, and the longest it then waits of `most`:
 /// the session's wake (`wake`, `Core::wake`), which the program's word that the clock moved on
 /// and a get that lowered the bookkeeping's due wake, for as long as the links' wait. Where the
@@ -1055,12 +1104,13 @@ fn admit_transport_mode(mode: Option<SessionTransport>) -> Result<(), OpenError>
     }
 }
 
-/// What every link of a session opened from `config` offers in its handshake: the transport mode
-/// and the compression the open admitted, the rest the universal transport's.
+/// What every link of a session opened from `config` offers in its handshake: the transport mode,
+/// the compression and the shared memory the open admitted, the rest the universal transport's.
 #[cfg(any(
     feature = "transport-qos",
     feature = "transport-lowlatency",
-    feature = "transport-compression"
+    feature = "transport-compression",
+    feature = "transport-shm"
 ))]
 fn session_offer<E>(config: &CoopConfig<E>) -> SessionOffer {
     SessionOffer {
@@ -1068,6 +1118,8 @@ fn session_offer<E>(config: &CoopConfig<E>) -> SessionOffer {
         mode: config.transport_mode.unwrap_or_default(),
         #[cfg(feature = "transport-compression")]
         compression: config.compression.is_some(),
+        #[cfg(feature = "transport-shm")]
+        shm: config.shared_memory.is_some(),
         ..SessionOffer::universal()
     }
 }
@@ -1195,6 +1247,10 @@ pub enum OpenError {
     /// gave no entropy for the key the multilink extension presents.
     #[cfg(feature = "transport-multilink")]
     MultiLinkKey,
+    /// The config asks for shared memory ([`CoopConfig::shared_memory`]) and the host could not
+    /// make the auth segment its links prove their reach through.
+    #[cfg(feature = "transport-shm")]
+    ShmSegment,
 }
 
 /// Why the `key-wire-form` a session was opened under cannot be honoured.
@@ -9591,9 +9647,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let reply_keys = self.config.reply_keys;
         #[cfg(all(feature = "key-set-closed", feature = "query"))]
         let gate = self.key_gate();
+        #[cfg(feature = "transport-shm")]
+        let reader = self.config.shared_memory.as_ref().map(SessionShm::reader);
         if let Some(set) = session.faces.set_mut(face) {
             set.answer_unresolved_with(answer);
             set.read_reply_keys_in(reply_keys);
+            // The link begins with no shared memory negotiated, whatever an earlier link of the
+            // face had, and its handshake stamps what it negotiates (`direct::RecordsLent`).
+            #[cfg(feature = "transport-shm")]
+            {
+                if let Some(reader) = &reader {
+                    registry::read_shm_with(set, reader);
+                }
+                registry::ShmStamp::UNNEGOTIATED.stamp(set);
+            }
             #[cfg(all(feature = "key-set-closed", feature = "query"))]
             set.replies.set_key_gate(gate);
             #[cfg(feature = "shared-key-ids")]
@@ -10218,7 +10285,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(any(
             feature = "transport-qos",
             feature = "transport-lowlatency",
-            feature = "transport-compression"
+            feature = "transport-compression",
+            feature = "transport-shm"
         ))]
         let offer = session_offer(&config);
         #[cfg(feature = "link-settings")]
@@ -10247,6 +10315,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .map(wz_runtime_coop::peer_links::PeerLinks::new)
             .transpose()
             .map_err(|_| OpenError::MultiLinkKey)?;
+        // The session's auth segment of the shared memory, listing the protocols its reader maps,
+        // made after every refusal that costs nothing, as it costs a segment of the host's.
+        #[cfg(feature = "transport-shm")]
+        let shm = config
+            .shared_memory
+            .as_ref()
+            .map(|_| {
+                wz_shm_host::shm_auth_segment::PosixShmAuthenticator::with_protocols(
+                    offer.shm_protocols.as_slice(),
+                )
+            })
+            .transpose()
+            .map_err(|_| OpenError::ShmSegment)?;
         // The row the engine is reached through, taken before anything is reserved: an open that
         // finds no row, the fixed table full or the heap out of room, reserves nothing.
         #[cfg(any(feature = "engine-rows", test))]
@@ -10633,7 +10714,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(any(
                 feature = "transport-qos",
                 feature = "transport-lowlatency",
-                feature = "transport-compression"
+                feature = "transport-compression",
+                feature = "transport-shm"
             ))]
             addr_of_mut!((*transport).offer).write(offer);
             #[cfg(feature = "auth-usrpwd")]
@@ -10642,6 +10724,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*transport).pubkey).write(pubkey);
             #[cfg(feature = "transport-multilink")]
             addr_of_mut!((*transport).peer_links).write(peer_links);
+            #[cfg(feature = "transport-shm")]
+            addr_of_mut!((*transport).shm).write(shm);
             // The Router lies beside the one link the read steps itself, apart from the session's
             // state (`direct`).
             addr_of_mut!((*transport).router).write(());
@@ -10759,7 +10843,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                 #[cfg(any(
                                     feature = "transport-qos",
                                     feature = "transport-lowlatency",
-                                    feature = "transport-compression"
+                                    feature = "transport-compression",
+                                    feature = "transport-shm"
                                 ))]
                                     offer: _,
                                 #[cfg(feature = "auth-usrpwd")]
@@ -10768,6 +10853,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                     pubkey: _,
                                 #[cfg(feature = "transport-multilink")]
                                     peer_links: _,
+                                #[cfg(feature = "transport-shm")]
+                                    shm: _,
                                 router: _,
                             },
                         #[cfg(any(feature = "time-base", feature = "threads"))]
@@ -11541,6 +11628,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub fn faces_up(&self) -> usize {
         self.live()
             .map_or(0, |core| Self::faces_up_in(&core.0.session.faces))
+    }
+
+    /// What the tables of each face whose link is up read of the shared memory its peer names, in
+    /// the order of the faces' places: whether it was negotiated, and whether a handoff to
+    /// acknowledge the peer's slices through is held (`registry::ShmStamp`).
+    #[cfg(all(
+        test,
+        feature = "transport-shm",
+        feature = "listen",
+        feature = "connectivity"
+    ))]
+    pub(crate) fn faces_read_shm(&self) -> Vec<(bool, bool)> {
+        self.live().map_or_else(Vec::new, |core| {
+            core.0
+                .session
+                .faces
+                .placed()
+                .filter(|(_, place)| place.face.facts(place.row).is_some())
+                .map(|(_, place)| {
+                    let subscribers = place.row.peer.subscribers();
+                    (subscribers.shm_negotiated(), subscribers.has_shm_handoff())
+                })
+                .collect()
+        })
     }
 
     /// How many faces of `faces` have a link that is up, whose handshake has completed.
