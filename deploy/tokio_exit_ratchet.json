@@ -190,7 +190,6 @@
         "interest-future",
         "lifecycle-doors",
         "link-udp",
-        "liveliness-get",
         "local-queryable",
         "multicast-transport",
         "peer",
@@ -221,6 +220,7 @@
       "forward": [
         "lease-expiry-close",
         "liveliness",
+        "liveliness-get",
         "local-subscriber",
         "query",
         "queryable"
