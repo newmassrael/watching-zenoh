@@ -64,7 +64,8 @@ pub struct Unit {
 pub struct Code {
     /// Every string literal, in the order of the text; a `concat!` of literals is one string.
     pub strings: Vec<String>,
-    /// The string literals that are elements of an array, a tuple or a `vec!`.
+    /// The string literals that are elements of an array, a tuple or a `vec!`, or the value of
+    /// a field of a struct expression: a struct row is a tuple whose members are named.
     pub members: Vec<String>,
     /// Every name read.
     pub reads: BTreeSet<String>,
@@ -504,6 +505,13 @@ impl<'ast> Visit<'ast> for Reader {
             self.member(elem);
         }
         visit::visit_expr_tuple(self, tuple);
+    }
+
+    fn visit_expr_struct(&mut self, row: &'ast syn::ExprStruct) {
+        for field in &row.fields {
+            self.member(&field.expr);
+        }
+        visit::visit_expr_struct(self, row);
     }
 
     fn visit_expr_binary(&mut self, binary: &'ast syn::ExprBinary) {

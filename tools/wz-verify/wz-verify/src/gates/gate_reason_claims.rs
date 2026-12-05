@@ -49,7 +49,8 @@
 //!    script asks only that every reader be in the selftest's closure; a port's selftest and its
 //!    check share the gate's own functions, and a table the check reads is a claim it makes.
 //! 9. A port's sibling keys are the strings that are elements of an array or a tuple of its
-//!    tables, a row's key among them; the script reads a dict's keys and the members of a set, a
+//!    tables, or the value of a field of a struct row (the row's name among them, where the
+//!    script keyed the row by it); the script reads a dict's keys and the members of a set, a
 //!    list or a tuple.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -947,7 +948,7 @@ fn is_table(item: &rust::Table) -> bool {
             .is_some_and(|ty| NOT_TABLES.contains(&ty))
 }
 
-/// Every string that is a member of an array or a tuple of some table of a port.
+/// Every string that is a member of an array, a tuple or a struct row of some table of a port.
 pub fn rust_sibling_keys(file: &Tables) -> BTreeSet<String> {
     file.tables
         .iter()
@@ -1430,6 +1431,14 @@ fn rust_classifier_cases() -> Result<(), String> {
     if !keys.contains("a key") {
         return Err("a port's row key was not a sibling key".to_string());
     }
+    let named =
+        "const BOTH: &[Row] = &[Row {\n    name: \"a named row\",\n    reason: \"why\",\n}];\n";
+    let keys = Tables::parse(named)
+        .map(|file| rust_sibling_keys(&file))
+        .unwrap_or_default();
+    if !keys.contains("a named row") {
+        return Err("a port's struct row's name was not a sibling key".to_string());
+    }
     Ok(())
 }
 
@@ -1562,7 +1571,7 @@ fn selftest_over(corpus: Result<&Corpus, String>, root: Option<&Path>) -> Report
         .and_then(|()| corpus_cases(corpus?, root));
     let mut report = Report::default();
     match result {
-        Ok(()) => report.out("gate-reason-claims: selftest OK (45 derivations driven)"),
+        Ok(()) => report.out("gate-reason-claims: selftest OK (46 derivations driven)"),
         Err(message) => {
             report.err(format!("gate-reason-claims: SELFTEST FAIL -- {message}"));
             report.code = 1;
@@ -1622,8 +1631,8 @@ impl Gate for GateReasonClaims {
 mod tests {
     use super::{
         classes, classifier_cases, classify_rust, corpus_cases, pin_file_sources, run,
-        rust_classifier_cases, rust_sibling_keys, selftest_over, sibling_keys, upstream_names,
-        Claims, GateReasonClaims, PORTS, STORE,
+        rust_classifier_cases, rust_sibling_keys, selftest_over, sibling_keys, survey,
+        upstream_names, Claims, GateReasonClaims, PORTS, STORE,
     };
     use crate::gate::{Context, Gate};
     use std::collections::BTreeSet;
@@ -1678,7 +1687,7 @@ mod tests {
             (report.code, report.stdout.as_str(), report.stderr.as_str()),
             (
                 0,
-                "gate-reason-claims: selftest OK (45 derivations driven)\n",
+                "gate-reason-claims: selftest OK (46 derivations driven)\n",
                 ""
             )
         );
@@ -1767,6 +1776,36 @@ mod tests {
                 "a `case` only a test reads".to_string(),
             ])
         );
+    }
+
+    #[test]
+    fn gate_reason_claims_reads_a_struct_rows_name_as_a_sibling_key() {
+        let port = concat!(
+            "const BOTH: &[Row] = &[Row {\n    name: \"incremental read\",\n",
+            "    reason: \"plain\",\n}];\n",
+            "const ONLY: &[Row] = &[Row {\n    name: \"other\",\n",
+            "    reason: \"rides `incremental read` in BOTH\",\n}];\n",
+            "pub fn check() -> usize {\n    BOTH.len() + ONLY.len()\n}\n",
+        );
+        let corpus = Corpus::in_memory([
+            (
+                STORE.to_string(),
+                r#"{"inventory_entries": [{"id": "platform-a"}]}"#.to_string(),
+            ),
+            (
+                ".gitmodules".to_string(),
+                "url = https://github.com/o/zenoh\n".to_string(),
+            ),
+            (
+                "crates/a/src/lib.rs".to_string(),
+                "pub fn f() {}\n".to_string(),
+            ),
+            (format!("{PORTS}/x_gate.rs"), port.to_string()),
+        ]);
+        let claims = Claims::new(&corpus, None).unwrap();
+        let found = survey(&corpus, &claims);
+        assert_eq!((found.tables, found.counts["REASON"]), (1, 1));
+        assert!(found.unresolved.is_empty(), "{:?}", found.unresolved);
     }
 
     #[test]
