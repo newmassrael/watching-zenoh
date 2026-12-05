@@ -82,7 +82,7 @@
 //! before by a cfg that silently compiles a proof out.
 
 use wz_codecs::whatami::WhatAmI;
-use wz_session_core::limits::RuntimeLimits;
+use wz_session_core::limits::{ClockMaxForwardStepMsHeld, RuntimeLimits};
 use wz_session_core::policy::SessionPolicy;
 #[cfg(feature = "codec-push")]
 use wz_session_core::routed_push::RoutedPush;
@@ -438,6 +438,33 @@ impl core::fmt::Display for MaxDeltaRefused {
 
 impl core::error::Error for MaxDeltaRefused {}
 
+/// The runtime limits a node's clock reads, taken from the snapshot its creator resolved
+/// ([`Self::of`]): what a creator that keeps the clock's inputs beside its config holds in place of
+/// the whole snapshot, each in no byte where the build allows one value. A limit the clock comes to
+/// read is a field here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NodeClockLimits {
+    /// `CLOCK_MAX_FORWARD_STEP_MS`: the clock's bound unless `UHLC_MAX_DELTA_MS` states another.
+    max_forward_step: ClockMaxForwardStepMsHeld,
+}
+
+impl NodeClockLimits {
+    /// What the clock reads of `limits`.
+    pub const fn of(limits: &RuntimeLimits) -> Self {
+        Self {
+            max_forward_step: limits.clock_max_forward_step_ms_held(),
+        }
+    }
+
+    /// What the clock reads of the build's runtime limits ([`RuntimeLimits::BUILD`]).
+    pub const BUILD: Self = Self::of(&RuntimeLimits::BUILD);
+
+    /// `CLOCK_MAX_FORWARD_STEP_MS` as these hold it, in milliseconds.
+    pub const fn max_forward_step_ms(&self) -> usize {
+        self.max_forward_step.get()
+    }
+}
+
 /// The bound the clock runs with: the `CLOCK_MAX_FORWARD_STEP_MS` of `limits`, the runtime limits
 /// the node's creator handed it, unless the environment states another for `UHLC_MAX_DELTA_MS`
 /// (`stated`, `std::env::var`'s answer). `uhlc` reads that variable on its `std` profile and a
@@ -448,7 +475,7 @@ impl core::error::Error for MaxDeltaRefused {}
 #[cfg(all(feature = "time-hlc", feature = "std"))]
 fn max_delta_from(
     stated: Result<alloc::string::String, std::env::VarError>,
-    limits: &RuntimeLimits,
+    limits: NodeClockLimits,
 ) -> Result<wz_session_core::ntp64::Ntp64, MaxDeltaRefused> {
     max_delta_of(
         match stated {
@@ -486,7 +513,7 @@ fn stated_of(value: Option<&[u8]>) -> Stated {
 /// (`host-sync`), so a host library honours, and refuses, what a zenoh node does.
 #[cfg(feature = "time-hlc")]
 fn max_delta_at_open(
-    limits: &RuntimeLimits,
+    limits: NodeClockLimits,
 ) -> Result<wz_session_core::ntp64::Ntp64, MaxDeltaRefused> {
     #[cfg(feature = "std")]
     {
@@ -504,9 +531,8 @@ fn max_delta_at_open(
 #[cfg(feature = "time-hlc")]
 fn max_delta_of(
     stated: Stated,
-    limits: &RuntimeLimits,
+    mut limits: NodeClockLimits,
 ) -> Result<wz_session_core::ntp64::Ntp64, MaxDeltaRefused> {
-    let mut limits = *limits;
     match stated {
         Stated::Absent => {}
         Stated::NotUnicode => return Err(MaxDeltaRefused::NotUnicode),
@@ -518,35 +544,31 @@ fn max_delta_of(
             let Ok(value) = usize::try_from(ms) else {
                 return Err(MaxDeltaRefused::TooLarge { stated_ms: ms });
             };
-            limits
-                .select_clock_max_forward_step_ms(value)
-                .map_err(MaxDeltaRefused::OutsideDomain)?;
+            limits.max_forward_step =
+                ClockMaxForwardStepMsHeld::select(value).map_err(MaxDeltaRefused::OutsideDomain)?;
         }
     }
-    Ok(bound_of(&limits))
+    Ok(bound_of(limits))
 }
 
-/// The bound a node's creator's configuration states, `max_delta_ms`, selected over `limits` as
-/// the environment's is, which the environment then does not move: `uhlc`'s builder takes a bound
+/// The bound a node's creator's configuration states, `max_delta_ms`, held to the build's domain
+/// of `CLOCK_MAX_FORWARD_STEP_MS` as the environment's is, which the environment then does not move: `uhlc`'s builder takes a bound
 /// in place of the one its environment gives (`uhlc-0.8.2/src/lib.rs` @
 /// `pub fn with_max_delta(mut self, delta: Duration) -> HLCBuilder {`).
 #[cfg(feature = "time-hlc")]
 fn configured_max_delta(
     max_delta_ms: usize,
-    limits: &RuntimeLimits,
 ) -> Result<wz_session_core::ntp64::Ntp64, MaxDeltaRefused> {
-    let mut limits = *limits;
-    limits
-        .select_clock_max_forward_step_ms(max_delta_ms)
-        .map_err(MaxDeltaRefused::Configured)?;
-    Ok(bound_of(&limits))
+    let max_forward_step =
+        ClockMaxForwardStepMsHeld::select(max_delta_ms).map_err(MaxDeltaRefused::Configured)?;
+    Ok(bound_of(NodeClockLimits { max_forward_step }))
 }
 
 /// The bound `limits` hold, `CLOCK_MAX_FORWARD_STEP_MS`, as the clock's word.
 #[cfg(feature = "time-hlc")]
-fn bound_of(limits: &RuntimeLimits) -> wz_session_core::ntp64::Ntp64 {
+fn bound_of(limits: NodeClockLimits) -> wz_session_core::ntp64::Ntp64 {
     wz_session_core::ntp64::Ntp64::from_duration(core::time::Duration::from_millis(
-        limits.clock_max_forward_step_ms() as u64,
+        limits.max_forward_step_ms() as u64,
     ))
 }
 
@@ -586,7 +608,14 @@ impl PlacedNodeHlc {
         policy: &SessionPolicy,
         limits: &RuntimeLimits,
     ) -> Self {
-        Self::for_node_configured_by(zid, whatami, enabled, policy, limits, None)
+        Self::for_node_configured_by(
+            zid,
+            whatami,
+            enabled,
+            policy,
+            NodeClockLimits::of(limits),
+            None,
+        )
     }
 
     /// [`for_node_by`](Self::for_node_by) with the bound the node's creator's configuration
@@ -598,20 +627,21 @@ impl PlacedNodeHlc {
     /// `UHLC_MAX_DELTA_MS` states another. A stated bound is selected over `limits` and the
     /// environment does not move it; one the build does not allow is refused
     /// ([`MaxDeltaRefused::Configured`]), as [`for_node_by`](Self::for_node_by) refuses one the
-    /// environment states.
+    /// environment states. `limits` is what the clock reads of the runtime limits the creator
+    /// resolved ([`NodeClockLimits::of`]), for a creator that holds it beside its configuration.
     #[cfg_attr(not(feature = "time-hlc"), allow(unused_variables))]
     pub fn for_node_configured_by(
         zid: &[u8],
         whatami: WhatAmI,
         enabled: TimestampingEnabled,
         policy: &SessionPolicy,
-        limits: &RuntimeLimits,
+        limits: NodeClockLimits,
         max_delta_ms: Option<usize>,
     ) -> Self {
         #[cfg(feature = "time-hlc")]
         {
             let max_delta = match max_delta_ms {
-                Some(ms) => configured_max_delta(ms, limits),
+                Some(ms) => configured_max_delta(ms),
                 None => max_delta_at_open(limits),
             };
             let stamping = policy.clock_quality_stamping();
@@ -713,7 +743,7 @@ impl PlacedNodeHlc {
             source,
             standing,
             stamping,
-            max_delta_at_open(limits),
+            max_delta_at_open(NodeClockLimits::of(limits)),
         )
     }
 

@@ -37,9 +37,8 @@ impl EngineBuild for CoopBuild {
         scout: false,
         gossip: cfg!(feature = "gossip"),
         router_node: false,
-        // The node clock's runtime limits are held for the session's life by reference
-        // (`NodeClockAsk::limits`), and a plan's are its own value: a document that enables
-        // timestamping is refused by its key until the engine holds them.
+        // The plan's clock is not made into the config's ask (`PlannedOpen::of`): a document
+        // that enables timestamping is refused by its key.
         timestamping: false,
         namespace: cfg!(feature = "routing-namespace"),
         // The dictionary the plan reads and the credential it states become the session's

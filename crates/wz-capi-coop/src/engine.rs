@@ -877,8 +877,9 @@ pub enum SessionNamespace {}
 pub struct NodeClockAsk {
     /// Which roles of the node stamp.
     pub enabled: wz_node_time::node_clock::TimestampingEnabled,
-    /// The runtime limits the clock runs under.
-    pub limits: &'static wz_session_core::limits::RuntimeLimits,
+    /// What the clock reads of the runtime limits the session's ABI resolved, held by value: the
+    /// clock reads them once, at the open.
+    pub limits: wz_node_time::node_clock::NodeClockLimits,
     /// The bound of the clock the session's configuration states, in milliseconds, held to the
     /// build's domain of `CLOCK_MAX_FORWARD_STEP_MS`: `None` states none, and the bound is then
     /// `limits`' (upstream's 500 ms by default), which `UHLC_MAX_DELTA_MS` may move

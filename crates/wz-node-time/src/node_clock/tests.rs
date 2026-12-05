@@ -57,6 +57,33 @@ fn a_counted_clock_made_of_a_placed_one_goes_on_from_its_stamps() {
     );
 }
 
+/// What the clock reads of a snapshot is the snapshot's `CLOCK_MAX_FORWARD_STEP_MS`: the build's
+/// for the build's snapshot, and a value the snapshot selected where the domain allows one. Turned
+/// red by a `NodeClockLimits::of` that reads the build's value in place of the snapshot's.
+#[test]
+fn the_clock_reads_the_bound_of_the_snapshot_it_is_taken_from() {
+    assert_eq!(
+        NodeClockLimits::BUILD.max_forward_step_ms(),
+        RuntimeLimits::BUILD.clock_max_forward_step_ms()
+    );
+    assert_eq!(
+        NodeClockLimits::BUILD,
+        NodeClockLimits::of(&RuntimeLimits::BUILD)
+    );
+    let build_ms = RuntimeLimits::BUILD.clock_max_forward_step_ms();
+    let mut stated = RuntimeLimits::BUILD;
+    if stated
+        .select_clock_max_forward_step_ms(build_ms + 1)
+        .is_ok()
+    {
+        assert_eq!(
+            NodeClockLimits::of(&stated).max_forward_step_ms(),
+            build_ms + 1
+        );
+        assert_ne!(NodeClockLimits::of(&stated), NodeClockLimits::BUILD);
+    }
+}
+
 /// A bound the node's configuration states is held to the build's domain of its runtime limit:
 /// the build's own value and any value the domain allows are the clock's bound, and one it does not
 /// allow builds no clock and says why. Turned red by a stated bound the clock ignores, or one it
@@ -72,7 +99,7 @@ fn a_configured_bound_is_held_to_the_builds_domain() {
             WhatAmI::Router,
             TimestampingEnabled::default(),
             &SessionPolicy::defaults(),
-            &RuntimeLimits::BUILD,
+            NodeClockLimits::BUILD,
             Some(max_delta_ms),
         )
     };
@@ -81,7 +108,7 @@ fn a_configured_bound_is_held_to_the_builds_domain() {
     assert!(own.clock_refused().is_none(), "the build's own bound");
     assert_eq!(
         own.view().max_delta_word(),
-        Some(bound_of(&RuntimeLimits::BUILD).as_word())
+        Some(bound_of(NodeClockLimits::BUILD).as_word())
     );
 
     // The next value is the clock's bound where the domain allows it.
@@ -94,7 +121,7 @@ fn a_configured_bound_is_held_to_the_builds_domain() {
         assert!(stated.clock_refused().is_none());
         assert_eq!(
             stated.view().max_delta_word(),
-            Some(bound_of(&allowed).as_word())
+            Some(bound_of(NodeClockLimits::of(&allowed)).as_word())
         );
     }
 
@@ -141,7 +168,7 @@ fn a_configured_bound_is_held_to_the_builds_domain() {
             assert!(stated.clock_refused().is_none(), "the ceiling's bound");
             assert_eq!(
                 stated.view().max_delta_word(),
-                Some(bound_of(&widest).as_word())
+                Some(bound_of(NodeClockLimits::of(&widest)).as_word())
             );
         }
     }
@@ -323,7 +350,7 @@ fn own_standing() -> StandingHome {
 /// The bound a node runs with when the environment states none: the build's.
 #[cfg(feature = "time-hlc")]
 fn build_bound() -> wz_session_core::ntp64::Ntp64 {
-    max_delta_from(Err(std::env::VarError::NotPresent), &RuntimeLimits::BUILD)
+    max_delta_from(Err(std::env::VarError::NotPresent), NodeClockLimits::BUILD)
         .expect("the build's own bound is honoured")
 }
 
@@ -638,10 +665,10 @@ fn the_bound_is_the_builds_unless_the_variable_states_one_the_build_allows() {
     use wz_session_core::limits::ClockMaxForwardStepMs;
     use wz_session_core::ntp64::Ntp64;
     let ms = |n: u64| Ntp64::from_duration(core::time::Duration::from_millis(n));
-    let stated = |text: &str| max_delta_from(Ok(String::from(text)), &RuntimeLimits::BUILD);
+    let stated = |text: &str| max_delta_from(Ok(String::from(text)), NodeClockLimits::BUILD);
     let build = wz_session_core::caps::CLOCK_MAX_FORWARD_STEP_MS as u64;
     assert_eq!(
-        max_delta_from(Err(std::env::VarError::NotPresent), &RuntimeLimits::BUILD),
+        max_delta_from(Err(std::env::VarError::NotPresent), NodeClockLimits::BUILD),
         Ok(ms(build))
     );
     assert_eq!(
@@ -680,7 +707,7 @@ fn the_bound_is_the_builds_unless_the_variable_states_one_the_build_allows() {
 fn a_bound_that_is_not_a_whole_number_of_milliseconds_is_refused_and_not_defaulted() {
     for text in ["soon", "-5", " 3000 ", "", "1.5", "18446744073709551616"] {
         assert_eq!(
-            max_delta_from(Ok(String::from(text)), &RuntimeLimits::BUILD),
+            max_delta_from(Ok(String::from(text)), NodeClockLimits::BUILD),
             Err(MaxDeltaRefused::NotMilliseconds {
                 stated: String::from(text)
             }),
@@ -691,10 +718,10 @@ fn a_bound_that_is_not_a_whole_number_of_milliseconds_is_refused_and_not_default
         Err(std::env::VarError::NotUnicode(std::ffi::OsString::from(
             "x",
         ))),
-        &RuntimeLimits::BUILD,
+        NodeClockLimits::BUILD,
     );
     assert_eq!(not_unicode, Err(MaxDeltaRefused::NotUnicode));
-    let refusal = max_delta_from(Ok(String::from("soon")), &RuntimeLimits::BUILD).unwrap_err();
+    let refusal = max_delta_from(Ok(String::from("soon")), NodeClockLimits::BUILD).unwrap_err();
     assert!(
         refusal.to_string().contains("UHLC_MAX_DELTA_MS") && refusal.to_string().contains("soon"),
         "the refusal names the variable and the value: {refusal}"
@@ -708,7 +735,7 @@ fn a_bound_that_is_not_a_whole_number_of_milliseconds_is_refused_and_not_default
 #[cfg(all(feature = "time-hlc", feature = "std"))]
 #[test]
 fn the_host_s_environment_is_read_as_std_reads_it() {
-    let limits = &RuntimeLimits::BUILD;
+    let limits = NodeClockLimits::BUILD;
     assert_eq!(
         max_delta_of(stated_of(None), limits),
         max_delta_from(Err(std::env::VarError::NotPresent), limits)
@@ -737,14 +764,14 @@ fn nothing_stated_is_the_bound_of_the_runtime_limits() {
     use wz_session_core::ntp64::Ntp64;
     let build = wz_session_core::caps::CLOCK_MAX_FORWARD_STEP_MS as u64;
     assert_eq!(
-        max_delta_of(Stated::Absent, &RuntimeLimits::BUILD),
+        max_delta_of(Stated::Absent, NodeClockLimits::BUILD),
         Ok(Ntp64::from_duration(core::time::Duration::from_millis(
             build
         )))
     );
     assert_eq!(
-        max_delta_of(Stated::Absent, &RuntimeLimits::BUILD),
-        max_delta_from(Err(std::env::VarError::NotPresent), &RuntimeLimits::BUILD)
+        max_delta_of(Stated::Absent, NodeClockLimits::BUILD),
+        max_delta_from(Err(std::env::VarError::NotPresent), NodeClockLimits::BUILD)
     );
 }
 
@@ -753,7 +780,7 @@ fn nothing_stated_is_the_bound_of_the_runtime_limits() {
 #[cfg(feature = "time-hlc")]
 #[test]
 fn a_node_whose_stated_bound_is_refused_holds_no_clock_and_says_why() {
-    let refused = max_delta_from(Ok(String::from("soon")), &RuntimeLimits::BUILD).unwrap_err();
+    let refused = max_delta_from(Ok(String::from("soon")), NodeClockLimits::BUILD).unwrap_err();
     let stamping = SessionPolicy::defaults().clock_quality_stamping();
     let node = |whatami: WhatAmI, bound| {
         NodeHlc::over_source_bounded(
@@ -799,7 +826,10 @@ fn clock_max_forward_step_ms_with_nothing_stated_holds_the_builds_bound() {
     ));
     let limits = RuntimeLimits::defaults();
     assert_eq!(
-        max_delta_from(Err(std::env::VarError::NotPresent), &limits),
+        max_delta_from(
+            Err(std::env::VarError::NotPresent),
+            NodeClockLimits::of(&limits)
+        ),
         Ok(build)
     );
     let node = NodeHlc::for_node_over_source_by(
@@ -811,7 +841,10 @@ fn clock_max_forward_step_ms_with_nothing_stated_holds_the_builds_bound() {
         &limits,
     );
     // The creator's door reads the environment too, so the node holds what the two resolve to.
-    let resolved = max_delta_from(std::env::var(MAX_DELTA_VARIABLE), &limits);
+    let resolved = max_delta_from(
+        std::env::var(MAX_DELTA_VARIABLE),
+        NodeClockLimits::of(&limits),
+    );
     assert_eq!(
         node.max_delta_word(),
         resolved.ok().map(|bound| bound.as_word())
@@ -837,7 +870,10 @@ fn clock_max_forward_step_ms_stated_is_the_bound_the_clock_runs_with() {
         return;
     }
     selected.expect("the value is inside the domain");
-    let stated = max_delta_from(Err(std::env::VarError::NotPresent), &limits);
+    let stated = max_delta_from(
+        Err(std::env::VarError::NotPresent),
+        NodeClockLimits::of(&limits),
+    );
     assert_eq!(stated, Ok(ms(value)));
     let node = NodeHlc::over_source_bounded(
         &[0x01],
@@ -857,13 +893,16 @@ fn clock_max_forward_step_ms_stated_is_the_bound_the_clock_runs_with() {
         &SessionPolicy::defaults(),
         &limits,
     );
-    let resolved = max_delta_from(std::env::var(MAX_DELTA_VARIABLE), &limits);
+    let resolved = max_delta_from(
+        std::env::var(MAX_DELTA_VARIABLE),
+        NodeClockLimits::of(&limits),
+    );
     assert_eq!(
         through_creator.max_delta_word(),
         resolved.ok().map(|bound| bound.as_word())
     );
     assert_eq!(
-        max_delta_from(Ok(build.to_string()), &limits),
+        max_delta_from(Ok(build.to_string()), NodeClockLimits::of(&limits)),
         Ok(ms(build)),
         "the variable moves the bound over what the creator stated"
     );

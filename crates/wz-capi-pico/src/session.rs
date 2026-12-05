@@ -4845,15 +4845,6 @@ mod preset_region_tests {
     }
 }
 
-/// The runtime limits a session's node clock runs under: the build's, a pico session holding a
-/// session's limits alone.
-#[cfg(all(
-    not(feature = "engine-tokio"),
-    any(feature = "advanced", feature = "clock-source")
-))]
-static BUILD_RUNTIME_LIMITS: wz_session_core::limits::RuntimeLimits =
-    wz_session_core::limits::RuntimeLimits::BUILD;
-
 /// Open `request` on the cooperative engine and install the session in `zs`: a session dialled
 /// over the sockets of the system the build runs on (`crate::coop_host`), and with `peer` one that listens on the `tcp/` endpoint of its
 /// `listen` key as well, opened on this thread before `z_open` returns, as the tokio engine's is.
@@ -4887,7 +4878,7 @@ static BUILD_RUNTIME_LIMITS: wz_session_core::limits::RuntimeLimits =
 fn coop_node_clock_ask(policy: &SessionPolicy) -> Option<wz_capi_coop::NodeClockAsk> {
     crate::session_ext::holds_node_clock(policy).then_some(wz_capi_coop::NodeClockAsk {
         enabled: wz_node_time::node_clock::TimestampingEnabled::all(true),
-        limits: &BUILD_RUNTIME_LIMITS,
+        limits: wz_node_time::node_clock::NodeClockLimits::BUILD,
         // pico's config states no bound: the build's, which `UHLC_MAX_DELTA_MS` may move.
         max_delta_ms: None,
     })
