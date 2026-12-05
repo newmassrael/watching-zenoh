@@ -12,9 +12,9 @@ sentence and `no register item` in the citation are the honest pair.
 
 `ci.yml` groups runs by ref and never cancels one in flight, so a push that
 lands while a run WAITS replaces the waiting one, and that run ends `cancelled`
-having executed no job. `previous-run-gate.sh` and
-`newest_completed_ancestor_run.py` were built on that one shape and stepped over
-every `cancelled` run as "replaced". Two other shapes end in the same word:
+having executed no job. The pre-push hook's previous-run gate and its reader of
+the newest finished run (both deleted on 2026-12-05) were built on that one shape
+and stepped over every `cancelled` run as "replaced". Two other shapes end in the same word:
 
   * a job that STARTED and ran into its `timeout-minutes` is cancelled by the
     runner, and the run ends `cancelled`. Run 42929004554 (attempt 1): the
@@ -89,8 +89,8 @@ UNREAD = "UNREAD"
 
 # The run-level conclusion each verdict is rewritten to. `failure` and
 # `timed_out` are in both readers' RED sets; `cancelled_after_start` and
-# `cancelled_unread` are words neither knows, so `newest_completed_ancestor_run`
-# grades the first amber, and both readers name the second explicitly.
+# `cancelled_unread` are words neither of the run readers this was written for
+# knew, so the first was graded amber and the second was named explicitly.
 RESOLVED = {
     REPLACED: "cancelled",
     UNREAD: "cancelled_unread",

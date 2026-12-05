@@ -149,10 +149,7 @@ fn scan(
     for rel in files {
         // The verifier's sources (the gates' ports) read the tree: their
         // fixtures spell commands no lane runs, as the script's do.
-        if rel.starts_with("docs/.atomic/")
-            || rel == "docs/hosted-red-acks.md"
-            || rel.starts_with("tools/wz-verify/")
-        {
+        if rel.starts_with("docs/.atomic/") || rel.starts_with("tools/wz-verify/") {
             continue;
         }
         let Some(text) = read(rel) else {
@@ -422,7 +419,7 @@ mod tests {
     }
 
     #[test]
-    fn prose_feature_leaves_the_ledger_and_the_ack_record_out() {
+    fn prose_feature_leaves_the_ledger_and_the_verifier_out() {
         let line = format!(
             "{} -p demo {} nosuch\n",
             concat!("car", "go test"),
@@ -431,7 +428,6 @@ mod tests {
         let feats: Features = BTreeMap::from([("demo".to_string(), BTreeSet::new())]);
         let files = vec![
             "docs/.atomic/x.json".to_string(),
-            "docs/hosted-red-acks.md".to_string(),
             "tools/wz-verify/wz-verify/src/gates/x.rs".to_string(),
         ];
         let (n, findings, _) = scan(&files, |_| Some(line.clone()), &feats, &Dirs::new());

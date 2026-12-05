@@ -175,10 +175,11 @@ What each choice costs, with those numbers.
 
 How it is read and held.
 
-- Pre-push gate 2c (`scripts/lib/previous-run-gate.sh`) steps over a run whose
-  jobs say it was replaced (`hosted_cancelled_kind.py`) and grades the newest
-  finished run on the commit's history; a run cancelled after it started is
-  amber or red, never a replacement.
+- A run that ended `cancelled` is read by its jobs
+  (`scripts/lib/hosted_cancelled_kind.py`): one whose jobs never started was
+  replaced, and one cancelled after a job started is amber or red, never a
+  replacement. A red holds no push back; it is paid as a round of its own
+  (owner decision 2026-12-05).
 - `scripts/lib/workflow_cache_save_gate.py` (rule 4) fails a workflow that a
   push to `main` starts when its group is not keyed by `github.ref`, when
   `cancel-in-progress` is anything but `false`, or when a job has a group of

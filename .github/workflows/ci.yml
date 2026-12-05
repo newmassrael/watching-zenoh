@@ -73,8 +73,7 @@ on:
 #     red is attributable only to the range between two graded commits. That is
 #     bisect cost rather than a lost verdict: every hosted job here grades the
 #     tree at its sha and none is selected by change set, so the run for a
-#     later commit answers for the commits it contains (docs/hosted-red-acks.md,
-#     R2643).
+#     later commit answers for the commits it contains (R2643).
 #   - A burst is judged only after the run in flight has finished, so the
 #     newest commit's verdict can arrive later than it did with a group per
 #     commit.
@@ -86,9 +85,8 @@ on:
 # own. That per-commit group is the behaviour this block ends.
 #
 # Grouped by ref rather than globally: a `pull_request` carries a different
-# `github.ref` from a push to main, so neither supersedes the other.
-# `scripts/lib/previous-run-gate.sh` (pre-push gate 2c) grades a `cancelled`
-# predecessor accordingly.
+# `github.ref` from a push to main, so neither supersedes the other. A run
+# that ended `cancelled` is read by its jobs (`scripts/lib/hosted_cancelled_kind.py`).
 #
 # What a group per commit or a cancel in progress would cost at the measured
 # landing rate, and why neither gives more verdicts: docs/verdicts-in-the-fleet.md
@@ -727,7 +725,7 @@ jobs:
   # R3016 — LAYERS B AND B2 LEFT THIS JOB for `codegen-verify` (below), with the
   # `sce-codegen` build that only they read, so the job id stays (the apt cache
   # key and the package census are keyed on it) and the display name no longer
-  # says `codegen`. Earlier rows of docs/hosted-red-acks.md name it as it was.
+  # says `codegen`. Earlier ledger rounds name it as it was.
   validate-codegen:
     name: validate (Layers A + C0)
     runs-on: ubuntu-22.04
