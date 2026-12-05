@@ -477,16 +477,28 @@ struct FrameHead {
 /// A transport's send place, its batch written where its lender `L` lends the bytes and its
 /// frames numbered from `N`: every conduit's numbers for a place that sends on them all (a
 /// group's), one conduit's for a place that sends on one.
+///
+/// What it does with its batch is one body, compiled once whatever lends the bytes, numbers the
+/// frames and carries the datagrams: each call reaches its lender and its wire through one adapter
+/// and its numbers as `dyn TxNumbers`, so a link's place and a group's share the code that writes,
+/// cuts and sends their batches.
 #[derive(Debug)]
 pub struct SendPlace<L, N = MulticastTxConduits> {
     lend: L,
+    /// The next number of each conduit and channel the place sends on.
+    sns: N,
+    state: PlaceState,
+}
+
+/// What a send place keeps of its batch, beside the bytes it lies in and the numbers its frames
+/// take: the state its one body writes.
+#[derive(Debug)]
+struct PlaceState {
     /// Whether the lender's bytes are claimed for the batch.
     claimed: bool,
     limits: GroupTxLimits,
     /// Whether a datagram the socket refuses is kept rather than waited on.
     keeps_refused: bool,
-    /// The next number of each conduit and channel the place sends on.
-    sns: N,
     /// How many bytes of the batch are written.
     len: usize,
     /// The frame or fragment the batch holds, `None` when it holds nothing.
@@ -501,8 +513,10 @@ pub struct SendPlace<L, N = MulticastTxConduits> {
     /// The stop fragment owed for a chain cut behind the kept datagram, sent once that leaves.
     #[cfg(all(
         feature = "tx-fragment-credit",
-        feature = "transport-fragmentation",
-        any(feature = "transport-tx-lend", feature = "alloc"),
+        all(
+            feature = "transport-fragmentation",
+            any(feature = "transport-tx-lend", feature = "alloc")
+        ),
         any(
             feature = "codec-push",
             feature = "codec-request",
@@ -517,6 +531,284 @@ pub struct SendPlace<L, N = MulticastTxConduits> {
         )
     ))]
     stop: Option<FrameHead>,
+}
+
+/// A send place's lender and wire for one call, as the place's one body reaches them: what lets
+/// that body be compiled once for every lender and every wire (`IoOf`). Each method is the
+/// lender's or the wire's of the same name.
+trait PlaceIo {
+    /// The lender's `BatchLend::offer`.
+    fn offer_lent(&mut self, len: usize, priority: Priority, reliable: bool) -> PlaceOffer;
+    /// The lender's `BatchLend::release`.
+    fn release(&mut self);
+    #[cfg(any(
+        feature = "transport-compression",
+        any(
+            feature = "codec-push",
+            feature = "codec-request",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "declare-keyexpr",
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token",
+            feature = "declare-interest",
+            feature = "liveliness-token",
+        )
+    ))]
+    fn written(&self, len: usize) -> &[u8];
+    /// The wire's `PlaceWire::offer`.
+    fn offer(&self, datagram: &[u8], priority: Priority, reliable: bool) -> PlaceOffer;
+    fn wait_room(&self, wait_us: u64) -> Waited;
+    fn ended(&self) -> bool;
+    fn gave_up(&self, bytes: usize);
+}
+
+/// What the body of a push reaches besides: the lender's bytes and claims, and the wire's room.
+#[cfg(any(
+    feature = "codec-push",
+    feature = "codec-request",
+    feature = "codec-response",
+    feature = "codec-response-final",
+    feature = "declare-keyexpr",
+    feature = "declare-subscriber",
+    feature = "declare-queryable",
+    feature = "declare-token",
+    feature = "declare-interest",
+    feature = "liveliness-token",
+))]
+trait PushIo: PlaceIo {
+    fn capacity(&self) -> usize;
+    fn bytes(&mut self) -> &mut [u8];
+    fn began(&mut self);
+    #[cfg(all(
+        feature = "transport-fragmentation",
+        any(feature = "transport-tx-lend", feature = "alloc")
+    ))]
+    fn reopened(&mut self, what: BatchFor);
+    fn keeps_open(&self) -> bool;
+    fn claim(&mut self, want: usize, what: BatchFor) -> bool;
+    fn holds_claim(&mut self) -> bool;
+    fn unlent(&self) -> Result<PushOutcome, SendWireError>;
+    fn fell_short(&self) -> Result<PushOutcome, SendWireError>;
+    fn frame_room(&self, priority: Priority, reliable: bool, wait: RoomWait) -> RoomAnswer;
+    #[cfg(all(
+        feature = "transport-fragmentation",
+        any(feature = "transport-tx-lend", feature = "alloc")
+    ))]
+    fn admit_chain(
+        &self,
+        priority: Priority,
+        before_last: usize,
+        deadline: &PushDeadline,
+    ) -> Option<Result<PushOutcome, SendWireError>>;
+    #[cfg(all(
+        feature = "tx-fragment-credit",
+        all(
+            feature = "transport-fragmentation",
+            any(feature = "transport-tx-lend", feature = "alloc")
+        ),
+        any(
+            feature = "codec-push",
+            feature = "codec-request",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "declare-keyexpr",
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token",
+            feature = "declare-interest",
+            feature = "liveliness-token",
+        )
+    ))]
+    fn take_fragment(&self) -> bool;
+    #[cfg(not(all(
+        feature = "transport-fragmentation",
+        any(feature = "transport-tx-lend", feature = "alloc")
+    )))]
+    fn past_batch(&self) -> Result<PushOutcome, SendWireError>;
+}
+
+/// The adapter the place's body is handed: the push's where the build pushes, the place's alone
+/// where it sends no network message.
+#[cfg(any(
+    feature = "codec-push",
+    feature = "codec-request",
+    feature = "codec-response",
+    feature = "codec-response-final",
+    feature = "declare-keyexpr",
+    feature = "declare-subscriber",
+    feature = "declare-queryable",
+    feature = "declare-token",
+    feature = "declare-interest",
+    feature = "liveliness-token",
+))]
+type Io<'a> = dyn PushIo + 'a;
+#[cfg(not(any(
+    feature = "codec-push",
+    feature = "codec-request",
+    feature = "codec-response",
+    feature = "codec-response-final",
+    feature = "declare-keyexpr",
+    feature = "declare-subscriber",
+    feature = "declare-queryable",
+    feature = "declare-token",
+    feature = "declare-interest",
+    feature = "liveliness-token",
+)))]
+type Io<'a> = dyn PlaceIo + 'a;
+
+/// The lender and the wire of one call of a [`SendPlace`].
+struct IoOf<'a, L, W: ?Sized> {
+    lend: &'a mut L,
+    wire: &'a W,
+}
+
+impl<L: BatchLend<W>, W: PlaceWire + ?Sized> PlaceIo for IoOf<'_, L, W> {
+    fn offer_lent(&mut self, len: usize, priority: Priority, reliable: bool) -> PlaceOffer {
+        self.lend.offer(self.wire, len, priority, reliable)
+    }
+
+    fn release(&mut self) {
+        self.lend.release(self.wire);
+    }
+
+    #[cfg(any(
+        feature = "transport-compression",
+        any(
+            feature = "codec-push",
+            feature = "codec-request",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "declare-keyexpr",
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token",
+            feature = "declare-interest",
+            feature = "liveliness-token",
+        )
+    ))]
+    fn written(&self, len: usize) -> &[u8] {
+        self.lend.written(len)
+    }
+
+    fn offer(&self, datagram: &[u8], priority: Priority, reliable: bool) -> PlaceOffer {
+        self.wire.offer(datagram, priority, reliable)
+    }
+
+    fn wait_room(&self, wait_us: u64) -> Waited {
+        self.wire.wait_room(wait_us)
+    }
+
+    fn ended(&self) -> bool {
+        self.wire.ended()
+    }
+
+    fn gave_up(&self, bytes: usize) {
+        self.wire.gave_up(bytes);
+    }
+}
+
+#[cfg(any(
+    feature = "codec-push",
+    feature = "codec-request",
+    feature = "codec-response",
+    feature = "codec-response-final",
+    feature = "declare-keyexpr",
+    feature = "declare-subscriber",
+    feature = "declare-queryable",
+    feature = "declare-token",
+    feature = "declare-interest",
+    feature = "liveliness-token",
+))]
+impl<L: BatchLend<W>, W: PlaceWire + ?Sized> PushIo for IoOf<'_, L, W> {
+    fn capacity(&self) -> usize {
+        self.lend.capacity()
+    }
+
+    fn bytes(&mut self) -> &mut [u8] {
+        self.lend.bytes()
+    }
+
+    fn began(&mut self) {
+        self.lend.began();
+    }
+
+    #[cfg(all(
+        feature = "transport-fragmentation",
+        any(feature = "transport-tx-lend", feature = "alloc")
+    ))]
+    fn reopened(&mut self, what: BatchFor) {
+        self.lend.reopened(what);
+    }
+
+    fn keeps_open(&self) -> bool {
+        self.lend.keeps_open()
+    }
+
+    fn claim(&mut self, want: usize, what: BatchFor) -> bool {
+        self.lend.claim(self.wire, want, what)
+    }
+
+    fn holds_claim(&mut self) -> bool {
+        self.lend.holds_claim(self.wire)
+    }
+
+    fn unlent(&self) -> Result<PushOutcome, SendWireError> {
+        self.lend.unlent()
+    }
+
+    fn fell_short(&self) -> Result<PushOutcome, SendWireError> {
+        self.lend.fell_short(self.wire)
+    }
+
+    fn frame_room(&self, priority: Priority, reliable: bool, wait: RoomWait) -> RoomAnswer {
+        self.wire.frame_room(priority, reliable, wait)
+    }
+
+    #[cfg(all(
+        feature = "transport-fragmentation",
+        any(feature = "transport-tx-lend", feature = "alloc")
+    ))]
+    fn admit_chain(
+        &self,
+        priority: Priority,
+        before_last: usize,
+        deadline: &PushDeadline,
+    ) -> Option<Result<PushOutcome, SendWireError>> {
+        self.wire.admit_chain(priority, before_last, deadline)
+    }
+
+    #[cfg(all(
+        feature = "tx-fragment-credit",
+        all(
+            feature = "transport-fragmentation",
+            any(feature = "transport-tx-lend", feature = "alloc")
+        ),
+        any(
+            feature = "codec-push",
+            feature = "codec-request",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "declare-keyexpr",
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token",
+            feature = "declare-interest",
+            feature = "liveliness-token",
+        )
+    ))]
+    fn take_fragment(&self) -> bool {
+        self.wire.take_fragment()
+    }
+
+    #[cfg(not(all(
+        feature = "transport-fragmentation",
+        any(feature = "transport-tx-lend", feature = "alloc")
+    )))]
+    fn past_batch(&self) -> Result<PushOutcome, SendWireError> {
+        self.wire.past_batch()
+    }
 }
 
 impl<L: BatchBytes> SendPlace<L> {
@@ -535,34 +827,38 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
     pub fn numbered(lend: L, sns: N, limits: GroupTxLimits, keeps_refused: bool) -> Self {
         Self {
             lend,
-            claimed: false,
             sns,
-            limits,
-            keeps_refused,
-            len: 0,
-            head: None,
-            open: false,
-            held: false,
-            #[cfg(feature = "transport-batching")]
-            window: false,
-            #[cfg(all(
-                feature = "tx-fragment-credit",
-                feature = "transport-fragmentation",
-                any(feature = "transport-tx-lend", feature = "alloc"),
-                any(
-                    feature = "codec-push",
-                    feature = "codec-request",
-                    feature = "codec-response",
-                    feature = "codec-response-final",
-                    feature = "declare-keyexpr",
-                    feature = "declare-subscriber",
-                    feature = "declare-queryable",
-                    feature = "declare-token",
-                    feature = "declare-interest",
-                    feature = "liveliness-token",
-                )
-            ))]
-            stop: None,
+            state: PlaceState {
+                claimed: false,
+                limits,
+                keeps_refused,
+                len: 0,
+                head: None,
+                open: false,
+                held: false,
+                #[cfg(feature = "transport-batching")]
+                window: false,
+                #[cfg(all(
+                    feature = "tx-fragment-credit",
+                    all(
+                        feature = "transport-fragmentation",
+                        any(feature = "transport-tx-lend", feature = "alloc")
+                    ),
+                    any(
+                        feature = "codec-push",
+                        feature = "codec-request",
+                        feature = "codec-response",
+                        feature = "codec-response-final",
+                        feature = "declare-keyexpr",
+                        feature = "declare-subscriber",
+                        feature = "declare-queryable",
+                        feature = "declare-token",
+                        feature = "declare-interest",
+                        feature = "liveliness-token",
+                    )
+                ))]
+                stop: None,
+            },
         }
     }
 
@@ -581,17 +877,17 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
     /// the lane of the frame the batch still holds that frame's own, so a member told them still
     /// takes it when it leaves.
     pub fn advertise(&self, on: &mut MulticastTxConduits) {
-        on.take_next(self.limits.qos, |priority, reliable| {
+        on.take_next(self.state.limits.qos, |priority, reliable| {
             self.sns.next(priority, reliable)
         });
-        if let Some(head) = self.head.filter(|_| self.len > 0) {
+        if let Some(head) = self.state.head.filter(|_| self.state.len > 0) {
             on.set_next(head.lane.priority, head.lane.reliable, head.sn);
         }
     }
 
     /// Whether the batch is a datagram the socket refused.
     pub fn holds(&self) -> bool {
-        self.held
+        self.state.held
     }
 
     /// The numbers its frames take.
@@ -619,22 +915,23 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
     /// `max_reassembly_bytes`: the limits of a transport whose sender states them with each
     /// message, as a link's are its channel's.
     pub fn frame_by(&mut self, frame_budget: usize, sn_mask: Sn, max_reassembly_bytes: usize) {
-        self.limits.frame_budget = frame_budget;
-        self.limits.sn_mask = sn_mask;
-        self.limits.max_reassembly_bytes = max_reassembly_bytes;
+        self.state.limits.frame_budget = frame_budget;
+        self.state.limits.sn_mask = sn_mask;
+        self.state.limits.max_reassembly_bytes = max_reassembly_bytes;
     }
 
     /// The channel and number of the frame open at the end of the batch, which a message of its
     /// lane riding a window joins: `None` where no frame is open.
     pub fn open_frame(&self) -> Option<(bool, Sn)> {
-        self.head
-            .filter(|_| self.open && !self.held)
+        self.state
+            .head
+            .filter(|_| self.state.open && !self.state.held)
             .map(|head| (head.lane.reliable, head.sn))
     }
 
     /// How many bytes of the batch are written.
     pub fn batch_len(&self) -> usize {
-        self.len
+        self.state.len
     }
 
     /// Let go of what the batch holds, unsent, and of the lender's bytes with it: a transport
@@ -643,15 +940,108 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
     where
         L: BatchLend<W>,
     {
-        if self.claimed {
-            self.lend.release(wire);
-        }
-        self.lose_batch();
+        let (state, mut io) = self.io(wire);
+        state.discard(&mut io);
     }
 
     /// Forget what the batch holds: its bytes went with the lender's, so nothing of it is sent or
     /// given back.
     pub fn lose_batch(&mut self) {
+        self.state.lose_batch();
+    }
+
+    /// Open the batch window (zenoh-pico `zp_batch_start`): a message joins the open frame of its
+    /// lane until the frame fills, an express message takes it, or the window is flushed or
+    /// stopped.
+    #[cfg(feature = "transport-batching")]
+    pub fn batch_start(&mut self) {
+        self.state.window = true;
+    }
+
+    /// Close the batch window and send what the batch holds (zenoh-pico `zp_batch_stop`).
+    #[cfg(feature = "transport-batching")]
+    pub fn batch_stop<W: PlaceWire + ?Sized>(&mut self, wire: &W)
+    where
+        L: BatchLend<W>,
+    {
+        self.state.window = false;
+        self.flush(wire);
+    }
+
+    /// Send what the batch holds, waiting on the socket as a send of the group does; a kept
+    /// datagram is offered once more instead (zenoh-pico `zp_batch_flush`).
+    pub fn flush<W: PlaceWire + ?Sized>(&mut self, wire: &W)
+    where
+        L: BatchLend<W>,
+    {
+        let (state, mut io) = self.io(wire);
+        state.flush(&mut io);
+    }
+
+    /// Offer the kept datagram to the socket again, without waiting: whether it is still
+    /// refused. A datagram the socket took, or lost, is let go.
+    pub fn offer_held<W: PlaceWire + ?Sized>(&mut self, wire: &W) -> bool
+    where
+        L: BatchLend<W>,
+    {
+        let (state, mut io) = self.io(wire);
+        state.offer_held(&mut io)
+    }
+
+    /// Offer `datagram`, a transport message no frame carries (the group's JOIN, its Close), to
+    /// the socket now, behind what the batch holds, which leaves first (@
+    /// `// Send batch if needed`): whether the socket took it. Nothing is kept of it. It rides the
+    /// control conduit's reliable channel, as a transport message is no network message's. A
+    /// compressing group sends it in a batch of its own, the `BatchHeader` in front, as upstream's
+    /// group link writes every transport message through a batch
+    /// (`io/zenoh-transport/src/multicast/link.rs` @ `let mut batch = WBatch::new(self.inner.config.batch);`):
+    /// a member of the group drops a datagram without one.
+    pub fn send_unframed<W: PlaceWire + ?Sized>(&mut self, wire: &W, datagram: &[u8]) -> bool
+    where
+        L: BatchLend<W>,
+    {
+        let (state, mut io) = self.io(wire);
+        state.send_unframed(&mut io, datagram)
+    }
+
+    /// Whether the batch window is open.
+    pub fn windowed(&self) -> bool {
+        self.state.windowed()
+    }
+
+    /// What it keeps of its batch, and its lender and `wire` as its body reaches them.
+    fn io<'s, W: PlaceWire + ?Sized>(
+        &'s mut self,
+        wire: &'s W,
+    ) -> (&'s mut PlaceState, IoOf<'s, L, W>) {
+        let lend = &mut self.lend;
+        (&mut self.state, IoOf { lend, wire })
+    }
+}
+
+impl PlaceState {
+    /// Whether the batch window is open.
+    fn windowed(&self) -> bool {
+        #[cfg(feature = "transport-batching")]
+        {
+            self.window
+        }
+        #[cfg(not(feature = "transport-batching"))]
+        {
+            false
+        }
+    }
+
+    /// Let go of what the batch holds, and of the lender's bytes with it.
+    fn discard(&mut self, io: &mut Io<'_>) {
+        if self.claimed {
+            io.release();
+        }
+        self.lose_batch();
+    }
+
+    /// Forget what the batch holds.
+    fn lose_batch(&mut self) {
         self.claimed = false;
         self.len = 0;
         self.head = None;
@@ -659,8 +1049,10 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
         self.held = false;
         #[cfg(all(
             feature = "tx-fragment-credit",
-            feature = "transport-fragmentation",
-            any(feature = "transport-tx-lend", feature = "alloc"),
+            all(
+                feature = "transport-fragmentation",
+                any(feature = "transport-tx-lend", feature = "alloc")
+            ),
             any(
                 feature = "codec-push",
                 feature = "codec-request",
@@ -679,65 +1071,40 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
         }
     }
 
-    /// Open the batch window (zenoh-pico `zp_batch_start`): a message joins the open frame of its
-    /// lane until the frame fills, an express message takes it, or the window is flushed or
-    /// stopped.
-    #[cfg(feature = "transport-batching")]
-    pub fn batch_start(&mut self) {
-        self.window = true;
-    }
-
-    /// Close the batch window and send what the batch holds (zenoh-pico `zp_batch_stop`).
-    #[cfg(feature = "transport-batching")]
-    pub fn batch_stop<W: PlaceWire + ?Sized>(&mut self, wire: &W)
-    where
-        L: BatchLend<W>,
-    {
-        self.window = false;
-        self.flush(wire);
-    }
-
-    /// Send what the batch holds, waiting on the socket as a send of the group does; a kept
-    /// datagram is offered once more instead (zenoh-pico `zp_batch_flush`).
-    pub fn flush<W: PlaceWire + ?Sized>(&mut self, wire: &W)
-    where
-        L: BatchLend<W>,
-    {
+    /// [`SendPlace::flush`].
+    #[inline(never)]
+    fn flush(&mut self, io: &mut Io<'_>) {
         if self.held {
-            let _ = self.offer_held(wire);
+            let _ = self.offer_held(io);
             return;
         }
-        self.send_batch(wire, true);
+        self.send_batch(io, true);
     }
 
-    /// Offer the kept datagram to the socket again, without waiting: whether it is still
-    /// refused. A datagram the socket took, or lost, is let go.
-    pub fn offer_held<W: PlaceWire + ?Sized>(&mut self, wire: &W) -> bool
-    where
-        L: BatchLend<W>,
-    {
+    /// [`SendPlace::offer_held`].
+    #[inline(never)]
+    fn offer_held(&mut self, io: &mut Io<'_>) -> bool {
         if !self.held {
             return false;
         }
-        match self.offer_batch(wire) {
+        match self.offer_batch(io) {
             PlaceOffer::Full => true,
             offered => {
-                self.settle(wire, offered);
-                self.pay_stop(wire);
+                self.settle(io, offered);
+                self.pay_stop(io);
                 self.held
             }
         }
     }
 
     /// Send the stop fragment owed behind the kept datagram, which has just left.
-    fn pay_stop<W: PlaceWire + ?Sized>(&mut self, wire: &W)
-    where
-        L: BatchLend<W>,
-    {
+    fn pay_stop(&mut self, io: &mut Io<'_>) {
         #[cfg(all(
             feature = "tx-fragment-credit",
-            feature = "transport-fragmentation",
-            any(feature = "transport-tx-lend", feature = "alloc"),
+            all(
+                feature = "transport-fragmentation",
+                any(feature = "transport-tx-lend", feature = "alloc")
+            ),
             any(
                 feature = "codec-push",
                 feature = "codec-request",
@@ -752,12 +1119,14 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
             )
         ))]
         if let Some(stop) = self.stop.take() {
-            self.send_stop(wire, stop);
+            self.send_stop(io, stop);
         }
         #[cfg(not(all(
             feature = "tx-fragment-credit",
-            feature = "transport-fragmentation",
-            any(feature = "transport-tx-lend", feature = "alloc"),
+            all(
+                feature = "transport-fragmentation",
+                any(feature = "transport-tx-lend", feature = "alloc")
+            ),
             any(
                 feature = "codec-push",
                 feature = "codec-request",
@@ -771,51 +1140,27 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
                 feature = "liveliness-token",
             )
         )))]
-        let _ = wire;
+        let _ = io;
     }
 
-    /// Offer `datagram`, a transport message no frame carries (the group's JOIN, its Close), to
-    /// the socket now, behind what the batch holds, which leaves first (@
-    /// `// Send batch if needed`): whether the socket took it. Nothing is kept of it. It rides the
-    /// control conduit's reliable channel, as a transport message is no network message's. A
-    /// compressing group sends it in a batch of its own, the `BatchHeader` in front, as upstream's
-    /// group link writes every transport message through a batch
-    /// (`io/zenoh-transport/src/multicast/link.rs` @ `let mut batch = WBatch::new(self.inner.config.batch);`):
-    /// a member of the group drops a datagram without one.
-    pub fn send_unframed<W: PlaceWire + ?Sized>(&mut self, wire: &W, datagram: &[u8]) -> bool
-    where
-        L: BatchLend<W>,
-    {
-        self.flush(wire);
+    /// [`SendPlace::send_unframed`].
+    #[inline(never)]
+    fn send_unframed(&mut self, io: &mut Io<'_>, datagram: &[u8]) -> bool {
+        self.flush(io);
         if self.held {
             return false;
         }
         #[cfg(feature = "transport-compression")]
         if self.limits.compresses {
             let batch = crate::compression::compress_batch(datagram);
-            return wire.offer(&batch, Priority::Control, true) == PlaceOffer::Sent;
+            return io.offer(&batch, Priority::Control, true) == PlaceOffer::Sent;
         }
-        wire.offer(datagram, Priority::Control, true) == PlaceOffer::Sent
-    }
-
-    /// Whether the batch window is open.
-    pub fn windowed(&self) -> bool {
-        #[cfg(feature = "transport-batching")]
-        {
-            self.window
-        }
-        #[cfg(not(feature = "transport-batching"))]
-        {
-            false
-        }
+        io.offer(datagram, Priority::Control, true) == PlaceOffer::Sent
     }
 
     /// Offer the batch to the socket as it is written, or as the group's compression wraps it:
     /// the claim on the lender's bytes ends unless the socket has no room for it.
-    fn offer_batch<W: PlaceWire + ?Sized>(&mut self, wire: &W) -> PlaceOffer
-    where
-        L: BatchLend<W>,
-    {
+    fn offer_batch(&mut self, io: &mut Io<'_>) -> PlaceOffer {
         let lane = self.head.map_or(
             Lane {
                 priority: Priority::DEFAULT,
@@ -825,56 +1170,47 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
         );
         #[cfg(feature = "transport-compression")]
         if self.limits.compresses {
-            let offered = wire.offer(
-                &crate::compression::compress_batch(self.lend.written(self.len)),
-                lane.priority,
-                lane.reliable,
-            );
+            let batch = crate::compression::compress_batch(io.written(self.len));
+            let offered = io.offer(&batch, lane.priority, lane.reliable);
             if offered != PlaceOffer::Full {
-                self.lend.release(wire);
+                io.release();
             }
             return offered;
         }
-        self.lend
-            .offer(wire, self.len, lane.priority, lane.reliable)
+        io.offer_lent(self.len, lane.priority, lane.reliable)
     }
 
     /// Send the batch (@ `static z_result_t _z_transport_tx_flush_buffer(`): a socket with no
     /// room keeps it where the place holds, and is otherwise waited on until it takes it, where
     /// the sender may wait, or the session ends.
-    fn send_batch<W: PlaceWire + ?Sized>(&mut self, wire: &W, may_wait: bool)
-    where
-        L: BatchLend<W>,
-    {
+    #[inline(never)]
+    fn send_batch(&mut self, io: &mut Io<'_>, may_wait: bool) {
         if self.len == 0 || self.held {
             return;
         }
-        let mut offered = self.offer_batch(wire);
+        let mut offered = self.offer_batch(io);
         if offered == PlaceOffer::Full && self.keeps_refused {
             self.held = true;
             self.open = false;
             return;
         }
-        while offered == PlaceOffer::Full && may_wait && !wire.ended() {
-            let _ = wire.wait_room(u64::MAX);
-            offered = self.offer_batch(wire);
+        while offered == PlaceOffer::Full && may_wait && !io.ended() {
+            let _ = io.wait_room(u64::MAX);
+            offered = self.offer_batch(io);
         }
-        self.settle(wire, offered);
+        self.settle(io, offered);
     }
 
     /// The batch is done with as `offered` says, and the buffer empty again: a datagram the
     /// socket did not take is given up. The wire's holder, which saw the stack fail it, counts
     /// it lost where readers that send nothing read it. A datagram the socket had no room for is
     /// still claimed, and the claim goes with it.
-    fn settle<W: PlaceWire + ?Sized>(&mut self, wire: &W, offered: PlaceOffer)
-    where
-        L: BatchLend<W>,
-    {
+    fn settle(&mut self, io: &mut Io<'_>, offered: PlaceOffer) {
         if offered != PlaceOffer::Sent {
-            wire.gave_up(self.len);
+            io.gave_up(self.len);
         }
         if offered == PlaceOffer::Full {
-            self.lend.release(wire);
+            io.release();
         }
         self.claimed = false;
         self.len = 0;
@@ -918,9 +1254,9 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
     where
         L: BatchLend<W>,
     {
-        let deadline = PushDeadline::new(message.droppable, &self.limits.tx_queue);
-        let ride = self.own_ride();
-        self.push_within(wire, message, body, ride, deadline)
+        let deadline = PushDeadline::new(message.droppable, &self.state.limits.tx_queue);
+        let ride = self.state.own_ride();
+        self.push_riding(wire, message, body, ride, deadline)
     }
 
     /// [`Self::push`] riding as its sender decides (`ride`), within the sender's `deadline`: a
@@ -941,16 +1277,9 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
     where
         L: BatchLend<W>,
     {
-        self.push_within(wire, message, body, ride, deadline)
-    }
-
-    /// How a message the place's own window decides rides: in the window while it is open, and
-    /// with no room held.
-    fn own_ride(&self) -> PlaceRide {
-        PlaceRide {
-            in_window: self.windowed(),
-            reserved: false,
-        }
+        let Self { lend, sns, state } = self;
+        let mut io = IoOf { lend, wire };
+        state.push_within(&mut io, sns, message, body, ride, deadline)
     }
 
     /// [`Self::push`] with no wait for room: what a group sends from inside the wait its senders
@@ -973,10 +1302,10 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
             max_wait_before_drop_fragments_us: 0,
             wait_before_close_us: 0,
             no_progress_us: None,
-            ..self.limits.tx_queue
+            ..self.state.limits.tx_queue
         };
-        let ride = self.own_ride();
-        self.push_within(
+        let ride = self.state.own_ride();
+        self.push_riding(
             wire,
             message,
             body,
@@ -984,33 +1313,56 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
             PushDeadline::new(message.droppable, &at_once),
         )
     }
+}
 
-    /// The one body of the pushes: `message` written as `ride` says, within `deadline`.
-    fn push_within<W: PlaceWire + ?Sized>(
+#[cfg(any(
+    feature = "codec-push",
+    feature = "codec-request",
+    feature = "codec-response",
+    feature = "codec-response-final",
+    feature = "declare-keyexpr",
+    feature = "declare-subscriber",
+    feature = "declare-queryable",
+    feature = "declare-token",
+    feature = "declare-interest",
+    feature = "liveliness-token",
+))]
+impl PlaceState {
+    /// How a message the place's own window decides rides: in the window while it is open, and
+    /// with no room held.
+    fn own_ride(&self) -> PlaceRide {
+        PlaceRide {
+            in_window: self.windowed(),
+            reserved: false,
+        }
+    }
+
+    /// The one body of the pushes: `message` written as `ride` says, within `deadline`, its
+    /// frames numbered from `sns`.
+    #[inline(never)]
+    fn push_within(
         &mut self,
-        wire: &W,
+        io: &mut Io<'_>,
+        sns: &mut dyn TxNumbers,
         message: PlaceMessage,
         body: &dyn WireWrite,
         ride: PlaceRide,
         mut deadline: PushDeadline,
-    ) -> Result<PushOutcome, SendWireError>
-    where
-        L: BatchLend<W>,
-    {
+    ) -> Result<PushOutcome, SendWireError> {
         let lane = Lane {
             priority: self.limits.conduit_of(message.priority),
             reliable: message.reliable,
         };
-        if !self.room(wire, &mut deadline) {
+        if !self.room(io, &mut deadline) {
             return Ok(PushOutcome::Congested);
         }
         let may_wait = deadline.ask().wait_us() > 0;
-        if self.joins(lane, ride.in_window) && self.claim_holds(wire) {
+        if self.joins(lane, ride.in_window) && self.claim_holds(io) {
             let at = self.len;
-            match self.write_at(at, |buf| body.write_body(&mut TxSink::new(buf))) {
+            match self.write_at(io, at, |buf| body.write_body(&mut TxSink::new(buf))) {
                 Ok(((), written)) => {
                     self.len = at.saturating_add(written);
-                    return Ok(self.written(wire, message.express, ride.in_window, may_wait));
+                    return Ok(self.written(io, message.express, ride.in_window, may_wait));
                 }
                 // The open frame has no room for it: the frame leaves, and the message opens one
                 // of its own.
@@ -1018,21 +1370,21 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
                 Err(error) => return Ok(PushOutcome::Refused(error)),
             }
         }
-        self.send_batch(wire, may_wait);
-        if !self.room(wire, &mut deadline) {
+        self.send_batch(io, may_wait);
+        if !self.room(io, &mut deadline) {
             return Ok(PushOutcome::Congested);
         }
         // The frame's link is asked for its room before the frame is numbered, unless the sender
         // holds it; a link whose writer went takes nothing more.
         if !ride.reserved {
-            match frame_room(wire, lane, &mut deadline) {
+            match frame_room(io, lane, &mut deadline) {
                 LinkRoom::Free => {}
                 LinkRoom::Congested => return Ok(PushOutcome::Congested),
                 LinkRoom::Gone => return Err(writer_gone()),
             }
         }
         if !self.claim(
-            wire,
+            io,
             lane,
             if ride.in_window {
                 BatchKind::Batch
@@ -1040,36 +1392,36 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
                 BatchKind::Frame
             },
         ) {
-            return self.lend.unlent();
+            return io.unlent();
         }
-        let sn = self.sns.next(lane.priority, lane.reliable);
+        let sn = sns.next(lane.priority, lane.reliable);
         let flags = frame_flags(lane.reliable);
         let ext_qos = ext_qos(lane.priority);
-        let framed = self.write_at(0, |buf| {
+        let framed = self.write_at(io, 0, |buf| {
             begin_frame(buf, crate::sn::to_wire(sn), flags, ext_qos)?;
             body.write_body(&mut TxSink::new(buf))
         });
         match framed {
             Ok(((), written)) => {
-                let _ = self.sns.mint(lane.priority, lane.reliable);
+                let _ = sns.mint(lane.priority, lane.reliable);
                 self.len = written;
                 self.head = Some(FrameHead { lane, sn });
                 self.open = true;
-                self.lend.began();
-                Ok(self.written(wire, message.express, ride.in_window, may_wait))
+                io.began();
+                Ok(self.written(io, message.express, ride.in_window, may_wait))
             }
             // The chain's first fragment is written in the bytes the frame was claimed, where they
             // hold a whole batch, so it asks its link for none of its own. Bytes that end before
             // the batch does say nothing of whether the message fits one, so it is not cut there.
             Err(CodecError::BufferOverflow) => {
-                if !self.spans_batch() {
-                    self.release(wire);
-                    return self.lend.fell_short(wire);
+                if !self.spans_batch(io) {
+                    self.release(io);
+                    return io.fell_short();
                 }
-                self.chain(wire, lane, deadline, body)
+                self.chain(io, sns, lane, deadline, body)
             }
             Err(error) => {
-                self.release(wire);
+                self.release(io);
                 Ok(PushOutcome::Refused(error))
             }
         }
@@ -1077,23 +1429,20 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
 
     /// The bytes the batch may fill: the frame budget, no more than a batch the lender lends
     /// holds.
-    fn batch(&self) -> usize {
-        core::cmp::min(self.limits.frame_budget, self.lend.capacity())
+    fn batch(&self, io: &Io<'_>) -> usize {
+        core::cmp::min(self.limits.frame_budget, io.capacity())
     }
 
     /// Whether the bytes claimed hold a whole batch.
-    fn spans_batch(&self) -> bool {
-        let batch = self.batch();
-        self.lend.written(batch).len() >= batch
+    fn spans_batch(&self, io: &Io<'_>) -> bool {
+        let batch = self.batch(io);
+        io.written(batch).len() >= batch
     }
 
     /// Whether the lender still holds the bytes of the open batch; where it does not, the batch
     /// is lost with them.
-    fn claim_holds<W: PlaceWire + ?Sized>(&mut self, wire: &W) -> bool
-    where
-        L: BatchLend<W>,
-    {
-        if self.lend.holds_claim(wire) {
+    fn claim_holds(&mut self, io: &mut Io<'_>) -> bool {
+        if io.holds_claim() {
             return true;
         }
         self.lose_batch();
@@ -1102,29 +1451,24 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
 
     /// Claim the lender's bytes for a new batch that opens with a `kind` on `lane`, where the
     /// batch holds none: whether it holds them now.
-    fn claim<W: PlaceWire + ?Sized>(&mut self, wire: &W, lane: Lane, kind: BatchKind) -> bool
-    where
-        L: BatchLend<W>,
-    {
+    fn claim(&mut self, io: &mut Io<'_>, lane: Lane, kind: BatchKind) -> bool {
         if !self.claimed {
             let what = BatchFor {
                 priority: lane.priority,
                 reliable: lane.reliable,
                 kind,
             };
-            self.claimed = self.lend.claim(wire, self.batch(), what);
+            let want = self.batch(io);
+            self.claimed = io.claim(want, what);
         }
         self.claimed
     }
 
     /// Let the lender's bytes go where the batch they were claimed for holds nothing written: a
     /// write into the empty batch was refused.
-    fn release<W: PlaceWire + ?Sized>(&mut self, wire: &W)
-    where
-        L: BatchLend<W>,
-    {
+    fn release(&mut self, io: &mut Io<'_>) {
         if self.claimed && self.len == 0 && !self.held {
-            self.lend.release(wire);
+            io.release();
             self.claimed = false;
         }
     }
@@ -1137,18 +1481,15 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
 
     /// A message was written into the batch: the batch leaves now unless the window it rides
     /// (`in_window`) holds it and the message is not express (@ `// Flush buffer or increase batch`).
-    fn written<W: PlaceWire + ?Sized>(
+    fn written(
         &mut self,
-        wire: &W,
+        io: &mut Io<'_>,
         express: bool,
         in_window: bool,
         may_wait: bool,
-    ) -> PushOutcome
-    where
-        L: BatchLend<W>,
-    {
-        if express || !in_window || !self.lend.keeps_open() {
-            self.send_batch(wire, may_wait);
+    ) -> PushOutcome {
+        if express || !in_window || !io.keeps_open() {
+            self.send_batch(io, may_wait);
         }
         PushOutcome::Pushed
     }
@@ -1156,17 +1497,14 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
     /// Whether the batch has room for a message: nothing is kept, or the kept datagram left when
     /// offered again, at once or after one wait of the host within the message's wait, which the
     /// wait spends.
-    fn room<W: PlaceWire + ?Sized>(&mut self, wire: &W, deadline: &mut PushDeadline) -> bool
-    where
-        L: BatchLend<W>,
-    {
-        if !self.offer_held(wire) {
+    fn room(&mut self, io: &mut Io<'_>, deadline: &mut PushDeadline) -> bool {
+        if !self.offer_held(io) {
             return true;
         }
         let wait_us = deadline.ask().wait_us();
-        if wait_us > 0 && !wire.ended() {
-            let waited = wire.wait_room(wait_us);
-            if waited.room && !self.offer_held(wire) {
+        if wait_us > 0 && !io.ended() {
+            let waited = io.wait_room(wait_us);
+            if waited.room && !self.offer_held(io) {
                 deadline.spend(waited.waited_us);
                 return true;
             }
@@ -1180,11 +1518,12 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
     /// fit. Nothing past `at` is counted written until the caller says so.
     fn write_at<T>(
         &mut self,
+        io: &mut Io<'_>,
         at: usize,
         write: impl FnOnce(&mut EncodeBuf<'_>) -> Result<T, CodecError>,
     ) -> Result<(T, usize), CodecError> {
-        let end = self.batch();
-        let bytes = self.lend.bytes();
+        let end = self.batch(io);
+        let bytes = io.bytes();
         // A lender may lend fewer bytes than its capacity for one batch: the batch ends there.
         let end = core::cmp::min(end, bytes.len());
         let room = bytes.get_mut(at..end).ok_or(CodecError::BufferOverflow)?;
@@ -1218,16 +1557,15 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
         feature = "transport-fragmentation",
         any(feature = "transport-tx-lend", feature = "alloc")
     ))]
-    fn chain<W: PlaceWire + ?Sized>(
+    #[inline(never)]
+    fn chain(
         &mut self,
-        wire: &W,
+        io: &mut Io<'_>,
+        sns: &mut dyn TxNumbers,
         lane: Lane,
         mut deadline: PushDeadline,
         body: &dyn WireWrite,
-    ) -> Result<PushOutcome, SendWireError>
-    where
-        L: BatchLend<W>,
-    {
+    ) -> Result<PushOutcome, SendWireError> {
         use crate::frame_encode::{write_fragment, FragmentBody, FragmentPlan};
 
         // A build whose encoders write the heap's vector has the message as bytes, once.
@@ -1245,8 +1583,8 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
         let message = FragmentBody::Encoded(body);
         let ext_qos = ext_qos(lane.priority);
         let mut plan = FragmentPlan::measured_by_first(
-            self.batch(),
-            self.sns.next(lane.priority, lane.reliable),
+            self.batch(io),
+            sns.next(lane.priority, lane.reliable),
             self.limits.sn_mask,
             ext_qos,
         );
@@ -1258,21 +1596,21 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
             // there; a link whose writer went takes no more of it. The first is the message's.
             if first {
                 if self.claimed {
-                    self.lend.reopened(BatchFor {
+                    io.reopened(BatchFor {
                         priority: lane.priority,
                         reliable: lane.reliable,
                         kind: BatchKind::Fragment,
                     });
-                } else if !self.claim(wire, lane, BatchKind::Fragment) {
-                    return self.lend.unlent();
+                } else if !self.claim(io, lane, BatchKind::Fragment) {
+                    return io.unlent();
                 }
             } else {
-                let room = if !self.room(wire, &mut deadline) {
+                let room = if !self.room(io, &mut deadline) {
                     LinkRoom::Congested
                 } else if deadline.is_covered() {
                     LinkRoom::Free
                 } else {
-                    frame_room(wire, lane, &mut deadline)
+                    frame_room(io, lane, &mut deadline)
                 };
                 match room {
                     LinkRoom::Free => {}
@@ -1280,7 +1618,7 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
                     LinkRoom::Congested => {
                         #[cfg(feature = "tx-fragment-credit")]
                         if deadline.credits_fragments() {
-                            self.owe_stop(wire, lane, span.sn);
+                            self.owe_stop(io, sns, lane, span.sn);
                         }
                         return Ok(PushOutcome::Congested);
                     }
@@ -1288,48 +1626,48 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
                 // A transport whose fragments are paid for out of a finite budget pays for this
                 // one; one that cannot cuts the chain, outside the budget, as one with no room.
                 #[cfg(feature = "tx-fragment-credit")]
-                if deadline.credits_fragments() && !wire.take_fragment() {
-                    self.owe_stop(wire, lane, span.sn);
+                if deadline.credits_fragments() && !io.take_fragment() {
+                    self.owe_stop(io, sns, lane, span.sn);
                     return Err(SendWireError::FragmentTxBudgetExhausted);
                 }
-                if !self.claim(wire, lane, BatchKind::Fragment) {
+                if !self.claim(io, lane, BatchKind::Fragment) {
                     #[cfg(feature = "tx-fragment-credit")]
                     if deadline.credits_fragments() {
-                        self.owe_stop(wire, lane, span.sn);
+                        self.owe_stop(io, sns, lane, span.sn);
                     }
-                    return self.lend.unlent();
+                    return io.unlent();
                 }
             }
-            let written = self.write_at(0, |buf| {
+            let written = self.write_at(io, 0, |buf| {
                 write_fragment(buf, &span, message, lane.reliable, ext_qos)
             });
             let (len, written) = match written {
                 Ok(written) => written,
                 Err(error) => {
-                    self.release(wire);
+                    self.release(io);
                     return Ok(PushOutcome::Refused(error));
                 }
             };
             if first {
                 if len > self.limits.max_reassembly_bytes {
-                    self.release(wire);
+                    self.release(io);
                     return Err(SendWireError::ExceedsReassemblyCap);
                 }
-                let before_last = span.fragments_after(len).saturating_mul(self.batch());
-                if let Some(answer) = wire.admit_chain(lane.priority, before_last, &deadline) {
-                    self.release(wire);
+                let before_last = span.fragments_after(len).saturating_mul(self.batch(io));
+                if let Some(answer) = io.admit_chain(lane.priority, before_last, &deadline) {
+                    self.release(io);
                     return answer;
                 }
                 plan.measure(len);
                 first = false;
             }
-            self.lend.began();
-            let _ = self.sns.mint(lane.priority, lane.reliable);
+            io.began();
+            let _ = sns.mint(lane.priority, lane.reliable);
             self.len = written;
             self.head = Some(FrameHead { lane, sn: span.sn });
             self.open = false;
             let may_wait = deadline.ask().wait_us() > 0;
-            self.send_batch(wire, may_wait);
+            self.send_batch(io, may_wait);
             deadline.next_fragment();
         }
         Ok(PushOutcome::Pushed)
@@ -1344,19 +1682,30 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
     /// datagram it is owed, and leaves once that does.
     #[cfg(all(
         feature = "tx-fragment-credit",
-        feature = "transport-fragmentation",
-        any(feature = "transport-tx-lend", feature = "alloc")
+        all(
+            feature = "transport-fragmentation",
+            any(feature = "transport-tx-lend", feature = "alloc")
+        ),
+        any(
+            feature = "codec-push",
+            feature = "codec-request",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "declare-keyexpr",
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token",
+            feature = "declare-interest",
+            feature = "liveliness-token",
+        )
     ))]
-    fn owe_stop<W: PlaceWire + ?Sized>(&mut self, wire: &W, lane: Lane, sn: Sn)
-    where
-        L: BatchLend<W>,
-    {
-        let _ = self.sns.mint(lane.priority, lane.reliable);
+    fn owe_stop(&mut self, io: &mut Io<'_>, sns: &mut dyn TxNumbers, lane: Lane, sn: Sn) {
+        let _ = sns.mint(lane.priority, lane.reliable);
         let stop = FrameHead { lane, sn };
         if self.held {
             self.stop = Some(stop);
         } else {
-            self.send_stop(wire, stop);
+            self.send_stop(io, stop);
         }
     }
 
@@ -1365,21 +1714,32 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
     /// encode is lost, as one a link lends no slot for.
     #[cfg(all(
         feature = "tx-fragment-credit",
-        feature = "transport-fragmentation",
-        any(feature = "transport-tx-lend", feature = "alloc")
+        all(
+            feature = "transport-fragmentation",
+            any(feature = "transport-tx-lend", feature = "alloc")
+        ),
+        any(
+            feature = "codec-push",
+            feature = "codec-request",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "declare-keyexpr",
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token",
+            feature = "declare-interest",
+            feature = "liveliness-token",
+        )
     ))]
-    fn send_stop<W: PlaceWire + ?Sized>(&mut self, wire: &W, stop: FrameHead)
-    where
-        L: BatchLend<W>,
-    {
+    fn send_stop(&mut self, io: &mut Io<'_>, stop: FrameHead) {
         use crate::frame_encode::{write_fragment, FragmentBody, FragmentSpan};
 
-        if !self.claim(wire, stop.lane, BatchKind::Fragment) {
+        if !self.claim(io, stop.lane, BatchKind::Fragment) {
             return;
         }
         let span = FragmentSpan::stop(stop.sn);
         let ext_qos = ext_qos(stop.lane.priority);
-        let written = self.write_at(0, |buf| {
+        let written = self.write_at(io, 0, |buf| {
             write_fragment(
                 buf,
                 &span,
@@ -1393,10 +1753,10 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
                 self.len = written;
                 self.head = Some(stop);
                 self.open = false;
-                self.lend.began();
-                self.send_batch(wire, false);
+                io.began();
+                self.send_batch(io, false);
             }
-            Err(_) => self.release(wire),
+            Err(_) => self.release(io),
         }
     }
 
@@ -1406,23 +1766,21 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
         feature = "transport-fragmentation",
         any(feature = "transport-tx-lend", feature = "alloc")
     )))]
-    fn chain<W: PlaceWire + ?Sized>(
+    fn chain(
         &mut self,
-        wire: &W,
+        io: &mut Io<'_>,
+        sns: &mut dyn TxNumbers,
         lane: Lane,
         deadline: PushDeadline,
         body: &dyn WireWrite,
-    ) -> Result<PushOutcome, SendWireError>
-    where
-        L: BatchLend<W>,
-    {
-        let _ = (lane, deadline, body);
-        self.release(wire);
-        wire.past_batch()
+    ) -> Result<PushOutcome, SendWireError> {
+        let _ = (sns, lane, deadline, body);
+        self.release(io);
+        io.past_batch()
     }
 }
 
-/// The room `wire`'s link has for a new frame of `lane`, waited for within `deadline`, which
+/// The room `io`'s link has for a new frame of `lane`, waited for within `deadline`, which
 /// the wait spends.
 #[cfg(any(
     feature = "codec-push",
@@ -1436,12 +1794,8 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
     feature = "declare-interest",
     feature = "liveliness-token",
 ))]
-fn frame_room<W: PlaceWire + ?Sized>(
-    wire: &W,
-    lane: Lane,
-    deadline: &mut PushDeadline,
-) -> LinkRoom {
-    let answer = wire.frame_room(lane.priority, lane.reliable, deadline.ask());
+fn frame_room(io: &Io<'_>, lane: Lane, deadline: &mut PushDeadline) -> LinkRoom {
+    let answer = io.frame_room(lane.priority, lane.reliable, deadline.ask());
     deadline.spend(answer.waited_us);
     answer.room
 }
@@ -1733,7 +2087,7 @@ mod tests {
         ride: PlaceRide,
     ) -> Result<PushOutcome, SendWireError> {
         let body = body(bytes);
-        let deadline = PushDeadline::new(message.droppable, &place.limits.tx_queue);
+        let deadline = PushDeadline::new(message.droppable, &place.state.limits.tx_queue);
         place.push_riding(socket, message, &body as &dyn WireWrite, ride, deadline)
     }
 
@@ -2349,7 +2703,7 @@ mod tests {
             ..ALONE
         };
         let body = body(b"a");
-        let deadline = PushDeadline::new(true, &place.limits.tx_queue);
+        let deadline = PushDeadline::new(true, &place.state.limits.tx_queue);
         assert_eq!(
             place.push_riding(
                 &socket,
@@ -2632,7 +2986,7 @@ mod tests {
 
         let asks = socket.room_asks.get();
         let body = body(LONG);
-        let covered = PushDeadline::covered(false, &place.limits.tx_queue);
+        let covered = PushDeadline::covered(false, &place.state.limits.tx_queue);
         let reserved = PlaceRide {
             reserved: true,
             ..ALONE
