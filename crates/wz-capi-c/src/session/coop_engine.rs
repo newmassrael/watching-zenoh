@@ -153,6 +153,15 @@ impl SessionHandle {
         usize::MAX
     }
 
+    /// What the receive paths of the session's links and groups have counted, the ones that have
+    /// gone included, as the engine keeps them.
+    #[cfg(feature = "resource-snapshot")]
+    pub(crate) fn message_reading(
+        &self,
+    ) -> Option<wz_session_core::resource_snapshot::BuildMessageReading> {
+        SessionEngine::message_reading(self.engine_ref())
+    }
+
     /// The next time off the session's node clock, read with no stamping policy applied: `None`
     /// where the session's role does not stamp.
     pub(crate) fn node_timestamp(&self) -> Option<wz_session_core::sample::TimestampHint> {
@@ -2188,6 +2197,90 @@ mod tests {
             z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
         }
         assert_eq!(wz_capi_c_clock_source_unregister(handle), Z_OK);
+    }
+
+    /// The snapshot door reads what the cooperative engine's receive path counted: a peer that has
+    /// been sent puts takes a snapshot whose message count is above none. The engine's reading is
+    /// the only thing that counts messages; a door that read none would take a snapshot of the
+    /// empty reading, whose count is none. The snapshot is the process's, and no other test of
+    /// this binary takes one, so the first poll here is the one the period lets through.
+    #[cfg(feature = "resource-snapshot")]
+    #[test]
+    fn a_snapshot_counts_the_messages_the_session_received() {
+        use crate::abi::{z_moved_bytes_t, z_moved_session_t, z_view_keyexpr_t};
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use crate::snapshot::{
+            wz_capi_c_snapshot_poll, wz_capi_c_snapshot_read, wz_capi_c_snapshot_size,
+        };
+        use wz_session_core::resource_snapshot::Snapshot;
+
+        let endpoint = format!(
+            "[\"tcp/127.0.0.1:{}\"]",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        let heard: &'static Heard = Box::leak(Box::default());
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint.clone()),
+            ]);
+            assert_eq!(code, Z_OK, "the peer listens");
+            let (code, mut client) = open_stating(&[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint),
+            ]);
+            assert_eq!(code, Z_OK, "the client reaches the peer");
+            let key = CString::new("wz/coop/counted").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let ke = z_view_keyexpr_loan(&view);
+            let mut at_peer = subscribe(&peer, ke, heard);
+            assert!(
+                send_until_heard(heard, || {
+                    let mut payload = payload_of(4);
+                    crate::put::z_put(
+                        z_session_loan(&client),
+                        ke,
+                        (&mut payload as *mut crate::abi::z_owned_bytes_t)
+                            .cast::<z_moved_bytes_t>(),
+                        std::ptr::null_mut(),
+                    )
+                }),
+                "the client's put reached the peer"
+            );
+
+            assert_eq!(
+                wz_capi_c_snapshot_poll(z_session_loan(&peer)),
+                1,
+                "the first poll of the process takes a snapshot"
+            );
+            let mut record = vec![0u8; wz_capi_c_snapshot_size()];
+            let mut length = 0usize;
+            assert_eq!(
+                wz_capi_c_snapshot_read(record.as_mut_ptr(), record.len(), &mut length),
+                Z_OK
+            );
+            let taken =
+                Snapshot::<{ wz_session_core::caps::SNAPSHOT_HISTOGRAM_BUCKETS }>::from_bytes(
+                    &record[..length],
+                )
+                .expect("the record reads back");
+            assert!(
+                taken.messages > 0,
+                "the peer's received messages are counted"
+            );
+
+            assert_eq!(
+                crate::sub::z_undeclare_subscriber(
+                    (&mut at_peer as *mut crate::abi::z_owned_subscriber_t)
+                        .cast::<crate::abi::z_moved_subscriber_t>()
+                ),
+                Z_OK
+            );
+            z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
     }
 
     /// A session's own get reaches its own queryable as zenoh's does, which hands a get to the

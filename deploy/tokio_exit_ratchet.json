@@ -188,7 +188,6 @@
         "link-udp",
         "multicast-transport",
         "peer",
-        "resource-snapshot",
         "router-node",
         "rx-callback-offload",
         "scout",
@@ -221,6 +220,7 @@
         "local-subscriber",
         "query",
         "queryable",
+        "resource-snapshot",
         "segment-sender",
         "supervision",
         "timestamping"

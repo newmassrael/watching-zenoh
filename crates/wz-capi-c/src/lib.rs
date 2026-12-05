@@ -115,7 +115,6 @@ tokio_only!(
     "stats",
     "zenoh-c-shared-memory",
     "config-verdict",
-    "resource-snapshot",
     "time-base",
     "transport_compression",
     "auth_usrpwd",

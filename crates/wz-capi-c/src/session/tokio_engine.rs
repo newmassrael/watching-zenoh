@@ -91,6 +91,19 @@ impl SessionHandle {
         }
     }
 
+    /// What the receive paths of the faces have counted: the registry's faces, or the faces a node
+    /// holds and the ones that have gone, of which the router's tables keep a ledger.
+    #[cfg(feature = "resource-snapshot")]
+    pub(crate) fn message_reading(
+        &self,
+    ) -> Option<wz_session_core::resource_snapshot::BuildMessageReading> {
+        Some(match self {
+            Self::Registry(state) => state.shared.message_reading(),
+            #[cfg(feature = "router-node")]
+            Self::Node(node) => node.forwarder().messages_view().reading(),
+        })
+    }
+
     /// The most bytes of one message the session sends: the bound this library's reassembly
     /// Router is built with, which the registry and a node share and the sender refuses by.
     pub(crate) fn max_message_bytes(&self) -> usize {

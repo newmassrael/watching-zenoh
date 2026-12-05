@@ -483,7 +483,12 @@ clock-source = ["timestamping", "wz-capi-core?/clock-source", "wz-node-time/cloc
 event-ring = ["wz-capi-core?/event-ring", "wz-capi-coop?/event-ring", "wz-node-time/event-ring"]
 # The supervisor is `wz-node-time`'s and reaches no session, so `supervision` selects neither engine.
 supervision = ["wz-capi-core?/supervision", "wz-node-time/supervision"]
-resource-snapshot = ["engine-tokio", "wz-capi-core/resource-snapshot", "wz-node-time/resource-snapshot"]
+# Each engine counts what its receive paths take, so `resource-snapshot` selects neither.
+resource-snapshot = [
+    "wz-capi-core?/resource-snapshot",
+    "wz-capi-coop?/resource-snapshot",
+    "wz-node-time/resource-snapshot",
+]
 # A time base the program supplies (`wz_capi_c_time_base_*`, `wz_capi_c_config_time_base`), which
 # the timers of a session opened from the config that names it run on in place of the system's
 # clock. wz's own, which zenoh-c has not, so off as the reference build is. The time base is
