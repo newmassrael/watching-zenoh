@@ -455,6 +455,7 @@ unsafe fn querier_encoding(
 unsafe fn declare_querier_into(
     zs: *const z_loaned_session_t,
     keyexpr: *const z_loaned_keyexpr_t,
+    _callback: *mut c_void,
     options: *const c_void,
     out: *mut c_void,
     links: crate::door_links::DoorLinks,
